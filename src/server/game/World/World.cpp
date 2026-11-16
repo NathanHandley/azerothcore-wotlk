@@ -83,6 +83,7 @@
 #include "SpellMgr.h"
 #include "TaskScheduler.h"
 #include "TC9Sidecar.h"
+#include "MWHandoff.h"      // MergedWorlds devops
 #include "TicketMgr.h"
 #include "Transport.h"
 #include "TransportMgr.h"
@@ -1248,6 +1249,7 @@ void World::Update(uint32 diff)
     {
         METRIC_TIMER("world_update_time", METRIC_TAG("type", "Update sessions"));
         sWorldSessionMgr->UpdateSessions(diff);
+        sMWHandoff->Update();       // MergedWorlds devops: world handoff, does nothing unless MW.Handoff.Enabled = 1
     }
 
     /// <li> Clean logs table

@@ -35,6 +35,24 @@ void AuthCrypt::Init(SessionKey const& K)
     _initialized = true;
 }
 
+// MergedWorlds devops: see AuthCrypt.h
+void AuthCrypt::InitWithSeeds(SessionKey const& K, std::array<uint8, 32> const& seeds)
+{
+    std::array<uint8, 16> serverEncryptionKey;
+    std::array<uint8, 16> serverDecryptionKey;
+    std::copy(seeds.begin(), seeds.begin() + 16, serverEncryptionKey.begin());
+    std::copy(seeds.begin() + 16, seeds.end(), serverDecryptionKey.begin());
+
+    _serverEncrypt.Init(Acore::Crypto::HMAC_SHA1::GetDigestOf(serverEncryptionKey, K));
+    _clientDecrypt.Init(Acore::Crypto::HMAC_SHA1::GetDigestOf(serverDecryptionKey, K));
+
+    std::array<uint8, 1024> syncBuf{};
+    _serverEncrypt.UpdateData(syncBuf);
+    _clientDecrypt.UpdateData(syncBuf);
+
+    _initialized = true;
+}
+
 void AuthCrypt::DecryptRecv(uint8* data, std::size_t len)
 {
     ASSERT(_initialized);

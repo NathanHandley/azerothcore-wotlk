@@ -16,6 +16,7 @@
  */
 
 #include "TC9Sidecar.h"
+#include "MWHandoff.h"      // MergedWorlds devops
 #include "WorldSocket.h"
 #include "AccountMgr.h"
 #include "Config.h"
@@ -227,7 +228,8 @@ void WorldSocket::HandleSendAuthSession()
     packet << uint32(1);                                    // 1...31
     packet.append(_authSeed);
 
-    packet.append(Acore::Crypto::GetRandomBytes<32>());               // new encryption seeds
+    Acore::Crypto::GetRandomBytes(_mwEncryptSeeds);                   // MergedWorlds devops: kept, a continued session keys its ciphers from them
+    packet.append(_mwEncryptSeeds);                                   // new encryption seeds
 
     SendPacketAndLogOpcode(packet);
 }
@@ -410,6 +412,11 @@ WorldSocket::ReadDataHandlerResult WorldSocket::ReadDataHandler()
 
     std::unique_lock<std::mutex> sessionGuard(_worldSessionLock, std::defer_lock);
 
+    // MergedWorlds devops: world handoff.  Returns nothing for every packet unless MW.Handoff.Enabled = 1
+    if (opcode == CMSG_REDIRECTION_AUTH_PROOF || opcode == CMSG_SUSPEND_COMMS_ACK || opcode == CMSG_REDIRECTION_FAILED || opcode == MSG_MOVE_WORLDPORT_ACK)
+        if (Optional<ReadDataHandlerResult> handled = MWOnClientPacket(opcode, packet))
+            return *handled;
+
     switch (opcode)
     {
         case CMSG_PING:
@@ -517,6 +524,9 @@ void WorldSocket::SendPacketAndLogOpcode(WorldPacket const& packet)
 void WorldSocket::SendPacket(WorldPacket const& packet)
 {
     if (!IsOpen())
+        return;
+
+    if (_mwSendMode && MWInterceptSend(packet))         // MergedWorlds devops: a connection being handed over drops or holds what is sent
         return;
 
     if (sPacketLog->CanLogPacket() && IsLoggingPackets())
@@ -705,6 +715,8 @@ void WorldSocket::HandleAuthSessionCallback(std::shared_ptr<ClientAuthSession> a
             DelayedCloseSocket();
             return;
         }
+
+        sMWHandoff->RememberClientDataVersion(account.Id, authSession->ClientDataVersion);     // MergedWorlds devops: a handoff passes it on
 
         LOG_DEBUG("network", "WorldSocket::HandleAuthSession: Client '{}' authenticated successfully from {}.", authSession->Account, address);
 

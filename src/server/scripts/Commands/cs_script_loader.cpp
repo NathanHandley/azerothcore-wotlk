@@ -70,6 +70,7 @@ void AddSC_cache_commandscript();
 void AddSC_item_commandscript();
 void AddSC_player_settings_commandscript();
 void AddSC_worldstate_commandscript();
+void AddSC_mwdevops_commandscript();       // MergedWorlds devops
 
 // The name of this function should match:
 // void Add${NameOfDirectory}Scripts()
@@ -127,6 +128,7 @@ void AddCommandsScripts()
     AddSC_wp_commandscript();
     AddSC_cache_commandscript();
     AddSC_item_commandscript();
+    AddSC_mwdevops_commandscript();        // MergedWorlds devops
     AddSC_player_settings_commandscript();
     AddSC_worldstate_commandscript();
 }

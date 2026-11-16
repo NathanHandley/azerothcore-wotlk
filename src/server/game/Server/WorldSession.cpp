@@ -20,6 +20,7 @@
 */
 
 #include "TC9Sidecar.h"
+#include "MWHandoff.h"      // MergedWorlds devops
 #include "WorldSession.h"
 #include "AccountMgr.h"
 #include "BattlegroundMgr.h"
@@ -1588,7 +1589,10 @@ void WorldSession::InitializeSessionCallback(CharacterDatabaseQueryHolder const&
     LoadAccountData(realmHolder.GetPreparedResult(AccountInfoQueryHolderPerRealm::GLOBAL_ACCOUNT_DATA), GLOBAL_CACHE_MASK);
     LoadTutorialsData(realmHolder.GetPreparedResult(AccountInfoQueryHolderPerRealm::TUTORIALS));
 
-    if (!sToCloud9Sidecar->ClusterModeEnabled())
+    // MergedWorlds devops: a session handed over by another world process is past its login, and its client expects none of these packets
+    bool mwContinued = sMWHandoff->IsContinuedSession(this);
+
+    if (!sToCloud9Sidecar->ClusterModeEnabled() && !mwContinued)
     {
         if (!m_inQueue)
         {
@@ -1603,12 +1607,15 @@ void WorldSession::InitializeSessionCallback(CharacterDatabaseQueryHolder const&
     SetInQueue(false);
     ResetTimeOutTime(false);
 
-    if (!sToCloud9Sidecar->ClusterModeEnabled())
+    if (!sToCloud9Sidecar->ClusterModeEnabled() && !mwContinued)
     {
         SendAddonsInfo();
         SendClientCacheVersion(clientCacheVersion);
         SendTutorialsData();
     }
+
+    if (mwContinued)
+        sMWHandoff->OnContinuedSessionReady(this);
 }
 
 void WorldSession::HandleTC9PrepareForRedirect(WorldPacket& /*recvData*/)

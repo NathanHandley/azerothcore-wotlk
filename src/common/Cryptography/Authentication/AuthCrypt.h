@@ -27,6 +27,9 @@ public:
     AuthCrypt() = default;
 
     void Init(SessionKey const& K);
+    // MergedWorlds devops: a connection the client opened on SMSG_REDIRECT_CLIENT keys its ciphers from the 32 seed bytes of that
+    // connection's own SMSG_AUTH_CHALLENGE (first half server to client, second half client to server), not from the fixed seeds
+    void InitWithSeeds(SessionKey const& K, std::array<uint8, 32> const& seeds);
     void DecryptRecv(uint8* data, std::size_t len);
     void EncryptSend(uint8* data, std::size_t len);
 
