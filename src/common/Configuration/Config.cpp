@@ -705,6 +705,16 @@ std::string const ConfigMgr::GetConfigPath()
 {
     std::lock_guard<std::mutex> lock(_configLock);
 
+    // MergedWorlds devops: the conf folder (the main conf's default place, and modules/ under it) can be named at run time with
+    // MW_CONF_DIR, so one build runs from any release folder.  Unset or empty, the folder is the compiled-in one, as before.
+    if (char const* runtimeDir = std::getenv("MW_CONF_DIR"); runtimeDir && *runtimeDir)
+    {
+        std::string path(runtimeDir);
+        if (path.back() != '/' && path.back() != '\\')
+            path += '/';
+        return path;
+    }
+
 #if AC_PLATFORM == AC_PLATFORM_WINDOWS
     return "configs/";
 #else
