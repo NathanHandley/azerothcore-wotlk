@@ -112,6 +112,8 @@ namespace
         bool TookOver = false;
         Clock::time_point TakeoverStart;
         bool Stopping = false;                        // the world loop has ended
+        int ExitCode = -1;                            // the exit code as it was when main() was about to return
+        Clock::time_point LastOwnerCheck;             // the thread that starts the process only
         Clock::time_point StopStart;
         std::vector<std::pair<std::string, uint32>> StopSteps;
         uint32 StopMs = 0, LastStopMarkMs = 0;
@@ -259,6 +261,9 @@ namespace
         if (d.StatusFile.empty())
             return;
 
+        // The file lock first, then the picture: two writers at once must not let the older picture land last (the 5 s thread
+        // against the state a process writes as it ends)
+        std::lock_guard<std::mutex> fileGuard(d.FileLock);
         std::string json;
         {
             std::lock_guard<std::mutex> guard(d.Lock);
@@ -281,7 +286,6 @@ namespace
 
         // written whole to another name and renamed, so a reader never sees half of it.  A failure is not worth stopping for: the
         // next write, 5 s later at most, tries again
-        std::lock_guard<std::mutex> guard(d.FileLock);
         std::error_code error;
         std::string temporary = d.StatusFile + ".tmp";
         {
@@ -311,6 +315,7 @@ namespace
     // Exit code 0 is a stop that was asked for (state "stopped"); anything else is a failure (state "failed")
     [[noreturn]] void Leave(std::string const& why, int exitCode)
     {
+        sLog->SetSynchronous();             // with Log.Async.Enable the line below would wait for a thread that _Exit never lets run
         if (exitCode)
             LOG_FATAL("server.worldserver", "MWStandby: {} (exit code {})", why, exitCode);
         else
@@ -330,11 +335,21 @@ namespace
         Leave(Acore::StringFormat("stopped {}: it was never the realm and wrote nothing", when), 0);
     }
 
+    // The exit code of a stop: what it was when main() was about to return.  After that the teardown of a thread may call StopNow
+    // again and make a restart or an error look like an ordinary stop
+    int StopExitCode()
+    {
+        Data& d = D();
+        std::lock_guard<std::mutex> guard(d.Lock);
+        return d.ExitCode >= 0 ? d.ExitCode : int(World::GetExitCode());
+    }
+
     // exit() anywhere (a load error, a deferred step that gives up) and main()'s own return end here; Leave's _Exit does not
     void AtExit()
     {
         Data& d = D();
         std::string step;
+        int exitCode = StopExitCode();
         {
             std::lock_guard<std::mutex> guard(d.Lock);
             step = d.CurrentStep;
@@ -355,7 +370,7 @@ namespace
                     : Acore::StringFormat("the process exited in the start-up step '{}', after it had claimed the realm", step));
                 break;
             case State::Active:
-                SetState(World::GetExitCode() == ERROR_EXIT_CODE ? State::Failed : State::Stopped, Acore::StringFormat("the process ended, exit code {}", World::GetExitCode()));
+                SetState(exitCode == ERROR_EXIT_CODE ? State::Failed : State::Stopped, Acore::StringFormat("the process ended, exit code {}", exitCode));
                 break;
             default:
                 break;
@@ -439,6 +454,15 @@ namespace
         return true;
     }
 
+    // The owner row for a check, now.  No table (it was dropped under this process) is no answer: asking for the row itself would
+    // be an error the database layer ends the process for
+    QueryResult OwnerRowNow()
+    {
+        if (!LoginDatabase.Query("SHOW TABLES LIKE 'mw_release_owner'"))
+            return QueryResult(nullptr);
+        return LoginDatabase.Query("SELECT owner, epoch FROM mw_release_owner WHERE realm_id = {}", D().RealmId);
+    }
+
     void CreateOwnerTable()
     {
         // the same statement as the auth update that ships with this code (data/sql/updates/pending_db_auth); here for a database that
@@ -452,8 +476,9 @@ namespace
     // Makes this process the realm if `from` holds it now (empty: if nobody does).  Every process that becomes the realm comes through
     // here, one that finds its own name in the row included (from = its own id): the row is the name AND the epoch, each claim adds one
     // to the epoch, and the process that held the row before, whatever its name, finds an epoch that is not its own and leaves.
-    // One statement, which changes the row only if it still is what was read; whether it changed a row says whose claim it was
-    bool Claim(std::string const& from, std::string& why)
+    // One statement, which changes the row only if it still is what was read; whether it changed a row says whose claim it was.
+    // `fromEpoch`, when it is not negative: `from` must hold the realm at exactly that epoch (a takeover file that names it)
+    bool Claim(std::string const& from, std::string& why, int64 fromEpoch = -1)
     {
         Data& d = D();
         struct Claiming
@@ -464,7 +489,7 @@ namespace
 
         bool tableExists = false;
         std::string owner;
-        uint32 epoch = 0;
+        uint32 epoch = 0, wanted = 0;
         bool has = ReadOwner(owner, epoch, &tableExists);
         if (from.empty())
         {
@@ -475,8 +500,10 @@ namespace
             }
             if (!tableExists)
                 CreateOwnerTable();
-            LoginDatabase.DirectExecute("INSERT IGNORE INTO mw_release_owner (realm_id, owner, epoch, since) VALUES ({}, '{}', 1, UNIX_TIMESTAMP())", d.RealmId, d.OwnerId);
-            epoch = 0;
+            // A new row starts at the time, not at 1: a row that was deleted under a running owner and is made again must not get
+            // the epoch that owner still holds
+            wanted = uint32(std::max<int64>(Epoch(), 2));
+            LoginDatabase.DirectExecute("INSERT IGNORE INTO mw_release_owner (realm_id, owner, epoch, since) VALUES ({}, '{}', {}, UNIX_TIMESTAMP())", d.RealmId, d.OwnerId, wanted);
         }
         else
         {
@@ -485,15 +512,30 @@ namespace
                 why = Acore::StringFormat("the realm is owned by '{}', not by '{}'", has ? owner : std::string("nobody"), from);
                 return false;
             }
-            LoginDatabase.DirectExecute("UPDATE mw_release_owner SET owner = '{}', epoch = epoch + 1, since = UNIX_TIMESTAMP() WHERE realm_id = {} AND owner = '{}' AND epoch = {}",
-                d.OwnerId, d.RealmId, from, epoch);
+            if (fromEpoch >= 0 && int64(epoch) != fromEpoch)
+            {
+                why = Acore::StringFormat("the realm is owned by '{}' at epoch {}, not at epoch {}: that owner has become the realm again since the takeover was decided", owner, epoch, fromEpoch);
+                return false;
+            }
+            wanted = epoch + 1;
+            LoginDatabase.DirectExecute("UPDATE mw_release_owner SET owner = '{}', epoch = {}, since = UNIX_TIMESTAMP() WHERE realm_id = {} AND owner = '{}' AND epoch = {}",
+                d.OwnerId, wanted, d.RealmId, from, epoch);
         }
         if (MySQLConnection::MWLastAffectedRows() != 1)
         {
-            why = "the claim did not take: another process changed the realm's owner row at the same moment";
-            return false;
+            // A statement whose answer was lost with its connection is sent again, and the second time it matches nothing if the
+            // first one got through.  Then the row is exactly what this process asked for.  Without a second sending, "no row
+            // changed" is another process's claim, a moment earlier
+            std::string nowOwner;
+            uint32 nowEpoch = 0;
+            if (!(MySQLConnection::MWLastWasResent() && ReadOwner(nowOwner, nowEpoch) && nowOwner == d.OwnerId && nowEpoch == wanted))
+            {
+                why = "the claim did not take: another process changed the realm's owner row at the same moment";
+                return false;
+            }
         }
-        d.HeldEpoch.store(epoch + 1);
+        d.HeldEpoch.store(wanted);
+        d.LastOwnerCheck = Clock::now();
         return true;
     }
 
@@ -556,8 +598,9 @@ namespace
         return !std::filesystem::exists(d.TakeoverFile, error);
     }
 
-    // {"from":"<owner id>"}.  False while the file is not complete
-    bool ReadTakeover(std::string const& path, std::string& from)
+    // {"from":"<owner id>"} or {"from":"<owner id>","epoch":<number>}.  False while the file is not complete.  `epoch` stays -1
+    // when the file names none (or null)
+    bool ReadTakeover(std::string const& path, std::string& from, int64& epoch)
     {
         std::ifstream in(path, std::ios::binary);
         if (!in)
@@ -576,6 +619,25 @@ namespace
         if (close == std::string::npos || close > end)
             return false;
         from = text.substr(open + 1, close - open - 1);
+
+        epoch = -1;
+        std::size_t epochKey = text.find("\"epoch\"");
+        if (epochKey != std::string::npos && epochKey < end)
+        {
+            std::size_t at = text.find(':', epochKey + 7);
+            if (at == std::string::npos || at > end)
+                return false;
+            at = text.find_first_not_of(" \t\r\n", at + 1);
+            if (at == std::string::npos)
+                return false;
+            if (text.compare(at, 4, "null") != 0)
+            {
+                std::size_t stop = text.find_first_not_of("0123456789", at);
+                if (stop == at || stop == std::string::npos || stop - at > 10)
+                    return false;
+                epoch = std::strtoll(text.substr(at, stop - at).c_str(), nullptr, 10);
+            }
+        }
         return true;
     }
 }
@@ -738,6 +800,7 @@ void MWStandbyMgr::WaitForTakeover()
         d.LoadMs, d.Deferred.size(), d.SeenCharacters.load(), d.SeenAuth.load(), d.Unlisted.load(), d.RefusedWrites.load(), d.Maps.load());
 
     std::string from;
+    int64 fromEpoch = -1;
     Clock::time_point lastPing = Clock::now();
     Clock::time_point firstSeen;
     bool seen = false;
@@ -754,10 +817,10 @@ void MWStandbyMgr::WaitForTakeover()
                 seen = true;
                 firstSeen = Clock::now();
             }
-            if (ReadTakeover(d.TakeoverFile, from))
+            if (ReadTakeover(d.TakeoverFile, from, fromEpoch))
                 break;
             if (MsSince(firstSeen) > 5000)
-                Leave("the takeover file could not be read as {\"from\":\"<owner id>\"}", 1);
+                Leave("the takeover file could not be read as {\"from\":\"<owner id>\",\"epoch\":<number>}", 1);
         }
         else
             seen = false;
@@ -782,7 +845,7 @@ void MWStandbyMgr::WaitForTakeover()
     // a stop that arrived with the takeover file, or right behind it, wins: nothing has been written yet
     if (World::IsStopped())
         LeaveStopped("as its takeover began");
-    LOG_INFO("server.worldserver", "MWStandby: taking over from '{}'", from);
+    LOG_INFO("server.worldserver", "MWStandby: taking over from '{}'{}", from, fromEpoch >= 0 ? Acore::StringFormat(" at epoch {}", fromEpoch) : std::string());
     if (!ValidOwnerId(from))            // empty is allowed: "nobody owns the realm now" (a release from before the owner row)
         Leave("the takeover file names an owner that is not an owner id", 1);
 
@@ -795,7 +858,7 @@ void MWStandbyMgr::WaitForTakeover()
     // The claim is this process's first write anywhere, and the commit point of the swap (plan 6.4).  The guard stays in place until
     // it has taken (the claim's own statements pass by name, t_claiming): a claim that is refused leaves nothing written, by any thread
     std::string why;
-    if (!Claim(from, why))
+    if (!Claim(from, why, fromEpoch))
         Leave("takeover refused, nothing was written: " + why, 3);
     d.Guarding.store(false);
     MySQLConnection::SetMWStatementGuard(nullptr);              // the realm pays nothing for the guard per statement
@@ -817,6 +880,7 @@ void MWStandbyMgr::WaitForTakeover()
             std::lock_guard<std::mutex> guard(d.Lock);
             d.CurrentStep = name;                   // a step that gives up with exit() is named in the status file (AtExit)
         }
+        BeforeStep();
         Clock::time_point begin = Clock::now();
         step();
         uint32 ms = MsSince(begin);
@@ -848,10 +912,14 @@ bool MWStandbyMgr::SetRealmOnline(uint16 port)
     if (d.OwnerId.empty())
         return false;
 
+    // Between its claim and here a process has loaded or run its start-up steps for seconds: it asks once more before it tells the
+    // realm list where the realm is, and the statement itself is the owner's only
+    ConfirmOwner("before the realm was set online");
+
     // The process that is the realm says where it listens, in the statement that makes the realm show online.  It also clears the
     // offline flag the stopped process left: the stock start does that in an earlier statement of its own
-    LoginDatabase.DirectExecute("UPDATE realmlist SET flag = flag & ~{}, population = 0, port = {} WHERE id = '{}'",
-        uint32(REALM_FLAG_VERSION_MISMATCH) | uint32(REALM_FLAG_OFFLINE), port, realm.Id.Realm);
+    LoginDatabase.DirectExecute("UPDATE realmlist SET flag = flag & ~{}, population = 0, port = {} WHERE id = '{}'{}",
+        uint32(REALM_FLAG_VERSION_MISMATCH) | uint32(REALM_FLAG_OFFLINE), port, realm.Id.Realm, OwnerFence());
     realm.Flags = RealmFlags(realm.Flags & ~uint32(REALM_FLAG_OFFLINE));
     realm.Port = port;
     if (d.TookOver)
@@ -887,6 +955,7 @@ void MWStandbyMgr::OnWorldLoopStart()
         else
             d.LoadMs = MsSince(d.Started);
     }
+    ConfirmOwner("as it was about to serve");
     SetState(State::Active, d.TookOver ? "the realm, after a takeover" : "the realm");
     if (d.TookOver)
         LOG_INFO("server.worldserver", "MWStandby: takeover complete in {} ms (claim {} ms, deferred steps done at {} ms, realm online at {} ms)",
@@ -905,7 +974,13 @@ void MWStandbyMgr::Update(uint32 diff)
         return;
     d.OwnerCheckTimer = 0;
 
-    d.OwnerQueries.AddCallback(LoginDatabase.AsyncQuery(Acore::StringFormat("SELECT owner, epoch FROM mw_release_owner WHERE realm_id = {}", d.RealmId))
+    // The table first, then the row: a table that was dropped is no answer, and asking for a row of it would end the process
+    d.OwnerQueries.AddCallback(LoginDatabase.AsyncQuery("SHOW TABLES LIKE 'mw_release_owner'")
+        .WithChainingCallback([](QueryCallback& callback, QueryResult result)
+    {
+        if (result)
+            callback.SetNextQuery(LoginDatabase.AsyncQuery(Acore::StringFormat("SELECT owner, epoch FROM mw_release_owner WHERE realm_id = {}", D().RealmId)));
+    })
         .WithCallback([](QueryResult result)
     {
         // No answer (the database was away for a moment) is not a reason to stop a realm.  Another owner is: another process
@@ -932,9 +1007,40 @@ void MWStandbyMgr::OnWorldLoopEnd()
 
     // The world loop has ended and main() is about to save every player, clear the online flags and set the realm offline.  The
     // check in Update may be up to 5 s old: look once more before the first of those writes
+    ConfirmOwner("at shutdown");
+}
+
+void MWStandbyMgr::ConfirmOwner(char const* when)
+{
+    Data& d = D();
+    if (d.OwnerId.empty() || !d.HeldEpoch.load())
+        return;
+    d.LastOwnerCheck = Clock::now();
     std::string why;
-    if (!StillOwner(LoginDatabase.Query("SELECT owner, epoch FROM mw_release_owner WHERE realm_id = {}", d.RealmId), why))
-        Leave(why + ": found at shutdown, leaving without saving", 3);
+    if (!StillOwner(OwnerRowNow(), why))
+        Leave(Acore::StringFormat("{}: found {}, leaving at once without another write", why, when), 3);
+}
+
+void MWStandbyMgr::BeforeStep()
+{
+    Data& d = D();
+    if (!d.HeldEpoch.load(std::memory_order_relaxed))
+        return;
+    // While the process starts only (its claim is seconds old and it writes as it goes); afterwards World::Update asks
+    State state = d.Current.load(std::memory_order_relaxed);
+    if ((state != State::Loading && state != State::TakingOver) || MsSince(d.LastOwnerCheck) < 1000)
+        return;
+    ConfirmOwner("while it was starting");
+}
+
+std::string MWStandbyMgr::OwnerFence()
+{
+    Data& d = D();
+    if (d.OwnerId.empty() || !d.HeldEpoch.load())
+        return {};
+    if (!LoginDatabase.Query("SHOW TABLES LIKE 'mw_release_owner'"))        // no table: no fence, or the statement would be an error
+        return {};
+    return Acore::StringFormat(" AND EXISTS (SELECT 1 FROM mw_release_owner WHERE realm_id = {} AND owner = '{}' AND epoch = {})", d.RealmId, d.OwnerId, d.HeldEpoch.load());
 }
 
 bool MWStandbyMgr::FastStop() const
@@ -942,12 +1048,14 @@ bool MWStandbyMgr::FastStop() const
     return D().FastStop;
 }
 
-void MWStandbyMgr::StopMark(char const* name)
+void MWStandbyMgr::StopMark(char const* name, bool beforeReturn /*= false*/)
 {
     Data& d = D();
     if (d.Current.load(std::memory_order_relaxed) == State::Off)
         return;
     std::lock_guard<std::mutex> guard(d.Lock);
+    if (beforeReturn)
+        d.ExitCode = World::GetExitCode();
     if (!d.Stopping)
         return;
     uint32 now = MsSince(d.StopStart);
@@ -968,7 +1076,7 @@ void MWStandbyMgr::AfterLastWrite()
     }
     // Every write of a stop is done and acknowledged: the pools executed what was queued before they closed, and nothing can reach
     // a database any more.  What the stock exit does from here is free memory (the scripts, the stores, every static object)
-    int exitCode = World::GetExitCode();
+    int exitCode = StopExitCode();
     SetState(exitCode == ERROR_EXIT_CODE ? State::Failed : State::Stopped, Acore::StringFormat("the process ended after its last write (fast stop), exit code {}", exitCode));
     std::fflush(nullptr);
     std::_Exit(exitCode);

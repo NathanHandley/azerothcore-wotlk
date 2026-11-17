@@ -5000,7 +5000,9 @@ MW.Standby.StatusFile = ""
 #
 #    MW.Standby.TakeoverFile
 #        Description: The file whose appearance tells a standby process to take the realm over. It
-#                     holds {"from":"<owner id that holds the realm now>"}. Only a file that appears
+#                     holds {"from":"<owner id that holds the realm now>","epoch":<that owner's epoch
+#                     in the row>}; "epoch" may be left out, then the name alone is compared; "from"
+#                     empty means that the realm has no owner row. Only a file that appears
 #                     after the process has reported "standby" is obeyed: one that is there earlier
 #                     is deleted, and if the process cannot delete it, it ends with exit code 1.
 #                     The process deletes the file once it has read it, if it can.

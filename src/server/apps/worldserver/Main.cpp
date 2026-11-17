@@ -381,6 +381,7 @@ int main(int argc, char** argv)
 
     std::shared_ptr<void> sWorldSocketMgrHandle(nullptr, [](void*)
     {
+        sMWStandby->ConfirmOwner("at shutdown, before the players were saved");         // MergedWorlds devops: the saves below are queued and run as they arrive
         sMWStandby->StopMark("console thread, freeze detector");         // MergedWorlds devops: what a stop spends its time on
         sWorldSessionMgr->KickAll();         // save and kick all players
         sWorldSessionMgr->UpdateSessions(1); // real players unload required UpdateSessions call
@@ -451,9 +452,9 @@ int main(int argc, char** argv)
 
     // set server offline
     if (!sConfigMgr->GetOption<bool>("Network.UseSocketActivation", false))
-        LoginDatabase.DirectExecute("UPDATE realmlist SET flag = flag | {} WHERE id = '{}'", REALM_FLAG_OFFLINE, realm.Id.Realm);
+        LoginDatabase.DirectExecute("UPDATE realmlist SET flag = flag | {} WHERE id = '{}'{}", REALM_FLAG_OFFLINE, realm.Id.Realm, sMWStandby->OwnerFence());         // MergedWorlds devops: only as the realm's owner
 
-    sMWStandby->StopMark("uptime row, modules' OnShutdown, realm offline");         // MergedWorlds devops: what a stop spends its time on
+    sMWStandby->StopMark("uptime row, modules' OnShutdown, realm offline", true);         // MergedWorlds devops: what a stop spends its time on
 
     LOG_INFO("server.worldserver", "Halting process...");
 
@@ -544,7 +545,7 @@ void ClearOnlineAccounts()
 {
     // Reset online status for all accounts with characters on the current realm
     // pussywizard: tc query would set online=0 even if logged in on another realm >_>
-    LoginDatabase.DirectExecute("UPDATE account SET online = 0 WHERE online = {}", realm.Id.Realm);
+    LoginDatabase.DirectExecute("UPDATE account SET online = 0 WHERE online = {}{}", realm.Id.Realm, sMWStandby->OwnerFence());         // MergedWorlds devops: only as the realm's owner
 
     // Reset online status for all characters
     CharacterDatabase.DirectExecute("UPDATE characters SET online = 0 WHERE online <> 0");

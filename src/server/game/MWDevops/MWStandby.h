@@ -66,12 +66,22 @@ public:
     // worldserver Main, right after the world loop has ended: the same question once more, before the shutdown's first write
     void OnWorldLoopEnd();
 
+    // The same question at any other moment (the caller's thread; one small read): a process that holds the realm's epoch and no
+    // longer finds it in the owner row leaves at once, exit code 3, with nothing more written.  `when` goes into the reason
+    void ConfirmOwner(char const* when);
+    // MW_STANDBY_DEFER, before a start-up step that runs in place: ConfirmOwner, once a second at most, while the process starts
+    void BeforeStep();
+    // " AND EXISTS (<this process's owner row>)", for a statement on the auth database that only the realm's owner may make; empty
+    // for a process without an owner id
+    std::string OwnerFence();
+
     // MW.Standby.FastStop: when the process is told to stop it does everything a stop writes, in the stock order (players saved,
     // online flags, the uptime row, the modules' shutdown hooks, maps unloaded, every queued statement executed and the pools
     // closed), and ends there with _Exit instead of freeing its memory piece by piece.  Off: a stop is exactly the stock one
     bool FastStop() const;
     // worldserver Main, in the shutdown: the time since the world loop ended goes into the status file's "stop_steps"
-    void StopMark(char const* name);
+    // `beforeReturn`: the last one before main() returns; the exit code is taken then (a thread's teardown may change it later)
+    void StopMark(char const* name, bool beforeReturn = false);
     // worldserver Main, when the database pools have been closed: with FastStop, the end of the process
     void AfterLastWrite();
 
@@ -92,6 +102,7 @@ private:
             sMWStandby->Defer(name, [&]() { __VA_ARGS__; }); \
         else \
         { \
+            sMWStandby->BeforeStep(); \
             __VA_ARGS__; \
         } \
     } while (0)

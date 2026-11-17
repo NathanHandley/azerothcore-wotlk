@@ -40,10 +40,17 @@ void MySQLConnection::SetMWStatementGuard(MWStatementGuard guard)
 }
 
 static thread_local uint64 t_mwLastAffectedRows = 0;
+static thread_local bool t_mwLastResent = false;
+static thread_local bool t_mwResending = false;
 
 uint64 MySQLConnection::MWLastAffectedRows()
 {
     return t_mwLastAffectedRows;
+}
+
+bool MySQLConnection::MWLastWasResent()
+{
+    return t_mwLastResent;
 }
 
 static inline bool MWStatementAllowed(MySQLConnectionInfo const& connection, std::string_view sql)
@@ -196,10 +203,13 @@ bool MySQLConnection::PrepareStatements()
 
 bool MySQLConnection::Execute(std::string_view sql)
 {
+    // MergedWorlds devops: see MWLastAffectedRows and MWLastWasResent
+    t_mwLastAffectedRows = 0;
+    t_mwLastResent = t_mwResending;
+    t_mwResending = false;
+
     if (!m_Mysql)
         return false;
-
-    t_mwLastAffectedRows = 0;                               // MergedWorlds devops: see MWLastAffectedRows
 
     if (!MWStatementAllowed(m_connectionInfo, sql))         // MergedWorlds devops: standby guard
         return false;
@@ -215,7 +225,10 @@ bool MySQLConnection::Execute(std::string_view sql)
             LOG_ERROR("sql.sql", "[{}] {}", lErrno, mysql_error(m_Mysql));
 
             if (_HandleMySQLErrno(lErrno, mysql_error(m_Mysql)))  // If it returns true, an error was handled successfully (i.e. reconnection)
+            {
+                t_mwResending = true;      // MergedWorlds devops: see MWLastWasResent
                 return Execute(sql);       // Try again
+            }
 
             return false;
         }

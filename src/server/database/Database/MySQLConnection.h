@@ -95,6 +95,9 @@ public:
     // How many rows the last text statement that this thread sent through Execute changed (0 when it failed or was refused).  It is
     // what makes the realm's owner row a compare-and-set: "did my UPDATE ... WHERE epoch = <what I read> change the row"
     static uint64 MWLastAffectedRows();
+    // Was that statement sent a second time, after its connection was lost and made again?  Then its first sending may have got
+    // through with its answer lost, and "changed no row" does not mean it did nothing
+    static bool MWLastWasResent();
 
 protected:
     /// Tries to acquire lock. If lock is acquired by another thread
