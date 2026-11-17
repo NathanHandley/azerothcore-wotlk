@@ -185,7 +185,7 @@ void World::LoadConfigSettings(bool reload)
     }
 
     // Set realm id and enable db logging
-    sLog->SetRealmId(realm.Id.Realm);
+    MW_STANDBY_DEFER("database log appender", sLog->SetRealmId(realm.Id.Realm));         // MergedWorlds devops: a standby process writes no log rows either
 
     sScriptMgr->OnBeforeConfigLoad(reload);
 

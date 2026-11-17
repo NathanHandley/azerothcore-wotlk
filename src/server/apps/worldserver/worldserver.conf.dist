@@ -4968,7 +4968,8 @@ Cluster.IsCrossrealm=0
 #        Description: Start in standby: load everything that does not come from the characters or
 #                     auth database, then wait for the takeover file. A standby process is not the
 #                     realm: it opens no port for players, runs no periodic job and writes to no
-#                     database. Needs MW.Standby.TakeoverFile and Updates.EnableDatabases = 0.
+#                     database. Needs MW.Standby.OwnerId, MW.Standby.TakeoverFile and
+#                     Updates.EnableDatabases = 0, or the process does not start (exit code 1).
 #        Default:     0 - (Disabled)
 #                     1 - (Enabled)
 
@@ -4978,9 +4979,11 @@ MW.Standby.Enabled = 0
 #    MW.Standby.OwnerId
 #        Description: This process's name in the realm's owner row (table mw_release_owner of the
 #                     auth database), given by whoever starts it. A process whose realm is owned by
-#                     another name does not start (exit code 3), and a running one that loses the
-#                     row stops at once without saving. Letters, digits, '.', '_', ':' and '-', 64
-#                     at most. Needs Updates.EnableDatabases = 0.
+#                     another name does not start (exit code 3). A process that becomes the realm
+#                     raises the row's epoch, and a running one whose name or epoch is no longer in
+#                     the row stops at once without saving (exit code 3): so does an older process
+#                     that was given the same name. Letters, digits, '.', '_', ':' and '-', 64 at
+#                     most. Needs Updates.EnableDatabases = 0.
 #        Default:     "" - (No owner row is read or written)
 
 MW.Standby.OwnerId = ""
@@ -4988,8 +4991,8 @@ MW.Standby.OwnerId = ""
 #
 #    MW.Standby.StatusFile
 #        Description: A file in which the process reports its state as one JSON object (loading,
-#                     standby, taking-over, active, failed), rewritten at every change and every
-#                     5 seconds.
+#                     standby, taking-over, active, stopped, failed), rewritten at every change and
+#                     every 5 seconds.
 #        Default:     "" - (No status file)
 
 MW.Standby.StatusFile = ""
@@ -4997,9 +5000,9 @@ MW.Standby.StatusFile = ""
 #
 #    MW.Standby.TakeoverFile
 #        Description: The file whose appearance tells a standby process to take the realm over. It
-#                     holds {"from":"<owner id that holds the realm now>"}. A file that is already
-#                     there when the process starts is deleted, and the process deletes the file
-#                     once it has read it.
+#                     holds {"from":"<owner id that holds the realm now>"}. Only a file that appears
+#                     after the process has reported "standby" is obeyed: one that is there earlier
+#                     is deleted. The process deletes the file once it has read it.
 #        Default:     "" - (None; a standby process refuses to start without one)
 
 MW.Standby.TakeoverFile = ""

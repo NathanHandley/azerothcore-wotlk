@@ -424,6 +424,9 @@ int main(int argc, char** argv)
 
     WorldUpdateLoop();
 
+    // MergedWorlds devops: a process that is no longer the realm's owner leaves here, before any of the shutdown's writes below
+    sMWStandby->OnWorldLoopEnd();
+
     // Shutdown starts here
     threadPool.reset();
 

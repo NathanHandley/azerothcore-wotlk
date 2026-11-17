@@ -90,6 +90,9 @@ public:
     // functions above (Execute and _Query, text and prepared), so this is the one place.  With no guard set (the default) nothing changes
     typedef bool (*MWStatementGuard)(MySQLConnectionInfo const& connection, std::string_view sql);
     static void SetMWStatementGuard(MWStatementGuard guard);
+    // How many rows the last text statement that this thread sent through Execute changed (0 when it failed or was refused).  It is
+    // what makes the realm's owner row a compare-and-set: "did my UPDATE ... WHERE epoch = <what I read> change the row"
+    static uint64 MWLastAffectedRows();
 
 protected:
     /// Tries to acquire lock. If lock is acquired by another thread

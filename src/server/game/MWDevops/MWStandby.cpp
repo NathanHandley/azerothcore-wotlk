@@ -36,7 +36,7 @@ namespace
 {
     using Clock = std::chrono::steady_clock;
 
-    enum class State : uint8 { Off, Loading, Standby, TakingOver, Active, Failed };
+    enum class State : uint8 { Off, Loading, Standby, TakingOver, Active, Failed, Stopped };
 
     char const* StateName(State state)
     {
@@ -47,6 +47,7 @@ namespace
             case State::TakingOver: return "taking-over";
             case State::Active:     return "active";
             case State::Failed:     return "failed";
+            case State::Stopped:    return "stopped";
             default:                return "off";
         }
     }
@@ -69,7 +70,7 @@ namespace
         { Db::Auth,       "select id, name, address, localaddress, localsubnetmask, port, icon, flag, timezone, allowedsecuritylevel, population, gamebuild from realmlist where id =",
                           "its own realm's row: the name and addresses, which only an operator changes" },
         { Db::Auth,       "show tables like 'mw_release_owner'", "whether the owner table exists" },
-        { Db::Auth,       "select owner from mw_release_owner where realm_id =", "who owns the realm: what decides that this process is in standby at all" },
+        { Db::Auth,       "select owner, epoch from mw_release_owner where realm_id =", "who owns the realm: what decides that this process is in standby at all" },
         { Db::Characters, "select version from character_inventory_slot_layout where id = 0",
                           "the schema's layout marker, which only a database update changes; updates are applied before a standby process starts" },
         { Db::Characters, "desc ",
@@ -88,14 +89,18 @@ namespace
         Clock::time_point Started;
 
         std::atomic<bool> Deferring{ false };
+        std::atomic<bool> Guarding{ false };          // the guard looks at statements: from Initialize until this process has claimed the realm
+        std::atomic<uint32> HeldEpoch{ 0 };           // the owner row's epoch as this process wrote it when it became the realm
         std::atomic<State> Current{ State::Off };
         std::atomic<int> GuardMode{ 0 };              // 0 off, 1 refuse writes, 2 record only (a development aid: it lets writes through)
 
         std::atomic<uint32> SeenCharacters{ 0 }, SeenAuth{ 0 }, WorldWrites{ 0 }, RefusedWrites{ 0 }, Unlisted{ 0 }, Maps{ 0 };
 
+        std::mutex FileLock;                          // the status file
         std::mutex Lock;                              // everything below
         std::vector<std::string> Samples;
         std::string Detail;
+        std::string CurrentStep;                      // the deferred step that is running
         std::vector<std::pair<std::string, std::function<void()>>> Deferred;
         std::vector<std::pair<std::string, uint32>> StepMs;
         int64 Since = 0;
@@ -185,20 +190,58 @@ namespace
         return Kind::Write;         // whatever is not known to read is taken to write
     }
 
+    // A JSON string in plain ASCII.  Whatever is not valid UTF-8 (a statement cut in the middle of a character, a name in another
+    // encoding) becomes U+FFFD, so the file parses whatever a caught statement held
     std::string JsonString(std::string const& text)
     {
         std::string out = "\"";
-        for (unsigned char c : text)
+        std::size_t const size = text.size();
+        for (std::size_t i = 0; i < size;)
         {
+            unsigned char c = static_cast<unsigned char>(text[i]);
             if (c == '"' || c == '\\')
             {
                 out.push_back('\\');
                 out.push_back(char(c));
+                ++i;
+                continue;
             }
-            else if (c < 0x20)
-                out += Acore::StringFormat("\\u{:04x}", uint32(c));
-            else
+            if (c >= 0x20 && c < 0x7F)
+            {
                 out.push_back(char(c));
+                ++i;
+                continue;
+            }
+
+            uint32 codePoint = c;
+            std::size_t length = 1;
+            if (c >= 0x80)
+            {
+                std::size_t more = (c >= 0xC2 && c <= 0xDF) ? 1 : (c >= 0xE0 && c <= 0xEF) ? 2 : (c >= 0xF0 && c <= 0xF4) ? 3 : 0;
+                bool valid = more && i + more < size;
+                uint32 value = more ? uint32(c) & (0x3Fu >> more) : 0;
+                for (std::size_t k = 1; valid && k <= more; ++k)
+                {
+                    unsigned char next = static_cast<unsigned char>(text[i + k]);
+                    valid = (next & 0xC0) == 0x80;
+                    value = (value << 6) | (next & 0x3F);
+                }
+                if (valid && more == 2 && (value < 0x800 || (value >= 0xD800 && value <= 0xDFFF)))
+                    valid = false;
+                if (valid && more == 3 && (value < 0x10000 || value > 0x10FFFF))
+                    valid = false;
+                codePoint = valid ? value : 0xFFFD;
+                length = valid ? more + 1 : 1;
+            }
+
+            if (codePoint >= 0x10000)
+            {
+                codePoint -= 0x10000;
+                out += Acore::StringFormat("\\u{:04x}\\u{:04x}", 0xD800 + (codePoint >> 10), 0xDC00 + (codePoint & 0x3FF));
+            }
+            else
+                out += Acore::StringFormat("\\u{:04x}", codePoint);
+            i += length;
         }
         out.push_back('"');
         return out;
@@ -215,8 +258,8 @@ namespace
             std::lock_guard<std::mutex> guard(d.Lock);
             json = Acore::StringFormat("{{\"schema\":1,\"pid\":{},\"owner\":{},\"state\":\"{}\",\"since\":{},\"detail\":{},\"load_ms\":{},\"takeover_ms\":{},\"port\":{},",
                 GetPID(), JsonString(d.OwnerId), StateName(d.Current.load()), d.Since, JsonString(d.Detail), d.LoadMs, d.TakeoverMs, d.Port);
-            json += Acore::StringFormat("\"claim_ms\":{},\"deferred_ms\":{},\"online_ms\":{},\"standby\":{},\"took_over\":{},",
-                d.ClaimMs, d.DeferredMs, d.OnlineMs, d.Standby ? "true" : "false", d.TookOver ? "true" : "false");
+            json += Acore::StringFormat("\"claim_ms\":{},\"deferred_ms\":{},\"online_ms\":{},\"standby\":{},\"took_over\":{},\"epoch\":{},",
+                d.ClaimMs, d.DeferredMs, d.OnlineMs, d.Standby ? "true" : "false", d.TookOver ? "true" : "false", d.HeldEpoch.load());
             json += Acore::StringFormat("\"guard\":{{\"mode\":{},\"refused_writes\":{},\"characters\":{},\"auth\":{},\"world_writes\":{},\"unlisted\":{},\"maps\":{},\"samples\":[",
                 d.GuardMode.load(), d.RefusedWrites.load(), d.SeenCharacters.load(), d.SeenAuth.load(), d.WorldWrites.load(), d.Unlisted.load(), d.Maps.load());
             for (std::size_t i = 0; i < d.Samples.size(); ++i)
@@ -229,14 +272,16 @@ namespace
 
         // written whole to another name and renamed, so a reader never sees half of it.  A failure is not worth stopping for: the
         // next write, 5 s later at most, tries again
-        static std::mutex fileLock;
-        std::lock_guard<std::mutex> guard(fileLock);
+        std::lock_guard<std::mutex> guard(d.FileLock);
         std::error_code error;
         std::string temporary = d.StatusFile + ".tmp";
         {
             std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
             if (!out)
                 return;
+            // its owner and group only, before anything is in it: the samples are statement text with its values
+            std::filesystem::permissions(temporary, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write | std::filesystem::perms::group_read,
+                std::filesystem::perm_options::replace, error);
             out << json;
         }
         std::filesystem::rename(temporary, d.StatusFile, error);
@@ -254,26 +299,63 @@ namespace
         WriteStatus();
     }
 
+    // Exit code 0 is a stop that was asked for (state "stopped"); anything else is a failure (state "failed")
     [[noreturn]] void Leave(std::string const& why, int exitCode)
     {
         if (exitCode)
             LOG_FATAL("server.worldserver", "MWStandby: {} (exit code {})", why, exitCode);
         else
             LOG_INFO("server.worldserver", "MWStandby: {}", why);
-        SetState(State::Failed, why);
+        SetState(exitCode ? State::Failed : State::Stopped, why);
         // No destructor and no shutdown step of main() runs: whatever this process still held in memory or in a queue is not written
         std::_Exit(exitCode);
     }
+
+    // A standby process that was asked to stop, or that an error stopped (World::StopNow), before it became the realm
+    [[noreturn]] void LeaveStopped(char const* when)
+    {
+        int exitCode = World::GetExitCode();
+        if (exitCode)
+            Leave(Acore::StringFormat("stopped by an error {}: it was never the realm and wrote nothing", when), exitCode);
+        Leave(Acore::StringFormat("stopped {}: it was never the realm and wrote nothing", when), 0);
+    }
+
+    // exit() anywhere (a load error, a deferred step that gives up) and main()'s own return end here; Leave's _Exit does not
+    void AtExit()
+    {
+        Data& d = D();
+        std::string step;
+        {
+            std::lock_guard<std::mutex> guard(d.Lock);
+            step = d.CurrentStep;
+        }
+        switch (d.Current.load())
+        {
+            case State::Loading:
+            case State::Standby:
+                SetState(State::Failed, "the process exited while loading");
+                break;
+            case State::TakingOver:
+                SetState(State::Failed, step.empty() ? std::string("the process exited while it finished its start, after it had claimed the realm")
+                    : Acore::StringFormat("the process exited in the start-up step '{}', after it had claimed the realm", step));
+                break;
+            case State::Active:
+                SetState(World::GetExitCode() == ERROR_EXIT_CODE ? State::Failed : State::Stopped, Acore::StringFormat("the process ended, exit code {}", World::GetExitCode()));
+                break;
+            default:
+                break;
+        }
+    }
+
+    // The statements of the claim itself, on the thread that claims, pass a guard that is still in place
+    thread_local bool t_claiming = false;
 
     // Called by MySQLConnection for every statement of every pool, on the thread that sends it
     bool Guard(MySQLConnectionInfo const& connection, std::string_view sql)
     {
         Data& d = D();
         int mode = d.GuardMode.load(std::memory_order_relaxed);
-        if (!mode)
-            return true;
-        State state = d.Current.load(std::memory_order_relaxed);
-        if (state != State::Loading && state != State::Standby)
+        if (!mode || !d.Guarding.load(std::memory_order_relaxed) || t_claiming)
             return true;
 
         std::string text = Normalized(sql);
@@ -318,7 +400,7 @@ namespace
         if (!logging)
         {
             logging = true;
-            LOG_WARN("server.loading", "MWStandby guard [{}] {}{}: {}", where, what, counted ? "" : " (world)", text);
+            LOG_WARN("sql.mwstandby", "MWStandby guard [{}] {}{}: {}", where, what, counted ? "" : " (world)", text);
             logging = false;
         }
 
@@ -326,7 +408,7 @@ namespace
     }
 
     // The owner row.  False: no table, or no row for this realm
-    bool ReadOwner(std::string& owner, bool* tableExists = nullptr)
+    bool ReadOwner(std::string& owner, uint32& epoch, bool* tableExists = nullptr)
     {
         Data& d = D();
         bool exists = bool(LoginDatabase.Query("SHOW TABLES LIKE 'mw_release_owner'"));
@@ -334,10 +416,11 @@ namespace
             *tableExists = exists;
         if (!exists)
             return false;
-        QueryResult result = LoginDatabase.Query("SELECT owner FROM mw_release_owner WHERE realm_id = {}", d.RealmId);
+        QueryResult result = LoginDatabase.Query("SELECT owner, epoch FROM mw_release_owner WHERE realm_id = {}", d.RealmId);
         if (!result)
             return false;
         owner = (*result)[0].Get<std::string>();
+        epoch = (*result)[1].Get<uint32>();
         return true;
     }
 
@@ -351,41 +434,68 @@ namespace
             "COMMENT='MergedWorlds devops: which world server process is the realm'");
     }
 
-    // Makes this process the owner if `from` holds the realm now (empty: if nobody does).  The statement changes nothing when it does not
+    // Makes this process the realm if `from` holds it now (empty: if nobody does).  Every process that becomes the realm comes through
+    // here, one that finds its own name in the row included (from = its own id): the row is the name AND the epoch, each claim adds one
+    // to the epoch, and the process that held the row before, whatever its name, finds an epoch that is not its own and leaves.
+    // One statement, which changes the row only if it still is what was read; whether it changed a row says whose claim it was
     bool Claim(std::string const& from, std::string& why)
     {
         Data& d = D();
+        struct Claiming
+        {
+            Claiming() { t_claiming = true; }
+            ~Claiming() { t_claiming = false; }
+        } claiming;
+
         bool tableExists = false;
         std::string owner;
-        bool has = ReadOwner(owner, &tableExists);
+        uint32 epoch = 0;
+        bool has = ReadOwner(owner, epoch, &tableExists);
         if (from.empty())
         {
             if (has)
             {
-                why = Acore::StringFormat("the realm is owned by '{}', and the takeover names no owner to take it from", owner);
+                why = Acore::StringFormat("the realm is owned by '{}', and nobody was to own it", owner);
                 return false;
             }
             if (!tableExists)
                 CreateOwnerTable();
             LoginDatabase.DirectExecute("INSERT IGNORE INTO mw_release_owner (realm_id, owner, epoch, since) VALUES ({}, '{}', 1, UNIX_TIMESTAMP())", d.RealmId, d.OwnerId);
+            epoch = 0;
         }
         else
         {
             if (!has || owner != from)
             {
-                why = Acore::StringFormat("the realm is owned by '{}', not by '{}' as the takeover says", has ? owner : std::string("nobody"), from);
+                why = Acore::StringFormat("the realm is owned by '{}', not by '{}'", has ? owner : std::string("nobody"), from);
                 return false;
             }
-            LoginDatabase.DirectExecute("UPDATE mw_release_owner SET owner = '{}', epoch = epoch + 1, since = UNIX_TIMESTAMP() WHERE realm_id = {} AND owner = '{}'",
-                d.OwnerId, d.RealmId, from);
+            LoginDatabase.DirectExecute("UPDATE mw_release_owner SET owner = '{}', epoch = epoch + 1, since = UNIX_TIMESTAMP() WHERE realm_id = {} AND owner = '{}' AND epoch = {}",
+                d.OwnerId, d.RealmId, from, epoch);
         }
-        // read back: of two processes that tried at once, one changed the row and the other did not
-        if (!ReadOwner(owner) || owner != d.OwnerId)
+        if (MySQLConnection::MWLastAffectedRows() != 1)
         {
-            why = Acore::StringFormat("the claim did not take: the realm is owned by '{}'", owner);
+            why = "the claim did not take: another process changed the realm's owner row at the same moment";
             return false;
         }
+        d.HeldEpoch.store(epoch + 1);
         return true;
+    }
+
+    // Does the owner row still say this process is the realm?  True when it cannot be told (no answer, no row)
+    bool StillOwner(QueryResult const& result, std::string& why)
+    {
+        if (!result)
+            return true;
+        Data& d = D();
+        std::string owner = (*result)[0].Get<std::string>();
+        uint32 epoch = (*result)[1].Get<uint32>();
+        if (owner == d.OwnerId && epoch == d.HeldEpoch.load())
+            return true;
+        why = owner == d.OwnerId
+            ? Acore::StringFormat("the realm is now owned by another process named '{}' (epoch {}, this process holds {})", owner, epoch, d.HeldEpoch.load())
+            : Acore::StringFormat("the realm is now owned by '{}'", owner);
+        return false;
     }
 
     // The first thing a process does as the realm is start the game events, and that makes a map for every map an event has a spawn
@@ -418,6 +528,17 @@ namespace
             if (sEQZoneMapMgr->GetZoneMap(mapId))
                 ++read;
         LOG_INFO("server.worldserver", "MWStandby: read ahead {} zone maps of the {} maps that game events and transports use, in {} ms", read, maps.size(), MsSince(begin));
+    }
+
+    // Takes away a takeover file that is there before this process may be told anything.  The file may lie where this process
+    // cannot delete it (the agent keeps it in a folder only root writes): then it is still there, and false is returned.
+    // `removed`: there was one, and it is gone
+    bool ClearTakeoverFile(bool& removed)
+    {
+        Data& d = D();
+        std::error_code error;
+        removed = std::filesystem::remove(d.TakeoverFile, error);
+        return !std::filesystem::exists(d.TakeoverFile, error);
     }
 
     // {"from":"<owner id>"}.  False while the file is not complete
@@ -461,28 +582,32 @@ bool MWStandbyMgr::Initialize()
         return true;                                    // nothing asked for: nothing here is reached again
 
     d.Started = Clock::now();
-    if (!ValidOwnerId(d.OwnerId))
+    std::atexit(&AtExit);
+
+    // a configuration this process refuses: it ends with exit code 1 and, where it can, state "failed"
+    auto refuse = [](char const* why)
     {
-        LOG_FATAL("server.worldserver", "MWStandby: MW.Standby.OwnerId may hold letters, digits, '.', '_', ':' and '-' only, 64 at most");
+        LOG_FATAL("server.worldserver", "MWStandby: {}", why);
+        SetState(State::Failed, why);
         return false;
-    }
+    };
+
+    if (!ValidOwnerId(d.OwnerId))
+        return refuse("MW.Standby.OwnerId may hold letters, digits, '.', '_', ':' and '-' only, 64 at most");
 
     // The updater runs when the databases open: before the owner row can be read, through the mysql client, which the guard cannot
     // see, and it changes the schema under whichever process is the realm.  Whoever starts a process in standby or with an owner id
     // applies the release's updates first (plan 15.2)
     if ((d.Standby || !d.OwnerId.empty()) && sConfigMgr->GetOption<uint32>("Updates.EnableDatabases", 7) != 0)
-    {
-        LOG_FATAL("server.worldserver", "MWStandby: a process in standby or with an owner id never runs the database updater. Set Updates.EnableDatabases = 0 for it");
-        return false;
-    }
+        return refuse("a process in standby or with an owner id never runs the database updater. Set Updates.EnableDatabases = 0 for it");
 
     if (d.Standby)
     {
+        // Without a name there is no claim and no later check: the file alone would make the process a second realm
+        if (d.OwnerId.empty())
+            return refuse("MW.Standby.Enabled needs MW.Standby.OwnerId: a standby process takes the realm over by claiming its owner row");
         if (d.TakeoverFile.empty())
-        {
-            LOG_FATAL("server.worldserver", "MWStandby: MW.Standby.Enabled needs MW.Standby.TakeoverFile, or the process could never take over");
-            return false;
-        }
+            return refuse("MW.Standby.Enabled needs MW.Standby.TakeoverFile, or the process could never take over");
         d.DbAuth = DatabaseOf("LoginDatabaseInfo", "acore_auth");
         d.DbCharacters = DatabaseOf("CharacterDatabaseInfo", "acore_characters");
         d.DbWorld = DatabaseOf("WorldDatabaseInfo", "acore_world");
@@ -490,12 +615,16 @@ bool MWStandbyMgr::Initialize()
         if (d.GuardMode.load() != 1)
             LOG_WARN("server.worldserver", "MWStandby: MW.Standby.Guard is {}: this standby process is NOT kept from writing to the databases", d.GuardMode.load());
 
-        // a takeover file from an earlier operation would take this process over the moment it is ready
-        std::error_code error;
-        if (std::filesystem::remove(d.TakeoverFile, error))
+        // a takeover file from an earlier operation would take this process over the moment it is ready.  One that cannot be
+        // taken away is never obeyed later: the process does not start
+        bool removed = false;
+        if (!ClearTakeoverFile(removed))
+            return refuse("a takeover file is there before this process has started and cannot be removed: remove it (MW.Standby.TakeoverFile), then start again");
+        if (removed)
             LOG_WARN("server.worldserver", "MWStandby: removed a takeover file that was there before this process started ({})", d.TakeoverFile);
 
         d.Deferring.store(true);
+        d.Guarding.store(true);
         MySQLConnection::SetMWStatementGuard(&Guard);
         LOG_INFO("server.worldserver", "MWStandby: starting in standby as '{}'. Takeover file {}", d.OwnerId, d.TakeoverFile);
     }
@@ -522,43 +651,38 @@ void MWStandbyMgr::OnDatabasesOpen(uint32 realmId)
         return;
     d.RealmId = realmId;
     if (d.OwnerId.empty())
-    {
-        if (d.Standby)
-            LOG_WARN("server.worldserver", "MWStandby: no MW.Standby.OwnerId: this standby process will take over without claiming the realm");
-        return;
-    }
+        return;                     // a status file only
 
-    bool tableExists = false;
     std::string owner;
-    bool has = ReadOwner(owner, &tableExists);
+    uint32 epoch = 0;
+    bool has = ReadOwner(owner, epoch);
 
     if (d.Standby)
     {
-        if (has && owner == d.OwnerId)
+        if (!has || owner != d.OwnerId)
         {
-            // It was the realm and stopped or crashed: nobody else is, so it starts as an ordinary server
-            LOG_INFO("server.worldserver", "MWStandby: '{}' already owns realm {}: starting as an ordinary server, not in standby", d.OwnerId, realmId);
-            ASSERT(d.Deferred.empty());
-            MySQLConnection::SetMWStatementGuard(nullptr);
-            d.GuardMode.store(0);
-            d.Deferring.store(false);
-            d.Standby = false;
-            SetState(State::Loading, "loading (already the owner: not in standby)");
-        }
-        else
             LOG_INFO("server.worldserver", "MWStandby: realm {} is owned by '{}'", realmId, has ? owner : std::string("nobody"));
-        return;
+            return;
+        }
+        // It was the realm and stopped or crashed: it starts as an ordinary server
+        LOG_INFO("server.worldserver", "MWStandby: '{}' already owns realm {}: starting as an ordinary server, not in standby", d.OwnerId, realmId);
+        ASSERT(d.Deferred.empty());
+        d.Guarding.store(false);
+        MySQLConnection::SetMWStatementGuard(nullptr);
+        d.GuardMode.store(0);
+        d.Deferring.store(false);
+        d.Standby = false;
+        SetState(State::Loading, "loading (already the owner: not in standby)");
     }
-
-    if (has && owner != d.OwnerId)
+    else if (has && owner != d.OwnerId)
         Leave(Acore::StringFormat("realm {} is owned by '{}', not by this process ('{}'): it must not run", realmId, owner, d.OwnerId), 3);
-    if (!has)
-    {
-        std::string why;
-        if (!Claim("", why))
-            Leave(Acore::StringFormat("could not become the owner of realm {}: {}", realmId, why), 3);
-        LOG_INFO("server.worldserver", "MWStandby: '{}' is now the owner of realm {}", d.OwnerId, realmId);
-    }
+
+    // The row is absent or names this process.  It claims either way: if a process with the same name still runs, the new epoch
+    // tells it so
+    std::string why;
+    if (!Claim(has ? d.OwnerId : std::string(), why))
+        Leave(Acore::StringFormat("could not become the owner of realm {}: {}", realmId, why), 3);
+    LOG_INFO("server.worldserver", "MWStandby: '{}' is the owner of realm {}, epoch {}", d.OwnerId, realmId, d.HeldEpoch.load());
 }
 
 bool MWStandbyMgr::Deferring() const
@@ -584,6 +708,15 @@ void MWStandbyMgr::WaitForTakeover()
         std::lock_guard<std::mutex> guard(d.Lock);
         d.LoadMs = MsSince(d.Started);
     }
+    {
+        // Only a takeover file that appears after this process has said "standby" is obeyed: one that came while it loaded is from
+        // somebody who did not wait for it, or from an earlier operation
+        bool removed = false;
+        if (!ClearTakeoverFile(removed))
+            Leave("a takeover file appeared while this process was loading and cannot be removed: it is not obeyed", 1);
+        if (removed)
+            LOG_WARN("server.worldserver", "MWStandby: removed a takeover file that appeared while this process was loading ({})", d.TakeoverFile);
+    }
     SetState(State::Standby, Acore::StringFormat("ready: {} start-up steps wait for takeover", d.Deferred.size()));
     LOG_INFO("server.worldserver", "MWStandby: in standby after {} ms. {} steps deferred. Guard: {} characters and {} auth statements seen, {} unlisted, {} writes refused, {} maps created",
         d.LoadMs, d.Deferred.size(), d.SeenCharacters.load(), d.SeenAuth.load(), d.Unlisted.load(), d.RefusedWrites.load(), d.Maps.load());
@@ -595,7 +728,7 @@ void MWStandbyMgr::WaitForTakeover()
     for (;;)
     {
         if (World::IsStopped())
-            Leave("stopped while in standby: it was never the realm and wrote nothing", 0);
+            LeaveStopped("while in standby");
 
         std::error_code error;
         if (std::filesystem::exists(d.TakeoverFile, error))
@@ -630,24 +763,26 @@ void MWStandbyMgr::WaitForTakeover()
     }
     std::error_code error;
     std::filesystem::remove(d.TakeoverFile, error);
+    // a stop that arrived with the takeover file, or right behind it, wins: nothing has been written yet
+    if (World::IsStopped())
+        LeaveStopped("as its takeover began");
     LOG_INFO("server.worldserver", "MWStandby: taking over from '{}'", from);
-    if (!ValidOwnerId(from))
+    if (from.empty() || !ValidOwnerId(from))
         Leave("the takeover file names an owner that is not an owner id", 1);
 
-    SetState(State::TakingOver, "claiming the realm");          // the guard lets everything through from here...
-    MySQLConnection::SetMWStatementGuard(nullptr);              // ...and is taken out: the realm pays nothing for it per statement
+    SetState(State::TakingOver, "claiming the realm");
 
     // World::Update keeps the game clock, and it has not run: without this the steps below (reset times, old mails, which game
     // events are on) would work with the time this process finished loading, which may be hours ago
     GameTime::UpdateGameTimers();
 
-    if (!d.OwnerId.empty())
-    {
-        // The claim is this process's first write anywhere, and the commit point of the swap (plan 6.4)
-        std::string why;
-        if (!Claim(from, why))
-            Leave("takeover refused, nothing was written: " + why, 3);
-    }
+    // The claim is this process's first write anywhere, and the commit point of the swap (plan 6.4).  The guard stays in place until
+    // it has taken (the claim's own statements pass by name, t_claiming): a claim that is refused leaves nothing written, by any thread
+    std::string why;
+    if (!Claim(from, why))
+        Leave("takeover refused, nothing was written: " + why, 3);
+    d.Guarding.store(false);
+    MySQLConnection::SetMWStatementGuard(nullptr);              // the realm pays nothing for the guard per statement
     {
         std::lock_guard<std::mutex> guard(d.Lock);
         d.ClaimMs = MsSince(d.TakeoverStart);
@@ -662,12 +797,17 @@ void MWStandbyMgr::WaitForTakeover()
     }
     for (auto& [name, step] : steps)
     {
+        {
+            std::lock_guard<std::mutex> guard(d.Lock);
+            d.CurrentStep = name;                   // a step that gives up with exit() is named in the status file (AtExit)
+        }
         Clock::time_point begin = Clock::now();
         step();
         uint32 ms = MsSince(begin);
         LOG_INFO("server.worldserver", "MWStandby: deferred step '{}' took {} ms", name, ms);
         std::lock_guard<std::mutex> guard(d.Lock);
         d.StepMs.emplace_back(name, ms);
+        d.CurrentStep.clear();
     }
     {
         std::lock_guard<std::mutex> guard(d.Lock);
@@ -749,18 +889,29 @@ void MWStandbyMgr::Update(uint32 diff)
         return;
     d.OwnerCheckTimer = 0;
 
-    d.OwnerQueries.AddCallback(LoginDatabase.AsyncQuery(Acore::StringFormat("SELECT owner FROM mw_release_owner WHERE realm_id = {}", d.RealmId))
+    d.OwnerQueries.AddCallback(LoginDatabase.AsyncQuery(Acore::StringFormat("SELECT owner, epoch FROM mw_release_owner WHERE realm_id = {}", d.RealmId))
         .WithCallback([](QueryResult result)
     {
-        // No answer (the database was away for a moment) is not a reason to stop a realm.  Another owner's name is: another process
+        // No answer (the database was away for a moment) is not a reason to stop a realm.  Another owner is: another process
         // has taken the realm and run its start-up clean-ups against the database, so what this one holds in memory is no longer
         // the truth and must not be saved over it (plan 6.4, "after the commit point A never resumes")
-        if (!result)
-            return;
-        std::string owner = (*result)[0].Get<std::string>();
-        if (owner != D().OwnerId)
-            Leave(Acore::StringFormat("the realm is now owned by '{}': stopping at once, without saving", owner), 3);
+        std::string why;
+        if (!StillOwner(result, why))
+            Leave(why + ": stopping at once, without saving", 3);
     }));
+}
+
+void MWStandbyMgr::OnWorldLoopEnd()
+{
+    Data& d = D();
+    if (d.OwnerId.empty() || d.Current.load() != State::Active)
+        return;
+
+    // The world loop has ended and main() is about to save every player, clear the online flags and set the realm offline.  The
+    // check in Update may be up to 5 s old: look once more before the first of those writes
+    std::string why;
+    if (!StillOwner(LoginDatabase.Query("SELECT owner, epoch FROM mw_release_owner WHERE realm_id = {}", d.RealmId), why))
+        Leave(why + ": found at shutdown, leaving without saving", 3);
 }
 
 void MWStandbyMgr::NoteMapCreated(uint32 mapId)

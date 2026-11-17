@@ -3,8 +3,10 @@
  *
  * A world server started with MW.Standby.Enabled = 1 loads everything that does not come from the characters or auth database and then
  * waits.  It is not the realm: it opens no port for players, runs none of World::Update, and writes to no database.  When the file named
- * by MW.Standby.TakeoverFile appears it claims the realm (one row in the auth database, a compare-and-set), runs the start-up steps it
- * put off, in their original order, and goes on into the ordinary start: the port, the realm list, the world loop.  The old release's
+ * by MW.Standby.TakeoverFile appears it claims the realm (one row in the auth database, a compare-and-set on the owner's name and an
+ * epoch that every claim raises), runs the start-up steps it put off, in their original order, and goes on into the ordinary start:
+ * the port, the realm list, the world loop.  A process that is the realm reads the row every 5 s and once more when its world loop
+ * ends; if the row no longer holds its name and its epoch, it leaves at once and saves nothing.  The old release's
  * process has been stopped by then; what a deployment saves is the long static load, which was done while the old process still served.
  *
  * What may not run before takeover is not kept as a list here.  A guard sits where every pool of the core and of the modules sends its
@@ -60,6 +62,9 @@ public:
 
     // World::Update: an active process that no longer owns the realm stops at once, without saving
     void Update(uint32 diff);
+
+    // worldserver Main, right after the world loop has ended: the same question once more, before the shutdown's first write
+    void OnWorldLoopEnd();
 
     // MapMgr: a standby process creates no map (respawn times and corpses load with one)
     void NoteMapCreated(uint32 mapId);
