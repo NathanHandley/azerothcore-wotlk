@@ -767,7 +767,7 @@ void MWStandbyMgr::WaitForTakeover()
     if (World::IsStopped())
         LeaveStopped("as its takeover began");
     LOG_INFO("server.worldserver", "MWStandby: taking over from '{}'", from);
-    if (from.empty() || !ValidOwnerId(from))
+    if (!ValidOwnerId(from))            // empty is allowed: "nobody owns the realm now" (a release from before the owner row)
         Leave("the takeover file names an owner that is not an owner id", 1);
 
     SetState(State::TakingOver, "claiming the realm");

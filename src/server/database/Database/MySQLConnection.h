@@ -87,7 +87,9 @@ public:
 
     // MergedWorlds devops: a standby world server (game/MWDevops/MWStandby.cpp) is shown every statement before it is sent, on whatever
     // thread sends it, and answers false for the ones that must not be sent.  Every pool of the core and of the modules ends in the four
-    // functions above (Execute and _Query, text and prepared), so this is the one place.  With no guard set (the default) nothing changes
+    // functions above (Execute and _Query, text and prepared), so this is the one place.  With no guard set (the default) no statement
+    // is treated differently; what every process pays is one atomic load per statement, and per text Execute the read of the
+    // client library's affected-row count into a thread-local (MWLastAffectedRows)
     typedef bool (*MWStatementGuard)(MySQLConnectionInfo const& connection, std::string_view sql);
     static void SetMWStatementGuard(MWStatementGuard guard);
     // How many rows the last text statement that this thread sent through Execute changed (0 when it failed or was refused).  It is
