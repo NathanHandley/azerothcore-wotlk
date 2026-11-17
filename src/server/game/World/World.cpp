@@ -84,6 +84,7 @@
 #include "TaskScheduler.h"
 #include "TC9Sidecar.h"
 #include "MWHandoff.h"      // MergedWorlds devops
+#include "MWStandby.h"      // MergedWorlds devops
 #include "TicketMgr.h"
 #include "Transport.h"
 #include "TransportMgr.h"
@@ -350,7 +351,7 @@ void World::SetInitialWorldSettings()
     }
 
     ///- Init highest guids before any table loading to prevent using not initialized guids in some code.
-    sObjectMgr->SetHighestGuids();
+    MW_STANDBY_DEFER("SetHighestGuids", sObjectMgr->SetHighestGuids());         // MergedWorlds devops: counters are read at takeover, after the old process has stopped making rows
 
     if (!sConfigMgr->isDryRun())
     {
@@ -399,7 +400,8 @@ void World::SetInitialWorldSettings()
 
     uint32 realm_zone = getIntConfig(CONFIG_REALM_ZONE);
 
-    LoginDatabase.Execute("UPDATE realmlist SET icon = {}, timezone = {} WHERE id = '{}'", server_type, realm_zone, realm.Id.Realm);      // One-time query
+    MW_STANDBY_DEFER("realm row: icon and timezone",         // MergedWorlds devops
+        LoginDatabase.Execute("UPDATE realmlist SET icon = {}, timezone = {} WHERE id = '{}'", server_type, realm_zone, realm.Id.Realm));      // One-time query
 
     ///- Custom Hook for loading DB items
     sScriptMgr->OnLoadCustomDatabaseTable();
@@ -470,11 +472,11 @@ void World::SetInitialWorldSettings()
     sObjectMgr->LoadInstanceTemplate();
 
     LOG_INFO("server.loading", "Loading Character Cache...");
-    sCharacterCache->LoadCharacterCacheStorage();
+    MW_STANDBY_DEFER("character cache", sCharacterCache->LoadCharacterCacheStorage());         // MergedWorlds devops
 
     // Must be called before `creature_respawn`/`gameobject_respawn` tables
     LOG_INFO("server.loading", "Loading Instances...");
-    sInstanceSaveMgr->LoadInstances();
+    MW_STANDBY_DEFER("instances", sInstanceSaveMgr->LoadInstances());         // MergedWorlds devops
 
     LOG_INFO("server.loading", "Loading Broadcast Texts...");
     sObjectMgr->LoadBroadcastTexts();
@@ -500,7 +502,7 @@ void World::SetInitialWorldSettings()
     LOG_INFO("server.loading", " ");
 
     LOG_INFO("server.loading", "Loading Account Roles and Permissions...");
-    sAccountMgr->LoadRBAC();
+    MW_STANDBY_DEFER("account roles and permissions", sAccountMgr->LoadRBAC());         // MergedWorlds devops
 
     LOG_INFO("server.loading", "Loading Page Texts...");
     sObjectMgr->LoadPageTexts();
@@ -730,10 +732,10 @@ void World::SetInitialWorldSettings()
     LOG_INFO("server.loading", "Loading Pet Name Parts...");
     sObjectMgr->LoadPetNames();
 
-    CharacterDatabaseCleaner::CleanDatabase();
+    MW_STANDBY_DEFER("CharacterDatabaseCleaner", CharacterDatabaseCleaner::CleanDatabase());         // MergedWorlds devops
 
     LOG_INFO("server.loading", "Loading The Max Pet Number...");
-    sObjectMgr->LoadPetNumber();
+    MW_STANDBY_DEFER("pet number", sObjectMgr->LoadPetNumber());         // MergedWorlds devops
 
     LOG_INFO("server.loading", "Loading Pet Level Stats...");
     sObjectMgr->LoadPetLevelInfo();
@@ -742,7 +744,7 @@ void World::SetInitialWorldSettings()
     sObjectMgr->LoadMailLevelRewards();
 
     LOG_INFO("server.loading", "Load Mail Server definitions...");
-    sServerMailMgr->LoadMailServerTemplates();
+    MW_STANDBY_DEFER("mail server templates", sServerMailMgr->LoadMailServerTemplates());         // MergedWorlds devops
 
     // Loot tables
     LoadLootTables();
@@ -770,32 +772,34 @@ void World::SetInitialWorldSettings()
     LOG_INFO("server.loading", "Loading Achievement Reward Locales...");
     sAchievementMgr->LoadRewardLocales();
     LOG_INFO("server.loading", "Loading Completed Achievements...");
-    sAchievementMgr->LoadCompletedAchievements();
+    MW_STANDBY_DEFER("completed achievements", sAchievementMgr->LoadCompletedAchievements());         // MergedWorlds devops
 
     ///- Load dynamic data tables from the database
     LOG_INFO("server.loading", "Loading Item Auctions...");
-    sAuctionMgr->LoadAuctionItems();
+    MW_STANDBY_DEFER("auction items", sAuctionMgr->LoadAuctionItems());         // MergedWorlds devops
     LOG_INFO("server.loading", "Loading Auctions...");
-    sAuctionMgr->LoadAuctions();
+    MW_STANDBY_DEFER("auctions", sAuctionMgr->LoadAuctions());         // MergedWorlds devops
 
-    sGuildMgr->LoadGuilds();
+    MW_STANDBY_DEFER("guilds", sGuildMgr->LoadGuilds());         // MergedWorlds devops
 
     LOG_INFO("server.loading", "Loading ArenaTeams...");
-    sArenaTeamMgr->LoadArenaTeams();
+    MW_STANDBY_DEFER("arena teams", sArenaTeamMgr->LoadArenaTeams());         // MergedWorlds devops
 
     LOG_INFO("server.loading", "Loading Groups...");
-    sGroupMgr->LoadGroups();
+    MW_STANDBY_DEFER("groups", sGroupMgr->LoadGroups());         // MergedWorlds devops
 
     LOG_INFO("server.loading", "Loading Reserved Names...");
-    sObjectMgr->LoadReservedPlayerNamesDB();
-    sObjectMgr->LoadReservedPlayerNamesDBC(); // Needs to be after LoadReservedPlayerNamesDB()
+    MW_STANDBY_DEFER("reserved names",         // MergedWorlds devops
+        sObjectMgr->LoadReservedPlayerNamesDB();
+        sObjectMgr->LoadReservedPlayerNamesDBC()); // Needs to be after LoadReservedPlayerNamesDB()
 
     LOG_INFO("server.loading", "Loading Profanity Names...");
-    sObjectMgr->LoadProfanityNamesFromDB();
-    sObjectMgr->LoadProfanityNamesFromDBC(); // Needs to be after LoadProfanityNamesFromDB()
+    MW_STANDBY_DEFER("profanity names",         // MergedWorlds devops
+        sObjectMgr->LoadProfanityNamesFromDB();
+        sObjectMgr->LoadProfanityNamesFromDBC()); // Needs to be after LoadProfanityNamesFromDB()
 
     LOG_INFO("server.loading", "Loading Chat Filter...");
-    sObjectMgr->LoadChatFilter();
+    MW_STANDBY_DEFER("chat filter", sObjectMgr->LoadChatFilter());         // MergedWorlds devops
 
     LOG_INFO("server.loading", "Loading GameObjects for Quests...");
     sObjectMgr->LoadGameObjectForQuests();
@@ -834,7 +838,7 @@ void World::SetInitialWorldSettings()
     sFormationMgr->LoadCreatureFormations();
 
     LOG_INFO("server.loading", "Loading WorldStates...");              // must be loaded before battleground, outdoor PvP and conditions
-    sWorldState->LoadWorldStates();
+    MW_STANDBY_DEFER("world states", sWorldState->LoadWorldStates());         // MergedWorlds devops
 
     LOG_INFO("server.loading", "Loading Conditions...");
     sConditionMgr->LoadConditions();
@@ -858,34 +862,36 @@ void World::SetInitialWorldSettings()
     sObjectMgr->LoadFactionChangeQuests();
 
     LOG_INFO("server.loading", "Loading GM Tickets...");
-    sTicketMgr->LoadTickets();
+    MW_STANDBY_DEFER("GM tickets", sTicketMgr->LoadTickets());         // MergedWorlds devops
 
     LOG_INFO("server.loading", "Loading GM Surveys...");
-    sTicketMgr->LoadSurveys();
+    MW_STANDBY_DEFER("GM surveys", sTicketMgr->LoadSurveys());         // MergedWorlds devops
 
     LOG_INFO("server.loading", "Loading Client Addons...");
-    AddonMgr::LoadFromDB();
+    MW_STANDBY_DEFER("client addons", AddonMgr::LoadFromDB());         // MergedWorlds devops
 
     // pussywizard:
     LOG_INFO("server.loading", "Deleting Invalid Mail Items...");
     LOG_INFO("server.loading", " ");
-    CharacterDatabase.Execute("DELETE mi FROM mail_items mi LEFT JOIN item_instance ii ON mi.item_guid = ii.guid WHERE ii.guid IS NULL");
-    CharacterDatabase.Execute("DELETE mi FROM mail_items mi LEFT JOIN mail m ON mi.mail_id = m.id WHERE m.id IS NULL");
-    CharacterDatabase.Execute("UPDATE mail m LEFT JOIN mail_items mi ON m.id = mi.mail_id SET m.has_items=0 WHERE m.has_items<>0 AND mi.mail_id IS NULL");
+    MW_STANDBY_DEFER("invalid mail items",         // MergedWorlds devops
+        CharacterDatabase.Execute("DELETE mi FROM mail_items mi LEFT JOIN item_instance ii ON mi.item_guid = ii.guid WHERE ii.guid IS NULL");
+        CharacterDatabase.Execute("DELETE mi FROM mail_items mi LEFT JOIN mail m ON mi.mail_id = m.id WHERE m.id IS NULL");
+        CharacterDatabase.Execute("UPDATE mail m LEFT JOIN mail_items mi ON m.id = mi.mail_id SET m.has_items=0 WHERE m.has_items<>0 AND mi.mail_id IS NULL"));
 
     ///- Handle outdated emails (delete/return)
     LOG_INFO("server.loading", "Returning Old Mails...");
     LOG_INFO("server.loading", " ");
-    sMailMgr->ReturnOrDeleteOldMails(false);
+    MW_STANDBY_DEFER("old mails", sMailMgr->ReturnOrDeleteOldMails(false));         // MergedWorlds devops
 
     ///- Load AutoBroadCast
     LOG_INFO("server.loading", "Loading Autobroadcasts...");
-    sAutobroadcastMgr->LoadAutobroadcasts();
-    sAutobroadcastMgr->LoadAutobroadcastsLocalized();
+    MW_STANDBY_DEFER("autobroadcasts",         // MergedWorlds devops
+        sAutobroadcastMgr->LoadAutobroadcasts();
+        sAutobroadcastMgr->LoadAutobroadcastsLocalized());
 
     ///- Load Motd
     LOG_INFO("server.loading", "Loading Motd...");
-    sMotdMgr->LoadMotd();
+    MW_STANDBY_DEFER("motd", sMotdMgr->LoadMotd());         // MergedWorlds devops
 
     ///- Load and initialize scripts
     sObjectMgr->LoadSpellScripts();                              // must be after load Creature/Gameobject(Template/Data)
@@ -914,7 +920,7 @@ void World::SetInitialWorldSettings()
     sSmartScriptMgr->LoadSmartAIFromDB();
 
     LOG_INFO("server.loading", "Loading Calendar Data...");
-    sCalendarMgr->LoadFromDB();
+    MW_STANDBY_DEFER("calendar", sCalendarMgr->LoadFromDB());         // MergedWorlds devops
 
     LOG_INFO("server.loading", "Initializing SpellInfo Precomputed Data..."); // must be called after loading items, professions, spells and pretty much anything
     LOG_INFO("server.loading", " ");
@@ -922,6 +928,11 @@ void World::SetInitialWorldSettings()
 
     LOG_INFO("server.loading", "Initialize Commands...");
     Acore::ChatCommands::LoadCommandMap();
+
+    // MergedWorlds devops: everything above that needs the characters or auth database was put off (MW_STANDBY_DEFER); everything
+    // below belongs to being the realm.  A standby process waits here for its takeover, then runs what was put off and goes on.
+    // In any other process this returns at once
+    sMWStandby->WaitForTakeover();
 
     ///- Initialize game time and timers
     LOG_INFO("server.loading", "Initialize Game Time and Timers");
@@ -968,6 +979,7 @@ void World::SetInitialWorldSettings()
     LOG_INFO("server.loading", " ");
     uint32 nextGameEvent = sGameEventMgr->StartSystem();
     _timers[WUPDATE_EVENTS].SetInterval(nextGameEvent);    //depend on next event
+    sMWStandby->Mark("map system, game events");         // MergedWorlds devops: what a takeover spends its time on
 
     LOG_INFO("server.loading", "Loading WorldState...");
     sWorldState->Load(); // must be called after loading game events
@@ -1006,6 +1018,7 @@ void World::SetInitialWorldSettings()
 
     LOG_INFO("server.loading", "Loading Transports...");
     sTransportMgr->SpawnContinentTransports();
+    sMWStandby->Mark("world state, battlegrounds, outdoor pvp, transports");         // MergedWorlds devops: what a takeover spends its time on
 
     ///- Initialize Warden
     LOG_INFO("server.loading", "Loading Warden Checks..." );
@@ -1250,6 +1263,7 @@ void World::Update(uint32 diff)
         METRIC_TIMER("world_update_time", METRIC_TAG("type", "Update sessions"));
         sWorldSessionMgr->UpdateSessions(diff);
         sMWHandoff->Update();       // MergedWorlds devops: world handoff, does nothing unless MW.Handoff.Enabled = 1
+        sMWStandby->Update(diff);   // MergedWorlds devops: the realm's owner row, does nothing unless MW.Standby.OwnerId is set
     }
 
     /// <li> Clean logs table

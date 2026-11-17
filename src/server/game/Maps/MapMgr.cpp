@@ -16,6 +16,7 @@
  */
 
 #include "MapMgr.h"
+#include "MWStandby.h"        // MergedWorlds devops
 #include "Chat.h"
 #include "DatabaseEnv.h"
 #include "GridDefines.h"
@@ -79,6 +80,7 @@ Map* MapMgr::CreateBaseMap(uint32 id)
         map = FindBaseMap(id);
         if (!map) // pussywizard: check again after acquiring mutex
         {
+            sMWStandby->NoteMapCreated(id);         // MergedWorlds devops: a standby process creates no map
             MapEntry const* entry = sMapStore.LookupEntry(id);
             ASSERT(entry);
 

@@ -29,6 +29,21 @@
 #include <errmsg.h>
 #include <mysql.h>
 #include <mysqld_error.h>
+#include <atomic>
+
+// MergedWorlds devops: see MySQLConnection.h
+static std::atomic<MySQLConnection::MWStatementGuard> s_mwStatementGuard{ nullptr };
+
+void MySQLConnection::SetMWStatementGuard(MWStatementGuard guard)
+{
+    s_mwStatementGuard.store(guard);
+}
+
+static inline bool MWStatementAllowed(MySQLConnectionInfo const& connection, std::string_view sql)
+{
+    MySQLConnection::MWStatementGuard guard = s_mwStatementGuard.load(std::memory_order_relaxed);
+    return !guard || guard(connection, sql);
+}
 
 MySQLConnectionInfo::MySQLConnectionInfo(std::string_view infoString)
 {
@@ -177,6 +192,9 @@ bool MySQLConnection::Execute(std::string_view sql)
     if (!m_Mysql)
         return false;
 
+    if (!MWStatementAllowed(m_connectionInfo, sql))         // MergedWorlds devops: standby guard
+        return false;
+
     {
         uint32 _s = getMSTime();
 
@@ -210,6 +228,13 @@ bool MySQLConnection::Execute(PreparedStatementBase* stmt)
     ASSERT(m_mStmt); // Can only be null if preparation failed, server side error or bad query
 
     m_mStmt->BindParameters(stmt);
+
+    // MergedWorlds devops: standby guard.  The text (with its values) is only put together when a guard is set
+    if (s_mwStatementGuard.load(std::memory_order_relaxed) && !MWStatementAllowed(m_connectionInfo, m_mStmt->getQueryString()))
+    {
+        m_mStmt->ClearParameters();
+        return false;
+    }
 
     MYSQL_STMT* msql_STMT = m_mStmt->GetSTMT();
     MYSQL_BIND* msql_BIND = m_mStmt->GetBind();
@@ -261,6 +286,13 @@ bool MySQLConnection::_Query(PreparedStatementBase* stmt, MySQLPreparedStatement
     ASSERT(m_mStmt);            // Can only be null if preparation failed, server side error or bad query
 
     m_mStmt->BindParameters(stmt);
+
+    // MergedWorlds devops: standby guard.  The text (with its values) is only put together when a guard is set
+    if (s_mwStatementGuard.load(std::memory_order_relaxed) && !MWStatementAllowed(m_connectionInfo, m_mStmt->getQueryString()))
+    {
+        m_mStmt->ClearParameters();
+        return false;
+    }
     *mysqlStmt = m_mStmt;
 
     MYSQL_STMT* msql_STMT = m_mStmt->GetSTMT();
@@ -326,6 +358,9 @@ ResultSet* MySQLConnection::Query(std::string_view sql)
 bool MySQLConnection::_Query(std::string_view sql, MySQLResult** pResult, MySQLField** pFields, uint64* pRowCount, uint32* pFieldCount)
 {
     if (!m_Mysql)
+        return false;
+
+    if (!MWStatementAllowed(m_connectionInfo, sql))         // MergedWorlds devops: standby guard
         return false;
 
     {

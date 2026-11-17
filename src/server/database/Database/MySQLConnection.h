@@ -85,6 +85,12 @@ public:
 
     uint32 GetLastError();
 
+    // MergedWorlds devops: a standby world server (game/MWDevops/MWStandby.cpp) is shown every statement before it is sent, on whatever
+    // thread sends it, and answers false for the ones that must not be sent.  Every pool of the core and of the modules ends in the four
+    // functions above (Execute and _Query, text and prepared), so this is the one place.  With no guard set (the default) nothing changes
+    typedef bool (*MWStatementGuard)(MySQLConnectionInfo const& connection, std::string_view sql);
+    static void SetMWStatementGuard(MWStatementGuard guard);
+
 protected:
     /// Tries to acquire lock. If lock is acquired by another thread
     /// the calling parent will just try another connection

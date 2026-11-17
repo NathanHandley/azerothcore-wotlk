@@ -33,6 +33,7 @@
 #include "GitRevision.h"
 #include "IoContext.h"
 #include "MapMgr.h"
+#include "MWStandby.h"        // MergedWorlds devops
 #include "Metric.h"
 #include "ModuleMgr.h"
 #include "ModulesScriptLoader.h"
@@ -281,6 +282,10 @@ int main(int argc, char** argv)
     LOG_INFO("server.loading", "Initializing Scripts...");
     sScriptMgr->Initialize();
 
+    // MergedWorlds devops: standby mode and the realm's owner row.  Does nothing unless an MW.Standby key is set
+    if (!sMWStandby->Initialize())
+        return 1;
+
     // Start the databases
     if (!StartDB())
         return 1;
@@ -291,7 +296,8 @@ int main(int argc, char** argv)
     std::shared_ptr<void> sessionEndHandle(nullptr, [](void*) { sWorld->SaveSessionEnd(true); });
 
     // set server offline (not connectable)
-    LoginDatabase.DirectExecute("UPDATE realmlist SET flag = (flag & ~{}) | {} WHERE id = '{}'", REALM_FLAG_OFFLINE, REALM_FLAG_VERSION_MISMATCH, realm.Id.Realm);
+    MW_STANDBY_DEFER("realm row: starting",          // MergedWorlds devops: a standby process is not the realm yet
+        LoginDatabase.DirectExecute("UPDATE realmlist SET flag = (flag & ~{}) | {} WHERE id = '{}'", REALM_FLAG_OFFLINE, REALM_FLAG_VERSION_MISMATCH, realm.Id.Realm));
 
     LoadRealmInfo(*ioContext);
 
@@ -316,6 +322,7 @@ int main(int argc, char** argv)
     ///- Initialize the World
     sSecretMgr->Initialize();
     sWorld->SetInitialWorldSettings();
+    sMWStandby->Mark("rest of the world start");         // MergedWorlds devops: what a takeover spends its time on
 
     std::shared_ptr<void> mapManagementHandle(nullptr, [](void*)
     {
@@ -380,9 +387,11 @@ int main(int argc, char** argv)
     });
 
     // Set server online (allow connecting now)
-    LoginDatabase.DirectExecute("UPDATE realmlist SET flag = flag & ~{}, population = 0 WHERE id = '{}'", REALM_FLAG_VERSION_MISMATCH, realm.Id.Realm);
+    if (!sMWStandby->SetRealmOnline(worldPort))         // MergedWorlds devops: a process with an owner id also writes its own port
+        LoginDatabase.DirectExecute("UPDATE realmlist SET flag = flag & ~{}, population = 0 WHERE id = '{}'", REALM_FLAG_VERSION_MISMATCH, realm.Id.Realm);
     realm.PopulationLevel = 0.0f;
     realm.Flags = RealmFlags(realm.Flags & ~uint32(REALM_FLAG_VERSION_MISMATCH));
+    sMWStandby->Mark("remote access, players' port, realm row online");         // MergedWorlds devops: what a takeover spends its time on
 
     // Start the freeze check callback cycle in 5 seconds (cycle itself is 1 sec)
     std::shared_ptr<FreezeDetector> freezeDetector;
@@ -396,6 +405,7 @@ int main(int argc, char** argv)
     LOG_INFO("server.worldserver", "{} (worldserver-daemon) ready...", GitRevision::GetFullVersion());
 
     sScriptMgr->OnStartup();
+    sMWStandby->Mark("modules: OnStartup");         // MergedWorlds devops: what a takeover spends its time on
 
     // Launch CliRunnable thread
     std::shared_ptr<std::thread> cliThread;
@@ -409,6 +419,8 @@ int main(int argc, char** argv)
     }
 
     sToCloud9Sidecar->Init(worldPort, realm.Id.Realm);
+
+    sMWStandby->OnWorldLoopStart();         // MergedWorlds devops: reports "active"
 
     WorldUpdateLoop();
 
@@ -477,17 +489,21 @@ bool StartDB()
     LOG_INFO("server.loading", "Loading World Information...");
     LOG_INFO("server.loading", "> RealmID:              {}", realm.Id.Realm);
 
+    // MergedWorlds devops: reads the realm's owner row.  A process that must not be the realm exits here, before the first write below
+    sMWStandby->OnDatabasesOpen(realm.Id.Realm);
+
     ///- Clean the database before starting.
     /// Cluster.Enabled is read from config here because sToCloud9Sidecar->Init()
     /// has not run yet; ClusterModeEnabled() would still be the default false.
     if (!sConfigMgr->GetOption<bool>("Cluster.Enabled", false))
-        ClearOnlineAccounts();
+        MW_STANDBY_DEFER("ClearOnlineAccounts", ClearOnlineAccounts());         // MergedWorlds devops
 
     ///- Insert version info into DB
-    WorldDatabasePreparedStatement* stmt = WorldDatabase.GetPreparedStatement(WORLD_UPD_VERSION);
-    stmt->SetData(0, GitRevision::GetFullVersion());
-    stmt->SetData(1, GitRevision::GetHash());
-    WorldDatabase.Execute(stmt);
+    MW_STANDBY_DEFER("world version row",          // MergedWorlds devops: no write before takeover, the world schema included
+        WorldDatabasePreparedStatement* stmt = WorldDatabase.GetPreparedStatement(WORLD_UPD_VERSION);
+        stmt->SetData(0, GitRevision::GetFullVersion());
+        stmt->SetData(1, GitRevision::GetHash());
+        WorldDatabase.Execute(stmt));
 
     sWorld->LoadDBVersion();
 

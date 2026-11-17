@@ -1,0 +1,85 @@
+/*
+ * MergedWorlds devops: standby mode and takeover of a world server (DevOpsNotes/plan.md sections 6.3 and 15.2, milestone M7).
+ *
+ * A world server started with MW.Standby.Enabled = 1 loads everything that does not come from the characters or auth database and then
+ * waits.  It is not the realm: it opens no port for players, runs none of World::Update, and writes to no database.  When the file named
+ * by MW.Standby.TakeoverFile appears it claims the realm (one row in the auth database, a compare-and-set), runs the start-up steps it
+ * put off, in their original order, and goes on into the ordinary start: the port, the realm list, the world loop.  The old release's
+ * process has been stopped by then; what a deployment saves is the long static load, which was done while the old process still served.
+ *
+ * What may not run before takeover is not kept as a list here.  A guard sits where every pool of the core and of the modules sends its
+ * statements (MySQLConnection, one hook).  Before takeover it records every statement against the characters and auth databases, reads
+ * included (a read before takeover is a stale cache or a stale counter afterwards), and refuses every write to any database, the world
+ * schema too (two releases with the same world data share one).  A start-up step that trips the guard is wrapped in MW_STANDBY_DEFER
+ * where it stands; the acceptance test (devops/selftest/m7_core.py) starts a standby process and fails when the guard saw anything that
+ * is not on the short list in MWStandby.cpp.  So a new start-up write or counter in anyone's code fails that test by itself.
+ *
+ * With the keys unset nothing here is reached: no guard is installed, MW_STANDBY_DEFER runs its code in place, no file is written and no
+ * table is needed.
+ */
+
+#ifndef MW_STANDBY_H
+#define MW_STANDBY_H
+
+#include "Common.h"
+#include <functional>
+#include <string>
+
+class AC_GAME_API MWStandbyMgr
+{
+public:
+    static MWStandbyMgr* instance();
+
+    // worldserver Main, before the databases open: reads the keys and installs the guard.  False: the process must not start
+    bool Initialize();
+
+    // worldserver StartDB, once the pools are open and the realm id is known.  Decides from the owner row what this process is: an
+    // ordinary server, a standby one, or one that must not run at all (it then exits here, with exit code 3, having written nothing)
+    void OnDatabasesOpen(uint32 realmId);
+
+    // True from Initialize until takeover in a process that started in standby
+    bool Deferring() const;
+
+    // Puts a start-up step off until takeover.  Use MW_STANDBY_DEFER
+    void Defer(char const* name, std::function<void()>&& step);
+
+    // World::SetInitialWorldSettings, where the load that needs no characters or auth data ends.  In a standby process this is where it
+    // waits, takes over and runs the deferred steps; in any other it returns at once
+    void WaitForTakeover();
+
+    // worldserver Main, where the realm is set online.  With an owner id the process also writes its own port into the realm's row,
+    // in the same statement.  False: no owner id, the caller runs the stock statement
+    bool SetRealmOnline(uint16 port);
+
+    // After a part of the start that follows the takeover: its time goes into the status file's "steps", so that a takeover can be
+    // read afterwards (what did the realm's players wait for).  Does nothing in a process that did not take over
+    void Mark(char const* name);
+
+    // worldserver Main, right before the world loop: from here a login is served
+    void OnWorldLoopStart();
+
+    // World::Update: an active process that no longer owns the realm stops at once, without saving
+    void Update(uint32 diff);
+
+    // MapMgr: a standby process creates no map (respawn times and corpses load with one)
+    void NoteMapCreated(uint32 mapId);
+
+private:
+    MWStandbyMgr() = default;
+};
+
+#define sMWStandby MWStandbyMgr::instance()
+
+// Runs the code in place, or at takeover when this process is in standby.  The code may use the locals of World::SetInitialWorldSettings
+// and of main() (both are still on the stack at takeover); anywhere else it must use none.
+#define MW_STANDBY_DEFER(name, ...) \
+    do { \
+        if (sMWStandby->Deferring()) \
+            sMWStandby->Defer(name, [&]() { __VA_ARGS__; }); \
+        else \
+        { \
+            __VA_ARGS__; \
+        } \
+    } while (0)
+
+#endif
