@@ -9,6 +9,7 @@
 #include "EQZoneMap.h"
 #include "Field.h"
 #include "GameEventMgr.h"
+#include "GameTime.h"
 #include "Log.h"
 #include "MySQLConnection.h"
 #include "ObjectMgr.h"
@@ -67,8 +68,6 @@ namespace
     {
         { Db::Auth,       "select id, name, address, localaddress, localsubnetmask, port, icon, flag, timezone, allowedsecuritylevel, population, gamebuild from realmlist where id =",
                           "its own realm's row: the name and addresses, which only an operator changes" },
-        { Db::Auth,       "select allowedsecuritylevel from realmlist where id =",
-                          "its own realm's row: the security level a login needs" },
         { Db::Auth,       "show tables like 'mw_release_owner'", "whether the owner table exists" },
         { Db::Auth,       "select owner from mw_release_owner where realm_id =", "who owns the realm: what decides that this process is in standby at all" },
         { Db::Characters, "select version from character_inventory_slot_layout where id = 0",
@@ -635,7 +634,13 @@ void MWStandbyMgr::WaitForTakeover()
     if (!ValidOwnerId(from))
         Leave("the takeover file names an owner that is not an owner id", 1);
 
-    SetState(State::TakingOver, "claiming the realm");          // the guard lets everything through from here
+    SetState(State::TakingOver, "claiming the realm");          // the guard lets everything through from here...
+    MySQLConnection::SetMWStatementGuard(nullptr);              // ...and is taken out: the realm pays nothing for it per statement
+
+    // World::Update keeps the game clock, and it has not run: without this the steps below (reset times, old mails, which game
+    // events are on) would work with the time this process finished loading, which may be hours ago
+    GameTime::UpdateGameTimers();
+
     if (!d.OwnerId.empty())
     {
         // The claim is this process's first write anywhere, and the commit point of the swap (plan 6.4)
@@ -687,8 +692,11 @@ bool MWStandbyMgr::SetRealmOnline(uint16 port)
     if (d.OwnerId.empty())
         return false;
 
-    // The process that is the realm says where it listens, in the statement that makes the realm show online
-    LoginDatabase.DirectExecute("UPDATE realmlist SET flag = flag & ~{}, population = 0, port = {} WHERE id = '{}'", REALM_FLAG_VERSION_MISMATCH, port, realm.Id.Realm);
+    // The process that is the realm says where it listens, in the statement that makes the realm show online.  It also clears the
+    // offline flag the stopped process left: the stock start does that in an earlier statement of its own
+    LoginDatabase.DirectExecute("UPDATE realmlist SET flag = flag & ~{}, population = 0, port = {} WHERE id = '{}'",
+        uint32(REALM_FLAG_VERSION_MISMATCH) | uint32(REALM_FLAG_OFFLINE), port, realm.Id.Realm);
+    realm.Flags = RealmFlags(realm.Flags & ~uint32(REALM_FLAG_OFFLINE));
     realm.Port = port;
     if (d.TookOver)
     {

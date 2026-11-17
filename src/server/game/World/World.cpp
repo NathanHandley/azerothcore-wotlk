@@ -329,7 +329,7 @@ void World::SetInitialWorldSettings()
     sEQZoneMapMgr->Initialize(_dataPath);
 
     ///- Initialize Allowed Security Level
-    LoadDBAllowedSecurityLevel();
+    MW_STANDBY_DEFER("allowed security level", LoadDBAllowedSecurityLevel());         // MergedWorlds devops: the realm's operators can change it while a standby process waits
 
     // MergedWorlds bank expansion: inventory slots after the bank moved, so the characters database must have been converted
     // (pending characters update rev_1793108000000000000.sql) before any character loads, or bank bags would load as items
