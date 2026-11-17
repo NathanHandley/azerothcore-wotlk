@@ -24,6 +24,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -84,6 +85,7 @@ namespace
     {
         // set once in Initialize, before any other thread looks
         bool Standby = false;
+        bool FastStop = false;
         std::string OwnerId, StatusFile, TakeoverFile;
         std::string DbAuth, DbCharacters, DbWorld;
         Clock::time_point Started;
@@ -109,6 +111,10 @@ namespace
         uint32 RealmId = 0;
         bool TookOver = false;
         Clock::time_point TakeoverStart;
+        bool Stopping = false;                        // the world loop has ended
+        Clock::time_point StopStart;
+        std::vector<std::pair<std::string, uint32>> StopSteps;
+        uint32 StopMs = 0, LastStopMarkMs = 0;
 
         // world thread only
         QueryCallbackProcessor OwnerQueries;
@@ -267,6 +273,9 @@ namespace
             json += "]},\"steps\":[";
             for (std::size_t i = 0; i < d.StepMs.size(); ++i)
                 json += Acore::StringFormat("{}[{},{}]", i ? "," : "", JsonString(d.StepMs[i].first), d.StepMs[i].second);
+            json += Acore::StringFormat("],\"fast_stop\":{},\"stop_ms\":{},\"stop_steps\":[", d.FastStop ? "true" : "false", d.StopMs);
+            for (std::size_t i = 0; i < d.StopSteps.size(); ++i)
+                json += Acore::StringFormat("{}[{},{}]", i ? "," : "", JsonString(d.StopSteps[i].first), d.StopSteps[i].second);
             json += "]}\n";
         }
 
@@ -307,6 +316,7 @@ namespace
         else
             LOG_INFO("server.worldserver", "MWStandby: {}", why);
         SetState(exitCode ? State::Failed : State::Stopped, why);
+        std::fflush(nullptr);               // _Exit flushes nothing: what was printed reaches the console log
         // No destructor and no shutdown step of main() runs: whatever this process still held in memory or in a queue is not written
         std::_Exit(exitCode);
     }
@@ -328,6 +338,11 @@ namespace
         {
             std::lock_guard<std::mutex> guard(d.Lock);
             step = d.CurrentStep;
+            if (d.Stopping)
+            {
+                d.StopMs = MsSince(d.StopStart);
+                d.StopSteps.emplace_back("memory freed (stores, static objects)", d.StopMs - d.LastStopMarkMs);
+            }
         }
         switch (d.Current.load())
         {
@@ -578,7 +593,8 @@ bool MWStandbyMgr::Initialize()
     d.OwnerId = sConfigMgr->GetOption<std::string>("MW.Standby.OwnerId", "");
     d.StatusFile = sConfigMgr->GetOption<std::string>("MW.Standby.StatusFile", "");
     d.TakeoverFile = sConfigMgr->GetOption<std::string>("MW.Standby.TakeoverFile", "");
-    if (!d.Standby && d.OwnerId.empty() && d.StatusFile.empty())
+    d.FastStop = sConfigMgr->GetOption<bool>("MW.Standby.FastStop", false);
+    if (!d.Standby && d.OwnerId.empty() && d.StatusFile.empty() && !d.FastStop)
         return true;                                    // nothing asked for: nothing here is reached again
 
     d.Started = Clock::now();
@@ -904,6 +920,13 @@ void MWStandbyMgr::Update(uint32 diff)
 void MWStandbyMgr::OnWorldLoopEnd()
 {
     Data& d = D();
+    if (d.Current.load() == State::Off)
+        return;
+    {
+        std::lock_guard<std::mutex> guard(d.Lock);
+        d.Stopping = true;
+        d.StopStart = Clock::now();
+    }
     if (d.OwnerId.empty() || d.Current.load() != State::Active)
         return;
 
@@ -912,6 +935,43 @@ void MWStandbyMgr::OnWorldLoopEnd()
     std::string why;
     if (!StillOwner(LoginDatabase.Query("SELECT owner, epoch FROM mw_release_owner WHERE realm_id = {}", d.RealmId), why))
         Leave(why + ": found at shutdown, leaving without saving", 3);
+}
+
+bool MWStandbyMgr::FastStop() const
+{
+    return D().FastStop;
+}
+
+void MWStandbyMgr::StopMark(char const* name)
+{
+    Data& d = D();
+    if (d.Current.load(std::memory_order_relaxed) == State::Off)
+        return;
+    std::lock_guard<std::mutex> guard(d.Lock);
+    if (!d.Stopping)
+        return;
+    uint32 now = MsSince(d.StopStart);
+    d.StopSteps.emplace_back(name, now - d.LastStopMarkMs);
+    d.LastStopMarkMs = now;
+}
+
+void MWStandbyMgr::AfterLastWrite()
+{
+    Data& d = D();
+    StopMark("statements flushed, database pools closed");
+    {
+        std::lock_guard<std::mutex> guard(d.Lock);
+        // only a stop that came through the world loop and the whole shutdown: an early return from main() takes the stock way
+        if (!d.FastStop || !d.Stopping || d.Current.load() != State::Active)
+            return;
+        d.StopMs = MsSince(d.StopStart);
+    }
+    // Every write of a stop is done and acknowledged: the pools executed what was queued before they closed, and nothing can reach
+    // a database any more.  What the stock exit does from here is free memory (the scripts, the stores, every static object)
+    int exitCode = World::GetExitCode();
+    SetState(exitCode == ERROR_EXIT_CODE ? State::Failed : State::Stopped, Acore::StringFormat("the process ended after its last write (fast stop), exit code {}", exitCode));
+    std::fflush(nullptr);
+    std::_Exit(exitCode);
 }
 
 void MWStandbyMgr::NoteMapCreated(uint32 mapId)

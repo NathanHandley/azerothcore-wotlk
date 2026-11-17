@@ -277,6 +277,7 @@ int main(int argc, char** argv)
     {
         sScriptMgr->Unload();
         //sScriptReloadMgr->Unload();
+        sMWStandby->StopMark("scripts unloaded");         // MergedWorlds devops: what a stop spends its time on
     });
 
     LOG_INFO("server.loading", "Initializing Scripts...");
@@ -290,10 +291,12 @@ int main(int argc, char** argv)
     if (!StartDB())
         return 1;
 
-    std::shared_ptr<void> dbHandle(nullptr, [](void*) { StopDB(); });
+    // MergedWorlds devops: closing the pools is the shutdown's last write (every queued statement is executed first).  With
+    // MW.Standby.FastStop the process ends there instead of tearing its memory down
+    std::shared_ptr<void> dbHandle(nullptr, [](void*) { StopDB(); sMWStandby->AfterLastWrite(); });
 
     // Declared right after dbHandle so it runs after every other shutdown step; a crash before this leaves EndTime NULL
-    std::shared_ptr<void> sessionEndHandle(nullptr, [](void*) { sWorld->SaveSessionEnd(true); });
+    std::shared_ptr<void> sessionEndHandle(nullptr, [](void*) { sWorld->SaveSessionEnd(true); sMWStandby->StopMark("session end"); });
 
     // set server offline (not connectable)
     MW_STANDBY_DEFER("realm row: starting",          // MergedWorlds devops: a standby process is not the realm yet
@@ -333,6 +336,7 @@ int main(int argc, char** argv)
         sMapMgr->UnloadAll();                      // unload all grids (including locked in memory)
 
         sScriptMgr->OnAfterUnloadAllMaps();
+        sMWStandby->StopMark("maps unloaded");         // MergedWorlds devops: what a stop spends its time on
     });
 
     // Start the Remote Access port (acceptor) if enabled
@@ -351,6 +355,7 @@ int main(int argc, char** argv)
         {
             thr->join();
             delete thr;
+            sMWStandby->StopMark("SOAP thread, remote access");         // MergedWorlds devops: what a stop spends its time on
         });
     }
 
@@ -376,14 +381,17 @@ int main(int argc, char** argv)
 
     std::shared_ptr<void> sWorldSocketMgrHandle(nullptr, [](void*)
     {
+        sMWStandby->StopMark("console thread, freeze detector");         // MergedWorlds devops: what a stop spends its time on
         sWorldSessionMgr->KickAll();         // save and kick all players
         sWorldSessionMgr->UpdateSessions(1); // real players unload required UpdateSessions call
+        sMWStandby->StopMark("players saved and logged out");         // MergedWorlds devops: what a stop spends its time on
 
         sWorldSocketMgr.StopNetwork();
 
         ///- Clean database before leaving
         if (!sToCloud9Sidecar->ClusterModeEnabled())
             ClearOnlineAccounts();
+        sMWStandby->StopMark("network stopped, online flags cleared");         // MergedWorlds devops: what a stop spends its time on
     });
 
     // Set server online (allow connecting now)
@@ -429,6 +437,7 @@ int main(int argc, char** argv)
 
     // Shutdown starts here
     threadPool.reset();
+    sMWStandby->StopMark("io threads");         // MergedWorlds devops: what a stop spends its time on
 
     // Record the shutdown details now so a crash while saving players still reports them.
     // After threadPool.reset() no signal handler can run StopNow and change the exit code.
@@ -443,6 +452,8 @@ int main(int argc, char** argv)
     // set server offline
     if (!sConfigMgr->GetOption<bool>("Network.UseSocketActivation", false))
         LoginDatabase.DirectExecute("UPDATE realmlist SET flag = flag | {} WHERE id = '{}'", REALM_FLAG_OFFLINE, realm.Id.Realm);
+
+    sMWStandby->StopMark("uptime row, modules' OnShutdown, realm offline");         // MergedWorlds devops: what a stop spends its time on
 
     LOG_INFO("server.worldserver", "Halting process...");
 

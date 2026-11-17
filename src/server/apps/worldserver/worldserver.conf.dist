@@ -5020,4 +5020,16 @@ MW.Standby.TakeoverFile = ""
 MW.Standby.Guard = 1
 
 #
+#    MW.Standby.FastStop
+#        Description: How the process ends when it is told to stop. Either way it saves and logs
+#                     out every player, runs the modules' shutdown hooks, unloads the maps, writes
+#                     the realm's and the accounts' flags, executes every queued statement and
+#                     closes the database pools.
+#        Default:     0 - (Then it frees its memory piece by piece, as always)
+#                     1 - (Then it ends at once. The SOAP thread looks for the stop every 0.2 s
+#                          instead of every 3 s)
+
+MW.Standby.FastStop = 0
+
+#
 ###################################################################################################

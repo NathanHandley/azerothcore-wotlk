@@ -66,6 +66,15 @@ public:
     // worldserver Main, right after the world loop has ended: the same question once more, before the shutdown's first write
     void OnWorldLoopEnd();
 
+    // MW.Standby.FastStop: when the process is told to stop it does everything a stop writes, in the stock order (players saved,
+    // online flags, the uptime row, the modules' shutdown hooks, maps unloaded, every queued statement executed and the pools
+    // closed), and ends there with _Exit instead of freeing its memory piece by piece.  Off: a stop is exactly the stock one
+    bool FastStop() const;
+    // worldserver Main, in the shutdown: the time since the world loop ended goes into the status file's "stop_steps"
+    void StopMark(char const* name);
+    // worldserver Main, when the database pools have been closed: with FastStop, the end of the process
+    void AfterLastWrite();
+
     // MapMgr: a standby process creates no map (respawn times and corpses load with one)
     void NoteMapCreated(uint32 mapId);
 

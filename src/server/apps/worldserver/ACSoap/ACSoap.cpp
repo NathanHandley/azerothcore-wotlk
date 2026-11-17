@@ -16,6 +16,7 @@
  */
 
 #include "ACSoap.h"
+#include "MWStandby.h"        // MergedWorlds devops
 #include "AccountMgr.h"
 #include "Log.h"
 #include "World.h"
@@ -31,7 +32,8 @@ void ACSoapThread(std::string const& host, uint16 port)
     soap_set_omode(&soap, SOAP_C_UTFSTRING);
 
     // check every 3 seconds if world ended
-    soap.accept_timeout = 3;
+    // MergedWorlds devops: with MW.Standby.FastStop every 0.2 s (negative is microseconds): the stop waits for this thread
+    soap.accept_timeout = sMWStandby->FastStop() ? -200000 : 3;
     soap.recv_timeout = 5;
     soap.send_timeout = 5;
 
