@@ -164,6 +164,12 @@ void MWRolloverMgr::OnSunsetBegin()
     LOG_INFO("server.worldserver", "MWRollover: {} accounts have a character in this process; it takes no login from here on", accounts.size());
 }
 
+void MWRolloverMgr::OnSunsetCancelled()
+{
+    D().Leaving.clear();
+    CharacterDatabase.Execute("DELETE FROM mw_release_held");
+}
+
 void MWRolloverMgr::Move(uint32 accountId, char const* why)
 {
     Data& d = D();

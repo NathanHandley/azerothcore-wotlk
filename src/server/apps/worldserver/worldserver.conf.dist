@@ -5040,7 +5040,9 @@ MW.Standby.FastStop = 0
 #                     realm beside this one and this one keeps the players it has. In sunset the
 #                     jobs that belong to one process of a realm stop (auction expiry, mail return,
 #                     instance resets, guild caps, the calendar, game events), the process writes
-#                     its id blocks down and marks the realm's owner row. Needs
+#                     its id blocks down and marks the realm's owner row. A file of the same name with
+#                     ".cancel" added, appearing before another process has claimed the realm, takes
+#                     the sunset back. Needs
 #                     MW.Standby.OwnerId and CharacterDatabase.WorkerThreads = 1.
 #        Default:     "" - (The process never goes into sunset)
 

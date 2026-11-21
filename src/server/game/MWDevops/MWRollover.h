@@ -41,6 +41,8 @@ public:
 
     // MWStandbyMgr::BeginSunset, world thread, before the characters queue is waited for: the rows of mw_release_held
     void OnSunsetBegin();
+    // The sunset was cancelled: nobody is held any more
+    void OnSunsetCancelled();
     // World::Update, world thread
     void Update(uint32 diff);
 

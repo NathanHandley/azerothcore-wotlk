@@ -143,6 +143,7 @@ namespace
         uint64 Floors[4] = { 0, 0, 0, 0 };            // item, mail, equipment set, pet: where this process's counters start at least
         uint64 Ceilings[4] = { 0, 0, 0, 0 };          // the same four: where this (outgoing) process's blocks end
         bool SunsetMarked = false;                    // world thread
+        bool SunsetFileStale = false;                 // world thread: the file that began a sunset is still there after its cancel
         uint32 SunsetTimer = 0, BlockTimer = 0;       // world thread
     };
 
@@ -934,6 +935,7 @@ bool MWStandbyMgr::Initialize()
         // as for a takeover file: one that is there before this process runs is from an earlier operation
         std::error_code error;
         std::filesystem::remove(d.SunsetFile, error);
+        std::filesystem::remove(d.SunsetFile + ".cancel", error);
         if (std::filesystem::exists(d.SunsetFile, error))
             return refuse("a sunset file is there before this process has started and cannot be removed: remove it (MW.Rollover.SunsetFile), then start again");
     }
@@ -1148,6 +1150,7 @@ void MWStandbyMgr::WaitForTakeover()
         Leave("takeover refused, nothing was written: " + why, 3);
     d.Guarding.store(false);
     RefreshGuard();              // the realm pays nothing for the guard per statement
+    EnsureRoles();               // this process is the realm now: it may bring the owner table up to date (plan 22), as an ordinary start does
     {
         std::lock_guard<std::mutex> guard(d.Lock);
         d.ClaimMs = MsSince(d.TakeoverStart);
@@ -1267,10 +1270,27 @@ void MWStandbyMgr::Update(uint32 diff)
         {
             d.SunsetTimer = 0;
             std::error_code error;
-            if (std::filesystem::exists(d.SunsetFile, error))
+            if (!std::filesystem::exists(d.SunsetFile, error))
+                d.SunsetFileStale = false;
+            else if (!d.SunsetFileStale)
             {
                 std::filesystem::remove(d.SunsetFile, error);
                 BeginSunset();
+            }
+        }
+    }
+    else if (!d.SunsetFile.empty() && !d.IsOutgoing.load(std::memory_order_relaxed))
+    {
+        // The way back: a file beside the sunset file, while this process is still the realm
+        d.SunsetTimer += diff;
+        if (d.SunsetTimer >= 500)
+        {
+            d.SunsetTimer = 0;
+            std::error_code error;
+            if (std::filesystem::exists(d.SunsetFile + ".cancel", error))
+            {
+                std::filesystem::remove(d.SunsetFile + ".cancel", error);
+                CancelSunset();
             }
         }
     }
@@ -1426,6 +1446,36 @@ bool MWStandbyMgr::BesideOutgoing() const
 // World thread.  The process is told to go into sunset: from here the jobs that belong to one process of a realm do not run in it,
 // its id blocks are written down, and once what it had queued for the characters database has been executed it marks the realm's
 // row.  Only then may another process claim the realm beside it (Claim, rollover)
+// The sunset is given up and this process goes on as the realm it still is.  The row decides: the statement takes the mark
+// back only while this process owns the row, and a rollover claim needs the mark in its own statement, so of a cancel and a
+// claim at the same moment exactly one happens
+void MWStandbyMgr::CancelSunset()
+{
+    Data& d = D();
+    if (!d.InSunset.load() || d.IsOutgoing.load())
+        return;
+    LoginDatabase.DirectExecute("UPDATE mw_release_owner SET sunset = 0 WHERE realm_id = {} AND owner = '{}' AND epoch = {}", d.RealmId, d.OwnerId, d.HeldEpoch.load());
+    std::string owner;
+    uint32 epoch = 0;
+    if (!ReadOwner(owner, epoch) || owner != d.OwnerId || epoch != d.HeldEpoch.load())
+    {
+        LOG_INFO("server.worldserver", "MWStandby: a cancel of the sunset came after another process had claimed the realm: this process stays in sunset");
+        return;
+    }
+    std::error_code error;
+    std::filesystem::remove(d.SunsetFile, error);
+    d.SunsetFileStale = std::filesystem::exists(d.SunsetFile, error);
+    d.InSunset.store(false);
+    d.Record.store(false);
+    d.SunsetMarked = false;
+    for (uint64& ceiling : d.Ceilings)
+        ceiling = 0;
+    RefreshGuard();
+    sMWRollover->OnSunsetCancelled();
+    SetState(State::Active, "the sunset was cancelled: this process is the realm as before");
+    LOG_INFO("server.worldserver", "MWStandby: the sunset was cancelled; the realm's jobs run again and logins are served");
+}
+
 void MWStandbyMgr::BeginSunset()
 {
     Data& d = D();
@@ -1461,6 +1511,8 @@ void MWStandbyMgr::BeginSunset()
     d.OwnerQueries.AddCallback(CharacterDatabase.AsyncQuery("SELECT 1").WithCallback([](QueryResult)
     {
         Data& d = D();
+        if (!d.InSunset.load())
+            return;          // the sunset was cancelled before its mark
         LoginDatabase.DirectExecute("UPDATE mw_release_owner SET sunset = 1 WHERE realm_id = {} AND owner = '{}' AND epoch = {}", d.RealmId, d.OwnerId, d.HeldEpoch.load());
         if (MySQLConnection::MWLastAffectedRows() != 1)
         {

@@ -107,6 +107,7 @@ public:
 
 private:
     void BeginSunset();
+    void CancelSunset();
 public:
 
 private:
