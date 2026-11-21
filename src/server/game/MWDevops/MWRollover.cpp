@@ -48,12 +48,24 @@ namespace
         std::map<uint32, Poll> Polls;                       // the realm: account -> the last answer of mw_release_held
         uint32 Timer = 0;
         uint32 Moved = 0;
+        bool Announced = false;                             // every player here has been told that this process is the outgoing one
     };
 
     Data& D()
     {
         static Data d;
         return d;
+    }
+
+    // The server's word to the client's own interface code (an addon whisper from the player to itself, which only the server
+    // can make): "old", this process is the outgoing one of a rollover window; "live", it is the realm
+    void Tell(Player* player, char const* word)
+    {
+        if (!player || !player->GetSession())
+            return;
+        WorldPacket data;
+        ChatHandler::BuildChatPacket(data, CHAT_MSG_WHISPER, LANG_ADDON, player, player, std::string("MWRO\t") + word);
+        player->GetSession()->SendPacket(&data);
     }
 
     // What an outgoing process does not handle, by opcode.  Reads stay (a guild's roster, the calendar, a mail's text); so does
@@ -210,6 +222,16 @@ void MWRolloverMgr::Update(uint32 diff)
 
     if (!sMWStandby->Outgoing())
         return;
+
+    // Once, when this process has become the outgoing one: every client is told, so its notice is up at once (a client that
+    // comes in later, or reloads its interface, asks: OnAddonMessage)
+    if (!d.Announced)
+    {
+        d.Announced = true;
+        std::shared_lock<std::shared_mutex> lock(*HashMapHolder<Player>::GetLock());
+        for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
+            Tell(player, "old");
+    }
 
     std::vector<std::pair<uint32, char const*>> queue;
     {
@@ -378,13 +400,19 @@ bool MWRolloverMgr::OnAddonMessage(WorldSession* session, std::string const& mes
     Data& d = D();
     std::string body = message.substr(5);
     uint32 account = session->GetAccountId();
-    std::lock_guard<std::mutex> lock(d.Lock);
-    if (body == "ready")
-        d.Ready.insert(account);
-    else if (body == "notready")
-        d.Ready.erase(account);
-    else if (body == "move" && sMWStandby->Outgoing() && !d.Moving.count(account))
-        d.Queue.emplace_back(account, "the player asked");
+    {
+        std::lock_guard<std::mutex> lock(d.Lock);
+        if (body == "ready")
+            d.Ready.insert(account);
+        else if (body == "notready")
+            d.Ready.erase(account);
+        else if (body == "move" && sMWStandby->Outgoing() && !d.Moving.count(account))
+            d.Queue.emplace_back(account, "the player asked");
+    }
+    // Every word but "move" is answered with which process this is: the client cannot tell from the patch index alone (a
+    // release that changes nothing in the client has one set for both)
+    if (body == "ready" || body == "notready" || body == "hello")
+        Tell(session->GetPlayer(), sMWStandby->Outgoing() ? "old" : "live");
     return true;
 }
 

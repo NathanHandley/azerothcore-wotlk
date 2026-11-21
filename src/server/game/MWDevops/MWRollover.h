@@ -65,7 +65,9 @@ public:
     // bank).  True: this is an outgoing process, the player has been told, the handler does nothing
     bool Closed(WorldSession* session, char const* feature);
 
-    // WorldSession::HandleMessagechatOpcode, an addon whisper.  True: it was for this code ("MWRO\tready", "MWRO\tmove")
+    // WorldSession::HandleMessagechatOpcode, an addon whisper.  True: it was for this code ("MWRO\tready", "notready", "hello",
+    // "move").  All but "move" are answered with "MWRO\told" (this is the outgoing process) or "MWRO\tlive", as a whisper from
+    // the player to itself; "old" is also sent to everyone here at the moment this process becomes the outgoing one
     bool OnAddonMessage(WorldSession* session, std::string const& message);
 
 private:
