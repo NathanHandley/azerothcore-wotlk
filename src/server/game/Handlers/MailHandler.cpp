@@ -15,6 +15,7 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "MWRollover.h"
 #include "AccountMgr.h"
 #include "Chat.h"
 #include "RBAC.h"
@@ -545,6 +546,13 @@ void WorldSession::HandleMailTakeItem(WorldPacket& recvData)
             break;
         }
     if (!foundItem)
+    {
+        player->SendMailResult(mailId, MAIL_ITEM_TAKEN, MAIL_ERR_INTERNAL_ERROR);
+        return;
+    }
+
+    // MergedWorlds devops (plan 22): paying on delivery sends a mail to the sender, who may be in the realm
+    if (m->COD && sMWRollover->Closed(this, "Taking an item that is paid on delivery"))
     {
         player->SendMailResult(mailId, MAIL_ITEM_TAKEN, MAIL_ERR_INTERNAL_ERROR);
         return;

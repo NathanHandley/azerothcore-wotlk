@@ -15,6 +15,7 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "MWRollover.h"
 #include "Battleground.h"
 #include "ConditionMgr.h"
 #include "BattlegroundMgr.h"
@@ -778,6 +779,10 @@ void WorldSession::HandleRepairItemOpcode(WorldPacket& recvData)
 
     // reputation discount
     float discountMod = _player->GetReputationPriceDiscount(unit);
+
+    // MergedWorlds devops (plan 22): the guild's money is the realm's
+    if (guildBank && sMWRollover->Closed(this, "A repair from the guild bank"))
+        return;
 
     sScriptMgr->OnPlayerBeforeDurabilityRepair(_player, npcGUID, itemGUID, discountMod, guildBank);
 

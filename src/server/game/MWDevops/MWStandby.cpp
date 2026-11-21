@@ -449,7 +449,8 @@ namespace
                 {
                     // "insert into t", "replace into t", "update t", "delete from t": the verb and the table
                     std::size_t words = 0, end = 0;
-                    std::size_t const wanted = (StartsWith(statement, "update ") ? 2 : 3);
+                    // ("delete g from guild g left join ...": one word more)
+                    std::size_t const wanted = StartsWith(statement, "update ") ? 2 : (StartsWith(statement, "delete ") && !StartsWith(statement, "delete from ")) ? 4 : 3;
                     while (end < statement.size() && words < wanted)
                     {
                         end = statement.find(' ', end + 1);

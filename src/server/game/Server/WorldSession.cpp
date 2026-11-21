@@ -444,7 +444,11 @@ bool WorldSession::Update(uint32 diff, PacketFilter& updater)
         {
             try
             {
-                switch (opHandle->Status)
+                // MergedWorlds devops (plan 22): what a process of a rollover window does not handle
+                if (sMWRollover->Refuses(this, *packet))
+                {
+                }
+                else switch (opHandle->Status)
                 {
                 case STATUS_LOGGEDIN:
                     if (!_player)
@@ -777,7 +781,7 @@ void WorldSession::LogoutPlayer(bool save, bool redirecting)
         // there are some positive auras from boss encounters that can be kept by logging out and logging in after boss is dead, and may be used on next bosses
         _player->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_CHANGE_MAP);
 
-        if (!redirecting)
+        if (!redirecting && !sMWStandby->Outgoing())         // MergedWorlds devops (plan 22): groups are the realm's to change
         {
             if (Group *group = _player->GetGroupInvite())
                 sWorld->getBoolConfig(CONFIG_LEAVE_GROUP_ON_LOGOUT)

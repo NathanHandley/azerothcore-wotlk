@@ -18,6 +18,9 @@
  * saved position, so the player arrives on the realm where they were going.  A player whose client is not ready stays, and is
  * refused maps that would make a new instance.
  *
+ * The outgoing process refuses what would change state both processes hold in memory or count ids for (Refuses, by opcode,
+ * before the handler; Closed, inside two handlers).  Game master commands and the console are not refused.
+ *
  * All of it does nothing in a process that is neither in sunset nor the realm beside an outgoing process.
  */
 
@@ -28,6 +31,7 @@
 #include <string>
 
 class Player;
+class WorldPacket;
 class WorldSession;
 
 class AC_GAME_API MWRolloverMgr
@@ -51,6 +55,14 @@ public:
     // WorldSession::LogoutPlayer, world thread: right after the logout save has been queued, and when the player is gone
     void AfterLogoutSave(Player* player);
     void OnPlayerLeft(uint32 accountId, uint32 guidLow);
+    // WorldSession::Update, before a packet's handler, any thread.  True: the packet is not handled.  In an outgoing process:
+    // what would change state that the realm holds too (the auction house, sending mail, guilds, groups, queues, the calendar,
+    // petitions, tickets).  In the realm: changes to the characters of an account whose character is still in the outgoing process
+    bool Refuses(WorldSession* session, WorldPacket const& packet);
+    // Inside a handler, for what the opcode alone does not tell (a mail's item that is paid on delivery, a repair from the guild
+    // bank).  True: this is an outgoing process, the player has been told, the handler does nothing
+    bool Closed(WorldSession* session, char const* feature);
+
     // WorldSession::HandleMessagechatOpcode, an addon whisper.  True: it was for this code ("MWRO\tready", "MWRO\tmove")
     bool OnAddonMessage(WorldSession* session, std::string const& message);
 

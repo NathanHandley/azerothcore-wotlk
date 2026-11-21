@@ -9,13 +9,16 @@
 #include "Log.h"
 #include "MWStandby.h"
 #include "ObjectAccessor.h"
+#include "Opcodes.h"
 #include "Player.h"
 #include "QueryResult.h"
 #include "StringFormat.h"
 #include "Timer.h"
 #include "World.h"
+#include "WorldPacket.h"
 #include "WorldSession.h"
 #include "WorldSessionMgr.h"
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <set>
@@ -37,6 +40,8 @@ namespace
         std::vector<std::pair<uint32, char const*>> Queue;  // accounts to move, and why
         std::set<uint32> Moving;                            // accounts whose session has been told to go
         std::map<uint32, WorldLocation> Dest;               // character -> where its vetoed teleport was going
+        std::map<uint32, uint32> Told;                      // account -> when it was last told that something is closed
+        std::atomic<uint32> Refused{ 0 };
 
         // world thread only
         std::set<uint32> Leaving;                           // accounts whose player has logged out here: the row goes when the save is in
@@ -49,6 +54,67 @@ namespace
     {
         static Data d;
         return d;
+    }
+
+    // What an outgoing process does not handle, by opcode.  Reads stay (a guild's roster, the calendar, a mail's text); so does
+    // everything that touches the player's own rows only (taking a mail's money or items, deleting a mail, trade, the bank)
+    struct Refusal
+    {
+        uint16 Opcode;
+        char const* Feature;
+    };
+    constexpr char const* Auction = "The auction house";
+    constexpr char const* Mail = "Sending mail";
+    constexpr char const* GuildWord = "Changing a guild";
+    constexpr char const* GuildBank = "The guild bank";
+    constexpr char const* GroupWord = "Changing a group";
+    constexpr char const* Queue = "Queues for battlegrounds, arenas and dungeons";
+    constexpr char const* Arena = "Changing an arena team";
+    constexpr char const* Calendar = "Changing the calendar";
+    constexpr char const* Petition = "Charters";
+    constexpr char const* Ticket = "Tickets";
+    constexpr char const* Instances = "Resetting or extending instances";
+    Refusal const Refusals[] =
+    {
+        { MSG_AUCTION_HELLO, Auction }, { CMSG_AUCTION_SELL_ITEM, Auction }, { CMSG_AUCTION_REMOVE_ITEM, Auction }, { CMSG_AUCTION_PLACE_BID, Auction },
+        { CMSG_AUCTION_LIST_ITEMS, Auction }, { CMSG_AUCTION_LIST_OWNER_ITEMS, Auction }, { CMSG_AUCTION_LIST_BIDDER_ITEMS, Auction }, { CMSG_AUCTION_LIST_PENDING_SALES, Auction },
+        { CMSG_SEND_MAIL, Mail }, { CMSG_MAIL_RETURN_TO_SENDER, Mail },
+        { CMSG_GUILD_CREATE, GuildWord }, { CMSG_GUILD_INVITE, GuildWord }, { CMSG_GUILD_ACCEPT, GuildWord }, { CMSG_GUILD_PROMOTE, GuildWord }, { CMSG_GUILD_DEMOTE, GuildWord },
+        { CMSG_GUILD_LEAVE, GuildWord }, { CMSG_GUILD_REMOVE, GuildWord }, { CMSG_GUILD_DISBAND, GuildWord }, { CMSG_GUILD_LEADER, GuildWord }, { CMSG_GUILD_MOTD, GuildWord },
+        { CMSG_GUILD_RANK, GuildWord }, { CMSG_GUILD_ADD_RANK, GuildWord }, { CMSG_GUILD_DEL_RANK, GuildWord }, { CMSG_GUILD_SET_PUBLIC_NOTE, GuildWord },
+        { CMSG_GUILD_SET_OFFICER_NOTE, GuildWord }, { CMSG_GUILD_INFO_TEXT, GuildWord }, { MSG_SAVE_GUILD_EMBLEM, GuildWord },
+        { CMSG_GUILD_BANKER_ACTIVATE, GuildBank }, { CMSG_GUILD_BANK_QUERY_TAB, GuildBank }, { CMSG_GUILD_BANK_SWAP_ITEMS, GuildBank }, { CMSG_GUILD_BANK_BUY_TAB, GuildBank },
+        { CMSG_GUILD_BANK_UPDATE_TAB, GuildBank }, { CMSG_GUILD_BANK_DEPOSIT_MONEY, GuildBank }, { CMSG_GUILD_BANK_WITHDRAW_MONEY, GuildBank }, { CMSG_SET_GUILD_BANK_TEXT, GuildBank },
+        { CMSG_GROUP_INVITE, GroupWord }, { CMSG_GROUP_ACCEPT, GroupWord }, { CMSG_GROUP_UNINVITE, GroupWord }, { CMSG_GROUP_UNINVITE_GUID, GroupWord },
+        { CMSG_GROUP_SET_LEADER, GroupWord }, { CMSG_GROUP_DISBAND, GroupWord }, { CMSG_GROUP_CHANGE_SUB_GROUP, GroupWord }, { CMSG_GROUP_SWAP_SUB_GROUP, GroupWord },
+        { CMSG_GROUP_RAID_CONVERT, GroupWord }, { CMSG_GROUP_ASSISTANT_LEADER, GroupWord }, { MSG_PARTY_ASSIGNMENT, GroupWord }, { CMSG_LOOT_METHOD, GroupWord },
+        { MSG_SET_DUNGEON_DIFFICULTY, GroupWord }, { MSG_SET_RAID_DIFFICULTY, GroupWord },
+        { CMSG_RESET_INSTANCES, Instances }, { CMSG_SET_SAVED_INSTANCE_EXTEND, Instances },
+        { CMSG_BATTLEMASTER_JOIN, Queue }, { CMSG_BATTLEMASTER_JOIN_ARENA, Queue }, { CMSG_BATTLEFIELD_PORT, Queue }, { CMSG_BATTLEFIELD_MGR_ENTRY_INVITE_RESPONSE, Queue },
+        { CMSG_BATTLEFIELD_MGR_QUEUE_INVITE_RESPONSE, Queue }, { CMSG_BATTLEFIELD_MGR_QUEUE_REQUEST, Queue }, { CMSG_LFG_JOIN, Queue }, { CMSG_LFG_PROPOSAL_RESULT, Queue },
+        { CMSG_LFG_SET_ROLES, Queue }, { CMSG_LFG_TELEPORT, Queue }, { CMSG_LFG_SET_BOOT_VOTE, Queue },
+        { CMSG_ARENA_TEAM_INVITE, Arena }, { CMSG_ARENA_TEAM_ACCEPT, Arena }, { CMSG_ARENA_TEAM_LEAVE, Arena }, { CMSG_ARENA_TEAM_REMOVE, Arena },
+        { CMSG_ARENA_TEAM_DISBAND, Arena }, { CMSG_ARENA_TEAM_LEADER, Arena },
+        { CMSG_CALENDAR_ADD_EVENT, Calendar }, { CMSG_CALENDAR_UPDATE_EVENT, Calendar }, { CMSG_CALENDAR_REMOVE_EVENT, Calendar }, { CMSG_CALENDAR_COPY_EVENT, Calendar },
+        { CMSG_CALENDAR_EVENT_INVITE, Calendar }, { CMSG_CALENDAR_EVENT_RSVP, Calendar }, { CMSG_CALENDAR_EVENT_REMOVE_INVITE, Calendar }, { CMSG_CALENDAR_EVENT_STATUS, Calendar },
+        { CMSG_CALENDAR_EVENT_MODERATOR_STATUS, Calendar }, { CMSG_CALENDAR_EVENT_SIGNUP, Calendar }, { CMSG_CALENDAR_COMPLAIN, Calendar },
+        { CMSG_PETITION_BUY, Petition }, { CMSG_PETITION_SIGN, Petition }, { MSG_PETITION_DECLINE, Petition }, { CMSG_OFFER_PETITION, Petition },
+        { CMSG_TURN_IN_PETITION, Petition }, { MSG_PETITION_RENAME, Petition },
+        { CMSG_GMTICKET_CREATE, Ticket }, { CMSG_GMTICKET_UPDATETEXT, Ticket }, { CMSG_GMTICKET_DELETETICKET, Ticket }, { CMSG_GMSURVEY_SUBMIT, Ticket },
+        { CMSG_GMRESPONSE_RESOLVE, Ticket },
+    };
+
+    char const* RefusalOf(uint16 opcode)
+    {
+        static std::map<uint16, char const*> const byOpcode = []
+        {
+            std::map<uint16, char const*> out;
+            for (Refusal const& refusal : Refusals)
+                out[refusal.Opcode] = refusal.Feature;
+            return out;
+        }();
+        auto itr = byOpcode.find(opcode);
+        return itr == byOpcode.end() ? nullptr : itr->second;
     }
 
     char const* const CreateHeld =
@@ -288,6 +354,7 @@ void MWRolloverMgr::OnPlayerLeft(uint32 accountId, uint32 guidLow)
         d.Ready.erase(accountId);
         d.Moving.erase(accountId);
         d.Dest.erase(guidLow);
+        d.Told.erase(accountId);
     }
     if (!sMWStandby->Sunset())
         return;
@@ -312,5 +379,61 @@ bool MWRolloverMgr::OnAddonMessage(WorldSession* session, std::string const& mes
         d.Ready.erase(account);
     else if (body == "move" && sMWStandby->Outgoing() && !d.Moving.count(account))
         d.Queue.emplace_back(account, "the player asked");
+    return true;
+}
+
+bool MWRolloverMgr::Closed(WorldSession* session, char const* feature)
+{
+    if (!sMWStandby->Outgoing())
+        return false;
+    Data& d = D();
+    ++d.Refused;
+    uint32 now = getMSTime();
+    {
+        // told once in five seconds: a closed window's buttons send a packet each
+        std::lock_guard<std::mutex> lock(d.Lock);
+        uint32& told = d.Told[session->GetAccountId()];
+        if (told && getMSTimeDiff(told, now) < 5000)
+            return true;
+        told = now ? now : 1;
+    }
+    ChatHandler(session).SendSysMessage(Acore::StringFormat("{} is closed here: a new version of the game is live, and you are still on the old one. "
+        "You move to the new one when you log out and in again.", feature));
+    return true;
+}
+
+bool MWRolloverMgr::Refuses(WorldSession* session, WorldPacket const& packet)
+{
+    uint16 opcode = packet.GetOpcode();
+    bool const changesCharacters = opcode == CMSG_CHAR_CREATE || opcode == CMSG_CHAR_DELETE || opcode == CMSG_CHAR_RENAME || opcode == CMSG_CHAR_CUSTOMIZE ||
+        opcode == CMSG_CHAR_FACTION_CHANGE || opcode == CMSG_CHAR_RACE_CHANGE;
+    if (changesCharacters || opcode == CMSG_CHAR_ENUM)
+    {
+        // The character list.  A process in sunset changes no character (its player guid counter has no block, and "is this
+        // character online" is asked of one process).  The realm changes none of an account whose character is still in the
+        // outgoing process; asking for the list is that account logging in here, so that process is asked to let the character go
+        bool refuse = false;
+        if (sMWStandby->Sunset())
+            refuse = changesCharacters;
+        else if (sMWStandby->BesideOutgoing() && !session->GetPlayer() && LoginHeld(session))
+            refuse = changesCharacters && opcode != CMSG_CHAR_CREATE;
+        if (!refuse)
+            return false;
+        WorldPacket answer(opcode == CMSG_CHAR_CREATE ? SMSG_CHAR_CREATE : opcode == CMSG_CHAR_DELETE ? SMSG_CHAR_DELETE : opcode == CMSG_CHAR_RENAME ? SMSG_CHAR_RENAME :
+            opcode == CMSG_CHAR_CUSTOMIZE ? SMSG_CHAR_CUSTOMIZE : SMSG_CHAR_FACTION_CHANGE, 1);
+        answer << uint8(opcode == CMSG_CHAR_DELETE ? CHAR_DELETE_FAILED : CHAR_CREATE_ERROR);
+        session->SendPacket(&answer);
+        LOG_INFO("server.worldserver", "MWRollover: account {} may not change its characters here now (a rollover window)", session->GetAccountId());
+        return true;
+    }
+
+    if (!sMWStandby->Outgoing())
+        return false;
+    char const* feature = RefusalOf(opcode);
+    if (!feature || !session->GetPlayer())
+        return false;
+    Closed(session, feature);
+    if (opcode == CMSG_SEND_MAIL)          // the client's mail window waits for an answer
+        session->GetPlayer()->SendMailResult(0, MAIL_SEND, MAIL_ERR_INTERNAL_ERROR);
     return true;
 }
