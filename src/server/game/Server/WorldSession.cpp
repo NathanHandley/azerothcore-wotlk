@@ -19,6 +19,8 @@
     \ingroup u2w
 */
 
+#include "MWRollover.h"
+#include "MWStandby.h"
 #include "TC9Sidecar.h"
 #include "MWHandoff.h"      // MergedWorlds devops
 #include "WorldSession.h"
@@ -631,7 +633,8 @@ bool WorldSession::Update(uint32 diff, PacketFilter& updater)
 
 bool WorldSession::HandleSocketClosed()
 {
-    if (m_Socket && !m_Socket->IsOpen() && !IsKicked() && GetPlayer() && !PlayerLogout() && GetPlayer()->m_taxi.empty() && GetPlayer()->IsInWorld() && !World::IsStopped())
+    if (m_Socket && !m_Socket->IsOpen() && !IsKicked() && GetPlayer() && !PlayerLogout() && GetPlayer()->m_taxi.empty() && GetPlayer()->IsInWorld() && !World::IsStopped()
+        && !sMWStandby->Outgoing())         // MergedWorlds devops (plan 22): an outgoing process keeps nobody whose connection is gone
     {
         m_Socket = nullptr;
         GetPlayer()->TradeCancel(false);
@@ -813,6 +816,7 @@ void WorldSession::LogoutPlayer(bool save, bool redirecting)
                 _player->SetUInt32Value(PLAYER_FIELD_BUYBACK_TIMESTAMP_1 + eslot, 0);
             }
             _player->SaveToDB(false, true);
+            sMWRollover->AfterLogoutSave(_player);         // MergedWorlds devops (plan 22): a vetoed teleport's destination
         }
 
         ///- Leave all channels before player delete...
@@ -874,6 +878,8 @@ void WorldSession::LogoutPlayer(bool save, bool redirecting)
             stmt->SetData(0, GetAccountId());
             CharacterDatabase.Execute(stmt);
         }
+
+        sMWRollover->OnPlayerLeft(GetAccountId(), playerGuid.GetCounter());         // MergedWorlds devops (plan 22)
     }
 
     m_playerLogout = false;

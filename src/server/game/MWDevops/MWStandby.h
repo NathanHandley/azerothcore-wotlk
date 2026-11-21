@@ -88,6 +88,27 @@ public:
     // MapMgr: a standby process creates no map (respawn times and corpses load with one)
     void NoteMapCreated(uint32 mapId);
 
+    // ---- The rollover window (DevOpsNotes/plan.md section 22): for a while two processes of one realm run on one characters
+    // database.  The OUTGOING one (the old release) keeps the players it has, in sunset mode; the other is the realm and takes
+    // every new login.  All of it is off unless MW.Rollover.SunsetFile is set or a takeover file says "mode":"rollover" ----
+
+    // This process has been told to go into sunset (it may still be the realm for a moment): the jobs that belong to one process
+    // of a realm only (auction expiry, mail return, instance resets, guild caps, the calendar, game events) no longer run in it
+    bool Sunset() const;
+    // The owner row names this process as the outgoing one: it is no longer the realm.  Its stop clears nobody else's online flag
+    bool Outgoing() const;
+    // This process is the realm while an outgoing process still has players: the start-up clean-ups that would delete under that
+    // process are skipped or made to write nothing, id counters start above its blocks, and mail return and instance resets wait
+    bool BesideOutgoing() const;
+    // Around every start-up step that MW_STANDBY_DEFER names, whether it runs in place or at a takeover.  BeginStep false: the
+    // step is not run (beside an outgoing process)
+    bool BeginStep(char const* name);
+    void EndStep(char const* name);
+
+private:
+    void BeginSunset();
+public:
+
 private:
     MWStandbyMgr() = default;
 };
@@ -100,10 +121,10 @@ private:
     do { \
         if (sMWStandby->Deferring()) \
             sMWStandby->Defer(name, [&]() { __VA_ARGS__; }); \
-        else \
+        else if (sMWStandby->BeginStep(name)) \
         { \
-            sMWStandby->BeforeStep(); \
             __VA_ARGS__; \
+            sMWStandby->EndStep(name); \
         } \
     } while (0)
 

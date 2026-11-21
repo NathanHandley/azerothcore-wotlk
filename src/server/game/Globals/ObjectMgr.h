@@ -1529,6 +1529,13 @@ public:
     [[nodiscard]] uint32 GetQuestMoneyReward(uint8 level, uint32 questMoneyDifficulty) const;
 private:
     // first free id for selected id type
+public:
+    // MergedWorlds devops (plan 22, the rollover window): the id counters that two world processes of one realm both count up.
+    // Four values, in this order: item guid, mail id, equipment set guid, pet number (each the next one to be given out)
+    void MWGetCounters(uint64 counters[4]);
+    // each counter to at least that value
+    void MWRaiseCounters(uint64 const floors[4]);
+private:
     uint32 _auctionId; // pussywizard: accessed by a single thread
     uint64 _equipmentSetGuid; // pussywizard: accessed by a single thread
     uint32 _mailId;

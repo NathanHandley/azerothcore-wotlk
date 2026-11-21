@@ -15,6 +15,8 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "MWRollover.h"
+#include "MWStandby.h"
 #include "AccountMgr.h"
 #include "CellImpl.h"
 #include "RBAC.h"
@@ -287,6 +289,10 @@ void WorldSession::HandleMessagechatOpcode(WorldPacket& recvData)
     {
         return;
     }
+
+    // MergedWorlds devops (plan 22): the client's words in a rollover window ("my download is done", "move me")
+    if (type == CHAT_MSG_WHISPER && lang == LANG_ADDON && sMWRollover->OnAddonMessage(this, msg))
+        return;
 
     // pussywizard:
     if (msg.length() > 255 || (lang != LANG_ADDON && msg.find("|0") != std::string::npos))

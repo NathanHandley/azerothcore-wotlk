@@ -3,6 +3,7 @@
  */
 
 #include "MWStandby.h"
+#include "MWRollover.h"
 #include "AsyncCallbackProcessor.h"
 #include "Config.h"
 #include "DatabaseEnv.h"
@@ -28,8 +29,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <map>
 #include <mutex>
 #include <set>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -37,7 +41,7 @@ namespace
 {
     using Clock = std::chrono::steady_clock;
 
-    enum class State : uint8 { Off, Loading, Standby, TakingOver, Active, Failed, Stopped };
+    enum class State : uint8 { Off, Loading, Standby, TakingOver, Active, Failed, Stopped, Sunset };
 
     char const* StateName(State state)
     {
@@ -49,6 +53,7 @@ namespace
             case State::Active:     return "active";
             case State::Failed:     return "failed";
             case State::Stopped:    return "stopped";
+            case State::Sunset:     return "sunset";
             default:                return "off";
         }
     }
@@ -72,6 +77,8 @@ namespace
                           "its own realm's row: the name and addresses, which only an operator changes" },
         { Db::Auth,       "show tables like 'mw_release_owner'", "whether the owner table exists" },
         { Db::Auth,       "select owner, epoch from mw_release_owner where realm_id =", "who owns the realm: what decides that this process is in standby at all" },
+        { Db::Auth,       "show columns from mw_release_owner like 'outgoing'", "whether the owner table has the rollover window's columns" },
+        { Db::Auth,       "select owner, epoch, sunset, outgoing, outgoing_epoch from mw_release_owner where realm_id =", "the same row with the rollover window's columns" },
         { Db::Characters, "select version from character_inventory_slot_layout where id = 0",
                           "the schema's layout marker, which only a database update changes; updates are applied before a standby process starts" },
         { Db::Characters, "desc ",
@@ -121,6 +128,22 @@ namespace
         // world thread only
         QueryCallbackProcessor OwnerQueries;
         uint32 OwnerCheckTimer = 0;
+
+        // ---- the rollover window (plan 22) ----
+        std::string SunsetFile;                       // set once in Initialize
+        std::atomic<bool> HasRoles{ false };          // the owner table has the columns sunset, outgoing, outgoing_epoch
+        std::atomic<bool> InSunset{ false };          // told to go into sunset
+        std::atomic<bool> IsOutgoing{ false };        // the owner row names this process as the outgoing one
+        std::atomic<bool> Beside{ false };            // this process is the realm and the row names an outgoing process
+        std::atomic<bool> StepRefuse{ false };        // a start-up step runs whose writes to the characters database are refused
+        std::atomic<bool> Record{ false };            // sunset: every write to the characters and auth databases is counted by table
+        std::atomic<uint32> StepRefused{ 0 };
+        std::map<std::string, uint32> SunsetWrites;   // (Lock) "characters update character_inventory" -> how often
+        std::vector<std::string> BesideLog;           // (Lock) what a start beside an outgoing process skipped or kept from writing
+        uint64 Floors[4] = { 0, 0, 0, 0 };            // item, mail, equipment set, pet: where this process's counters start at least
+        uint64 Ceilings[4] = { 0, 0, 0, 0 };          // the same four: where this (outgoing) process's blocks end
+        bool SunsetMarked = false;                    // world thread
+        uint32 SunsetTimer = 0, BlockTimer = 0;       // world thread
     };
 
     Data& D()
@@ -281,7 +304,22 @@ namespace
             json += Acore::StringFormat("],\"fast_stop\":{},\"stop_ms\":{},\"stop_steps\":[", d.FastStop ? "true" : "false", d.StopMs);
             for (std::size_t i = 0; i < d.StopSteps.size(); ++i)
                 json += Acore::StringFormat("{}[{},{}]", i ? "," : "", JsonString(d.StopSteps[i].first), d.StopSteps[i].second);
-            json += "]}\n";
+            // the rollover window (plan 22)
+            json += Acore::StringFormat("],\"rollover\":{{\"roles\":{},\"sunset\":{},\"outgoing\":{},\"beside_outgoing\":{},\"step_writes_refused\":{},",
+                d.HasRoles.load() ? "true" : "false", d.InSunset.load() ? "true" : "false", d.IsOutgoing.load() ? "true" : "false", d.Beside.load() ? "true" : "false",
+                d.StepRefused.load());
+            json += Acore::StringFormat("\"floors\":[{},{},{},{}],\"ceilings\":[{},{},{},{}],\"beside\":[", d.Floors[0], d.Floors[1], d.Floors[2], d.Floors[3],
+                d.Ceilings[0], d.Ceilings[1], d.Ceilings[2], d.Ceilings[3]);
+            for (std::size_t i = 0; i < d.BesideLog.size(); ++i)
+                json += (i ? "," : "") + JsonString(d.BesideLog[i]);
+            json += "],\"sunset_writes\":{";
+            bool first = true;
+            for (auto const& [key, count] : d.SunsetWrites)
+            {
+                json += Acore::StringFormat("{}{}:{}", first ? "" : ",", JsonString(key), count);
+                first = false;
+            }
+            json += "}}}\n";
         }
 
         // written whole to another name and renamed, so a reader never sees half of it.  A failure is not worth stopping for: the
@@ -370,6 +408,7 @@ namespace
                     : Acore::StringFormat("the process exited in the start-up step '{}', after it had claimed the realm", step));
                 break;
             case State::Active:
+            case State::Sunset:
                 SetState(exitCode == ERROR_EXIT_CODE ? State::Failed : State::Stopped, Acore::StringFormat("the process ended, exit code {}", exitCode));
                 break;
             default:
@@ -385,7 +424,48 @@ namespace
     {
         Data& d = D();
         int mode = d.GuardMode.load(std::memory_order_relaxed);
-        if (!mode || !d.Guarding.load(std::memory_order_relaxed) || t_claiming)
+        if (t_claiming)
+            return true;
+
+        // The rollover window (plan 22).  A start-up step that runs beside an outgoing process: its writes to the characters database
+        // are not made (they are clean-ups that delete what that process still holds in memory).  An outgoing process: what it
+        // still writes is counted by table, so that the list of what it must refuse comes from what it does, not from a reading
+        bool stepRefuse = d.StepRefuse.load(std::memory_order_relaxed), record = d.Record.load(std::memory_order_relaxed);
+        if (stepRefuse || record)
+        {
+            std::string statement = Normalized(sql);
+            if (KindOf(statement) == Kind::Write)
+            {
+                bool characters = connection.database == d.DbCharacters, auth = connection.database == d.DbAuth;
+                if (stepRefuse && characters)
+                {
+                    ++d.StepRefused;
+                    std::lock_guard<std::mutex> guard(d.Lock);
+                    if (d.BesideLog.size() < 80)
+                        d.BesideLog.push_back("not written: " + statement.substr(0, 160));
+                    return false;
+                }
+                if (record && (characters || auth))
+                {
+                    // "insert into t", "replace into t", "update t", "delete from t": the verb and the table
+                    std::size_t words = 0, end = 0;
+                    std::size_t const wanted = (StartsWith(statement, "update ") ? 2 : 3);
+                    while (end < statement.size() && words < wanted)
+                    {
+                        end = statement.find(' ', end + 1);
+                        if (end == std::string::npos)
+                            end = statement.size();
+                        ++words;
+                    }
+                    std::string key = std::string(characters ? "characters " : "auth ") + statement.substr(0, std::min<std::size_t>(end, 80));
+                    std::lock_guard<std::mutex> guard(d.Lock);
+                    if (d.SunsetWrites.size() < 400 || d.SunsetWrites.count(key))
+                        ++d.SunsetWrites[key];
+                }
+            }
+        }
+
+        if (!mode || !d.Guarding.load(std::memory_order_relaxed))
             return true;
 
         std::string text = Normalized(sql);
@@ -454,13 +534,110 @@ namespace
         return true;
     }
 
+    // ---- the rollover window's columns (plan 22).  A table from before them has none: they are never asked for unless they are
+    // there (a statement that names a missing column ends the process in the database layer) ----
+    bool RolesExist()
+    {
+        Data& d = D();
+        if (!d.HasRoles.load() && LoginDatabase.Query("SHOW TABLES LIKE 'mw_release_owner'") && LoginDatabase.Query("SHOW COLUMNS FROM mw_release_owner LIKE 'outgoing'"))
+            d.HasRoles.store(true);
+        return d.HasRoles.load();
+    }
+
+    // the same statements as the auth update that ships with this code; here for a database that has not had it yet.  Only a
+    // process that is the realm comes here (never one in standby: it writes nothing)
+    void EnsureRoles()
+    {
+        if (RolesExist())
+            return;
+        LoginDatabase.DirectExecute("ALTER TABLE `mw_release_owner` ADD COLUMN `sunset` TINYINT UNSIGNED NOT NULL DEFAULT 0, "
+            "ADD COLUMN `outgoing` VARCHAR(64) NOT NULL DEFAULT '', ADD COLUMN `outgoing_epoch` INT UNSIGNED NOT NULL DEFAULT 0");
+        RolesExist();
+    }
+
+    char const* OwnerRowSql()
+    {
+        return D().HasRoles.load() ? "SELECT owner, epoch, sunset, outgoing, outgoing_epoch FROM mw_release_owner WHERE realm_id = {}"
+            : "SELECT owner, epoch FROM mw_release_owner WHERE realm_id = {}";
+    }
+
+    char const* const CounterNames[4] = { "item", "mail", "equipment_set", "pet" };
+    uint64 const CounterBlocks[4] = { 2000000, 200000, 100000, 200000 };
+
+    void CreateIdsTable()
+    {
+        // the same statement as the characters update that ships with this code
+        CharacterDatabase.DirectExecute("CREATE TABLE IF NOT EXISTS `mw_release_ids` ("
+            "`name` VARCHAR(32) NOT NULL, `next` BIGINT UNSIGNED NOT NULL, `ceiling` BIGINT UNSIGNED NOT NULL, `owner` VARCHAR(64) NOT NULL, "
+            "`epoch` INT UNSIGNED NOT NULL, PRIMARY KEY (`name`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci "
+            "COMMENT='MergedWorlds devops: the id blocks of the outgoing world process in a rollover window'");
+    }
+
+    // The blocks the outgoing process `owner` (at `epoch`) wrote down when it went into sunset: this process's counters start above
+    // them.  False: not all four are there
+    bool ReadFloors(std::string const& owner, uint32 epoch)
+    {
+        Data& d = D();
+        if (!CharacterDatabase.Query("SHOW TABLES LIKE 'mw_release_ids'"))
+            return false;
+        QueryResult result = CharacterDatabase.Query("SELECT name, ceiling FROM mw_release_ids WHERE owner = '{}' AND epoch = {}", owner, epoch);
+        uint32 found = 0;
+        if (result)
+        {
+            do
+            {
+                std::string name = (*result)[0].Get<std::string>();
+                for (std::size_t i = 0; i < 4; ++i)
+                    if (name == CounterNames[i])
+                    {
+                        d.Floors[i] = (*result)[1].Get<uint64>();
+                        ++found;
+                    }
+            } while (result->NextRow());
+        }
+        return found == 4;
+    }
+
+    void NoteBeside(std::string const& line)
+    {
+        Data& d = D();
+        LOG_INFO("server.worldserver", "MWStandby: beside an outgoing process: {}", line);
+        std::lock_guard<std::mutex> guard(d.Lock);
+        if (d.BesideLog.size() < 80)
+            d.BesideLog.push_back(line);
+    }
+
+    // The guard is in the path of every statement only while something needs it
+    void RefreshGuard()
+    {
+        Data& d = D();
+        MySQLConnection::SetMWStatementGuard(d.Guarding.load() || d.StepRefuse.load() || d.Record.load() ? &Guard : nullptr);
+    }
+
+    // What a start-up step does when this process starts, or takes over, beside an outgoing process that still has players
+    enum class BesideRule : uint8 { Run, Skip, NoWrites };
+
+    BesideRule BesideRuleOf(std::string_view name)
+    {
+        // Not run: each only deletes or rewrites rows the outgoing process may hold in memory.  They run at the next ordinary start
+        for (char const* skip : { "ClearOnlineAccounts", "CharacterDatabaseCleaner", "invalid mail items", "old mails", "mod-everquest: AlignRaidInstanceResetTimes" })
+            if (name == skip)
+                return BesideRule::Skip;
+        // Run, for what they load, with their writes to the characters database not made: the deletes of rows above the highest
+        // item id (the outgoing process has unsaved items there), and the orphan clean-ups of instances, guilds, teams and groups
+        for (char const* quiet : { "SetHighestGuids", "instances", "guilds", "arena teams", "groups" })
+            if (name == quiet)
+                return BesideRule::NoWrites;
+        return BesideRule::Run;
+    }
+
     // The owner row for a check, now.  No table (it was dropped under this process) is no answer: asking for the row itself would
     // be an error the database layer ends the process for
     QueryResult OwnerRowNow()
     {
         if (!LoginDatabase.Query("SHOW TABLES LIKE 'mw_release_owner'"))
             return QueryResult(nullptr);
-        return LoginDatabase.Query("SELECT owner, epoch FROM mw_release_owner WHERE realm_id = {}", D().RealmId);
+        return LoginDatabase.Query(OwnerRowSql(), D().RealmId);
     }
 
     void CreateOwnerTable()
@@ -478,7 +655,10 @@ namespace
     // to the epoch, and the process that held the row before, whatever its name, finds an epoch that is not its own and leaves.
     // One statement, which changes the row only if it still is what was read; whether it changed a row says whose claim it was.
     // `fromEpoch`, when it is not negative: `from` must hold the realm at exactly that epoch (a takeover file that names it)
-    bool Claim(std::string const& from, std::string& why, int64 fromEpoch = -1)
+    // `rollover` (plan 22): the process `from` is not stopped.  It stays, as the outgoing process, with the players it has: the
+    // claim moves its name and epoch into the row's outgoing columns in the same statement, and takes only if that process has
+    // marked the row (sunset = 1), which it does once it is in sunset mode and has written its id blocks down
+    bool Claim(std::string const& from, std::string& why, int64 fromEpoch = -1, bool rollover = false)
     {
         Data& d = D();
         struct Claiming
@@ -518,8 +698,41 @@ namespace
                 return false;
             }
             wanted = epoch + 1;
-            LoginDatabase.DirectExecute("UPDATE mw_release_owner SET owner = '{}', epoch = {}, since = UNIX_TIMESTAMP() WHERE realm_id = {} AND owner = '{}' AND epoch = {}",
-                d.OwnerId, wanted, d.RealmId, from, epoch);
+            if (rollover)
+            {
+                if (from == d.OwnerId)
+                {
+                    why = "a rollover is from another process, and the takeover file names this one";
+                    return false;
+                }
+                if (!RolesExist())
+                {
+                    why = "the owner table has no columns for a rollover window (the release's auth update was not applied)";
+                    return false;
+                }
+                QueryResult roles = LoginDatabase.Query("SELECT sunset, outgoing FROM mw_release_owner WHERE realm_id = {}", d.RealmId);
+                if (!roles || (*roles)[0].Get<uint8>() != 1 || !(*roles)[1].Get<std::string>().empty())
+                {
+                    why = Acore::StringFormat("'{}' has not marked the realm's row as in sunset, or the row already names an outgoing process: nothing may run beside it", from);
+                    return false;
+                }
+                if (!ReadFloors(from, epoch))
+                {
+                    why = Acore::StringFormat("'{}' wrote down no id blocks (mw_release_ids): this process's counters could collide with its", from);
+                    return false;
+                }
+                // MySQL assigns left to right: outgoing takes the old owner and epoch before they change
+                LoginDatabase.DirectExecute("UPDATE mw_release_owner SET outgoing = owner, outgoing_epoch = epoch, sunset = 0, owner = '{}', epoch = {}, since = UNIX_TIMESTAMP() "
+                    "WHERE realm_id = {} AND owner = '{}' AND epoch = {} AND sunset = 1 AND outgoing = ''", d.OwnerId, wanted, d.RealmId, from, epoch);
+            }
+            else if (RolesExist())
+                // An ordinary claim ends whatever sunset the row was marked with (the process that marked it is gone, or this is it
+                // starting again); the outgoing columns stay: a realm that starts again inside a window is still beside that process
+                LoginDatabase.DirectExecute("UPDATE mw_release_owner SET owner = '{}', epoch = {}, sunset = 0, since = UNIX_TIMESTAMP() WHERE realm_id = {} AND owner = '{}' AND epoch = {}",
+                    d.OwnerId, wanted, d.RealmId, from, epoch);
+            else
+                LoginDatabase.DirectExecute("UPDATE mw_release_owner SET owner = '{}', epoch = {}, since = UNIX_TIMESTAMP() WHERE realm_id = {} AND owner = '{}' AND epoch = {}",
+                    d.OwnerId, wanted, d.RealmId, from, epoch);
         }
         if (MySQLConnection::MWLastAffectedRows() != 1)
         {
@@ -536,6 +749,12 @@ namespace
         }
         d.HeldEpoch.store(wanted);
         d.LastOwnerCheck = Clock::now();
+        if (rollover)
+        {
+            d.Beside.store(true);
+            NoteBeside(Acore::StringFormat("the realm was claimed in a rollover; '{}' stays as the outgoing process. Counters start at least at item {}, mail {}, equipment set {}, pet {}",
+                from, d.Floors[0], d.Floors[1], d.Floors[2], d.Floors[3]));
+        }
         return true;
     }
 
@@ -547,8 +766,30 @@ namespace
         Data& d = D();
         std::string owner = (*result)[0].Get<std::string>();
         uint32 epoch = (*result)[1].Get<uint32>();
+        bool roles = result->GetFieldCount() >= 5;
+        std::string outgoing = roles ? (*result)[3].Get<std::string>() : std::string();
         if (owner == d.OwnerId && epoch == d.HeldEpoch.load())
+        {
+            // The realm.  Whether an outgoing process is still beside it is the row's word, each time it is read
+            if (roles && d.Beside.load() != !outgoing.empty())
+            {
+                d.Beside.store(!outgoing.empty());
+                NoteBeside(outgoing.empty() ? std::string("the row names no outgoing process any more: the window has ended, mail return and instance resets run again")
+                    : Acore::StringFormat("the row names '{}' as the outgoing process", outgoing));
+            }
             return true;
+        }
+        if (roles && outgoing == d.OwnerId && (*result)[4].Get<uint32>() == d.HeldEpoch.load())
+        {
+            // The outgoing process of a rollover window (plan 22): not the realm any more, and not to leave either.  It keeps the
+            // players it has until they move or the window ends
+            if (!d.IsOutgoing.exchange(true))
+            {
+                LOG_INFO("server.worldserver", "MWStandby: the realm is now owned by '{}'; this process is the outgoing one of a rollover window and keeps its players", owner);
+                SetState(State::Sunset, Acore::StringFormat("outgoing: '{}' is the realm, this process keeps the players it has", owner));
+            }
+            return true;
+        }
         why = owner == d.OwnerId
             ? Acore::StringFormat("the realm is now owned by another process named '{}' (epoch {}, this process holds {})", owner, epoch, d.HeldEpoch.load())
             : Acore::StringFormat("the realm is now owned by '{}'", owner);
@@ -656,6 +897,7 @@ bool MWStandbyMgr::Initialize()
     d.StatusFile = sConfigMgr->GetOption<std::string>("MW.Standby.StatusFile", "");
     d.TakeoverFile = sConfigMgr->GetOption<std::string>("MW.Standby.TakeoverFile", "");
     d.FastStop = sConfigMgr->GetOption<bool>("MW.Standby.FastStop", false);
+    d.SunsetFile = sConfigMgr->GetOption<std::string>("MW.Rollover.SunsetFile", "");
     if (!d.Standby && d.OwnerId.empty() && d.StatusFile.empty() && !d.FastStop)
         return true;                                    // nothing asked for: nothing here is reached again
 
@@ -679,6 +921,22 @@ bool MWStandbyMgr::Initialize()
     if ((d.Standby || !d.OwnerId.empty()) && sConfigMgr->GetOption<uint32>("Updates.EnableDatabases", 7) != 0)
         return refuse("a process in standby or with an owner id never runs the database updater. Set Updates.EnableDatabases = 0 for it");
 
+    if (!d.SunsetFile.empty() && d.OwnerId.empty())
+        return refuse("MW.Rollover.SunsetFile needs MW.Standby.OwnerId: a process goes into sunset by marking the realm's owner row");
+
+    d.DbAuth = DatabaseOf("LoginDatabaseInfo", "acore_auth");
+    d.DbCharacters = DatabaseOf("CharacterDatabaseInfo", "acore_characters");
+    d.DbWorld = DatabaseOf("WorldDatabaseInfo", "acore_world");
+
+    if (!d.SunsetFile.empty())
+    {
+        // as for a takeover file: one that is there before this process runs is from an earlier operation
+        std::error_code error;
+        std::filesystem::remove(d.SunsetFile, error);
+        if (std::filesystem::exists(d.SunsetFile, error))
+            return refuse("a sunset file is there before this process has started and cannot be removed: remove it (MW.Rollover.SunsetFile), then start again");
+    }
+
     if (d.Standby)
     {
         // Without a name there is no claim and no later check: the file alone would make the process a second realm
@@ -686,9 +944,6 @@ bool MWStandbyMgr::Initialize()
             return refuse("MW.Standby.Enabled needs MW.Standby.OwnerId: a standby process takes the realm over by claiming its owner row");
         if (d.TakeoverFile.empty())
             return refuse("MW.Standby.Enabled needs MW.Standby.TakeoverFile, or the process could never take over");
-        d.DbAuth = DatabaseOf("LoginDatabaseInfo", "acore_auth");
-        d.DbCharacters = DatabaseOf("CharacterDatabaseInfo", "acore_characters");
-        d.DbWorld = DatabaseOf("WorldDatabaseInfo", "acore_world");
         d.GuardMode.store(sConfigMgr->GetOption<int32>("MW.Standby.Guard", 1));
         if (d.GuardMode.load() != 1)
             LOG_WARN("server.worldserver", "MWStandby: MW.Standby.Guard is {}: this standby process is NOT kept from writing to the databases", d.GuardMode.load());
@@ -761,6 +1016,25 @@ void MWStandbyMgr::OnDatabasesOpen(uint32 realmId)
     if (!Claim(has ? d.OwnerId : std::string(), why))
         Leave(Acore::StringFormat("could not become the owner of realm {}: {}", realmId, why), 3);
     LOG_INFO("server.worldserver", "MWStandby: '{}' is the owner of realm {}, epoch {}", d.OwnerId, realmId, d.HeldEpoch.load());
+
+    // The rollover window (plan 22).  This process is the realm, so it may bring the owner table up to date.  And when the row
+    // names an outgoing process, this is the realm starting again inside a window (it crashed, or its host came up again): that
+    // process still has players, so this start is the one beside an outgoing process, whatever started it
+    EnsureRoles();
+    if (d.HasRoles.load())
+    {
+        QueryResult roles = LoginDatabase.Query("SELECT outgoing, outgoing_epoch FROM mw_release_owner WHERE realm_id = {}", realmId);
+        if (roles && !(*roles)[0].Get<std::string>().empty())
+        {
+            std::string outgoing = (*roles)[0].Get<std::string>();
+            if (!ReadFloors(outgoing, (*roles)[1].Get<uint32>()))
+                Leave(Acore::StringFormat("the realm's row names '{}' as an outgoing process, and its id blocks are not written down (mw_release_ids): starting beside it "
+                    "could give two items one id. End the window first (stop that process, clear the row's outgoing columns)", outgoing), 3);
+            d.Beside.store(true);
+            NoteBeside(Acore::StringFormat("this start finds '{}' named as the outgoing process. Counters start at least at item {}, mail {}, equipment set {}, pet {}",
+                outgoing, d.Floors[0], d.Floors[1], d.Floors[2], d.Floors[3]));
+        }
+    }
 }
 
 bool MWStandbyMgr::Deferring() const
@@ -801,6 +1075,7 @@ void MWStandbyMgr::WaitForTakeover()
 
     std::string from;
     int64 fromEpoch = -1;
+    bool rollover = false;
     Clock::time_point lastPing = Clock::now();
     Clock::time_point firstSeen;
     bool seen = false;
@@ -818,7 +1093,14 @@ void MWStandbyMgr::WaitForTakeover()
                 firstSeen = Clock::now();
             }
             if (ReadTakeover(d.TakeoverFile, from, fromEpoch))
+            {
+                // {"from":..., "epoch":..., "mode":"rollover"}: the process named stays, as the outgoing one (plan 22)
+                std::ifstream in(d.TakeoverFile, std::ios::binary);
+                std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                std::size_t mode = text.find("\"mode\"");
+                rollover = mode != std::string::npos && text.find("\"rollover\"", mode) != std::string::npos;
                 break;
+            }
             if (MsSince(firstSeen) > 5000)
                 Leave("the takeover file could not be read as {\"from\":\"<owner id>\",\"epoch\":<number>}", 1);
         }
@@ -845,7 +1127,10 @@ void MWStandbyMgr::WaitForTakeover()
     // a stop that arrived with the takeover file, or right behind it, wins: nothing has been written yet
     if (World::IsStopped())
         LeaveStopped("as its takeover began");
-    LOG_INFO("server.worldserver", "MWStandby: taking over from '{}'{}", from, fromEpoch >= 0 ? Acore::StringFormat(" at epoch {}", fromEpoch) : std::string());
+    LOG_INFO("server.worldserver", "MWStandby: taking over from '{}'{}{}", from, fromEpoch >= 0 ? Acore::StringFormat(" at epoch {}", fromEpoch) : std::string(),
+        rollover ? " in a rollover: that process stays, as the outgoing one" : "");
+    if (rollover && sConfigMgr->GetOption<uint32>("CharacterDatabase.WorkerThreads", 1) != 1)
+        Leave("a rollover needs CharacterDatabase.WorkerThreads = 1 (the order of a logout's writes is what tells the other process that a save has landed)", 1);
     if (!ValidOwnerId(from))            // empty is allowed: "nobody owns the realm now" (a release from before the owner row)
         Leave("the takeover file names an owner that is not an owner id", 1);
 
@@ -858,10 +1143,10 @@ void MWStandbyMgr::WaitForTakeover()
     // The claim is this process's first write anywhere, and the commit point of the swap (plan 6.4).  The guard stays in place until
     // it has taken (the claim's own statements pass by name, t_claiming): a claim that is refused leaves nothing written, by any thread
     std::string why;
-    if (!Claim(from, why, fromEpoch))
+    if (!Claim(from, why, fromEpoch, rollover))
         Leave("takeover refused, nothing was written: " + why, 3);
     d.Guarding.store(false);
-    MySQLConnection::SetMWStatementGuard(nullptr);              // the realm pays nothing for the guard per statement
+    RefreshGuard();              // the realm pays nothing for the guard per statement
     {
         std::lock_guard<std::mutex> guard(d.Lock);
         d.ClaimMs = MsSince(d.TakeoverStart);
@@ -880,9 +1165,11 @@ void MWStandbyMgr::WaitForTakeover()
             std::lock_guard<std::mutex> guard(d.Lock);
             d.CurrentStep = name;                   // a step that gives up with exit() is named in the status file (AtExit)
         }
-        BeforeStep();
+        if (!BeginStep(name.c_str()))
+            continue;
         Clock::time_point begin = Clock::now();
         step();
+        EndStep(name.c_str());
         uint32 ms = MsSince(begin);
         LOG_INFO("server.worldserver", "MWStandby: deferred step '{}' took {} ms", name, ms);
         std::lock_guard<std::mutex> guard(d.Lock);
@@ -965,10 +1252,46 @@ void MWStandbyMgr::OnWorldLoopStart()
 void MWStandbyMgr::Update(uint32 diff)
 {
     Data& d = D();
-    if (d.OwnerId.empty() || d.Current.load(std::memory_order_relaxed) != State::Active)
+    State state = d.Current.load(std::memory_order_relaxed);
+    if (d.OwnerId.empty() || (state != State::Active && state != State::Sunset))
         return;
 
     d.OwnerQueries.ProcessReadyCallbacks();
+
+    // ---- the rollover window (plan 22) ----
+    if (!d.SunsetFile.empty() && !d.InSunset.load(std::memory_order_relaxed))
+    {
+        d.SunsetTimer += diff;
+        if (d.SunsetTimer >= 500)
+        {
+            d.SunsetTimer = 0;
+            std::error_code error;
+            if (std::filesystem::exists(d.SunsetFile, error))
+            {
+                std::filesystem::remove(d.SunsetFile, error);
+                BeginSunset();
+            }
+        }
+    }
+    if (d.InSunset.load(std::memory_order_relaxed))
+    {
+        d.BlockTimer += diff;
+        if (d.BlockTimer >= 5000)
+        {
+            d.BlockTimer = 0;
+            // A block that is nearly used up ends the window for this process: everyone is saved and dropped, and returns on the realm
+            uint64 now[4];
+            sObjectMgr->MWGetCounters(now);
+            for (std::size_t i = 0; i < 4; ++i)
+                if (d.Ceilings[i] && now[i] + CounterBlocks[i] / 10 >= d.Ceilings[i] && !World::IsStopped())
+                {
+                    LOG_ERROR("server.worldserver", "MWStandby: the {} id block of this outgoing process is nearly used up ({} of {}): stopping, its players return on the realm",
+                        CounterNames[i], now[i], d.Ceilings[i]);
+                    World::StopNow(SHUTDOWN_EXIT_CODE);
+                }
+        }
+    }
+
     d.OwnerCheckTimer += diff;
     if (d.OwnerCheckTimer < 5000)
         return;
@@ -979,7 +1302,7 @@ void MWStandbyMgr::Update(uint32 diff)
         .WithChainingCallback([](QueryCallback& callback, QueryResult result)
     {
         if (result)
-            callback.SetNextQuery(LoginDatabase.AsyncQuery(Acore::StringFormat("SELECT owner, epoch FROM mw_release_owner WHERE realm_id = {}", D().RealmId)));
+            callback.SetNextQuery(LoginDatabase.AsyncQuery(Acore::StringFormat(OwnerRowSql(), D().RealmId)));
     })
         .WithCallback([](QueryResult result)
     {
@@ -1002,7 +1325,7 @@ void MWStandbyMgr::OnWorldLoopEnd()
         d.Stopping = true;
         d.StopStart = Clock::now();
     }
-    if (d.OwnerId.empty() || d.Current.load() != State::Active)
+    if (d.OwnerId.empty() || (d.Current.load() != State::Active && d.Current.load() != State::Sunset))
         return;
 
     // The world loop has ended and main() is about to save every player, clear the online flags and set the realm offline.  The
@@ -1070,7 +1393,7 @@ void MWStandbyMgr::AfterLastWrite()
     {
         std::lock_guard<std::mutex> guard(d.Lock);
         // only a stop that came through the world loop and the whole shutdown: an early return from main() takes the stock way
-        if (!d.FastStop || !d.Stopping || d.Current.load() != State::Active)
+        if (!d.FastStop || !d.Stopping || (d.Current.load() != State::Active && d.Current.load() != State::Sunset))
             return;
         d.StopMs = MsSince(d.StopStart);
     }
@@ -1080,6 +1403,123 @@ void MWStandbyMgr::AfterLastWrite()
     SetState(exitCode == ERROR_EXIT_CODE ? State::Failed : State::Stopped, Acore::StringFormat("the process ended after its last write (fast stop), exit code {}", exitCode));
     std::fflush(nullptr);
     std::_Exit(exitCode);
+}
+
+// ---- the rollover window (plan 22) ----
+
+bool MWStandbyMgr::Sunset() const
+{
+    return D().InSunset.load(std::memory_order_relaxed);
+}
+
+bool MWStandbyMgr::Outgoing() const
+{
+    return D().IsOutgoing.load(std::memory_order_relaxed);
+}
+
+bool MWStandbyMgr::BesideOutgoing() const
+{
+    return D().Beside.load(std::memory_order_relaxed);
+}
+
+// World thread.  The process is told to go into sunset: from here the jobs that belong to one process of a realm do not run in it,
+// its id blocks are written down, and once what it had queued for the characters database has been executed it marks the realm's
+// row.  Only then may another process claim the realm beside it (Claim, rollover)
+void MWStandbyMgr::BeginSunset()
+{
+    Data& d = D();
+    if (!RolesExist())
+    {
+        LOG_ERROR("server.worldserver", "MWStandby: a sunset was asked for and the owner table has no columns for a rollover window: not done");
+        return;
+    }
+    if (sConfigMgr->GetOption<uint32>("CharacterDatabase.WorkerThreads", 1) != 1)
+    {
+        LOG_ERROR("server.worldserver", "MWStandby: a sunset was asked for and CharacterDatabase.WorkerThreads is not 1: not done");
+        return;
+    }
+    d.InSunset.store(true);
+    d.Record.store(true);
+    RefreshGuard();
+
+    uint64 now[4];
+    sObjectMgr->MWGetCounters(now);
+    CreateIdsTable();
+    for (std::size_t i = 0; i < 4; ++i)
+    {
+        d.Ceilings[i] = now[i] + CounterBlocks[i];
+        CharacterDatabase.DirectExecute("REPLACE INTO mw_release_ids (name, next, ceiling, owner, epoch) VALUES ('{}', {}, {}, '{}', {})",
+            CounterNames[i], now[i], d.Ceilings[i], d.OwnerId, d.HeldEpoch.load());
+    }
+    LOG_INFO("server.worldserver", "MWStandby: in sunset. Id blocks: item {} to {}, mail {} to {}, equipment set {} to {}, pet {} to {}",
+        now[0], d.Ceilings[0], now[1], d.Ceilings[1], now[2], d.Ceilings[2], now[3], d.Ceilings[3]);
+
+    sMWRollover->OnSunsetBegin();        // who is here: the realm-to-be holds their logins until this process has saved them
+
+    // One worker thread executes the characters queue in order: when this answer comes, everything queued before it has been run
+    d.OwnerQueries.AddCallback(CharacterDatabase.AsyncQuery("SELECT 1").WithCallback([](QueryResult)
+    {
+        Data& d = D();
+        LoginDatabase.DirectExecute("UPDATE mw_release_owner SET sunset = 1 WHERE realm_id = {} AND owner = '{}' AND epoch = {}", d.RealmId, d.OwnerId, d.HeldEpoch.load());
+        if (MySQLConnection::MWLastAffectedRows() != 1)
+        {
+            LOG_ERROR("server.worldserver", "MWStandby: the realm's row could not be marked as in sunset (this process is not its owner any more?)");
+            return;
+        }
+        d.SunsetMarked = true;
+        SetState(State::Sunset, "in sunset: the realm's row is marked, this process is still the realm until another claims it");
+        LOG_INFO("server.worldserver", "MWStandby: the realm's row is marked as in sunset");
+    }));
+}
+
+bool MWStandbyMgr::BeginStep(char const* name)
+{
+    BeforeStep();
+    Data& d = D();
+    if (!d.Beside.load(std::memory_order_relaxed))
+        return true;
+    switch (BesideRuleOf(name))
+    {
+        case BesideRule::Skip:
+            NoteBeside(Acore::StringFormat("start-up step '{}' not run", name));
+            return false;
+        case BesideRule::NoWrites:
+            d.StepRefuse.store(true);
+            RefreshGuard();
+            break;
+        default:
+            break;
+    }
+    return true;
+}
+
+void MWStandbyMgr::EndStep(char const* name)
+{
+    Data& d = D();
+    if (d.StepRefuse.load())
+    {
+        // what the step queued is executed by the worker thread: it is waited for, so that the refusal ends with the step's own
+        // statements and not in the middle of them
+        for (uint32 quiet = 0; quiet < 3;)
+        {
+            quiet = CharacterDatabase.QueueSize() ? 0 : quiet + 1;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        d.StepRefuse.store(false);
+        RefreshGuard();
+        NoteBeside(Acore::StringFormat("start-up step '{}' run with its writes to the characters database not made ({} so far)", name, d.StepRefused.load()));
+    }
+    if (!d.Beside.load(std::memory_order_relaxed))
+        return;
+    std::string_view step(name);
+    if (step == "SetHighestGuids" || step == "pet number")
+    {
+        // the counters were read from the tables' highest ids; the outgoing process holds higher ones in memory
+        sObjectMgr->MWRaiseCounters(d.Floors);
+        uint64 now[4];
+        sObjectMgr->MWGetCounters(now);
+        NoteBeside(Acore::StringFormat("after '{}' the counters are item {}, mail {}, equipment set {}, pet {}", name, now[0], now[1], now[2], now[3]));
+    }
 }
 
 void MWStandbyMgr::NoteMapCreated(uint32 mapId)

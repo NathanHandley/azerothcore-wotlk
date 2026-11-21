@@ -15,6 +15,8 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "MWRollover.h"
+#include "MWStandby.h"
 #include "AchievementMgr.h"
 #include "BattlefieldMgr.h"
 #include "CellImpl.h"
@@ -1308,6 +1310,7 @@ void Player::UpdateZone(uint32 newZone, uint32 newArea, bool force)
     if (!newZone)
         return;
 
+    uint32 const mwOldZone = m_zoneUpdateId;
     if (m_zoneUpdateId != newZone || force)
     {
         sOutdoorPvPMgr->HandlePlayerLeaveZone(this, m_zoneUpdateId);
@@ -1349,6 +1352,7 @@ void Player::UpdateZone(uint32 newZone, uint32 newArea, bool force)
     GetMap()->SendZoneDynamicInfo(newZone, this);
 
     sScriptMgr->OnPlayerUpdateZone(this, newZone, newArea);
+    sMWRollover->OnZoneChanged(this, mwOldZone, newZone);         // MergedWorlds devops (plan 22)
 
     // in PvP, any not controlled zone (except zone->team == 6, default case)
     // in PvE, only opposition team capital

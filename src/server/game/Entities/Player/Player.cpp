@@ -15,6 +15,8 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "MWRollover.h"
+#include "MWStandby.h"
 #include "Player.h"
 #include "AccountMgr.h"
 #include "AchievementMgr.h"
@@ -1507,6 +1509,10 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
         DuelComplete(DUEL_FLED);
 
     if (!sScriptMgr->OnPlayerBeforeTeleport(this, mapid, x, y, z, orientation, options, target))
+        return false;
+
+    // MergedWorlds devops (plan 22): an outgoing process sends nobody to another map.  The player moves to the realm instead
+    if (GetMapId() != mapid && !sMWRollover->OnFarTeleport(this, mapid, x, y, z, orientation))
         return false;
 
     if (GetMapId() == mapid && !newInstance)

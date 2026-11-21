@@ -5034,4 +5034,17 @@ MW.Standby.Guard = 1
 MW.Standby.FastStop = 0
 
 #
+#    MW.Rollover.SunsetFile
+#        Description: A file whose appearance tells the process that is the realm to go into sunset:
+#                     the first step of a rollover window, in which another process becomes the
+#                     realm beside this one and this one keeps the players it has. In sunset the
+#                     jobs that belong to one process of a realm stop (auction expiry, mail return,
+#                     instance resets, guild caps, the calendar, game events), the process writes
+#                     its id blocks down and marks the realm's owner row. Needs
+#                     MW.Standby.OwnerId and CharacterDatabase.WorkerThreads = 1.
+#        Default:     "" - (The process never goes into sunset)
+
+MW.Rollover.SunsetFile = ""
+
+#
 ###################################################################################################

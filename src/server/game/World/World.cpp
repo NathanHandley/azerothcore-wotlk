@@ -19,6 +19,7 @@
     \ingroup world
 */
 
+#include "MWRollover.h"
 #include "World.h"
 #include "AccountMgr.h"
 #include "AchievementMgr.h"
@@ -1235,13 +1236,15 @@ void World::Update(uint32 diff)
         ResetRandomBG();
     }
 
-    if (currentGameTime > _nextCalendarOldEventsDeletionTime)
+    // MergedWorlds devops (plan 22): the jobs below belong to one process of a realm.  A process in sunset runs none of them
+    bool const mwSunset = sMWStandby->Sunset();
+    if (!mwSunset && currentGameTime > _nextCalendarOldEventsDeletionTime)
     {
         METRIC_TIMER("world_update_time", METRIC_TAG("type", "Delete old calendar events"));
         CalendarDeleteOldEvents();
     }
 
-    if (currentGameTime > _nextGuildReset)
+    if (!mwSunset && currentGameTime > _nextGuildReset)
     {
         METRIC_TIMER("world_update_time", METRIC_TAG("type", "Reset guild cap"));
         ResetGuildCap();
@@ -1250,10 +1253,13 @@ void World::Update(uint32 diff)
     {
         // pussywizard: handle expired auctions, auctions expired when realm was offline are also handled here (not during loading when many required things aren't loaded yet)
         METRIC_TIMER("world_update_time", METRIC_TAG("type", "Update expired auctions"));
-        sAuctionMgr->Update(diff);
+        if (!mwSunset)
+            sAuctionMgr->Update(diff);
     }
 
-    if (currentGameTime > _mail_expire_check_timer)
+    // MergedWorlds devops (plan 22): returning old mail asks "is the receiver online" of this process alone, and beside an outgoing
+    // process the receiver may be in that one with the mail in memory: it waits until the window has ended
+    if (!mwSunset && !sMWStandby->BesideOutgoing() && currentGameTime > _mail_expire_check_timer)
     {
         sMailMgr->ReturnOrDeleteOldMails(true);
         _mail_expire_check_timer = currentGameTime + 6h;
@@ -1264,6 +1270,7 @@ void World::Update(uint32 diff)
         sWorldSessionMgr->UpdateSessions(diff);
         sMWHandoff->Update();       // MergedWorlds devops: world handoff, does nothing unless MW.Handoff.Enabled = 1
         sMWStandby->Update(diff);   // MergedWorlds devops: the realm's owner row, does nothing unless MW.Standby.OwnerId is set
+        sMWRollover->Update(diff);  // MergedWorlds devops (plan 22): the players of a rollover window
     }
 
     /// <li> Clean logs table
@@ -1351,14 +1358,17 @@ void World::Update(uint32 diff)
         LoginDatabase.Execute(stmt);
 
         // Re-assert this realm as online in case the offline flag was set externally (e.g. an authserver restart).
-        LoginDatabasePreparedStatement* onlineStmt = LoginDatabase.GetPreparedStatement(LOGIN_UPD_REALM_ONLINE);
-        onlineStmt->SetData(0, uint8(REALM_FLAG_OFFLINE));
-        onlineStmt->SetData(1, realm.Id.Realm);
-        LoginDatabase.Execute(onlineStmt);
+        if (!sMWStandby->Outgoing())         // MergedWorlds devops (plan 22): the realm's row is the other process's
+        {
+            LoginDatabasePreparedStatement* onlineStmt = LoginDatabase.GetPreparedStatement(LOGIN_UPD_REALM_ONLINE);
+            onlineStmt->SetData(0, uint8(REALM_FLAG_OFFLINE));
+            onlineStmt->SetData(1, realm.Id.Realm);
+            LoginDatabase.Execute(onlineStmt);
+        }
     }
 
     ///- Process Game events when necessary
-    if (_timers[WUPDATE_EVENTS].Passed())
+    if (!mwSunset && _timers[WUPDATE_EVENTS].Passed())
     {
         METRIC_TIMER("world_update_time", METRIC_TAG("type", "Update game events"));
         _timers[WUPDATE_EVENTS].Reset();                   // to give time for Update() to be processed
@@ -1382,7 +1392,8 @@ void World::Update(uint32 diff)
     {
         METRIC_TIMER("world_update_time", METRIC_TAG("type", "Update instance reset times"));
         // update the instance reset times
-        sInstanceSaveMgr->Update();
+        if (!mwSunset && !sMWStandby->BesideOutgoing())         // MergedWorlds devops (plan 22): resets wait while two processes hold instances
+            sInstanceSaveMgr->Update();
     }
 
     {

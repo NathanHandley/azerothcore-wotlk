@@ -390,7 +390,7 @@ int main(int argc, char** argv)
         sWorldSocketMgr.StopNetwork();
 
         ///- Clean database before leaving
-        if (!sToCloud9Sidecar->ClusterModeEnabled())
+        if (!sToCloud9Sidecar->ClusterModeEnabled() && !sMWStandby->Outgoing())         // MergedWorlds devops (plan 22): an outgoing process clears nobody else's online flag; its own players' went with their saves
             ClearOnlineAccounts();
         sMWStandby->StopMark("network stopped, online flags cleared");         // MergedWorlds devops: what a stop spends its time on
     });
