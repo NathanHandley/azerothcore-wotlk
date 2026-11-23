@@ -2413,6 +2413,9 @@ public:
 
     void SetDrunkValue(uint8 newDrunkValue, uint32 itemId = 0);
     [[nodiscard]] uint8 GetDrunkValue() const { return GetByteValue(PLAYER_BYTES_3, 1); }
+    // MergedWorlds (Nathan 2026-11-22): the character's own sex.  getGender() is the shown display's (Unit::SetDisplayId sets it from the
+    // model's creature_model_info), so under an opposite sex look it's the look's: whatever picks a look or asks the character's sex uses this
+    [[nodiscard]] uint8 GetNativeGender() const { return GetByteValue(PLAYER_BYTES_3, PLAYER_BYTES_3_OFFSET_GENDER); }
     [[nodiscard]] int32 GetFakeDrunkValue() const { return GetInt32Value(PLAYER_FAKE_INEBRIATION); }
     void UpdateInvisibilityDrunkDetect();
     static DrunkenState GetDrunkenstateByValue(uint8 value);
@@ -2568,6 +2571,10 @@ public:
 
     // MergedWorlds EQ levitation: under one of EQ's Levitate spells (their Hover effect is marked with MiscValue 57)
     [[nodiscard]] bool IsEQLevitating() const;
+    // MergedWorlds: a map with no air anywhere (EQ's The Grey), set by the module on every map change.  The breath bar runs there as if the
+    // player were under water, so they drown without water breathing
+    void SetInAirlessZone(bool isAirless);
+    [[nodiscard]] bool IsInAirlessZone() const { return _isInAirlessZone; }
     // MergedWorlds EQ levitation: floating lifts a player into the exit trigger next to many zone-in points (see HandleAreaTriggerOpcode), so
     // a player who has just arrived counts as still at the zone-in until they have moved a little
     // The client reports a trigger only once, so one ignored there gets looked at again when they have moved off the spot
@@ -3298,6 +3305,7 @@ private:
     bool _profileSwapSaveBlocked = false; // MergedWorlds live profile swap: the database is ahead of this object, which must not be written over it
     float _mapArrivalMovementLeft = 0.0f; // MergedWorlds EQ levitation
     uint32 _ignoredArrivalTriggerID = 0;  // MergedWorlds EQ levitation
+    bool _isInAirlessZone = false;        // MergedWorlds airless zones
     uint8 m_MirrorTimerFlags;
     uint8 m_MirrorTimerFlagsLast;
     bool m_isInWater;
