@@ -252,6 +252,21 @@ void ScriptMgr::OnPlayerCreate(Player* player)
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CREATE, script->OnPlayerCreate(player));
 }
 
+void ScriptMgr::OnPlayerCharFactionOrRaceChange(ObjectGuid guid, bool factionChange, std::vector<uint8> const& modData)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CHAR_FACTION_OR_RACE_CHANGE, script->OnPlayerCharFactionOrRaceChange(guid, factionChange, modData));
+}
+
+void ScriptMgr::OnPlayerCharEnum(std::vector<ObjectGuid> const& guids, WorldPacket& data)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CHAR_ENUM, script->OnPlayerCharEnum(guids, data));
+}
+
+void ScriptMgr::OnPlayerCharCustomize(ObjectGuid guid, uint8 oldGender, uint8 newGender)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CHAR_CUSTOMIZE, script->OnPlayerCharCustomize(guid, oldGender, newGender));
+}
+
 void ScriptMgr::OnPlayerSave(Player* player)
 {
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_SAVE, script->OnPlayerSave(player));
@@ -982,6 +997,11 @@ void ScriptMgr::OnPlayerGetVendorItemSellPrice(Player const* player, Creature co
 void ScriptMgr::OnPlayerLearnTaxiNode(Player const* player, uint32 nodeId)
 {
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_LEARN_TAXI_NODE, script->OnPlayerLearnTaxiNode(player, nodeId));
+}
+
+void ScriptMgr::OnPlayerBeforeGetContentLevelsForXPGain(Unit const* victim, uint8& contentLevels)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_BEFORE_GET_CONTENT_LEVELS_FOR_XP_GAIN, script->OnPlayerBeforeGetContentLevelsForXPGain(victim, contentLevels));
 }
 
 void ScriptMgr::OnPlayerBeforeGetLevelForXPGain(Player const* player, uint8& level)

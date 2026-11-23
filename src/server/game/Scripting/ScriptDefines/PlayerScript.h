@@ -94,6 +94,9 @@ enum PlayerHook
     PLAYERHOOK_ON_LOGOUT,
     PLAYERHOOK_CAN_MARK_ACCOUNT_OFFLINE,
     PLAYERHOOK_ON_CREATE,
+    PLAYERHOOK_ON_CHAR_FACTION_OR_RACE_CHANGE,
+    PLAYERHOOK_ON_CHAR_ENUM,
+    PLAYERHOOK_ON_CHAR_CUSTOMIZE,
     PLAYERHOOK_ON_DELETE,
     PLAYERHOOK_ON_FAILED_DELETE,
     PLAYERHOOK_ON_SAVE,
@@ -249,6 +252,7 @@ enum PlayerHook
     PLAYERHOOK_ON_BEFORE_RECEIVE_SPELL_LIST_FROM_TRAINER,
     PLAYERHOOK_ON_GET_TRAINER_SPELL_STATE,
     PLAYERHOOK_ON_AFTER_TRAIN_SPELL,
+    PLAYERHOOK_ON_BEFORE_GET_CONTENT_LEVELS_FOR_XP_GAIN,
     PLAYERHOOK_ON_SAVE_CHARACTER_VALUES, // MergedWorlds
     PLAYERHOOK_CAN_LOSE_DURABILITY, // MergedWorlds
     PLAYERHOOK_CAN_REGENERATE, // MergedWorlds
@@ -400,6 +404,15 @@ public:
 
     // Called when a player is created.
     virtual void OnPlayerCreate(Player* /*player*/) { }
+
+    // Called once a character's faction or race change has been written, with whatever the client added to the end of the packet.  The character isn't in the world.
+    virtual void OnPlayerCharFactionOrRaceChange(ObjectGuid /*guid*/, bool /*factionChange*/, std::vector<uint8> const& /*modData*/) { }
+
+    // Called with a finished character list packet and the characters in it, so a module can add to the end of the packet
+    virtual void OnPlayerCharEnum(std::vector<ObjectGuid> const& /*guids*/, WorldPacket& /*data*/) { }
+
+    // Called once a paid appearance change has been committed, before the client hears of it, with the gender before and after.  The character isn't in the world.
+    virtual void OnPlayerCharCustomize(ObjectGuid /*guid*/, uint8 /*oldGender*/, uint8 /*newGender*/) { }
 
     // Called when a player is deleted.
     virtual void OnPlayerDelete(ObjectGuid /*guid*/, uint32 /*accountId*/) { }
@@ -945,6 +958,9 @@ public:
      * @param level The level that should be used for XP gain calculations
      */
     virtual void OnPlayerBeforeGetLevelForXPGain(Player const* /*player*/, uint8& /*level*/) {}
+
+    // Called when a kill's experience picks its base amount.  contentLevels is a ContentLevels value
+    virtual void OnPlayerBeforeGetContentLevelsForXPGain(Unit const* /*victim*/, uint8& /*contentLevels*/) {}
 
     /**
      * @brief This hook is called after a player takes an item out of a mailbox.

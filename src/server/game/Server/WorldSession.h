@@ -382,6 +382,7 @@ protected:
     uint8 HairColor = 0;
     uint8 FacialHair = 0;
     uint8 OutfitId = 0;
+    std::vector<uint8> ModData; // Anything the client sent after the standard fields, for modules
 
     /// Server side data
     uint8 CharCount = 0;
@@ -418,6 +419,7 @@ struct CharacterFactionChangeInfo : public CharacterCustomizeInfo
 protected:
     uint8 Race = 0;
     bool FactionChange = false;
+    std::vector<uint8> ModData; // Anything the client sent after the standard fields, for modules
 };
 
 struct PacketCounter
@@ -1287,8 +1289,12 @@ private:
 
     bool CanUseBank(ObjectGuid bankerGUID = ObjectGuid::Empty) const;
 
-    // MergedWorlds account bank: a bank or account bank position while no banker is in reach (only possible with a modified client)
+    // MergedWorlds account bank: a bank or account bank position while no banker is in reach (only possible with a modified client).  Also any
+    // world container position (world equipment), which no stock handler may touch
     bool IsBankPosOutOfReach(uint8 bag, uint8 slot) const;
+    // MergedWorlds world equipment: true for a world container position, after sending the equip error that unlocks the item on the client
+    // (lockedItem, else the item at that position).  First in every stock handler that takes a position from a packet
+    bool RefuseWorldContainerPos(uint8 bag, uint8 slot, Item* lockedItem = nullptr);
     // MergedWorlds: a guild vault in reach, or the player itself after SendShowGuildBank
     bool CanUseGuildBank(ObjectGuid bankerGUID) const;
 

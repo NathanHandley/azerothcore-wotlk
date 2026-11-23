@@ -20,6 +20,7 @@
 #include "ConditionMgr.h"
 #include "Corpse.h"
 #include "DBCStores.h"
+#include "EQMovementHooks.h"
 #include "LootMgr.h"
 #include "Player.h"
 #include "ScriptMgr.h"
@@ -2840,6 +2841,10 @@ float SpellInfo::GetMaxRange(bool positive, WorldObject* caster, Spell* spell) c
         modOwner->ApplySpellMod(Id, SPELLMOD_RANGE, range, spell);
     if (caster)
         sScriptMgr->OnSpellModifyRange(caster, this, range); // MergedWorlds
+    // MergedWorlds: mod-everquest's worn range focus corrects the range spell mod wherever it is applied, so target selection agrees with the cast's range check
+    if (EverQuestMovementHooks::SpellRangeModifier != nullptr && caster != nullptr)
+        if (Unit const* unitCaster = caster->ToUnit())
+            range = EverQuestMovementHooks::SpellRangeModifier(unitCaster, this, range);
     return range;
 }
 

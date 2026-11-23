@@ -339,6 +339,9 @@ public: /* PlayerScript */
     void OnPlayerLogout(Player* player);
     bool OnPlayerCanMarkAccountOffline(ObjectGuid guid, uint32 accountId);
     void OnPlayerCreate(Player* player);
+    void OnPlayerCharFactionOrRaceChange(ObjectGuid guid, bool factionChange, std::vector<uint8> const& modData);
+    void OnPlayerCharEnum(std::vector<ObjectGuid> const& guids, WorldPacket& data);
+    void OnPlayerCharCustomize(ObjectGuid guid, uint8 oldGender, uint8 newGender);
     void OnPlayerSave(Player* player);
     void OnPlayerDelete(ObjectGuid guid, uint32 accountId);
     void OnPlayerFailedDelete(ObjectGuid guid, uint32 accountId);
@@ -483,6 +486,7 @@ public: /* PlayerScript */
     void OnPlayerGetVendorItemSellPrice(Player const* player, Creature const* vendor, Item const* item, uint32& unitPrice);
     void OnPlayerLearnTaxiNode(Player const* player, uint32 nodeId);
     void OnPlayerBeforeGetLevelForXPGain(Player const* player, uint8& level);
+    void OnPlayerBeforeGetContentLevelsForXPGain(Unit const* victim, uint8& contentLevels);
     void OnPlayerAfterTakeItemFromMail(Player* player, Item* item, uint32 count);
     bool OnPlayerCanLearnSpell(Player* player, uint32 spellId);
     void OnPlayerBeforeReceiveSpellListFromTrainer(Player* player, Creature* trainer, WorldPackets::NPC::TrainerList& trainerList);

@@ -35,6 +35,7 @@
 #include "InstanceSaveMgr.h"
 #include "Language.h"
 #include "Log.h"
+#include "MapWorlds.h"
 #include "MapMgr.h"
 #include "Metric.h"
 #include "MotdMgr.h"
@@ -222,6 +223,11 @@ bool LoginQueryHolder::Initialize()
     stmt->SetData(0, _accountId);
     res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_ACCOUNT_BANK_ITEMS, stmt);
 
+    // MergedWorlds world containers
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_CHAR_WORLD_ITEMS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_WORLD_ITEMS, stmt);
+
     return res;
 }
 
@@ -234,6 +240,7 @@ void WorldSession::HandleCharEnum(PreparedQueryResult result)
     data << num;
 
     _legitCharacters.clear();
+    std::vector<ObjectGuid> enumGuids;
     if (result)
     {
         do
@@ -243,12 +250,15 @@ void WorldSession::HandleCharEnum(PreparedQueryResult result)
             if (Player::BuildEnumData(result, &data))
             {
                 _legitCharacters.insert(guid);
+                enumGuids.push_back(guid);
                 ++num;
             }
         } while (result->NextRow());
     }
 
     data.put<uint8>(0, num);
+
+    sScriptMgr->OnPlayerCharEnum(enumGuids, data);
 
     SendPacket(&data);
 }
@@ -270,6 +280,20 @@ void WorldSession::HandleCharEnumOpcode(WorldPacket& /*recvData*/)
     _queryProcessor.AddCallback(CharacterDatabase.AsyncQuery(stmt).WithPreparedCallback(std::bind(&WorldSession::HandleCharEnum, this, std::placeholders::_1)));
 }
 
+// Modules can have the client add data to the end of these packets.  It's unchecked, so anything oversized is dropped
+static void ReadModDataFromPacket(WorldPacket& recvData, std::vector<uint8>& modDataOut)
+{
+    constexpr size_t MAX_MOD_DATA_SIZE = 64;
+    size_t remainingSize = recvData.size() - recvData.rpos();
+    if (remainingSize == 0 || remainingSize > MAX_MOD_DATA_SIZE)
+    {
+        recvData.rfinish();
+        return;
+    }
+    modDataOut.resize(remainingSize);
+    recvData.read(modDataOut.data(), remainingSize);
+}
+
 void WorldSession::HandleCharCreateOpcode(WorldPacket& recvData)
 {
     std::shared_ptr<CharacterCreateInfo> createInfo = std::make_shared<CharacterCreateInfo>();
@@ -284,6 +308,7 @@ void WorldSession::HandleCharCreateOpcode(WorldPacket& recvData)
              >> createInfo->HairColor
              >> createInfo->FacialHair
              >> createInfo->OutfitId;
+    ReadModDataFromPacket(recvData, createInfo->ModData);
 
     if (!HasPermission(rbac::RBAC_PERM_SKIP_CHECK_CHARACTER_CREATION_TEAMMASK))
     {
@@ -970,10 +995,16 @@ void WorldSession::HandlePlayerLoginFromDB(LoginQueryHolder const& holder)
 
         if (ChrClassesEntry const* cEntry = sChrClassesStore.LookupEntry(pCurrChar->getClass()))
         {
-            if (cEntry->CinematicSequence)
+            // MergedWorlds (Nathan 2026-11-22): a character who starts in another game's world (Norrath, Midgard, ...) gets no race or class
+            // intro, which shows Azeroth; they see their character at once
+            bool const startsInAzeroth = MapWorlds::GetWorldOfMap(pCurrChar->GetMapId()) == MAP_WORLD_AZEROTH;
+            if (startsInAzeroth && cEntry->CinematicSequence)
                 pCurrChar->GetCinematicMgr().StartCinematic(cEntry->CinematicSequence);
-            else if (ChrRacesEntry const* rEntry = sChrRacesStore.LookupEntry(pCurrChar->getRace()))
-                pCurrChar->GetCinematicMgr().StartCinematic(rEntry->CinematicSequence);
+            else if (startsInAzeroth)
+            {
+                if (ChrRacesEntry const* rEntry = sChrRacesStore.LookupEntry(pCurrChar->getRace()))
+                    pCurrChar->GetCinematicMgr().StartCinematic(rEntry->CinematicSequence);
+            }
 
             // send new char string if not empty
             std::string_view newCharString = sWorld->getStringConfig(CONFIG_NEW_CHAR_STRING);
@@ -1791,7 +1822,7 @@ void WorldSession::HandleCharCustomizeCallback(std::shared_ptr<CharacterCustomiz
     std::string oldName = fields[0].Get<std::string>();
     //uint8 plrRace = fields[1].Get<uint8>();
     //uint8 plrClass = fields[2].Get<uint8>();
-    //uint8 plrGender = fields[3].Get<uint8>();
+    uint8 plrGender = fields[3].Get<uint8>();
     uint32 atLoginFlags = fields[4].Get<uint16>();
 
     if (!(atLoginFlags & AT_LOGIN_CUSTOMIZE))
@@ -1858,6 +1889,9 @@ void WorldSession::HandleCharCustomizeCallback(std::shared_ptr<CharacterCustomiz
     CharacterDatabase.CommitTransaction(trans);
 
     sCharacterCache->UpdateCharacterData(customizeInfo->Guid, customizeInfo->Name, customizeInfo->Gender);
+
+    // MergedWorlds: modules keep looks of their own that depend on the gender
+    sScriptMgr->OnPlayerCharCustomize(customizeInfo->Guid, plrGender, customizeInfo->Gender);
 
     SendCharCustomize(RESPONSE_SUCCESS, customizeInfo.get());
 
@@ -2062,6 +2096,7 @@ void WorldSession::HandleCharFactionOrRaceChange(WorldPacket& recvData)
              >> factionChangeInfo->FacialHair
              >> factionChangeInfo->Face
              >> factionChangeInfo->Race;
+    ReadModDataFromPacket(recvData, factionChangeInfo->ModData);
 
     // pussywizard:
     if (ObjectAccessor::FindConnectedPlayer(factionChangeInfo->Guid) || sWorldSessionMgr->FindOfflineSessionForCharacterGUID(factionChangeInfo->Guid.GetCounter()))
@@ -2691,6 +2726,8 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
     CharacterDatabase.CommitTransaction(trans);
 
     LOG_DEBUG("entities.player", "{} (IP: {}) changed race from {} to {}", GetPlayerInfo(), GetRemoteAddress(), oldRace, factionChangeInfo->Race);
+
+    sScriptMgr->OnPlayerCharFactionOrRaceChange(factionChangeInfo->Guid, factionChangeInfo->FactionChange, factionChangeInfo->ModData);
 
     SendCharFactionChange(RESPONSE_SUCCESS, factionChangeInfo.get());
 }

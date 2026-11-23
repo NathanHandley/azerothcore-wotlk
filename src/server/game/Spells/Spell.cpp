@@ -16,6 +16,8 @@
  */
 
 #include "Spell.h"
+#include "EQMount.h"
+#include "EQMovementHooks.h"
 #include "ArenaSpectator.h"
 #include "BattlefieldMgr.h"
 #include "Battleground.h"
@@ -3508,6 +3510,10 @@ bool Spell::UpdateChanneledTargetList()
             modOwner->ApplySpellMod(m_spellInfo->Id, SPELLMOD_RANGE, range, this);
         sScriptMgr->OnSpellModifyRange(m_caster, m_spellInfo, range); // MergedWorlds
 
+        // MergedWorlds: the worn range focus correction, as in CheckRange and SpellInfo::GetMaxRange
+        if (EverQuestMovementHooks::SpellRangeModifier != nullptr && m_caster->ToUnit() != nullptr)
+            range = EverQuestMovementHooks::SpellRangeModifier(m_caster->ToUnit(), m_spellInfo, range);
+
         // xinef: add little tolerance level
         range += std::min(3.0f, range * 0.1f); // 10% but no more than 3yd
     }
@@ -3641,6 +3647,8 @@ SpellCastResult Spell::prepare(SpellCastTargets const* targets, AuraEffect const
     OnSpellLaunch();
 
     m_powerCost = m_CastItem ? 0 : m_spellInfo->CalcPowerCost(m_caster, m_spellSchoolMask, this);
+    if (EverQuestMovementHooks::SpellPowerCostModifier != nullptr)
+        m_powerCost = EverQuestMovementHooks::SpellPowerCostModifier(this, m_powerCost);
 
     // MergedWorlds: modules can change the power cost (mod-cityofheroes's Endurance Reduction enhancements)
     if (!m_CastItem)
@@ -5767,6 +5775,15 @@ void Spell::TakeReagents()
         uint32 itemid = m_spellInfo->Reagent[x];
         uint32 itemcount = m_spellInfo->ReagentCount[x];
 
+        // MergedWorlds: a worn reagent focus rolls for each unit of a reagent.  A reagent that is also the cast item is always taken, so the cast item's own
+        // handling below is unchanged
+        if (EverQuestMovementHooks::SpellReagentSaver != nullptr && (!castItemTemplate || castItemTemplate->ItemId != itemid))
+        {
+            itemcount -= std::min(itemcount, EverQuestMovementHooks::SpellReagentSaver(this, itemid, itemcount));
+            if (itemcount == 0)
+                continue;
+        }
+
         // if CastItem is also spell reagent
         if (castItemTemplate && castItemTemplate->ItemId == itemid)
         {
@@ -6223,8 +6240,10 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
     }
 
     // not let players cast spells at mount (and let do it to creatures)
+    // MergedWorlds: an EQ horse's rider can cast, but not another mount on top of the horse
     if (unitCaster && unitCaster->IsMounted() && unitCaster->IsPlayer() && !HasTriggeredCastFlag(TRIGGERED_IGNORE_CASTER_MOUNTED_OR_ON_VEHICLE) &&
-            !m_spellInfo->IsPassive() && !m_spellInfo->HasAttribute(SPELL_ATTR0_ALLOW_WHILE_MOUNTED))
+            !m_spellInfo->IsPassive() && !m_spellInfo->HasAttribute(SPELL_ATTR0_ALLOW_WHILE_MOUNTED) &&
+            (EQMount::IsRidingEQHorse(unitCaster) == false || m_spellInfo->HasAura(SPELL_AURA_MOUNTED)))
     {
         if (unitCaster->IsInFlight())
             return SPELL_FAILED_NOT_ON_TAXI;
@@ -7121,6 +7140,8 @@ SpellCastResult Spell::CheckPetCast(Unit* target)
 
     // xinef: Calculate power cost here, so funciton checking power can work properly and dont return bad results
     m_powerCost = m_spellInfo->CalcPowerCost(m_caster, m_spellSchoolMask, this);
+    if (EverQuestMovementHooks::SpellPowerCostModifier != nullptr)
+        m_powerCost = EverQuestMovementHooks::SpellPowerCostModifier(this, m_powerCost);
 
     // cooldown
     if (Creature const* creatureCaster = unitCaster->ToCreature())
@@ -7379,6 +7400,8 @@ SpellCastResult Spell::CheckRange(bool strict)
         modOwner->ApplySpellMod(m_spellInfo->Id, SPELLMOD_RANGE, max_range, this);
     sScriptMgr->OnSpellModifyRange(m_caster, m_spellInfo, max_range); // MergedWorlds
 
+    if (EverQuestMovementHooks::SpellRangeModifier != nullptr && unitCaster != nullptr)
+        max_range = EverQuestMovementHooks::SpellRangeModifier(unitCaster, m_spellInfo, max_range);
     // MergedWorlds: a module can change the maximum range (mod-rowow: an RO skill's, with Vulture's Eye or Snake Eye)
     sScriptMgr->OnSpellMaxRange(this, max_range);
 
