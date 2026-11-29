@@ -63,6 +63,7 @@ EverQuestMovementHooks::SpellRangeModifierFunction EverQuestMovementHooks::Spell
 EverQuestMovementHooks::SpellThreatModifierFunction EverQuestMovementHooks::SpellThreatModifier = nullptr;
 EverQuestMovementHooks::PetLoadAtOwnerSelectorFunction EverQuestMovementHooks::PetLoadAtOwnerSelector = nullptr;
 EverQuestMovementHooks::SpellInstaKillHandlerFunction EverQuestMovementHooks::SpellInstaKillHandler = nullptr;
+EverQuestMovementHooks::HealTickThreatlessFunction EverQuestMovementHooks::HealTickThreatless = nullptr;
 
 bool EQPathBuilder::CanFly(WorldObject const* source)
 {

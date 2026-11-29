@@ -21,6 +21,7 @@
 
 #include "Define.h"
 
+class AuraEffect;
 class Creature;
 class MovementGenerator;
 class Pet;
@@ -72,6 +73,12 @@ namespace EverQuestMovementHooks
     typedef bool (*SpellInstaKillHandlerFunction)(Spell* spell, Unit* target);
 
     AC_GAME_API extern SpellInstaKillHandlerFunction SpellInstaKillHandler;
+
+    // Asked for each heal over time tick before its heal threat is forwarded.  True means the tick draws no threat (EverQuest's long heals over time)
+    typedef bool (*HealTickThreatlessFunction)(AuraEffect const* auraEffect);
+
+    AC_GAME_API extern HealTickThreatlessFunction HealTickThreatless;
+
 }
 
 #endif

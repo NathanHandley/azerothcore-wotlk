@@ -22,6 +22,7 @@
 #include "CellImpl.h"
 #include "CharmInfo.h"
 #include "Common.h"
+#include "EQMovementHooks.h"
 #include "GameTime.h"
 #include "GridNotifiers.h"
 #include "Log.h"
@@ -6639,7 +6640,8 @@ void AuraEffect::HandlePeriodicHealAurasTick(Unit* target, Unit* caster) const
     SpellPeriodicAuraLogInfo pInfo(this, healInfo.GetHeal(), healInfo.GetHeal() - healInfo.GetEffectiveHeal(), healInfo.GetAbsorb(), 0, 0.0f, crit);
     target->SendPeriodicAuraLog(&pInfo);
 
-    if (caster)
+    // MergedWorlds: EverQuest's long heals over time draw no aggro to the healer as they tick
+    if (caster && (EverQuestMovementHooks::HealTickThreatless == nullptr || EverQuestMovementHooks::HealTickThreatless(this) == false))
     {
         float threat = float(gain) * 0.5f;
         if (caster->IsClass(CLASS_PALADIN))
