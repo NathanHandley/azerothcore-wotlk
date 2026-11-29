@@ -85,6 +85,10 @@ namespace EverQuestMovementHooks
 
     AC_GAME_API extern ExclusiveAuraAmountFunction ExclusiveAuraAmount;
 
+    // The base mana a spell's percent of base mana cost is taken of.  Returns the new base mana
+    typedef uint32 (*SpellBaseManaFunction)(Unit const* caster, SpellInfo const* spellInfo, uint32 baseMana);
+
+    AC_GAME_API extern SpellBaseManaFunction SpellBaseMana;
 }
 
 #endif
