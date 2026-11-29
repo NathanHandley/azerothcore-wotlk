@@ -1110,6 +1110,16 @@ bool ScriptMgr::OnPlayerBeforeAutoAttack(Player* player, Unit* victim, float& ex
     CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_ON_BEFORE_AUTO_ATTACK, !script->OnPlayerBeforeAutoAttack(player, victim, extraRange, hasOffhandAttack));
 }
 
+void ScriptMgr::OnPlayerGetVendorItemPrice(Player const* player, Creature const* vendor, uint32 vendorEntry, uint32 itemID, uint32& price)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_GET_VENDOR_ITEM_PRICE, script->OnPlayerGetVendorItemPrice(player, vendor, vendorEntry, itemID, price));
+}
+
+bool ScriptMgr::OnPlayerGetDestinationInstanceId(Player* player, uint32 mapId, Difficulty difficulty, uint32& instanceId)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_ON_GET_DESTINATION_INSTANCE_ID, !script->OnPlayerGetDestinationInstanceId(player, mapId, difficulty, instanceId));
+}
+
 void ScriptMgr::OnPlayerWhoListInfo(Player* player, WhoListWorldInfo& info)
 {
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_WHO_LIST_INFO, script->OnPlayerWhoListInfo(player, info));

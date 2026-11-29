@@ -1342,7 +1342,12 @@ enum Opcodes : uint16
     TC9_SMSG_READY_FOR_REDIRECT                     = 0x520,
     CMSG_BANK_SHOW_TAB                              = 0x521, // MergedWorlds world bank
     SMSG_BANK_CURRENCY                              = 0x522, // MergedWorlds world bank
-    NUM_MSG_TYPES                                   = 0x523
+    CMSG_COH_QUERY_COSTUME                          = 0x523, // MergedWorlds: a hero's costume, as CMSG_GET_MIRRORIMAGE_DATA
+    SMSG_COH_COSTUME                                = 0x524,
+    CMSG_COH_SET_COSTUME                            = 0x525,
+    SMSG_COH_MAP_COMPOSITION                        = 0x526, // MergedWorlds: the pieces a composed map is made of (ComposedMap.h), for the client to place
+    SMSG_COH_UNIT_NAME                              = 0x527, // MergedWorlds: a unit's own name, where it isn't its template's (a mission's named villain)
+    NUM_MSG_TYPES                                   = 0x528
 };
 
 enum OpcodeMisc : uint16

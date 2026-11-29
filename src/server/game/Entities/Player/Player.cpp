@@ -6032,11 +6032,10 @@ void Player::CheckAreaExploreAndOutdoor()
 
     uint32 offset = areaEntry->exploreFlag / 32;
 
+    // MergedWorlds: a bit past the explored zones field is a valid area with no WoW exploration (City of Heroes has more areas than the field has
+    // bits left, and no use for it).  The client counts such an area as explored
     if (offset >= PLAYER_EXPLORED_ZONES_SIZE)
-    {
-        LOG_ERROR("entities.player", "Wrong area flag {} in map data for (X: {} Y: {}) point to field PLAYER_EXPLORED_ZONES_1 + {} ( {} must be < {} ).", areaEntry->flags, GetPositionX(), GetPositionY(), offset, offset, PLAYER_EXPLORED_ZONES_SIZE);
         return;
-    }
 
     uint32 val = (uint32)(1 << (areaEntry->exploreFlag % 32));
     uint32 currFields = GetUInt32Value(PLAYER_EXPLORED_ZONES_1 + offset);
@@ -11126,6 +11125,11 @@ bool Player::BuyItemFromVendorSlot(ObjectGuid vendorguid, uint32 vendorslot, uin
         // reputation discount
         price = uint32(std::floor(price * GetReputationPriceDiscount(creature)));
         sScriptMgr->OnPlayerGetVendorItemBuyPrice(this, creature, pProto, count, price); // MergedWorlds vendor prices
+
+        // MergedWorlds: modules can change the price (mod-cityofheroes's store markups), for each one bought
+        uint32 unitPrice = price / count;
+        sScriptMgr->OnPlayerGetVendorItemPrice(this, creature, GetSession()->GetCurrentVendor() ? GetSession()->GetCurrentVendor() : creature->GetEntry(), pProto->ItemId, unitPrice);
+        price = unitPrice * count;
 
         if (!HasEnoughMoney(price))
         {

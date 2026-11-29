@@ -508,6 +508,8 @@ public: /* PlayerScript */
     void OnPlayerCreatureInteractionReach(Player* player, Creature const* creature, bool& isInReach); // MergedWorlds
     bool OnPlayerBeforeAutoAttack(Player* player, Unit* victim, float& extraRange, bool& hasOffhandAttack); // MergedWorlds
     void OnPlayerWhoListInfo(Player* player, WhoListWorldInfo& info); // MergedWorlds
+    void OnPlayerGetVendorItemPrice(Player const* player, Creature const* vendor, uint32 vendorEntry, uint32 itemID, uint32& price); // MergedWorlds
+    bool OnPlayerGetDestinationInstanceId(Player* player, uint32 mapId, Difficulty difficulty, uint32& instanceId); // MergedWorlds
 
     // Anti cheat
     void AnticheatSetCanFlybyServer(Player* player, bool apply);
@@ -610,6 +612,10 @@ public: /* UnitScript */
     void OnUnitSetShapeshiftForm(Unit* unit, uint8 form);
     bool OnCalculateMeleeDamage(Unit* attacker, Unit* victim, CalcDamageInfo* damageInfo); // MergedWorlds
     void OnUnitUpdateSpeed(Unit* unit, uint8 moveType, float& speed); // MergedWorlds
+    bool IfNormalPlayerReaction(Player const* selfPlayer, Player const* targetPlayer, ReputationRank& repRank); // MergedWorlds
+    bool IfNormalAttackTarget(Unit const* attacker, Unit const* target, SpellInfo const* bySpell, bool& isValid); // MergedWorlds
+    void OnUnitKnockBack(Unit* target, Spell* spell, uint8 effIndex, float& speedXY, float& speedZ); // MergedWorlds
+    bool IfNormalAssistTarget(Unit const* assister, Unit const* target, SpellInfo const* bySpell, bool& isValid); // MergedWorlds
 
 public: /* MovementHandlerScript */
     void OnPlayerMove(Player* player, MovementInfo movementInfo, uint32 opcode);
@@ -680,6 +686,9 @@ public: /* SpellSC */
     void OnSpellCalcCastTime(Spell* spell, int32& castTime); // MergedWorlds
     void OnSpellIgnoreMinRange(Spell* spell, bool& ignoreMinRange); // MergedWorlds
     void OnSpellMaxRange(Spell* spell, float& maxRange); // MergedWorlds
+    void OnSpellCalcPowerCost(Spell* spell, int32& powerCost); // MergedWorlds
+    void OnSpellModifyRange(WorldObject const* caster, SpellInfo const* spellInfo, float& range); // MergedWorlds
+    void OnSpellAreaTargets(Spell* spell, std::list<WorldObject*>& targets, SpellEffIndex effIndex); // MergedWorlds
     void OnRemoveAuraScaleTargets(Spell* spell, TargetInfo& targetInfo, uint32 auraScaleMask, bool& needErase);
     void OnBeforeAuraRankForLevel(SpellInfo const* spellInfo, SpellInfo const* latestSpellInfo, uint8 level);
     void OnIsAuraExclusiveBySpecificWith(SpellInfo const* spellInfo, SpellInfo const* otherSpellInfo, bool& isExclusive);

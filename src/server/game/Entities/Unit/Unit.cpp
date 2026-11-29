@@ -34,6 +34,7 @@
 #include "Creature.h"
 #include "CreatureAIImpl.h"
 #include "EQMount.h"
+#include "EQMovementHooks.h"
 #include "CreatureGroups.h"
 #include "DisableMgr.h"
 #include "DynamicVisibility.h"
@@ -4362,7 +4363,9 @@ bool Unit::IsHighestExclusiveAuraEffect(SpellInfo const* spellInfo, AuraType aur
 
         if (sSpellMgr->CheckSpellGroupStackRules(spellInfo, existingAurEff->GetSpellInfo()) == SPELL_GROUP_STACK_RULE_EXCLUSIVE_HIGHEST)
         {
-            int32 diff = abs(effectAmount) - abs(existingAurEff->GetAmount());
+            // MergedWorlds: mod-everquest may have moved this effect's amount onto another aura, so it says what the buff is worth
+            int32 existingAmount = EverQuestMovementHooks::ExclusiveAuraAmount != nullptr ? EverQuestMovementHooks::ExclusiveAuraAmount(this, existingAurEff) : existingAurEff->GetAmount();
+            int32 diff = abs(effectAmount) - abs(existingAmount);
             if (!diff)
                 for (int32 i = 0; i < MAX_SPELL_EFFECTS; ++i)
                     diff += int32((auraEffectMask & (1 << i)) >> i) - int32((existingAurEff->GetBase()->GetEffectMask() & (1 << i)) >> i);
@@ -6915,6 +6918,11 @@ ReputationRank Unit::GetReactionTo(Unit const* target, bool checkOriginalFaction
                 // duel - always hostile to opponent
                 if (selfPlayerOwner->duel && selfPlayerOwner->duel->Opponent == targetPlayerOwner && selfPlayerOwner->duel->State == DUEL_STATE_IN_PROGRESS)
                     return REP_HOSTILE;
+
+                // MergedWorlds: a script's own rule between two players (City of Heroes: a confused hero's teammates are its foes)
+                ReputationRank playerRank = REP_FRIENDLY;
+                if (!sScriptMgr->IfNormalPlayerReaction(selfPlayerOwner, targetPlayerOwner, playerRank))
+                    return playerRank;
 
                 // same group - checks dependant only on our faction - skip FFA_PVP for example
                 if (selfPlayerOwner->IsInRaidWith(targetPlayerOwner))
@@ -10569,6 +10577,11 @@ bool Unit::_IsValidAttackTarget(Unit const* target, SpellInfo const* bySpell, Wo
             || ((GetEntry() != WORLD_TRIGGER && (!obj || !obj->isType(TYPEMASK_GAMEOBJECT | TYPEMASK_DYNAMICOBJECT))) && target->HasUnitFlag(UNIT_FLAG_PLAYER_CONTROLLED) && IsImmuneToPC()))
         return false;
 
+    // MergedWorlds: a script's own rule (City of Heroes: a confused hero may attack its teammates, who stay friendly to it)
+    bool isValidByScript = false;
+    if (!sScriptMgr->IfNormalAttackTarget(this, target, bySpell, isValidByScript))
+        return isValidByScript;
+
     // CvC case - can attack each other only when one of them is hostile
     if (!HasUnitFlag(UNIT_FLAG_PLAYER_CONTROLLED) && !target->HasUnitFlag(UNIT_FLAG_PLAYER_CONTROLLED))
         return GetReactionTo(target) <= REP_HOSTILE || target->GetReactionTo(this) <= REP_HOSTILE;
@@ -10708,6 +10721,11 @@ bool Unit::_IsValidAssistTarget(Unit const* target, SpellInfo const* bySpell) co
                 return false;
         }
     }
+
+    // MergedWorlds: a script's own rule (City of Heroes: a confused hero's friend powers reach anyone, villains too)
+    bool isValidByScript = false;
+    if (!sScriptMgr->IfNormalAssistTarget(this, target, bySpell, isValidByScript))
+        return isValidByScript;
 
     // can't assist non-friendly targets
     if (GetReactionTo(target) < REP_NEUTRAL
@@ -10917,7 +10935,11 @@ void Unit::UpdateSpeed(UnitMoveType mtype, bool forced)
             break;
         case MOVE_RUN:
             {
-                if (IsMounted()) // Use on mount auras
+                if (IsMounted() && EQMount::IsRidingEQHorse(this)) // MergedWorlds: an EQ horse goes at its own speed, and nothing but slows changes it
+                {
+                    main_speed_mod  = EQMount::GetHorseSpeedPercent(this);
+                }
+                else if (IsMounted()) // Use on mount auras
                 {
                     main_speed_mod  = GetMaxPositiveAuraModifier(SPELL_AURA_MOD_INCREASE_MOUNTED_SPEED);
                     stack_bonus     = GetTotalAuraMultiplier(SPELL_AURA_MOD_MOUNTED_SPEED_ALWAYS);
@@ -16653,9 +16675,9 @@ void Unit::PatchValuesUpdate(ByteBuffer& valuesUpdateBuf, BuildValuesCachePosPoi
                 dynamicFlags &= ~UNIT_DYNFLAG_LOOTABLE;
         }
 
-        // unit UNIT_DYNFLAG_TRACK_UNIT should only be sent to caster of SPELL_AURA_MOD_STALKED auras
+        // unit UNIT_DYNFLAG_TRACK_UNIT should only be sent to caster of SPELL_AURA_MOD_STALKED auras, or to whom its AI says tracks it (a module's markers)
         if (dynamicFlags & UNIT_DYNFLAG_TRACK_UNIT)
-            if (!HasAuraTypeWithCaster(SPELL_AURA_MOD_STALKED, target->GetGUID()))
+            if (!HasAuraTypeWithCaster(SPELL_AURA_MOD_STALKED, target->GetGUID()) && !(creature && creature->AI() && creature->AI()->IsTrackedBy(target)))
                 dynamicFlags &= ~UNIT_DYNFLAG_TRACK_UNIT;
 
         valuesUpdateBuf.put(posPointers.UnitDynamicFlagsPos, dynamicFlags);

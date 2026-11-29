@@ -1321,6 +1321,7 @@ void Spell::SelectImplicitConeTargets(SpellEffIndex effIndex, SpellImplicitTarge
         SearchTargets<Acore::WorldObjectListSearcher<Acore::WorldObjectSpellConeTargetCheck> >(searcher, containerTypeMask, m_caster, m_caster, radius);
 
         CallScriptObjectAreaTargetSelectHandlers(targets, effIndex, targetType);
+        sScriptMgr->OnSpellAreaTargets(this, targets, effIndex); // MergedWorlds
 
         if (!targets.empty())
         {
@@ -1416,6 +1417,7 @@ void Spell::SelectImplicitAreaTargets(SpellEffIndex effIndex, SpellImplicitTarge
     SearchAreaTargets(targets, radius, center, referer, targetType.GetObjectType(), targetType.GetCheckType(), m_spellInfo->Effects[effIndex].ImplicitTargetConditions, Acore::WorldObjectSpellAreaTargetSearchReason::Area, targetType.GetReferenceType());
 
     CallScriptObjectAreaTargetSelectHandlers(targets, effIndex, targetType);
+    sScriptMgr->OnSpellAreaTargets(this, targets, effIndex); // MergedWorlds
 
     if (!targets.empty())
     {
@@ -3506,6 +3508,7 @@ bool Spell::UpdateChanneledTargetList()
 
         if (Player* modOwner = m_caster->GetSpellModOwner())
             modOwner->ApplySpellMod(m_spellInfo->Id, SPELLMOD_RANGE, range, this);
+        sScriptMgr->OnSpellModifyRange(m_caster, m_spellInfo, range); // MergedWorlds
 
         // MergedWorlds: the worn range focus correction, as in CheckRange and SpellInfo::GetMaxRange
         if (EverQuestMovementHooks::SpellRangeModifier != nullptr && m_caster->ToUnit() != nullptr)
@@ -3646,6 +3649,10 @@ SpellCastResult Spell::prepare(SpellCastTargets const* targets, AuraEffect const
     m_powerCost = m_CastItem ? 0 : m_spellInfo->CalcPowerCost(m_caster, m_spellSchoolMask, this);
     if (EverQuestMovementHooks::SpellPowerCostModifier != nullptr)
         m_powerCost = EverQuestMovementHooks::SpellPowerCostModifier(this, m_powerCost);
+
+    // MergedWorlds: modules can change the power cost (mod-cityofheroes's Endurance Reduction enhancements)
+    if (!m_CastItem)
+        sScriptMgr->OnSpellCalcPowerCost(this, m_powerCost);
 
     // Set combo point requirement
     if (HasTriggeredCastFlag(TRIGGERED_IGNORE_COMBO_POINTS) || m_CastItem)
@@ -7391,6 +7398,7 @@ SpellCastResult Spell::CheckRange(bool strict)
 
     if (Player* modOwner = m_caster->GetSpellModOwner())
         modOwner->ApplySpellMod(m_spellInfo->Id, SPELLMOD_RANGE, max_range, this);
+    sScriptMgr->OnSpellModifyRange(m_caster, m_spellInfo, max_range); // MergedWorlds
 
     if (EverQuestMovementHooks::SpellRangeModifier != nullptr && unitCaster != nullptr)
         max_range = EverQuestMovementHooks::SpellRangeModifier(unitCaster, m_spellInfo, max_range);

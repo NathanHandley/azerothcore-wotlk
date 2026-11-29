@@ -22,6 +22,7 @@
 #include "CellImpl.h"
 #include "CharmInfo.h"
 #include "Common.h"
+#include "EQMovementHooks.h"
 #include "GameTime.h"
 #include "GridNotifiers.h"
 #include "Log.h"
@@ -3378,10 +3379,16 @@ void AuraEffect::HandleAuraMounted(AuraApplication const* aurApp, uint8 mode, bo
 
         }
         target->Mount(displayId, vehicleId, GetMiscValue());
+        // MergedWorlds: a mount whose speed effect comes before this one (an EQ horse) had its speed worked out while still on foot
+        if (target->IsPlayer())
+            target->UpdateSpeed(MOVE_RUN, true);
     }
     else
     {
         target->Dismount();
+        // MergedWorlds: and the speed on foot comes back however the mount's effects are ordered
+        if (target->IsPlayer())
+            target->UpdateSpeed(MOVE_RUN, true);
         //some mounts like Headless Horseman's Mount or broom stick are skill based spell
         // need to remove ALL arura related to mounts, this will stop client crash with broom stick
         // and never endless flying after using Headless Horseman's Mount
@@ -6633,7 +6640,8 @@ void AuraEffect::HandlePeriodicHealAurasTick(Unit* target, Unit* caster) const
     SpellPeriodicAuraLogInfo pInfo(this, healInfo.GetHeal(), healInfo.GetHeal() - healInfo.GetEffectiveHeal(), healInfo.GetAbsorb(), 0, 0.0f, crit);
     target->SendPeriodicAuraLog(&pInfo);
 
-    if (caster)
+    // MergedWorlds: EverQuest's long heals over time draw no aggro to the healer as they tick
+    if (caster && (EverQuestMovementHooks::HealTickThreatless == nullptr || EverQuestMovementHooks::HealTickThreatless(this) == false))
     {
         float threat = float(gain) * 0.5f;
         if (caster->IsClass(CLASS_PALADIN))

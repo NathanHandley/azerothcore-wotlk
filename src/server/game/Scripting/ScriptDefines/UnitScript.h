@@ -46,11 +46,17 @@ enum UnitHook
     UNITHOOK_ON_UNIT_SET_SHAPESHIFT_FORM,
     UNITHOOK_ON_CALCULATE_MELEE_DAMAGE, // MergedWorlds
     UNITHOOK_ON_UNIT_UPDATE_SPEED, // MergedWorlds
+    UNITHOOK_IF_NORMAL_PLAYER_REACTION, // MergedWorlds
+    UNITHOOK_IF_NORMAL_ATTACK_TARGET, // MergedWorlds
+    UNITHOOK_ON_UNIT_KNOCK_BACK, // MergedWorlds
+    UNITHOOK_IF_NORMAL_ASSIST_TARGET, // MergedWorlds
     UNITHOOK_END
 };
 
 enum ReputationRank : uint8;
 class ByteBuffer;
+class Spell;
+class SpellInfo;
 struct CalcDamageInfo;
 struct BuildValuesCachePosPointers;
 
@@ -134,6 +140,51 @@ public:
      * walk speed rules, like mod-rowow's RO statuses)
      */
     virtual void OnUnitUpdateSpeed(Unit* /*unit*/, uint8 /*moveType*/, float& /*speed*/) { }
+
+    /**
+     * @brief MergedWorlds: asked in Unit::GetReactionTo between two players' units (or their pets) of different players, before the core's own rules
+     * (the group's friendliness, PvP).
+     *
+     * @param selfPlayer The player whose unit reacts
+     * @param targetPlayer The player whose unit it reacts to
+     * @param repRank Set by a script that decides (City of Heroes: a confused hero's teammates are its foes)
+     * @return false when the script decided (repRank is the reaction), true to leave it to the core
+     */
+    [[nodiscard]] virtual bool IfNormalPlayerReaction(Player const* /*selfPlayer*/, Player const* /*targetPlayer*/, ReputationRank& /*repRank*/) { return true; }
+
+    /**
+     * @brief MergedWorlds: asked in Unit::_IsValidAttackTarget once the unit flags allow the attack, before the reactions and PvP rules.
+     *
+     * @param attacker The unit attacking
+     * @param target The unit attacked
+     * @param bySpell The spell attacking, if any
+     * @param isValid Set by a script that decides (City of Heroes: a confused hero may attack its teammates, who stay friendly to it)
+     * @return false when the script decided (isValid is the answer), true to leave it to the core
+     */
+    [[nodiscard]] virtual bool IfNormalAttackTarget(Unit const* /*attacker*/, Unit const* /*target*/, SpellInfo const* /*bySpell*/, bool& /*isValid*/) { return true; }
+
+    /**
+     * @brief MergedWorlds: called in Spell::EffectKnockBack with the speeds the spell's effect gives, before the unit is knocked.
+     *
+     * @param target The unit knocked
+     * @param spell The spell knocking it
+     * @param effIndex The knockback effect
+     * @param speedXY The horizontal speed (yards a second), which a script may change (City of Heroes: the knock's own magnitude on this target)
+     * @param speedZ The vertical speed (yards a second), likewise
+     */
+    virtual void OnUnitKnockBack(Unit* /*target*/, Spell* /*spell*/, uint8 /*effIndex*/, float& /*speedXY*/, float& /*speedZ*/) { }
+
+    /**
+     * @brief MergedWorlds: asked in Unit::_IsValidAssistTarget once the target's own flags (unattackable, untargetable, immune) allow it, before the
+     * reactions and PvP rules.
+     *
+     * @param assister The unit helping
+     * @param target The unit helped
+     * @param bySpell The spell helping, if any
+     * @param isValid Set by a script that decides (City of Heroes: a confused hero's friend powers reach anyone, villains too)
+     * @return false when the script decided (isValid is the answer), true to leave it to the core
+     */
+    [[nodiscard]] virtual bool IfNormalAssistTarget(Unit const* /*assister*/, Unit const* /*target*/, SpellInfo const* /*bySpell*/, bool& /*isValid*/) { return true; }
 };
 
 #endif

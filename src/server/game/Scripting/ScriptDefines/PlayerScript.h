@@ -271,6 +271,8 @@ enum PlayerHook
     PLAYERHOOK_ON_GET_VENDOR_ITEM_BUY_PRICE, // MergedWorlds vendor prices
     PLAYERHOOK_ON_GET_VENDOR_ITEM_SELL_PRICE,
     PLAYERHOOK_ON_WHO_LIST_INFO, // MergedWorlds
+    PLAYERHOOK_ON_GET_VENDOR_ITEM_PRICE, // MergedWorlds
+    PLAYERHOOK_ON_GET_DESTINATION_INSTANCE_ID, // MergedWorlds
     PLAYERHOOK_END
 };
 
@@ -1174,6 +1176,28 @@ public:
      * @return False to hold the swing (the script stops the attack itself, as an RO bow with no ammo does)
      */
     [[nodiscard]] virtual bool OnPlayerBeforeAutoAttack(Player* /*player*/, Unit* /*victim*/, float& /*extraRange*/, bool& /*hasOffhandAttack*/) { return true; }
+
+    /**
+     * @brief MergedWorlds: called as an item's price at a vendor is worked out, for the vendor's list and for buying it, after the reputation discount.
+     *
+     * @param player Contains information about the Player buying
+     * @param vendor Contains information about the vendor
+     * @param vendorEntry The vendor list being sold from (the session's current vendor list, else the vendor's own entry)
+     * @param itemID The item's entry
+     * @param price The price of one, to be read and changed (mod-cityofheroes's store markups)
+     */
+    virtual void OnPlayerGetVendorItemPrice(Player const* /*player*/, Creature const* /*vendor*/, uint32 /*vendorEntry*/, uint32 /*itemID*/, uint32& /*price*/) { }
+
+    /**
+     * @brief MergedWorlds: asked which instance of a dungeon map a player going there is put in, after its own permanent bind and before its group leader's bind.
+     *
+     * @param player Contains information about the Player going there
+     * @param mapId The map it goes to
+     * @param difficulty The difficulty it goes at
+     * @param instanceId The instance chosen, to be set (0: a new one)
+     * @return False when the script chose (a City of Heroes mission's instance is its owner's, whoever leads the group)
+     */
+    [[nodiscard]] virtual bool OnPlayerGetDestinationInstanceId(Player* /*player*/, uint32 /*mapId*/, Difficulty /*difficulty*/, uint32& /*instanceId*/) { return true; }
 
     /**
      * @brief MergedWorlds: called for each player as the who list's cache is rebuilt (WhoListCacheMgr::Update, every few seconds on the world

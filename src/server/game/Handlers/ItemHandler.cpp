@@ -999,6 +999,14 @@ void WorldSession::SendListInventory(ObjectGuid vendorGuid, uint32 vendorEntry)
                 if (price > 0) // MergedWorlds vendor prices
                     sScriptMgr->OnPlayerGetVendorItemBuyPrice(_player, vendor, itemTemplate, 1, price);
 
+                // MergedWorlds: modules can change the price (mod-cityofheroes's store markups)
+                if (price > 0)
+                {
+                    uint32 modifiedPrice = uint32(price);
+                    sScriptMgr->OnPlayerGetVendorItemPrice(_player, vendor, vendorEntry ? vendorEntry : vendor->GetEntry(), item->item, modifiedPrice);
+                    price = int32(modifiedPrice);
+                }
+
                 data << uint32(slot + 1);       // client expects counting to start at 1
                 data << uint32(item->item);
                 data << uint32(itemTemplate->DisplayInfoID);

@@ -1443,6 +1443,11 @@ void OpcodeTable::Initialize()
     /*0x520*/ DEFINE_SERVER_OPCODE_HANDLER(TC9_SMSG_READY_FOR_REDIRECT, STATUS_NEVER);
     /*0x521*/ DEFINE_HANDLER(CMSG_BANK_SHOW_TAB,                                                    STATUS_LOGGEDIN,   PROCESS_INPLACE,        &WorldSession::HandleBankShowTabOpcode                  ); // MergedWorlds world bank
     /*0x522*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_BANK_CURRENCY, STATUS_NEVER); // MergedWorlds world bank
+    /*0x523*/ DEFINE_HANDLER(CMSG_COH_QUERY_COSTUME,                                                STATUS_LOGGEDIN,   PROCESS_THREADSAFE,   &WorldSession::Handle_NULL); // mod-cityofheroes takes it in CanPacketReceive
+    /*0x524*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_COH_COSTUME, STATUS_NEVER);
+    /*0x525*/ DEFINE_HANDLER(CMSG_COH_SET_COSTUME,                                                  STATUS_LOGGEDIN,   PROCESS_THREADSAFE,   &WorldSession::Handle_NULL); // mod-cityofheroes takes it in CanPacketReceive
+    /*0x526*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_COH_MAP_COMPOSITION, STATUS_NEVER);
+    /*0x527*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_COH_UNIT_NAME, STATUS_NEVER);
 
 #undef DEFINE_HANDLER
 #undef DEFINE_SERVER_OPCODE_HANDLER

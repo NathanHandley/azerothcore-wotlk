@@ -2839,6 +2839,8 @@ float SpellInfo::GetMaxRange(bool positive, WorldObject* caster, Spell* spell) c
         range = RangeEntry->RangeMax[0];
     if (Player* modOwner = caster ? caster->GetSpellModOwner() : nullptr)
         modOwner->ApplySpellMod(Id, SPELLMOD_RANGE, range, spell);
+    if (caster)
+        sScriptMgr->OnSpellModifyRange(caster, this, range); // MergedWorlds
     // MergedWorlds: mod-everquest's worn range focus corrects the range spell mod wherever it is applied, so target selection agrees with the cast's range check
     if (EverQuestMovementHooks::SpellRangeModifier != nullptr && caster != nullptr)
         if (Unit const* unitCaster = caster->ToUnit())
@@ -2943,8 +2945,14 @@ int32 SpellInfo::CalcPowerCost(WorldObject const* caster, SpellSchoolMask school
                 powerCost += int32(CalculatePct(unitCaster->GetCreateHealth(), ManaCostPercentage));
                 break;
             case POWER_MANA:
-                powerCost += int32(CalculatePct(unitCaster->GetCreateMana(), ManaCostPercentage));
+            {
+                uint32 baseMana = unitCaster->GetCreateMana();
+                // MergedWorlds: EverQuest spells take their percentage of one base mana for every class (mod-everquest; the client's Spell_C_GetPowerCost agrees)
+                if (EverQuestMovementHooks::SpellBaseMana != nullptr)
+                    baseMana = EverQuestMovementHooks::SpellBaseMana(unitCaster, this, baseMana);
+                powerCost += int32(CalculatePct(baseMana, ManaCostPercentage));
                 break;
+            }
             case POWER_RAGE:
             case POWER_FOCUS:
             case POWER_ENERGY:

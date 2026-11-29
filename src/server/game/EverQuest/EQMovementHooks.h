@@ -21,6 +21,7 @@
 
 #include "Define.h"
 
+class AuraEffect;
 class Creature;
 class MovementGenerator;
 class Pet;
@@ -72,6 +73,22 @@ namespace EverQuestMovementHooks
     typedef bool (*SpellInstaKillHandlerFunction)(Spell* spell, Unit* target);
 
     AC_GAME_API extern SpellInstaKillHandlerFunction SpellInstaKillHandler;
+
+    // Asked for each heal over time tick before its heal threat is forwarded.  True means the tick draws no threat (EverQuest's long heals over time)
+    typedef bool (*HealTickThreatlessFunction)(AuraEffect const* auraEffect);
+
+    AC_GAME_API extern HealTickThreatlessFunction HealTickThreatless;
+
+    // The amount an aura effect already on a unit is compared by in the highest only spell group rule.  mod-everquest's haste cap and attack power rules move
+    // amounts between auras (a buff that is held back has zero), so it hands back what the buff is worth on its own
+    typedef int32 (*ExclusiveAuraAmountFunction)(Unit const* target, AuraEffect const* auraEffect);
+
+    AC_GAME_API extern ExclusiveAuraAmountFunction ExclusiveAuraAmount;
+
+    // The base mana a spell's percent of base mana cost is taken of.  Returns the new base mana
+    typedef uint32 (*SpellBaseManaFunction)(Unit const* caster, SpellInfo const* spellInfo, uint32 baseMana);
+
+    AC_GAME_API extern SpellBaseManaFunction SpellBaseMana;
 }
 
 #endif

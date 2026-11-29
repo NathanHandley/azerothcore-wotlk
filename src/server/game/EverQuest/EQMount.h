@@ -30,6 +30,9 @@ namespace EQMount
     constexpr int32 DUMMY_MISC_VALUE = 113;
 
     AC_GAME_API bool IsRidingEQHorse(Unit const* unit);
+
+    // The speed bonus of the horse being ridden, as a percent (0 when not on one).  Only the horse's own spell counts
+    AC_GAME_API int32 GetHorseSpeedPercent(Unit const* unit);
 }
 
 #endif
