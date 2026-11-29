@@ -34,6 +34,7 @@
 #include "Creature.h"
 #include "CreatureAIImpl.h"
 #include "EQMount.h"
+#include "EQMovementHooks.h"
 #include "CreatureGroups.h"
 #include "DisableMgr.h"
 #include "DynamicVisibility.h"
@@ -4362,7 +4363,9 @@ bool Unit::IsHighestExclusiveAuraEffect(SpellInfo const* spellInfo, AuraType aur
 
         if (sSpellMgr->CheckSpellGroupStackRules(spellInfo, existingAurEff->GetSpellInfo()) == SPELL_GROUP_STACK_RULE_EXCLUSIVE_HIGHEST)
         {
-            int32 diff = abs(effectAmount) - abs(existingAurEff->GetAmount());
+            // MergedWorlds: mod-everquest may have moved this effect's amount onto another aura, so it says what the buff is worth
+            int32 existingAmount = EverQuestMovementHooks::ExclusiveAuraAmount != nullptr ? EverQuestMovementHooks::ExclusiveAuraAmount(this, existingAurEff) : existingAurEff->GetAmount();
+            int32 diff = abs(effectAmount) - abs(existingAmount);
             if (!diff)
                 for (int32 i = 0; i < MAX_SPELL_EFFECTS; ++i)
                     diff += int32((auraEffectMask & (1 << i)) >> i) - int32((existingAurEff->GetBase()->GetEffectMask() & (1 << i)) >> i);

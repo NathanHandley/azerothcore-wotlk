@@ -79,6 +79,12 @@ namespace EverQuestMovementHooks
 
     AC_GAME_API extern HealTickThreatlessFunction HealTickThreatless;
 
+    // The amount an aura effect already on a unit is compared by in the highest only spell group rule.  mod-everquest's haste cap and attack power rules move
+    // amounts between auras (a buff that is held back has zero), so it hands back what the buff is worth on its own
+    typedef int32 (*ExclusiveAuraAmountFunction)(Unit const* target, AuraEffect const* auraEffect);
+
+    AC_GAME_API extern ExclusiveAuraAmountFunction ExclusiveAuraAmount;
+
 }
 
 #endif
