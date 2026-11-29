@@ -32,3 +32,15 @@ bool EQMount::IsRidingEQHorse(Unit const* unit)
             return true;
     return false;
 }
+
+int32 EQMount::GetHorseSpeedPercent(Unit const* unit)
+{
+    if (IsRidingEQHorse(unit) == false)
+        return 0;
+    for (AuraEffect const* speedEffect : unit->GetAuraEffectsByType(SPELL_AURA_MOD_INCREASE_MOUNTED_SPEED))
+        if (speedEffect->GetSpellInfo()->HasAura(SPELL_AURA_MOUNTED))
+            for (AuraEffect const* dummyEffect : unit->GetAuraEffectsByType(SPELL_AURA_DUMMY))
+                if (dummyEffect->GetMiscValue() == DUMMY_MISC_VALUE && dummyEffect->GetBase() == speedEffect->GetBase())
+                    return speedEffect->GetAmount();
+    return 0;
+}

@@ -10932,7 +10932,11 @@ void Unit::UpdateSpeed(UnitMoveType mtype, bool forced)
             break;
         case MOVE_RUN:
             {
-                if (IsMounted()) // Use on mount auras
+                if (IsMounted() && EQMount::IsRidingEQHorse(this)) // MergedWorlds: an EQ horse goes at its own speed, and nothing but slows changes it
+                {
+                    main_speed_mod  = EQMount::GetHorseSpeedPercent(this);
+                }
+                else if (IsMounted()) // Use on mount auras
                 {
                     main_speed_mod  = GetMaxPositiveAuraModifier(SPELL_AURA_MOD_INCREASE_MOUNTED_SPEED);
                     stack_bonus     = GetTotalAuraMultiplier(SPELL_AURA_MOD_MOUNTED_SPEED_ALWAYS);
