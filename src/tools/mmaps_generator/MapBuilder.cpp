@@ -132,7 +132,8 @@ namespace MMAP
             std::set<uint32>* tiles = m_tile.m_tiles;
             mapID = m_tile.m_mapId;
 
-            sprintf(filter, "%03u*.vmtile", mapID);
+            // The ID must end where the file name says it does: maps 230 and 2300 share their first three characters
+            sprintf(filter, "%03u_*.vmtile", mapID);
             files.clear();
             getDirContents(files, m_config->VMapsPath(), filter);
             for (auto & file : files)
@@ -150,9 +151,13 @@ namespace MMAP
             sprintf(filter, "%03u*", mapID);
             files.clear();
             getDirContents(files, m_config->MapsPath(), filter);
+            // <map><yy><xx>.map: a longer name belongs to a map whose ID starts with this one's
+            size_t const mapFileLength = strlen(filter) - 1 + strlen("0000.map");
             for (auto & file : files)
             {
                 fsize = file.size();
+                if (fsize != mapFileLength)
+                    continue;
 
                 tileY = uint32(atoi(file.substr(fsize - 8, 2).c_str()));
                 tileX = uint32(atoi(file.substr(fsize - 6, 2).c_str()));
