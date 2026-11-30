@@ -16,6 +16,7 @@
  */
 
 #include "GameEventMgr.h"
+#include "MWStandby.h"        // MergedWorlds devops
 #include "BattlegroundMgr.h"
 #include "Chat.h"
 #include "DisableMgr.h"
@@ -1065,7 +1066,7 @@ void GameEventMgr::LoadFromDB()
 {
     // The order of these functions matter. Do not change
     LoadEvents();
-    LoadEventSaveData();
+    MW_STANDBY_DEFER("game event saves", LoadEventSaveData());         // MergedWorlds devops: read from the characters database, so at takeover
     LoadEventPrerequisiteData();
     LoadEventCreatureData();
     LoadEventGameObjectData();
@@ -1074,7 +1075,7 @@ void GameEventMgr::LoadFromDB()
     LoadEventGameObjectQuestData();
     LoadEventQuestConditionData();
     LoadEventConditionData();
-    LoadEventConditionSaveData();
+    MW_STANDBY_DEFER("game event condition saves", LoadEventConditionSaveData());         // MergedWorlds devops
     LoadEventNPCFlags();
     LoadEventSeasonalQuestRelations();
     LoadEventVendors();

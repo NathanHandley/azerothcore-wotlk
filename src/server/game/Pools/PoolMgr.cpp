@@ -16,6 +16,7 @@
  */
 
 #include "PoolMgr.h"
+#include "MWStandby.h"        // MergedWorlds devops
 #include "Containers.h"
 #include "Log.h"
 #include "MapMgr.h"
@@ -1021,7 +1022,13 @@ void PoolMgr::LoadFromDB()
                     // Quest pools are global and not map-bound: spawn them now
                     // (restores the previously saved state from the characters DB)
                     if (mPoolQuestGroups.find(pool_entry) != mPoolQuestGroups.end())
-                        SpawnPool<Quest>(mQuestSpawnedData, pool_entry, 0);
+                    {
+                        // MergedWorlds devops: a standby process reads the saved state at takeover (by value: this loop is long over by then)
+                        if (sMWStandby->Deferring())
+                            sMWStandby->Defer("quest pool saved state", [this, pool_entry]() { SpawnPool<Quest>(mQuestSpawnedData, pool_entry, 0); });
+                        else
+                            SpawnPool<Quest>(mQuestSpawnedData, pool_entry, 0);
+                    }
 
                     PoolTemplateData const& templateData = mPoolTemplate[pool_entry];
                     if (templateData.MapId != -1)

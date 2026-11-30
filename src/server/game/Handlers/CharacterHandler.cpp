@@ -15,6 +15,8 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "MWRollover.h"
+#include "MWStandby.h"
 #include "AccountMgr.h"
 #include "AreaDefines.h"
 #include "RBAC.h"
@@ -736,6 +738,14 @@ void WorldSession::HandlePlayerLoginOpcode(WorldPacket& recvData)
         return;
     }
 
+    // MergedWorlds devops (plan 22): an outgoing process takes no login.  Closed without an answer: the client was entering the
+    // world, so it returns by itself, onto the realm
+    if (sMWStandby->Outgoing())
+    {
+        KickPlayer("rollover window: a login on the outgoing process");
+        return;
+    }
+
     ObjectGuid playerGuid;
     recvData >> playerGuid;
 
@@ -833,7 +843,8 @@ void WorldSession::HandlePlayerLoginOpcode(WorldPacket& recvData)
 
     // MergedWorlds account bank: every character of the account shares it, so the login reads it only once the account's
     // other character has left the world and its logout save has committed (otherwise both could hold the same items)
-    if (IsAccountBankLoginBlocked())
+    // MergedWorlds devops (plan 22): and in a rollover window, once the outgoing process has saved the account's character
+    if (IsAccountBankLoginBlocked() || sMWRollover->LoginHeld(this))
     {
         m_playerLoading = true;
         m_delayedLoginGuid = playerGuid;
@@ -865,7 +876,15 @@ void WorldSession::ProcessDelayedPlayerLogin()
     if (!m_delayedLoginGuid)
         return;
 
-    if (IsAccountBankLoginBlocked())
+    if (sMWStandby->Outgoing())         // MergedWorlds devops (plan 22): it waited while this process went into sunset
+    {
+        m_delayedLoginGuid.Clear();
+        m_playerLoading = false;
+        KickPlayer("rollover window: a login on the outgoing process");
+        return;
+    }
+
+    if (IsAccountBankLoginBlocked() || sMWRollover->LoginHeld(this))
     {
         // the other character always leaves within a few updates; give up rather than risk loading a stale account bank
         if (getMSTimeDiff(m_delayedLoginStartMS, GameTime::GetGameTimeMS().count()) < 60 * IN_MILLISECONDS)

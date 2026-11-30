@@ -29,6 +29,35 @@
 #include <errmsg.h>
 #include <mysql.h>
 #include <mysqld_error.h>
+#include <atomic>
+
+// MergedWorlds devops: see MySQLConnection.h
+static std::atomic<MySQLConnection::MWStatementGuard> s_mwStatementGuard{ nullptr };
+
+void MySQLConnection::SetMWStatementGuard(MWStatementGuard guard)
+{
+    s_mwStatementGuard.store(guard);
+}
+
+static thread_local uint64 t_mwLastAffectedRows = 0;
+static thread_local bool t_mwLastResent = false;
+static thread_local bool t_mwResending = false;
+
+uint64 MySQLConnection::MWLastAffectedRows()
+{
+    return t_mwLastAffectedRows;
+}
+
+bool MySQLConnection::MWLastWasResent()
+{
+    return t_mwLastResent;
+}
+
+static inline bool MWStatementAllowed(MySQLConnectionInfo const& connection, std::string_view sql)
+{
+    MySQLConnection::MWStatementGuard guard = s_mwStatementGuard.load(std::memory_order_relaxed);
+    return !guard || guard(connection, sql);
+}
 
 MySQLConnectionInfo::MySQLConnectionInfo(std::string_view infoString)
 {
@@ -174,7 +203,15 @@ bool MySQLConnection::PrepareStatements()
 
 bool MySQLConnection::Execute(std::string_view sql)
 {
+    // MergedWorlds devops: see MWLastAffectedRows and MWLastWasResent
+    t_mwLastAffectedRows = 0;
+    t_mwLastResent = t_mwResending;
+    t_mwResending = false;
+
     if (!m_Mysql)
+        return false;
+
+    if (!MWStatementAllowed(m_connectionInfo, sql))         // MergedWorlds devops: standby guard
         return false;
 
     {
@@ -188,12 +225,18 @@ bool MySQLConnection::Execute(std::string_view sql)
             LOG_ERROR("sql.sql", "[{}] {}", lErrno, mysql_error(m_Mysql));
 
             if (_HandleMySQLErrno(lErrno, mysql_error(m_Mysql)))  // If it returns true, an error was handled successfully (i.e. reconnection)
+            {
+                t_mwResending = true;      // MergedWorlds devops: see MWLastWasResent
                 return Execute(sql);       // Try again
+            }
 
             return false;
         }
         else
             LOG_DEBUG("sql.sql", "[{} ms] SQL: {}", getMSTimeDiff(_s, getMSTime()), sql);
+
+        uint64 affected = mysql_affected_rows(m_Mysql);     // MergedWorlds devops: see MWLastAffectedRows
+        t_mwLastAffectedRows = affected == uint64(-1) ? 0 : affected;
     }
 
     return true;
@@ -210,6 +253,13 @@ bool MySQLConnection::Execute(PreparedStatementBase* stmt)
     ASSERT(m_mStmt); // Can only be null if preparation failed, server side error or bad query
 
     m_mStmt->BindParameters(stmt);
+
+    // MergedWorlds devops: standby guard.  The text (with its values) is only put together when a guard is set
+    if (s_mwStatementGuard.load(std::memory_order_relaxed) && !MWStatementAllowed(m_connectionInfo, m_mStmt->getQueryString()))
+    {
+        m_mStmt->ClearParameters();
+        return false;
+    }
 
     MYSQL_STMT* msql_STMT = m_mStmt->GetSTMT();
     MYSQL_BIND* msql_BIND = m_mStmt->GetBind();
@@ -261,6 +311,13 @@ bool MySQLConnection::_Query(PreparedStatementBase* stmt, MySQLPreparedStatement
     ASSERT(m_mStmt);            // Can only be null if preparation failed, server side error or bad query
 
     m_mStmt->BindParameters(stmt);
+
+    // MergedWorlds devops: standby guard.  The text (with its values) is only put together when a guard is set
+    if (s_mwStatementGuard.load(std::memory_order_relaxed) && !MWStatementAllowed(m_connectionInfo, m_mStmt->getQueryString()))
+    {
+        m_mStmt->ClearParameters();
+        return false;
+    }
     *mysqlStmt = m_mStmt;
 
     MYSQL_STMT* msql_STMT = m_mStmt->GetSTMT();
@@ -326,6 +383,9 @@ ResultSet* MySQLConnection::Query(std::string_view sql)
 bool MySQLConnection::_Query(std::string_view sql, MySQLResult** pResult, MySQLField** pFields, uint64* pRowCount, uint32* pFieldCount)
 {
     if (!m_Mysql)
+        return false;
+
+    if (!MWStatementAllowed(m_connectionInfo, sql))         // MergedWorlds devops: standby guard
         return false;
 
     {
@@ -412,6 +472,9 @@ int MySQLConnection::ExecuteTransaction(std::shared_ptr<TransactionBase> transac
                     LOG_WARN("sql.sql", "Transaction aborted. {} queries not executed.", queries.size());
                     int errorCode = GetLastError();
                     RollbackTransaction();
+                    // MergedWorlds devops: a statement the standby guard refused leaves no MySQL error, and 0 would mean "committed"
+                    if (!errorCode && s_mwStatementGuard.load(std::memory_order_relaxed))
+                        errorCode = ER_UNKNOWN_ERROR;
                     return errorCode;
                 }
             }
@@ -437,6 +500,9 @@ int MySQLConnection::ExecuteTransaction(std::shared_ptr<TransactionBase> transac
                     LOG_WARN("sql.sql", "Transaction aborted. {} queries not executed.", queries.size());
                     uint32 errorCode = GetLastError();
                     RollbackTransaction();
+                    // MergedWorlds devops: a statement the standby guard refused leaves no MySQL error, and 0 would mean "committed"
+                    if (!errorCode && s_mwStatementGuard.load(std::memory_order_relaxed))
+                        errorCode = ER_UNKNOWN_ERROR;
                     return errorCode;
                 }
             }

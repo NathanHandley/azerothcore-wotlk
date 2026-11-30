@@ -707,6 +707,9 @@ public:                                                 // opcodes handlers
     void HandleCharDeleteOpcode(WorldPacket& recvPacket);
     void HandleCharCreateOpcode(WorldPacket& recvPacket);
     void HandlePlayerLoginOpcode(WorldPacket& recvPacket);
+    // MergedWorlds devops: world handoff (MWDevops/MWHandoff.cpp)
+    void MWHandoffEnterWorld(ObjectGuid playerGuid);
+    std::shared_ptr<WorldSocket> const& MWGetSocket() const { return m_Socket; }
     void HandleCharEnum(PreparedQueryResult result);
     void HandlePlayerLoginFromDB(LoginQueryHolder const& holder);
     // MergedWorlds account bank: a login waits while another character of the account is still in the world or being saved

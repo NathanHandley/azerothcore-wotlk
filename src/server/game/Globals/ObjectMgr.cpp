@@ -8157,6 +8157,36 @@ void ObjectMgr::LoadPetNames()
     LOG_INFO("server.loading", " ");
 }
 
+// MergedWorlds devops (plan 22)
+void ObjectMgr::MWGetCounters(uint64 counters[4])
+{
+    counters[0] = GetGuidSequenceGenerator<HighGuid::Item>().GetNextAfterMaxUsed();
+    {
+        std::lock_guard<std::mutex> guard(_mailIdMutex);
+        counters[1] = _mailId;
+    }
+    counters[2] = _equipmentSetGuid;
+    std::lock_guard<std::mutex> guard(_hiPetNumberMutex);
+    counters[3] = _hiPetNumber;
+}
+
+void ObjectMgr::MWRaiseCounters(uint64 const floors[4])
+{
+    ObjectGuidGeneratorBase& items = GetGuidSequenceGenerator<HighGuid::Item>();
+    if (items.GetNextAfterMaxUsed() < floors[0])
+        items.Set(ObjectGuid::LowType(floors[0]));
+    {
+        std::lock_guard<std::mutex> guard(_mailIdMutex);
+        if (_mailId < floors[1])
+            _mailId = uint32(floors[1]);
+    }
+    if (_equipmentSetGuid < floors[2])
+        _equipmentSetGuid = floors[2];
+    std::lock_guard<std::mutex> guard(_hiPetNumberMutex);
+    if (_hiPetNumber < floors[3])
+        _hiPetNumber = uint32(floors[3]);
+}
+
 void ObjectMgr::LoadPetNumber()
 {
     uint32 oldMSTime = getMSTime();

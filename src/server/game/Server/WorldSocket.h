@@ -88,6 +88,10 @@ public:
     bool IsLoggingPackets() const { return _loggingPackets; }
     void SetPacketLogging(bool state) { _loggingPackets = state; }
 
+    // MergedWorlds devops: world handoff (MWDevops/MWHandoff.cpp).  Nothing here is reached unless MW.Handoff.Enabled = 1
+    void MWSetSendMode(uint8 mode);                     // 0 normal, 1 drop everything, 2 hold until the client's worldport ack
+    void MWAttachSession(WorldSession* session);
+
 protected:
     void OnClose() override;
     SocketReadCallbackResult ReadHandler() final;
@@ -118,6 +122,15 @@ private:
     void SendAuthResponseError(uint8 code);
 
     bool HandlePing(WorldPacket& recvPacket);
+
+    // MergedWorlds devops: world handoff (MWDevops/MWHandoff.cpp)
+    Optional<ReadDataHandlerResult> MWOnClientPacket(OpcodeClient opcode, WorldPacket& packet);
+    void MWHandleContinuedSessionCallback(std::string account, std::array<uint8, 20> digest, PreparedQueryResult result);
+    bool MWInterceptSend(WorldPacket const& packet);
+    std::array<uint8, 32> _mwEncryptSeeds = {};         // the seed bytes of this connection's SMSG_AUTH_CHALLENGE
+    std::atomic<uint8> _mwSendMode{0};
+    std::mutex _mwHoldLock;
+    std::vector<WorldPacket> _mwHeld;
 
     std::array<uint8, 4> _authSeed;
     AuthCrypt _authCrypt;

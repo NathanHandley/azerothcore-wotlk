@@ -19,7 +19,10 @@
     \ingroup u2w
 */
 
+#include "MWRollover.h"
+#include "MWStandby.h"
 #include "TC9Sidecar.h"
+#include "MWHandoff.h"      // MergedWorlds devops
 #include "WorldSession.h"
 #include "AccountMgr.h"
 #include "BattlegroundMgr.h"
@@ -441,7 +444,11 @@ bool WorldSession::Update(uint32 diff, PacketFilter& updater)
         {
             try
             {
-                switch (opHandle->Status)
+                // MergedWorlds devops (plan 22): what a process of a rollover window does not handle
+                if (sMWRollover->Refuses(this, *packet))
+                {
+                }
+                else switch (opHandle->Status)
                 {
                 case STATUS_LOGGEDIN:
                     if (!_player)
@@ -630,7 +637,8 @@ bool WorldSession::Update(uint32 diff, PacketFilter& updater)
 
 bool WorldSession::HandleSocketClosed()
 {
-    if (m_Socket && !m_Socket->IsOpen() && !IsKicked() && GetPlayer() && !PlayerLogout() && GetPlayer()->m_taxi.empty() && GetPlayer()->IsInWorld() && !World::IsStopped())
+    if (m_Socket && !m_Socket->IsOpen() && !IsKicked() && GetPlayer() && !PlayerLogout() && GetPlayer()->m_taxi.empty() && GetPlayer()->IsInWorld() && !World::IsStopped()
+        && !sMWStandby->Outgoing())         // MergedWorlds devops (plan 22): an outgoing process keeps nobody whose connection is gone
     {
         m_Socket = nullptr;
         GetPlayer()->TradeCancel(false);
@@ -773,7 +781,7 @@ void WorldSession::LogoutPlayer(bool save, bool redirecting)
         // there are some positive auras from boss encounters that can be kept by logging out and logging in after boss is dead, and may be used on next bosses
         _player->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_CHANGE_MAP);
 
-        if (!redirecting)
+        if (!redirecting && !sMWStandby->Outgoing())         // MergedWorlds devops (plan 22): groups are the realm's to change
         {
             if (Group *group = _player->GetGroupInvite())
                 sWorld->getBoolConfig(CONFIG_LEAVE_GROUP_ON_LOGOUT)
@@ -812,6 +820,7 @@ void WorldSession::LogoutPlayer(bool save, bool redirecting)
                 _player->SetUInt32Value(PLAYER_FIELD_BUYBACK_TIMESTAMP_1 + eslot, 0);
             }
             _player->SaveToDB(false, true);
+            sMWRollover->AfterLogoutSave(_player);         // MergedWorlds devops (plan 22): a vetoed teleport's destination
         }
 
         ///- Leave all channels before player delete...
@@ -873,6 +882,8 @@ void WorldSession::LogoutPlayer(bool save, bool redirecting)
             stmt->SetData(0, GetAccountId());
             CharacterDatabase.Execute(stmt);
         }
+
+        sMWRollover->OnPlayerLeft(GetAccountId(), playerGuid.GetCounter());         // MergedWorlds devops (plan 22)
     }
 
     m_playerLogout = false;
@@ -1588,7 +1599,10 @@ void WorldSession::InitializeSessionCallback(CharacterDatabaseQueryHolder const&
     LoadAccountData(realmHolder.GetPreparedResult(AccountInfoQueryHolderPerRealm::GLOBAL_ACCOUNT_DATA), GLOBAL_CACHE_MASK);
     LoadTutorialsData(realmHolder.GetPreparedResult(AccountInfoQueryHolderPerRealm::TUTORIALS));
 
-    if (!sToCloud9Sidecar->ClusterModeEnabled())
+    // MergedWorlds devops: a session handed over by another world process is past its login, and its client expects none of these packets
+    bool mwContinued = sMWHandoff->IsContinuedSession(this);
+
+    if (!sToCloud9Sidecar->ClusterModeEnabled() && !mwContinued)
     {
         if (!m_inQueue)
         {
@@ -1603,12 +1617,15 @@ void WorldSession::InitializeSessionCallback(CharacterDatabaseQueryHolder const&
     SetInQueue(false);
     ResetTimeOutTime(false);
 
-    if (!sToCloud9Sidecar->ClusterModeEnabled())
+    if (!sToCloud9Sidecar->ClusterModeEnabled() && !mwContinued)
     {
         SendAddonsInfo();
         SendClientCacheVersion(clientCacheVersion);
         SendTutorialsData();
     }
+
+    if (mwContinued)
+        sMWHandoff->OnContinuedSessionReady(this);
 }
 
 void WorldSession::HandleTC9PrepareForRedirect(WorldPacket& /*recvData*/)

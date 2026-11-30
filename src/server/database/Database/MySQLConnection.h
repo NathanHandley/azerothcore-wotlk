@@ -85,6 +85,20 @@ public:
 
     uint32 GetLastError();
 
+    // MergedWorlds devops: a standby world server (game/MWDevops/MWStandby.cpp) is shown every statement before it is sent, on whatever
+    // thread sends it, and answers false for the ones that must not be sent.  Every pool of the core and of the modules ends in the four
+    // functions above (Execute and _Query, text and prepared), so this is the one place.  With no guard set (the default) no statement
+    // is treated differently; what every process pays is one atomic load per statement, and per text Execute the read of the
+    // client library's affected-row count into a thread-local (MWLastAffectedRows)
+    typedef bool (*MWStatementGuard)(MySQLConnectionInfo const& connection, std::string_view sql);
+    static void SetMWStatementGuard(MWStatementGuard guard);
+    // How many rows the last text statement that this thread sent through Execute changed (0 when it failed or was refused).  It is
+    // what makes the realm's owner row a compare-and-set: "did my UPDATE ... WHERE epoch = <what I read> change the row"
+    static uint64 MWLastAffectedRows();
+    // Was that statement sent a second time, after its connection was lost and made again?  Then its first sending may have got
+    // through with its answer lost, and "changed no row" does not mean it did nothing
+    static bool MWLastWasResent();
+
 protected:
     /// Tries to acquire lock. If lock is acquired by another thread
     /// the calling parent will just try another connection
