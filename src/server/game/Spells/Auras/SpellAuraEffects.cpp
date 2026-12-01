@@ -6781,7 +6781,8 @@ void AuraEffect::HandleObsModPowerAuraTick(Unit* target, Unit* caster) const
 
     int32 gain = target->ModifyPower(PowerType, amount);
 
-    if (caster)
+    // MergedWorlds: EverQuest's long regen buffs draw no aggro to the caster as they tick (as the heal ticks)
+    if (caster && (EverQuestMovementHooks::HealTickThreatless == nullptr || EverQuestMovementHooks::HealTickThreatless(this) == false))
         target->GetThreatMgr().ForwardThreatForAssistingMe(caster, float(gain) * 0.5f, GetSpellInfo(), true);
 }
 
@@ -6815,7 +6816,8 @@ void AuraEffect::HandlePeriodicEnergizeAuraTick(Unit* target, Unit* caster) cons
                     GetCasterGUID().ToString(), target->GetGUID().ToString(), amount, GetId());
     int32 gain = target->ModifyPower(PowerType, amount);
 
-    if (caster)
+    // MergedWorlds: EverQuest's long regen buffs draw no aggro to the caster as they tick (as the heal ticks)
+    if (caster && (EverQuestMovementHooks::HealTickThreatless == nullptr || EverQuestMovementHooks::HealTickThreatless(this) == false))
         target->GetThreatMgr().ForwardThreatForAssistingMe(caster, float(gain) * 0.5f, GetSpellInfo(), true);
 }
 
