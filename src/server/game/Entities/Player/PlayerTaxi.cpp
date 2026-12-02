@@ -20,13 +20,17 @@
 #include "StringConvert.h"
 #include "Tokenize.h"
 
-void PlayerTaxi::InitTaxiNodesForLevel(uint32 race, uint32 chrClass, uint8 level)
+void PlayerTaxi::InitTaxiNodesForLevel(uint32 race, uint32 chrClass, uint8 level, bool atCreation)
 {
-    // class specific initial known nodes
+    // class specific initial known nodes.  MergedWorlds stage 4 (D29): the Death Knight's are given when the character is created, never again
+    // (stock gave them at every login and level-up): the mask is the character's and saved, so a created Death Knight keeps them, and a character
+    // that becomes a Death Knight by a class switch does not get every old-world flight point for good
     switch (chrClass)
     {
         case CLASS_DEATH_KNIGHT:
         {
+            if (!atCreation)
+                break;
             for (uint8 i = 0; i < TaxiMaskSize; ++i)
                 m_taximask[i] |= sOldContinentsNodesMask[i];
             break;

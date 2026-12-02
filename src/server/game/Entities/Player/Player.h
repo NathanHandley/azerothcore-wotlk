@@ -1268,7 +1268,8 @@ public:
     PlayerSocial* GetSocial() { return m_social; }
 
     PlayerTaxi m_taxi;
-    void InitTaxiNodesForLevel() { m_taxi.InitTaxiNodesForLevel(getRace(), getClass(), GetLevel()); }
+    // atCreation: only Player::Create passes true (MergedWorlds stage 4, D29: the Death Knight's old-world flight points are given at creation only)
+    void InitTaxiNodesForLevel(bool atCreation = false) { m_taxi.InitTaxiNodesForLevel(getRace(), getClass(), GetLevel(), atCreation); }
     bool ActivateTaxiPathTo(std::vector<uint32> const& nodes, Creature* npc = nullptr, uint32 spellid = 1);
     bool ActivateTaxiPathTo(uint32 taxi_path_id, uint32 spellid = 1);
     void CleanupAfterTaxiFlight();

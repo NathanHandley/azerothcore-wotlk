@@ -624,7 +624,7 @@ bool Player::Create(ObjectGuid::LowType guidlow, CharacterCreateInfo* createInfo
 
     // base stats and related field values
     InitStatsForLevel();
-    InitTaxiNodesForLevel();
+    InitTaxiNodesForLevel(true);                            // MergedWorlds (D29): the one call that gives a Death Knight its old-world nodes
     InitGlyphsForLevel();
     InitTalentForLevel();
     InitPrimaryProfessions();                               // to max set before any spell added
@@ -12323,6 +12323,12 @@ void Player::LearnDefaultSkills()
         if (HasSkill(skillId))
             continue;
 
+        // MergedWorlds stage 4 (chunk 4.4, D29): a default profession or riding skill (the Death Knight's First Aid and Riding are the only ones)
+        // is the character's, given at creation only.  A character being created has no class set yet; every later call (a login, the class
+        // switch's reload, .learn all default) has one, so a class taken on by a switch does not hand them out
+        if (m_mwClassSet.loaded && IsProfessionOrRidingSkill(skillId))
+            continue;
+
         LearnDefaultSkill(skillId, itr->Rank);
     }
 }
@@ -13984,8 +13990,19 @@ static RuneType runeSlotTypes[MAX_RUNES] =
 
 void Player::InitRunes()
 {
-    if (!IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_ABILITY))
+    // MergedWorlds stage 4 (chunk 4.4): an earlier block is freed first.  The class switch's reload calls this again with the new class byte
+    // (ReloadProfileFromDB, step 9c), and .reset calls it on a Death Knight that already has one (stock leaked that block).  The block exists
+    // whenever a rune reader's Death Knight test can pass: the class byte (the spell scripts and mod-everquest test the byte) or the ABILITY
+    // hook (the core's fences).  No registered module answers that hook for the Death Knight, so the block exists exactly when the class byte is
+    // the Death Knight
+    delete m_runes;
+    m_runes = nullptr;
+    if (getClass() != CLASS_DEATH_KNIGHT && !IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_ABILITY))
+    {
+        for (uint8 i = 0; i < NUM_RUNE_TYPES; ++i)
+            SetFloatValue(PLAYER_RUNE_REGEN_1 + i, 0.0f);
         return;
+    }
 
     m_runes = new Runes;
 

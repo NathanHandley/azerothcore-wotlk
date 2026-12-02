@@ -16,6 +16,7 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "AreaDefines.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
 #include "CharacterCache.h"
@@ -76,8 +77,9 @@
 // never moves.  A Secondary change (stage 3a-2) leaves the Primary's level, spells, talents, glyphs, quests and pets where they are, and the
 // Bonus's rows move only when the derived Bonus changes.
 //
-// A Primary change (stage 4 chunk 4.2, MWDevNotes research 09): a WoW class to another WoW class with the Secondary kept, never the Death Knight
-// and never with a pet (chunks 4.4, 4.5).  Transaction 2 also parks the outgoing Primary's whole talent, glyph, quest log and quest history
+// A Primary change (stage 4 chunk 4.2, MWDevNotes research 09): a WoW class to another WoW class with the Secondary kept, never with a pet
+// (chunk 4.5); to and from the Death Knight since chunk 4.4 (its runes block follows the class byte in the reload, step 9c; not in Acherus,
+// D30).  Transaction 2 also parks the outgoing Primary's whole talent, glyph, quest log and quest history
 // tables and puts the incoming one's back, parks any live row the new class byte would not load (the validity check), and last changes the
 // class column with the incoming Primary's record (level, experience, rest, talent reset, active spec).  The reload takes the class byte from
 // the row; after it the class set is worked out again with the new byte and level, level-ranged skills are held to the new level, the health
@@ -510,10 +512,12 @@ bool Player::_CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std:
         return false;
     }
 
-    // Chunk 4.4 builds the Death Knight (its runes block and its own rules, spec section 6)
-    if (classId == CLASS_DEATH_KNIGHT || primary.cls.id == CLASS_DEATH_KNIGHT)
+    // Chunk 4.4 (spec section 6, D30): the Death Knight's start zone keeps a Death Knight in it until it learns Death Gate (teleport, summon and
+    // queue locks, talent points counted by the map), and those locks assume the class, so no change to or from Death Knight there.  The heroic
+    // class creation limits are not applied (D28: the only trigger is a GM command)
+    if ((classId == CLASS_DEATH_KNIGHT || primary.cls.id == CLASS_DEATH_KNIGHT) && GetMapId() == MAP_EBON_HOLD)
     {
-        reason = "A Primary class change to or from Death Knight is not available yet.";
+        reason = "Your Primary class cannot be changed to or from Death Knight in Acherus: The Ebon Hold.";
         return false;
     }
 
@@ -1553,7 +1557,8 @@ void Player::_PerformClassSwitch()
     if (!committed)
     {
         // The switch did not reach the database, so the character carries on as it was, with what was ended for the change started again
-        LOG_ERROR("entities.player", "Player::_PerformClassSwitch: could not commit the switch of player {} ({}) from {} {} to {}", GetName(), lowGuid, slotName, fromName, toName);
+        LOG_ERROR("entities.player", "Player::_PerformClassSwitch: could not commit the switch of player {} ({}) from {} {} to {} (class byte {}, runes block {})", GetName(), lowGuid,
+            slotName, fromName, toName, uint32(getClass()), HasRunes() ? "yes" : "no");
         NotifyClassSwitchEnded(this, oldSet, oldSet, MW_CLASS_SWITCH_NOT_COMMITTED, primaryChanges);
         LoadPet();
         SendSwitchMessage(this, "Your classes could not be changed right now.");
@@ -1879,6 +1884,12 @@ void Player::_PerformClassSwitch()
         GetReputationMgr().SendInitialReputations();
         GetReputationMgr().SendForceReactions();
 
+        // Chunk 4.4: no SMSG_RESYNC_RUNES (spec section 6 asked for one).  A login sends none either: the client starts its runes ready and of
+        // their base types, as the new block is.  The 3.3.5 client takes a resync as "each rune last used 10 seconds ago" (CGRuneInfo::ResyncRunes)
+        // and only a spell's rune list clears that, so after a resync GetRuneCooldown never reads ready and the first rune spent shows no cooldown
+        // while the server holds it for 10 seconds (seen on the rig).  Runes a Death Knight spent shortly before leaving recharge on the client
+        // within 10 seconds of its return (the client's own tick, Unit_C.cpp), while the server's new block has them ready at once
+
         WorldPacket invalidate(SMSG_INVALIDATE_PLAYER, 8);
         invalidate << GetGUID();
         SendMessageToSet(&invalidate, false);
@@ -1907,7 +1918,8 @@ void Player::_PerformClassSwitch()
     LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}) switched {} {} to {} in {} ms ({} ms of it saving and switching in the database); {} classes parked, {} activated{}{}",
         GetName(), lowGuid, slotName, fromName, toName, getMSTimeDiff(switchStartMS, getMSTime()), getMSTimeDiff(switchStartMS, switchCommittedMS), uint32(leaving.size()), uint32(entering.size()),
         comboChanges ? Acore::StringFormat(", combination {} to {} ({} worn items restored)", oldCombo.ToString(), newCombo.ToString(), uint32(levelExemptItemGuids.size())) : std::string(),
-        primaryChanges ? Acore::StringFormat("; class byte {}, level {} to {}", uint32(getClass()), uint32(levelBeforeReload), uint32(GetLevel())) : std::string());
+        primaryChanges ? Acore::StringFormat("; class byte {}, runes block {}, level {} to {}", uint32(getClass()), HasRunes() ? "yes" : "no", uint32(levelBeforeReload),
+            uint32(GetLevel())) : std::string());
 }
 
 // Stage 4 (chunk 4.2, spec section 4, step 11): a WoW class entering the Primary slot, after the switch's reload (the class byte is the class's).
