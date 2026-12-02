@@ -716,75 +716,26 @@ uint32 Player::GetClassClosedReasons(MWClassId cls) const
     return sMWClassMgr->GetClassClosedReasons(cls, GetNativeGender(), m_mwClassSet.alignment, m_mwClassSet.role, m_mwClassSet.secondaryRole);
 }
 
-// Stage 2b (D44's interim rule): until dormant classes are built (stage 2c), roles and an alignment that would close the active Primary or Secondary
-// are refused.  Values with any of the three unset leave the legacy rules in force, so they close nothing.  The Bonus is never put to the matrix (D43)
-bool Player::_CheckClassMatrixKeepsActiveClasses(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, std::string& refusal) const
+// Stage 2c: the values a class switch is judged by.  A switch that lands new roles and alignment (a change of them, Player::ChangeClassMatrixAttributes)
+// is judged by those, any other by the character's.  Registry rows and the player's own set: the thread that runs the player
+bool Player::HasClassMatrixAttributes(MWClassSwitchRequest const& request) const
 {
-    if (primaryRole == MW_ROLE_UNSET || secondaryRole == MW_ROLE_UNSET || alignment == MW_ALIGNMENT_UNSET)
-        return true;
-
-    static char const* const slotNames[] = { "Primary", "Secondary" };
-    for (uint8 slot : { uint8(MW_CLASS_SLOT_PRIMARY), uint8(MW_CLASS_SLOT_SECONDARY) })
-    {
-        MWActiveClass const& active = m_mwClassSet.slots[slot];
-        if (!active.IsSet())
-            continue;
-        uint32 reasons = sMWClassMgr->GetClassClosedReasons(active.cls, GetNativeGender(), alignment, primaryRole, secondaryRole);
-        if (reasons != 0)
-        {
-            refusal = Acore::StringFormat("That would close your {} class |cffFF0000{}|r (its {} rules do not allow it). Change that class first.", slotNames[slot],
-                sMWClassMgr->GetClassName(active.cls), MWClassMgr::GetClassClosedReasonText(reasons));
-            return false;
-        }
-    }
-    return true;
+    if (!request.landsMatrixValues)
+        return HasClassMatrixAttributes();
+    return m_mwClassSet.loaded && request.role != MW_ROLE_UNSET && request.secondaryRole != MW_ROLE_UNSET && request.alignment != MW_ALIGNMENT_UNSET;
 }
 
-bool Player::SetRoles(uint8 primaryRole, uint8 secondaryRole, std::string* refusal)
+uint32 Player::GetClassClosedReasons(MWClassId cls, MWClassSwitchRequest const& request) const
 {
-    std::string reason;
-    if (!m_mwClassSet.loaded)
-        reason = "Your roles cannot be changed right now.";
-    else if (primaryRole >= MAX_MW_ROLES || secondaryRole >= MAX_MW_ROLES)
-        reason = "That is not a role.";
-    else if ((primaryRole == MW_ROLE_UNSET) != (secondaryRole == MW_ROLE_UNSET))
-        reason = "A character has two roles or none: set both, or unset both.";
-    else if (primaryRole != MW_ROLE_UNSET && primaryRole == secondaryRole)
-        reason = "Your primary and secondary roles must be different.";
-    else if (m_mwClassSet.role == primaryRole && m_mwClassSet.secondaryRole == secondaryRole)
-        return true;
-    else if (_CheckClassMatrixKeepsActiveClasses(primaryRole, secondaryRole, m_mwClassSet.alignment, reason))
-    {
-        m_mwClassSet.role = primaryRole;
-        m_mwClassSet.secondaryRole = secondaryRole;
-        _OnClassSetChanged();
-        return true;
-    }
-
-    if (refusal)
-        *refusal = reason;
-    return false;
+    if (!request.landsMatrixValues)
+        return GetClassClosedReasons(cls);
+    return sMWClassMgr->GetClassClosedReasons(cls, GetNativeGender(), request.alignment, request.role, request.secondaryRole);
 }
 
-bool Player::SetAlignment(uint8 alignment, std::string* refusal)
+// Stage 2c (D44): dormancy is worked out, never stored, so nothing can drift: the record's class put to the matrix with the character's values now
+bool Player::IsClassRecordDormant(MWClassRecordRow const& row) const
 {
-    std::string reason;
-    if (!m_mwClassSet.loaded)
-        reason = "Your alignment cannot be changed right now.";
-    else if (alignment >= MAX_MW_ALIGNMENTS)
-        reason = "That is not an alignment.";
-    else if (m_mwClassSet.alignment == alignment)
-        return true;
-    else if (_CheckClassMatrixKeepsActiveClasses(m_mwClassSet.role, m_mwClassSet.secondaryRole, alignment, reason))
-    {
-        m_mwClassSet.alignment = alignment;
-        _OnClassSetChanged();
-        return true;
-    }
-
-    if (refusal)
-        *refusal = reason;
-    return false;
+    return HasClassMatrixAttributes() && !IsClassOpen(MWClassId(row.world, row.classId));
 }
 
 void Player::UpdateClassSetLevels()

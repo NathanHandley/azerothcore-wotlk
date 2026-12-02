@@ -162,6 +162,7 @@ public:
             { "coverage",       HandleMWClassCoverageCommand,          rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "role",          HandleMWClassRoleCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "alignment",      HandleMWClassAlignmentCommand,         rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "attributes",     HandleMWClassAttributesCommand,        rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "open",           HandleMWClassOpenCommand,              rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "primary",        HandleMWClassPrimaryCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
@@ -2267,8 +2268,19 @@ public:
                 state = "not marked (active: its truth is the live tables)";
             else
                 state = GetMWClassImportStateText(player, cls, row.key);
-            handler->PSendSysMessage("    ({}, {}) class {} {}, level {}, xp {}, flags {}, talent hold level {}: {}", uint32(row.world), row.key, uint32(row.classId),
-                sMWClassMgr->GetClassName(cls), uint32(row.level), row.xp, row.flags, uint32(row.talentHoldLevel), state);
+            // Stage 2c (D44): a held class the matrix closes is dormant (derived, never stored); the player's listings leave it out, GM tools mark it.
+            // The Bonus is never put to the matrix (D43), so a dormant class can be the active Bonus; an active Primary or Secondary must never be
+            bool const isBonus = classSet.slots[MW_CLASS_SLOT_BONUS].IsSet() && classSet.slots[MW_CLASS_SLOT_BONUS].cls == cls;
+            bool activeChosen = false;
+            for (uint8 slot : { uint8(MW_CLASS_SLOT_PRIMARY), uint8(MW_CLASS_SLOT_SECONDARY) })
+                if (classSet.slots[slot].IsSet() && classSet.slots[slot].cls.world == row.world && classSet.slots[slot].key == row.key)
+                    activeChosen = true;
+            std::string dormancy;
+            if (player->IsClassRecordDormant(row))
+                dormancy = Acore::StringFormat("; DORMANT (closed by the class matrix: {}){}", MWClassMgr::GetClassClosedReasonText(player->GetClassClosedReasons(cls)),
+                    activeChosen ? " BUT ACTIVE AS PRIMARY OR SECONDARY (must not happen)" : (isBonus ? ", active as the Bonus (D43: the Bonus is never put to the matrix)" : ""));
+            handler->PSendSysMessage("    ({}, {}) class {} {}, level {}, xp {}, flags {}, talent hold level {}: {}{}", uint32(row.world), row.key, uint32(row.classId),
+                sMWClassMgr->GetClassName(cls), uint32(row.level), row.xp, row.flags, uint32(row.talentHoldLevel), state, dormancy);
         }
         std::string noSecondaryState;
         if ((classSet.flags & MW_CHARACTER_FLAG_NO_SECONDARY_MARKED) != 0)
@@ -2730,8 +2742,27 @@ public:
         return true;
     }
 
-    // Stage 2b (D39): .mwclass role <primary> <secondary> [player]: both 0 (unset) or both set and different.  Player::SetRoles refuses anything
-    // else, and a change that would close the active Primary or Secondary class (named in the refusal)
+    // Stage 2c (D44, D47): .mwclass role, alignment and attributes all go through Player::ChangeClassMatrixAttributes, the one entry point.  A change
+    // that closes the active Primary or Secondary goes through with class switches (a closed Secondary dropped, a closed Primary to its fallback),
+    // carried out at the target's next update; the values land with the last one.  This prints what was asked, what happens, and the values now
+    static bool ApplyMWClassMatrixChange(ChatHandler* handler, char const* command, Player* player, uint8 primaryRole, uint8 secondaryRole, uint8 alignment)
+    {
+        std::string refusal;
+        std::string outcome;
+        if (!player->ChangeClassMatrixAttributes(primaryRole, secondaryRole, alignment, &refusal, &outcome))
+        {
+            handler->SendErrorMessage("mwclass {}: refused for {}: {}", command, player->GetName(), refusal);
+            return false;
+        }
+        handler->PSendSysMessage("mwclass {}: {}: roles {} {} and {} {}, alignment {} {} asked: {}", command, player->GetName(), uint32(primaryRole), GetMWClassRoleName(primaryRole),
+            uint32(secondaryRole), GetMWClassRoleName(secondaryRole), uint32(alignment), GetMWClassAlignmentName(alignment), outcome);
+        handler->PSendSysMessage("mwclass {}: {} now has roles {} {} (primary) and {} {} (secondary), alignment {} {}{}", command, player->GetName(), uint32(player->GetRole()),
+            GetMWClassRoleName(player->GetRole()), uint32(player->GetSecondaryRole()), GetMWClassRoleName(player->GetSecondaryRole()), uint32(player->GetAlignment()),
+            GetMWClassAlignmentName(player->GetAlignment()), player->IsClassMatrixChangePending() ? " (the new values land with the class switch)" : "");
+        return true;
+    }
+
+    // Stage 2b (D39): .mwclass role <primary> <secondary> [player]: both 0 (unset) or both set and different; the alignment stays
     static bool HandleMWClassRoleCommand(ChatHandler* handler, uint8 primaryRole, uint8 secondaryRole, Optional<PlayerIdentifier> playerTarget)
     {
         if (primaryRole >= MAX_MW_ROLES || secondaryRole >= MAX_MW_ROLES)
@@ -2742,15 +2773,7 @@ public:
         Player* player = GetMWClassCommandPlayer(handler, playerTarget);
         if (!player)
             return false;
-        std::string refusal;
-        if (!player->SetRoles(primaryRole, secondaryRole, &refusal))
-        {
-            handler->SendErrorMessage("mwclass role: refused for {}: {}", player->GetName(), refusal);
-            return false;
-        }
-        handler->PSendSysMessage("mwclass {}: roles {} {} (primary) and {} {} (secondary)", player->GetName(), uint32(player->GetRole()),
-            GetMWClassRoleName(player->GetRole()), uint32(player->GetSecondaryRole()), GetMWClassRoleName(player->GetSecondaryRole()));
-        return true;
+        return ApplyMWClassMatrixChange(handler, "role", player, primaryRole, secondaryRole, player->GetAlignment());
     }
 
     static bool HandleMWClassAlignmentCommand(ChatHandler* handler, uint8 alignment, Optional<PlayerIdentifier> playerTarget)
@@ -2763,14 +2786,23 @@ public:
         Player* player = GetMWClassCommandPlayer(handler, playerTarget);
         if (!player)
             return false;
-        std::string refusal;
-        if (!player->SetAlignment(alignment, &refusal))
+        return ApplyMWClassMatrixChange(handler, "alignment", player, player->GetRole(), player->GetSecondaryRole(), alignment);
+    }
+
+    // Stage 2c: .mwclass attributes <primary role> <secondary role> <alignment> [player]: both roles and the alignment in one change (as an in-game
+    // event would make it)
+    static bool HandleMWClassAttributesCommand(ChatHandler* handler, uint8 primaryRole, uint8 secondaryRole, uint8 alignment, Optional<PlayerIdentifier> playerTarget)
+    {
+        if (primaryRole >= MAX_MW_ROLES || secondaryRole >= MAX_MW_ROLES || alignment >= MAX_MW_ALIGNMENTS)
         {
-            handler->SendErrorMessage("mwclass alignment: refused for {}: {}", player->GetName(), refusal);
+            handler->SendErrorMessage("mwclass attributes <primary role> <secondary role> <alignment>: roles 0 unset, 1 Heavy, 2 Light, 3 Caster, 4 Support (both set and different, or "
+                "both 0); alignment 0 unset, 1 Good, 2 Neutral, 3 Evil");
             return false;
         }
-        handler->PSendSysMessage("mwclass {}: alignment {} {}", player->GetName(), uint32(player->GetAlignment()), GetMWClassAlignmentName(player->GetAlignment()));
-        return true;
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        return ApplyMWClassMatrixChange(handler, "attributes", player, primaryRole, secondaryRole, alignment);
     }
 
     // Stage 2b (D41): .mwclass open [player]: every class of the registry, open or not to the character's gender, alignment and two roles as
@@ -2789,18 +2821,38 @@ public:
             GetMWClassAlignmentName(classSet.alignment), GetMWClassRoleName(classSet.role), GetMWClassRoleName(classSet.secondaryRole),
             player->HasClassMatrixAttributes() ? "asks this" : "does not ask this (a role or the alignment is unset)");
         uint32 openCount = 0;
+        uint32 dormantCount = 0;
         for (MWClassId const& cls : sMWClassMgr->GetClassIds())
         {
             MWClassInfo const* info = sMWClassMgr->GetClassInfo(cls);
             uint32 reasons = player->GetClassClosedReasons(cls);
             if (reasons == 0)
                 ++openCount;
-            handler->PSendSysMessage("  {} {} ({}, {}): {}{} [gender 0x{:X}, alignment 0x{:X}, role 0x{:X}]", MWWorlds::GetWorldName(cls.world),
+            // Stage 2c: the classes the character holds a record of (a WoW or EverQuest record's key is its class id), dormant when closed
+            std::string held;
+            for (MWClassRecordRow const& row : classSet.records)
+            {
+                if (row.world != cls.world || row.classId != cls.id)
+                    continue;
+                bool const dormant = player->IsClassRecordDormant(row);
+                dormantCount += dormant ? 1 : 0;
+                held = Acore::StringFormat(" [held, level {}{}]", uint32(row.level), dormant ? ", DORMANT" : "");
+            }
+            for (uint8 slot = 0; slot < MAX_MW_CLASS_SLOTS; ++slot)
+                if (classSet.slots[slot].IsSet() && classSet.slots[slot].cls == cls)
+                    held += slot == MW_CLASS_SLOT_PRIMARY ? " [Primary]" : (slot == MW_CLASS_SLOT_SECONDARY ? " [Secondary]" : " [Bonus]");
+            handler->PSendSysMessage("  {} {} ({}, {}): {}{} [gender 0x{:X}, alignment 0x{:X}, role 0x{:X}]{}", MWWorlds::GetWorldName(cls.world),
                 sMWClassMgr->GetClassName(cls), uint32(cls.world), uint32(cls.id), reasons == 0 ? "yes" : "no: ",
                 MWClassMgr::GetClassClosedReasonText(reasons), uint32(info ? info->GenderMask : 0), uint32(info ? info->AlignmentMask : 0),
-                info ? info->RoleMask : 0u);
+                info ? info->RoleMask : 0u, held);
         }
-        handler->PSendSysMessage("mwclass open: {} of {} classes open", openCount, uint32(sMWClassMgr->GetClassIds().size()));
+        handler->PSendSysMessage("mwclass open: {} of {} classes open; {} held classes dormant", openCount, uint32(sMWClassMgr->GetClassIds().size()), dormantCount);
+        // Stage 2c (D47): the class a change to these values would make the Primary if it closed the current one
+        if (player->HasClassMatrixAttributes())
+        {
+            MWClassId fallback = player->FindFallbackPrimaryClass(classSet.role, classSet.secondaryRole, classSet.alignment);
+            handler->PSendSysMessage("mwclass open: Primary fallback under these values: {}", fallback.IsSet() ? sMWClassMgr->GetClassName(fallback) : std::string("none"));
+        }
         return true;
     }
 

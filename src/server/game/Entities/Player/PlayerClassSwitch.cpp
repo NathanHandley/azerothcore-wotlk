@@ -103,6 +103,17 @@
 // new maximum), and its parked row is deleted.  A power in the mask before and after keeps its live value; one that comes in with nothing
 // parked starts at 0 and fills by its own rules, as before P7.  MWClassSet::parkedPowerMask/parkedPowers follow the database once it committed.
 //
+// Dormant classes (stage 2c, D44, D47; Player::ChangeClassMatrixAttributes): a change of roles or alignment that closes an active class needs a
+// switch of the system's own (MWClassSwitchRequest::matrixChange: no cast, never replaced by another pick, no world module's legacy class list).  A
+// closed Secondary is dropped; a closed Primary switches to FindFallbackPrimaryClass's class, the Secondary kept when it stays open; when both close
+// the Secondary is dropped first and, once that switch went through, the end of _PerformClassSwitch starts the Primary's (_ContinueClassMatrixChange,
+// carried out at the next update), since a switch makes one change.  The new values ride on the LAST switch: its transaction 2 writes them into
+// mw_character with its classes, memory takes them with its classes (step 7), and its matrix test judges every class of the new Primary and
+// Secondary by them (_CheckClassMatrixSwitch).  So the database never holds the new values with a closed class active: a crash or a failed commit
+// leaves the old values with the old classes or, between two switches, with the Secondary dropped, which the old values allow too.  A class left
+// out is dormant: nothing of it moves beyond what any switch parks, and it comes back as it was when a later change opens it and it is switched to
+// again.  Mailing its items is not built (TODO at ChangeClassMatrixAttributes).
+//
 // Threads: BeginClassSwitch runs from a command (the world thread, while no map updates) or the player's map thread; OnClassSwitchCastLanded
 // from Spell::cast and the rest from Player::Update, both on the player's map thread.  The state they share is the Player's own and the two
 // threads never run at once for it.  The waits on the database block the player's map, as the pre-rewrite switch's did; the time is logged
@@ -172,6 +183,35 @@ namespace
         if (text.empty() || !player->GetSession() || player->GetSession()->PlayerLogout())
             return;
         ChatHandler(player->GetSession()).SendSysMessage(text);
+    }
+
+    // Stage 2b and 2c: the names of the roles and alignments, for messages and the log
+    char const* GetMatrixRoleText(uint8 role)
+    {
+        static char const* const roleNames[MAX_MW_ROLES] = { "unset", "Heavy", "Light", "Caster", "Support" };
+        return role < MAX_MW_ROLES ? roleNames[role] : "invalid";
+    }
+
+    char const* GetMatrixAlignmentText(uint8 alignment)
+    {
+        static char const* const alignmentNames[MAX_MW_ALIGNMENTS] = { "unset", "Good", "Neutral", "Evil" };
+        return alignment < MAX_MW_ALIGNMENTS ? alignmentNames[alignment] : "invalid";
+    }
+
+    std::string GetMatrixValuesText(uint8 role, uint8 secondaryRole, uint8 alignment)
+    {
+        return Acore::StringFormat("roles {} and {}, alignment {}", GetMatrixRoleText(role), GetMatrixRoleText(secondaryRole), GetMatrixAlignmentText(alignment));
+    }
+
+    // Stage 2c: the classes the character holds a record of that are dormant now (Player::IsClassRecordDormant), for the log and GM output
+    std::string GetDormantClassesText(Player const* player)
+    {
+        std::string text;
+        for (MWClassRecordRow const& row : player->GetClassSet().records)
+            if (player->IsClassRecordDormant(row))
+                text += Acore::StringFormat("{}{} (world {}, level {})", text.empty() ? "" : ", ", sMWClassMgr->GetClassName(MWClassId(row.world, row.classId)), uint32(row.world),
+                    uint32(row.level));
+        return text.empty() ? std::string("none") : text;
     }
 
     std::string GetSwitchCastFailureText(SpellCastResult result)
@@ -741,30 +781,33 @@ bool Player::_CanSwitchClassSet(MWClassSwitchRequest const& request, std::string
 
 // Stage 2b (D41, D42): the class matrix, for a character whose two roles and alignment are all set (one with any unset keeps the rules it had,
 // and for one with them set the world modules skip their legacy class lists).  Each class entering the Primary or the Secondary slot must be open
-// to the character; a class kept in its slot is open already (a change of roles or alignment that would close it is refused) and the Bonus is
-// derived, never tested (D43).  The engine's own limits stay where they are: a class the matrix opens may still be one a slot cannot take yet,
-// and that refusal comes from _CheckPrimaryClassRequest or the world handlers.  Startup data and the player's own set: its own thread
+// to the character; a class kept in its slot is open already (a change of roles or alignment that would close it switches it out, stage 2c) and
+// the Bonus is derived, never tested (D43).  Stage 2c: a switch that lands new roles and alignment (a change of them) is judged by those, and
+// every class of its new Primary and Secondary is tested, the kept ones too: the one switch that writes the new values never writes them with a
+// closed class active.  The engine's own limits stay where they are: a class the matrix opens may still be one a slot cannot take yet, and that
+// refusal comes from _CheckPrimaryClassRequest or the world handlers.  Startup data and the player's own set: its own thread
 bool Player::_CheckClassMatrixSwitch(MWClassSwitchRequest const& request, std::string& reason) const
 {
-    if (!HasClassMatrixAttributes())
+    if (!HasClassMatrixAttributes(request))
         return true;
 
-    static char const* const roleNames[MAX_MW_ROLES] = { "unset", "Heavy", "Light", "Caster", "Support" };
-    static char const* const alignmentNames[MAX_MW_ALIGNMENTS] = { "unset", "Good", "Neutral", "Evil" };
     MWClassSet const& classSet = m_mwClassSet;
+    uint8 const role = request.landsMatrixValues ? request.role : classSet.role;
+    uint8 const secondaryRole = request.landsMatrixValues ? request.secondaryRole : classSet.secondaryRole;
+    uint8 const alignment = request.landsMatrixValues ? request.alignment : classSet.alignment;
     MWActiveClass const& primary = GetPrimaryClass();
     MWActiveClass const& secondary = GetSecondaryClass();
 
     struct Entering { MWClassId cls; char const* slotName; };
     std::vector<Entering> entering;
-    if (request.primary != primary.cls || request.primaryKey != primary.key)
+    if (request.landsMatrixValues || request.primary != primary.cls || request.primaryKey != primary.key)
         entering.push_back({ request.primary, "Primary" });
-    if (request.secondary.IsSet() && (!secondary.IsSet() || request.secondary != secondary.cls || request.secondaryKey != secondary.key))
+    if (request.secondary.IsSet() && (request.landsMatrixValues || !secondary.IsSet() || request.secondary != secondary.cls || request.secondaryKey != secondary.key))
         entering.push_back({ request.secondary, "Secondary" });
 
     for (Entering const& cls : entering)
     {
-        uint32 reasons = GetClassClosedReasons(cls.cls);
+        uint32 reasons = GetClassClosedReasons(cls.cls, request);
         if (reasons == 0)
             continue;
 
@@ -774,9 +817,9 @@ bool Player::_CheckClassMatrixSwitch(MWClassSwitchRequest const& request, std::s
         if (reasons & MW_CLASS_CLOSED_GENDER)
             parts.push_back("is not open to your gender");
         if (reasons & MW_CLASS_CLOSED_ALIGNMENT)
-            parts.push_back(Acore::StringFormat("is not open to your alignment ({})", alignmentNames[classSet.alignment]));
+            parts.push_back(Acore::StringFormat("is not open to your alignment ({})", GetMatrixAlignmentText(alignment)));
         if (reasons & MW_CLASS_CLOSED_ROLE)
-            parts.push_back(Acore::StringFormat("is not open to your roles ({} and {})", roleNames[classSet.role], roleNames[classSet.secondaryRole]));
+            parts.push_back(Acore::StringFormat("is not open to your roles ({} and {})", GetMatrixRoleText(role), GetMatrixRoleText(secondaryRole)));
         std::string text;
         for (size_t i = 0; i < parts.size(); ++i)
             text += (i == 0 ? "" : (i + 1 == parts.size() ? " and " : ", ")) + parts[i];
@@ -790,21 +833,54 @@ bool Player::_CheckClassMatrixSwitch(MWClassSwitchRequest const& request, std::s
 // before it is carried out.  The class byte is only ever written from a class that passed this (and the reload checks the row again, step 9a)
 bool Player::_CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std::string& reason) const
 {
-    MWActiveClass const& primary = GetPrimaryClass();
     MWActiveClass const& secondary = GetSecondaryClass();
-    std::string const targetName = GetSwitchClassText(request.primary);
+
+    // A WoW class's record key is its class id
+    if (request.primaryKey != request.primary.id)
+    {
+        reason = "Your Primary class can only be changed from one World of Warcraft class to another.";
+        return false;
+    }
+    if (!_CheckPrimaryClassCandidate(request.primary, reason))
+        return false;
+
+    // One change at a time: the legacy import is written for a Secondary entering under the current Primary
+    bool const sameSecondary = request.secondary.IsSet()
+        ? (secondary.IsSet() && secondary.cls == request.secondary && secondary.key == request.secondaryKey)
+        : !secondary.IsSet();
+    if (!sameSecondary)
+    {
+        reason = "Change one class at a time: your Primary class or your Secondary class.";
+        return false;
+    }
+    if (request.secondary.IsSet() && request.secondary.world == MW_WORLD_AZEROTH)
+    {
+        reason = "A World of Warcraft class cannot be your Secondary class yet.";
+        return false;
+    }
+
+    // Pets move with their class since chunk 4.5 (_PerformClassSwitch, PlanSwitchPets): a character with a pet can change its Primary
+    return true;
+}
+
+// Stage 2c: the part of _CheckPrimaryClassRequest about the class alone (the Primary fallback, FindFallbackPrimaryClass, asks it of every
+// candidate): whether the engine can seat it as this character's Primary today
+bool Player::_CheckPrimaryClassCandidate(MWClassId cls, std::string& reason) const
+{
+    MWActiveClass const& primary = GetPrimaryClass();
+    std::string const targetName = GetSwitchClassText(cls);
 
     // Stage 5b (a Primary of another world, the stand-in class byte) is not built: a WoW class to a WoW class, whose record key is its class id
-    if (primary.cls.world != MW_WORLD_AZEROTH || primary.key != primary.cls.id || request.primary.world != MW_WORLD_AZEROTH || request.primaryKey != request.primary.id)
+    if (primary.cls.world != MW_WORLD_AZEROTH || primary.key != primary.cls.id || cls.world != MW_WORLD_AZEROTH)
     {
         reason = "Your Primary class can only be changed from one World of Warcraft class to another.";
         return false;
     }
 
     // The client crashes on a class byte with no ChrClasses.dbc row, and the power mask comes from mw_class
-    uint16 const classId = request.primary.id;
+    uint16 const classId = cls.id;
     bool const playable = classId != 0 && classId < 32 && (CLASSMASK_ALL_PLAYABLE & (1u << (classId - 1))) != 0;
-    if (!playable || !sChrClassesStore.LookupEntry(classId) || !sMWClassMgr->GetClassInfo(request.primary))
+    if (!playable || !sChrClassesStore.LookupEntry(classId) || !sMWClassMgr->GetClassInfo(cls))
     {
         reason = "That is not a class your Primary class can be changed to.";
         return false;
@@ -827,35 +903,18 @@ bool Player::_CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std:
     }
 
     // A class with no level stats would load with no health.  The level it will have: its record's, else the start level
-    uint8 level = GetNewClassStartLevel(request.primary);
-    if (MWClassRecordRow const* row = GetClassRecord(request.primary.world, request.primaryKey))
+    uint8 level = GetNewClassStartLevel(cls);
+    if (MWClassRecordRow const* row = GetClassRecord(cls.world, cls.id))
         level = std::max<uint8>(row->level, 1);
     PlayerClassLevelInfo levelInfo;
     sObjectMgr->GetPlayerClassLevelInfo(classId, level, &levelInfo);
     if (levelInfo.basehealth == 0)
     {
-        LOG_ERROR("entities.player", "Player::_CheckPrimaryClassRequest: class {} has no base health at level {} (player_class_stats), so player {} ({}) cannot take it as Primary",
+        LOG_ERROR("entities.player", "Player::_CheckPrimaryClassCandidate: class {} has no base health at level {} (player_class_stats), so player {} ({}) cannot take it as Primary",
             uint32(classId), uint32(level), GetName(), GetGUID().GetCounter());
         reason = Acore::StringFormat("|cff4CFF00{}|r cannot be your Primary class right now.", targetName);
         return false;
     }
-
-    // One change at a time: the legacy import is written for a Secondary entering under the current Primary
-    bool const sameSecondary = request.secondary.IsSet()
-        ? (secondary.IsSet() && secondary.cls == request.secondary && secondary.key == request.secondaryKey)
-        : !secondary.IsSet();
-    if (!sameSecondary)
-    {
-        reason = "Change one class at a time: your Primary class or your Secondary class.";
-        return false;
-    }
-    if (request.secondary.IsSet() && request.secondary.world == MW_WORLD_AZEROTH)
-    {
-        reason = "A World of Warcraft class cannot be your Secondary class yet.";
-        return false;
-    }
-
-    // Pets move with their class since chunk 4.5 (_PerformClassSwitch, PlanSwitchPets): a character with a pet can change its Primary
     return true;
 }
 
@@ -872,6 +931,232 @@ bool Player::_CanChangePrimaryClassNow(std::string& reason) const
     else
         return true;
     return false;
+}
+
+// Stage 2c (D47; U1 still to be confirmed by Nathan: "the first available primary in the list").  The ONE ordering function of the Primary
+// fallback: two passes over the registry's order (world, then class id: MWClassMgr::GetClassIds), first the classes the character holds a record of
+// (nobody lands in a new level 1 class while an open one it has played is there), then the others; the first class open under the given values
+// that the engine can seat as Primary today (_CheckPrimaryClassCandidate) is the one.  The current Primary is never its own fallback.  Startup data
+// and the player's own records: the thread that runs the player
+MWClassId Player::FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRole, uint8 alignment) const
+{
+    MWActiveClass const& primary = GetPrimaryClass();
+    uint8 const gender = GetNativeGender();
+    for (bool held : { true, false })
+    {
+        for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+        {
+            if (cls == primary.cls)
+                continue;
+            // A WoW class's record key is its class id (only a WoW class passes the candidate test below)
+            if ((GetClassRecord(cls.world, cls.id) != nullptr) != held)
+                continue;
+            if (sMWClassMgr->GetClassClosedReasons(cls, gender, alignment, primaryRole, secondaryRole) != 0)
+                continue;
+            std::string reason;
+            if (_CheckPrimaryClassCandidate(cls, reason))
+                return cls;
+        }
+    }
+    return MWClassId();
+}
+
+// Stage 2c (D44, D47; DESIGN.md section 9): a change of a character's roles or alignment, the one entry point (GM .mwclass role, alignment and
+// attributes; later an in-game event).  Dormancy is derived, never stored (Player::IsClassRecordDormant): a class the character holds a record of is
+// dormant while its roles and alignment are all set and the class is not open to it; every row of it stays as it is, so it comes back as it was when
+// a later change opens it.  What the new values close of the active Primary and Secondary decides what happens (none closes while any of the three
+// is unset: the matrix is then not in force; the Bonus is never put to it, D43):
+//   - nothing: the values are set at once, as stage 2b did;
+//   - the Secondary: a switch to no Secondary, which lands the values;
+//   - the Primary: a switch to the fallback Primary (FindFallbackPrimaryClass), the Secondary kept (it is open), which lands the values;
+//   - both: the Secondary is dropped first and the Primary falls back in a second switch, which lands the values.  The engine makes one change per
+//     switch (_CheckPrimaryClassRequest), so the end of the first switch starts the second (_ContinueClassMatrixChange).
+// The switches are the system's (MWClassSwitchRequest::matrixChange): no cast, no cooldown, no world module's legacy class list.  The whole change is
+// refused, and nothing changes, when another class change is under way, when a switch it needs cannot run now (CanSwitchClassesNow, and for a
+// Primary fallback _CanChangePrimaryClassNow: combat, death, a flight, a duel, a battleground or its queue, the dungeon finder queue, another world's
+// form, an instance map, a resurrection offered, an instance bind pending), or when no class would be open as the Primary.
+//
+// TODO (stage 2c, in-game events): a change that cannot switch now is refused.  An in-game event that must not fail (a quest reward, a scripted
+// NPC) would need it deferred instead: the wanted values kept on the character and saved (a logout must not lose them; the values themselves are
+// NOT applied meanwhile, since they would close an active class), retried from Player::Update once CanSwitchClassesNow (and, for a Primary
+// fallback, _CanChangePrimaryClassNow) passes, the player told that it waits, and a later change replacing a waiting one.  Not built.
+//
+// TODO (stage 2c, D44 and D48, the mail; DESIGN.md TODO to number): mailing what a dormant class has equipped or holds is NOT built.  Today worn gear
+// belongs to the class PAIR (mw_character_combo_inventory), so mailing "the Bard's gear" would mail everything worn with the Bard, the Primary's own
+// items too; a class gets gear of its own in stage 8 and bags of its own in stage 9.  Until then the gear parked with a combination that includes a
+// dormant class stays parked, untouched, and comes back when that combination is active again.
+//
+// The thread that runs the player: a GM command's (the world thread while the maps are not updating), an event's (the player's map thread)
+bool Player::ChangeClassMatrixAttributes(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, std::string* refusal, std::string* outcome)
+{
+    auto refuse = [refusal](std::string const& text)
+    {
+        if (refusal)
+            *refusal = text;
+        return false;
+    };
+
+    if (!m_mwClassSet.loaded)
+        return refuse("Your roles and alignment cannot be changed right now.");
+    if (primaryRole >= MAX_MW_ROLES || secondaryRole >= MAX_MW_ROLES)
+        return refuse("That is not a role.");
+    if (alignment >= MAX_MW_ALIGNMENTS)
+        return refuse("That is not an alignment.");
+    if ((primaryRole == MW_ROLE_UNSET) != (secondaryRole == MW_ROLE_UNSET))
+        return refuse("A character has two roles or none: set both, or unset both.");
+    if (primaryRole != MW_ROLE_UNSET && primaryRole == secondaryRole)
+        return refuse("Your primary and secondary roles must be different.");
+    if (IsClassMatrixChangePending())
+        return refuse("A change of your roles or alignment is already under way.");
+
+    MWClassSet& classSet = m_mwClassSet;
+    if (classSet.role == primaryRole && classSet.secondaryRole == secondaryRole && classSet.alignment == alignment)
+    {
+        if (outcome)
+            *outcome = "nothing to change";
+        return true;
+    }
+
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    std::string const fromText = GetMatrixValuesText(classSet.role, classSet.secondaryRole, classSet.alignment);
+    std::string const toText = GetMatrixValuesText(primaryRole, secondaryRole, alignment);
+    bool const inForce = primaryRole != MW_ROLE_UNSET && secondaryRole != MW_ROLE_UNSET && alignment != MW_ALIGNMENT_UNSET;
+    MWActiveClass const& primary = GetPrimaryClass();
+    MWActiveClass const& secondary = GetSecondaryClass();
+    uint8 const gender = GetNativeGender();
+    uint32 const primaryReasons = inForce ? sMWClassMgr->GetClassClosedReasons(primary.cls, gender, alignment, primaryRole, secondaryRole) : 0;
+    uint32 const secondaryReasons = (inForce && secondary.IsSet()) ? sMWClassMgr->GetClassClosedReasons(secondary.cls, gender, alignment, primaryRole, secondaryRole) : 0;
+
+    if (primaryReasons == 0 && secondaryReasons == 0)
+    {
+        classSet.role = primaryRole;
+        classSet.secondaryRole = secondaryRole;
+        classSet.alignment = alignment;
+        _OnClassSetChanged();
+        std::string const dormant = GetDormantClassesText(this);
+        LOG_INFO("server.mwclass", "Player::ChangeClassMatrixAttributes: player {} ({}) {} to {}: no active class closes, the values are set; dormant classes now: {}", GetName(),
+            lowGuid, fromText, toText, dormant);
+        if (outcome)
+            *outcome = Acore::StringFormat("set at once (no active class closes); dormant classes now: {}", dormant);
+        return true;
+    }
+
+    // A class switch is needed.  Every check that can be made now is made now, so a refusal changes nothing
+    std::string reason;
+    if (m_mwClassSwitch.pending)
+        return refuse("Your roles and alignment cannot change while you are changing class.");
+    if (!CanSwitchClassesNow(reason) || (primaryReasons != 0 && !_CanChangePrimaryClassNow(reason)))
+        return refuse(Acore::StringFormat("That change of roles or alignment closes a class you have, and your classes cannot change now. {}", reason));
+    MWClassId fallback;
+    if (primaryReasons != 0)
+    {
+        fallback = FindFallbackPrimaryClass(primaryRole, secondaryRole, alignment);
+        if (!fallback.IsSet())
+            return refuse(Acore::StringFormat("That change of roles or alignment closes your Primary class |cffFF0000{}|r, and no class would be open to you as your Primary.",
+                GetSwitchClassText(primary.cls)));
+    }
+
+    MWClassSwitchRequest request;
+    request.matrixChange = true;
+    request.role = primaryRole;
+    request.secondaryRole = secondaryRole;
+    request.alignment = alignment;
+    std::string plan;
+    std::string fallbackText;
+    if (fallback.IsSet())
+    {
+        MWClassRecordRow const* fallbackRecord = GetClassRecord(fallback.world, fallback.id);
+        fallbackText = Acore::StringFormat("{} ({})", GetSwitchClassText(fallback),
+            fallbackRecord ? Acore::StringFormat("held, level {}", uint32(fallbackRecord->level)) : std::string("not held: a first visit"));
+    }
+    if (secondaryReasons != 0)
+    {
+        request.primary = primary.cls;
+        request.primaryKey = primary.key;
+        request.landsMatrixValues = primaryReasons == 0;
+        request.primaryFallbackFollows = primaryReasons != 0;
+        plan = Acore::StringFormat("the Secondary {} closes ({}) and is dropped", GetSwitchClassText(secondary.cls), MWClassMgr::GetClassClosedReasonText(secondaryReasons));
+        if (primaryReasons != 0)
+            plan += Acore::StringFormat(" (switch 1 of 2), then the Primary {} closes ({}) and falls back to {} (switch 2 of 2, which lands the values)",
+                GetSwitchClassText(primary.cls), MWClassMgr::GetClassClosedReasonText(primaryReasons), fallbackText);
+        else
+            plan += ", which lands the values";
+    }
+    else
+    {
+        request.primary = fallback;
+        request.primaryKey = fallback.id;
+        if (secondary.IsSet())
+        {
+            request.secondary = secondary.cls;
+            request.secondaryKey = secondary.key;
+        }
+        request.landsMatrixValues = true;
+        plan = Acore::StringFormat("the Primary {} closes ({}) and falls back to {}, the Secondary {} kept, which lands the values", GetSwitchClassText(primary.cls),
+            MWClassMgr::GetClassClosedReasonText(primaryReasons), fallbackText, GetSwitchClassText(secondary.cls));
+    }
+
+    std::string switchRefusal;
+    if (!BeginClassSwitch(request, 0, &switchRefusal))
+    {
+        LOG_INFO("server.mwclass", "Player::ChangeClassMatrixAttributes: player {} ({}) {} to {}: {}; refused: {}", GetName(), lowGuid, fromText, toText, plan, switchRefusal);
+        return refuse(switchRefusal);
+    }
+    LOG_INFO("server.mwclass", "Player::ChangeClassMatrixAttributes: player {} ({}) {} to {}: {}; the switch runs at the next update", GetName(), lowGuid, fromText, toText, plan);
+    if (secondaryReasons != 0)
+        SendSwitchMessage(this, Acore::StringFormat("Your Secondary class |cffFF0000{}|r is not open to your new roles or alignment. It is set aside as it is, and comes back if a later change opens it.",
+            GetSwitchClassText(secondary.cls)));
+    if (primaryReasons != 0)
+        SendSwitchMessage(this, Acore::StringFormat("Your Primary class |cffFF0000{}|r is not open to your new roles or alignment. It is set aside as it is, and your Primary class becomes |cff4CFF00{}|r.",
+            GetSwitchClassText(primary.cls), GetSwitchClassText(fallback)));
+    if (outcome)
+        *outcome = plan + "; at the next update";
+    return true;
+}
+
+// Stage 2c: the first of the two switches of a change of roles or alignment (the Secondary dropped) went through, at the end of _PerformClassSwitch
+// on the player's map thread.  The database holds that switch's classes with the old values, which allow them (the Primary is still open to the old
+// values: it was active under them), so a crash here leaves a consistent character.  The second switch, the Primary to its fallback worked out again
+// now, is asked for here and carried out at the next update; it lands the values.  If it cannot start, the change stops here: the old values stay,
+// with the Secondary dropped, and the player is told
+void Player::_ContinueClassMatrixChange(MWClassSwitchRequest const& done)
+{
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    MWActiveClass const& primary = GetPrimaryClass();
+    MWActiveClass const& secondary = GetSecondaryClass();
+    LOG_INFO("server.mwclass", "Player::_ContinueClassMatrixChange: player {} ({}): switch 1 of 2 went through; between the two: Primary {}, Secondary {}, {} (the old values); switch 2 moves the Primary to its fallback and lands {}",
+        GetName(), lowGuid, GetSwitchClassText(primary.cls), GetSwitchClassText(secondary.cls), GetMatrixValuesText(m_mwClassSet.role, m_mwClassSet.secondaryRole, m_mwClassSet.alignment),
+        GetMatrixValuesText(done.role, done.secondaryRole, done.alignment));
+
+    std::string reason;
+    MWClassId const fallback = FindFallbackPrimaryClass(done.role, done.secondaryRole, done.alignment);
+    if (fallback.IsSet())
+    {
+        MWClassSwitchRequest next;
+        next.primary = fallback;
+        next.primaryKey = fallback.id;
+        if (secondary.IsSet())
+        {
+            next.secondary = secondary.cls;
+            next.secondaryKey = secondary.key;
+        }
+        next.matrixChange = true;
+        next.landsMatrixValues = true;
+        next.role = done.role;
+        next.secondaryRole = done.secondaryRole;
+        next.alignment = done.alignment;
+        if (BeginClassSwitch(next, 0, &reason))
+        {
+            LOG_INFO("server.mwclass", "Player::_ContinueClassMatrixChange: player {} ({}): switch 2 of 2 asked for: Primary {} to {}, at the next update", GetName(), lowGuid,
+                GetSwitchClassText(primary.cls), GetSwitchClassText(fallback));
+            return;
+        }
+    }
+    else
+        reason = "No class would be open to you as your Primary.";
+    LOG_INFO("server.mwclass", "Player::_ContinueClassMatrixChange: player {} ({}): switch 2 of 2 could not start ({}); the change stops: the old values stay, with the Secondary dropped",
+        GetName(), lowGuid, reason);
+    SendSwitchMessage(this, "Your roles and alignment could not change, and stay as they were (your Secondary class was dropped).");
 }
 
 bool Player::QueryClassRecordState(MWClassId cls, uint32 key, MWClassRecordState& state) const
@@ -967,6 +1252,11 @@ bool Player::BeginClassSwitch(MWClassSwitchRequest const& request, uint32 castSp
         LOG_INFO("server.mwclass", "Player::BeginClassSwitch: player {} ({}) has no class set loaded", GetName(), GetGUID().ToString());
         return refuse("Your classes cannot be changed right now.");
     }
+
+    // Stage 2c: the switch a change of roles or alignment needs is the system's: no other pick replaces it or calls it off (it runs at the next
+    // update, so this lasts a moment)
+    if (m_mwClassSwitch.pending && m_mwClassSwitch.request.matrixChange)
+        return refuse("Your classes are being changed for your new roles or alignment. Try again in a moment.");
 
     MWActiveClass const& primary = GetPrimaryClass();
     MWActiveClass const& secondary = GetSecondaryClass();
@@ -1109,6 +1399,14 @@ void Player::_PerformClassSwitch()
     if (!allowed || !_CanSwitchClassSet(request, reason))
     {
         SendSwitchMessage(this, reason);
+        // Stage 2c: a change of roles or alignment stops with its switch: the values never land (between two switches, the Secondary stays dropped)
+        if (request.matrixChange)
+        {
+            LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): the switch for a change of roles or alignment to {} was called off ({}); the values stay {}", GetName(),
+                lowGuid, GetMatrixValuesText(request.role, request.secondaryRole, request.alignment), reason,
+                GetMatrixValuesText(m_mwClassSet.role, m_mwClassSet.secondaryRole, m_mwClassSet.alignment));
+            SendSwitchMessage(this, "Your roles and alignment stay as they were.");
+        }
         NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF, primaryChanges);
         return;
     }
@@ -1493,15 +1791,16 @@ void Player::_PerformClassSwitch()
             // with no experience, an imported one then takes its profile's below; the row left as it is if there) and, the first time, its mark
             CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPS_MW_CHARACTER);
             stmt->SetData(0, lowGuid);
-            stmt->SetData(1, m_mwClassSet.role);
-            stmt->SetData(2, m_mwClassSet.alignment);
+            // Stage 2c: the last switch of a change of roles or alignment writes the new values with its classes
+            stmt->SetData(1, request.landsMatrixValues ? request.role : m_mwClassSet.role);
+            stmt->SetData(2, request.landsMatrixValues ? request.alignment : m_mwClassSet.alignment);
             stmt->SetData(3, request.primary.world);
             stmt->SetData(4, request.primaryKey);
             stmt->SetData(5, request.secondary.IsSet() ? request.secondary.world : uint8(MW_CLASS_WORLD_NONE));
             stmt->SetData(6, request.secondary.IsSet() ? request.secondaryKey : 0u);
             stmt->SetData(7, m_mwClassSet.activeInventory);
             stmt->SetData(8, newCharacterFlags);
-            stmt->SetData(9, m_mwClassSet.secondaryRole);
+            stmt->SetData(9, request.landsMatrixValues ? request.secondaryRole : m_mwClassSet.secondaryRole);
             trans->Append(stmt);
             if (request.secondary.IsSet())
             {
@@ -1879,6 +2178,13 @@ void Player::_PerformClassSwitch()
         NotifyClassSwitchEnded(this, oldSet, oldSet, MW_CLASS_SWITCH_NOT_COMMITTED, primaryChanges);
         LoadPet();
         SendSwitchMessage(this, petRefusal.empty() ? std::string("Your classes could not be changed right now.") : petRefusal);
+        // Stage 2c: a change of roles or alignment stops with it: the values were to be written by the transaction that did not commit
+        if (request.matrixChange)
+        {
+            LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): the switch for a change of roles or alignment to {} did not commit; the values stay {}", GetName(),
+                lowGuid, GetMatrixValuesText(request.role, request.secondaryRole, request.alignment), GetMatrixValuesText(m_mwClassSet.role, m_mwClassSet.secondaryRole, m_mwClassSet.alignment));
+            SendSwitchMessage(this, "Your roles and alignment stay as they were.");
+        }
         return;
     }
     uint32 switchCommittedMS = getMSTime();
@@ -2010,6 +2316,13 @@ void Player::_PerformClassSwitch()
         m_mwClassSet.talentHoldLevel = newPrimaryHoldLevel;
     }
     m_mwClassSet.flags = newCharacterFlags;
+    // Stage 2c: the values transaction 2 wrote, taken with the classes (and before the reload, whose module load hooks may ask the matrix)
+    if (request.landsMatrixValues)
+    {
+        m_mwClassSet.role = request.role;
+        m_mwClassSet.secondaryRole = request.secondaryRole;
+        m_mwClassSet.alignment = request.alignment;
+    }
     _RecomputeClassSet();
     m_mwClassSet.dirty = false;
     if (GetClassSetPowerMask() != newPowerMask)
@@ -2248,6 +2561,17 @@ void Player::_PerformClassSwitch()
         comboChanges ? Acore::StringFormat(", combination {} to {} ({} worn items restored)", oldCombo.ToString(), newCombo.ToString(), uint32(levelExemptItemGuids.size())) : std::string(),
         primaryChanges ? Acore::StringFormat("; class byte {}, runes block {}, level {} to {}", uint32(getClass()), HasRunes() ? "yes" : "no", uint32(levelBeforeReload),
             uint32(GetLevel())) : std::string());
+
+    // Stage 2c: a change of roles or alignment: the values this switch landed, or the second switch it needs
+    if (request.landsMatrixValues)
+    {
+        LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): {} landed with this switch (a change of roles or alignment); dormant classes now: {}", GetName(),
+            lowGuid, GetMatrixValuesText(m_mwClassSet.role, m_mwClassSet.secondaryRole, m_mwClassSet.alignment), GetDormantClassesText(this));
+        SendSwitchMessage(this, Acore::StringFormat("Your roles are now {} and {}, and your alignment {}.", GetMatrixRoleText(m_mwClassSet.role),
+            GetMatrixRoleText(m_mwClassSet.secondaryRole), GetMatrixAlignmentText(m_mwClassSet.alignment)));
+    }
+    else if (request.primaryFallbackFollows)
+        _ContinueClassMatrixChange(request);
 }
 
 // Stage 4 (chunk 4.2, spec section 4, step 11): a WoW class entering the Primary slot, after the switch's reload (the class byte is the class's).

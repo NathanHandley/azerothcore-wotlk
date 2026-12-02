@@ -1869,19 +1869,34 @@ public:
     void SetPrimaryClass(uint8 world, uint32 key, uint16 classId);
     void SetSecondaryClass(uint8 world, uint32 key, uint16 classId);
     void ClearSecondaryClass();
-    // Stage 2b (D39, D42): the two roles together (both unset, or both set and different) and the alignment.  Each refuses (false, with the
-    // reason in refusal when given, nothing changed) a value out of range, one role set without the other, two equal roles, and a change that
-    // would close a class the character has active as Primary or Secondary (only when the result has both roles and the alignment set: dormant
-    // classes are stage 2c).  True when the values are as asked (also when nothing changed)
-    bool SetRoles(uint8 primaryRole, uint8 secondaryRole, std::string* refusal = nullptr);
-    bool SetAlignment(uint8 alignment, std::string* refusal = nullptr);
+    // Stage 2c (D44, D47; PlayerClassSwitch.cpp): THE way a character's two roles (both unset, or both set and different) and alignment change
+    // (GM .mwclass role, alignment and attributes; later an in-game event).  Refused (false, the reason in refusal when given, nothing changed):
+    // a value out of range, one role set without the other, two equal roles, a change while another one is under way, and a change that closes
+    // an active class when the switch it needs cannot run now or no class would be open as the Primary.  A change that closes no active class
+    // sets the values at once; one that closes the Secondary drops it, one that closes the Primary switches to FindFallbackPrimaryClass's
+    // class (both: two switches), the values landing with the last switch (at the player's next update).  outcome, when given, says which.
+    // True when the values are set or will land with the switches
+    bool ChangeClassMatrixAttributes(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, std::string* refusal = nullptr, std::string* outcome = nullptr);
+    // A change of roles or alignment waiting on its switch (the system's: Player::BeginClassSwitch refuses every other pick meanwhile)
+    [[nodiscard]] bool IsClassMatrixChangePending() const { return m_mwClassSwitch.pending && m_mwClassSwitch.request.matrixChange; }
+    // Stage 2c (D47, U1 to confirm): the ONE place the Primary fallback's order is decided.  The class a change of roles or alignment to these
+    // values makes the Primary when it closes the current one: the first class, in the registry's order, that is open under them and that the
+    // engine can seat as Primary today (_CheckPrimaryClassCandidate), the classes the character holds a record of before the others.  Unset: none
+    [[nodiscard]] MWClassId FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRole, uint8 alignment) const;
     // Stage 2b (D41, D42): the class matrix for this character.  HasClassMatrixAttributes: its two roles and its alignment are all set, the
     // only case the class switch engine asks the matrix (and the world modules' legacy class lists are not asked).  GetClassClosedReasons:
     // MWClassMgr::GetClassClosedReasons with its native gender, alignment and two roles (MWClassClosedReason bits, 0 open), whether or not they
-    // are set
+    // are set.  With a switch request (stage 2c): the values that switch is judged by, the ones it lands (a change of roles or alignment), else
+    // the character's
     [[nodiscard]] bool HasClassMatrixAttributes() const;
     [[nodiscard]] uint32 GetClassClosedReasons(MWClassId cls) const;
     [[nodiscard]] bool IsClassOpen(MWClassId cls) const { return GetClassClosedReasons(cls) == 0; }
+    [[nodiscard]] bool HasClassMatrixAttributes(MWClassSwitchRequest const& request) const;
+    [[nodiscard]] uint32 GetClassClosedReasons(MWClassId cls, MWClassSwitchRequest const& request) const;
+    // Stage 2c (D44): a class the character holds a record of is dormant while its roles and alignment are all set and the class is not open to
+    // it.  Derived, never stored.  A dormant class is left out of the player's listings and rules and every row of it stays as it is; GM tools show
+    // it marked.  The Bonus is derived from the Primary and never put to the matrix (D43), so a dormant class can be the active Bonus
+    [[nodiscard]] bool IsClassRecordDormant(MWClassRecordRow const& row) const;
     void SendClassSet();
     void UpdateClassSetLevels(); // The character's level changed (Unit::SetLevel): the slots' levels follow, and the client is told
 
@@ -3168,8 +3183,6 @@ protected:
     bool _RecomputeClassLevels();
     MWClassRecordRow& _GetOrAddClassRecord(MWActiveClass const& slot);
     void _OnClassSetChanged();
-    // Stage 2b: whether roles and an alignment of these values would leave the active Primary and Secondary open (true when any is unset)
-    bool _CheckClassMatrixKeepsActiveClasses(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, std::string& refusal) const;
     uint8 _GetClassSetLevel();
     void _UpdateActivePowers();
     // MergedWorlds class switch engine (PlayerClassSwitch.cpp)
@@ -3177,10 +3190,15 @@ protected:
     void _PerformClassSwitch();
     bool _CanSwitchClassSet(MWClassSwitchRequest const& request, std::string& reason);
     // Stage 2b (D42): the class matrix put to each class entering the Primary or the Secondary slot, for a character with its two roles and its
-    // alignment set (else true)
+    // alignment set (else true).  Stage 2c: a switch that lands new values is judged by them, and every class of its new Primary and Secondary is
+    // put to it, the kept ones too
     bool _CheckClassMatrixSwitch(MWClassSwitchRequest const& request, std::string& reason) const;
-    // Stage 4 (chunk 4.2): a request that changes the Primary is put to these at the request and again before it is carried out
+    // Stage 4 (chunk 4.2): a request that changes the Primary is put to these at the request and again before it is carried out.  Stage 2c:
+    // _CheckPrimaryClassCandidate is its part about the class alone (no word on the Secondary), which FindFallbackPrimaryClass also asks
     bool _CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std::string& reason) const;
+    bool _CheckPrimaryClassCandidate(MWClassId cls, std::string& reason) const;
+    // Stage 2c: the first of two switches of a change of roles or alignment went through; the second (the Primary to its fallback) starts here
+    void _ContinueClassMatrixChange(MWClassSwitchRequest const& done);
     bool _CanChangePrimaryClassNow(std::string& reason) const;
     Item* _DetachWorldEquipmentItem(uint8 world, uint32 key, uint8 slot);
     void _AttachWorldEquipmentItem(uint8 world, uint32 key, uint8 slot, Item* item, bool isRowChanged);

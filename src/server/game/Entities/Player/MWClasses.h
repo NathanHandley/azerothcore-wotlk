@@ -46,6 +46,9 @@ class Player;
 // Stage 2b (DESIGN.md section 9, D39 to D43): a character has two roles, a primary and a secondary (always different), and one alignment, and a
 // class is open to it by its gender, its alignment and either role (MWClassMgr::IsClassOpenTo, from mw_class's masks, the class matrix).  The
 // class switch engine asks it only for a character whose two roles and alignment are all set (Player::HasClassMatrixAttributes).
+// Stage 2c (D44, D47): a change of roles or alignment (Player::ChangeClassMatrixAttributes) that closes an active class goes through with class
+// switches of the system's own (a closed Secondary dropped, a closed Primary to its fallback); a class the character holds a record of that is
+// not open is DORMANT (Player::IsClassRecordDormant): derived from the matrix, never stored, every row of it left as it is.
 
 #define MW_CLASS_WORLD_NONE         0xFF    // A slot that holds no class (and mw_character.secondary_world of none)
 #define MW_CLASS_SET_PACKET_VERSION 2       // SMSG_MW_CLASS_SET's first byte (2: the secondary role after the slots, stage 2b)
@@ -287,13 +290,26 @@ enum MWClassSwitchOutcome : uint8
     MW_CLASS_SWITCH_CALLED_OFF      = 2     // Refused, interrupted or called off before anything was ended: nothing to undo
 };
 
-// A class switch asked for and waiting on its cast (Player::BeginClassSwitch): the Primary and Secondary to have afterwards
+// A class switch asked for and waiting on its cast (Player::BeginClassSwitch): the Primary and Secondary to have afterwards.  Stage 2c (D44,
+// D47): a switch that a change of roles or alignment needs (Player::ChangeClassMatrixAttributes) is the system's (matrixChange): no cast, no
+// cooldown, never replaced or called off by another pick, and no world module's legacy class list (the matrix is in force by definition).  It
+// carries the new values.  The LAST switch the change needs lands them (landsMatrixValues): its transaction 2 writes them into mw_character with
+// the classes, memory takes them after the commit, and its matrix test judges every class of the new Primary and Secondary by them
+// (Player::HasClassMatrixAttributes / GetClassClosedReasons with the request).  The first of two (the Secondary dropped while the Primary closes
+// too) lands nothing and says a Primary fallback follows: once it went through, the engine starts the second (Player::_ContinueClassMatrixChange)
 struct MWClassSwitchRequest
 {
     MWClassId primary;
     uint32 primaryKey = 0;
     MWClassId secondary;                // Not set: no Secondary
     uint32 secondaryKey = 0;
+
+    bool matrixChange = false;          // Stage 2c: the system's switch for a change of roles or alignment
+    bool landsMatrixValues = false;     // It writes role, secondaryRole and alignment with its classes and is judged by them
+    bool primaryFallbackFollows = false;    // The first of two: the Primary falls back in a second switch, which lands the values
+    uint8 role = MW_ROLE_UNSET;         // The new values (a matrix change only)
+    uint8 secondaryRole = MW_ROLE_UNSET;
+    uint8 alignment = MW_ALIGNMENT_UNSET;
 };
 
 struct MWClassSwitchState
