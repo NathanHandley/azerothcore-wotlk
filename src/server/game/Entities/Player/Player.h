@@ -1320,8 +1320,13 @@ public:
     // mask 0: no form.  A module sets its form's mask going in, before it sets the form's displayed power and values, and clears it going out
     // before it puts back the character's displayed power and the values it saved (the maxima have to be back first, or they clamp to 0).
     // displayPower is the form's own power, the one shown in it.  A form that leaves the character's own abilities usable (Ragnarok's Midgard
-    // Worldwalker) adds GetClassSetPowerMask() to its mask, or those abilities' powers have maximum 0 in it
+    // Worldwalker) adds GetClassSetPowerMask() to its mask, or those abilities' powers have maximum 0 in it.  Every maximum follows at once,
+    // the form's own index from 8 too (UpdateAllMaxPowers)
     void SetFormPowerMask(uint32 mask, Powers displayPower = POWER_MANA);
+    // Every power's maximum again (UpdateMaxPower): the stock seven, and each index from POWER_EXT_START that is active or still has a maximum
+    // (one that just stopped being active clamps to 0), never all 32, so OnPlayerAfterUpdateMaxPower is not sent for 25 unused indexes.  An
+    // active index from 8 gets its maximum from its game's module through that hook (research 08 section 2.7: the hook is the per-power handler)
+    void UpdateAllMaxPowers();
     // The power the character shows (UNIT_FIELD_BYTES_0 byte 3) when nothing else decides it: in a game identity form the form's own power
     // (SetFormPowerMask), else a Druid form's power, else the Primary's main power, else the first power another active class has, else mana
     // (with maximum 0, the stock unit frames' empty bar).  All of them only when active.  A class's main power: a WoW class's ChrClasses

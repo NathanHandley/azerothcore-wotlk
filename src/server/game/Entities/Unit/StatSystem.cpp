@@ -215,10 +215,9 @@ bool Player::UpdateAllStats()
     UpdateAttackPowerAndDamage(true);
     UpdateMaxHealth();
 
-    // MergedWorlds power extension: the stock seven.  A later index has a maximum only once its game's handler gives it one (research 08
-    // section 2.7; then this adds the active classes' indexes, activePowerMask), so OnPlayerAfterUpdateMaxPower isn't sent 25 more times
-    for (uint8 i = POWER_MANA; i < MAX_STOCK_POWERS; ++i)
-        UpdateMaxPower(Powers(i));
+    // MergedWorlds power extension: the stock seven and the active indexes from 8 (and one that just stopped being active), not all 32, so
+    // OnPlayerAfterUpdateMaxPower isn't sent 25 more times
+    UpdateAllMaxPowers();
 
     UpdateAllRatings();
     UpdateAllCritPercentages();
@@ -338,13 +337,10 @@ void Player::UpdateMaxPower(Powers power)
         return;
     }
 
-    // MergedWorlds power extension: no game owns an index from 7 yet, so its maximum is 0 (research 08 sections 2.6 and 2.7 add the
-    // active classes' mask and their game's handler here)
-    if (power >= POWER_EXT_START)
-    {
-        SetMaxPower(power, 0);
-        return;
-    }
+    // MergedWorlds power extension: an active index from 8 (Ragnarok SP, City of Heroes endurance, ...) has no create value (GetCreatePowers is
+    // 0), so its maximum is what its own modifiers add (UnitMods has one group per index) until the owning game's module gives it its own in
+    // OnPlayerAfterUpdateMaxPower below: that hook is the per-power maximum handler of research 08 section 2.7, so a new game needs no core
+    // change.  Only an active power gets here (above); UpdateAllMaxPowers asks for the active indexes only
 
     UnitMods unitMod = UnitMods(static_cast<uint16>(UNIT_MOD_POWER_START) + power);
 

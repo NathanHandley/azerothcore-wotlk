@@ -298,9 +298,20 @@ void Player::SetFormPowerMask(uint32 mask, Powers displayPower /*= POWER_MANA*/)
         m_mwFormPowerMask, mask);
     m_mwFormPowerMask = mask;
     // The maxima follow at once: a power the form does not have clamps to 0 now, and the module puts back the values it saved after it cleared
-    // the mask.  The displayed power is the module's to set
+    // the mask; the form's own index from 8 gets its maximum (its module's hook), and the one of the form left clamps to 0.  The displayed
+    // power is the module's to set
     if (CanModifyStats())
-        for (uint8 i = POWER_MANA; i < MAX_STOCK_POWERS; ++i)
+        UpdateAllMaxPowers();
+}
+
+void Player::UpdateAllMaxPowers()
+{
+    for (uint8 i = POWER_MANA; i < MAX_STOCK_POWERS; ++i)
+        UpdateMaxPower(Powers(i));
+    // An index from 8: active now, or active until now (its maximum is still above 0).  25 field reads, no hook for an unused index
+    uint32 const activeMask = GetActivePowerMask();
+    for (uint8 i = POWER_EXT_START; i < MAX_POWERS; ++i)
+        if ((activeMask & (1u << i)) != 0 || GetMaxPower(Powers(i)) != 0)
             UpdateMaxPower(Powers(i));
 }
 
@@ -368,8 +379,7 @@ void Player::_UpdateActivePowers()
     // While loading the stats are not built yet: LoadFromDB's UpdateAllStats sets every maximum
     if (CanModifyStats())
     {
-        for (uint8 i = POWER_MANA; i < MAX_STOCK_POWERS; ++i)
-            UpdateMaxPower(Powers(i));
+        UpdateAllMaxPowers();
         UpdateManaRegen();
     }
     if (m_mwFormPowerMask == 0)
