@@ -113,6 +113,7 @@ char constexpr SpellItemEnchantmentfmt[] = "niiiiiiixxxiiissssssssssssssssxiiiii
 char constexpr SpellItemEnchantmentConditionfmt[] = "nbbbbbxxxxxbbbbbbbbbbiiiiiXXXXX";
 char constexpr SpellExtendedEffectsfmt[] = "niiiiiiiiiiiiiiiiiiiiiiiiiiiiiifffffffffiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifffffffffiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifffffffffiiiiiiiiiiiiiiiiiiiiiiiiiiiffffffffffffffffff"; // MergedWorlds extended-effects
 char constexpr MWWorldIDRangefmt[] = "niiii"; // MergedWorlds world ranges
+char constexpr MWPowerTypefmt[] = "niiiiiiss"; // MergedWorlds power types
 char constexpr SpellRadiusfmt[] = "nfff";
 char constexpr SpellRangefmt[] = "nffffixxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
 char constexpr SpellRuneCostfmt[] = "niiii";

@@ -64,6 +64,7 @@
 #include "LootMgr.h"
 #include "M2Stores.h"
 #include "MWClasses.h"
+#include "MWPowers.h"
 #include "MWWorlds.h"
 #include "MailMgr.h"
 #include "MapMgr.h"
@@ -417,6 +418,10 @@ void World::SetInitialWorldSettings()
     // MergedWorlds: which world each item and spell ID belongs to, before the spell infos and item templates are built (they keep it)
     LOG_INFO("server.loading", "Loading MergedWorlds world ID ranges...");
     MWWorlds::LoadWorldIDRanges();
+
+    // MergedWorlds power types: the registry of the power indexes past the stock seven (names, worlds, colours), read once and never changed after
+    LOG_INFO("server.loading", "Loading MergedWorlds power types...");
+    MWPowers::LoadPowerTypes();
 
     // MergedWorlds class system: the worlds and classes (mw_world, mw_class), read once and never changed after.  The modules register their bonus
     // rules from OnAfterConfigLoad, which ran before this; the players' class sets read both from the first login

@@ -1826,6 +1826,20 @@ struct MWWorldIDRangeEntry
     uint32    World;                                        // 4        MWWorld
 };
 
+// MergedWorlds power types: the registry of the power indexes past the stock seven (MWPowers.h, E:\MW\SHARED.md section 11)
+struct MWPowerTypeEntry
+{
+    uint32    ID;                                           // 0        the power index, 8-31
+    uint32    World;                                        // 1        MWWorld
+    uint32    Flags;                                        // 2        reserved, 0
+    uint32    DisplayDivisor;                               // 3        shown values are divided by it
+    uint32    Red;                                          // 4        bar colour, 0-255
+    uint32    Green;                                        // 5
+    uint32    Blue;                                         // 6
+    char const* Token;                                      // 7        the Lua global name ("RO_SP")
+    char const* Name;                                       // 8        English display name ("SP")
+};
+
 typedef std::set<std::pair<bool, uint32>> SpellCategorySet;
 typedef std::unordered_map<uint32, SpellCategorySet> SpellCategoryStore;
 typedef std::set<uint32> PetFamilySpellsSet;

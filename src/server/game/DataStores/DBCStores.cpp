@@ -155,6 +155,7 @@ DBCStorage <SpellItemEnchantmentConditionEntry> sSpellItemEnchantmentConditionSt
 DBCStorage <SpellEntry> sSpellStore(SpellEntryfmt);
 DBCStorage <SpellExtendedEffectsEntry> sSpellExtendedEffectsStore(SpellExtendedEffectsfmt); // MergedWorlds extended-effects
 DBCStorage <MWWorldIDRangeEntry> sMWWorldIDRangeStore(MWWorldIDRangefmt); // MergedWorlds world ranges
+DBCStorage <MWPowerTypeEntry> sMWPowerTypeStore(MWPowerTypefmt); // MergedWorlds power types
 SpellCategoryStore sSpellsByCategoryStore;
 PetFamilySpellsStore sPetFamilySpellsStore;
 
@@ -391,6 +392,22 @@ void LoadDBCStores(std::string const& dataPath)
         }
         else
             LOG_ERROR("server.loading", "MWWorldIDRange.dbc is missing from {}: every item and spell counts as world 0 (Azeroth) until a convert writes it", dbcPath);
+    }
+
+    // MergedWorlds power types: optional, as data converted before it existed has none; MWPowers::LoadPowerTypes then uses its compiled-in rows
+    {
+        ASSERT(DBCFileLoader::GetFormatRecordSize(sMWPowerTypeStore.GetFormat()) == sizeof(MWPowerTypeEntry) ||
+            LoadDBC_assert_print(DBCFileLoader::GetFormatRecordSize(sMWPowerTypeStore.GetFormat()), sizeof(MWPowerTypeEntry), "MWPowerType.dbc"));
+        std::string mwPowerTypeFilename = dbcPath + "MWPowerType.dbc";
+        if (FILE* f = fopen(mwPowerTypeFilename.c_str(), "rb"))
+        {
+            fclose(f);
+            ++DBCFileCount;
+            if (!sMWPowerTypeStore.Load(mwPowerTypeFilename.c_str()))
+                bad_dbc_files.push_back(mwPowerTypeFilename + " exists, but could not be loaded (expected " + std::to_string(strlen(sMWPowerTypeStore.GetFormat())) + " fields)");
+        }
+        else
+            LOG_WARN("server.loading", "MWPowerType.dbc is missing from {}: the power types past the stock seven use the compiled-in rows until a convert writes it", dbcPath);
     }
     LOAD_DBC(sSpellCastTimesStore,                  "SpellCastTimes.dbc",                   "spellcasttimes_dbc");
     LOAD_DBC(sSpellCategoryStore,                   "SpellCategory.dbc",                    "spellcategory_dbc");

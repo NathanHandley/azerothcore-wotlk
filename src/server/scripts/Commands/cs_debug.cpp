@@ -37,6 +37,7 @@
 #include "LootMgr.h"
 #include "M2Stores.h"
 #include "MWClasses.h"
+#include "MWPowers.h"
 #include "MWWorlds.h"
 #include "Mail.h"
 #include "MapMgr.h"
@@ -2731,11 +2732,16 @@ public:
             return false;
         handler->PSendSysMessage("mwpower {} ({}): displayed power {}, active power mask 0x{:X}", player->GetName(), player->GetGUID().GetCounter(),
             uint32(player->getPowerType()), player->GetClassSet().activePowerMask);
+        // Every power with a value or a maximum, and every power of the registry (MWPowerType.dbc) whatever its values
         for (uint32 i = 0; i < MAX_POWERS; ++i)
         {
             uint32 value = player->GetPower(Powers(i));
             uint32 maxValue = player->GetMaxPower(Powers(i));
-            if (value != 0 || maxValue != 0)
+            MWPowerTypeInfo const* info = MWPowers::GetInfo(Powers(i));
+            if (info)
+                handler->PSendSysMessage("  power {} {} ({}, world {} {}): {} / {}", i, info->Name, info->Token, uint32(info->World),
+                    MWWorlds::GetWorldName(info->World), value, maxValue);
+            else if (value != 0 || maxValue != 0)
                 handler->PSendSysMessage("  power {}: {} / {}", i, value, maxValue);
         }
         return true;
