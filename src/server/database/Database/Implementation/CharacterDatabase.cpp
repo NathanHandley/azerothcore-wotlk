@@ -570,7 +570,8 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_DEL_CALENDAR_INVITE, "DELETE FROM calendar_invites WHERE id = ?", CONNECTION_ASYNC);
 
     // Pet
-    PrepareStatement(CHAR_SEL_CHAR_PET_IDS, "SELECT id FROM character_pet WHERE owner = ?", CONNECTION_SYNCH);
+    // MergedWorlds class system (chunk 4.5): a character's pets include those parked with a class it does not hold now (owner 0, mw_owner).  Binds: guid, guid
+    PrepareStatement(CHAR_SEL_CHAR_PET_IDS, "SELECT id FROM character_pet WHERE owner = ? OR (owner = 0 AND mw_owner = ?)", CONNECTION_SYNCH);
     PrepareStatement(CHAR_DEL_CHAR_PET_DECLINEDNAME_BY_OWNER, "DELETE FROM character_pet_declinedname WHERE owner = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_CHAR_PET_DECLINEDNAME, "DELETE FROM character_pet_declinedname WHERE id = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_ADD_CHAR_PET_DECLINEDNAME, "INSERT INTO character_pet_declinedname (id, owner, genitive, dative, accusative, instrumental, prepositional) VALUES (?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
@@ -588,11 +589,14 @@ void CharacterDatabaseConnection::DoPrepareStatements()
                      "base_amount0, base_amount1, base_amount2, maxDuration, remainTime, remainCharges, amount3, amount4, amount5, amount6, amount7, amount8, amount9, amount10, amount11, base_amount3, base_amount4, base_amount5, base_amount6, base_amount7, base_amount8, base_amount9, base_amount10, base_amount11) " // MergedWorlds extended-effects: effects 3 and up
                      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_CHAR_PETS, "SELECT id, entry, modelid, level, exp, Reactstate, slot, name, renamed, curhealth, curmana, curhappiness, abdata, savetime, CreatedBySpell, PetType, mw_world, mw_class_key FROM character_pet WHERE owner = ?", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_DEL_CHAR_PET_BY_OWNER, "DELETE FROM character_pet WHERE owner = ?", CONNECTION_ASYNC);
+    // MergedWorlds class system (chunk 4.5): with the pets parked with a class (owner 0, mw_owner).  Binds: guid, guid
+    PrepareStatement(CHAR_DEL_CHAR_PET_BY_OWNER, "DELETE FROM character_pet WHERE owner = ? OR (owner = 0 AND mw_owner = ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_UPD_CHAR_PET_NAME, "UPDATE character_pet SET name = ?, renamed = 1 WHERE owner = ? AND id = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_UPD_CHAR_PET_SLOT_BY_ID, "UPDATE character_pet SET slot = ? WHERE owner = ? AND id = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_CHAR_PET_BY_ID, "DELETE FROM character_pet WHERE id = ?", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_DEL_CHAR_PET_BY_SLOT, "DELETE FROM character_pet WHERE owner = ? AND (slot = ? OR slot > ?)", CONNECTION_ASYNC);
+    // MergedWorlds class system (chunk 4.5): only another hunter pet, which is what the save that runs it means to remove; a character can hold a
+    // class's summoned pet (an EverQuest Beastlord's warder, a Warlock's demon) beside a Hunter's, current or not in a slot.  Binds: owner, PetType, slot, slot
+    PrepareStatement(CHAR_DEL_CHAR_PET_BY_SLOT, "DELETE FROM character_pet WHERE owner = ? AND PetType = ? AND (slot = ? OR slot > ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_REP_CHAR_PET, "REPLACE INTO character_pet (id, entry, owner, modelid, CreatedBySpell, PetType, level, exp, Reactstate, name, renamed, slot, curhealth, curmana, curhappiness, savetime, abdata, mw_world, mw_class_key, mw_owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
 
     // PvPstats
@@ -851,6 +855,19 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_UPD_MW_CHARACTER_PRIMARY_FROM_RECORD, "UPDATE characters c INNER JOIN mw_character_class r ON r.guid = c.guid AND r.world = ? AND r.class_key = ? "
         "SET c.class = ?, c.level = r.level, c.xp = r.xp, c.leveltime = r.leveltime, c.rest_bonus = r.rest_bonus, c.resettalents_cost = r.resettalents_cost, "
         "c.resettalents_time = r.resettalents_time, c.activeTalentGroup = IF(r.activeTalentGroup < c.talentGroupsCount, r.activeTalentGroup, 0) WHERE c.guid = ?", CONNECTION_ASYNC);
+
+    // MergedWorlds class system (stage 4 chunk 4.5, DESIGN.md B.0 ruling 5): pets leave and return with the class that owns them.  A parked pet has
+    // owner 0 and mw_owner the character, so every stock read by owner passes it by.  Rows are only ever updated, never deleted, by a switch
+    // Every pet of the character, live or parked, as transaction 1 left them.  Binds: guid, guid
+    PrepareStatement(CHAR_SEL_MW_SWITCH_PETS, "SELECT id, owner, slot, PetType, CreatedBySpell, mw_world, mw_class_key FROM character_pet WHERE owner = ? OR (owner = 0 AND mw_owner = ?)", CONNECTION_SYNCH);
+    // A live pet with no class yet takes the one the switch worked out.  Binds: world, class_key, id, guid
+    PrepareStatement(CHAR_UPD_MW_PET_STAMP, "UPDATE character_pet SET mw_world = ?, mw_class_key = ?, mw_owner = owner WHERE id = ? AND owner = ? AND mw_world = 255", CONNECTION_ASYNC);
+    // A class's live pets are parked.  Binds: guid, world, class_key
+    PrepareStatement(CHAR_UPD_MW_PETS_PARK, "UPDATE character_pet SET mw_owner = owner, owner = 0 WHERE owner = ? AND mw_world = ? AND mw_class_key = ?", CONNECTION_ASYNC);
+    // A parked pet takes another place before it comes back (one current pet, one pet per stable slot).  Binds: slot, id, guid
+    PrepareStatement(CHAR_UPD_MW_PARKED_PET_SLOT, "UPDATE character_pet SET slot = ? WHERE id = ? AND owner = 0 AND mw_owner = ?", CONNECTION_ASYNC);
+    // A class's parked pets come back.  Binds: guid, world, class_key
+    PrepareStatement(CHAR_UPD_MW_PETS_RESTORE, "UPDATE character_pet SET owner = mw_owner WHERE mw_owner = ? AND owner = 0 AND mw_world = ? AND mw_class_key = ?", CONNECTION_ASYNC);
 }
 
 CharacterDatabaseConnection::CharacterDatabaseConnection(MySQLConnectionInfo& connInfo) : MySQLConnection(connInfo)

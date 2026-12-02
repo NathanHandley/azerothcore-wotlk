@@ -564,8 +564,9 @@ void Pet::SavePetToDB(PetSaveMode mode)
         {
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_PET_BY_SLOT);
             stmt->SetData(0, ownerLowGUID);
-            stmt->SetData(1, uint8(PET_SAVE_AS_CURRENT));
-            stmt->SetData(2, uint8(PET_SAVE_LAST_STABLE_SLOT));
+            stmt->SetData(1, uint8(HUNTER_PET));       // MergedWorlds class system: another class's summoned pet is not another hunter pet
+            stmt->SetData(2, uint8(PET_SAVE_AS_CURRENT));
+            stmt->SetData(3, uint8(PET_SAVE_LAST_STABLE_SLOT));
             trans->Append(stmt);
         }
 

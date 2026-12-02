@@ -6293,7 +6293,7 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
 // (bags, bank, money, reputation, achievements, cooldowns, position, group, guild) is left alone.  ReloadProfileFromDB must not be given a
 // character whose database rows differ from memory in any way other than the swap, or the difference is lost
 
-void Player::PrepareForProfileSwap()
+void Player::PrepareForProfileSwap(GuidUnorderedSet const* keptSummons)
 {
     InterruptNonMeleeSpells(true);
     AttackStop();
@@ -6314,8 +6314,47 @@ void Player::PrepareForProfileSwap()
         RemovePet(pet, PET_SAVE_AS_CURRENT);
 
     ClearAllReactives();
-    UnsummonAllTotems();
-    RemoveAllControlled();
+    if (!keptSummons)
+    {
+        UnsummonAllTotems();
+        RemoveAllControlled();
+    }
+    else
+    {
+        // As UnsummonAllTotems and RemoveAllControlled do, except that the summons the caller names stay (the class switch engine: those a class
+        // that stays made).  A charmed or possessed unit is always let go
+        for (uint8 i = 0; i < MAX_SUMMON_SLOT; ++i)
+        {
+            if (!m_SummonSlot[i] || keptSummons->count(m_SummonSlot[i]) != 0)
+                continue;
+            if (Creature* summon = GetMap()->GetCreature(m_SummonSlot[i]))
+                if (summon->IsSummon())
+                    summon->ToTempSummon()->UnSummon();
+        }
+
+        StopCastingCharm();
+        for (ControlSet::iterator itr = m_Controlled.begin(); itr != m_Controlled.end();)
+        {
+            Unit* target = *itr;
+            ++itr;
+
+            if (target->GetCharmerGUID() == GetGUID())
+            {
+                m_Controlled.erase(target);
+                target->RemoveCharmAuras();
+            }
+            else if (target->GetOwnerGUID() == GetGUID() && target->IsSummon())
+            {
+                if (keptSummons->count(target->GetGUID()) == 0)
+                    target->ToTempSummon()->UnSummon();
+            }
+            else
+            {
+                LOG_ERROR("entities.unit", "Player::PrepareForProfileSwap: player {} is trying to release unit {} which is neither charmed nor owned by it", GetName(), target->GetEntry());
+                m_Controlled.erase(target);
+            }
+        }
+    }
     StopCastingBindSight();
 
     // What its spells left standing in the world (ground effects, traps and the like), which a logout takes away too

@@ -624,6 +624,9 @@ void PlayerDumpWriter::PopulateGuids(ObjectGuid::LowType guid)
         }
 
         std::string whereStr = GenerateWhereStr(baseTable.PlayerGuid, guid);
+        // MergedWorlds class system (chunk 4.5): a character's pets include those parked with a class it does not hold now (owner 0, mw_owner)
+        if (baseTable.StoredType == GUID_TYPE_PET)
+            whereStr = Acore::StringFormat("({} OR (owner = '0' AND mw_owner = '{}'))", whereStr, guid);
         QueryResult result = CharacterDatabase.Query("SELECT {} FROM {} WHERE {}", baseTable.PrimaryKey, baseTable.TableName, whereStr);
         if (!result)
             continue;
@@ -672,6 +675,13 @@ bool PlayerDumpWriter::AppendTable(StringTransaction& trans, ObjectGuid::LowType
             return true;
 
         whereStr = GenerateWhereStr(tableStruct.WhereFieldName, _pets);
+        break;
+    case DTT_PET:
+        // MergedWorlds class system (chunk 4.5): by the pets found above, so a pet parked with a class (owner 0) comes too
+        if (_pets.empty())
+            return true;
+
+        whereStr = GenerateWhereStr("id", _pets);
         break;
     case DTT_MAIL_ITEM:
         if (_mails.empty())
@@ -829,7 +839,9 @@ DumpReturn PlayerDumpReader::LoadDump(std::istream& input, uint32 account, std::
     ObjectGuid::LowType mailLowGuidOffset = sObjectMgr->_mailId;
 
     std::map<ObjectGuid::LowType, ObjectGuid::LowType> petIds;
-    ObjectGuid::LowType petLowGuidOffset = sObjectMgr->_hiPetNumber;
+    // MergedWorlds (chunk 4.5): _hiPetNumber is the last number given out (ObjectMgr::GeneratePetNumber pre-increments), so the first free one is
+    // the next; stock started at it and a load after any pet was made in the session failed on a duplicate pet id
+    ObjectGuid::LowType petLowGuidOffset = sObjectMgr->_hiPetNumber + 1;
 
     std::map<uint64, uint64> equipmentSetIds;
     uint64 equipmentSetGuidOffset = sObjectMgr->_equipmentSetGuid;
@@ -888,6 +900,9 @@ DumpReturn PlayerDumpReader::LoadDump(std::istream& input, uint32 account, std::
         if (!ValidateFields(ts, line, lineNumber))
             return DUMP_FILE_BROKEN;
 
+        // MergedWorlds class system (chunk 4.5): a pet parked with a class (owner 0) stays parked, under the new character (mw_owner)
+        bool const parkedPet = type == DTT_PET && tn == "character_pet" && GetColumn(ts, line, "owner") == "0";
+
         // per field guid offsetting
         for (TableField const& field : ts.TableFields)
         {
@@ -928,6 +943,14 @@ DumpReturn PlayerDumpReader::LoadDump(std::istream& input, uint32 account, std::
                 break;
             }
             }
+        }
+
+        if (type == DTT_PET && tn == "character_pet")
+        {
+            if (parkedPet && !ChangeColumn(ts, line, "owner", "0"))
+                return DUMP_FILE_BROKEN;
+            if (!ChangeColumn(ts, line, "mw_owner", newguid))
+                return DUMP_FILE_BROKEN;
         }
 
         // extra modifications for other tables

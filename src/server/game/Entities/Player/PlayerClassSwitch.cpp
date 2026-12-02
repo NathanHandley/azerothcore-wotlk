@@ -34,6 +34,7 @@
 #include "MWClasses.h"
 #include "MWWorlds.h"
 #include "ObjectMgr.h"
+#include "Pet.h"
 #include "Player.h"
 #include "QueryHolder.h"
 #include "QueryResult.h"
@@ -46,6 +47,7 @@
 #include "UpdateData.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
+#include <algorithm>
 #include <set>
 
 // MergedWorlds class switch engine (MWDevNotes\DESIGN.md section 5, appendix B.3 with B.0's rules).  A character's classes change in the world,
@@ -58,12 +60,14 @@
 //      for a Secondary entering with no import mark and no row in a new table (or no Secondary, unmarked) its world's pre-rewrite profile
 //      (MWClassWorldHandler::PrepareClassImport) with each of its worn items checked (stage 3a-3, the legacy import)
 //   4. the leaving classes end what they were doing (OnClassDeactivated; on a Primary change, from stage 4, every handler's
-//      OnPrimaryClassChanging too), and PrepareForProfileSwap (casts, pet, totems, windows)
+//      OnPrimaryClassChanging too), and PrepareForProfileSwap (casts, the pet saved as current, windows; the totems, guardians and other
+//      summons a class of the new set made stay, the rest end, chunk 4.5)
 //   5. transaction 1: the character saved as a logout saves it (waited for)
 //   6. transaction 2 (waited for): the import marks, the record (mw_character, the new class's mw_character_class row), each leaving class's
 //      owned spells and skills parked, an imported profile written as the entering class's parked rows and the new combination's (with the
 //      profile's level and the imported mark), each entering class's put back, the stock powers parked and given back (power step P7, below),
-//      the combination's action bars, auras and worn items swapped
+//      the combination's action bars, auras and worn items swapped, each leaving class's pets parked and each entering class's put back
+//      (chunk 4.5: PlanSwitchPets, after transaction 1, says which and where)
 //   7. the record in memory, then the rows read back as a login reads them and ReloadProfileFromDB
 //   8. the entering classes start (OnClassActivated), the world handlers finish (OnClassSwitchEnded), FinishProfileSwap, the class set sent
 //
@@ -75,17 +79,17 @@
 // and takes out of the live table those no class of the NEW set owns; activating a class puts its parked rows back (a row that stayed live
 // keeps its value, a skill keeps the better of the two) and empties its parked table.  A row no class owns, or one that is character-wide,
 // never moves.  A Secondary change (stage 3a-2) leaves the Primary's level, spells, talents, glyphs, quests and pets where they are, and the
-// Bonus's rows move only when the derived Bonus changes.
+// Bonus's rows move only when the derived Bonus changes.  Pets (chunk 4.5, every slot): each pet belongs to the class stamped on its row, and
+// a leaving class's are parked in place (owner 0, mw_owner the character), an entering class's come back (PlanSwitchPets).
 //
-// A Primary change (stage 4 chunk 4.2, MWDevNotes research 09): a WoW class to another WoW class with the Secondary kept, never with a pet
-// (chunk 4.5); to and from the Death Knight since chunk 4.4 (its runes block follows the class byte in the reload, step 9c; not in Acherus,
-// D30).  Transaction 2 also parks the outgoing Primary's whole talent, glyph, quest log and quest history
-// tables and puts the incoming one's back, parks any live row the new class byte would not load (the validity check), and last changes the
-// class column with the incoming Primary's record (level, experience, rest, talent reset, active spec).  The reload takes the class byte from
-// the row; after it the class set is worked out again with the new byte and level, level-ranged skills are held to the new level, the health
-// share is kept, quest item counts follow the bags; the Azeroth handler gives a class's first-time start; the character cache, guild, arena
-// teams and dungeon finder are told; the player gets its own field update before the class-dependent packets, and the others in sight, the
-// group and the guild an SMSG_INVALIDATE_PLAYER.
+// A Primary change (stage 4 chunk 4.2, MWDevNotes research 09): a WoW class to another WoW class with the Secondary kept; to and from the Death
+// Knight since chunk 4.4 (its runes block follows the class byte in the reload, step 9c; not in Acherus, D30).  Transaction 2 also parks the
+// outgoing Primary's whole talent, glyph, quest log and quest history tables and puts the incoming one's back, parks any live row the new class
+// byte would not load (the validity check), and last changes the class column with the incoming Primary's record (level, experience, rest,
+// talent reset, active spec).  The reload takes the class byte from the row; after it the class set is worked out again with the new byte and
+// level, level-ranged skills are held to the new level, the health share is kept, quest item counts follow the bags; the Azeroth handler gives
+// a class's first-time start; the character cache, guild, arena teams and dungeon finder are told; the player gets its own field update before
+// the class-dependent packets, and the others in sight, the group and the guild an SMSG_INVALIDATE_PLAYER.
 //
 // Items (DESIGN.md I3, B.1; research 01 section 3d): a mw_character_combo_inventory row means the item is NOT live.  Before anything is parked
 // every combo row of an item that is live is deleted; the parking and the restore are plain inserts (never INSERT IGNORE), so a conflict
@@ -361,6 +365,251 @@ namespace
         trans->Append(stmt);
     }
 
+    // Stage 4 chunk 4.5 (spec section 9 "Chunk 4.5 in detail", DESIGN.md B.0 ruling 5): pets leave and return with the class that owns them, for
+    // every slot.  A pet belongs to the class stamped on its row (character_pet.mw_world, mw_class_key; Pet::_ResolveMWClassOwner stamps it at its
+    // first save).  A parked pet has owner 0 and mw_owner the character, so the stock reads by owner (the stable, the character list, the pet
+    // commands) pass it by.  A switch only ever updates pet rows (owner, slot, stamp), never deletes one.  One pet row as transaction 1 left it
+    struct SwitchPet
+    {
+        uint32 id = 0;
+        bool live = false;              // owner is the character (else parked: owner 0, mw_owner the character)
+        uint8 slot = 0;
+        uint8 type = 0;
+        uint32 createdBySpell = 0;
+        uint8 world = MW_CLASS_WORLD_NONE;
+        uint32 key = 0;
+        bool stamp = false;             // Live with no class yet; world and key are the one worked out now
+        bool parks = false;             // Live, of a class the new set does not hold
+        bool returns = false;           // Parked, of a class the new set holds
+        uint8 newSlot = 0;              // Where a returning pet goes
+    };
+
+    struct SwitchPetPlan
+    {
+        std::vector<SwitchPet> pets;
+        std::vector<std::pair<uint8, uint32>> parkClasses;
+        std::vector<std::pair<uint8, uint32>> restoreClasses;
+    };
+
+    int32 FindSwitchClass(std::vector<SwitchClass> const& classes, uint8 world, uint32 key)
+    {
+        for (std::size_t i = 0; i < classes.size(); ++i)
+            if (classes[i].cls.world == world && classes[i].key == key)
+                return int32(i);
+        return -1;
+    }
+
+    void AddSwitchPetClass(std::vector<std::pair<uint8, uint32>>& classes, uint8 world, uint32 key)
+    {
+        for (std::pair<uint8, uint32> const& cls : classes)
+            if (cls.first == world && cls.second == key)
+                return;
+        classes.emplace_back(world, key);
+    }
+
+    // Reads every pet of the character (after transaction 1, so the pet that was out is saved as current) and works out what transaction 2 does
+    // with them.  A live pet with no class yet takes Pet::_ResolveMWClassOwner's answer for the OLD set (the first active class that owns the spell
+    // that made it; a tamed pet with none goes to an active WoW Hunter); one no class claims stays with the character.  Every live pet of a class the
+    // new set does not hold is parked (a leaving class's, and one left with the character before chunk 4.5 by a class it no longer holds, TODO T31);
+    // every parked pet of a class the new set holds comes back.  Places: one current pet (one that stays keeps slot 0, else the first returning
+    // class's, in the order Primary, Secondary, Bonus; any other returning current pet goes out of slot, 100), one pet per stable slot (a returning
+    // stabled pet whose slot is taken goes to a free one, else out of slot), and at most one hunter pet current or out of slot, as the stock save
+    // keeps it (Pet::SavePetToDB deletes any other).  False, with reason set, when a returning hunter pet has no place (nothing has been written
+    // then; the caller treats it as a switch that did not commit).  A read that returns nothing is taken as no pets
+    bool PlanSwitchPets(Player* player, ObjectGuid::LowType lowGuid, std::vector<SwitchClass> const& oldSet, std::vector<SwitchClass> const& newSet,
+        SwitchPetPlan& plan, std::string& reason)
+    {
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_SWITCH_PETS);
+        stmt->SetData(0, lowGuid);
+        stmt->SetData(1, lowGuid);
+        if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
+        {
+            do
+            {
+                Field* fields = result->Fetch();
+                SwitchPet pet;
+                pet.id = fields[0].Get<uint32>();
+                pet.live = fields[1].Get<uint32>() == lowGuid;
+                pet.slot = fields[2].Get<uint8>();
+                pet.type = fields[3].Get<uint8>();
+                pet.createdBySpell = fields[4].Get<uint32>();
+                pet.world = fields[5].Get<uint8>();
+                pet.key = fields[6].Get<uint32>();
+                pet.newSlot = pet.slot;
+                plan.pets.push_back(pet);
+            } while (result->NextRow());
+        }
+
+        MWClassSet const& classSet = player->GetClassSet();
+        for (SwitchPet& pet : plan.pets)
+        {
+            if (!pet.live || pet.world != MW_CLASS_WORLD_NONE || !classSet.loaded)
+                continue;
+            for (MWActiveClass const& slot : classSet.slots)
+            {
+                if (slot.IsSet() && pet.createdBySpell != 0 && sMWClassMgr->ClassOwnsSpell(slot.cls, pet.createdBySpell))
+                {
+                    pet.world = slot.cls.world;
+                    pet.key = slot.key;
+                    pet.stamp = true;
+                    break;
+                }
+            }
+            if (!pet.stamp && pet.type == HUNTER_PET && player->HasActiveWowClass(CLASS_HUNTER))
+            {
+                pet.world = MW_WORLD_AZEROTH;
+                pet.key = CLASS_HUNTER;
+                pet.stamp = true;
+            }
+            if (!pet.stamp)
+                LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): pet {} (spell {}) belongs to no class of the character and stays with it",
+                    player->GetName(), lowGuid, pet.id, pet.createdBySpell);
+        }
+
+        // What stays live, and its places
+        bool currentTaken = false;
+        std::set<uint8> stableTaken;
+        uint32 looseHunterPets = 0;     // Hunter pets current or out of slot
+        for (SwitchPet& pet : plan.pets)
+        {
+            if (!pet.live)
+            {
+                pet.returns = pet.world != MW_CLASS_WORLD_NONE && FindSwitchClass(newSet, pet.world, pet.key) >= 0;
+                if (pet.returns)
+                    AddSwitchPetClass(plan.restoreClasses, pet.world, pet.key);
+                continue;
+            }
+            if (pet.world != MW_CLASS_WORLD_NONE && FindSwitchClass(newSet, pet.world, pet.key) < 0)
+            {
+                pet.parks = true;
+                AddSwitchPetClass(plan.parkClasses, pet.world, pet.key);
+                if (FindSwitchClass(oldSet, pet.world, pet.key) < 0)
+                    LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): pet {} of class ({}, {}), which the character does not hold, is parked with it",
+                        player->GetName(), lowGuid, pet.id, uint32(pet.world), pet.key);
+                continue;
+            }
+            if (pet.slot == PET_SAVE_AS_CURRENT)
+                currentTaken = true;
+            else if (pet.slot >= PET_SAVE_FIRST_STABLE_SLOT && pet.slot <= PET_SAVE_LAST_STABLE_SLOT)
+                stableTaken.insert(pet.slot);
+            if (pet.type == HUNTER_PET && (pet.slot == PET_SAVE_AS_CURRENT || pet.slot > PET_SAVE_LAST_STABLE_SLOT))
+                ++looseHunterPets;
+        }
+
+        // The returning pets, by their class's place in the new set (Primary, Secondary, Bonus), then by slot
+        std::vector<SwitchPet*> returning;
+        for (SwitchPet& pet : plan.pets)
+            if (pet.returns)
+                returning.push_back(&pet);
+        std::stable_sort(returning.begin(), returning.end(), [&newSet](SwitchPet const* left, SwitchPet const* right)
+        {
+            int32 leftIndex = FindSwitchClass(newSet, left->world, left->key);
+            int32 rightIndex = FindSwitchClass(newSet, right->world, right->key);
+            if (leftIndex != rightIndex)
+                return leftIndex < rightIndex;
+            if (left->slot != right->slot)
+                return left->slot < right->slot;
+            return left->id < right->id;
+        });
+
+        PetStable const* stable = player->GetPetStable();
+        uint8 const maxStabled = stable ? uint8(std::min<uint32>(stable->MaxStabledPets, MAX_PET_STABLES)) : 0;
+        auto freeStableSlot = [&stableTaken, maxStabled]() -> uint8
+        {
+            for (uint8 slot = PET_SAVE_FIRST_STABLE_SLOT; slot <= maxStabled; ++slot)
+                if (stableTaken.count(slot) == 0)
+                    return slot;
+            return 0;
+        };
+        for (SwitchPet* pet : returning)
+        {
+            uint8 slot = pet->slot;
+            if (slot == PET_SAVE_AS_CURRENT)
+            {
+                if (currentTaken)
+                    slot = PET_SAVE_NOT_IN_SLOT;
+            }
+            else if (slot >= PET_SAVE_FIRST_STABLE_SLOT && slot <= PET_SAVE_LAST_STABLE_SLOT && stableTaken.count(slot) != 0)
+            {
+                uint8 freeSlot = freeStableSlot();
+                slot = freeSlot ? freeSlot : uint8(PET_SAVE_NOT_IN_SLOT);
+            }
+            if (pet->type == HUNTER_PET && (slot == PET_SAVE_AS_CURRENT || slot > PET_SAVE_LAST_STABLE_SLOT))
+            {
+                if (looseHunterPets != 0)
+                {
+                    uint8 freeSlot = freeStableSlot();
+                    if (!freeSlot)
+                    {
+                        LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}) was refused the switch: hunter pet {} of class ({}, {}) would come back beside another hunter pet "
+                            "that is current or out of its slot, with no free stable slot", player->GetName(), lowGuid, pet->id, uint32(pet->world), pet->key);
+                        reason = "Your classes cannot be changed: a pet that would come back has no free place beside your other hunter pet. Put a pet in the stable first.";
+                        return false;
+                    }
+                    slot = freeSlot;
+                }
+                else
+                    ++looseHunterPets;
+            }
+            if (slot == PET_SAVE_AS_CURRENT)
+                currentTaken = true;
+            else if (slot >= PET_SAVE_FIRST_STABLE_SLOT && slot <= PET_SAVE_LAST_STABLE_SLOT)
+                stableTaken.insert(slot);
+            pet->newSlot = slot;
+            if (slot != pet->slot)
+                LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): returning pet {} of class ({}, {}) goes from slot {} to slot {} (its place is taken)",
+                    player->GetName(), lowGuid, pet->id, uint32(pet->world), pet->key, uint32(pet->slot), uint32(slot));
+        }
+        return true;
+    }
+
+    // Transaction 2's pet statements (step 7 item 11): stamps, then the parking, then the places of the returning pets, then their return
+    void AppendSwitchPetStatements(CharacterDatabaseTransaction trans, ObjectGuid::LowType lowGuid, SwitchPetPlan const& plan)
+    {
+        for (SwitchPet const& pet : plan.pets)
+        {
+            if (!pet.stamp)
+                continue;
+            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_PET_STAMP);
+            stmt->SetData(0, pet.world);
+            stmt->SetData(1, pet.key);
+            stmt->SetData(2, pet.id);
+            stmt->SetData(3, lowGuid);
+            trans->Append(stmt);
+        }
+        for (std::pair<uint8, uint32> const& cls : plan.parkClasses)
+            AppendClassKeyStatement(trans, CHAR_UPD_MW_PETS_PARK, lowGuid, cls.first, cls.second);
+        for (SwitchPet const& pet : plan.pets)
+        {
+            if (!pet.returns || pet.newSlot == pet.slot)
+                continue;
+            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_PARKED_PET_SLOT);
+            stmt->SetData(0, pet.newSlot);
+            stmt->SetData(1, pet.id);
+            stmt->SetData(2, lowGuid);
+            trans->Append(stmt);
+        }
+        for (std::pair<uint8, uint32> const& cls : plan.restoreClasses)
+            AppendClassKeyStatement(trans, CHAR_UPD_MW_PETS_RESTORE, lowGuid, cls.first, cls.second);
+    }
+
+    // Brief point 3: a summon that is not the pet (a guardian, a totem, a companion) stays through a switch when a class of the new set owns the
+    // spell that made it, or when it is a character-wide spell (a companion) no leaving class owns.  Every other one ends, as at a logout: one
+    // whose spell no class owns cannot be told apart from a class's, since a class's summon is often made by a triggered spell no class learns
+    // (Raise Dead 46584 makes its ghoul with a second spell its own effects name: the guardian's, or with Master of Ghouls the pet's), and an
+    // item's guardian ended at every switch before chunk 4.5 too
+    bool SummonStaysThroughSwitch(uint32 spellId, std::vector<SwitchClass> const& leaving, std::vector<MWClassId> const& newClasses)
+    {
+        if (spellId == 0)
+            return false;
+        if (!sMWClassMgr->GetOwnersAmong(newClasses, spellId).empty())
+            return true;
+        for (SwitchClass const& cls : leaving)
+            if (sMWClassMgr->ClassOwnsSpell(cls.cls, spellId))
+                return false;
+        return sMWClassMgr->IsCharacterWideSpell(spellId);
+    }
+
     char const* GetSwitchSlotText(bool primary)
     {
         return primary ? "Primary" : "Secondary";
@@ -557,22 +806,7 @@ bool Player::_CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std:
         return false;
     }
 
-    // Chunk 4.5 moves pets with their class.  Until then a character with any pet (out, unsummoned for now, current, stabled or unslotted) keeps
-    // its Primary
-    bool hasPet = GetPet() != nullptr || m_temporaryUnsummonedPetNumber != 0;
-    if (PetStable const* stable = GetPetStable())
-    {
-        if (stable->CurrentPet || !stable->UnslottedPets.empty())
-            hasPet = true;
-        for (Optional<PetStable::PetInfo> const& stabledPet : stable->StabledPets)
-            if (stabledPet)
-                hasPet = true;
-    }
-    if (hasPet)
-    {
-        reason = "Your Primary class cannot be changed while you have a pet, out or in the stable: pets do not follow a class change yet.";
-        return false;
-    }
+    // Pets move with their class since chunk 4.5 (_PerformClassSwitch, PlanSwitchPets): a character with a pet can change its Primary
     return true;
 }
 
@@ -1156,18 +1390,46 @@ void Player::_PerformClassSwitch()
         for (uint32 world = 0; world < 256; ++world)
             if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(uint8(world)))
                 handler->OnPrimaryClassChanging(this, oldPrimary.cls, request.primary);
-    PrepareForProfileSwap();
+    // Chunk 4.5 (brief point 3): the summons other than the pet that a class of the new set made stay; the rest end with PrepareForProfileSwap.
+    // The pet always goes (saved as current; the reload needs none out) and comes back with FinishProfileSwap when its class stays
+    GuidUnorderedSet keptSummons;
+    {
+        GuidUnorderedSet judgedSummons;     // A totem is in its summon slot and among the controlled units
+        ObjectGuid const petGuid = GetPetGUID();
+        auto judgeSummon = [&](Unit* summon)
+        {
+            if (!summon || summon->GetGUID() == petGuid || !summon->IsSummon() || summon->GetOwnerGUID() != GetGUID() || summon->GetCharmerGUID() == GetGUID())
+                return;
+            if (!judgedSummons.insert(summon->GetGUID()).second)
+                return;
+            uint32 spellId = summon->GetUInt32Value(UNIT_CREATED_BY_SPELL);
+            bool stays = SummonStaysThroughSwitch(spellId, leaving, newClasses);
+            LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): summon {} (entry {}, spell {}) {} the switch to {}", GetName(), lowGuid,
+                summon->GetGUID().GetCounter(), summon->GetEntry(), spellId, stays ? "stays through" : "ends with", toName);
+            if (stays)
+                keptSummons.insert(summon->GetGUID());
+        };
+        for (uint8 i = 0; i < MAX_SUMMON_SLOT; ++i)
+            if (i != SUMMON_SLOT_PET && m_SummonSlot[i])
+                judgeSummon(GetMap()->GetCreature(m_SummonSlot[i]));
+        for (Unit* controlled : m_Controlled)
+            judgeSummon(controlled);
+    }
+    PrepareForProfileSwap(&keptSummons);
 
     // 5. and 6. The character as it stands is saved first, in a transaction of its own, as the logout save always was: a switch that then
     // fails takes nothing the character earned with it.  Waiting on it also waits out everything queued ahead (the pet's own save among
     // them).  Transaction 2 then reads the character tables as its statements run
     bool committed = false;
+    SwitchPetPlan petPlan;
+    std::string petRefusal;
     if (!IsBeingTeleported())
     {
         CharacterDatabaseTransaction saveTrans = CharacterDatabase.BeginTransaction();
         AppendSwitchRowLock(saveTrans, lowGuid);
         SaveToDB(saveTrans, false, true);
-        if (CharacterDatabase.AsyncCommitTransaction(saveTrans).m_future.get())
+        // Chunk 4.5: the pets are read once the pet that was out is saved (transaction 1 waited it out), and what happens to them worked out
+        if (CharacterDatabase.AsyncCommitTransaction(saveTrans).m_future.get() && PlanSwitchPets(this, lowGuid, oldSet, newSet, petPlan, petRefusal))
         {
             CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
             AppendSwitchRowLock(trans, lowGuid);
@@ -1537,6 +1799,9 @@ void Player::_PerformClassSwitch()
                 AppendGuidStatement(trans, CHAR_DEL_MW_COMBO_INVENTORY_OF_LIVE_ITEMS, lowGuid);
             }
 
+            // Chunk 4.5 (step 7 item 11): pets leave and return with their class, for every slot (PlanSwitchPets)
+            AppendSwitchPetStatements(trans, lowGuid, petPlan);
+
             // Stage 4 (step 7 item 12), last: the class column, with the incoming Primary's level, experience, rest, time at level, talent reset
             // cost and time and active spec from its record (made above if missing).  This is the statement that changes the class, in the same
             // transaction as every row above, so a login never finds a class whose rows are another's (spec 2.6)
@@ -1556,12 +1821,14 @@ void Player::_PerformClassSwitch()
 
     if (!committed)
     {
-        // The switch did not reach the database, so the character carries on as it was, with what was ended for the change started again
-        LOG_ERROR("entities.player", "Player::_PerformClassSwitch: could not commit the switch of player {} ({}) from {} {} to {} (class byte {}, runes block {})", GetName(), lowGuid,
-            slotName, fromName, toName, uint32(getClass()), HasRunes() ? "yes" : "no");
+        // The switch did not reach the database, so the character carries on as it was, with what was ended for the change started again.  A
+        // returning pet with no place (PlanSwitchPets, logged there) refuses it the same way, once transaction 1 saved the character
+        if (petRefusal.empty())
+            LOG_ERROR("entities.player", "Player::_PerformClassSwitch: could not commit the switch of player {} ({}) from {} {} to {} (class byte {}, runes block {})", GetName(), lowGuid,
+                slotName, fromName, toName, uint32(getClass()), HasRunes() ? "yes" : "no");
         NotifyClassSwitchEnded(this, oldSet, oldSet, MW_CLASS_SWITCH_NOT_COMMITTED, primaryChanges);
         LoadPet();
-        SendSwitchMessage(this, "Your classes could not be changed right now.");
+        SendSwitchMessage(this, petRefusal.empty() ? std::string("Your classes could not be changed right now.") : petRefusal);
         return;
     }
     uint32 switchCommittedMS = getMSTime();
@@ -1915,8 +2182,19 @@ void Player::_PerformClassSwitch()
     }
 
     // The map this character is on waits while this runs
-    LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}) switched {} {} to {} in {} ms ({} ms of it saving and switching in the database); {} classes parked, {} activated{}{}",
+    uint32 petsStamped = 0;
+    uint32 petsParked = 0;
+    uint32 petsReturned = 0;
+    for (SwitchPet const& pet : petPlan.pets)
+    {
+        petsStamped += pet.stamp ? 1 : 0;
+        petsParked += pet.parks ? 1 : 0;
+        petsReturned += pet.returns ? 1 : 0;
+    }
+    LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}) switched {} {} to {} in {} ms ({} ms of it saving and switching in the database); {} classes parked, {} activated; "
+        "pets: {} rows, {} stamped, {} parked, {} returned{}{}",
         GetName(), lowGuid, slotName, fromName, toName, getMSTimeDiff(switchStartMS, getMSTime()), getMSTimeDiff(switchStartMS, switchCommittedMS), uint32(leaving.size()), uint32(entering.size()),
+        uint32(petPlan.pets.size()), petsStamped, petsParked, petsReturned,
         comboChanges ? Acore::StringFormat(", combination {} to {} ({} worn items restored)", oldCombo.ToString(), newCombo.ToString(), uint32(levelExemptItemGuids.size())) : std::string(),
         primaryChanges ? Acore::StringFormat("; class byte {}, runes block {}, level {} to {}", uint32(getClass()), HasRunes() ? "yes" : "no", uint32(levelBeforeReload),
             uint32(GetLevel())) : std::string());

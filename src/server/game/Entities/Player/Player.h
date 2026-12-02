@@ -1836,8 +1836,9 @@ public:
     // bars, auras, quests, worn equipment, pets) swaps them in the database, then has the character in the world take the new one on without a
     // relog.  The order is: PrepareForProfileSwap, SaveToDB and the module's own statements in one transaction, wait for that to commit, read
     // the holder from CreateProfileSwapQueryHolder, ReloadProfileFromDB, whatever the module itself does at login, then FinishProfileSwap.
-    // See PlayerStorage.cpp
-    void PrepareForProfileSwap();
+    // See PlayerStorage.cpp.  keptSummons (the class switch engine, stage 4 chunk 4.5): summons other than the pet that stay (a class that stays
+    // made them); with none given, every summon, totem and charmed unit ends, as at a logout
+    void PrepareForProfileSwap(GuidUnorderedSet const* keptSummons = nullptr);
     // withReputation: the class switch engine's Primary change (stage 4, step 9e): the reload reads character_reputation again when the class
     // byte changes, since a faction's default flags depend on the class
     static std::shared_ptr<CharacterDatabaseQueryHolder> CreateProfileSwapQueryHolder(ObjectGuid guid, bool withReputation = false);
