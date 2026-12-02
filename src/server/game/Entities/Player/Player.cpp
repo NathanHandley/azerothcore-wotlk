@@ -3258,47 +3258,64 @@ bool Player::addSpell(uint32 spellId, uint8 addSpecMask, bool updateActive, bool
     return true;
 }
 
-bool Player::CheckSkillLearnedBySpell(uint32 spellId)
+// Whether a spell may stay with a character of this race and class byte, which holds these active classes: true when the spell is on no skill
+// line, when one of its skill lines has a SkillRaceClassInfo row for (race, classByte), or (stage 3b-1) when one of the active classes owns it.
+// The question CheckSkillLearnedBySpell asks of the character as it is, split out (stage 4, step 0h) so the class switch engine can ask it of
+// another class byte.  errorSkill (optional) gets the last skill line found invalid.  Logs nothing; with ValidateSkillLearnedBySpells off,
+// every spell may stay
+bool Player::IsSpellSkillValidFor(uint32 spellId, uint8 race, uint8 classByte, std::vector<MWClassId> const& activeClasses, uint32* errorSkill) const
 {
+    if (errorSkill)
+        *errorSkill = 0;
     if (!sWorld->getBoolConfig(CONFIG_VALIDATE_SKILL_LEARNED_BY_SPELLS))
         return true;
 
     SkillLineAbilityMapBounds skill_bounds = sSpellMgr->GetSkillLineAbilityMapBounds(spellId);
-    uint32 errorSkill = 0;
+    uint32 invalidSkill = 0;
     for (SkillLineAbilityMap::const_iterator sla = skill_bounds.first; sla != skill_bounds.second; ++sla)
     {
         SkillLineEntry const* pSkill = sSkillLineStore.LookupEntry(sla->second->SkillLine);
         if (!pSkill)
             continue;
 
-        if (GetSkillRaceClassInfo(pSkill->id, getRace(), getClass()))
+        if (GetSkillRaceClassInfo(pSkill->id, race, classByte))
             return true;
         else
-            errorSkill = pSkill->id;
+            invalidSkill = pSkill->id;
     }
 
-    if (errorSkill)
+    if (invalidSkill)
     {
         // MergedWorlds class system (stage 3b-1; DESIGN.md invariant I1, rule 5 of stage 3b): a spell one of the character's active classes owns is
         // the character's, even on a skill line the class byte's race/class pair does not have (an EverQuest Paladin's Lay on Hands rank on the
         // WoW Paladin line, under a Warrior Primary).  Deleting it here lost it at every login; until stage 3b-1 the class's autolearn gave it back
         // at the character's level, but a Secondary held below the level it was learned at would never get it back
-        if (m_mwClassSet.loaded)
-        {
-            std::vector<MWClassId> activeClasses;
-            for (MWActiveClass const& slot : m_mwClassSet.slots)
-                if (slot.IsSet())
-                    activeClasses.push_back(slot.cls);
-            if (!sMWClassMgr->GetOwnersAmong(activeClasses, spellId).empty())
-                return true;
-        }
+        if (!sMWClassMgr->GetOwnersAmong(activeClasses, spellId).empty())
+            return true;
 
-        LOG_ERROR("entities.player", "Player {} (GUID: {}), has spell ({}) that teach skill ({}) which is invalid for the race/class combination (Race: {}, Class: {}). Will be deleted.",
-            GetName(), GetGUID().GetCounter(), spellId, errorSkill, getRace(), getClass());
-
+        if (errorSkill)
+            *errorSkill = invalidSkill;
         return false;
     }
     return true;
+}
+
+bool Player::CheckSkillLearnedBySpell(uint32 spellId)
+{
+    // The active classes count only once the class set is loaded (a character being created has none)
+    std::vector<MWClassId> activeClasses;
+    if (m_mwClassSet.loaded)
+        for (MWActiveClass const& slot : m_mwClassSet.slots)
+            if (slot.IsSet())
+                activeClasses.push_back(slot.cls);
+
+    uint32 errorSkill = 0;
+    if (IsSpellSkillValidFor(spellId, getRace(), getClass(), activeClasses, &errorSkill))
+        return true;
+
+    LOG_ERROR("entities.player", "Player {} (GUID: {}), has spell ({}) that teach skill ({}) which is invalid for the race/class combination (Race: {}, Class: {}). Will be deleted.",
+        GetName(), GetGUID().GetCounter(), spellId, errorSkill, getRace(), getClass());
+    return false;
 }
 
 bool Player::_addSpell(uint32 spellId, uint8 addSpecMask, bool temporary, bool learnFromSkill /*= false*/,
@@ -13935,6 +13952,9 @@ void Player::ConvertRune(uint8 index, RuneType newType)
 
 void Player::ResyncRunes(uint8 count)
 {
+    if (!HasRunes())                                        // MergedWorlds stage 4, step 0f: only a Death Knight has runes
+        return;
+
     WorldPacket data(SMSG_RESYNC_RUNES, 4 + count * 2);
     data << uint32(count);
     for (uint32 i = 0; i < count; ++i)

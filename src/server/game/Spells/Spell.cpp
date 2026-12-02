@@ -5029,7 +5029,8 @@ void Spell::SendSpellGo()
         castFlags |= CAST_FLAG_RUNE_LIST;                    // rune cooldowns list
     }
 
-    if (m_spellInfo->HasEffect(SPELL_EFFECT_ACTIVATE_RUNE))
+    // MergedWorlds stage 4, step 0f: the rune list below reads the caster's runes, which only a Death Knight has
+    if (m_spellInfo->HasEffect(SPELL_EFFECT_ACTIVATE_RUNE) && unitCaster && unitCaster->IsPlayer() && unitCaster->ToPlayer()->HasRunes())
         castFlags |= CAST_FLAG_RUNE_LIST;                    // rune cooldowns list
 
     if (m_targets.HasTraj())

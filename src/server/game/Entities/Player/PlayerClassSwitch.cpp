@@ -45,7 +45,8 @@
 //   3. reads, before anything changes: each entering class's record state (new or not), the old and new combinations' parked worn items, and
 //      for a Secondary entering with no import mark and no row in a new table (or no Secondary, unmarked) its world's pre-rewrite profile
 //      (MWClassWorldHandler::PrepareClassImport) with each of its worn items checked (stage 3a-3, the legacy import)
-//   4. the leaving classes end what they were doing (OnClassDeactivated), and PrepareForProfileSwap (casts, pet, totems, windows)
+//   4. the leaving classes end what they were doing (OnClassDeactivated; on a Primary change, from stage 4, every handler's
+//      OnPrimaryClassChanging too), and PrepareForProfileSwap (casts, pet, totems, windows)
 //   5. transaction 1: the character saved as a logout saves it (waited for)
 //   6. transaction 2 (waited for): the import marks, the record (mw_character, the new class's mw_character_class row), each leaving class's
 //      owned spells and skills parked, an imported profile written as the entering class's parked rows and the new combination's (with the
@@ -165,17 +166,32 @@ namespace
         }
     }
 
-    // Every world with a class in either set gets its handler's OnClassSwitchEnded once
-    void NotifyClassSwitchEnded(Player* player, std::vector<SwitchClass> const& oldSet, std::vector<SwitchClass> const& newSet, uint8 outcome)
+    // Every world with a class in either set gets its handler's OnClassSwitchEnded once.  A switch that changes (or was to change) the Primary
+    // tells every registered handler (stage 4, step 0b): a world module derives state from the Primary whatever classes of its world are held
+    void NotifyClassSwitchEnded(Player* player, std::vector<SwitchClass> const& oldSet, std::vector<SwitchClass> const& newSet, uint8 outcome, bool primaryChanges)
     {
         std::set<uint8> worlds;
-        for (SwitchClass const& cls : oldSet)
-            worlds.insert(cls.cls.world);
-        for (SwitchClass const& cls : newSet)
-            worlds.insert(cls.cls.world);
+        if (primaryChanges)
+        {
+            for (uint32 world = 0; world < 256; ++world)
+                if (sMWClassMgr->GetWorldHandler(uint8(world)))
+                    worlds.insert(uint8(world));
+        }
+        else
+        {
+            for (SwitchClass const& cls : oldSet)
+                worlds.insert(cls.cls.world);
+            for (SwitchClass const& cls : newSet)
+                worlds.insert(cls.cls.world);
+        }
         for (uint8 world : worlds)
             if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(world))
                 handler->OnClassSwitchEnded(player, outcome);
+    }
+
+    bool RequestChangesPrimary(MWClassSwitchRequest const& request, MWActiveClass const& primary)
+    {
+        return request.primary != primary.cls || request.primaryKey != primary.key;
     }
 
     // The combination of a set: its Primary and Secondary (255, 0 for none)
@@ -367,12 +383,14 @@ bool Player::CanSwitchClassesNow(std::string& reason) const
 }
 
 // The character's state, then the world handlers: each class leaving or entering a slot is put to the handler of its world (and of the other
-// side's, when that is another world)
+// side's, when that is another world), with the slot and the whole request.  When the request changes the Primary, the Secondary it keeps is
+// put to its world's handler too (from == to): it may not go with the new Primary (stage 4, step 0a, D16)
 bool Player::_CanSwitchClassSet(MWClassSwitchRequest const& request, std::string& reason)
 {
     if (!CanSwitchClassesNow(reason))
         return false;
 
+    bool const primaryChanges = RequestChangesPrimary(request, GetPrimaryClass());
     std::vector<SwitchClass> oldSet = GetSwitchSet(GetPrimaryClass().cls, GetPrimaryClass().key, GetSecondaryClass().cls, GetSecondaryClass().key);
     std::vector<SwitchClass> newSet = GetSwitchSet(request.primary, request.primaryKey, request.secondary, request.secondaryKey);
     for (uint8 slot = 0; slot < MAX_MW_CLASS_SLOTS; ++slot)
@@ -385,7 +403,7 @@ bool Player::_CanSwitchClassSet(MWClassSwitchRequest const& request, std::string
         for (SwitchClass const& cls : newSet)
             if (cls.slot == slot)
                 to = cls;
-        if (IsSameClass(from, to))
+        if (IsSameClass(from, to) && !(primaryChanges && slot == MW_CLASS_SLOT_SECONDARY && from.cls.IsSet()))
             continue;
 
         std::set<uint8> worlds;
@@ -396,7 +414,7 @@ bool Player::_CanSwitchClassSet(MWClassSwitchRequest const& request, std::string
         for (uint8 world : worlds)
         {
             MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(world);
-            if (handler && !handler->CanSwitch(this, from.cls, to.cls, reason))
+            if (handler && !handler->CanSwitch(this, slot, from.cls, to.cls, request, reason))
             {
                 if (reason.empty())
                     reason = "You cannot change to that class right now.";
@@ -584,7 +602,7 @@ void Player::CancelClassSwitch(bool interruptCast, std::string const& message)
     {
         std::vector<SwitchClass> oldSet = GetSwitchSet(GetPrimaryClass().cls, GetPrimaryClass().key, GetSecondaryClass().cls, GetSecondaryClass().key);
         std::vector<SwitchClass> requestSet = GetSwitchSet(cancelled.request.primary, cancelled.request.primaryKey, cancelled.request.secondary, cancelled.request.secondaryKey);
-        NotifyClassSwitchEnded(this, oldSet, requestSet, MW_CLASS_SWITCH_CALLED_OFF);
+        NotifyClassSwitchEnded(this, oldSet, requestSet, MW_CLASS_SWITCH_CALLED_OFF, RequestChangesPrimary(cancelled.request, GetPrimaryClass()));
     }
 }
 
@@ -623,15 +641,18 @@ void Player::_PerformClassSwitch()
     std::vector<SwitchClass> newSet = GetSwitchSet(request.primary, request.primaryKey, request.secondary, request.secondaryKey);
     std::string fromName = GetSwitchClassText(oldSecondary.cls);
     std::string toName = GetSwitchClassText(request.secondary);
+    // Stage 4: everything a Primary change adds hangs on this, so a Secondary change runs exactly what it ran before.  Chunk 4.1 builds the
+    // groundwork only: the refusal just below still stops every Primary change
+    bool const primaryChanges = RequestChangesPrimary(request, oldPrimary);
 
     // Things can have changed in the moment since the cast finished
     std::string reason;
-    if (request.primary != oldPrimary.cls || request.primaryKey != oldPrimary.key)
+    if (primaryChanges)
         reason = "Your Primary class cannot be changed.";
     if (!reason.empty() || !_CanSwitchClassSet(request, reason))
     {
         SendSwitchMessage(this, reason);
-        NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF);
+        NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF, primaryChanges);
         return;
     }
 
@@ -703,7 +724,7 @@ void Player::_PerformClassSwitch()
             LOG_ERROR("entities.player", "Player::_PerformClassSwitch: could not read the record state of class ({}, {}) for player {} ({}); the switch to {} was not made",
                 uint32(cls.cls.world), cls.key, GetName(), lowGuid, toName);
             SendSwitchMessage(this, "Your classes could not be changed right now.");
-            NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF);
+            NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF, primaryChanges);
             return;
         }
         cls.firstTime = state.IsNew();
@@ -724,7 +745,7 @@ void Player::_PerformClassSwitch()
             LOG_ERROR("entities.player", "Player::_PerformClassSwitch: player {} ({}) has a parked row of its active combination {} for item {} (entry {}, slot {}, owner {}) that is not in this character's slots; "
                 "the switch to {} was refused so the item stays where it is", GetName(), lowGuid, oldCombo.ToString(), item.item, item.itemEntry, uint32(item.slot), item.ownerGuid, toName);
             SendSwitchMessage(this, "Your classes cannot be changed: some of your stored gear needs a game master's attention (it is safe and has been logged).");
-            NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF);
+            NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF, primaryChanges);
             return;
         }
 
@@ -746,7 +767,7 @@ void Player::_PerformClassSwitch()
                     !item.exists ? std::string("does not exist") : item.isLive ? Acore::StringFormat("is in the slots of character {}", item.liveGuid) :
                     Acore::StringFormat("belongs to character {}", item.ownerGuid), toName);
                 SendSwitchMessage(this, "Your classes cannot be changed: some of your stored gear needs a game master's attention (it is safe and has been logged).");
-                NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF);
+                NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF, primaryChanges);
                 return;
             }
             levelExemptItemGuids.insert(item.item);
@@ -800,7 +821,7 @@ void Player::_PerformClassSwitch()
                 LOG_ERROR("entities.player", "Player::_PerformClassSwitch: could not read whether Secondary {} of player {} ({}) has a pre-rewrite profile to bring over; the switch was not made",
                     toName, GetName(), lowGuid);
                 SendSwitchMessage(this, "Your classes could not be changed right now.");
-                NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF);
+                NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF, primaryChanges);
                 return;
             }
             if (importing && !refusal.empty())
@@ -808,7 +829,7 @@ void Player::_PerformClassSwitch()
                 LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}) was refused the switch to {}: its pre-rewrite profile ({}) cannot be brought over: {}",
                     GetName(), lowGuid, toName, import.source, refusal);
                 SendSwitchMessage(this, refusal);
-                NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF);
+                NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF, primaryChanges);
                 return;
             }
             // A class brought over is not new: no native mark, no start items
@@ -905,7 +926,7 @@ void Player::_PerformClassSwitch()
                 LOG_ERROR("entities.player", "Player::_PerformClassSwitch: could not check item {} of the pre-rewrite profile ({}) of player {} ({}); the switch to {} was not made",
                     row.item, import.source, GetName(), lowGuid, toName);
                 SendSwitchMessage(this, "Your classes could not be changed right now.");
-                NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF);
+                NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF, primaryChanges);
                 return;
             }
             if (reason.empty())
@@ -935,6 +956,11 @@ void Player::_PerformClassSwitch()
     for (SwitchClass const& cls : leaving)
         if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(cls.cls.world))
             handler->OnClassDeactivated(this, cls.slot, cls.cls);
+    // A Primary change is heard by every registered handler, whatever worlds the two sets hold (stage 4, step 0b)
+    if (primaryChanges)
+        for (uint32 world = 0; world < 256; ++world)
+            if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(uint8(world)))
+                handler->OnPrimaryClassChanging(this, oldPrimary.cls, request.primary);
     PrepareForProfileSwap();
 
     // 5. and 6. The character as it stands is saved first, in a transaction of its own, as the logout save always was: a switch that then
@@ -977,7 +1003,7 @@ void Player::_PerformClassSwitch()
                 stmt->SetData(1, request.secondary.world);
                 stmt->SetData(2, request.secondaryKey);
                 stmt->SetData(3, request.secondary.id);
-                stmt->SetData(4, GetNewClassStartLevel());
+                stmt->SetData(4, GetNewClassStartLevel(request.secondary));
                 stmt->SetData(5, uint32(GameTime::GetGameTime().count()));
                 trans->Append(stmt);
             }
@@ -1216,7 +1242,7 @@ void Player::_PerformClassSwitch()
     {
         // The switch did not reach the database, so the character carries on as it was, with what was ended for the change started again
         LOG_ERROR("entities.player", "Player::_PerformClassSwitch: could not commit the switch of player {} ({}) from Secondary {} to {}", GetName(), lowGuid, fromName, toName);
-        NotifyClassSwitchEnded(this, oldSet, oldSet, MW_CLASS_SWITCH_NOT_COMMITTED);
+        NotifyClassSwitchEnded(this, oldSet, oldSet, MW_CLASS_SWITCH_NOT_COMMITTED, primaryChanges);
         LoadPet();
         SendSwitchMessage(this, "Your classes could not be changed right now.");
         return;
@@ -1271,7 +1297,7 @@ void Player::_PerformClassSwitch()
             row.world = request.secondary.world;
             row.key = request.secondaryKey;
             row.classId = request.secondary.id;
-            row.level = GetNewClassStartLevel();
+            row.level = GetNewClassStartLevel(request.secondary);
             row.xp = 0;
             row.flags = firstTime ? uint32(MW_CHARACTER_CLASS_FLAG_NATIVE) : 0u;
             m_mwClassSet.records.push_back(row);
@@ -1353,7 +1379,7 @@ void Player::_PerformClassSwitch()
     for (SwitchClass const& cls : entering)
         if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(cls.cls.world))
             handler->OnClassActivated(this, cls.slot, cls.cls, cls.firstTime);
-    NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_SWITCHED);
+    NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_SWITCHED, primaryChanges);
     FinishProfileSwap();
 
     SendClassSet();

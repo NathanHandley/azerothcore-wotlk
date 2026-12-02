@@ -23,6 +23,7 @@
 #include "SharedDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "StringFormat.h"
 #include "Timer.h"
 
 // MergedWorlds class system: class ownership (DESIGN.md 4.2 invariant I2 and appendix B.2).  Which class a spell or a skill line belongs to is
@@ -68,6 +69,8 @@ namespace
     // - the weapon and armor proficiency lines (SKILL_CATEGORY_WEAPON, SKILL_CATEGORY_ARMOR) by the same rule (DESIGN.md B.0 ruling 1, stage
     //   3a-2): a line every class may have, such as Cloth, Defense or Unarmed, is owned by no WoW class and so stays with the character;
     // - the spells on those lines (SkillLineAbility), limited to the row's class mask where the row has one;
+    // - the racial abilities whose SkillLineAbility row on a racial line names it with a mask that is not "every class" (the per-class versions
+    //   of Blood Fury, Arcane Torrent, Gift of the Naaru and the like; stage 4, D33).  The racial lines themselves are owned by no class;
     // - the talent spells of its talent tabs (every rank, TalentTab.ClassMask; pet talent tabs have none) and the spells they teach
     //   (SPELL_EFFECT_LEARN_SPELL)
     class MWAzerothClassHandler : public MWClassWorldHandler
@@ -95,13 +98,14 @@ namespace
         // (a WoW Primary switch) adds the class byte, runes and power type, in the engine itself
         void OnClassActivated(Player* /*player*/, uint8 /*slot*/, MWClassId /*cls*/, bool /*firstTime*/) override { }
         void OnClassDeactivated(Player* /*player*/, uint8 /*slot*/, MWClassId /*cls*/) override { }
-        bool CanSwitch(Player* /*player*/, MWClassId /*from*/, MWClassId /*to*/, std::string& /*reason*/) const override { return true; }
+        bool CanSwitch(Player* /*player*/, uint8 /*slot*/, MWClassId /*from*/, MWClassId /*to*/, MWClassSwitchRequest const& /*request*/, std::string& /*reason*/) const override { return true; }
 
         // Once, from MWClassMgr::BuildClassOwnership (world thread, startup)
         void Build()
         {
             _skillClassMask.clear();
             _spellClassMask.clear();
+            _racialClassSpellRowCount = 0;
 
             for (uint32 i = 0; i < sSkillRaceClassInfoStore.GetNumRows(); ++i)
             {
@@ -122,6 +126,18 @@ namespace
                 SkillLineAbilityEntry const* ability = sSkillLineAbilityStore.LookupEntry(i);
                 if (!ability)
                     continue;
+                // A racial ability that differs by class (Blood Fury, Arcane Torrent, Gift of the Naaru: stage 4, D33) belongs to the classes its
+                // row names, so a Primary change parks one class's version and the load teaches the other's.  The racial line itself stays
+                // character-wide and owned by no class (MWClassMgr::BuildClassOwnership leaves such a row's spell without the RACIAL reason)
+                if (IsRacialSkillLine(ability->SkillLine))
+                {
+                    if (uint32 racialClassMask = GetRestrictiveWowClassMask(ability->ClassMask))
+                    {
+                        _spellClassMask[ability->Spell] |= racialClassMask;
+                        ++_racialClassSpellRowCount;
+                    }
+                    continue;
+                }
                 auto lineItr = _skillClassMask.find(ability->SkillLine);
                 if (lineItr == _skillClassMask.end())
                     continue;
@@ -162,6 +178,7 @@ namespace
         size_t GetSkillCount() const { return _skillClassMask.size(); }
         size_t GetSpellCount() const { return _spellClassMask.size(); }
         uint32 GetTalentSpellCount() const { return _talentSpellCount; }
+        uint32 GetRacialClassSpellRowCount() const { return _racialClassSpellRowCount; }
         uint32 GetMultiClassSpellCount() const
         {
             uint32 count = 0;
@@ -175,6 +192,7 @@ namespace
         std::unordered_map<uint32, uint32> _skillClassMask;     // Skill line -> WoW class mask (bit class - 1)
         std::unordered_map<uint32, uint32> _spellClassMask;     // Spell -> WoW class mask
         uint32 _talentSpellCount = 0;
+        uint32 _racialClassSpellRowCount = 0;   // SkillLineAbility rows on a racial line with a class mask (D33)
     };
 
     MWAzerothClassHandler AzerothClassHandler;
@@ -260,7 +278,12 @@ void MWClassMgr::BuildClassOwnership()
         SkillLineAbilityEntry const* ability = sSkillLineAbilityStore.LookupEntry(i);
         if (!ability)
             continue;
-        if (uint32 reasons = GetCharacterWideSkillReasons(ability->SkillLine) & ~skillOnlyReasons)
+        uint32 reasons = GetCharacterWideSkillReasons(ability->SkillLine) & ~skillOnlyReasons;
+        // A racial ability that differs by class is its classes' (the Azeroth handler owns it by the row's class mask; stage 4, D33): this row
+        // gives it no RACIAL reason.  A spell another row gives a reason stays character-wide (character-wide wins)
+        if ((reasons & MW_CHARACTER_WIDE_RACIAL) != 0 && IsRacialSkillLine(ability->SkillLine) && GetRestrictiveWowClassMask(ability->ClassMask) != 0)
+            reasons &= ~uint32(MW_CHARACTER_WIDE_RACIAL);
+        if (reasons != 0)
             _characterWideSpellReasons[ability->Spell] |= reasons;
     }
     for (uint32 spellId : _registeredCharacterWideSpells)
@@ -297,10 +320,26 @@ void MWClassMgr::BuildClassOwnership()
     _ownershipBuilt = true;
 
     LOG_INFO("server.loading", ">> Built MergedWorlds class ownership in {} ms: {} character-wide spells, {} character-wide skill lines ({} registered by modules, "
-        "{} registered spells); Azeroth: {} class skill lines, {} class spells ({} talent ranks, {} spells owned by more than one WoW class)",
+        "{} registered spells); Azeroth: {} class skill lines, {} class spells ({} talent ranks, {} spells owned by more than one WoW class, {} racial ability rows owned by class)",
         GetMSTimeDiffToNow(oldMSTime), _characterWideSpellReasons.size(), _characterWideSkillReasons.size(), _registeredCharacterWideSkills.size(),
         _registeredCharacterWideSpells.size(), AzerothClassHandler.GetSkillCount(), AzerothClassHandler.GetSpellCount(),
-        AzerothClassHandler.GetTalentSpellCount(), AzerothClassHandler.GetMultiClassSpellCount());
+        AzerothClassHandler.GetTalentSpellCount(), AzerothClassHandler.GetMultiClassSpellCount(), AzerothClassHandler.GetRacialClassSpellRowCount());
+    // The class-restricted racial abilities (D33), each with the classes that own it and whether another row keeps it character-wide
+    {
+        std::string racialText;
+        uint32 racialSpellCount = 0;
+        std::set<uint32> seenRacialSpells;
+        for (uint32 i = 0; i < sSkillLineAbilityStore.GetNumRows(); ++i)
+        {
+            SkillLineAbilityEntry const* ability = sSkillLineAbilityStore.LookupEntry(i);
+            if (!ability || !IsRacialSkillLine(ability->SkillLine) || GetRestrictiveWowClassMask(ability->ClassMask) == 0 || !seenRacialSpells.insert(ability->Spell).second)
+                continue;
+            ++racialSpellCount;
+            racialText += Acore::StringFormat(" {} (line {}, classes 0x{:X}{})", ability->Spell, ability->SkillLine, GetRestrictiveWowClassMask(ability->ClassMask),
+                IsCharacterWideSpell(ability->Spell) ? ", still character-wide by another reason" : "");
+        }
+        LOG_INFO("server.loading", ">> Class-restricted racial abilities owned by their classes: {} spells:{}", racialSpellCount, racialText);
+    }
     for (uint32 world = 0; world < 256; ++world)
         if (_worldHandlers[world] != nullptr)
             LOG_INFO("server.loading", ">> Class world handler for world {} {}: {}", world, MWWorlds::GetWorldName(uint8(world)), _worldHandlers[world]->GetName());

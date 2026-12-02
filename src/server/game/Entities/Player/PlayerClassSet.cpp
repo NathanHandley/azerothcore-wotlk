@@ -502,9 +502,10 @@ uint8 Player::GetClassMaxLevel(MWClassId cls)
     return uint8(std::min<uint32>(maxLevel, STRONG_MAX_LEVEL));
 }
 
-uint8 Player::GetNewClassStartLevel() const
+uint8 Player::GetNewClassStartLevel(MWClassId cls)
 {
-    uint32 startLevel = getClass() == CLASS_DEATH_KNIGHT ? sWorld->getIntConfig(CONFIG_START_HEROIC_PLAYER_LEVEL) : sWorld->getIntConfig(CONFIG_START_PLAYER_LEVEL);
+    bool const deathKnight = cls.world == MW_WORLD_AZEROTH && cls.id == CLASS_DEATH_KNIGHT;
+    uint32 startLevel = deathKnight ? sWorld->getIntConfig(CONFIG_START_HEROIC_PLAYER_LEVEL) : sWorld->getIntConfig(CONFIG_START_PLAYER_LEVEL);
     return uint8(std::clamp<uint32>(startLevel, 1, STRONG_MAX_LEVEL));
 }
 
@@ -534,7 +535,7 @@ MWClassRecordRow& Player::_GetOrAddClassRecord(MWActiveClass const& slot)
     }
     else
     {
-        row.level = GetNewClassStartLevel();
+        row.level = GetNewClassStartLevel(slot.cls);
         row.xp = 0;
     }
     m_mwClassSet.records.push_back(row);
@@ -708,7 +709,9 @@ void Player::UpdateClassSetLevels()
         return;
 
     _RecomputeClassLevels();
-    if (!IsInWorld())
+    // A profile reload (the class switch engine's, ReloadProfileFromDB) sets the level partway through: the switch sends the set itself when it
+    // is done (stage 4, step 0j)
+    if (!IsInWorld() || IsProfileSwapReloading())
         return;
     for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
     {
@@ -819,7 +822,7 @@ void Player::_PersistClassSetNow()
             stmt->SetData(1, slot->cls.world);
             stmt->SetData(2, slot->key);
             stmt->SetData(3, slot->cls.id);
-            stmt->SetData(4, GetNewClassStartLevel());
+            stmt->SetData(4, GetNewClassStartLevel(slot->cls));
             stmt->SetData(5, createdAt);
             trans->Append(stmt);
         }

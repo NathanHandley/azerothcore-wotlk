@@ -1033,6 +1033,12 @@ ArenaTeamMember* ArenaTeam::GetMember(ObjectGuid guid)
     return nullptr;
 }
 
+void ArenaTeam::UpdateMemberClass(ObjectGuid guid, uint8 playerClass)
+{
+    if (ArenaTeamMember* member = GetMember(guid))
+        member->Class = playerClass;
+}
+
 uint8 ArenaTeam::GetReqPlayersForType(uint32 type)
 {
     auto const& itr = ArenaReqPlayersForType.find(type);

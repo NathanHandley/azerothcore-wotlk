@@ -1000,7 +1000,9 @@ void Player::UpdateEnergyRegen()
 
 void Player::UpdateRuneRegen(RuneType rune)
 {
-    if (rune >= NUM_RUNE_TYPES)
+    // A rune regeneration aura (SPELL_AURA_MOD_POWER_REGEN, misc value POWER_RUNE) can land on any player; only a Death Knight has runes
+    // (MergedWorlds stage 4, step 0f)
+    if (rune >= NUM_RUNE_TYPES || !HasRunes())
         return;
 
     uint32 cooldown = 0;

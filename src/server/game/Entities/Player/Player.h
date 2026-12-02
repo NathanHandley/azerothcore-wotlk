@@ -1880,8 +1880,9 @@ public:
     // The highest level a class's own level can reach: its world's mw_world.max_level (and its mw_class.max_level), never above the configured
     // max player level
     [[nodiscard]] static uint8 GetClassMaxLevel(MWClassId cls);
-    // The level a class the character has never had starts at: the configured start level (the heroic one for a Death Knight character)
-    [[nodiscard]] uint8 GetNewClassStartLevel() const;
+    // The level a class the character has never had starts at: the configured start level, the heroic one when cls is the Death Knight (stage 4,
+    // step 0c: by the class being taken on, never by the class byte)
+    [[nodiscard]] static uint8 GetNewClassStartLevel(MWClassId cls);
     // Experience for the Secondary's own record (stage 3b-1: the only way a Secondary levels, until TODO T4).  Raises the record's xp and level
     // on the stock curve (ObjectMgr::GetXPForLevel), stopping at GetClassMaxLevel; the normal save writes it.  Never touches the character's
     // level, PLAYER_XP, stats or talents.  Sends the class set, and on a level change tells the class's world handler (OnClassLevelChanged).
@@ -2059,6 +2060,8 @@ public:
     void learnQuestRewardedSpells(Quest const* quest);
     void learnSpellHighRank(uint32 spellid);
     bool CheckSkillLearnedBySpell(uint32 spellId);
+    // CheckSkillLearnedBySpell's question for any race, class byte and active classes, logging nothing (stage 4, step 0h; Player.cpp)
+    [[nodiscard]] bool IsSpellSkillValidFor(uint32 spellId, uint8 race, uint8 classByte, std::vector<MWClassId> const& activeClasses, uint32* errorSkill = nullptr) const;
     void SetReputation(uint32 factionentry, float value);
     [[nodiscard]] uint32 GetReputation(uint32 factionentry) const;
     std::string const& GetGuildName();
@@ -2892,6 +2895,9 @@ public:
     bool isAllowedToLoot(Creature const* creature);
 
     [[nodiscard]] DeclinedName const* GetDeclinedNames() const { return m_declinedname; }
+    // The runes block exists only for a Death Knight (InitRunes); every rune accessor below needs it.  Stage 4 keeps "m_runes is not null
+    // exactly when the class byte is the Death Knight"; a path that is not fenced by the Death Knight test asks this first (step 0f)
+    [[nodiscard]] bool HasRunes() const { return m_runes != nullptr; }
     [[nodiscard]] uint8 GetRunesState() const { return m_runes->runeState; }
     [[nodiscard]] RuneType GetBaseRune(uint8 index) const { return RuneType(m_runes->runes[index].BaseRune); }
     [[nodiscard]] RuneType GetCurrentRune(uint8 index) const { return RuneType(m_runes->runes[index].CurrentRune); }

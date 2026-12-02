@@ -2236,9 +2236,9 @@ public:
                 MWWorlds::GetWorldName(slot.cls.world), uint32(slot.cls.id), slot.info ? slot.info->Name : std::string("(not in mw_class)"), slot.key,
                 uint32(player->GetClassRealLevel(i)), uint32(player->GetClassEffectiveLevel(i)), player->GetClassRealXP(i), uint32(Player::GetClassMaxLevel(slot.cls)));
         }
-        handler->PSendSysMessage("  Primary's talent hold level {}{}; a new class starts at level {}", uint32(player->GetClassTalentHoldLevel()),
+        handler->PSendSysMessage("  Primary's talent hold level {}{}; a new class starts at level {} (a Death Knight at {})", uint32(player->GetClassTalentHoldLevel()),
             (classSet.flags & MW_CHARACTER_FLAG_TALENT_HOLD_CARRIED) != 0 ? " (pre-rewrite hold carried over)" : " (pre-rewrite hold not carried over yet)",
-            uint32(player->GetNewClassStartLevel()));
+            uint32(Player::GetNewClassStartLevel(MWClassId(MW_WORLD_AZEROTH, CLASS_WARRIOR))), uint32(Player::GetNewClassStartLevel(MWClassId(MW_WORLD_AZEROTH, CLASS_DEATH_KNIGHT))));
         handler->PSendSysMessage("  masks: WoW classes 0x{:X}, powers 0x{:X}, worlds 0x{:X}; mw_character_class rows: {}", classSet.activeWowClassMask,
             classSet.activePowerMask, classSet.activeWorldMask, uint32(classSet.records.size()));
         // Power step P4: the powers in play (a game identity form's mask replaces the classes'), the displayed power and the base mana

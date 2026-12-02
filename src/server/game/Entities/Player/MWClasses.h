@@ -357,16 +357,23 @@ public:
     // The class switch engine's (Player::BeginClassSwitch / _PerformClassSwitch, PlayerClassSwitch.cpp).  slot is a MWClassSlot.
     //
     // CanSwitch: asked of the handler of every world a class leaving or entering a slot belongs to (from or to may be unset: no class), when
-    // the switch is asked for (world thread, a command) and again just before it is carried out (the player's map thread).  May read the
+    // the switch is asked for (world thread, a command) and again just before it is carried out (the player's map thread).  slot is the slot
+    // whose class changes and request the whole switch (the Primary and Secondary to have afterwards).  When the request changes the Primary
+    // (stage 4), the handler of the Secondary's world is also asked about the Secondary it keeps (slot MW_CLASS_SLOT_SECONDARY, from == to),
+    // so it can refuse a Secondary that may not go with the new Primary.  The Bonus is derived from the other two, never picked.  May read the
     // database synchronously.  A refusal's reason is shown to the player as it is.
     //
     // OnClassDeactivated: for each class leaving the set, on the map thread, before the character is saved for the switch (end what the class
-    // was doing).  OnClassActivated: for each class entering the set, after the character took its new rows on and before the client is told
-    // (firstTime: the class was never played under the class system and has no pre-rewrite data).  OnClassSwitchEnded: once for each world
-    // with a class in the set before or after, at the end, with how it ended (MWClassSwitchOutcome)
+    // was doing).  OnPrimaryClassChanging (stage 4): when the switch changes the Primary, for EVERY registered handler (whatever worlds the two
+    // sets hold), right after the OnClassDeactivated calls, on the map thread: a world module that derives state from the Primary (the class
+    // byte) ends it here.  OnClassActivated: for each class entering the set, after the character took its new rows on and before the client
+    // is told (firstTime: the class was never played under the class system and has no pre-rewrite data).  OnClassSwitchEnded: once for each
+    // world with a class in the set before or after, at the end, with how it ended (MWClassSwitchOutcome); for every registered handler when the
+    // switch changed (or was to change) the Primary
     virtual void OnClassActivated(Player* player, uint8 slot, MWClassId cls, bool firstTime) = 0;
     virtual void OnClassDeactivated(Player* player, uint8 slot, MWClassId cls) = 0;
-    virtual bool CanSwitch(Player* player, MWClassId from, MWClassId to, std::string& reason) const = 0;
+    virtual bool CanSwitch(Player* player, uint8 slot, MWClassId from, MWClassId to, MWClassSwitchRequest const& request, std::string& reason) const = 0;
+    virtual void OnPrimaryClassChanging(Player* /*player*/, MWClassId /*from*/, MWClassId /*to*/) { }
     virtual void OnClassSwitchEnded(Player* /*player*/, uint8 /*outcome*/) { }
 
     // A class of this world in a slot changed its own level outside the character's level-up (stage 3b-1: Player::GiveClassXP raising a
