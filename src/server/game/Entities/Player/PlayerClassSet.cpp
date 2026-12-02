@@ -19,12 +19,16 @@
 #include "DatabaseEnv.h"
 #include "DBCStores.h"
 #include "GameTime.h"
+#include "Item.h"
 #include "Log.h"
 #include "MWClasses.h"
 #include "MWWorlds.h"
 #include "Player.h"
 #include "QueryResult.h"
+#include "RBAC.h"
 #include "ScriptMgr.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "StringFormat.h"
 #include "ObjectMgr.h"
 #include "World.h"
@@ -32,6 +36,7 @@
 #include "WorldSession.h"
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 
 // MergedWorlds class system: the class set a Player holds (MWClasses.h; MWDevNotes\DESIGN.md section 4, appendix A).  Stage 2a: the Primary is
 // the WoW class of the class byte, the Bonus comes from the registered bonus rules, and every slot plays at the character's level.  Stage 3a-2:
@@ -218,6 +223,146 @@ uint32 Player::GetWowClassMaskForSkillLine(uint32 skillId) const
 bool Player::HasRunes() const
 {
     return (GetWowClassRuleMask() & (1u << (CLASS_DEATH_KNIGHT - 1))) != 0;
+}
+
+// Stage 5 (chunk 5.3, D53; Player.h, research 10 section 5.3): talents by class.  The Primary's class is the class byte's (as GetWowClassRuleMask
+// takes it: equal to the slot except inside a Primary change before its reload, and the talents are only loaded after the reload set the byte),
+// and only while the Primary slot holds a WoW class (a stand-in byte, stage 5b, has no talents, D79); the Secondary's is its slot's.  The two are
+// never the same class (D61).  Startup stores and the player's own set: the player's thread
+uint8 Player::GetTalentClassSlot(uint32 talentTabId) const
+{
+    TalentTabEntry const* talentTab = sTalentTabStore.LookupEntry(talentTabId);
+    if (!talentTab)
+        return MAX_MW_CLASS_SLOTS;
+    uint32 const tabClassMask = talentTab->ClassMask & CLASSMASK_ALL_PLAYABLE;
+    if ((tabClassMask & getClassMask()) != 0 && IsPrimaryWowClass(getClass()))
+        return MW_CLASS_SLOT_PRIMARY;
+    if (HasWowSecondaryForTalents())
+    {
+        uint16 const secondaryClass = m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY].cls.id;
+        if ((tabClassMask & (1u << (secondaryClass - 1))) != 0)
+            return MW_CLASS_SLOT_SECONDARY;
+    }
+    return MAX_MW_CLASS_SLOTS;
+}
+
+uint8 Player::GetTalentSpellClassSlot(uint32 talentSpellId) const
+{
+    TalentSpellPos const* talentPos = GetTalentSpellPos(talentSpellId);
+    if (!talentPos)
+        return MAX_MW_CLASS_SLOTS;
+    TalentEntry const* talentInfo = sTalentStore.LookupEntry(talentPos->talent_id);
+    return talentInfo ? GetTalentClassSlot(talentInfo->TalentTab) : uint8(MAX_MW_CLASS_SLOTS);
+}
+
+bool Player::HasWowSecondaryForTalents() const
+{
+    if (!m_mwClassSet.loaded)
+        return false;
+    MWActiveClass const& secondary = m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY];
+    return secondary.IsSet() && secondary.cls.world == MW_WORLD_AZEROTH && secondary.cls.id > 0 && secondary.cls.id <= 32;
+}
+
+uint32 Player::GetUsedTalentPoints(uint8 slot) const
+{
+    if (slot == MW_CLASS_SLOT_PRIMARY)
+        return m_usedTalentCount;
+    return slot == MW_CLASS_SLOT_SECONDARY && HasWowSecondaryForTalents() ? m_mwSecondaryUsedTalentCount : 0;
+}
+
+uint32 Player::GetClassFreeTalentPoints(uint8 slot) const
+{
+    if (slot == MW_CLASS_SLOT_PRIMARY)
+        return GetFreeTalentPoints();
+    if (slot != MW_CLASS_SLOT_SECONDARY || !HasWowSecondaryForTalents())
+        return 0;
+    uint32 const allowance = CalculateTalentsPoints(MW_CLASS_SLOT_SECONDARY);
+    return allowance > m_mwSecondaryUsedTalentCount ? allowance - m_mwSecondaryUsedTalentCount : 0;
+}
+
+// Stage 5 (chunk 5.3, research 10 section 5.3 item 4): the Secondary's half of InitTalentForLevel.  Over its allowance, the Secondary's talents of
+// the active spec alone are reset (no price), unless the account may keep more talents than allowed (the RBAC permission the stock check
+// honours; its free points then read 0).  A Secondary whose real level is not known (0) is never reset.  Runs wherever InitTalentForLevel does
+// (login, the switch's reload, a level change, a spec change, a quest's talent reward) and when the Secondary's own level changes (GiveClassXP)
+void Player::_InitSecondaryTalentsForLevel()
+{
+    if (!HasWowSecondaryForTalents())
+    {
+        m_mwSecondaryUsedTalentCount = 0;
+        return;
+    }
+    if (GetClassRealLevel(MW_CLASS_SLOT_SECONDARY) != 0 && m_mwSecondaryUsedTalentCount > CalculateTalentsPoints(MW_CLASS_SLOT_SECONDARY)
+        && !GetSession()->HasPermission(rbac::RBAC_PERM_SKIP_CHECK_MORE_TALENTS_THAN_ALLOWED))
+    {
+        LOG_INFO("server.mwclass", "Player::_InitSecondaryTalentsForLevel: player {} ({}) Secondary {} (real level {}) has {} talent points spent of {} allowed; its talents of spec {} are reset",
+            GetName(), GetGUID().GetCounter(), sMWClassMgr->GetClassName(GetSecondaryClass().cls), uint32(GetClassRealLevel(MW_CLASS_SLOT_SECONDARY)), m_mwSecondaryUsedTalentCount,
+            CalculateTalentsPoints(MW_CLASS_SLOT_SECONDARY), uint32(GetActiveSpec()));
+        resetTalents(true, uint8(1u << MW_CLASS_SLOT_SECONDARY));
+    }
+    _SendClassSetIfTalentPointsChanged();
+}
+
+// The class set carries each slot's free talent points (version 3).  It is sent again here only when the Secondary's number changed, so a
+// character with one WoW class (whose Secondary number is always 0) gets no packet it did not get before; the Primary's own number reaches the
+// client through PLAYER_CHARACTER_POINTS1 and SMSG_TALENTS_INFO as stock.  Not while loading or reloading: the login and the class switch send
+// the set themselves once they are done
+void Player::_SendClassSetIfTalentPointsChanged()
+{
+    if (!m_mwClassSet.loaded || !IsInWorld() || IsProfileSwapReloading() || !GetSession() || GetSession()->PlayerLoading())
+        return;
+    if (m_mwClassSet.lastSentFreeTalentPoints[MW_CLASS_SLOT_SECONDARY] != GetClassFreeTalentPoints(MW_CLASS_SLOT_SECONDARY))
+        SendClassSet();
+}
+
+// Stage 5 (chunk 5.3, D59): the INTERIM glyph rule (Player.h).  The class of a glyph is its item's AllowableClass: research 10 section 12 asked
+// whether glyph spells are owned by a class; read for this chunk from the env's data (scratch\s53\glyphcheck.py): neither the glyph items' spells
+// nor the glyph auras (GlyphProperties.SpellId) are on any SkillLineAbility row, so the ownership classifier owns none of them, and the aura's
+// spell family is not the class's for 9 of the 353 glyph items (three custom items share one aura across three classes), while every class
+// glyph item names exactly one class.  So: the cast item's AllowableClass, else (a GM's .cast of the glyph spell) the union over the glyph
+// items that apply this glyph, built once from the item store (frozen after startup; a function-local static is built once, safely, whichever
+// map thread asks first).  CHUNK 5.3b replaces this with a glyph page per WoW class
+bool Player::CanApplyGlyphForClasses(uint32 glyphId, Item const* castItem) const
+{
+    uint8 const classByte = getClass();
+    uint32 const primaryBit = (classByte > 0 && classByte <= 32) ? (1u << (classByte - 1)) : 0u;
+    // One WoW class (or none beside a stand-in): the stock rules alone
+    if ((GetWowClassRuleMask() & ~primaryBit) == 0)
+        return true;
+
+    uint32 classMask = 0;
+    if (castItem && castItem->GetTemplate())
+        classMask = uint32(castItem->GetTemplate()->AllowableClass);
+    else
+    {
+        static std::unordered_map<uint32, uint32> const glyphClassMasks = []()
+        {
+            std::unordered_map<uint32, uint32> masks;
+            for (auto const& itemPair : *sObjectMgr->GetItemTemplateStore())
+            {
+                ItemTemplate const& item = itemPair.second;
+                if (item.Class != ITEM_CLASS_GLYPH)
+                    continue;
+                for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+                {
+                    SpellInfo const* spellInfo = item.Spells[i].SpellId > 0 ? sSpellMgr->GetSpellInfo(uint32(item.Spells[i].SpellId)) : nullptr;
+                    if (!spellInfo)
+                        continue;
+                    for (uint8 effect = 0; effect < MAX_SPELL_EFFECTS; ++effect)
+                        if (spellInfo->Effects[effect].Effect == SPELL_EFFECT_APPLY_GLYPH && spellInfo->Effects[effect].MiscValue > 0)
+                            masks[uint32(spellInfo->Effects[effect].MiscValue)] |= uint32(item.AllowableClass);
+                }
+            }
+            return masks;
+        }();
+        auto itr = glyphClassMasks.find(glyphId);
+        if (itr != glyphClassMasks.end())
+            classMask = itr->second;
+    }
+
+    // No item names it, or it is for every class: allowed
+    if ((classMask & CLASSMASK_ALL_PLAYABLE) == 0 || (classMask & CLASSMASK_ALL_PLAYABLE) == CLASSMASK_ALL_PLAYABLE)
+        return true;
+    return IsPrimaryWowClass(classByte) && (classMask & primaryBit) != 0;
 }
 
 // Reads mw_character and mw_character_class.  A character with no mw_character row (every character on its first login after the rewrite)
@@ -738,9 +883,14 @@ uint32 Player::GiveClassXP(uint8 slot, uint32 xp)
 
     _RecomputeClassLevels();
     // Stage 5 (chunk 5.2, D58): a WoW Secondary's level can be the one its base mana is read at (GetClassBaseMana), so the pool follows it now as a
-    // relog would give it.  An EverQuest Secondary's level never is: nothing is recomputed for it, as before
+    // relog would give it.  An EverQuest Secondary's level never is: nothing is recomputed for it, as before.  Stage 5 (chunk 5.3, D53): its
+    // talent allowance follows its own level (the free points the class set below carries; an automatic reset when it is over, which a level
+    // gained never makes)
     if (level != oldLevel && active.cls.world == MW_WORLD_AZEROTH)
+    {
         _UpdateActivePowers();
+        _InitSecondaryTalentsForLevel();
+    }
     if (IsInWorld())
         SendClassSet();
     if (level != oldLevel)
@@ -900,14 +1050,18 @@ void Player::UpdateClassSetLevels()
 //   uint8 version (2), uint8 role (the primary role), uint8 alignment, uint8 slotCount (3), then per slot (Primary, Secondary, Bonus):
 //   uint8 world (0xFF: empty, the rest still written as zeros and an empty name), uint16 classId, uint32 classKey, uint8 realLevel,
 //   uint8 level (effective, never above realLevel), uint32 flags (0), cstring name (mw_class.name, at most 127 bytes);
-//   then, since version 2 (stage 2b), uint8 secondaryRole
-// A later field goes after all the slots, never inside one
+//   then, since version 2 (stage 2b), uint8 secondaryRole;
+//   then, since version 3 (stage 5 chunk 5.3), per slot (Primary, Secondary, Bonus) uint32 freeTalentPoints: the free talent points of the slot's
+//   WoW class (Player::GetClassFreeTalentPoints; 0 for an empty slot or a class of another world).  The Primary's is its value when the set was
+//   sent: the client keeps reading the Primary's from PLAYER_CHARACTER_POINTS1 and SMSG_TALENTS_INFO, which are always current; the set is sent
+//   again whenever the Secondary's changes
+// A later field goes after all the slots, never inside one.  The client reads the fields of the versions it knows and leaves the rest unread
 void Player::SendClassSet()
 {
     if (!m_mwClassSet.loaded || !GetSession())
         return;
 
-    WorldPacket data(SMSG_MW_CLASS_SET, 4 + MAX_MW_CLASS_SLOTS * 32);
+    WorldPacket data(SMSG_MW_CLASS_SET, 5 + MAX_MW_CLASS_SLOTS * 36);
     data << uint8(MW_CLASS_SET_PACKET_VERSION);
     data << uint8(m_mwClassSet.role);
     data << uint8(m_mwClassSet.alignment);
@@ -938,11 +1092,18 @@ void Player::SendClassSet()
         data << name;
     }
     data << uint8(m_mwClassSet.secondaryRole);
+    uint32 freeTalentPoints[MAX_MW_CLASS_SLOTS] = { };
+    for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
+    {
+        freeTalentPoints[i] = GetClassFreeTalentPoints(i);
+        data << uint32(freeTalentPoints[i]);
+    }
     SendDirectMessage(&data);
     for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
     {
         m_mwClassSet.lastSentRealLevels[i] = m_mwClassSet.slots[i].realLevel;
         m_mwClassSet.lastSentLevels[i] = m_mwClassSet.slots[i].level;
+        m_mwClassSet.lastSentFreeTalentPoints[i] = freeTalentPoints[i];
     }
 }
 

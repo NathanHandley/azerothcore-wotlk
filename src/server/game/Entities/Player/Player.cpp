@@ -183,6 +183,7 @@ Player::Player(WorldSession* session): Unit(), m_mover(this), _cinematicMgr(*thi
         SetAcceptWhispers(true);
 
     m_usedTalentCount = 0;
+    m_mwSecondaryUsedTalentCount = 0;
     m_questRewardTalentCount = 0;
     m_extraBonusTalentCount = 0;
 
@@ -2677,6 +2678,9 @@ bool Player::IsMaxLevel() const
     return GetLevel() >= GetUInt32Value(PLAYER_FIELD_MAX_LEVEL);
 }
 
+// MergedWorlds stage 5 (chunk 5.3, D53, research 10 section 5.3 item 4): per class.  The Primary as stock, except that its automatic reset resets
+// only the Primary's talents (stock reset the whole spec, which with one WoW class is the Primary's alone: the same for one class); then a WoW
+// Secondary against its own allowance, reset alone when it is over (_InitSecondaryTalentsForLevel)
 void Player::InitTalentForLevel()
 {
     uint32 talentPointsForLevel = CalculateTalentsPoints();
@@ -2685,13 +2689,15 @@ void Player::InitTalentForLevel()
     if (m_usedTalentCount > talentPointsForLevel)
     {
         if (!GetSession()->HasPermission(rbac::RBAC_PERM_SKIP_CHECK_MORE_TALENTS_THAN_ALLOWED))
-            resetTalents(true);
+            resetTalents(true, uint8(1u << MW_CLASS_SLOT_PRIMARY));
         else
             SetFreeTalentPoints(0);
     }
     // else update amount of free points
     else
         SetFreeTalentPoints(talentPointsForLevel - m_usedTalentCount);
+
+    _InitSecondaryTalentsForLevel();
 
     if (!GetSession()->PlayerLoading())
         SendTalentsInfoData(false);                         // update at client
@@ -3113,6 +3119,12 @@ bool Player::addTalent(uint32 spellId, uint8 addSpecMask, uint8 oldTalentRank)
     if (GetActiveSpecMask() & addSpecMask)
         _addTalentAurasAndSpells(spellId);
 
+    // MergedWorlds stage 5 (chunk 5.3, D53): the points go to the counter of the talent's class (the Primary's is m_usedTalentCount, as stock);
+    // a talent of no active WoW class counts for nobody (the loader and LearnTalent never add one).  With one WoW class every talent here is the
+    // class byte's, so this is the stock count
+    uint8 const pointSlot = GetTalentClassSlot(talentInfo->TalentTab);
+    uint32* usedTalentCount = pointSlot == MW_CLASS_SLOT_PRIMARY ? &m_usedTalentCount : (pointSlot == MW_CLASS_SLOT_SECONDARY ? &m_mwSecondaryUsedTalentCount : nullptr);
+
     // xinef: find the spell on our talent map
     PlayerTalentMap::iterator itr = m_talents.find(spellId);
 
@@ -3127,8 +3139,8 @@ bool Player::addTalent(uint32 spellId, uint8 addSpecMask, uint8 oldTalentRank)
         newTalent->inSpellBook = talentInfo->addToSpellBook && !spellInfo->HasAttribute(SPELL_ATTR0_PASSIVE) && !spellInfo->HasEffect(SPELL_EFFECT_LEARN_SPELL);
         m_talents[spellId] = newTalent;
 
-        if (GetActiveSpecMask() & addSpecMask)
-            m_usedTalentCount += (talentPos->rank + 1) - oldTalentRank;
+        if ((GetActiveSpecMask() & addSpecMask) && usedTalentCount)
+            *usedTalentCount += (talentPos->rank + 1) - oldTalentRank;
 
         return true;
     }
@@ -3139,8 +3151,8 @@ bool Player::addTalent(uint32 spellId, uint8 addSpecMask, uint8 oldTalentRank)
         if (itr->second->State != PLAYERSPELL_NEW)
             itr->second->State = PLAYERSPELL_CHANGED;
 
-        if (GetActiveSpecMask() & addSpecMask)
-            m_usedTalentCount += (talentPos->rank + 1) - oldTalentRank;
+        if ((GetActiveSpecMask() & addSpecMask) && usedTalentCount)
+            *usedTalentCount += (talentPos->rank + 1) - oldTalentRank;
 
         return true;
     }
@@ -3999,21 +4011,38 @@ uint32 Player::resetTalentsCost() const
     }
 }
 
-bool Player::resetTalents(bool noResetCost)
+// MergedWorlds stage 5 (chunk 5.3, D54; research 10 section 5.3 item 4): slotMask says whose talents of the active spec are reset.  A reset the
+// player or a GM asks for (the trainer's wipe, .reset talents, the at-login flag: MW_TALENT_RESET_ALL_CLASSES) resets every talent of the active
+// spec, so every active WoW class's, for one price (the price and its time stay the character's columns, mirrored on the Primary's record);
+// the automatic reset (InitTalentForLevel) passes the one class that is over its allowance and leaves the other class's talents alone.  With one
+// WoW class every talent is the Primary's, so a reset of the Primary or of all is the stock reset: the same talents, free points, price, packets.
+// Two differences from stock, both only with a WoW Secondary: a Secondary-only reset keeps the at-login reset flag (the Primary's talents are
+// still to be reset) and a Titan's Grip that is not the reset class's; and the Secondary's spent count is cleared only once the price is paid
+// (stock clears the Primary's before the money check: kept as it is, TODO in the stage 5.3 report)
+bool Player::resetTalents(bool noResetCost, uint8 slotMask)
 {
     sScriptMgr->OnPlayerTalentsReset(this, noResetCost);
 
+    bool const hasWowSecondary = HasWowSecondaryForTalents();
+    bool const allTalents = slotMask == MW_TALENT_RESET_ALL_CLASSES;
+    bool const resetPrimary = (slotMask & (1u << MW_CLASS_SLOT_PRIMARY)) != 0;
+    bool const resetSecondary = hasWowSecondary && (slotMask & (1u << MW_CLASS_SLOT_SECONDARY)) != 0;
+    // Every active WoW class's talents: what the stock reset always was
+    bool const coversAll = resetPrimary && (resetSecondary || !hasWowSecondary);
+
     // xinef: remove at login flag upon talents reset
-    if (HasAtLoginFlag(AT_LOGIN_RESET_TALENTS))
+    if (coversAll && HasAtLoginFlag(AT_LOGIN_RESET_TALENTS))
         RemoveAtLoginFlag(AT_LOGIN_RESET_TALENTS, true);
 
     // xinef: get max available talent points amount
     uint32 talentPointsForLevel = CalculateTalentsPoints();
 
     // xinef: no talent points are used, return
-    if (m_usedTalentCount == 0)
+    uint32 const usedPoints = (resetPrimary ? m_usedTalentCount : 0) + (resetSecondary ? m_mwSecondaryUsedTalentCount : 0);
+    if (usedPoints == 0)
         return false;
-    m_usedTalentCount = 0;
+    if (resetPrimary)
+        m_usedTalentCount = 0;
 
     // xinef: check if we have enough money
     uint32 resetCost = 0;
@@ -4026,6 +4055,8 @@ bool Player::resetTalents(bool noResetCost)
             return false;
         }
     }
+    if (resetSecondary)
+        m_mwSecondaryUsedTalentCount = 0;
 
     RemovePet(nullptr, PET_SAVE_NOT_IN_SLOT, true);
 
@@ -4041,12 +4072,20 @@ bool Player::resetTalents(bool noResetCost)
         if (!(itr->second->specMask & GetActiveSpecMask()))
             continue;
 
-        // xinef: remove talent auras
-        _removeTalentAurasAndSpells(itr->first);
-
         // xinef: check if talent learns spell to spell book
         TalentEntry const* talentInfo = sTalentStore.LookupEntry(itr->second->talentID);
         SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(itr->first);
+
+        // Stage 5 (chunk 5.3): a reset of one class leaves the other class's talents
+        if (!allTalents)
+        {
+            uint8 const talentSlot = talentInfo ? GetTalentClassSlot(talentInfo->TalentTab) : uint8(MAX_MW_CLASS_SLOTS);
+            if (!((talentSlot == MW_CLASS_SLOT_PRIMARY && resetPrimary) || (talentSlot == MW_CLASS_SLOT_SECONDARY && resetSecondary)))
+                continue;
+        }
+
+        // xinef: remove talent auras
+        _removeTalentAurasAndSpells(itr->first);
 
         bool removed = false;
         if (talentInfo->addToSpellBook)
@@ -4069,8 +4108,10 @@ bool Player::resetTalents(bool noResetCost)
         _removeTalent(itr, GetActiveSpecMask());
     }
 
-    // xinef: remove titan grip if player had it set
-    if (m_canTitanGrip)
+    // xinef: remove titan grip if player had it set.  Stage 5 (chunk 5.3): Titan's Grip is a Warrior talent, so a reset of one class takes it
+    // away only when that class is the Warrior (a reset of every class, as stock, always)
+    bool const resetsWarrior = (resetPrimary && getClass() == CLASS_WARRIOR) || (resetSecondary && GetSecondaryClass().cls.id == CLASS_WARRIOR);
+    if (m_canTitanGrip && (coversAll || resetsWarrior))
         SetCanTitanGrip(false);
     // xinef: remove dual wield if player does not have dual wield spell (shamans)
     if (!HasSpell(674) && CanDualWield())
@@ -4079,7 +4120,10 @@ bool Player::resetTalents(bool noResetCost)
     AutoUnequipOffhandIfNeed();
 
     // pussywizard: removed saving to db, nothing important happens and saving only spells and talents may cause data integrity problems (eg. with skills saved to db)
-    SetFreeTalentPoints(talentPointsForLevel);
+    // Stage 5 (chunk 5.3): the Primary's free points field only when the Primary's talents were reset; the Secondary's free points follow from
+    // its spent count, cleared above
+    if (resetPrimary)
+        SetFreeTalentPoints(talentPointsForLevel);
 
     if (!noResetCost)
     {
@@ -4091,6 +4135,8 @@ bool Player::resetTalents(bool noResetCost)
         m_resetTalentsTime = GameTime::GetGameTime().count();
     }
 
+    if (resetSecondary)
+        _SendClassSetIfTalentPointsChanged();
     return true;
 }
 
@@ -14233,8 +14279,21 @@ LootItem* Player::StoreLootItem(uint8 lootSlot, Loot* loot, InventoryResult& msg
     return item;
 }
 
-uint32 Player::CalculateTalentsPoints() const
+uint32 Player::CalculateTalentsPoints(uint8 slot) const
 {
+    // MergedWorlds stage 5 (chunk 5.3, D53; research 10 section 5.3 item 1): a WoW Secondary's allowance comes from its own real level (its
+    // record's), never from the level it plays at: a lower effective level suspends and never deletes (DESIGN.md 4.4; the clamp is stage 6's),
+    // so a Primary that is low, or lost levels to death, never resets the Secondary's talents.  No quest, bonus or module points for it.  The
+    // Primary (the slot asked by every stock caller) goes on below, unchanged
+    if (slot != MW_CLASS_SLOT_PRIMARY)
+    {
+        if (slot != MW_CLASS_SLOT_SECONDARY || !HasWowSecondaryForTalents())
+            return 0;
+        uint8 const secondaryLevel = GetClassRealLevel(MW_CLASS_SLOT_SECONDARY);
+        uint32 const secondaryTalents = secondaryLevel < 10 ? 0 : secondaryLevel - 9;
+        return uint32(secondaryTalents * sWorld->getRate(RATE_TALENT));
+    }
+
     uint32 base_talent = GetLevel() < 10 ? 0 : GetLevel() - 9;
 
     uint32 talentPointsForLevel = 0;
@@ -14565,7 +14624,13 @@ void Player::CompletedAchievement(AchievementEntry const* entry)
 
 void Player::LearnTalent(uint32 talentId, uint32 talentRank, bool command /*= false*/)
 {
-    uint32 CurTalentPoints = GetFreeTalentPoints();
+    // MergedWorlds stage 5 (chunk 5.3, D53; research 10 section 5.3 item 3): the talent's tab must be an active WoW class's, and the free points
+    // are that class's: the Primary's (the class byte's tabs, PLAYER_CHARACTER_POINTS1) as stock, or the WoW Secondary's (worked out from its
+    // allowance and spent count).  The lookups below only read the stores, so the checks keep the stock order; with one WoW class the slot is
+    // the Primary exactly when the stock class test passes
+    TalentEntry const* talentInfo = sTalentStore.LookupEntry(talentId);
+    uint8 const pointSlot = talentInfo ? GetTalentClassSlot(talentInfo->TalentTab) : uint8(MW_CLASS_SLOT_PRIMARY);
+    uint32 CurTalentPoints = pointSlot == MW_CLASS_SLOT_SECONDARY ? GetClassFreeTalentPoints(MW_CLASS_SLOT_SECONDARY) : GetFreeTalentPoints();
 
     if (!command)
     {
@@ -14581,7 +14646,6 @@ void Player::LearnTalent(uint32 talentId, uint32 talentRank, bool command /*= fa
         }
     }
 
-    TalentEntry const* talentInfo = sTalentStore.LookupEntry(talentId);
     if (!talentInfo)
         return;
 
@@ -14592,8 +14656,8 @@ void Player::LearnTalent(uint32 talentId, uint32 talentRank, bool command /*= fa
     if (!talentTabInfo)
         return;
 
-    // xinef: prevent learn talent for different class (cheating)
-    if ((getClassMask() & talentTabInfo->ClassMask) == 0)
+    // xinef: prevent learn talent for different class (cheating).  Stage 5 (chunk 5.3): a class that is not an active WoW class
+    if (pointSlot != MW_CLASS_SLOT_PRIMARY && pointSlot != MW_CLASS_SLOT_SECONDARY)
         return;
 
     // xinef: find current talent rank
@@ -14691,7 +14755,11 @@ void Player::LearnTalent(uint32 talentId, uint32 talentRank, bool command /*= fa
 
     addTalent(spellId, GetActiveSpecMask(), currentTalentRank);
 
-    if (!command)
+    // Stage 5 (chunk 5.3): the Secondary's free points follow from its spent count, which addTalent raised; the client hears of them through the
+    // class set (SMSG_MW_CLASS_SET version 3).  PLAYER_CHARACTER_POINTS1 is the Primary's alone
+    if (pointSlot == MW_CLASS_SLOT_SECONDARY)
+        _SendClassSetIfTalentPointsChanged();
+    else if (!command)
     {
         SetFreeTalentPoints(CurTalentPoints - talentPointsChange);
     }
@@ -15742,6 +15810,23 @@ void Player::_LoadTalents(PreparedQueryResult result)
             // xinef: checked
             uint32 spellId = (*result)[0].Get<uint32>();
             uint8 specMask = (*result)[1].Get<uint8>();
+            // MergedWorlds stage 5 (chunk 5.3, D53; research 10 section 5.3 item 2): a talent of no active WoW class (its class's rows are parked
+            // under it by the class switch engine, so a live one is out of place) is neither learned nor counted, and its row is left where it is:
+            // _SaveTalents writes and deletes only the talents in m_talents, so nothing deletes it (research 10 section 12, checked for this chunk)
+            if (TalentSpellPos const* rowTalentPos = GetTalentSpellPos(spellId))
+            {
+                if (TalentEntry const* rowTalentInfo = sTalentStore.LookupEntry(rowTalentPos->talent_id))
+                {
+                    if (GetTalentClassSlot(rowTalentInfo->TalentTab) == MAX_MW_CLASS_SLOTS)
+                    {
+                        TalentTabEntry const* rowTalentTab = sTalentTabStore.LookupEntry(rowTalentInfo->TalentTab);
+                        LOG_WARN("server.mwclass", "Player::_LoadTalents: player {} ({}) has talent spell {} (talent {}, tab {}, class mask {}) live, of no active World of Warcraft class; "
+                            "the row stays in character_talent, not learned and not counted", GetName(), GetGUID().GetCounter(), spellId, rowTalentPos->talent_id, rowTalentInfo->TalentTab,
+                            rowTalentTab ? rowTalentTab->ClassMask : 0u);
+                        continue;
+                    }
+                }
+            }
             addTalent(spellId, specMask, 0);
             TalentSpellPos const* talentPos = GetTalentSpellPos(spellId);
             ASSERT(talentPos);
@@ -15859,6 +15944,7 @@ void Player::ActivateSpec(uint8 spec)
     // xinef: set active spec as new one
     SetActiveSpec(spec);
     uint32 spentTalents = 0;
+    uint32 secondarySpentTalents = 0;   // MergedWorlds stage 5 (chunk 5.3): a WoW Secondary's talents of the new spec count for it
 
     // xinef: add talent auras
     for (PlayerTalentMap::iterator itr = m_talents.begin(); itr != m_talents.end(); ++itr)
@@ -15876,7 +15962,13 @@ void Player::ActivateSpec(uint8 spec)
 
         _addTalentAurasAndSpells(itr->first);
         TalentSpellPos const* talentPos = GetTalentSpellPos(itr->first);
-        spentTalents += talentPos->rank + 1;
+        // Stage 5 (chunk 5.3, D53): each class's points to its own count (with one WoW class every talent in m_talents is the Primary's, as
+        // _LoadTalents and LearnTalent keep it, so this is the stock count)
+        uint8 const talentSlot = GetTalentSpellClassSlot(itr->first);
+        if (talentSlot == MW_CLASS_SLOT_PRIMARY)
+            spentTalents += talentPos->rank + 1;
+        else if (talentSlot == MW_CLASS_SLOT_SECONDARY)
+            secondarySpentTalents += talentPos->rank + 1;
 
         removedSpecAuras.erase(itr->first);
     }
@@ -15944,6 +16036,7 @@ void Player::ActivateSpec(uint8 spec)
     }
 
     m_usedTalentCount = spentTalents;
+    m_mwSecondaryUsedTalentCount = secondarySpentTalents;
     InitTalentForLevel();
 
     // load them asynchronously
@@ -16035,7 +16128,9 @@ void Player::GetTalentTreePoints(uint8 (&specPoints)[3]) const
         if (itr->second->State != PLAYERSPELL_REMOVED && itr->second->IsInSpec(GetActiveSpec()))
             if (TalentEntry const* talentInfo = sTalentStore.LookupEntry(itr->second->talentID))
                 if (TalentTabEntry const* tab = sTalentTabStore.LookupEntry(talentInfo->TalentTab))
-                    if (tab->tabpage < 3)
+                    // MergedWorlds stage 5 (chunk 5.3): the three trees are the class byte's; a WoW Secondary's talents (tab pages 0 to 2 of
+                    // another class) are not counted into them.  With one WoW class every talent is the byte's: the stock count
+                    if (tab->tabpage < 3 && (tab->ClassMask & getClassMask()) != 0)
                     {
                         // find current talent rank
                         uint8 currentTalentRank = 0;
@@ -16057,7 +16152,9 @@ uint8 Player::GetMostPointsTalentTree() const
         if (itr->second->State != PLAYERSPELL_REMOVED && itr->second->IsInSpec(GetActiveSpec()))
             if (TalentEntry const* talentInfo = sTalentStore.LookupEntry(itr->second->talentID))
                 if (TalentTabEntry const* tab = sTalentTabStore.LookupEntry(talentInfo->TalentTab))
-                    if (tab->tabpage < 3)
+                    // MergedWorlds stage 5 (chunk 5.3): the three trees are the class byte's; a WoW Secondary's talents (tab pages 0 to 2 of
+                    // another class) are not counted into them.  With one WoW class every talent is the byte's: the stock count
+                    if (tab->tabpage < 3 && (tab->ClassMask & getClassMask()) != 0)
                     {
                         // find current talent rank
                         uint8 currentTalentRank = 0;

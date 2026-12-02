@@ -79,14 +79,17 @@
 // and takes out of the live table those no class of the NEW set owns; activating a class puts its parked rows back (a row that stayed live
 // keeps its value, a skill keeps the better of the two) and empties its parked table.  A row no class owns, or one that is character-wide,
 // never moves.  A Secondary change (stage 3a-2) leaves the Primary's level, spells, talents, glyphs, quests and pets where they are, and the
-// Bonus's rows move only when the derived Bonus changes.  Pets (chunk 4.5, every slot): each pet belongs to the class stamped on its row, and
-// a leaving class's are parked in place (owner 0, mw_owner the character), an entering class's come back (PlanSwitchPets).
+// Bonus's rows move only when the derived Bonus changes.  Talents (stage 5 chunk 5.3, D53): every WoW class leaving any slot parks its own talent
+// rows (a talent is its tab's class's) and every WoW class entering one puts its parked rows back, so a class that stays keeps its talents live.
+// Pets (chunk 4.5, every slot): each pet belongs to the class stamped on its row, and a leaving class's are parked in place (owner 0, mw_owner
+// the character), an entering class's come back (PlanSwitchPets).
 //
 // A Primary change (stage 4 chunk 4.2, MWDevNotes research 09): a WoW class to another WoW class with the Secondary kept; to and from the Death
-// Knight since chunk 4.4 (its runes are set up again in the reload, step 9c; not in Acherus, D30).  Transaction 2 also parks the
-// outgoing Primary's whole talent, glyph, quest log and quest history tables and puts the incoming one's back, parks any live row the new class
-// byte would not load (the validity check), and last changes the class column with the incoming Primary's record (level, experience, rest,
-// talent reset, active spec).  The reload takes the class byte from the row; after it the class set is worked out again with the new byte and
+// Knight since chunk 4.4 (its runes are set up again in the reload, step 9c; not in Acherus, D30); beside a WoW Secondary since stage 5 chunk 5.3.
+// Transaction 2 also parks the outgoing Primary's whole glyph, quest log and quest history tables and puts the incoming one's back (its talents
+// move by class, as every WoW class's do, stage 5 chunk 5.3), parks any live row the new class byte would not load (the validity check), and
+// last changes the class column with the incoming Primary's record (level, experience, rest, talent reset, active spec).  The reload takes the
+// class byte from the row; after it the class set is worked out again with the new byte and
 // level, level-ranged skills are held to the new level, the health share is kept, quest item counts follow the bags; the Azeroth handler gives
 // a class's first-time start; the character cache, guild, arena teams and dungeon finder are told; the player gets its own field update before
 // the class-dependent packets, and the others in sight, the group and the guild an SMSG_INVALIDATE_PLAYER.
@@ -370,7 +373,9 @@ namespace
     }
 
     // Stage 4 (chunk 4.2): the tables a Primary WoW class change moves whole (spec section 3.1, D6).  Binds: delOfClass and liveFromClass
-    // (guid, world, key), classFromLive (world, key, guid), deleteLive (guid)
+    // (guid, world, key), classFromLive (world, key, guid), deleteLive (guid).  Stage 5 (chunk 5.3, D53): character_talent is no longer one of
+    // them (a WoW Secondary's talents are live beside the Primary's): talents move by class, ParkSwitchTalents and the entering loop.  Glyphs stay
+    // here, the Primary's alone (D59; chunk 5.3b gives each WoW class its glyph page)
     struct PrimaryClassTable
     {
         CharacterDatabaseStatements delOfClass;
@@ -381,11 +386,44 @@ namespace
 
     PrimaryClassTable const PrimaryClassTables[] =
     {
-        { CHAR_DEL_MW_CLASS_TALENTS_OF_CLASS, CHAR_INS_MW_CLASS_TALENTS_FROM_LIVE, CHAR_DEL_MW_LIVE_TALENTS, CHAR_INS_MW_LIVE_TALENTS_FROM_CLASS },
         { CHAR_DEL_MW_CLASS_GLYPHS_OF_CLASS, CHAR_INS_MW_CLASS_GLYPHS_FROM_LIVE, CHAR_DEL_MW_LIVE_GLYPHS, CHAR_INS_MW_LIVE_GLYPHS_FROM_CLASS },
         { CHAR_DEL_MW_CLASS_QUESTS_OF_CLASS, CHAR_INS_MW_CLASS_QUESTS_FROM_LIVE, CHAR_DEL_MW_LIVE_QUESTS, CHAR_INS_MW_LIVE_QUESTS_FROM_CLASS },
         { CHAR_DEL_MW_CLASS_QUESTS_REWARDED_OF_CLASS, CHAR_INS_MW_CLASS_QUESTS_REWARDED_FROM_LIVE, CHAR_DEL_MW_LIVE_QUESTS_REWARDED, CHAR_INS_MW_LIVE_QUESTS_REWARDED_FROM_CLASS }
     };
+
+    // Stage 5 (chunk 5.3, D53; research 10 section 5.3 item 6): the talent rows a leaving WoW class parks.  A talent is its tab's class's
+    // (TalentTab.ClassMask: one class per tab; asked of the tab and not of the ownership classifier, which could also name a class whose skill
+    // line teaches the same spell).  The class's old parked rows go first, then each live talent of it is copied (its row as transaction 1 has
+    // just saved it, spec mask and all) and taken out of the live table.  Memory is read, never changed: a switch that does not commit leaves it
+    // as it was.  Only the Primary and Secondary slots hold a WoW class (the Bonus never does, D62)
+    void ParkSwitchTalents(CharacterDatabaseTransaction trans, ObjectGuid::LowType lowGuid, SwitchClass const& cls, PlayerTalentMap const& talents, uint32& parked)
+    {
+        if (cls.cls.world != MW_WORLD_AZEROTH || cls.slot == MW_CLASS_SLOT_BONUS || cls.cls.id == 0 || cls.cls.id > 32)
+            return;
+        uint32 const classBit = 1u << (cls.cls.id - 1);
+        AppendClassStatement(trans, CHAR_DEL_MW_CLASS_TALENTS_OF_CLASS, lowGuid, cls);
+        for (PlayerTalentMap::const_iterator itr = talents.begin(); itr != talents.end(); ++itr)
+        {
+            if (itr->second->State == PLAYERSPELL_REMOVED || itr->second->State == PLAYERSPELL_TEMPORARY)
+                continue;
+            TalentSpellPos const* talentPos = GetTalentSpellPos(itr->first);
+            TalentEntry const* talentInfo = talentPos ? sTalentStore.LookupEntry(talentPos->talent_id) : nullptr;
+            TalentTabEntry const* talentTab = talentInfo ? sTalentTabStore.LookupEntry(talentInfo->TalentTab) : nullptr;
+            if (!talentTab || (talentTab->ClassMask & classBit) == 0)
+                continue;
+            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CLASS_TALENT_FROM_LIVE);
+            stmt->SetData(0, cls.cls.world);
+            stmt->SetData(1, cls.key);
+            stmt->SetData(2, lowGuid);
+            stmt->SetData(3, itr->first);
+            trans->Append(stmt);
+            stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_LIVE_TALENT);
+            stmt->SetData(0, lowGuid);
+            stmt->SetData(1, itr->first);
+            trans->Append(stmt);
+            ++parked;
+        }
+    }
 
     void AppendClassKeyStatement(CharacterDatabaseTransaction trans, CharacterDatabaseStatements statement, ObjectGuid::LowType lowGuid, uint8 world, uint32 key)
     {
@@ -853,15 +891,9 @@ bool Player::_CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std:
         reason = "Change one class at a time: your Primary class or your Secondary class.";
         return false;
     }
-    // Stage 5 (chunk 5.2, research 10 section 5.2 step 10): no Primary change beside a WoW Secondary until chunk 5.3 parks talents by class (the
-    // engine moves character_talent whole with the outgoing Primary, PrimaryClassTables, which would park the Secondary's talents under it).
-    // This also calls off a change of roles or alignment whose fallback would change the Primary of a character with a WoW Secondary
-    if (request.secondary.IsSet() && request.secondary.world == MW_WORLD_AZEROTH)
-    {
-        reason = Acore::StringFormat("Your Primary class cannot be changed while your Secondary class is a World of Warcraft class (|cffFF0000{}|r) yet. Change your Secondary class first.",
-            GetSwitchClassText(request.secondary));
-        return false;
-    }
+    // Stage 5 (chunk 5.3, research 10 section 5.3 item 6): a Primary change beside a WoW Secondary is allowed (chunk 5.2 refused it): talents are
+    // parked by class, so the outgoing Primary parks its own talents and the kept Secondary's stay live.  The kept Secondary itself is still put
+    // to _CheckSecondaryClassRequest (not the Primary's class, not a Death Knight) and to its world's handler (_CanSwitchClassSet)
 
     // Pets move with their class since chunk 4.5 (_PerformClassSwitch, PlanSwitchPets): a character with a pet can change its Primary
     return true;
@@ -1825,6 +1857,7 @@ void Player::_PerformClassSwitch()
     // fails takes nothing the character earned with it.  Waiting on it also waits out everything queued ahead (the pet's own save among
     // them).  Transaction 2 then reads the character tables as its statements run
     bool committed = false;
+    uint32 talentRowsParked = 0;
     SwitchPetPlan petPlan;
     std::string petRefusal;
     if (!IsBeingTeleported())
@@ -1926,6 +1959,11 @@ void Player::_PerformClassSwitch()
                         deferredSkillDeletes.insert(itr->first);
                 }
             }
+            // Stage 5 (chunk 5.3, D53): each leaving WoW class, in either slot, parks its own talents (ParkSwitchTalents); a class that stays (a
+            // kept Secondary beside a Primary change, the Primary beside a Secondary change) keeps its talents live
+            for (SwitchClass const& cls : leaving)
+                ParkSwitchTalents(trans, lowGuid, cls, m_talents, talentRowsParked);
+
             for (uint32 spellId : deferredSpellDeletes)
             {
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_LIVE_SPELL);
@@ -2006,8 +2044,8 @@ void Player::_PerformClassSwitch()
                     trans->Append(stmt);
                 }
 
-                // Stage 4 (step 7 item 5): the outgoing Primary's talents, glyphs, quest log and quest history, the whole live tables (with one WoW
-                // class active every row is the Primary's, D6), its old parked rows deleted first so none can collide
+                // Stage 4 (step 7 item 5): the outgoing Primary's glyphs, quest log and quest history, the whole live tables (every row is the
+                // Primary's, D6, D59), its old parked rows deleted first so none can collide.  Its talents were parked by class above (chunk 5.3)
                 for (PrimaryClassTable const& table : PrimaryClassTables)
                 {
                     AppendClassKeyStatement(trans, table.delOfClass, lowGuid, oldPrimary.cls.world, oldPrimary.key);
@@ -2095,17 +2133,25 @@ void Player::_PerformClassSwitch()
                 }
             }
 
-            // Each entering class's parked spells and skills come back, and its parked rows are emptied
+            // Each entering class's parked spells and skills come back, and its parked rows are emptied.  Stage 5 (chunk 5.3, D53): an entering
+            // WoW class's talents too, in either slot (plain inserts: a talent is one class's, so a conflict means a row is out of place, and the
+            // switch fails rather than lose either copy)
             for (SwitchClass const& cls : entering)
             {
                 AppendClassStatement(trans, CHAR_INS_MW_LIVE_SPELLS_FROM_CLASS, lowGuid, cls);
                 AppendClassStatement(trans, CHAR_DEL_MW_CLASS_SPELLS_OF_CLASS, lowGuid, cls);
                 AppendClassStatement(trans, CHAR_INS_MW_LIVE_SKILLS_FROM_CLASS, lowGuid, cls);
                 AppendClassStatement(trans, CHAR_DEL_MW_CLASS_SKILLS_OF_CLASS, lowGuid, cls);
+                if (cls.cls.world == MW_WORLD_AZEROTH && cls.slot != MW_CLASS_SLOT_BONUS)
+                {
+                    AppendClassStatement(trans, CHAR_INS_MW_LIVE_TALENTS_FROM_CLASS, lowGuid, cls);
+                    AppendClassStatement(trans, CHAR_DEL_MW_CLASS_TALENTS_OF_CLASS, lowGuid, cls);
+                }
             }
 
-            // Stage 4 (step 7 item 8): the incoming Primary's talents, glyphs, quest log and quest history back into the live tables, emptied just
-            // above (plain inserts: a conflict means something is wrong and fails the switch), and its parked rows deleted
+            // Stage 4 (step 7 item 8): the incoming Primary's glyphs, quest log and quest history back into the live tables, emptied just above
+            // (plain inserts: a conflict means something is wrong and fails the switch), and its parked rows deleted (its talents came back by
+            // class, above)
             if (primaryChanges)
             {
                 for (PrimaryClassTable const& table : PrimaryClassTables)
@@ -2612,8 +2658,9 @@ void Player::_PerformClassSwitch()
         petsReturned += pet.returns ? 1 : 0;
     }
     LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}) switched {} {} to {} in {} ms ({} ms of it saving and switching in the database); {} classes parked, {} activated; "
-        "pets: {} rows, {} stamped, {} parked, {} returned{}{}",
+        "{} talent rows parked; pets: {} rows, {} stamped, {} parked, {} returned{}{}",
         GetName(), lowGuid, slotName, fromName, toName, getMSTimeDiff(switchStartMS, getMSTime()), getMSTimeDiff(switchStartMS, switchCommittedMS), uint32(leaving.size()), uint32(entering.size()),
+        talentRowsParked,
         uint32(petPlan.pets.size()), petsStamped, petsParked, petsReturned,
         comboChanges ? Acore::StringFormat(", combination {} to {} ({} worn items restored)", oldCombo.ToString(), newCombo.ToString(), uint32(levelExemptItemGuids.size())) : std::string(),
         primaryChanges ? Acore::StringFormat("; class byte {}, runes block {}, level {} to {}", uint32(getClass()), HasRunes() ? "yes" : "no", uint32(levelBeforeReload),

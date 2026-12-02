@@ -51,7 +51,8 @@ class Player;
 // not open is DORMANT (Player::IsClassRecordDormant): derived from the matrix, never stored, every row of it left as it is.
 
 #define MW_CLASS_WORLD_NONE         0xFF    // A slot that holds no class (and mw_character.secondary_world of none)
-#define MW_CLASS_SET_PACKET_VERSION 2       // SMSG_MW_CLASS_SET's first byte (2: the secondary role after the slots, stage 2b)
+#define MW_CLASS_SET_PACKET_VERSION 3       // SMSG_MW_CLASS_SET's first byte (2: the secondary role after the slots, stage 2b; 3: the free talent points of each slot after it, stage 5 chunk 5.3)
+#define MW_TALENT_RESET_ALL_CLASSES 0xFF    // Player::resetTalents: every active WoW class's talents of the active spec (stage 5 chunk 5.3, D54)
 #define MW_CLASS_NAME_MAX_BYTES     127     // The client drops a class set packet with a longer name
 #define MW_STOCK_POWER_COUNT        7       // MAX_STOCK_POWERS (SharedDefines.h; checked in PlayerClassSet.cpp): the power1..7 columns' powers
 
@@ -343,6 +344,7 @@ struct MWClassSet
     bool dirty = false;                 // mw_character (or the Primary's talent hold level, at login) differs from the database
     uint8 lastSentRealLevels[MAX_MW_CLASS_SLOTS] = { };     // The levels the client was last told, to send again when one changes
     uint8 lastSentLevels[MAX_MW_CLASS_SLOTS] = { };
+    uint32 lastSentFreeTalentPoints[MAX_MW_CLASS_SLOTS] = { };   // Stage 5 chunk 5.3: the free talent points the client was last told (SMSG_MW_CLASS_SET version 3)
     uint8 ownLevel = 0;                 // The character's own level (the Primary's), kept while a game identity form shows another
     // The Primary's record's talent_hold_level (stage 3b-1, TODO T29): the highest level whose talent points the Primary still holds after it
     // lost levels (0: none).  A world module reads and writes it (mod-everquest's death-held talent level); the core saves it with the record

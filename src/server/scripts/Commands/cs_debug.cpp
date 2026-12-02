@@ -165,7 +165,8 @@ public:
             { "attributes",     HandleMWClassAttributesCommand,        rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "open",           HandleMWClassOpenCommand,              rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "primary",        HandleMWClassPrimaryCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
-            { "secondary",      HandleMWClassSecondaryCommand,         rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
+            { "secondary",      HandleMWClassSecondaryCommand,         rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "talent",         HandleMWClassTalentCommand,            rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
         // MergedWorlds power extension (MWDevNotes research 08): a character's power indexes 0..31 and its displayed power, for testing
         static ChatCommandTable mwPowerCommandTable =
@@ -2242,6 +2243,8 @@ public:
                 MWWorlds::GetWorldName(slot.cls.world), uint32(slot.cls.id), slot.info ? slot.info->Name : std::string("(not in mw_class)"), slot.key,
                 uint32(player->GetClassRealLevel(i)), uint32(player->GetClassEffectiveLevel(i)), player->GetClassRealXP(i), uint32(Player::GetClassMaxLevel(slot.cls)));
         }
+        // Stage 5 (chunk 5.3, D53): each active WoW class's talent points
+        handler->PSendSysMessage("  talent points (active spec {} of {}): {}", uint32(player->GetActiveSpec()), uint32(player->GetSpecsCount()), GetMWClassTalentPointsText(player));
         handler->PSendSysMessage("  Primary's talent hold level {}{}; a new class starts at level {} (a Death Knight at {})", uint32(player->GetClassTalentHoldLevel()),
             (classSet.flags & MW_CHARACTER_FLAG_TALENT_HOLD_CARRIED) != 0 ? " (pre-rewrite hold carried over)" : " (pre-rewrite hold not carried over yet)",
             uint32(Player::GetNewClassStartLevel(MWClassId(MW_WORLD_AZEROTH, CLASS_WARRIOR))), uint32(Player::GetNewClassStartLevel(MWClassId(MW_WORLD_AZEROTH, CLASS_DEATH_KNIGHT))));
@@ -3003,6 +3006,81 @@ public:
             return false;
         }
         handler->PSendSysMessage("mwclass secondary: {} changes at its next update", player->GetName());
+        return true;
+    }
+
+    // Stage 5 (chunk 5.3, D53; research 10 section 5.3 item 8): the free and spent talent points of each active WoW class, for .mwclass info and
+    // .mwclass talent.  The player's own state, read on the world thread while the maps are not updating (a command)
+    static std::string GetMWClassTalentPointsText(Player* player)
+    {
+        std::string text;
+        static char const* const slotNames[MAX_MW_CLASS_SLOTS] = { "Primary", "Secondary", "Bonus" };
+        for (uint8 slot : { uint8(MW_CLASS_SLOT_PRIMARY), uint8(MW_CLASS_SLOT_SECONDARY) })
+        {
+            MWActiveClass const& active = slot == MW_CLASS_SLOT_PRIMARY ? player->GetPrimaryClass() : player->GetSecondaryClass();
+            if (!active.IsSet() || active.cls.world != MW_WORLD_AZEROTH)
+                continue;
+            text += Acore::StringFormat("{}{} {}: {} free, {} spent, {} allowed", text.empty() ? "" : "; ", slotNames[slot], sMWClassMgr->GetClassName(active.cls),
+                player->GetClassFreeTalentPoints(slot), player->GetUsedTalentPoints(slot), player->CalculateTalentsPoints(slot));
+        }
+        return text.empty() ? std::string("no active World of Warcraft class") : text;
+    }
+
+    // MergedWorlds class system, stage 5 (chunk 5.3, research 10 section 5.3 item 8): .mwclass talent <talent id> [rank] [player] spends talent
+    // points as the player would (Player::LearnTalent, not in command mode: the talent's class must be an active WoW class, the points are that
+    // class's, the tier and dependency rules apply), so a WoW Secondary's points can be spent before the client's talent screen can show its
+    // trees (chunk 5.5b).  <talent id> is a Talent.dbc id; [rank] is the rank to reach, 1 to 5 (left out: the next rank).  Prints the talent's
+    // rank and each class's points before and after; the player gets the talents packet and, for the Secondary, the class set.  Online only.  The
+    // world thread (a command)
+    static bool HandleMWClassTalentCommand(ChatHandler* handler, uint32 talentId, Optional<uint8> rank, Optional<PlayerIdentifier> playerTarget)
+    {
+        TalentEntry const* talentInfo = sTalentStore.LookupEntry(talentId);
+        TalentTabEntry const* talentTab = talentInfo ? sTalentTabStore.LookupEntry(talentInfo->TalentTab) : nullptr;
+        if (!talentTab)
+        {
+            handler->SendErrorMessage("mwclass talent: {} is not a talent (a Talent.dbc id)", talentId);
+            return false;
+        }
+        uint8 maxRank = 0;
+        for (uint8 i = 0; i < MAX_TALENT_RANK; ++i)
+            if (talentInfo->RankID[i])
+                maxRank = i + 1;
+
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+
+        auto currentRank = [player, talentInfo]() -> uint8
+        {
+            for (uint8 i = MAX_TALENT_RANK; i > 0; --i)
+                if (talentInfo->RankID[i - 1] && player->HasTalent(talentInfo->RankID[i - 1], player->GetActiveSpec()))
+                    return i;
+            return 0;
+        };
+        uint8 const before = currentRank();
+        uint8 const wanted = rank ? *rank : uint8(before + 1);
+        if (wanted == 0 || wanted > maxRank)
+        {
+            handler->SendErrorMessage("mwclass talent: talent {} has ranks 1 to {} ({} has rank {})", talentId, uint32(maxRank), player->GetName(), uint32(before));
+            return false;
+        }
+
+        uint8 const slot = player->GetTalentClassSlot(talentInfo->TalentTab);
+        std::string const pointsBefore = GetMWClassTalentPointsText(player);
+        player->LearnTalent(talentId, wanted - 1);
+        player->SendTalentsInfoData(false);
+        uint8 const after = currentRank();
+        handler->PSendSysMessage("mwclass talent: {} ({}): talent {} (tab {}, class mask {}, {}) rank {} to {}: {}", player->GetName(), player->GetGUID().GetCounter(), talentId,
+            talentInfo->TalentTab, talentTab->ClassMask, slot == MW_CLASS_SLOT_PRIMARY ? "the Primary's" : (slot == MW_CLASS_SLOT_SECONDARY ? "the Secondary's" : "no active WoW class's"),
+            uint32(before), uint32(wanted), after == wanted ? "learned" : Acore::StringFormat("NOT learned (rank {} stays)", uint32(after)));
+        handler->PSendSysMessage("mwclass talent: points before: {}", pointsBefore);
+        handler->PSendSysMessage("mwclass talent: points after:  {}", GetMWClassTalentPointsText(player));
+        if (after != wanted)
+        {
+            // LearnTalent says nothing when it refuses (no points of that class, a tier or a dependency not met): the lines above are the answer
+            handler->SetSentErrorMessage(true);
+            return false;
+        }
         return true;
     }
 

@@ -1893,6 +1893,11 @@ public:
     // Stage 5 (chunk 5.2, D65): the class mask a SkillLineAbility row's class mask is put to when a skill line teaches or a trainer offers its
     // spells: the rule mask, except on a racial line, where only the class byte's version of a racial ability that differs by class is had
     [[nodiscard]] uint32 GetWowClassMaskForSkillLine(uint32 skillId) const;
+    // Stage 5 (chunk 5.3, D59), an INTERIM rule until chunk 5.3b gives each WoW class its own glyph page (the owner, 2026-12-02): while the
+    // character has a WoW class beside its Primary, a glyph is applied only when it is the Primary's class's (the glyph item's AllowableClass:
+    // castItem's, else the union of every glyph item that applies glyphId); one no item names is allowed.  With one WoW class: always true (the
+    // stock rules alone).  Spell::CheckCast asks it, before a glyph item is used up.  Startup data; the player's thread
+    [[nodiscard]] bool CanApplyGlyphForClasses(uint32 glyphId, Item const* castItem) const;
     [[nodiscard]] uint8 GetRole() const { return m_mwClassSet.role; }                   // The primary role
     [[nodiscard]] uint8 GetSecondaryRole() const { return m_mwClassSet.secondaryRole; }
     [[nodiscard]] uint8 GetAlignment() const { return m_mwClassSet.alignment; }
@@ -2141,7 +2146,25 @@ public:
     std::string const& GetGuildName();
     [[nodiscard]] uint32 GetFreeTalentPoints() const { return GetUInt32Value(PLAYER_CHARACTER_POINTS1); }
     void SetFreeTalentPoints(uint32 points);
-    bool resetTalents(bool noResetCost = false);
+    // MergedWorlds stage 5 (chunk 5.3, D53, D54; MWDevNotes research 10 section 5.3): talents by class.  A talent belongs to the WoW class of its
+    // tab (TalentTab.ClassMask, one class per tab).  Each active WoW class has its own spent points and its own allowance: the Primary's are the
+    // stock ones (m_usedTalentCount, PLAYER_CHARACTER_POINTS1, CalculateTalentsPoints' map 609, quest, bonus and module rules, the class taken
+    // from the class byte as every rule takes it, GetWowClassRuleMask), a WoW Secondary's are counted beside them (m_mwSecondaryUsedTalentCount)
+    // and its free points are worked out (allowance from its own real level, minus what it spent; never stored).  A talent of no active WoW class
+    // counts for nobody and is never learned or loaded (_LoadTalents leaves its row in the table).  With one WoW class every answer is the stock
+    // one.  The player's own thread (its map thread, or the world thread while it is in no map), as the stock talent code
+    //
+    // The slot whose points a talent of this tab counts against: MW_CLASS_SLOT_PRIMARY (the class byte's tab while the Primary is a WoW class;
+    // before the class set is loaded, the class byte's tab), MW_CLASS_SLOT_SECONDARY (the WoW Secondary's tab), else MAX_MW_CLASS_SLOTS (nobody)
+    [[nodiscard]] uint8 GetTalentClassSlot(uint32 talentTabId) const;
+    [[nodiscard]] uint8 GetTalentSpellClassSlot(uint32 talentSpellId) const;   // The same for a talent rank spell (MAX_MW_CLASS_SLOTS when not one)
+    [[nodiscard]] bool HasWowSecondaryForTalents() const;                       // The Secondary slot holds a WoW class (with the class set loaded)
+    [[nodiscard]] uint32 GetUsedTalentPoints(uint8 slot) const;                 // The points spent in the active spec by that slot's class
+    [[nodiscard]] uint32 GetClassFreeTalentPoints(uint8 slot) const;            // Primary: PLAYER_CHARACTER_POINTS1; a WoW Secondary: allowance - spent, 0 at or over
+    // A reset of the talents of the active spec.  slotMask (bits 1 << MW_CLASS_SLOT_*): which classes' talents; MW_TALENT_RESET_ALL_CLASSES (a
+    // reset the player or a GM asks for, D54: every active WoW class, one price) resets every talent of the active spec, as stock does.  The
+    // automatic reset (InitTalentForLevel) passes the one class that is over its allowance
+    bool resetTalents(bool noResetCost = false, uint8 slotMask = MW_TALENT_RESET_ALL_CLASSES);
     [[nodiscard]] uint32 resetTalentsCost() const;
     bool IsMaxLevel() const;
     void InitTalentForLevel();
@@ -2158,7 +2181,9 @@ public:
     void _addTalentAurasAndSpells(uint32 spellId);
     [[nodiscard]] bool HasTalent(uint32 spell_id, uint8 spec) const;
 
-    [[nodiscard]] uint32 CalculateTalentsPoints() const;
+    // Stage 5 (chunk 5.3, D53): the allowance of the class in a slot.  The Primary's is the stock rule unchanged; a WoW Secondary's is (its own
+    // real level - 9, none below 10) times the talent rate, never its effective level and with no quest, bonus or module points; 0 otherwise
+    [[nodiscard]] uint32 CalculateTalentsPoints(uint8 slot = MW_CLASS_SLOT_PRIMARY) const;
     void SetBonusTalentCount(uint32 count) { m_extraBonusTalentCount = count; };
     uint32 GetBonusTalentCount() { return m_extraBonusTalentCount; };
     void AddBonusTalent(uint32 count) { m_extraBonusTalentCount += count; };
@@ -3223,6 +3248,10 @@ protected:
     void _OnClassSetChanged();
     uint8 _GetClassSetLevel();
     void _UpdateActivePowers();
+    // Stage 5 (chunk 5.3): a WoW Secondary's talents against its allowance (the automatic reset of that class alone when it is over), then the
+    // class set sent again when the free points it carries for the Secondary changed (in the world, not while loading or reloading)
+    void _InitSecondaryTalentsForLevel();
+    void _SendClassSetIfTalentPointsChanged();
     // MergedWorlds class switch engine (PlayerClassSwitch.cpp)
     void _UpdateClassSwitch();
     void _PerformClassSwitch();
@@ -3451,7 +3480,8 @@ protected:
     ////////////////////Rest System/////////////////////
     uint32 m_resetTalentsCost;
     time_t m_resetTalentsTime;
-    uint32 m_usedTalentCount;
+    uint32 m_usedTalentCount;                       // MergedWorlds stage 5 (chunk 5.3): the Primary's (the class byte's tabs) spent points of the active spec
+    uint32 m_mwSecondaryUsedTalentCount = 0;        // Stage 5 (chunk 5.3): a WoW Secondary's spent points of the active spec (0 with no WoW Secondary)
     uint32 m_questRewardTalentCount;
     uint32 m_extraBonusTalentCount;
 

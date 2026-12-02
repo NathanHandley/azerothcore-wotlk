@@ -6413,6 +6413,11 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                     if (GlyphPropertiesEntry const* gp = sGlyphPropertiesStore.LookupEntry(glyphId))
                         if (unitCaster && unitCaster->HasAura(gp->SpellId))
                             return SPELL_FAILED_UNIQUE_GLYPH;
+                    // MergedWorlds stage 5 (chunk 5.3, D59), INTERIM until chunk 5.3b gives each WoW class its glyph page: with a WoW class beside
+                    // the Primary, only the Primary's class's glyphs go into the six sockets.  Checked here, before a glyph item is used up
+                    if (Player const* glyphPlayer = unitCaster ? unitCaster->ToPlayer() : nullptr)
+                        if (!glyphPlayer->CanApplyGlyphForClasses(glyphId, m_CastItem))
+                            return SPELL_FAILED_INVALID_GLYPH;
                     break;
                 }
             case SPELL_EFFECT_FEED_PET:

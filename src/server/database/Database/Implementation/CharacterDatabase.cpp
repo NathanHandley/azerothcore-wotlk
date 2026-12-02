@@ -825,10 +825,13 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     // Stage 4 (chunk 4.2): a Primary WoW class change.  With one WoW class active every row of these live tables is the Primary's, so the whole
     // table is parked under the outgoing Primary (its old parked rows deleted first) and the incoming Primary's parked rows put back with plain
     // inserts (the live table was emptied just before, so a conflict fails the switch).  Binds: _OF_CLASS and _FROM_CLASS (guid, world, key);
-    // _FROM_LIVE (world, key, guid); _LIVE_ (guid).  The column lists are the live tables' (checked equal with SHOW CREATE TABLE, 2026-12-02)
+    // _FROM_LIVE (world, key, guid); _LIVE_ (guid).  The column lists are the live tables' (checked equal with SHOW CREATE TABLE, 2026-12-02).
+    // Stage 5 (chunk 5.3, D53): talents are no longer moved whole: every WoW class leaving any slot parks its own talent rows one by one (the tab's
+    // class, from memory, which transaction 1 has just saved) and every WoW class entering one puts its parked rows back, so a kept class's
+    // talents never move.  Binds: CHAR_INS_MW_CLASS_TALENT_FROM_LIVE (world, key, guid, spell); CHAR_DEL_MW_LIVE_TALENT (guid, spell)
     PrepareStatement(CHAR_DEL_MW_CLASS_TALENTS_OF_CLASS, "DELETE FROM mw_character_class_talent WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_INS_MW_CLASS_TALENTS_FROM_LIVE, "INSERT INTO mw_character_class_talent (guid, world, class_key, spell, specMask) SELECT guid, ?, ?, spell, specMask FROM character_talent WHERE guid = ?", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_DEL_MW_LIVE_TALENTS, "DELETE FROM character_talent WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_CLASS_TALENT_FROM_LIVE, "INSERT INTO mw_character_class_talent (guid, world, class_key, spell, specMask) SELECT guid, ?, ?, spell, specMask FROM character_talent WHERE guid = ? AND spell = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_LIVE_TALENT, "DELETE FROM character_talent WHERE guid = ? AND spell = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_LIVE_TALENTS_FROM_CLASS, "INSERT INTO character_talent (guid, spell, specMask) SELECT guid, spell, specMask FROM mw_character_class_talent WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_CLASS_GLYPHS_OF_CLASS, "DELETE FROM mw_character_class_glyphs WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_CLASS_GLYPHS_FROM_LIVE, "INSERT INTO mw_character_class_glyphs (guid, world, class_key, talentGroup, glyph1, glyph2, glyph3, glyph4, glyph5, glyph6) "

@@ -6644,6 +6644,7 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
         delete itr->second;
     m_talents.clear();
     m_usedTalentCount = 0;
+    m_mwSecondaryUsedTalentCount = 0;   // Stage 5 (chunk 5.3): the WoW Secondary's count too, or _LoadTalents below would add to the old one
 
     for (PlayerSpellMap::iterator itr = m_spells.begin(); itr != m_spells.end(); ++itr)
         delete itr->second;

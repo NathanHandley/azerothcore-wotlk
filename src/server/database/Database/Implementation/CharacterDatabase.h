@@ -623,11 +623,11 @@ enum CharacterDatabaseStatements : uint32
     CHAR_DEL_MW_CHARACTER_POWER,
     CHAR_DEL_MW_CHARACTER_POWERS,
     CHAR_UPD_MW_CHARACTER_POWER_RESTORE,
-    // MergedWorlds class system, stage 4 (chunk 4.2): a Primary WoW class change moves the class's talents, glyphs, quest log and quest history
-    // whole, and changes the class column with the new Primary's record (PlayerClassSwitch.cpp)
+    // MergedWorlds class system, stage 4 (chunk 4.2): a Primary WoW class change moves the class's glyphs, quest log and quest history whole, and
+    // changes the class column with the new Primary's record (PlayerClassSwitch.cpp).  Stage 5 (chunk 5.3): talents move by class, row by row
     CHAR_DEL_MW_CLASS_TALENTS_OF_CLASS,
-    CHAR_INS_MW_CLASS_TALENTS_FROM_LIVE,
-    CHAR_DEL_MW_LIVE_TALENTS,
+    CHAR_INS_MW_CLASS_TALENT_FROM_LIVE,
+    CHAR_DEL_MW_LIVE_TALENT,
     CHAR_INS_MW_LIVE_TALENTS_FROM_CLASS,
     CHAR_DEL_MW_CLASS_GLYPHS_OF_CLASS,
     CHAR_INS_MW_CLASS_GLYPHS_FROM_LIVE,
