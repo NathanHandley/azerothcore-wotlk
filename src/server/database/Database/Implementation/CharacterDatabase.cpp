@@ -587,13 +587,13 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_INS_PET_AURA, "INSERT INTO pet_aura (guid, casterGuid, spell, effectMask, recalculateMask, stackCount, amount0, amount1, amount2, "
                      "base_amount0, base_amount1, base_amount2, maxDuration, remainTime, remainCharges, amount3, amount4, amount5, amount6, amount7, amount8, amount9, amount10, amount11, base_amount3, base_amount4, base_amount5, base_amount6, base_amount7, base_amount8, base_amount9, base_amount10, base_amount11) " // MergedWorlds extended-effects: effects 3 and up
                      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_SEL_CHAR_PETS, "SELECT id, entry, modelid, level, exp, Reactstate, slot, name, renamed, curhealth, curmana, curhappiness, abdata, savetime, CreatedBySpell, PetType FROM character_pet WHERE owner = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_CHAR_PETS, "SELECT id, entry, modelid, level, exp, Reactstate, slot, name, renamed, curhealth, curmana, curhappiness, abdata, savetime, CreatedBySpell, PetType, mw_world, mw_class_key FROM character_pet WHERE owner = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_CHAR_PET_BY_OWNER, "DELETE FROM character_pet WHERE owner = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_UPD_CHAR_PET_NAME, "UPDATE character_pet SET name = ?, renamed = 1 WHERE owner = ? AND id = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_UPD_CHAR_PET_SLOT_BY_ID, "UPDATE character_pet SET slot = ? WHERE owner = ? AND id = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_CHAR_PET_BY_ID, "DELETE FROM character_pet WHERE id = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_CHAR_PET_BY_SLOT, "DELETE FROM character_pet WHERE owner = ? AND (slot = ? OR slot > ?)", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_REP_CHAR_PET, "REPLACE INTO character_pet (id, entry, owner, modelid, CreatedBySpell, PetType, level, exp, Reactstate, name, renamed, slot, curhealth, curmana, curhappiness, savetime, abdata) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_REP_CHAR_PET, "REPLACE INTO character_pet (id, entry, owner, modelid, CreatedBySpell, PetType, level, exp, Reactstate, name, renamed, slot, curhealth, curmana, curhappiness, savetime, abdata, mw_world, mw_class_key, mw_owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
 
     // PvPstats
     PrepareStatement(CHAR_SEL_PVPSTATS_MAXID, "SELECT MAX(id) FROM pvpstats_battlegrounds", CONNECTION_SYNCH);
@@ -677,7 +677,7 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_DEL_CHAR_WORLD_ITEMS, "DELETE FROM character_world_item WHERE guid = ?", CONNECTION_ASYNC);
     // MergedWorlds class system (PlayerClassSet.cpp).  A class row's created_at is written once, when the row is made
     PrepareStatement(CHAR_SEL_MW_CHARACTER, "SELECT role, alignment, primary_world, primary_key, secondary_world, secondary_key, active_inventory, flags FROM mw_character WHERE guid = ?", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_SEL_MW_CHARACTER_CLASSES, "SELECT world, class_key, class_id, level, xp FROM mw_character_class WHERE guid = ? ORDER BY world, class_key", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_MW_CHARACTER_CLASSES, "SELECT world, class_key, class_id, level, xp, flags FROM mw_character_class WHERE guid = ? ORDER BY world, class_key", CONNECTION_ASYNC);
     PrepareStatement(CHAR_UPS_MW_CHARACTER, "INSERT INTO mw_character (guid, role, alignment, primary_world, primary_key, secondary_world, secondary_key, active_inventory, flags) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON DUPLICATE KEY UPDATE role = VALUES(role), alignment = VALUES(alignment), primary_world = VALUES(primary_world), primary_key = VALUES(primary_key), "
         "secondary_world = VALUES(secondary_world), secondary_key = VALUES(secondary_key), active_inventory = VALUES(active_inventory), flags = VALUES(flags)", CONNECTION_ASYNC);
@@ -705,6 +705,74 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_DEL_MW_CHARACTER_COMBO_ACTIONS, "DELETE FROM mw_character_combo_action WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_CHARACTER_COMBO_AURAS, "DELETE FROM mw_character_combo_aura WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_CHARACTER_COMBO_INVENTORY, "DELETE FROM mw_character_combo_inventory WHERE guid = ?", CONNECTION_ASYNC);
+    // Stage 3a-2: the class switch engine (PlayerClassSwitch.cpp).  The reads are blocking reads on the player's map thread (or the world thread
+    // for a command), made before anything changes.  A class is (world, class_key); a combination is (p_world, p_key, s_world, s_key)
+    PrepareStatement(CHAR_SEL_MW_CLASS_RECORD_STATE, "SELECT "
+        "CAST((SELECT COUNT(*) FROM mw_character_class WHERE guid = ? AND world = ? AND class_key = ?) AS UNSIGNED), "
+        "CAST((SELECT IFNULL(MAX(flags), 0) FROM mw_character_class WHERE guid = ? AND world = ? AND class_key = ?) AS UNSIGNED), "
+        "CAST((SELECT COUNT(*) FROM mw_character_class_spell WHERE guid = ? AND world = ? AND class_key = ?) + "
+        "(SELECT COUNT(*) FROM mw_character_class_skill WHERE guid = ? AND world = ? AND class_key = ?) + "
+        "(SELECT COUNT(*) FROM mw_character_class_talent WHERE guid = ? AND world = ? AND class_key = ?) + "
+        "(SELECT COUNT(*) FROM mw_character_class_glyphs WHERE guid = ? AND world = ? AND class_key = ?) + "
+        "(SELECT COUNT(*) FROM mw_character_class_queststatus WHERE guid = ? AND world = ? AND class_key = ?) + "
+        "(SELECT COUNT(*) FROM mw_character_class_queststatus_rewarded WHERE guid = ? AND world = ? AND class_key = ?) AS UNSIGNED), "
+        "CAST((SELECT COUNT(*) FROM mw_character_combo_action WHERE guid = ? AND ((p_world = ? AND p_key = ?) OR (s_world = ? AND s_key = ?))) + "
+        "(SELECT COUNT(*) FROM mw_character_combo_aura WHERE guid = ? AND ((p_world = ? AND p_key = ?) OR (s_world = ? AND s_key = ?))) + "
+        "(SELECT COUNT(*) FROM mw_character_combo_inventory WHERE guid = ? AND ((p_world = ? AND p_key = ?) OR (s_world = ? AND s_key = ?))) AS UNSIGNED)", CONNECTION_SYNCH);
+    // A combination's worn item rows, with what the item is and where else it is: its item_instance owner (null: no such item) and a live
+    // character_inventory row of it (null: not live)
+    PrepareStatement(CHAR_SEL_MW_COMBO_INVENTORY_CHECK, "SELECT combo.slot, combo.item, ii.owner_guid, ii.itemEntry, live.guid, live.bag, live.slot FROM mw_character_combo_inventory combo "
+        "LEFT JOIN item_instance ii ON ii.guid = combo.item LEFT JOIN character_inventory live ON live.item = combo.item "
+        "WHERE combo.guid = ? AND combo.p_world = ? AND combo.p_key = ? AND combo.s_world = ? AND combo.s_key = ? ORDER BY combo.slot", CONNECTION_SYNCH);
+    PrepareStatement(CHAR_SEL_MW_SAVED_AURA_SPELLS, "SELECT DISTINCT spell FROM character_aura WHERE guid = ?", CONNECTION_SYNCH);
+    // The switch's transactions start with this, so the character's row is locked for the length of each (the legacy switch's anchor)
+    PrepareStatement(CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK, "UPDATE characters SET online = online WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_UPD_MW_CHARACTER_CLASS_FLAGS, "UPDATE mw_character_class SET flags = flags | ? WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
+    // Spells and skills a class owns: parking copies the live row (what a relog would load, never an unsaved one) and takes it out of the live
+    // table only when no class of the new set owns it; activating puts the parked rows back (a row that stayed live keeps its own value, a skill
+    // the better of the two) and empties the class's parked rows
+    PrepareStatement(CHAR_DEL_MW_CLASS_SPELLS_OF_CLASS, "DELETE FROM mw_character_class_spell WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_CLASS_SPELL_FROM_LIVE, "INSERT INTO mw_character_class_spell (guid, world, class_key, spell, specMask) SELECT guid, ?, ?, spell, specMask FROM character_spell WHERE guid = ? AND spell = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_LIVE_SPELL, "DELETE FROM character_spell WHERE guid = ? AND spell = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_LIVE_SPELLS_FROM_CLASS, "INSERT INTO character_spell (guid, spell, specMask) SELECT guid, spell, specMask FROM mw_character_class_spell WHERE guid = ? AND world = ? AND class_key = ? "
+        "ON DUPLICATE KEY UPDATE specMask = character_spell.specMask | VALUES(specMask)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CLASS_SKILLS_OF_CLASS, "DELETE FROM mw_character_class_skill WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_CLASS_SKILL_FROM_LIVE, "INSERT INTO mw_character_class_skill (guid, world, class_key, skill, value, max) SELECT guid, ?, ?, skill, value, max FROM character_skills WHERE guid = ? AND skill = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_LIVE_SKILL, "DELETE FROM character_skills WHERE guid = ? AND skill = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_LIVE_SKILLS_FROM_CLASS, "INSERT INTO character_skills (guid, skill, value, max) SELECT guid, skill, value, max FROM mw_character_class_skill WHERE guid = ? AND world = ? AND class_key = ? "
+        "ON DUPLICATE KEY UPDATE value = GREATEST(character_skills.value, VALUES(value)), max = GREATEST(character_skills.max, VALUES(max))", CONNECTION_ASYNC);
+    // A combination's action bars and auras: moved out of the live tables and back.  The auras that stay through a switch are a comma list
+    // (FIND_IN_SET), and an aura an item cast is not parked: it comes back with the item (the legacy rule)
+    PrepareStatement(CHAR_DEL_MW_COMBO_ACTIONS_OF_COMBO, "DELETE FROM mw_character_combo_action WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_COMBO_ACTIONS_FROM_LIVE, "INSERT INTO mw_character_combo_action (guid, p_world, p_key, s_world, s_key, spec, button, action, type) "
+        "SELECT guid, ?, ?, ?, ?, spec, button, action, type FROM character_action WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_LIVE_ACTIONS, "DELETE FROM character_action WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_LIVE_ACTIONS_FROM_COMBO, "INSERT INTO character_action (guid, spec, button, action, type) "
+        "SELECT guid, spec, button, action, type FROM mw_character_combo_action WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_COMBO_AURAS_OF_COMBO, "DELETE FROM mw_character_combo_aura WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_COMBO_AURAS_FROM_LIVE, "INSERT INTO mw_character_combo_aura (guid, p_world, p_key, s_world, s_key, casterGuid, itemGuid, spell, effectMask, recalculateMask, stackCount, "
+        "amount0, amount1, amount2, base_amount0, base_amount1, base_amount2, maxDuration, remainTime, remainCharges, amount3, amount4, amount5, amount6, amount7, amount8, amount9, amount10, amount11, "
+        "base_amount3, base_amount4, base_amount5, base_amount6, base_amount7, base_amount8, base_amount9, base_amount10, base_amount11) "
+        "SELECT guid, ?, ?, ?, ?, casterGuid, itemGuid, spell, effectMask, recalculateMask, stackCount, amount0, amount1, amount2, base_amount0, base_amount1, base_amount2, maxDuration, remainTime, "
+        "remainCharges, amount3, amount4, amount5, amount6, amount7, amount8, amount9, amount10, amount11, base_amount3, base_amount4, base_amount5, base_amount6, base_amount7, base_amount8, "
+        "base_amount9, base_amount10, base_amount11 FROM character_aura WHERE guid = ? AND itemGuid = 0 AND FIND_IN_SET(spell, ?) = 0", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_LIVE_AURAS_NOT_KEPT, "DELETE FROM character_aura WHERE guid = ? AND FIND_IN_SET(spell, ?) = 0", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_LIVE_AURAS_FROM_COMBO, "INSERT INTO character_aura (guid, casterGuid, itemGuid, spell, effectMask, recalculateMask, stackCount, amount0, amount1, amount2, "
+        "base_amount0, base_amount1, base_amount2, maxDuration, remainTime, remainCharges, amount3, amount4, amount5, amount6, amount7, amount8, amount9, amount10, amount11, base_amount3, "
+        "base_amount4, base_amount5, base_amount6, base_amount7, base_amount8, base_amount9, base_amount10, base_amount11) "
+        "SELECT guid, casterGuid, itemGuid, spell, effectMask, recalculateMask, stackCount, amount0, amount1, amount2, base_amount0, base_amount1, base_amount2, maxDuration, remainTime, remainCharges, "
+        "amount3, amount4, amount5, amount6, amount7, amount8, amount9, amount10, amount11, base_amount3, base_amount4, base_amount5, base_amount6, base_amount7, base_amount8, base_amount9, "
+        "base_amount10, base_amount11 FROM mw_character_combo_aura WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ? "
+        "ON DUPLICATE KEY UPDATE remainTime = character_aura.remainTime", CONNECTION_ASYNC);
+    // A combination's worn items (equipment slots below ?, and the light source slot ?).  A combo row means the item is NOT live: any combo row
+    // of an item that is live is deleted before anything is parked; the parking and the restore are plain inserts, never INSERT IGNORE, so a
+    // conflict fails the whole switch rather than losing an item; the restored rows are deleted by the same join once their items are live
+    PrepareStatement(CHAR_DEL_MW_COMBO_INVENTORY_OF_LIVE_ITEMS, "DELETE combo FROM mw_character_combo_inventory combo INNER JOIN character_inventory live ON live.item = combo.item WHERE live.guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_COMBO_INVENTORY_FROM_LIVE, "INSERT INTO mw_character_combo_inventory (guid, p_world, p_key, s_world, s_key, slot, item) "
+        "SELECT guid, ?, ?, ?, ?, slot, item FROM character_inventory WHERE guid = ? AND bag = 0 AND (slot < ? OR slot = ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_LIVE_WORN_ITEMS, "DELETE FROM character_inventory WHERE guid = ? AND bag = 0 AND (slot < ? OR slot = ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_LIVE_WORN_ITEMS_FROM_COMBO, "INSERT INTO character_inventory (guid, bag, slot, item) "
+        "SELECT guid, 0, slot, item FROM mw_character_combo_inventory WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?", CONNECTION_ASYNC);
 }
 
 CharacterDatabaseConnection::CharacterDatabaseConnection(MySQLConnectionInfo& connInfo) : MySQLConnection(connInfo)

@@ -65,6 +65,8 @@ namespace
     // - the class-category skill lines (SKILL_CATEGORY_CLASS) whose SkillRaceClassInfo rows name it with a mask that is not "every class" (the
     //   converter adds "every class" rows to a few rogue and hunter lines so EQ classes on any WoW class can use them; those rows tie the line
     //   to no class, the stock rows still tie it to its own);
+    // - the weapon and armor proficiency lines (SKILL_CATEGORY_WEAPON, SKILL_CATEGORY_ARMOR) by the same rule (DESIGN.md B.0 ruling 1, stage
+    //   3a-2): a line every class may have, such as Cloth, Defense or Unarmed, is owned by no WoW class and so stays with the character;
     // - the spells on those lines (SkillLineAbility), limited to the row's class mask where the row has one;
     // - the talent spells of its talent tabs (every rank, TalentTab.ClassMask; pet talent tabs have none) and the spells they teach
     //   (SPELL_EFFECT_LEARN_SPELL)
@@ -89,11 +91,10 @@ namespace
             return itr != _skillClassMask.end() && (itr->second & (1u << (classId - 1))) != 0;
         }
 
-        // Stage 3a-2
+        // A WoW class has nothing of its own to start or end around a switch yet: its spells, skills and the rest move by ownership.  Stage 4
+        // (a WoW Primary switch) adds the class byte, runes and power type, in the engine itself
         void OnClassActivated(Player* /*player*/, uint8 /*slot*/, MWClassId /*cls*/, bool /*firstTime*/) override { }
-        // Stage 3a-2
         void OnClassDeactivated(Player* /*player*/, uint8 /*slot*/, MWClassId /*cls*/) override { }
-        // Stage 3a-2
         bool CanSwitch(Player* /*player*/, MWClassId /*from*/, MWClassId /*to*/, std::string& /*reason*/) const override { return true; }
 
         // Once, from MWClassMgr::BuildClassOwnership (world thread, startup)
@@ -108,7 +109,9 @@ namespace
                 if (!raceClassInfo)
                     continue;
                 SkillLineEntry const* skillLine = sSkillLineStore.LookupEntry(raceClassInfo->SkillID);
-                if (!skillLine || skillLine->categoryId != SKILL_CATEGORY_CLASS || IsRacialSkillLine(skillLine->id))
+                if (!skillLine || IsRacialSkillLine(skillLine->id))
+                    continue;
+                if (skillLine->categoryId != SKILL_CATEGORY_CLASS && skillLine->categoryId != SKILL_CATEGORY_WEAPON && skillLine->categoryId != SKILL_CATEGORY_ARMOR)
                     continue;
                 if (uint32 classMask = GetRestrictiveWowClassMask(raceClassInfo->ClassMask))
                     _skillClassMask[skillLine->id] |= classMask;
@@ -236,12 +239,11 @@ void MWClassMgr::BuildClassOwnership()
             reasons |= MW_CHARACTER_WIDE_COMPANION;
         if (SkillLineEntry const* skillLine = sSkillLineStore.LookupEntry(skillId))
         {
+            // Weapon and armor lines are not character-wide (DESIGN.md B.0 ruling 1, stage 3a-2): they belong to the classes that grant them, so
+            // one stays live while an active class owns it and is parked with its value when the last owner leaves.  A line no class owns
+            // (Cloth, Defense, Unarmed: every class has them) stays with the character as anything unowned does
             if (skillLine->categoryId == SKILL_CATEGORY_LANGUAGES)
                 reasons |= MW_CHARACTER_WIDE_LANGUAGE;
-            else if (skillLine->categoryId == SKILL_CATEGORY_WEAPON)
-                reasons |= MW_CHARACTER_WIDE_WEAPON;
-            else if (skillLine->categoryId == SKILL_CATEGORY_ARMOR)
-                reasons |= MW_CHARACTER_WIDE_ARMOR;
             else if (skillLine->categoryId == SKILL_CATEGORY_GENERIC)
                 reasons |= MW_CHARACTER_WIDE_GENERIC;
         }

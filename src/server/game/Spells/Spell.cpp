@@ -4242,6 +4242,10 @@ void Spell::_cast(bool skipCheck)
 
     sScriptMgr->OnSpellCast(this, unitCaster, m_spellInfo, skipCheck);
 
+    // MergedWorlds class switch engine: the switch's own cast went through; the switch runs at the player's next update (PlayerClassSwitch.cpp)
+    if (unitCaster && unitCaster->IsPlayer() && !IsTriggered())
+        unitCaster->ToPlayer()->OnClassSwitchCastLanded(m_spellInfo->Id);
+
     SetExecutedCurrently(false);
 
     // Call CreatureAI hook on successful cast

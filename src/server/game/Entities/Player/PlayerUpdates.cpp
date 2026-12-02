@@ -323,6 +323,10 @@ void Player::Update(uint32 p_time)
 
     sScriptMgr->OnPlayerUpdate(this, p_time);
 
+    // MergedWorlds class switch engine: a switch whose cast went through is carried out here, after the modules' own updates, so nothing runs
+    // half way through it (PlayerClassSwitch.cpp)
+    _UpdateClassSwitch();
+
     if (IsAlive())
     {
         m_regenTimer += p_time;

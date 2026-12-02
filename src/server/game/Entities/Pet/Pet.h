@@ -147,7 +147,15 @@ public:
     [[nodiscard]] bool HasTempSpell() const { return m_tempspell != 0; }
 
     std::string GetDebugInfo() const override;
+
+    // MergedWorlds class system (DESIGN.md B.0 ruling 5): the class that owns the pet, written by every save of it (character_pet.mw_world,
+    // mw_class_key, with mw_owner).  Loaded with the pet; one never saved under a class takes the owner's active class that owns the spell
+    // that made it, else (a tamed pet) an active WoW Hunter.  The player's map thread only
+    [[nodiscard]] uint8 GetMWClassWorld() const { return m_mwClassWorld; }
+    [[nodiscard]] uint32 GetMWClassKey() const { return m_mwClassKey; }
 protected:
+    void _ResolveMWClassOwner(Player* owner);
+
     Player* m_owner;
     int32   m_happinessTimer;
     PetType m_petType;
@@ -162,6 +170,9 @@ protected:
     ObjectGuid m_tempoldTarget;
     bool       m_tempspellIsPositive;
     uint32     m_tempspell;
+
+    uint8      m_mwClassWorld = 0xFF;
+    uint32     m_mwClassKey = 0;
 
 private:
     void SaveToDB(uint32, uint8, uint32) override                // override of Creature::SaveToDB     - must not be called

@@ -25,6 +25,7 @@
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class Player;
@@ -37,7 +38,8 @@ class Player;
 // This header holds the static registry (MWClassMgr: the world DB's mw_world and mw_class, and the bonus rules) and the per-character set the
 // Player owns (MWClassSet).  Stage 2a: the set is loaded, kept in step with mod-everquest's secondary class, saved and sent to the client
 // (SMSG_MW_CLASS_SET); nothing decides gameplay from it yet.  Stage 3a-1 adds class ownership (which class a spell or skill belongs to, through
-// world handlers, and what is character-wide), measured by GM .mwclass coverage; nothing parks or moves rows by it yet.
+// world handlers, and what is character-wide), measured by GM .mwclass coverage.  Stage 3a-2: the record is the truth for the Secondary, and
+// the class switch engine (PlayerClassSwitch.cpp) parks and loads a class's and a class combination's rows by that ownership.
 
 #define MW_CLASS_WORLD_NONE         0xFF    // A slot that holds no class (and mw_character.secondary_world of none)
 #define MW_CLASS_SET_PACKET_VERSION 1       // SMSG_MW_CLASS_SET's first byte
@@ -76,12 +78,14 @@ enum MWCharacterFlags : uint32
     MW_CHARACTER_FLAG_BOOTSTRAPPED_FROM_LEGACY  = 0x00000001    // The row was made at a login from the character's pre-rewrite classes
 };
 
-// mw_character_class.flags (DESIGN.md appendix B.0's import marks; stage 3a-1 adds the column, nothing sets them yet)
+// mw_character_class.flags (DESIGN.md appendix B.0's import marks).  The class switch engine (stage 3a-2) marks the Primary and the Secondary
+// it switches away from native the first time it touches a character, and a class it activates for the first time native too
 enum MWCharacterClassFlags : uint32
 {
     MW_CHARACTER_CLASS_FLAG_NATIVE              = 0x00000001,   // The class's truth is the live tables: its legacy rows are never imported
     MW_CHARACTER_CLASS_FLAG_IMPORTED            = 0x00000002    // The class's legacy profile was imported once
 };
+#define MW_CHARACTER_CLASS_FLAGS_MARKED (MW_CHARACTER_CLASS_FLAG_NATIVE | MW_CHARACTER_CLASS_FLAG_IMPORTED)
 
 // Why a spell or a skill line is character-wide, that is never parked with a class (MWClassMgr::GetCharacterWideSpellReasons).  A spell gets
 // a skill line's reasons from its SkillLineAbility rows; from a spell effect that teaches the skill (SPELL_EFFECT_SKILL, SKILL_STEP) it gets
@@ -96,14 +100,14 @@ enum MWCharacterWideReason : uint32
     MW_CHARACTER_WIDE_MOUNT             = 0x00000010,   // A spell with a mounted aura; the Mounts skill line
     MW_CHARACTER_WIDE_COMPANION         = 0x00000020,   // A spell that summons a companion (minipet); the Companions skill line
     MW_CHARACTER_WIDE_LANGUAGE          = 0x00000040,   // A language skill line (SKILL_CATEGORY_LANGUAGES)
-    MW_CHARACTER_WIDE_WEAPON            = 0x00000080,   // A weapon skill line (SKILL_CATEGORY_WEAPON)
-    MW_CHARACTER_WIDE_ARMOR             = 0x00000100,   // An armor skill line (SKILL_CATEGORY_ARMOR)
+    MW_CHARACTER_WIDE_WEAPON            = 0x00000080,   // Not given since stage 3a-2 (DESIGN.md B.0 ruling 1: weapon lines belong to the classes that grant them)
+    MW_CHARACTER_WIDE_ARMOR             = 0x00000100,   // Not given since stage 3a-2 (ruling 1: armor lines belong to the classes that grant them)
     MW_CHARACTER_WIDE_GENERIC           = 0x00000200    // A generic skill line (SKILL_CATEGORY_GENERIC: auto attack, duel, opening, relic proficiencies)
 };
 
 // The reasons the pre-rewrite (mod-everquest legacy) secondary class switch kept a spell or skill on the character.  Its classifiers are thin
-// wrappers that test only these, so the legacy switch parks exactly what it did before the move into the core.  Languages, weapon and armor
-// skills were parked by it and are character-wide only for the new engine
+// wrappers that test only these, so the legacy switch parks exactly what it did before the move into the core.  Languages and the generic line
+// were parked by it and are character-wide only for the new engine
 #define MW_CHARACTER_WIDE_PRE_REWRITE_REASONS (MW_CHARACTER_WIDE_RACIAL | MW_CHARACTER_WIDE_PROFESSION | MW_CHARACTER_WIDE_MODULE_SKILL | \
     MW_CHARACTER_WIDE_MODULE_SPELL | MW_CHARACTER_WIDE_MOUNT | MW_CHARACTER_WIDE_COMPANION)
 
@@ -146,7 +150,8 @@ struct MWWorldInfo
     uint8 MaxLevel = 0;
 };
 
-// A class slot on a character (DESIGN.md 4.3).  realLevel and level are the character's level in stage 2a
+// A class slot on a character (DESIGN.md 4.3).  realLevel and level are the character's own level until stage 3b (in a game identity form
+// too: the form's level is not the character's, see Player::_GetClassSetLevel)
 struct MWActiveClass
 {
     MWClassId cls;
@@ -158,7 +163,8 @@ struct MWActiveClass
     bool IsSet() const { return cls.IsSet(); }
 };
 
-// The class rows a character has in mw_character_class, as loaded (stage 2a shows them in .mwclass info; nothing else reads them yet)
+// The class rows a character has in mw_character_class, as loaded and kept up by the saves and the class switch engine (.mwclass info, the
+// world modules' class level lists, the levels sent in a game identity form)
 struct MWClassRecordRow
 {
     uint8 world = 0;
@@ -166,10 +172,49 @@ struct MWClassRecordRow
     uint16 classId = 0;
     uint8 level = 0;
     uint32 xp = 0;
+    uint32 flags = 0;                   // MWCharacterClassFlags
 };
 
-// What a Player holds (Player::GetClassSet).  Written only by the Player's setters, on the player's map thread or, while the player is not in
-// a map (the login load, a GM command), from the world thread while the maps are not updating
+// What the class switch engine reads about one class of a character before it activates it (Player::QueryClassRecordState; a blocking read)
+struct MWClassRecordState
+{
+    bool hasRecord = false;             // A mw_character_class row
+    uint32 flags = 0;                   // Its MWCharacterClassFlags
+    uint32 parkedRows = 0;              // Rows of it in the per-class tables (mw_character_class_spell, _skill, _talent, _glyphs, _queststatus*)
+    uint32 comboRows = 0;               // Rows of a combination it is in (mw_character_combo_action, _aura, _inventory)
+
+    // A class with no mark and no row in a new table has never been played under the class system (DESIGN.md B.0).  A world handler refuses
+    // one that has pre-rewrite data still to bring over (CanSwitch); one that has none is new
+    bool IsNew() const { return (flags & MW_CHARACTER_CLASS_FLAGS_MARKED) == 0 && parkedRows == 0 && comboRows == 0; }
+};
+
+// How a class switch ended (MWClassWorldHandler::OnClassSwitchEnded)
+enum MWClassSwitchOutcome : uint8
+{
+    MW_CLASS_SWITCH_SWITCHED        = 0,    // It went through: the character has its new classes, and the client is about to be told
+    MW_CLASS_SWITCH_NOT_COMMITTED   = 1,    // It did not reach the database after OnClassDeactivated ran: start again what that ended
+    MW_CLASS_SWITCH_CALLED_OFF      = 2     // Refused, interrupted or called off before anything was ended: nothing to undo
+};
+
+// A class switch asked for and waiting on its cast (Player::BeginClassSwitch): the Primary and Secondary to have afterwards
+struct MWClassSwitchRequest
+{
+    MWClassId primary;
+    uint32 primaryKey = 0;
+    MWClassId secondary;                // Not set: no Secondary
+    uint32 secondaryKey = 0;
+};
+
+struct MWClassSwitchState
+{
+    bool pending = false;
+    bool castLanded = false;            // The cast went through (Player::OnClassSwitchCastLanded); the switch runs at the next player update
+    uint32 castSpellId = 0;             // 0: no cast, the switch runs at the next player update
+    MWClassSwitchRequest request;
+};
+
+// What a Player holds (Player::GetClassSet).  Written only by the Player's setters and the class switch engine, on the player's map thread
+// or, while the player is not in a map (the login load, a GM command), from the world thread while the maps are not updating
 struct MWClassSet
 {
     MWActiveClass slots[MAX_MW_CLASS_SLOTS];
@@ -186,8 +231,10 @@ struct MWClassSet
     std::vector<MWClassRecordRow> records;
 
     bool loaded = false;                // False until Player::_LoadClassSet ran (a character being created has no set; the first login makes it)
+    bool rowLoaded = false;             // The character had a mw_character row at this load (false: made from its legacy classes by this load)
     bool dirty = false;                 // mw_character differs from memory
     uint8 lastSentLevel = 0;            // The level the client was last told, to send again when it changes
+    uint8 ownLevel = 0;                 // The character's own level, kept while a game identity form shows another (stage 3b: per class)
 };
 
 // MergedWorlds: what a world handler adds to GM .mwclass coverage (an offline analysis of the characters database, run on the world thread):
@@ -219,10 +266,24 @@ public:
     virtual bool ClassOwnsSpell(uint16 classId, uint32 spellId) const = 0;
     virtual bool ClassOwnsSkill(uint16 classId, uint32 skillId) const = 0;
 
-    // The switch engine's (stage 3a-2).  Nothing calls them yet.  slot is a MWClassSlot.  On the player's map thread
+    // The class switch engine's (Player::BeginClassSwitch / _PerformClassSwitch, PlayerClassSwitch.cpp).  slot is a MWClassSlot.
+    //
+    // CanSwitch: asked of the handler of every world a class leaving or entering a slot belongs to (from or to may be unset: no class), when
+    // the switch is asked for (world thread, a command) and again just before it is carried out (the player's map thread).  May read the
+    // database synchronously.  A refusal's reason is shown to the player as it is.
+    //
+    // OnClassDeactivated: for each class leaving the set, on the map thread, before the character is saved for the switch (end what the class
+    // was doing).  OnClassActivated: for each class entering the set, after the character took its new rows on and before the client is told
+    // (firstTime: the class was never played under the class system and has no pre-rewrite data).  OnClassSwitchEnded: once for each world
+    // with a class in the set before or after, at the end, with how it ended (MWClassSwitchOutcome)
     virtual void OnClassActivated(Player* player, uint8 slot, MWClassId cls, bool firstTime) = 0;
     virtual void OnClassDeactivated(Player* player, uint8 slot, MWClassId cls) = 0;
     virtual bool CanSwitch(Player* player, MWClassId from, MWClassId to, std::string& reason) const = 0;
+    virtual void OnClassSwitchEnded(Player* /*player*/, uint8 /*outcome*/) { }
+
+    // Auras that stay on the character through a class switch whatever the classes (a world's tethers, a feat aura).  Data that never changes
+    // after startup; any thread
+    virtual void AddClassSwitchKeptAuras(std::unordered_set<uint32>& /*spellIds*/) const { }
 
     // GM .mwclass coverage only (world thread, synchronous queries): the world's pre-rewrite data
     virtual void AddCoverageInput(MWClassCoverageInput& /*input*/) const { }

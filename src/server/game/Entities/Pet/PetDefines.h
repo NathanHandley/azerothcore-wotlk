@@ -230,6 +230,8 @@ public:
         ReactStates ReactState = ReactStates(0);
         PetType Type = MAX_PET_TYPE;
         bool WasRenamed = false;
+        uint8 MWWorld = 0xFF;           // MergedWorlds class system: the class that owns the pet (character_pet.mw_world, mw_class_key); 0xFF none yet
+        uint32 MWClassKey = 0;
     };
 
     Optional<PetInfo> CurrentPet;                                   // PET_SAVE_AS_CURRENT

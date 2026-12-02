@@ -2892,7 +2892,8 @@ InventoryResult Player::CanUseItem(ItemTemplate const* proto) const
         return EQUIP_ERR_NO_REQUIRED_PROFICIENCY;
     }
 
-    if (GetLevel() < proto->RequiredLevel)
+    // MergedWorlds class switch: not while a class combination's own gear goes back on (IsEquipLevelCheckSuspended)
+    if (GetLevel() < proto->RequiredLevel && !_equipLevelCheckSuspended)
     {
         return EQUIP_ERR_CANT_EQUIP_LEVEL_I;
     }
@@ -6425,7 +6426,7 @@ void Player::_UnloadProfileSwapAuras(std::unordered_set<uint32> const& keptAuraS
     }
 }
 
-void Player::_LoadProfileSwapItems(PreparedQueryResult result)
+void Player::_LoadProfileSwapItems(PreparedQueryResult result, std::unordered_set<ObjectGuid::LowType> const* levelExemptItemGuids)
 {
     if (!result)
         return;
@@ -6470,11 +6471,19 @@ void Player::_LoadProfileSwapItems(PreparedQueryResult result)
         }
         else
         {
+            // MergedWorlds class switch: a class combination's own gear goes back on whatever its required level (DESIGN.md B.0).  Only the
+            // level test is left out (CanUseItem reads the flag): proficiency, uniqueness and the hands are checked as ever
+            bool levelExempt = levelExemptItemGuids && levelExemptItemGuids->count(item->GetGUID().GetCounter()) != 0;
+            _equipLevelCheckSuspended = levelExempt;
             uint16 dest;
             if (sScriptMgr->OnPlayerCheckItemInSlotAtLoadInventory(this, item, slot, err, dest))
                 err = CanEquipItem(slot, dest, item, false, false);
+            _equipLevelCheckSuspended = false;
             if (err == EQUIP_ERR_OK)
             {
+                if (levelExempt && item->GetTemplate() && item->GetTemplate()->RequiredLevel > GetLevel())
+                    LOG_INFO("server.mwclass", "Player::_LoadProfileSwapItems: player ({}, name: '{}') wears item ({}, entry: {}) in slot {} again above its required level {} (class combination gear)",
+                        GetGUID().ToString(), GetName(), item->GetGUID().ToString(), item->GetEntry(), slot, item->GetTemplate()->RequiredLevel);
                 QuickEquipItem(dest, item);
                 equippedItems.push_back(item);
             }
@@ -6517,7 +6526,8 @@ void Player::_LoadProfileSwapItems(PreparedQueryResult result)
     }
 }
 
-bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std::unordered_set<uint32> const& keptAuraSpellIds)
+bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std::unordered_set<uint32> const& keptAuraSpellIds,
+    std::unordered_set<ObjectGuid::LowType> const* levelExemptItemGuids)
 {
     PreparedQueryResult result = holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_FROM);
     if (!result || !IsInWorld() || !IsAlive() || GetPet())
@@ -6669,7 +6679,7 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
     // after spell, bonus talents, and quest load
     InitTalentForLevel();
 
-    _LoadProfileSwapItems(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY));
+    _LoadProfileSwapItems(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY), levelExemptItemGuids);
 
     // An item in the bags gives its on-pickup aura when it is put there, which login does for every item and this never did
     CastAllObtainSpells();

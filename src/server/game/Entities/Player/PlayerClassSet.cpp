@@ -30,10 +30,11 @@
 #include <cmath>
 
 // MergedWorlds class system: the class set a Player holds (MWClasses.h; MWDevNotes\DESIGN.md section 4, appendix A).  Stage 2a: the Primary is
-// the WoW class of the class byte, the Secondary is what mod-everquest puts on it (its legacy secondary EverQuest class), the Bonus comes from
-// the registered bonus rules, and every slot plays at the character's level.  Nothing decides gameplay from the set yet.
+// the WoW class of the class byte, the Bonus comes from the registered bonus rules, and every slot plays at the character's level.  Stage 3a-2:
+// the record (mw_character) is the truth for the Secondary; mod-everquest puts its legacy secondary EverQuest class on only a character that
+// had no mw_character row, and the class switch engine (PlayerClassSwitch.cpp) changes it.
 //
-// Threads: the set is written by this file only.  At login (_LoadClassSet, the setters a module calls from OnPlayerLoadFromDB, and the write at
+// Threads: the set is written by this file and the class switch engine (PlayerClassSwitch.cpp) only.  At login (_LoadClassSet, the setters a module calls from OnPlayerLoadFromDB, and the write at
 // the end of LoadFromDB) the player is in no map yet and the login runs on the world thread in World::UpdateSessions, while no map updates.
 // Afterwards the setters run on the player's map thread (a class switch in a player update) or on the world thread while the maps are not
 // updating (GM commands: chat commands are thread-unsafe packets, run in World::UpdateSessions; console commands run in World::Update).
@@ -78,6 +79,7 @@ void Player::_LoadClassSet(PreparedQueryResult characterResult, PreparedQueryRes
             row.classId = fields[2].Get<uint16>();
             row.level = fields[3].Get<uint8>();
             row.xp = fields[4].Get<uint32>();
+            row.flags = fields[5].Get<uint32>();
             classSet.records.push_back(row);
         } while (classesResult->NextRow());
     }
@@ -89,6 +91,7 @@ void Player::_LoadClassSet(PreparedQueryResult characterResult, PreparedQueryRes
 
     if (characterResult)
     {
+        classSet.rowLoaded = true;
         Field* fields = characterResult->Fetch();
         classSet.role = fields[0].Get<uint8>();
         classSet.alignment = fields[1].Get<uint8>();
@@ -140,8 +143,19 @@ void Player::_LoadClassSet(PreparedQueryResult characterResult, PreparedQueryRes
     }
 
     classSet.loaded = true;
+    classSet.ownLevel = GetLevel();
     _RecomputeClassSet();
-    classSet.lastSentLevel = GetLevel();
+    classSet.lastSentLevel = classSet.ownLevel;
+}
+
+// The level the class set's slots play at until stage 3b: the character's own.  In a game identity form (RO, CoH: the character cannot use
+// its class abilities, OnPlayerCanUseClassAbilities) the unit's level is the form's, so the last own level is kept; the forms set their flag
+// before they change the level going in and clear it before they put it back going out (TODO T14)
+uint8 Player::_GetClassSetLevel()
+{
+    if (m_mwClassSet.ownLevel == 0 || sScriptMgr->OnPlayerCanUseClassAbilities(this))
+        m_mwClassSet.ownLevel = GetLevel();
+    return m_mwClassSet.ownLevel;
 }
 
 // The Bonus from the rules, each slot's registry row and level, and the cached masks
@@ -161,7 +175,7 @@ void Player::_RecomputeClassSet()
         bonus.key = bonusClass.id;
     }
 
-    uint8 level = GetLevel();
+    uint8 level = _GetClassSetLevel();
     classSet.activeWowClassMask = 0;
     classSet.activePowerMask = 0;
     classSet.activeWorldMask = 0;
@@ -275,7 +289,7 @@ void Player::UpdateClassSetLevels()
     if (!m_mwClassSet.loaded)
         return;
 
-    uint8 level = GetLevel();
+    uint8 level = _GetClassSetLevel();
     for (MWActiveClass& slot : m_mwClassSet.slots)
     {
         if (!slot.IsSet())
@@ -329,7 +343,7 @@ void Player::SendClassSet()
         data << name;
     }
     SendDirectMessage(&data);
-    m_mwClassSet.lastSentLevel = GetLevel();
+    m_mwClassSet.lastSentLevel = m_mwClassSet.ownLevel;
 }
 
 // mw_character as memory holds it, and a mw_character_class row for an active class that has none, made from what `characters` holds (the

@@ -1803,7 +1803,10 @@ public:
     // See PlayerStorage.cpp
     void PrepareForProfileSwap();
     static std::shared_ptr<CharacterDatabaseQueryHolder> CreateProfileSwapQueryHolder(ObjectGuid guid);
-    bool ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std::unordered_set<uint32> const& keptAuraSpellIds);
+    // levelExemptItemGuids: worn items whose required level is not checked when they go back on (MergedWorlds class switch: a class
+    // combination's own gear coming back from mw_character_combo_inventory, DESIGN.md B.0)
+    bool ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std::unordered_set<uint32> const& keptAuraSpellIds,
+        std::unordered_set<ObjectGuid::LowType> const* levelExemptItemGuids = nullptr);
     void FinishProfileSwap();
     [[nodiscard]] bool IsProfileSwapReloading() const { return _profileSwapReloading; }
 
@@ -1830,6 +1833,22 @@ public:
     void SetAlignment(uint8 alignment);
     void SendClassSet();
     void UpdateClassSetLevels(); // The character's level changed (Unit::SetLevel): the slots' levels follow, and the client is told
+
+    // MergedWorlds class switch engine (PlayerClassSwitch.cpp; DESIGN.md 5 and appendix B.3).  BeginClassSwitch checks the switch, then the
+    // player casts castSpellId (0: no cast); the switch itself is carried out on the player's next update after the cast went through
+    // (_UpdateClassSwitch, on the map thread), never inside the spell.  Every refusal tells the player why.  Called from a command (world
+    // thread, maps not updating) or the player's map thread.  Stage 3a-2 switches the Secondary only: a request with another Primary is refused
+    bool BeginClassSwitch(MWClassSwitchRequest const& request, uint32 castSpellId);
+    void CancelClassSwitch(bool interruptCast, std::string const& message);
+    void OnClassSwitchCastLanded(uint32 spellId);   // Spell::cast, a cast that went through (the map thread)
+    [[nodiscard]] bool IsClassSwitchPending() const { return m_mwClassSwitch.pending; }
+    [[nodiscard]] MWClassSwitchRequest const& GetPendingClassSwitch() const { return m_mwClassSwitch.request; }
+    // The character's state allows a switch (in the world, alive, out of combat, not in a game identity form ...); reason says why not
+    bool CanSwitchClassesNow(std::string& reason) const;
+    // A blocking read of one class's record flags and of its rows in the parked and combination tables (MWClassRecordState)
+    bool QueryClassRecordState(MWClassId cls, uint32 key, MWClassRecordState& state) const;
+    // While set, CanUseItem does not check an item's required level (the class switch's restore of a combination's own gear)
+    [[nodiscard]] bool IsEquipLevelCheckSuspended() const { return _equipLevelCheckSuspended; }
 
     void Initialize(ObjectGuid::LowType guid);
     static uint32 GetZoneIdFromDB(ObjectGuid guid);
@@ -3034,7 +3053,7 @@ protected:
     // MergedWorlds live profile swap
     void _UnloadProfileSwapItems();
     void _UnloadProfileSwapAuras(std::unordered_set<uint32> const& keptAuraSpellIds);
-    void _LoadProfileSwapItems(PreparedQueryResult result);
+    void _LoadProfileSwapItems(PreparedQueryResult result, std::unordered_set<ObjectGuid::LowType> const* levelExemptItemGuids);
     static bool IsProfileSwapItemSlot(uint8 slot) { return slot < EQUIPMENT_SLOT_END || slot == LIGHT_SOURCE_SLOT; }
     void _LoadAccountBank(PreparedQueryResult settingsResult, PreparedQueryResult itemsResult, uint32 timeDiff);
     bool _CreateAccountBankVaults();
@@ -3053,6 +3072,11 @@ protected:
     void _PersistClassSetNow();
     void _RecomputeClassSet();
     void _OnClassSetChanged();
+    uint8 _GetClassSetLevel();
+    // MergedWorlds class switch engine (PlayerClassSwitch.cpp)
+    void _UpdateClassSwitch();
+    void _PerformClassSwitch();
+    bool _CanSwitchClassSet(MWClassSwitchRequest const& request, std::string& reason);
     Item* _DetachWorldEquipmentItem(uint8 world, uint32 key, uint8 slot);
     void _AttachWorldEquipmentItem(uint8 world, uint32 key, uint8 slot, Item* item, bool isRowChanged);
     InventoryResult _CanPutInWorldEquipment(Item* item) const;
@@ -3339,6 +3363,8 @@ private:
     bool _profileSwapReloading = false;   // MergedWorlds live profile swap: the spellbook is sent whole afterwards, so nothing is sent per spell
     bool _profileSwapSaveBlocked = false; // MergedWorlds live profile swap: the database is ahead of this object, which must not be written over it
     MWClassSet m_mwClassSet;              // MergedWorlds class system
+    MWClassSwitchState m_mwClassSwitch;   // MergedWorlds class switch engine: the switch waiting on its cast (the player's map thread, or a command)
+    bool _equipLevelCheckSuspended = false; // MergedWorlds class switch engine: see IsEquipLevelCheckSuspended
     float _mapArrivalMovementLeft = 0.0f; // MergedWorlds EQ levitation
     uint32 _ignoredArrivalTriggerID = 0;  // MergedWorlds EQ levitation
     bool _isInAirlessZone = false;        // MergedWorlds airless zones

@@ -26,6 +26,7 @@
 #include "Group.h"
 #include "InstanceScript.h"
 #include "Log.h"
+#include "MWWorlds.h"
 #include "ObjectMgr.h"
 #include "PetPackets.h"
 #include "Player.h"
@@ -273,6 +274,8 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
     setPetType(petInfo->Type);
     SetFaction(owner->GetFaction());
     SetUInt32Value(UNIT_CREATED_BY_SPELL, petInfo->CreatedBySpellId);
+    m_mwClassWorld = petInfo->MWWorld;     // MergedWorlds class system
+    m_mwClassKey = petInfo->MWClassKey;
 
     if (IsCritter())
     {
@@ -568,6 +571,7 @@ void Pet::SavePetToDB(PetSaveMode mode)
 
         // save pet
         std::string actionBar = GenerateActionBarData();
+        _ResolveMWClassOwner(owner);
 
         if (owner->GetPetStable()->CurrentPet && owner->GetPetStable()->CurrentPet->PetNumber == m_charmInfo->GetPetNumber())
         {
@@ -592,6 +596,11 @@ void Pet::SavePetToDB(PetSaveMode mode)
         stmt->SetData(14, GetPower(POWER_HAPPINESS));
         stmt->SetData(15, GameTime::GetGameTime().count());
         stmt->SetData(16, actionBar);
+        // MergedWorlds class system: the class that owns the pet and the character it belongs to, written by the save itself (REPLACE
+        // writes every column, so a value set any other way would not outlive the next save)
+        stmt->SetData(17, m_mwClassWorld);
+        stmt->SetData(18, m_mwClassKey);
+        stmt->SetData(19, ownerLowGUID);
 
         trans->Append(stmt);
         CharacterDatabase.CommitTransaction(trans);
@@ -2499,6 +2508,32 @@ void Pet::FillPetInfo(PetStable::PetInfo* petInfo) const
     petInfo->LastSaveTime = GameTime::GetGameTime().count();
     petInfo->CreatedBySpellId = GetUInt32Value(UNIT_CREATED_BY_SPELL);
     petInfo->Type = getPetType();
+    petInfo->MWWorld = m_mwClassWorld;
+    petInfo->MWClassKey = m_mwClassKey;
+}
+
+// MergedWorlds class system (DESIGN.md B.0 ruling 5): a pet that has no owning class yet takes the first of the owner's active classes
+// (Primary, Secondary, Bonus) that owns the spell that made it; a tamed pet with no such class goes to an active WoW Hunter.  Kept once set
+void Pet::_ResolveMWClassOwner(Player* owner)
+{
+    if (m_mwClassWorld != MW_CLASS_WORLD_NONE || owner == nullptr || !owner->GetClassSet().loaded)
+        return;
+
+    uint32 createdBySpellId = GetUInt32Value(UNIT_CREATED_BY_SPELL);
+    for (MWActiveClass const& slot : owner->GetClassSet().slots)
+    {
+        if (slot.IsSet() && createdBySpellId != 0 && sMWClassMgr->ClassOwnsSpell(slot.cls, createdBySpellId))
+        {
+            m_mwClassWorld = slot.cls.world;
+            m_mwClassKey = slot.key;
+            return;
+        }
+    }
+    if (getPetType() == HUNTER_PET && owner->HasActiveWowClass(CLASS_HUNTER))
+    {
+        m_mwClassWorld = MW_WORLD_AZEROTH;
+        m_mwClassKey = CLASS_HUNTER;
+    }
 }
 
 Player* Pet::GetOwner() const

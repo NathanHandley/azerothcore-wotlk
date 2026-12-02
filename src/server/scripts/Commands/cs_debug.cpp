@@ -2220,8 +2220,8 @@ public:
         handler->PSendSysMessage("  masks: WoW classes 0x{:X}, powers 0x{:X}, worlds 0x{:X}; mw_character_class rows: {}", classSet.activeWowClassMask,
             classSet.activePowerMask, classSet.activeWorldMask, uint32(classSet.records.size()));
         for (MWClassRecordRow const& row : classSet.records)
-            handler->PSendSysMessage("    ({}, {}) class {} {}, level {}, xp {}", uint32(row.world), row.key, uint32(row.classId),
-                sMWClassMgr->GetClassName(MWClassId(row.world, row.classId)), uint32(row.level), row.xp);
+            handler->PSendSysMessage("    ({}, {}) class {} {}, level {}, xp {}, flags {}", uint32(row.world), row.key, uint32(row.classId),
+                sMWClassMgr->GetClassName(MWClassId(row.world, row.classId)), uint32(row.level), row.xp, row.flags);
 
         // What the world modules add (mod-everquest: its legacy secondary class beside the record's)
         for (MWClassMgr::InfoLineProvider provider : sMWClassMgr->GetInfoLineProviders())

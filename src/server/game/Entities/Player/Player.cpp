@@ -16476,7 +16476,7 @@ void Player::_LoadPetStable(uint8 petStableSlots, PreparedQueryResult result)
     }
 
     //         0      1        2      3    4           5     6     7        8          9       10            11      12        13              14       15
-    // SELECT id, entry, modelid, level, exp, Reactstate, slot, name, renamed, curhealth, curmana, curhappiness, abdata, savetime, CreatedBySpell, PetType FROM character_pet WHERE owner = ?
+    // SELECT id, entry, modelid, level, exp, Reactstate, slot, name, renamed, curhealth, curmana, curhappiness, abdata, savetime, CreatedBySpell, PetType, mw_world, mw_class_key FROM character_pet WHERE owner = ?
     if (result)
     {
         do
@@ -16499,6 +16499,8 @@ void Player::_LoadPetStable(uint8 petStableSlots, PreparedQueryResult result)
             petInfo.LastSaveTime = fields[13].Get<uint32>();
             petInfo.CreatedBySpellId = fields[14].Get<uint32>();
             petInfo.Type = PetType(fields[15].Get<uint8>());
+            petInfo.MWWorld = fields[16].Get<uint8>();          // MergedWorlds class system
+            petInfo.MWClassKey = fields[17].Get<uint32>();
 
             if (slot == PET_SAVE_AS_CURRENT)
                 m_petStable->CurrentPet = std::move(petInfo);
