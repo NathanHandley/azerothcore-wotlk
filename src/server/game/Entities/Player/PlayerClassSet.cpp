@@ -17,6 +17,7 @@
  */
 
 #include "DatabaseEnv.h"
+#include "DBCStores.h"
 #include "GameTime.h"
 #include "Log.h"
 #include "MWClasses.h"
@@ -50,6 +51,49 @@ namespace
     uint32 GetClassRecordCreationTime()
     {
         return uint32(GameTime::GetGameTime().count());
+    }
+
+    // MergedWorlds powers: a class's powers.  Its registry row's (mw_class.power_mask), or for a WoW class the registry does not know, its
+    // ChrClasses power type
+    uint32 GetClassPowerMask(MWClassId cls, MWClassInfo const* info)
+    {
+        if (info)
+            return info->PowerMask;
+        if (cls.world != MW_WORLD_AZEROTH)
+            return 0;
+        ChrClassesEntry const* entry = sChrClassesStore.LookupEntry(cls.id);
+        return entry && entry->powerType < MAX_POWERS ? (1u << entry->powerType) : 0;
+    }
+
+    // A class's main power (the one it shows as a Primary): a WoW class's ChrClasses power type, any other class's lowest power (never the
+    // runes, which have no bar); MAX_POWERS for a class with none
+    Powers GetClassMainPower(MWClassId cls, MWClassInfo const* info)
+    {
+        if (cls.world == MW_WORLD_AZEROTH)
+            if (ChrClassesEntry const* entry = sChrClassesStore.LookupEntry(cls.id))
+                if (entry->powerType < MAX_POWERS)
+                    return Powers(entry->powerType);
+        uint32 mask = GetClassPowerMask(cls, info) & ~(1u << POWER_RUNE);
+        for (uint32 i = 0; i < MAX_POWERS; ++i)
+            if ((mask & (1u << i)) != 0)
+                return Powers(i);
+        return MAX_POWERS;
+    }
+
+    // The power a shapeshift form gives (Player::InitDataForForm): cat and ghoul energy, bear rage
+    uint32 GetShapeshiftFormPowerMask(ShapeshiftForm form)
+    {
+        switch (form)
+        {
+            case FORM_GHOUL:
+            case FORM_CAT:
+                return 1u << POWER_ENERGY;
+            case FORM_BEAR:
+            case FORM_DIREBEAR:
+                return 1u << POWER_RAGE;
+            default:
+                return 0;
+        }
     }
 }
 
@@ -206,13 +250,134 @@ void Player::_RecomputeClassSet()
         // Only a real WoW class counts as an active WoW class: a stand-in byte never does (DESIGN.md 4.5)
         if (slot.cls.world == MW_WORLD_AZEROTH && slot.cls.id > 0 && slot.cls.id <= 32)
             classSet.activeWowClassMask |= 1u << (slot.cls.id - 1);
-        if (slot.info)
-            classSet.activePowerMask |= slot.info->PowerMask;
+        classSet.activePowerMask |= GetClassPowerMask(slot.cls, slot.info);
         if (slot.cls.world < 32)
             classSet.activeWorldMask |= 1u << slot.cls.world;
     }
 
     _RecomputeClassLevels();
+    _UpdateActivePowers();
+}
+
+// MergedWorlds powers (ask 16; MWDevNotes research 08 section 7.1).  Threads: as the class set (above): the player's map thread, or the world
+// thread while the player is in no map or the maps are not updating.  m_mwFormPowerMask is written only by SetFormPowerMask, which the game
+// modules call from their form entry and exit: a map arrival (OnPlayerSendInitialPacketsBeforeAddToMap, the player in no map yet: the login, or
+// MSG_MOVE_WORLDPORT_ACK handled in World::UpdateSessions while the maps are not updating), a GM command (maps not updating), or the player's
+// own map thread (a test command turning a form on or off in the world)
+uint32 Player::GetClassSetPowerMask() const
+{
+    if (m_mwClassSet.loaded)
+        return m_mwClassSet.activePowerMask;
+    // Before the class set is loaded (a character being created, a login before _LoadClassSet): the class byte's WoW class
+    MWClassId wowClass(MW_WORLD_AZEROTH, getClass());
+    return GetClassPowerMask(wowClass, sMWClassMgr->GetClassInfo(wowClass));
+}
+
+uint32 Player::GetActivePowerMask() const
+{
+    // A game identity form is the whole character: its mask replaces the classes' (research 08 7.1, until those games' classes join the set)
+    if (m_mwFormPowerMask != 0)
+        return m_mwFormPowerMask;
+    // A shapeshift form with a power of its own has that power while it lasts (a Druid has both anyway; a ghoul can be any class)
+    return GetClassSetPowerMask() | GetShapeshiftFormPowerMask(GetShapeshiftForm());
+}
+
+bool Player::HasActivePowerType(Powers power)
+{
+    // The stock hook (OnPlayerHasActivePowerType) is not asked any more: the classes decide.  mod-everquest's answer is gone, and
+    // mod-multi-class's "every power" answer, which every env's copy of that module still gives, would switch the rule off
+    return IsValidPowerIndex(power) && (GetActivePowerMask() & (1u << power)) != 0;
+}
+
+void Player::SetFormPowerMask(uint32 mask, Powers displayPower /*= POWER_MANA*/)
+{
+    m_mwFormDisplayPower = displayPower;
+    if (m_mwFormPowerMask == mask)
+        return;
+    LOG_DEBUG("entities.player", "Player::SetFormPowerMask: player {} ({}) form power mask 0x{:X} -> 0x{:X}", GetName(), GetGUID().GetCounter(),
+        m_mwFormPowerMask, mask);
+    m_mwFormPowerMask = mask;
+    // The maxima follow at once: a power the form does not have clamps to 0 now, and the module puts back the values it saved after it cleared
+    // the mask.  The displayed power is the module's to set
+    if (CanModifyStats())
+        for (uint8 i = POWER_MANA; i < MAX_STOCK_POWERS; ++i)
+            UpdateMaxPower(Powers(i));
+}
+
+Powers Player::GetDefaultDisplayPower() const
+{
+    uint32 const activeMask = GetActivePowerMask();
+    auto isActive = [activeMask](Powers power) { return IsValidPowerIndex(power) && power != POWER_RUNE && (activeMask & (1u << power)) != 0; };
+
+    // In a game identity form, the form's own power: its module named it with the mask.  (A form that leaves the character's own powers in
+    // its mask, as Ragnarok's does with Midgard Worldwalker, would otherwise show a Warrior's rage where the form's pool belongs)
+    if (m_mwFormPowerMask != 0)
+        return m_mwFormDisplayPower;
+
+    // A Druid form's power (and a ghoul's)
+    uint32 shapeshiftMask = GetShapeshiftFormPowerMask(GetShapeshiftForm());
+    for (uint32 i = 0; i < MAX_POWERS; ++i)
+        if ((shapeshiftMask & (1u << i)) != 0 && isActive(Powers(i)))
+            return Powers(i);
+
+    // The Primary's main power, else the Secondary's, else the Bonus's (before the set is loaded: the class byte's)
+    if (m_mwClassSet.loaded)
+    {
+        for (MWActiveClass const& slot : m_mwClassSet.slots)
+        {
+            if (!slot.IsSet())
+                continue;
+            Powers mainPower = GetClassMainPower(slot.cls, slot.info);
+            if (isActive(mainPower))
+                return mainPower;
+        }
+    }
+    else
+    {
+        MWClassId wowClass(MW_WORLD_AZEROTH, getClass());
+        Powers mainPower = GetClassMainPower(wowClass, sMWClassMgr->GetClassInfo(wowClass));
+        if (isActive(mainPower))
+            return mainPower;
+    }
+
+    // The first active power (a game identity form's), else mana, whose maximum is then 0
+    for (uint32 i = 0; i < MAX_POWERS; ++i)
+        if (isActive(Powers(i)))
+            return Powers(i);
+    return POWER_MANA;
+}
+
+uint32 Player::GetClassBaseMana(uint8 level) const
+{
+    if ((GetClassSetPowerMask() & (1u << POWER_MANA)) == 0)
+        return 0;
+    PlayerClassLevelInfo classInfo;
+    sObjectMgr->GetPlayerClassLevelInfo(getClass(), level, &classInfo);
+    if (classInfo.basemana == 0 && getClass() != CLASS_PALADIN)
+        sObjectMgr->GetPlayerClassLevelInfo(CLASS_PALADIN, level, &classInfo);
+    return classInfo.basemana;
+}
+
+// After the class set changed (the login load once the set is known, a setter, the class switch engine before its reload): the base mana follows
+// the classes, every stock maximum the active mask, and the displayed power the classes (in a game identity form its module decides it).  A power
+// that is no longer active clamps to 0 with its maximum; one that becomes active again starts from 0 and fills by its own rules (a class switch's
+// reload puts back the values the switch saved, clamped the same way; power step P7 is to keep each class's values)
+void Player::_UpdateActivePowers()
+{
+    SetCreateMana(GetClassBaseMana(_GetClassSetLevel()));
+    // While loading the stats are not built yet: LoadFromDB's UpdateAllStats sets every maximum
+    if (CanModifyStats())
+    {
+        for (uint8 i = POWER_MANA; i < MAX_STOCK_POWERS; ++i)
+            UpdateMaxPower(Powers(i));
+        UpdateManaRegen();
+    }
+    if (m_mwFormPowerMask == 0)
+    {
+        Powers displayPower = GetDefaultDisplayPower();
+        if (getPowerType() != displayPower)
+            setPowerType(displayPower);
+    }
 }
 
 // Each slot's real and effective level (MWActiveClass; DESIGN.md 4.4).  The Primary plays at its own level (stage 3b-2 adds the world clamp),

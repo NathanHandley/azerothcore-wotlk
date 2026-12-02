@@ -330,6 +330,14 @@ void Player::UpdateMaxPower(Powers power)
     if (!IsValidPowerIndex(power))
         return;
 
+    // MergedWorlds powers (ask 16, research 08 section 7.1): a power no active class uses has no maximum, whatever items and auras add, and no
+    // module hook gives it one (GetActivePowerMask; a game identity form's mask while one is on)
+    if (!HasActivePowerType(power))
+    {
+        SetMaxPower(power, 0);
+        return;
+    }
+
     // MergedWorlds power extension: no game owns an index from 7 yet, so its maximum is 0 (research 08 sections 2.6 and 2.7 add the
     // active classes' mask and their game's handler here)
     if (power >= POWER_EXT_START)

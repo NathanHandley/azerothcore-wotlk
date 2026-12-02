@@ -6618,7 +6618,7 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
     for (uint8 i = STAT_STRENGTH; i < MAX_STATS; ++i)
         SetCreateStat(Stats(i), levelInfo.stats[i]);
     SetCreateHealth(classLevelInfo.basehealth);
-    SetCreateMana(classLevelInfo.basemana);
+    SetCreateMana(GetClassBaseMana(newLevel));          // MergedWorlds powers: the new classes' base mana (0 while none of them uses mana)
 
     SetUInt32Value(PLAYER_NEXT_LEVEL_XP, sObjectMgr->GetXPForLevel(newLevel));
     SetUInt32Value(PLAYER_XP, fields[7].Get<uint32>());

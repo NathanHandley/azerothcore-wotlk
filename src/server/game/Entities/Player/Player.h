@@ -1307,6 +1307,31 @@ public:
 
     [[nodiscard]] bool HasActivePowerType(Powers power) override;
 
+    // MergedWorlds powers (ask 16; MWDevNotes research 08 section 7.1, PlayerClassSet.cpp).  A player has a power only if one of its active
+    // classes uses it: the active power mask is the union of the active classes' mw_class.power_mask (MWClassSet::activePowerMask) or, while a
+    // game identity form sets one (SetFormPowerMask: a Ragnarok or City of Heroes form is the whole character), the form's mask alone.  A power
+    // outside it has maximum 0 whatever items and auras add (UpdateMaxPower), so its value clamps to 0 and its bar is gone on the client.
+    // Before the class set is loaded (a character being created, the start of a login) the mask is the class byte's WoW class's.  Read and
+    // written on the player's map thread only (or the world thread while the player is in no map, or while the maps are not updating)
+    [[nodiscard]] uint32 GetActivePowerMask() const;
+    // The classes' mask, the form's left out (it decides the base mana: a form replaces the maximum itself, through its module's hook)
+    [[nodiscard]] uint32 GetClassSetPowerMask() const;
+    [[nodiscard]] uint32 GetFormPowerMask() const { return m_mwFormPowerMask; }
+    // mask 0: no form.  A module sets its form's mask going in, before it sets the form's displayed power and values, and clears it going out
+    // before it puts back the character's displayed power and the values it saved (the maxima have to be back first, or they clamp to 0).
+    // displayPower is the form's own power, the one shown in it.  A form that leaves the character's own abilities usable (Ragnarok's Midgard
+    // Worldwalker) adds GetClassSetPowerMask() to its mask, or those abilities' powers have maximum 0 in it
+    void SetFormPowerMask(uint32 mask, Powers displayPower = POWER_MANA);
+    // The power the character shows (UNIT_FIELD_BYTES_0 byte 3) when nothing else decides it: in a game identity form the form's own power
+    // (SetFormPowerMask), else a Druid form's power, else the Primary's main power, else the first power another active class has, else mana
+    // (with maximum 0, the stock unit frames' empty bar).  All of them only when active.  A class's main power: a WoW class's ChrClasses
+    // power type, any other class's lowest power_mask bit (never the runes)
+    [[nodiscard]] Powers GetDefaultDisplayPower() const;
+    // The base (create) mana at a level: 0 while no active class uses mana (the form's mask is not looked at), else the class byte's
+    // player_class_stats.BaseMana or, for a class byte that has none (Warrior, Rogue, Death Knight), the Paladin's at that level: the pool a WoW
+    // class with no mana of its own has with a mana class beside it (the converter filled those rows from the Paladin's until power step P4)
+    [[nodiscard]] uint32 GetClassBaseMana(uint8 level) const;
+
     // .cheat command related
     [[nodiscard]] bool GetCommandStatus(uint32 command) const { return _activeCheats & command; }
     void SetCommandStatusOn(uint32 command) { _activeCheats |= command; }
@@ -3104,6 +3129,7 @@ protected:
     MWClassRecordRow& _GetOrAddClassRecord(MWActiveClass const& slot);
     void _OnClassSetChanged();
     uint8 _GetClassSetLevel();
+    void _UpdateActivePowers();
     // MergedWorlds class switch engine (PlayerClassSwitch.cpp)
     void _UpdateClassSwitch();
     void _PerformClassSwitch();
@@ -3394,6 +3420,8 @@ private:
     bool _profileSwapReloading = false;   // MergedWorlds live profile swap: the spellbook is sent whole afterwards, so nothing is sent per spell
     bool _profileSwapSaveBlocked = false; // MergedWorlds live profile swap: the database is ahead of this object, which must not be written over it
     MWClassSet m_mwClassSet;              // MergedWorlds class system
+    uint32 m_mwFormPowerMask = 0;         // MergedWorlds powers: a game identity form's power mask (SetFormPowerMask), 0 outside a form
+    Powers m_mwFormDisplayPower = POWER_MANA; // ... and the power the form shows (GetDefaultDisplayPower)
     MWClassSwitchState m_mwClassSwitch;   // MergedWorlds class switch engine: the switch waiting on its cast (the player's map thread, or a command)
     bool _equipLevelCheckSuspended = false; // MergedWorlds class switch engine: see IsEquipLevelCheckSuspended
     float _mapArrivalMovementLeft = 0.0f; // MergedWorlds EQ levitation

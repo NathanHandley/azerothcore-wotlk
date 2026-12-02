@@ -6817,7 +6817,9 @@ void Unit::setPowerType(Powers new_powertype)
         if (Creature* creature = ToCreature())
             powerMultiplier = creature->GetCreatureTemplate()->ModMana;
 
-    switch (new_powertype)
+    // MergedWorlds powers (ask 16): a player's power that no active class uses keeps maximum 0 (Player::UpdateMaxPower), so nothing is set for it
+    bool setsMaximum = !IsPlayer() || HasActivePowerType(new_powertype);
+    switch (setsMaximum ? new_powertype : POWER_MANA)
     {
         default:
         case POWER_MANA:

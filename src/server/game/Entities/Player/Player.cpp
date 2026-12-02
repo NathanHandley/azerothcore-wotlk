@@ -2545,7 +2545,8 @@ void Player::GiveLevel(uint8 level)
 
     /// @todo find some better solution
     // for (int i = 0; i < MAX_POWERS; ++i)
-    packet.PowerDelta[0] = int32(classInfo.basemana) - int32(GetCreateMana());
+    uint32 baseMana = GetClassBaseMana(level);              // MergedWorlds powers: 0 while no active class uses mana
+    packet.PowerDelta[0] = int32(baseMana) - int32(GetCreateMana());
     packet.PowerDelta[1] = 0;
     packet.PowerDelta[2] = 0;
     packet.PowerDelta[3] = 0;
@@ -2573,7 +2574,7 @@ void Player::GiveLevel(uint8 level)
         SetCreateStat(Stats(i), info.stats[i]);
 
     SetCreateHealth(classInfo.basehealth);
-    SetCreateMana(classInfo.basemana);
+    SetCreateMana(baseMana);
 
     InitTalentForLevel();
     InitTaxiNodesForLevel();
@@ -2690,8 +2691,8 @@ void Player::InitStatsForLevel(bool reapplyMods)
 
     SetCreateHealth(classInfo.basehealth);
 
-    //set create powers
-    SetCreateMana(classInfo.basemana);
+    //set create powers.  MergedWorlds powers: the active classes' base mana (0 while none of them uses mana)
+    SetCreateMana(GetClassBaseMana(GetLevel()));
 
     SetArmor(int32(m_createStats[STAT_AGILITY] * 2));
 
@@ -2769,9 +2770,10 @@ void Player::InitStatsForLevel(bool reapplyMods)
     // Init data for form but skip reapply item mods for form
     InitDataForForm(reapplyMods);
 
-    // save new stats.  MergedWorlds power extension: the stock seven only; a later index keeps its maximum (0 at every level would zero its value)
+    // save new stats.  MergedWorlds power extension: the stock seven only; a later index keeps its maximum (0 at every level would zero its value).
+    // MergedWorlds powers (ask 16): a power no active class uses has no maximum
     for (uint8 i = POWER_MANA; i < MAX_STOCK_POWERS; ++i)
-        SetMaxPower(Powers(i),  uint32(GetCreatePowers(Powers(i))));
+        SetMaxPower(Powers(i), HasActivePowerType(Powers(i)) ? uint32(GetCreatePowers(Powers(i))) : 0);
 
     SetMaxHealth(classInfo.basehealth);                     // stamina bonus will applied later
 
@@ -2820,14 +2822,6 @@ void Player::InitStatsForLevel(bool reapplyMods)
     // update level to hunter/summon pet
     if (Pet* pet = GetPet())
         pet->SynchronizeLevelWithOwner();
-}
-
-bool Player::HasActivePowerType(Powers power)
-{
-    if (sScriptMgr->OnPlayerHasActivePowerType(this, power))
-        return true;
-    else
-        return (getPowerType() == power);
 }
 
 void Player::SendInitialSpells()
@@ -10935,11 +10929,20 @@ void Player::InitDataForForm(bool reapplyMods)
             }
         default:                                            // 0, for example
             {
-                ChrClassesEntry const* cEntry = sChrClassesStore.LookupEntry(getClass());
-                if (cEntry && cEntry->powerType < MAX_POWERS && uint32(getPowerType()) != cEntry->powerType)
-                    setPowerType(Powers(cEntry->powerType));
+                // MergedWorlds powers: the classes' displayed power (the Primary's main power when it is active; in a game identity form, the
+                // form's), not the class byte's ChrClasses power type
+                Powers displayPower = GetDefaultDisplayPower();
+                if (getPowerType() != displayPower)
+                    setPowerType(displayPower);
                 break;
             }
+    }
+
+    // MergedWorlds powers: a form with a power of its own has it only while it lasts (GetActivePowerMask), so the two form powers' maxima follow
+    if (CanModifyStats())
+    {
+        UpdateMaxPower(POWER_RAGE);
+        UpdateMaxPower(POWER_ENERGY);
     }
 
     // update auras at form change, ignore this at mods reapply (.reset stats/etc) when form not change.

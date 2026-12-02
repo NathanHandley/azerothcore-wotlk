@@ -2241,6 +2241,9 @@ public:
             uint32(player->GetNewClassStartLevel()));
         handler->PSendSysMessage("  masks: WoW classes 0x{:X}, powers 0x{:X}, worlds 0x{:X}; mw_character_class rows: {}", classSet.activeWowClassMask,
             classSet.activePowerMask, classSet.activeWorldMask, uint32(classSet.records.size()));
+        // Power step P4: the powers in play (a game identity form's mask replaces the classes'), the displayed power and the base mana
+        handler->PSendSysMessage("  active powers 0x{:X} (form mask 0x{:X}), displayed power {} (default {}), base mana {}", player->GetActivePowerMask(),
+            player->GetFormPowerMask(), uint32(player->getPowerType()), uint32(player->GetDefaultDisplayPower()), player->GetCreateMana());
         // Each row's import state (DESIGN.md B.0, stage 3a-3): native, imported, or not marked yet, and then whether switching to it would bring a
         // pre-rewrite profile over (blocking reads; nothing is written)
         std::vector<MWClassRecordRow> records = classSet.records;
@@ -2754,7 +2757,8 @@ public:
     }
 
     // MergedWorlds power extension: .mwpower.  Values of an index from 7 are not saved (research 08 section 2.6), and nothing in the core
-    // gives one a maximum yet, so what these set lasts until the next relog (or, for a stock index, until the core recomputes it)
+    // gives one a maximum yet, so what these set lasts until the next relog (or, for a stock index, until the core recomputes it).  Since power
+    // step P4 a power no active class uses has no maximum (Player::GetActivePowerMask), so max refuses one (the client would show its bar)
     static Player* GetMWPowerCommandPlayer(ChatHandler* handler, Optional<PlayerIdentifier>& playerTarget)
     {
         if (!playerTarget)
@@ -2778,8 +2782,9 @@ public:
         Player* player = GetMWPowerCommandPlayer(handler, playerTarget);
         if (!player)
             return false;
-        handler->PSendSysMessage("mwpower {} ({}): displayed power {}, active power mask 0x{:X}", player->GetName(), player->GetGUID().GetCounter(),
-            uint32(player->getPowerType()), player->GetClassSet().activePowerMask);
+        handler->PSendSysMessage("mwpower {} ({}): displayed power {}, active power mask 0x{:X} (classes 0x{:X}, form mask 0x{:X})", player->GetName(),
+            player->GetGUID().GetCounter(), uint32(player->getPowerType()), player->GetActivePowerMask(), player->GetClassSetPowerMask(),
+            player->GetFormPowerMask());
         // Every power with a value or a maximum, and every power of the registry (MWPowerType.dbc) whatever its values
         for (uint32 i = 0; i < MAX_POWERS; ++i)
         {
@@ -2802,6 +2807,12 @@ public:
         Player* player = GetMWPowerCommandPlayer(handler, playerTarget);
         if (!player)
             return false;
+        if (value != 0 && !player->HasActivePowerType(Powers(index)))
+        {
+            handler->SendErrorMessage("mwpower {}: power {} is not active (active power mask 0x{:X}), so its maximum stays 0", player->GetName(), index,
+                player->GetActivePowerMask());
+            return false;
+        }
         player->SetMaxPower(Powers(index), value);
         handler->PSendSysMessage("mwpower {}: power {} is {} / {}", player->GetName(), index, player->GetPower(Powers(index)), player->GetMaxPower(Powers(index)));
         return true;
