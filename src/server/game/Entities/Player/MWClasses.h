@@ -21,6 +21,7 @@
 
 #include "Define.h"
 #include <map>
+#include <set>
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
@@ -35,7 +36,8 @@ class Player;
 //
 // This header holds the static registry (MWClassMgr: the world DB's mw_world and mw_class, and the bonus rules) and the per-character set the
 // Player owns (MWClassSet).  Stage 2a: the set is loaded, kept in step with mod-everquest's secondary class, saved and sent to the client
-// (SMSG_MW_CLASS_SET); nothing decides gameplay from it yet.
+// (SMSG_MW_CLASS_SET); nothing decides gameplay from it yet.  Stage 3a-1 adds class ownership (which class a spell or skill belongs to, through
+// world handlers, and what is character-wide), measured by GM .mwclass coverage; nothing parks or moves rows by it yet.
 
 #define MW_CLASS_WORLD_NONE         0xFF    // A slot that holds no class (and mw_character.secondary_world of none)
 #define MW_CLASS_SET_PACKET_VERSION 1       // SMSG_MW_CLASS_SET's first byte
@@ -73,6 +75,37 @@ enum MWCharacterFlags : uint32
 {
     MW_CHARACTER_FLAG_BOOTSTRAPPED_FROM_LEGACY  = 0x00000001    // The row was made at a login from the character's pre-rewrite classes
 };
+
+// mw_character_class.flags (DESIGN.md appendix B.0's import marks; stage 3a-1 adds the column, nothing sets them yet)
+enum MWCharacterClassFlags : uint32
+{
+    MW_CHARACTER_CLASS_FLAG_NATIVE              = 0x00000001,   // The class's truth is the live tables: its legacy rows are never imported
+    MW_CHARACTER_CLASS_FLAG_IMPORTED            = 0x00000002    // The class's legacy profile was imported once
+};
+
+// Why a spell or a skill line is character-wide, that is never parked with a class (MWClassMgr::GetCharacterWideSpellReasons).  A spell gets
+// a skill line's reasons from its SkillLineAbility rows; from a spell effect that teaches the skill (SPELL_EFFECT_SKILL, SKILL_STEP) it gets
+// them too, except RACIAL, which comes only from SkillLineAbility (the pre-rewrite rule).  MOUNT and COMPANION on a spell come only from what
+// the spell does (the pre-rewrite rule); on a skill line they are the Mounts and Companions lines, which pass them to no spell
+enum MWCharacterWideReason : uint32
+{
+    MW_CHARACTER_WIDE_RACIAL            = 0x00000001,   // A racial skill line (the ten SKILL_*RACIAL* lines)
+    MW_CHARACTER_WIDE_PROFESSION        = 0x00000002,   // A profession or riding (IsProfessionOrRidingSkill)
+    MW_CHARACTER_WIDE_MODULE_SKILL      = 0x00000004,   // A skill line a module registered (RegisterCharacterWideSkill)
+    MW_CHARACTER_WIDE_MODULE_SPELL      = 0x00000008,   // A spell a module registered (RegisterCharacterWideSpell)
+    MW_CHARACTER_WIDE_MOUNT             = 0x00000010,   // A spell with a mounted aura; the Mounts skill line
+    MW_CHARACTER_WIDE_COMPANION         = 0x00000020,   // A spell that summons a companion (minipet); the Companions skill line
+    MW_CHARACTER_WIDE_LANGUAGE          = 0x00000040,   // A language skill line (SKILL_CATEGORY_LANGUAGES)
+    MW_CHARACTER_WIDE_WEAPON            = 0x00000080,   // A weapon skill line (SKILL_CATEGORY_WEAPON)
+    MW_CHARACTER_WIDE_ARMOR             = 0x00000100,   // An armor skill line (SKILL_CATEGORY_ARMOR)
+    MW_CHARACTER_WIDE_GENERIC           = 0x00000200    // A generic skill line (SKILL_CATEGORY_GENERIC: auto attack, duel, opening, relic proficiencies)
+};
+
+// The reasons the pre-rewrite (mod-everquest legacy) secondary class switch kept a spell or skill on the character.  Its classifiers are thin
+// wrappers that test only these, so the legacy switch parks exactly what it did before the move into the core.  Languages, weapon and armor
+// skills were parked by it and are character-wide only for the new engine
+#define MW_CHARACTER_WIDE_PRE_REWRITE_REASONS (MW_CHARACTER_WIDE_RACIAL | MW_CHARACTER_WIDE_PROFESSION | MW_CHARACTER_WIDE_MODULE_SKILL | \
+    MW_CHARACTER_WIDE_MODULE_SPELL | MW_CHARACTER_WIDE_MOUNT | MW_CHARACTER_WIDE_COMPANION)
 
 struct MWClassId
 {
@@ -157,6 +190,44 @@ struct MWClassSet
     uint8 lastSentLevel = 0;            // The level the client was last told, to send again when it changes
 };
 
+// MergedWorlds: what a world handler adds to GM .mwclass coverage (an offline analysis of the characters database, run on the world thread):
+// the classes characters hold that the core's tables do not show yet, and the rows a world's pre-rewrite tables park outside the live ones
+struct MWClassCoverageRow
+{
+    uint32 guid = 0;
+    uint32 id = 0;                      // A spell or a skill line
+    MWClassId parkedClass;              // The class the row is parked under (it counts as held for this row); none for a live row
+};
+
+struct MWClassCoverageInput
+{
+    std::unordered_map<uint32, std::vector<MWClassId>> classesByGuid;               // Held classes beyond mw_character's
+    std::map<std::string, std::vector<MWClassCoverageRow>> spellRowsBySource;       // By table name
+    std::map<std::string, std::vector<MWClassCoverageRow>> skillRowsBySource;
+};
+
+// MergedWorlds: a world's class rules (DESIGN.md appendix B.2).  One per world, registered with MWClassMgr::RegisterWorldHandler at startup
+// (OnAfterConfigLoad) and never replaced.  ClassOwnsSpell and ClassOwnsSkill are pure lookups over data the handler builds once at startup and
+// never changes after, so any thread may call them with no lock.  The core registers Azeroth's (MWClassOwnership.cpp); a world module
+// registers its own world's.  classId is the class's id in its world (mw_class.class_id)
+class AC_GAME_API MWClassWorldHandler
+{
+public:
+    virtual ~MWClassWorldHandler() = default;
+
+    virtual char const* GetName() const = 0;
+    virtual bool ClassOwnsSpell(uint16 classId, uint32 spellId) const = 0;
+    virtual bool ClassOwnsSkill(uint16 classId, uint32 skillId) const = 0;
+
+    // The switch engine's (stage 3a-2).  Nothing calls them yet.  slot is a MWClassSlot.  On the player's map thread
+    virtual void OnClassActivated(Player* player, uint8 slot, MWClassId cls, bool firstTime) = 0;
+    virtual void OnClassDeactivated(Player* player, uint8 slot, MWClassId cls) = 0;
+    virtual bool CanSwitch(Player* player, MWClassId from, MWClassId to, std::string& reason) const = 0;
+
+    // GM .mwclass coverage only (world thread, synchronous queries): the world's pre-rewrite data
+    virtual void AddCoverageInput(MWClassCoverageInput& /*input*/) const { }
+};
+
 class AC_GAME_API MWClassMgr
 {
     MWClassMgr() = default;
@@ -194,6 +265,42 @@ public:
     void RegisterInfoLineProvider(InfoLineProvider provider);
     std::vector<InfoLineProvider> const& GetInfoLineProviders() const { return _infoLineProviders; }
 
+    // Every class of the registry (mw_class), sorted by world then class id
+    std::vector<MWClassId> const& GetClassIds() const { return _classIds; }
+
+    // Class ownership (DESIGN.md 4.2 invariant I2: ownership is computed, not stored; appendix B.2).  MWClassOwnership.cpp.
+    //
+    // Startup order: a module registers its world handler and its character-wide skill lines and spells from OnAfterConfigLoad (not on a
+    // reload); World::SetInitialWorldSettings then calls BuildClassOwnership once, after the spell store and the SkillLineAbility map, which
+    // builds the character-wide sets and Azeroth's handler and freezes all of it.  Registering after that is refused (logged).  Every lookup
+    // below reads data that never changes after the build, so any thread may call it with no lock
+    void RegisterWorldHandler(uint8 world, MWClassWorldHandler* handler);
+    MWClassWorldHandler* GetWorldHandler(uint8 world) const { return _worldHandlers[world]; }   // Non-const for the engine's OnClassActivated / OnClassDeactivated
+    void RegisterCharacterWideSkill(uint32 skillId);
+    void RegisterCharacterWideSpell(uint32 spellId);
+    void BuildClassOwnership();
+    bool IsClassOwnershipBuilt() const { return _ownershipBuilt; }
+
+    // Character-wide: never parked with a class (professions, riding, mounts, companions, racials, languages, weapon and armor skills and
+    // what modules register).  The reasons are MWCharacterWideReason bits, 0 for a spell or skill that is not character-wide
+    uint32 GetCharacterWideSpellReasons(uint32 spellId) const;
+    uint32 GetCharacterWideSkillReasons(uint32 skillId) const;
+    bool IsCharacterWideSpell(uint32 spellId) const { return GetCharacterWideSpellReasons(spellId) != 0; }
+    bool IsCharacterWideSkill(uint32 skillId) const { return GetCharacterWideSkillReasons(skillId) != 0; }
+    // A spell that teaches a profession or riding or belongs to one (recipes, gathering): the PROFESSION reason
+    bool IsProfessionOrRidingSpell(uint32 spellId) const { return (GetCharacterWideSpellReasons(spellId) & MW_CHARACTER_WIDE_PROFESSION) != 0; }
+
+    // Whether a class owns a spell or a skill line: its world handler's answer, and false for anything character-wide (character-wide wins;
+    // a handler's own answer stays available through GetWorldHandler) or for a class of a world with no handler
+    bool ClassOwnsSpell(MWClassId cls, uint32 spellId) const;
+    bool ClassOwnsSkill(MWClassId cls, uint32 skillId) const;
+    // Of the given classes (a character's active ones), those that own the spell or skill, in the given order; empty if none does
+    std::vector<MWClassId> GetOwnersAmong(std::vector<MWClassId> const& classes, uint32 spellId) const;
+    std::vector<MWClassId> GetSkillOwnersAmong(std::vector<MWClassId> const& classes, uint32 skillId) const;
+    // Of every class of the registry
+    std::vector<MWClassId> GetSpellOwners(uint32 spellId) const { return GetOwnersAmong(_classIds, spellId); }
+    std::vector<MWClassId> GetSkillOwners(uint32 skillId) const { return GetSkillOwnersAmong(_classIds, skillId); }
+
 private:
     static uint32 MakeBonusRuleKey(uint8 primaryWorld, uint16 primaryClass, uint8 secondaryWorld)
     {
@@ -207,6 +314,16 @@ private:
     mutable std::shared_mutex _bonusRuleMutex;
 
     std::vector<InfoLineProvider> _infoLineProviders;
+
+    std::vector<MWClassId> _classIds;
+
+    // Ownership: written at startup only (registration, then BuildClassOwnership), read lock free after
+    MWClassWorldHandler* _worldHandlers[256] = { };
+    std::set<uint32> _registeredCharacterWideSkills;
+    std::set<uint32> _registeredCharacterWideSpells;
+    std::unordered_map<uint32, uint32> _characterWideSpellReasons;      // Spell -> MWCharacterWideReason bits
+    std::unordered_map<uint32, uint32> _characterWideSkillReasons;      // Skill line -> MWCharacterWideReason bits
+    bool _ownershipBuilt = false;
 };
 
 #define sMWClassMgr MWClassMgr::instance()

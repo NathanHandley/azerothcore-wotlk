@@ -114,6 +114,15 @@ DumpTable const DumpTables[] =
     { "character_talent",               DTT_CHAR_TABLE   },
     { "mw_character",                   DTT_CHAR_TABLE   }, // MergedWorlds class system
     { "mw_character_class",             DTT_CHAR_TABLE   }, // MergedWorlds class system
+    { "mw_character_class_spell",       DTT_CHAR_TABLE   }, // MergedWorlds class system
+    { "mw_character_class_skill",       DTT_CHAR_TABLE   }, // MergedWorlds class system
+    { "mw_character_class_talent",      DTT_CHAR_TABLE   }, // MergedWorlds class system
+    { "mw_character_class_glyphs",      DTT_CHAR_TABLE   }, // MergedWorlds class system
+    { "mw_character_class_queststatus", DTT_CHAR_TABLE   }, // MergedWorlds class system
+    { "mw_character_class_queststatus_rewarded", DTT_CHAR_TABLE   }, // MergedWorlds class system
+    { "mw_character_combo_action",      DTT_CHAR_TABLE   }, // MergedWorlds class system
+    { "mw_character_combo_aura",        DTT_CHAR_TABLE   }, // MergedWorlds class system
+    { "mw_character_combo_inventory",   DTT_WORLD_ITEM   }, // MergedWorlds class system: parked worn items, remapped as character_world_item's; they come with item_instance (by owner)
     { "mail",                           DTT_MAIL         },
     { "mail_items",                     DTT_MAIL_ITEM    }, // must be after mail
     { "pet_aura",                       DTT_PET_TABLE    }, // must be after character_pet

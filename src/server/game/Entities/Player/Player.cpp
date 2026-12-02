@@ -4370,6 +4370,44 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
                 stmt->SetData(0, lowGuid);
                 trans->Append(stmt);
 
+                // MergedWorlds class system: the parked rows of classes and class combinations (the parked worn items go with
+                // CHAR_DEL_ITEM_INSTANCE_BY_OWNER)
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASS_SPELLS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASS_SKILLS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASS_TALENTS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASS_GLYPHS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASS_QUESTSTATUS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASS_QUESTSTATUS_REWARDED);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_COMBO_ACTIONS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_COMBO_AURAS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_COMBO_INVENTORY);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_QUESTSTATUS);
                 stmt->SetData(0, lowGuid);
                 trans->Append(stmt);

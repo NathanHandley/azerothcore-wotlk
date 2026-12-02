@@ -26,6 +26,7 @@
 #include "Chat.h"
 #include "CommandScript.h"
 #include "Config.h"
+#include "DBCStores.h"
 #include "GridNotifiersImpl.h"
 #include "GuildMgr.h"
 #include "ItemTemplate.h"
@@ -44,6 +45,7 @@
 #include "RBAC.h"
 #include "RaceMgr.h"
 #include "ScriptMgr.h"
+#include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Transport.h"
 #include "Warden.h"
@@ -52,6 +54,8 @@
 #include <fstream>
 #include <map>
 #include <set>
+#include <tuple>
+#include <unordered_map>
 
 using namespace Acore::ChatCommands;
 
@@ -153,7 +157,8 @@ public:
         static ChatCommandTable mwClassCommandTable =
         {
             { "info",           HandleMWClassInfoCommand,              rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
-            { "role",           HandleMWClassRoleCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "coverage",       HandleMWClassCoverageCommand,          rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            { "role",          HandleMWClassRoleCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "alignment",      HandleMWClassAlignmentCommand,         rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
         static ChatCommandTable commandTable =
@@ -2216,6 +2221,446 @@ public:
             for (std::string const& line : lines)
                 handler->PSendSysMessage("  {}", line);
         }
+        return true;
+    }
+
+    // MergedWorlds class ownership coverage (DESIGN.md appendix B.0): every spell and skill row of every character, live and parked by a world's
+    // pre-rewrite tables, put in one bucket each.  An offline analysis of the characters database (synchronous queries, world thread): run it
+    // from the console with nobody logged in
+    enum MWClassCoverageBucket : uint8
+    {
+        MW_COVERAGE_CHARACTER_WIDE  = 0,    // Character-wide, and the legacy switch kept it too (MW_CHARACTER_WIDE_PRE_REWRITE_REASONS)
+        MW_COVERAGE_CHARACTER_WIDE_NEW = 1, // Character-wide by a rule only the new engine has (languages, weapons, armor, generic, the Mounts and
+                                            // Companions lines): the legacy switch parks it, the engine will leave it live
+        MW_COVERAGE_WOW_CLASS       = 2,    // Owned by the character's WoW class
+        MW_COVERAGE_HELD_CLASS      = 3,    // Owned by another class the character has (or the class the row is parked under)
+        MW_COVERAGE_OTHER_CLASS     = 4,    // Owned only by classes the character does not have
+        MW_COVERAGE_NOBODY          = 5,    // Owned by no class (it would stay live through a switch)
+        MW_COVERAGE_UNKNOWN         = 6,    // No spell info / no skill line of that id
+        MAX_MW_COVERAGE_BUCKETS     = 7
+    };
+
+    struct MWClassCoverageCharacter
+    {
+        MWClassId wowClass;
+        std::vector<MWClassId> heldClasses;
+    };
+
+    struct MWClassCoverageListEntry
+    {
+        uint8 world = 0;
+        std::set<uint32> guids;
+        std::map<std::string, uint32> rowsBySource;
+        uint32 rows = 0;
+        uint32 reasons = 0;                     // MWCharacterWideReason bits, for the character-wide lists
+    };
+
+    struct MWClassCoverageTally
+    {
+        std::map<std::string, std::array<uint32, MAX_MW_COVERAGE_BUCKETS>> bySource;
+        std::map<uint8, std::array<uint32, MAX_MW_COVERAGE_BUCKETS>> byWorld;
+        std::map<uint8, std::map<uint32, uint32>> ownedRowsByWorldThenClass;   // Rows each class owns (MWClassId::Packed), by the row's world
+        std::map<uint32, uint32> characterWideRowsByReason;                     // A row counts once for each of its reasons
+        std::map<uint32, MWClassCoverageListEntry> nobody;                      // By spell or skill id
+        std::map<uint32, MWClassCoverageListEntry> otherClass;
+        std::map<uint32, MWClassCoverageListEntry> unknown;
+        std::map<uint32, MWClassCoverageListEntry> newRuleOnly;                 // MW_COVERAGE_CHARACTER_WIDE_NEW
+    };
+
+    static char const* const* GetMWClassCoverageBucketNames()
+    {
+        static char const* const names[MAX_MW_COVERAGE_BUCKETS] = { "character-wide (legacy kept it too)", "character-wide (new rule only, legacy parks it)",
+            "owned by its WoW class", "owned by another class it has", "owned only by a class it does not have", "owned by nobody", "unknown id" };
+        return names;
+    }
+
+    static std::string GetMWClassCoverageClassName(MWClassId cls)
+    {
+        return Acore::StringFormat("{} {}", MWWorlds::GetWorldName(cls.world), sMWClassMgr->GetClassName(cls));
+    }
+
+    static std::string GetMWClassCoverageReasonNames(uint32 reasons)
+    {
+        static char const* const names[] = { "racial", "profession/riding", "module skill", "module spell", "mount", "companion", "language", "weapon", "armor", "generic" };
+        std::string text;
+        for (uint32 bit = 0; bit < std::size(names); ++bit)
+        {
+            if ((reasons & (1u << bit)) == 0)
+                continue;
+            if (!text.empty())
+                text += ", ";
+            text += names[bit];
+        }
+        return text;
+    }
+
+    static void TallyMWClassCoverageRow(MWClassCoverageTally& tally, std::string const& source, uint32 guid, uint32 id, uint8 world, bool known, uint32 characterWideReasons,
+        std::vector<MWClassId> const& owners, MWClassCoverageCharacter const* character, MWClassId parkedClass)
+    {
+        uint8 bucket = MW_COVERAGE_NOBODY;
+        if (!known)
+            bucket = MW_COVERAGE_UNKNOWN;
+        else if (characterWideReasons != 0)
+            bucket = (characterWideReasons & MW_CHARACTER_WIDE_PRE_REWRITE_REASONS) != 0 ? MW_COVERAGE_CHARACTER_WIDE : MW_COVERAGE_CHARACTER_WIDE_NEW;
+        else if (!owners.empty())
+        {
+            bucket = MW_COVERAGE_OTHER_CLASS;
+            for (MWClassId const& owner : owners)
+            {
+                if (character && character->wowClass.IsSet() && owner == character->wowClass)
+                {
+                    bucket = MW_COVERAGE_WOW_CLASS;
+                    break;
+                }
+                bool held = parkedClass.IsSet() && owner == parkedClass;
+                if (character && std::find(character->heldClasses.begin(), character->heldClasses.end(), owner) != character->heldClasses.end())
+                    held = true;
+                if (held)
+                    bucket = MW_COVERAGE_HELD_CLASS;
+            }
+        }
+
+        if (tally.bySource.find(source) == tally.bySource.end())
+            tally.bySource[source].fill(0);
+        if (tally.byWorld.find(world) == tally.byWorld.end())
+            tally.byWorld[world].fill(0);
+        ++tally.bySource[source][bucket];
+        ++tally.byWorld[world][bucket];
+
+        if (bucket == MW_COVERAGE_CHARACTER_WIDE || bucket == MW_COVERAGE_CHARACTER_WIDE_NEW)
+        {
+            for (uint32 bit = 0; bit < 32; ++bit)
+                if ((characterWideReasons & (1u << bit)) != 0)
+                    ++tally.characterWideRowsByReason[1u << bit];
+        }
+        else
+        {
+            for (MWClassId const& owner : owners)
+                ++tally.ownedRowsByWorldThenClass[world][owner.Packed()];
+        }
+
+        std::map<uint32, MWClassCoverageListEntry>* list = nullptr;
+        if (bucket == MW_COVERAGE_NOBODY)
+            list = &tally.nobody;
+        else if (bucket == MW_COVERAGE_OTHER_CLASS)
+            list = &tally.otherClass;
+        else if (bucket == MW_COVERAGE_UNKNOWN)
+            list = &tally.unknown;
+        else if (bucket == MW_COVERAGE_CHARACTER_WIDE_NEW)
+            list = &tally.newRuleOnly;
+        if (list)
+        {
+            MWClassCoverageListEntry& entry = (*list)[id];
+            entry.world = world;
+            entry.reasons = characterWideReasons;
+            entry.guids.insert(guid);
+            ++entry.rowsBySource[source];
+            ++entry.rows;
+        }
+    }
+
+    static void SendMWClassCoverageTotals(ChatHandler* handler, char const* what, MWClassCoverageTally const& tally)
+    {
+        char const* const* bucketNames = GetMWClassCoverageBucketNames();
+        for (auto const& sourcePair : tally.bySource)
+        {
+            uint32 total = 0;
+            std::string line;
+            for (uint8 bucket = 0; bucket < MAX_MW_COVERAGE_BUCKETS; ++bucket)
+            {
+                total += sourcePair.second[bucket];
+                line += Acore::StringFormat("{}{} {}", bucket ? ", " : "", bucketNames[bucket], sourcePair.second[bucket]);
+            }
+            handler->PSendSysMessage("  {} {}: {} rows: {}", what, sourcePair.first, total, line);
+        }
+        for (auto const& worldPair : tally.byWorld)
+        {
+            uint32 total = 0;
+            std::string line;
+            for (uint8 bucket = 0; bucket < MAX_MW_COVERAGE_BUCKETS; ++bucket)
+            {
+                total += worldPair.second[bucket];
+                line += Acore::StringFormat("{}{} {}", bucket ? ", " : "", bucketNames[bucket], worldPair.second[bucket]);
+            }
+            handler->PSendSysMessage("  {} of world {} {}: {} rows: {}", what, uint32(worldPair.first), MWWorlds::GetWorldName(worldPair.first), total, line);
+
+            auto ownedItr = tally.ownedRowsByWorldThenClass.find(worldPair.first);
+            if (ownedItr == tally.ownedRowsByWorldThenClass.end())
+                continue;
+            std::string ownedLine;
+            for (auto const& classPair : ownedItr->second)
+            {
+                MWClassId cls(uint8(classPair.first >> 16), uint16(classPair.first & 0xFFFF));
+                ownedLine += Acore::StringFormat("{}{} {}", ownedLine.empty() ? "" : ", ", GetMWClassCoverageClassName(cls), classPair.second);
+            }
+            handler->PSendSysMessage("    rows each class owns: {}", ownedLine);
+        }
+        std::string reasonLine;
+        for (auto const& reasonPair : tally.characterWideRowsByReason)
+            reasonLine += Acore::StringFormat("{}{} {}", reasonLine.empty() ? "" : ", ", GetMWClassCoverageReasonNames(reasonPair.first), reasonPair.second);
+        handler->PSendSysMessage("  {} character-wide rows by reason: {}", what, reasonLine.empty() ? std::string("none") : reasonLine);
+    }
+
+    static std::vector<std::pair<uint32, MWClassCoverageListEntry const*>> SortMWClassCoverageList(std::map<uint32, MWClassCoverageListEntry> const& list)
+    {
+        std::vector<std::pair<uint32, MWClassCoverageListEntry const*>> sorted;
+        for (auto const& entryPair : list)
+            sorted.emplace_back(entryPair.first, &entryPair.second);
+        std::sort(sorted.begin(), sorted.end(), [](std::pair<uint32, MWClassCoverageListEntry const*> const& left, std::pair<uint32, MWClassCoverageListEntry const*> const& right)
+        {
+            if (left.second->world != right.second->world)
+                return left.second->world < right.second->world;
+            if (left.second->guids.size() != right.second->guids.size())
+                return left.second->guids.size() > right.second->guids.size();
+            if (left.second->rows != right.second->rows)
+                return left.second->rows > right.second->rows;
+            return left.first < right.first;
+        });
+        return sorted;
+    }
+
+    static std::string GetMWClassCoverageRowText(MWClassCoverageListEntry const& entry)
+    {
+        std::string sources;
+        for (auto const& sourcePair : entry.rowsBySource)
+            sources += Acore::StringFormat("{}{} {}", sources.empty() ? "" : ", ", sourcePair.first, sourcePair.second);
+        return Acore::StringFormat("{} characters, {} rows ({})", uint32(entry.guids.size()), entry.rows, sources);
+    }
+
+    static std::string GetMWClassCoverageSpellText(uint32 spellId)
+    {
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
+        std::string text = Acore::StringFormat("spell {} \"{}\"", spellId, spellInfo && spellInfo->SpellName[0] ? spellInfo->SpellName[0] : "?");
+        std::string lines;
+        SkillLineAbilityMapBounds bounds = sSpellMgr->GetSkillLineAbilityMapBounds(spellId);
+        for (SkillLineAbilityMap::const_iterator itr = bounds.first; itr != bounds.second; ++itr)
+        {
+            SkillLineEntry const* skillLine = sSkillLineStore.LookupEntry(itr->second->SkillLine);
+            lines += Acore::StringFormat("{}{} {} (category {}{})", lines.empty() ? "" : ", ", itr->second->SkillLine, skillLine ? skillLine->name[0] : "?",
+                skillLine ? skillLine->categoryId : 0, itr->second->ClassMask ? Acore::StringFormat(", class mask {}", itr->second->ClassMask) : std::string());
+        }
+        text += Acore::StringFormat(" | lines: {}", lines.empty() ? std::string("none") : lines);
+        if (GetTalentSpellCost(spellId) > 0)
+            text += " | talent";
+        return text;
+    }
+
+    static std::string GetMWClassCoverageSkillText(uint32 skillId)
+    {
+        SkillLineEntry const* skillLine = sSkillLineStore.LookupEntry(skillId);
+        return Acore::StringFormat("skill {} \"{}\" (category {})", skillId, skillLine ? skillLine->name[0] : "?", skillLine ? skillLine->categoryId : 0);
+    }
+
+    static void WriteMWClassCoverageList(std::ofstream& file, char const* title, std::map<uint32, MWClassCoverageListEntry> const& list, bool spells, bool withOwners)
+    {
+        file << "\n== " << title << ": " << list.size() << " ids ==\n";
+        for (auto const& entryPair : SortMWClassCoverageList(list))
+        {
+            std::string line = Acore::StringFormat("world {} {} | {} | {}", uint32(entryPair.second->world), MWWorlds::GetWorldName(entryPair.second->world),
+                spells ? GetMWClassCoverageSpellText(entryPair.first) : GetMWClassCoverageSkillText(entryPair.first), GetMWClassCoverageRowText(*entryPair.second));
+            if (withOwners)
+            {
+                std::vector<MWClassId> owners = spells ? sMWClassMgr->GetSpellOwners(entryPair.first) : sMWClassMgr->GetSkillOwners(entryPair.first);
+                std::string ownerText;
+                for (MWClassId const& owner : owners)
+                    ownerText += Acore::StringFormat("{}{}", ownerText.empty() ? "" : ", ", GetMWClassCoverageClassName(owner));
+                line += " | owners: " + ownerText;
+            }
+            if (entryPair.second->reasons != 0)
+            {
+                // What the world handlers would answer if character-wide did not win (MWClassMgr::ClassOwnsSpell answers no for these)
+                std::string claimText;
+                for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+                {
+                    MWClassWorldHandler const* worldHandler = sMWClassMgr->GetWorldHandler(cls.world);
+                    if (worldHandler && (spells ? worldHandler->ClassOwnsSpell(cls.id, entryPair.first) : worldHandler->ClassOwnsSkill(cls.id, entryPair.first)))
+                        claimText += Acore::StringFormat("{}{}", claimText.empty() ? "" : ", ", GetMWClassCoverageClassName(cls));
+                }
+                line += Acore::StringFormat(" | reasons: {} | handlers claim: {}", GetMWClassCoverageReasonNames(entryPair.second->reasons),
+                    claimText.empty() ? std::string("none") : claimText);
+            }
+            file << line << "\n";
+        }
+    }
+
+    static bool HandleMWClassCoverageCommand(ChatHandler* handler)
+    {
+        if (!sMWClassMgr->IsClassOwnershipBuilt())
+        {
+            handler->SendErrorMessage("mwclass coverage: class ownership is not built");
+            return false;
+        }
+
+        // The worlds the registry has classes in, to find a Primary's Bonus with a Secondary of each
+        std::set<uint8> classWorlds;
+        for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+            classWorlds.insert(cls.world);
+
+        // Every character: its WoW class (the class byte) and the classes it holds
+        std::unordered_map<uint32, MWClassCoverageCharacter> characters;
+        if (QueryResult result = CharacterDatabase.Query("SELECT guid, class FROM characters"))
+        {
+            do
+            {
+                Field* fields = result->Fetch();
+                MWClassCoverageCharacter& character = characters[fields[0].Get<uint32>()];
+                character.wowClass = MWClassId(MW_WORLD_AZEROTH, fields[1].Get<uint8>());
+                character.heldClasses.push_back(character.wowClass);
+            } while (result->NextRow());
+        }
+        // The class record (stage 2): its Primary and Secondary, and every class it has a row of
+        std::map<std::tuple<uint32, uint8, uint32>, uint16> classIdByRecordKey;
+        if (QueryResult result = CharacterDatabase.Query("SELECT guid, world, class_key, class_id FROM mw_character_class"))
+        {
+            do
+            {
+                Field* fields = result->Fetch();
+                uint32 guid = fields[0].Get<uint32>();
+                MWClassId cls(fields[1].Get<uint8>(), fields[3].Get<uint16>());
+                classIdByRecordKey[std::make_tuple(guid, cls.world, fields[2].Get<uint32>())] = cls.id;
+                auto characterItr = characters.find(guid);
+                if (characterItr != characters.end())
+                    characterItr->second.heldClasses.push_back(cls);
+            } while (result->NextRow());
+        }
+        if (QueryResult result = CharacterDatabase.Query("SELECT guid, primary_world, primary_key, secondary_world, secondary_key FROM mw_character"))
+        {
+            do
+            {
+                Field* fields = result->Fetch();
+                uint32 guid = fields[0].Get<uint32>();
+                auto characterItr = characters.find(guid);
+                if (characterItr == characters.end())
+                    continue;
+                for (uint8 slot = 0; slot < 2; ++slot)
+                {
+                    uint8 world = fields[1 + slot * 2].Get<uint8>();
+                    uint32 key = fields[2 + slot * 2].Get<uint32>();
+                    if (world == MW_CLASS_WORLD_NONE)
+                        continue;
+                    auto classIdItr = classIdByRecordKey.find(std::make_tuple(guid, world, key));
+                    MWClassId cls(world, classIdItr != classIdByRecordKey.end() ? classIdItr->second : uint16(key));
+                    characterItr->second.heldClasses.push_back(cls);
+                    if (slot == 0)
+                        characterItr->second.wowClass = world == MW_WORLD_AZEROTH ? cls : MWClassId();
+                }
+            } while (result->NextRow());
+        }
+
+        // What the world handlers add (mod-everquest: the legacy secondary class, and the parked legacy profiles' rows)
+        MWClassCoverageInput input;
+        for (uint32 world = 0; world < 256; ++world)
+            if (MWClassWorldHandler const* worldHandler = sMWClassMgr->GetWorldHandler(uint8(world)))
+                worldHandler->AddCoverageInput(input);
+        for (auto const& guidPair : input.classesByGuid)
+        {
+            auto characterItr = characters.find(guidPair.first);
+            if (characterItr != characters.end())
+                characterItr->second.heldClasses.insert(characterItr->second.heldClasses.end(), guidPair.second.begin(), guidPair.second.end());
+        }
+        // The Bonus the character's WoW class gives with a Secondary of each world (Norrath: the legacy primary EQ class of the class map)
+        for (auto& characterPair : characters)
+        {
+            if (!characterPair.second.wowClass.IsSet())
+                continue;
+            for (uint8 world : classWorlds)
+            {
+                MWClassId bonus = sMWClassMgr->GetBonusClass(characterPair.second.wowClass, MWClassId(world, 0));
+                if (bonus.IsSet())
+                    characterPair.second.heldClasses.push_back(bonus);
+            }
+        }
+
+        // Live rows
+        std::map<std::string, std::vector<MWClassCoverageRow>> spellRowsBySource = input.spellRowsBySource;
+        std::map<std::string, std::vector<MWClassCoverageRow>> skillRowsBySource = input.skillRowsBySource;
+        if (QueryResult result = CharacterDatabase.Query("SELECT guid, spell FROM character_spell"))
+        {
+            std::vector<MWClassCoverageRow>& rows = spellRowsBySource["character_spell"];
+            do
+            {
+                MWClassCoverageRow row;
+                row.guid = (*result)[0].Get<uint32>();
+                row.id = (*result)[1].Get<uint32>();
+                rows.push_back(row);
+            } while (result->NextRow());
+        }
+        if (QueryResult result = CharacterDatabase.Query("SELECT guid, skill FROM character_skills"))
+        {
+            std::vector<MWClassCoverageRow>& rows = skillRowsBySource["character_skills"];
+            do
+            {
+                MWClassCoverageRow row;
+                row.guid = (*result)[0].Get<uint32>();
+                row.id = (*result)[1].Get<uint16>();
+                rows.push_back(row);
+            } while (result->NextRow());
+        }
+
+        // A skill line's world: that of the first spell on it from another world than Azeroth (skills have no world of their own)
+        std::unordered_map<uint32, uint8> skillWorlds;
+        for (uint32 i = 0; i < sSkillLineAbilityStore.GetNumRows(); ++i)
+        {
+            SkillLineAbilityEntry const* ability = sSkillLineAbilityStore.LookupEntry(i);
+            if (!ability)
+                continue;
+            uint8 spellWorld = MWWorlds::GetSpellWorld(ability->Spell);
+            uint8& skillWorld = skillWorlds[ability->SkillLine];
+            if (skillWorld == MW_WORLD_AZEROTH && spellWorld != MW_WORLD_AZEROTH)
+                skillWorld = spellWorld;
+        }
+
+        MWClassCoverageTally spellTally;
+        std::unordered_map<uint32, std::vector<MWClassId>> spellOwners;
+        for (auto const& sourcePair : spellRowsBySource)
+        {
+            for (MWClassCoverageRow const& row : sourcePair.second)
+            {
+                auto ownersItr = spellOwners.find(row.id);
+                if (ownersItr == spellOwners.end())
+                    ownersItr = spellOwners.emplace(row.id, sMWClassMgr->GetSpellOwners(row.id)).first;
+                auto characterItr = characters.find(row.guid);
+                TallyMWClassCoverageRow(spellTally, sourcePair.first, row.guid, row.id, MWWorlds::GetSpellWorld(row.id), sSpellMgr->GetSpellInfo(row.id) != nullptr,
+                    sMWClassMgr->GetCharacterWideSpellReasons(row.id), ownersItr->second, characterItr != characters.end() ? &characterItr->second : nullptr, row.parkedClass);
+            }
+        }
+        MWClassCoverageTally skillTally;
+        for (auto const& sourcePair : skillRowsBySource)
+        {
+            for (MWClassCoverageRow const& row : sourcePair.second)
+            {
+                auto characterItr = characters.find(row.guid);
+                auto skillWorldItr = skillWorlds.find(row.id);
+                TallyMWClassCoverageRow(skillTally, sourcePair.first, row.guid, row.id, skillWorldItr != skillWorlds.end() ? skillWorldItr->second : uint8(MW_WORLD_AZEROTH),
+                    sSkillLineStore.LookupEntry(row.id) != nullptr, sMWClassMgr->GetCharacterWideSkillReasons(row.id), sMWClassMgr->GetSkillOwners(row.id),
+                    characterItr != characters.end() ? &characterItr->second : nullptr, row.parkedClass);
+            }
+        }
+
+        handler->PSendSysMessage("mwclass coverage: {} characters", uint32(characters.size()));
+        SendMWClassCoverageTotals(handler, "spells", spellTally);
+        SendMWClassCoverageTotals(handler, "skills", skillTally);
+
+        std::string path = sLog->GetLogsDir() + "mwclass_coverage.txt";
+        std::ofstream file(path, std::ios::out | std::ios::trunc);
+        if (!file.is_open())
+        {
+            handler->SendErrorMessage("mwclass coverage: cannot write {}", path);
+            return false;
+        }
+        file << "MergedWorlds class ownership coverage (GM .mwclass coverage), " << characters.size() << " characters.\n"
+            << "Each list: world, then by how many characters have the id, then rows.  \"rows\" counts live rows (character_spell, character_skills) and rows a world's\n"
+            << "pre-rewrite tables park; a parked row counts the class it is parked under as held.  Owners are the classes whose world handler claims the id.\n";
+        WriteMWClassCoverageList(file, "Spells owned by nobody (they would stay live through a switch)", spellTally.nobody, true, false);
+        WriteMWClassCoverageList(file, "Spells owned only by a class the character does not have", spellTally.otherClass, true, true);
+        WriteMWClassCoverageList(file, "Spell ids with no spell info", spellTally.unknown, true, false);
+        WriteMWClassCoverageList(file, "Skill lines owned by nobody", skillTally.nobody, false, false);
+        WriteMWClassCoverageList(file, "Skill lines owned only by a class the character does not have", skillTally.otherClass, false, true);
+        WriteMWClassCoverageList(file, "Skill line ids with no SkillLine row", skillTally.unknown, false, false);
+        WriteMWClassCoverageList(file, "Spells character-wide by a new rule only (the legacy switch parks them; the engine will leave them live)", spellTally.newRuleOnly, true, false);
+        WriteMWClassCoverageList(file, "Skill lines character-wide by a new rule only (the legacy switch parks them; the engine will leave them live)", skillTally.newRuleOnly, false, false);
+        file.close();
+        handler->PSendSysMessage("mwclass coverage: lists written to {}", path);
         return true;
     }
 

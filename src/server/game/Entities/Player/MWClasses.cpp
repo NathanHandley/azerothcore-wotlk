@@ -21,6 +21,7 @@
 #include "Log.h"
 #include "QueryResult.h"
 #include "Timer.h"
+#include <algorithm>
 #include <mutex>
 
 // MergedWorlds class system: the registry (MWClasses.h)
@@ -82,6 +83,11 @@ void MWClassMgr::LoadFromDB()
             _classes[MWClassId(classInfo.World, classInfo.ClassId).Packed()] = classInfo;
         } while (result->NextRow());
     }
+
+    _classIds.clear();
+    for (auto const& classPair : _classes)
+        _classIds.push_back(MWClassId(classPair.second.World, classPair.second.ClassId));
+    std::sort(_classIds.begin(), _classIds.end(), [](MWClassId const& left, MWClassId const& right) { return left.Packed() < right.Packed(); });
 
     LOG_INFO("server.loading", ">> Loaded {} MergedWorlds worlds and {} classes in {} ms", _worlds.size(), _classes.size(), GetMSTimeDiffToNow(oldMSTime));
     LOG_INFO("server.loading", " ");

@@ -1079,6 +1079,11 @@ void World::SetInitialWorldSettings()
     LOG_INFO("server.loading", "Loading AntiDos opcode policies");
     sWorldGlobals->LoadAntiDosOpcodePolicies();
 
+    // MergedWorlds class system: which class owns each spell and skill line, and what is character-wide (MWClassOwnership.cpp).  After every
+    // spell and skill store is final and the modules registered their world handlers (OnAfterConfigLoad); frozen from here on
+    LOG_INFO("server.loading", "Building MergedWorlds class ownership...");
+    sMWClassMgr->BuildClassOwnership();
+
     sScriptMgr->OnBeforeWorldInitialized();
 
     if (getBoolConfig(CONFIG_PRELOAD_ALL_NON_INSTANCED_MAP_GRIDS))

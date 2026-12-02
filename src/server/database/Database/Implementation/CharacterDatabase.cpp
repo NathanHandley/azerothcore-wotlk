@@ -695,6 +695,16 @@ void CharacterDatabaseConnection::DoPrepareStatements()
         "FROM characters WHERE guid = ? ON DUPLICATE KEY UPDATE class_id = VALUES(class_id)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_CHARACTER, "DELETE FROM mw_character WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_CHARACTER_CLASSES, "DELETE FROM mw_character_class WHERE guid = ?", CONNECTION_ASYNC);
+    // Stage 3a-1: the rows a class or a class combination parks (the items of mw_character_combo_inventory go with CHAR_DEL_ITEM_INSTANCE_BY_OWNER)
+    PrepareStatement(CHAR_DEL_MW_CHARACTER_CLASS_SPELLS, "DELETE FROM mw_character_class_spell WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CHARACTER_CLASS_SKILLS, "DELETE FROM mw_character_class_skill WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CHARACTER_CLASS_TALENTS, "DELETE FROM mw_character_class_talent WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CHARACTER_CLASS_GLYPHS, "DELETE FROM mw_character_class_glyphs WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CHARACTER_CLASS_QUESTSTATUS, "DELETE FROM mw_character_class_queststatus WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CHARACTER_CLASS_QUESTSTATUS_REWARDED, "DELETE FROM mw_character_class_queststatus_rewarded WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CHARACTER_COMBO_ACTIONS, "DELETE FROM mw_character_combo_action WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CHARACTER_COMBO_AURAS, "DELETE FROM mw_character_combo_aura WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CHARACTER_COMBO_INVENTORY, "DELETE FROM mw_character_combo_inventory WHERE guid = ?", CONNECTION_ASYNC);
 }
 
 CharacterDatabaseConnection::CharacterDatabaseConnection(MySQLConnectionInfo& connInfo) : MySQLConnection(connInfo)
