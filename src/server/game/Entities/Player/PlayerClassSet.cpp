@@ -25,6 +25,7 @@
 #include "Player.h"
 #include "QueryResult.h"
 #include "ScriptMgr.h"
+#include "StringFormat.h"
 #include "ObjectMgr.h"
 #include "World.h"
 #include "WorldPacket.h"
@@ -154,11 +155,28 @@ void Player::_LoadClassSet(PreparedQueryResult characterResult, PreparedQueryRes
         uint32 secondaryKey = fields[5].Get<uint32>();
         classSet.activeInventory = fields[6].Get<uint8>();
         classSet.flags = fields[7].Get<uint32>();
+        classSet.secondaryRole = fields[8].Get<uint8>();
 
         if (classSet.role >= MAX_MW_ROLES)
         {
             LOG_INFO("entities.player.loading", "Player::_LoadClassSet: player {} had role {} in mw_character, which is not a role. It is unset", lowGuid, classSet.role);
             classSet.role = MW_ROLE_UNSET;
+            classSet.dirty = true;
+        }
+        if (classSet.secondaryRole >= MAX_MW_ROLES)
+        {
+            LOG_INFO("entities.player.loading", "Player::_LoadClassSet: player {} had secondary role {} in mw_character, which is not a role. It is unset", lowGuid, classSet.secondaryRole);
+            classSet.secondaryRole = MW_ROLE_UNSET;
+            classSet.dirty = true;
+        }
+        // Stage 2b (D39): the two roles always differ.  Equal set roles cannot come from Player::SetRoles; a row that has them (written by hand) is
+        // read as having no roles, and the next save writes that
+        if (classSet.role != MW_ROLE_UNSET && classSet.role == classSet.secondaryRole)
+        {
+            LOG_ERROR("entities.player.loading", "Player::_LoadClassSet: player {} had the same role {} as its primary and secondary role in mw_character. Both are unset",
+                lowGuid, classSet.role);
+            classSet.role = MW_ROLE_UNSET;
+            classSet.secondaryRole = MW_ROLE_UNSET;
             classSet.dirty = true;
         }
         if (classSet.alignment >= MAX_MW_ALIGNMENTS)
@@ -687,20 +705,86 @@ void Player::ClearSecondaryClass()
     _OnClassSetChanged();
 }
 
-void Player::SetRole(uint8 role)
+bool Player::HasClassMatrixAttributes() const
 {
-    if (!m_mwClassSet.loaded || role >= MAX_MW_ROLES || m_mwClassSet.role == role)
-        return;
-    m_mwClassSet.role = role;
-    _OnClassSetChanged();
+    MWClassSet const& classSet = m_mwClassSet;
+    return classSet.loaded && classSet.role != MW_ROLE_UNSET && classSet.secondaryRole != MW_ROLE_UNSET && classSet.alignment != MW_ALIGNMENT_UNSET;
 }
 
-void Player::SetAlignment(uint8 alignment)
+uint32 Player::GetClassClosedReasons(MWClassId cls) const
 {
-    if (!m_mwClassSet.loaded || alignment >= MAX_MW_ALIGNMENTS || m_mwClassSet.alignment == alignment)
-        return;
-    m_mwClassSet.alignment = alignment;
-    _OnClassSetChanged();
+    return sMWClassMgr->GetClassClosedReasons(cls, GetNativeGender(), m_mwClassSet.alignment, m_mwClassSet.role, m_mwClassSet.secondaryRole);
+}
+
+// Stage 2b (D44's interim rule): until dormant classes are built (stage 2c), roles and an alignment that would close the active Primary or Secondary
+// are refused.  Values with any of the three unset leave the legacy rules in force, so they close nothing.  The Bonus is never put to the matrix (D43)
+bool Player::_CheckClassMatrixKeepsActiveClasses(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, std::string& refusal) const
+{
+    if (primaryRole == MW_ROLE_UNSET || secondaryRole == MW_ROLE_UNSET || alignment == MW_ALIGNMENT_UNSET)
+        return true;
+
+    static char const* const slotNames[] = { "Primary", "Secondary" };
+    for (uint8 slot : { uint8(MW_CLASS_SLOT_PRIMARY), uint8(MW_CLASS_SLOT_SECONDARY) })
+    {
+        MWActiveClass const& active = m_mwClassSet.slots[slot];
+        if (!active.IsSet())
+            continue;
+        uint32 reasons = sMWClassMgr->GetClassClosedReasons(active.cls, GetNativeGender(), alignment, primaryRole, secondaryRole);
+        if (reasons != 0)
+        {
+            refusal = Acore::StringFormat("That would close your {} class |cffFF0000{}|r (its {} rules do not allow it). Change that class first.", slotNames[slot],
+                sMWClassMgr->GetClassName(active.cls), MWClassMgr::GetClassClosedReasonText(reasons));
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Player::SetRoles(uint8 primaryRole, uint8 secondaryRole, std::string* refusal)
+{
+    std::string reason;
+    if (!m_mwClassSet.loaded)
+        reason = "Your roles cannot be changed right now.";
+    else if (primaryRole >= MAX_MW_ROLES || secondaryRole >= MAX_MW_ROLES)
+        reason = "That is not a role.";
+    else if ((primaryRole == MW_ROLE_UNSET) != (secondaryRole == MW_ROLE_UNSET))
+        reason = "A character has two roles or none: set both, or unset both.";
+    else if (primaryRole != MW_ROLE_UNSET && primaryRole == secondaryRole)
+        reason = "Your primary and secondary roles must be different.";
+    else if (m_mwClassSet.role == primaryRole && m_mwClassSet.secondaryRole == secondaryRole)
+        return true;
+    else if (_CheckClassMatrixKeepsActiveClasses(primaryRole, secondaryRole, m_mwClassSet.alignment, reason))
+    {
+        m_mwClassSet.role = primaryRole;
+        m_mwClassSet.secondaryRole = secondaryRole;
+        _OnClassSetChanged();
+        return true;
+    }
+
+    if (refusal)
+        *refusal = reason;
+    return false;
+}
+
+bool Player::SetAlignment(uint8 alignment, std::string* refusal)
+{
+    std::string reason;
+    if (!m_mwClassSet.loaded)
+        reason = "Your alignment cannot be changed right now.";
+    else if (alignment >= MAX_MW_ALIGNMENTS)
+        reason = "That is not an alignment.";
+    else if (m_mwClassSet.alignment == alignment)
+        return true;
+    else if (_CheckClassMatrixKeepsActiveClasses(m_mwClassSet.role, m_mwClassSet.secondaryRole, alignment, reason))
+    {
+        m_mwClassSet.alignment = alignment;
+        _OnClassSetChanged();
+        return true;
+    }
+
+    if (refusal)
+        *refusal = reason;
+    return false;
 }
 
 void Player::UpdateClassSetLevels()
@@ -724,9 +808,10 @@ void Player::UpdateClassSetLevels()
 }
 
 // SMSG_MW_CLASS_SET (E:\MW\SHARED.md section 3), read by the client as written here, little endian:
-//   uint8 version (1), uint8 role, uint8 alignment, uint8 slotCount (3), then per slot (Primary, Secondary, Bonus):
+//   uint8 version (2), uint8 role (the primary role), uint8 alignment, uint8 slotCount (3), then per slot (Primary, Secondary, Bonus):
 //   uint8 world (0xFF: empty, the rest still written as zeros and an empty name), uint16 classId, uint32 classKey, uint8 realLevel,
-//   uint8 level (effective, never above realLevel), uint32 flags (0), cstring name (mw_class.name, at most 127 bytes)
+//   uint8 level (effective, never above realLevel), uint32 flags (0), cstring name (mw_class.name, at most 127 bytes);
+//   then, since version 2 (stage 2b), uint8 secondaryRole
 // A later field goes after all the slots, never inside one
 void Player::SendClassSet()
 {
@@ -763,6 +848,7 @@ void Player::SendClassSet()
         data << uint32(0);
         data << name;
     }
+    data << uint8(m_mwClassSet.secondaryRole);
     SendDirectMessage(&data);
     for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
     {
@@ -797,6 +883,7 @@ void Player::_PersistClassSetNow()
     stmt->SetData(6, secondary.IsSet() ? secondary.key : 0u);
     stmt->SetData(7, classSet.activeInventory);
     stmt->SetData(8, classSet.flags);
+    stmt->SetData(9, classSet.secondaryRole);
     trans->Append(stmt);
 
     uint32 createdAt = GetClassRecordCreationTime();
@@ -870,6 +957,7 @@ void Player::_SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues 
         stmt->SetData(6, secondary.IsSet() ? secondary.key : 0u);
         stmt->SetData(7, classSet.activeInventory);
         stmt->SetData(8, classSet.flags);
+        stmt->SetData(9, classSet.secondaryRole);
         trans->Append(stmt);
         classSet.dirty = false;
     }

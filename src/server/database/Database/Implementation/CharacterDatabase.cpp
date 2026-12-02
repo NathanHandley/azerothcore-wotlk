@@ -680,11 +680,12 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_DEL_CHAR_WORLD_ITEM_BY_ITEM, "DELETE FROM character_world_item WHERE item = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_CHAR_WORLD_ITEMS, "DELETE FROM character_world_item WHERE guid = ?", CONNECTION_ASYNC);
     // MergedWorlds class system (PlayerClassSet.cpp).  A class row's created_at is written once, when the row is made
-    PrepareStatement(CHAR_SEL_MW_CHARACTER, "SELECT role, alignment, primary_world, primary_key, secondary_world, secondary_key, active_inventory, flags FROM mw_character WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_MW_CHARACTER, "SELECT role, alignment, primary_world, primary_key, secondary_world, secondary_key, active_inventory, flags, secondary_role FROM mw_character WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_MW_CHARACTER_CLASSES, "SELECT world, class_key, class_id, level, xp, flags, talent_hold_level FROM mw_character_class WHERE guid = ? ORDER BY world, class_key", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_UPS_MW_CHARACTER, "INSERT INTO mw_character (guid, role, alignment, primary_world, primary_key, secondary_world, secondary_key, active_inventory, flags) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+    PrepareStatement(CHAR_UPS_MW_CHARACTER, "INSERT INTO mw_character (guid, role, alignment, primary_world, primary_key, secondary_world, secondary_key, active_inventory, flags, secondary_role) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON DUPLICATE KEY UPDATE role = VALUES(role), alignment = VALUES(alignment), primary_world = VALUES(primary_world), primary_key = VALUES(primary_key), "
-        "secondary_world = VALUES(secondary_world), secondary_key = VALUES(secondary_key), active_inventory = VALUES(active_inventory), flags = VALUES(flags)", CONNECTION_ASYNC);
+        "secondary_world = VALUES(secondary_world), secondary_key = VALUES(secondary_key), active_inventory = VALUES(active_inventory), flags = VALUES(flags), "
+        "secondary_role = VALUES(secondary_role)", CONNECTION_ASYNC);
     // The Primary's row: every value mirrored from the live character, and the talent hold level (stage 3b-1) from memory
     PrepareStatement(CHAR_UPS_MW_CHARACTER_CLASS, "INSERT INTO mw_character_class (guid, world, class_key, class_id, level, xp, rest_bonus, leveltime, health, power1, power2, power3, power4, power5, power6, power7, talentGroupsCount, activeTalentGroup, resettalents_cost, resettalents_time, created_at, talent_hold_level) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON DUPLICATE KEY UPDATE class_id = VALUES(class_id), level = VALUES(level), xp = VALUES(xp), rest_bonus = VALUES(rest_bonus), leveltime = VALUES(leveltime), health = VALUES(health), "

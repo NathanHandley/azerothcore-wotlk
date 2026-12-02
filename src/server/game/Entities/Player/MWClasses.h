@@ -43,9 +43,12 @@ class Player;
 // engine brings a class's pre-rewrite profile over the first time it activates the class (MWClassWorldHandler::PrepareClassImport).  Stage 3b-1:
 // each class has its own level (mw_character_class.level / xp): the Primary's is the character's, a Secondary's is raised only by
 // Player::GiveClassXP, and a Secondary plays at min(its own level, the Primary's); the death-held talent level is on the Primary's record.
+// Stage 2b (DESIGN.md section 9, D39 to D43): a character has two roles, a primary and a secondary (always different), and one alignment, and a
+// class is open to it by its gender, its alignment and either role (MWClassMgr::IsClassOpenTo, from mw_class's masks, the class matrix).  The
+// class switch engine asks it only for a character whose two roles and alignment are all set (Player::HasClassMatrixAttributes).
 
 #define MW_CLASS_WORLD_NONE         0xFF    // A slot that holds no class (and mw_character.secondary_world of none)
-#define MW_CLASS_SET_PACKET_VERSION 1       // SMSG_MW_CLASS_SET's first byte
+#define MW_CLASS_SET_PACKET_VERSION 2       // SMSG_MW_CLASS_SET's first byte (2: the secondary role after the slots, stage 2b)
 #define MW_CLASS_NAME_MAX_BYTES     127     // The client drops a class set packet with a longer name
 #define MW_STOCK_POWER_COUNT        7       // MAX_STOCK_POWERS (SharedDefines.h; checked in PlayerClassSet.cpp): the power1..7 columns' powers
 
@@ -74,6 +77,15 @@ enum MWClassAlignment : uint8
     MW_ALIGNMENT_NEUTRAL        = 2,
     MW_ALIGNMENT_EVIL           = 3,
     MAX_MW_ALIGNMENTS           = 4
+};
+
+// Why a class is not open to a character (MWClassMgr::GetClassClosedReasons; stage 2b, D41).  0: open
+enum MWClassClosedReason : uint32
+{
+    MW_CLASS_CLOSED_GENDER      = 0x01,     // mw_class.gender_mask has no bit for the character's gender (1 << gender: 1 male, 2 female)
+    MW_CLASS_CLOSED_ALIGNMENT   = 0x02,     // alignment_mask has no bit for its alignment (1 << alignment)
+    MW_CLASS_CLOSED_ROLE        = 0x04,     // role_mask has the bit of neither of its two roles (1 << role)
+    MW_CLASS_CLOSED_UNKNOWN     = 0x08      // Not a class of the registry
 };
 
 // mw_character.flags
@@ -149,8 +161,8 @@ struct MWClassInfo
     std::string Token;
     uint32 Flags = 0;
     uint8 GenderMask = 3;           // 1 male, 2 female
-    uint32 RoleMask = 0xFFFFFFFF;
-    uint8 AlignmentMask = 0xFF;
+    uint32 RoleMask = 0xFFFFFFFF;   // The class matrix (stage 2b): bit N = role N (Heavy 1 = 2, Light 2 = 4, Caster 3 = 8, Support 4 = 16)
+    uint8 AlignmentMask = 0xFF;     // Bit N = alignment N (Good 1 = 2, Neutral 2 = 4, Evil 3 = 8)
     uint32 PowerMask = 0;           // Bit = Powers index, 0..31 (MAX_POWERS; MergedWorlds power extension)
     uint8 MaxLevel = 0;             // 0: the world's
     uint8 StandinWowClass = 0;      // The class byte when this class is a Primary and not a WoW class
@@ -297,7 +309,8 @@ struct MWClassSwitchState
 struct MWClassSet
 {
     MWActiveClass slots[MAX_MW_CLASS_SLOTS];
-    uint8 role = MW_ROLE_UNSET;
+    uint8 role = MW_ROLE_UNSET;                 // The primary role (mw_character.role)
+    uint8 secondaryRole = MW_ROLE_UNSET;        // The secondary role (mw_character.secondary_role, stage 2b): both set and different, or both unset
     uint8 alignment = MW_ALIGNMENT_UNSET;
     uint8 activeInventory = 0;
     uint32 flags = 0;                   // MWCharacterFlags
@@ -438,6 +451,19 @@ public:
 
     // Every class of the registry (mw_class), sorted by world then class id
     std::vector<MWClassId> const& GetClassIds() const { return _classIds; }
+
+    // The class matrix (stage 2b, D41): whether a class is open to a character of this gender (GENDER_MALE 0, GENDER_FEMALE 1: its native one),
+    // alignment and two roles, from mw_class's gender_mask, alignment_mask and role_mask: the gender's bit, the alignment's bit, and the bit of
+    // either role.  The reasons are MWClassClosedReason bits (0: open; every reason that applies is given).  Reads registry rows, which never
+    // change after startup: any thread, no lock.  The caller decides when to ask (the switch engine: only when the two roles and the alignment
+    // are all set; the Bonus never)
+    uint32 GetClassClosedReasons(MWClassId cls, uint8 gender, uint8 alignment, uint8 role1, uint8 role2) const;
+    bool IsClassOpenTo(MWClassId cls, uint8 gender, uint8 alignment, uint8 role1, uint8 role2) const
+    {
+        return GetClassClosedReasons(cls, gender, alignment, role1, role2) == 0;
+    }
+    // The reasons as words for a message: "gender", "alignment", "role", "alignment and role", ...  "" for 0
+    static std::string GetClassClosedReasonText(uint32 reasons);
 
     // Class ownership (DESIGN.md 4.2 invariant I2: ownership is computed, not stored; appendix B.2).  MWClassOwnership.cpp.
     //

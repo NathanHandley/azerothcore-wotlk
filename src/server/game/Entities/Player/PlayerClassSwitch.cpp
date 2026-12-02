@@ -701,6 +701,8 @@ bool Player::_CanSwitchClassSet(MWClassSwitchRequest const& request, std::string
 {
     if (!CanSwitchClassesNow(reason))
         return false;
+    if (!_CheckClassMatrixSwitch(request, reason))
+        return false;
 
     bool const primaryChanges = RequestChangesPrimary(request, GetPrimaryClass());
     std::vector<SwitchClass> oldSet = GetSwitchSet(GetPrimaryClass().cls, GetPrimaryClass().key, GetSecondaryClass().cls, GetSecondaryClass().key);
@@ -733,6 +735,53 @@ bool Player::_CanSwitchClassSet(MWClassSwitchRequest const& request, std::string
                 return false;
             }
         }
+    }
+    return true;
+}
+
+// Stage 2b (D41, D42): the class matrix, for a character whose two roles and alignment are all set (one with any unset keeps the rules it had,
+// and for one with them set the world modules skip their legacy class lists).  Each class entering the Primary or the Secondary slot must be open
+// to the character; a class kept in its slot is open already (a change of roles or alignment that would close it is refused) and the Bonus is
+// derived, never tested (D43).  The engine's own limits stay where they are: a class the matrix opens may still be one a slot cannot take yet,
+// and that refusal comes from _CheckPrimaryClassRequest or the world handlers.  Startup data and the player's own set: its own thread
+bool Player::_CheckClassMatrixSwitch(MWClassSwitchRequest const& request, std::string& reason) const
+{
+    if (!HasClassMatrixAttributes())
+        return true;
+
+    static char const* const roleNames[MAX_MW_ROLES] = { "unset", "Heavy", "Light", "Caster", "Support" };
+    static char const* const alignmentNames[MAX_MW_ALIGNMENTS] = { "unset", "Good", "Neutral", "Evil" };
+    MWClassSet const& classSet = m_mwClassSet;
+    MWActiveClass const& primary = GetPrimaryClass();
+    MWActiveClass const& secondary = GetSecondaryClass();
+
+    struct Entering { MWClassId cls; char const* slotName; };
+    std::vector<Entering> entering;
+    if (request.primary != primary.cls || request.primaryKey != primary.key)
+        entering.push_back({ request.primary, "Primary" });
+    if (request.secondary.IsSet() && (!secondary.IsSet() || request.secondary != secondary.cls || request.secondaryKey != secondary.key))
+        entering.push_back({ request.secondary, "Secondary" });
+
+    for (Entering const& cls : entering)
+    {
+        uint32 reasons = GetClassClosedReasons(cls.cls);
+        if (reasons == 0)
+            continue;
+
+        std::vector<std::string> parts;
+        if (reasons & MW_CLASS_CLOSED_UNKNOWN)
+            parts.push_back("is not a class you can take");
+        if (reasons & MW_CLASS_CLOSED_GENDER)
+            parts.push_back("is not open to your gender");
+        if (reasons & MW_CLASS_CLOSED_ALIGNMENT)
+            parts.push_back(Acore::StringFormat("is not open to your alignment ({})", alignmentNames[classSet.alignment]));
+        if (reasons & MW_CLASS_CLOSED_ROLE)
+            parts.push_back(Acore::StringFormat("is not open to your roles ({} and {})", roleNames[classSet.role], roleNames[classSet.secondaryRole]));
+        std::string text;
+        for (size_t i = 0; i < parts.size(); ++i)
+            text += (i == 0 ? "" : (i + 1 == parts.size() ? " and " : ", ")) + parts[i];
+        reason = Acore::StringFormat("|cffFF0000{}|r cannot be your {} class: it {}.", GetSwitchClassText(cls.cls), cls.slotName, text);
+        return false;
     }
     return true;
 }
@@ -1452,6 +1501,7 @@ void Player::_PerformClassSwitch()
             stmt->SetData(6, request.secondary.IsSet() ? request.secondaryKey : 0u);
             stmt->SetData(7, m_mwClassSet.activeInventory);
             stmt->SetData(8, newCharacterFlags);
+            stmt->SetData(9, m_mwClassSet.secondaryRole);
             trans->Append(stmt);
             if (request.secondary.IsSet())
             {

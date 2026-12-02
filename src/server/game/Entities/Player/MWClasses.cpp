@@ -117,6 +117,50 @@ std::string MWClassMgr::GetClassName(MWClassId cls) const
     return classInfo ? classInfo->Name : std::string("Unknown");
 }
 
+// The bit of a value in a mask (bit N for value N); a value past the mask's bits has none
+static bool MWMaskHasValue(uint32 mask, uint8 value)
+{
+    return value < 32 && (mask & (1u << value)) != 0;
+}
+
+uint32 MWClassMgr::GetClassClosedReasons(MWClassId cls, uint8 gender, uint8 alignment, uint8 role1, uint8 role2) const
+{
+    MWClassInfo const* classInfo = GetClassInfo(cls);
+    if (!classInfo)
+        return MW_CLASS_CLOSED_UNKNOWN;
+
+    uint32 reasons = 0;
+    if (!MWMaskHasValue(classInfo->GenderMask, gender))
+        reasons |= MW_CLASS_CLOSED_GENDER;
+    if (!MWMaskHasValue(classInfo->AlignmentMask, alignment))
+        reasons |= MW_CLASS_CLOSED_ALIGNMENT;
+    if (!MWMaskHasValue(classInfo->RoleMask, role1) && !MWMaskHasValue(classInfo->RoleMask, role2))
+        reasons |= MW_CLASS_CLOSED_ROLE;
+    return reasons;
+}
+
+std::string MWClassMgr::GetClassClosedReasonText(uint32 reasons)
+{
+    std::vector<std::string> words;
+    if (reasons & MW_CLASS_CLOSED_UNKNOWN)
+        words.push_back("unknown class");
+    if (reasons & MW_CLASS_CLOSED_GENDER)
+        words.push_back("gender");
+    if (reasons & MW_CLASS_CLOSED_ALIGNMENT)
+        words.push_back("alignment");
+    if (reasons & MW_CLASS_CLOSED_ROLE)
+        words.push_back("role");
+
+    std::string text;
+    for (size_t i = 0; i < words.size(); ++i)
+    {
+        if (i > 0)
+            text += (i + 1 == words.size()) ? " and " : ", ";
+        text += words[i];
+    }
+    return text;
+}
+
 void MWClassMgr::RegisterBonusRule(uint8 primaryWorld, uint16 primaryClass, uint8 secondaryWorld, uint8 bonusWorld, uint16 bonusClass)
 {
     std::unique_lock<std::shared_mutex> lock(_bonusRuleMutex);

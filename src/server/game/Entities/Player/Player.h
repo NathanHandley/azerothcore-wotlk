@@ -1863,13 +1863,25 @@ public:
     [[nodiscard]] bool HasActiveWowClass(uint8 wowClass) const { return wowClass > 0 && wowClass <= 32 && (m_mwClassSet.activeWowClassMask & (1u << (wowClass - 1))) != 0; }
     [[nodiscard]] uint32 GetActiveWowClassMask() const { return m_mwClassSet.activeWowClassMask; }
     [[nodiscard]] bool HasActiveClassOfWorld(uint8 world) const { return world < 32 && (m_mwClassSet.activeWorldMask & (1u << world)) != 0; }
-    [[nodiscard]] uint8 GetRole() const { return m_mwClassSet.role; }
+    [[nodiscard]] uint8 GetRole() const { return m_mwClassSet.role; }                   // The primary role
+    [[nodiscard]] uint8 GetSecondaryRole() const { return m_mwClassSet.secondaryRole; }
     [[nodiscard]] uint8 GetAlignment() const { return m_mwClassSet.alignment; }
     void SetPrimaryClass(uint8 world, uint32 key, uint16 classId);
     void SetSecondaryClass(uint8 world, uint32 key, uint16 classId);
     void ClearSecondaryClass();
-    void SetRole(uint8 role);
-    void SetAlignment(uint8 alignment);
+    // Stage 2b (D39, D42): the two roles together (both unset, or both set and different) and the alignment.  Each refuses (false, with the
+    // reason in refusal when given, nothing changed) a value out of range, one role set without the other, two equal roles, and a change that
+    // would close a class the character has active as Primary or Secondary (only when the result has both roles and the alignment set: dormant
+    // classes are stage 2c).  True when the values are as asked (also when nothing changed)
+    bool SetRoles(uint8 primaryRole, uint8 secondaryRole, std::string* refusal = nullptr);
+    bool SetAlignment(uint8 alignment, std::string* refusal = nullptr);
+    // Stage 2b (D41, D42): the class matrix for this character.  HasClassMatrixAttributes: its two roles and its alignment are all set, the
+    // only case the class switch engine asks the matrix (and the world modules' legacy class lists are not asked).  GetClassClosedReasons:
+    // MWClassMgr::GetClassClosedReasons with its native gender, alignment and two roles (MWClassClosedReason bits, 0 open), whether or not they
+    // are set
+    [[nodiscard]] bool HasClassMatrixAttributes() const;
+    [[nodiscard]] uint32 GetClassClosedReasons(MWClassId cls) const;
+    [[nodiscard]] bool IsClassOpen(MWClassId cls) const { return GetClassClosedReasons(cls) == 0; }
     void SendClassSet();
     void UpdateClassSetLevels(); // The character's level changed (Unit::SetLevel): the slots' levels follow, and the client is told
 
@@ -3156,12 +3168,17 @@ protected:
     bool _RecomputeClassLevels();
     MWClassRecordRow& _GetOrAddClassRecord(MWActiveClass const& slot);
     void _OnClassSetChanged();
+    // Stage 2b: whether roles and an alignment of these values would leave the active Primary and Secondary open (true when any is unset)
+    bool _CheckClassMatrixKeepsActiveClasses(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, std::string& refusal) const;
     uint8 _GetClassSetLevel();
     void _UpdateActivePowers();
     // MergedWorlds class switch engine (PlayerClassSwitch.cpp)
     void _UpdateClassSwitch();
     void _PerformClassSwitch();
     bool _CanSwitchClassSet(MWClassSwitchRequest const& request, std::string& reason);
+    // Stage 2b (D42): the class matrix put to each class entering the Primary or the Secondary slot, for a character with its two roles and its
+    // alignment set (else true)
+    bool _CheckClassMatrixSwitch(MWClassSwitchRequest const& request, std::string& reason) const;
     // Stage 4 (chunk 4.2): a request that changes the Primary is put to these at the request and again before it is carried out
     bool _CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std::string& reason) const;
     bool _CanChangePrimaryClassNow(std::string& reason) const;

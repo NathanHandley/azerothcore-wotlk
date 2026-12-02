@@ -162,6 +162,7 @@ public:
             { "coverage",       HandleMWClassCoverageCommand,          rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "role",          HandleMWClassRoleCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "alignment",      HandleMWClassAlignmentCommand,         rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "open",           HandleMWClassOpenCommand,              rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "primary",        HandleMWClassPrimaryCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
         // MergedWorlds power extension (MWDevNotes research 08): a character's power indexes 0..31 and its displayed power, for testing
@@ -2220,9 +2221,11 @@ public:
             return false;
 
         MWClassSet const& classSet = player->GetClassSet();
-        handler->PSendSysMessage("mwclass {} ({}): role {} {}, alignment {} {}, flags {}, active inventory {}, class byte {}", player->GetName(),
-            player->GetGUID().GetCounter(), uint32(classSet.role), GetMWClassRoleName(classSet.role), uint32(classSet.alignment),
-            GetMWClassAlignmentName(classSet.alignment), classSet.flags, uint32(classSet.activeInventory), uint32(player->getClass()));
+        handler->PSendSysMessage("mwclass {} ({}): roles {} {} (primary) and {} {} (secondary), alignment {} {}, class matrix {}, flags {}, active inventory {}, class byte {}",
+            player->GetName(), player->GetGUID().GetCounter(), uint32(classSet.role), GetMWClassRoleName(classSet.role), uint32(classSet.secondaryRole),
+            GetMWClassRoleName(classSet.secondaryRole), uint32(classSet.alignment), GetMWClassAlignmentName(classSet.alignment),
+            player->HasClassMatrixAttributes() ? "in force" : "not in force (a role or the alignment is unset: the legacy rules apply)", classSet.flags,
+            uint32(classSet.activeInventory), uint32(player->getClass()));
         static char const* const slotNames[MAX_MW_CLASS_SLOTS] = { "Primary", "Secondary", "Bonus" };
         for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
         {
@@ -2727,18 +2730,26 @@ public:
         return true;
     }
 
-    static bool HandleMWClassRoleCommand(ChatHandler* handler, uint8 role, Optional<PlayerIdentifier> playerTarget)
+    // Stage 2b (D39): .mwclass role <primary> <secondary> [player]: both 0 (unset) or both set and different.  Player::SetRoles refuses anything
+    // else, and a change that would close the active Primary or Secondary class (named in the refusal)
+    static bool HandleMWClassRoleCommand(ChatHandler* handler, uint8 primaryRole, uint8 secondaryRole, Optional<PlayerIdentifier> playerTarget)
     {
-        if (role >= MAX_MW_ROLES)
+        if (primaryRole >= MAX_MW_ROLES || secondaryRole >= MAX_MW_ROLES)
         {
-            handler->SendErrorMessage("mwclass role: 0 unset, 1 Heavy, 2 Light, 3 Caster, 4 Support");
+            handler->SendErrorMessage("mwclass role <primary> <secondary>: 0 unset, 1 Heavy, 2 Light, 3 Caster, 4 Support (both set and different, or both 0)");
             return false;
         }
         Player* player = GetMWClassCommandPlayer(handler, playerTarget);
         if (!player)
             return false;
-        player->SetRole(role);
-        handler->PSendSysMessage("mwclass {}: role {} {}", player->GetName(), uint32(player->GetRole()), GetMWClassRoleName(player->GetRole()));
+        std::string refusal;
+        if (!player->SetRoles(primaryRole, secondaryRole, &refusal))
+        {
+            handler->SendErrorMessage("mwclass role: refused for {}: {}", player->GetName(), refusal);
+            return false;
+        }
+        handler->PSendSysMessage("mwclass {}: roles {} {} (primary) and {} {} (secondary)", player->GetName(), uint32(player->GetRole()),
+            GetMWClassRoleName(player->GetRole()), uint32(player->GetSecondaryRole()), GetMWClassRoleName(player->GetSecondaryRole()));
         return true;
     }
 
@@ -2752,8 +2763,44 @@ public:
         Player* player = GetMWClassCommandPlayer(handler, playerTarget);
         if (!player)
             return false;
-        player->SetAlignment(alignment);
+        std::string refusal;
+        if (!player->SetAlignment(alignment, &refusal))
+        {
+            handler->SendErrorMessage("mwclass alignment: refused for {}: {}", player->GetName(), refusal);
+            return false;
+        }
         handler->PSendSysMessage("mwclass {}: alignment {} {}", player->GetName(), uint32(player->GetAlignment()), GetMWClassAlignmentName(player->GetAlignment()));
+        return true;
+    }
+
+    // Stage 2b (D41): .mwclass open [player]: every class of the registry, open or not to the character's gender, alignment and two roles as
+    // they are now (MWClassMgr::IsClassOpenTo), with the reasons for a no.  The class switch engine asks this only when the two roles and the
+    // alignment are all set; the first line says whether they are
+    static bool HandleMWClassOpenCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+
+        MWClassSet const& classSet = player->GetClassSet();
+        uint8 const gender = player->GetNativeGender();
+        handler->PSendSysMessage("mwclass open {} ({}): gender {}, alignment {}, roles {} and {}; the class switch engine {}", player->GetName(),
+            player->GetGUID().GetCounter(), gender == GENDER_MALE ? "male" : (gender == GENDER_FEMALE ? "female" : "none"),
+            GetMWClassAlignmentName(classSet.alignment), GetMWClassRoleName(classSet.role), GetMWClassRoleName(classSet.secondaryRole),
+            player->HasClassMatrixAttributes() ? "asks this" : "does not ask this (a role or the alignment is unset)");
+        uint32 openCount = 0;
+        for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+        {
+            MWClassInfo const* info = sMWClassMgr->GetClassInfo(cls);
+            uint32 reasons = player->GetClassClosedReasons(cls);
+            if (reasons == 0)
+                ++openCount;
+            handler->PSendSysMessage("  {} {} ({}, {}): {}{} [gender 0x{:X}, alignment 0x{:X}, role 0x{:X}]", MWWorlds::GetWorldName(cls.world),
+                sMWClassMgr->GetClassName(cls), uint32(cls.world), uint32(cls.id), reasons == 0 ? "yes" : "no: ",
+                MWClassMgr::GetClassClosedReasonText(reasons), uint32(info ? info->GenderMask : 0), uint32(info ? info->AlignmentMask : 0),
+                info ? info->RoleMask : 0u);
+        }
+        handler->PSendSysMessage("mwclass open: {} of {} classes open", openCount, uint32(sMWClassMgr->GetClassIds().size()));
         return true;
     }
 
