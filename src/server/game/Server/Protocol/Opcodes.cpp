@@ -1448,6 +1448,7 @@ void OpcodeTable::Initialize()
     /*0x525*/ DEFINE_HANDLER(CMSG_COH_SET_COSTUME,                                                  STATUS_LOGGEDIN,   PROCESS_THREADSAFE,   &WorldSession::Handle_NULL); // mod-cityofheroes takes it in CanPacketReceive
     /*0x526*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_COH_MAP_COMPOSITION, STATUS_NEVER);
     /*0x527*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_COH_UNIT_NAME, STATUS_NEVER);
+    /*0x540*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_CLASS_SET, STATUS_NEVER); // MergedWorlds class system
 
 #undef DEFINE_HANDLER
 #undef DEFINE_SERVER_OPCODE_HANDLER

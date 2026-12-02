@@ -273,6 +273,7 @@ enum PlayerHook
     PLAYERHOOK_ON_WHO_LIST_INFO, // MergedWorlds
     PLAYERHOOK_ON_GET_VENDOR_ITEM_PRICE, // MergedWorlds
     PLAYERHOOK_ON_GET_DESTINATION_INSTANCE_ID, // MergedWorlds
+    PLAYERHOOK_ON_CLASS_SET_CHANGED, // MergedWorlds class system
     PLAYERHOOK_END
 };
 
@@ -1208,6 +1209,15 @@ public:
      *             module changes what is its own: its world's name and zone on its maps, the classes the player shows in its game
      */
     virtual void OnPlayerWhoListInfo(Player* /*player*/, WhoListWorldInfo& /*info*/) { }
+
+    /**
+     * @brief MergedWorlds class system: called after a player's class set (Primary, Secondary, Bonus class, role or alignment; MWClasses.h) changed,
+     *        on the player's map thread, or on the world thread while the player is being loaded or a GM command runs.  Not called for the
+     *        set the login loads, nor for a level change
+     *
+     * @param player Contains information about the Player
+     */
+    virtual void OnPlayerClassSetChanged(Player* /*player*/) { }
 };
 
 #endif

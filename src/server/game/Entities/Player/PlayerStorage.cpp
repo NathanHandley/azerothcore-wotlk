@@ -6025,6 +6025,10 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     InitTaxiNodesForLevel();
     InitRunes();
 
+    // MergedWorlds class system: the class set is known before anything below asks what the character is (DESIGN.md invariant I1: before
+    // _LoadSkills, _LoadSpells, _LoadTalents and _LoadInventory), and before OnPlayerLoadFromDB, where a module puts its legacy class on it
+    _LoadClassSet(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_CLASSES));
+
     sScriptMgr->OnPlayerLoadFromDB(this);
 
     // make sure the unit is considered out of combat for proper loading
@@ -6263,6 +6267,10 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
         if (!HasAuraState((AuraStateType)m_spellInfo->CasterAuraState))
             aura->HandleAllEffects(itr->second, AURA_EFFECT_HANDLE_REAL, false);
     }
+
+    // MergedWorlds class system: a set made or changed by this load (the first login after the rewrite, a module's legacy class) is written now
+    if (m_mwClassSet.dirty)
+        _PersistClassSetNow();
     return true;
 }
 

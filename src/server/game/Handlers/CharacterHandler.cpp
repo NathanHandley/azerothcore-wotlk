@@ -230,6 +230,15 @@ bool LoginQueryHolder::Initialize()
     stmt->SetData(0, rawGUID);
     res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_WORLD_ITEMS, stmt);
 
+    // MergedWorlds class system: the class set is read before the skills, spells, talents and inventory (Player::_LoadClassSet)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CHARACTER);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER, stmt);
+
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CHARACTER_CLASSES);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_CLASSES, stmt);
+
     return res;
 }
 

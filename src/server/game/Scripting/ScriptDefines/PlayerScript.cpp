@@ -1125,6 +1125,11 @@ void ScriptMgr::OnPlayerWhoListInfo(Player* player, WhoListWorldInfo& info)
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_WHO_LIST_INFO, script->OnPlayerWhoListInfo(player, info));
 }
 
+void ScriptMgr::OnPlayerClassSetChanged(Player* player)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CLASS_SET_CHANGED, script->OnPlayerClassSetChanged(player));
+}
+
 PlayerScript::PlayerScript(char const* name, std::vector<uint16> enabledHooks)
     : ScriptObject(name, PLAYERHOOK_END)
 {

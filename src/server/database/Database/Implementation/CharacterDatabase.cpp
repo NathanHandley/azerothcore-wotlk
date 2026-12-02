@@ -675,6 +675,26 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_REP_CHAR_WORLD_ITEM, "REPLACE INTO character_world_item (guid, kind, world, set_key, slot, item) VALUES (?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_CHAR_WORLD_ITEM_BY_ITEM, "DELETE FROM character_world_item WHERE item = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_CHAR_WORLD_ITEMS, "DELETE FROM character_world_item WHERE guid = ?", CONNECTION_ASYNC);
+    // MergedWorlds class system (PlayerClassSet.cpp).  A class row's created_at is written once, when the row is made
+    PrepareStatement(CHAR_SEL_MW_CHARACTER, "SELECT role, alignment, primary_world, primary_key, secondary_world, secondary_key, active_inventory, flags FROM mw_character WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_MW_CHARACTER_CLASSES, "SELECT world, class_key, class_id, level, xp FROM mw_character_class WHERE guid = ? ORDER BY world, class_key", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_UPS_MW_CHARACTER, "INSERT INTO mw_character (guid, role, alignment, primary_world, primary_key, secondary_world, secondary_key, active_inventory, flags) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON DUPLICATE KEY UPDATE role = VALUES(role), alignment = VALUES(alignment), primary_world = VALUES(primary_world), primary_key = VALUES(primary_key), "
+        "secondary_world = VALUES(secondary_world), secondary_key = VALUES(secondary_key), active_inventory = VALUES(active_inventory), flags = VALUES(flags)", CONNECTION_ASYNC);
+    // The Primary's row: every value mirrored from the live character
+    PrepareStatement(CHAR_UPS_MW_CHARACTER_CLASS, "INSERT INTO mw_character_class (guid, world, class_key, class_id, level, xp, rest_bonus, leveltime, health, power1, power2, power3, power4, power5, power6, power7, talentGroupsCount, activeTalentGroup, resettalents_cost, resettalents_time, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON DUPLICATE KEY UPDATE class_id = VALUES(class_id), level = VALUES(level), xp = VALUES(xp), rest_bonus = VALUES(rest_bonus), leveltime = VALUES(leveltime), health = VALUES(health), "
+        "power1 = VALUES(power1), power2 = VALUES(power2), power3 = VALUES(power3), power4 = VALUES(power4), power5 = VALUES(power5), power6 = VALUES(power6), power7 = VALUES(power7), "
+        "talentGroupsCount = VALUES(talentGroupsCount), activeTalentGroup = VALUES(activeTalentGroup), resettalents_cost = VALUES(resettalents_cost), resettalents_time = VALUES(resettalents_time)", CONNECTION_ASYNC);
+    // The Secondary's row: level and experience mirrored (stage 2a: both active classes play at the one level), the rest only when the row is made
+    PrepareStatement(CHAR_UPS_MW_CHARACTER_CLASS_LEVEL, "INSERT INTO mw_character_class (guid, world, class_key, class_id, level, xp, rest_bonus, leveltime, health, power1, power2, power3, power4, power5, power6, power7, talentGroupsCount, activeTalentGroup, resettalents_cost, resettalents_time, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON DUPLICATE KEY UPDATE class_id = VALUES(class_id), level = VALUES(level), xp = VALUES(xp)", CONNECTION_ASYNC);
+    // A class row made outside a save (the first login, a class taken on in the world): the values `characters` holds, the row left as it is if there
+    PrepareStatement(CHAR_INS_MW_CHARACTER_CLASS_FROM_CHARACTER, "INSERT INTO mw_character_class (guid, world, class_key, class_id, level, xp, rest_bonus, leveltime, health, power1, power2, power3, power4, power5, power6, power7, talentGroupsCount, activeTalentGroup, resettalents_cost, resettalents_time, created_at) "
+        "SELECT guid, ?, ?, ?, level, xp, rest_bonus, leveltime, health, power1, power2, power3, power4, power5, power6, power7, talentGroupsCount, activeTalentGroup, resettalents_cost, resettalents_time, ? "
+        "FROM characters WHERE guid = ? ON DUPLICATE KEY UPDATE class_id = VALUES(class_id)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CHARACTER, "DELETE FROM mw_character WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CHARACTER_CLASSES, "DELETE FROM mw_character_class WHERE guid = ?", CONNECTION_ASYNC);
 }
 
 CharacterDatabaseConnection::CharacterDatabaseConnection(MySQLConnectionInfo& connInfo) : MySQLConnection(connInfo)

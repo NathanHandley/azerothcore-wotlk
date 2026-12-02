@@ -112,6 +112,8 @@ DumpTable const DumpTables[] =
     { "character_spell",                DTT_CHAR_TABLE   },
     { "character_spell_cooldown",       DTT_CHAR_TABLE   },
     { "character_talent",               DTT_CHAR_TABLE   },
+    { "mw_character",                   DTT_CHAR_TABLE   }, // MergedWorlds class system
+    { "mw_character_class",             DTT_CHAR_TABLE   }, // MergedWorlds class system
     { "mail",                           DTT_MAIL         },
     { "mail_items",                     DTT_MAIL_ITEM    }, // must be after mail
     { "pet_aura",                       DTT_PET_TABLE    }, // must be after character_pet

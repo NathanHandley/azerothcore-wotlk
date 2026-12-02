@@ -4361,6 +4361,15 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
                 stmt->SetData(0, lowGuid);
                 trans->Append(stmt);
 
+                // MergedWorlds class system
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASSES);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_QUESTSTATUS);
                 stmt->SetData(0, lowGuid);
                 trans->Append(stmt);
@@ -11886,6 +11895,9 @@ void Player::SendInitialPacketsBeforeAddToMap()
     data << uint32(GetMap()->GetEntry()->IsDynamicDifficultyMap() && GetMap()->IsHeroic()); // Raid dynamic difficulty
     SendDirectMessage(&data);
 
+    // MergedWorlds class system: after SMSG_LOGIN_VERIFY_WORLD and before the spells, which the client's class set readers come before
+    SendClassSet();
+
     SendInitialSpells();
     SendUnlearnSpells();
 
@@ -15229,6 +15241,9 @@ void Player::_SaveCharacter(bool create, CharacterDatabaseTransaction trans)
     for (uint32 i = 0; i < MAX_POWERS; ++i)
         saveValues.Powers[i] = GetPower(Powers(i));
     sScriptMgr->OnPlayerSaveCharacterValues(this, trans, saveValues);
+
+    // MergedWorlds class system: the active classes' rows hold the character's own values, as `characters` does
+    _SaveClassSet(trans, saveValues);
 
     if (create)
     {

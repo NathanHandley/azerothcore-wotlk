@@ -30,6 +30,7 @@
 #include "GroupReference.h"
 #include "InstanceSaveMgr.h"
 #include "Item.h"
+#include "MWClasses.h"
 #include "MapReference.h"
 #include "ObjectMgr.h"
 #include "Optional.h"
@@ -51,6 +52,7 @@
 
 struct CreatureTemplate;
 struct Mail;
+struct PlayerSaveValues;
 struct TrainerSpell;
 struct VendorItem;
 
@@ -991,6 +993,9 @@ enum PlayerLoginQueryIndex
     PLAYER_LOGIN_QUERY_LOAD_ACCOUNT_BANK_ITEMS           = 40,
     // MergedWorlds world containers
     PLAYER_LOGIN_QUERY_LOAD_WORLD_ITEMS                  = 41,
+    // MergedWorlds class system
+    PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER                 = 42,
+    PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_CLASSES         = 43,
     MAX_PLAYER_LOGIN_QUERY
 };
 
@@ -1801,6 +1806,30 @@ public:
     bool ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std::unordered_set<uint32> const& keptAuraSpellIds);
     void FinishProfileSwap();
     [[nodiscard]] bool IsProfileSwapReloading() const { return _profileSwapReloading; }
+
+    // MergedWorlds class system (MWClasses.h, PlayerClassSet.cpp; MWDevNotes\DESIGN.md 4).  The Primary, Secondary and Bonus classes, role and
+    // alignment.  Stage 2a: kept in step with the legacy classes and sent to the client; nothing decides gameplay from them yet.  Read and
+    // written on the player's map thread only (or from the world thread while the player is not in a map, or while the maps are not
+    // updating: the login load and GM commands).  Each setter recomputes the Bonus and the cached masks and, when anything changed, writes
+    // mw_character (and a new class's mw_character_class row) at once when in the world, else at the end of the login load; sends
+    // SMSG_MW_CLASS_SET when in the world; and calls OnPlayerClassSetChanged
+    [[nodiscard]] MWClassSet const& GetClassSet() const { return m_mwClassSet; }
+    [[nodiscard]] MWActiveClass const& GetPrimaryClass() const { return m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY]; }
+    [[nodiscard]] MWActiveClass const& GetSecondaryClass() const { return m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY]; }
+    [[nodiscard]] MWActiveClass const& GetBonusClass() const { return m_mwClassSet.slots[MW_CLASS_SLOT_BONUS]; }
+    [[nodiscard]] bool HasActiveClass(uint8 world, uint16 classId) const;
+    [[nodiscard]] bool HasActiveWowClass(uint8 wowClass) const { return wowClass > 0 && wowClass <= 32 && (m_mwClassSet.activeWowClassMask & (1u << (wowClass - 1))) != 0; }
+    [[nodiscard]] uint32 GetActiveWowClassMask() const { return m_mwClassSet.activeWowClassMask; }
+    [[nodiscard]] bool HasActiveClassOfWorld(uint8 world) const { return world < 32 && (m_mwClassSet.activeWorldMask & (1u << world)) != 0; }
+    [[nodiscard]] uint8 GetRole() const { return m_mwClassSet.role; }
+    [[nodiscard]] uint8 GetAlignment() const { return m_mwClassSet.alignment; }
+    void SetPrimaryClass(uint8 world, uint32 key, uint16 classId);
+    void SetSecondaryClass(uint8 world, uint32 key, uint16 classId);
+    void ClearSecondaryClass();
+    void SetRole(uint8 role);
+    void SetAlignment(uint8 alignment);
+    void SendClassSet();
+    void UpdateClassSetLevels(); // The character's level changed (Unit::SetLevel): the slots' levels follow, and the client is told
 
     void Initialize(ObjectGuid::LowType guid);
     static uint32 GetZoneIdFromDB(ObjectGuid guid);
@@ -3018,6 +3047,12 @@ protected:
     Bag* _CreateWorldContainer(uint8 block, uint8 world);
     int8 _GetWorldEquipmentSetBlock(uint8 world, uint32 key) const;
     bool _IsWorldEquipmentSetUsable(uint8 world, uint8 slot) const;
+    // MergedWorlds class system (PlayerClassSet.cpp)
+    void _LoadClassSet(PreparedQueryResult characterResult, PreparedQueryResult classesResult);
+    void _SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues const& saveValues);
+    void _PersistClassSetNow();
+    void _RecomputeClassSet();
+    void _OnClassSetChanged();
     Item* _DetachWorldEquipmentItem(uint8 world, uint32 key, uint8 slot);
     void _AttachWorldEquipmentItem(uint8 world, uint32 key, uint8 slot, Item* item, bool isRowChanged);
     InventoryResult _CanPutInWorldEquipment(Item* item) const;
@@ -3303,6 +3338,7 @@ private:
     int32 m_MirrorTimer[MAX_TIMERS];
     bool _profileSwapReloading = false;   // MergedWorlds live profile swap: the spellbook is sent whole afterwards, so nothing is sent per spell
     bool _profileSwapSaveBlocked = false; // MergedWorlds live profile swap: the database is ahead of this object, which must not be written over it
+    MWClassSet m_mwClassSet;              // MergedWorlds class system
     float _mapArrivalMovementLeft = 0.0f; // MergedWorlds EQ levitation
     uint32 _ignoredArrivalTriggerID = 0;  // MergedWorlds EQ levitation
     bool _isInAirlessZone = false;        // MergedWorlds airless zones

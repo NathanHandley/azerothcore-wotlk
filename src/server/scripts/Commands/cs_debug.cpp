@@ -34,6 +34,7 @@
 #include "Log.h"
 #include "LootMgr.h"
 #include "M2Stores.h"
+#include "MWClasses.h"
 #include "MWWorlds.h"
 #include "Mail.h"
 #include "MapMgr.h"
@@ -148,10 +149,18 @@ public:
             { "count",          HandleMWWorldCountCommand,             rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "sweep",          HandleMWWorldSweepCommand,             rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes}
         };
+        // MergedWorlds class system (MWClasses.h): a character's class set, role and alignment
+        static ChatCommandTable mwClassCommandTable =
+        {
+            { "info",           HandleMWClassInfoCommand,              rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            { "role",           HandleMWClassRoleCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "alignment",      HandleMWClassAlignmentCommand,         rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
+        };
         static ChatCommandTable commandTable =
         {
             { "debug", debugCommandTable },
             { "mwworld", mwWorldCommandTable },
+            { "mwclass", mwClassCommandTable },
             { "wpgps", HandleWPGPSCommand, rbac::RBAC_PERM_COMMAND_DEBUG_COSMETIC, Console::No }
         };
         return commandTable;
@@ -2136,6 +2145,107 @@ public:
             if (check.LiveTest)
                 SendMWWorldSweepComparison(handler, check, true, lastID);
         }
+        return true;
+    }
+
+    // MergedWorlds class system
+    static Player* GetMWClassCommandPlayer(ChatHandler* handler, Optional<PlayerIdentifier>& playerTarget)
+    {
+        if (!playerTarget)
+            playerTarget = PlayerIdentifier::FromTargetOrSelf(handler);
+        Player* player = playerTarget ? playerTarget->GetConnectedPlayer() : nullptr;
+        if (!player)
+        {
+            handler->SendErrorMessage(LANG_PLAYER_NOT_FOUND);
+            return nullptr;
+        }
+        if (!player->GetClassSet().loaded)
+        {
+            handler->SendErrorMessage("mwclass: {} has no class set loaded", player->GetName());
+            return nullptr;
+        }
+        return player;
+    }
+
+    static char const* GetMWClassRoleName(uint8 role)
+    {
+        static char const* const names[MAX_MW_ROLES] = { "unset", "Heavy", "Light", "Caster", "Support" };
+        return role < MAX_MW_ROLES ? names[role] : "invalid";
+    }
+
+    static char const* GetMWClassAlignmentName(uint8 alignment)
+    {
+        static char const* const names[MAX_MW_ALIGNMENTS] = { "unset", "Good", "Neutral", "Evil" };
+        return alignment < MAX_MW_ALIGNMENTS ? names[alignment] : "invalid";
+    }
+
+    static bool HandleMWClassInfoCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+
+        MWClassSet const& classSet = player->GetClassSet();
+        handler->PSendSysMessage("mwclass {} ({}): role {} {}, alignment {} {}, flags {}, active inventory {}, class byte {}", player->GetName(),
+            player->GetGUID().GetCounter(), uint32(classSet.role), GetMWClassRoleName(classSet.role), uint32(classSet.alignment),
+            GetMWClassAlignmentName(classSet.alignment), classSet.flags, uint32(classSet.activeInventory), uint32(player->getClass()));
+        static char const* const slotNames[MAX_MW_CLASS_SLOTS] = { "Primary", "Secondary", "Bonus" };
+        for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
+        {
+            MWActiveClass const& slot = classSet.slots[i];
+            if (!slot.IsSet())
+            {
+                handler->PSendSysMessage("  {}: none", slotNames[i]);
+                continue;
+            }
+            handler->PSendSysMessage("  {}: world {} {}, class {} {}, key {}, real level {}, level {}", slotNames[i], uint32(slot.cls.world),
+                MWWorlds::GetWorldName(slot.cls.world), uint32(slot.cls.id), slot.info ? slot.info->Name : std::string("(not in mw_class)"), slot.key,
+                uint32(slot.realLevel), uint32(slot.level));
+        }
+        handler->PSendSysMessage("  masks: WoW classes 0x{:X}, powers 0x{:X}, worlds 0x{:X}; mw_character_class rows: {}", classSet.activeWowClassMask,
+            classSet.activePowerMask, classSet.activeWorldMask, uint32(classSet.records.size()));
+        for (MWClassRecordRow const& row : classSet.records)
+            handler->PSendSysMessage("    ({}, {}) class {} {}, level {}, xp {}", uint32(row.world), row.key, uint32(row.classId),
+                sMWClassMgr->GetClassName(MWClassId(row.world, row.classId)), uint32(row.level), row.xp);
+
+        // What the world modules add (mod-everquest: its legacy secondary class beside the record's)
+        for (MWClassMgr::InfoLineProvider provider : sMWClassMgr->GetInfoLineProviders())
+        {
+            std::vector<std::string> lines;
+            provider(player, lines);
+            for (std::string const& line : lines)
+                handler->PSendSysMessage("  {}", line);
+        }
+        return true;
+    }
+
+    static bool HandleMWClassRoleCommand(ChatHandler* handler, uint8 role, Optional<PlayerIdentifier> playerTarget)
+    {
+        if (role >= MAX_MW_ROLES)
+        {
+            handler->SendErrorMessage("mwclass role: 0 unset, 1 Heavy, 2 Light, 3 Caster, 4 Support");
+            return false;
+        }
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        player->SetRole(role);
+        handler->PSendSysMessage("mwclass {}: role {} {}", player->GetName(), uint32(player->GetRole()), GetMWClassRoleName(player->GetRole()));
+        return true;
+    }
+
+    static bool HandleMWClassAlignmentCommand(ChatHandler* handler, uint8 alignment, Optional<PlayerIdentifier> playerTarget)
+    {
+        if (alignment >= MAX_MW_ALIGNMENTS)
+        {
+            handler->SendErrorMessage("mwclass alignment: 0 unset, 1 Good, 2 Neutral, 3 Evil");
+            return false;
+        }
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        player->SetAlignment(alignment);
+        handler->PSendSysMessage("mwclass {}: alignment {} {}", player->GetName(), uint32(player->GetAlignment()), GetMWClassAlignmentName(player->GetAlignment()));
         return true;
     }
 

@@ -12020,6 +12020,7 @@ void Unit::SetLevel(uint8 lvl, bool showLevelChange)
     if (IsPlayer())
     {
         sCharacterCache->UpdateCharacterLevel(GetGUID(), lvl);
+        ToPlayer()->UpdateClassSetLevels(); // MergedWorlds class system: the levels are in the class set the client holds
     }
 }
 
