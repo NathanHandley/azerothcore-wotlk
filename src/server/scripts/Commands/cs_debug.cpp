@@ -34,6 +34,7 @@
 #include "Log.h"
 #include "LootMgr.h"
 #include "M2Stores.h"
+#include "MWWorlds.h"
 #include "Mail.h"
 #include "MapMgr.h"
 #include "ObjectAccessor.h"
@@ -42,9 +43,11 @@
 #include "RBAC.h"
 #include "RaceMgr.h"
 #include "ScriptMgr.h"
+#include "SpellMgr.h"
 #include "Transport.h"
 #include "Warden.h"
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <map>
 #include <set>
@@ -137,9 +140,17 @@ public:
             { "factionchange",  HandleDebugFactionChangeCommand,       rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "zonestats",      HandleDebugZoneStatsCommand,           rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes}
         };
+        // MergedWorlds worlds (MWWorlds.h): the world the core stamped on an item template or a spell, and how many of each there are
+        static ChatCommandTable mwWorldCommandTable =
+        {
+            { "item",           HandleMWWorldItemCommand,              rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            { "spell",          HandleMWWorldSpellCommand,             rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            { "count",          HandleMWWorldCountCommand,             rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes}
+        };
         static ChatCommandTable commandTable =
         {
             { "debug", debugCommandTable },
+            { "mwworld", mwWorldCommandTable },
             { "wpgps", HandleWPGPSCommand, rbac::RBAC_PERM_COMMAND_DEBUG_COSMETIC, Console::No }
         };
         return commandTable;
@@ -1998,6 +2009,48 @@ public:
         else
             handler->PSendSysMessage(LANG_DEBUG_FACTIONCHANGE_GOLD_NOLIMIT, money);
 
+        return true;
+    }
+
+    // MergedWorlds worlds
+    static bool HandleMWWorldItemCommand(ChatHandler* handler, uint32 itemEntry)
+    {
+        ItemTemplate const* itemTemplate = sObjectMgr->GetItemTemplate(itemEntry);
+        if (!itemTemplate)
+        {
+            handler->PSendSysMessage("mwworld item {}: no such item template (by ID: world {} {})", itemEntry, uint32(MWWorlds::GetItemWorld(itemEntry)),
+                MWWorlds::GetWorldName(MWWorlds::GetItemWorld(itemEntry)));
+            return true;
+        }
+        handler->PSendSysMessage("mwworld item {} ({}): world {} {}", itemEntry, itemTemplate->Name1, uint32(itemTemplate->World), MWWorlds::GetWorldName(itemTemplate->World));
+        return true;
+    }
+
+    static bool HandleMWWorldSpellCommand(ChatHandler* handler, uint32 spellId)
+    {
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
+        if (!spellInfo)
+        {
+            handler->PSendSysMessage("mwworld spell {}: no such spell (by ID: world {} {})", spellId, uint32(MWWorlds::GetSpellWorld(spellId)),
+                MWWorlds::GetWorldName(MWWorlds::GetSpellWorld(spellId)));
+            return true;
+        }
+        handler->PSendSysMessage("mwworld spell {} ({}): world {} {}", spellId, spellInfo->SpellName[0], uint32(spellInfo->World), MWWorlds::GetWorldName(spellInfo->World));
+        return true;
+    }
+
+    static bool HandleMWWorldCountCommand(ChatHandler* handler)
+    {
+        std::array<uint32, MAX_MW_WORLDS> itemCounts = {};
+        for (auto const& [entry, itemTemplate] : *sObjectMgr->GetItemTemplateStore())
+            ++itemCounts[itemTemplate.World];
+        std::array<uint32, MAX_MW_WORLDS> spellCounts = {};
+        for (uint32 spellId = 0; spellId < sSpellMgr->GetSpellInfoStoreSize(); ++spellId)
+            if (SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId))
+                ++spellCounts[spellInfo->World];
+        for (uint8 world = 0; world < MAX_MW_WORLDS; ++world)
+            if (itemCounts[world] || spellCounts[world])
+                handler->PSendSysMessage("mwworld world {} {}: {} item templates, {} spells", uint32(world), MWWorlds::GetWorldName(world), itemCounts[world], spellCounts[world]);
         return true;
     }
 

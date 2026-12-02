@@ -22,6 +22,7 @@
 #include "DBCStores.h"
 #include "EQMovementHooks.h"
 #include "LootMgr.h"
+#include "MWWorlds.h"
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
@@ -813,6 +814,7 @@ std::array<SpellEffectInfo::StaticData, TOTAL_SPELL_EFFECTS> SpellEffectInfo::_d
 SpellInfo::SpellInfo(SpellEntry const* spellEntry)
 {
     Id = spellEntry->Id;
+    World = MWWorlds::GetSpellWorld(Id); // MergedWorlds
     CategoryEntry = spellEntry->Category ? sSpellCategoryStore.LookupEntry(spellEntry->Category) : nullptr;
     Dispel = spellEntry->Dispel;
     Mechanic = spellEntry->Mechanic;

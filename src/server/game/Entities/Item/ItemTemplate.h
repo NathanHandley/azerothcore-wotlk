@@ -696,6 +696,7 @@ struct ItemTemplate
     uint32 MinMoneyLoot;
     uint32 MaxMoneyLoot;
     ItemFlagsCustom FlagsCu;
+    uint8 World = 0;                                        // MergedWorlds: MWWorld the entry belongs to, stamped by ObjectMgr::LoadItemTemplates (MWWorlds::GetItemWorld)
 
     // helpers
     [[nodiscard]] bool HasSignature() const

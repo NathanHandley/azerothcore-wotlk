@@ -63,6 +63,7 @@
 #include "LootItemStorage.h"
 #include "LootMgr.h"
 #include "M2Stores.h"
+#include "MWWorlds.h"
 #include "MailMgr.h"
 #include "MapMgr.h"
 #include "Metric.h"
@@ -411,6 +412,10 @@ void World::SetInitialWorldSettings()
     LOG_INFO("server.loading", "Initialize Data Stores...");
     LoadDBCStores(_dataPath);
     DetectDBCLang();
+
+    // MergedWorlds: which world each item and spell ID belongs to, before the spell infos and item templates are built (they keep it)
+    LOG_INFO("server.loading", "Loading MergedWorlds world ID ranges...");
+    MWWorlds::LoadWorldIDRanges();
 
     // Load cinematic cameras
     LoadM2Cameras(_dataPath);

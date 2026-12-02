@@ -154,6 +154,7 @@ DBCStorage <SpellItemEnchantmentEntry> sSpellItemEnchantmentStore(SpellItemEncha
 DBCStorage <SpellItemEnchantmentConditionEntry> sSpellItemEnchantmentConditionStore(SpellItemEnchantmentConditionfmt);
 DBCStorage <SpellEntry> sSpellStore(SpellEntryfmt);
 DBCStorage <SpellExtendedEffectsEntry> sSpellExtendedEffectsStore(SpellExtendedEffectsfmt); // MergedWorlds extended-effects
+DBCStorage <MWWorldIDRangeEntry> sMWWorldIDRangeStore(MWWorldIDRangefmt); // MergedWorlds world ranges
 SpellCategoryStore sSpellsByCategoryStore;
 PetFamilySpellsStore sPetFamilySpellsStore;
 
@@ -373,6 +374,23 @@ void LoadDBCStores(std::string const& dataPath)
             if (!sSpellExtendedEffectsStore.Load(spellExtendedEffectsFilename.c_str()))
                 bad_dbc_files.push_back(spellExtendedEffectsFilename + " exists, but could not be loaded (expected " + std::to_string(strlen(sSpellExtendedEffectsStore.GetFormat())) + " fields)");
         }
+    }
+
+    // MergedWorlds world ranges: optional, as data converted before it existed has none; without it every item and spell is Azeroth's.
+    // MWWorlds::LoadWorldIDRanges builds the lookups from it
+    {
+        ASSERT(DBCFileLoader::GetFormatRecordSize(sMWWorldIDRangeStore.GetFormat()) == sizeof(MWWorldIDRangeEntry) ||
+            LoadDBC_assert_print(DBCFileLoader::GetFormatRecordSize(sMWWorldIDRangeStore.GetFormat()), sizeof(MWWorldIDRangeEntry), "MWWorldIDRange.dbc"));
+        std::string mwWorldIDRangeFilename = dbcPath + "MWWorldIDRange.dbc";
+        if (FILE* f = fopen(mwWorldIDRangeFilename.c_str(), "rb"))
+        {
+            fclose(f);
+            ++DBCFileCount;
+            if (!sMWWorldIDRangeStore.Load(mwWorldIDRangeFilename.c_str()))
+                bad_dbc_files.push_back(mwWorldIDRangeFilename + " exists, but could not be loaded (expected " + std::to_string(strlen(sMWWorldIDRangeStore.GetFormat())) + " fields)");
+        }
+        else
+            LOG_ERROR("server.loading", "MWWorldIDRange.dbc is missing from {}: every item and spell counts as world 0 (Azeroth) until a convert writes it", dbcPath);
     }
     LOAD_DBC(sSpellCastTimesStore,                  "SpellCastTimes.dbc",                   "spellcasttimes_dbc");
     LOAD_DBC(sSpellCategoryStore,                   "SpellCategory.dbc",                    "spellcategory_dbc");

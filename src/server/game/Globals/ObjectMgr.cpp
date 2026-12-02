@@ -35,6 +35,7 @@
 #include "GuildMgr.h"
 #include "LFGMgr.h"
 #include "Log.h"
+#include "MWWorlds.h"
 #include "MapMgr.h"
 #include "Pet.h"
 #include "PoolMgr.h"
@@ -3917,6 +3918,10 @@ void ObjectMgr::LoadItemTemplates()
             vaultTemplate.Spells[i].SpellCategoryCooldown = -1;
         }
     }
+
+    // MergedWorlds: the world of every template, the vault's included
+    for (ItemTemplateContainer::iterator itr = _itemTemplateStore.begin(); itr != _itemTemplateStore.end(); ++itr)
+        itr->second.World = MWWorlds::GetItemWorld(itr->first);
 
     // pussywizard:
     {

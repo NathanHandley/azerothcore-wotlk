@@ -1816,6 +1816,16 @@ struct SpellExtendedEffectsEntry
     std::array<float, MAX_SPELL_EFFECTS_EXTENDED> EffectBonusMultiplier;            // 202-210
 };
 
+// MergedWorlds world ranges: which game world a range of item template or spell IDs belongs to (MWWorlds.h, E:\MW\SHARED.md section 11)
+struct MWWorldIDRangeEntry
+{
+    uint32    ID;                                           // 0        row ID
+    uint32    Kind;                                         // 1        MWWorldIDKind: 0 item template ID, 1 spell ID
+    uint32    FirstID;                                      // 2
+    uint32    LastID;                                       // 3        included
+    uint32    World;                                        // 4        MWWorld
+};
+
 typedef std::set<std::pair<bool, uint32>> SpellCategorySet;
 typedef std::unordered_map<uint32, SpellCategorySet> SpellCategoryStore;
 typedef std::set<uint32> PetFamilySpellsSet;
