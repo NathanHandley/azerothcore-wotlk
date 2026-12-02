@@ -569,6 +569,8 @@ enum CharacterDatabaseStatements : uint32
     CHAR_UPS_MW_CHARACTER_CLASS,
     CHAR_UPS_MW_CHARACTER_CLASS_LEVEL,
     CHAR_INS_MW_CHARACTER_CLASS_FROM_CHARACTER,
+    CHAR_INS_MW_CHARACTER_CLASS_NEW,
+    CHAR_UPD_MW_CHARACTER_CLASS_TALENT_HOLD,
     CHAR_DEL_MW_CHARACTER,
     CHAR_DEL_MW_CHARACTER_CLASSES,
     // MergedWorlds class system, stage 3a-1: the parked rows (character delete)

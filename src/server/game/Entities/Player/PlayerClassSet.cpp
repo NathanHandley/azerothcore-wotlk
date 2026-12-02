@@ -24,6 +24,8 @@
 #include "Player.h"
 #include "QueryResult.h"
 #include "ScriptMgr.h"
+#include "ObjectMgr.h"
+#include "World.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 #include <algorithm>
@@ -32,7 +34,11 @@
 // MergedWorlds class system: the class set a Player holds (MWClasses.h; MWDevNotes\DESIGN.md section 4, appendix A).  Stage 2a: the Primary is
 // the WoW class of the class byte, the Bonus comes from the registered bonus rules, and every slot plays at the character's level.  Stage 3a-2:
 // the record (mw_character) is the truth for the Secondary; mod-everquest puts its legacy secondary EverQuest class on only a character that
-// had no mw_character row, and the class switch engine (PlayerClassSwitch.cpp) changes it.
+// had no mw_character row, and the class switch engine (PlayerClassSwitch.cpp) changes it.  Stage 3b-1 (DESIGN.md 4.4, B.5): each class has
+// its own level.  The Primary's record mirrors the character's level and experience at every save (kill and quest experience, level-ups,
+// death loss and .levelup are the Primary's); a Secondary's record keeps its own, raised only by GiveClassXP (the secondary experience pool,
+// D13) and saved as memory holds it; a Secondary plays at min(its own level, the Primary's) and the Bonus at the Primary's.  An effective
+// level is never saved.  The Primary's record also holds the talent hold level (TODO T29).
 //
 // Threads: the set is written by this file and the class switch engine (PlayerClassSwitch.cpp) only.  At login (_LoadClassSet, the setters a module calls from OnPlayerLoadFromDB, and the write at
 // the end of LoadFromDB) the player is in no map yet and the login runs on the world thread in World::UpdateSessions, while no map updates.
@@ -80,6 +86,7 @@ void Player::_LoadClassSet(PreparedQueryResult characterResult, PreparedQueryRes
             row.level = fields[3].Get<uint8>();
             row.xp = fields[4].Get<uint32>();
             row.flags = fields[5].Get<uint32>();
+            row.talentHoldLevel = fields[6].Get<uint8>();
             classSet.records.push_back(row);
         } while (classesResult->NextRow());
     }
@@ -142,15 +149,24 @@ void Player::_LoadClassSet(PreparedQueryResult characterResult, PreparedQueryRes
         classSet.dirty = true;
     }
 
+    // The Primary's talent hold level is its record's (a character made from its legacy classes has none until a module brings one over)
+    for (MWClassRecordRow const& row : classSet.records)
+        if (row.world == primary.cls.world && row.key == primary.key)
+            classSet.talentHoldLevel = row.talentHoldLevel;
+
     classSet.loaded = true;
     classSet.ownLevel = GetLevel();
     _RecomputeClassSet();
-    classSet.lastSentLevel = classSet.ownLevel;
+    for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
+    {
+        classSet.lastSentRealLevels[i] = classSet.slots[i].realLevel;
+        classSet.lastSentLevels[i] = classSet.slots[i].level;
+    }
 }
 
-// The level the class set's slots play at until stage 3b: the character's own.  In a game identity form (RO, CoH: the character cannot use
-// its class abilities, OnPlayerCanUseClassAbilities) the unit's level is the form's, so the last own level is kept; the forms set their flag
-// before they change the level going in and clear it before they put it back going out (TODO T14)
+// The Primary's own level: the character's.  In a game identity form (RO, CoH: the character cannot use its class abilities,
+// OnPlayerCanUseClassAbilities) the unit's level is the form's, so the last own level is kept; the forms set their flag before they change the
+// level going in and clear it before they put it back going out (TODO T14)
 uint8 Player::_GetClassSetLevel()
 {
     if (m_mwClassSet.ownLevel == 0 || sScriptMgr->OnPlayerCanUseClassAbilities(this))
@@ -175,7 +191,6 @@ void Player::_RecomputeClassSet()
         bonus.key = bonusClass.id;
     }
 
-    uint8 level = _GetClassSetLevel();
     classSet.activeWowClassMask = 0;
     classSet.activePowerMask = 0;
     classSet.activeWorldMask = 0;
@@ -187,8 +202,6 @@ void Player::_RecomputeClassSet()
             continue;
         }
         slot.info = sMWClassMgr->GetClassInfo(slot.cls);
-        slot.realLevel = level;
-        slot.level = level;
 
         // Only a real WoW class counts as an active WoW class: a stand-in byte never does (DESIGN.md 4.5)
         if (slot.cls.world == MW_WORLD_AZEROTH && slot.cls.id > 0 && slot.cls.id <= 32)
@@ -198,6 +211,204 @@ void Player::_RecomputeClassSet()
         if (slot.cls.world < 32)
             classSet.activeWorldMask |= 1u << slot.cls.world;
     }
+
+    _RecomputeClassLevels();
+}
+
+// Each slot's real and effective level (MWActiveClass; DESIGN.md 4.4).  The Primary plays at its own level (stage 3b-2 adds the world clamp),
+// the Secondary at min(its record's level, the Primary's), the Bonus (no record, D5) at the Primary's.  A Secondary with no row in memory yet
+// is one the stage 2 bootstrap is about to write from the character's values, so it has the character's level until then.  True when any
+// level changed
+bool Player::_RecomputeClassLevels()
+{
+    MWClassSet& classSet = m_mwClassSet;
+    uint8 primaryLevel = _GetClassSetLevel();
+    bool changed = false;
+    for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
+    {
+        MWActiveClass& slot = classSet.slots[i];
+        uint8 realLevel = 0;
+        uint8 level = 0;
+        if (slot.IsSet())
+        {
+            if (i == MW_CLASS_SLOT_SECONDARY)
+            {
+                MWClassRecordRow const* row = GetClassRecord(slot.cls.world, slot.key);
+                realLevel = row ? row->level : primaryLevel;
+                level = std::min(realLevel, primaryLevel);
+            }
+            else
+            {
+                realLevel = primaryLevel;
+                level = primaryLevel;
+            }
+        }
+        if (slot.realLevel != realLevel || slot.level != level)
+            changed = true;
+        slot.realLevel = realLevel;
+        slot.level = level;
+    }
+    return changed;
+}
+
+uint8 Player::GetClassRealLevel(uint8 slot) const
+{
+    return slot < MAX_MW_CLASS_SLOTS ? m_mwClassSet.slots[slot].realLevel : 0;
+}
+
+uint8 Player::GetClassEffectiveLevel(uint8 slot) const
+{
+    return slot < MAX_MW_CLASS_SLOTS ? m_mwClassSet.slots[slot].level : 0;
+}
+
+uint32 Player::GetClassRealXP(uint8 slot) const
+{
+    if (slot >= MAX_MW_CLASS_SLOTS || !m_mwClassSet.slots[slot].IsSet())
+        return 0;
+    if (slot == MW_CLASS_SLOT_SECONDARY)
+    {
+        MWActiveClass const& secondary = m_mwClassSet.slots[slot];
+        MWClassRecordRow const* row = GetClassRecord(secondary.cls.world, secondary.key);
+        return row ? row->xp : 0;
+    }
+    // The Primary's experience is the character's; the Bonus has no record and so none of its own
+    return slot == MW_CLASS_SLOT_PRIMARY ? GetUInt32Value(PLAYER_XP) : 0;
+}
+
+MWClassRecordRow const* Player::GetClassRecord(uint8 world, uint32 key) const
+{
+    for (MWClassRecordRow const& row : m_mwClassSet.records)
+        if (row.world == world && row.key == key)
+            return &row;
+    return nullptr;
+}
+
+uint8 Player::GetClassMaxLevel(MWClassId cls)
+{
+    uint32 maxLevel = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
+    uint8 worldMaxLevel = sMWClassMgr->GetWorldMaxLevel(cls.world);
+    if (worldMaxLevel != 0 && worldMaxLevel < maxLevel)
+        maxLevel = worldMaxLevel;
+    if (MWClassInfo const* info = sMWClassMgr->GetClassInfo(cls))
+        if (info->MaxLevel != 0 && info->MaxLevel < maxLevel)
+            maxLevel = info->MaxLevel;
+    return uint8(std::min<uint32>(maxLevel, STRONG_MAX_LEVEL));
+}
+
+uint8 Player::GetNewClassStartLevel() const
+{
+    uint32 startLevel = getClass() == CLASS_DEATH_KNIGHT ? sWorld->getIntConfig(CONFIG_START_HEROIC_PLAYER_LEVEL) : sWorld->getIntConfig(CONFIG_START_PLAYER_LEVEL);
+    return uint8(std::clamp<uint32>(startLevel, 1, STRONG_MAX_LEVEL));
+}
+
+// The record of an active Primary or Secondary in memory, added if missing.  A row added here is one _PersistClassSetNow is writing at the same
+// time: the Primary's and, at the stage 2 bootstrap (no mw_character row at this load), the Secondary's take the character's level and
+// experience (under the pre-rewrite model the active profile's level was the character's); any other new Secondary starts at the start level
+MWClassRecordRow& Player::_GetOrAddClassRecord(MWActiveClass const& slot)
+{
+    for (MWClassRecordRow& row : m_mwClassSet.records)
+    {
+        if (row.world == slot.cls.world && row.key == slot.key)
+        {
+            row.classId = slot.cls.id;
+            return row;
+        }
+    }
+
+    MWClassRecordRow row;
+    row.world = slot.cls.world;
+    row.key = slot.key;
+    row.classId = slot.cls.id;
+    bool isPrimary = &slot == &m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY];
+    if (isPrimary || !m_mwClassSet.rowLoaded)
+    {
+        row.level = _GetClassSetLevel();
+        row.xp = GetUInt32Value(PLAYER_XP);
+    }
+    else
+    {
+        row.level = GetNewClassStartLevel();
+        row.xp = 0;
+    }
+    m_mwClassSet.records.push_back(row);
+    return m_mwClassSet.records.back();
+}
+
+// Experience for the Secondary's own record (stage 3b-1, D13).  The stock curve: the span of a level is GetXPForLevel(level), as
+// PLAYER_NEXT_LEVEL_XP is for the character
+uint32 Player::GiveClassXP(uint8 slot, uint32 xp)
+{
+    // The Primary's experience is the character's (Player::GiveXP); the Bonus has no record
+    if (!m_mwClassSet.loaded || slot != MW_CLASS_SLOT_SECONDARY || xp == 0)
+        return 0;
+    MWActiveClass const& active = m_mwClassSet.slots[slot];
+    if (!active.IsSet())
+        return 0;
+
+    MWClassRecordRow& row = _GetOrAddClassRecord(active);
+    uint8 const oldLevel = row.level;
+    uint8 const maxLevel = GetClassMaxLevel(active.cls);
+    uint8 level = row.level;
+    uint32 levelXP = row.xp;
+    uint32 taken = 0;
+    while (taken < xp && level < maxLevel)
+    {
+        uint32 levelSpan = sObjectMgr->GetXPForLevel(level);
+        if (levelSpan == 0)
+            break;
+        uint32 needed = levelXP < levelSpan ? levelSpan - levelXP : 0;
+        uint32 left = xp - taken;
+        if (left >= needed)
+        {
+            taken += needed;
+            levelXP = 0;
+            ++level;
+        }
+        else
+        {
+            taken += left;
+            levelXP += left;
+        }
+    }
+    // A class at its max level holds no experience, as the character does
+    if (level >= maxLevel)
+        levelXP = 0;
+    if (level == row.level && levelXP == row.xp)
+        return taken;
+
+    row.level = level;
+    row.xp = levelXP;
+    LOG_INFO("server.mwclass", "Player::GiveClassXP: player {} ({}) class ({}, {}) took {} of {} xp: level {} -> {}, xp {}", GetName(), GetGUID().GetCounter(),
+        uint32(active.cls.world), active.key, taken, xp, uint32(oldLevel), uint32(level), levelXP);
+
+    _RecomputeClassLevels();
+    if (IsInWorld())
+        SendClassSet();
+    if (level != oldLevel)
+        if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(active.cls.world))
+            handler->OnClassLevelChanged(this, slot, active.cls, oldLevel);
+    return taken;
+}
+
+void Player::SetClassTalentHoldLevel(uint8 level)
+{
+    if (!m_mwClassSet.loaded || m_mwClassSet.talentHoldLevel == level)
+        return;
+    m_mwClassSet.talentHoldLevel = level;
+    // While loading, LoadFromDB writes it with mw_character at its end (_PersistClassSetNow), so a carry-over and its flag commit together.  In
+    // the world the record's next save writes it, in the same transaction as the level it was set for
+    if (!IsInWorld())
+        m_mwClassSet.dirty = true;
+}
+
+void Player::AddClassSetFlags(uint32 flags)
+{
+    if (!m_mwClassSet.loaded || (m_mwClassSet.flags & flags) == flags)
+        return;
+    m_mwClassSet.flags |= flags;
+    m_mwClassSet.dirty = true;
+    if (IsInWorld() && !_profileSwapSaveBlocked)
+        _PersistClassSetNow();
 }
 
 void Player::_OnClassSetChanged()
@@ -289,17 +500,17 @@ void Player::UpdateClassSetLevels()
     if (!m_mwClassSet.loaded)
         return;
 
-    uint8 level = _GetClassSetLevel();
-    for (MWActiveClass& slot : m_mwClassSet.slots)
+    _RecomputeClassLevels();
+    if (!IsInWorld())
+        return;
+    for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
     {
-        if (!slot.IsSet())
-            continue;
-        slot.realLevel = level;
-        slot.level = level;
+        if (m_mwClassSet.lastSentRealLevels[i] != m_mwClassSet.slots[i].realLevel || m_mwClassSet.lastSentLevels[i] != m_mwClassSet.slots[i].level)
+        {
+            SendClassSet();
+            return;
+        }
     }
-
-    if (IsInWorld() && m_mwClassSet.lastSentLevel != level)
-        SendClassSet();
 }
 
 // SMSG_MW_CLASS_SET (E:\MW\SHARED.md section 3), read by the client as written here, little endian:
@@ -343,12 +554,17 @@ void Player::SendClassSet()
         data << name;
     }
     SendDirectMessage(&data);
-    m_mwClassSet.lastSentLevel = m_mwClassSet.ownLevel;
+    for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
+    {
+        m_mwClassSet.lastSentRealLevels[i] = m_mwClassSet.slots[i].realLevel;
+        m_mwClassSet.lastSentLevels[i] = m_mwClassSet.slots[i].level;
+    }
 }
 
-// mw_character as memory holds it, and a mw_character_class row for an active class that has none, made from what `characters` holds (the
-// first login after the rewrite, or a class taken on in the world: a class switch's own save and swap have already committed by then, so the
-// row holds the class's real values).  A row that is there is left as it is; the next save brings it up to date.  Its own transaction
+// mw_character as memory holds it, a mw_character_class row for an active class that has none, and the Primary's talent hold level.  A missing
+// Primary row, and a missing Secondary row at the stage 2 bootstrap (no mw_character row at this load), are made from what `characters` holds
+// (the active pre-rewrite profile's level was the character's); any other missing Secondary row is a new class at the start level (stage 3b-1).
+// A row that is there is left as it is; the next save brings it up to date.  Its own transaction
 void Player::_PersistClassSetNow()
 {
     if (!m_mwClassSet.loaded)
@@ -379,42 +595,47 @@ void Player::_PersistClassSetNow()
         if (!slot->IsSet())
             continue;
 
-        stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CHARACTER_CLASS_FROM_CHARACTER);
-        stmt->SetData(0, slot->cls.world);
-        stmt->SetData(1, slot->key);
-        stmt->SetData(2, slot->cls.id);
-        stmt->SetData(3, createdAt);
-        stmt->SetData(4, lowGuid);
-        trans->Append(stmt);
-
-        bool known = false;
-        for (MWClassRecordRow& row : classSet.records)
+        if (slot == &primary || !classSet.rowLoaded)
         {
-            if (row.world == slot->cls.world && row.key == slot->key)
-            {
-                row.classId = slot->cls.id;
-                known = true;
-            }
+            stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CHARACTER_CLASS_FROM_CHARACTER);
+            stmt->SetData(0, slot->cls.world);
+            stmt->SetData(1, slot->key);
+            stmt->SetData(2, slot->cls.id);
+            stmt->SetData(3, createdAt);
+            stmt->SetData(4, lowGuid);
+            trans->Append(stmt);
         }
-        if (!known)
+        else
         {
-            MWClassRecordRow row;
-            row.world = slot->cls.world;
-            row.key = slot->key;
-            row.classId = slot->cls.id;
-            row.level = GetLevel();
-            row.xp = GetUInt32Value(PLAYER_XP);
-            classSet.records.push_back(row);
+            stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CHARACTER_CLASS_NEW);
+            stmt->SetData(0, lowGuid);
+            stmt->SetData(1, slot->cls.world);
+            stmt->SetData(2, slot->key);
+            stmt->SetData(3, slot->cls.id);
+            stmt->SetData(4, GetNewClassStartLevel());
+            stmt->SetData(5, createdAt);
+            trans->Append(stmt);
         }
+        _GetOrAddClassRecord(*slot);
     }
+
+    // The Primary's talent hold level (its row exists now): a module's carry-over at login commits with the flag that marks it done
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CHARACTER_CLASS_TALENT_HOLD);
+    stmt->SetData(0, classSet.talentHoldLevel);
+    stmt->SetData(1, lowGuid);
+    stmt->SetData(2, primary.cls.world);
+    stmt->SetData(3, primary.key);
+    trans->Append(stmt);
+    _GetOrAddClassRecord(primary).talentHoldLevel = classSet.talentHoldLevel;
 
     CharacterDatabase.CommitTransaction(trans);
     classSet.dirty = false;
+    _RecomputeClassLevels();
 }
 
 // In SaveToDB's transaction (from _SaveCharacter, with the values `characters` gets: a game identity form saves the character's own):
-// mw_character when it changed, the Primary's row with every value mirrored, the Secondary's with its level and experience mirrored (unless it
-// was imported, stage 3a-3: then they stay its pre-rewrite profile's)
+// mw_character when it changed, the Primary's row with every value mirrored and its talent hold level, the Secondary's with its own level and
+// experience as memory holds them (stage 3b-1; the rest of its row only when the row is made).  Never an effective level
 void Player::_SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues const& saveValues)
 {
     // A character being created has no set: its first login makes it
@@ -450,14 +671,23 @@ void Player::_SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues 
         if (!slot->IsSet())
             continue;
 
-        stmt = CharacterDatabase.GetPreparedStatement(slot == &primary ? CHAR_UPS_MW_CHARACTER_CLASS : CHAR_UPS_MW_CHARACTER_CLASS_LEVEL);
+        bool isPrimary = slot == &primary;
+        MWClassRecordRow& row = _GetOrAddClassRecord(*slot);
+        if (isPrimary)
+        {
+            row.level = saveValues.Level;
+            row.xp = saveValues.XP;
+            row.talentHoldLevel = classSet.talentHoldLevel;
+        }
+
+        stmt = CharacterDatabase.GetPreparedStatement(isPrimary ? CHAR_UPS_MW_CHARACTER_CLASS : CHAR_UPS_MW_CHARACTER_CLASS_LEVEL);
         uint8 index = 0;
         stmt->SetData(index++, lowGuid);
         stmt->SetData(index++, slot->cls.world);
         stmt->SetData(index++, slot->key);
         stmt->SetData(index++, slot->cls.id);
-        stmt->SetData(index++, saveValues.Level);
-        stmt->SetData(index++, saveValues.XP);
+        stmt->SetData(index++, row.level);
+        stmt->SetData(index++, row.xp);
         stmt->SetData(index++, restBonus);
         stmt->SetData(index++, m_Played_time[PLAYED_TIME_LEVEL]);
         stmt->SetData(index++, saveValues.Health);
@@ -468,33 +698,8 @@ void Player::_SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues 
         stmt->SetData(index++, m_resetTalentsCost);
         stmt->SetData(index++, uint32(m_resetTalentsTime));
         stmt->SetData(index++, createdAt);
+        if (isPrimary)
+            stmt->SetData(index++, classSet.talentHoldLevel);
         trans->Append(stmt);
-
-        bool known = false;
-        for (MWClassRecordRow& row : classSet.records)
-        {
-            if (row.world == slot->cls.world && row.key == slot->key)
-            {
-                row.classId = slot->cls.id;
-                // As the statement does: an imported Secondary keeps its profile's level and experience (stage 3a-3; stage 3b gives every
-                // class its own)
-                if (slot == &primary || (row.flags & MW_CHARACTER_CLASS_FLAG_IMPORTED) == 0)
-                {
-                    row.level = saveValues.Level;
-                    row.xp = saveValues.XP;
-                }
-                known = true;
-            }
-        }
-        if (!known)
-        {
-            MWClassRecordRow row;
-            row.world = slot->cls.world;
-            row.key = slot->key;
-            row.classId = slot->cls.id;
-            row.level = saveValues.Level;
-            row.xp = saveValues.XP;
-            classSet.records.push_back(row);
-        }
     }
 }

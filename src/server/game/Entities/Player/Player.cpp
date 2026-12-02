@@ -3285,6 +3285,20 @@ bool Player::CheckSkillLearnedBySpell(uint32 spellId)
 
     if (errorSkill)
     {
+        // MergedWorlds class system (stage 3b-1; DESIGN.md invariant I1, rule 5 of stage 3b): a spell one of the character's active classes owns is
+        // the character's, even on a skill line the class byte's race/class pair does not have (an EverQuest Paladin's Lay on Hands rank on the
+        // WoW Paladin line, under a Warrior Primary).  Deleting it here lost it at every login; until stage 3b-1 the class's autolearn gave it back
+        // at the character's level, but a Secondary held below the level it was learned at would never get it back
+        if (m_mwClassSet.loaded)
+        {
+            std::vector<MWClassId> activeClasses;
+            for (MWActiveClass const& slot : m_mwClassSet.slots)
+                if (slot.IsSet())
+                    activeClasses.push_back(slot.cls);
+            if (!sMWClassMgr->GetOwnersAmong(activeClasses, spellId).empty())
+                return true;
+        }
+
         LOG_ERROR("entities.player", "Player {} (GUID: {}), has spell ({}) that teach skill ({}) which is invalid for the race/class combination (Race: {}, Class: {}). Will be deleted.",
             GetName(), GetGUID().GetCounter(), spellId, errorSkill, getRace(), getClass());
 

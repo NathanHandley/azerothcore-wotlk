@@ -2231,10 +2231,14 @@ public:
                 handler->PSendSysMessage("  {}: none", slotNames[i]);
                 continue;
             }
-            handler->PSendSysMessage("  {}: world {} {}, class {} {}, key {}, real level {}, level {}", slotNames[i], uint32(slot.cls.world),
+            // Stage 3b-1: a slot's own level and the level it plays at (Player::GetClassRealLevel / GetClassEffectiveLevel)
+            handler->PSendSysMessage("  {}: world {} {}, class {} {}, key {}, real level {}, effective level {}, xp {}, max level {}", slotNames[i], uint32(slot.cls.world),
                 MWWorlds::GetWorldName(slot.cls.world), uint32(slot.cls.id), slot.info ? slot.info->Name : std::string("(not in mw_class)"), slot.key,
-                uint32(slot.realLevel), uint32(slot.level));
+                uint32(player->GetClassRealLevel(i)), uint32(player->GetClassEffectiveLevel(i)), player->GetClassRealXP(i), uint32(Player::GetClassMaxLevel(slot.cls)));
         }
+        handler->PSendSysMessage("  Primary's talent hold level {}{}; a new class starts at level {}", uint32(player->GetClassTalentHoldLevel()),
+            (classSet.flags & MW_CHARACTER_FLAG_TALENT_HOLD_CARRIED) != 0 ? " (pre-rewrite hold carried over)" : " (pre-rewrite hold not carried over yet)",
+            uint32(player->GetNewClassStartLevel()));
         handler->PSendSysMessage("  masks: WoW classes 0x{:X}, powers 0x{:X}, worlds 0x{:X}; mw_character_class rows: {}", classSet.activeWowClassMask,
             classSet.activePowerMask, classSet.activeWorldMask, uint32(classSet.records.size()));
         // Each row's import state (DESIGN.md B.0, stage 3a-3): native, imported, or not marked yet, and then whether switching to it would bring a
@@ -2256,8 +2260,8 @@ public:
                 state = "not marked (active: its truth is the live tables)";
             else
                 state = GetMWClassImportStateText(player, cls, row.key);
-            handler->PSendSysMessage("    ({}, {}) class {} {}, level {}, xp {}, flags {}: {}", uint32(row.world), row.key, uint32(row.classId),
-                sMWClassMgr->GetClassName(cls), uint32(row.level), row.xp, row.flags, state);
+            handler->PSendSysMessage("    ({}, {}) class {} {}, level {}, xp {}, flags {}, talent hold level {}: {}", uint32(row.world), row.key, uint32(row.classId),
+                sMWClassMgr->GetClassName(cls), uint32(row.level), row.xp, row.flags, uint32(row.talentHoldLevel), state);
         }
         std::string noSecondaryState;
         if ((classSet.flags & MW_CHARACTER_FLAG_NO_SECONDARY_MARKED) != 0)

@@ -1834,6 +1834,31 @@ public:
     void SendClassSet();
     void UpdateClassSetLevels(); // The character's level changed (Unit::SetLevel): the slots' levels follow, and the client is told
 
+    // MergedWorlds class system, levels per class (PlayerClassSet.cpp; DESIGN.md 4.4, appendix B.5; stage 3b-1).  A slot's real level is its
+    // class's own (the Primary's: the character's own level; a Secondary's: its record's; the Bonus: the Primary's) and its effective level what
+    // it plays at (the Secondary: min(its own, the Primary's)).  0 for an empty slot.  The real XP of the Primary is PLAYER_XP, of a Secondary
+    // its record's.  A class's record (any class the character has held) by (world, class key); null if it has none
+    [[nodiscard]] uint8 GetClassRealLevel(uint8 slot) const;
+    [[nodiscard]] uint32 GetClassRealXP(uint8 slot) const;
+    [[nodiscard]] uint8 GetClassEffectiveLevel(uint8 slot) const;
+    [[nodiscard]] MWClassRecordRow const* GetClassRecord(uint8 world, uint32 key) const;
+    // The highest level a class's own level can reach: its world's mw_world.max_level (and its mw_class.max_level), never above the configured
+    // max player level
+    [[nodiscard]] static uint8 GetClassMaxLevel(MWClassId cls);
+    // The level a class the character has never had starts at: the configured start level (the heroic one for a Death Knight character)
+    [[nodiscard]] uint8 GetNewClassStartLevel() const;
+    // Experience for the Secondary's own record (stage 3b-1: the only way a Secondary levels, until TODO T4).  Raises the record's xp and level
+    // on the stock curve (ObjectMgr::GetXPForLevel), stopping at GetClassMaxLevel; the normal save writes it.  Never touches the character's
+    // level, PLAYER_XP, stats or talents.  Sends the class set, and on a level change tells the class's world handler (OnClassLevelChanged).
+    // Returns the experience it took (less than xp at the max level; 0 with no Secondary).  The player's map thread, or a command
+    uint32 GiveClassXP(uint8 slot, uint32 xp);
+    // The Primary's talent hold level (MWClassSet::talentHoldLevel; TODO T29).  The setter keeps it in memory for the record's save; while the
+    // character loads (a module's OnPlayerLoadFromDB) it is written with mw_character at the end of the load
+    [[nodiscard]] uint8 GetClassTalentHoldLevel() const { return m_mwClassSet.talentHoldLevel; }
+    void SetClassTalentHoldLevel(uint8 level);
+    // Sets MWCharacterFlags bits on mw_character (written at once in the world, at the end of the load while loading)
+    void AddClassSetFlags(uint32 flags);
+
     // MergedWorlds class switch engine (PlayerClassSwitch.cpp; DESIGN.md 5 and appendix B.3).  BeginClassSwitch checks the switch, then the
     // player casts castSpellId (0: no cast); the switch itself is carried out on the player's next update after the cast went through
     // (_UpdateClassSwitch, on the map thread), never inside the spell.  Every refusal tells the player why.  Called from a command (world
@@ -3075,6 +3100,8 @@ protected:
     void _SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues const& saveValues);
     void _PersistClassSetNow();
     void _RecomputeClassSet();
+    bool _RecomputeClassLevels();
+    MWClassRecordRow& _GetOrAddClassRecord(MWActiveClass const& slot);
     void _OnClassSetChanged();
     uint8 _GetClassSetLevel();
     // MergedWorlds class switch engine (PlayerClassSwitch.cpp)

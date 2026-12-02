@@ -923,8 +923,8 @@ void Player::_PerformClassSwitch()
             if (oldSecondary.IsSet())
                 AppendClassFlags(trans, lowGuid, oldSecondary.cls.world, oldSecondary.key, MW_CHARACTER_CLASS_FLAG_NATIVE);
 
-            // The record: mw_character names the new Secondary, which gets its row (its values those `characters` holds now, the row left
-            // as it is if there) and, the first time, its mark
+            // The record: mw_character names the new Secondary, which gets its row (stage 3b-1: a class never held starts at the start level
+            // with no experience, an imported one then takes its profile's below; the row left as it is if there) and, the first time, its mark
             CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPS_MW_CHARACTER);
             stmt->SetData(0, lowGuid);
             stmt->SetData(1, m_mwClassSet.role);
@@ -938,12 +938,13 @@ void Player::_PerformClassSwitch()
             trans->Append(stmt);
             if (request.secondary.IsSet())
             {
-                stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CHARACTER_CLASS_FROM_CHARACTER);
-                stmt->SetData(0, request.secondary.world);
-                stmt->SetData(1, request.secondaryKey);
-                stmt->SetData(2, request.secondary.id);
-                stmt->SetData(3, uint32(GameTime::GetGameTime().count()));
-                stmt->SetData(4, lowGuid);
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CHARACTER_CLASS_NEW);
+                stmt->SetData(0, lowGuid);
+                stmt->SetData(1, request.secondary.world);
+                stmt->SetData(2, request.secondaryKey);
+                stmt->SetData(3, request.secondary.id);
+                stmt->SetData(4, GetNewClassStartLevel());
+                stmt->SetData(5, uint32(GameTime::GetGameTime().count()));
                 trans->Append(stmt);
             }
             for (SwitchClass const& cls : entering)
@@ -1184,8 +1185,8 @@ void Player::_PerformClassSwitch()
             row.world = request.secondary.world;
             row.key = request.secondaryKey;
             row.classId = request.secondary.id;
-            row.level = m_mwClassSet.ownLevel;
-            row.xp = GetUInt32Value(PLAYER_XP);
+            row.level = GetNewClassStartLevel();
+            row.xp = 0;
             row.flags = firstTime ? uint32(MW_CHARACTER_CLASS_FLAG_NATIVE) : 0u;
             m_mwClassSet.records.push_back(row);
         }

@@ -40,7 +40,9 @@ class Player;
 // (SMSG_MW_CLASS_SET); nothing decides gameplay from it yet.  Stage 3a-1 adds class ownership (which class a spell or skill belongs to, through
 // world handlers, and what is character-wide), measured by GM .mwclass coverage.  Stage 3a-2: the record is the truth for the Secondary, and
 // the class switch engine (PlayerClassSwitch.cpp) parks and loads a class's and a class combination's rows by that ownership.  Stage 3a-3: the
-// engine brings a class's pre-rewrite profile over the first time it activates the class (MWClassWorldHandler::PrepareClassImport).
+// engine brings a class's pre-rewrite profile over the first time it activates the class (MWClassWorldHandler::PrepareClassImport).  Stage 3b-1:
+// each class has its own level (mw_character_class.level / xp): the Primary's is the character's, a Secondary's is raised only by
+// Player::GiveClassXP, and a Secondary plays at min(its own level, the Primary's); the death-held talent level is on the Primary's record.
 
 #define MW_CLASS_WORLD_NONE         0xFF    // A slot that holds no class (and mw_character.secondary_world of none)
 #define MW_CLASS_SET_PACKET_VERSION 1       // SMSG_MW_CLASS_SET's first byte
@@ -80,7 +82,11 @@ enum MWCharacterFlags : uint32
     // The import mark of having no Secondary, which has no mw_character_class row to hold one (stage 3a-3, TODO T32): set by the class switch
     // engine when a switch leaves no Secondary (its truth is the live tables) or enters it (its pre-rewrite profile, if any, imported then).
     // Once set, no pre-rewrite "no Secondary" profile is ever imported
-    MW_CHARACTER_FLAG_NO_SECONDARY_MARKED       = 0x00000002
+    MW_CHARACTER_FLAG_NO_SECONDARY_MARKED       = 0x00000002,
+    // A world module's pre-rewrite talent hold level (mod-everquest's death-held talent level) was brought onto the Primary's record
+    // (mw_character_class.talent_hold_level) at the character's first login with stage 3b-1.  Set once, whether or not there was one to bring,
+    // so it is never brought again (Player::AddClassSetFlags)
+    MW_CHARACTER_FLAG_TALENT_HOLD_CARRIED       = 0x00000004
 };
 
 // mw_character_class.flags (DESIGN.md appendix B.0's import marks).  The class switch engine (stage 3a-2) marks the Primary and the Secondary
@@ -89,8 +95,8 @@ enum MWCharacterFlags : uint32
 enum MWCharacterClassFlags : uint32
 {
     MW_CHARACTER_CLASS_FLAG_NATIVE              = 0x00000001,   // The class's truth is the live tables: its legacy rows are never imported
-    // The class's legacy profile was imported once.  Until stage 3b gives every class its own level, the save leaves an imported class's level
-    // and experience as the import set them (the profile's), where a native Secondary's mirror the character's
+    // The class's legacy profile was imported once (its record took the profile's level and experience then; since stage 3b-1 every class
+    // keeps its own, so the flag no longer changes what the save writes)
     MW_CHARACTER_CLASS_FLAG_IMPORTED            = 0x00000002
 };
 #define MW_CHARACTER_CLASS_FLAGS_MARKED (MW_CHARACTER_CLASS_FLAG_NATIVE | MW_CHARACTER_CLASS_FLAG_IMPORTED)
@@ -158,8 +164,10 @@ struct MWWorldInfo
     uint8 MaxLevel = 0;
 };
 
-// A class slot on a character (DESIGN.md 4.3).  realLevel and level are the character's own level until stage 3b (in a game identity form
-// too: the form's level is not the character's, see Player::_GetClassSetLevel)
+// A class slot on a character (DESIGN.md 4.3 and 4.4; stage 3b-1).  realLevel is the class's own level: the Primary's is the character's
+// own (kept through a game identity form, whose level is not the character's: Player::_GetClassSetLevel), a Secondary's is its record's,
+// the Bonus has no record and takes the Primary's.  level is what the class plays at: the Primary's own level (stage 3b-2 clamps it to the
+// map's world), min(own, the Primary's) for the Secondary, the Primary's for the Bonus.  Written only by Player::_RecomputeClassLevels
 struct MWActiveClass
 {
     MWClassId cls;
@@ -178,9 +186,10 @@ struct MWClassRecordRow
     uint8 world = 0;
     uint32 key = 0;
     uint16 classId = 0;
-    uint8 level = 0;
+    uint8 level = 0;                    // The class's own (real) level; never an effective one
     uint32 xp = 0;
     uint32 flags = 0;                   // MWCharacterClassFlags
+    uint8 talentHoldLevel = 0;          // mw_character_class.talent_hold_level as loaded (the Primary's is held in MWClassSet::talentHoldLevel)
 };
 
 // What the class switch engine reads about one class of a character before it activates it (Player::QueryClassRecordState; a blocking read)
@@ -301,9 +310,13 @@ struct MWClassSet
 
     bool loaded = false;                // False until Player::_LoadClassSet ran (a character being created has no set; the first login makes it)
     bool rowLoaded = false;             // The character had a mw_character row at this load (false: made from its legacy classes by this load)
-    bool dirty = false;                 // mw_character differs from memory
-    uint8 lastSentLevel = 0;            // The level the client was last told, to send again when it changes
-    uint8 ownLevel = 0;                 // The character's own level, kept while a game identity form shows another (stage 3b: per class)
+    bool dirty = false;                 // mw_character (or the Primary's talent hold level, at login) differs from the database
+    uint8 lastSentRealLevels[MAX_MW_CLASS_SLOTS] = { };     // The levels the client was last told, to send again when one changes
+    uint8 lastSentLevels[MAX_MW_CLASS_SLOTS] = { };
+    uint8 ownLevel = 0;                 // The character's own level (the Primary's), kept while a game identity form shows another
+    // The Primary's record's talent_hold_level (stage 3b-1, TODO T29): the highest level whose talent points the Primary still holds after it
+    // lost levels (0: none).  A world module reads and writes it (mod-everquest's death-held talent level); the core saves it with the record
+    uint8 talentHoldLevel = 0;
 };
 
 // MergedWorlds: what a world handler adds to GM .mwclass coverage (an offline analysis of the characters database, run on the world thread):
@@ -349,6 +362,12 @@ public:
     virtual void OnClassDeactivated(Player* player, uint8 slot, MWClassId cls) = 0;
     virtual bool CanSwitch(Player* player, MWClassId from, MWClassId to, std::string& reason) const = 0;
     virtual void OnClassSwitchEnded(Player* /*player*/, uint8 /*outcome*/) { }
+
+    // A class of this world in a slot changed its own level outside the character's level-up (stage 3b-1: Player::GiveClassXP raising a
+    // Secondary's record), on the player's map thread (or the world thread while the maps are not updating, a command).  The class set is
+    // already updated and sent; GetClassRealLevel / GetClassEffectiveLevel give the new levels.  The Primary's level changes reach a module
+    // through OnPlayerLevelChanged as before, and so does a Secondary's effective level rising with the Primary's
+    virtual void OnClassLevelChanged(Player* /*player*/, uint8 /*slot*/, MWClassId /*cls*/, uint8 /*oldRealLevel*/) { }
 
     // Auras that stay on the character through a class switch whatever the classes (a world's tethers, a feat aura).  Data that never changes
     // after startup; any thread
