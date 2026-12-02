@@ -1163,6 +1163,11 @@ public:
     [[nodiscard]] uint32 GetPower(Powers power) const { return IsValidPowerIndex(power) ? GetUInt32Value(GetPowerUpdateField(power)) : RefuseInvalidPowerIndex(power, "GetPower"); }
     [[nodiscard]] uint32 GetMaxPower(Powers power) const { return IsValidPowerIndex(power) ? GetUInt32Value(GetMaxPowerUpdateField(power)) : RefuseInvalidPowerIndex(power, "GetMaxPower"); }
     uint32 RefuseInvalidPowerIndex(Powers power, char const* what) const;   // Logs the refused index; returns 0
+    // MergedWorlds power extension (research 08 section 2.5): the power a spell's cost is checked against and taken from, by this caster.  The
+    // row's PowerType, except that a power index from POWER_EXT_START (a game's own resource: City of Heroes endurance) is mana for a caster that
+    // is not a player and has no maximum of it (a pet, villain or zone event creature casting a player's power row pays from its mana, as before
+    // the row named that power).  A player always pays the power named.  POWER_HEALTH and an index with no field pass through unchanged
+    [[nodiscard]] Powers GetSpellPowerType(SpellInfo const* spellInfo) const;
     [[nodiscard]] float GetPowerPct(Powers power) const { return GetMaxPower(power) ? 100.f * GetPower(power) / GetMaxPower(power) : 0.0f; }
     [[nodiscard]] uint32 GetCreatePowers(Powers power) const;
 

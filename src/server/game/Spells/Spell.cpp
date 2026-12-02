@@ -4966,7 +4966,7 @@ void Spell::SendSpellStart()
     m_targets.Write(data);
 
     if (castFlags & CAST_FLAG_POWER_LEFT_SELF)      // MergedWorlds power extension: only a power index (0..31) has a field to read
-        data << uint32(unitCaster && Unit::IsValidPowerIndex(Powers(m_spellInfo->PowerType)) ? unitCaster->GetPower((Powers)m_spellInfo->PowerType) : 0);
+        data << uint32(unitCaster && Unit::IsValidPowerIndex(unitCaster->GetSpellPowerType(m_spellInfo)) ? unitCaster->GetPower(unitCaster->GetSpellPowerType(m_spellInfo)) : 0);
 
     if (castFlags & CAST_FLAG_PROJECTILE)
         WriteAmmoToPacket(&data);
@@ -5068,7 +5068,7 @@ void Spell::SendSpellGo()
     m_targets.Write(data);
 
     if (castFlags & CAST_FLAG_POWER_LEFT_SELF)      // MergedWorlds power extension: only a power index (0..31) has a field to read
-        data << uint32(unitCaster && Unit::IsValidPowerIndex(Powers(m_spellInfo->PowerType)) ? unitCaster->GetPower((Powers)m_spellInfo->PowerType) : 0);
+        data << uint32(unitCaster && Unit::IsValidPowerIndex(unitCaster->GetSpellPowerType(m_spellInfo)) ? unitCaster->GetPower(unitCaster->GetSpellPowerType(m_spellInfo)) : 0);
 
     if (castFlags & CAST_FLAG_RUNE_LIST)                   // rune cooldowns list
     {
@@ -5533,7 +5533,7 @@ void Spell::TakePower()
         if (unitCaster->ToPlayer()->GetCommandStatus(CHEAT_POWER))
             return;
 
-    Powers PowerType = Powers(m_spellInfo->PowerType);
+    Powers PowerType = unitCaster->GetSpellPowerType(m_spellInfo); // MergedWorlds power extension: a creature's mana for a game's own power it has none of
     bool hit = true;
     if (unitCaster->IsPlayer())
     {
@@ -7520,8 +7520,8 @@ SpellCastResult Spell::CheckPower()
             return failReason;
     }
 
-    // Check power amount
-    Powers PowerType = Powers(m_spellInfo->PowerType);
+    // Check power amount.  MergedWorlds power extension: a creature's mana for a game's own power it has none of (Unit::GetSpellPowerType)
+    Powers PowerType = unitCaster->GetSpellPowerType(m_spellInfo);
     if (int32(unitCaster->GetPower(PowerType)) < m_powerCost)
         return SPELL_FAILED_NO_POWER;
     else

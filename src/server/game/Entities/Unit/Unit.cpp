@@ -12105,6 +12105,14 @@ uint32 Unit::RefuseInvalidPowerIndex(Powers power, char const* what) const
     return 0;
 }
 
+Powers Unit::GetSpellPowerType(SpellInfo const* spellInfo) const
+{
+    Powers power = Powers(spellInfo->PowerType);
+    if (uint32(power) >= uint32(POWER_EXT_START) && IsValidPowerIndex(power) && !IsPlayer() && GetMaxPower(power) == 0)
+        return POWER_MANA;
+    return power;
+}
+
 void Unit::SetPower(Powers power, uint32 val, bool withPowerUpdate /*= true*/, bool fromRegenerate /* = false */)
 {
     if (!IsValidPowerIndex(power))      // MergedWorlds power extension

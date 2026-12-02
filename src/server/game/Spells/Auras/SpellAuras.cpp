@@ -890,7 +890,7 @@ void Aura::Update(uint32 diff, Unit* caster)
                 {
                     m_timeCla += 1000 - diff;
 
-                    Powers powertype = Powers(m_spellInfo->PowerType);
+                    Powers powertype = caster->GetSpellPowerType(m_spellInfo); // MergedWorlds power extension: a creature's mana for a game's own power it has none of
                     if (powertype == POWER_HEALTH)
                     {
                         if (int32(caster->GetHealth()) > ManaPerSecond)

@@ -1419,7 +1419,7 @@ bool SmartAI::IsMainSpellPrevented(SpellInfo const* spellInfo) const
     else
     {
         Powers power = (spellInfo->PowerType < MAX_POWERS)
-            ? Powers(spellInfo->PowerType)
+            ? me->GetSpellPowerType(spellInfo) // MergedWorlds power extension: its mana for a game's own power it has none of
             : me->getPowerType();
         if ((int32)me->GetPower(power) < powerCost)
             return true;

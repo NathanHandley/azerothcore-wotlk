@@ -2922,6 +2922,9 @@ int32 SpellInfo::CalcPowerCost(WorldObject const* caster, SpellSchoolMask school
     if (!unitCaster)
         return 0;
 
+    // MergedWorlds power extension: the power this caster pays (a creature pays a game's own power it has no maximum of from its mana)
+    Powers const power = unitCaster->GetSpellPowerType(this);
+
     // Spell drain all exist power on cast (Only paladin lay of Hands)
     if (AttributesEx & SPELL_ATTR1_USE_ALL_MANA)
     {
@@ -2930,7 +2933,7 @@ int32 SpellInfo::CalcPowerCost(WorldObject const* caster, SpellSchoolMask school
             return unitCaster->GetHealth();
         // Else drain all power
         if (PowerType < MAX_POWERS)
-            return unitCaster->GetPower(Powers(PowerType));
+            return unitCaster->GetPower(power);
         LOG_ERROR("spells", "SpellInfo::CalcPowerCost: Unknown power type '{}' in spell {}", PowerType, Id);
         return 0;
     }
@@ -2940,7 +2943,7 @@ int32 SpellInfo::CalcPowerCost(WorldObject const* caster, SpellSchoolMask school
     // PCT cost from total amount
     if (ManaCostPercentage)
     {
-        switch (PowerType)
+        switch (power)
         {
             // health as power used
             case POWER_HEALTH:
@@ -2959,13 +2962,19 @@ int32 SpellInfo::CalcPowerCost(WorldObject const* caster, SpellSchoolMask school
             case POWER_FOCUS:
             case POWER_ENERGY:
             case POWER_HAPPINESS:
-                powerCost += int32(CalculatePct(unitCaster->GetMaxPower(Powers(PowerType)), ManaCostPercentage));
+                powerCost += int32(CalculatePct(unitCaster->GetMaxPower(power), ManaCostPercentage));
                 break;
             case POWER_RUNE:
             case POWER_RUNIC_POWER:
                 LOG_DEBUG("spells.aura", "CalculateManaCost: Not implemented yet!");
                 break;
             default:
+                // MergedWorlds power extension (research 08 section 2.8): a game's own power's percent cost is of the caster's maximum of it
+                if (uint32(power) >= uint32(POWER_EXT_START) && Unit::IsValidPowerIndex(power))
+                {
+                    powerCost += int32(CalculatePct(unitCaster->GetMaxPower(power), ManaCostPercentage));
+                    break;
+                }
                 LOG_ERROR("spells", "CalculateManaCost: Unknown power type '{}' in spell {}", PowerType, Id);
                 return 0;
         }

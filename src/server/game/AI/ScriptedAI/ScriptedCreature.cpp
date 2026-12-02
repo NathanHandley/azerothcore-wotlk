@@ -421,8 +421,8 @@ SpellInfo const* ScriptedAI::SelectSpell(Unit* target, uint32 school, uint32 mec
             continue;
 
         //Continue if we don't have the mana to actually cast this spell.  MergedWorlds power extension: only a power index has a field (a
-        //health cost used to read the field before UNIT_FIELD_POWER1)
-        if (Unit::IsValidPowerIndex(Powers(tempSpell->PowerType)) && tempSpell->ManaCost > me->GetPower(Powers(tempSpell->PowerType)))
+        //health cost used to read the field before UNIT_FIELD_POWER1; its mana pays a game's own power it has none of, Unit::GetSpellPowerType)
+        if (Unit::IsValidPowerIndex(me->GetSpellPowerType(tempSpell)) && tempSpell->ManaCost > me->GetPower(me->GetSpellPowerType(tempSpell)))
             continue;
 
         //Check if the spell meets our range requirements
