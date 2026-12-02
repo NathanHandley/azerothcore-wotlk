@@ -239,6 +239,11 @@ bool LoginQueryHolder::Initialize()
     stmt->SetData(0, rawGUID);
     res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_CLASSES, stmt);
 
+    // MergedWorlds powers, step P7: the stock power values a class switch parked (mw_character_power), read with the class set
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CHARACTER_POWERS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_POWERS, stmt);
+
     return res;
 }
 

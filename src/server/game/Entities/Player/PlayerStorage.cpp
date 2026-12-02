@@ -6028,7 +6028,8 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
 
     // MergedWorlds class system: the class set is known before anything below asks what the character is (DESIGN.md invariant I1: before
     // _LoadSkills, _LoadSpells, _LoadTalents and _LoadInventory), and before OnPlayerLoadFromDB, where a module puts its legacy class on it
-    _LoadClassSet(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_CLASSES));
+    _LoadClassSet(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_CLASSES),
+        holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_POWERS));
 
     sScriptMgr->OnPlayerLoadFromDB(this);
 

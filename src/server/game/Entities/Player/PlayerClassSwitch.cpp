@@ -49,7 +49,8 @@
 //   5. transaction 1: the character saved as a logout saves it (waited for)
 //   6. transaction 2 (waited for): the import marks, the record (mw_character, the new class's mw_character_class row), each leaving class's
 //      owned spells and skills parked, an imported profile written as the entering class's parked rows and the new combination's (with the
-//      profile's level and the imported mark), each entering class's put back, the combination's action bars, auras and worn items swapped
+//      profile's level and the imported mark), each entering class's put back, the stock powers parked and given back (power step P7, below),
+//      the combination's action bars, auras and worn items swapped
 //   7. the record in memory, then the rows read back as a login reads them and ReloadProfileFromDB
 //   8. the entering classes start (OnClassActivated), the world handlers finish (OnClassSwitchEnded), FinishProfileSwap, the class set sent
 //
@@ -67,6 +68,13 @@
 // every combo row of an item that is live is deleted; the parking and the restore are plain inserts (never INSERT IGNORE), so a conflict
 // fails the switch instead of losing an item; the restored rows are deleted once their items are live; a restored item that cannot be worn
 // is mailed by _LoadProfileSwapItems (logged with the reason), except that its required level is not checked (B.0).
+//
+// Powers (power step P7, TODO T49; mw_character_power): a stock power (index 0 to 6, never the runes) is the character's, one value per power.
+// A stock power the switch takes out of the classes' power mask (Player::GetClassesPowerMask of the old set and of the new; never the active
+// mask, which a game identity form replaces) parks the value it had when the switch began; one the switch brings into the mask with a parked
+// value gets that value written into its characters.powerN column in transaction 2, so the reload puts it back as a login would (not above the
+// new maximum), and its parked row is deleted.  A power in the mask before and after keeps its live value; one that comes in with nothing
+// parked starts at 0 and fills by its own rules, as before P7.  MWClassSet::parkedPowerMask/parkedPowers follow the database once it committed.
 //
 // Threads: BeginClassSwitch runs from a command (the world thread, while no map updates) or the player's map thread; OnClassSwitchCastLanded
 // from Spell::cast and the rest from Player::Update, both on the player's map thread.  The state they share is the Player's own and the two
@@ -639,6 +647,32 @@ void Player::_PerformClassSwitch()
     for (SwitchClass const& cls : newSet)
         newClasses.push_back(cls.cls);
 
+    // Power step P7: which stock powers leave the classes' mask (their values are parked), come into it with a parked value (it comes back), or
+    // stay in it with a parked value left from a change made outside the engine (a GM setter; that value is dropped: a row exists only while its
+    // power is outside the mask).  The values are the ones the powers have now, before anything of the switch runs
+    uint32 const oldPowerMask = GetClassSetPowerMask();
+    uint32 const newPowerMask = GetClassesPowerMask(newClasses);
+    uint32 powerValues[MW_STOCK_POWER_COUNT] = { };
+    uint32 parkingPowerMask = 0;
+    uint32 restoringPowerMask = 0;
+    uint32 droppingPowerMask = 0;
+    for (uint8 i = 0; i < MW_STOCK_POWER_COUNT; ++i)
+    {
+        if (i == POWER_RUNE)
+            continue;
+        uint32 const bit = 1u << i;
+        powerValues[i] = GetPower(Powers(i));
+        if ((oldPowerMask & bit) != 0 && (newPowerMask & bit) == 0)
+            parkingPowerMask |= bit;
+        else if ((newPowerMask & bit) != 0 && (m_mwClassSet.parkedPowerMask & bit) != 0)
+        {
+            if ((oldPowerMask & bit) == 0)
+                restoringPowerMask |= bit;
+            else
+                droppingPowerMask |= bit;
+        }
+    }
+
     SwitchCombo oldCombo;
     oldCombo.primaryWorld = oldPrimary.cls.world;
     oldCombo.primaryKey = oldPrimary.key;
@@ -1084,6 +1118,40 @@ void Player::_PerformClassSwitch()
                 AppendClassStatement(trans, CHAR_DEL_MW_CLASS_SKILLS_OF_CLASS, lowGuid, cls);
             }
 
+            // Power step P7: a stock power leaving the classes' mask parks its value; one coming back has its parked value written into its
+            // characters.powerN column (the reload below reads it, clamped to the new maximum) and its row deleted, as is a stale row
+            for (uint8 i = 0; i < MW_STOCK_POWER_COUNT; ++i)
+            {
+                uint32 const bit = 1u << i;
+                if ((parkingPowerMask & bit) != 0)
+                {
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_REP_MW_CHARACTER_POWER);
+                    stmt->SetData(0, lowGuid);
+                    stmt->SetData(1, i);
+                    stmt->SetData(2, powerValues[i]);
+                    trans->Append(stmt);
+                }
+                if ((restoringPowerMask & bit) != 0)
+                {
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CHARACTER_POWER_RESTORE);
+                    uint8 index = 0;
+                    for (uint8 column = 0; column < MW_STOCK_POWER_COUNT; ++column)
+                    {
+                        stmt->SetData(index++, i);
+                        stmt->SetData(index++, m_mwClassSet.parkedPowers[i]);
+                    }
+                    stmt->SetData(index++, lowGuid);
+                    trans->Append(stmt);
+                }
+                if (((restoringPowerMask | droppingPowerMask) & bit) != 0)
+                {
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_POWER);
+                    stmt->SetData(0, lowGuid);
+                    stmt->SetData(1, i);
+                    trans->Append(stmt);
+                }
+            }
+
             if (comboChanges)
             {
                 // The combination's action bars
@@ -1155,6 +1223,24 @@ void Player::_PerformClassSwitch()
     }
     uint32 switchCommittedMS = getMSTime();
 
+    // Power step P7: memory takes the parked values transaction 2 wrote and deleted
+    uint32 restoredPowerValues[MW_STOCK_POWER_COUNT] = { };
+    for (uint8 i = 0; i < MW_STOCK_POWER_COUNT; ++i)
+    {
+        uint32 const bit = 1u << i;
+        if ((parkingPowerMask & bit) != 0)
+        {
+            m_mwClassSet.parkedPowerMask |= bit;
+            m_mwClassSet.parkedPowers[i] = powerValues[i];
+        }
+        else if (((restoringPowerMask | droppingPowerMask) & bit) != 0)
+        {
+            restoredPowerValues[i] = m_mwClassSet.parkedPowers[i];
+            m_mwClassSet.parkedPowerMask &= ~bit;
+            m_mwClassSet.parkedPowers[i] = 0;
+        }
+    }
+
     // 7. The database holds the new set from here on, and so does everything that asks which classes the character has (a world module's
     // load hooks run during the reload below).  Memory takes what transaction 2 wrote, so nothing is written again
     for (MWClassRecordRow& row : m_mwClassSet.records)
@@ -1212,6 +1298,9 @@ void Player::_PerformClassSwitch()
     m_mwClassSet.flags = newCharacterFlags;
     _RecomputeClassSet();
     m_mwClassSet.dirty = false;
+    if (GetClassSetPowerMask() != newPowerMask)
+        LOG_ERROR("entities.player", "Player::_PerformClassSwitch: player {} ({}) has power mask 0x{:X} after the switch to {}, where 0x{:X} was worked out before it; stock powers were parked and given back by the latter",
+            GetName(), lowGuid, GetClassSetPowerMask(), toName, newPowerMask);
 
     // Read back what a login would read
     std::shared_ptr<CharacterDatabaseQueryHolder> holder = CreateProfileSwapQueryHolder(GetGUID());
@@ -1241,6 +1330,23 @@ void Player::_PerformClassSwitch()
             GetName(), lowGuid, fromName, toName);
         GetSession()->KickPlayer("MergedWorlds class switch could not be loaded");
         return;
+    }
+
+    // Power step P7: what was parked and given back (the reload put a given-back value on, not above the new maximum)
+    if ((parkingPowerMask | restoringPowerMask | droppingPowerMask) != 0)
+    {
+        std::string powerText;
+        for (uint8 i = 0; i < MW_STOCK_POWER_COUNT; ++i)
+        {
+            uint32 const bit = 1u << i;
+            if ((parkingPowerMask & bit) != 0)
+                powerText += Acore::StringFormat(" power {} parked at {};", uint32(i), powerValues[i]);
+            if ((restoringPowerMask & bit) != 0)
+                powerText += Acore::StringFormat(" power {} given back {} (now {} of {});", uint32(i), restoredPowerValues[i], GetPower(Powers(i)), GetMaxPower(Powers(i)));
+            if ((droppingPowerMask & bit) != 0)
+                powerText += Acore::StringFormat(" power {} stayed in the classes' mask, so its parked value {} is dropped;", uint32(i), restoredPowerValues[i]);
+        }
+        LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}) class power mask 0x{:X} to 0x{:X}:{}", GetName(), lowGuid, oldPowerMask, newPowerMask, powerText);
     }
 
     // 8. The entering classes start, the world modules do their share of a login, and the client is told

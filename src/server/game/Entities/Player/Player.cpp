@@ -4379,6 +4379,11 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
                 stmt->SetData(0, lowGuid);
                 trans->Append(stmt);
 
+                // MergedWorlds powers, step P7: the parked stock power values
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_POWERS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
                 // MergedWorlds class system: the parked rows of classes and class combinations (the parked worn items go with
                 // CHAR_DEL_ITEM_INSTANCE_BY_OWNER)
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASS_SPELLS);

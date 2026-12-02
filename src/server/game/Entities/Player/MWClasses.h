@@ -47,6 +47,7 @@ class Player;
 #define MW_CLASS_WORLD_NONE         0xFF    // A slot that holds no class (and mw_character.secondary_world of none)
 #define MW_CLASS_SET_PACKET_VERSION 1       // SMSG_MW_CLASS_SET's first byte
 #define MW_CLASS_NAME_MAX_BYTES     127     // The client drops a class set packet with a longer name
+#define MW_STOCK_POWER_COUNT        7       // MAX_STOCK_POWERS (SharedDefines.h; checked in PlayerClassSet.cpp): the power1..7 columns' powers
 
 enum MWClassSlot : uint8
 {
@@ -317,6 +318,11 @@ struct MWClassSet
     // The Primary's record's talent_hold_level (stage 3b-1, TODO T29): the highest level whose talent points the Primary still holds after it
     // lost levels (0: none).  A world module reads and writes it (mod-everquest's death-held talent level); the core saves it with the record
     uint8 talentHoldLevel = 0;
+    // Power step P7 (mw_character_power, TODO T49): the stock powers (index 0 to 6, never the runes) whose value a class switch parked when it
+    // took them out of the classes' power mask, bit = power index, and each one's value.  Loaded with the set at login; written by the class
+    // switch engine only, after its transaction committed (the player's map thread)
+    uint32 parkedPowerMask = 0;
+    uint32 parkedPowers[MW_STOCK_POWER_COUNT] = { };
 };
 
 // MergedWorlds: what a world handler adds to GM .mwclass coverage (an offline analysis of the characters database, run on the world thread):

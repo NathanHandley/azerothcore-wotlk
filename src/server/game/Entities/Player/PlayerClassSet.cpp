@@ -46,6 +46,8 @@
 // Afterwards the setters run on the player's map thread (a class switch in a player update) or on the world thread while the maps are not
 // updating (GM commands: chat commands are thread-unsafe packets, run in World::UpdateSessions; console commands run in World::Update).
 
+static_assert(MW_STOCK_POWER_COUNT == MAX_STOCK_POWERS, "MWClassSet::parkedPowers holds the stock powers, the power1..7 columns' (power step P7)");
+
 namespace
 {
     uint32 GetClassRecordCreationTime()
@@ -110,7 +112,7 @@ bool Player::HasActiveClass(uint8 world, uint16 classId) const
 // gets one made here in memory from its legacy classes (DESIGN.md 4.6): Primary = the WoW class, no role or alignment, flagged as made from
 // legacy.  The Secondary is the legacy module's: mod-everquest puts its current secondary class on in OnPlayerLoadFromDB, right after this.
 // The new rows are written at the end of LoadFromDB (_PersistClassSetNow), in their own transaction
-void Player::_LoadClassSet(PreparedQueryResult characterResult, PreparedQueryResult classesResult)
+void Player::_LoadClassSet(PreparedQueryResult characterResult, PreparedQueryResult classesResult, PreparedQueryResult powersResult)
 {
     MWClassSet& classSet = m_mwClassSet;
     classSet = MWClassSet();
@@ -193,6 +195,25 @@ void Player::_LoadClassSet(PreparedQueryResult characterResult, PreparedQueryRes
         classSet.dirty = true;
     }
 
+    // Power step P7: the stock power values a class switch parked (mw_character_power).  The runes and an index from 7 are never parked; a row
+    // of one is left alone in the database and not used
+    if (powersResult)
+    {
+        do
+        {
+            Field* fields = powersResult->Fetch();
+            uint8 power = fields[0].Get<uint8>();
+            if (power >= MW_STOCK_POWER_COUNT || power == POWER_RUNE)
+            {
+                LOG_ERROR("entities.player.loading", "Player::_LoadClassSet: player {} has a parked value of power {} in mw_character_power, which is not a power that is parked. It is ignored",
+                    lowGuid, power);
+                continue;
+            }
+            classSet.parkedPowerMask |= 1u << power;
+            classSet.parkedPowers[power] = fields[1].Get<uint32>();
+        } while (powersResult->NextRow());
+    }
+
     // The Primary's talent hold level is its record's (a character made from its legacy classes has none until a module brings one over)
     for (MWClassRecordRow const& row : classSet.records)
         if (row.world == primary.cls.world && row.key == primary.key)
@@ -271,6 +292,15 @@ uint32 Player::GetClassSetPowerMask() const
     // Before the class set is loaded (a character being created, a login before _LoadClassSet): the class byte's WoW class
     MWClassId wowClass(MW_WORLD_AZEROTH, getClass());
     return GetClassPowerMask(wowClass, sMWClassMgr->GetClassInfo(wowClass));
+}
+
+uint32 Player::GetClassesPowerMask(std::vector<MWClassId> const& classes)
+{
+    uint32 mask = 0;
+    for (MWClassId const& cls : classes)
+        if (cls.IsSet())
+            mask |= GetClassPowerMask(cls, sMWClassMgr->GetClassInfo(cls));
+    return mask;
 }
 
 uint32 Player::GetActivePowerMask() const
@@ -371,8 +401,10 @@ uint32 Player::GetClassBaseMana(uint8 level) const
 
 // After the class set changed (the login load once the set is known, a setter, the class switch engine before its reload): the base mana follows
 // the classes, every stock maximum the active mask, and the displayed power the classes (in a game identity form its module decides it).  A power
-// that is no longer active clamps to 0 with its maximum; one that becomes active again starts from 0 and fills by its own rules (a class switch's
-// reload puts back the values the switch saved, clamped the same way; power step P7 is to keep each class's values)
+// that is no longer active clamps to 0 with its maximum; one that becomes active again starts from 0 and fills by its own rules.  A class switch's
+// reload puts back the values the switch saved, clamped the same way, and since power step P7 the switch parks a stock power it takes out of the
+// classes' mask (mw_character_power) and gives the parked value back when a later switch brings the power in again (PlayerClassSwitch.cpp).  The
+// setters (GM commands) park nothing
 void Player::_UpdateActivePowers()
 {
     SetCreateMana(GetClassBaseMana(_GetClassSetLevel()));

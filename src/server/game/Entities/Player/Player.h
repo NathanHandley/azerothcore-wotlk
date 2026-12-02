@@ -996,6 +996,7 @@ enum PlayerLoginQueryIndex
     // MergedWorlds class system
     PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER                 = 42,
     PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_CLASSES         = 43,
+    PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_POWERS          = 44,      // Power step P7: parked stock power values (mw_character_power)
     MAX_PLAYER_LOGIN_QUERY
 };
 
@@ -1316,6 +1317,10 @@ public:
     [[nodiscard]] uint32 GetActivePowerMask() const;
     // The classes' mask, the form's left out (it decides the base mana: a form replaces the maximum itself, through its module's hook)
     [[nodiscard]] uint32 GetClassSetPowerMask() const;
+    // The classes' mask a set of classes has (the union of their mw_class.power_mask, as _RecomputeClassSet builds it; the Bonus is one of the
+    // classes given).  The class switch engine compares it before and after a switch: a stock power that leaves the mask parks its value, one
+    // that comes back takes its parked value again (power step P7)
+    [[nodiscard]] static uint32 GetClassesPowerMask(std::vector<MWClassId> const& classes);
     [[nodiscard]] uint32 GetFormPowerMask() const { return m_mwFormPowerMask; }
     // mask 0: no form.  A module sets its form's mask going in, before it sets the form's displayed power and values, and clears it going out
     // before it puts back the character's displayed power and the values it saved (the maxima have to be back first, or they clamp to 0).
@@ -3126,7 +3131,7 @@ protected:
     int8 _GetWorldEquipmentSetBlock(uint8 world, uint32 key) const;
     bool _IsWorldEquipmentSetUsable(uint8 world, uint8 slot) const;
     // MergedWorlds class system (PlayerClassSet.cpp)
-    void _LoadClassSet(PreparedQueryResult characterResult, PreparedQueryResult classesResult);
+    void _LoadClassSet(PreparedQueryResult characterResult, PreparedQueryResult classesResult, PreparedQueryResult powersResult);
     void _SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues const& saveValues);
     void _PersistClassSetNow();
     void _RecomputeClassSet();

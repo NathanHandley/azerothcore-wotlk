@@ -808,6 +808,15 @@ void CharacterDatabaseConnection::DoPrepareStatements()
         "base_amount0, base_amount1, base_amount2, base_amount3, base_amount4, base_amount5, base_amount6, base_amount7, base_amount8, base_amount9, base_amount10, base_amount11, "
         "maxDuration, remainTime, remainCharges) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_COMBO_INVENTORY_ITEM, "INSERT INTO mw_character_combo_inventory (guid, p_world, p_key, s_world, s_key, slot, item) VALUES (?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    // MergedWorlds powers, step P7 (mw_character_power): a stock power's value parked while no active class uses the power.  Read at login with the
+    // class set, written only in the class switch engine's transaction 2.  The restore writes one parked value back into its characters.powerN
+    // column (bound: the power index and its value for each of the seven columns, then guid), so the switch's reload puts it back as a login would
+    PrepareStatement(CHAR_SEL_MW_CHARACTER_POWERS, "SELECT power, value FROM mw_character_power WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_REP_MW_CHARACTER_POWER, "REPLACE INTO mw_character_power (guid, power, value) VALUES (?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CHARACTER_POWER, "DELETE FROM mw_character_power WHERE guid = ? AND power = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CHARACTER_POWERS, "DELETE FROM mw_character_power WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_UPD_MW_CHARACTER_POWER_RESTORE, "UPDATE characters SET power1 = IF(? = 0, ?, power1), power2 = IF(? = 1, ?, power2), power3 = IF(? = 2, ?, power3), "
+        "power4 = IF(? = 3, ?, power4), power5 = IF(? = 4, ?, power5), power6 = IF(? = 5, ?, power6), power7 = IF(? = 6, ?, power7) WHERE guid = ?", CONNECTION_ASYNC);
 }
 
 CharacterDatabaseConnection::CharacterDatabaseConnection(MySQLConnectionInfo& connInfo) : MySQLConnection(connInfo)
