@@ -145,7 +145,8 @@ public:
         {
             { "item",           HandleMWWorldItemCommand,              rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "spell",          HandleMWWorldSpellCommand,             rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
-            { "count",          HandleMWWorldCountCommand,             rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes}
+            { "count",          HandleMWWorldCountCommand,             rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            { "sweep",          HandleMWWorldSweepCommand,             rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes}
         };
         static ChatCommandTable commandTable =
         {
@@ -2051,6 +2052,90 @@ public:
         for (uint8 world = 0; world < MAX_MW_WORLDS; ++world)
             if (itemCounts[world] || spellCounts[world])
                 handler->PSendSysMessage("mwworld world {} {}: {} item templates, {} spells", uint32(world), MWWorlds::GetWorldName(world), itemCounts[world], spellCounts[world]);
+        return true;
+    }
+
+    // One sweep comparison: a module's old band test against the core's world (or against the module's live helper), ID by ID from 0 to lastID
+    static void SendMWWorldSweepComparison(ChatHandler* handler, MWWorlds::SweepCheck const& check, bool isAgainstLive, uint32 lastID)
+    {
+        static constexpr size_t SWEEP_LISTED_MISMATCHES = 20;
+        bool isItem = check.Kind == MW_WORLD_ID_KIND_ITEM_TEMPLATE;
+        uint32 mismatchCount = 0;
+        uint32 loadedCount = 0;
+        uint32 loadedMismatchCount = 0;
+        uint32 firstMismatchID = 0;
+        uint32 lastMismatchID = 0;
+        std::string listed;
+        for (uint32 id = 0; id <= lastID; ++id)
+        {
+            bool oldAnswer = check.OldTest(id);
+            bool newAnswer = isAgainstLive ? check.LiveTest(id) : (isItem ? MWWorlds::GetItemWorld(id) : MWWorlds::GetSpellWorld(id)) == check.World;
+            bool isLoaded = isItem ? sObjectMgr->GetItemTemplate(id) != nullptr : sSpellMgr->GetSpellInfo(id) != nullptr;
+            if (isLoaded)
+                ++loadedCount;
+            if (oldAnswer == newAnswer)
+                continue;
+            if (mismatchCount == 0)
+                firstMismatchID = id;
+            lastMismatchID = id;
+            ++mismatchCount;
+            if (isLoaded)
+                ++loadedMismatchCount;
+            if (mismatchCount <= SWEEP_LISTED_MISMATCHES)
+                listed += Acore::StringFormat("{}{} (old {}, new {}{})", listed.empty() ? "" : ", ", id, oldAnswer ? 1 : 0, newAnswer ? 1 : 0, isLoaded ? ", loaded" : "");
+        }
+        std::string against = isAgainstLive ? std::string("live helper") : Acore::StringFormat("core world {} {}", uint32(check.World), MWWorlds::GetWorldName(check.World));
+        if (mismatchCount == 0)
+        {
+            handler->PSendSysMessage("mwworld sweep {} {} | old vs {}: {} IDs 0-{} compared ({} loaded), 0 mismatches", isItem ? "item" : "spell", check.Name, against,
+                lastID + 1, lastID, loadedCount);
+            return;
+        }
+        handler->PSendSysMessage("mwworld sweep {} {} | old vs {}: {} IDs 0-{} compared ({} loaded), {} mismatches ({} loaded) between {} and {}; first {}: {}",
+            isItem ? "item" : "spell", check.Name, against, lastID + 1, lastID, loadedCount, mismatchCount, loadedMismatchCount, firstMismatchID, lastMismatchID,
+            std::min<uint32>(mismatchCount, SWEEP_LISTED_MISMATCHES), listed);
+    }
+
+    // The equivalence sweep (MW-DEV stage 1c): every module's pre-rewrite band test (MWWorlds::RegisterSweepCheck) against the core's world, and against
+    // the module's helper as built now, for every ID to past the last band (so a band's edges are compared, not only the IDs in use); and the World
+    // stamped on each loaded item template and spell against the core's answer by ID
+    static bool HandleMWWorldSweepCommand(ChatHandler* handler)
+    {
+        static constexpr uint32 SWEEP_LAST_ITEM_ID = 1100000;   // Past every item band (E:\MW\SHARED.md section 5: M59's ends at 1039999)
+        static constexpr uint32 SWEEP_LAST_SPELL_ID = 450000;   // Past every spell band (M59's ends at 429999)
+
+        uint32 itemCount = 0;
+        uint32 itemStampMismatchCount = 0;
+        for (auto const& [entry, itemTemplate] : *sObjectMgr->GetItemTemplateStore())
+        {
+            ++itemCount;
+            if (itemTemplate.World != MWWorlds::GetItemWorld(entry))
+                ++itemStampMismatchCount;
+        }
+        uint32 spellCount = 0;
+        uint32 spellStampMismatchCount = 0;
+        for (uint32 spellId = 0; spellId < sSpellMgr->GetSpellInfoStoreSize(); ++spellId)
+        {
+            SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
+            if (!spellInfo)
+                continue;
+            ++spellCount;
+            if (spellInfo->World != MWWorlds::GetSpellWorld(spellId))
+                ++spellStampMismatchCount;
+        }
+        handler->PSendSysMessage("mwworld sweep stamp: {} item templates, {} with a World unlike GetItemWorld; {} spells, {} with a World unlike GetSpellWorld", itemCount,
+            itemStampMismatchCount, spellCount, spellStampMismatchCount);
+
+        std::vector<MWWorlds::SweepCheck> const& checks = MWWorlds::GetSweepChecks();
+        if (checks.empty())
+            handler->PSendSysMessage("mwworld sweep: no module registered a check");
+        for (MWWorlds::SweepCheck const& check : checks)
+        {
+            uint32 lastID = check.Kind == MW_WORLD_ID_KIND_ITEM_TEMPLATE ? SWEEP_LAST_ITEM_ID : SWEEP_LAST_SPELL_ID;
+            SendMWWorldSweepComparison(handler, check, false, lastID);
+            if (check.LiveTest)
+                SendMWWorldSweepComparison(handler, check, true, lastID);
+        }
         return true;
     }
 

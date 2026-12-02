@@ -20,6 +20,7 @@
 #define _MW_WORLDS_H
 
 #include "Define.h"
+#include <vector>
 
 // MergedWorlds worlds (E:\MW\SHARED.md section 11): which game world an item template or a spell belongs to.  The numbering is the map-world one
 // (Maps\MapWorlds.h, SHARED.md section 8), so Norrath (EverQuest) is 5 here; the bank and carried sets count Norrath as 0, which GetBankWorld gives.
@@ -62,6 +63,21 @@ namespace MWWorlds
 
     // The world bank's and the carried sets' numbering of a world: Norrath shares Azeroth's (0), every other world keeps its number
     uint8 GetBankWorld(uint8 world);
+
+    // The equivalence sweep (GM .mwworld sweep, MW-DEV stage 1c): each world module registers the ID band test it used before the core knew
+    // worlds, and the command compares it, ID by ID, with GetItemWorld / GetSpellWorld.  Registered from a module's script loader (startup, one
+    // thread) and only read after, so no lock
+    typedef bool (*SweepTest)(uint32 id);
+    struct SweepCheck
+    {
+        char const* Name = nullptr;
+        uint8 Kind = MW_WORLD_ID_KIND_ITEM_TEMPLATE;    // MWWorldIDKind
+        uint8 World = MW_WORLD_AZEROTH;                 // The world the old test meant
+        SweepTest OldTest = nullptr;                    // The pre-rewrite band
+        SweepTest LiveTest = nullptr;                   // The module's helper as it is built now (optional)
+    };
+    void RegisterSweepCheck(SweepCheck const& check);
+    std::vector<SweepCheck> const& GetSweepChecks();
 }
 
 #endif

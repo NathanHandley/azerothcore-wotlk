@@ -38,6 +38,9 @@ namespace
     // session or script thread runs, and never changed after: every thread reads them with no lock
     std::array<std::vector<WorldSegment>, MAX_MW_WORLD_ID_KINDS> SegmentsByKind;
 
+    // The modules' sweep checks (RegisterSweepCheck): filled while the scripts load, read only after
+    std::vector<MWWorlds::SweepCheck> SweepChecks;
+
     struct WorldRangeRow
     {
         uint32 RowID = 0;
@@ -164,4 +167,14 @@ char const* MWWorlds::GetWorldName(uint8 world)
 uint8 MWWorlds::GetBankWorld(uint8 world)
 {
     return world == MW_WORLD_NORRATH ? uint8(MW_WORLD_AZEROTH) : world;
+}
+
+void MWWorlds::RegisterSweepCheck(SweepCheck const& check)
+{
+    SweepChecks.push_back(check);
+}
+
+std::vector<MWWorlds::SweepCheck> const& MWWorlds::GetSweepChecks()
+{
+    return SweepChecks;
 }
