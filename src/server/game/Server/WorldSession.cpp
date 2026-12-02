@@ -973,8 +973,9 @@ void WorldSession::SendAuthWaitQueue(uint32 position)
 {
     if (position == 0)
     {
-        WorldPacket packet(SMSG_AUTH_RESPONSE, 1);
+        WorldPacket packet(SMSG_AUTH_RESPONSE, 1 + 1);
         packet << uint8(AUTH_OK);
+        packet << uint8(MW_SERVER_LAYOUT_ID);               // MergedWorlds power extension: this server's field layout (SendAuthResponse)
         SendPacket(&packet);
     }
     else

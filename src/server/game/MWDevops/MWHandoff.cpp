@@ -275,6 +275,16 @@ void MWHandoffMgr::UpdateIncoming(Incoming& in, uint32 nowMS, bool& done)
         uint32 clientDataVersion = (*result)[1].Get<uint32>();
 
         // The client's data version and content flags travel only in CMSG_AUTH_SESSION, which this process never sees for this session.
+        // MergedWorlds power extension: the unit field layout first, for every account, GMs too (WorldSocket::HandleAuthSession, UpdateFields.h)
+        if (!MWClientHasPowerExtLayout(clientDataVersion))
+        {
+            LOG_ERROR("server.worldserver", "MWHandoff: account {} has a client without this process's unit field layout (content flags 0x{:02X}, no 0x{:02X}, the power extension); refusing the handoff",
+                in.AccountId, uint8(clientDataVersion >> MW_CLIENT_FLAGS_SHIFT), MW_CLIENT_FLAG_POWER_EXT_LAYOUT);
+            in.Socket->CloseSocket();
+            done = true;
+            return;
+        }
+
         // The hook is where the modules check them and record the content the client has
         uint32 expected = 0;
         if (!sScriptMgr->CanAccountLoginWithClientDataVersion(in.AccountId, AccountTypes(in.Security), clientDataVersion, expected))

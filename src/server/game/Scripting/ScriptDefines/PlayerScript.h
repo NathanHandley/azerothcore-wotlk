@@ -47,7 +47,7 @@ struct PlayerSaveValues
     uint32 XP = 0;
     uint32 Money = 0;
     uint32 Health = 0;
-    uint32 Powers[MAX_POWERS] = { };
+    uint32 Powers[MAX_STOCK_POWERS] = { };     // The power1..7 columns: the stock seven only (MergedWorlds power extension)
     bool IsInventorySaved = true; // False for the money alone (Player::SaveGoldToDB outside SaveInventoryAndGoldToDB)
 };
 

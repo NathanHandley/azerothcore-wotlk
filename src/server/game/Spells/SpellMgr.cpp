@@ -3034,6 +3034,12 @@ void SpellMgr::LoadSpellInfoStore()
         if (!mSpellInfoMap[spellIndex])
             continue;
 
+        // MergedWorlds power extension: a spell row names its power by index, 0..31 (MAX_POWERS), or is paid in health.  Any other is no
+        // power: such a spell's casts fail (Spell::CheckPower) and it never reads a power field
+        if (mSpellInfoMap[spellIndex]->PowerType >= MAX_POWERS && mSpellInfoMap[spellIndex]->PowerType != POWER_HEALTH)
+            LOG_ERROR("spells", "Spell {} has power type {}, which is neither a power index (0..{}) nor health: it can't be cast", spellIndex,
+                mSpellInfoMap[spellIndex]->PowerType, uint32(MAX_POWERS) - 1);
+
         for (SpellEffectInfo const& spellEffectInfo : mSpellInfoMap[spellIndex]->GetEffects())
         {
             //ASSERT(effect.EffectIndex < MAX_SPELL_EFFECTS, "MAX_SPELL_EFFECTS must be at least {}", effect.EffectIndex + 1);

@@ -901,7 +901,7 @@ void Aura::Update(uint32 diff, Unit* caster)
                             return;
                         }
                     }
-                    else
+                    else if (Unit::IsValidPowerIndex(powertype))   // MergedWorlds power extension: a power index (0..31) has a field
                     {
                         if (int32(caster->GetPower(powertype)) >= ManaPerSecond)
                             caster->ModifyPower(powertype, -ManaPerSecond);

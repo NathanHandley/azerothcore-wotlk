@@ -1938,7 +1938,7 @@ void Player::Regenerate(Powers power)
             //Set the value to 0 first then set it to max to force resend of packet as for range clients keeps removing rage
             if (power == POWER_RAGE || power == POWER_RUNIC_POWER)
             {
-                UpdateUInt32Value(static_cast<uint16>(UNIT_FIELD_POWER1) + power, 0);
+                UpdateUInt32Value(GetPowerUpdateField(power), 0);
             }
 
             SetPower(power, maxValue);
@@ -2005,7 +2005,8 @@ void Player::Regenerate(Powers power)
         case POWER_HEALTH:
             return;
         default:
-            break;
+            // MergedWorlds power extension: indexes 7..31 have no core regeneration (their game's handler does it, research 08 section 2.7)
+            return;
     }
 
     // Mana regen calculated in Player::UpdateManaRegen(), energy regen calculated in Player::UpdateEnergyRegen()
@@ -2063,7 +2064,7 @@ void Player::Regenerate(Powers power)
     if (m_regenTimerCount >= 2000 || curValue == 0 || curValue == maxValue)
         SetPower(power, curValue, true, true);
     else
-        UpdateUInt32Value(UNIT_FIELD_POWER1 + AsUnderlyingType(power), curValue);
+        UpdateUInt32Value(GetPowerUpdateField(power), curValue);
 }
 
 void Player::RegenerateHealth()
@@ -2768,8 +2769,8 @@ void Player::InitStatsForLevel(bool reapplyMods)
     // Init data for form but skip reapply item mods for form
     InitDataForForm(reapplyMods);
 
-    // save new stats
-    for (uint8 i = POWER_MANA; i < MAX_POWERS; ++i)
+    // save new stats.  MergedWorlds power extension: the stock seven only; a later index keeps its maximum (0 at every level would zero its value)
+    for (uint8 i = POWER_MANA; i < MAX_STOCK_POWERS; ++i)
         SetMaxPower(Powers(i),  uint32(GetCreatePowers(Powers(i))));
 
     SetMaxHealth(classInfo.basehealth);                     // stamina bonus will applied later
@@ -15276,7 +15277,7 @@ void Player::_SaveCharacter(bool create, CharacterDatabaseTransaction trans)
     saveValues.XP = GetUInt32Value(PLAYER_XP);
     saveValues.Money = GetMoney();
     saveValues.Health = GetHealth();
-    for (uint32 i = 0; i < MAX_POWERS; ++i)
+    for (uint32 i = 0; i < MAX_STOCK_POWERS; ++i)      // MergedWorlds power extension: the power1..7 columns
         saveValues.Powers[i] = GetPower(Powers(i));
     sScriptMgr->OnPlayerSaveCharacterValues(this, trans, saveValues);
 
@@ -15363,7 +15364,7 @@ void Player::_SaveCharacter(bool create, CharacterDatabaseTransaction trans)
         stmt->SetData(index++, GetDrunkValue());
         stmt->SetData(index++, saveValues.Health);
 
-        for (uint32 i = 0; i < MAX_POWERS; ++i)
+        for (uint32 i = 0; i < MAX_STOCK_POWERS; ++i)  // MergedWorlds power extension: the power1..7 columns
             stmt->SetData(index++, saveValues.Powers[i]);
 
         stmt->SetData(index++, GetSession()->GetLatency());
@@ -15503,7 +15504,7 @@ void Player::_SaveCharacter(bool create, CharacterDatabaseTransaction trans)
         stmt->SetData(index++, GetDrunkValue());
         stmt->SetData(index++, saveValues.Health);
 
-        for (uint32 i = 0; i < MAX_POWERS; ++i)
+        for (uint32 i = 0; i < MAX_STOCK_POWERS; ++i)  // MergedWorlds power extension: the power1..7 columns
             stmt->SetData(index++, saveValues.Powers[i]);
 
         stmt->SetData(index++, GetSession()->GetLatency());

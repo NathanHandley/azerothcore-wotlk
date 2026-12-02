@@ -132,7 +132,7 @@ struct MWClassInfo
     uint8 GenderMask = 3;           // 1 male, 2 female
     uint32 RoleMask = 0xFFFFFFFF;
     uint8 AlignmentMask = 0xFF;
-    uint8 PowerMask = 0;            // Bit = Powers index
+    uint32 PowerMask = 0;           // Bit = Powers index, 0..31 (MAX_POWERS; MergedWorlds power extension)
     uint8 MaxLevel = 0;             // 0: the world's
     uint8 StandinWowClass = 0;      // The class byte when this class is a Primary and not a WoW class
     uint8 StatWowClass = 0;         // Whose level stats it uses

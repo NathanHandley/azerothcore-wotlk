@@ -420,8 +420,9 @@ SpellInfo const* ScriptedAI::SelectSpell(Unit* target, uint32 school, uint32 mec
         if (powerCostMax && tempSpell->ManaCost > powerCostMax)
             continue;
 
-        //Continue if we don't have the mana to actually cast this spell
-        if (tempSpell->ManaCost > me->GetPower(Powers(tempSpell->PowerType)))
+        //Continue if we don't have the mana to actually cast this spell.  MergedWorlds power extension: only a power index has a field (a
+        //health cost used to read the field before UNIT_FIELD_POWER1)
+        if (Unit::IsValidPowerIndex(Powers(tempSpell->PowerType)) && tempSpell->ManaCost > me->GetPower(Powers(tempSpell->PowerType)))
             continue;
 
         //Check if the spell meets our range requirements

@@ -11697,6 +11697,13 @@ void Unit::UpdateUnitMod(UnitMods unitMod)
         if (!CanModifyStats())
         return;
 
+    // MergedWorlds power extension: one modifier group per power index, MAX_POWERS of them
+    if (unitMod >= UNIT_MOD_POWER_START && unitMod < UNIT_MOD_POWER_END)
+    {
+        UpdateMaxPower(GetPowerTypeByAuraGroup(unitMod));
+        return;
+    }
+
     switch (unitMod)
     {
         case UNIT_MOD_STAT_STRENGTH:
@@ -11714,15 +11721,7 @@ void Unit::UpdateUnitMod(UnitMods unitMod)
             UpdateMaxHealth();
             break;
 
-        case UNIT_MOD_MANA:
-        case UNIT_MOD_RAGE:
-        case UNIT_MOD_FOCUS:
-        case UNIT_MOD_ENERGY:
-        case UNIT_MOD_HAPPINESS:
-        case UNIT_MOD_RUNE:
-        case UNIT_MOD_RUNIC_POWER:
-            UpdateMaxPower(GetPowerTypeByAuraGroup(unitMod));
-            break;
+        // (the powers, UNIT_MOD_POWER_START..UNIT_MOD_POWER_END, are above: MergedWorlds power extension)
 
         case UNIT_MOD_RESISTANCE_HOLY:
         case UNIT_MOD_RESISTANCE_FIRE:
@@ -11953,24 +11952,10 @@ Stats Unit::GetStatByAuraGroup(UnitMods unitMod) const
 
 Powers Unit::GetPowerTypeByAuraGroup(UnitMods unitMod) const
 {
-    switch (unitMod)
-    {
-        case UNIT_MOD_RAGE:
-            return POWER_RAGE;
-        case UNIT_MOD_FOCUS:
-            return POWER_FOCUS;
-        case UNIT_MOD_ENERGY:
-            return POWER_ENERGY;
-        case UNIT_MOD_HAPPINESS:
-            return POWER_HAPPINESS;
-        case UNIT_MOD_RUNE:
-            return POWER_RUNE;
-        case UNIT_MOD_RUNIC_POWER:
-            return POWER_RUNIC_POWER;
-        default:
-        case UNIT_MOD_MANA:
-            return POWER_MANA;
-    }
+    // MergedWorlds power extension: UNIT_MOD_POWER_START + power for every power index (Unit.h); anything else is mana, as before
+    if (unitMod >= UNIT_MOD_POWER_START && unitMod < UNIT_MOD_POWER_END)
+        return Powers(uint32(unitMod) - uint32(UNIT_MOD_POWER_START));
+    return POWER_MANA;
 }
 
 float Unit::GetTotalAttackPowerValue(WeaponAttackType attType, Unit* victim) const
@@ -12112,8 +12097,20 @@ void Unit::SetMaxHealth(uint32 val)
         SetHealth(val);
 }
 
+uint32 Unit::RefuseInvalidPowerIndex(Powers power, char const* what) const
+{
+    LOG_ERROR("entities.unit", "Unit::{}: {} has no power index {} (0..{} only); refused", what, GetGUID().ToString(), uint32(power), uint32(MAX_POWERS) - 1);
+    return 0;
+}
+
 void Unit::SetPower(Powers power, uint32 val, bool withPowerUpdate /*= true*/, bool fromRegenerate /* = false */)
 {
+    if (!IsValidPowerIndex(power))      // MergedWorlds power extension
+    {
+        RefuseInvalidPowerIndex(power, "SetPower");
+        return;
+    }
+
     if (!fromRegenerate && GetPower(power) == val)
         return;
 
@@ -12123,11 +12120,11 @@ void Unit::SetPower(Powers power, uint32 val, bool withPowerUpdate /*= true*/, b
 
     if (fromRegenerate)
     {
-        UpdateUInt32Value(UNIT_FIELD_POWER1 + AsUnderlyingType(power), val);
+        UpdateUInt32Value(GetPowerUpdateField(power), val);
         AddToObjectUpdateIfNeeded();
     }
     else
-        SetStatInt32Value(UNIT_FIELD_POWER1 + AsUnderlyingType(power), val);
+        SetStatInt32Value(GetPowerUpdateField(power), val);
 
     if (withPowerUpdate)
     {
@@ -12165,8 +12162,14 @@ void Unit::SetPower(Powers power, uint32 val, bool withPowerUpdate /*= true*/, b
 
 void Unit::SetMaxPower(Powers power, uint32 val)
 {
+    if (!IsValidPowerIndex(power))      // MergedWorlds power extension
+    {
+        RefuseInvalidPowerIndex(power, "SetMaxPower");
+        return;
+    }
+
     uint32 cur_power = GetPower(power);
-    SetStatInt32Value(static_cast<uint16>(UNIT_FIELD_MAXPOWER1) + power, val);
+    SetStatInt32Value(GetMaxPowerUpdateField(power), val);
 
     // group update
     if (IsPlayer())

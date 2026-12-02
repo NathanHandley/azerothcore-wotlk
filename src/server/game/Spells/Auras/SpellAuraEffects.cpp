@@ -4489,6 +4489,10 @@ void AuraEffect::HandleAuraModIncreaseEnergy(AuraApplication const* aurApp, uint
     //if (int32(PowerType) != GetMiscValue())
     //    return;
 
+    // MergedWorlds power extension: UNIT_MOD_POWER_START + index is that power's own group for 0..31 only (past it, armor's and on)
+    if (!Unit::IsValidPowerIndex(PowerType))
+        return;
+
     UnitMods unitMod = UnitMods(static_cast<uint16>(UNIT_MOD_POWER_START) + PowerType);
 
     target->HandleStatFlatModifier(unitMod, TOTAL_VALUE, float(GetAmount()), apply);
@@ -4508,6 +4512,10 @@ void AuraEffect::HandleAuraModIncreaseEnergyPercent(AuraApplication const* aurAp
     // inside effect handlers is not a good idea
     //if (int32(PowerType) != GetMiscValue())
     //    return;
+
+    // MergedWorlds power extension: UNIT_MOD_POWER_START + index is that power's own group for 0..31 only (past it, armor's and on)
+    if (!Unit::IsValidPowerIndex(PowerType))
+        return;
 
     UnitMods unitMod = UnitMods(static_cast<uint16>(UNIT_MOD_POWER_START) + PowerType);
 

@@ -215,7 +215,9 @@ bool Player::UpdateAllStats()
     UpdateAttackPowerAndDamage(true);
     UpdateMaxHealth();
 
-    for (uint8 i = POWER_MANA; i < MAX_POWERS; ++i)
+    // MergedWorlds power extension: the stock seven.  A later index has a maximum only once its game's handler gives it one (research 08
+    // section 2.7; then this adds the active classes' indexes, activePowerMask), so OnPlayerAfterUpdateMaxPower isn't sent 25 more times
+    for (uint8 i = POWER_MANA; i < MAX_STOCK_POWERS; ++i)
         UpdateMaxPower(Powers(i));
 
     UpdateAllRatings();
@@ -325,6 +327,17 @@ void Player::UpdateMaxHealth()
 
 void Player::UpdateMaxPower(Powers power)
 {
+    if (!IsValidPowerIndex(power))
+        return;
+
+    // MergedWorlds power extension: no game owns an index from 7 yet, so its maximum is 0 (research 08 sections 2.6 and 2.7 add the
+    // active classes' mask and their game's handler here)
+    if (power >= POWER_EXT_START)
+    {
+        SetMaxPower(power, 0);
+        return;
+    }
+
     UnitMods unitMod = UnitMods(static_cast<uint16>(UNIT_MOD_POWER_START) + power);
 
     float bonusPower = (power == POWER_MANA && GetCreatePowers(power) > 0) ? GetManaBonusFromIntellect() : 0;
@@ -1043,7 +1056,7 @@ bool Creature::UpdateAllStats()
     UpdateAttackPowerAndDamage();
     UpdateAttackPowerAndDamage(true);
 
-    for (uint8 i = POWER_MANA; i < MAX_POWERS; ++i)
+    for (uint8 i = POWER_MANA; i < MAX_STOCK_POWERS; ++i)      // MergedWorlds power extension: creatures hold the stock seven only (research 08 2.5)
         UpdateMaxPower(Powers(i));
 
     UpdateAllResistances();
@@ -1076,6 +1089,9 @@ void Creature::UpdateMaxHealth()
 
 void Creature::UpdateMaxPower(Powers power)
 {
+    if (!IsValidPowerIndex(power))      // MergedWorlds power extension: UNIT_MOD_POWER_START + power is a power's own group below MAX_POWERS only
+        return;
+
     UnitMods unitMod = UnitMods(static_cast<uint16>(UNIT_MOD_POWER_START) + power);
 
     float value  = GetTotalAuraModValue(unitMod);
@@ -1221,7 +1237,7 @@ bool Guardian::UpdateAllStats()
     for (uint8 i = STAT_STRENGTH; i < MAX_STATS; ++i)
         UpdateStats(Stats(i));
 
-    for (uint8 i = POWER_MANA; i < MAX_POWERS; ++i)
+    for (uint8 i = POWER_MANA; i < MAX_STOCK_POWERS; ++i)      // MergedWorlds power extension: pets hold the stock seven only (research 08 2.5)
         UpdateMaxPower(Powers(i));
 
     UpdateAllResistances();
@@ -1285,6 +1301,9 @@ void Guardian::UpdateMaxHealth()
 
 void Guardian::UpdateMaxPower(Powers power)
 {
+    if (!IsValidPowerIndex(power))      // MergedWorlds power extension: UNIT_MOD_POWER_START + power is a power's own group below MAX_POWERS only
+        return;
+
     UnitMods unitMod = UnitMods(static_cast<uint16>(UNIT_MOD_POWER_START) + power);
 
     float addValue = (power == POWER_MANA) ? std::max<float>(GetStat(STAT_INTELLECT) - GetCreateStat(STAT_INTELLECT), 0.0f) : 0.0f;

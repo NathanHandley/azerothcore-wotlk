@@ -446,7 +446,7 @@ void Player::_SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues 
         stmt->SetData(index++, restBonus);
         stmt->SetData(index++, m_Played_time[PLAYED_TIME_LEVEL]);
         stmt->SetData(index++, saveValues.Health);
-        for (uint32 i = 0; i < MAX_POWERS; ++i)
+        for (uint32 i = 0; i < MAX_STOCK_POWERS; ++i)  // MergedWorlds power extension: the power1..7 columns
             stmt->SetData(index++, saveValues.Powers[i]);
         stmt->SetData(index++, m_specsCount);
         stmt->SetData(index++, m_activeSpec);

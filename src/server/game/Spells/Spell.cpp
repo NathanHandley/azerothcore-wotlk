@@ -4961,8 +4961,8 @@ void Spell::SendSpellStart()
 
     m_targets.Write(data);
 
-    if (castFlags & CAST_FLAG_POWER_LEFT_SELF)
-        data << uint32(unitCaster ? unitCaster->GetPower((Powers)m_spellInfo->PowerType) : 0);
+    if (castFlags & CAST_FLAG_POWER_LEFT_SELF)      // MergedWorlds power extension: only a power index (0..31) has a field to read
+        data << uint32(unitCaster && Unit::IsValidPowerIndex(Powers(m_spellInfo->PowerType)) ? unitCaster->GetPower((Powers)m_spellInfo->PowerType) : 0);
 
     if (castFlags & CAST_FLAG_PROJECTILE)
         WriteAmmoToPacket(&data);
@@ -5063,8 +5063,8 @@ void Spell::SendSpellGo()
 
     m_targets.Write(data);
 
-    if (castFlags & CAST_FLAG_POWER_LEFT_SELF)
-        data << uint32(unitCaster ? unitCaster->GetPower((Powers)m_spellInfo->PowerType) : 0);
+    if (castFlags & CAST_FLAG_POWER_LEFT_SELF)      // MergedWorlds power extension: only a power index (0..31) has a field to read
+        data << uint32(unitCaster && Unit::IsValidPowerIndex(Powers(m_spellInfo->PowerType)) ? unitCaster->GetPower((Powers)m_spellInfo->PowerType) : 0);
 
     if (castFlags & CAST_FLAG_RUNE_LIST)                   // rune cooldowns list
     {

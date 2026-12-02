@@ -6149,7 +6149,7 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     // restore remembered power/health values (but not more max values)
     uint32 savedHealth = fields[55].Get<uint32>();
     SetHealth(savedHealth > GetMaxHealth() ? GetMaxHealth() : savedHealth);
-    for (uint8 i = 0; i < MAX_POWERS; ++i)
+    for (uint8 i = 0; i < MAX_STOCK_POWERS; ++i)    // MergedWorlds power extension: the power1..7 columns
     {
         uint32 savedPower = fields[56 + i].Get<uint32>();
         SetPower(Powers(i), savedPower > GetMaxPower(Powers(i)) ? GetMaxPower(Powers(i)) : savedPower);
@@ -6687,7 +6687,7 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
     // restore remembered power/health values (but not more max values).  A profile set aside at no health is not one to die of
     uint32 savedHealth = fields[55].Get<uint32>();
     SetHealth(savedHealth == 0 || savedHealth > GetMaxHealth() ? GetMaxHealth() : savedHealth);
-    for (uint8 i = 0; i < MAX_POWERS; ++i)
+    for (uint8 i = 0; i < MAX_STOCK_POWERS; ++i)    // MergedWorlds power extension: the power1..7 columns
     {
         uint32 savedPower = fields[56 + i].Get<uint32>();
         SetPower(Powers(i), savedPower > GetMaxPower(Powers(i)) ? GetMaxPower(Powers(i)) : savedPower);
@@ -8670,7 +8670,7 @@ void Player::SaveGoldToDB(CharacterDatabaseTransaction trans, bool isInventorySa
     saveValues.XP = GetUInt32Value(PLAYER_XP);
     saveValues.Money = GetMoney();
     saveValues.Health = GetHealth();
-    for (uint32 i = 0; i < MAX_POWERS; ++i)
+    for (uint32 i = 0; i < MAX_STOCK_POWERS; ++i)      // MergedWorlds power extension: the power1..7 columns
         saveValues.Powers[i] = GetPower(Powers(i));
     saveValues.IsInventorySaved = isInventorySaved;
     sScriptMgr->OnPlayerSaveCharacterValues(this, trans, saveValues);
@@ -9477,7 +9477,7 @@ void Player::_SaveStats(CharacterDatabaseTransaction trans)
     stmt->SetData(index++, GetGUID().GetRawValue());
     stmt->SetData(index++, GetMaxHealth());
 
-    for (uint8 i = 0; i < MAX_POWERS; ++i)
+    for (uint8 i = 0; i < MAX_STOCK_POWERS; ++i)    // MergedWorlds power extension: the maxpower1..7 columns
         stmt->SetData(index++, GetMaxPower(Powers(i)));
 
     for (uint8 i = 0; i < MAX_STATS; ++i)

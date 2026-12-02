@@ -69,7 +69,7 @@ void MWClassMgr::LoadFromDB()
             classInfo.GenderMask = fields[5].Get<uint8>();
             classInfo.RoleMask = fields[6].Get<uint32>();
             classInfo.AlignmentMask = fields[7].Get<uint8>();
-            classInfo.PowerMask = fields[8].Get<uint8>();
+            classInfo.PowerMask = fields[8].Get<uint32>();
             classInfo.MaxLevel = fields[9].Get<uint8>();
             classInfo.StandinWowClass = fields[10].Get<uint8>();
             classInfo.StatWowClass = fields[11].Get<uint8>();

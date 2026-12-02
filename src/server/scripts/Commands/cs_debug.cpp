@@ -28,6 +28,7 @@
 #include "Config.h"
 #include "DBCStores.h"
 #include "GridNotifiersImpl.h"
+#include "Group.h"
 #include "GuildMgr.h"
 #include "ItemTemplate.h"
 #include "LFGMgr.h"
@@ -161,11 +162,20 @@ public:
             { "role",          HandleMWClassRoleCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "alignment",      HandleMWClassAlignmentCommand,         rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
+        // MergedWorlds power extension (MWDevNotes research 08): a character's power indexes 0..31 and its displayed power, for testing
+        static ChatCommandTable mwPowerCommandTable =
+        {
+            { "info",           HandleMWPowerInfoCommand,              rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            { "max",            HandleMWPowerMaxCommand,               rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "set",            HandleMWPowerSetCommand,               rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "display",        HandleMWPowerDisplayCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
+        };
         static ChatCommandTable commandTable =
         {
             { "debug", debugCommandTable },
             { "mwworld", mwWorldCommandTable },
             { "mwclass", mwClassCommandTable },
+            { "mwpower", mwPowerCommandTable },
             { "wpgps", HandleWPGPSCommand, rbac::RBAC_PERM_COMMAND_DEBUG_COSMETIC, Console::No }
         };
         return commandTable;
@@ -2691,6 +2701,89 @@ public:
             return false;
         player->SetAlignment(alignment);
         handler->PSendSysMessage("mwclass {}: alignment {} {}", player->GetName(), uint32(player->GetAlignment()), GetMWClassAlignmentName(player->GetAlignment()));
+        return true;
+    }
+
+    // MergedWorlds power extension: .mwpower.  Values of an index from 7 are not saved (research 08 section 2.6), and nothing in the core
+    // gives one a maximum yet, so what these set lasts until the next relog (or, for a stock index, until the core recomputes it)
+    static Player* GetMWPowerCommandPlayer(ChatHandler* handler, Optional<PlayerIdentifier>& playerTarget)
+    {
+        if (!playerTarget)
+            playerTarget = PlayerIdentifier::FromTargetOrSelf(handler);
+        Player* player = playerTarget ? playerTarget->GetConnectedPlayer() : nullptr;
+        if (!player)
+            handler->SendErrorMessage(LANG_PLAYER_NOT_FOUND);
+        return player;
+    }
+
+    static bool CheckMWPowerIndex(ChatHandler* handler, uint32 index)
+    {
+        if (Unit::IsValidPowerIndex(Powers(index)))
+            return true;
+        handler->SendErrorMessage("mwpower: power index {} is not 0..{}", index, uint32(MAX_POWERS) - 1);
+        return false;
+    }
+
+    static bool HandleMWPowerInfoCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWPowerCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        handler->PSendSysMessage("mwpower {} ({}): displayed power {}, active power mask 0x{:X}", player->GetName(), player->GetGUID().GetCounter(),
+            uint32(player->getPowerType()), player->GetClassSet().activePowerMask);
+        for (uint32 i = 0; i < MAX_POWERS; ++i)
+        {
+            uint32 value = player->GetPower(Powers(i));
+            uint32 maxValue = player->GetMaxPower(Powers(i));
+            if (value != 0 || maxValue != 0)
+                handler->PSendSysMessage("  power {}: {} / {}", i, value, maxValue);
+        }
+        return true;
+    }
+
+    static bool HandleMWPowerMaxCommand(ChatHandler* handler, uint32 index, uint32 value, Optional<PlayerIdentifier> playerTarget)
+    {
+        if (!CheckMWPowerIndex(handler, index))
+            return false;
+        Player* player = GetMWPowerCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        player->SetMaxPower(Powers(index), value);
+        handler->PSendSysMessage("mwpower {}: power {} is {} / {}", player->GetName(), index, player->GetPower(Powers(index)), player->GetMaxPower(Powers(index)));
+        return true;
+    }
+
+    static bool HandleMWPowerSetCommand(ChatHandler* handler, uint32 index, uint32 value, Optional<PlayerIdentifier> playerTarget)
+    {
+        if (!CheckMWPowerIndex(handler, index))
+            return false;
+        Player* player = GetMWPowerCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        player->SetPower(Powers(index), value);     // At most the maximum
+        handler->PSendSysMessage("mwpower {}: power {} is {} / {}", player->GetName(), index, player->GetPower(Powers(index)), player->GetMaxPower(Powers(index)));
+        return true;
+    }
+
+    // Writes the displayed power alone (byte 3 of UNIT_FIELD_BYTES_0), not through Unit::setPowerType, whose stock cases reset rage's, energy's,
+    // focus's and happiness's maximum and value
+    static bool HandleMWPowerDisplayCommand(ChatHandler* handler, uint32 index, Optional<PlayerIdentifier> playerTarget)
+    {
+        if (!CheckMWPowerIndex(handler, index))
+            return false;
+        if (index == POWER_EXT_START)
+        {
+            handler->SendErrorMessage("mwpower: power index 7 is never assigned (the client's Lua reads 7 as the displayed power)");
+            return false;
+        }
+        Player* player = GetMWPowerCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        player->SetByteValue(UNIT_FIELD_BYTES_0, 3, uint8(index));
+        if (player->GetGroup())
+            player->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_POWER_TYPE | GROUP_UPDATE_FLAG_CUR_POWER | GROUP_UPDATE_FLAG_MAX_POWER);
+        handler->PSendSysMessage("mwpower {}: displayed power {} ({} / {})", player->GetName(), uint32(player->getPowerType()),
+            player->GetPower(player->getPowerType()), player->GetMaxPower(player->getPowerType()));
         return true;
     }
 
