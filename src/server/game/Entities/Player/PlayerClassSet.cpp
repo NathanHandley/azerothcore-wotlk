@@ -191,6 +191,29 @@ uint8 Player::GetWowClassRealLevel(uint8 wowClass) const
     return 0;
 }
 
+// Stage 5 (chunk 5.2): the rule mask's classes, the class byte's first.  Reads the player's own set; its own thread
+std::vector<uint8> Player::GetWowClassesForRules() const
+{
+    std::vector<uint8> classes;
+    uint32 const mask = GetWowClassRuleMask();
+    uint8 const classByte = getClass();
+    if (classByte > 0 && classByte <= 32 && (mask & (1u << (classByte - 1))) != 0)
+        classes.push_back(classByte);
+    for (uint8 wowClass = 1; wowClass <= 32; ++wowClass)
+        if (wowClass != classByte && (mask & (1u << (wowClass - 1))) != 0)
+            classes.push_back(wowClass);
+    return classes;
+}
+
+// Stage 5 (chunk 5.2, D65): a racial ability that differs by class (Blood Fury, Arcane Torrent) is had in the class byte's version only; every other
+// line's class-masked abilities are open to each active WoW class.  The character-wide skill reasons are frozen at startup (any thread)
+uint32 Player::GetWowClassMaskForSkillLine(uint32 skillId) const
+{
+    if ((sMWClassMgr->GetCharacterWideSkillReasons(skillId) & MW_CHARACTER_WIDE_RACIAL) != 0)
+        return getClassMask();
+    return GetWowClassRuleMask();
+}
+
 // Stage 5 (chunk 5.1, D52): the Death Knight is an active WoW class (the block itself always exists)
 bool Player::HasRunes() const
 {
@@ -494,13 +517,31 @@ Powers Player::GetDefaultDisplayPower() const
     return POWER_MANA;
 }
 
+// The base mana of the classes, at the character's (the Primary's) level.  Stage 5 (chunk 5.2, D58; TODO T52a): the class byte's when its class has
+// mana; else that of another active WoW class that uses mana (the rule mask: the Secondary), at its own effective level, min(its real level, the
+// level asked: the callers pass the level being applied, GiveLevel and the switch's reload before the slots' levels are worked out again); else the
+// Paladin's, as before.  A Warrior with a level 1 Mage gets the Mage's level 1 base, not a Paladin's level 30.  Classes of other worlds are
+// deliberately not consulted: a Warrior with an EverQuest Cleric keeps the Paladin's pool it always had (TODO T3, T52a's remainder).  With one WoW
+// class nothing changes (no other class in the rule mask).  Reads the player's own set and startup data; its own thread
 uint32 Player::GetClassBaseMana(uint8 level) const
 {
     if ((GetClassSetPowerMask() & (1u << POWER_MANA)) == 0)
         return 0;
     PlayerClassLevelInfo classInfo;
     sObjectMgr->GetPlayerClassLevelInfo(getClass(), level, &classInfo);
-    if (classInfo.basemana == 0 && getClass() != CLASS_PALADIN)
+    if (classInfo.basemana != 0)
+        return classInfo.basemana;
+    for (uint8 wowClass : GetWowClassesForRules())
+    {
+        if (wowClass == getClass())
+            continue;
+        uint8 const classLevel = std::max<uint8>(1, std::min<uint8>(GetWowClassRealLevel(wowClass), level));
+        PlayerClassLevelInfo otherInfo;
+        sObjectMgr->GetPlayerClassLevelInfo(wowClass, classLevel, &otherInfo);
+        if (otherInfo.basemana != 0)
+            return otherInfo.basemana;
+    }
+    if (getClass() != CLASS_PALADIN)
         sObjectMgr->GetPlayerClassLevelInfo(CLASS_PALADIN, level, &classInfo);
     return classInfo.basemana;
 }
@@ -696,6 +737,10 @@ uint32 Player::GiveClassXP(uint8 slot, uint32 xp)
         uint32(active.cls.world), active.key, taken, xp, uint32(oldLevel), uint32(level), levelXP);
 
     _RecomputeClassLevels();
+    // Stage 5 (chunk 5.2, D58): a WoW Secondary's level can be the one its base mana is read at (GetClassBaseMana), so the pool follows it now as a
+    // relog would give it.  An EverQuest Secondary's level never is: nothing is recomputed for it, as before
+    if (level != oldLevel && active.cls.world == MW_WORLD_AZEROTH)
+        _UpdateActivePowers();
     if (IsInWorld())
         SendClassSet();
     if (level != oldLevel)

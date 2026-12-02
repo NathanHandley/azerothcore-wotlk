@@ -1381,10 +1381,11 @@ bool Player::BuildEnumData(PreparedQueryResult result, WorldPacket* data)
 // for every context as before (mod-everquest's EQ pet and EQ Rogue cases; see PlayerScript::OnPlayerIsClass).  (2) Before the class set is loaded
 // (a character being created, the first lines of a login): the class byte.  (3) The table: the class byte for what indexes a table or is shown
 // to others (stat formulas, the armor kind of need rolls, a call with no context: boss scripts, displays); the real Primary for what the
-// character is (creation, the map 609 locks, graveyards, talent points, starting skill values); an active WoW class for the kit, pets, item
-// permissions, class quests, taxis and trainers.  With one WoW class (the Primary) all three are the class byte's answer: GetWowClassRuleMask
-// and IsPrimaryWowClass take the Primary from the byte, also inside a Primary change before its reload sets the new byte.  Two chains (the pet's
-// type, the reactive states) cannot be served by two true answers; they are chunk 5.2's.  The player's own thread, no lock
+// character is (creation, the map 609 locks, graveyards, talent points, starting skill values, and since chunk 5.2 class quests: the owner's
+// rule); an active WoW class for the kit, pets, item permissions, taxis and trainers.  With one WoW class (the Primary) all three are the class
+// byte's answer: GetWowClassRuleMask and IsPrimaryWowClass take the Primary from the byte, also inside a Primary change before its reload sets the
+// new byte.  Two chains (the pet's type, the reactive states) cannot be served by two true answers: chunk 5.2 splits them where they are asked
+// (Guardian::InitStatsForLevel, Pet::IsPermanentPetFor, Unit::ProcDamageAndSpellFor).  The player's own thread, no lock
 bool Player::IsClass(Classes unitClass, ClassContext context) const
 {
     Optional<bool> scriptResult = sScriptMgr->OnPlayerIsClass(this, unitClass, context);
@@ -1401,6 +1402,9 @@ bool Player::IsClass(Classes unitClass, ClassContext context) const
         case CLASS_CONTEXT_GRAVEYARD:
         case CLASS_CONTEXT_TALENT_POINT_CALC:
         case CLASS_CONTEXT_SKILL:
+        // Stage 5 (chunk 5.2; the owner, 2026-12-02: "quest logs used should be the primary only since the primary drives the level in all
+        // cases"): a class quest is the Primary's alone, never reached through a WoW Secondary (Player::SatisfyQuestClass keeps the class byte)
+        case CLASS_CONTEXT_QUEST:
             return IsPrimaryWowClass(uint8(unitClass));
         case CLASS_CONTEXT_ABILITY:
         case CLASS_CONTEXT_ABILITY_REACTIVE:
@@ -1409,7 +1413,6 @@ bool Player::IsClass(Classes unitClass, ClassContext context) const
         case CLASS_CONTEXT_EQUIP_RELIC:
         case CLASS_CONTEXT_EQUIP_SHIELDS:
         case CLASS_CONTEXT_WEAPON_SWAP:
-        case CLASS_CONTEXT_QUEST:
         case CLASS_CONTEXT_TAXI:
         case CLASS_CONTEXT_CLASS_TRAINER:
             return unitClass > 0 && unitClass <= 32 && (GetWowClassRuleMask() & (1u << (unitClass - 1))) != 0;
@@ -11134,7 +11137,8 @@ bool Player::BuyItemFromVendorSlot(ObjectGuid vendorguid, uint32 vendorslot, uin
         return false;
     }
 
-    if (!(pProto->AllowableClass & getClassMask()) && pProto->Bonding == BIND_WHEN_PICKED_UP && !IsGameMaster())
+    // MergedWorlds stage 5 (chunk 5.2, D57): any active WoW class (HasWowClassIn: the class byte's bit alone with one WoW class)
+    if (!HasWowClassIn(pProto->AllowableClass) && pProto->Bonding == BIND_WHEN_PICKED_UP && !IsGameMaster())
     {
         SendBuyError(BUY_ERR_CANT_FIND_ITEM, nullptr, item, 0);
         return false;
@@ -12329,6 +12333,10 @@ void Player::resetSpells()
     learnQuestRewardedSpells();
 }
 
+// MergedWorlds stage 5 (chunk 5.2; research 10 sections 4.2 and 5.2 step 4): the custom spells of (race, class) for each active WoW class, the class
+// byte's first (Player::GetWowClassesForRules: the class byte alone with one WoW class, and before the class set is loaded).  A class with no
+// create info for the race is skipped and logged (stock asserted on the class byte's; the engine refuses such a class in either slot).  Off in
+// this env (PlayerStart.CustomSpells = 0).  The player's own thread
 void Player::LearnCustomSpells()
 {
     if (!sWorld->getBoolConfig(CONFIG_START_CUSTOM_SPELLS))
@@ -12337,41 +12345,65 @@ void Player::LearnCustomSpells()
     }
 
     // learn default race/class spells
-    PlayerInfo const* info = sObjectMgr->GetPlayerInfo(getRace(), getClass());
-    ASSERT(info);
-    for (PlayerCreateInfoSpells::const_iterator itr = info->customSpells.begin(); itr != info->customSpells.end(); ++itr)
+    for (uint8 wowClass : GetWowClassesForRules())
     {
-        uint32 tspell = *itr;
-        LOG_DEBUG("entities.player.loading", "Player::LearnCustomSpells: Player '{}' ({}, Class: {} Race: {}): Adding initial spell (SpellID: {})",
-            GetName(), GetGUID().ToString(), uint32(getClass()), uint32(getRace()), tspell);
-        if (!IsInWorld())                                   // will send in INITIAL_SPELLS in list anyway at map add
+        PlayerInfo const* info = sObjectMgr->GetPlayerInfo(getRace(), wowClass);
+        if (!info)
         {
-            addSpell(tspell, SPEC_MASK_ALL, true);
+            LOG_ERROR("entities.player", "Player::LearnCustomSpells: player {} ({}) has no create info for race {} and class {}; that class's custom spells are not given",
+                GetName(), GetGUID().ToString(), uint32(getRace()), uint32(wowClass));
+            continue;
         }
-        else                                               // but send in normal spell in game learn case
+        for (PlayerCreateInfoSpells::const_iterator itr = info->customSpells.begin(); itr != info->customSpells.end(); ++itr)
         {
-            learnSpell(tspell);
+            uint32 tspell = *itr;
+            LOG_DEBUG("entities.player.loading", "Player::LearnCustomSpells: Player '{}' ({}, Class: {} Race: {}): Adding initial spell (SpellID: {})",
+                GetName(), GetGUID().ToString(), uint32(wowClass), uint32(getRace()), tspell);
+            if (!IsInWorld())                                   // will send in INITIAL_SPELLS in list anyway at map add
+            {
+                addSpell(tspell, SPEC_MASK_ALL, true);
+            }
+            else                                               // but send in normal spell in game learn case
+            {
+                learnSpell(tspell);
+            }
         }
     }
 }
 
+// MergedWorlds stage 5 (chunk 5.2; research 10 sections 4.2 and 5.2 step 4): the default skill lines of (race, class) for each active WoW class, the
+// class byte's first (Player::GetWowClassesForRules: the class byte alone with one WoW class, and before the class set is loaded, so nothing
+// changes for such a character).  Runs at every login and in every switch's reload, so a WoW Secondary has its default lines (and, through
+// SetSkill and learnSkillRewardedSpells, the spells they teach) after a switch exactly as after a relog (DESIGN.md principle 3).  A line the
+// character holds already is left as it is (HasSkill); LearnDefaultSkill takes a line only when a SkillRaceClassInfo row of the class byte or of
+// another active WoW class makes it valid (GetSkillRaceClassInfoForClasses).  A class with no create info for the race is skipped and logged
+// (stock dereferenced the class byte's unchecked; the engine refuses such a class in either slot).  The player's own thread
 void Player::LearnDefaultSkills()
 {
-    // learn default race/class skills
-    PlayerInfo const* info = sObjectMgr->GetPlayerInfo(getRace(), getClass());
-    for (PlayerCreateInfoSkills::const_iterator itr = info->skills.begin(); itr != info->skills.end(); ++itr)
+    for (uint8 wowClass : GetWowClassesForRules())
     {
-        uint32 skillId = itr->SkillId;
-        if (HasSkill(skillId))
+        // learn default race/class skills
+        PlayerInfo const* info = sObjectMgr->GetPlayerInfo(getRace(), wowClass);
+        if (!info)
+        {
+            LOG_ERROR("entities.player", "Player::LearnDefaultSkills: player {} ({}) has no create info for race {} and class {}; that class's default skills are not given",
+                GetName(), GetGUID().ToString(), uint32(getRace()), uint32(wowClass));
             continue;
+        }
+        for (PlayerCreateInfoSkills::const_iterator itr = info->skills.begin(); itr != info->skills.end(); ++itr)
+        {
+            uint32 skillId = itr->SkillId;
+            if (HasSkill(skillId))
+                continue;
 
-        // MergedWorlds stage 4 (chunk 4.4, D29): a default profession or riding skill (the Death Knight's First Aid and Riding are the only ones)
-        // is the character's, given at creation only.  A character being created has no class set yet; every later call (a login, the class
-        // switch's reload, .learn all default) has one, so a class taken on by a switch does not hand them out
-        if (m_mwClassSet.loaded && IsProfessionOrRidingSkill(skillId))
-            continue;
+            // MergedWorlds stage 4 (chunk 4.4, D29): a default profession or riding skill (the Death Knight's First Aid and Riding are the only ones)
+            // is the character's, given at creation only.  A character being created has no class set yet; every later call (a login, the class
+            // switch's reload, .learn all default) has one, so a class taken on by a switch does not hand them out
+            if (m_mwClassSet.loaded && IsProfessionOrRidingSkill(skillId))
+                continue;
 
-        LearnDefaultSkill(skillId, itr->Rank);
+            LearnDefaultSkill(skillId, itr->Rank);
+        }
     }
 }
 
@@ -12496,7 +12528,9 @@ void Player::learnQuestRewardedSpells()
 void Player::learnSkillRewardedSpells(uint32 skill_id, uint32 skill_value)
 {
     uint32 raceMask  = getRaceMask();
-    uint32 classMask = getClassMask();
+    // MergedWorlds stage 5 (chunk 5.2, research 10 section 4.3): an ability row's class mask is put to every active WoW class (the class byte's
+    // bit alone with one WoW class), so a Mage Secondary's lines teach its spells under a Warrior byte; a racial line keeps the class byte's (D65)
+    uint32 classMask = GetWowClassMaskForSkillLine(skill_id);
 
     // Get all abilities for this skill and sort by MinSkillLineRank (lowest to highest)
     auto abilities = GetSkillLineAbilitiesBySkillLine(skill_id);
@@ -12875,7 +12909,6 @@ float Player::GetReputationPriceDiscount(FactionTemplateEntry const* factionTemp
 bool Player::IsSpellFitByClassAndRace(uint32 spell_id) const
 {
     uint32 racemask  = getRaceMask();
-    uint32 classmask = getClassMask();
 
     SkillLineAbilityMapBounds bounds = sSpellMgr->GetSkillLineAbilityMapBounds(spell_id);
     if (bounds.first == bounds.second)
@@ -12887,8 +12920,9 @@ bool Player::IsSpellFitByClassAndRace(uint32 spell_id) const
         if (_spell_idx->second->RaceMask && (_spell_idx->second->RaceMask & racemask) == 0)
             continue;
 
-        // skip wrong class skills
-        if (_spell_idx->second->ClassMask && (_spell_idx->second->ClassMask & classmask) == 0)
+        // skip wrong class skills.  MergedWorlds stage 5 (chunk 5.2, research 10 section 4.3): any active WoW class (the class byte's bit alone
+        // with one WoW class), so a trainer offers a WoW Secondary's spells; a racial line keeps the class byte's (D65)
+        if (_spell_idx->second->ClassMask && (_spell_idx->second->ClassMask & GetWowClassMaskForSkillLine(_spell_idx->second->SkillLine)) == 0)
             continue;
 
         // skip wrong class and race skill saved in SkillRaceClassInfo.dbc

@@ -853,9 +853,13 @@ bool Player::_CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std:
         reason = "Change one class at a time: your Primary class or your Secondary class.";
         return false;
     }
+    // Stage 5 (chunk 5.2, research 10 section 5.2 step 10): no Primary change beside a WoW Secondary until chunk 5.3 parks talents by class (the
+    // engine moves character_talent whole with the outgoing Primary, PrimaryClassTables, which would park the Secondary's talents under it).
+    // This also calls off a change of roles or alignment whose fallback would change the Primary of a character with a WoW Secondary
     if (request.secondary.IsSet() && request.secondary.world == MW_WORLD_AZEROTH)
     {
-        reason = "A World of Warcraft class cannot be your Secondary class yet.";
+        reason = Acore::StringFormat("Your Primary class cannot be changed while your Secondary class is a World of Warcraft class (|cffFF0000{}|r) yet. Change your Secondary class first.",
+            GetSwitchClassText(request.secondary));
         return false;
     }
 
@@ -865,11 +869,13 @@ bool Player::_CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std:
 
 // Stage 5 (chunk 5.1, D61; research 10 section 5.1 step 6): every request, a GM's, a player's or the system's own (stage 2c), at the request and
 // again before it is carried out.  (1) A class sits in one slot only: its parked rows, record and pets are keyed by the class, not by the slot, so
-// the same class in both slots would park and restore against itself; it moves between slots in two switches.  (2) Until chunk 5.2 builds what a
-// WoW Secondary needs (its default skill lines and spells at every load, the permission sites), no WoW class enters the Secondary slot: the path
-// was open on a plain Secondary change (the Azeroth handler's CanSwitch allows everything) though no caller used it.  No request a character
-// with one WoW class makes today is refused here: its Secondary is an EverQuest class or none.  Reads the request and the registry; the player's
-// thread
+// the same class in both slots would park and restore against itself; it moves between slots in two switches.  (2) Stage 5 (chunk 5.2, research 10
+// section 5.2 step 2): a WoW class may be the Secondary when the engine and the loaders can index it: a playable class with a ChrClasses row and a
+// mw_class row, create info for the character's native and current race (LearnDefaultSkills reads it at every load), and a record key equal to
+// its class id (a WoW class's record is keyed by its id).  The Death Knight is refused until chunk 5.4 (its runes as a Secondary).  Whether the
+// class may go with the character's roles and alignment is the class matrix's (_CheckClassMatrixSwitch, when they are all set); with them unset
+// no rule exists for a WoW Secondary and the GM command is the only way to one (D68).  No request a character with one WoW class makes is
+// refused here: its Secondary is an EverQuest class or none.  Reads the request, the registry and startup data; the player's thread
 bool Player::_CheckSecondaryClassRequest(MWClassSwitchRequest const& request, std::string& reason) const
 {
     if (!request.secondary.IsSet())
@@ -881,8 +887,24 @@ bool Player::_CheckSecondaryClassRequest(MWClassSwitchRequest const& request, st
     }
     if (request.secondary.world == MW_WORLD_AZEROTH)
     {
-        reason = "A World of Warcraft class cannot be your Secondary class yet.";
-        return false;
+        uint16 const classId = request.secondary.id;
+        std::string const targetName = GetSwitchClassText(request.secondary);
+        if (classId == CLASS_DEATH_KNIGHT)
+        {
+            reason = "A Death Knight cannot be your Secondary class yet.";
+            return false;
+        }
+        bool const playable = classId != 0 && classId < 32 && (CLASSMASK_ALL_PLAYABLE & (1u << (classId - 1))) != 0;
+        if (!playable || !sChrClassesStore.LookupEntry(classId) || !sMWClassMgr->GetClassInfo(request.secondary) || request.secondaryKey != classId)
+        {
+            reason = "That is not a class your Secondary class can be changed to.";
+            return false;
+        }
+        if (!sObjectMgr->GetPlayerInfo(getRace(true), classId) || !sObjectMgr->GetPlayerInfo(getRace(), classId))
+        {
+            reason = Acore::StringFormat("Your race cannot be a |cff4CFF00{}|r.", targetName);
+            return false;
+        }
     }
     return true;
 }
@@ -2497,7 +2519,7 @@ void Player::_PerformClassSwitch()
     }
 
     // 8. The entering classes start, the world modules do their share of a login, and the client is told.  A WoW class entering the Primary
-    // slot gets its start (the Azeroth handler: Player::ApplyPrimaryClassStart)
+    // or (stage 5 chunk 5.2) the Secondary slot gets its start (the Azeroth handler: Player::ApplyWowClassStart)
     for (SwitchClass const& cls : entering)
         if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(cls.cls.world))
             handler->OnClassActivated(this, cls.slot, cls.cls, cls.firstTime);
@@ -2615,19 +2637,29 @@ void Player::_PerformClassSwitch()
 // CharStartOutfit.dbc and playercreateinfo_item (each item equipped if it can be, else put in the bags, else mailed, never dropped; no voucher,
 // money or hearthstone: D25), and its playercreateinfo_cast_spell spells, triggered (D24).  Whenever the new combination came with no action
 // button at all (a pair never played): the class's playercreateinfo_action buttons (D21)
-void Player::ApplyPrimaryClassStart(MWClassId cls, bool firstTime)
+// Stage 4 (chunk 4.2) for the Primary; stage 5 (chunk 5.2; the owner, 2026-12-02: a WoW Secondary taken for the first time gets its start outfit)
+// for the Secondary, with the same code: the class is the slot's (for the Primary, the class byte's), every lookup is by (native race, that class).
+// firstTime is the class's first time under the class system in any slot (MWClassRecordState::IsNew: no record and nothing parked), so a class
+// gets its outfit once, in the slot it first enters: one first taken as Secondary gets none when it later becomes Primary, and one that was a
+// Primary gets none as Secondary.  The create buttons go to a combination that came with no action button at all (D21), whichever slot changed
+void Player::ApplyWowClassStart(MWClassId cls, uint8 slot, bool firstTime)
 {
-    if (cls.world != MW_WORLD_AZEROTH || cls.id != getClass())
+    char const* slotName = slot == MW_CLASS_SLOT_PRIMARY ? "Primary" : "Secondary";
+    bool const valid = cls.world == MW_WORLD_AZEROTH && cls.id > 0 && (slot == MW_CLASS_SLOT_PRIMARY
+        ? cls.id == getClass()
+        : (slot == MW_CLASS_SLOT_SECONDARY && GetSecondaryClass().IsSet() && GetSecondaryClass().cls == cls));
+    if (!valid)
     {
-        LOG_ERROR("entities.player", "Player::ApplyPrimaryClassStart: player {} ({}) is class {}, not ({}, {}); nothing is given", GetName(), GetGUID().GetCounter(),
-            uint32(getClass()), uint32(cls.world), uint32(cls.id));
+        LOG_ERROR("entities.player", "Player::ApplyWowClassStart: player {} ({}) is class {} and does not have ({}, {}) as its {}; nothing is given", GetName(), GetGUID().GetCounter(),
+            uint32(getClass()), uint32(cls.world), uint32(cls.id), slotName);
         return;
     }
-    PlayerInfo const* info = sObjectMgr->GetPlayerInfo(getRace(true), getClass());
+    uint8 const classId = uint8(cls.id);
+    PlayerInfo const* info = sObjectMgr->GetPlayerInfo(getRace(true), classId);
     if (!info)
     {
-        LOG_ERROR("entities.player", "Player::ApplyPrimaryClassStart: no playercreateinfo for race {} class {} (player {}); nothing is given", uint32(getRace(true)),
-            uint32(getClass()), GetName());
+        LOG_ERROR("entities.player", "Player::ApplyWowClassStart: no playercreateinfo for race {} class {} (player {}); nothing is given", uint32(getRace(true)),
+            uint32(classId), GetName());
         return;
     }
 
@@ -2635,7 +2667,7 @@ void Player::ApplyPrimaryClassStart(MWClassId cls, bool firstTime)
     {
         // The outfit, as Player::Create lists it (food and drink counts as there)
         std::vector<std::pair<uint32, uint32>> outfit;
-        if (CharStartOutfitEntry const* outfitEntry = GetCharStartOutfitEntry(getRace(true), getClass(), GetNativeGender()))
+        if (CharStartOutfitEntry const* outfitEntry = GetCharStartOutfitEntry(getRace(true), classId, GetNativeGender()))
         {
             for (int32 j = 0; j < MAX_OUTFIT_ITEMS; ++j)
             {
@@ -2729,7 +2761,7 @@ void Player::ApplyPrimaryClassStart(MWClassId cls, bool firstTime)
                         mailed += toMail[next].second;
                     }
                     else
-                        LOG_ERROR("entities.player", "Player::ApplyPrimaryClassStart: could not create start item {} (x{}) for player {} ({})", toMail[next].first,
+                        LOG_ERROR("entities.player", "Player::ApplyWowClassStart: could not create start item {} (x{}) for player {} ({})", toMail[next].first,
                             toMail[next].second, GetName(), GetGUID().GetCounter());
                 }
                 draft.SendMailTo(trans, MailReceiver(this), MailSender(this, MAIL_STATIONERY_GM), MAIL_CHECK_MASK_COPIED);
@@ -2741,8 +2773,8 @@ void Player::ApplyPrimaryClassStart(MWClassId cls, bool firstTime)
         for (uint32 spellId : info->castSpells)
             CastSpell(this, spellId, true);
 
-        LOG_INFO("server.mwclass", "Player::ApplyPrimaryClassStart: player {} ({}) took on class {} for the first time: start outfit of {} items ({} equipped, {} in the bags, {} mailed), {} create spells cast",
-            GetName(), GetGUID().GetCounter(), uint32(getClass()), uint32(outfit.size()), equipped, stored, mailed, uint32(info->castSpells.size()));
+        LOG_INFO("server.mwclass", "Player::ApplyWowClassStart: player {} ({}) took on class {} for the first time, as its {}: start outfit of {} items ({} equipped, {} in the bags, {} mailed), {} create spells cast",
+            GetName(), GetGUID().GetCounter(), uint32(classId), slotName, uint32(outfit.size()), equipped, stored, mailed, uint32(info->castSpells.size()));
     }
 
     bool hasButton = false;
@@ -2755,7 +2787,7 @@ void Player::ApplyPrimaryClassStart(MWClassId cls, bool firstTime)
         for (PlayerCreateInfoAction const& action : info->action)
             if (addActionButton(action.button, action.action, action.type))
                 ++added;
-        LOG_INFO("server.mwclass", "Player::ApplyPrimaryClassStart: player {} ({}) had no action button for this class combination and got class {}'s {} create buttons ({} listed)",
-            GetName(), GetGUID().GetCounter(), uint32(getClass()), added, uint32(info->action.size()));
+        LOG_INFO("server.mwclass", "Player::ApplyWowClassStart: player {} ({}) had no action button for this class combination and got class {}'s {} create buttons ({} listed; it entered as the {})",
+            GetName(), GetGUID().GetCounter(), uint32(classId), added, uint32(info->action.size()), slotName);
     }
 }

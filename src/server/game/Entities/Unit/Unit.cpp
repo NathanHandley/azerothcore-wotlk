@@ -12493,11 +12493,20 @@ void Unit::ProcSkillsAndReactives(bool isVictim, Unit* target, uint32 procFlag, 
             // for victim
             if (isVictim)
             {
+                // MergedWorlds stage 5 (chunk 5.2, research 10 section 5.5, D64): the states are worked out per active WoW class, since a player can
+                // have two (a Hunter with a Warrior needs both the hunter state and the Defense state).  For a player, besides the class asked about:
+                // whether another WoW class is active (Player::GetWowClassRuleMask; never an EverQuest class, so nothing changes for a WoW class with an
+                // EverQuest Secondary).  A creature, and a player with one WoW class, get exactly the stock answer
+                Player const* reactivePlayer = ToPlayer();
+                auto hasOtherWowClass = [reactivePlayer](Classes cls)
+                {
+                    return reactivePlayer && (reactivePlayer->GetWowClassRuleMask() & ~(1u << (cls - 1))) != 0;
+                };
                 // if victim and dodge attack
                 if (procExtra & PROC_EX_DODGE)
                 {
-                    // Update AURA_STATE on dodge
-                    if (!IsClass(CLASS_ROGUE, CLASS_CONTEXT_ABILITY_REACTIVE)) // skip Rogue Riposte
+                    // Update AURA_STATE on dodge (skip Rogue Riposte: unless another WoW class beside the Rogue needs the Defense state)
+                    if (!IsClass(CLASS_ROGUE, CLASS_CONTEXT_ABILITY_REACTIVE) || hasOtherWowClass(CLASS_ROGUE))
                     {
                         ModifyAuraState(AURA_STATE_DEFENSE, true);
                         StartReactiveTimer(REACTIVE_DEFENSE);
@@ -12506,13 +12515,14 @@ void Unit::ProcSkillsAndReactives(bool isVictim, Unit* target, uint32 procFlag, 
                 // if victim and parry attack
                 if (procExtra & PROC_EX_PARRY)
                 {
-                    // For Hunters only Counterattack (skip Mongoose bite)
-                    if (IsClass(CLASS_HUNTER, CLASS_CONTEXT_ABILITY_REACTIVE))
+                    // For Hunters only Counterattack (skip Mongoose bite), and the Defense state too when another WoW class is active beside it
+                    bool const hunter = IsClass(CLASS_HUNTER, CLASS_CONTEXT_ABILITY_REACTIVE);
+                    if (hunter)
                     {
                         ModifyAuraState(AURA_STATE_HUNTER_PARRY, true);
                         StartReactiveTimer(REACTIVE_HUNTER_PARRY);
                     }
-                    else
+                    if (!hunter || hasOtherWowClass(CLASS_HUNTER))
                     {
                         ModifyAuraState(AURA_STATE_DEFENSE, true);
                         StartReactiveTimer(REACTIVE_DEFENSE);

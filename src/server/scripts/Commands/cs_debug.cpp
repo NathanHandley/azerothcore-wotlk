@@ -2931,7 +2931,9 @@ public:
     // World of Warcraft class's first where two worlds share one (Warrior, Paladin, Rogue, Shaman and Druid are WoW's; the EverQuest ones by
     // their token), else a WoW class id; case-insensitive.  The engine decides the rest, as for .class change: an EverQuest class goes to
     // mod-everquest's Norrath handler (its secondary list while the roles and alignment are not all set, a legacy profile to bring over), and the
-    // engine refuses the Primary's own class and, until chunk 5.2, every WoW class.  Every refusal reaches the target's chat from the engine; this
+    // engine refuses the Primary's own class.  Since chunk 5.2 a WoW class may be the Secondary (Player::_CheckSecondaryClassRequest: not the Death
+    // Knight until chunk 5.4; the class matrix decides for a character with roles and alignment set, and with them unset this command is the only
+    // way to one, D68).  Every refusal reaches the target's chat from the engine; this
     // prints what it asked for and, when the target is not the GM's own character, the refusal.  The world thread (a command)
     static bool HandleMWClassSecondaryCommand(ChatHandler* handler, std::string className, Optional<PlayerIdentifier> playerTarget)
     {

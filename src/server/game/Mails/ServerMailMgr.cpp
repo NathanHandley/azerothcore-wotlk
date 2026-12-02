@@ -362,7 +362,8 @@ bool ServerMailCondition::CheckCondition(Player* player) const
     case ServerMailConditionType::Race:
         return (player->getRaceMask() & value) != 0;
     case ServerMailConditionType::Class:
-        return (player->getClassMask() & value) != 0;
+        // MergedWorlds stage 5 (chunk 5.2, D57): any active WoW class (the class byte's bit alone with one WoW class)
+        return player->HasWowClassIn(value);
     case ServerMailConditionType::AccountFlags:
         return player->GetSession()->HasAccountFlag(value);
     default:

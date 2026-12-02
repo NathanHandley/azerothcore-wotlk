@@ -1081,13 +1081,24 @@ bool Guardian::InitStatsForLevel(uint8 petlevel)
         {
             if (petType == MAX_PET_TYPE)
             {
-                // The petType was not overwritten by the hook, continue with default initialization
-                if (owner->IsClass(CLASS_WARLOCK, CLASS_CONTEXT_PET) ||
+                // The petType was not overwritten by the hook, continue with default initialization.  MergedWorlds stage 5 (chunk 5.2, research 10
+                // section 5.5, D63): with two WoW classes both a summoner and the Hunter can be active, so the pet's own type decides first: every
+                // path here has set it (a tame constructs the Pet as HUNTER_PET, Player::SummonPet passes its type, Pet::LoadPetFromDB sets the
+                // saved one before this).  A hunter pet stays one while the Hunter is active, a summoned pet stays one while a summoner is; else the
+                // stock order.  With one WoW class at most one side is active, and the stock order gives the same answer
+                bool const summoner = owner->IsClass(CLASS_WARLOCK, CLASS_CONTEXT_PET) ||
                         owner->IsClass(CLASS_SHAMAN, CLASS_CONTEXT_PET) ||          // Fire Elemental
                         owner->IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_PET) ||    // Risen Ghoul
-                        owner->IsClass(CLASS_MAGE, CLASS_CONTEXT_PET))              // Water Elemental with glyph
+                        owner->IsClass(CLASS_MAGE, CLASS_CONTEXT_PET);              // Water Elemental with glyph
+                bool const hunter = owner->IsClass(CLASS_HUNTER, CLASS_CONTEXT_PET);
+                PetType const ownType = ToPet()->getPetType();
+                if (ownType == HUNTER_PET && hunter)
+                    petType = HUNTER_PET;
+                else if (ownType == SUMMON_PET && summoner)
                     petType = SUMMON_PET;
-                else if (owner->IsClass(CLASS_HUNTER, CLASS_CONTEXT_PET))
+                else if (summoner)
+                    petType = SUMMON_PET;
+                else if (hunter)
                 {
                     petType = HUNTER_PET;
                 }
@@ -2320,14 +2331,16 @@ bool Pet::IsPermanentPetFor(Player* owner) const
     switch (getPetType())
     {
         case SUMMON_PET:
-            if (owner->IsClass(CLASS_WARLOCK, CLASS_CONTEXT_PET))
-                return GetCreatureTemplate()->type == CREATURE_TYPE_DEMON;
-            else if (owner->IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_PET))
-                return GetCreatureTemplate()->type == CREATURE_TYPE_UNDEAD;
-            else if (owner->IsClass(CLASS_MAGE, CLASS_CONTEXT_PET))
-                return GetEntry() == 37994;
-            else
-                return false;
+            // MergedWorlds stage 5 (chunk 5.2, research 10 section 5.5, D63): three independent tests (stock was a chain, which with two WoW classes
+            // would judge a Mage's Water Elemental by the Warlock's rule).  With one WoW class the same answer: the module hook's EQ pet answers
+            // (EverQuest_PlayerScript: Warlock for an EQ pet, Death Knight and not Warlock for an undead one) lead to the same pet test as before
+            if (owner->IsClass(CLASS_WARLOCK, CLASS_CONTEXT_PET) && GetCreatureTemplate()->type == CREATURE_TYPE_DEMON)
+                return true;
+            if (owner->IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_PET) && GetCreatureTemplate()->type == CREATURE_TYPE_UNDEAD)
+                return true;
+            if (owner->IsClass(CLASS_MAGE, CLASS_CONTEXT_PET) && GetEntry() == 37994)
+                return true;
+            return false;
         case HUNTER_PET:
             return true;
         default:

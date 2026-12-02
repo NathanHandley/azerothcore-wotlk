@@ -182,8 +182,12 @@ namespace Trainer
             if (reqAbility && !player->HasSpell(reqAbility))
                 return SpellState::Unavailable;
 
-        // check level requirement
-        if (player->GetLevel() < trainerSpell->ReqLevel)
+        // check level requirement.  MergedWorlds stage 5 (chunk 5.2, D56): a class trainer of a class that is not the Primary judges by that
+        // class's own real level (a WoW Secondary's record, Player::GetWowClassRealLevel); the Primary's trainer and every other trainer by the
+        // character's level, as before.  What a Secondary above the Primary's level may use is stage 6's lock
+        bool const otherClassTrainer = GetTrainerType() == Type::Class && GetTrainerRequirement() != 0 && !player->IsPrimaryWowClass(uint8(GetTrainerRequirement()));
+        uint8 const level = otherClassTrainer ? player->GetWowClassRealLevel(uint8(GetTrainerRequirement())) : player->GetLevel();
+        if (level < trainerSpell->ReqLevel)
             return SpellState::Unavailable;
 
         // check ranks
@@ -229,8 +233,9 @@ namespace Trainer
         {
             case Type::Class:
             case Type::Pet:
-                // check class for class trainers
-                return player->getClass() == GetTrainerRequirement();
+                // check class for class trainers.  MergedWorlds stage 5 (chunk 5.2, D56): any active WoW class (the class byte alone with one WoW
+                // class; Player::IsClass, CLASS_CONTEXT_CLASS_TRAINER)
+                return GetTrainerRequirement() < MAX_CLASSES && player->IsClass(Classes(GetTrainerRequirement()), CLASS_CONTEXT_CLASS_TRAINER);
             case Type::Mount:
                 // check race for mount trainers
                 return player->getRace() == GetTrainerRequirement();

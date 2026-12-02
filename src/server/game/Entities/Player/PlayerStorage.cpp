@@ -2841,7 +2841,9 @@ InventoryResult Player::CanUseItem(ItemTemplate const* proto) const
         return EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
     }
 
-    if ((proto->AllowableClass & getClassMask()) == 0 || (proto->AllowableRace & getRaceMask()) == 0)
+    // MergedWorlds stage 5 (chunk 5.2, D57): any active WoW class may use a class-restricted item (HasWowClassIn: the class byte's bit alone with
+    // one WoW class; a mask naming every playable class passes)
+    if (!HasWowClassIn(proto->AllowableClass) || (proto->AllowableRace & getRaceMask()) == 0)
     {
         return EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
     }
@@ -2941,7 +2943,8 @@ InventoryResult Player::CanRollForItemInLFG(ItemTemplate const* proto, WorldObje
     if (proto->HasFlag2(ITEM_FLAG2_EVERYONE_CAN_ROLL_NEED))
         return EQUIP_ERR_OK;
 
-    if ((proto->AllowableClass & getClassMask()) == 0 || (proto->AllowableRace & getRaceMask()) == 0)
+    // MergedWorlds stage 5 (chunk 5.2, D57): a need roll as any active WoW class (the class byte's bit alone with one WoW class)
+    if (!HasWowClassIn(proto->AllowableClass) || (proto->AllowableRace & getRaceMask()) == 0)
         return EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
 
     if (proto->RequiredSpell != 0 && !HasSpell(proto->RequiredSpell))
@@ -6750,11 +6753,13 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
     m_activeSpec = fields[65].Get<uint8>();
 
     LearnDefaultSkills();
-    // LearnCustomSpells, as it goes for a character who is not in the world yet
+    // LearnCustomSpells, as it goes for a character who is not in the world yet.  Stage 5 (chunk 5.2): for each active WoW class, as the login's
+    // LearnCustomSpells gives them (the class byte alone with one WoW class)
     if (sWorld->getBoolConfig(CONFIG_START_CUSTOM_SPELLS))
-        if (PlayerInfo const* info = sObjectMgr->GetPlayerInfo(getRace(), getClass()))
-            for (PlayerCreateInfoSpells::const_iterator itr = info->customSpells.begin(); itr != info->customSpells.end(); ++itr)
-                addSpell(*itr, SPEC_MASK_ALL, true);
+        for (uint8 wowClass : GetWowClassesForRules())
+            if (PlayerInfo const* info = sObjectMgr->GetPlayerInfo(getRace(), wowClass))
+                for (PlayerCreateInfoSpells::const_iterator itr = info->customSpells.begin(); itr != info->customSpells.end(); ++itr)
+                    addSpell(*itr, SPEC_MASK_ALL, true);
 
     _LoadSpells(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_SPELLS));
     _LoadTalents(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_TALENTS));

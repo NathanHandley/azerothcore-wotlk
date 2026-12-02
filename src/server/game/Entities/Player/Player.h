@@ -1883,6 +1883,16 @@ public:
     [[nodiscard]] static SkillRaceClassInfoEntry const* GetSkillRaceClassInfoForClasses(uint32 skill, uint8 race, uint8 classByte, std::vector<MWClassId> const& classes);
     // The real level of the slot that holds (Azeroth, wowClass) (GetClassRealLevel); 0 when no slot does
     [[nodiscard]] uint8 GetWowClassRealLevel(uint8 wowClass) const;
+    // Stage 5 (chunk 5.2): one WoW class of the rule mask (GetWowClassRuleMask), for a caller that must not go through IsClass (a module's own
+    // OnPlayerIsClass answer, which IsClass would ask again)
+    [[nodiscard]] bool IsWowClassActiveForRules(uint8 wowClass) const { return wowClass > 0 && wowClass <= 32 && (GetWowClassRuleMask() & (1u << (wowClass - 1))) != 0; }
+    // Stage 5 (chunk 5.2): the WoW classes of the rule mask as class ids, the class byte's first (when the mask holds it) and then the others by
+    // class id: the order in which the default skill lines, custom spells and trainers of every active WoW class are given.  With one WoW class:
+    // the class byte alone
+    [[nodiscard]] std::vector<uint8> GetWowClassesForRules() const;
+    // Stage 5 (chunk 5.2, D65): the class mask a SkillLineAbility row's class mask is put to when a skill line teaches or a trainer offers its
+    // spells: the rule mask, except on a racial line, where only the class byte's version of a racial ability that differs by class is had
+    [[nodiscard]] uint32 GetWowClassMaskForSkillLine(uint32 skillId) const;
     [[nodiscard]] uint8 GetRole() const { return m_mwClassSet.role; }                   // The primary role
     [[nodiscard]] uint8 GetSecondaryRole() const { return m_mwClassSet.secondaryRole; }
     [[nodiscard]] uint8 GetAlignment() const { return m_mwClassSet.alignment; }
@@ -1973,8 +1983,11 @@ public:
     [[nodiscard]] uint32 GetClassSwitchSerial() const { return m_mwClassSwitchSerial; }
     // Stage 4 (chunk 4.2): what the Azeroth handler's OnClassActivated gives a WoW class entering the Primary slot after the switch's reload
     // (PlayerClassSwitch.cpp): the first time, the class's start outfit (equipped, else in the bags, else mailed) and its create cast spells
-    // (D24, D25); whenever the new combination came with no action button at all, the class's create buttons (D21).  The player's map thread
-    void ApplyPrimaryClassStart(MWClassId cls, bool firstTime);
+    // (D24, D25); whenever the new combination came with no action button at all, the class's create buttons (D21).  Stage 5 (chunk 5.2; the
+    // owner, 2026-12-02: "yes with outfit"): the same for a WoW class entering the Secondary slot (slot MW_CLASS_SLOT_SECONDARY).  "The first
+    // time" is the class's first time in ANY slot (no record, nothing parked: MWClassRecordState::IsNew), so a class gets its outfit once,
+    // in the slot it first enters.  The player's map thread
+    void ApplyWowClassStart(MWClassId cls, uint8 slot, bool firstTime);
 
     void Initialize(ObjectGuid::LowType guid);
     static uint32 GetZoneIdFromDB(ObjectGuid guid);

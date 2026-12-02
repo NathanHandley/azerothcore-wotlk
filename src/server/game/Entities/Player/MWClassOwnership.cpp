@@ -97,11 +97,13 @@ namespace
 
         // A WoW class's spells, skills and the rest move by ownership; the class byte, the level and the power type are the engine's (stage 4).
         // A WoW class entering the Primary slot gets its start after the reload (stage 4 chunk 4.2, spec section 4: the first time its start
-        // outfit and create cast spells, and its create buttons on a combination with none; Player::ApplyPrimaryClassStart)
+        // outfit and create cast spells, and its create buttons on a combination with none); since stage 5 chunk 5.2 one entering the Secondary
+        // slot too (D55 as the owner amended it on 2026-12-02: with its start outfit), its default skill lines and their spells coming from the
+        // reload's LearnDefaultSkills as at every login (Player::ApplyWowClassStart).  The Bonus is never a WoW class (no rule gives one, D62)
         void OnClassActivated(Player* player, uint8 slot, MWClassId cls, bool firstTime) override
         {
-            if (player && slot == MW_CLASS_SLOT_PRIMARY)
-                player->ApplyPrimaryClassStart(cls, firstTime);
+            if (player && (slot == MW_CLASS_SLOT_PRIMARY || slot == MW_CLASS_SLOT_SECONDARY))
+                player->ApplyWowClassStart(cls, slot, firstTime);
         }
         void OnClassDeactivated(Player* /*player*/, uint8 /*slot*/, MWClassId /*cls*/) override { }
         bool CanSwitch(Player* /*player*/, uint8 /*slot*/, MWClassId /*from*/, MWClassId /*to*/, MWClassSwitchRequest const& /*request*/, std::string& /*reason*/) const override { return true; }

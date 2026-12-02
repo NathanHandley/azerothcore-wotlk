@@ -119,13 +119,22 @@ public:
         return true;
     }
 
+    // MergedWorlds stage 5 (chunk 5.2, research 10 section 4.2): the trainers of each active WoW class (Player::GetWowClassesForRules: the class byte
+    // alone with one WoW class), each judging its spells by its own class's level (Trainer::GetDefaultSpellState).  A GM tool; the world thread
     static bool HandleLearnAllMyTrainerSpellsCommand(ChatHandler* handler)
     {
         if (!sChrClassesStore.LookupEntry(handler->GetSession()->GetPlayer()->getClass()))
             return true;
 
         Player* player = handler->GetPlayer();
-        std::vector<Trainer::Trainer const*> const& trainers = sObjectMgr->GetClassTrainers(player->getClass());
+        std::vector<Trainer::Trainer const*> trainers;
+        for (uint8 wowClass : player->GetWowClassesForRules())
+        {
+            if (!sChrClassesStore.LookupEntry(wowClass))
+                continue;
+            std::vector<Trainer::Trainer const*> const& classTrainers = sObjectMgr->GetClassTrainers(wowClass);
+            trainers.insert(trainers.end(), classTrainers.begin(), classTrainers.end());
+        }
 
         bool hadNew;
         do
@@ -161,6 +170,8 @@ public:
     static bool HandleLearnAllMyTalentsCommand(ChatHandler* handler)
     {
         Player* player = handler->GetSession()->GetPlayer();
+        // MergedWorlds stage 5: the class byte's talents only until chunk 5.3 counts talent points per class (Player::LearnTalent refuses another
+        // class's tab in any case)
         uint32 classMask = player->getClassMask();
 
         for (uint32 i = 0; i < sTalentStore.GetNumRows(); ++i)
@@ -405,7 +416,8 @@ public:
         for (uint32 rankSpell : sSpellMgr->GetSkillRankSpells(skillId))
             player->learnSpell(rankSpell);
 
-        uint32 classmask = player->getClassMask();
+        // MergedWorlds stage 5 (chunk 5.2): any active WoW class's rows (the class byte's alone with one WoW class; a racial line the byte's, D65)
+        uint32 classmask = player->GetWowClassMaskForSkillLine(skillId);
 
         for (SkillLineAbilityEntry const* skillLine : GetSkillLineAbilitiesBySkillLine(skillId))
         {

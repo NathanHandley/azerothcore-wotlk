@@ -131,7 +131,13 @@ bool Condition::Meets(ConditionSourceInfo& sourceInfo)
     }
     case CONDITION_CLASS:
     {
-        if (Unit* unit = object->ToUnit())
+        // MergedWorlds stage 5 (chunk 5.2, D57): a player meets it with any active WoW class (Player::HasWowClassIn: the class byte's bit alone
+        // with one WoW class; a mask naming every playable class passes); a creature by its class byte.  A quest's availability goes by the
+        // Primary's class alone (the class byte), as Player::SatisfyQuestClass does (the owner, 2026-12-02: class quests are the Primary's)
+        Player* player = object->ToPlayer();
+        if (player && SourceType != CONDITION_SOURCE_TYPE_QUEST_AVAILABLE)
+            condMeets = player->HasWowClassIn(ConditionValue1);
+        else if (Unit* unit = object->ToUnit())
             condMeets = unit->getClassMask() & ConditionValue1;
         break;
     }

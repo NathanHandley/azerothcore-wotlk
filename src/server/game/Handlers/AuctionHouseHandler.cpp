@@ -826,7 +826,10 @@ void WorldSession::HandleAuctionListItems(WorldPacket& recvData)
     if (usable)
     {
         AuctionHouseUsablePlayerInfo usablePlayerInfo;
-        usablePlayerInfo.classMask = GetPlayer()->getClassMask();
+        // MergedWorlds stage 5 (chunk 5.2, D57): the active WoW classes (the class byte's bit alone with one WoW class); the class byte's bit when
+        // there is none (stage 5b), so the filter still finds what every class may use.  Copied here, on the player's thread: the list is built
+        // from this copy
+        usablePlayerInfo.classMask = GetPlayer()->GetWowClassRuleMask() != 0 ? GetPlayer()->GetWowClassRuleMask() : GetPlayer()->getClassMask();
         usablePlayerInfo.raceMask = GetPlayer()->getRaceMask();
         usablePlayerInfo.level = GetPlayer()->GetLevel();
 
