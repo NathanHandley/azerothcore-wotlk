@@ -1847,6 +1847,10 @@ public:
     bool CanSwitchClassesNow(std::string& reason) const;
     // A blocking read of one class's record flags and of its rows in the parked and combination tables (MWClassRecordState)
     bool QueryClassRecordState(MWClassId cls, uint32 key, MWClassRecordState& state) const;
+    // The legacy import (stage 3a-3): whether a Secondary of cls (unset: no Secondary) under the current Primary would be brought over from a
+    // pre-rewrite profile if it were switched to now (pending), and what its world handler read (import, or the refusal).  Blocking reads, no
+    // write; the class switch engine and GM .mwclass info.  False when a read failed
+    bool QueryClassImport(MWClassId cls, uint32 key, bool& pending, MWClassImport& import, std::string& refusal);
     // While set, CanUseItem does not check an item's required level (the class switch's restore of a combination's own gear)
     [[nodiscard]] bool IsEquipLevelCheckSuspended() const { return _equipLevelCheckSuspended; }
 

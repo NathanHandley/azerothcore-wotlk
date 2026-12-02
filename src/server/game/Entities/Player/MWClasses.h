@@ -39,7 +39,8 @@ class Player;
 // Player owns (MWClassSet).  Stage 2a: the set is loaded, kept in step with mod-everquest's secondary class, saved and sent to the client
 // (SMSG_MW_CLASS_SET); nothing decides gameplay from it yet.  Stage 3a-1 adds class ownership (which class a spell or skill belongs to, through
 // world handlers, and what is character-wide), measured by GM .mwclass coverage.  Stage 3a-2: the record is the truth for the Secondary, and
-// the class switch engine (PlayerClassSwitch.cpp) parks and loads a class's and a class combination's rows by that ownership.
+// the class switch engine (PlayerClassSwitch.cpp) parks and loads a class's and a class combination's rows by that ownership.  Stage 3a-3: the
+// engine brings a class's pre-rewrite profile over the first time it activates the class (MWClassWorldHandler::PrepareClassImport).
 
 #define MW_CLASS_WORLD_NONE         0xFF    // A slot that holds no class (and mw_character.secondary_world of none)
 #define MW_CLASS_SET_PACKET_VERSION 1       // SMSG_MW_CLASS_SET's first byte
@@ -75,15 +76,22 @@ enum MWClassAlignment : uint8
 // mw_character.flags
 enum MWCharacterFlags : uint32
 {
-    MW_CHARACTER_FLAG_BOOTSTRAPPED_FROM_LEGACY  = 0x00000001    // The row was made at a login from the character's pre-rewrite classes
+    MW_CHARACTER_FLAG_BOOTSTRAPPED_FROM_LEGACY  = 0x00000001,   // The row was made at a login from the character's pre-rewrite classes
+    // The import mark of having no Secondary, which has no mw_character_class row to hold one (stage 3a-3, TODO T32): set by the class switch
+    // engine when a switch leaves no Secondary (its truth is the live tables) or enters it (its pre-rewrite profile, if any, imported then).
+    // Once set, no pre-rewrite "no Secondary" profile is ever imported
+    MW_CHARACTER_FLAG_NO_SECONDARY_MARKED       = 0x00000002
 };
 
 // mw_character_class.flags (DESIGN.md appendix B.0's import marks).  The class switch engine (stage 3a-2) marks the Primary and the Secondary
-// it switches away from native the first time it touches a character, and a class it activates for the first time native too
+// it switches away from native the first time it touches a character, and a class it activates for the first time native too; one it
+// activates with a pre-rewrite profile to bring over is imported (stage 3a-3) and marked imported instead
 enum MWCharacterClassFlags : uint32
 {
     MW_CHARACTER_CLASS_FLAG_NATIVE              = 0x00000001,   // The class's truth is the live tables: its legacy rows are never imported
-    MW_CHARACTER_CLASS_FLAG_IMPORTED            = 0x00000002    // The class's legacy profile was imported once
+    // The class's legacy profile was imported once.  Until stage 3b gives every class its own level, the save leaves an imported class's level
+    // and experience as the import set them (the profile's), where a native Secondary's mirror the character's
+    MW_CHARACTER_CLASS_FLAG_IMPORTED            = 0x00000002
 };
 #define MW_CHARACTER_CLASS_FLAGS_MARKED (MW_CHARACTER_CLASS_FLAG_NATIVE | MW_CHARACTER_CLASS_FLAG_IMPORTED)
 
@@ -183,9 +191,70 @@ struct MWClassRecordState
     uint32 parkedRows = 0;              // Rows of it in the per-class tables (mw_character_class_spell, _skill, _talent, _glyphs, _queststatus*)
     uint32 comboRows = 0;               // Rows of a combination it is in (mw_character_combo_action, _aura, _inventory)
 
-    // A class with no mark and no row in a new table has never been played under the class system (DESIGN.md B.0).  A world handler refuses
-    // one that has pre-rewrite data still to bring over (CanSwitch); one that has none is new
+    // A class with no mark and no row in a new table has never been played under the class system (DESIGN.md B.0).  The switch imports one
+    // that has pre-rewrite data to bring over (MWClassWorldHandler::PrepareClassImport); one that has none is new
     bool IsNew() const { return (flags & MW_CHARACTER_CLASS_FLAGS_MARKED) == 0 && parkedRows == 0 && comboRows == 0; }
+};
+
+// A class's pre-rewrite (legacy) profile, as a world handler reads it for the class switch engine to bring over the first time the class is
+// activated (MWClassWorldHandler::PrepareClassImport; DESIGN.md B.0 and B.4, stage 3a-3).  The handler fills it from its own tables, which it
+// only reads; the engine checks it and writes it into the new tables in the switch's own transaction, before the restore that puts it live
+struct MWClassImportSpell
+{
+    uint32 spell = 0;
+    uint8 specMask = 0;
+};
+
+struct MWClassImportSkill
+{
+    uint16 skill = 0;
+    uint16 value = 0;
+    uint16 max = 0;
+};
+
+struct MWClassImportAction
+{
+    uint8 spec = 0;
+    uint8 button = 0;
+    uint32 action = 0;
+    uint8 type = 0;
+};
+
+// An aura row as character_aura holds it (amount and base amount 0-11)
+struct MWClassImportAura
+{
+    uint64 casterGuid = 0;
+    uint64 itemGuid = 0;
+    uint32 spell = 0;
+    uint16 effectMask = 0;
+    uint16 recalculateMask = 0;
+    uint8 stackCount = 1;
+    int32 amount[12] = { };
+    int32 baseAmount[12] = { };
+    int32 maxDuration = 0;
+    int32 remainTime = 0;
+    uint8 remainCharges = 0;
+};
+
+// A worn item row of the profile: where it was (only bag 0, an equipment slot or the light source slot, can be brought over) and the item
+struct MWClassImportItem
+{
+    uint32 bag = 0;
+    uint8 slot = 0;
+    uint32 item = 0;                    // item_instance guid
+};
+
+struct MWClassImport
+{
+    std::string source;                 // What it is read from, for the log
+    bool hasLevel = false;              // The profile's real level and experience become the class record's (not for no Secondary)
+    uint8 level = 0;
+    uint32 xp = 0;
+    std::vector<MWClassImportSpell> spells;     // Only those the class owns (MWClassMgr::ClassOwnsSpell): its parked spells
+    std::vector<MWClassImportSkill> skills;     // Only those the class owns: its parked skills
+    std::vector<MWClassImportAction> actions;   // The combination's action bars
+    std::vector<MWClassImportAura> auras;       // The combination's auras
+    std::vector<MWClassImportItem> items;       // The combination's worn items, before the engine's checks
 };
 
 // How a class switch ended (MWClassWorldHandler::OnClassSwitchEnded)
@@ -284,6 +353,15 @@ public:
     // Auras that stay on the character through a class switch whatever the classes (a world's tethers, a feat aura).  Data that never changes
     // after startup; any thread
     virtual void AddClassSwitchKeptAuras(std::unordered_set<uint32>& /*spellIds*/) const { }
+
+    // The legacy import (stage 3a-3, DESIGN.md B.0 and B.4).  Asked by the engine, on the player's map thread before anything of the switch is
+    // written (blocking reads allowed, never a write), only for a Secondary the switch enters that has no import mark and no row in a new parked
+    // or combination table: cls is a class of this handler's world, or unset for having no Secondary (then every handler is asked, until one
+    // answers).  primary is the Primary whose combination with cls gets the profile's action bars, auras and worn items.  Returns false when the
+    // world holds no pre-rewrite profile for it (the class is new).  Returns true when it does: with refusal empty, import holds what to bring
+    // over (the engine checks the items, writes it all in the switch's transaction and marks the class imported); with refusal set, the profile
+    // cannot be brought over safely and the switch is refused with that text.  Also asked by GM .mwclass info, which writes nothing
+    virtual bool PrepareClassImport(Player* /*player*/, MWClassId /*primary*/, MWClassId /*cls*/, MWClassImport& /*import*/, std::string& /*refusal*/) const { return false; }
 
     // GM .mwclass coverage only (world thread, synchronous queries): the world's pre-rewrite data
     virtual void AddCoverageInput(MWClassCoverageInput& /*input*/) const { }

@@ -686,9 +686,10 @@ void CharacterDatabaseConnection::DoPrepareStatements()
         "ON DUPLICATE KEY UPDATE class_id = VALUES(class_id), level = VALUES(level), xp = VALUES(xp), rest_bonus = VALUES(rest_bonus), leveltime = VALUES(leveltime), health = VALUES(health), "
         "power1 = VALUES(power1), power2 = VALUES(power2), power3 = VALUES(power3), power4 = VALUES(power4), power5 = VALUES(power5), power6 = VALUES(power6), power7 = VALUES(power7), "
         "talentGroupsCount = VALUES(talentGroupsCount), activeTalentGroup = VALUES(activeTalentGroup), resettalents_cost = VALUES(resettalents_cost), resettalents_time = VALUES(resettalents_time)", CONNECTION_ASYNC);
-    // The Secondary's row: level and experience mirrored (stage 2a: both active classes play at the one level), the rest only when the row is made
+    // The Secondary's row: level and experience mirrored (stage 2a: both active classes play at the one level), the rest only when the row is made.
+    // An imported class (flags bit 1, stage 3a-3) keeps the level and experience its pre-rewrite profile gave it until stage 3b
     PrepareStatement(CHAR_UPS_MW_CHARACTER_CLASS_LEVEL, "INSERT INTO mw_character_class (guid, world, class_key, class_id, level, xp, rest_bonus, leveltime, health, power1, power2, power3, power4, power5, power6, power7, talentGroupsCount, activeTalentGroup, resettalents_cost, resettalents_time, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-        "ON DUPLICATE KEY UPDATE class_id = VALUES(class_id), level = VALUES(level), xp = VALUES(xp)", CONNECTION_ASYNC);
+        "ON DUPLICATE KEY UPDATE class_id = VALUES(class_id), level = IF((flags & 2) <> 0, level, VALUES(level)), xp = IF((flags & 2) <> 0, xp, VALUES(xp))", CONNECTION_ASYNC);
     // A class row made outside a save (the first login, a class taken on in the world): the values `characters` holds, the row left as it is if there
     PrepareStatement(CHAR_INS_MW_CHARACTER_CLASS_FROM_CHARACTER, "INSERT INTO mw_character_class (guid, world, class_key, class_id, level, xp, rest_bonus, leveltime, health, power1, power2, power3, power4, power5, power6, power7, talentGroupsCount, activeTalentGroup, resettalents_cost, resettalents_time, created_at) "
         "SELECT guid, ?, ?, ?, level, xp, rest_bonus, leveltime, health, power1, power2, power3, power4, power5, power6, power7, talentGroupsCount, activeTalentGroup, resettalents_cost, resettalents_time, ? "
@@ -773,6 +774,32 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_DEL_MW_LIVE_WORN_ITEMS, "DELETE FROM character_inventory WHERE guid = ? AND bag = 0 AND (slot < ? OR slot = ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_LIVE_WORN_ITEMS_FROM_COMBO, "INSERT INTO character_inventory (guid, bag, slot, item) "
         "SELECT guid, 0, slot, item FROM mw_character_combo_inventory WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?", CONNECTION_ASYNC);
+    // Stage 3a-3: the legacy import (a class's pre-rewrite profile, read by its world handler, written by the engine in its transaction 2).  The
+    // rows a combination has in the combination tables (no Secondary's import mark stands in for a class's state there)
+    PrepareStatement(CHAR_SEL_MW_COMBO_ROW_COUNT, "SELECT CAST("
+        "(SELECT COUNT(*) FROM mw_character_combo_action WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?) + "
+        "(SELECT COUNT(*) FROM mw_character_combo_aura WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?) + "
+        "(SELECT COUNT(*) FROM mw_character_combo_inventory WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?) AS UNSIGNED)", CONNECTION_SYNCH);
+    // Where an item is, for an import's worn item row (the item bound nine times): its item_instance owner and entry (null: no such item), then
+    // the character whose slots or bags hold it, the character whose world container holds it, the character a combination row of it belongs
+    // to, the receiver of a mail holding it, the account bank, the guild bank and the auction holding it (each null where it is not; all
+    // unsigned 64-bit)
+    PrepareStatement(CHAR_SEL_MW_IMPORT_ITEM_CHECK, "SELECT "
+        "CAST((SELECT owner_guid FROM item_instance WHERE guid = ?) AS UNSIGNED), CAST((SELECT itemEntry FROM item_instance WHERE guid = ?) AS UNSIGNED), "
+        "CAST((SELECT MIN(guid) FROM character_inventory WHERE item = ?) AS UNSIGNED), CAST((SELECT MIN(guid) FROM character_world_item WHERE item = ?) AS UNSIGNED), "
+        "CAST((SELECT MIN(guid) FROM mw_character_combo_inventory WHERE item = ?) AS UNSIGNED), CAST((SELECT MIN(receiver) FROM mail_items WHERE item_guid = ?) AS UNSIGNED), "
+        "CAST((SELECT MIN(account) FROM account_bank_item WHERE item = ?) AS UNSIGNED), CAST((SELECT MIN(guildid) FROM guild_bank_item WHERE item_guid = ?) AS UNSIGNED), "
+        "CAST((SELECT MIN(id) FROM auctionhouse WHERE itemguid = ?) AS UNSIGNED)", CONNECTION_SYNCH);
+    PrepareStatement(CHAR_UPD_MW_CHARACTER_CLASS_IMPORT_LEVEL, "UPDATE mw_character_class SET level = ?, xp = ? WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
+    // Plain inserts: the class and the combination have no rows in these tables when an import is made, so a conflict fails the switch
+    PrepareStatement(CHAR_INS_MW_CLASS_SPELL, "INSERT INTO mw_character_class_spell (guid, world, class_key, spell, specMask) VALUES (?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_CLASS_SKILL, "INSERT INTO mw_character_class_skill (guid, world, class_key, skill, value, max) VALUES (?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_COMBO_ACTION, "INSERT INTO mw_character_combo_action (guid, p_world, p_key, s_world, s_key, spec, button, action, type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_COMBO_AURA, "INSERT INTO mw_character_combo_aura (guid, p_world, p_key, s_world, s_key, casterGuid, itemGuid, spell, effectMask, recalculateMask, stackCount, "
+        "amount0, amount1, amount2, amount3, amount4, amount5, amount6, amount7, amount8, amount9, amount10, amount11, "
+        "base_amount0, base_amount1, base_amount2, base_amount3, base_amount4, base_amount5, base_amount6, base_amount7, base_amount8, base_amount9, base_amount10, base_amount11, "
+        "maxDuration, remainTime, remainCharges) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_COMBO_INVENTORY_ITEM, "INSERT INTO mw_character_combo_inventory (guid, p_world, p_key, s_world, s_key, slot, item) VALUES (?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
 }
 
 CharacterDatabaseConnection::CharacterDatabaseConnection(MySQLConnectionInfo& connInfo) : MySQLConnection(connInfo)

@@ -413,7 +413,8 @@ void Player::_PersistClassSetNow()
 }
 
 // In SaveToDB's transaction (from _SaveCharacter, with the values `characters` gets: a game identity form saves the character's own):
-// mw_character when it changed, the Primary's row with every value mirrored, the Secondary's with its level and experience mirrored
+// mw_character when it changed, the Primary's row with every value mirrored, the Secondary's with its level and experience mirrored (unless it
+// was imported, stage 3a-3: then they stay its pre-rewrite profile's)
 void Player::_SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues const& saveValues)
 {
     // A character being created has no set: its first login makes it
@@ -475,8 +476,13 @@ void Player::_SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues 
             if (row.world == slot->cls.world && row.key == slot->key)
             {
                 row.classId = slot->cls.id;
-                row.level = saveValues.Level;
-                row.xp = saveValues.XP;
+                // As the statement does: an imported Secondary keeps its profile's level and experience (stage 3a-3; stage 3b gives every
+                // class its own)
+                if (slot == &primary || (row.flags & MW_CHARACTER_CLASS_FLAG_IMPORTED) == 0)
+                {
+                    row.level = saveValues.Level;
+                    row.xp = saveValues.XP;
+                }
                 known = true;
             }
         }

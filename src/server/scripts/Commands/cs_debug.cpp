@@ -2195,6 +2195,23 @@ public:
         return alignment < MAX_MW_ALIGNMENTS ? names[alignment] : "invalid";
     }
 
+    // An unmarked class (unset: no Secondary) that is not active: whether a switch to it now would bring a pre-rewrite profile over
+    static std::string GetMWClassImportStateText(Player* player, MWClassId cls, uint32 key)
+    {
+        bool pending = false;
+        MWClassImport import;
+        std::string refusal;
+        if (!player->QueryClassImport(cls, key, pending, import, refusal))
+            return "not marked (its state could not be read)";
+        if (!pending)
+            return "not marked, nothing to import";
+        if (!refusal.empty())
+            return Acore::StringFormat("awaiting import of {}, which would be refused: {}", import.source, refusal);
+        return Acore::StringFormat("awaiting import of {} ({} spells, {} skills, {} action buttons, {} auras, {} worn item rows{})", import.source,
+            uint32(import.spells.size()), uint32(import.skills.size()), uint32(import.actions.size()), uint32(import.auras.size()), uint32(import.items.size()),
+            import.hasLevel ? Acore::StringFormat(", level {}", uint32(import.level)) : std::string());
+    }
+
     static bool HandleMWClassInfoCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
     {
         Player* player = GetMWClassCommandPlayer(handler, playerTarget);
@@ -2220,9 +2237,36 @@ public:
         }
         handler->PSendSysMessage("  masks: WoW classes 0x{:X}, powers 0x{:X}, worlds 0x{:X}; mw_character_class rows: {}", classSet.activeWowClassMask,
             classSet.activePowerMask, classSet.activeWorldMask, uint32(classSet.records.size()));
-        for (MWClassRecordRow const& row : classSet.records)
-            handler->PSendSysMessage("    ({}, {}) class {} {}, level {}, xp {}, flags {}", uint32(row.world), row.key, uint32(row.classId),
-                sMWClassMgr->GetClassName(MWClassId(row.world, row.classId)), uint32(row.level), row.xp, row.flags);
+        // Each row's import state (DESIGN.md B.0, stage 3a-3): native, imported, or not marked yet, and then whether switching to it would bring a
+        // pre-rewrite profile over (blocking reads; nothing is written)
+        std::vector<MWClassRecordRow> records = classSet.records;
+        for (MWClassRecordRow const& row : records)
+        {
+            MWClassId cls(row.world, row.classId);
+            bool active = false;
+            for (MWActiveClass const& slot : classSet.slots)
+                if (slot.IsSet() && slot.cls.world == row.world && slot.key == row.key)
+                    active = true;
+            std::string state;
+            if ((row.flags & MW_CHARACTER_CLASS_FLAG_IMPORTED) != 0)
+                state = "imported";
+            else if ((row.flags & MW_CHARACTER_CLASS_FLAG_NATIVE) != 0)
+                state = "native";
+            else if (active)
+                state = "not marked (active: its truth is the live tables)";
+            else
+                state = GetMWClassImportStateText(player, cls, row.key);
+            handler->PSendSysMessage("    ({}, {}) class {} {}, level {}, xp {}, flags {}: {}", uint32(row.world), row.key, uint32(row.classId),
+                sMWClassMgr->GetClassName(cls), uint32(row.level), row.xp, row.flags, state);
+        }
+        std::string noSecondaryState;
+        if ((classSet.flags & MW_CHARACTER_FLAG_NO_SECONDARY_MARKED) != 0)
+            noSecondaryState = "marked";
+        else if (!classSet.slots[MW_CLASS_SLOT_SECONDARY].IsSet())
+            noSecondaryState = "not marked (active: its truth is the live tables)";
+        else
+            noSecondaryState = GetMWClassImportStateText(player, MWClassId(), 0);
+        handler->PSendSysMessage("    no Secondary: {}", noSecondaryState);
 
         // What the world modules add (mod-everquest: its legacy secondary class beside the record's)
         for (MWClassMgr::InfoLineProvider provider : sMWClassMgr->GetInfoLineProviders())

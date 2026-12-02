@@ -7041,11 +7041,23 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
                     }
                     else if (IsEquipmentPos(INVENTORY_SLOT_BAG_0, slot))
                     {
+                        // MergedWorlds class system (TODO T30, DESIGN.md B.0 and D7): an item already worn is not taken off at login for its
+                        // required level alone, so a class combination's gear a switch put back on above the character's level stays on.  Only
+                        // the level test is left out (CanUseItem reads the flag; a module's hook may call CanEquipItem itself, so the flag is up
+                        // around it too): proficiency, uniqueness, the hands and the rest are checked as ever, and equipping by the player is
+                        // unchanged
+                        _equipLevelCheckSuspended = true;
                         uint16 dest;
                         if (sScriptMgr->OnPlayerCheckItemInSlotAtLoadInventory(this, item, slot, err, dest))
                             err = CanEquipItem(slot, dest, item, false, false);
+                        _equipLevelCheckSuspended = false;
                         if (err == EQUIP_ERR_OK)
+                        {
+                            if (item->GetTemplate() && item->GetTemplate()->RequiredLevel > GetLevel())
+                                LOG_INFO("server.mwclass", "Player::_LoadInventory: player ({}, name: '{}') wears item ({}, entry: {}) in slot {} above its required level {}",
+                                    GetGUID().ToString(), GetName(), item->GetGUID().ToString(), item->GetEntry(), slot, item->GetTemplate()->RequiredLevel);
                             QuickEquipItem(dest, item);
+                        }
                     }
                     else if (IsBankPos(INVENTORY_SLOT_BAG_0, slot))
                     {

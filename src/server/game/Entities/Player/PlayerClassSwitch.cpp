@@ -17,12 +17,14 @@
  */
 
 #include "Chat.h"
+#include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "GameTime.h"
 #include "LFGMgr.h"
 #include "Log.h"
 #include "MWClasses.h"
 #include "MWWorlds.h"
+#include "ObjectMgr.h"
 #include "Player.h"
 #include "QueryHolder.h"
 #include "QueryResult.h"
@@ -40,11 +42,14 @@
 //
 //   1. the checks again (the character's state, then the world handlers' CanSwitch for every class leaving or entering a slot)
 //   2. a flush: an empty transaction holding the character's row lock, waited for, so everything queued for the character is written
-//   3. reads, before anything changes: each entering class's record state (new or not), the old and new combinations' parked worn items
+//   3. reads, before anything changes: each entering class's record state (new or not), the old and new combinations' parked worn items, and
+//      for a Secondary entering with no import mark and no row in a new table (or no Secondary, unmarked) its world's pre-rewrite profile
+//      (MWClassWorldHandler::PrepareClassImport) with each of its worn items checked (stage 3a-3, the legacy import)
 //   4. the leaving classes end what they were doing (OnClassDeactivated), and PrepareForProfileSwap (casts, pet, totems, windows)
 //   5. transaction 1: the character saved as a logout saves it (waited for)
 //   6. transaction 2 (waited for): the import marks, the record (mw_character, the new class's mw_character_class row), each leaving class's
-//      owned spells and skills parked, each entering class's put back, the combination's action bars, auras and worn items swapped
+//      owned spells and skills parked, an imported profile written as the entering class's parked rows and the new combination's (with the
+//      profile's level and the imported mark), each entering class's put back, the combination's action bars, auras and worn items swapped
 //   7. the record in memory, then the rows read back as a login reads them and ReloadProfileFromDB
 //   8. the entering classes start (OnClassActivated), the world handlers finish (OnClassSwitchEnded), FinishProfileSwap, the class set sent
 //
@@ -273,6 +278,53 @@ namespace
         stmt->SetData(0, lowGuid);
         trans->Append(stmt);
     }
+
+    // The legacy import's worn item check (stage 3a-3; CHAR_SEL_MW_IMPORT_ITEM_CHECK, a blocking read).  An item a pre-rewrite profile names can be
+    // brought over only if it exists, is this character's and is nowhere else (DESIGN.md I3: an item is in exactly one place).  False when the
+    // read failed.  Otherwise reason is empty for an item that passes, and ownLive says it failed only for being in this character's own slots or
+    // bags already (the profile's row is stale, nothing is wrong)
+    bool CheckImportItem(ObjectGuid::LowType lowGuid, uint32 itemGuid, uint32& itemEntry, std::string& reason, bool& ownLive)
+    {
+        itemEntry = 0;
+        reason.clear();
+        ownLive = false;
+
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_IMPORT_ITEM_CHECK);
+        for (uint8 i = 0; i < 9; ++i)
+            stmt->SetData(i, itemGuid);
+        PreparedQueryResult result = CharacterDatabase.Query(stmt);
+        if (!result)
+            return false;
+
+        Field* fields = result->Fetch();
+        if (fields[0].IsNull())
+        {
+            reason = "does not exist";
+            return true;
+        }
+        uint64 owner = fields[0].Get<uint64>();
+        itemEntry = uint32(fields[1].Get<uint64>());
+        if (owner != lowGuid)
+            reason = Acore::StringFormat("belongs to character {}", owner);
+        else if (!fields[2].IsNull())
+        {
+            ownLive = fields[2].Get<uint64>() == lowGuid;
+            reason = ownLive ? std::string("is already in this character's slots or bags") : Acore::StringFormat("is in the slots or bags of character {}", fields[2].Get<uint64>());
+        }
+        else if (!fields[3].IsNull())
+            reason = Acore::StringFormat("is in a world container of character {}", fields[3].Get<uint64>());
+        else if (!fields[4].IsNull())
+            reason = Acore::StringFormat("is in a class combination's stored gear of character {}", fields[4].Get<uint64>());
+        else if (!fields[5].IsNull())
+            reason = Acore::StringFormat("is in a mail to character {}", fields[5].Get<uint64>());
+        else if (!fields[6].IsNull())
+            reason = Acore::StringFormat("is in the bank of account {}", fields[6].Get<uint64>());
+        else if (!fields[7].IsNull())
+            reason = Acore::StringFormat("is in the bank of guild {}", fields[7].Get<uint64>());
+        else if (!fields[8].IsNull())
+            reason = Acore::StringFormat("is in auction {}", fields[8].Get<uint64>());
+        return true;
+    }
 }
 
 bool Player::CanSwitchClassesNow(std::string& reason) const
@@ -379,6 +431,48 @@ bool Player::QueryClassRecordState(MWClassId cls, uint32 key, MWClassRecordState
     state.flags = uint32(fields[1].Get<uint64>());
     state.parkedRows = uint32(fields[2].Get<uint64>());
     state.comboRows = uint32(fields[3].Get<uint64>());
+    return true;
+}
+
+// DESIGN.md B.0's import marks: a class is brought over only when it has no mark and no row in a new parked or combination table, and then only
+// if its world holds a pre-rewrite profile of it.  Having no Secondary has no record: its mark is mw_character.flags' NO_SECONDARY_MARKED, and
+// its rows are the combination (Primary, none)'s
+bool Player::QueryClassImport(MWClassId cls, uint32 key, bool& pending, MWClassImport& import, std::string& refusal)
+{
+    pending = false;
+    import = MWClassImport();
+    refusal.clear();
+    MWActiveClass const& primary = GetPrimaryClass();
+
+    if (cls.IsSet())
+    {
+        MWClassRecordState state;
+        if (!QueryClassRecordState(cls, key, state))
+            return false;
+        if (!state.IsNew())
+            return true;
+        if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(cls.world))
+            pending = handler->PrepareClassImport(this, primary.cls, cls, import, refusal);
+        return true;
+    }
+
+    if ((m_mwClassSet.flags & MW_CHARACTER_FLAG_NO_SECONDARY_MARKED) != 0)
+        return true;
+    SwitchCombo combo;
+    combo.primaryWorld = primary.cls.world;
+    combo.primaryKey = primary.key;
+    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_COMBO_ROW_COUNT);
+    uint8 index = 0;
+    for (uint8 i = 0; i < 3; ++i)
+        index = BindSwitchCombo(stmt, index, GetGUID().GetCounter(), combo);
+    PreparedQueryResult result = CharacterDatabase.Query(stmt);
+    if (!result)
+        return false;
+    if (result->Fetch()[0].Get<uint64>() != 0)
+        return true;
+    for (uint32 world = 0; world < 256 && !pending; ++world)
+        if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(uint8(world)))
+            pending = handler->PrepareClassImport(this, primary.cls, MWClassId(), import, refusal);
     return true;
 }
 
@@ -565,8 +659,8 @@ void Player::_PerformClassSwitch()
         CharacterDatabase.AsyncCommitTransaction(flushTrans).m_future.wait();
     }
 
-    // 3. Reads, before anything changes.  A class never played under the class system starts as new (the handlers have refused one that has
-    // pre-rewrite data still to bring over)
+    // 3. Reads, before anything changes.  A class never played under the class system starts as new, unless its world holds a pre-rewrite
+    // profile of it to bring over (below)
     for (SwitchClass& cls : entering)
     {
         MWClassRecordState state;
@@ -651,6 +745,158 @@ void Player::_PerformClassSwitch()
         keptAuraList += std::to_string(spellId);
     }
 
+    // The legacy import (stage 3a-3, DESIGN.md B.0 and B.4): a Secondary entering with no import mark and no row in a new table, whose world holds
+    // a pre-rewrite profile of it (or no Secondary, unmarked and with no row of its combination), is brought over in transaction 2, before the
+    // restore that puts it live.  It is read and checked here, before anything is ended or written; what fails a check is skipped and logged
+    bool importing = false;
+    MWClassImport import;
+    MWClassImport imported;     // What passed the checks, written in transaction 2
+    uint32 importSkippedItems = 0;
+    {
+        SwitchClass* enteringSecondary = nullptr;
+        for (SwitchClass& cls : entering)
+            if (cls.slot == MW_CLASS_SLOT_SECONDARY)
+                enteringSecondary = &cls;
+
+        if (!request.secondary.IsSet() || (enteringSecondary && enteringSecondary->firstTime))
+        {
+            std::string refusal;
+            if (!QueryClassImport(request.secondary, request.secondaryKey, importing, import, refusal))
+            {
+                LOG_ERROR("entities.player", "Player::_PerformClassSwitch: could not read whether Secondary {} of player {} ({}) has a pre-rewrite profile to bring over; the switch was not made",
+                    toName, GetName(), lowGuid);
+                SendSwitchMessage(this, "Your classes could not be changed right now.");
+                NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF);
+                return;
+            }
+            if (importing && !refusal.empty())
+            {
+                LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}) was refused the switch to {}: its pre-rewrite profile ({}) cannot be brought over: {}",
+                    GetName(), lowGuid, toName, import.source, refusal);
+                SendSwitchMessage(this, refusal);
+                NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF);
+                return;
+            }
+            // A class brought over is not new: no native mark, no start items
+            if (importing && enteringSecondary)
+                enteringSecondary->firstTime = false;
+        }
+    }
+    if (importing)
+    {
+        imported.source = import.source;
+        imported.hasLevel = import.hasLevel && request.secondary.IsSet();
+        imported.level = import.level;
+        imported.xp = import.xp;
+
+        // Spells and skills: the class's own only (the handler's answer, checked again), and nothing the login would refuse
+        std::unordered_set<uint32> importedSpellIds;
+        for (MWClassImportSpell const& row : import.spells)
+        {
+            if (!request.secondary.IsSet() || !sMWClassMgr->ClassOwnsSpell(request.secondary, row.spell) || !sSpellMgr->GetSpellInfo(row.spell))
+            {
+                LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): import of {}: spell {} is not brought over (not a spell of the class, or no such spell)",
+                    GetName(), lowGuid, import.source, row.spell);
+                continue;
+            }
+            if (importedSpellIds.insert(row.spell).second)
+                imported.spells.push_back(row);
+        }
+        for (MWClassImportSkill const& row : import.skills)
+        {
+            if (!request.secondary.IsSet() || !sMWClassMgr->ClassOwnsSkill(request.secondary, row.skill) || !GetSkillRaceClassInfo(row.skill, getRace(), getClass()))
+            {
+                LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): import of {}: skill {} is not brought over (not a skill of the class, or not one this race and class byte can hold)",
+                    GetName(), lowGuid, import.source, row.skill);
+                continue;
+            }
+            imported.skills.push_back(row);
+        }
+
+        // Action bars: a button the login would refuse is left out (the loader logs every button it cannot place, a spell the character does
+        // not know among them).  The spells known after the switch are those that stay live through it and the imported ones
+        for (MWClassImportAction const& row : import.actions)
+        {
+            bool keep = row.button < MAX_ACTION_BUTTONS && row.action < MAX_ACTION_BUTTON_ACTION_VALUE;
+            if (keep && row.type == ACTION_BUTTON_SPELL)
+            {
+                keep = sSpellMgr->GetSpellInfo(row.action) != nullptr;
+                if (keep && importedSpellIds.count(row.action) == 0)
+                {
+                    keep = HasSpell(row.action);
+                    for (SwitchClass const& cls : leaving)
+                        if (keep && sMWClassMgr->ClassOwnsSpell(cls.cls, row.action) && sMWClassMgr->GetOwnersAmong(newClasses, row.action).empty())
+                            keep = false;
+                }
+            }
+            else if (keep && row.type == ACTION_BUTTON_ITEM)
+                keep = sObjectMgr->GetItemTemplate(row.action) != nullptr;
+            if (!keep)
+            {
+                LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): import of {}: action button {} (spec {}, action {}, type {}) is left out: the character will not have it",
+                    GetName(), lowGuid, import.source, uint32(row.button), uint32(row.spec), row.action, uint32(row.type));
+                continue;
+            }
+            imported.actions.push_back(row);
+        }
+
+        // Auras: as the park takes them (none an item cast, none that stays through a switch), and none of a spell that does not exist
+        for (MWClassImportAura const& row : import.auras)
+        {
+            if (row.itemGuid != 0 || keepableAuraSpellIds.count(row.spell) != 0 || !sSpellMgr->GetSpellInfo(row.spell))
+            {
+                LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): import of {}: aura {} (item {}) is not brought over (an item's, one that stays through a switch, or no such spell)",
+                    GetName(), lowGuid, import.source, row.spell, row.itemGuid);
+                continue;
+            }
+            imported.auras.push_back(row);
+        }
+
+        // Worn items: each has to be in a worn slot, once, this character's and nowhere else.  One that fails is skipped and stays where it is
+        std::unordered_set<uint32> seenItems;
+        std::set<uint8> seenSlots;
+        for (MWClassImportItem const& row : import.items)
+        {
+            uint32 itemEntry = 0;
+            std::string reason;
+            bool ownLive = false;
+            if (row.bag != 0 || (row.slot >= EQUIPMENT_SLOT_END && row.slot != LIGHT_SOURCE_SLOT))
+                reason = Acore::StringFormat("was not worn (bag {}, slot {})", row.bag, uint32(row.slot));
+            else if (!seenItems.insert(row.item).second)
+                reason = "is named twice by the profile";
+            else if (!seenSlots.insert(row.slot).second)
+                reason = Acore::StringFormat("is a second item for slot {}", uint32(row.slot));
+            else if (!CheckImportItem(lowGuid, row.item, itemEntry, reason, ownLive))
+            {
+                LOG_ERROR("entities.player", "Player::_PerformClassSwitch: could not check item {} of the pre-rewrite profile ({}) of player {} ({}); the switch to {} was not made",
+                    row.item, import.source, GetName(), lowGuid, toName);
+                SendSwitchMessage(this, "Your classes could not be changed right now.");
+                NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF);
+                return;
+            }
+            if (reason.empty())
+            {
+                imported.items.push_back(row);
+                levelExemptItemGuids.insert(row.item);
+                continue;
+            }
+
+            ++importSkippedItems;
+            if (ownLive || row.bag != 0 || (row.slot >= EQUIPMENT_SLOT_END && row.slot != LIGHT_SOURCE_SLOT))
+                LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): import of {}: item {} (entry {}, slot {}) is skipped: it {}; it stays where it is",
+                    GetName(), lowGuid, import.source, row.item, itemEntry, uint32(row.slot), reason);
+            else
+                LOG_ERROR("entities.player", "Player::_PerformClassSwitch: player {} ({}): import of {}: item {} (entry {}, slot {}) is skipped: it {}; it stays where it is",
+                    GetName(), lowGuid, import.source, row.item, itemEntry, uint32(row.slot), reason);
+        }
+    }
+
+    // Having no Secondary gets its import mark when a switch leaves it (its truth is the live tables) or enters it (imported now, or nothing to
+    // import), so its pre-rewrite profile is brought over at most once (TODO T32)
+    uint32 newCharacterFlags = m_mwClassSet.flags;
+    if (!oldSecondary.IsSet() || !request.secondary.IsSet())
+        newCharacterFlags |= MW_CHARACTER_FLAG_NO_SECONDARY_MARKED;
+
     // 4. What the outgoing classes were doing ends here, as it would at a logout
     for (SwitchClass const& cls : leaving)
         if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(cls.cls.world))
@@ -688,7 +934,7 @@ void Player::_PerformClassSwitch()
             stmt->SetData(5, request.secondary.IsSet() ? request.secondary.world : uint8(MW_CLASS_WORLD_NONE));
             stmt->SetData(6, request.secondary.IsSet() ? request.secondaryKey : 0u);
             stmt->SetData(7, m_mwClassSet.activeInventory);
-            stmt->SetData(8, m_mwClassSet.flags);
+            stmt->SetData(8, newCharacterFlags);
             trans->Append(stmt);
             if (request.secondary.IsSet())
             {
@@ -746,6 +992,85 @@ void Player::_PerformClassSwitch()
                         stmt->SetData(1, uint16(itr->first));
                         trans->Append(stmt);
                     }
+                }
+            }
+
+            // The legacy import: the profile becomes the class's parked rows and the combination's, so the restore below puts it live as it
+            // would any parked class.  The class's row (made above if missing) takes the profile's level and experience and the imported mark
+            if (importing)
+            {
+                if (request.secondary.IsSet())
+                {
+                    if (imported.hasLevel)
+                    {
+                        stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CHARACTER_CLASS_IMPORT_LEVEL);
+                        stmt->SetData(0, imported.level);
+                        stmt->SetData(1, imported.xp);
+                        stmt->SetData(2, lowGuid);
+                        stmt->SetData(3, request.secondary.world);
+                        stmt->SetData(4, request.secondaryKey);
+                        trans->Append(stmt);
+                    }
+                    AppendClassFlags(trans, lowGuid, request.secondary.world, request.secondaryKey, MW_CHARACTER_CLASS_FLAG_IMPORTED);
+                    for (MWClassImportSpell const& row : imported.spells)
+                    {
+                        stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CLASS_SPELL);
+                        stmt->SetData(0, lowGuid);
+                        stmt->SetData(1, request.secondary.world);
+                        stmt->SetData(2, request.secondaryKey);
+                        stmt->SetData(3, row.spell);
+                        stmt->SetData(4, row.specMask);
+                        trans->Append(stmt);
+                    }
+                    for (MWClassImportSkill const& row : imported.skills)
+                    {
+                        stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CLASS_SKILL);
+                        stmt->SetData(0, lowGuid);
+                        stmt->SetData(1, request.secondary.world);
+                        stmt->SetData(2, request.secondaryKey);
+                        stmt->SetData(3, row.skill);
+                        stmt->SetData(4, row.value);
+                        stmt->SetData(5, row.max);
+                        trans->Append(stmt);
+                    }
+                }
+                for (MWClassImportAction const& row : imported.actions)
+                {
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_COMBO_ACTION);
+                    uint8 index = BindSwitchCombo(stmt, 0, lowGuid, newCombo);
+                    stmt->SetData(index++, row.spec);
+                    stmt->SetData(index++, row.button);
+                    stmt->SetData(index++, row.action);
+                    stmt->SetData(index++, row.type);
+                    trans->Append(stmt);
+                }
+                for (MWClassImportAura const& row : imported.auras)
+                {
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_COMBO_AURA);
+                    uint8 index = BindSwitchCombo(stmt, 0, lowGuid, newCombo);
+                    stmt->SetData(index++, row.casterGuid);
+                    stmt->SetData(index++, row.itemGuid);
+                    stmt->SetData(index++, row.spell);
+                    stmt->SetData(index++, row.effectMask);
+                    stmt->SetData(index++, row.recalculateMask);
+                    stmt->SetData(index++, row.stackCount);
+                    for (int32 amount : row.amount)
+                        stmt->SetData(index++, amount);
+                    for (int32 baseAmount : row.baseAmount)
+                        stmt->SetData(index++, baseAmount);
+                    stmt->SetData(index++, row.maxDuration);
+                    stmt->SetData(index++, row.remainTime);
+                    stmt->SetData(index++, row.remainCharges);
+                    trans->Append(stmt);
+                }
+                // Plain inserts: an item already somewhere else fails the switch rather than being in two places
+                for (MWClassImportItem const& row : imported.items)
+                {
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_COMBO_INVENTORY_ITEM);
+                    uint8 index = BindSwitchCombo(stmt, 0, lowGuid, newCombo);
+                    stmt->SetData(index++, row.slot);
+                    stmt->SetData(index++, row.item);
+                    trans->Append(stmt);
                 }
             }
 
@@ -864,11 +1189,26 @@ void Player::_PerformClassSwitch()
             row.flags = firstTime ? uint32(MW_CHARACTER_CLASS_FLAG_NATIVE) : 0u;
             m_mwClassSet.records.push_back(row);
         }
+        if (importing)
+        {
+            for (MWClassRecordRow& row : m_mwClassSet.records)
+            {
+                if (row.world != request.secondary.world || row.key != request.secondaryKey)
+                    continue;
+                row.flags |= MW_CHARACTER_CLASS_FLAG_IMPORTED;
+                if (imported.hasLevel)
+                {
+                    row.level = imported.level;
+                    row.xp = imported.xp;
+                }
+            }
+        }
         m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY].cls = request.secondary;
         m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY].key = request.secondaryKey;
     }
     else
         m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY] = MWActiveClass();
+    m_mwClassSet.flags = newCharacterFlags;
     _RecomputeClassSet();
     m_mwClassSet.dirty = false;
 
@@ -912,6 +1252,16 @@ void Player::_PerformClassSwitch()
     SendClassSet();
     sScriptMgr->OnPlayerClassSetChanged(this);
     SendSwitchMessage(this, Acore::StringFormat("Your Secondary class is now |cff4CFF00{}|r.", toName));
+    if (importing)
+    {
+        LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}) imported {} as Secondary {}: {} spells, {} skills, {} action buttons, {} auras, {} worn items ({} of {} rows skipped){}",
+            GetName(), lowGuid, imported.source, toName, uint32(imported.spells.size()), uint32(imported.skills.size()), uint32(imported.actions.size()), uint32(imported.auras.size()),
+            uint32(imported.items.size()), importSkippedItems, uint32(import.items.size()),
+            imported.hasLevel ? Acore::StringFormat(", level {} and {} xp", uint32(imported.level), imported.xp) : std::string());
+        SendSwitchMessage(this, "What you had stored for this class from before has been brought over.");
+        if (importSkippedItems != 0)
+            SendSwitchMessage(this, Acore::StringFormat("{} of its stored items could not be brought over; they are safe where they are, and a game master can see why in the log.", importSkippedItems));
+    }
 
     // The map this character is on waits while this runs
     LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}) switched Secondary {} to {} in {} ms ({} ms of it saving and switching in the database); {} classes parked, {} activated{}",
