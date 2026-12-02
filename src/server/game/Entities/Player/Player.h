@@ -1837,7 +1837,9 @@ public:
     // the holder from CreateProfileSwapQueryHolder, ReloadProfileFromDB, whatever the module itself does at login, then FinishProfileSwap.
     // See PlayerStorage.cpp
     void PrepareForProfileSwap();
-    static std::shared_ptr<CharacterDatabaseQueryHolder> CreateProfileSwapQueryHolder(ObjectGuid guid);
+    // withReputation: the class switch engine's Primary change (stage 4, step 9e): the reload reads character_reputation again when the class
+    // byte changes, since a faction's default flags depend on the class
+    static std::shared_ptr<CharacterDatabaseQueryHolder> CreateProfileSwapQueryHolder(ObjectGuid guid, bool withReputation = false);
     // levelExemptItemGuids: worn items whose required level is not checked when they go back on (MergedWorlds class switch: a class
     // combination's own gear coming back from mw_character_combo_inventory, DESIGN.md B.0)
     bool ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std::unordered_set<uint32> const& keptAuraSpellIds,
@@ -1897,9 +1899,10 @@ public:
 
     // MergedWorlds class switch engine (PlayerClassSwitch.cpp; DESIGN.md 5 and appendix B.3).  BeginClassSwitch checks the switch, then the
     // player casts castSpellId (0: no cast); the switch itself is carried out on the player's next update after the cast went through
-    // (_UpdateClassSwitch, on the map thread), never inside the spell.  Every refusal tells the player why.  Called from a command (world
-    // thread, maps not updating) or the player's map thread.  Stage 3a-2 switches the Secondary only: a request with another Primary is refused
-    bool BeginClassSwitch(MWClassSwitchRequest const& request, uint32 castSpellId);
+    // (_UpdateClassSwitch, on the map thread), never inside the spell.  Every refusal tells the player why, and is also written to refusal when
+    // given (a GM command shows it to the GM).  Called from a command (world thread, maps not updating) or the player's map thread.  One change
+    // at a time: the Secondary (stage 3a-2), or from stage 4 (chunk 4.2) the Primary WoW class to another WoW class with the Secondary kept
+    bool BeginClassSwitch(MWClassSwitchRequest const& request, uint32 castSpellId, std::string* refusal = nullptr);
     void CancelClassSwitch(bool interruptCast, std::string const& message);
     void OnClassSwitchCastLanded(uint32 spellId);   // Spell::cast, a cast that went through (the map thread)
     [[nodiscard]] bool IsClassSwitchPending() const { return m_mwClassSwitch.pending; }
@@ -1914,6 +1917,13 @@ public:
     bool QueryClassImport(MWClassId cls, uint32 key, bool& pending, MWClassImport& import, std::string& refusal);
     // While set, CanUseItem does not check an item's required level (the class switch's restore of a combination's own gear)
     [[nodiscard]] bool IsEquipLevelCheckSuspended() const { return _equipLevelCheckSuspended; }
+    // Raised by the class switch engine each time a switch commits (the player's map thread).  Player::ActivateSpec's late action bar load takes
+    // it when its query is issued and drops its result if a switch ran in between (spec section 10 risk 6)
+    [[nodiscard]] uint32 GetClassSwitchSerial() const { return m_mwClassSwitchSerial; }
+    // Stage 4 (chunk 4.2): what the Azeroth handler's OnClassActivated gives a WoW class entering the Primary slot after the switch's reload
+    // (PlayerClassSwitch.cpp): the first time, the class's start outfit (equipped, else in the bags, else mailed) and its create cast spells
+    // (D24, D25); whenever the new combination came with no action button at all, the class's create buttons (D21).  The player's map thread
+    void ApplyPrimaryClassStart(MWClassId cls, bool firstTime);
 
     void Initialize(ObjectGuid::LowType guid);
     static uint32 GetZoneIdFromDB(ObjectGuid guid);
@@ -3150,6 +3160,9 @@ protected:
     void _UpdateClassSwitch();
     void _PerformClassSwitch();
     bool _CanSwitchClassSet(MWClassSwitchRequest const& request, std::string& reason);
+    // Stage 4 (chunk 4.2): a request that changes the Primary is put to these at the request and again before it is carried out
+    bool _CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std::string& reason) const;
+    bool _CanChangePrimaryClassNow(std::string& reason) const;
     Item* _DetachWorldEquipmentItem(uint8 world, uint32 key, uint8 slot);
     void _AttachWorldEquipmentItem(uint8 world, uint32 key, uint8 slot, Item* item, bool isRowChanged);
     InventoryResult _CanPutInWorldEquipment(Item* item) const;
@@ -3439,6 +3452,7 @@ private:
     uint32 m_mwFormPowerMask = 0;         // MergedWorlds powers: a game identity form's power mask (SetFormPowerMask), 0 outside a form
     Powers m_mwFormDisplayPower = POWER_MANA; // ... and the power the form shows (GetDefaultDisplayPower)
     MWClassSwitchState m_mwClassSwitch;   // MergedWorlds class switch engine: the switch waiting on its cast (the player's map thread, or a command)
+    uint32 m_mwClassSwitchSerial = 0;     // MergedWorlds class switch engine: see GetClassSwitchSerial
     bool _equipLevelCheckSuspended = false; // MergedWorlds class switch engine: see IsEquipLevelCheckSuspended
     float _mapArrivalMovementLeft = 0.0f; // MergedWorlds EQ levitation
     uint32 _ignoredArrivalTriggerID = 0;  // MergedWorlds EQ levitation

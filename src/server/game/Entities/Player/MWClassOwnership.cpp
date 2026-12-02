@@ -20,6 +20,7 @@
 #include "DBCStores.h"
 #include "Log.h"
 #include "MWWorlds.h"
+#include "Player.h"
 #include "SharedDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -94,9 +95,14 @@ namespace
             return itr != _skillClassMask.end() && (itr->second & (1u << (classId - 1))) != 0;
         }
 
-        // A WoW class has nothing of its own to start or end around a switch yet: its spells, skills and the rest move by ownership.  Stage 4
-        // (a WoW Primary switch) adds the class byte, runes and power type, in the engine itself
-        void OnClassActivated(Player* /*player*/, uint8 /*slot*/, MWClassId /*cls*/, bool /*firstTime*/) override { }
+        // A WoW class's spells, skills and the rest move by ownership; the class byte, the level and the power type are the engine's (stage 4).
+        // A WoW class entering the Primary slot gets its start after the reload (stage 4 chunk 4.2, spec section 4: the first time its start
+        // outfit and create cast spells, and its create buttons on a combination with none; Player::ApplyPrimaryClassStart)
+        void OnClassActivated(Player* player, uint8 slot, MWClassId cls, bool firstTime) override
+        {
+            if (player && slot == MW_CLASS_SLOT_PRIMARY)
+                player->ApplyPrimaryClassStart(cls, firstTime);
+        }
         void OnClassDeactivated(Player* /*player*/, uint8 /*slot*/, MWClassId /*cls*/) override { }
         bool CanSwitch(Player* /*player*/, uint8 /*slot*/, MWClassId /*from*/, MWClassId /*to*/, MWClassSwitchRequest const& /*request*/, std::string& /*reason*/) const override { return true; }
 

@@ -15864,14 +15864,26 @@ void Player::ActivateSpec(uint8 spec)
         stmt->SetData(0, GetGUID().GetRawValue());
         stmt->SetData(1, m_activeSpec);
 
+        // MergedWorlds class switch (stage 4, spec section 10 risk 6): a class switch that commits before this result is processed has already
+        // put the new combination's bars live and sent them, and this result is the old combination's spec bars: it is dropped then.  The
+        // serial is the Player's own; the callback runs in the session's update, which never runs at the same time as the player's map update
+        uint32 const classSwitchSerial = GetClassSwitchSerial();
         WorldSession* mySess = GetSession();
         mySess->GetQueryProcessor().AddCallback(CharacterDatabase.AsyncQuery(stmt)
-        .WithPreparedCallback([mySess](PreparedQueryResult result)
+        .WithPreparedCallback([mySess, classSwitchSerial](PreparedQueryResult result)
         {
             // safe callback, we can't pass this pointer directly
             // in case player logs out before db response (player would be deleted in that case)
             if (Player* thisPlayer = mySess->GetPlayer())
+            {
+                if (thisPlayer->GetClassSwitchSerial() != classSwitchSerial)
+                {
+                    LOG_INFO("server.mwclass", "Player::ActivateSpec: player {} ({}) changed class before its spec's action bars were read, so that read is dropped (switch serial {} -> {})",
+                        thisPlayer->GetName(), thisPlayer->GetGUID().GetCounter(), classSwitchSerial, thisPlayer->GetClassSwitchSerial());
+                    return;
+                }
                 thisPlayer->LoadActions(result);
+            }
         }));
     }
 

@@ -16,23 +16,34 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "ArenaTeam.h"
+#include "ArenaTeamMgr.h"
+#include "CharacterCache.h"
 #include "Chat.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "GameTime.h"
+#include "Group.h"
+#include "Guild.h"
+#include "Item.h"
 #include "LFGMgr.h"
 #include "Log.h"
+#include "Mail.h"
+#include "Map.h"
 #include "MWClasses.h"
 #include "MWWorlds.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "QueryHolder.h"
 #include "QueryResult.h"
+#include "ReputationMgr.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellMgr.h"
 #include "Timer.h"
+#include "UpdateData.h"
+#include "WorldPacket.h"
 #include "WorldSession.h"
 #include <set>
 
@@ -62,8 +73,17 @@
 // Ownership (DESIGN.md 4.2 invariant I2, B.0 ruling 1): parking a class copies every live spell and skill row it owns into its parked table
 // and takes out of the live table those no class of the NEW set owns; activating a class puts its parked rows back (a row that stayed live
 // keeps its value, a skill keeps the better of the two) and empties its parked table.  A row no class owns, or one that is character-wide,
-// never moves.  Stage 3a-2 changes the Secondary only, so the Primary's level, spells, talents, glyphs, quests and pets never move, and the
+// never moves.  A Secondary change (stage 3a-2) leaves the Primary's level, spells, talents, glyphs, quests and pets where they are, and the
 // Bonus's rows move only when the derived Bonus changes.
+//
+// A Primary change (stage 4 chunk 4.2, MWDevNotes research 09): a WoW class to another WoW class with the Secondary kept, never the Death Knight
+// and never with a pet (chunks 4.4, 4.5).  Transaction 2 also parks the outgoing Primary's whole talent, glyph, quest log and quest history
+// tables and puts the incoming one's back, parks any live row the new class byte would not load (the validity check), and last changes the
+// class column with the incoming Primary's record (level, experience, rest, talent reset, active spec).  The reload takes the class byte from
+// the row; after it the class set is worked out again with the new byte and level, level-ranged skills are held to the new level, the health
+// share is kept, quest item counts follow the bags; the Azeroth handler gives a class's first-time start; the character cache, guild, arena
+// teams and dungeon finder are told; the player gets its own field update before the class-dependent packets, and the others in sight, the
+// group and the guild an SMSG_INVALIDATE_PLAYER.
 //
 // Items (DESIGN.md I3, B.1; research 01 section 3d): a mw_character_combo_inventory row means the item is NOT live.  Before anything is parked
 // every combo row of an item that is live is deleted; the parking and the restore are plain inserts (never INSERT IGNORE), so a conflict
@@ -303,6 +323,47 @@ namespace
         trans->Append(stmt);
     }
 
+    // Stage 4 (chunk 4.2): the tables a Primary WoW class change moves whole (spec section 3.1, D6).  Binds: delOfClass and liveFromClass
+    // (guid, world, key), classFromLive (world, key, guid), deleteLive (guid)
+    struct PrimaryClassTable
+    {
+        CharacterDatabaseStatements delOfClass;
+        CharacterDatabaseStatements classFromLive;
+        CharacterDatabaseStatements deleteLive;
+        CharacterDatabaseStatements liveFromClass;
+    };
+
+    PrimaryClassTable const PrimaryClassTables[] =
+    {
+        { CHAR_DEL_MW_CLASS_TALENTS_OF_CLASS, CHAR_INS_MW_CLASS_TALENTS_FROM_LIVE, CHAR_DEL_MW_LIVE_TALENTS, CHAR_INS_MW_LIVE_TALENTS_FROM_CLASS },
+        { CHAR_DEL_MW_CLASS_GLYPHS_OF_CLASS, CHAR_INS_MW_CLASS_GLYPHS_FROM_LIVE, CHAR_DEL_MW_LIVE_GLYPHS, CHAR_INS_MW_LIVE_GLYPHS_FROM_CLASS },
+        { CHAR_DEL_MW_CLASS_QUESTS_OF_CLASS, CHAR_INS_MW_CLASS_QUESTS_FROM_LIVE, CHAR_DEL_MW_LIVE_QUESTS, CHAR_INS_MW_LIVE_QUESTS_FROM_CLASS },
+        { CHAR_DEL_MW_CLASS_QUESTS_REWARDED_OF_CLASS, CHAR_INS_MW_CLASS_QUESTS_REWARDED_FROM_LIVE, CHAR_DEL_MW_LIVE_QUESTS_REWARDED, CHAR_INS_MW_LIVE_QUESTS_REWARDED_FROM_CLASS }
+    };
+
+    void AppendClassKeyStatement(CharacterDatabaseTransaction trans, CharacterDatabaseStatements statement, ObjectGuid::LowType lowGuid, uint8 world, uint32 key)
+    {
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(statement);
+        stmt->SetData(0, lowGuid);
+        stmt->SetData(1, world);
+        stmt->SetData(2, key);
+        trans->Append(stmt);
+    }
+
+    void AppendClassFromLiveStatement(CharacterDatabaseTransaction trans, CharacterDatabaseStatements statement, ObjectGuid::LowType lowGuid, uint8 world, uint32 key)
+    {
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(statement);
+        stmt->SetData(0, world);
+        stmt->SetData(1, key);
+        stmt->SetData(2, lowGuid);
+        trans->Append(stmt);
+    }
+
+    char const* GetSwitchSlotText(bool primary)
+    {
+        return primary ? "Primary" : "Secondary";
+    }
+
     // The legacy import's worn item check (stage 3a-3; CHAR_SEL_MW_IMPORT_ITEM_CHECK, a blocking read).  An item a pre-rewrite profile names can be
     // brought over only if it exists, is this character's and is nowhere else (DESIGN.md I3: an item is in exactly one place).  False when the
     // read failed.  Otherwise reason is empty for an item that passes, and ownLive says it failed only for being in this character's own slots or
@@ -425,6 +486,107 @@ bool Player::_CanSwitchClassSet(MWClassSwitchRequest const& request, std::string
     return true;
 }
 
+// Stage 4 (chunk 4.2, spec section 5 step 1): a request that changes the Primary, validated before anything else, at the request and again
+// before it is carried out.  The class byte is only ever written from a class that passed this (and the reload checks the row again, step 9a)
+bool Player::_CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std::string& reason) const
+{
+    MWActiveClass const& primary = GetPrimaryClass();
+    MWActiveClass const& secondary = GetSecondaryClass();
+    std::string const targetName = GetSwitchClassText(request.primary);
+
+    // Stage 5b (a Primary of another world, the stand-in class byte) is not built: a WoW class to a WoW class, whose record key is its class id
+    if (primary.cls.world != MW_WORLD_AZEROTH || primary.key != primary.cls.id || request.primary.world != MW_WORLD_AZEROTH || request.primaryKey != request.primary.id)
+    {
+        reason = "Your Primary class can only be changed from one World of Warcraft class to another.";
+        return false;
+    }
+
+    // The client crashes on a class byte with no ChrClasses.dbc row, and the power mask comes from mw_class
+    uint16 const classId = request.primary.id;
+    bool const playable = classId != 0 && classId < 32 && (CLASSMASK_ALL_PLAYABLE & (1u << (classId - 1))) != 0;
+    if (!playable || !sChrClassesStore.LookupEntry(classId) || !sMWClassMgr->GetClassInfo(request.primary))
+    {
+        reason = "That is not a class your Primary class can be changed to.";
+        return false;
+    }
+
+    // Chunk 4.4 builds the Death Knight (its runes block and its own rules, spec section 6)
+    if (classId == CLASS_DEATH_KNIGHT || primary.cls.id == CLASS_DEATH_KNIGHT)
+    {
+        reason = "A Primary class change to or from Death Knight is not available yet.";
+        return false;
+    }
+
+    // Dereferenced unchecked by the loaders (LoadFromDB's position fallback, LearnDefaultSkills, LearnCustomSpells)
+    if (!sObjectMgr->GetPlayerInfo(getRace(true), classId) || !sObjectMgr->GetPlayerInfo(getRace(), classId))
+    {
+        reason = Acore::StringFormat("Your race cannot be a |cff4CFF00{}|r.", targetName);
+        return false;
+    }
+
+    // A class with no level stats would load with no health.  The level it will have: its record's, else the start level
+    uint8 level = GetNewClassStartLevel(request.primary);
+    if (MWClassRecordRow const* row = GetClassRecord(request.primary.world, request.primaryKey))
+        level = std::max<uint8>(row->level, 1);
+    PlayerClassLevelInfo levelInfo;
+    sObjectMgr->GetPlayerClassLevelInfo(classId, level, &levelInfo);
+    if (levelInfo.basehealth == 0)
+    {
+        LOG_ERROR("entities.player", "Player::_CheckPrimaryClassRequest: class {} has no base health at level {} (player_class_stats), so player {} ({}) cannot take it as Primary",
+            uint32(classId), uint32(level), GetName(), GetGUID().GetCounter());
+        reason = Acore::StringFormat("|cff4CFF00{}|r cannot be your Primary class right now.", targetName);
+        return false;
+    }
+
+    // One change at a time: the legacy import is written for a Secondary entering under the current Primary
+    bool const sameSecondary = request.secondary.IsSet()
+        ? (secondary.IsSet() && secondary.cls == request.secondary && secondary.key == request.secondaryKey)
+        : !secondary.IsSet();
+    if (!sameSecondary)
+    {
+        reason = "Change one class at a time: your Primary class or your Secondary class.";
+        return false;
+    }
+    if (request.secondary.IsSet() && request.secondary.world == MW_WORLD_AZEROTH)
+    {
+        reason = "A World of Warcraft class cannot be your Secondary class yet.";
+        return false;
+    }
+
+    // Chunk 4.5 moves pets with their class.  Until then a character with any pet (out, unsummoned for now, current, stabled or unslotted) keeps
+    // its Primary
+    bool hasPet = GetPet() != nullptr || m_temporaryUnsummonedPetNumber != 0;
+    if (PetStable const* stable = GetPetStable())
+    {
+        if (stable->CurrentPet || !stable->UnslottedPets.empty())
+            hasPet = true;
+        for (Optional<PetStable::PetInfo> const& stabledPet : stable->StabledPets)
+            if (stabledPet)
+                hasPet = true;
+    }
+    if (hasPet)
+    {
+        reason = "Your Primary class cannot be changed while you have a pet, out or in the stable: pets do not follow a class change yet.";
+        return false;
+    }
+    return true;
+}
+
+// Stage 4 (chunk 4.2, spec section 5 step 2): the character's state, for a Primary change only (a Secondary change keeps CanSwitchClassesNow's
+// rules).  The level and role change under a group and an instance (D31); a resurrection offer and a pending instance bind refer to the old state
+bool Player::_CanChangePrimaryClassNow(std::string& reason) const
+{
+    if (GetMap() && GetMap()->Instanceable())
+        reason = "You cannot change your Primary class inside a dungeon, raid, battleground or arena.";
+    else if (isResurrectRequested())
+        reason = "You cannot change your Primary class while a resurrection is offered to you.";
+    else if (HasPendingBind())
+        reason = "You cannot change your Primary class while you are being saved to an instance.";
+    else
+        return true;
+    return false;
+}
+
 bool Player::QueryClassRecordState(MWClassId cls, uint32 key, MWClassRecordState& state) const
 {
     state = MWClassRecordState();
@@ -502,58 +664,65 @@ bool Player::QueryClassImport(MWClassId cls, uint32 key, bool& pending, MWClassI
     return true;
 }
 
-bool Player::BeginClassSwitch(MWClassSwitchRequest const& request, uint32 castSpellId)
+bool Player::BeginClassSwitch(MWClassSwitchRequest const& request, uint32 castSpellId, std::string* refusal)
 {
+    // Every refusal reaches the player's chat, and the caller's text when it asked for it (a GM command)
+    auto refuse = [this, refusal](std::string const& text)
+    {
+        if (refusal)
+            *refusal = text;
+        SendSwitchMessage(this, text);
+        return false;
+    };
+
     if (!m_mwClassSet.loaded)
     {
         LOG_INFO("server.mwclass", "Player::BeginClassSwitch: player {} ({}) has no class set loaded", GetName(), GetGUID().ToString());
-        SendSwitchMessage(this, "Your classes cannot be changed right now.");
-        return false;
+        return refuse("Your classes cannot be changed right now.");
     }
 
     MWActiveClass const& primary = GetPrimaryClass();
     MWActiveClass const& secondary = GetSecondaryClass();
-    if (request.primary != primary.cls || request.primaryKey != primary.key)
-    {
-        // Stage 4 switches the Primary
-        SendSwitchMessage(this, "Your Primary class cannot be changed.");
-        return false;
-    }
+    // Stage 4 (chunk 4.2): the Primary changes, the Secondary is kept (one change at a time, checked below)
+    bool const primaryChanges = RequestChangesPrimary(request, primary);
 
-    std::string targetName = GetSwitchClassText(request.secondary);
-    bool isCurrent = request.secondary.IsSet()
+    std::string targetName = GetSwitchClassText(primaryChanges ? request.primary : request.secondary);
+    bool isCurrent = !primaryChanges && (request.secondary.IsSet()
         ? (secondary.IsSet() && secondary.cls == request.secondary && secondary.key == request.secondaryKey)
-        : !secondary.IsSet();
+        : !secondary.IsSet());
     if (isCurrent)
     {
-        // Picking the class held calls off a change under way
-        if (m_mwClassSwitch.pending)
-            CancelClassSwitch(true, Acore::StringFormat("You stop changing class, and your Secondary class remains |cff4CFF00{}|r.", targetName));
+        // Picking the classes held calls off a change under way
+        std::string text;
+        if (m_mwClassSwitch.pending && RequestChangesPrimary(m_mwClassSwitch.request, primary))
+            text = Acore::StringFormat("You stop changing class, and your Primary class remains |cff4CFF00{}|r.", GetSwitchClassText(primary.cls));
+        else if (m_mwClassSwitch.pending)
+            text = Acore::StringFormat("You stop changing class, and your Secondary class remains |cff4CFF00{}|r.", targetName);
         else
-            SendSwitchMessage(this, Acore::StringFormat("Your Secondary class is already |cff4CFF00{}|r.", targetName));
+            return refuse(Acore::StringFormat("Your Secondary class is already |cff4CFF00{}|r.", targetName));
+        if (refusal)
+            *refusal = text;
+        CancelClassSwitch(true, text);
         return false;
     }
 
-    // Picking the class already being changed to leaves its cast running
-    if (m_mwClassSwitch.pending && m_mwClassSwitch.request.secondary == request.secondary && m_mwClassSwitch.request.secondaryKey == request.secondaryKey)
-    {
-        SendSwitchMessage(this, Acore::StringFormat("You are already changing your Secondary class to |cff4CFF00{}|r.", targetName));
-        return false;
-    }
+    // Picking the change already under way leaves its cast running
+    MWClassSwitchRequest const& pendingRequest = m_mwClassSwitch.request;
+    if (m_mwClassSwitch.pending && pendingRequest.primary == request.primary && pendingRequest.primaryKey == request.primaryKey
+        && pendingRequest.secondary == request.secondary && pendingRequest.secondaryKey == request.secondaryKey)
+        return refuse(Acore::StringFormat("You are already changing your {} class to |cff4CFF00{}|r.", GetSwitchSlotText(primaryChanges), targetName));
 
     if (castSpellId != 0 && !sSpellMgr->GetSpellInfo(castSpellId))
     {
         LOG_ERROR("entities.player", "Player::BeginClassSwitch: the class change spell {} does not exist, so player {} ({}) cannot change class", castSpellId, GetName(), GetGUID().ToString());
-        SendSwitchMessage(this, "Class changes are not available right now.");
-        return false;
+        return refuse("Class changes are not available right now.");
     }
 
     std::string reason;
+    if (primaryChanges && (!_CheckPrimaryClassRequest(request, reason) || !_CanChangePrimaryClassNow(reason)))
+        return refuse(reason);
     if (!_CanSwitchClassSet(request, reason))
-    {
-        SendSwitchMessage(this, reason);
-        return false;
-    }
+        return refuse(reason);
 
     // One change at a time: a new pick replaces the one being cast
     if (m_mwClassSwitch.pending)
@@ -573,8 +742,7 @@ bool Player::BeginClassSwitch(MWClassSwitchRequest const& request, uint32 castSp
             m_mwClassSwitch = MWClassSwitchState();
             LOG_INFO("server.mwclass", "Player::BeginClassSwitch: player {} ({}) could not start the class change cast {} to {}: cast result {}", GetName(), GetGUID().ToString(),
                 castSpellId, targetName, uint32(castResult));
-            SendSwitchMessage(this, GetSwitchCastFailureText(castResult));
-            return false;
+            return refuse(GetSwitchCastFailureText(castResult));
         }
     }
     return true;
@@ -639,17 +807,19 @@ void Player::_PerformClassSwitch()
     MWActiveClass const oldSecondary = GetSecondaryClass();
     std::vector<SwitchClass> oldSet = GetSwitchSet(oldPrimary.cls, oldPrimary.key, oldSecondary.cls, oldSecondary.key);
     std::vector<SwitchClass> newSet = GetSwitchSet(request.primary, request.primaryKey, request.secondary, request.secondaryKey);
-    std::string fromName = GetSwitchClassText(oldSecondary.cls);
-    std::string toName = GetSwitchClassText(request.secondary);
-    // Stage 4: everything a Primary change adds hangs on this, so a Secondary change runs exactly what it ran before.  Chunk 4.1 builds the
-    // groundwork only: the refusal just below still stops every Primary change
+    // Stage 4: everything a Primary change adds hangs on this, so a Secondary change runs exactly what it ran before.  One change at a time: a
+    // Primary change keeps the Secondary (_CheckPrimaryClassRequest)
     bool const primaryChanges = RequestChangesPrimary(request, oldPrimary);
+    char const* slotName = GetSwitchSlotText(primaryChanges);
+    std::string fromName = GetSwitchClassText(primaryChanges ? oldPrimary.cls : oldSecondary.cls);
+    std::string toName = GetSwitchClassText(primaryChanges ? request.primary : request.secondary);
 
-    // Things can have changed in the moment since the cast finished
+    // Things can have changed in the moment since the cast finished (a GM command's switch has no cast and runs at the next update)
     std::string reason;
+    bool allowed = true;
     if (primaryChanges)
-        reason = "Your Primary class cannot be changed.";
-    if (!reason.empty() || !_CanSwitchClassSet(request, reason))
+        allowed = _CheckPrimaryClassRequest(request, reason) && _CanChangePrimaryClassNow(reason);
+    if (!allowed || !_CanSwitchClassSet(request, reason))
     {
         SendSwitchMessage(this, reason);
         NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF, primaryChanges);
@@ -730,6 +900,25 @@ void Player::_PerformClassSwitch()
         cls.firstTime = state.IsNew();
     }
 
+    // Stage 4 (step 4): the incoming Primary's level, experience and talent hold level, from its record (loaded at login; an inactive class's row
+    // cannot have changed since), else a new class's start (D23); and the health share the character keeps (D20)
+    uint8 newPrimaryLevel = 0;
+    uint8 newPrimaryHoldLevel = 0;
+    bool newPrimaryFirstTime = false;
+    float const healthShare = GetHealthPct();
+    if (primaryChanges)
+    {
+        newPrimaryLevel = GetNewClassStartLevel(request.primary);
+        if (MWClassRecordRow const* row = GetClassRecord(request.primary.world, request.primaryKey))
+        {
+            newPrimaryLevel = std::max<uint8>(row->level, 1);
+            newPrimaryHoldLevel = row->talentHoldLevel;
+        }
+        for (SwitchClass const& cls : entering)
+            if (cls.slot == MW_CLASS_SLOT_PRIMARY)
+                newPrimaryFirstTime = cls.firstTime;
+    }
+
     std::unordered_set<ObjectGuid::LowType> levelExemptItemGuids;
     if (comboChanges)
     {
@@ -802,11 +991,13 @@ void Player::_PerformClassSwitch()
 
     // The legacy import (stage 3a-3, DESIGN.md B.0 and B.4): a Secondary entering with no import mark and no row in a new table, whose world holds
     // a pre-rewrite profile of it (or no Secondary, unmarked and with no row of its combination), is brought over in transaction 2, before the
-    // restore that puts it live.  It is read and checked here, before anything is ended or written; what fails a check is skipped and logged
+    // restore that puts it live.  It is read and checked here, before anything is ended or written; what fails a check is skipped and logged.
+    // A Primary change imports nothing (stage 4, step 4, D18): a pre-rewrite profile was made under the old WoW class, and its marks stay as they are
     bool importing = false;
     MWClassImport import;
     MWClassImport imported;     // What passed the checks, written in transaction 2
     uint32 importSkippedItems = 0;
+    if (!primaryChanges)
     {
         SwitchClass* enteringSecondary = nullptr;
         for (SwitchClass& cls : entering)
@@ -949,7 +1140,7 @@ void Player::_PerformClassSwitch()
     // Having no Secondary gets its import mark when a switch leaves it (its truth is the live tables) or enters it (imported now, or nothing to
     // import), so its pre-rewrite profile is brought over at most once (TODO T32)
     uint32 newCharacterFlags = m_mwClassSet.flags;
-    if (!oldSecondary.IsSet() || !request.secondary.IsSet())
+    if (!primaryChanges && (!oldSecondary.IsSet() || !request.secondary.IsSet()))
         newCharacterFlags |= MW_CHARACTER_FLAG_NO_SECONDARY_MARKED;
 
     // 4. What the outgoing classes were doing ends here, as it would at a logout
@@ -1007,12 +1198,30 @@ void Player::_PerformClassSwitch()
                 stmt->SetData(5, uint32(GameTime::GetGameTime().count()));
                 trans->Append(stmt);
             }
+            // Stage 4 (step 7 item 3): the incoming Primary's record, at its start level when it has none (left as it is when it has one).  The
+            // class column's update at the end of this transaction joins on it
+            if (primaryChanges)
+            {
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CHARACTER_CLASS_NEW);
+                stmt->SetData(0, lowGuid);
+                stmt->SetData(1, request.primary.world);
+                stmt->SetData(2, request.primaryKey);
+                stmt->SetData(3, request.primary.id);
+                stmt->SetData(4, newPrimaryLevel);
+                stmt->SetData(5, uint32(GameTime::GetGameTime().count()));
+                trans->Append(stmt);
+            }
             for (SwitchClass const& cls : entering)
                 if (cls.firstTime && cls.slot != MW_CLASS_SLOT_BONUS)
                     AppendClassFlags(trans, lowGuid, cls.cls.world, cls.key, MW_CHARACTER_CLASS_FLAG_NATIVE);
 
             // Each leaving class parks the spells and skills it owns: a copy of the live row, taken out of the live table when no class of
-            // the new set owns it
+            // the new set owns it.  The live rows are taken out only once every leaving class has copied its own: two leaving classes can
+            // both own a row (Lay on Hands, a WoW Paladin's and an EverQuest Paladin's; a Secondary and the Bonus that leaves with it), and a
+            // delete between the two copies would leave the second class without its copy.  The restore takes two parked copies of a row (a
+            // spell's spec masks are joined, a skill keeps the greater value)
+            std::set<uint32> deferredSpellDeletes;
+            std::set<uint32> deferredSkillDeletes;
             for (SwitchClass const& cls : leaving)
             {
                 AppendClassStatement(trans, CHAR_DEL_MW_CLASS_SPELLS_OF_CLASS, lowGuid, cls);
@@ -1027,12 +1236,7 @@ void Player::_PerformClassSwitch()
                     stmt->SetData(3, itr->first);
                     trans->Append(stmt);
                     if (sMWClassMgr->GetOwnersAmong(newClasses, itr->first).empty())
-                    {
-                        stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_LIVE_SPELL);
-                        stmt->SetData(0, lowGuid);
-                        stmt->SetData(1, itr->first);
-                        trans->Append(stmt);
-                    }
+                        deferredSpellDeletes.insert(itr->first);
                 }
 
                 AppendClassStatement(trans, CHAR_DEL_MW_CLASS_SKILLS_OF_CLASS, lowGuid, cls);
@@ -1047,12 +1251,96 @@ void Player::_PerformClassSwitch()
                     stmt->SetData(3, uint16(itr->first));
                     trans->Append(stmt);
                     if (sMWClassMgr->GetSkillOwnersAmong(newClasses, itr->first).empty())
+                        deferredSkillDeletes.insert(itr->first);
+                }
+            }
+            for (uint32 spellId : deferredSpellDeletes)
+            {
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_LIVE_SPELL);
+                stmt->SetData(0, lowGuid);
+                stmt->SetData(1, spellId);
+                trans->Append(stmt);
+            }
+            for (uint32 skillId : deferredSkillDeletes)
+            {
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_LIVE_SKILL);
+                stmt->SetData(0, lowGuid);
+                stmt->SetData(1, uint16(skillId));
+                trans->Append(stmt);
+            }
+
+            if (primaryChanges)
+            {
+                // Stage 4 (step 4, the validity check): a row that stays live but is not valid for the new class byte would be deleted by the
+                // reload's loaders (_LoadSkills marks it deleted, _LoadSpells deletes it at once).  It is taken as the outgoing Primary's: parked
+                // under it (unless it parked a copy above already) and taken out of the live table, so it comes back with that class and nothing
+                // is ever deleted.  Memory equals the database here (transaction 1 has just saved it)
+                uint8 const newClassByte = uint8(request.primary.id);
+                SwitchClass outgoingPrimary;
+                outgoingPrimary.slot = MW_CLASS_SLOT_PRIMARY;
+                outgoingPrimary.cls = oldPrimary.cls;
+                outgoingPrimary.key = oldPrimary.key;
+                for (PlayerSpellMap::const_iterator itr = m_spells.begin(); itr != m_spells.end(); ++itr)
+                {
+                    if (itr->second->State == PLAYERSPELL_REMOVED || itr->second->State == PLAYERSPELL_TEMPORARY)
+                        continue;
+                    bool takenOut = false;
+                    for (SwitchClass const& cls : leaving)
+                        if (sMWClassMgr->ClassOwnsSpell(cls.cls, itr->first) && sMWClassMgr->GetOwnersAmong(newClasses, itr->first).empty())
+                            takenOut = true;
+                    if (takenOut || IsSpellSkillValidFor(itr->first, getRace(), newClassByte, newClasses))
+                        continue;
+                    LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): spell {} is not valid for class {} and stays with Primary {} (parked under it)",
+                        GetName(), lowGuid, itr->first, toName, fromName);
+                    if (!sMWClassMgr->ClassOwnsSpell(outgoingPrimary.cls, itr->first))
                     {
-                        stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_LIVE_SKILL);
-                        stmt->SetData(0, lowGuid);
-                        stmt->SetData(1, uint16(itr->first));
+                        stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CLASS_SPELL_FROM_LIVE);
+                        stmt->SetData(0, outgoingPrimary.cls.world);
+                        stmt->SetData(1, outgoingPrimary.key);
+                        stmt->SetData(2, lowGuid);
+                        stmt->SetData(3, itr->first);
                         trans->Append(stmt);
                     }
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_LIVE_SPELL);
+                    stmt->SetData(0, lowGuid);
+                    stmt->SetData(1, itr->first);
+                    trans->Append(stmt);
+                }
+                for (SkillStatusMap::const_iterator itr = mSkillStatus.begin(); itr != mSkillStatus.end(); ++itr)
+                {
+                    if (itr->second.uState == SKILL_DELETED)
+                        continue;
+                    bool takenOut = false;
+                    for (SwitchClass const& cls : leaving)
+                        if (sMWClassMgr->ClassOwnsSkill(cls.cls, itr->first) && sMWClassMgr->GetSkillOwnersAmong(newClasses, itr->first).empty())
+                            takenOut = true;
+                    if (takenOut || GetSkillRaceClassInfo(itr->first, getRace(), newClassByte))
+                        continue;
+                    LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): skill {} is not valid for class {} and stays with Primary {} (parked under it)",
+                        GetName(), lowGuid, itr->first, toName, fromName);
+                    // A skill the outgoing Primary owns was parked by it above, even when it stays live for a class of the new set
+                    if (!sMWClassMgr->ClassOwnsSkill(outgoingPrimary.cls, itr->first))
+                    {
+                        stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CLASS_SKILL_FROM_LIVE);
+                        stmt->SetData(0, outgoingPrimary.cls.world);
+                        stmt->SetData(1, outgoingPrimary.key);
+                        stmt->SetData(2, lowGuid);
+                        stmt->SetData(3, uint16(itr->first));
+                        trans->Append(stmt);
+                    }
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_LIVE_SKILL);
+                    stmt->SetData(0, lowGuid);
+                    stmt->SetData(1, uint16(itr->first));
+                    trans->Append(stmt);
+                }
+
+                // Stage 4 (step 7 item 5): the outgoing Primary's talents, glyphs, quest log and quest history, the whole live tables (with one WoW
+                // class active every row is the Primary's, D6), its old parked rows deleted first so none can collide
+                for (PrimaryClassTable const& table : PrimaryClassTables)
+                {
+                    AppendClassKeyStatement(trans, table.delOfClass, lowGuid, oldPrimary.cls.world, oldPrimary.key);
+                    AppendClassFromLiveStatement(trans, table.classFromLive, lowGuid, oldPrimary.cls.world, oldPrimary.key);
+                    AppendGuidStatement(trans, table.deleteLive, lowGuid);
                 }
             }
 
@@ -1142,6 +1430,17 @@ void Player::_PerformClassSwitch()
                 AppendClassStatement(trans, CHAR_DEL_MW_CLASS_SPELLS_OF_CLASS, lowGuid, cls);
                 AppendClassStatement(trans, CHAR_INS_MW_LIVE_SKILLS_FROM_CLASS, lowGuid, cls);
                 AppendClassStatement(trans, CHAR_DEL_MW_CLASS_SKILLS_OF_CLASS, lowGuid, cls);
+            }
+
+            // Stage 4 (step 7 item 8): the incoming Primary's talents, glyphs, quest log and quest history back into the live tables, emptied just
+            // above (plain inserts: a conflict means something is wrong and fails the switch), and its parked rows deleted
+            if (primaryChanges)
+            {
+                for (PrimaryClassTable const& table : PrimaryClassTables)
+                {
+                    AppendClassKeyStatement(trans, table.liveFromClass, lowGuid, request.primary.world, request.primaryKey);
+                    AppendClassKeyStatement(trans, table.delOfClass, lowGuid, request.primary.world, request.primaryKey);
+                }
             }
 
             // Power step P7: a stock power leaving the classes' mask parks its value; one coming back has its parked value written into its
@@ -1234,6 +1533,19 @@ void Player::_PerformClassSwitch()
                 AppendGuidStatement(trans, CHAR_DEL_MW_COMBO_INVENTORY_OF_LIVE_ITEMS, lowGuid);
             }
 
+            // Stage 4 (step 7 item 12), last: the class column, with the incoming Primary's level, experience, rest, time at level, talent reset
+            // cost and time and active spec from its record (made above if missing).  This is the statement that changes the class, in the same
+            // transaction as every row above, so a login never finds a class whose rows are another's (spec 2.6)
+            if (primaryChanges)
+            {
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CHARACTER_PRIMARY_FROM_RECORD);
+                stmt->SetData(0, request.primary.world);
+                stmt->SetData(1, request.primaryKey);
+                stmt->SetData(2, uint8(request.primary.id));
+                stmt->SetData(3, lowGuid);
+                trans->Append(stmt);
+            }
+
             committed = CharacterDatabase.AsyncCommitTransaction(trans).m_future.get();
         }
     }
@@ -1241,13 +1553,35 @@ void Player::_PerformClassSwitch()
     if (!committed)
     {
         // The switch did not reach the database, so the character carries on as it was, with what was ended for the change started again
-        LOG_ERROR("entities.player", "Player::_PerformClassSwitch: could not commit the switch of player {} ({}) from Secondary {} to {}", GetName(), lowGuid, fromName, toName);
+        LOG_ERROR("entities.player", "Player::_PerformClassSwitch: could not commit the switch of player {} ({}) from {} {} to {}", GetName(), lowGuid, slotName, fromName, toName);
         NotifyClassSwitchEnded(this, oldSet, oldSet, MW_CLASS_SWITCH_NOT_COMMITTED, primaryChanges);
         LoadPet();
         SendSwitchMessage(this, "Your classes could not be changed right now.");
         return;
     }
     uint32 switchCommittedMS = getMSTime();
+
+    // Spec section 10 risk 6: a spec change's action bar read still in flight is for the bars this switch has just replaced (Player::ActivateSpec
+    // drops its result when this has changed).  Raised for every switch that committed, Secondary changes included
+    ++m_mwClassSwitchSerial;
+
+    // Stage 4 (step 5, placed after the commit so a switch that does not commit leaves everything as it was): the auras this character holds on
+    // other units through its single-target list end, as a spec change ends them; an item's stays
+    if (primaryChanges)
+    {
+        AuraList& singleCastAuras = GetSingleCastAuras();
+        for (AuraList::iterator itr = singleCastAuras.begin(); itr != singleCastAuras.end();)
+        {
+            Aura* aura = *itr;
+            if (aura->GetOwner() != this && !aura->GetCastItemGUID() && !aura->IsRemoved())
+            {
+                aura->Remove();
+                itr = singleCastAuras.begin();
+            }
+            else
+                ++itr;
+        }
+    }
 
     // Power step P7: memory takes the parked values transaction 2 wrote and deleted
     uint32 restoredPowerValues[MW_STOCK_POWER_COUNT] = { };
@@ -1321,6 +1655,38 @@ void Player::_PerformClassSwitch()
     }
     else
         m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY] = MWActiveClass();
+    // Stage 4 (step 8): the incoming Primary's record row (as transaction 2 made it when missing), the slot, and its own talent hold level, which
+    // the outgoing Primary's save has just written onto its own row (spec 2.5).  The class byte and the level are still the old ones until the
+    // reload below (spec 2.3: _RecomputeClassSet runs again after it)
+    if (primaryChanges)
+    {
+        bool known = false;
+        for (MWClassRecordRow& row : m_mwClassSet.records)
+        {
+            if (row.world == request.primary.world && row.key == request.primaryKey)
+            {
+                row.classId = request.primary.id;
+                if (newPrimaryFirstTime)
+                    row.flags |= MW_CHARACTER_CLASS_FLAG_NATIVE;
+                known = true;
+            }
+        }
+        if (!known)
+        {
+            MWClassRecordRow row;
+            row.world = request.primary.world;
+            row.key = request.primaryKey;
+            row.classId = request.primary.id;
+            row.level = newPrimaryLevel;
+            row.xp = 0;
+            row.flags = newPrimaryFirstTime ? uint32(MW_CHARACTER_CLASS_FLAG_NATIVE) : 0u;
+            row.talentHoldLevel = 0;
+            m_mwClassSet.records.push_back(row);
+        }
+        m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY].cls = request.primary;
+        m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY].key = request.primaryKey;
+        m_mwClassSet.talentHoldLevel = newPrimaryHoldLevel;
+    }
     m_mwClassSet.flags = newCharacterFlags;
     _RecomputeClassSet();
     m_mwClassSet.dirty = false;
@@ -1329,7 +1695,7 @@ void Player::_PerformClassSwitch()
             GetName(), lowGuid, GetClassSetPowerMask(), toName, newPowerMask);
 
     // Read back what a login would read
-    std::shared_ptr<CharacterDatabaseQueryHolder> holder = CreateProfileSwapQueryHolder(GetGUID());
+    std::shared_ptr<CharacterDatabaseQueryHolder> holder = CreateProfileSwapQueryHolder(GetGUID(), primaryChanges);
     CharacterDatabase.DelayQueryHolder(holder).m_future.wait();
 
     // The auras that stayed are the kept ones the save really wrote, since one that cannot be saved would not survive a relog either
@@ -1348,14 +1714,99 @@ void Player::_PerformClassSwitch()
         }
     }
 
-    if (!ReloadProfileFromDB(*holder, keptAuraSpellIds, &levelExemptItemGuids))
+    uint8 const levelBeforeReload = GetLevel();
+    bool reloaded = ReloadProfileFromDB(*holder, keptAuraSpellIds, &levelExemptItemGuids);
+
+    // Stage 4 (step 10 item 1): the reload took the class byte from the row; anything else means this object and the database disagree, which is
+    // handled as a reload that failed (no save from now on, a disconnect, and the login loads the database's class)
+    if (reloaded && primaryChanges && getClass() != request.primary.id)
+    {
+        LOG_ERROR("entities.player", "Player::_PerformClassSwitch: player {} ({}) has class byte {} after the reload, where the switch wrote {}", GetName(), lowGuid,
+            uint32(getClass()), uint32(request.primary.id));
+        _profileSwapSaveBlocked = true;
+        reloaded = false;
+    }
+    if (!reloaded)
     {
         // This object still holds the old classes while the database holds the new.  ReloadProfileFromDB stopped it saving; a relog loads the
         // new classes
-        LOG_ERROR("entities.player", "Player::_PerformClassSwitch: could not load the switch of player {} ({}) from Secondary {} to {}, so the player was disconnected to pick it up at login",
-            GetName(), lowGuid, fromName, toName);
+        LOG_ERROR("entities.player", "Player::_PerformClassSwitch: could not load the switch of player {} ({}) from {} {} to {}, so the player was disconnected to pick it up at login",
+            GetName(), lowGuid, slotName, fromName, toName);
         GetSession()->KickPlayer("MergedWorlds class switch could not be loaded");
         return;
+    }
+
+    if (primaryChanges)
+    {
+        // Stage 4 (step 10 item 2): levels, base mana, every maximum, mana regeneration and the displayed power again, now with the new class
+        // byte, level and auras (spec 2.3: the run before the reload had the old byte and level)
+        _RecomputeClassSet();
+
+        // Step 10 item 3 (D34 as built): a skill whose range goes by level has the new level's maximum, as a login gives it (_LoadSkills),
+        // also one the reload's spells taught after the skills were loaded (a spell's line is learned at 1/1 in the reload, at 1/level max at a
+        // login).  The value is kept, also above the maximum, as the stock core keeps it when a level goes down (Player::UpdateCombatSkills
+        // says so) and as a login loads it: cutting it here lost for good what a class that stays (the Secondary) had trained, since only a
+        // leaving class has a parked copy to get it back from.  It cannot rise while it is at or above the maximum (Player::UpdateSkillPro).
+        // Then the level's own rules once more (UpdateSkillsForLevel: a line always at its maximum)
+        uint32 const levelSkillMax = GetMaxSkillValueForLevel();
+        for (SkillStatusMap::iterator itr = mSkillStatus.begin(); itr != mSkillStatus.end(); ++itr)
+        {
+            if (itr->second.uState == SKILL_DELETED)
+                continue;
+            SkillRaceClassInfoEntry const* rcEntry = GetSkillRaceClassInfo(itr->first, getRace(), getClass());
+            if (!rcEntry || GetSkillRangeType(rcEntry) != SKILL_RANGE_LEVEL)
+                continue;
+            uint32 const valueIndex = PLAYER_SKILL_VALUE_INDEX(itr->second.pos);
+            uint32 const data = GetUInt32Value(valueIndex);
+            if (SKILL_MAX(data) == levelSkillMax)
+                continue;
+            SetUInt32Value(valueIndex, MAKE_SKILL_VALUE(SKILL_VALUE(data), levelSkillMax));
+            if (itr->second.uState != SKILL_NEW)
+                itr->second.uState = SKILL_CHANGED;
+        }
+        UpdateSkillsForLevel();
+
+        // Step 10 item 4 (D20): the health share the character had before the switch, never a refill
+        SetHealth(std::max<uint32>(1, uint32(float(GetMaxHealth()) * healthShare / 100.0f)));
+
+        // Step 10 item 5: a quest log parked for a while was saved with the item counts of its time, and the bags are the character's.  Each item
+        // objective is counted again (as AddQuest does), and a quest whose counts changed is put to complete or incomplete by what it now needs
+        // (CanCompleteQuest only answers for an incomplete quest, so it is asked with a copy marked incomplete)
+        for (QuestStatusMap::iterator itr = m_QuestStatus.begin(); itr != m_QuestStatus.end(); ++itr)
+        {
+            Quest const* quest = sObjectMgr->GetQuestTemplate(itr->first);
+            // A tracking quest is rewarded by CompleteQuest itself, so it is left as it was saved
+            if (!quest || !quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_DELIVER) || quest->IsAutoComplete() || quest->HasFlag(QUEST_FLAGS_TRACKING))
+                continue;
+            QuestStatusData& questStatus = itr->second;
+            if (questStatus.Status != QUEST_STATUS_INCOMPLETE && questStatus.Status != QUEST_STATUS_COMPLETE)
+                continue;
+            bool countsChanged = false;
+            for (uint8 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
+            {
+                uint32 const required = quest->RequiredItemCount[i];
+                if (required == 0)
+                    continue;
+                uint16 const count = uint16(std::min<uint32>(GetItemCount(quest->RequiredItemId[i], true), required));
+                if (questStatus.ItemCount[i] != count)
+                {
+                    questStatus.ItemCount[i] = count;
+                    countsChanged = true;
+                }
+            }
+            if (!countsChanged)
+                continue;
+            m_QuestStatusSave[itr->first] = true;
+            QuestStatusData asked = questStatus;
+            asked.Status = QUEST_STATUS_INCOMPLETE;
+            bool const canComplete = CanCompleteQuest(itr->first, &asked);
+            LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): quest {} item counts follow the bags (status {}, can complete {})", GetName(), lowGuid,
+                itr->first, uint32(questStatus.Status), canComplete ? 1 : 0);
+            if (questStatus.Status == QUEST_STATUS_INCOMPLETE && canComplete)
+                CompleteQuest(itr->first);
+            else if (questStatus.Status == QUEST_STATUS_COMPLETE && !canComplete)
+                IncompleteQuest(itr->first);
+        }
     }
 
     // Power step P7: what was parked and given back (the reload put a given-back value on, not above the new maximum)
@@ -1375,16 +1826,72 @@ void Player::_PerformClassSwitch()
         LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}) class power mask 0x{:X} to 0x{:X}:{}", GetName(), lowGuid, oldPowerMask, newPowerMask, powerText);
     }
 
-    // 8. The entering classes start, the world modules do their share of a login, and the client is told
+    // 8. The entering classes start, the world modules do their share of a login, and the client is told.  A WoW class entering the Primary
+    // slot gets its start (the Azeroth handler: Player::ApplyPrimaryClassStart)
     for (SwitchClass const& cls : entering)
         if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(cls.cls.world))
             handler->OnClassActivated(this, cls.slot, cls.cls, cls.firstTime);
     NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_SWITCHED, primaryChanges);
+
+    if (primaryChanges)
+    {
+        // Stage 4 (step 11): the copies of the class others hold (spec 0g).  One-byte writes, as the level's own updates make them from map threads
+        sCharacterCache->UpdateCharacterClass(GetGUID(), getClass());
+        if (Guild* guild = GetGuild())
+            guild->UpdateMemberData(this, GUILD_MEMBER_DATA_CLASS, getClass());
+        for (uint8 slot = 0; slot < MAX_ARENA_SLOT; ++slot)
+            if (uint32 arenaTeamId = GetArenaTeamId(slot))
+                if (ArenaTeam* arenaTeam = sArenaTeamMgr->GetArenaTeamById(arenaTeamId))
+                    arenaTeam->UpdateMemberClass(GetGUID(), getClass());
+
+        // What GiveLevel does for a level change and the reload does not.  OnPlayerLevelChanged is not fired (a module would take it as a level
+        // gained, mod-everquest's adventurer check): its one core consumer, the dungeon finder's locked list, is rebuilt here, and since the
+        // class's quest history came with it (the list also follows rewarded quests) that is done on every Primary change, as a login does
+        if (sLFGMgr->isOptionEnabled(lfg::LFG_OPTION_ENABLE_DUNGEON_FINDER | lfg::LFG_OPTION_ENABLE_RAID_BROWSER | lfg::LFG_OPTION_ENABLE_SEASONAL_BOSSES))
+            sLFGMgr->InitializeLockedDungeons(this, GetGroup());
+        if (GetLevel() != levelBeforeReload)
+            UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_REACH_LEVEL);
+
+        // Step 12 item 1: the player's own field changes now (class byte, level, power type, maxima, skills), before the packets that depend on
+        // them (spec 8.4).  Building it does not clear the change mask, so everyone else, and this client again, get the fields with the tick's
+        // own update.  The values update cache is dropped before and after: the end-of-tick update would otherwise reuse this buffer and miss
+        // whatever changes after it this tick
+        InvalidateValuesUpdateCache();
+        UpdateData selfUpdate;
+        BuildValuesUpdateBlockForPlayer(&selfUpdate, this);
+        WorldPacket selfPacket;
+        if (selfUpdate.BuildPacket(selfPacket))
+            SendDirectMessage(&selfPacket);
+        InvalidateValuesUpdateCache();
+
+        // Step 12 item 2: the class set before the spells, as the login sends it
+        SendClassSet();
+    }
+
     FinishProfileSwap();
 
     SendClassSet();
+    if (primaryChanges)
+    {
+        // Step 12: what the login sends for reputation (the base standings and default flags of a class-masked faction follow the class byte) and,
+        // to others, that the character's cached name record (which holds its class) is stale: its group, its guild and the players in sight.
+        // Never the global session list from this map thread
+        GetReputationMgr().SendInitialReputations();
+        GetReputationMgr().SendForceReactions();
+
+        WorldPacket invalidate(SMSG_INVALIDATE_PLAYER, 8);
+        invalidate << GetGUID();
+        SendMessageToSet(&invalidate, false);
+        if (Group* group = GetGroup())
+            group->BroadcastPacket(&invalidate, false, -1, GetGUID());
+        if (Guild* guild = GetGuild())
+        {
+            auto sendInvalidate = [&invalidate](Player* member) { member->SendDirectMessage(&invalidate); };
+            guild->BroadcastWorker(sendInvalidate, this);
+        }
+    }
     sScriptMgr->OnPlayerClassSetChanged(this);
-    SendSwitchMessage(this, Acore::StringFormat("Your Secondary class is now |cff4CFF00{}|r.", toName));
+    SendSwitchMessage(this, Acore::StringFormat("Your {} class is now |cff4CFF00{}|r.", slotName, toName));
     if (importing)
     {
         LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}) imported {} as Secondary {}: {} spells, {} skills, {} action buttons, {} auras, {} worn items ({} of {} rows skipped){}",
@@ -1397,7 +1904,159 @@ void Player::_PerformClassSwitch()
     }
 
     // The map this character is on waits while this runs
-    LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}) switched Secondary {} to {} in {} ms ({} ms of it saving and switching in the database); {} classes parked, {} activated{}",
-        GetName(), lowGuid, fromName, toName, getMSTimeDiff(switchStartMS, getMSTime()), getMSTimeDiff(switchStartMS, switchCommittedMS), uint32(leaving.size()), uint32(entering.size()),
-        comboChanges ? Acore::StringFormat(", combination {} to {} ({} worn items restored)", oldCombo.ToString(), newCombo.ToString(), uint32(levelExemptItemGuids.size())) : std::string());
+    LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}) switched {} {} to {} in {} ms ({} ms of it saving and switching in the database); {} classes parked, {} activated{}{}",
+        GetName(), lowGuid, slotName, fromName, toName, getMSTimeDiff(switchStartMS, getMSTime()), getMSTimeDiff(switchStartMS, switchCommittedMS), uint32(leaving.size()), uint32(entering.size()),
+        comboChanges ? Acore::StringFormat(", combination {} to {} ({} worn items restored)", oldCombo.ToString(), newCombo.ToString(), uint32(levelExemptItemGuids.size())) : std::string(),
+        primaryChanges ? Acore::StringFormat("; class byte {}, level {} to {}", uint32(getClass()), uint32(levelBeforeReload), uint32(GetLevel())) : std::string());
+}
+
+// Stage 4 (chunk 4.2, spec section 4, step 11): a WoW class entering the Primary slot, after the switch's reload (the class byte is the class's).
+// Called by the Azeroth handler's OnClassActivated on the player's map thread; the reload is over, so these are ordinary in-world item and spell
+// operations.  The first time (no mark, no parked row, no combination row): the class's start outfit, as Player::Create gives it from
+// CharStartOutfit.dbc and playercreateinfo_item (each item equipped if it can be, else put in the bags, else mailed, never dropped; no voucher,
+// money or hearthstone: D25), and its playercreateinfo_cast_spell spells, triggered (D24).  Whenever the new combination came with no action
+// button at all (a pair never played): the class's playercreateinfo_action buttons (D21)
+void Player::ApplyPrimaryClassStart(MWClassId cls, bool firstTime)
+{
+    if (cls.world != MW_WORLD_AZEROTH || cls.id != getClass())
+    {
+        LOG_ERROR("entities.player", "Player::ApplyPrimaryClassStart: player {} ({}) is class {}, not ({}, {}); nothing is given", GetName(), GetGUID().GetCounter(),
+            uint32(getClass()), uint32(cls.world), uint32(cls.id));
+        return;
+    }
+    PlayerInfo const* info = sObjectMgr->GetPlayerInfo(getRace(true), getClass());
+    if (!info)
+    {
+        LOG_ERROR("entities.player", "Player::ApplyPrimaryClassStart: no playercreateinfo for race {} class {} (player {}); nothing is given", uint32(getRace(true)),
+            uint32(getClass()), GetName());
+        return;
+    }
+
+    if (firstTime)
+    {
+        // The outfit, as Player::Create lists it (food and drink counts as there)
+        std::vector<std::pair<uint32, uint32>> outfit;
+        if (CharStartOutfitEntry const* outfitEntry = GetCharStartOutfitEntry(getRace(true), getClass(), GetNativeGender()))
+        {
+            for (int32 j = 0; j < MAX_OUTFIT_ITEMS; ++j)
+            {
+                if (outfitEntry->ItemId[j] <= 0)
+                    continue;
+                uint32 itemId = uint32(outfitEntry->ItemId[j]);
+                ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
+                if (!proto)
+                    continue;
+                uint32 count = proto->BuyCount;
+                if (proto->Class == ITEM_CLASS_CONSUMABLE && proto->SubClass == ITEM_SUBCLASS_FOOD)
+                {
+                    switch (proto->Spells[0].SpellCategory)
+                    {
+                        case SPELL_CATEGORY_FOOD:
+                            count = 4;
+                            break;
+                        case SPELL_CATEGORY_DRINK:
+                            count = 2;
+                            break;
+                    }
+                    if (proto->GetMaxStackSize() < count)
+                        count = proto->GetMaxStackSize();
+                }
+                outfit.emplace_back(itemId, std::max<uint32>(count, 1));
+            }
+        }
+        for (PlayerCreateInfoItem const& createItem : info->item)
+            if (sObjectMgr->GetItemTemplate(createItem.item_id))
+                outfit.emplace_back(createItem.item_id, std::max<uint32>(createItem.item_amount, 1));
+
+        auto equipNew = [this](uint32 itemId, uint32& left)
+        {
+            while (left > 0)
+            {
+                uint16 dest;
+                if (CanEquipNewItem(NULL_SLOT, dest, itemId, false) != EQUIP_ERR_OK)
+                    return;
+                EquipNewItem(dest, itemId, true);
+                AutoUnequipOffhandIfNeed();
+                --left;
+            }
+        };
+
+        // Equipped first, all of it, then a second pass equips what needed another item on first (an off-hand after the main hand), else the
+        // bags take it, else the mail
+        uint32 equipped = 0;
+        uint32 stored = 0;
+        std::vector<std::pair<uint32, uint32>> leftOver;
+        for (std::pair<uint32, uint32> const& entry : outfit)
+        {
+            uint32 left = entry.second;
+            equipNew(entry.first, left);
+            equipped += entry.second - left;
+            if (left > 0)
+                leftOver.emplace_back(entry.first, left);
+        }
+        std::vector<std::pair<uint32, uint32>> toMail;
+        for (std::pair<uint32, uint32> const& entry : leftOver)
+        {
+            uint32 left = entry.second;
+            equipNew(entry.first, left);
+            equipped += entry.second - left;
+            if (left > 0)
+            {
+                ItemPosCountVec dest;
+                if (CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, entry.first, left) == EQUIP_ERR_OK && StoreNewItem(dest, entry.first, true))
+                {
+                    stored += left;
+                    left = 0;
+                }
+            }
+            if (left > 0)
+                toMail.emplace_back(entry.first, left);
+        }
+
+        uint32 mailed = 0;
+        if (!toMail.empty())
+        {
+            CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+            std::size_t next = 0;
+            while (next < toMail.size())
+            {
+                MailDraft draft("Your class's starting equipment", "Your bags were too full for some of the equipment your new class starts with, so it was sent here.");
+                for (uint8 i = 0; next < toMail.size() && i < MAX_MAIL_ITEMS; ++next, ++i)
+                {
+                    if (Item* item = Item::CreateItem(toMail[next].first, toMail[next].second, this))
+                    {
+                        item->SaveToDB(trans);
+                        draft.AddItem(item);
+                        mailed += toMail[next].second;
+                    }
+                    else
+                        LOG_ERROR("entities.player", "Player::ApplyPrimaryClassStart: could not create start item {} (x{}) for player {} ({})", toMail[next].first,
+                            toMail[next].second, GetName(), GetGUID().GetCounter());
+                }
+                draft.SendMailTo(trans, MailReceiver(this), MailSender(this, MAIL_STATIONERY_GM), MAIL_CHECK_MASK_COPIED);
+            }
+            CharacterDatabase.CommitTransaction(trans);
+        }
+
+        // The spells a character of the class is created with cast on it (a Warrior's Battle Stance)
+        for (uint32 spellId : info->castSpells)
+            CastSpell(this, spellId, true);
+
+        LOG_INFO("server.mwclass", "Player::ApplyPrimaryClassStart: player {} ({}) took on class {} for the first time: start outfit of {} items ({} equipped, {} in the bags, {} mailed), {} create spells cast",
+            GetName(), GetGUID().GetCounter(), uint32(getClass()), uint32(outfit.size()), equipped, stored, mailed, uint32(info->castSpells.size()));
+    }
+
+    bool hasButton = false;
+    for (ActionButtonList::const_iterator itr = m_actionButtons.begin(); itr != m_actionButtons.end(); ++itr)
+        if (itr->second.uState != ACTIONBUTTON_DELETED)
+            hasButton = true;
+    if (!hasButton)
+    {
+        uint32 added = 0;
+        for (PlayerCreateInfoAction const& action : info->action)
+            if (addActionButton(action.button, action.action, action.type))
+                ++added;
+        LOG_INFO("server.mwclass", "Player::ApplyPrimaryClassStart: player {} ({}) had no action button for this class combination and got class {}'s {} create buttons ({} listed)",
+            GetName(), GetGUID().GetCounter(), uint32(getClass()), added, uint32(info->action.size()));
+    }
 }

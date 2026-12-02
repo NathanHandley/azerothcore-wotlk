@@ -817,6 +817,40 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_DEL_MW_CHARACTER_POWERS, "DELETE FROM mw_character_power WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_UPD_MW_CHARACTER_POWER_RESTORE, "UPDATE characters SET power1 = IF(? = 0, ?, power1), power2 = IF(? = 1, ?, power2), power3 = IF(? = 2, ?, power3), "
         "power4 = IF(? = 3, ?, power4), power5 = IF(? = 4, ?, power5), power6 = IF(? = 5, ?, power6), power7 = IF(? = 6, ?, power7) WHERE guid = ?", CONNECTION_ASYNC);
+    // Stage 4 (chunk 4.2): a Primary WoW class change.  With one WoW class active every row of these live tables is the Primary's, so the whole
+    // table is parked under the outgoing Primary (its old parked rows deleted first) and the incoming Primary's parked rows put back with plain
+    // inserts (the live table was emptied just before, so a conflict fails the switch).  Binds: _OF_CLASS and _FROM_CLASS (guid, world, key);
+    // _FROM_LIVE (world, key, guid); _LIVE_ (guid).  The column lists are the live tables' (checked equal with SHOW CREATE TABLE, 2026-12-02)
+    PrepareStatement(CHAR_DEL_MW_CLASS_TALENTS_OF_CLASS, "DELETE FROM mw_character_class_talent WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_CLASS_TALENTS_FROM_LIVE, "INSERT INTO mw_character_class_talent (guid, world, class_key, spell, specMask) SELECT guid, ?, ?, spell, specMask FROM character_talent WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_LIVE_TALENTS, "DELETE FROM character_talent WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_LIVE_TALENTS_FROM_CLASS, "INSERT INTO character_talent (guid, spell, specMask) SELECT guid, spell, specMask FROM mw_character_class_talent WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CLASS_GLYPHS_OF_CLASS, "DELETE FROM mw_character_class_glyphs WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_CLASS_GLYPHS_FROM_LIVE, "INSERT INTO mw_character_class_glyphs (guid, world, class_key, talentGroup, glyph1, glyph2, glyph3, glyph4, glyph5, glyph6) "
+        "SELECT guid, ?, ?, talentGroup, glyph1, glyph2, glyph3, glyph4, glyph5, glyph6 FROM character_glyphs WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_LIVE_GLYPHS, "DELETE FROM character_glyphs WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_LIVE_GLYPHS_FROM_CLASS, "INSERT INTO character_glyphs (guid, talentGroup, glyph1, glyph2, glyph3, glyph4, glyph5, glyph6) "
+        "SELECT guid, talentGroup, glyph1, glyph2, glyph3, glyph4, glyph5, glyph6 FROM mw_character_class_glyphs WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CLASS_QUESTS_OF_CLASS, "DELETE FROM mw_character_class_queststatus WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_CLASS_QUESTS_FROM_LIVE, "INSERT INTO mw_character_class_queststatus (guid, world, class_key, quest, status, explored, timer, mobcount1, mobcount2, mobcount3, mobcount4, "
+        "itemcount1, itemcount2, itemcount3, itemcount4, itemcount5, itemcount6, playercount) SELECT guid, ?, ?, quest, status, explored, timer, mobcount1, mobcount2, mobcount3, mobcount4, "
+        "itemcount1, itemcount2, itemcount3, itemcount4, itemcount5, itemcount6, playercount FROM character_queststatus WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_LIVE_QUESTS, "DELETE FROM character_queststatus WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_LIVE_QUESTS_FROM_CLASS, "INSERT INTO character_queststatus (guid, quest, status, explored, timer, mobcount1, mobcount2, mobcount3, mobcount4, "
+        "itemcount1, itemcount2, itemcount3, itemcount4, itemcount5, itemcount6, playercount) SELECT guid, quest, status, explored, timer, mobcount1, mobcount2, mobcount3, mobcount4, "
+        "itemcount1, itemcount2, itemcount3, itemcount4, itemcount5, itemcount6, playercount FROM mw_character_class_queststatus WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CLASS_QUESTS_REWARDED_OF_CLASS, "DELETE FROM mw_character_class_queststatus_rewarded WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_CLASS_QUESTS_REWARDED_FROM_LIVE, "INSERT INTO mw_character_class_queststatus_rewarded (guid, world, class_key, quest, active) "
+        "SELECT guid, ?, ?, quest, active FROM character_queststatus_rewarded WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_LIVE_QUESTS_REWARDED, "DELETE FROM character_queststatus_rewarded WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_LIVE_QUESTS_REWARDED_FROM_CLASS, "INSERT INTO character_queststatus_rewarded (guid, quest, active) "
+        "SELECT guid, quest, active FROM mw_character_class_queststatus_rewarded WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
+    // The statement that changes the class: the class column and the new Primary's record's level, experience, rest, time at level, talent reset
+    // cost and time and active spec (held to the character's spec count, which stays the character's, D19).  Health, powers and the spec count are
+    // not written (D19, D20).  Binds: world, class_key, class, guid.  Last in transaction 2, with every row it goes with
+    PrepareStatement(CHAR_UPD_MW_CHARACTER_PRIMARY_FROM_RECORD, "UPDATE characters c INNER JOIN mw_character_class r ON r.guid = c.guid AND r.world = ? AND r.class_key = ? "
+        "SET c.class = ?, c.level = r.level, c.xp = r.xp, c.leveltime = r.leveltime, c.rest_bonus = r.rest_bonus, c.resettalents_cost = r.resettalents_cost, "
+        "c.resettalents_time = r.resettalents_time, c.activeTalentGroup = IF(r.activeTalentGroup < c.talentGroupsCount, r.activeTalentGroup, 0) WHERE c.guid = ?", CONNECTION_ASYNC);
 }
 
 CharacterDatabaseConnection::CharacterDatabaseConnection(MySQLConnectionInfo& connInfo) : MySQLConnection(connInfo)

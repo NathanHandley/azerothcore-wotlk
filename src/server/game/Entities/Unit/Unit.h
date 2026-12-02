@@ -2150,6 +2150,9 @@ protected:
     explicit Unit();
 
     void BuildValuesUpdate(uint8 updateType, ByteBuffer* data, Player* target) override;
+    // MergedWorlds (stage 4, chunk 4.2): protected, not private, so a Player that builds its own values update early (the class switch's step 12)
+    // can drop the cached buffer, which the end-of-tick update would otherwise reuse with the fields changed after it missing
+    void InvalidateValuesUpdateCache() { _valuesUpdateCache.clear(); }
 
     void _UpdateSpells(uint32 time);
     void _DeleteRemovedAuras();
@@ -2255,7 +2258,6 @@ private:
     [[nodiscard]] uint32 GetCombatRatingDamageReduction(CombatRating cr, float rate, float cap, uint32 damage) const;
 
     void PatchValuesUpdate(ByteBuffer& valuesUpdateBuf, BuildValuesCachePosPointers& posPointers, Player* target);
-    void InvalidateValuesUpdateCache() { _valuesUpdateCache.clear(); }
 
     [[nodiscard]] float processDummyAuras(float TakenTotalMod) const;
 

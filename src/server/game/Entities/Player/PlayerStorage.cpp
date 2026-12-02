@@ -6323,7 +6323,7 @@ void Player::PrepareForProfileSwap()
     RemoveAllDynObjects();
 }
 
-std::shared_ptr<CharacterDatabaseQueryHolder> Player::CreateProfileSwapQueryHolder(ObjectGuid guid)
+std::shared_ptr<CharacterDatabaseQueryHolder> Player::CreateProfileSwapQueryHolder(ObjectGuid guid, bool withReputation)
 {
     std::shared_ptr<CharacterDatabaseQueryHolder> holder = std::make_shared<CharacterDatabaseQueryHolder>();
     holder->SetSize(MAX_PLAYER_LOGIN_QUERY);
@@ -6347,6 +6347,8 @@ std::shared_ptr<CharacterDatabaseQueryHolder> Player::CreateProfileSwapQueryHold
     setQuery(PLAYER_LOGIN_QUERY_LOAD_TALENTS, CHAR_SEL_CHARACTER_TALENTS);
     setQuery(PLAYER_LOGIN_QUERY_LOAD_SKILLS, CHAR_SEL_CHARACTER_SKILLS);
     setQuery(PLAYER_LOGIN_QUERY_LOAD_PET_SLOTS, CHAR_SEL_CHAR_PETS);
+    if (withReputation)
+        setQuery(PLAYER_LOGIN_QUERY_LOAD_REPUTATION, CHAR_SEL_CHARACTER_REPUTATION);
     return holder;
 }
 
@@ -6548,6 +6550,37 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
     if (newLevel == 0)
         newLevel = 1;
 
+    // MergedWorlds class switch (stage 4, step 9a): the class byte follows the row, as a login takes it.  A class that changed is checked again
+    // before anything is unloaded: one with no ChrClasses row or no create info for this race would crash the client or the loaders below.  The
+    // Death Knight is refused both ways until chunk 4.4 (its runes block, section 6 of the stage 4 specification)
+    uint8 const newClass = fields[4].Get<uint8>();
+    bool const classChanged = newClass != getClass();
+    if (classChanged)
+    {
+        bool const playable = newClass != 0 && newClass < 32 && (CLASSMASK_ALL_PLAYABLE & (1u << (newClass - 1))) != 0;
+        if (!playable || !sChrClassesStore.LookupEntry(newClass) || !sObjectMgr->GetPlayerInfo(getRace(true), newClass) || !sObjectMgr->GetPlayerInfo(getRace(), newClass)
+            || newClass == CLASS_DEATH_KNIGHT || getClass() == CLASS_DEATH_KNIGHT || HasRunes())
+        {
+            LOG_ERROR("entities.player", "Player::ReloadProfileFromDB: player ({}, name: '{}') can't take on class {} from class {} (no class or create info for race {}, or a Death Knight, which a switch does not change yet)",
+                GetGUID().ToString(), GetName(), uint32(newClass), uint32(getClass()), uint32(getRace(true)));
+            _profileSwapSaveBlocked = true;
+            return false;
+        }
+    }
+
+    // The factions the outgoing class stands hostile with: at war because of that standing, never by the player's choice (a hostile faction
+    // cannot be taken off at war), and the save wrote the flag.  Step 9e puts them back to the new class's default
+    std::vector<FactionEntry const*> hostileFactionsOfOldClass;
+    if (classChanged)
+    {
+        for (FactionStateList::value_type const& factionState : m_reputationMgr->GetStateList())
+        {
+            FactionEntry const* factionEntry = sFactionStore.LookupEntry(factionState.second.ID);
+            if (factionEntry && m_reputationMgr->GetRank(factionEntry) <= REP_HOSTILE)
+                hostileFactionsOfOldClass.push_back(factionEntry);
+        }
+    }
+
     // Loaders only leave what they add unmarked for saving while the session says the character is loading, and the spellbook goes to the
     // client whole at the end.  FinishProfileSwap ends the second of these
     GetSession()->SetPlayerLoadingForProfileSwap(true);
@@ -6601,6 +6634,12 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
     m_petStable.reset();
     m_temporaryUnsummonedPetNumber = 0;
     m_oldpetspell = 0;
+
+    // MergedWorlds class switch (stage 4, step 9c): the new class byte, once everything of the old class is off (the aura and item removal above
+    // read the old byte) and before anything of the new class is read (create stats, skills, spells, talents below).  Neither class is a Death
+    // Knight (step 9a), so there is no runes block to free or make (chunk 4.4 adds that here)
+    if (newClass != getClass())
+        SetByteValue(UNIT_FIELD_BYTES_0, 1, newClass);
 
     //
     // In with the new, in the order LoadFromDB keeps
@@ -6676,6 +6715,21 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
 
     _LoadQuestStatus(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_QUEST_STATUS));
     _LoadQuestStatusRewarded(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_QUEST_STATUS_REW));
+
+    // MergedWorlds class switch (stage 4, step 9e): a faction's base standing and default flags depend on the class (ReputationMgr::
+    // GetBaseReputation, GetDefaultStateFlags: 26 Faction.dbc rows here, most of them EverQuest's), and the default flags and rank counters
+    // are only worked out when the list is built.  So the list is built again for the new class byte from the rows transaction 1 saved, as a
+    // login builds it (Initialize, then the rows).  Nothing holds a pointer into the list across a call, and while the session says it is
+    // loading nothing is sent (the switch sends the whole list after FinishProfileSwap).  The switch's holder carries the query when it
+    // changes the class (CreateProfileSwapQueryHolder(guid, true))
+    // A faction the old class stood hostile with was saved at war; the new class has it at war only by its own default or standing (without
+    // this the old class's wars stay on the character: seen on the rig, a Warrior back from Warlock at war with eight Qeynos factions)
+    if (classChanged)
+    {
+        m_reputationMgr->LoadFromDB(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_REPUTATION));
+        for (FactionEntry const* factionEntry : hostileFactionsOfOldClass)
+            m_reputationMgr->SetAtWarToDefault(factionEntry);
+    }
 
     // after spell, bonus talents, and quest load
     InitTalentForLevel();
