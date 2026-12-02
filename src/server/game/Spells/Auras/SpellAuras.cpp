@@ -1921,8 +1921,10 @@ void Aura::HandleAuraSpecificMods(AuraApplication const* aurApp, Unit* caster, b
                         break;
                     if (!target->IsPlayer())
                         break;
-                    if (!target->ToPlayer()->IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_ABILITY))
-                        break;
+                    // MergedWorlds stage 5 (chunk 5.1, D52; research 10 section 5.4 item 3): no class fence here.  Every Player has a runes
+                    // block, and a conversion this aura made must be undone whatever the class set says now: a class switch puts the new set in
+                    // memory before its reload takes the auras off, so a Death Knight that is leaving would fail the fence and keep pointers to
+                    // an aura that no longer exists.  Only a rune this aura converted matches (a player without the Death Knight has none)
 
                     // aura removed - remove death runes
                     target->ToPlayer()->RemoveRunesByAuraEffect(GetEffect(0));

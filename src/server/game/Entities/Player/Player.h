@@ -1863,6 +1863,26 @@ public:
     [[nodiscard]] bool HasActiveWowClass(uint8 wowClass) const { return wowClass > 0 && wowClass <= 32 && (m_mwClassSet.activeWowClassMask & (1u << (wowClass - 1))) != 0; }
     [[nodiscard]] uint32 GetActiveWowClassMask() const { return m_mwClassSet.activeWowClassMask; }
     [[nodiscard]] bool HasActiveClassOfWorld(uint8 world) const { return world < 32 && (m_mwClassSet.activeWorldMask & (1u << world)) != 0; }
+    // Stage 5 (chunk 5.1, D51; MWDevNotes research 10, sections 3, 4.1 and 5.1): "what class" has three answers.  The class byte (getClass()):
+    // which column of a table to read.  An active WoW class (GetWowClassRuleMask): may the character have, learn or use this class's things.
+    // The real Primary (IsPrimaryWowClass): what the character is.  The rules read the active WoW classes with the Primary's taken from the class
+    // byte whenever the Primary slot holds a WoW class: the two are equal except inside a Primary change, between the engine putting the new set
+    // in memory and the reload setting the new byte (ReloadProfileFromDB, step 9c), while the old class's items and auras come off and every
+    // stock reader expects the old class.  A stand-in byte (stage 5b: a Primary of another world) never counts.  Before the class set is loaded
+    // (a character being created, the first lines of a login): the class byte alone.  So for a character with one WoW class every one of these
+    // is the class byte's answer.  Reads of the player's own set, on the thread that runs the player, no lock (DESIGN.md invariant I5)
+    [[nodiscard]] uint32 GetWowClassRuleMask() const;                   // Bit (class - 1) of each WoW class the rules answer for
+    [[nodiscard]] bool IsPrimaryWowClass(uint8 wowClass) const;        // The class byte is wowClass and the Primary slot holds a WoW class (byte alone before the set loads)
+    // A class mask (an item's AllowableClass, a quest's) names one of the rule mask's classes, or names every playable class (so a character with
+    // no active WoW class, stage 5b, is not shut out of what is open to all)
+    [[nodiscard]] bool HasWowClassIn(uint32 classMask) const;
+    // The SkillRaceClassInfo row that makes a skill line valid for this character: the class byte's (race, class) row first, then the row of the
+    // first other WoW class of the rule mask that has one; null when none has.  The static form asks it of a race, a class byte and a class set
+    // that are not (yet) the character's: the class switch engine's validity check (its WoW classes other than the byte, in the given order)
+    [[nodiscard]] SkillRaceClassInfoEntry const* GetSkillRaceClassInfoForClasses(uint32 skill) const;
+    [[nodiscard]] static SkillRaceClassInfoEntry const* GetSkillRaceClassInfoForClasses(uint32 skill, uint8 race, uint8 classByte, std::vector<MWClassId> const& classes);
+    // The real level of the slot that holds (Azeroth, wowClass) (GetClassRealLevel); 0 when no slot does
+    [[nodiscard]] uint8 GetWowClassRealLevel(uint8 wowClass) const;
     [[nodiscard]] uint8 GetRole() const { return m_mwClassSet.role; }                   // The primary role
     [[nodiscard]] uint8 GetSecondaryRole() const { return m_mwClassSet.secondaryRole; }
     [[nodiscard]] uint8 GetAlignment() const { return m_mwClassSet.alignment; }
@@ -1881,8 +1901,10 @@ public:
     [[nodiscard]] bool IsClassMatrixChangePending() const { return m_mwClassSwitch.pending && m_mwClassSwitch.request.matrixChange; }
     // Stage 2c (D47, U1 to confirm): the ONE place the Primary fallback's order is decided.  The class a change of roles or alignment to these
     // values makes the Primary when it closes the current one: the first class, in the registry's order, that is open under them and that the
-    // engine can seat as Primary today (_CheckPrimaryClassCandidate), the classes the character holds a record of before the others.  Unset: none
-    [[nodiscard]] MWClassId FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRole, uint8 alignment) const;
+    // engine can seat as Primary today (_CheckPrimaryClassCandidate), the classes the character holds a record of before the others.  Unset: none.
+    // Stage 5 (chunk 5.1, D61, D82): keptSecondary is the class of the Secondary the change keeps beside the new Primary (unset: none kept); it is
+    // never picked, since a class sits in one slot only
+    [[nodiscard]] MWClassId FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, MWClassId keptSecondary = MWClassId()) const;
     // Stage 2b (D41, D42): the class matrix for this character.  HasClassMatrixAttributes: its two roles and its alignment are all set, the
     // only case the class switch engine asks the matrix (and the world modules' legacy class lists are not asked).  GetClassClosedReasons:
     // MWClassMgr::GetClassClosedReasons with its native gender, alignment and two roles (MWClassClosedReason bits, 0 open), whether or not they
@@ -2934,9 +2956,12 @@ public:
     bool isAllowedToLoot(Creature const* creature);
 
     [[nodiscard]] DeclinedName const* GetDeclinedNames() const { return m_declinedname; }
-    // The runes block exists only for a Death Knight (InitRunes); every rune accessor below needs it.  Stage 4 keeps "m_runes is not null
-    // exactly when the class byte is the Death Knight"; a path that is not fenced by the Death Knight test asks this first (step 0f)
-    [[nodiscard]] bool HasRunes() const { return m_runes != nullptr; }
+    // Stage 5 (chunk 5.1, D52; replaces chunk 4.4's "the block exists exactly when the class byte is the Death Knight"): every Player has a runes
+    // block from its constructor to its destructor, so no rune accessor below can meet a null block whatever a fence, a hook or a script answers.
+    // HasRunes() means "the Death Knight is an active WoW class" (GetWowClassRuleMask; before the class set is loaded, the class byte): only then
+    // do the runes regenerate, show (PLAYER_RUNE_REGEN, InitRunes) or reach the client.  A path that is not fenced by the Death Knight's
+    // IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_ABILITY) test asks this before it acts on runes
+    [[nodiscard]] bool HasRunes() const;
     [[nodiscard]] uint8 GetRunesState() const { return m_runes->runeState; }
     [[nodiscard]] RuneType GetBaseRune(uint8 index) const { return RuneType(m_runes->runes[index].BaseRune); }
     [[nodiscard]] RuneType GetCurrentRune(uint8 index) const { return RuneType(m_runes->runes[index].CurrentRune); }
@@ -3197,6 +3222,9 @@ protected:
     // _CheckPrimaryClassCandidate is its part about the class alone (no word on the Secondary), which FindFallbackPrimaryClass also asks
     bool _CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std::string& reason) const;
     bool _CheckPrimaryClassCandidate(MWClassId cls, std::string& reason) const;
+    // Stage 5 (chunk 5.1, D61): every request, the system's own switches of stage 2c included, is put to this at the request and again before it
+    // is carried out: a class cannot be both the Primary and the Secondary, and (until chunk 5.2) a WoW class cannot be the Secondary
+    bool _CheckSecondaryClassRequest(MWClassSwitchRequest const& request, std::string& reason) const;
     // Stage 2c: the first of two switches of a change of roles or alignment went through; the second (the Primary to its fallback) starts here
     void _ContinueClassMatrixChange(MWClassSwitchRequest const& done);
     bool _CanChangePrimaryClassNow(std::string& reason) const;
@@ -3437,7 +3465,9 @@ protected:
     bool   m_summon_asSpectator;
 
     DeclinedName* m_declinedname;
-    Runes* m_runes;
+    Runes* m_runes;                     // Never null from the constructor to the destructor (stage 5 chunk 5.1, D52)
+    bool m_runesActive;                 // HasRunes() as InitRunes last applied it (the PLAYER_RUNE_REGEN fields), so a class change re-inits only on a flip
+    void _ResetRunesBlock();            // The block to its starting state (base and current types, no cooldown, no grace, no conversion)
     EquipmentSets m_EquipmentSets;
 
     bool CanAlwaysSee(WorldObject const* obj) const override;

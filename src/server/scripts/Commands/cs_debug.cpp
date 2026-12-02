@@ -164,7 +164,8 @@ public:
             { "alignment",      HandleMWClassAlignmentCommand,         rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "attributes",     HandleMWClassAttributesCommand,        rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "open",           HandleMWClassOpenCommand,              rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
-            { "primary",        HandleMWClassPrimaryCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
+            { "primary",        HandleMWClassPrimaryCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "secondary",      HandleMWClassSecondaryCommand,         rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
         // MergedWorlds power extension (MWDevNotes research 08): a character's power indexes 0..31 and its displayed power, for testing
         static ChatCommandTable mwPowerCommandTable =
@@ -2850,7 +2851,10 @@ public:
         // Stage 2c (D47): the class a change to these values would make the Primary if it closed the current one
         if (player->HasClassMatrixAttributes())
         {
-            MWClassId fallback = player->FindFallbackPrimaryClass(classSet.role, classSet.secondaryRole, classSet.alignment);
+            // Stage 5 (chunk 5.1, D61): a Secondary open under these values would be kept beside the fallback, so it is never picked
+            MWActiveClass const& secondary = player->GetSecondaryClass();
+            MWClassId fallback = player->FindFallbackPrimaryClass(classSet.role, classSet.secondaryRole, classSet.alignment,
+                secondary.IsSet() && player->IsClassOpen(secondary.cls) ? secondary.cls : MWClassId());
             handler->PSendSysMessage("mwclass open: Primary fallback under these values: {}", fallback.IsSet() ? sMWClassMgr->GetClassName(fallback) : std::string("none"));
         }
         return true;
@@ -2917,6 +2921,86 @@ public:
             return false;
         }
         handler->PSendSysMessage("mwclass primary: {} changes at its next update", player->GetName());
+        return true;
+    }
+
+    // MergedWorlds class system, stage 5 (chunk 5.1; research 10 section 5.2 step 1): .mwclass secondary <class|none> [player] changes an online
+    // character's Secondary through the class switch engine with the Primary kept, no cast and no cooldown: the switch runs at the target's next
+    // update, as mod-everquest's .class change runs it once its cast landed (it builds the same request: the Primary as it is, the Secondary
+    // (world, class id) with the class id as its key).  <class> is none, a mw_class token of any world (EQ_MONK, MAGE), else a class name, the
+    // World of Warcraft class's first where two worlds share one (Warrior, Paladin, Rogue, Shaman and Druid are WoW's; the EverQuest ones by
+    // their token), else a WoW class id; case-insensitive.  The engine decides the rest, as for .class change: an EverQuest class goes to
+    // mod-everquest's Norrath handler (its secondary list while the roles and alignment are not all set, a legacy profile to bring over), and the
+    // engine refuses the Primary's own class and, until chunk 5.2, every WoW class.  Every refusal reaches the target's chat from the engine; this
+    // prints what it asked for and, when the target is not the GM's own character, the refusal.  The world thread (a command)
+    static bool HandleMWClassSecondaryCommand(ChatHandler* handler, std::string className, Optional<PlayerIdentifier> playerTarget)
+    {
+        bool const none = StringEqualI(className, "none");
+        MWClassId target;
+        if (!none)
+        {
+            bool const numeric = !className.empty() && std::all_of(className.begin(), className.end(), [](char c) { return c >= '0' && c <= '9'; });
+            for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+            {
+                MWClassInfo const* info = sMWClassMgr->GetClassInfo(cls);
+                if (info && StringEqualI(className, info->Token))
+                    target = cls;
+            }
+            if (!target.IsSet() && numeric && className.size() <= 3)
+            {
+                uint32 const id = uint32(std::stoul(className));
+                for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+                    if (cls.world == MW_WORLD_AZEROTH && cls.id == id)
+                        target = cls;
+            }
+            if (!target.IsSet())
+            {
+                for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+                {
+                    MWClassInfo const* info = sMWClassMgr->GetClassInfo(cls);
+                    if (!info || !StringEqualI(className, info->Name))
+                        continue;
+                    if (!target.IsSet() || (target.world != MW_WORLD_AZEROTH && cls.world == MW_WORLD_AZEROTH))
+                        target = cls;
+                }
+            }
+            if (!target.IsSet())
+            {
+                handler->SendErrorMessage("mwclass secondary: {} is not a class (none, a token such as EQ_MONK or MAGE, a name such as Bard, or a World of Warcraft class id)",
+                    className);
+                return false;
+            }
+        }
+
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        bool const isSelf = handler->GetSession() && handler->GetSession()->GetPlayer() == player;
+
+        MWActiveClass const& primary = player->GetPrimaryClass();
+        MWActiveClass const& secondary = player->GetSecondaryClass();
+        MWClassSwitchRequest request;
+        request.primary = primary.cls;
+        request.primaryKey = primary.key;
+        if (!none)
+        {
+            request.secondary = target;
+            request.secondaryKey = target.id;
+        }
+        handler->PSendSysMessage("mwclass secondary: {} ({}): Secondary {} to {} ({}, {}), Primary {} kept", player->GetName(), player->GetGUID().GetCounter(),
+            secondary.IsSet() ? sMWClassMgr->GetClassName(secondary.cls) : std::string("none"), none ? std::string("none") : sMWClassMgr->GetClassName(target),
+            none ? std::string("-") : std::string(MWWorlds::GetWorldName(target.world)), none ? 0u : uint32(target.id), sMWClassMgr->GetClassName(primary.cls));
+
+        std::string refusal;
+        if (!player->BeginClassSwitch(request, 0, &refusal))
+        {
+            if (isSelf)
+                handler->SetSentErrorMessage(true);
+            else
+                handler->SendErrorMessage("mwclass secondary: refused: {}", refusal);
+            return false;
+        }
+        handler->PSendSysMessage("mwclass secondary: {} changes at its next update", player->GetName());
         return true;
     }
 

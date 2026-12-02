@@ -109,6 +109,94 @@ bool Player::HasActiveClass(uint8 world, uint16 classId) const
     return false;
 }
 
+// Stage 5 (chunk 5.1, D51; Player.h): the WoW classes the class rules answer for.  The Primary's is the class byte's whenever the Primary slot holds
+// a WoW class (equal to the slot except inside a Primary change before its reload sets the new byte); the Secondary's and the Bonus's from their
+// slots (no WoW class reaches either before chunk 5.2).  Three slot reads per call: IsClass asks it on every update (the rune fences)
+uint32 Player::GetWowClassRuleMask() const
+{
+    uint8 const classByte = getClass();
+    uint32 const byteBit = (classByte > 0 && classByte <= 32) ? (1u << (classByte - 1)) : 0u;
+    if (!m_mwClassSet.loaded)
+        return byteBit;
+
+    uint32 mask = 0;
+    for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
+    {
+        MWActiveClass const& slot = m_mwClassSet.slots[i];
+        if (!slot.IsSet() || slot.cls.world != MW_WORLD_AZEROTH)
+            continue;
+        if (i == MW_CLASS_SLOT_PRIMARY)
+            mask |= byteBit;
+        else if (slot.cls.id > 0 && slot.cls.id <= 32)
+            mask |= 1u << (slot.cls.id - 1);
+    }
+    return mask;
+}
+
+bool Player::IsPrimaryWowClass(uint8 wowClass) const
+{
+    if (wowClass == 0 || getClass() != wowClass)
+        return false;
+    if (!m_mwClassSet.loaded)
+        return true;
+    MWActiveClass const& primary = m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY];
+    return primary.IsSet() && primary.cls.world == MW_WORLD_AZEROTH;
+}
+
+bool Player::HasWowClassIn(uint32 classMask) const
+{
+    if ((classMask & CLASSMASK_ALL_PLAYABLE) == CLASSMASK_ALL_PLAYABLE)
+        return true;
+    return (classMask & GetWowClassRuleMask()) != 0;
+}
+
+SkillRaceClassInfoEntry const* Player::GetSkillRaceClassInfoForClasses(uint32 skill) const
+{
+    uint8 const classByte = getClass();
+    if (SkillRaceClassInfoEntry const* entry = GetSkillRaceClassInfo(skill, getRace(), classByte))
+        return entry;
+    uint32 const others = GetWowClassRuleMask() & ~((classByte > 0 && classByte <= 32) ? (1u << (classByte - 1)) : 0u);
+    for (uint8 wowClass = 1; wowClass <= 32 && others != 0; ++wowClass)
+        if ((others & (1u << (wowClass - 1))) != 0)
+            if (SkillRaceClassInfoEntry const* entry = GetSkillRaceClassInfo(skill, getRace(), wowClass))
+                return entry;
+    return nullptr;
+}
+
+SkillRaceClassInfoEntry const* Player::GetSkillRaceClassInfoForClasses(uint32 skill, uint8 race, uint8 classByte, std::vector<MWClassId> const& classes)
+{
+    if (SkillRaceClassInfoEntry const* entry = GetSkillRaceClassInfo(skill, race, classByte))
+        return entry;
+    for (MWClassId const& cls : classes)
+        if (cls.world == MW_WORLD_AZEROTH && cls.id != classByte && cls.id > 0 && cls.id <= 32)
+            if (SkillRaceClassInfoEntry const* entry = GetSkillRaceClassInfo(skill, race, uint8(cls.id)))
+                return entry;
+    return nullptr;
+}
+
+uint8 Player::GetWowClassRealLevel(uint8 wowClass) const
+{
+    if (wowClass == 0)
+        return 0;
+    if (!m_mwClassSet.loaded)
+        return getClass() == wowClass ? GetLevel() : 0;
+    if (IsPrimaryWowClass(wowClass))
+        return GetClassRealLevel(MW_CLASS_SLOT_PRIMARY);
+    for (uint8 i = MW_CLASS_SLOT_PRIMARY + 1; i < MAX_MW_CLASS_SLOTS; ++i)
+    {
+        MWActiveClass const& slot = m_mwClassSet.slots[i];
+        if (slot.IsSet() && slot.cls == MWClassId(MW_WORLD_AZEROTH, wowClass))
+            return GetClassRealLevel(i);
+    }
+    return 0;
+}
+
+// Stage 5 (chunk 5.1, D52): the Death Knight is an active WoW class (the block itself always exists)
+bool Player::HasRunes() const
+{
+    return (GetWowClassRuleMask() & (1u << (CLASS_DEATH_KNIGHT - 1))) != 0;
+}
+
 // Reads mw_character and mw_character_class.  A character with no mw_character row (every character on its first login after the rewrite)
 // gets one made here in memory from its legacy classes (DESIGN.md 4.6): Primary = the WoW class, no role or alignment, flagged as made from
 // legacy.  The Secondary is the legacy module's: mod-everquest puts its current secondary class on in OnPlayerLoadFromDB, right after this.
@@ -641,6 +729,11 @@ void Player::_OnClassSetChanged()
 {
     _RecomputeClassSet();
     m_mwClassSet.dirty = true;
+
+    // Stage 5 (chunk 5.1, D52): the runes follow the Death Knight's being active.  Only on a flip: a change that leaves it as it was (a role, an
+    // alignment, an EverQuest Secondary) must not reset a Death Knight's rune cooldowns and conversions.  No setter changes it before chunk 5.4
+    if (HasRunes() != m_runesActive)
+        InitRunes();
 
     // In the world the change is written at once, so the record never waits on the next save; while loading, LoadFromDB writes it at its end.
     // A character whose database is ahead of it (a profile swap that could not be loaded) writes nothing: its next login rebuilds the set

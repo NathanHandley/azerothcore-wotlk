@@ -1019,7 +1019,7 @@ class spell_dk_advantage_t10_4p : public AuraScript
         if (Unit* caster = eventInfo.GetActor())
         {
             Player* player = caster->ToPlayer();
-            if (!player || player->getClass() != CLASS_DEATH_KNIGHT)
+            if (!player || !player->HasRunes())     // MergedWorlds stage 5 (chunk 5.1, D52): the Death Knight is active
                 return false;
 
             for (uint8 i = 0; i < MAX_RUNES; ++i)
@@ -2635,7 +2635,7 @@ class spell_dk_blade_barrier : public AuraScript
     {
         if (eventInfo.GetSpellInfo())
             if (Player* player = eventInfo.GetActor()->ToPlayer())
-                if (player->getClass() == CLASS_DEATH_KNIGHT && player->IsBaseRuneSlotsOnCooldown(RUNE_BLOOD))
+                if (player->HasRunes() && player->IsBaseRuneSlotsOnCooldown(RUNE_BLOOD)) // MergedWorlds stage 5 (chunk 5.1, D52)
                     return true;
 
         return false;
@@ -2654,7 +2654,7 @@ class spell_dk_death_rune : public AuraScript
 
     bool Load() override
     {
-        return GetUnitOwner()->IsPlayer() && GetUnitOwner()->ToPlayer()->getClass() == CLASS_DEATH_KNIGHT;
+        return GetUnitOwner()->IsPlayer() && GetUnitOwner()->ToPlayer()->HasRunes();   // MergedWorlds stage 5 (chunk 5.1, D52)
     }
 
     bool CheckProc(ProcEventInfo& eventInfo)
@@ -2664,7 +2664,7 @@ class spell_dk_death_rune : public AuraScript
             return false;
 
         Player* player = caster->ToPlayer();
-        if (player->getClass() != CLASS_DEATH_KNIGHT)
+        if (!player->HasRunes())                    // MergedWorlds stage 5 (chunk 5.1, D52)
             return false;
 
         return true;

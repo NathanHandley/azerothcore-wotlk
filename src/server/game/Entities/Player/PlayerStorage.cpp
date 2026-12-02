@@ -6024,12 +6024,16 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     InitStatsForLevel();
     InitGlyphsForLevel();
     InitTaxiNodesForLevel();
-    InitRunes();
 
     // MergedWorlds class system: the class set is known before anything below asks what the character is (DESIGN.md invariant I1: before
     // _LoadSkills, _LoadSpells, _LoadTalents and _LoadInventory), and before OnPlayerLoadFromDB, where a module puts its legacy class on it
     _LoadClassSet(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_CLASSES),
         holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_POWERS));
+
+    // Stage 5 (chunk 5.1, D52): the runes follow the class set (HasRunes: the Death Knight is an active WoW class), so they are set up once it is
+    // loaded (stock and stage 4 did it just above, by the class byte).  Nothing between the two places reads runes.  A module's setter in
+    // OnPlayerLoadFromDB that changes the answer sets them up again (_OnClassSetChanged)
+    InitRunes();
 
     sScriptMgr->OnPlayerLoadFromDB(this);
 
@@ -6591,7 +6595,7 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
 
     // MergedWorlds class switch (stage 4, step 9a): the class byte follows the row, as a login takes it.  A class that changed is checked again
     // before anything is unloaded: one with no ChrClasses row or no create info for this race would crash the client or the loaders below.  The
-    // Death Knight's runes block is freed and made with the byte at step 9c (chunk 4.4)
+    // runes are set up for the new byte at step 9c (chunk 4.4; chunk 5.1: the block always exists)
     uint8 const newClass = fields[4].Get<uint8>();
     bool const classChanged = newClass != getClass();
     if (classChanged)
@@ -6674,19 +6678,18 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
     m_oldpetspell = 0;
 
     // MergedWorlds class switch (stage 4, step 9c): the new class byte, once everything of the old class is off (the aura and item removal above
-    // read the old byte) and before anything of the new class is read (create stats, skills, spells, talents below).  Chunk 4.4: the runes block
-    // exists exactly when the class byte is the Death Knight (Player::InitRunes), so the old block is freed, the byte set and the new class's
-    // block made in one step with nothing between that could run a rune path.  No rune conversion aura is still on: every aura that is not kept
-    // came off above with the old byte and block in place (RemoveRunesByAuraEffect), and the kept ones are module auras and forms, none of them a
-    // Death Knight's.  The next rune regeneration (Player::RegenerateAll, later in the same Player::Update as _UpdateClassSwitch) sees the
-    // new byte and block together
-    if (newClass != getClass())
-    {
-        delete m_runes;
-        m_runes = nullptr;
+    // read the old byte) and before anything of the new class is read (create stats, skills, spells, talents below).  Stage 5 (chunk 5.1, D52):
+    // the runes block always exists, so nothing is freed; the runes are set up again (Player::InitRunes) when the byte changed or the Death
+    // Knight's being active did (HasRunes against what InitRunes last applied: a Death Knight Secondary entering or leaving, chunk 5.4).  Not on
+    // every reload: a Death Knight changing its EverQuest Secondary keeps its rune cooldowns and conversions, as before.  The class rules took
+    // the Primary from the old byte until here (Player::GetWowClassRuleMask), so the aura and item removal above saw the old class's answers and
+    // every rune conversion aura came off with its fence passing (RemoveRunesByAuraEffect); InitRunes clears every conversion pointer in any case.
+    // The kept auras are module auras and forms, none of them a Death Knight's.  The next rune regeneration (Player::RegenerateAll, later in the
+    // same Player::Update as _UpdateClassSwitch) sees the new byte and fields together
+    if (classChanged)
         SetByteValue(UNIT_FIELD_BYTES_0, 1, newClass);
+    if (classChanged || HasRunes() != m_runesActive)
         InitRunes();
-    }
 
     //
     // In with the new, in the order LoadFromDB keeps

@@ -384,7 +384,11 @@ Player::Player(WorldSession* session): Unit(), m_mover(this), _cinematicMgr(*thi
 
     m_isActive = true;
 
-    m_runes = nullptr;
+    // MergedWorlds stage 5 (chunk 5.1, D52): every Player has a runes block until its destructor; InitRunes resets it and sets the rune fields
+    // (the update fields do not exist yet here)
+    m_runes = new Runes;
+    _ResetRunesBlock();
+    m_runesActive = false;
 
     m_lastFallTime = 0;
     m_lastFallZ = 0;
@@ -1373,13 +1377,48 @@ bool Player::BuildEnumData(PreparedQueryResult result, WorldPacket* data)
     return true;
 }
 
+// MergedWorlds class system, stage 5 (chunk 5.1, D51; MWDevNotes research 10 section 4.1): the answer by context.  (1) The module hook, first and
+// for every context as before (mod-everquest's EQ pet and EQ Rogue cases; see PlayerScript::OnPlayerIsClass).  (2) Before the class set is loaded
+// (a character being created, the first lines of a login): the class byte.  (3) The table: the class byte for what indexes a table or is shown
+// to others (stat formulas, the armor kind of need rolls, a call with no context: boss scripts, displays); the real Primary for what the
+// character is (creation, the map 609 locks, graveyards, talent points, starting skill values); an active WoW class for the kit, pets, item
+// permissions, class quests, taxis and trainers.  With one WoW class (the Primary) all three are the class byte's answer: GetWowClassRuleMask
+// and IsPrimaryWowClass take the Primary from the byte, also inside a Primary change before its reload sets the new byte.  Two chains (the pet's
+// type, the reactive states) cannot be served by two true answers; they are chunk 5.2's.  The player's own thread, no lock
 bool Player::IsClass(Classes unitClass, ClassContext context) const
 {
     Optional<bool> scriptResult = sScriptMgr->OnPlayerIsClass(this, unitClass, context);
     if (scriptResult != std::nullopt)
         return *scriptResult;
-    else
-        return (getClass() == unitClass);
+
+    if (!m_mwClassSet.loaded)
+        return getClass() == unitClass;
+
+    switch (context)
+    {
+        case CLASS_CONTEXT_INIT:
+        case CLASS_CONTEXT_TELEPORT:
+        case CLASS_CONTEXT_GRAVEYARD:
+        case CLASS_CONTEXT_TALENT_POINT_CALC:
+        case CLASS_CONTEXT_SKILL:
+            return IsPrimaryWowClass(uint8(unitClass));
+        case CLASS_CONTEXT_ABILITY:
+        case CLASS_CONTEXT_ABILITY_REACTIVE:
+        case CLASS_CONTEXT_PET:
+        case CLASS_CONTEXT_PET_CHARM:
+        case CLASS_CONTEXT_EQUIP_RELIC:
+        case CLASS_CONTEXT_EQUIP_SHIELDS:
+        case CLASS_CONTEXT_WEAPON_SWAP:
+        case CLASS_CONTEXT_QUEST:
+        case CLASS_CONTEXT_TAXI:
+        case CLASS_CONTEXT_CLASS_TRAINER:
+            return unitClass > 0 && unitClass <= 32 && (GetWowClassRuleMask() & (1u << (unitClass - 1))) != 0;
+        case CLASS_CONTEXT_NONE:
+        case CLASS_CONTEXT_STATS:
+        case CLASS_CONTEXT_EQUIP_ARMOR_CLASS:
+        default:
+            return getClass() == unitClass;
+    }
 }
 
 void Player::ToggleAFK()
@@ -3278,7 +3317,7 @@ bool Player::IsSpellSkillValidFor(uint32 spellId, uint8 race, uint8 classByte, s
         if (!pSkill)
             continue;
 
-        if (GetSkillRaceClassInfo(pSkill->id, race, classByte))
+        if (GetSkillRaceClassInfoForClasses(pSkill->id, race, classByte, activeClasses))
             return true;
         else
             invalidSkill = pSkill->id;
@@ -12338,7 +12377,7 @@ void Player::LearnDefaultSkills()
 
 void Player::LearnDefaultSkill(uint32 skillId, uint16 rank)
 {
-    SkillRaceClassInfoEntry const* rcInfo = GetSkillRaceClassInfo(skillId, getRace(), getClass());
+    SkillRaceClassInfoEntry const* rcInfo = GetSkillRaceClassInfoForClasses(skillId);
     if (!rcInfo)
         return;
 
@@ -12853,7 +12892,7 @@ bool Player::IsSpellFitByClassAndRace(uint32 spell_id) const
             continue;
 
         // skip wrong class and race skill saved in SkillRaceClassInfo.dbc
-        if (!GetSkillRaceClassInfo(_spell_idx->second->SkillLine, getRace(), getClass()))
+        if (!GetSkillRaceClassInfoForClasses(_spell_idx->second->SkillLine))
             continue;
 
         return true;
@@ -13991,24 +14030,8 @@ static RuneType runeSlotTypes[MAX_RUNES] =
     /*5*/ RUNE_FROST
 };
 
-void Player::InitRunes()
+void Player::_ResetRunesBlock()
 {
-    // MergedWorlds stage 4 (chunk 4.4): an earlier block is freed first.  The class switch's reload calls this again with the new class byte
-    // (ReloadProfileFromDB, step 9c), and .reset calls it on a Death Knight that already has one (stock leaked that block).  The block exists
-    // whenever a rune reader's Death Knight test can pass: the class byte (the spell scripts and mod-everquest test the byte) or the ABILITY
-    // hook (the core's fences).  No registered module answers that hook for the Death Knight, so the block exists exactly when the class byte is
-    // the Death Knight
-    delete m_runes;
-    m_runes = nullptr;
-    if (getClass() != CLASS_DEATH_KNIGHT && !IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_ABILITY))
-    {
-        for (uint8 i = 0; i < NUM_RUNE_TYPES; ++i)
-            SetFloatValue(PLAYER_RUNE_REGEN_1 + i, 0.0f);
-        return;
-    }
-
-    m_runes = new Runes;
-
     m_runes->runeState = 0;
     m_runes->lastUsedRune = RUNE_BLOOD;
 
@@ -14021,9 +14044,20 @@ void Player::InitRunes()
         SetRuneConvertAura(i, nullptr);
         m_runes->SetRuneState(i);
     }
+}
 
+// MergedWorlds stage 5 (chunk 5.1, D52; replaces chunk 4.4's allocation by the class byte): the block always exists (the constructor makes it), so
+// this resets it, clearing every conversion pointer, and sets the four rune regeneration fields: 0.1 while the Death Knight is an active WoW class
+// (HasRunes), 0 otherwise.  For a player without the Death Knight the block is never read by a rune path that acts (every fence is false) and
+// costs nothing in an update.  Called when the answer can have changed: Player::Create, the login once the class set is loaded (LoadFromDB),
+// the class switch's reload when the class byte or the answer changed (ReloadProfileFromDB, step 9c), a class setter on a flip
+// (_OnClassSetChanged), and .reset level and stats (stock).  The player's own thread
+void Player::InitRunes()
+{
+    _ResetRunesBlock();
+    m_runesActive = HasRunes();
     for (uint8 i = 0; i < NUM_RUNE_TYPES; ++i)
-        SetFloatValue(PLAYER_RUNE_REGEN_1 + i, 0.1f);
+        SetFloatValue(PLAYER_RUNE_REGEN_1 + i, m_runesActive ? 0.1f : 0.0f);
 }
 
 bool Player::IsBaseRuneSlotsOnCooldown(RuneType runeType) const
@@ -14234,7 +14268,7 @@ void Player::_LoadSkills(PreparedQueryResult result)
             uint16 value    = fields[1].Get<uint16>();
             uint16 max      = fields[2].Get<uint16>();
 
-            SkillRaceClassInfoEntry const* rcEntry = GetSkillRaceClassInfo(skill, getRace(), getClass());
+            SkillRaceClassInfoEntry const* rcEntry = GetSkillRaceClassInfoForClasses(skill);
             if (!rcEntry)
             {
                 LOG_ERROR("entities.player", "Player {} (GUID: {}), has skill ({}) that is invalid for the race/class combination (Race: {}, Class: {}). Will be deleted.",

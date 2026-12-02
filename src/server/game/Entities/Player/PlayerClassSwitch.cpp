@@ -83,7 +83,7 @@
 // a leaving class's are parked in place (owner 0, mw_owner the character), an entering class's come back (PlanSwitchPets).
 //
 // A Primary change (stage 4 chunk 4.2, MWDevNotes research 09): a WoW class to another WoW class with the Secondary kept; to and from the Death
-// Knight since chunk 4.4 (its runes block follows the class byte in the reload, step 9c; not in Acherus, D30).  Transaction 2 also parks the
+// Knight since chunk 4.4 (its runes are set up again in the reload, step 9c; not in Acherus, D30).  Transaction 2 also parks the
 // outgoing Primary's whole talent, glyph, quest log and quest history tables and puts the incoming one's back, parks any live row the new class
 // byte would not load (the validity check), and last changes the class column with the incoming Primary's record (level, experience, rest,
 // talent reset, active spec).  The reload takes the class byte from the row; after it the class set is worked out again with the new byte and
@@ -863,6 +863,30 @@ bool Player::_CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std:
     return true;
 }
 
+// Stage 5 (chunk 5.1, D61; research 10 section 5.1 step 6): every request, a GM's, a player's or the system's own (stage 2c), at the request and
+// again before it is carried out.  (1) A class sits in one slot only: its parked rows, record and pets are keyed by the class, not by the slot, so
+// the same class in both slots would park and restore against itself; it moves between slots in two switches.  (2) Until chunk 5.2 builds what a
+// WoW Secondary needs (its default skill lines and spells at every load, the permission sites), no WoW class enters the Secondary slot: the path
+// was open on a plain Secondary change (the Azeroth handler's CanSwitch allows everything) though no caller used it.  No request a character
+// with one WoW class makes today is refused here: its Secondary is an EverQuest class or none.  Reads the request and the registry; the player's
+// thread
+bool Player::_CheckSecondaryClassRequest(MWClassSwitchRequest const& request, std::string& reason) const
+{
+    if (!request.secondary.IsSet())
+        return true;
+    if (request.primary.IsSet() && request.secondary == request.primary)
+    {
+        reason = "A class cannot be both your Primary and your Secondary class.";
+        return false;
+    }
+    if (request.secondary.world == MW_WORLD_AZEROTH)
+    {
+        reason = "A World of Warcraft class cannot be your Secondary class yet.";
+        return false;
+    }
+    return true;
+}
+
 // Stage 2c: the part of _CheckPrimaryClassRequest about the class alone (the Primary fallback, FindFallbackPrimaryClass, asks it of every
 // candidate): whether the engine can seat it as this character's Primary today
 bool Player::_CheckPrimaryClassCandidate(MWClassId cls, std::string& reason) const
@@ -936,9 +960,11 @@ bool Player::_CanChangePrimaryClassNow(std::string& reason) const
 // Stage 2c (D47; U1 still to be confirmed by Nathan: "the first available primary in the list").  The ONE ordering function of the Primary
 // fallback: two passes over the registry's order (world, then class id: MWClassMgr::GetClassIds), first the classes the character holds a record of
 // (nobody lands in a new level 1 class while an open one it has played is there), then the others; the first class open under the given values
-// that the engine can seat as Primary today (_CheckPrimaryClassCandidate) is the one.  The current Primary is never its own fallback.  Startup data
-// and the player's own records: the thread that runs the player
-MWClassId Player::FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRole, uint8 alignment) const
+// that the engine can seat as Primary today (_CheckPrimaryClassCandidate) is the one.  The current Primary is never its own fallback.  Stage 5
+// (chunk 5.1, D61, D82): nor is the class of the Secondary the change keeps (keptSecondary): the request would be refused (_CheckSecondaryClassRequest)
+// and the whole change called off.  Today a kept Secondary is an EverQuest class, which the candidate test refuses anyway, so the pick is unchanged.
+// Startup data and the player's own records: the thread that runs the player
+MWClassId Player::FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, MWClassId keptSecondary) const
 {
     MWActiveClass const& primary = GetPrimaryClass();
     uint8 const gender = GetNativeGender();
@@ -947,6 +973,8 @@ MWClassId Player::FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRol
         for (MWClassId const& cls : sMWClassMgr->GetClassIds())
         {
             if (cls == primary.cls)
+                continue;
+            if (keptSecondary.IsSet() && cls == keptSecondary)
                 continue;
             // A WoW class's record key is its class id (only a WoW class passes the candidate test below)
             if ((GetClassRecord(cls.world, cls.id) != nullptr) != held)
@@ -1050,7 +1078,9 @@ bool Player::ChangeClassMatrixAttributes(uint8 primaryRole, uint8 secondaryRole,
     MWClassId fallback;
     if (primaryReasons != 0)
     {
-        fallback = FindFallbackPrimaryClass(primaryRole, secondaryRole, alignment);
+        // Stage 5 (chunk 5.1, D61): a Secondary that stays open is kept beside the fallback, so its class is not a candidate (one that closes is
+        // dropped by the first of two switches, and _ContinueClassMatrixChange works the fallback out again then)
+        fallback = FindFallbackPrimaryClass(primaryRole, secondaryRole, alignment, secondaryReasons == 0 && secondary.IsSet() ? secondary.cls : MWClassId());
         if (!fallback.IsSet())
             return refuse(Acore::StringFormat("That change of roles or alignment closes your Primary class |cffFF0000{}|r, and no class would be open to you as your Primary.",
                 GetSwitchClassText(primary.cls)));
@@ -1129,7 +1159,8 @@ void Player::_ContinueClassMatrixChange(MWClassSwitchRequest const& done)
         GetMatrixValuesText(done.role, done.secondaryRole, done.alignment));
 
     std::string reason;
-    MWClassId const fallback = FindFallbackPrimaryClass(done.role, done.secondaryRole, done.alignment);
+    // The Secondary is kept by switch 2 when there still is one (stage 5 chunk 5.1, D61: never its own Primary)
+    MWClassId const fallback = FindFallbackPrimaryClass(done.role, done.secondaryRole, done.alignment, secondary.IsSet() ? secondary.cls : MWClassId());
     if (fallback.IsSet())
     {
         MWClassSwitchRequest next;
@@ -1298,6 +1329,8 @@ bool Player::BeginClassSwitch(MWClassSwitchRequest const& request, uint32 castSp
     std::string reason;
     if (primaryChanges && (!_CheckPrimaryClassRequest(request, reason) || !_CanChangePrimaryClassNow(reason)))
         return refuse(reason);
+    if (!_CheckSecondaryClassRequest(request, reason))
+        return refuse(reason);
     if (!_CanSwitchClassSet(request, reason))
         return refuse(reason);
 
@@ -1396,6 +1429,8 @@ void Player::_PerformClassSwitch()
     bool allowed = true;
     if (primaryChanges)
         allowed = _CheckPrimaryClassRequest(request, reason) && _CanChangePrimaryClassNow(reason);
+    if (allowed)
+        allowed = _CheckSecondaryClassRequest(request, reason);
     if (!allowed || !_CanSwitchClassSet(request, reason))
     {
         SendSwitchMessage(this, reason);
@@ -1635,7 +1670,7 @@ void Player::_PerformClassSwitch()
         }
         for (MWClassImportSkill const& row : import.skills)
         {
-            if (!request.secondary.IsSet() || !sMWClassMgr->ClassOwnsSkill(request.secondary, row.skill) || !GetSkillRaceClassInfo(row.skill, getRace(), getClass()))
+            if (!request.secondary.IsSet() || !sMWClassMgr->ClassOwnsSkill(request.secondary, row.skill) || !GetSkillRaceClassInfoForClasses(row.skill, getRace(), getClass(), newClasses))
             {
                 LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): import of {}: skill {} is not brought over (not a skill of the class, or not one this race and class byte can hold)",
                     GetName(), lowGuid, import.source, row.skill);
@@ -1929,7 +1964,7 @@ void Player::_PerformClassSwitch()
                     for (SwitchClass const& cls : leaving)
                         if (sMWClassMgr->ClassOwnsSkill(cls.cls, itr->first) && sMWClassMgr->GetSkillOwnersAmong(newClasses, itr->first).empty())
                             takenOut = true;
-                    if (takenOut || GetSkillRaceClassInfo(itr->first, getRace(), newClassByte))
+                    if (takenOut || GetSkillRaceClassInfoForClasses(itr->first, getRace(), newClassByte, newClasses))
                         continue;
                     LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): skill {} is not valid for class {} and stays with Primary {} (parked under it)",
                         GetName(), lowGuid, itr->first, toName, fromName);
@@ -2388,7 +2423,7 @@ void Player::_PerformClassSwitch()
         {
             if (itr->second.uState == SKILL_DELETED)
                 continue;
-            SkillRaceClassInfoEntry const* rcEntry = GetSkillRaceClassInfo(itr->first, getRace(), getClass());
+            SkillRaceClassInfoEntry const* rcEntry = GetSkillRaceClassInfoForClasses(itr->first);
             if (!rcEntry || GetSkillRangeType(rcEntry) != SKILL_RANGE_LEVEL)
                 continue;
             uint32 const valueIndex = PLAYER_SKILL_VALUE_INDEX(itr->second.pos);

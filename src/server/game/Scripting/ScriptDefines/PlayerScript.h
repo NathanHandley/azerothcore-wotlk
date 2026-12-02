@@ -600,6 +600,14 @@ public:
 
     [[nodiscard]] virtual bool OnPlayerCanRepopAtGraveyard(Player* /*player*/) { return true; }
 
+    // MergedWorlds (stage 5 chunk 5.1, D51; E:\MW\SHARED.md section 11): Player::IsClass asks this FIRST, for every context, and an answer here
+    // replaces the core's whole answer (the class byte before the class set is loaded; then the table by context: the class byte, an active WoW
+    // class or the real Primary).  Answer only the narrow case a module owns (mod-everquest: the EQ pet's class in CLASS_CONTEXT_PET, the EQ
+    // Rogue's pick pocket in CLASS_CONTEXT_ABILITY) and nullopt for everything else.  NEVER answer "true for every class" in a context:
+    // mod-multi-class's implementation (MultiClass_PlayerScript.cpp) does exactly that in seven contexts, CLASS_CONTEXT_ABILITY among them, and
+    // must stay unregistered (its loader's calls are commented out; TODO T54 asks for the hook to be deleted).  Registered, it would make every
+    // character pass every class's ability fences: every player would regenerate runes in every update (no crash since every Player has a runes
+    // block, D52, but rune spells and runic power for everybody) and use every class's kit
     [[nodiscard]] virtual Optional<bool> OnPlayerIsClass(Player const* /*player*/, Classes /*playerClass*/, ClassContext /*context*/) { return std::nullopt; }
 
     virtual void OnPlayerGetMaxSkillValue(Player* /*player*/, uint32 /*skill*/, int32& /*result*/, bool /*IsPure*/) { }

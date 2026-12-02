@@ -1142,7 +1142,7 @@ void Player::UpdateSkillsForLevel()
 
         uint32                         pskill = itr->first;
         SkillRaceClassInfoEntry const* rcEntry =
-            GetSkillRaceClassInfo(pskill, getRace(), getClass());
+            GetSkillRaceClassInfoForClasses(pskill);
         if (!rcEntry)
             continue;
 
