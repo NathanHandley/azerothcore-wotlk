@@ -49,8 +49,10 @@
 #include "ScriptMgr.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Timer.h"
 #include "Transport.h"
 #include "Warden.h"
+#include "WorldPacket.h"
 #include <algorithm>
 #include <array>
 #include <fstream>
@@ -166,7 +168,8 @@ public:
             { "open",           HandleMWClassOpenCommand,              rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "primary",        HandleMWClassPrimaryCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "secondary",      HandleMWClassSecondaryCommand,         rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
-            { "talent",         HandleMWClassTalentCommand,            rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
+            { "talent",         HandleMWClassTalentCommand,            rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "build",          HandleMWClassBuildCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
         // MergedWorlds power extension (MWDevNotes research 08): a character's power indexes 0..31 and its displayed power, for testing
         static ChatCommandTable mwPowerCommandTable =
@@ -3094,12 +3097,168 @@ public:
             uint32(before), uint32(wanted), after == wanted ? "learned" : Acore::StringFormat("NOT learned (rank {} stays)", uint32(after)));
         handler->PSendSysMessage("mwclass talent: points before: {}", pointsBefore);
         handler->PSendSysMessage("mwclass talent: points after:  {}", GetMWClassTalentPointsText(player));
+        // Stage 6 chunk 6.4a: the build the points went into (the slot's live build), or why LearnTalent refused a Primary version in the Secondary slot
+        // (it tells the player the same line)
+        if (slot == MW_CLASS_SLOT_PRIMARY || slot == MW_CLASS_SLOT_SECONDARY)
+        {
+            std::string refusal;
+            if (!player->CanChangeTalentsOfSlot(slot, &refusal))
+                handler->PSendSysMessage("mwclass talent: refused: {}", refusal);
+            else
+                handler->PSendSysMessage("mwclass talent: build {}", player->GetLiveTalentBuildKey(slot).ToString());
+        }
         if (after != wanted)
         {
             // LearnTalent says nothing when it refuses (no points of that class, a tier or a dependency not met): the lines above are the answer
             handler->SetSentErrorMessage(true);
             return false;
         }
+        return true;
+    }
+
+    // MergedWorlds class system, stage 6 chunk 6.4a (MWDevNotes research 11a section 9.2): .mwclass build [talents|glyphs primary|secondary] [player].
+    // With no argument it prints, for each active WoW class, the slot, both versions' keys, which is selected for talents and for glyphs, whether
+    // its talents can be changed, the level that counts, allowance, spent, free, the other version's spent and free, the live talents with their
+    // aura on or off, the pick order of the live builds in the active spec, the held talents (none before chunk 6.4b), and the bytes the builds
+    // message carries.  With arguments it flips the Secondary's toggle as the client's CMSG_MW_CLASS_BUILD_SET would (Player::SetClassBuildVersion:
+    // the same function and refusals).  Online only.  The world thread while no map updates (a command), like the client's request
+    static bool HandleMWClassBuildCommand(ChatHandler* handler, Optional<std::string> first, Optional<std::string> second, Optional<std::string> third)
+    {
+        std::string kindName;
+        std::string versionName;
+        std::string playerName;
+        if (first && (*first == "talents" || *first == "glyphs"))
+        {
+            kindName = *first;
+            if (!second || (*second != "primary" && *second != "secondary"))
+            {
+                handler->SendErrorMessage("mwclass build: {} wants primary or secondary: .mwclass build {} primary|secondary [player]", kindName, kindName);
+                return false;
+            }
+            versionName = *second;
+            if (third)
+                playerName = *third;
+        }
+        else if (first)
+        {
+            playerName = *first;
+            if (second)
+            {
+                handler->SendErrorMessage("mwclass build: .mwclass build [talents|glyphs primary|secondary] [player]");
+                return false;
+            }
+        }
+
+        Optional<PlayerIdentifier> playerTarget;
+        if (!playerName.empty())
+        {
+            Player* named = ObjectAccessor::FindPlayerByName(playerName, false);
+            if (!named)
+            {
+                handler->SendErrorMessage(LANG_PLAYER_NOT_FOUND);
+                return false;
+            }
+            playerTarget = PlayerIdentifier(*named);
+        }
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+
+        if (!kindName.empty())
+        {
+            uint8 const kind = kindName == "talents" ? uint8(MW_CLASS_BUILD_KIND_TALENTS) : uint8(MW_CLASS_BUILD_KIND_GLYPHS);
+            uint8 const version = versionName == "primary" ? uint8(MW_BUILD_VERSION_PRIMARY) : uint8(MW_BUILD_VERSION_SECONDARY);
+            std::string reason;
+            uint32 const startMS = getMSTime();
+            if (!player->SetClassBuildVersion(MW_CLASS_SLOT_SECONDARY, kind, version, reason))
+            {
+                // The player hears it as the client's request would make him hear it
+                if (player->GetSession())
+                    ChatHandler(player->GetSession()).SendSysMessage(reason);
+                handler->SendErrorMessage("mwclass build: {} ({}): {} {} refused: {}", player->GetName(), player->GetGUID().GetCounter(), kindName, versionName, reason);
+                return false;
+            }
+            handler->PSendSysMessage("mwclass build: {} ({}): {} flipped to the {} version in {} ms", player->GetName(), player->GetGUID().GetCounter(), kindName, versionName,
+                getMSTimeDiff(startMS, getMSTime()));
+        }
+
+        static char const* const slotNames[MAX_MW_CLASS_SLOTS] = { "Primary", "Secondary", "Bonus" };
+        handler->PSendSysMessage("mwclass build: {} ({}), active spec {} of {}", player->GetName(), player->GetGUID().GetCounter(), uint32(player->GetActiveSpec()),
+            uint32(player->GetSpecsCount()));
+        uint8 const specMask = player->GetActiveSpecMask();
+        bool anyClass = false;
+        for (uint8 slot : { uint8(MW_CLASS_SLOT_PRIMARY), uint8(MW_CLASS_SLOT_SECONDARY) })
+        {
+            MWBuildKey const live = player->GetLiveTalentBuildKey(slot);
+            if (live.world == MW_CLASS_WORLD_NONE)
+                continue;
+            anyClass = true;
+            MWActiveClass const& active = slot == MW_CLASS_SLOT_PRIMARY ? player->GetPrimaryClass() : player->GetSecondaryClass();
+            std::string refusal;
+            bool const changeable = player->CanChangeTalentsOfSlot(slot, &refusal);
+            uint32 const allowance = player->CalculateTalentsPoints(slot);
+            if (player->HasTwoTalentVersions(slot))
+            {
+                MWActiveClass const& primary = player->GetPrimaryClass();
+                MWBuildKey const own(active.cls.world, active.key);
+                MWBuildKey const under(active.cls.world, active.key, primary.cls.world, primary.key);
+                MWBuildKey const other = player->GetOtherTalentBuildKey(slot);
+                MWClassBuildRow const* row = player->GetClassBuildRow(active.cls.world, active.key, primary.cls.world, primary.key);
+                uint32 const otherSpent = player->GetParkedBuildPoints(other, specMask);
+                uint32 const otherFree = (other == under && allowance > otherSpent) ? allowance - otherSpent : 0;
+                handler->PSendSysMessage("  {} {}: two versions: Primary version {}, Secondary version {}; toggle row {}: talents on the {} version ({}), glyphs on the {} version "
+                    "(glyph pages: chunk 6.4c)", slotNames[slot], sMWClassMgr->GetClassName(active.cls), own.ToString(), under.ToString(),
+                    row ? Acore::StringFormat("({}, {}; {}, {}) talent_version {} glyph_version {}", uint32(row->world), row->key, uint32(row->underWorld), row->underKey,
+                        uint32(row->talentVersion), uint32(row->glyphVersion)) : std::string("none (its own build is live)"),
+                    player->GetSecondaryTalentVersion() == MW_BUILD_VERSION_SECONDARY ? "Secondary" : "Primary", changeable ? "changeable" : "NOT changeable: " + refusal,
+                    row && row->glyphVersion == MW_BUILD_VERSION_SECONDARY ? "Secondary" : "Primary");
+                handler->PSendSysMessage("  {} {}: live {}, level {} (own {}, the Primary's talent level {}), allowance {}, spent {}, free {}; the other version {} spent {}, free {} if selected",
+                    slotNames[slot], sMWClassMgr->GetClassName(active.cls), live.ToString(), uint32(player->GetTalentLevelForSlot(slot)), uint32(player->GetClassRealLevel(slot)),
+                    uint32(player->GetTalentLevelForSlot(MW_CLASS_SLOT_PRIMARY)), allowance, player->GetUsedTalentPoints(slot), player->GetClassFreeTalentPoints(slot), other.ToString(),
+                    otherSpent, otherFree);
+            }
+            else
+                handler->PSendSysMessage("  {} {}: one version, live {} ({}), level {}, allowance {}, spent {}, free {}", slotNames[slot], sMWClassMgr->GetClassName(active.cls),
+                    live.ToString(), changeable ? "changeable" : "NOT changeable: " + refusal, uint32(player->GetTalentLevelForSlot(slot)), allowance, player->GetUsedTalentPoints(slot),
+                    player->GetClassFreeTalentPoints(slot));
+
+            // The live talents of the class, each with its rank and whether its rank spell's aura is on (a passive talent's effect)
+            std::string talentsText;
+            for (PlayerTalentMap::value_type const& talent : player->GetTalentMap())
+            {
+                if (talent.second->State == PLAYERSPELL_REMOVED || player->GetTalentSpellClassSlot(talent.first) != slot)
+                    continue;
+                TalentSpellPos const* talentPos = GetTalentSpellPos(talent.first);
+                talentsText += Acore::StringFormat(" {} (talent {} rank {}, spec mask {}, aura {})", talent.first, talentPos ? talentPos->talent_id : 0u, talentPos ? talentPos->rank + 1 : 0u,
+                    uint32(talent.second->specMask), player->HasAura(talent.first) ? "on" : "off");
+            }
+            handler->PSendSysMessage("    live talents:{}", talentsText.empty() ? std::string(" none") : talentsText);
+            std::string picksText;
+            for (MWPickList const& list : player->GetTalentPickLists())
+            {
+                if (list.build != live || list.spec != player->GetActiveSpec())
+                    continue;
+                for (MWPickRow const& pick : list.rows)
+                    picksText += Acore::StringFormat(" {}:{}r{}@{}", pick.seq, pick.entry, uint32(pick.rank), uint32(pick.levelTaken));
+            }
+            handler->PSendSysMessage("    pick order (seq:talent r rank @ level taken):{}", picksText.empty() ? std::string(" none") : picksText);
+            handler->PSendSysMessage("    held talents: none (suspension is chunk 6.4b; a build over its allowance keeps every point in effect until then)");
+        }
+        if (!anyClass)
+            handler->PSendSysMessage("  no active World of Warcraft class: no talent builds");
+
+        std::string parkedText;
+        for (MWParkedTalentRow const& row : player->GetParkedTalentRows())
+            parkedText += Acore::StringFormat(" {}:{}/{}", row.build.ToString(), row.spell, uint32(row.specMask));
+        handler->PSendSysMessage("  parked talent rows (copy):{}", parkedText.empty() ? std::string(" none") : parkedText);
+
+        WorldPacket data(SMSG_MW_CLASS_BUILDS, 64);
+        player->BuildClassBuildsPacket(data);
+        std::string hex;
+        for (std::size_t i = 0; i < data.size(); ++i)
+            hex += Acore::StringFormat("{}{:02X}", i == 0 ? "" : " ", uint32(data.contents()[i]));
+        handler->PSendSysMessage("  SMSG_MW_CLASS_BUILDS ({} bytes{}): {}", uint32(data.size()),
+            player->HasTwoTalentVersions(MW_CLASS_SLOT_SECONDARY) ? "" : "; not sent to this character: no WoW class in its Secondary slot", hex);
         return true;
     }
 

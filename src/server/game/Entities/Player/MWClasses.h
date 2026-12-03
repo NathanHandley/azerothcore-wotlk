@@ -52,7 +52,7 @@ class Player;
 
 #define MW_CLASS_WORLD_NONE         0xFF    // A slot that holds no class (and mw_character.secondary_world of none)
 #define MW_CLASS_SET_PACKET_VERSION 3       // SMSG_MW_CLASS_SET's first byte (2: the secondary role after the slots, stage 2b; 3: the free talent points of each slot after it, stage 5 chunk 5.3)
-#define MW_TALENT_RESET_ALL_CLASSES 0xFF    // Player::resetTalents: every active WoW class's talents of the active spec (stage 5 chunk 5.3, D54)
+#define MW_TALENT_RESET_ALL_CLASSES 0xFF    // Player::resetTalents: everything changeable of the active spec (stage 5 chunk 5.3, D54; stage 6 chunk 6.4a, D114: the Primary's own build and the WoW Secondary's Secondary version, never its Primary version)
 #define MW_CLASS_NAME_MAX_BYTES     127     // The client drops a class set packet with a longer name
 #define MW_STOCK_POWER_COUNT        7       // MAX_STOCK_POWERS (SharedDefines.h; checked in PlayerClassSet.cpp): the power1..7 columns' powers
 
@@ -358,6 +358,90 @@ struct MWClassSet
     // switch engine only, after its transaction committed (the player's map thread)
     uint32 parkedPowerMask = 0;
     uint32 parkedPowers[MW_STOCK_POWER_COUNT] = { };
+};
+
+// MergedWorlds class system, stage 6 chunk 6.4a (MWDevNotes research 11a, D112 to D133): talent builds.  A build is one complete set of a WoW class's
+// talents (every spec).  Its key is the class and "under": the Primary it belongs under, or 255, 0 for the class's OWN build (its Primary version).
+// A WoW class in the Secondary slot has two versions beside its Primary P: its own build, which cannot be changed there, and its Secondary version
+// under P, free to fill; a toggle per class and Primary says which one is in use (mw_character_class_build).  The invariant (research 11a 1.3):
+// character_talent holds, for each active WoW class, the rows of its SELECTED build and nothing else; every other build rests in
+// mw_character_class_talent under its key; a toggle changes in the same transaction that moves the rows
+#define MW_BUILD_UNDER_OWN_WORLD        0xFF    // under_world of a class's own build (with under_key 0)
+#define MW_CLASS_BUILDS_PACKET_VERSION  1       // SMSG_MW_CLASS_BUILDS' first byte (Player::BuildClassBuildsPacket)
+#define MW_PICK_KIND_WOW_TALENT         1       // mw_character_class_pick.kind of a WoW talent point (2 to 7 kept for Ragnarok and City of Heroes)
+#define MW_BUILD_VERSION_PRIMARY        0       // A toggle on the class's own build (its Primary version)
+#define MW_BUILD_VERSION_SECONDARY      1       // A toggle on the Secondary version under the Primary
+
+enum MWClassBuildKind : uint8
+{
+    MW_CLASS_BUILD_KIND_TALENTS     = 0,
+    MW_CLASS_BUILD_KIND_GLYPHS      = 1
+};
+
+struct MWBuildKey
+{
+    uint8 world = 0;
+    uint32 key = 0;
+    uint8 underWorld = MW_BUILD_UNDER_OWN_WORLD;
+    uint32 underKey = 0;
+
+    MWBuildKey() = default;
+    MWBuildKey(uint8 classWorld, uint32 classKey, uint8 primaryWorld = MW_BUILD_UNDER_OWN_WORLD, uint32 primaryKey = 0)
+        : world(classWorld), key(classKey), underWorld(primaryWorld), underKey(primaryWorld == MW_BUILD_UNDER_OWN_WORLD ? 0 : primaryKey) { }
+    [[nodiscard]] bool IsOwn() const { return underWorld == MW_BUILD_UNDER_OWN_WORLD; }
+    [[nodiscard]] bool IsSameClass(MWBuildKey const& other) const { return world == other.world && key == other.key; }
+    bool operator==(MWBuildKey const& other) const
+    {
+        return world == other.world && key == other.key && underWorld == other.underWorld && underKey == other.underKey;
+    }
+    bool operator!=(MWBuildKey const& other) const { return !(*this == other); }
+    [[nodiscard]] std::string ToString() const
+    {
+        return "(" + std::to_string(world) + ", " + std::to_string(key) + "; " + std::to_string(underWorld) + ", " + std::to_string(underKey) + ")";
+    }
+};
+
+// A row of mw_character_class_build: the two toggles of class (world, key) beside the Primary (underWorld, underKey)
+struct MWClassBuildRow
+{
+    uint8 world = 0;
+    uint32 key = 0;
+    uint8 underWorld = 0;
+    uint32 underKey = 0;
+    uint8 talentVersion = MW_BUILD_VERSION_PRIMARY;
+    uint8 glyphVersion = MW_BUILD_VERSION_PRIMARY;
+};
+
+// A parked talent row, as the database holds it (the read-only copy of research 11a 1.5: what the version not in use has, for the builds message
+// and the reset)
+struct MWParkedTalentRow
+{
+    MWBuildKey build;
+    uint32 spell = 0;
+    uint8 specMask = 0;
+};
+
+// One point of a build's pick order (mw_character_class_pick)
+struct MWPickRow
+{
+    uint32 seq = 0;
+    uint8 kind = MW_PICK_KIND_WOW_TALENT;
+    uint32 entry = 0;                   // Kind 1: the Talent.dbc id
+    uint16 rank = 1;                    // Kind 1: the talent's rank after this point
+    uint8 levelTaken = 0;               // The level that counted when picked (0: not known, the order was made up)
+    uint8 level2Taken = 0;
+    uint32 takenAt = 0;
+};
+
+// The pick order of one build and spec.  rows[0, savedCount) are in the database; rewrite: the database rows are deleted and every row written
+// again at the next save (a reset emptied the list, or the repair dropped rows)
+struct MWPickList
+{
+    MWBuildKey build;
+    uint8 spec = 0;
+    std::vector<MWPickRow> rows;
+    uint32 savedCount = 0;
+    bool rewrite = false;
 };
 
 // MergedWorlds: what a world handler adds to GM .mwclass coverage (an offline analysis of the characters database, run on the world thread):

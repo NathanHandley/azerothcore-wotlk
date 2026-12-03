@@ -1450,6 +1450,8 @@ void OpcodeTable::Initialize()
     /*0x527*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_COH_UNIT_NAME, STATUS_NEVER);
     /*0x540*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_CLASS_SET, STATUS_NEVER); // MergedWorlds class system
     /*0x542*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_SPELL_MOD_FAMILY, STATUS_NEVER); // MergedWorlds class system (stage 5 chunk 5.5c)
+    /*0x543*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_CLASS_BUILDS, STATUS_NEVER); // MergedWorlds class system (stage 6 chunk 6.4a)
+    /*0x544*/ DEFINE_HANDLER(CMSG_MW_CLASS_BUILD_SET,                                               STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWClassBuildSetOpcode              ); // MergedWorlds class system (stage 6 chunk 6.4a): waits for a transaction, so never inside a map update
 
 #undef DEFINE_HANDLER
 #undef DEFINE_SERVER_OPCODE_HANDLER

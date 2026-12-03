@@ -98,6 +98,7 @@
 #include "WorldState.h"
 #include "WorldStateDefines.h"
 #include "WorldStatePackets.h"
+#include <algorithm>
 #include <cmath>
 #include <queue>
 
@@ -2686,29 +2687,36 @@ bool Player::IsMaxLevel() const
     return GetLevel() >= GetUInt32Value(PLAYER_FIELD_MAX_LEVEL);
 }
 
-// MergedWorlds stage 5 (chunk 5.3, D53, research 10 section 5.3 item 4): per class.  The Primary as stock, except that its automatic reset resets
-// only the Primary's talents (stock reset the whole spec, which with one WoW class is the Primary's alone: the same for one class); then a WoW
-// Secondary against its own allowance, reset alone when it is over (_InitSecondaryTalentsForLevel)
+// MergedWorlds stage 5 (chunk 5.3, D53, research 10 section 5.3 item 4): per class.  Stage 6 chunk 6.4a (MWDevNotes research 11a sections 4.2,
+// 4.3, D120): NOTHING IS RESET BY A LEVEL ANY MORE, for any class in any slot.  A build over its allowance keeps every talent and has 0 free
+// points; chunk 6.4b holds its last points by its pick order (until then every point stays in effect).  The Primary's free points go to
+// PLAYER_CHARACTER_POINTS1 as stock; a WoW Secondary's are worked out (GetClassFreeTalentPoints) and told in the builds message.  With one WoW
+// class and a level that covers the build this is the stock function; the stock reset of a Primary over its allowance (an account without the
+// permission to keep more talents than allowed) is what goes
 void Player::InitTalentForLevel()
 {
     uint32 talentPointsForLevel = CalculateTalentsPoints();
 
-    // if used more than have then reset
     if (m_usedTalentCount > talentPointsForLevel)
     {
-        if (!GetSession()->HasPermission(rbac::RBAC_PERM_SKIP_CHECK_MORE_TALENTS_THAN_ALLOWED))
-            resetTalents(true, uint8(1u << MW_CLASS_SLOT_PRIMARY));
-        else
-            SetFreeTalentPoints(0);
+        SetFreeTalentPoints(0);
+        LOG_INFO("server.mwclass", "Player::InitTalentForLevel: player {} ({}) Primary has {} talent points spent of {} allowed at level {}; nothing is reset (D120), free 0{}",
+            GetName(), GetGUID().GetCounter(), m_usedTalentCount, talentPointsForLevel, uint32(GetTalentLevelForSlot(MW_CLASS_SLOT_PRIMARY)),
+            GetSession()->HasPermission(rbac::RBAC_PERM_SKIP_CHECK_MORE_TALENTS_THAN_ALLOWED) ? " (the account may keep more talents than allowed)" : "");
     }
     // else update amount of free points
     else
         SetFreeTalentPoints(talentPointsForLevel - m_usedTalentCount);
 
-    _InitSecondaryTalentsForLevel();
+    if (HasWowSecondaryForTalents() && m_mwSecondaryUsedTalentCount > CalculateTalentsPoints(MW_CLASS_SLOT_SECONDARY))
+        LOG_INFO("server.mwclass", "Player::InitTalentForLevel: player {} ({}) Secondary build {} has {} talent points spent of {} allowed at level {}; nothing is reset (D120), free 0",
+            GetName(), GetGUID().GetCounter(), GetLiveTalentBuildKey(MW_CLASS_SLOT_SECONDARY).ToString(), m_mwSecondaryUsedTalentCount,
+            CalculateTalentsPoints(MW_CLASS_SLOT_SECONDARY), uint32(GetTalentLevelForSlot(MW_CLASS_SLOT_SECONDARY)));
 
     if (!GetSession()->PlayerLoading())
         SendTalentsInfoData(false);                         // update at client
+
+    SendClassBuilds();
 }
 
 void Player::InitStatsForLevel(bool reapplyMods)
@@ -3101,7 +3109,7 @@ void Player::AddNewMailDeliverTime(time_t deliver_time)
     }
 }
 
-bool Player::addTalent(uint32 spellId, uint8 addSpecMask, uint8 oldTalentRank)
+bool Player::addTalent(uint32 spellId, uint8 addSpecMask, uint8 oldTalentRank, bool fromDatabase)
 {
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
     if (!SpellMgr::CheckSpellValid(spellInfo, spellId, true))
@@ -3139,7 +3147,7 @@ bool Player::addTalent(uint32 spellId, uint8 addSpecMask, uint8 oldTalentRank)
     // xinef: we do not have such a spell on our talent map
     if (itr == m_talents.end())
     {
-        PlayerSpellState state = isBeingLoaded() ? PLAYERSPELL_UNCHANGED : PLAYERSPELL_NEW;
+        PlayerSpellState state = (isBeingLoaded() || fromDatabase) ? PLAYERSPELL_UNCHANGED : PLAYERSPELL_NEW;
         PlayerTalent* newTalent = new PlayerTalent();
         newTalent->State = state;
         newTalent->specMask = addSpecMask;
@@ -4019,40 +4027,94 @@ uint32 Player::resetTalentsCost() const
     }
 }
 
-// MergedWorlds stage 5 (chunk 5.3, D54; research 10 section 5.3 item 4): slotMask says whose talents of the active spec are reset.  A reset the
-// player or a GM asks for (the trainer's wipe, .reset talents, the at-login flag: MW_TALENT_RESET_ALL_CLASSES) resets every talent of the active
-// spec, so every active WoW class's, for one price (the price and its time stay the character's columns, mirrored on the Primary's record);
-// the automatic reset (InitTalentForLevel) passes the one class that is over its allowance and leaves the other class's talents alone.  With one
-// WoW class every talent is the Primary's, so a reset of the Primary or of all is the stock reset: the same talents, free points, price, packets.
-// Two differences from stock, both only with a WoW Secondary: a Secondary-only reset keeps the at-login reset flag (the Primary's talents are
-// still to be reset) and a Titan's Grip that is not the reset class's; and the Secondary's spent count is cleared only once the price is paid
-// (stock clears the Primary's before the money check: kept as it is, TODO in the stage 5.3 report)
+// MergedWorlds stage 5 (chunk 5.3, D54) and stage 6 (chunk 6.4a, D114, D124; MWDevNotes research 11a section 5): a talent reset the player or a GM
+// asks for (the trainer's wipe, .reset talents, the at-login flag) clears EVERYTHING CHANGEABLE in the present configuration, of the active spec,
+// for one price: the Primary's own build, and beside a WoW Secondary that class's Secondary version under the current Primary, live or not.  A
+// WoW Secondary's Primary version (its own build) is never cleared here: it cannot be changed while the class is the Secondary, so with the
+// toggle on it the Secondary's trees do not change, and one chat line says why.  slotMask (bits 1 << MW_CLASS_SLOT_*): the Primary's bit, the
+// Secondary's bit; MW_TALENT_RESET_ALL_CLASSES is both.  With one WoW class this is the stock reset: the same talents cleared, free points,
+// price, pet and packets.  ResetTalentBuilds does the clearing; this function only says what is changeable
 bool Player::resetTalents(bool noResetCost, uint8 slotMask)
 {
     sScriptMgr->OnPlayerTalentsReset(this, noResetCost);
 
-    bool const hasWowSecondary = HasWowSecondaryForTalents();
-    bool const allTalents = slotMask == MW_TALENT_RESET_ALL_CLASSES;
-    bool const resetPrimary = (slotMask & (1u << MW_CLASS_SLOT_PRIMARY)) != 0;
-    bool const resetSecondary = hasWowSecondary && (slotMask & (1u << MW_CLASS_SLOT_SECONDARY)) != 0;
-    // Every active WoW class's talents: what the stock reset always was
-    bool const coversAll = resetPrimary && (resetSecondary || !hasWowSecondary);
+    bool const allClasses = slotMask == MW_TALENT_RESET_ALL_CLASSES;
 
-    // xinef: remove at login flag upon talents reset
-    if (coversAll && HasAtLoginFlag(AT_LOGIN_RESET_TALENTS))
+    // xinef: remove at login flag upon talents reset.  Stage 6 (chunk 6.4a): a reset of everything changeable is what the flag asks for
+    if (allClasses && HasAtLoginFlag(AT_LOGIN_RESET_TALENTS))
         RemoveAtLoginFlag(AT_LOGIN_RESET_TALENTS, true);
+
+    std::vector<MWBuildKey> builds;
+    if ((slotMask & (1u << MW_CLASS_SLOT_PRIMARY)) != 0)
+    {
+        MWBuildKey const primaryBuild = GetLiveTalentBuildKey(MW_CLASS_SLOT_PRIMARY);
+        if (primaryBuild.world != MW_CLASS_WORLD_NONE)
+            builds.push_back(primaryBuild);
+    }
+    bool primaryVersionKept = false;
+    if ((slotMask & (1u << MW_CLASS_SLOT_SECONDARY)) != 0 && HasWowSecondaryForTalents())
+    {
+        // The Secondary version under the current Primary (a Primary of any world), whichever way the toggle stands
+        MWActiveClass const& primary = GetPrimaryClass();
+        MWActiveClass const& secondary = GetSecondaryClass();
+        builds.push_back(MWBuildKey(secondary.cls.world, secondary.key, primary.cls.world, primary.key));
+        primaryVersionKept = GetSecondaryTalentVersion() == MW_BUILD_VERSION_PRIMARY;
+    }
+
+    if (!ResetTalentBuilds(builds, noResetCost))
+        return false;
+
+    if (primaryVersionKept && GetSession())
+    {
+        std::string const className = sMWClassMgr->GetClassName(GetSecondaryClass().cls);
+        ChatHandler(GetSession()).SendSysMessage(Acore::StringFormat("Your {}'s Primary version cannot be reset while it is your Secondary. Its Secondary version was reset.", className));
+    }
+    return true;
+}
+
+// Stage 6 chunk 6.4a (research 11a section 5.2; the owner's X5): the builds given are cleared in the active spec, each where it is.  A live build
+// (the Primary's own, or the WoW Secondary's selected one) is cleared in memory as the stock reset clears talents (effects off, entries marked
+// removed, written by the next save, as stock: a reset does not save); its pick rows of the spec go with that save.  A build at rest is cleared
+// where it rests, in its own transaction, waited for and made FIRST, so that if it does not commit nothing at all has changed: the spec's bit is
+// taken out of each of its rows (a row left with no spec deleted) and its pick rows of the spec deleted.  One price, charged once anything was
+// cleared.  The stock "no talents" answer (false) when none of the builds has a point in the spec
+bool Player::ResetTalentBuilds(std::vector<MWBuildKey> const& builds, bool noResetCost)
+{
+    uint8 const specMask = GetActiveSpecMask();
+    MWBuildKey const livePrimary = GetLiveTalentBuildKey(MW_CLASS_SLOT_PRIMARY);
+    MWBuildKey const liveSecondary = GetLiveTalentBuildKey(MW_CLASS_SLOT_SECONDARY);
+    bool clearPrimary = false;
+    bool clearSecondary = false;
+    std::vector<MWBuildKey> parked;
+    for (MWBuildKey const& build : builds)
+    {
+        if (build.world != MW_WORLD_AZEROTH)
+            continue;
+        if (livePrimary.world != MW_CLASS_WORLD_NONE && build == livePrimary)
+            clearPrimary = true;
+        else if (liveSecondary.world != MW_CLASS_WORLD_NONE && build == liveSecondary)
+            clearSecondary = true;
+        else if (std::find(parked.begin(), parked.end(), build) == parked.end())
+            parked.push_back(build);
+    }
 
     // xinef: get max available talent points amount
     uint32 talentPointsForLevel = CalculateTalentsPoints();
 
-    // xinef: no talent points are used, return
-    uint32 const usedPoints = (resetPrimary ? m_usedTalentCount : 0) + (resetSecondary ? m_mwSecondaryUsedTalentCount : 0);
-    if (usedPoints == 0)
+    // xinef: no talent points are used, return.  Stage 6: the points of the builds asked for, live or at rest
+    uint32 const livePoints = (clearPrimary ? m_usedTalentCount : 0) + (clearSecondary ? m_mwSecondaryUsedTalentCount : 0);
+    uint32 parkedPoints = 0;
+    for (MWBuildKey const& build : parked)
+        parkedPoints += GetParkedBuildPoints(build, specMask);
+    if (livePoints + parkedPoints == 0)
+    {
+        LOG_INFO("server.mwclass", "Player::ResetTalentBuilds: player {} ({}): nothing to reset in spec {} ({} builds asked for)", GetName(), GetGUID().GetCounter(),
+            uint32(GetActiveSpec()), uint32(builds.size()));
         return false;
-    if (resetPrimary)
-        m_usedTalentCount = 0;
+    }
 
-    // xinef: check if we have enough money
+    // xinef: check if we have enough money.  Stage 6: before anything is cleared (stock emptied the Primary's spent count first, so a player who
+    // could not pay kept his talents with a count of 0)
     uint32 resetCost = 0;
     if (!noResetCost && !sWorld->getBoolConfig(CONFIG_NO_RESET_TALENT_COST))
     {
@@ -4063,75 +4125,153 @@ bool Player::resetTalents(bool noResetCost, uint8 slotMask)
             return false;
         }
     }
-    if (resetSecondary)
-        m_mwSecondaryUsedTalentCount = 0;
 
-    RemovePet(nullptr, PET_SAVE_NOT_IN_SLOT, true);
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    std::string clearedText;
 
-    // xinef: reset talents
-    for (PlayerTalentMap::iterator iter = m_talents.begin(); iter != m_talents.end(); )
+    // The builds at rest: their own transaction, the row lock first (as every class system transaction of the character), waited for
+    if (parkedPoints != 0)
     {
-        PlayerTalentMap::iterator itr = iter++;
-
-        if (itr->second->State == PLAYERSPELL_REMOVED)
-            continue;
-
-        // xinef: talent not in current spec
-        if (!(itr->second->specMask & GetActiveSpecMask()))
-            continue;
-
-        // xinef: check if talent learns spell to spell book
-        TalentEntry const* talentInfo = sTalentStore.LookupEntry(itr->second->talentID);
-        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(itr->first);
-
-        // Stage 5 (chunk 5.3): a reset of one class leaves the other class's talents
-        if (!allTalents)
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK);
+        stmt->SetData(0, lowGuid);
+        trans->Append(stmt);
+        for (MWBuildKey const& build : parked)
         {
-            uint8 const talentSlot = talentInfo ? GetTalentClassSlot(talentInfo->TalentTab) : uint8(MAX_MW_CLASS_SLOTS);
-            if (!((talentSlot == MW_CLASS_SLOT_PRIMARY && resetPrimary) || (talentSlot == MW_CLASS_SLOT_SECONDARY && resetSecondary)))
+            if (GetParkedBuildPoints(build, specMask) == 0)
                 continue;
-        }
-
-        // xinef: remove talent auras
-        _removeTalentAurasAndSpells(itr->first);
-
-        bool removed = false;
-        if (talentInfo->addToSpellBook)
-            if (!spellInfo->HasAttribute(SPELL_ATTR0_PASSIVE) && !spellInfo->HasEffect(SPELL_EFFECT_LEARN_SPELL))
+            for (CharacterDatabaseStatements statement : { CHAR_DEL_MW_CLASS_TALENTS_OF_BUILD_SPEC, CHAR_UPD_MW_CLASS_TALENTS_OF_BUILD_SPEC })
             {
-                removeSpell(itr->first, GetActiveSpecMask(), false);
-                removed = true;
+                stmt = CharacterDatabase.GetPreparedStatement(statement);
+                stmt->SetData(0, specMask);
+                stmt->SetData(1, lowGuid);
+                stmt->SetData(2, build.world);
+                stmt->SetData(3, build.key);
+                stmt->SetData(4, build.underWorld);
+                stmt->SetData(5, build.underKey);
+                stmt->SetData(6, specMask);
+                trans->Append(stmt);
             }
-
-        // Xinef: send unlearn spell packet at talent remove
-        if (!removed)
-            SendLearnPacket(itr->first, false);
-
-        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
-            if (spellInfo->Effects[i].Effect == SPELL_EFFECT_LEARN_SPELL)
-                if (sSpellMgr->IsAdditionalTalentSpell(spellInfo->Effects[i].TriggerSpell))
-                    removeSpell(spellInfo->Effects[i].TriggerSpell, GetActiveSpecMask(), false);
-
-        // xinef: remove talent modifies m_talents, move itr to map begin
-        _removeTalent(itr, GetActiveSpecMask());
+            stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CLASS_PICKS_OF_BUILD_SPEC);
+            stmt->SetData(0, lowGuid);
+            stmt->SetData(1, build.world);
+            stmt->SetData(2, build.key);
+            stmt->SetData(3, build.underWorld);
+            stmt->SetData(4, build.underKey);
+            stmt->SetData(5, GetActiveSpec());
+            trans->Append(stmt);
+        }
+        if (!CharacterDatabase.AsyncCommitTransaction(trans).m_future.get())
+        {
+            LOG_ERROR("entities.player", "Player::ResetTalentBuilds: player {} ({}): the reset of the builds at rest did not commit; nothing was reset", GetName(), lowGuid);
+            return false;
+        }
+        // The copy follows the database
+        for (MWBuildKey const& build : parked)
+        {
+            uint32 const points = GetParkedBuildPoints(build, specMask);
+            if (points == 0)
+                continue;
+            for (std::vector<MWParkedTalentRow>::iterator itr = m_mwParkedTalents.begin(); itr != m_mwParkedTalents.end();)
+            {
+                if (itr->build == build && (itr->specMask & specMask) != 0)
+                {
+                    itr->specMask &= ~specMask;
+                    if (itr->specMask == 0)
+                    {
+                        itr = m_mwParkedTalents.erase(itr);
+                        continue;
+                    }
+                }
+                ++itr;
+            }
+            m_mwPicks.erase(std::remove_if(m_mwPicks.begin(), m_mwPicks.end(), [&build, this](MWPickList const& list)
+            {
+                return list.build == build && list.spec == GetActiveSpec();
+            }), m_mwPicks.end());
+            clearedText += Acore::StringFormat(" {} at rest ({} points);", build.ToString(), points);
+        }
     }
 
-    // xinef: remove titan grip if player had it set.  Stage 5 (chunk 5.3): Titan's Grip is a Warrior talent, so a reset of one class takes it
-    // away only when that class is the Warrior (a reset of every class, as stock, always)
-    bool const resetsWarrior = (resetPrimary && getClass() == CLASS_WARRIOR) || (resetSecondary && GetSecondaryClass().cls.id == CLASS_WARRIOR);
-    if (m_canTitanGrip && (coversAll || resetsWarrior))
-        SetCanTitanGrip(false);
-    // xinef: remove dual wield if player does not have dual wield spell (shamans)
-    if (!HasSpell(674) && CanDualWield())
-        SetCanDualWield(false);
+    if (livePoints != 0)
+    {
+        RemovePet(nullptr, PET_SAVE_NOT_IN_SLOT, true);
 
-    AutoUnequipOffhandIfNeed();
+        // xinef: reset talents
+        for (PlayerTalentMap::iterator iter = m_talents.begin(); iter != m_talents.end(); )
+        {
+            PlayerTalentMap::iterator itr = iter++;
 
-    // pussywizard: removed saving to db, nothing important happens and saving only spells and talents may cause data integrity problems (eg. with skills saved to db)
-    // Stage 5 (chunk 5.3): the Primary's free points field only when the Primary's talents were reset; the Secondary's free points follow from
-    // its spent count, cleared above
-    if (resetPrimary)
-        SetFreeTalentPoints(talentPointsForLevel);
+            if (itr->second->State == PLAYERSPELL_REMOVED)
+                continue;
+
+            // xinef: talent not in current spec
+            if (!(itr->second->specMask & GetActiveSpecMask()))
+                continue;
+
+            // xinef: check if talent learns spell to spell book
+            TalentEntry const* talentInfo = sTalentStore.LookupEntry(itr->second->talentID);
+            SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(itr->first);
+
+            // Stage 5 (chunk 5.3), stage 6 (chunk 6.4a): only the live builds asked for (a live Primary version of the Secondary is never one)
+            uint8 const talentSlot = talentInfo ? GetTalentClassSlot(talentInfo->TalentTab) : uint8(MAX_MW_CLASS_SLOTS);
+            if (!((talentSlot == MW_CLASS_SLOT_PRIMARY && clearPrimary) || (talentSlot == MW_CLASS_SLOT_SECONDARY && clearSecondary)))
+                continue;
+
+            // xinef: remove talent auras
+            _removeTalentAurasAndSpells(itr->first);
+
+            bool removed = false;
+            if (talentInfo->addToSpellBook)
+                if (!spellInfo->HasAttribute(SPELL_ATTR0_PASSIVE) && !spellInfo->HasEffect(SPELL_EFFECT_LEARN_SPELL))
+                {
+                    removeSpell(itr->first, GetActiveSpecMask(), false);
+                    removed = true;
+                }
+
+            // Xinef: send unlearn spell packet at talent remove
+            if (!removed)
+                SendLearnPacket(itr->first, false);
+
+            for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+                if (spellInfo->Effects[i].Effect == SPELL_EFFECT_LEARN_SPELL)
+                    if (sSpellMgr->IsAdditionalTalentSpell(spellInfo->Effects[i].TriggerSpell))
+                        removeSpell(spellInfo->Effects[i].TriggerSpell, GetActiveSpecMask(), false);
+
+            // xinef: remove talent modifies m_talents, move itr to map begin
+            _removeTalent(itr, GetActiveSpecMask());
+        }
+
+        // The spent counts and the pick rows of the spec of each live build cleared (the rows are deleted by the next save, with the talents)
+        for (bool primarySlot : { true, false })
+        {
+            if (!(primarySlot ? clearPrimary : clearSecondary))
+                continue;
+            MWBuildKey const& build = primarySlot ? livePrimary : liveSecondary;
+            clearedText += Acore::StringFormat(" {} live ({} points);", build.ToString(), primarySlot ? m_usedTalentCount : m_mwSecondaryUsedTalentCount);
+            (primarySlot ? m_usedTalentCount : m_mwSecondaryUsedTalentCount) = 0;
+            MWPickList& picks = _GetTalentPickList(build, GetActiveSpec());
+            picks.rows.clear();
+            picks.savedCount = 0;
+            picks.rewrite = true;
+        }
+
+        // xinef: remove titan grip if player had it set.  Stage 6 (chunk 6.4a): when the Titan's Grip talent is no longer in the spec, as a spec change
+        // judges it (with one WoW class the stock reset, which clears the Warrior's talents and with them Titan's Grip)
+        if (m_canTitanGrip && !HasTalent(46917, GetActiveSpec()))
+            SetCanTitanGrip(false);
+        // xinef: remove dual wield if player does not have dual wield spell (shamans)
+        if (!HasSpell(674) && CanDualWield())
+            SetCanDualWield(false);
+
+        AutoUnequipOffhandIfNeed();
+
+        // pussywizard: removed saving to db, nothing important happens and saving only spells and talents may cause data integrity problems (eg. with skills saved to db)
+        // Stage 5 (chunk 5.3): the Primary's free points field only when the Primary's talents were reset; the Secondary's free points follow from
+        // its spent count, cleared above
+        if (clearPrimary)
+            SetFreeTalentPoints(talentPointsForLevel);
+    }
 
     if (!noResetCost)
     {
@@ -4143,8 +4283,8 @@ bool Player::resetTalents(bool noResetCost, uint8 slotMask)
         m_resetTalentsTime = GameTime::GetGameTime().count();
     }
 
-    if (resetSecondary)
-        _SendClassSetIfTalentPointsChanged();
+    LOG_INFO("server.mwclass", "Player::ResetTalentBuilds: player {} ({}) reset spec {}:{} price {}", GetName(), lowGuid, uint32(GetActiveSpec()), clearedText, resetCost);
+    SendClassBuilds();
     return true;
 }
 
@@ -4514,6 +4654,15 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
                 trans->Append(stmt);
 
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASS_GLYPHS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                // Stage 6 chunk 6.4a: the talent build toggles and the pick order
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASS_BUILDS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASS_PICKS);
                 stmt->SetData(0, lowGuid);
                 trans->Append(stmt);
 
@@ -12118,6 +12267,8 @@ void Player::SendInitialPacketsBeforeAddToMap()
 
     // MergedWorlds class system: after SMSG_LOGIN_VERIFY_WORLD and before the spells, which the client's class set readers come before
     SendClassSet();
+    // Stage 6 chunk 6.4a: the talent builds after the class set (only to a character with a WoW class in the Secondary slot)
+    SendClassBuilds(true);
 
     SendInitialSpells();
     SendUnlearnSpells();
@@ -14378,15 +14529,15 @@ uint32 Player::CalculateTalentsPoints(uint8 slot) const
     if (slot == MW_CLASS_SLOT_PRIMARY && m_mwClassByteIsStandIn)
         return 0;
 
-    // MergedWorlds stage 5 (chunk 5.3, D53; research 10 section 5.3 item 1): a WoW Secondary's allowance comes from its own real level (its
-    // record's), never from the level it plays at: a lower effective level suspends and never deletes (DESIGN.md 4.4; the clamp is stage 6's),
-    // so a Primary that is low, or lost levels to death, never resets the Secondary's talents.  No quest, bonus or module points for it.  The
+    // MergedWorlds stage 5 (chunk 5.3, D53): a WoW Secondary's allowance has no quest, bonus or module points.  Stage 6 chunk 6.4a (research 11a
+    // section 4.1, D122, reversing chunk 5.3's "its own real level"): it comes from the LOWER of its own real level and the Primary's talent level
+    // (the Primary's level, or its talent hold level after a death, W1), the same for both of its versions.  Nothing is reset by it (D120).  The
     // Primary (the slot asked by every stock caller) goes on below, unchanged
     if (slot != MW_CLASS_SLOT_PRIMARY)
     {
         if (slot != MW_CLASS_SLOT_SECONDARY || !HasWowSecondaryForTalents())
             return 0;
-        uint8 const secondaryLevel = GetClassRealLevel(MW_CLASS_SLOT_SECONDARY);
+        uint8 const secondaryLevel = GetTalentLevelForSlot(MW_CLASS_SLOT_SECONDARY);
         uint32 const secondaryTalents = secondaryLevel < 10 ? 0 : secondaryLevel - 9;
         return uint32(secondaryTalents * sWorld->getRate(RATE_TALENT));
     }
@@ -14729,6 +14880,19 @@ void Player::LearnTalent(uint32 talentId, uint32 talentRank, bool command /*= fa
     uint8 const pointSlot = talentInfo ? GetTalentClassSlot(talentInfo->TalentTab) : uint8(MW_CLASS_SLOT_PRIMARY);
     uint32 CurTalentPoints = pointSlot == MW_CLASS_SLOT_SECONDARY ? GetClassFreeTalentPoints(MW_CLASS_SLOT_SECONDARY) : GetFreeTalentPoints();
 
+    // Stage 6 chunk 6.4a (research 11a section 8, D123): a WoW Secondary on its Primary version cannot be changed in any way, also not in command
+    // mode (.learn all my talents): refused with a line saying why (its free points are 0, so the stock check below would refuse it silently)
+    if (talentInfo && pointSlot == MW_CLASS_SLOT_SECONDARY)
+    {
+        std::string reason;
+        if (!CanChangeTalentsOfSlot(pointSlot, &reason))
+        {
+            if (GetSession())
+                ChatHandler(GetSession()).SendSysMessage(reason);
+            return;
+        }
+    }
+
     if (!command)
     {
         // xinef: check basic data
@@ -14852,14 +15016,18 @@ void Player::LearnTalent(uint32 talentId, uint32 talentRank, bool command /*= fa
 
     addTalent(spellId, GetActiveSpecMask(), currentTalentRank);
 
-    // Stage 5 (chunk 5.3): the Secondary's free points follow from its spent count, which addTalent raised; the client hears of them through the
-    // class set (SMSG_MW_CLASS_SET version 3).  PLAYER_CHARACTER_POINTS1 is the Primary's alone
-    if (pointSlot == MW_CLASS_SLOT_SECONDARY)
-        _SendClassSetIfTalentPointsChanged();
-    else if (!command)
+    // Stage 6 chunk 6.4a (research 11a section 2.2): one pick row per point gained, for the class's live build and the active spec, written with
+    // the talents at the next save
+    _AddTalentPicks(pointSlot, talentId, currentTalentRank, talentRank + 1);
+
+    // Stage 5 (chunk 5.3): the Secondary's free points follow from its spent count, which addTalent raised.  PLAYER_CHARACTER_POINTS1 is the
+    // Primary's alone.  Stage 6 chunk 6.4a: the client hears of the Secondary's through the builds message (the class set is no longer sent
+    // again for a point spent, research 11a section 7.4)
+    if (pointSlot != MW_CLASS_SLOT_SECONDARY && !command)
     {
         SetFreeTalentPoints(CurTalentPoints - talentPointsChange);
     }
+    SendClassBuilds();
 
     sScriptMgr->OnPlayerLearnTalents(this, talentId, talentRank, spellId);
 }
@@ -15975,6 +16143,10 @@ void Player::_SaveTalents(CharacterDatabaseTransaction trans)
             ++itr;
         }
     }
+
+    // MergedWorlds stage 6 chunk 6.4a (research 11a section 2.2): the pick order is written by the transaction that writes the talents, so a crash
+    // leaves both or neither
+    _SaveTalentPicks(trans);
 }
 
 void Player::ActivateSpec(uint8 spec)

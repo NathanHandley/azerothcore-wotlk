@@ -16,6 +16,8 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "Battleground.h"
+#include "Chat.h"
 #include "DatabaseEnv.h"
 #include "DBCStores.h"
 #include "GameTime.h"
@@ -27,16 +29,21 @@
 #include "QueryResult.h"
 #include "RBAC.h"
 #include "ScriptMgr.h"
+#include "SpellAuraEffects.h"
+#include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StringFormat.h"
+#include "Timer.h"
 #include "ObjectMgr.h"
 #include "World.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <unordered_map>
+#include <unordered_set>
 
 // MergedWorlds class system: the class set a Player holds (MWClasses.h; MWDevNotes\DESIGN.md section 4, appendix A).  Stage 2a: the Primary is
 // the WoW class of the class byte, the Bonus comes from the registered bonus rules, and every slot plays at the character's level.  Stage 3a-2:
@@ -280,48 +287,18 @@ uint32 Player::GetUsedTalentPoints(uint8 slot) const
     return slot == MW_CLASS_SLOT_SECONDARY && HasWowSecondaryForTalents() ? m_mwSecondaryUsedTalentCount : 0;
 }
 
+// Stage 6 chunk 6.4a (research 11a sections 4.1 and 8): a WoW Secondary's free points are its allowance less what its live build spent, and 0 when
+// that build cannot be changed (its Primary version) or is over its allowance.  Chunk 5.3's automatic reset of a Secondary over its allowance
+// (_InitSecondaryTalentsForLevel) and the class set sent again for a point spent (_SendClassSetIfTalentPointsChanged) are gone: nothing is reset
+// by a level (D120), and the builds message carries the points (D129)
 uint32 Player::GetClassFreeTalentPoints(uint8 slot) const
 {
     if (slot == MW_CLASS_SLOT_PRIMARY)
         return GetFreeTalentPoints();
-    if (slot != MW_CLASS_SLOT_SECONDARY || !HasWowSecondaryForTalents())
+    if (slot != MW_CLASS_SLOT_SECONDARY || !HasWowSecondaryForTalents() || !CanChangeTalentsOfSlot(MW_CLASS_SLOT_SECONDARY))
         return 0;
     uint32 const allowance = CalculateTalentsPoints(MW_CLASS_SLOT_SECONDARY);
     return allowance > m_mwSecondaryUsedTalentCount ? allowance - m_mwSecondaryUsedTalentCount : 0;
-}
-
-// Stage 5 (chunk 5.3, research 10 section 5.3 item 4): the Secondary's half of InitTalentForLevel.  Over its allowance, the Secondary's talents of
-// the active spec alone are reset (no price), unless the account may keep more talents than allowed (the RBAC permission the stock check
-// honours; its free points then read 0).  A Secondary whose real level is not known (0) is never reset.  Runs wherever InitTalentForLevel does
-// (login, the switch's reload, a level change, a spec change, a quest's talent reward) and when the Secondary's own level changes (GiveClassXP)
-void Player::_InitSecondaryTalentsForLevel()
-{
-    if (!HasWowSecondaryForTalents())
-    {
-        m_mwSecondaryUsedTalentCount = 0;
-        return;
-    }
-    if (GetClassRealLevel(MW_CLASS_SLOT_SECONDARY) != 0 && m_mwSecondaryUsedTalentCount > CalculateTalentsPoints(MW_CLASS_SLOT_SECONDARY)
-        && !GetSession()->HasPermission(rbac::RBAC_PERM_SKIP_CHECK_MORE_TALENTS_THAN_ALLOWED))
-    {
-        LOG_INFO("server.mwclass", "Player::_InitSecondaryTalentsForLevel: player {} ({}) Secondary {} (real level {}) has {} talent points spent of {} allowed; its talents of spec {} are reset",
-            GetName(), GetGUID().GetCounter(), sMWClassMgr->GetClassName(GetSecondaryClass().cls), uint32(GetClassRealLevel(MW_CLASS_SLOT_SECONDARY)), m_mwSecondaryUsedTalentCount,
-            CalculateTalentsPoints(MW_CLASS_SLOT_SECONDARY), uint32(GetActiveSpec()));
-        resetTalents(true, uint8(1u << MW_CLASS_SLOT_SECONDARY));
-    }
-    _SendClassSetIfTalentPointsChanged();
-}
-
-// The class set carries each slot's free talent points (version 3).  It is sent again here only when the Secondary's number changed, so a
-// character with one WoW class (whose Secondary number is always 0) gets no packet it did not get before; the Primary's own number reaches the
-// client through PLAYER_CHARACTER_POINTS1 and SMSG_TALENTS_INFO as stock.  Not while loading or reloading: the login and the class switch send
-// the set themselves once they are done
-void Player::_SendClassSetIfTalentPointsChanged()
-{
-    if (!m_mwClassSet.loaded || !IsInWorld() || IsProfileSwapReloading() || !GetSession() || GetSession()->PlayerLoading())
-        return;
-    if (m_mwClassSet.lastSentFreeTalentPoints[MW_CLASS_SLOT_SECONDARY] != GetClassFreeTalentPoints(MW_CLASS_SLOT_SECONDARY))
-        SendClassSet();
 }
 
 // Stage 5 (chunk 5.3, D59): the INTERIM glyph rule (Player.h).  The class of a glyph is its item's AllowableClass: research 10 section 12 asked
@@ -970,12 +947,11 @@ uint32 Player::GiveClassXP(uint8 slot, uint32 xp)
     _RecomputeClassLevels();
     // Stage 5 (chunk 5.2, D58): a WoW Secondary's level can be the one its base mana is read at (GetClassBaseMana), so the pool follows it now as a
     // relog would give it.  An EverQuest Secondary's level never is: nothing is recomputed for it, as before.  Stage 5 (chunk 5.3, D53): its
-    // talent allowance follows its own level (the free points the class set below carries; an automatic reset when it is over, which a level
-    // gained never makes)
+    // talent allowance follows its level.  Stage 6 chunk 6.4a (D120): nothing is reset by it; the builds message says the new numbers
     if (level != oldLevel && active.cls.world == MW_WORLD_AZEROTH)
     {
         _UpdateActivePowers();
-        _InitSecondaryTalentsForLevel();
+        SendClassBuilds();
     }
     if (IsInWorld())
         SendClassSet();
@@ -994,6 +970,8 @@ void Player::SetClassTalentHoldLevel(uint8 level)
     // the world the record's next save writes it, in the same transaction as the level it was set for
     if (!IsInWorld())
         m_mwClassSet.dirty = true;
+    // Stage 6 chunk 6.4a (research 11a 4.1): a WoW Secondary's allowance counts by the Primary's talent level, which this raises or lowers
+    SendClassBuilds();
 }
 
 void Player::AddClassSetFlags(uint32 flags)
@@ -1139,8 +1117,9 @@ void Player::UpdateClassSetLevels()
 //   then, since version 2 (stage 2b), uint8 secondaryRole;
 //   then, since version 3 (stage 5 chunk 5.3), per slot (Primary, Secondary, Bonus) uint32 freeTalentPoints: the free talent points of the slot's
 //   WoW class (Player::GetClassFreeTalentPoints; 0 for an empty slot or a class of another world).  The Primary's is its value when the set was
-//   sent: the client keeps reading the Primary's from PLAYER_CHARACTER_POINTS1 and SMSG_TALENTS_INFO, which are always current; the set is sent
-//   again whenever the Secondary's changes
+//   sent: the client keeps reading the Primary's from PLAYER_CHARACTER_POINTS1 and SMSG_TALENTS_INFO, which are always current.  Stage 6 chunk
+//   6.4a: the Secondary's is its value when the set was sent too (0 on its Primary version, which cannot be changed); the set is no longer sent
+//   again for a point spent, the builds message (SMSG_MW_CLASS_BUILDS) carries the current numbers
 // A later field goes after all the slots, never inside one.  The client reads the fields of the versions it knows and leaves the rest unread
 void Player::SendClassSet()
 {
@@ -1516,4 +1495,834 @@ void Player::_SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues 
             stmt->SetData(index++, classSet.talentHoldLevel);
         trans->Append(stmt);
     }
+}
+
+// =====================================================================================================================================================
+// MergedWorlds class system, stage 6 chunk 6.4a: talent builds (MWDevNotes research 11a sections 1, 2, 4, 7; DESIGN.md section 9, D112 to D133).
+//
+// A WoW class in the Secondary slot has two talent builds beside its Primary P: its Primary version (its OWN build, the one it has as a Primary:
+// in effect, but it cannot be changed in the Secondary slot) and its Secondary version under P (free to fill up to the allowance of the lower of
+// its level and P's).  The toggle between them is kept per class and Primary (mw_character_class_build.talent_version).  The live talent table
+// holds each active WoW class's SELECTED build and nothing else; every other build rests in mw_character_class_talent under its build key
+// (research 11a 1.3).  The class switch engine moves rows by that key (PlayerClassSwitch.cpp); a flip moves one class's rows (SetClassBuildVersion).
+// Chunk 6.4b holds the points of a build over its allowance by its pick order; until then a build over its allowance keeps every point in effect
+// with 0 free points.  Glyph pages per version are chunk 6.4c (the glyph toggle is stored, not used).
+//
+// Threads: everything here is the player's own state, read and written on the thread that owns the player: its map thread (a learn, a reset at a
+// trainer, a level change, the class switch engine) or the world thread while no map updates (a GM command, the client's CMSG_MW_CLASS_BUILD_SET,
+// which is PROCESS_THREADUNSAFE).  The waits on the database (the flip, a reset of a build at rest) block that thread, as the class switch's do.
+// Nothing is shared between players
+// =====================================================================================================================================================
+
+MWClassBuildRow const* Player::GetClassBuildRow(uint8 world, uint32 key, uint8 underWorld, uint32 underKey) const
+{
+    for (MWClassBuildRow const& row : m_mwClassBuilds)
+        if (row.world == world && row.key == key && row.underWorld == underWorld && row.underKey == underKey)
+            return &row;
+    return nullptr;
+}
+
+uint8 Player::GetSecondaryTalentVersion() const
+{
+    if (!HasWowSecondaryForTalents())
+        return MW_BUILD_VERSION_PRIMARY;
+    MWActiveClass const& primary = GetPrimaryClass();
+    MWActiveClass const& secondary = GetSecondaryClass();
+    // A pair with no row is on its own build: a WoW Secondary held before chunk 6.4a, whose live rows are its own build (research 11a 1.3)
+    MWClassBuildRow const* row = GetClassBuildRow(secondary.cls.world, secondary.key, primary.cls.world, primary.key);
+    return row ? row->talentVersion : uint8(MW_BUILD_VERSION_PRIMARY);
+}
+
+bool Player::HasTwoTalentVersions(uint8 slot) const
+{
+    return slot == MW_CLASS_SLOT_SECONDARY && HasWowSecondaryForTalents();
+}
+
+MWBuildKey Player::GetLiveTalentBuildKey(uint8 slot) const
+{
+    MWBuildKey none;
+    none.world = MW_CLASS_WORLD_NONE;
+    if (!m_mwClassSet.loaded)
+        return none;
+    if (slot == MW_CLASS_SLOT_PRIMARY)
+    {
+        // A Primary that is not a WoW class has no talents (D79)
+        MWActiveClass const& primary = GetPrimaryClass();
+        if (!primary.IsSet() || primary.cls.world != MW_WORLD_AZEROTH || primary.cls.id == 0 || primary.cls.id > 32)
+            return none;
+        return MWBuildKey(primary.cls.world, primary.key);
+    }
+    if (slot == MW_CLASS_SLOT_SECONDARY && HasWowSecondaryForTalents())
+    {
+        MWActiveClass const& primary = GetPrimaryClass();
+        MWActiveClass const& secondary = GetSecondaryClass();
+        if (GetSecondaryTalentVersion() == MW_BUILD_VERSION_SECONDARY)
+            return MWBuildKey(secondary.cls.world, secondary.key, primary.cls.world, primary.key);
+        return MWBuildKey(secondary.cls.world, secondary.key);
+    }
+    return none;
+}
+
+MWBuildKey Player::GetOtherTalentBuildKey(uint8 slot) const
+{
+    MWBuildKey none;
+    none.world = MW_CLASS_WORLD_NONE;
+    if (!HasTwoTalentVersions(slot))
+        return none;
+    MWActiveClass const& primary = GetPrimaryClass();
+    MWActiveClass const& secondary = GetSecondaryClass();
+    if (GetSecondaryTalentVersion() == MW_BUILD_VERSION_SECONDARY)
+        return MWBuildKey(secondary.cls.world, secondary.key);
+    return MWBuildKey(secondary.cls.world, secondary.key, primary.cls.world, primary.key);
+}
+
+bool Player::CanChangeTalentsOfSlot(uint8 slot, std::string* reason) const
+{
+    if (slot == MW_CLASS_SLOT_PRIMARY)
+        return true;
+    if (slot != MW_CLASS_SLOT_SECONDARY || !HasWowSecondaryForTalents())
+    {
+        if (reason)
+            *reason = "Your Secondary class has no talents.";
+        return false;
+    }
+    if (GetSecondaryTalentVersion() == MW_BUILD_VERSION_PRIMARY)
+    {
+        // Research 11a section 7.5: the text the talent screen shows on a Primary version in the Secondary slot
+        if (reason)
+        {
+            std::string const className = sMWClassMgr->GetClassName(GetSecondaryClass().cls);
+            *reason = Acore::StringFormat("This is your {}'s Primary version. It cannot be changed while {} is your Secondary.", className, className);
+        }
+        return false;
+    }
+    return true;
+}
+
+uint8 Player::GetTalentLevelForSlot(uint8 slot) const
+{
+    // The Primary's talent level: its level, raised to the level whose talent points it kept after a death (W1)
+    uint8 const primaryLevel = std::max<uint8>(GetLevel(), GetClassTalentHoldLevel());
+    if (slot == MW_CLASS_SLOT_PRIMARY)
+        return primaryLevel;
+    if (slot == MW_CLASS_SLOT_SECONDARY && HasWowSecondaryForTalents())
+        return std::min<uint8>(GetClassRealLevel(MW_CLASS_SLOT_SECONDARY), primaryLevel);
+    return 0;
+}
+
+uint32 Player::GetParkedBuildPoints(MWBuildKey const& build, uint8 specMask) const
+{
+    uint32 points = 0;
+    for (MWParkedTalentRow const& row : m_mwParkedTalents)
+        if (row.build == build && (row.specMask & specMask) != 0)
+            if (TalentSpellPos const* talentPos = GetTalentSpellPos(row.spell))
+                points += talentPos->rank + 1;
+    return points;
+}
+
+// Login and the class switch's reload, after _LoadTalents: the toggles, the copy of the parked rows and the pick order replace what memory held.
+// A parked row under the key of a build that is live breaks the invariant (research 11a 1.3): it is logged and left where it is (the next switch
+// or flip that would park into that key refuses, so nothing is overwritten).  Then the pick order is repaired against the live builds (2.3)
+void Player::_LoadClassBuilds(PreparedQueryResult buildsResult, PreparedQueryResult parkedResult, PreparedQueryResult picksResult)
+{
+    m_mwClassBuilds.clear();
+    m_mwParkedTalents.clear();
+    m_mwPicks.clear();
+
+    if (buildsResult)
+    {
+        do
+        {
+            Field* fields = buildsResult->Fetch();
+            MWClassBuildRow row;
+            row.world = fields[0].Get<uint8>();
+            row.key = fields[1].Get<uint32>();
+            row.underWorld = fields[2].Get<uint8>();
+            row.underKey = fields[3].Get<uint32>();
+            row.talentVersion = fields[4].Get<uint8>() == MW_BUILD_VERSION_SECONDARY ? MW_BUILD_VERSION_SECONDARY : MW_BUILD_VERSION_PRIMARY;
+            row.glyphVersion = fields[5].Get<uint8>() == MW_BUILD_VERSION_SECONDARY ? MW_BUILD_VERSION_SECONDARY : MW_BUILD_VERSION_PRIMARY;
+            m_mwClassBuilds.push_back(row);
+        } while (buildsResult->NextRow());
+    }
+
+    if (parkedResult)
+    {
+        do
+        {
+            Field* fields = parkedResult->Fetch();
+            MWParkedTalentRow row;
+            row.build = MWBuildKey(fields[0].Get<uint8>(), fields[1].Get<uint32>(), fields[2].Get<uint8>(), fields[3].Get<uint32>());
+            row.spell = fields[4].Get<uint32>();
+            row.specMask = fields[5].Get<uint8>();
+            m_mwParkedTalents.push_back(row);
+        } while (parkedResult->NextRow());
+    }
+
+    if (picksResult)
+    {
+        do
+        {
+            Field* fields = picksResult->Fetch();
+            MWBuildKey const build(fields[0].Get<uint8>(), fields[1].Get<uint32>(), fields[2].Get<uint8>(), fields[3].Get<uint32>());
+            uint8 const spec = fields[4].Get<uint8>();
+            // The rows come ordered by build, spec and sequence
+            if (m_mwPicks.empty() || m_mwPicks.back().build != build || m_mwPicks.back().spec != spec)
+            {
+                MWPickList list;
+                list.build = build;
+                list.spec = spec;
+                m_mwPicks.push_back(list);
+            }
+            MWPickRow row;
+            row.seq = fields[5].Get<uint32>();
+            row.kind = fields[6].Get<uint8>();
+            row.entry = fields[7].Get<uint32>();
+            row.rank = fields[8].Get<uint16>();
+            row.levelTaken = fields[9].Get<uint8>();
+            row.level2Taken = fields[10].Get<uint8>();
+            row.takenAt = fields[11].Get<uint32>();
+            m_mwPicks.back().rows.push_back(row);
+        } while (picksResult->NextRow());
+        for (MWPickList& list : m_mwPicks)
+            list.savedCount = uint32(list.rows.size());
+    }
+
+    for (uint8 slot : { uint8(MW_CLASS_SLOT_PRIMARY), uint8(MW_CLASS_SLOT_SECONDARY) })
+    {
+        MWBuildKey const live = GetLiveTalentBuildKey(slot);
+        if (live.world == MW_CLASS_WORLD_NONE)
+            continue;
+        uint32 misplaced = 0;
+        for (MWParkedTalentRow const& row : m_mwParkedTalents)
+            if (row.build == live)
+                ++misplaced;
+        if (misplaced != 0)
+            LOG_ERROR("entities.player", "Player::_LoadClassBuilds: player {} ({}) has {} talent rows parked under the key of its live build {} (slot {}); they are left where they are, "
+                "and a switch or flip that would park into that key is refused", GetName(), GetGUID().GetCounter(), misplaced, live.ToString(), uint32(slot));
+    }
+
+    _ReconcileTalentPicks();
+}
+
+MWPickList& Player::_GetTalentPickList(MWBuildKey const& build, uint8 spec)
+{
+    for (MWPickList& list : m_mwPicks)
+        if (list.build == build && list.spec == spec)
+            return list;
+    MWPickList list;
+    list.build = build;
+    list.spec = spec;
+    m_mwPicks.push_back(list);
+    return m_mwPicks.back();
+}
+
+// Research 11a section 2.2: one row per point gained, for the live build of the slot's class and the active spec, with the level that counts for
+// that build (section 4.1) and the time.  Written by the next save with the talents (_SaveTalentPicks)
+void Player::_AddTalentPicks(uint8 slot, uint32 talentId, uint32 fromRank, uint32 toRank)
+{
+    MWBuildKey const build = GetLiveTalentBuildKey(slot);
+    if (build.world == MW_CLASS_WORLD_NONE || toRank <= fromRank)
+        return;
+    MWPickList& list = _GetTalentPickList(build, GetActiveSpec());
+    uint32 seq = list.rows.empty() ? 0 : list.rows.back().seq;
+    uint8 const level = GetTalentLevelForSlot(slot);
+    uint32 const now = uint32(GameTime::GetGameTime().count());
+    for (uint32 rank = fromRank + 1; rank <= toRank; ++rank)
+    {
+        MWPickRow row;
+        row.seq = ++seq;
+        row.kind = MW_PICK_KIND_WOW_TALENT;
+        row.entry = talentId;
+        row.rank = uint16(rank);
+        row.levelTaken = level;
+        row.takenAt = now;
+        list.rows.push_back(row);
+    }
+}
+
+// Research 11a section 2.3: the pick order of each live build and spec is compared with the build.  A row for a talent the build does not have,
+// or beyond its rank, or out of its rank's turn, is dropped (the list is then written whole at the next save); points the build has and the order
+// lacks are appended in a made-up order, level 0: by the talent's row in its tab (top first), then by tab, within a row a talent that another
+// talent of the build in the row depends on first, then by column, each talent's ranks rising.  Every prefix of that order is a valid build (the
+// "five points per row above" rule counts a tab's own points, and no talent depends on one in a lower row or another tab: section 2.3).  Never
+// resets anything, never refuses.  Rows of other kinds (other games' picks) are kept as they are
+void Player::_ReconcileTalentPicks()
+{
+    if (!m_mwClassSet.loaded)
+        return;
+
+    for (uint8 slot : { uint8(MW_CLASS_SLOT_PRIMARY), uint8(MW_CLASS_SLOT_SECONDARY) })
+    {
+        MWBuildKey const build = GetLiveTalentBuildKey(slot);
+        if (build.world == MW_CLASS_WORLD_NONE || build.key == 0 || build.key > 32)
+            continue;
+        uint32 const classBit = 1u << (build.key - 1);
+
+        for (uint8 spec = 0; spec < MAX_TALENT_SPECS; ++spec)
+        {
+            // The build's talents in this spec, at their real ranks
+            std::map<uint32, uint32> ranks;
+            for (PlayerTalentMap::const_iterator itr = m_talents.begin(); itr != m_talents.end(); ++itr)
+            {
+                if (itr->second->State == PLAYERSPELL_REMOVED || (itr->second->specMask & (1u << spec)) == 0)
+                    continue;
+                TalentSpellPos const* talentPos = GetTalentSpellPos(itr->first);
+                TalentEntry const* talentInfo = talentPos ? sTalentStore.LookupEntry(talentPos->talent_id) : nullptr;
+                TalentTabEntry const* talentTab = talentInfo ? sTalentTabStore.LookupEntry(talentInfo->TalentTab) : nullptr;
+                if (!talentTab || (talentTab->ClassMask & classBit) == 0)
+                    continue;
+                ranks[talentPos->talent_id] = std::max<uint32>(ranks[talentPos->talent_id], talentPos->rank + 1);
+            }
+
+            bool hasList = false;
+            for (MWPickList const& list : m_mwPicks)
+                if (list.build == build && list.spec == spec)
+                    hasList = true;
+            if (ranks.empty() && !hasList)
+                continue;
+
+            MWPickList& list = _GetTalentPickList(build, spec);
+            std::map<uint32, uint32> counted;
+            std::vector<MWPickRow> kept;
+            uint32 dropped = 0;
+            for (MWPickRow const& row : list.rows)
+            {
+                if (row.kind != MW_PICK_KIND_WOW_TALENT)
+                {
+                    kept.push_back(row);
+                    continue;
+                }
+                std::map<uint32, uint32>::const_iterator rankItr = ranks.find(row.entry);
+                uint32 const done = counted[row.entry];
+                if (rankItr != ranks.end() && done < rankItr->second && row.rank == done + 1)
+                {
+                    counted[row.entry] = done + 1;
+                    kept.push_back(row);
+                }
+                else
+                    ++dropped;
+            }
+
+            // The points the order lacks, in the made-up order
+            std::vector<TalentEntry const*> missing;
+            for (std::pair<uint32 const, uint32> const& talent : ranks)
+                if (counted[talent.first] < talent.second)
+                    if (TalentEntry const* talentInfo = sTalentStore.LookupEntry(talent.first))
+                        missing.push_back(talentInfo);
+            auto dependedOnInRow = [&ranks](TalentEntry const* talentInfo)
+            {
+                for (std::pair<uint32 const, uint32> const& other : ranks)
+                    if (TalentEntry const* otherInfo = sTalentStore.LookupEntry(other.first))
+                        if (otherInfo->DependsOn == talentInfo->TalentID && otherInfo->TalentTab == talentInfo->TalentTab && otherInfo->Row == talentInfo->Row)
+                            return true;
+                return false;
+            };
+            auto tabPage = [](TalentEntry const* talentInfo) -> uint32
+            {
+                TalentTabEntry const* talentTab = sTalentTabStore.LookupEntry(talentInfo->TalentTab);
+                return talentTab ? talentTab->tabpage : 0u;
+            };
+            std::sort(missing.begin(), missing.end(), [&](TalentEntry const* left, TalentEntry const* right)
+            {
+                if (left->Row != right->Row)
+                    return left->Row < right->Row;
+                if (tabPage(left) != tabPage(right))
+                    return tabPage(left) < tabPage(right);
+                bool const leftFirst = dependedOnInRow(left);
+                bool const rightFirst = dependedOnInRow(right);
+                if (leftFirst != rightFirst)
+                    return leftFirst;
+                if (left->Col != right->Col)
+                    return left->Col < right->Col;
+                return left->TalentID < right->TalentID;
+            });
+
+            uint32 seq = 0;
+            for (MWPickRow const& row : kept)
+                seq = std::max(seq, row.seq);
+            uint32 appended = 0;
+            for (TalentEntry const* talentInfo : missing)
+            {
+                for (uint32 rank = counted[talentInfo->TalentID] + 1; rank <= ranks[talentInfo->TalentID]; ++rank)
+                {
+                    MWPickRow row;
+                    row.seq = ++seq;
+                    row.kind = MW_PICK_KIND_WOW_TALENT;
+                    row.entry = talentInfo->TalentID;
+                    row.rank = uint16(rank);
+                    kept.push_back(row);
+                    ++appended;
+                }
+            }
+
+            if (dropped != 0)
+            {
+                list.rewrite = true;
+                list.savedCount = 0;
+            }
+            list.rows = kept;
+            if (dropped != 0 || appended != 0)
+                LOG_INFO("server.mwclass", "Player::_ReconcileTalentPicks: player {} ({}) build {} spec {}: {} pick rows dropped, {} appended in the made-up order ({} rows now)",
+                    GetName(), GetGUID().GetCounter(), build.ToString(), uint32(spec), dropped, appended, uint32(list.rows.size()));
+        }
+    }
+}
+
+// Beside _SaveTalents, in the character's save transaction: a list to be written whole has its rows of the build and spec deleted first; then the
+// rows not yet in the database (upserts: this transaction must not fail on a pick row)
+void Player::_SaveTalentPicks(CharacterDatabaseTransaction trans)
+{
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    for (MWPickList& list : m_mwPicks)
+    {
+        if (list.rewrite)
+        {
+            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CLASS_PICKS_OF_BUILD_SPEC);
+            stmt->SetData(0, lowGuid);
+            stmt->SetData(1, list.build.world);
+            stmt->SetData(2, list.build.key);
+            stmt->SetData(3, list.build.underWorld);
+            stmt->SetData(4, list.build.underKey);
+            stmt->SetData(5, list.spec);
+            trans->Append(stmt);
+            list.savedCount = 0;
+        }
+        for (std::size_t i = list.savedCount; i < list.rows.size(); ++i)
+        {
+            MWPickRow const& row = list.rows[i];
+            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CLASS_PICK);
+            uint8 index = 0;
+            stmt->SetData(index++, lowGuid);
+            stmt->SetData(index++, list.build.world);
+            stmt->SetData(index++, list.build.key);
+            stmt->SetData(index++, list.build.underWorld);
+            stmt->SetData(index++, list.build.underKey);
+            stmt->SetData(index++, list.spec);
+            stmt->SetData(index++, row.seq);
+            stmt->SetData(index++, row.kind);
+            stmt->SetData(index++, row.entry);
+            stmt->SetData(index++, row.rank);
+            stmt->SetData(index++, row.levelTaken);
+            stmt->SetData(index++, row.level2Taken);
+            stmt->SetData(index++, row.takenAt);
+            trans->Append(stmt);
+        }
+        list.savedCount = uint32(list.rows.size());
+        list.rewrite = false;
+    }
+}
+
+// SMSG_MW_CLASS_BUILDS (0x543, E:\MW\SHARED.md section 3; research 11a section 7.2), little endian:
+//   uint8 version (1), uint8 activeSpec, uint8 classCount (the active WoW classes: 0, 1 or 2), then per class:
+//   uint8 slot (0 Primary, 1 Secondary), uint16 classId, uint8 flags (1: it has two versions, a WoW class in the Secondary slot; 2: its talents can
+//   be changed now; 4: its glyphs can be changed now), uint8 talentVersion (the selected one, the one SMSG_TALENTS_INFO carries: 0 the Primary
+//   version, 1 the Secondary version), uint8 glyphVersion, uint8 level (the level that counts for it, research 11a 4.1), uint32 allowance,
+//   uint32 spent (the selected build, active spec, real ranks), uint32 free, uint32 otherSpent (the version not selected, active spec; 0 when
+//   there is none), uint32 otherFree (what it would have free if selected; always 0 for a Primary version), uint8 heldCount, heldCount times
+//   (uint32 talentId, uint8 effectiveRank, uint8 levelOfNextRank), uint8 specCount, specCount times (uint8 openSocketMask, 6 times uint16 glyphId)
+// Chunk 6.4a sends the held list and the glyph block empty (heldCount 0: nothing is held before chunk 6.4b; specCount 0: glyph pages are chunk
+// 6.4c), and flag 4 only for the Primary (a Secondary's glyphs cannot be placed before 6.4c).  A later field goes at the end of a class's block
+// only with a new version number
+void Player::BuildClassBuildsPacket(WorldPacket& data) const
+{
+    uint8 const specMask = GetActiveSpecMask();
+    std::vector<uint8> slots;
+    if (GetLiveTalentBuildKey(MW_CLASS_SLOT_PRIMARY).world != MW_CLASS_WORLD_NONE)
+        slots.push_back(MW_CLASS_SLOT_PRIMARY);
+    if (HasWowSecondaryForTalents())
+        slots.push_back(MW_CLASS_SLOT_SECONDARY);
+
+    data << uint8(MW_CLASS_BUILDS_PACKET_VERSION);
+    data << uint8(GetActiveSpec());
+    data << uint8(slots.size());
+    for (uint8 slot : slots)
+    {
+        MWActiveClass const& active = slot == MW_CLASS_SLOT_PRIMARY ? GetPrimaryClass() : GetSecondaryClass();
+        bool const twoVersions = HasTwoTalentVersions(slot);
+        bool const changeable = CanChangeTalentsOfSlot(slot);
+        uint8 const talentVersion = slot == MW_CLASS_SLOT_SECONDARY ? GetSecondaryTalentVersion() : uint8(MW_BUILD_VERSION_PRIMARY);
+        uint8 glyphVersion = MW_BUILD_VERSION_PRIMARY;
+        if (slot == MW_CLASS_SLOT_SECONDARY)
+            if (MWClassBuildRow const* row = GetClassBuildRow(active.cls.world, active.key, GetPrimaryClass().cls.world, GetPrimaryClass().key))
+                glyphVersion = row->glyphVersion;
+        uint32 const allowance = CalculateTalentsPoints(slot);
+        uint32 const spent = GetUsedTalentPoints(slot);
+        uint32 otherSpent = 0;
+        uint32 otherFree = 0;
+        if (twoVersions)
+        {
+            otherSpent = GetParkedBuildPoints(GetOtherTalentBuildKey(slot), specMask);
+            // The other version is the Secondary version when the Primary version is selected
+            if (talentVersion == MW_BUILD_VERSION_PRIMARY)
+                otherFree = allowance > otherSpent ? allowance - otherSpent : 0;
+        }
+        uint8 flags = 0;
+        if (twoVersions)
+            flags |= 1;
+        if (changeable)
+            flags |= 2;
+        if (slot == MW_CLASS_SLOT_PRIMARY)
+            flags |= 4;
+
+        data << uint8(slot);
+        data << uint16(active.cls.id);
+        data << uint8(flags);
+        data << uint8(talentVersion);
+        data << uint8(glyphVersion);
+        data << uint8(GetTalentLevelForSlot(slot));
+        data << uint32(allowance);
+        data << uint32(spent);
+        data << uint32(GetClassFreeTalentPoints(slot));
+        data << uint32(otherSpent);
+        data << uint32(otherFree);
+        data << uint8(0);                   // heldCount: chunk 6.4b
+        data << uint8(0);                   // specCount: chunk 6.4c
+    }
+}
+
+void Player::SendClassBuilds(bool force)
+{
+    if (!m_mwClassSet.loaded || !GetSession())
+        return;
+    // The login and the class switch send it themselves (force) after the class set
+    if (!force && (!IsInWorld() || IsProfileSwapReloading() || GetSession()->PlayerLoading()))
+        return;
+    // A character with one WoW class (or none) gets no packet it did not get before; one that was told of two classes is told when one goes
+    if (!HasWowSecondaryForTalents() && !m_mwClassBuildsSent)
+        return;
+
+    WorldPacket data(SMSG_MW_CLASS_BUILDS, 3 + 2 * 34);
+    BuildClassBuildsPacket(data);
+    std::vector<uint8> bytes(data.contents(), data.contents() + data.size());
+    if (!force && m_mwClassBuildsSent && bytes == m_mwLastClassBuildsPacket)
+        return;
+    SendDirectMessage(&data);
+    m_mwLastClassBuildsPacket = bytes;
+    m_mwClassBuildsSent = true;
+
+    std::string hex;
+    for (uint8 byte : bytes)
+        hex += Acore::StringFormat("{:02X}", uint32(byte));
+    LOG_INFO("server.mwclass", "Player::SendClassBuilds: player {} ({}) sent SMSG_MW_CLASS_BUILDS, {} bytes: {}", GetName(), GetGUID().GetCounter(), uint32(bytes.size()), hex);
+}
+
+// Research 11a section 1.5 (the owner's answers of 2026-12-02: a flip leaves the power and the pet alone).  In the class switch engine's order:
+// the checks; everything queued for the character written (the row lock, waited for); the character's talents, spells and pick rows saved in
+// one transaction (waited for: the move copies the live table's rows, so an unsaved talent would be lost); the parked rows read (rows already
+// under the key to park into refuse the flip, nothing changed); then ONE transaction that parks the class's live rows under the old key (plain
+// inserts and per-row deletes), puts the other key's rows live and deletes them from the parked table, and writes the toggle, waited for.  If it
+// does not commit nothing in memory has changed.  Memory after: the outgoing entries' effects off and the entries dropped without a save mark
+// (their rows have moved), the incoming rows added as unchanged entries with their effects on, both counters recounted, the cleanups a spec
+// change makes for talents that went (auras they triggered, Titan's Grip, dual wield, the off hand, single-target auras on others, shapeshift
+// passives), then the free points, SMSG_TALENTS_INFO and the builds message.  An ability talent's spell keeps its spec bits: chunk 6.4b's
+// reconcile makes the spells follow the build (research 11a 3.3)
+bool Player::SetClassBuildVersion(uint8 slot, uint8 kind, uint8 version, std::string& reason)
+{
+    uint32 const startMS = getMSTime();
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+
+    if (!m_mwClassSet.loaded)
+    {
+        reason = "Your talents cannot be changed right now.";
+        return false;
+    }
+    if (kind == MW_CLASS_BUILD_KIND_GLYPHS)
+    {
+        reason = "Glyph versions cannot be changed yet.";
+        return false;
+    }
+    if (kind != MW_CLASS_BUILD_KIND_TALENTS || version > MW_BUILD_VERSION_SECONDARY)
+    {
+        reason = "That is not a talent version.";
+        return false;
+    }
+    if (slot != MW_CLASS_SLOT_SECONDARY || !HasWowSecondaryForTalents())
+    {
+        reason = "Only a World of Warcraft class in your Secondary slot has two talent versions.";
+        return false;
+    }
+    std::string const className = sMWClassMgr->GetClassName(GetSecondaryClass().cls);
+    char const* versionName = version == MW_BUILD_VERSION_PRIMARY ? "Primary" : "Secondary";
+    if (GetSecondaryTalentVersion() == version)
+    {
+        reason = Acore::StringFormat("Your {} is already on its {} version.", className, versionName);
+        return false;
+    }
+    // The limits of a spec change (Spell::CheckCast for SPELL_EFFECT_TALENT_SPEC_SELECT), and no class switch on its way
+    if (!IsInWorld() || IsBeingTeleported() || !GetSession() || GetSession()->PlayerLogout() || IsProfileSwapReloading() || _profileSwapSaveBlocked)
+        reason = "Your talents cannot be changed right now.";
+    else if (!IsAlive())
+        reason = "You cannot change your talent version while dead.";
+    else if (IsInCombat())
+        reason = "You cannot change your talent version in combat.";
+    else if (IsNonMeleeSpellCast(false))
+        reason = "You cannot change your talent version while casting.";
+    else if (Battleground const* bg = GetBattleground(); bg && bg->GetStatus() == STATUS_IN_PROGRESS)
+        reason = "You cannot change your talent version in a battleground or arena that has started.";
+    else if (m_mwClassSwitch.pending)
+        reason = "You cannot change your talent version while your class is being changed.";
+    if (!reason.empty())
+        return false;
+
+    MWActiveClass const& primary = GetPrimaryClass();
+    MWActiveClass const& secondary = GetSecondaryClass();
+    MWBuildKey const oldKey = GetLiveTalentBuildKey(MW_CLASS_SLOT_SECONDARY);
+    MWBuildKey const newKey = GetOtherTalentBuildKey(MW_CLASS_SLOT_SECONDARY);
+    uint32 const classBit = 1u << (secondary.cls.id - 1);
+    auto isClassTalent = [classBit](uint32 spellId)
+    {
+        TalentSpellPos const* talentPos = GetTalentSpellPos(spellId);
+        TalentEntry const* talentInfo = talentPos ? sTalentStore.LookupEntry(talentPos->talent_id) : nullptr;
+        TalentTabEntry const* talentTab = talentInfo ? sTalentTabStore.LookupEntry(talentInfo->TalentTab) : nullptr;
+        return talentTab && (talentTab->ClassMask & classBit) != 0;
+    };
+    auto appendRowLock = [lowGuid](CharacterDatabaseTransaction trans)
+    {
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK);
+        stmt->SetData(0, lowGuid);
+        trans->Append(stmt);
+    };
+
+    // Everything queued for the character is written first, then the rows the move copies are saved
+    {
+        CharacterDatabaseTransaction flushTrans = CharacterDatabase.BeginTransaction();
+        appendRowLock(flushTrans);
+        CharacterDatabase.AsyncCommitTransaction(flushTrans).m_future.wait();
+    }
+    {
+        CharacterDatabaseTransaction saveTrans = CharacterDatabase.BeginTransaction();
+        appendRowLock(saveTrans);
+        _SaveTalents(saveTrans);
+        _SaveSpells(saveTrans);
+        if (!CharacterDatabase.AsyncCommitTransaction(saveTrans).m_future.get())
+        {
+            LOG_ERROR("entities.player", "Player::SetClassBuildVersion: player {} ({}): the save before the flip of {} to its {} version did not commit; nothing was flipped", GetName(), lowGuid,
+                className, versionName);
+            reason = "Your talents could not be changed right now.";
+            return false;
+        }
+    }
+
+    // The parked rows as the database holds them: none may be under the key the live rows are about to be parked into
+    std::vector<MWParkedTalentRow> parkedRows;
+    {
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_TALENTS_PARKED);
+        stmt->SetData(0, lowGuid);
+        if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
+        {
+            do
+            {
+                Field* fields = result->Fetch();
+                MWParkedTalentRow row;
+                row.build = MWBuildKey(fields[0].Get<uint8>(), fields[1].Get<uint32>(), fields[2].Get<uint8>(), fields[3].Get<uint32>());
+                row.spell = fields[4].Get<uint32>();
+                row.specMask = fields[5].Get<uint8>();
+                parkedRows.push_back(row);
+            } while (result->NextRow());
+        }
+    }
+    uint32 misplaced = 0;
+    std::vector<MWParkedTalentRow> incoming;
+    for (MWParkedTalentRow const& row : parkedRows)
+    {
+        if (row.build == oldKey)
+            ++misplaced;
+        else if (row.build == newKey)
+            incoming.push_back(row);
+    }
+    if (misplaced != 0)
+    {
+        LOG_ERROR("entities.player", "Player::SetClassBuildVersion: player {} ({}) has {} talent rows parked under {}, the key its live {} build is to be parked into; the flip to the {} version "
+            "was refused and nothing changed", GetName(), lowGuid, misplaced, oldKey.ToString(), className, versionName);
+        reason = "Your talents cannot be changed: some of your stored talents need a game master's attention (they are safe and have been logged).";
+        return false;
+    }
+
+    // The move and the toggle, in one transaction
+    std::vector<MWParkedTalentRow> outgoing;
+    {
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        appendRowLock(trans);
+        for (PlayerTalentMap::const_iterator itr = m_talents.begin(); itr != m_talents.end(); ++itr)
+        {
+            if (itr->second->State == PLAYERSPELL_REMOVED || itr->second->State == PLAYERSPELL_TEMPORARY || !isClassTalent(itr->first))
+                continue;
+            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_BUILD_TALENT_FROM_LIVE);
+            stmt->SetData(0, oldKey.world);
+            stmt->SetData(1, oldKey.key);
+            stmt->SetData(2, oldKey.underWorld);
+            stmt->SetData(3, oldKey.underKey);
+            stmt->SetData(4, lowGuid);
+            stmt->SetData(5, itr->first);
+            trans->Append(stmt);
+            stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_LIVE_TALENT);
+            stmt->SetData(0, lowGuid);
+            stmt->SetData(1, itr->first);
+            trans->Append(stmt);
+            MWParkedTalentRow row;
+            row.build = oldKey;
+            row.spell = itr->first;
+            row.specMask = itr->second->specMask;
+            outgoing.push_back(row);
+        }
+        for (CharacterDatabaseStatements statement : { CHAR_INS_MW_LIVE_TALENTS_FROM_BUILD, CHAR_DEL_MW_CLASS_TALENTS_OF_BUILD })
+        {
+            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(statement);
+            stmt->SetData(0, lowGuid);
+            stmt->SetData(1, newKey.world);
+            stmt->SetData(2, newKey.key);
+            stmt->SetData(3, newKey.underWorld);
+            stmt->SetData(4, newKey.underKey);
+            trans->Append(stmt);
+        }
+        // Last: the toggle (a pair from before 6.4a gets its row now)
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPS_MW_CLASS_BUILD_TALENT_VERSION);
+        stmt->SetData(0, lowGuid);
+        stmt->SetData(1, secondary.cls.world);
+        stmt->SetData(2, secondary.key);
+        stmt->SetData(3, primary.cls.world);
+        stmt->SetData(4, primary.key);
+        stmt->SetData(5, version);
+        trans->Append(stmt);
+        if (!CharacterDatabase.AsyncCommitTransaction(trans).m_future.get())
+        {
+            LOG_ERROR("entities.player", "Player::SetClassBuildVersion: player {} ({}): the flip of {} from {} to {} did not commit; nothing changed", GetName(), lowGuid, className,
+                oldKey.ToString(), newKey.ToString());
+            reason = "Your talents could not be changed right now.";
+            return false;
+        }
+    }
+    uint32 const committedMS = getMSTime();
+
+    // Memory takes what the transaction wrote.  The outgoing build: effects off, entries dropped (their rows are parked now)
+    uint8 const activeSpecMask = GetActiveSpecMask();
+    std::unordered_set<uint32> removedSpecAuras;
+    for (PlayerTalentMap::iterator itr = m_talents.begin(); itr != m_talents.end();)
+    {
+        if (itr->second->State == PLAYERSPELL_TEMPORARY || !isClassTalent(itr->first))
+        {
+            ++itr;
+            continue;
+        }
+        if (itr->second->State != PLAYERSPELL_REMOVED && (itr->second->specMask & activeSpecMask) != 0)
+        {
+            _removeTalentAurasAndSpells(itr->first);
+            if (!itr->second->inSpellBook)
+                SendLearnPacket(itr->first, false);
+            removedSpecAuras.insert(itr->first);
+        }
+        delete itr->second;
+        itr = m_talents.erase(itr);
+    }
+    // The incoming build: unchanged entries (their rows are live now), effects on for the active spec
+    for (MWParkedTalentRow const& row : incoming)
+    {
+        if (!addTalent(row.spell, row.specMask, 0, true))
+        {
+            LOG_ERROR("entities.player", "Player::SetClassBuildVersion: player {} ({}): talent spell {} of {} could not be added (it stays in character_talent)", GetName(), lowGuid, row.spell,
+                newKey.ToString());
+            continue;
+        }
+        if ((row.specMask & activeSpecMask) != 0)
+        {
+            PlayerTalentMap::const_iterator added = m_talents.find(row.spell);
+            if (added != m_talents.end() && !added->second->inSpellBook)
+                SendLearnPacket(row.spell, true);
+            removedSpecAuras.erase(row.spell);
+        }
+    }
+    // Both counters from the map (the stock count of ActivateSpec)
+    m_usedTalentCount = 0;
+    m_mwSecondaryUsedTalentCount = 0;
+    for (PlayerTalentMap::const_iterator itr = m_talents.begin(); itr != m_talents.end(); ++itr)
+    {
+        if (itr->second->State == PLAYERSPELL_REMOVED || (itr->second->specMask & activeSpecMask) == 0)
+            continue;
+        TalentSpellPos const* talentPos = GetTalentSpellPos(itr->first);
+        uint8 const talentSlot = GetTalentSpellClassSlot(itr->first);
+        if (talentPos && talentSlot == MW_CLASS_SLOT_PRIMARY)
+            m_usedTalentCount += talentPos->rank + 1;
+        else if (talentPos && talentSlot == MW_CLASS_SLOT_SECONDARY)
+            m_mwSecondaryUsedTalentCount += talentPos->rank + 1;
+    }
+    // The copy of the parked rows and the toggle follow the database
+    m_mwParkedTalents = parkedRows;
+    m_mwParkedTalents.erase(std::remove_if(m_mwParkedTalents.begin(), m_mwParkedTalents.end(), [&newKey](MWParkedTalentRow const& row) { return row.build == newKey; }),
+        m_mwParkedTalents.end());
+    m_mwParkedTalents.insert(m_mwParkedTalents.end(), outgoing.begin(), outgoing.end());
+    bool toggleKnown = false;
+    for (MWClassBuildRow& row : m_mwClassBuilds)
+    {
+        if (row.world == secondary.cls.world && row.key == secondary.key && row.underWorld == primary.cls.world && row.underKey == primary.key)
+        {
+            row.talentVersion = version;
+            toggleKnown = true;
+        }
+    }
+    if (!toggleKnown)
+    {
+        MWClassBuildRow row;
+        row.world = secondary.cls.world;
+        row.key = secondary.key;
+        row.underWorld = primary.cls.world;
+        row.underKey = primary.key;
+        row.talentVersion = version;
+        m_mwClassBuilds.push_back(row);
+    }
+
+    // The cleanups a spec change makes (Player::ActivateSpec) for the talents that went: auras they triggered, Titan's Grip, dual wield, the off
+    // hand, this character's single-target auras on others, shapeshift passives.  The pet, the totems and the power are left alone
+    if (!removedSpecAuras.empty())
+    {
+        for (AuraMap::iterator iter = m_ownedAuras.begin(); iter != m_ownedAuras.end();)
+        {
+            Aura* aura = iter->second;
+            if (SpellInfo const* triggeredByAuraSpellInfo = aura->GetTriggeredByAuraSpellInfo())
+            {
+                if (removedSpecAuras.find(triggeredByAuraSpellInfo->Id) != removedSpecAuras.end())
+                {
+                    RemoveOwnedAura(iter);
+                    continue;
+                }
+            }
+            ++iter;
+        }
+    }
+    if (m_canTitanGrip && !HasTalent(46917, GetActiveSpec()))
+        SetCanTitanGrip(false);
+    if (!HasSpell(674) && CanDualWield())
+        SetCanDualWield(false);
+    AutoUnequipOffhandIfNeed();
+    AuraList& singleCastAuras = GetSingleCastAuras();
+    for (AuraList::iterator iter = singleCastAuras.begin(); iter != singleCastAuras.end();)
+    {
+        Aura* aura = *iter;
+        if (!HasActiveSpell(aura->GetId()) && !HasTalent(aura->GetId(), GetActiveSpec()) && !aura->GetCastItemGUID())
+        {
+            aura->Remove();
+            iter = singleCastAuras.begin();
+        }
+        else
+            ++iter;
+    }
+    if (!removedSpecAuras.empty())
+    {
+        Unit::AuraEffectList const& shapeshiftAuras = GetAuraEffectsByType(SPELL_AURA_MOD_SHAPESHIFT);
+        for (AuraEffect* aurEff : shapeshiftAuras)
+        {
+            aurEff->HandleShapeshiftBoosts(this, false);
+            aurEff->HandleShapeshiftBoosts(this, true);
+        }
+    }
+
+    // The newly live build's pick order (a build made before chunk 6.4a gets its made-up order), then the free points, SMSG_TALENTS_INFO and the
+    // builds message
+    _ReconcileTalentPicks();
+    InitTalentForLevel();
+
+    LOG_INFO("server.mwclass", "Player::SetClassBuildVersion: player {} ({}) flipped {} to its {} version: {} -> {}, {} rows parked, {} rows live, in {} ms ({} ms of it in the database)",
+        GetName(), lowGuid, className, versionName, oldKey.ToString(), newKey.ToString(), uint32(outgoing.size()), uint32(incoming.size()), getMSTimeDiff(startMS, getMSTime()),
+        getMSTimeDiff(startMS, committedMS));
+    ChatHandler(GetSession()).SendSysMessage(Acore::StringFormat("Your {} now uses its {} talent version.", className, versionName));
+    return true;
 }

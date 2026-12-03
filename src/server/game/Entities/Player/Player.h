@@ -1013,6 +1013,9 @@ enum PlayerLoginQueryIndex
     PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER                 = 42,
     PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_CLASSES         = 43,
     PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_POWERS          = 44,      // Power step P7: parked stock power values (mw_character_power)
+    PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_BUILDS              = 45,      // Stage 6 chunk 6.4a: the talent and glyph toggles (mw_character_class_build)
+    PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_TALENTS_PARKED      = 46,      // Stage 6 chunk 6.4a: every parked talent row (the builds not in use)
+    PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_PICKS               = 47,      // Stage 6 chunk 6.4a: the pick order (mw_character_class_pick)
     MAX_PLAYER_LOGIN_QUERY
 };
 
@@ -2181,7 +2184,8 @@ public:
     // tab (TalentTab.ClassMask, one class per tab).  Each active WoW class has its own spent points and its own allowance: the Primary's are the
     // stock ones (m_usedTalentCount, PLAYER_CHARACTER_POINTS1, CalculateTalentsPoints' map 609, quest, bonus and module rules, the class taken
     // from the class byte as every rule takes it, GetWowClassRuleMask), a WoW Secondary's are counted beside them (m_mwSecondaryUsedTalentCount)
-    // and its free points are worked out (allowance from its own real level, minus what it spent; never stored).  A talent of no active WoW class
+    // and its free points are worked out (allowance from the lower of its own level and the Primary's since stage 6 chunk 6.4a, minus what it
+    // spent, 0 on its Primary version; never stored).  A talent of no active WoW class
     // counts for nobody and is never learned or loaded (_LoadTalents leaves its row in the table).  With one WoW class every answer is the stock
     // one.  The player's own thread (its map thread, or the world thread while it is in no map), as the stock talent code
     //
@@ -2191,11 +2195,58 @@ public:
     [[nodiscard]] uint8 GetTalentSpellClassSlot(uint32 talentSpellId) const;   // The same for a talent rank spell (MAX_MW_CLASS_SLOTS when not one)
     [[nodiscard]] bool HasWowSecondaryForTalents() const;                       // The Secondary slot holds a WoW class (with the class set loaded)
     [[nodiscard]] uint32 GetUsedTalentPoints(uint8 slot) const;                 // The points spent in the active spec by that slot's class
-    [[nodiscard]] uint32 GetClassFreeTalentPoints(uint8 slot) const;            // Primary: PLAYER_CHARACTER_POINTS1; a WoW Secondary: allowance - spent, 0 at or over
-    // A reset of the talents of the active spec.  slotMask (bits 1 << MW_CLASS_SLOT_*): which classes' talents; MW_TALENT_RESET_ALL_CLASSES (a
-    // reset the player or a GM asks for, D54: every active WoW class, one price) resets every talent of the active spec, as stock does.  The
-    // automatic reset (InitTalentForLevel) passes the one class that is over its allowance
+    // Primary: PLAYER_CHARACTER_POINTS1; a WoW Secondary: allowance - spent when its live build can be changed (stage 6 chunk 6.4a: its Secondary
+    // version), else 0 (its Primary version, which cannot be changed in the Secondary slot)
+    [[nodiscard]] uint32 GetClassFreeTalentPoints(uint8 slot) const;
+    // A talent reset of the active spec, by D114 (stage 6 chunk 6.4a, research 11a section 5): EVERYTHING CHANGEABLE, for one price.  slotMask
+    // (bits 1 << MW_CLASS_SLOT_*; MW_TALENT_RESET_ALL_CLASSES, the default, is both): the Primary's bit clears the Primary's own build; the
+    // Secondary's bit clears the WoW Secondary's Secondary version under the current Primary, whether it is the one in use (live) or not (cleared
+    // where it rests, in a transaction of its own).  A WoW Secondary's Primary version is never cleared here: it can only be reset with its class
+    // in the Primary slot.  With one WoW class this is the stock reset.  Nothing resets talents automatically any more (D120)
     bool resetTalents(bool noResetCost = false, uint8 slotMask = MW_TALENT_RESET_ALL_CLASSES);
+    // Stage 6 chunk 6.4a (the owner's X5: a later reset clears only the builds of the combinations it closed): clears the given builds' talents and
+    // their pick rows in the active spec, whichever builds they are (a live one in memory, as the stock reset; one at rest in its own waited
+    // transaction), for one price when anything was cleared.  resetTalents chooses what is changeable and calls it; the forced gender, roles and
+    // alignment selection (not built) passes its own list.  False: nothing was cleared (nothing spent, too little money, or the parked part did
+    // not commit; then nothing at all changed).  The player's own thread
+    bool ResetTalentBuilds(std::vector<MWBuildKey> const& builds, bool noResetCost);
+
+    // MergedWorlds stage 6 chunk 6.4a (MWDevNotes research 11a sections 1, 2, 4, 7; PlayerClassSet.cpp): talent builds.  A WoW class in the
+    // Secondary slot has its Primary version (its own build: in effect, cannot be changed) and a Secondary version per Primary (free to fill), a
+    // toggle between them stored per class and Primary.  The player's own thread (its map thread, or the world thread for a command or the
+    // client's request), as all talent code
+    //
+    // The key of the build that is live for the slot's class (its own for the Primary; for a WoW Secondary the toggle's version under the current
+    // Primary; a pair with no stored toggle is on its own build, research 11a 1.3).  World MW_CLASS_WORLD_NONE when the slot holds no WoW class
+    [[nodiscard]] MWBuildKey GetLiveTalentBuildKey(uint8 slot) const;
+    // The other version's key of a WoW Secondary (the one not in use); world MW_CLASS_WORLD_NONE when there is none
+    [[nodiscard]] MWBuildKey GetOtherTalentBuildKey(uint8 slot) const;
+    [[nodiscard]] MWClassBuildRow const* GetClassBuildRow(uint8 world, uint32 key, uint8 underWorld, uint32 underKey) const;
+    [[nodiscard]] std::vector<MWClassBuildRow> const& GetClassBuildRows() const { return m_mwClassBuilds; }
+    [[nodiscard]] std::vector<MWParkedTalentRow> const& GetParkedTalentRows() const { return m_mwParkedTalents; }
+    [[nodiscard]] std::vector<MWPickList> const& GetTalentPickLists() const { return m_mwPicks; }
+    [[nodiscard]] uint8 GetSecondaryTalentVersion() const;          // The WoW Secondary's toggle: MW_BUILD_VERSION_PRIMARY (also with no row) or _SECONDARY
+    [[nodiscard]] bool HasTwoTalentVersions(uint8 slot) const;      // The slot is the Secondary and holds a WoW class
+    // May the slot's live build be changed now (learned into, reset)?  The Primary's own build: yes; a WoW Secondary: only on its Secondary
+    // version.  reason (optional) gets the text the player is told
+    [[nodiscard]] bool CanChangeTalentsOfSlot(uint8 slot, std::string* reason = nullptr) const;
+    // The level that counts for the slot's talents (research 11a 4.1): the Primary's talent level (its level, or the talent hold level after a
+    // death, when higher); a WoW Secondary's the lower of its own real level and the Primary's talent level.  0 for no WoW class
+    [[nodiscard]] uint8 GetTalentLevelForSlot(uint8 slot) const;
+    // The points of the active spec spent in a build at rest (the read-only copy of the parked rows)
+    [[nodiscard]] uint32 GetParkedBuildPoints(MWBuildKey const& build, uint8 specMask) const;
+    // A talent toggle flip (research 11a 1.5, CMSG_MW_CLASS_BUILD_SET, .mwclass build): slot must be the Secondary holding a WoW class, kind
+    // MW_CLASS_BUILD_KIND_TALENTS (glyph pages are chunk 6.4c), version the other one.  Refused (reason set, nothing changed) in combat, while
+    // casting, dead, in a started battleground or arena, while a class switch waits, or when rows are already parked under the key it would park
+    // into.  Database first (save, then one transaction that moves the rows and changes the toggle, waited for), memory after.  Leaves the pet,
+    // the totems and the power alone (the owner, 2026-12-02)
+    bool SetClassBuildVersion(uint8 slot, uint8 kind, uint8 version, std::string& reason);
+    // SMSG_MW_CLASS_BUILDS (0x543, PlayerClassSet.cpp has its layout)
+    void BuildClassBuildsPacket(WorldPacket& data) const;
+    // Sends the builds message when its content changed since the last one (force: even when it did not), to a character with a WoW class in the
+    // Secondary slot, or one that was sent a builds message before in this session (so a client is told when the second class goes).  Never while
+    // loading or in a class switch's reload: the login and the switch send it after the class set
+    void SendClassBuilds(bool force = false);
     [[nodiscard]] uint32 resetTalentsCost() const;
     bool IsMaxLevel() const;
     void InitTalentForLevel();
@@ -2205,15 +2256,18 @@ public:
     void LearnTalent(uint32 talentId, uint32 talentRank, bool command = false);
     void LearnPetTalent(ObjectGuid petGuid, uint32 talentId, uint32 talentRank);
 
-    bool addTalent(uint32 spellId, uint8 addSpecMask, uint8 oldTalentRank);
+    // fromDatabase (MergedWorlds stage 6 chunk 6.4a, research 11a section 12 item 6): the talent's row is already in character_talent (a toggle
+    // flip moved it there), so the entry is added unchanged, as a load adds it, and not marked for a save
+    bool addTalent(uint32 spellId, uint8 addSpecMask, uint8 oldTalentRank, bool fromDatabase = false);
     void _removeTalent(PlayerTalentMap::iterator& itr, uint8 specMask);
     void _removeTalent(uint32 spellId, uint8 specMask);
     void _removeTalentAurasAndSpells(uint32 spellId);
     void _addTalentAurasAndSpells(uint32 spellId);
     [[nodiscard]] bool HasTalent(uint32 spell_id, uint8 spec) const;
 
-    // Stage 5 (chunk 5.3, D53): the allowance of the class in a slot.  The Primary's is the stock rule unchanged; a WoW Secondary's is (its own
-    // real level - 9, none below 10) times the talent rate, never its effective level and with no quest, bonus or module points; 0 otherwise
+    // Stage 5 (chunk 5.3, D53): the allowance of the class in a slot.  The Primary's is the stock rule unchanged; a WoW Secondary's is (its level
+    // - 9, none below 10) times the talent rate with no quest, bonus or module points, its level being (stage 6 chunk 6.4a, D122) the LOWER of its
+    // own real level and the Primary's talent level (GetTalentLevelForSlot); the same for both of its versions; 0 otherwise
     [[nodiscard]] uint32 CalculateTalentsPoints(uint8 slot = MW_CLASS_SLOT_PRIMARY) const;
     void SetBonusTalentCount(uint32 count) { m_extraBonusTalentCount = count; };
     uint32 GetBonusTalentCount() { return m_extraBonusTalentCount; };
@@ -3311,10 +3365,15 @@ protected:
     void _OnClassSetChanged();
     uint8 _GetClassSetLevel();
     void _UpdateActivePowers();
-    // Stage 5 (chunk 5.3): a WoW Secondary's talents against its allowance (the automatic reset of that class alone when it is over), then the
-    // class set sent again when the free points it carries for the Secondary changed (in the world, not while loading or reloading)
-    void _InitSecondaryTalentsForLevel();
-    void _SendClassSetIfTalentPointsChanged();
+    // Stage 6 chunk 6.4a (research 11a sections 1.5 and 2; PlayerClassSet.cpp): the toggles, the parked rows' copy and the pick order, read at
+    // login and in the class switch's reload (after _LoadTalents: the pick repair compares with the live builds); the pick rows written with the
+    // talents (_SaveTalents); the repair (2.3: rows the build does not have dropped, points the order lacks appended in a made-up order that is a
+    // valid build at every prefix); one pick row per point learned
+    void _LoadClassBuilds(PreparedQueryResult buildsResult, PreparedQueryResult parkedResult, PreparedQueryResult picksResult);
+    void _SaveTalentPicks(CharacterDatabaseTransaction trans);
+    void _ReconcileTalentPicks();
+    void _AddTalentPicks(uint8 slot, uint32 talentId, uint32 fromRank, uint32 toRank);
+    MWPickList& _GetTalentPickList(MWBuildKey const& build, uint8 spec);
     // MergedWorlds class switch engine (PlayerClassSwitch.cpp)
     void _UpdateClassSwitch();
     void _PerformClassSwitch();
@@ -3551,6 +3610,13 @@ protected:
     time_t m_resetTalentsTime;
     uint32 m_usedTalentCount;                       // MergedWorlds stage 5 (chunk 5.3): the Primary's (the class byte's tabs) spent points of the active spec
     uint32 m_mwSecondaryUsedTalentCount = 0;        // Stage 5 (chunk 5.3): a WoW Secondary's spent points of the active spec (0 with no WoW Secondary)
+    // Stage 6 chunk 6.4a (talent builds; the player's own thread): the character's toggle rows, a copy of its parked talent rows (the database is
+    // the truth; replaced whenever rows move), the pick order of every build, and the last builds message sent in this session
+    std::vector<MWClassBuildRow> m_mwClassBuilds;
+    std::vector<MWParkedTalentRow> m_mwParkedTalents;
+    std::vector<MWPickList> m_mwPicks;
+    std::vector<uint8> m_mwLastClassBuildsPacket;
+    bool m_mwClassBuildsSent = false;
     // Stage 5 (chunk 5.5c): the spell modifier sums the client was last told, nonzero only, keyed by MakeSentSpellModKey (family 0: the stock packets)
     std::unordered_map<uint32, int32> m_mwSentSpellMods;
     uint32 m_questRewardTalentCount;

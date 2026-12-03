@@ -714,6 +714,9 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_DEL_MW_CHARACTER_CLASS_SKILLS, "DELETE FROM mw_character_class_skill WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_CHARACTER_CLASS_TALENTS, "DELETE FROM mw_character_class_talent WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_CHARACTER_CLASS_GLYPHS, "DELETE FROM mw_character_class_glyphs WHERE guid = ?", CONNECTION_ASYNC);
+    // Stage 6 (chunk 6.4a): the talent build toggles and the pick order go with the character
+    PrepareStatement(CHAR_DEL_MW_CHARACTER_CLASS_BUILDS, "DELETE FROM mw_character_class_build WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CHARACTER_CLASS_PICKS, "DELETE FROM mw_character_class_pick WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_CHARACTER_CLASS_QUESTSTATUS, "DELETE FROM mw_character_class_queststatus WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_CHARACTER_CLASS_QUESTSTATUS_REWARDED, "DELETE FROM mw_character_class_queststatus_rewarded WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_CHARACTER_COMBO_ACTIONS, "DELETE FROM mw_character_combo_action WHERE guid = ?", CONNECTION_ASYNC);
@@ -829,16 +832,27 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     // Stage 5 (chunk 5.3, D53): talents are no longer moved whole: every WoW class leaving any slot parks its own talent rows one by one (the tab's
     // class, from memory, which transaction 1 has just saved) and every WoW class entering one puts its parked rows back, so a kept class's
     // talents never move.  Binds: CHAR_INS_MW_CLASS_TALENT_FROM_LIVE (world, key, guid, spell); CHAR_DEL_MW_LIVE_TALENT (guid, spell)
-    PrepareStatement(CHAR_DEL_MW_CLASS_TALENTS_OF_CLASS, "DELETE FROM mw_character_class_talent WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_INS_MW_CLASS_TALENT_FROM_LIVE, "INSERT INTO mw_character_class_talent (guid, world, class_key, spell, specMask) SELECT guid, ?, ?, spell, specMask FROM character_talent WHERE guid = ? AND spell = ?", CONNECTION_ASYNC);
+    // Stage 6 (chunk 6.4a, research 11a sections 1.2 to 1.5, risk 1): a class has more than one build (its own, and a Secondary version under each
+    // Primary it sat beside), so every statement that parks, restores or deletes parked talent rows names the BUILD: (world, class_key) and
+    // (under_world, under_key), 255, 0 for the class's own build.  A statement that named the class alone would put every build live (a key
+    // conflict) or delete every parked build of the class.  Nothing deletes parked rows before parking: rows already parked under the key being
+    // parked are refused by the engine and the flip before their transaction (a read), and a plain insert fails the transaction on a duplicate.
+    // Binds: _OF_BUILD and _FROM_BUILD (guid, world, key, under world, under key); CHAR_INS_MW_BUILD_TALENT_FROM_LIVE (world, key, under world,
+    // under key, guid, spell)
+    PrepareStatement(CHAR_DEL_MW_CLASS_TALENTS_OF_BUILD, "DELETE FROM mw_character_class_talent WHERE guid = ? AND world = ? AND class_key = ? AND under_world = ? AND under_key = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_BUILD_TALENT_FROM_LIVE, "INSERT INTO mw_character_class_talent (guid, world, class_key, under_world, under_key, spell, specMask) "
+        "SELECT guid, ?, ?, ?, ?, spell, specMask FROM character_talent WHERE guid = ? AND spell = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_LIVE_TALENT, "DELETE FROM character_talent WHERE guid = ? AND spell = ?", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_INS_MW_LIVE_TALENTS_FROM_CLASS, "INSERT INTO character_talent (guid, spell, specMask) SELECT guid, spell, specMask FROM mw_character_class_talent WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_DEL_MW_CLASS_GLYPHS_OF_CLASS, "DELETE FROM mw_character_class_glyphs WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_INS_MW_CLASS_GLYPHS_FROM_LIVE, "INSERT INTO mw_character_class_glyphs (guid, world, class_key, talentGroup, glyph1, glyph2, glyph3, glyph4, glyph5, glyph6) "
-        "SELECT guid, ?, ?, talentGroup, glyph1, glyph2, glyph3, glyph4, glyph5, glyph6 FROM character_glyphs WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_LIVE_TALENTS_FROM_BUILD, "INSERT INTO character_talent (guid, spell, specMask) SELECT guid, spell, specMask FROM mw_character_class_talent "
+        "WHERE guid = ? AND world = ? AND class_key = ? AND under_world = ? AND under_key = ?", CONNECTION_ASYNC);
+    // Stage 6 (chunk 6.4a, research 11a section 6.1): glyph pages carry the same key, and a Primary change moves the class's OWN page only (255, 0):
+    // unfiltered, a class becoming the Primary would take or delete every Secondary page of it.  Chunk 6.4c reads and writes the other pages
+    PrepareStatement(CHAR_DEL_MW_CLASS_GLYPHS_OF_CLASS, "DELETE FROM mw_character_class_glyphs WHERE guid = ? AND world = ? AND class_key = ? AND under_world = 255 AND under_key = 0", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_CLASS_GLYPHS_FROM_LIVE, "INSERT INTO mw_character_class_glyphs (guid, world, class_key, under_world, under_key, talentGroup, glyph1, glyph2, glyph3, glyph4, glyph5, glyph6) "
+        "SELECT guid, ?, ?, 255, 0, talentGroup, glyph1, glyph2, glyph3, glyph4, glyph5, glyph6 FROM character_glyphs WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_LIVE_GLYPHS, "DELETE FROM character_glyphs WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_LIVE_GLYPHS_FROM_CLASS, "INSERT INTO character_glyphs (guid, talentGroup, glyph1, glyph2, glyph3, glyph4, glyph5, glyph6) "
-        "SELECT guid, talentGroup, glyph1, glyph2, glyph3, glyph4, glyph5, glyph6 FROM mw_character_class_glyphs WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
+        "SELECT guid, talentGroup, glyph1, glyph2, glyph3, glyph4, glyph5, glyph6 FROM mw_character_class_glyphs WHERE guid = ? AND world = ? AND class_key = ? AND under_world = 255 AND under_key = 0", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_CLASS_QUESTS_OF_CLASS, "DELETE FROM mw_character_class_queststatus WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_CLASS_QUESTS_FROM_LIVE, "INSERT INTO mw_character_class_queststatus (guid, world, class_key, quest, status, explored, timer, mobcount1, mobcount2, mobcount3, mobcount4, "
         "itemcount1, itemcount2, itemcount3, itemcount4, itemcount5, itemcount6, playercount) SELECT guid, ?, ?, quest, status, explored, timer, mobcount1, mobcount2, mobcount3, mobcount4, "
@@ -872,6 +886,41 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_UPD_MW_PARKED_PET_SLOT, "UPDATE character_pet SET slot = ? WHERE id = ? AND owner = 0 AND mw_owner = ?", CONNECTION_ASYNC);
     // A class's parked pets come back.  Binds: guid, world, class_key
     PrepareStatement(CHAR_UPD_MW_PETS_RESTORE, "UPDATE character_pet SET owner = mw_owner WHERE mw_owner = ? AND owner = 0 AND mw_world = ? AND mw_class_key = ?", CONNECTION_ASYNC);
+
+    // MergedWorlds class system, stage 6 (chunk 6.4a, MWDevNotes research 11a sections 1 and 2): talent builds.  Read at login and in the class switch's
+    // reload (the login holder); the parked rows also as a blocking read by the class switch engine and the toggle flip, before their transaction (the
+    // fail-safe: rows already under a key about to be parked into refuse the change).  Binds: guid
+    PrepareStatement(CHAR_SEL_MW_CLASS_BUILDS, "SELECT world, class_key, under_world, under_key, talent_version, glyph_version FROM mw_character_class_build WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_MW_CLASS_TALENTS_PARKED, "SELECT world, class_key, under_world, under_key, spell, specMask FROM mw_character_class_talent WHERE guid = ? "
+        "ORDER BY world, class_key, under_world, under_key, spell", CONNECTION_BOTH);
+    PrepareStatement(CHAR_SEL_MW_CLASS_PICKS, "SELECT world, class_key, under_world, under_key, spec, seq, kind, entry, `rank`, level_taken, level2_taken, taken_at FROM mw_character_class_pick "
+        "WHERE guid = ? ORDER BY world, class_key, under_world, under_key, spec, seq", CONNECTION_ASYNC);
+    // A class's own glyph page has a glyph (a new pair's first glyph state, research 11a 1.3; the class switch engine, before its transaction).
+    // Binds: guid, world, key
+    PrepareStatement(CHAR_SEL_MW_CLASS_OWN_GLYPHS_COUNT, "SELECT COUNT(*) FROM mw_character_class_glyphs WHERE guid = ? AND world = ? AND class_key = ? AND under_world = 255 AND under_key = 0 "
+        "AND (glyph1 <> 0 OR glyph2 <> 0 OR glyph3 <> 0 OR glyph4 <> 0 OR glyph5 <> 0 OR glyph6 <> 0)", CONNECTION_SYNCH);
+    // A pair's first state, made in the class switch's transaction 2 (a plain insert: the engine made sure there is none).  Binds: guid, world, key,
+    // under world, under key, talent version, glyph version
+    PrepareStatement(CHAR_INS_MW_CLASS_BUILD, "INSERT INTO mw_character_class_build (guid, world, class_key, under_world, under_key, talent_version, glyph_version) VALUES (?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    // A talent toggle flip, last in the flip's transaction (a pair with no row yet, from before 6.4a, gets one).  Binds: guid, world, key, under
+    // world, under key, talent version
+    PrepareStatement(CHAR_UPS_MW_CLASS_BUILD_TALENT_VERSION, "INSERT INTO mw_character_class_build (guid, world, class_key, under_world, under_key, talent_version, glyph_version) VALUES (?, ?, ?, ?, ?, ?, 0) "
+        "ON DUPLICATE KEY UPDATE talent_version = VALUES(talent_version)", CONNECTION_ASYNC);
+    // Pick rows: written with the talents, deleted per build and spec.  A build's sequence numbers only rise, so a row is new; it is still written
+    // as an upsert, because it rides in the character's save transaction, which must never fail on a pick row (the talents and everything else
+    // would not be saved).  Binds: guid, world, key, under world, under key, spec, seq, kind, entry, rank, level taken, level 2 taken, taken at; the
+    // delete: guid, world, key, under world, under key, spec
+    PrepareStatement(CHAR_INS_MW_CLASS_PICK, "INSERT INTO mw_character_class_pick (guid, world, class_key, under_world, under_key, spec, seq, kind, entry, `rank`, level_taken, level2_taken, taken_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE kind = VALUES(kind), entry = VALUES(entry), `rank` = VALUES(`rank`), level_taken = VALUES(level_taken), "
+        "level2_taken = VALUES(level2_taken), taken_at = VALUES(taken_at)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CLASS_PICKS_OF_BUILD_SPEC, "DELETE FROM mw_character_class_pick WHERE guid = ? AND world = ? AND class_key = ? AND under_world = ? AND under_key = ? AND spec = ?", CONNECTION_ASYNC);
+    // A reset of a parked build (research 11a section 5.2: the Secondary version that is not in use is cleared where it rests): the spec bits asked
+    // are taken out of each row of the build, a row left with no spec is deleted.  Binds: the spec bits, guid, world, key, under world, under key,
+    // the spec bits (the delete: rows with no other bit; the update: the rows that have other bits)
+    PrepareStatement(CHAR_DEL_MW_CLASS_TALENTS_OF_BUILD_SPEC, "DELETE FROM mw_character_class_talent WHERE (specMask & ~?) = 0 AND guid = ? AND world = ? AND class_key = ? AND under_world = ? AND under_key = ? "
+        "AND (specMask & ?) <> 0", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_UPD_MW_CLASS_TALENTS_OF_BUILD_SPEC, "UPDATE mw_character_class_talent SET specMask = specMask & ~? WHERE guid = ? AND world = ? AND class_key = ? AND under_world = ? AND under_key = ? "
+        "AND (specMask & ?) <> 0", CONNECTION_ASYNC);
 }
 
 CharacterDatabaseConnection::CharacterDatabaseConnection(MySQLConnectionInfo& connInfo) : MySQLConnection(connInfo)

@@ -244,6 +244,19 @@ bool LoginQueryHolder::Initialize()
     stmt->SetData(0, rawGUID);
     res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_POWERS, stmt);
 
+    // MergedWorlds class system, stage 6 chunk 6.4a: the talent build toggles, the parked talent rows and the pick order (Player::_LoadClassBuilds)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_BUILDS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_BUILDS, stmt);
+
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_TALENTS_PARKED);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_TALENTS_PARKED, stmt);
+
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_PICKS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_PICKS, stmt);
+
     return res;
 }
 

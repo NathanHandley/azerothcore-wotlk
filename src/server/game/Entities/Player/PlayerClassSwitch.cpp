@@ -81,6 +81,10 @@
 // never moves.  A Secondary change (stage 3a-2) leaves the Primary's level, spells, talents, glyphs, quests and pets where they are, and the
 // Bonus's rows move only when the derived Bonus changes.  Talents (stage 5 chunk 5.3, D53): every WoW class leaving any slot parks its own talent
 // rows (a talent is its tab's class's) and every WoW class entering one puts its parked rows back, so a class that stays keeps its talents live.
+// Talent builds (stage 6 chunk 6.4a, MWDevNotes research 11a 1.4): a WoW class in the Secondary slot has two builds beside its Primary (its own,
+// and its Secondary version under that Primary), so the rule is by build key: each class's live build key is worked out with the old Primary and
+// with the new one; a class whose key does not change is not touched, every other old build parks under its key, every other new build comes
+// live, and a new pair's toggle row is made; rows already parked under a key about to be parked into refuse the switch before anything changes.
 // Pets (chunk 4.5, every slot): each pet belongs to the class stamped on its row, and a leaving class's are parked in place (owner 0, mw_owner
 // the character), an entering class's come back (PlanSwitchPets).
 //
@@ -374,8 +378,9 @@ namespace
 
     // Stage 4 (chunk 4.2): the tables a Primary WoW class change moves whole (spec section 3.1, D6).  Binds: delOfClass and liveFromClass
     // (guid, world, key), classFromLive (world, key, guid), deleteLive (guid).  Stage 5 (chunk 5.3, D53): character_talent is no longer one of
-    // them (a WoW Secondary's talents are live beside the Primary's): talents move by class, ParkSwitchTalents and the entering loop.  Glyphs stay
-    // here, the Primary's alone (D59; chunk 5.3b gives each WoW class its glyph page)
+    // them (a WoW Secondary's talents are live beside the Primary's): talents move by build (stage 6 chunk 6.4a: ParkSwitchBuild and
+    // RestoreSwitchBuild).  Glyphs stay here, the Primary's alone (D59; chunk 6.4c gives each WoW class its glyph pages); since chunk 6.4a the
+    // three glyph statements name the class's OWN page (under 255, 0), so its Secondary pages never move with it
     struct PrimaryClassTable
     {
         CharacterDatabaseStatements delOfClass;
@@ -391,37 +396,82 @@ namespace
         { CHAR_DEL_MW_CLASS_QUESTS_REWARDED_OF_CLASS, CHAR_INS_MW_CLASS_QUESTS_REWARDED_FROM_LIVE, CHAR_DEL_MW_LIVE_QUESTS_REWARDED, CHAR_INS_MW_LIVE_QUESTS_REWARDED_FROM_CLASS }
     };
 
-    // Stage 5 (chunk 5.3, D53; research 10 section 5.3 item 6): the talent rows a leaving WoW class parks.  A talent is its tab's class's
-    // (TalentTab.ClassMask: one class per tab; asked of the tab and not of the ownership classifier, which could also name a class whose skill
-    // line teaches the same spell).  The class's old parked rows go first, then each live talent of it is copied (its row as transaction 1 has
-    // just saved it, spec mask and all) and taken out of the live table.  Memory is read, never changed: a switch that does not commit leaves it
-    // as it was.  Only the Primary and Secondary slots hold a WoW class (the Bonus never does, D62)
-    void ParkSwitchTalents(CharacterDatabaseTransaction trans, ObjectGuid::LowType lowGuid, SwitchClass const& cls, PlayerTalentMap const& talents, uint32& parked)
+    // Stage 6 (chunk 6.4a, MWDevNotes research 11a 1.4): a talent build the switch moves.  The class (a WoW class in the Primary or Secondary slot;
+    // the Bonus never is one, D62) and the key of its live build: its own (255, 0) in the Primary slot; in the Secondary slot its own or its
+    // Secondary version under the Primary beside it, by the pair's toggle.  newPair: the pair has no toggle row yet, and transaction 2 makes it
+    // with firstTalentVersion and firstGlyphVersion (research 11a 1.3)
+    struct SwitchTalentBuild
     {
-        if (cls.cls.world != MW_WORLD_AZEROTH || cls.slot == MW_CLASS_SLOT_BONUS || cls.cls.id == 0 || cls.cls.id > 32)
-            return;
-        uint32 const classBit = 1u << (cls.cls.id - 1);
-        AppendClassStatement(trans, CHAR_DEL_MW_CLASS_TALENTS_OF_CLASS, lowGuid, cls);
+        uint8 slot = 0;
+        uint16 classId = 0;
+        MWBuildKey build;
+        bool newPair = false;
+        uint8 firstTalentVersion = MW_BUILD_VERSION_PRIMARY;
+        uint8 firstGlyphVersion = MW_BUILD_VERSION_PRIMARY;
+    };
+
+    bool IsSwitchTalentClass(SwitchClass const& cls)
+    {
+        return cls.cls.world == MW_WORLD_AZEROTH && cls.slot != MW_CLASS_SLOT_BONUS && cls.cls.id > 0 && cls.cls.id <= 32;
+    }
+
+    bool HasSwitchTalentBuild(std::vector<SwitchTalentBuild> const& builds, SwitchTalentBuild const& build)
+    {
+        for (SwitchTalentBuild const& other : builds)
+            if (other.classId == build.classId && other.build == build.build)
+                return true;
+        return false;
+    }
+
+    bool IsTalentOfClass(uint32 spellId, uint16 classId)
+    {
+        TalentSpellPos const* talentPos = GetTalentSpellPos(spellId);
+        TalentEntry const* talentInfo = talentPos ? sTalentStore.LookupEntry(talentPos->talent_id) : nullptr;
+        TalentTabEntry const* talentTab = talentInfo ? sTalentTabStore.LookupEntry(talentInfo->TalentTab) : nullptr;
+        return talentTab && classId > 0 && classId <= 32 && (talentTab->ClassMask & (1u << (classId - 1))) != 0;
+    }
+
+    // Stage 5 (chunk 5.3, D53): a talent is its tab's class's (TalentTab.ClassMask: one class per tab; asked of the tab and not of the ownership
+    // classifier, which could also name a class whose skill line teaches the same spell).  Each live talent of the class is copied (its row as
+    // transaction 1 has just saved it, spec mask and all) and taken out of the live table.  Stage 6 (chunk 6.4a): under the build's key, and
+    // nothing is deleted first: the engine refused the switch before anything changed when rows were already under that key (a build is in one
+    // place, so they would be a wrong label), and the plain insert would fail the transaction on a duplicate.  Memory is read, never changed: a
+    // switch that does not commit leaves it as it was
+    void ParkSwitchBuild(CharacterDatabaseTransaction trans, ObjectGuid::LowType lowGuid, SwitchTalentBuild const& build, PlayerTalentMap const& talents, uint32& parked)
+    {
         for (PlayerTalentMap::const_iterator itr = talents.begin(); itr != talents.end(); ++itr)
         {
-            if (itr->second->State == PLAYERSPELL_REMOVED || itr->second->State == PLAYERSPELL_TEMPORARY)
+            if (itr->second->State == PLAYERSPELL_REMOVED || itr->second->State == PLAYERSPELL_TEMPORARY || !IsTalentOfClass(itr->first, build.classId))
                 continue;
-            TalentSpellPos const* talentPos = GetTalentSpellPos(itr->first);
-            TalentEntry const* talentInfo = talentPos ? sTalentStore.LookupEntry(talentPos->talent_id) : nullptr;
-            TalentTabEntry const* talentTab = talentInfo ? sTalentTabStore.LookupEntry(talentInfo->TalentTab) : nullptr;
-            if (!talentTab || (talentTab->ClassMask & classBit) == 0)
-                continue;
-            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CLASS_TALENT_FROM_LIVE);
-            stmt->SetData(0, cls.cls.world);
-            stmt->SetData(1, cls.key);
-            stmt->SetData(2, lowGuid);
-            stmt->SetData(3, itr->first);
+            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_BUILD_TALENT_FROM_LIVE);
+            stmt->SetData(0, build.build.world);
+            stmt->SetData(1, build.build.key);
+            stmt->SetData(2, build.build.underWorld);
+            stmt->SetData(3, build.build.underKey);
+            stmt->SetData(4, lowGuid);
+            stmt->SetData(5, itr->first);
             trans->Append(stmt);
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_LIVE_TALENT);
             stmt->SetData(0, lowGuid);
             stmt->SetData(1, itr->first);
             trans->Append(stmt);
             ++parked;
+        }
+    }
+
+    // An entering build's rows come live (plain inserts: a conflict means a row is out of place, and the switch fails rather than lose either copy)
+    // and are deleted from the parked table: the build's key only, never the class's other builds
+    void RestoreSwitchBuild(CharacterDatabaseTransaction trans, ObjectGuid::LowType lowGuid, SwitchTalentBuild const& build)
+    {
+        for (CharacterDatabaseStatements statement : { CHAR_INS_MW_LIVE_TALENTS_FROM_BUILD, CHAR_DEL_MW_CLASS_TALENTS_OF_BUILD })
+        {
+            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(statement);
+            stmt->SetData(0, lowGuid);
+            stmt->SetData(1, build.build.world);
+            stmt->SetData(2, build.build.key);
+            stmt->SetData(3, build.build.underWorld);
+            stmt->SetData(4, build.build.underKey);
+            trans->Append(stmt);
         }
     }
 
@@ -1643,6 +1693,148 @@ void Player::_PerformClassSwitch()
             cls.firstTime = !state.hasRecord && (state.flags & MW_CHARACTER_CLASS_FLAGS_MARKED) == 0;
     }
 
+    // Stage 6 (chunk 6.4a, MWDevNotes research 11a 1.3 and 1.4): the talent builds.  Each WoW class of the old set has the key of its live build
+    // worked out with the old Primary, each of the new set with the new Primary; a pair with no toggle row gets its first state (the Primary
+    // version when the class's own build has any talent in any spec, else the Secondary version; for glyphs the same by its own page), made in
+    // transaction 2.  A class whose key is the same before and after is not touched; every other old build parks its live rows under its key and
+    // every other new build comes live.  So a kept Secondary is re-keyed when the Primary changes, unless it stays on its own build.  The parked
+    // rows are read here, before anything changes: rows already under a key about to be parked into mean a wrong label, and the switch is refused
+    // with nothing changed (research 11a 1.4, risk 1).  The class lists and the toggles are in memory (login and the last reload read them)
+    std::vector<SwitchTalentBuild> oldTalentBuilds;
+    std::vector<SwitchTalentBuild> newTalentBuilds;
+    std::vector<SwitchTalentBuild> talentParks;
+    std::vector<SwitchTalentBuild> talentRestores;
+    {
+        SwitchTalentBuild const* oldSecondaryBuild = nullptr;
+        for (SwitchClass const& cls : oldSet)
+        {
+            if (!IsSwitchTalentClass(cls))
+                continue;
+            SwitchTalentBuild build;
+            build.slot = cls.slot;
+            build.classId = cls.cls.id;
+            build.build = MWBuildKey(cls.cls.world, cls.key);
+            if (cls.slot == MW_CLASS_SLOT_SECONDARY)
+            {
+                MWClassBuildRow const* row = GetClassBuildRow(cls.cls.world, cls.key, oldPrimary.cls.world, oldPrimary.key);
+                if (row && row->talentVersion == MW_BUILD_VERSION_SECONDARY)
+                    build.build = MWBuildKey(cls.cls.world, cls.key, oldPrimary.cls.world, oldPrimary.key);
+            }
+            oldTalentBuilds.push_back(build);
+        }
+        for (SwitchTalentBuild const& build : oldTalentBuilds)
+            if (build.slot == MW_CLASS_SLOT_SECONDARY)
+                oldSecondaryBuild = &build;
+
+        std::vector<SwitchClass> newTalentClasses;
+        for (SwitchClass const& cls : newSet)
+            if (IsSwitchTalentClass(cls))
+                newTalentClasses.push_back(cls);
+        bool sameTalentClasses = !primaryChanges && newTalentClasses.size() == oldTalentBuilds.size();
+        for (std::size_t i = 0; sameTalentClasses && i < newTalentClasses.size(); ++i)
+            sameTalentClasses = newTalentClasses[i].slot == oldTalentBuilds[i].slot && newTalentClasses[i].cls.id == oldTalentBuilds[i].classId;
+
+        // The parked rows (only when the talent classes or the Primary change: a Secondary change between two classes of other worlds moves none)
+        std::vector<MWParkedTalentRow> parkedRows;
+        if (!sameTalentClasses)
+        {
+            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_TALENTS_PARKED);
+            stmt->SetData(0, lowGuid);
+            if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
+            {
+                do
+                {
+                    Field* fields = result->Fetch();
+                    MWParkedTalentRow row;
+                    row.build = MWBuildKey(fields[0].Get<uint8>(), fields[1].Get<uint32>(), fields[2].Get<uint8>(), fields[3].Get<uint32>());
+                    row.spell = fields[4].Get<uint32>();
+                    row.specMask = fields[5].Get<uint8>();
+                    parkedRows.push_back(row);
+                } while (result->NextRow());
+            }
+        }
+
+        for (SwitchClass const& cls : newTalentClasses)
+        {
+            SwitchTalentBuild build;
+            build.slot = cls.slot;
+            build.classId = cls.cls.id;
+            build.build = MWBuildKey(cls.cls.world, cls.key);
+            if (cls.slot == MW_CLASS_SLOT_SECONDARY)
+            {
+                MWClassBuildRow const* row = GetClassBuildRow(cls.cls.world, cls.key, request.primary.world, request.primaryKey);
+                if (row)
+                {
+                    if (row->talentVersion == MW_BUILD_VERSION_SECONDARY)
+                        build.build = MWBuildKey(cls.cls.world, cls.key, request.primary.world, request.primaryKey);
+                }
+                else if (oldSecondaryBuild && !primaryChanges && oldSecondaryBuild->classId == cls.cls.id)
+                    build.build = oldSecondaryBuild->build;     // The same pair as before (from before 6.4a, no row): as it was
+                else
+                {
+                    // A new pair.  Its class's own build is live when it is in the old set on its own key (memory, saved by transaction 1 below
+                    // as it is now), else it rests under (class; 255, 0)
+                    bool ownLive = false;
+                    for (SwitchTalentBuild const& old : oldTalentBuilds)
+                        if (old.classId == cls.cls.id && old.build.IsOwn())
+                            ownLive = true;
+                    bool ownHasTalents = false;
+                    if (ownLive)
+                    {
+                        for (PlayerTalentMap::const_iterator itr = m_talents.begin(); itr != m_talents.end() && !ownHasTalents; ++itr)
+                            if (itr->second->State != PLAYERSPELL_REMOVED && itr->second->State != PLAYERSPELL_TEMPORARY && itr->second->specMask != 0 && IsTalentOfClass(itr->first, cls.cls.id))
+                                ownHasTalents = true;
+                    }
+                    else
+                    {
+                        MWBuildKey const own(cls.cls.world, cls.key);
+                        for (MWParkedTalentRow const& parkedRow : parkedRows)
+                            if (parkedRow.build == own && parkedRow.specMask != 0)
+                                ownHasTalents = true;
+                    }
+                    bool ownHasGlyphs = false;
+                    {
+                        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_OWN_GLYPHS_COUNT);
+                        stmt->SetData(0, lowGuid);
+                        stmt->SetData(1, cls.cls.world);
+                        stmt->SetData(2, cls.key);
+                        if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
+                            ownHasGlyphs = result->Fetch()[0].Get<uint64>() != 0;
+                    }
+                    build.newPair = true;
+                    build.firstTalentVersion = ownHasTalents ? MW_BUILD_VERSION_PRIMARY : MW_BUILD_VERSION_SECONDARY;
+                    build.firstGlyphVersion = ownHasGlyphs ? MW_BUILD_VERSION_PRIMARY : MW_BUILD_VERSION_SECONDARY;
+                    if (build.firstTalentVersion == MW_BUILD_VERSION_SECONDARY)
+                        build.build = MWBuildKey(cls.cls.world, cls.key, request.primary.world, request.primaryKey);
+                }
+            }
+            newTalentBuilds.push_back(build);
+        }
+
+        for (SwitchTalentBuild const& build : oldTalentBuilds)
+            if (!HasSwitchTalentBuild(newTalentBuilds, build))
+                talentParks.push_back(build);
+        for (SwitchTalentBuild const& build : newTalentBuilds)
+            if (!HasSwitchTalentBuild(oldTalentBuilds, build))
+                talentRestores.push_back(build);
+
+        // The fail-safe: no row may already rest under a key a build is about to be parked into
+        for (SwitchTalentBuild const& build : talentParks)
+        {
+            uint32 misplaced = 0;
+            for (MWParkedTalentRow const& parkedRow : parkedRows)
+                if (parkedRow.build == build.build)
+                    ++misplaced;
+            if (misplaced == 0)
+                continue;
+            LOG_ERROR("entities.player", "Player::_PerformClassSwitch: player {} ({}) has {} talent rows parked under {}, the key its live talents of class {} are to be parked into; "
+                "the switch to {} was refused and nothing changed", GetName(), lowGuid, misplaced, build.build.ToString(), uint32(build.classId), toName);
+            SendSwitchMessage(this, "Your classes cannot be changed: some of your stored talents need a game master's attention (they are safe and have been logged).");
+            NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF, primaryChanges);
+            return;
+        }
+    }
+
     // Stage 4 (step 4): the incoming Primary's level, experience and talent hold level, from its record (loaded at login; an inactive class's row
     // cannot have changed since), else a new class's start (D23); and the health share the character keeps (D20)
     uint8 newPrimaryLevel = 0;
@@ -2028,10 +2220,11 @@ void Player::_PerformClassSwitch()
                         deferredSkillDeletes.insert(itr->first);
                 }
             }
-            // Stage 5 (chunk 5.3, D53): each leaving WoW class, in either slot, parks its own talents (ParkSwitchTalents); a class that stays (a
-            // kept Secondary beside a Primary change, the Primary beside a Secondary change) keeps its talents live
-            for (SwitchClass const& cls : leaving)
-                ParkSwitchTalents(trans, lowGuid, cls, m_talents, talentRowsParked);
+            // Stage 5 (chunk 5.3, D53): talents park by class, in either slot.  Stage 6 (chunk 6.4a): by BUILD: each build that stops being live
+            // parks its rows under its key (talentParks, worked out in step 3); a class whose build stays live (the Primary beside a Secondary
+            // change, a kept Secondary on its own build beside a Primary change) keeps its talents live
+            for (SwitchTalentBuild const& build : talentParks)
+                ParkSwitchBuild(trans, lowGuid, build, m_talents, talentRowsParked);
 
             for (uint32 spellId : deferredSpellDeletes)
             {
@@ -2203,20 +2396,33 @@ void Player::_PerformClassSwitch()
                 }
             }
 
-            // Each entering class's parked spells and skills come back, and its parked rows are emptied.  Stage 5 (chunk 5.3, D53): an entering
-            // WoW class's talents too, in either slot (plain inserts: a talent is one class's, so a conflict means a row is out of place, and the
-            // switch fails rather than lose either copy)
+            // Each entering class's parked spells and skills come back, and its parked rows are emptied
             for (SwitchClass const& cls : entering)
             {
                 AppendClassStatement(trans, CHAR_INS_MW_LIVE_SPELLS_FROM_CLASS, lowGuid, cls);
                 AppendClassStatement(trans, CHAR_DEL_MW_CLASS_SPELLS_OF_CLASS, lowGuid, cls);
                 AppendClassStatement(trans, CHAR_INS_MW_LIVE_SKILLS_FROM_CLASS, lowGuid, cls);
                 AppendClassStatement(trans, CHAR_DEL_MW_CLASS_SKILLS_OF_CLASS, lowGuid, cls);
-                if (cls.cls.world == MW_WORLD_AZEROTH && cls.slot != MW_CLASS_SLOT_BONUS)
-                {
-                    AppendClassStatement(trans, CHAR_INS_MW_LIVE_TALENTS_FROM_CLASS, lowGuid, cls);
-                    AppendClassStatement(trans, CHAR_DEL_MW_CLASS_TALENTS_OF_CLASS, lowGuid, cls);
-                }
+            }
+            // Stage 5 (chunk 5.3, D53): talents come back by class.  Stage 6 (chunk 6.4a): by BUILD: each build that becomes live (talentRestores)
+            // has the rows of its key put back and deleted from the parked table, never the class's other builds (plain inserts: the live rows of
+            // its class were parked just above or were none, so a conflict means a row is out of place, and the switch fails rather than lose
+            // either copy).  Then the toggle row of each new pair, with its first state
+            for (SwitchTalentBuild const& build : talentRestores)
+                RestoreSwitchBuild(trans, lowGuid, build);
+            for (SwitchTalentBuild const& build : newTalentBuilds)
+            {
+                if (!build.newPair)
+                    continue;
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CLASS_BUILD);
+                stmt->SetData(0, lowGuid);
+                stmt->SetData(1, build.build.world);
+                stmt->SetData(2, build.build.key);
+                stmt->SetData(3, request.primary.world);
+                stmt->SetData(4, request.primaryKey);
+                stmt->SetData(5, build.firstTalentVersion);
+                stmt->SetData(6, build.firstGlyphVersion);
+                trans->Append(stmt);
             }
 
             // Stage 4 (step 7 item 8): the incoming Primary's glyphs, quest log and quest history back into the live tables, emptied just above
@@ -2681,6 +2887,8 @@ void Player::_PerformClassSwitch()
     FinishProfileSwap();
 
     SendClassSet();
+    // Stage 6 (chunk 6.4a): the talent builds after the class set (to a character with a WoW class in the Secondary slot, or one that had one)
+    SendClassBuilds(true);
     if (primaryChanges)
     {
         // Step 12: what the login sends for reputation (the base standings and default flags of a class-masked faction follow the class byte) and,
@@ -2729,10 +2937,19 @@ void Player::_PerformClassSwitch()
         petsParked += pet.parks ? 1 : 0;
         petsReturned += pet.returns ? 1 : 0;
     }
+    std::string talentBuildText;
+    for (SwitchTalentBuild const& build : talentParks)
+        talentBuildText += Acore::StringFormat(" parked {};", build.build.ToString());
+    for (SwitchTalentBuild const& build : talentRestores)
+        talentBuildText += Acore::StringFormat(" live {}{};", build.build.ToString(), build.newPair ? Acore::StringFormat(" (new pair, talent version {}, glyph version {})",
+            uint32(build.firstTalentVersion), uint32(build.firstGlyphVersion)) : std::string());
+    for (SwitchTalentBuild const& build : newTalentBuilds)
+        if (build.newPair && HasSwitchTalentBuild(oldTalentBuilds, build))
+            talentBuildText += Acore::StringFormat(" kept {} (new pair, talent version {}, glyph version {});", build.build.ToString(), uint32(build.firstTalentVersion), uint32(build.firstGlyphVersion));
     LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}) switched {} {} to {} in {} ms ({} ms of it saving and switching in the database); {} classes parked, {} activated; "
-        "{} talent rows parked; pets: {} rows, {} stamped, {} parked, {} returned{}{}",
+        "{} talent rows parked (talent builds:{}); pets: {} rows, {} stamped, {} parked, {} returned{}{}",
         GetName(), lowGuid, slotName, fromName, toName, getMSTimeDiff(switchStartMS, getMSTime()), getMSTimeDiff(switchStartMS, switchCommittedMS), uint32(leaving.size()), uint32(entering.size()),
-        talentRowsParked,
+        talentRowsParked, talentBuildText.empty() ? std::string(" none moved") : talentBuildText,
         uint32(petPlan.pets.size()), petsStamped, petsParked, petsReturned,
         comboChanges ? Acore::StringFormat(", combination {} to {} ({} worn items restored)", oldCombo.ToString(), newCombo.ToString(), uint32(levelExemptItemGuids.size())) : std::string(),
         primaryChanges ? Acore::StringFormat("; class byte {}{}, runes block {}, level {} to {}", uint32(getClass()), IsClassByteStandIn() ? " (a stand-in)" : "",

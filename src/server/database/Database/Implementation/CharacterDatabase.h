@@ -624,11 +624,12 @@ enum CharacterDatabaseStatements : uint32
     CHAR_DEL_MW_CHARACTER_POWERS,
     CHAR_UPD_MW_CHARACTER_POWER_RESTORE,
     // MergedWorlds class system, stage 4 (chunk 4.2): a Primary WoW class change moves the class's glyphs, quest log and quest history whole, and
-    // changes the class column with the new Primary's record (PlayerClassSwitch.cpp).  Stage 5 (chunk 5.3): talents move by class, row by row
-    CHAR_DEL_MW_CLASS_TALENTS_OF_CLASS,
-    CHAR_INS_MW_CLASS_TALENT_FROM_LIVE,
+    // changes the class column with the new Primary's record (PlayerClassSwitch.cpp).  Stage 5 (chunk 5.3): talents move by class, row by row.
+    // Stage 6 (chunk 6.4a): talents move by BUILD (the class and the Primary it is under), every statement filtered by the build key
+    CHAR_DEL_MW_CLASS_TALENTS_OF_BUILD,
+    CHAR_INS_MW_BUILD_TALENT_FROM_LIVE,
     CHAR_DEL_MW_LIVE_TALENT,
-    CHAR_INS_MW_LIVE_TALENTS_FROM_CLASS,
+    CHAR_INS_MW_LIVE_TALENTS_FROM_BUILD,
     CHAR_DEL_MW_CLASS_GLYPHS_OF_CLASS,
     CHAR_INS_MW_CLASS_GLYPHS_FROM_LIVE,
     CHAR_DEL_MW_LIVE_GLYPHS,
@@ -647,6 +648,21 @@ enum CharacterDatabaseStatements : uint32
     CHAR_UPD_MW_PETS_PARK,
     CHAR_UPD_MW_PARKED_PET_SLOT,
     CHAR_UPD_MW_PETS_RESTORE,
+    // MergedWorlds class system, stage 6 (chunk 6.4a, MWDevNotes research 11a): talent builds.  The toggles, every parked talent row and the pick
+    // order of a character (login and the class switch's reload); a toggle row made or changed; the pick rows written, and deleted with what a
+    // reset clears; a parked build's spec cleared where it rests (a reset); character delete
+    CHAR_SEL_MW_CLASS_BUILDS,
+    CHAR_SEL_MW_CLASS_TALENTS_PARKED,
+    CHAR_SEL_MW_CLASS_PICKS,
+    CHAR_SEL_MW_CLASS_OWN_GLYPHS_COUNT,
+    CHAR_INS_MW_CLASS_BUILD,
+    CHAR_UPS_MW_CLASS_BUILD_TALENT_VERSION,
+    CHAR_INS_MW_CLASS_PICK,
+    CHAR_DEL_MW_CLASS_PICKS_OF_BUILD_SPEC,
+    CHAR_DEL_MW_CLASS_TALENTS_OF_BUILD_SPEC,
+    CHAR_UPD_MW_CLASS_TALENTS_OF_BUILD_SPEC,
+    CHAR_DEL_MW_CHARACTER_CLASS_BUILDS,
+    CHAR_DEL_MW_CHARACTER_CLASS_PICKS,
 
     MAX_CHARACTERDATABASE_STATEMENTS
 };

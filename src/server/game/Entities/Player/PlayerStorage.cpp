@@ -6091,6 +6091,10 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
 
     _LoadSpells(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_SPELLS));
     _LoadTalents(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_TALENTS));
+    // MergedWorlds class system, stage 6 chunk 6.4a: the talent build toggles, the parked rows' copy and the pick order, once the class set and the
+    // live talents are known (the pick repair compares the order with the live builds)
+    _LoadClassBuilds(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_BUILDS), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_TALENTS_PARKED),
+        holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_PICKS));
 
     _LoadGlyphs(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_GLYPHS));
     _LoadGlyphAuras();
@@ -6404,6 +6408,10 @@ std::shared_ptr<CharacterDatabaseQueryHolder> Player::CreateProfileSwapQueryHold
     setQuery(PLAYER_LOGIN_QUERY_LOAD_TALENTS, CHAR_SEL_CHARACTER_TALENTS);
     setQuery(PLAYER_LOGIN_QUERY_LOAD_SKILLS, CHAR_SEL_CHARACTER_SKILLS);
     setQuery(PLAYER_LOGIN_QUERY_LOAD_PET_SLOTS, CHAR_SEL_CHAR_PETS);
+    // MergedWorlds class system, stage 6 chunk 6.4a: the talent build toggles, the parked talent rows and the pick order, as the login reads them
+    setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_BUILDS, CHAR_SEL_MW_CLASS_BUILDS);
+    setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_TALENTS_PARKED, CHAR_SEL_MW_CLASS_TALENTS_PARKED);
+    setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_PICKS, CHAR_SEL_MW_CLASS_PICKS);
     if (withReputation)
         setQuery(PLAYER_LOGIN_QUERY_LOAD_REPUTATION, CHAR_SEL_CHARACTER_REPUTATION);
     return holder;
@@ -6779,6 +6787,9 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
 
     _LoadSpells(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_SPELLS));
     _LoadTalents(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_TALENTS));
+    // MergedWorlds class system, stage 6 chunk 6.4a: the talent builds as the switch left them (its transaction 2 moved the rows and made the toggles)
+    _LoadClassBuilds(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_BUILDS), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_TALENTS_PARKED),
+        holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_PICKS));
 
     _LoadGlyphs(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_GLYPHS));
     _LoadGlyphAuras();
@@ -8767,7 +8778,7 @@ void Player::SaveToDB(CharacterDatabaseTransaction trans, bool create, bool logo
     _SaveWeeklyQuestStatus(trans);
     _SaveSeasonalQuestStatus(trans);
     _SaveMonthlyQuestStatus(trans);
-    _SaveTalents(trans);
+    _SaveTalents(trans);                                    // MergedWorlds stage 6 chunk 6.4a: the pick rows with them (_SaveTalentPicks)
     _SaveSpells(trans);
     _SaveSpellCooldowns(trans, logout);
     _SaveActions(trans);

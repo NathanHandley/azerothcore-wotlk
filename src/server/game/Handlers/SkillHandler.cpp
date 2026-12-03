@@ -15,6 +15,7 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "Chat.h"
 #include "Log.h"
 #include "Opcodes.h"
 #include "Player.h"
@@ -86,6 +87,26 @@ void WorldSession::HandleTalentWipeConfirmOpcode(WorldPacket& recvData)
 
     _player->SendTalentsInfoData(false);
     unit->CastSpell(_player, 14867, true);                  //spell: "Untalent Visual Effect"
+}
+
+// MergedWorlds class system, stage 6 chunk 6.4a (MWDevNotes research 11a section 7.3): CMSG_MW_CLASS_BUILD_SET, uint8 slot (1, the Secondary),
+// uint8 kind (0 talents, 1 glyphs), uint8 version (0 the Primary version, 1 the Secondary version).  The flip is Player::SetClassBuildVersion,
+// which answers with SMSG_TALENTS_INFO and SMSG_MW_CLASS_BUILDS; a refusal is one chat line.  PROCESS_THREADUNSAFE: it runs in the world
+// session update on the world thread while no map updates, since the flip waits for its transactions
+void WorldSession::HandleMWClassBuildSetOpcode(WorldPacket& recvData)
+{
+    uint8 slot = 0;
+    uint8 kind = 0;
+    uint8 version = 0;
+    recvData >> slot >> kind >> version;
+
+    Player* player = GetPlayer();
+    if (!player || !player->IsInWorld())
+        return;
+
+    std::string reason;
+    if (!player->SetClassBuildVersion(slot, kind, version, reason) && !reason.empty())
+        ChatHandler(this).SendSysMessage(reason);
 }
 
 void WorldSession::HandleUnlearnSkillOpcode(WorldPacket& recvData)
