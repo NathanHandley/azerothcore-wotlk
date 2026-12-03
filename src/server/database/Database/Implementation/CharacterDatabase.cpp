@@ -906,6 +906,20 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     // world, under key, talent version
     PrepareStatement(CHAR_UPS_MW_CLASS_BUILD_TALENT_VERSION, "INSERT INTO mw_character_class_build (guid, world, class_key, under_world, under_key, talent_version, glyph_version) VALUES (?, ?, ?, ?, ?, ?, 0) "
         "ON DUPLICATE KEY UPDATE talent_version = VALUES(talent_version)", CONNECTION_ASYNC);
+    // Stage 6 chunk 6.4c (research 11a section 6.1): every glyph page at rest of a character, read at login and in the class switch's reload (the
+    // login holder; the WoW Secondary's two pages are kept from it).  Binds: guid
+    PrepareStatement(CHAR_SEL_MW_CLASS_GLYPH_PAGES, "SELECT world, class_key, under_world, under_key, talentGroup, glyph1, glyph2, glyph3, glyph4, glyph5, glyph6 "
+        "FROM mw_character_class_glyphs WHERE guid = ?", CONNECTION_ASYNC);
+    // The WoW Secondary's Secondary page (never its own page) written to its own key, in the character's save transaction or the glyph flip's: its
+    // rows deleted, then one row per spec (none when the page is empty).  Binds: guid, world, key, under world, under key; the insert also talent
+    // group and the six glyphs
+    PrepareStatement(CHAR_DEL_MW_CLASS_GLYPHS_OF_BUILD, "DELETE FROM mw_character_class_glyphs WHERE guid = ? AND world = ? AND class_key = ? AND under_world = ? AND under_key = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_CLASS_GLYPHS_OF_BUILD, "INSERT INTO mw_character_class_glyphs (guid, world, class_key, under_world, under_key, talentGroup, glyph1, glyph2, glyph3, glyph4, glyph5, glyph6) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    // A glyph toggle flip, last in the flip's transaction (a pair with no row yet, from before 6.4a, gets one, its talent toggle 0: what no row
+    // means).  Binds: guid, world, key, under world, under key, glyph version
+    PrepareStatement(CHAR_UPS_MW_CLASS_BUILD_GLYPH_VERSION, "INSERT INTO mw_character_class_build (guid, world, class_key, under_world, under_key, talent_version, glyph_version) VALUES (?, ?, ?, ?, ?, 0, ?) "
+        "ON DUPLICATE KEY UPDATE glyph_version = VALUES(glyph_version)", CONNECTION_ASYNC);
     // Pick rows: written with the talents, deleted per build and spec.  A build's sequence numbers only rise, so a row is new; it is still written
     // as an upsert, because it rides in the character's save transaction, which must never fail on a pick row (the talents and everything else
     // would not be saved).  Binds: guid, world, key, under world, under key, spec, seq, kind, entry, rank, level taken, level 2 taken, taken at; the

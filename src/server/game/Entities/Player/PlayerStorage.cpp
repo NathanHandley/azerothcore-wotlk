@@ -6097,6 +6097,8 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
         holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_PICKS));
 
     _LoadGlyphs(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_GLYPHS));
+    // MergedWorlds class system, stage 6 chunk 6.4c: the WoW Secondary's two glyph pages, before the glyphs in effect are applied
+    _LoadClassGlyphPages(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_GLYPHS));
     _LoadGlyphAuras();
     _LoadAuras(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_AURAS), time_diff);
     // add ghost flag (must be after aura load: PLAYER_FLAGS_GHOST set in aura)
@@ -6412,6 +6414,7 @@ std::shared_ptr<CharacterDatabaseQueryHolder> Player::CreateProfileSwapQueryHold
     setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_BUILDS, CHAR_SEL_MW_CLASS_BUILDS);
     setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_TALENTS_PARKED, CHAR_SEL_MW_CLASS_TALENTS_PARKED);
     setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_PICKS, CHAR_SEL_MW_CLASS_PICKS);
+    setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_GLYPHS, CHAR_SEL_MW_CLASS_GLYPH_PAGES);    // Stage 6 chunk 6.4c: the glyph pages at rest
     if (withReputation)
         setQuery(PLAYER_LOGIN_QUERY_LOAD_REPUTATION, CHAR_SEL_CHARACTER_REPUTATION);
     return holder;
@@ -6687,6 +6690,7 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
     for (uint8 slot = 0; slot < MAX_GLYPH_SLOT_INDEX; ++slot)
         SetUInt32Value(PLAYER_FIELD_GLYPHS_1 + slot, 0);
     SetNeedToSaveGlyphs(false);
+    _ForgetClassGlyphPages();   // Stage 6 chunk 6.4c: the Secondary's pages and what was in effect (the auras went with the character's above)
 
     m_QuestStatus.clear();
     m_QuestStatusSave.clear();
@@ -6792,6 +6796,8 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
         holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_PICKS));
 
     _LoadGlyphs(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_GLYPHS));
+    // MergedWorlds class system, stage 6 chunk 6.4c: the WoW Secondary's two glyph pages, before the glyphs in effect are applied
+    _LoadClassGlyphPages(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_GLYPHS));
     _LoadGlyphAuras();
     _LoadAuras(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_AURAS), 0, &keptAuraSpellIds);
 
@@ -7085,6 +7091,9 @@ void Player::_LoadAuras(PreparedQueryResult result, uint32 timediff, std::unorde
 
 void Player::_LoadGlyphAuras()
 {
+    // Stock: the Primary slot's page of the active spec is checked socket by socket, and a glyph that does not exist or does not fit its socket's
+    // type is logged and taken out of the page (saved).  MergedWorlds stage 6 chunk 6.4c (research 11a 6.1 and risk 4): the WoW Secondary's pages
+    // are never written here: a glyph of theirs that does not exist or does not fit is simply not put in effect (_GetWantedGlyphs)
     for (uint8 i = 0; i < MAX_GLYPH_SLOT_INDEX; ++i)
     {
         if (uint32 glyph = GetGlyph(i))
@@ -7093,13 +7102,8 @@ void Player::_LoadGlyphAuras()
             {
                 if (GlyphSlotEntry const* glyphSlotEntry = sGlyphSlotStore.LookupEntry(GetGlyphSlot(i)))
                 {
-                    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(glyphEntry->SpellId);
                     if (glyphEntry->TypeFlags == glyphSlotEntry->TypeFlags)
-                    {
-                        if (!spellInfo->Stances)
-                            CastSpell(this, glyphEntry->SpellId, TriggerCastFlags(TRIGGERED_FULL_MASK & ~(TRIGGERED_IGNORE_SHAPESHIFT | TRIGGERED_IGNORE_CASTER_AURASTATE)));
                         continue;
-                    }
                     else
                         LOG_ERROR("entities.player", "Player {} has glyph with typeflags {} in slot with typeflags {}, removing.", m_name, glyphEntry->TypeFlags, glyphSlotEntry->TypeFlags);
                 }
@@ -7113,6 +7117,17 @@ void Player::_LoadGlyphAuras()
             SetGlyph(i, 0, true);
         }
     }
+
+    // Stage 6 chunk 6.4c (research 11a 6.2 and 6.3): each page's open sockets by its level (the class set is loaded now: the talent hold level and a
+    // WoW Secondary's level are known), PLAYER_GLYPHS_ENABLED, then the glyphs in effect of both active WoW classes' selected pages applied as stock
+    // applied the six (a stance-bound glyph's aura is left to the stance).  With one WoW class whose level opens the sockets it uses: the stock six.
+    // Inside a game identity form (a reload in it) the masks stay as the form found them, as the socket pass waits
+    if (GetFormPowerMask() == 0)
+        _ComputeGlyphOpenMasks();
+    SetUInt32Value(PLAYER_GLYPHS_ENABLED, GetGlyphPageOpenMask(MW_CLASS_SLOT_PRIMARY));
+    uint32 wanted[2][MW_GLYPH_PAGE_SOCKETS];
+    _GetWantedGlyphs(wanted);
+    _ApplyGlyphsInEffect(wanted, false, true);
 }
 
 void Player::LoadCorpse(PreparedQueryResult result)
@@ -8789,6 +8804,7 @@ void Player::SaveToDB(CharacterDatabaseTransaction trans, bool create, bool logo
     _SaveEquipmentSets(trans);
     GetSession()->SaveTutorialsData(trans);                 // changed only while character in game
     _SaveGlyphs(trans);
+    _SaveSecondaryGlyphPage(trans);                         // MergedWorlds stage 6 chunk 6.4c: a WoW Secondary's Secondary glyph page, when it changed
     _SaveInstanceTimeRestrictions(trans);
     _SavePlayerSettings(trans);
 

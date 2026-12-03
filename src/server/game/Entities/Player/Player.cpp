@@ -2706,6 +2706,9 @@ void Player::InitTalentForLevel()
         SetFreeTalentPoints(talentPointsForLevel - m_usedTalentCount);
 
     UpdateHeldTalents();
+    // Stage 6 chunk 6.4c (research 11a 6.2): the glyph sockets with the talents (so also at a game identity form's end, where the form's module runs
+    // this with the character's own level back, and after a spec change)
+    UpdateGlyphSockets();
 
     if (!GetSession()->PlayerLoading())
         SendTalentsInfoData(false);                         // update at client
@@ -2916,20 +2919,18 @@ void Player::SendInitialSpells()
         ++spellCount;
     }
 
-    // Added spells from glyphs too (needed by spell tooltips)
-    for (uint8 i = 0; i < MAX_GLYPH_SLOT_INDEX; ++i)
+    // Added spells from glyphs too (needed by spell tooltips).  MergedWorlds stage 6 chunk 6.4c (research 11a 6.3): the glyphs in effect, both
+    // active WoW classes' selected pages (with one WoW class whose level opens the sockets it uses: the stock six)
+    ForEachGlyphInEffect([&](uint8 /*slot*/, uint8 /*socket*/, uint32 glyph)
     {
-        if (uint32 glyph = GetGlyph(i))
+        if (GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyph))
         {
-            if (GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyph))
-            {
-                data << uint32(glyphEntry->SpellId);
-                data << uint16(0); // it's not slot id
+            data << uint32(glyphEntry->SpellId);
+            data << uint16(0); // it's not slot id
 
-                ++spellCount;
-            }
+            ++spellCount;
         }
-    }
+    });
 
     // xinef: we have to send talents, but not those on m_spells list
     for (PlayerTalentMap::iterator itr = m_talents.begin(); itr != m_talents.end(); ++itr)
@@ -14235,27 +14236,12 @@ void Player::InitGlyphsForLevel()
             if (gs->Order)
                 SetGlyphSlot(gs->Order - 1, gs->Id);
 
-    uint8 level = GetLevel();
-    uint32 value = 0;
-
-    // 0x3F = 0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x20 for 80 level
-    if (level >= 15)
-        value |= (0x01 | 0x02);
-    if (level >= 30)
-        value |= 0x08;
-    if (level >= 50)
-        value |= 0x04;
-    if (level >= 70)
-        value |= 0x10;
-    if (level >= 80)
-        value |= 0x20;
-
-    // Stage 5b (chunk 5b.1, research 10 section 7.2, D59, D79): glyphs are the Primary's WoW class's, so a Primary that is not a WoW class (the
-    // class byte a stand-in) has no socket enabled
-    if (m_mwClassByteIsStandIn)
-        value = 0;
-
-    SetUInt32Value(PLAYER_GLYPHS_ENABLED, value);
+    // MergedWorlds stage 6 chunk 6.4c (MWDevNotes research 11a 6.2): the open sockets are the socket pass's.  PLAYER_GLYPHS_ENABLED is the Primary
+    // slot's page's: the stock mask (15 sockets 0 and 1, 30 socket 3, 50 socket 2, 70 socket 4, 80 socket 5) of the Primary's talent level (the
+    // character's level, or the talent hold level after a death, W1), 0 while the class byte stands in for a Primary of another world (stage 5b,
+    // D79: no page).  A glyph in a socket the level no longer opens goes out of effect and stays in its socket; it comes back when the level opens
+    // it.  With one WoW class and no hold level this is the stock mask, and nothing goes in or out of effect while every used socket is open
+    UpdateGlyphSockets();
 }
 
 bool Player::isTotalImmune() const
@@ -16269,14 +16255,22 @@ void Player::ActivateSpec(uint8 spec)
         itr->second->effectSpell = 0;
     }
 
-    // xinef: remove glyph auras
-    for (uint8 slot = 0; slot < MAX_GLYPH_SLOT_INDEX; ++slot)
-        if (uint32 glyphId = m_Glyphs[GetActiveSpec()][slot])
-            if (GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyphId))
-            {
-                RemoveAurasDueToSpell(glyphEntry->SpellId);
-                removedSpecAuras.insert(glyphEntry->SpellId);
-            }
+    // xinef: remove glyph auras.  MergedWorlds stage 6 chunk 6.4c (research 11a 6.1): of both active WoW classes' selected pages, the glyphs in
+    // effect (a glyph in a socket its page's level does not open has no aura to remove)
+    for (uint8 pageSlot = 0; pageSlot < 2; ++pageSlot)
+    {
+        for (uint8 slot = 0; slot < MAX_GLYPH_SLOT_INDEX; ++slot)
+        {
+            uint32 const glyphId = m_mwGlyphsInEffect[pageSlot][slot];
+            m_mwGlyphsInEffect[pageSlot][slot] = 0;
+            if (glyphId)
+                if (GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyphId))
+                {
+                    RemoveAurasDueToSpell(glyphEntry->SpellId);
+                    removedSpecAuras.insert(glyphEntry->SpellId);
+                }
+        }
+    }
 
     // xinef: set active spec as new one
     SetActiveSpec(spec);
@@ -16335,23 +16329,21 @@ void Player::ActivateSpec(uint8 spec)
         }
     }
 
-    // xinef: apply glyphs from second spec
+    // xinef: apply glyphs from second spec.  MergedWorlds stage 6 chunk 6.4c (research 11a 6.1): the Primary slot's page of the new spec into the six
+    // glyph fields (stock), and the glyphs in effect of both active WoW classes' selected pages of the new spec put on (open sockets only, research
+    // 11a 6.2; with one WoW class whose level opens the sockets it uses, the stock six)
     if (GetActiveSpec() != oldSpec)
     {
         for (uint8 slot = 0; slot < MAX_GLYPH_SLOT_INDEX; ++slot)
+            SetGlyph(slot, m_Glyphs[GetActiveSpec()][slot], true);
+        uint32 wantedGlyphs[2][MW_GLYPH_PAGE_SOCKETS];
+        _GetWantedGlyphs(wantedGlyphs);
+        _ApplyGlyphsInEffect(wantedGlyphs, false);
+        ForEachGlyphInEffect([&removedSpecAuras](uint8 /*pageSlot*/, uint8 /*slot*/, uint32 glyphId)
         {
-            uint32 glyphId = m_Glyphs[GetActiveSpec()][slot];
-            if (glyphId)
-            {
-                if (GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyphId))
-                {
-                    CastSpell(this, glyphEntry->SpellId, TriggerCastFlags(TRIGGERED_FULL_MASK & ~(TRIGGERED_IGNORE_SHAPESHIFT | TRIGGERED_IGNORE_CASTER_AURASTATE)));
-                    removedSpecAuras.erase(glyphEntry->SpellId);
-                }
-            }
-
-            SetGlyph(slot, glyphId, true);
-        }
+            if (GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyphId))
+                removedSpecAuras.erase(glyphEntry->SpellId);
+        });
     }
 
     // Remove auras triggered/activated by talents/glyphs

@@ -301,55 +301,41 @@ uint32 Player::GetClassFreeTalentPoints(uint8 slot) const
     return allowance > m_mwSecondaryUsedTalentCount ? allowance - m_mwSecondaryUsedTalentCount : 0;
 }
 
-// Stage 5 (chunk 5.3, D59): the INTERIM glyph rule (Player.h).  The class of a glyph is its item's AllowableClass: research 10 section 12 asked
-// whether glyph spells are owned by a class; read for this chunk from the env's data (scratch\s53\glyphcheck.py): neither the glyph items' spells
-// nor the glyph auras (GlyphProperties.SpellId) are on any SkillLineAbility row, so the ownership classifier owns none of them, and the aura's
-// spell family is not the class's for 9 of the 353 glyph items (three custom items share one aura across three classes), while every class
-// glyph item names exactly one class.  So: the cast item's AllowableClass, else (a GM's .cast of the glyph spell) the union over the glyph
-// items that apply this glyph, built once from the item store (frozen after startup; a function-local static is built once, safely, whichever
-// map thread asks first).  CHUNK 5.3b replaces this with a glyph page per WoW class
-bool Player::CanApplyGlyphForClasses(uint32 glyphId, Item const* castItem) const
+// Stage 5 (chunk 5.3, D59): the class of a glyph is its item's AllowableClass.  Research 10 section 12 asked whether glyph spells are owned by a
+// class; read for chunk 5.3 from the env's data (scratch\s53\glyphcheck.py): neither the glyph items' spells nor the glyph auras
+// (GlyphProperties.SpellId) are on any SkillLineAbility row, so the ownership classifier owns none of them, and the aura's spell family is not the
+// class's for 9 of the 353 glyph items (three custom items share one aura across three classes), while every class glyph item names exactly one
+// class.  So: the cast item's AllowableClass, else (a GM's .cast of the glyph spell, .mwclass glyph) the union over the glyph items that apply this
+// glyph, built once from the item store (frozen after startup; a function-local static is built once, safely, whichever thread asks first).  Stage
+// 6 chunk 6.4c: the interim rule that only the Primary's class's glyphs go into the six sockets is gone; CheckGlyphSocket puts this mask to the
+// page's class
+uint32 Player::GetGlyphClassMask(uint32 glyphId, Item const* castItem)
 {
-    uint8 const classByte = getClass();
-    uint32 const primaryBit = (classByte > 0 && classByte <= 32) ? (1u << (classByte - 1)) : 0u;
-    // One WoW class (or none beside a stand-in): the stock rules alone
-    if ((GetWowClassRuleMask() & ~primaryBit) == 0)
-        return true;
-
-    uint32 classMask = 0;
     if (castItem && castItem->GetTemplate())
-        classMask = uint32(castItem->GetTemplate()->AllowableClass);
-    else
-    {
-        static std::unordered_map<uint32, uint32> const glyphClassMasks = []()
-        {
-            std::unordered_map<uint32, uint32> masks;
-            for (auto const& itemPair : *sObjectMgr->GetItemTemplateStore())
-            {
-                ItemTemplate const& item = itemPair.second;
-                if (item.Class != ITEM_CLASS_GLYPH)
-                    continue;
-                for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
-                {
-                    SpellInfo const* spellInfo = item.Spells[i].SpellId > 0 ? sSpellMgr->GetSpellInfo(uint32(item.Spells[i].SpellId)) : nullptr;
-                    if (!spellInfo)
-                        continue;
-                    for (uint8 effect = 0; effect < MAX_SPELL_EFFECTS; ++effect)
-                        if (spellInfo->Effects[effect].Effect == SPELL_EFFECT_APPLY_GLYPH && spellInfo->Effects[effect].MiscValue > 0)
-                            masks[uint32(spellInfo->Effects[effect].MiscValue)] |= uint32(item.AllowableClass);
-                }
-            }
-            return masks;
-        }();
-        auto itr = glyphClassMasks.find(glyphId);
-        if (itr != glyphClassMasks.end())
-            classMask = itr->second;
-    }
+        return uint32(castItem->GetTemplate()->AllowableClass);
 
-    // No item names it, or it is for every class: allowed
-    if ((classMask & CLASSMASK_ALL_PLAYABLE) == 0 || (classMask & CLASSMASK_ALL_PLAYABLE) == CLASSMASK_ALL_PLAYABLE)
-        return true;
-    return IsPrimaryWowClass(classByte) && (classMask & primaryBit) != 0;
+    static std::unordered_map<uint32, uint32> const glyphClassMasks = []()
+    {
+        std::unordered_map<uint32, uint32> masks;
+        for (auto const& itemPair : *sObjectMgr->GetItemTemplateStore())
+        {
+            ItemTemplate const& item = itemPair.second;
+            if (item.Class != ITEM_CLASS_GLYPH)
+                continue;
+            for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+            {
+                SpellInfo const* spellInfo = item.Spells[i].SpellId > 0 ? sSpellMgr->GetSpellInfo(uint32(item.Spells[i].SpellId)) : nullptr;
+                if (!spellInfo)
+                    continue;
+                for (uint8 effect = 0; effect < MAX_SPELL_EFFECTS; ++effect)
+                    if (spellInfo->Effects[effect].Effect == SPELL_EFFECT_APPLY_GLYPH && spellInfo->Effects[effect].MiscValue > 0)
+                        masks[uint32(spellInfo->Effects[effect].MiscValue)] |= uint32(item.AllowableClass);
+            }
+        }
+        return masks;
+    }();
+    auto itr = glyphClassMasks.find(glyphId);
+    return itr != glyphClassMasks.end() ? itr->second : 0u;
 }
 
 // The login's mw_character_class rows (CHAR_SEL_MW_CHARACTER_CLASSES), read once: LoadFromDB needs the Primary's record before it composes the
@@ -953,6 +939,7 @@ uint32 Player::GiveClassXP(uint8 slot, uint32 xp)
     {
         _UpdateActivePowers();
         UpdateHeldTalents();
+        UpdateGlyphSockets();       // Stage 6 chunk 6.4c (research 11a 6.2): its pages' sockets open and close by the lower level
         SendClassBuilds();
     }
     if (IsInWorld())
@@ -975,7 +962,10 @@ void Player::SetClassTalentHoldLevel(uint8 level)
     // Stage 6 chunk 6.4a (research 11a 4.1): a WoW Secondary's allowance counts by the Primary's talent level, which this raises or lowers.
     // Stage 6 chunk 6.4b (research 11a 3.5): the pass, in the world (at login InitTalentForLevel runs it after the module has set this)
     if (IsInWorld() && GetSession() && !GetSession()->PlayerLoading())
+    {
         UpdateHeldTalents();
+        UpdateGlyphSockets();       // Stage 6 chunk 6.4c (research 11a 6.2): the Primary's page opens by its talent level, the Secondary's by the lower one
+    }
     SendClassBuilds();
 }
 
@@ -1927,8 +1917,8 @@ void Player::_SaveTalentPicks(CharacterDatabaseTransaction trans)
 //   (uint32 talentId, uint8 effectiveRank, uint8 levelOfNextRank), uint8 specCount, specCount times (uint8 openSocketMask, 6 times uint16 glyphId)
 // Stage 6 chunk 6.4b fills the held list (each talent of the live build whose effective rank is below its real rank, from the last pass, in talent
 // id order; effectiveRank 0 to real rank - 1; levelOfNextRank the level that counts at which its next point comes back, 0 when no level brings it).
-// The glyph block stays empty (specCount 0: glyph pages are chunk 6.4c), and flag 4 only for the Primary (a Secondary's glyphs cannot be placed
-// before 6.4c).  A later field goes at the end of a class's block only with a new version number
+// Stage 6 chunk 6.4c fills the glyph block (the class's selected page per spec, with the page's open sockets) and flag 4 (the selected page can be
+// changed: the Primary slot's, or a WoW Secondary's Secondary page).  A later field goes at the end of a class's block only with a new version number
 void Player::BuildClassBuildsPacket(WorldPacket& data) const
 {
     uint8 const specMask = GetActiveSpecMask();
@@ -1967,7 +1957,8 @@ void Player::BuildClassBuildsPacket(WorldPacket& data) const
             flags |= 1;
         if (changeable)
             flags |= 2;
-        if (slot == MW_CLASS_SLOT_PRIMARY)
+        // Stage 6 chunk 6.4c: its selected glyph page can be changed (the Primary slot's page; a WoW Secondary's Secondary page)
+        if (CanChangeGlyphsOfSlot(slot))
             flags |= 4;
 
         data << uint8(slot);
@@ -1989,7 +1980,17 @@ void Player::BuildClassBuildsPacket(WorldPacket& data) const
             data << uint8(held[i].effectiveRank);
             data << uint8(held[i].levelOfNextRank);
         }
-        data << uint8(0);                   // specCount: chunk 6.4c
+        // Stage 6 chunk 6.4c (research 11a 6.4 and 7.2): the selected glyph page, one per spec the character has: the open sockets of the page (the
+        // last socket pass) and its six glyphs, in effect or not (a glyph in a closed socket stays in it).  For the Primary slot it repeats the update
+        // fields and SMSG_TALENTS_INFO, so a client has one way to read a page of either class
+        uint8 const specCount = std::min<uint8>(GetSpecsCount(), MW_GLYPH_PAGE_SPECS);
+        data << uint8(specCount);
+        for (uint8 spec = 0; spec < specCount; ++spec)
+        {
+            data << uint8(GetGlyphPageOpenMask(slot));
+            for (uint8 socket = 0; socket < MW_GLYPH_PAGE_SOCKETS; ++socket)
+                data << uint16(GetPageGlyph(slot, socket, int8(spec)));
+        }
     }
 }
 
@@ -2037,14 +2038,19 @@ bool Player::SetClassBuildVersion(uint8 slot, uint8 kind, uint8 version, std::st
     uint32 const startMS = getMSTime();
     ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
 
+    // Stage 6 chunk 6.4c: the glyph toggle is its own flip (research 11a 6.1), which moves no row
+    if (kind == MW_CLASS_BUILD_KIND_GLYPHS)
+    {
+        if (slot != MW_CLASS_SLOT_SECONDARY)
+        {
+            reason = "Only a World of Warcraft class in your Secondary slot has two glyph pages.";
+            return false;
+        }
+        return _SetGlyphVersion(version, reason);
+    }
     if (!m_mwClassSet.loaded)
     {
         reason = "Your talents cannot be changed right now.";
-        return false;
-    }
-    if (kind == MW_CLASS_BUILD_KIND_GLYPHS)
-    {
-        reason = "Glyph versions cannot be changed yet.";
         return false;
     }
     if (kind != MW_CLASS_BUILD_KIND_TALENTS || version > MW_BUILD_VERSION_SECONDARY)
@@ -2648,4 +2654,607 @@ bool Player::UpdateHeldTalents()
     if (heldChanged)
         LOG_INFO("server.mwclass", "Player::UpdateHeldTalents: player {} ({}) spec {}{}", GetName(), GetGUID().GetCounter(), uint32(activeSpec), heldText);
     return changed || heldChanged;
+}
+
+// =====================================================================================================================================================
+// MergedWorlds class system, stage 6 chunk 6.4c: glyph pages (MWDevNotes research 11a sections 6, 7.2 and 7.3; DESIGN.md section 9, D113, D126 to
+// D128).
+//
+// The Primary slot's page stays the stock one: character_glyphs, m_Glyphs, the six glyph fields and PLAYER_GLYPHS_ENABLED (a Primary change parks
+// and restores it whole under the class's own key, as chunk 4.2 built).  A WoW class in the Secondary slot has two pages beside the Primary P, both
+// at rest in mw_character_class_glyphs and used in place: its own page under (255, 0), which is never written from here, and its Secondary page
+// under P, written to its key in the character's save when it changed.  No glyph row moves at a glyph flip or a Secondary change (research 11a 6.1).
+//
+// In effect at any moment: the glyphs of the Primary slot's page and of the Secondary slot's SELECTED page, active spec, in a socket the page's level
+// opens (15, 15, 50, 30, 70, 80 for sockets 0 to 5), of a type the socket takes.  The Primary slot's page opens by the Primary's talent level (the
+// character's level, or the talent hold level after a death, W1); either page of the Secondary by the lower of its own level and that.  A glyph in a
+// socket its page's level does not open stays where it is and has no effect (D127), which is new for the Primary's page too (stock kept such a glyph
+// working).  m_mwGlyphsInEffect is what has been put in effect; every path that changes a page, a level, the spec or the toggle puts the difference
+// in or out of effect with the stock calls (the aura cast with the stock flags, a stance-bound glyph's aura being the stance's to cast; the aura, the
+// auras it triggered and the client's spell tooltip removed), and every reader of "the glyphs in effect" walks it (ForEachGlyphInEffect).
+//
+// Threads: the player's own state, on the thread that owns the player: its map thread (a glyph cast, a level change, a spec change, the class switch
+// engine and its reload) or the world thread while no map updates (a load, a GM command, CMSG_REMOVE_GLYPH and CMSG_MW_CLASS_BUILD_SET, which are
+// world session packets).  The flip's waits on the database block that thread, as the talent flip's do.  Startup stores only otherwise; nothing is
+// shared between players
+// =====================================================================================================================================================
+
+static_assert(MW_GLYPH_PAGE_SOCKETS == MAX_GLYPH_SLOT_INDEX, "a glyph page has the stock six sockets");
+static_assert(MW_GLYPH_PAGE_SPECS == MAX_TALENT_SPECS, "a glyph page has a row per stock talent spec");
+
+bool Player::HasGlyphPage(uint8 slot) const
+{
+    // Before the class set is read (a login's first InitGlyphsForLevel, a character being created) the stock page is the only one
+    if (!m_mwClassSet.loaded)
+        return slot == MW_CLASS_SLOT_PRIMARY && !m_mwClassByteIsStandIn;
+    if (slot == MW_CLASS_SLOT_PRIMARY)
+        return GetLiveTalentBuildKey(MW_CLASS_SLOT_PRIMARY).world != MW_CLASS_WORLD_NONE;
+    if (slot == MW_CLASS_SLOT_SECONDARY)
+        return HasWowSecondaryForTalents();
+    return false;
+}
+
+uint8 Player::GetSecondaryGlyphVersion() const
+{
+    if (!HasWowSecondaryForTalents())
+        return MW_BUILD_VERSION_PRIMARY;
+    MWActiveClass const& primary = GetPrimaryClass();
+    MWActiveClass const& secondary = GetSecondaryClass();
+    // A pair with no row is on its own page (a WoW Secondary held before chunk 6.4a), as its talents are on its own build
+    MWClassBuildRow const* row = GetClassBuildRow(secondary.cls.world, secondary.key, primary.cls.world, primary.key);
+    return row ? row->glyphVersion : uint8(MW_BUILD_VERSION_PRIMARY);
+}
+
+bool Player::CanChangeGlyphsOfSlot(uint8 slot, std::string* reason) const
+{
+    if (slot == MW_CLASS_SLOT_PRIMARY)
+    {
+        if (HasGlyphPage(MW_CLASS_SLOT_PRIMARY))
+            return true;
+        if (reason)
+            *reason = "Your Primary class has no glyphs.";
+        return false;
+    }
+    if (slot != MW_CLASS_SLOT_SECONDARY || !HasWowSecondaryForTalents())
+    {
+        if (reason)
+            *reason = "Your Secondary class has no glyphs.";
+        return false;
+    }
+    if (GetSecondaryGlyphVersion() == MW_BUILD_VERSION_PRIMARY)
+    {
+        // D123 for glyphs (research 11a 5.4 and 6.3): its Primary page cannot be changed in any way while the class is the Secondary
+        if (reason)
+        {
+            std::string const className = sMWClassMgr->GetClassName(GetSecondaryClass().cls);
+            *reason = Acore::StringFormat("This is your {}'s Primary glyph page. It cannot be changed while {} is your Secondary.", className, className);
+        }
+        return false;
+    }
+    return true;
+}
+
+uint8 Player::GetGlyphPageLevel(uint8 slot) const
+{
+    // The level that counts for the slot's talents (research 11a 4.1) is the one that counts for its glyph sockets (6.2)
+    return HasGlyphPage(slot) ? GetTalentLevelForSlot(slot) : 0;
+}
+
+uint8 Player::GetGlyphSocketMaskForLevel(uint8 level)
+{
+    // 0x3F = 0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x20 for 80 level (the stock InitGlyphsForLevel's numbers)
+    uint8 mask = 0;
+    if (level >= 15)
+        mask |= (0x01 | 0x02);
+    if (level >= 30)
+        mask |= 0x08;
+    if (level >= 50)
+        mask |= 0x04;
+    if (level >= 70)
+        mask |= 0x10;
+    if (level >= 80)
+        mask |= 0x20;
+    return mask;
+}
+
+uint8 Player::GetGlyphSocketLevel(uint8 socket)
+{
+    static uint8 const levels[MW_GLYPH_PAGE_SOCKETS] = { 15, 15, 50, 30, 70, 80 };
+    return socket < MW_GLYPH_PAGE_SOCKETS ? levels[socket] : 0;
+}
+
+uint32 Player::GetPageGlyph(uint8 slot, uint8 socket, int8 spec) const
+{
+    uint8 const pageSpec = spec < 0 ? GetActiveSpec() : uint8(spec);
+    if (socket >= MW_GLYPH_PAGE_SOCKETS || pageSpec >= MW_GLYPH_PAGE_SPECS)
+        return 0;
+    if (slot == MW_CLASS_SLOT_PRIMARY)
+        return m_Glyphs[pageSpec][socket];
+    if (slot == MW_CLASS_SLOT_SECONDARY && HasWowSecondaryForTalents())
+        return m_mwSecondaryGlyphPages[GetSecondaryGlyphVersion() == MW_BUILD_VERSION_SECONDARY ? 1 : 0].glyphs[pageSpec][socket];
+    return 0;
+}
+
+// Login and the class switch's reload, after _LoadGlyphs and before _LoadGlyphAuras: the WoW Secondary's two pages beside the current Primary, kept
+// from all of the character's rows (a login query cannot be given the keys another login query has yet to return; a character has few rows)
+void Player::_LoadClassGlyphPages(PreparedQueryResult result)
+{
+    m_mwSecondaryGlyphPages[0] = MWGlyphPage();
+    m_mwSecondaryGlyphPages[1] = MWGlyphPage();
+    m_mwSecondaryGlyphPageDirty = false;
+    if (!HasWowSecondaryForTalents())
+        return;
+    MWActiveClass const& primary = GetPrimaryClass();
+    MWActiveClass const& secondary = GetSecondaryClass();
+    m_mwSecondaryGlyphPages[0].key = MWBuildKey(secondary.cls.world, secondary.key);
+    m_mwSecondaryGlyphPages[1].key = MWBuildKey(secondary.cls.world, secondary.key, primary.cls.world, primary.key);
+    if (!result)
+        return;
+    do
+    {
+        Field* fields = result->Fetch();
+        MWBuildKey const key(fields[0].Get<uint8>(), fields[1].Get<uint32>(), fields[2].Get<uint8>(), fields[3].Get<uint32>());
+        uint8 const spec = fields[4].Get<uint8>();
+        if (spec >= m_specsCount || spec >= MW_GLYPH_PAGE_SPECS)
+            continue;
+        for (MWGlyphPage& page : m_mwSecondaryGlyphPages)
+            if (page.key == key)
+                for (uint8 socket = 0; socket < MW_GLYPH_PAGE_SOCKETS; ++socket)
+                    page.glyphs[spec][socket] = fields[5 + socket].Get<uint16>();
+    } while (result->NextRow());
+}
+
+// The class switch's reload, where it empties m_Glyphs: the pages and what is in effect are forgotten (the reload took every glyph aura off with the
+// character's auras, and its transaction 1 wrote a changed Secondary page)
+void Player::_ForgetClassGlyphPages()
+{
+    m_mwSecondaryGlyphPages[0] = MWGlyphPage();
+    m_mwSecondaryGlyphPages[1] = MWGlyphPage();
+    m_mwSecondaryGlyphPageDirty = false;
+    for (uint8 slot = 0; slot < 2; ++slot)
+        for (uint8 socket = 0; socket < MW_GLYPH_PAGE_SOCKETS; ++socket)
+            m_mwGlyphsInEffect[slot][socket] = 0;
+}
+
+// In the character's save transaction (SaveToDB, beside _SaveGlyphs) and the glyph flip's, when it changed: the Secondary page's rows under the key it
+// was read with, deleted and written again, one row per spec (none when the page is empty).  The own page is never written from the Secondary slot
+// (research 11a risk 4).  Clears the mark (the flip sets it again when its transaction does not commit)
+void Player::_SaveSecondaryGlyphPage(CharacterDatabaseTransaction trans)
+{
+    if (!m_mwSecondaryGlyphPageDirty)
+        return;
+    m_mwSecondaryGlyphPageDirty = false;
+    MWGlyphPage const& page = m_mwSecondaryGlyphPages[1];
+    if (page.key.IsOwn())
+    {
+        LOG_ERROR("entities.player", "Player::_SaveSecondaryGlyphPage: player {} ({}) had a changed Secondary glyph page under its own key {}; it was not written", GetName(),
+            GetGUID().GetCounter(), page.key.ToString());
+        return;
+    }
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CLASS_GLYPHS_OF_BUILD);
+    stmt->SetData(0, lowGuid);
+    stmt->SetData(1, page.key.world);
+    stmt->SetData(2, page.key.key);
+    stmt->SetData(3, page.key.underWorld);
+    stmt->SetData(4, page.key.underKey);
+    trans->Append(stmt);
+    bool any = false;
+    for (uint8 spec = 0; spec < m_specsCount && spec < MW_GLYPH_PAGE_SPECS; ++spec)
+        for (uint8 socket = 0; socket < MW_GLYPH_PAGE_SOCKETS; ++socket)
+            any = any || page.glyphs[spec][socket] != 0;
+    if (!any)
+        return;
+    for (uint8 spec = 0; spec < m_specsCount && spec < MW_GLYPH_PAGE_SPECS; ++spec)
+    {
+        stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CLASS_GLYPHS_OF_BUILD);
+        uint8 index = 0;
+        stmt->SetData(index++, lowGuid);
+        stmt->SetData(index++, page.key.world);
+        stmt->SetData(index++, page.key.key);
+        stmt->SetData(index++, page.key.underWorld);
+        stmt->SetData(index++, page.key.underKey);
+        stmt->SetData(index++, spec);
+        for (uint8 socket = 0; socket < MW_GLYPH_PAGE_SOCKETS; ++socket)
+            stmt->SetData(index++, uint16(page.glyphs[spec][socket]));
+        trans->Append(stmt);
+    }
+}
+
+void Player::_ComputeGlyphOpenMasks()
+{
+    for (uint8 slot = 0; slot < 2; ++slot)
+        m_mwGlyphOpenMask[slot] = HasGlyphPage(slot) ? GetGlyphSocketMaskForLevel(GetGlyphPageLevel(slot)) : uint8(0);
+}
+
+// What should be in effect: each page slot's selected page, active spec, sockets open by the last worked-out masks, glyphs that exist and fit their
+// socket's type (the socket types are the same for every page: the GlyphSlot fields InitGlyphsForLevel sets)
+void Player::_GetWantedGlyphs(uint32 (&wanted)[2][MW_GLYPH_PAGE_SOCKETS]) const
+{
+    for (uint8 slot = 0; slot < 2; ++slot)
+    {
+        for (uint8 socket = 0; socket < MW_GLYPH_PAGE_SOCKETS; ++socket)
+        {
+            wanted[slot][socket] = 0;
+            if (!HasGlyphPage(slot) || (m_mwGlyphOpenMask[slot] & (1u << socket)) == 0)
+                continue;
+            uint32 const glyphId = GetPageGlyph(slot, socket);
+            GlyphPropertiesEntry const* glyphEntry = glyphId ? sGlyphPropertiesStore.LookupEntry(glyphId) : nullptr;
+            if (!glyphEntry)
+                continue;
+            GlyphSlotEntry const* glyphSlotEntry = sGlyphSlotStore.LookupEntry(GetGlyphSlot(socket));
+            if (!glyphSlotEntry || glyphSlotEntry->TypeFlags != glyphEntry->TypeFlags)
+                continue;
+            wanted[slot][socket] = glyphId;
+        }
+    }
+}
+
+// A glyph that went out of effect (its socket's entry in m_mwGlyphsInEffect already cleared): its aura, the auras it triggered and, when asked, the
+// client's spell tooltip, as stock EffectApplyGlyph and HandleRemoveGlyph take them off.  An aura that another glyph in effect also gives (a glyph
+// aura some custom glyph items of several classes share) stays
+void Player::_RemoveGlyphEffect(uint32 glyphId, bool sendPacket, std::unordered_set<uint32>* removedSpells)
+{
+    GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyphId);
+    if (!glyphEntry)
+        return;
+    bool stillGiven = false;
+    ForEachGlyphInEffect([&](uint8 /*slot*/, uint8 /*socket*/, uint32 otherGlyphId)
+    {
+        if (GlyphPropertiesEntry const* other = sGlyphPropertiesStore.LookupEntry(otherGlyphId))
+            if (other->SpellId == glyphEntry->SpellId)
+                stillGiven = true;
+    });
+    if (stillGiven)
+        return;
+    RemoveAurasDueToSpell(glyphEntry->SpellId);
+    for (AuraMap::iterator iter = m_ownedAuras.begin(); iter != m_ownedAuras.end();)
+    {
+        Aura* aura = iter->second;
+        if (SpellInfo const* triggeredByAuraSpellInfo = aura->GetTriggeredByAuraSpellInfo())
+        {
+            if (triggeredByAuraSpellInfo->Id == glyphEntry->SpellId)
+            {
+                RemoveOwnedAura(iter);
+                continue;
+            }
+        }
+        ++iter;
+    }
+    if (sendPacket)
+        SendLearnPacket(glyphEntry->SpellId, false);
+    if (removedSpells)
+        removedSpells->insert(glyphEntry->SpellId);
+}
+
+// The difference between what is in effect and what should be: every glyph that went out first, then every glyph that came in (the stock cast, which
+// a stance-bound glyph's aura passes only in its stance; at a load such an aura is left to the stance's code, as stock _LoadGlyphAuras left it)
+bool Player::_ApplyGlyphsInEffect(uint32 const (&wanted)[2][MW_GLYPH_PAGE_SOCKETS], bool sendPackets, bool skipStanceGlyphs)
+{
+    bool changed = false;
+    for (uint8 slot = 0; slot < 2; ++slot)
+    {
+        for (uint8 socket = 0; socket < MW_GLYPH_PAGE_SOCKETS; ++socket)
+        {
+            uint32 const had = m_mwGlyphsInEffect[slot][socket];
+            if (!had || had == wanted[slot][socket])
+                continue;
+            m_mwGlyphsInEffect[slot][socket] = 0;
+            _RemoveGlyphEffect(had, sendPackets);
+            changed = true;
+        }
+    }
+    for (uint8 slot = 0; slot < 2; ++slot)
+    {
+        for (uint8 socket = 0; socket < MW_GLYPH_PAGE_SOCKETS; ++socket)
+        {
+            uint32 const want = wanted[slot][socket];
+            if (!want || m_mwGlyphsInEffect[slot][socket] == want)
+                continue;
+            m_mwGlyphsInEffect[slot][socket] = want;
+            changed = true;
+            GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(want);
+            SpellInfo const* spellInfo = glyphEntry ? sSpellMgr->GetSpellInfo(glyphEntry->SpellId) : nullptr;
+            if (!spellInfo)
+                continue;
+            if (sendPackets)
+                SendLearnPacket(glyphEntry->SpellId, true);
+            if (skipStanceGlyphs && spellInfo->Stances)
+                continue;
+            CastSpell(this, glyphEntry->SpellId, TriggerCastFlags(TRIGGERED_FULL_MASK & ~(TRIGGERED_IGNORE_SHAPESHIFT | TRIGGERED_IGNORE_CASTER_AURASTATE)));
+        }
+    }
+    return changed;
+}
+
+bool Player::UpdateGlyphSockets()
+{
+    // A game identity form sets the character's level to the form's, which no page counts by (as the talent pass, D166): nothing opens or closes
+    // while it is on.  Its module runs InitTalentForLevel once the character's own level is back, which runs this
+    if (GetFormPowerMask() != 0)
+    {
+        LOG_DEBUG("server.mwclass", "Player::UpdateGlyphSockets: player {} ({}) is in a game identity form (power mask 0x{:X}); the socket pass waits for its end", GetName(),
+            GetGUID().GetCounter(), GetFormPowerMask());
+        return false;
+    }
+
+    uint8 const oldMasks[2] = { m_mwGlyphOpenMask[0], m_mwGlyphOpenMask[1] };
+    _ComputeGlyphOpenMasks();
+    SetUInt32Value(PLAYER_GLYPHS_ENABLED, m_mwGlyphOpenMask[MW_CLASS_SLOT_PRIMARY]);
+
+    uint32 wanted[2][MW_GLYPH_PAGE_SOCKETS];
+    _GetWantedGlyphs(wanted);
+    uint32 before[2][MW_GLYPH_PAGE_SOCKETS];
+    for (uint8 slot = 0; slot < 2; ++slot)
+        for (uint8 socket = 0; socket < MW_GLYPH_PAGE_SOCKETS; ++socket)
+            before[slot][socket] = m_mwGlyphsInEffect[slot][socket];
+    WorldSession* session = GetSession();
+    bool const sendPackets = IsInWorld() && session && !session->PlayerLoading();
+    bool const changed = _ApplyGlyphsInEffect(wanted, sendPackets);
+
+    // One line when a page with glyphs had a socket open or close, or something went in or out of effect
+    bool pageHasGlyphs = false;
+    for (uint8 slot = 0; slot < 2; ++slot)
+        for (uint8 socket = 0; socket < MW_GLYPH_PAGE_SOCKETS; ++socket)
+            pageHasGlyphs = pageHasGlyphs || GetPageGlyph(slot, socket) != 0;
+    bool const masksChanged = oldMasks[0] != m_mwGlyphOpenMask[0] || oldMasks[1] != m_mwGlyphOpenMask[1];
+    if (changed || (pageHasGlyphs && masksChanged))
+    {
+        std::string text;
+        for (uint8 slot = 0; slot < 2; ++slot)
+        {
+            if (!HasGlyphPage(slot))
+                continue;
+            text += Acore::StringFormat("; {} page level {} open 0x{:02X} (was 0x{:02X}):", slot == MW_CLASS_SLOT_PRIMARY ? "Primary" : "Secondary", uint32(GetGlyphPageLevel(slot)),
+                uint32(m_mwGlyphOpenMask[slot]), uint32(oldMasks[slot]));
+            for (uint8 socket = 0; socket < MW_GLYPH_PAGE_SOCKETS; ++socket)
+                if (uint32 glyphId = GetPageGlyph(slot, socket))
+                    text += Acore::StringFormat(" socket {} glyph {} {}{}", uint32(socket), glyphId, m_mwGlyphsInEffect[slot][socket] ? "in effect" : "NOT in effect",
+                        before[slot][socket] != m_mwGlyphsInEffect[slot][socket] ? " (changed)" : "");
+        }
+        LOG_INFO("server.mwclass", "Player::UpdateGlyphSockets: player {} ({}) spec {}{}", GetName(), GetGUID().GetCounter(), uint32(GetActiveSpec()), text);
+    }
+    if (changed || masksChanged)
+        SendClassBuilds();
+    return changed;
+}
+
+SpellCastResult Player::CheckGlyphSocket(uint32 socketIndex, uint32 glyphId, Item const* castItem, std::string* reason) const
+{
+    auto refuse = [reason](SpellCastResult result, std::string const& text)
+    {
+        if (reason)
+            *reason = text;
+        return result;
+    };
+    if (socketIndex >= MW_GLYPH_SOCKET_INDEX_COUNT)
+        return refuse(SPELL_FAILED_INVALID_GLYPH, Acore::StringFormat("There is no glyph socket {}.", socketIndex));
+    uint8 const slot = socketIndex < MW_GLYPH_PAGE_SOCKETS ? uint8(MW_CLASS_SLOT_PRIMARY) : uint8(MW_CLASS_SLOT_SECONDARY);
+    uint8 const socket = uint8(socketIndex % MW_GLYPH_PAGE_SOCKETS);
+
+    // The page: it exists, and it can be changed (the Secondary's own page cannot, applying or removing: D123, research 11a 6.3)
+    std::string why;
+    if (!CanChangeGlyphsOfSlot(slot, &why))
+        return refuse(SPELL_FAILED_INVALID_GLYPH, why);
+    // Removing is allowed on a page that can be changed, even from a socket its level does not open
+    if (glyphId == 0)
+        return SPELL_CAST_OK;
+
+    GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyphId);
+    if (!glyphEntry)
+        return refuse(SPELL_FAILED_INVALID_GLYPH, Acore::StringFormat("{} is not a glyph.", glyphId));
+    MWActiveClass const& active = slot == MW_CLASS_SLOT_PRIMARY ? GetPrimaryClass() : GetSecondaryClass();
+    std::string const className = m_mwClassSet.loaded ? sMWClassMgr->GetClassName(active.cls) : std::string("class");
+
+    // The glyph's class is the page's (its item's AllowableClass).  With one WoW class the stock rules alone, as before (an item of another class
+    // cannot be used; a GM's .cast of another class's glyph spell still goes on the Primary's page).  A glyph no item names, or one for every
+    // class, goes on any page
+    if (HasWowSecondaryForTalents())
+    {
+        uint32 const classMask = GetGlyphClassMask(glyphId, castItem) & CLASSMASK_ALL_PLAYABLE;
+        uint32 const pageClass = slot == MW_CLASS_SLOT_PRIMARY ? uint32(getClass()) : uint32(active.cls.id);
+        if (classMask != 0 && classMask != CLASSMASK_ALL_PLAYABLE && (pageClass == 0 || pageClass > 32 || (classMask & (1u << (pageClass - 1))) == 0))
+            return refuse(SPELL_FAILED_INVALID_GLYPH, Acore::StringFormat("That glyph is not for your {}.", className));
+    }
+
+    // The socket is open for the page (research 11a 6.2: the page's level, as the last socket pass worked it out; stock: the character's level)
+    if ((m_mwGlyphOpenMask[slot] & (1u << socket)) == 0)
+        return refuse(SPELL_FAILED_GLYPH_SOCKET_LOCKED, Acore::StringFormat("Glyph socket {} of your {} opens at level {} (the level that counts for it is {}).", uint32(socket),
+            className, uint32(GetGlyphSocketLevel(socket)), uint32(GetGlyphPageLevel(slot))));
+
+    // The socket's type (the same for every page)
+    if (GlyphSlotEntry const* glyphSlotEntry = sGlyphSlotStore.LookupEntry(GetGlyphSlot(socket)))
+        if (glyphEntry->TypeFlags != glyphSlotEntry->TypeFlags)
+            return refuse(SPELL_FAILED_INVALID_GLYPH, Acore::StringFormat("Glyph socket {} takes a {} glyph and that one is {}.", uint32(socket),
+                glyphSlotEntry->TypeFlags ? "minor" : "major", glyphEntry->TypeFlags ? "minor" : "major"));
+
+    // One of each glyph on a page: its sockets, so a glyph in a socket its level does not open counts (research 11a 6.3); and the stock test of its
+    // aura on the character (a glyph aura some custom glyph items of several classes share)
+    for (uint8 other = 0; other < MW_GLYPH_PAGE_SOCKETS; ++other)
+        if (GetPageGlyph(slot, other) == glyphId)
+            return refuse(SPELL_FAILED_UNIQUE_GLYPH, Acore::StringFormat("That glyph is already in socket {} of your {}'s page.", uint32(other), className));
+    if (HasAura(glyphEntry->SpellId))
+        return refuse(SPELL_FAILED_UNIQUE_GLYPH, "That glyph's effect is already on you.");
+    return SPELL_CAST_OK;
+}
+
+SpellCastResult Player::SetGlyphInSocket(uint32 socketIndex, uint32 glyphId, Item const* castItem, std::string* reason)
+{
+    SpellCastResult const result = CheckGlyphSocket(socketIndex, glyphId, castItem, reason);
+    if (result != SPELL_CAST_OK)
+    {
+        // A refusal is the player's (a click on a closed socket, the wrong glyph): the caller tells him; not a server problem, so not at INFO
+        LOG_DEBUG("server.mwclass", "Player::SetGlyphInSocket: player {} ({}) socket {} glyph {} not placed (cast result {}): {}", GetName(), GetGUID().GetCounter(), socketIndex, glyphId,
+            uint32(result), reason ? *reason : std::string());
+        return result;
+    }
+    uint8 const slot = socketIndex < MW_GLYPH_PAGE_SOCKETS ? uint8(MW_CLASS_SLOT_PRIMARY) : uint8(MW_CLASS_SLOT_SECONDARY);
+    uint8 const socket = uint8(socketIndex % MW_GLYPH_PAGE_SOCKETS);
+    uint32 const oldGlyph = GetPageGlyph(slot, socket);
+    if (glyphId == 0 && oldGlyph == 0)
+    {
+        // Stock: removing from an empty socket does nothing
+        if (reason)
+            *reason = Acore::StringFormat("Glyph socket {} is empty.", uint32(socket));
+        return SPELL_CAST_OK;
+    }
+
+    // The old glyph out of effect (stock: its aura, the auras it triggered, the client's spell tooltip); one in a closed socket had none
+    if (oldGlyph && m_mwGlyphsInEffect[slot][socket] == oldGlyph)
+    {
+        m_mwGlyphsInEffect[slot][socket] = 0;
+        _RemoveGlyphEffect(oldGlyph, true);
+    }
+    // The new one in (the socket is open: checked), as stock EffectApplyGlyph puts it in
+    if (glyphId)
+    {
+        GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyphId);
+        SendLearnPacket(glyphEntry->SpellId, true); // Send packet to properly handle client-side spell tooltips
+        CastSpell(this, glyphEntry->SpellId, TriggerCastFlags(TRIGGERED_FULL_MASK & ~(TRIGGERED_IGNORE_SHAPESHIFT | TRIGGERED_IGNORE_CASTER_AURASTATE)));
+        m_mwGlyphsInEffect[slot][socket] = glyphId;
+    }
+
+    if (slot == MW_CLASS_SLOT_PRIMARY)
+    {
+        // The stock page and fields (a glyph applied while loading is not marked for a save, as stock)
+        SetGlyph(socket, glyphId, glyphId == 0 || !GetSession()->PlayerLoading());
+        SendTalentsInfoData(false);
+    }
+    else
+    {
+        // Only the Secondary page under the Primary can be changed (CanChangeGlyphsOfSlot); written to its key at the next save
+        m_mwSecondaryGlyphPages[1].glyphs[GetActiveSpec()][socket] = glyphId;
+        m_mwSecondaryGlyphPageDirty = true;
+    }
+    LOG_INFO("server.mwclass", "Player::SetGlyphInSocket: player {} ({}) {} page{} spec {} socket {}: glyph {} -> {}{}", GetName(), GetGUID().GetCounter(),
+        slot == MW_CLASS_SLOT_PRIMARY ? "Primary" : "Secondary", slot == MW_CLASS_SLOT_SECONDARY ? " " + m_mwSecondaryGlyphPages[1].key.ToString() : std::string(),
+        uint32(GetActiveSpec()), uint32(socket), oldGlyph, glyphId, glyphId ? " (in effect)" : "");
+    SendClassBuilds();
+    return SPELL_CAST_OK;
+}
+
+// Research 11a 6.1: a glyph flip moves no row.  The limits of a talent flip (1.5 step 1) with its own 2 seconds (a talent flip does not count, and
+// does not wait for this one); everything queued for the character written first (the row lock, waited for), then ONE transaction: the Secondary
+// page if it changed, and glyph_version (an upsert: a pair from before 6.4a gets its row), waited for; if it does not commit nothing in memory has
+// changed.  Then the toggle in memory and the difference put in effect: the old page's glyphs out, the other page's in (the same level counts for
+// both pages).  The talent toggle, the talents, the pet, the totems and the power are left alone
+bool Player::_SetGlyphVersion(uint8 version, std::string& reason)
+{
+    uint32 const startMS = getMSTime();
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    if (!m_mwClassSet.loaded)
+    {
+        reason = "Your glyphs cannot be changed right now.";
+        return false;
+    }
+    if (version > MW_BUILD_VERSION_SECONDARY)
+    {
+        reason = "That is not a glyph version.";
+        return false;
+    }
+    if (!HasWowSecondaryForTalents())
+    {
+        reason = "Only a World of Warcraft class in your Secondary slot has two glyph pages.";
+        return false;
+    }
+    std::string const className = sMWClassMgr->GetClassName(GetSecondaryClass().cls);
+    char const* versionName = version == MW_BUILD_VERSION_PRIMARY ? "Primary" : "Secondary";
+    if (GetSecondaryGlyphVersion() == version)
+    {
+        reason = Acore::StringFormat("Your {} is already on its {} glyph page.", className, versionName);
+        return false;
+    }
+    if (!IsInWorld() || IsBeingTeleported() || !GetSession() || GetSession()->PlayerLogout() || IsProfileSwapReloading() || _profileSwapSaveBlocked)
+        reason = "Your glyphs cannot be changed right now.";
+    else if (!IsAlive())
+        reason = "You cannot change your glyph page while dead.";
+    else if (IsInCombat())
+        reason = "You cannot change your glyph page in combat.";
+    else if (IsNonMeleeSpellCast(false))
+        reason = "You cannot change your glyph page while casting.";
+    else if (Battleground const* bg = GetBattleground(); bg && bg->GetStatus() == STATUS_IN_PROGRESS)
+        reason = "You cannot change your glyph page in a battleground or arena that has started.";
+    else if (m_mwClassSwitch.pending)
+        reason = "You cannot change your glyph page while your class is being changed.";
+    // D164's rule for the glyph toggle, with its own stamp (the owner's separate toggles): kept in memory only, a relog clears it
+    else if (m_mwGlyphFlipped && getMSTimeDiff(m_mwLastGlyphFlipMS, getMSTime()) < MW_CLASS_BUILD_FLIP_MIN_MS)
+        reason = "You cannot change your glyph page again so soon.";
+    if (!reason.empty())
+        return false;
+
+    MWActiveClass const& primary = GetPrimaryClass();
+    MWActiveClass const& secondary = GetSecondaryClass();
+    auto appendRowLock = [lowGuid](CharacterDatabaseTransaction trans)
+    {
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK);
+        stmt->SetData(0, lowGuid);
+        trans->Append(stmt);
+    };
+
+    m_mwLastGlyphFlipMS = getMSTime();
+    m_mwGlyphFlipped = true;
+    {
+        CharacterDatabaseTransaction flushTrans = CharacterDatabase.BeginTransaction();
+        appendRowLock(flushTrans);
+        CharacterDatabase.AsyncCommitTransaction(flushTrans).m_future.wait();
+    }
+    bool const pageWritten = m_mwSecondaryGlyphPageDirty;
+    {
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        appendRowLock(trans);
+        _SaveSecondaryGlyphPage(trans);     // Only when it changed; it clears the mark, which is set again below if this does not commit
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPS_MW_CLASS_BUILD_GLYPH_VERSION);
+        stmt->SetData(0, lowGuid);
+        stmt->SetData(1, secondary.cls.world);
+        stmt->SetData(2, secondary.key);
+        stmt->SetData(3, primary.cls.world);
+        stmt->SetData(4, primary.key);
+        stmt->SetData(5, version);
+        trans->Append(stmt);
+        if (!CharacterDatabase.AsyncCommitTransaction(trans).m_future.get())
+        {
+            m_mwSecondaryGlyphPageDirty = pageWritten;
+            LOG_ERROR("entities.player", "Player::_SetGlyphVersion: player {} ({}): the glyph flip of {} to its {} page did not commit; nothing changed", GetName(), lowGuid, className,
+                versionName);
+            reason = "Your glyphs could not be changed right now.";
+            return false;
+        }
+    }
+    uint32 const committedMS = getMSTime();
+
+    bool toggleKnown = false;
+    for (MWClassBuildRow& row : m_mwClassBuilds)
+    {
+        if (row.world == secondary.cls.world && row.key == secondary.key && row.underWorld == primary.cls.world && row.underKey == primary.key)
+        {
+            row.glyphVersion = version;
+            toggleKnown = true;
+        }
+    }
+    if (!toggleKnown)
+    {
+        MWClassBuildRow row;
+        row.world = secondary.cls.world;
+        row.key = secondary.key;
+        row.underWorld = primary.cls.world;
+        row.underKey = primary.key;
+        row.talentVersion = MW_BUILD_VERSION_PRIMARY;   // What no row meant, and what the upsert wrote
+        row.glyphVersion = version;
+        m_mwClassBuilds.push_back(row);
+    }
+
+    uint32 wanted[2][MW_GLYPH_PAGE_SOCKETS];
+    _GetWantedGlyphs(wanted);
+    bool const sendPackets = IsInWorld() && GetSession() && !GetSession()->PlayerLoading();
+    _ApplyGlyphsInEffect(wanted, sendPackets);
+
+    std::string pageText;
+    for (uint8 socket = 0; socket < MW_GLYPH_PAGE_SOCKETS; ++socket)
+        pageText += Acore::StringFormat(" {}{}", GetPageGlyph(MW_CLASS_SLOT_SECONDARY, socket), m_mwGlyphsInEffect[MW_CLASS_SLOT_SECONDARY][socket] ? "*" : "");
+    LOG_INFO("server.mwclass", "Player::_SetGlyphVersion: player {} ({}) flipped {} to its {} glyph page {} (spec {}:{}; * in effect){}, in {} ms ({} ms of it in the database)", GetName(),
+        lowGuid, className, versionName, m_mwSecondaryGlyphPages[version == MW_BUILD_VERSION_SECONDARY ? 1 : 0].key.ToString(), uint32(GetActiveSpec()), pageText,
+        pageWritten ? ", its Secondary page written" : "", getMSTimeDiff(startMS, getMSTime()), getMSTimeDiff(startMS, committedMS));
+    SendClassBuilds();
+    ChatHandler(GetSession()).SendSysMessage(Acore::StringFormat("Your {} now uses its {} glyph page.", className, versionName));
+    return true;
 }

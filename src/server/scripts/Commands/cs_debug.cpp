@@ -169,7 +169,8 @@ public:
             { "primary",        HandleMWClassPrimaryCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "secondary",      HandleMWClassSecondaryCommand,         rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "talent",         HandleMWClassTalentCommand,            rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
-            { "build",          HandleMWClassBuildCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
+            { "build",          HandleMWClassBuildCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "glyph",          HandleMWClassGlyphCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
         // MergedWorlds power extension (MWDevNotes research 08): a character's power indexes 0..31 and its displayed power, for testing
         static ChatCommandTable mwPowerCommandTable =
@@ -3116,6 +3117,92 @@ public:
         return true;
     }
 
+    // MergedWorlds class system, stage 6 chunk 6.4c: a glyph page's sockets of the active spec, as .mwclass build and .mwclass glyph print them
+    static std::string GetMWClassGlyphPageText(Player* player, uint8 slot, uint32 const (&glyphs)[MW_GLYPH_PAGE_SOCKETS], bool selected)
+    {
+        std::string text;
+        uint8 const openMask = player->GetGlyphPageOpenMask(slot);
+        for (uint8 socket = 0; socket < MW_GLYPH_PAGE_SOCKETS; ++socket)
+        {
+            GlyphSlotEntry const* glyphSlotEntry = sGlyphSlotStore.LookupEntry(player->GetGlyphSlot(socket));
+            text += Acore::StringFormat(" [{} {} {}:", uint32(socket), glyphSlotEntry && glyphSlotEntry->TypeFlags ? "minor" : "major", (openMask & (1u << socket)) ? "open" : "closed");
+            if (!glyphs[socket])
+            {
+                text += " empty]";
+                continue;
+            }
+            GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyphs[socket]);
+            uint32 const spellId = glyphEntry ? glyphEntry->SpellId : 0;
+            text += Acore::StringFormat(" glyph {} spell {}, {}, aura {}]", glyphs[socket], spellId,
+                selected ? (player->GetGlyphInEffect(slot, socket) == glyphs[socket] ? "in effect" : "NOT in effect") : "not selected",
+                spellId && player->HasAura(spellId) ? "on" : "off");
+        }
+        return text;
+    }
+
+    static void PrintMWClassGlyphPages(ChatHandler* handler, Player* player)
+    {
+        uint8 const spec = player->GetActiveSpec();
+        if (player->HasGlyphPage(MW_CLASS_SLOT_PRIMARY))
+        {
+            uint32 glyphs[MW_GLYPH_PAGE_SOCKETS];
+            for (uint8 socket = 0; socket < MW_GLYPH_PAGE_SOCKETS; ++socket)
+                glyphs[socket] = player->GetPageGlyph(MW_CLASS_SLOT_PRIMARY, socket, int8(spec));
+            handler->PSendSysMessage("  glyphs, Primary {}: the stock page (character_glyphs), changeable, level {}, open 0x{:02X} (PLAYER_GLYPHS_ENABLED 0x{:02X}), spec {}:{}",
+                sMWClassMgr->GetClassName(player->GetPrimaryClass().cls), uint32(player->GetGlyphPageLevel(MW_CLASS_SLOT_PRIMARY)), uint32(player->GetGlyphPageOpenMask(MW_CLASS_SLOT_PRIMARY)),
+                player->GetUInt32Value(PLAYER_GLYPHS_ENABLED), uint32(spec), GetMWClassGlyphPageText(player, MW_CLASS_SLOT_PRIMARY, glyphs, true));
+        }
+        else
+            handler->PSendSysMessage("  glyphs, Primary: no page (not a World of Warcraft class)");
+        if (!player->HasGlyphPage(MW_CLASS_SLOT_SECONDARY))
+            return;
+        uint8 const selectedVersion = player->GetSecondaryGlyphVersion();
+        std::string refusal;
+        bool const changeable = player->CanChangeGlyphsOfSlot(MW_CLASS_SLOT_SECONDARY, &refusal);
+        for (uint8 version : { uint8(MW_BUILD_VERSION_PRIMARY), uint8(MW_BUILD_VERSION_SECONDARY) })
+        {
+            MWGlyphPage const& page = player->GetSecondaryGlyphPage(version);
+            bool const selected = version == selectedVersion;
+            handler->PSendSysMessage("  glyphs, Secondary {}: {} page {} ({}{}), level {}, open 0x{:02X}, spec {}:{}", sMWClassMgr->GetClassName(player->GetSecondaryClass().cls),
+                version == MW_BUILD_VERSION_PRIMARY ? "Primary (own)" : "Secondary", page.key.ToString(), selected ? "SELECTED, " : "not selected",
+                selected ? (changeable ? std::string("changeable") : "NOT changeable: " + refusal) : std::string(), uint32(player->GetGlyphPageLevel(MW_CLASS_SLOT_SECONDARY)),
+                uint32(player->GetGlyphPageOpenMask(MW_CLASS_SLOT_SECONDARY)), uint32(spec), GetMWClassGlyphPageText(player, MW_CLASS_SLOT_SECONDARY, page.glyphs[spec < MW_GLYPH_PAGE_SPECS ? spec : 0], selected));
+        }
+    }
+
+    // MergedWorlds class system, stage 6 chunk 6.4c (MWDevNotes research 11a 9.2): .mwclass glyph <primary|secondary> <socket 0 to 5> <glyph id | 0>
+    // [player] applies (or with 0 removes) a glyph on that slot's selected page through Player::SetGlyphInSocket, the function the glyph cast and
+    // CMSG_REMOVE_GLYPH use (the same checks and refusals; the Secondary's page is socket number 6 to 11 there).  Prints the refusal text, then the
+    // pages.  Online only; the world thread while no map updates (a command)
+    static bool HandleMWClassGlyphCommand(ChatHandler* handler, std::string slotName, uint32 socket, uint32 glyphId, Optional<PlayerIdentifier> playerTarget)
+    {
+        if ((slotName != "primary" && slotName != "secondary") || socket >= MW_GLYPH_PAGE_SOCKETS)
+        {
+            handler->SendErrorMessage("mwclass glyph <primary|secondary> <socket 0 to 5> <glyph id (GlyphProperties.dbc) | 0 to remove> [player]");
+            return false;
+        }
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        uint32 const socketIndex = socket + (slotName == "secondary" ? MW_GLYPH_PAGE_SOCKETS : 0);
+        std::string reason;
+        SpellCastResult const result = player->SetGlyphInSocket(socketIndex, glyphId, nullptr, &reason);
+        if (result != SPELL_CAST_OK)
+        {
+            // The player hears it as a refused cast or removal would make him hear it
+            if (player->GetSession())
+                ChatHandler(player->GetSession()).SendSysMessage(reason);
+            handler->SendErrorMessage("mwclass glyph: {} ({}): {} socket {} (socket number {}) glyph {} refused (cast result {}): {}", player->GetName(), player->GetGUID().GetCounter(),
+                slotName, socket, socketIndex, glyphId, uint32(result), reason);
+            PrintMWClassGlyphPages(handler, player);
+            return false;
+        }
+        handler->PSendSysMessage("mwclass glyph: {} ({}): {} socket {} (socket number {}) glyph {}: done{}", player->GetName(), player->GetGUID().GetCounter(), slotName, socket, socketIndex,
+            glyphId, reason.empty() ? std::string() : " (" + reason + ")");
+        PrintMWClassGlyphPages(handler, player);
+        return true;
+    }
+
     // MergedWorlds class system, stage 6 chunk 6.4a (MWDevNotes research 11a section 9.2): .mwclass build [talents|glyphs primary|secondary] [player].
     // With no argument it prints, for each active WoW class, the slot, both versions' keys, which is selected for talents and for glyphs, whether
     // its talents can be changed, the level that counts, allowance, spent, free, the other version's spent and free, the live talents with their
@@ -3206,8 +3293,8 @@ public:
                 MWClassBuildRow const* row = player->GetClassBuildRow(active.cls.world, active.key, primary.cls.world, primary.key);
                 uint32 const otherSpent = player->GetParkedBuildPoints(other, specMask);
                 uint32 const otherFree = (other == under && allowance > otherSpent) ? allowance - otherSpent : 0;
-                handler->PSendSysMessage("  {} {}: two versions: Primary version {}, Secondary version {}; toggle row {}: talents on the {} version ({}), glyphs on the {} version "
-                    "(glyph pages: chunk 6.4c)", slotNames[slot], sMWClassMgr->GetClassName(active.cls), own.ToString(), under.ToString(),
+                handler->PSendSysMessage("  {} {}: two versions: Primary version {}, Secondary version {}; toggle row {}: talents on the {} version ({}), glyphs on the {} version",
+                    slotNames[slot], sMWClassMgr->GetClassName(active.cls), own.ToString(), under.ToString(),
                     row ? Acore::StringFormat("({}, {}; {}, {}) talent_version {} glyph_version {}", uint32(row->world), row->key, uint32(row->underWorld), row->underKey,
                         uint32(row->talentVersion), uint32(row->glyphVersion)) : std::string("none (its own build is live)"),
                     player->GetSecondaryTalentVersion() == MW_BUILD_VERSION_SECONDARY ? "Secondary" : "Primary", changeable ? "changeable" : "NOT changeable: " + refusal,
@@ -3256,6 +3343,11 @@ public:
         }
         if (!anyClass)
             handler->PSendSysMessage("  no active World of Warcraft class: no talent builds");
+
+        // Stage 6 chunk 6.4c: the glyph pages.  The Primary slot's page, and both pages of a WoW Secondary (its own and its Secondary page under the
+        // Primary), each with its key, whether it is the selected one and can be changed, its level and open sockets, and per socket of the active
+        // spec the glyph, its type, open or closed, in effect or not and its aura on or off
+        PrintMWClassGlyphPages(handler, player);
 
         std::string parkedText;
         for (MWParkedTalentRow const& row : player->GetParkedTalentRows())

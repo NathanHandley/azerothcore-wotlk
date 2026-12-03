@@ -4551,83 +4551,21 @@ void Spell::EffectApplyGlyph(SpellEffIndex effIndex)
     if (effectHandleMode != SPELL_EFFECT_HANDLE_HIT)
         return;
 
-    if (!unitCaster->IsPlayer() || m_glyphIndex >= MAX_GLYPH_SLOT_INDEX)
+    // MergedWorlds stage 6 chunk 6.4c (MWDevNotes research 11a 6.3, D128): socket 0 to 5 the Primary slot's page, 6 to 11 the WoW Secondary's
+    // selected page.  Every check (the page's class, the Secondary's own page, the socket open for the page by its level, the socket type, one of each
+    // glyph on a page) and the stock apply (the old glyph's aura and the auras it triggered off, the spell tooltips, the new aura, the page, the
+    // fields and SMSG_TALENTS_INFO for the Primary's page) are Player::SetGlyphInSocket's, the one function GM .mwclass glyph and CMSG_REMOVE_GLYPH
+    // use too.  Spell::CheckCast asked the same checks before the glyph item was used up
+    if (!unitCaster->IsPlayer() || m_glyphIndex >= MW_GLYPH_SOCKET_INDEX_COUNT)
         return;
 
     Player* player = unitCaster->ToPlayer();
-
-    // glyph sockets level requirement
-    uint8 minLevel = 0;
-    switch (m_glyphIndex)
-    {
-        case 0:
-        case 1:
-            minLevel = 15;
-            break;
-        case 2:
-            minLevel = 50;
-            break;
-        case 3:
-            minLevel = 30;
-            break;
-        case 4:
-            minLevel = 70;
-            break;
-        case 5:
-            minLevel = 80;
-            break;
-    }
-    if (minLevel && unitCaster->GetLevel() < minLevel)
-    {
-        SendCastResult(SPELL_FAILED_GLYPH_SOCKET_LOCKED);
+    uint32 const glyph = m_spellInfo->Effects[effIndex].MiscValue;
+    if (!glyph || !sGlyphPropertiesStore.LookupEntry(glyph))
         return;
-    }
-
-    // apply new one
-    if (uint32 glyph = m_spellInfo->Effects[effIndex].MiscValue)
-    {
-        if (GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyph))
-        {
-            if (GlyphSlotEntry const* glyphSlotEntry = sGlyphSlotStore.LookupEntry(player->GetGlyphSlot(m_glyphIndex)))
-            {
-                if (glyphEntry->TypeFlags != glyphSlotEntry->TypeFlags)
-                {
-                    SendCastResult(SPELL_FAILED_INVALID_GLYPH);
-                    return;                                 // glyph slot mismatch
-                }
-            }
-
-            // remove old glyph aura
-            if (uint32 oldGlyph = player->GetGlyph(m_glyphIndex))
-                if (GlyphPropertiesEntry const* oldGlyphEntry = sGlyphPropertiesStore.LookupEntry(oldGlyph))
-                {
-                    player->RemoveAurasDueToSpell(oldGlyphEntry->SpellId);
-
-                    // Removed any triggered auras
-                    Unit::AuraMap& ownedAuras = player->GetOwnedAuras();
-                    for (Unit::AuraMap::iterator iter = ownedAuras.begin(); iter != ownedAuras.end();)
-                    {
-                        Aura* aura = iter->second;
-                        if (SpellInfo const* triggeredByAuraSpellInfo = aura->GetTriggeredByAuraSpellInfo())
-                        {
-                            if (triggeredByAuraSpellInfo->Id == oldGlyphEntry->SpellId)
-                            {
-                                player->RemoveOwnedAura(iter);
-                                continue;
-                            }
-                        }
-                        ++iter;
-                    }
-
-                    player->SendLearnPacket(oldGlyphEntry->SpellId, false); // Send packet to properly handle client-side spell tooltips
-                }
-
-            player->SendLearnPacket(glyphEntry->SpellId, true); // Send packet to properly handle client-side spell tooltips
-            player->CastSpell(unitCaster, glyphEntry->SpellId, TriggerCastFlags(TRIGGERED_FULL_MASK & ~(TRIGGERED_IGNORE_SHAPESHIFT | TRIGGERED_IGNORE_CASTER_AURASTATE)));
-            player->SetGlyph(m_glyphIndex, glyph, !player->GetSession()->PlayerLoading());
-            player->SendTalentsInfoData(false);
-        }
-    }
+    SpellCastResult const glyphResult = player->SetGlyphInSocket(m_glyphIndex, glyph, m_CastItem);
+    if (glyphResult != SPELL_CAST_OK)
+        SendCastResult(glyphResult);
 }
 
 void Spell::EffectEnchantHeldItem(SpellEffIndex effIndex)

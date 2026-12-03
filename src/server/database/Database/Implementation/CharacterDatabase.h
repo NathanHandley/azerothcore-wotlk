@@ -663,6 +663,12 @@ enum CharacterDatabaseStatements : uint32
     CHAR_UPD_MW_CLASS_TALENTS_OF_BUILD_SPEC,
     CHAR_DEL_MW_CHARACTER_CLASS_BUILDS,
     CHAR_DEL_MW_CHARACTER_CLASS_PICKS,
+    // Stage 6 chunk 6.4c (research 11a section 6): glyph pages.  Every page at rest of a character (login and the class switch's reload); the WoW
+    // Secondary's Secondary page written to its key (the character's save, the glyph flip); a glyph toggle flip
+    CHAR_SEL_MW_CLASS_GLYPH_PAGES,
+    CHAR_DEL_MW_CLASS_GLYPHS_OF_BUILD,
+    CHAR_INS_MW_CLASS_GLYPHS_OF_BUILD,
+    CHAR_UPS_MW_CLASS_BUILD_GLYPH_VERSION,
 
     MAX_CHARACTERDATABASE_STATEMENTS
 };

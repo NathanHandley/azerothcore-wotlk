@@ -456,6 +456,24 @@ struct MWHeldTalent
     uint8 levelOfNextRank = 0;
 };
 
+// Stage 6 chunk 6.4c (MWDevNotes research 11a section 6, D126 to D128): glyph pages.  A page is six sockets per spec.  The Primary slot's page is the
+// stock one (character_glyphs, Player::m_Glyphs, the six glyph update fields and PLAYER_GLYPHS_ENABLED).  A WoW class in the Secondary slot has two
+// pages beside the Primary P, each at rest in mw_character_class_glyphs under its build key and used there in place: its OWN page (255, 0: the one it
+// has as a Primary, which cannot be changed in the Secondary slot) and its Secondary page under P; mw_character_class_build.glyph_version says which
+// one is selected.  Socket numbers 0 to 5 name the Primary slot's page, 6 to 11 the Secondary slot's selected page (the glyph cast, CMSG_REMOVE_GLYPH,
+// .mwclass glyph).  A glyph is in effect when its page is the Primary slot's or the Secondary slot's selected one, in the active spec, in a socket
+// its page's level opens (research 11a 6.2)
+#define MW_GLYPH_PAGE_SOCKETS           6       // Sockets of a page (MAX_GLYPH_SLOT_INDEX)
+#define MW_GLYPH_SOCKET_INDEX_COUNT     12      // Socket numbers a client or a command may name: 0 to 5 the Primary slot's page, 6 to 11 the Secondary's
+#define MW_GLYPH_PAGE_SPECS             2       // Specs of a page (MAX_TALENT_SPECS)
+
+// One glyph page of the WoW class in the Secondary slot, as mw_character_class_glyphs holds it (the key it is read from and written to)
+struct MWGlyphPage
+{
+    MWBuildKey key;
+    uint32 glyphs[MW_GLYPH_PAGE_SPECS][MW_GLYPH_PAGE_SOCKETS] = { };
+};
+
 // MergedWorlds: what a world handler adds to GM .mwclass coverage (an offline analysis of the characters database, run on the world thread):
 // the classes characters hold that the core's tables do not show yet, and the rows a world's pre-rewrite tables park outside the live ones
 struct MWClassCoverageRow

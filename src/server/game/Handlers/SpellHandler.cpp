@@ -91,7 +91,8 @@ void WorldSession::HandleUseItemOpcode(WorldPacket& recvPacket)
 
     recvPacket >> bagIndex >> slot >> castCount >> spellId >> itemGUID >> glyphIndex >> castFlags;
 
-    if (glyphIndex >= MAX_GLYPH_SLOT_INDEX)
+    // MergedWorlds stage 6 chunk 6.4c (research 11a 6.3, section 12 item 12): 6 to 11 name the WoW Secondary's selected glyph page
+    if (glyphIndex >= MW_GLYPH_SOCKET_INDEX_COUNT)
     {
         pUser->SendEquipError(EQUIP_ERR_ITEM_NOT_FOUND, nullptr, nullptr);
         return;

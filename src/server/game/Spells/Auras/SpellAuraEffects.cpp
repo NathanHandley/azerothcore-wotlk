@@ -1442,21 +1442,19 @@ void AuraEffect::HandleShapeshiftBoosts(Unit* target, bool apply) const
                     target->CastSpell(target, talentEffectSpell, true, nullptr, this, target->GetGUID());
             }
 
-            // Also do it for Glyphs
-            for (uint32 i = 0; i < MAX_GLYPH_SLOT_INDEX; ++i)
+            // Also do it for Glyphs.  MergedWorlds stage 6 chunk 6.4c (MWDevNotes research 11a 6.3): the glyphs in effect, both active WoW classes'
+            // selected pages, active spec, open sockets only (with one WoW class whose level opens the sockets it uses: the stock six)
+            player->ForEachGlyphInEffect([&](uint8 /*pageSlot*/, uint8 /*socket*/, uint32 glyphId)
             {
-                if (uint32 glyphId = player->GetGlyph(i))
+                if (GlyphPropertiesEntry const* glyph = sGlyphPropertiesStore.LookupEntry(glyphId))
                 {
-                    if (GlyphPropertiesEntry const* glyph = sGlyphPropertiesStore.LookupEntry(glyphId))
-                    {
-                        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(glyph->SpellId);
-                        if (!spellInfo || !spellInfo->HasAttribute(SpellAttr0(SPELL_ATTR0_PASSIVE | SPELL_ATTR0_DO_NOT_DISPLAY)))
-                            continue;
-                        if (spellInfo->Stances & (1 << (GetMiscValue() - 1)))
-                            target->CastSpell(target, glyph->SpellId, TriggerCastFlags(TRIGGERED_FULL_MASK & ~(TRIGGERED_IGNORE_SHAPESHIFT | TRIGGERED_IGNORE_CASTER_AURASTATE)), nullptr, this, target->GetGUID());
-                    }
+                    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(glyph->SpellId);
+                    if (!spellInfo || !spellInfo->HasAttribute(SpellAttr0(SPELL_ATTR0_PASSIVE | SPELL_ATTR0_DO_NOT_DISPLAY)))
+                        return;
+                    if (spellInfo->Stances & (1 << (GetMiscValue() - 1)))
+                        target->CastSpell(target, glyph->SpellId, TriggerCastFlags(TRIGGERED_FULL_MASK & ~(TRIGGERED_IGNORE_SHAPESHIFT | TRIGGERED_IGNORE_CASTER_AURASTATE)), nullptr, this, target->GetGUID());
                 }
-            }
+            });
 
             // Leader of the Pack.  Stage 6 chunk 6.4b: in effect (research 11a 3.4)
             if (player->HasTalentInEffect(17007, player->GetActiveSpec()))

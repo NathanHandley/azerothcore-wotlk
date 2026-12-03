@@ -379,8 +379,9 @@ namespace
     // Stage 4 (chunk 4.2): the tables a Primary WoW class change moves whole (spec section 3.1, D6).  Binds: delOfClass and liveFromClass
     // (guid, world, key), classFromLive (world, key, guid), deleteLive (guid).  Stage 5 (chunk 5.3, D53): character_talent is no longer one of
     // them (a WoW Secondary's talents are live beside the Primary's): talents move by build (stage 6 chunk 6.4a: ParkSwitchBuild and
-    // RestoreSwitchBuild).  Glyphs stay here, the Primary's alone (D59; chunk 6.4c gives each WoW class its glyph pages); since chunk 6.4a the
-    // three glyph statements name the class's OWN page (under 255, 0), so its Secondary pages never move with it
+    // RestoreSwitchBuild).  Glyphs stay here: the Primary slot's page is the live table, parked and restored whole under the class's OWN key (255, 0)
+    // by the three glyph statements (since chunk 6.4a), so its Secondary pages never move with it; a WoW Secondary's pages are used where they rest
+    // (stage 6 chunk 6.4c, research 11a 6.1), and a Secondary change moves no glyph row
     struct PrimaryClassTable
     {
         CharacterDatabaseStatements delOfClass;
@@ -1792,7 +1793,17 @@ void Player::_PerformClassSwitch()
                             if (parkedRow.build == own && parkedRow.specMask != 0)
                                 ownHasTalents = true;
                     }
+                    // Stage 6 chunk 6.4c (TODO T97 e): its own glyph page is live (m_Glyphs, character_glyphs) when it is the old Primary, which
+                    // transaction 1 below saves as memory holds it: read from memory, every spec; else it rests under (class; 255, 0).  The page of
+                    // the old Secondary is never live (its pages are used where they rest)
                     bool ownHasGlyphs = false;
+                    if (oldPrimary.cls == cls.cls && oldPrimary.key == cls.key)
+                    {
+                        for (uint8 spec = 0; spec < GetSpecsCount() && spec < MAX_TALENT_SPECS && !ownHasGlyphs; ++spec)
+                            for (uint8 socket = 0; socket < MAX_GLYPH_SLOT_INDEX && !ownHasGlyphs; ++socket)
+                                ownHasGlyphs = GetPageGlyph(MW_CLASS_SLOT_PRIMARY, socket, int8(spec)) != 0;
+                    }
+                    else
                     {
                         CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_OWN_GLYPHS_COUNT);
                         stmt->SetData(0, lowGuid);

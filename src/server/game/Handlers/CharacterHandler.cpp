@@ -257,6 +257,11 @@ bool LoginQueryHolder::Initialize()
     stmt->SetData(0, rawGUID);
     res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_PICKS, stmt);
 
+    // MergedWorlds class system, stage 6 chunk 6.4c: every glyph page at rest (Player::_LoadClassGlyphPages keeps the WoW Secondary's two)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_GLYPH_PAGES);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_GLYPHS, stmt);
+
     return res;
 }
 
@@ -1773,44 +1778,25 @@ void WorldSession::HandleAlterAppearance(WorldPacket& recvData)
     _player->SetStandState(0);                              // stand up
 }
 
+// MergedWorlds class system, stage 6 chunk 6.4c (MWDevNotes research 11a 6.3, D128): the socket number names the page: 0 to 5 the Primary slot's,
+// 6 to 11 the WoW Secondary's selected page.  The removal is Player::SetGlyphInSocket's (the same function as the glyph cast and GM .mwclass glyph):
+// refused on the Secondary's own page (one chat line), allowed on a page that can be changed even from a socket its level does not open; for the
+// Primary's page the stock removal (the aura and the auras it triggered, the spell tooltip, the field, SMSG_TALENTS_INFO).  A client that knows
+// nothing of a second page only ever sends 0 to 5.  The world session update (CMSG_REMOVE_GLYPH is PROCESS_THREADUNSAFE): the player's own state
 void WorldSession::HandleRemoveGlyph(WorldPacket& recvData)
 {
     uint32 slot;
     recvData >> slot;
 
-    if (slot >= MAX_GLYPH_SLOT_INDEX)
+    if (slot >= MW_GLYPH_SOCKET_INDEX_COUNT)
     {
         LOG_DEBUG("network", "Client sent wrong glyph slot number in opcode CMSG_REMOVE_GLYPH {}", slot);
         return;
     }
 
-    if (uint32 glyph = _player->GetGlyph(slot))
-    {
-        if (GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyph))
-        {
-            _player->RemoveAurasDueToSpell(glyphEntry->SpellId);
-
-            // Removed any triggered auras
-            Unit::AuraMap& ownedAuras = _player->GetOwnedAuras();
-            for (Unit::AuraMap::iterator iter = ownedAuras.begin(); iter != ownedAuras.end();)
-            {
-                Aura* aura = iter->second;
-                if (SpellInfo const* triggeredByAuraSpellInfo = aura->GetTriggeredByAuraSpellInfo())
-                {
-                    if (triggeredByAuraSpellInfo->Id == glyphEntry->SpellId)
-                    {
-                        _player->RemoveOwnedAura(iter);
-                        continue;
-                    }
-                }
-                ++iter;
-            }
-
-            _player->SendLearnPacket(glyphEntry->SpellId, false); // Send packet to properly handle client-side spell tooltips
-            _player->SetGlyph(slot, 0, true);
-            _player->SendTalentsInfoData(false);
-        }
-    }
+    std::string reason;
+    if (_player->SetGlyphInSocket(slot, 0, nullptr, &reason) != SPELL_CAST_OK && !reason.empty())
+        ChatHandler(this).SendSysMessage(reason);
 }
 
 void WorldSession::HandleCharCustomize(WorldPacket& recvData)

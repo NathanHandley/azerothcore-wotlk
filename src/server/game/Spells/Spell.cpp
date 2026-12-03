@@ -6410,14 +6410,19 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
             case SPELL_EFFECT_APPLY_GLYPH:
                 {
                     uint32 glyphId = m_spellInfo->Effects[i].MiscValue;
-                    if (GlyphPropertiesEntry const* gp = sGlyphPropertiesStore.LookupEntry(glyphId))
+                    // MergedWorlds stage 6 chunk 6.4c (MWDevNotes research 11a 6.3): a player's glyph goes through THE glyph socket check
+                    // (Player::CheckGlyphSocket: the socket number's page, its class, the Secondary's own page, the socket open for the page, the
+                    // socket type, one of each glyph on a page, the stock test of its aura), here, before a glyph item is used up; the effect
+                    // (EffectApplyGlyph) applies it through Player::SetGlyphInSocket.  Replaces chunk 5.3's interim Primary-only rule
+                    if (Player const* glyphPlayer = unitCaster ? unitCaster->ToPlayer() : nullptr)
+                    {
+                        SpellCastResult const glyphResult = glyphPlayer->CheckGlyphSocket(m_glyphIndex, glyphId, m_CastItem);
+                        if (glyphResult != SPELL_CAST_OK)
+                            return glyphResult;
+                    }
+                    else if (GlyphPropertiesEntry const* gp = sGlyphPropertiesStore.LookupEntry(glyphId))
                         if (unitCaster && unitCaster->HasAura(gp->SpellId))
                             return SPELL_FAILED_UNIQUE_GLYPH;
-                    // MergedWorlds stage 5 (chunk 5.3, D59), INTERIM until chunk 5.3b gives each WoW class its glyph page: with a WoW class beside
-                    // the Primary, only the Primary's class's glyphs go into the six sockets.  Checked here, before a glyph item is used up
-                    if (Player const* glyphPlayer = unitCaster ? unitCaster->ToPlayer() : nullptr)
-                        if (!glyphPlayer->CanApplyGlyphForClasses(glyphId, m_CastItem))
-                            return SPELL_FAILED_INVALID_GLYPH;
                     break;
                 }
             case SPELL_EFFECT_FEED_PET:
