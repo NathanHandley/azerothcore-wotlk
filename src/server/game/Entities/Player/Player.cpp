@@ -4730,6 +4730,11 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
                 stmt->SetData(0, lowGuid);
                 trans->Append(stmt);
 
+                // Stage 6 chunk 6.1: the learned record
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_LEARNED_SPELLS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASS_QUESTSTATUS);
                 stmt->SetData(0, lowGuid);
                 trans->Append(stmt);

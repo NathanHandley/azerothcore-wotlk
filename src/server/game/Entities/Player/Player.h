@@ -1022,6 +1022,7 @@ enum PlayerLoginQueryIndex
     PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_TALENTS_PARKED      = 46,      // Stage 6 chunk 6.4a: every parked talent row (the builds not in use)
     PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_PICKS               = 47,      // Stage 6 chunk 6.4a: the pick order (mw_character_class_pick)
     PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_GLYPHS              = 48,      // Stage 6 chunk 6.4c: every glyph page at rest (mw_character_class_glyphs)
+    PLAYER_LOGIN_QUERY_LOAD_MW_LEARNED_SPELLS            = 49,      // Stage 6 chunk 6.1: the learned record (mw_character_learned_spell)
     MAX_PLAYER_LOGIN_QUERY
 };
 
@@ -2001,6 +2002,28 @@ public:
     void SetClassTalentHoldLevel(uint8 level);
     // Sets MWCharacterFlags bits on mw_character (written at once in the world, at the end of the load while loading)
     void AddClassSetFlags(uint32 flags);
+    // Stage 6 chunk 6.1 (D107): a GM's setter of the Secondary's own level (.mwclass level secondary).  The record takes the level with no experience
+    // in it (as the stock .character level leaves PLAYER_XP 0), and the same seam as GiveClassXP follows (the slots' levels worked out again, a WoW
+    // Secondary's powers, held talents, glyph sockets and builds message, the class set sent, the world handler's OnClassLevelChanged).  The level
+    // must be 1 to GetClassMaxLevel; false with refusal set otherwise or with no Secondary.  Nothing is written now: the next save writes the record.
+    // The Primary's level is not set here (.mwclass level primary goes through the stock GiveLevel).  The player's map thread, or a command
+    bool SetClassRealLevel(uint8 slot, uint8 level, std::string* refusal = nullptr);
+
+    // MergedWorlds class system, stage 6 chunk 6.1 (MWDevNotes research 11 sections 3.3, 3.4 and 3.10; PlayerClassSet.cpp): spells learned once for
+    // the character.  The learned record (mw_character_learned_spell) is loaded at login, saved in the character's save and deleted with it; in
+    // chunk 6.1 nothing writes a row, so it is empty for everyone and HasLearnedClassSpell answers false.  The player's own thread
+    //
+    // Whether a gated spell is in the learned record (learned at all, whatever its state)
+    [[nodiscard]] bool HasLearnedClassSpell(uint32 spellId) const;
+    [[nodiscard]] std::unordered_map<uint32, MWLearnedClassSpell> const& GetLearnedClassSpells() const { return m_mwLearnedSpells; }
+    // The level a slot's class is judged at by the gate (research 11 section 3.10 with the owner's W1: once a spell is unlocked for a class it stays
+    // unlocked for that class, so a class never loses a spell because its OWN level went down): a class's own level for the gate is the highest of
+    // its level, its record's peak_level and its talent hold level; the Primary is judged at its own; the Secondary at the lower of its own and the
+    // Primary's gate level (a class HELD by the Primary counts by the level it plays at); the Bonus at the Primary's.  0 for an empty slot
+    [[nodiscard]] uint8 GetClassSpellGateLevel(uint8 slot) const;
+    // The state a spell has, or would have once learned, for the active classes at their gate levels (NOT_GATED for a spell that is not gated).
+    // Read only: chunk 6.1 asks it only for the GM commands
+    [[nodiscard]] MWClassSpellStateInfo GetClassSpellState(uint32 spellId) const;
 
     // MergedWorlds class switch engine (PlayerClassSwitch.cpp; DESIGN.md 5 and appendix B.3).  BeginClassSwitch checks the switch, then the
     // player casts castSpellId (0: no cast); the switch itself is carried out on the player's next update after the cast went through
@@ -3428,6 +3451,13 @@ protected:
     void _RecomputeClassSet();
     bool _RecomputeClassLevels();
     MWClassRecordRow& _GetOrAddClassRecord(MWActiveClass const& slot);
+    // Stage 6 chunk 6.1: the seam a Secondary's own level change runs (GiveClassXP and SetClassRealLevel), after the record took the new level
+    void _OnClassRealLevelChanged(uint8 slot, uint8 oldLevel);
+    // Stage 6 chunk 6.1: a class's own level for the gate (the highest of the level given, the record's peak_level and its talent hold level)
+    [[nodiscard]] uint8 _GetClassOwnLevelForSpells(MWActiveClass const& slot, uint8 level) const;
+    // Stage 6 chunk 6.1: the learned record, read at login and written in the character's save
+    void _LoadLearnedClassSpells(PreparedQueryResult result);
+    void _SaveLearnedClassSpells(CharacterDatabaseTransaction trans);
     void _OnClassSetChanged();
     uint8 _GetClassSetLevel();
     void _UpdateActivePowers();
@@ -3706,6 +3736,8 @@ protected:
     // and when the last talent version flip began its database work (getMSTime; a flip waits MW_CLASS_BUILD_FLIP_MIN_MS after it, D164; not
     // saved, a relog clears it)
     std::vector<MWHeldTalent> m_mwHeldTalents[2];
+    // Stage 6 chunk 6.1 (research 11 section 3.3; the player's own thread): the learned record by spell, with each row's save state
+    std::unordered_map<uint32, MWLearnedClassSpell> m_mwLearnedSpells;
     uint32 m_mwLastBuildFlipMS = 0;
     bool m_mwBuildFlipped = false;
     // Stage 6 chunk 6.4c (glyph pages; the player's own thread): the WoW Secondary's own page and its Secondary page under the current Primary, as

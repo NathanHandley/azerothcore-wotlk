@@ -6089,6 +6089,9 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     LearnDefaultSkills();
     LearnCustomSpells();
 
+    // MergedWorlds class system, stage 6 chunk 6.1 (research 11 section 3.3): the learned record, before the spells (chunk 6.2 works the gated spells'
+    // states out straight after _LoadSpells; in 6.1 it is only read into memory).  Character-wide: the class switch's reload keeps it as it is
+    _LoadLearnedClassSpells(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_LEARNED_SPELLS));
     _LoadSpells(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_SPELLS));
     _LoadTalents(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_TALENTS));
     // MergedWorlds class system, stage 6 chunk 6.4a: the talent build toggles, the parked rows' copy and the pick order, once the class set and the
@@ -8803,6 +8806,7 @@ void Player::SaveToDB(CharacterDatabaseTransaction trans, bool create, bool logo
     _SaveMonthlyQuestStatus(trans);
     _SaveTalents(trans);                                    // MergedWorlds stage 6 chunk 6.4a: the pick rows with them (_SaveTalentPicks)
     _SaveSpells(trans);
+    _SaveLearnedClassSpells(trans);                         // MergedWorlds stage 6 chunk 6.1: the learned record (nothing to write in 6.1)
     _SaveSpellCooldowns(trans, logout);
     _SaveActions(trans);
     _SaveAuras(trans, logout);

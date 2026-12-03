@@ -125,6 +125,7 @@ DumpTable const DumpTables[] =
     { "mw_character_power",             DTT_CHAR_TABLE   }, // MergedWorlds powers (step P7): parked stock power values
     { "mw_character_class_build",       DTT_CHAR_TABLE   }, // MergedWorlds class system (stage 6 chunk 6.4a): talent and glyph version toggles
     { "mw_character_class_pick",        DTT_CHAR_TABLE   }, // MergedWorlds class system (stage 6 chunk 6.4a): the pick order of each talent build
+    { "mw_character_learned_spell",     DTT_CHAR_TABLE   }, // MergedWorlds class system (stage 6 chunk 6.1): the gated spells learned at all
     { "mw_character_combo_inventory",   DTT_WORLD_ITEM   }, // MergedWorlds class system: parked worn items, remapped as character_world_item's; they come with item_instance (by owner)
     { "mail",                           DTT_MAIL         },
     { "mail_items",                     DTT_MAIL_ITEM    }, // must be after mail

@@ -399,3 +399,253 @@ std::vector<MWClassId> MWClassMgr::GetSkillOwnersAmong(std::vector<MWClassId> co
             owners.push_back(cls);
     return owners;
 }
+
+// =====================================================================================================================================================
+// MergedWorlds class system, stage 6 chunk 6.1 (MWDevNotes research 11 section 3.2; DESIGN.md section 9, D86 and the owner's W6): the class-spell
+// registry.  "Class C has spell S from level L", registered by the world modules from the data they already hold (mod-everquest: its class scrolls,
+// its autolearn rows, its disciplines), closed once at startup.  Azeroth registers nothing (W6: a WoW class learns its own abilities from its
+// trainers), so a spell a WoW class also owns is never gated (rule 2).  Threads: as class ownership above (startup only, then read lock free)
+// =====================================================================================================================================================
+
+namespace
+{
+    // Rules 3, 4 and 5 of research 11 section 3.2, which need the spell store, the talent store and the SkillLineAbility map (all final before
+    // BuildClassSpellLevels).  Rule 4 is read as RemoveSpell reads "teaches a skill line" (SpellMgr::GetSpellLearnSkill) and widened to the
+    // effects that teach one or set a proficiency or dual wield, so no proficiency can be gated (D87)
+    uint32 GetSpellDataGateRefusal(SpellInfo const* spellInfo)
+    {
+        uint32 refusal = 0;
+        uint32 const spellId = spellInfo->Id;
+        uint32 const firstRankSpellId = sSpellMgr->GetFirstSpellInChain(spellId);
+        if (GetTalentSpellCost(spellId) > 0 || GetTalentSpellCost(firstRankSpellId) > 0 || sSpellMgr->IsAdditionalTalentSpell(spellId) ||
+            sSpellMgr->IsAdditionalTalentSpell(firstRankSpellId))
+            refusal |= MW_CLASS_SPELL_GATE_TALENT;
+
+        bool teachesSkill = sSpellMgr->GetSpellLearnSkill(spellId) != nullptr;
+        for (uint8 effect = 0; effect < MAX_SPELL_EFFECTS && !teachesSkill; ++effect)
+        {
+            switch (spellInfo->Effects[effect].Effect)
+            {
+                case SPELL_EFFECT_SKILL:
+                case SPELL_EFFECT_SKILL_STEP:
+                case SPELL_EFFECT_PROFICIENCY:
+                case SPELL_EFFECT_DUAL_WIELD:
+                    teachesSkill = true;
+                    break;
+                default:
+                    break;
+            }
+        }
+        if (teachesSkill)
+            refusal |= MW_CLASS_SPELL_GATE_TEACHES_SKILL;
+
+        SkillLineAbilityMapBounds bounds = sSpellMgr->GetSkillLineAbilityMapBounds(spellId);
+        for (SkillLineAbilityMap::const_iterator itr = bounds.first; itr != bounds.second; ++itr)
+        {
+            if (itr->second->AcquireMethod == SKILL_LINE_ABILITY_LEARNED_ON_SKILL_VALUE || itr->second->AcquireMethod == SKILL_LINE_ABILITY_LEARNED_ON_SKILL_LEARN)
+            {
+                refusal |= MW_CLASS_SPELL_GATE_SKILL_LINE_GRANT;
+                break;
+            }
+        }
+        return refusal;
+    }
+
+    char const* const ClassSpellGateRefusalNames[MW_CLASS_SPELL_GATE_REFUSAL_COUNT] =
+    {
+        "no level row",
+        "no spell info",
+        "character-wide",
+        "an owner without a level row",
+        "a talent or taught by one",
+        "teaches a skill line or a proficiency",
+        "a skill line grants it by itself",
+        "a level row of a class that does not own it"
+    };
+
+    char const* const ClassSpellLevelFlagNames[8] = { "auto", "item", "trainer", "conditional", "discipline", "flag 0x20", "flag 0x40", "flag 0x80" };
+}
+
+std::string MWClassMgr::GetClassSpellGateRefusalText(uint32 refusal)
+{
+    if (refusal == 0)
+        return "gated";
+    std::string text;
+    for (uint32 bit = 0; bit < MW_CLASS_SPELL_GATE_REFUSAL_COUNT; ++bit)
+        if ((refusal & (1u << bit)) != 0)
+            text += (text.empty() ? "" : ", ") + std::string(ClassSpellGateRefusalNames[bit]);
+    return text;
+}
+
+std::string MWClassMgr::GetClassSpellLevelFlagsText(uint8 flags)
+{
+    std::string text;
+    for (uint32 bit = 0; bit < 8; ++bit)
+        if ((flags & (1u << bit)) != 0)
+            text += (text.empty() ? "" : ", ") + std::string(ClassSpellLevelFlagNames[bit]);
+    return text.empty() ? std::string("none") : text;
+}
+
+void MWClassMgr::RegisterClassSpellLevel(uint8 world, uint16 classId, uint32 spellId, uint8 level, uint8 flags)
+{
+    if (_classSpellLevelsBuilt)
+    {
+        ++_classSpellLevelTotals.refusedRegistrations;
+        LOG_ERROR("server.loading", "MWClassMgr: a class spell level row (world {}, class {}, spell {}, level {}) was registered after startup; ignored", uint32(world),
+            uint32(classId), spellId, uint32(level));
+        return;
+    }
+    if (spellId == 0 || classId == 0 || world == MW_CLASS_WORLD_NONE)
+    {
+        ++_classSpellLevelTotals.refusedRegistrations;
+        LOG_ERROR("server.loading", "MWClassMgr: a class spell level row with no spell, class or world (world {}, class {}, spell {}, level {}); ignored", uint32(world),
+            uint32(classId), spellId, uint32(level));
+        return;
+    }
+    // A level of 0 (mod-everquest's scrolls any class may use, RequiredLevel 0) means from the start
+    if (level == 0)
+    {
+        ++_classSpellLevelTotals.levelZeroRows;
+        level = 1;
+    }
+    ++_classSpellLevelTotals.registeredRows;
+
+    MWClassId cls(world, classId);
+    std::vector<MWClassSpellLevel>& rows = _classSpellLevels[spellId];
+    for (MWClassSpellLevel& row : rows)
+    {
+        if (row.cls == cls)
+        {
+            row.level = std::min(row.level, level);
+            row.flags |= flags;
+            return;
+        }
+    }
+    MWClassSpellLevel row;
+    row.cls = cls;
+    row.level = level;
+    row.flags = flags;
+    rows.push_back(row);
+}
+
+void MWClassMgr::BuildClassSpellLevels()
+{
+    if (_classSpellLevelsBuilt)
+        return;
+    if (!_ownershipBuilt)
+        LOG_ERROR("server.loading", "MWClassMgr: BuildClassSpellLevels ran before BuildClassOwnership: every spell's rule 1 and 2 are judged without ownership");
+    uint32 oldMSTime = getMSTime();
+
+    MWClassSpellLevelTotals& totals = _classSpellLevelTotals;
+    _classSpellGateRefusals.clear();
+    std::map<uint32, std::set<uint32>> refusedSpellsByReason;   // For the log: by reason bit
+    for (auto const& spellPair : _classSpellLevels)
+    {
+        uint32 const spellId = spellPair.first;
+        std::vector<MWClassSpellLevel> const& rows = spellPair.second;
+        ++totals.spells;
+        std::set<uint8> worlds;
+        for (MWClassSpellLevel const& row : rows)
+        {
+            ++totals.rowsByWorld[row.cls.world];
+            worlds.insert(row.cls.world);
+            for (uint32 bit = 0; bit < 8; ++bit)
+                if ((row.flags & (1u << bit)) != 0)
+                    ++totals.rowsByFlag[uint8(bit)];
+        }
+        for (uint8 world : worlds)
+            ++totals.spellsByWorld[world];
+
+        uint32 refusal = 0;
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
+        if (!spellInfo)
+            refusal |= MW_CLASS_SPELL_GATE_NO_SPELL_INFO;
+        // Rule 1: character-wide.  A character-wide spell is owned by no class, so rules 2 and the owner test say nothing more about it
+        if (IsCharacterWideSpell(spellId))
+            refusal |= MW_CLASS_SPELL_GATE_CHARACTER_WIDE;
+        else
+        {
+            // Rule 2: every class that owns it has a level row (what keeps a spell two worlds share from being taken from one of them)
+            for (MWClassId const& owner : GetSpellOwners(spellId))
+            {
+                bool hasRow = false;
+                for (MWClassSpellLevel const& row : rows)
+                    if (row.cls == owner)
+                        hasRow = true;
+                if (!hasRow)
+                    refusal |= MW_CLASS_SPELL_GATE_OWNER_WITHOUT_ROW;
+            }
+            // A row must be its class's: a module that registers a row for a class its handler does not say owns the spell made an error
+            for (MWClassSpellLevel const& row : rows)
+                if (!ClassOwnsSpell(row.cls, spellId))
+                    refusal |= MW_CLASS_SPELL_GATE_ROW_NOT_OWNED;
+        }
+        // Rules 3 to 5
+        if (spellInfo)
+            refusal |= GetSpellDataGateRefusal(spellInfo);
+
+        _classSpellGateRefusals[spellId] = refusal;
+        if (refusal == 0)
+            ++totals.gatedSpells;
+        for (uint32 bit = 0; bit < MW_CLASS_SPELL_GATE_REFUSAL_COUNT; ++bit)
+        {
+            if ((refusal & (1u << bit)) == 0)
+                continue;
+            ++totals.refusedByReason[1u << bit];
+            refusedSpellsByReason[1u << bit].insert(spellId);
+        }
+    }
+    _classSpellLevelsBuilt = true;
+
+    std::string worldText;
+    for (auto const& worldPair : totals.rowsByWorld)
+        worldText += Acore::StringFormat("{}world {} {}: {} rows, {} spells", worldText.empty() ? "" : "; ", uint32(worldPair.first), MWWorlds::GetWorldName(worldPair.first),
+            worldPair.second, totals.spellsByWorld[worldPair.first]);
+    std::string flagText;
+    for (auto const& flagPair : totals.rowsByFlag)
+        flagText += Acore::StringFormat("{}{} {}", flagText.empty() ? "" : ", ", ClassSpellLevelFlagNames[flagPair.first], flagPair.second);
+    std::string refusedText;
+    uint32 refusedSpells = totals.spells - totals.gatedSpells;
+    for (auto const& reasonPair : totals.refusedByReason)
+        refusedText += Acore::StringFormat("{}{} {}", refusedText.empty() ? "" : ", ", GetClassSpellGateRefusalText(reasonPair.first), reasonPair.second);
+    LOG_INFO("server.loading", ">> Built MergedWorlds class spell levels in {} ms: {} level rows for {} spells from {} registrations ({} at level 0, kept at 1; {} turned away after startup or with no spell, class or world); "
+        "{}; rows by flag: {}; {} gated spells; {} spells with level rows not gated ({})",
+        GetMSTimeDiffToNow(oldMSTime), [&totals]() { uint32 count = 0; for (auto const& worldPair : totals.rowsByWorld) count += worldPair.second; return count; }(),
+        totals.spells, totals.registeredRows, totals.levelZeroRows, totals.refusedRegistrations, worldText.empty() ? std::string("no world registered rows") : worldText,
+        flagText.empty() ? std::string("none") : flagText, totals.gatedSpells, refusedSpells, refusedText.empty() ? std::string("none") : refusedText);
+    // Every spell with rows that is not gated, by reason (a spell refused for two reasons is listed under both)
+    for (auto const& reasonPair : refusedSpellsByReason)
+    {
+        std::string idText;
+        for (uint32 spellId : reasonPair.second)
+            idText += Acore::StringFormat(" {}", spellId);
+        LOG_INFO("server.loading", ">> Class spell levels not gated, {}: {} spells:{}", GetClassSpellGateRefusalText(reasonPair.first), uint32(reasonPair.second.size()), idText);
+    }
+    LOG_INFO("server.loading", " ");
+}
+
+std::vector<MWClassSpellLevel> const* MWClassMgr::GetClassSpellLevels(uint32 spellId) const
+{
+    auto itr = _classSpellLevels.find(spellId);
+    return itr != _classSpellLevels.end() ? &itr->second : nullptr;
+}
+
+uint8 MWClassMgr::GetClassSpellLevel(MWClassId cls, uint32 spellId) const
+{
+    if (!cls.IsSet())
+        return 0;
+    if (std::vector<MWClassSpellLevel> const* rows = GetClassSpellLevels(spellId))
+        for (MWClassSpellLevel const& row : *rows)
+            if (row.cls == cls)
+                return row.level;
+    return 0;
+}
+
+uint32 MWClassMgr::GetClassSpellGateRefusal(uint32 spellId) const
+{
+    auto itr = _classSpellGateRefusals.find(spellId);
+    if (itr != _classSpellGateRefusals.end())
+        return itr->second;
+    // Before the build every spell is refused, so nothing can be gated by rows that were not judged
+    return _classSpellLevels.count(spellId) != 0 ? uint32(MW_CLASS_SPELL_GATE_OWNER_WITHOUT_ROW) : uint32(MW_CLASS_SPELL_GATE_NO_ROWS);
+}

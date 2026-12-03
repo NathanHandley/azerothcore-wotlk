@@ -262,6 +262,11 @@ bool LoginQueryHolder::Initialize()
     stmt->SetData(0, rawGUID);
     res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_GLYPHS, stmt);
 
+    // MergedWorlds class system, stage 6 chunk 6.1: the learned record, the gated spells the character has learned at all (Player::_LoadLearnedClassSpells)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CHARACTER_LEARNED_SPELLS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_LEARNED_SPELLS, stmt);
+
     return res;
 }
 

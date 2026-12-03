@@ -356,6 +356,7 @@ std::vector<MWClassRecordRow> Player::_ReadClassRecords(PreparedQueryResult clas
             row.xp = fields[4].Get<uint32>();
             row.flags = fields[5].Get<uint32>();
             row.talentHoldLevel = fields[6].Get<uint8>();
+            row.peakLevel = fields[7].Get<uint8>();     // Stage 6 chunk 6.1 (W1)
             records.push_back(row);
         } while (classesResult->NextRow());
     }
@@ -930,6 +931,18 @@ uint32 Player::GiveClassXP(uint8 slot, uint32 xp)
     LOG_INFO("server.mwclass", "Player::GiveClassXP: player {} ({}) class ({}, {}) took {} of {} xp: level {} -> {}, xp {}", GetName(), GetGUID().GetCounter(),
         uint32(active.cls.world), active.key, taken, xp, uint32(oldLevel), uint32(level), levelXP);
 
+    _OnClassRealLevelChanged(slot, oldLevel);
+    return taken;
+}
+
+// The seam of a Secondary's own level (or experience) change, once its record holds the new values: GiveClassXP's since stage 3b-1, shared with the GM
+// setter since stage 6 chunk 6.1 (D107) so both run exactly the same steps.  oldLevel is the record's level before the change
+void Player::_OnClassRealLevelChanged(uint8 slot, uint8 oldLevel)
+{
+    MWActiveClass const& active = m_mwClassSet.slots[slot];
+    MWClassRecordRow const* row = GetClassRecord(active.cls.world, active.key);
+    uint8 const level = row ? row->level : oldLevel;
+
     _RecomputeClassLevels();
     // Stage 5 (chunk 5.2, D58): a WoW Secondary's level can be the one its base mana is read at (GetClassBaseMana), so the pool follows it now as a
     // relog would give it.  An EverQuest Secondary's level never is: nothing is recomputed for it, as before.  Stage 5 (chunk 5.3, D53): its
@@ -947,7 +960,37 @@ uint32 Player::GiveClassXP(uint8 slot, uint32 xp)
     if (level != oldLevel)
         if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(active.cls.world))
             handler->OnClassLevelChanged(this, slot, active.cls, oldLevel);
-    return taken;
+}
+
+bool Player::SetClassRealLevel(uint8 slot, uint8 level, std::string* refusal)
+{
+    auto refuse = [refusal](std::string const& text)
+    {
+        if (refusal)
+            *refusal = text;
+        return false;
+    };
+    if (!m_mwClassSet.loaded)
+        return refuse("no class set is loaded");
+    if (slot != MW_CLASS_SLOT_SECONDARY)
+        return refuse("only the Secondary's own level is set here (the Primary's is the character's level; the Bonus has none of its own)");
+    MWActiveClass const& active = m_mwClassSet.slots[slot];
+    if (!active.IsSet())
+        return refuse("there is no Secondary");
+    uint8 const maxLevel = GetClassMaxLevel(active.cls);
+    if (level < 1 || level > maxLevel)
+        return refuse(Acore::StringFormat("the level must be 1 to {} (the class's max level)", uint32(maxLevel)));
+
+    MWClassRecordRow& row = _GetOrAddClassRecord(active);
+    uint8 const oldLevel = row.level;
+    uint32 const oldXP = row.xp;
+    // No experience in the new level, as the stock .character level leaves PLAYER_XP 0 (the world module's own pools are not touched)
+    row.level = level;
+    row.xp = 0;
+    LOG_INFO("server.mwclass", "Player::SetClassRealLevel: player {} ({}) class ({}, {}) level {} -> {}, xp {} -> 0 (GM)", GetName(), GetGUID().GetCounter(),
+        uint32(active.cls.world), active.key, uint32(oldLevel), uint32(level), oldXP);
+    _OnClassRealLevelChanged(slot, oldLevel);
+    return true;
 }
 
 void Player::SetClassTalentHoldLevel(uint8 level)
@@ -3259,4 +3302,148 @@ bool Player::_SetGlyphVersion(uint8 version, std::string& reason)
     SendClassBuilds();
     ChatHandler(GetSession()).SendSysMessage(Acore::StringFormat("Your {} now uses its {} glyph page.", className, versionName));
     return true;
+}
+
+// =====================================================================================================================================================
+// MergedWorlds class system, stage 6 chunk 6.1 (MWDevNotes research 11 sections 3.3, 3.4 and 3.10; DESIGN.md section 9, D85, D89 and the owner's W1,
+// W5, W13): spells learned once for the character.  The learned record (mw_character_learned_spell) is the character-wide list of the gated spells it
+// has learned at all, one row per spell whichever class learned it.  Chunk 6.1 loads it at login, writes it in the character's save, deletes it with
+// the character and carries it in the player dump; NOTHING adds a row yet (chunk 6.2 does, through Player::learnSpell), so it is empty for everyone,
+// HasLearnedClassSpell answers false, and no spell is gated in play.  The state functions below are read only, for the GM commands.
+//
+// Threads: everything here is the player's own state, on the thread that owns the player (its map thread, the login on the world thread, or the
+// world thread while the maps do not update for a GM command); the registry it reads is frozen at startup (MWClassMgr, read with no lock)
+// =====================================================================================================================================================
+
+bool Player::HasLearnedClassSpell(uint32 spellId) const
+{
+    auto itr = m_mwLearnedSpells.find(spellId);
+    return itr != m_mwLearnedSpells.end() && itr->second.saveState != MW_LEARNED_SPELL_REMOVED;
+}
+
+uint8 Player::_GetClassOwnLevelForSpells(MWActiveClass const& slot, uint8 level) const
+{
+    uint8 ownLevel = level;
+    if (MWClassRecordRow const* row = GetClassRecord(slot.cls.world, slot.key))
+    {
+        ownLevel = std::max(ownLevel, row->peakLevel);
+        ownLevel = std::max(ownLevel, row->talentHoldLevel);
+    }
+    return ownLevel;
+}
+
+uint8 Player::GetClassSpellGateLevel(uint8 slot) const
+{
+    if (!m_mwClassSet.loaded || slot >= MAX_MW_CLASS_SLOTS || !m_mwClassSet.slots[slot].IsSet())
+        return 0;
+    MWActiveClass const& primary = m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY];
+    // The Primary at its own level, its peak and its talent hold level (D89: a level lost to a death does not lock; W1: nor one lost any other way).
+    // The per-world clamp of the Primary (TODO T45), when it is built, holds this down as it holds the effective level
+    uint8 primaryGateLevel = _GetClassOwnLevelForSpells(primary, primary.realLevel);
+    primaryGateLevel = std::max(primaryGateLevel, m_mwClassSet.talentHoldLevel);
+    switch (slot)
+    {
+        case MW_CLASS_SLOT_PRIMARY:
+            return primaryGateLevel;
+        case MW_CLASS_SLOT_SECONDARY:
+        {
+            // Its own level as above, held by the Primary's gate level (ask 13: a Secondary plays at the lower of the two)
+            MWActiveClass const& secondary = m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY];
+            return std::min(_GetClassOwnLevelForSpells(secondary, secondary.realLevel), primaryGateLevel);
+        }
+        default:
+            // The Bonus has no record and plays at the Primary's level
+            return primaryGateLevel;
+    }
+}
+
+MWClassSpellStateInfo Player::GetClassSpellState(uint32 spellId) const
+{
+    MWClassSpellStateInfo info;
+    if (!m_mwClassSet.loaded || !sMWClassMgr->IsGatedSpell(spellId))
+        return info;
+
+    info.state = MW_CLASS_SPELL_DORMANT;
+    // Unlocked by the first active class (Primary, Secondary, Bonus) whose gate level reached its row; else locked by the one with the fewest levels to
+    // go (a tie to the earlier slot); dormant when no active class has a row
+    uint8 fewestMissing = 0;
+    for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
+    {
+        MWActiveClass const& slot = m_mwClassSet.slots[i];
+        if (!slot.IsSet())
+            continue;
+        uint8 rowLevel = sMWClassMgr->GetClassSpellLevel(slot.cls, spellId);
+        if (rowLevel == 0)
+            continue;
+        uint8 gateLevel = GetClassSpellGateLevel(i);
+        if (gateLevel >= rowLevel)
+        {
+            info.state = MW_CLASS_SPELL_UNLOCKED;
+            info.slot = i;
+            info.rowLevel = rowLevel;
+            info.gateLevel = gateLevel;
+            return info;
+        }
+        uint8 missing = rowLevel - gateLevel;
+        if (info.state != MW_CLASS_SPELL_LOCKED || missing < fewestMissing)
+        {
+            info.state = MW_CLASS_SPELL_LOCKED;
+            info.slot = i;
+            info.rowLevel = rowLevel;
+            info.gateLevel = gateLevel;
+            fewestMissing = missing;
+        }
+    }
+    return info;
+}
+
+void Player::_LoadLearnedClassSpells(PreparedQueryResult result)
+{
+    m_mwLearnedSpells.clear();
+    if (!result)
+        return;
+    do
+    {
+        Field* fields = result->Fetch();
+        MWLearnedClassSpell row;
+        row.learnedAt = fields[1].Get<uint32>();
+        row.source = fields[2].Get<uint8>();
+        row.saveState = MW_LEARNED_SPELL_UNCHANGED;
+        m_mwLearnedSpells[fields[0].Get<uint32>()] = row;
+    } while (result->NextRow());
+    LOG_DEBUG("entities.player.loading", "Player::_LoadLearnedClassSpells: player {} ({}) has {} learned class spells", GetName(), GetGUID().GetCounter(),
+        uint32(m_mwLearnedSpells.size()));
+}
+
+// In SaveToDB's transaction, beside _SaveSpells: a new row inserted (kept as it is if the database has it), a removed one deleted and forgotten
+void Player::_SaveLearnedClassSpells(CharacterDatabaseTransaction trans)
+{
+    ObjectGuid::LowType lowGuid = GetGUID().GetCounter();
+    for (auto itr = m_mwLearnedSpells.begin(); itr != m_mwLearnedSpells.end();)
+    {
+        CharacterDatabasePreparedStatement* stmt = nullptr;
+        switch (itr->second.saveState)
+        {
+            case MW_LEARNED_SPELL_NEW:
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CHARACTER_LEARNED_SPELL);
+                stmt->SetData(0, lowGuid);
+                stmt->SetData(1, itr->first);
+                stmt->SetData(2, itr->second.learnedAt);
+                stmt->SetData(3, itr->second.source);
+                trans->Append(stmt);
+                itr->second.saveState = MW_LEARNED_SPELL_UNCHANGED;
+                ++itr;
+                break;
+            case MW_LEARNED_SPELL_REMOVED:
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_LEARNED_SPELL);
+                stmt->SetData(0, lowGuid);
+                stmt->SetData(1, itr->first);
+                trans->Append(stmt);
+                itr = m_mwLearnedSpells.erase(itr);
+                break;
+            default:
+                ++itr;
+                break;
+        }
+    }
 }

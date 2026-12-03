@@ -170,7 +170,11 @@ public:
             { "secondary",      HandleMWClassSecondaryCommand,         rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "talent",         HandleMWClassTalentCommand,            rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "build",          HandleMWClassBuildCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
-            { "glyph",          HandleMWClassGlyphCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
+            { "glyph",          HandleMWClassGlyphCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            // Stage 6 chunk 6.1: the class-spell registry seen from a character and over the database, and a class's own level (D107)
+            { "spells",         HandleMWClassSpellsCommand,            rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            { "spellcoverage",  HandleMWClassSpellCoverageCommand,     rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            { "level",          HandleMWClassLevelCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
         // MergedWorlds power extension (MWDevNotes research 08): a character's power indexes 0..31 and its displayed power, for testing
         static ChatCommandTable mwPowerCommandTable =
@@ -3361,6 +3365,704 @@ public:
             hex += Acore::StringFormat("{}{:02X}", i == 0 ? "" : " ", uint32(data.contents()[i]));
         handler->PSendSysMessage("  SMSG_MW_CLASS_BUILDS ({} bytes{}): {}", uint32(data.size()),
             player->HasTwoTalentVersions(MW_CLASS_SLOT_SECONDARY) || player->HasHeldTalents() ? "" : "; not sent to this character: no WoW class in its Secondary slot and nothing held", hex);
+        return true;
+    }
+
+    // =================================================================================================================================================
+    // MergedWorlds class system, stage 6 chunk 6.1 (MWDevNotes research 11 section 9, "Chunk 6.1's three GM commands"; D107): the class-spell registry
+    // and the learned record seen from a character (.mwclass spells), over the whole characters database (.mwclass spellcoverage), and a class's own
+    // level set (.mwclass level).  The first two only read; nothing in them changes a character
+    // =================================================================================================================================================
+
+    static char const* GetMWClassSlotName(uint8 slot)
+    {
+        static char const* const names[MAX_MW_CLASS_SLOTS] = { "Primary", "Secondary", "Bonus" };
+        return slot < MAX_MW_CLASS_SLOTS ? names[slot] : "none";
+    }
+
+    static std::string GetMWClassSpellName(uint32 spellId)
+    {
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
+        return spellInfo && spellInfo->SpellName[0] ? std::string(spellInfo->SpellName[0]) : std::string("(no spell info)");
+    }
+
+    // "Paladin 15 (item), Shadow Knight 9 (item)", or "none"
+    static std::string GetMWClassSpellRowsText(uint32 spellId)
+    {
+        std::vector<MWClassSpellLevel> const* rows = sMWClassMgr->GetClassSpellLevels(spellId);
+        if (!rows)
+            return "none";
+        std::string text;
+        for (MWClassSpellLevel const& row : *rows)
+            text += Acore::StringFormat("{}{} {} {} ({})", text.empty() ? "" : ", ", MWWorlds::GetWorldName(row.cls.world), sMWClassMgr->GetClassName(row.cls), uint32(row.level),
+                MWClassMgr::GetClassSpellLevelFlagsText(row.flags));
+        return text;
+    }
+
+    // The classes that own a spell and have no level row for it (rule 2's refusal), "" when none
+    static std::string GetMWClassSpellOwnersWithoutRowText(uint32 spellId)
+    {
+        std::string text;
+        for (MWClassId const& owner : sMWClassMgr->GetSpellOwners(spellId))
+            if (sMWClassMgr->GetClassSpellLevel(owner, spellId) == 0)
+                text += (text.empty() ? "" : ", ") + Acore::StringFormat("{} {}", MWWorlds::GetWorldName(owner.world), sMWClassMgr->GetClassName(owner));
+        return text;
+    }
+
+    // .mwclass spells [player]: every spell of the online character's spell map and of its learned record, with its level rows, whether it is gated (and
+    // if not, why) and the state it has or would have under the gate (research 11 sections 3.3 and 3.4; chunk 6.2 turns the gate on, so in chunk 6.1
+    // "would"): a gated spell in the spell map that an active class has a row for would be taken into the learned record at the first login and then
+    // be unlocked or locked; one no active class has a row for stays a live row (the fourth case, D88).  Spells of the map with no level row are listed
+    // by id at the end.  Read only.  The world thread while no map updates (a command)
+    static bool HandleMWClassSpellsCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        if (!sMWClassMgr->IsClassSpellLevelsBuilt())
+        {
+            handler->SendErrorMessage("mwclass spells: the class spell levels are not built");
+            return false;
+        }
+
+        MWClassSet const& classSet = player->GetClassSet();
+        std::string gateText;
+        for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
+        {
+            MWActiveClass const& slot = classSet.slots[i];
+            if (!slot.IsSet())
+                continue;
+            MWClassRecordRow const* row = player->GetClassRecord(slot.cls.world, slot.key);
+            gateText += Acore::StringFormat("{}{} {} {}: real {}, effective {}, record peak {}, talent hold {}, gate level {}", gateText.empty() ? "" : "; ", GetMWClassSlotName(i),
+                MWWorlds::GetWorldName(slot.cls.world), sMWClassMgr->GetClassName(slot.cls), uint32(slot.realLevel), uint32(slot.level), row ? uint32(row->peakLevel) : 0u,
+                i == MW_CLASS_SLOT_PRIMARY ? uint32(classSet.talentHoldLevel) : (row ? uint32(row->talentHoldLevel) : 0u), uint32(player->GetClassSpellGateLevel(i)));
+        }
+
+        // The map's spells and the learned record's, once each, in id order
+        std::set<uint32> spellIds;
+        for (auto const& spellPair : player->GetSpellMap())
+            if (spellPair.second->State != PLAYERSPELL_REMOVED)
+                spellIds.insert(spellPair.first);
+        for (auto const& learnedPair : player->GetLearnedClassSpells())
+            if (learnedPair.second.saveState != MW_LEARNED_SPELL_REMOVED)
+                spellIds.insert(learnedPair.first);
+
+        handler->PSendSysMessage("mwclass spells {} ({}): {}", player->GetName(), player->GetGUID().GetCounter(), gateText);
+        uint32 withRows = 0;
+        uint32 gated = 0;
+        uint32 unlocked = 0;
+        uint32 locked = 0;
+        uint32 dormant = 0;
+        uint32 fourthCase = 0;
+        std::string lockedIds;
+        std::vector<uint32> withoutRows;
+        for (uint32 spellId : spellIds)
+        {
+            bool const learned = player->HasLearnedClassSpell(spellId);
+            if (!sMWClassMgr->GetClassSpellLevels(spellId) && !learned)
+            {
+                withoutRows.push_back(spellId);
+                continue;
+            }
+            ++withRows;
+            PlayerSpellMap::const_iterator mapItr = player->GetSpellMap().find(spellId);
+            bool const inMap = mapItr != player->GetSpellMap().end() && mapItr->second->State != PLAYERSPELL_REMOVED;
+            std::string where;
+            if (inMap)
+                where = mapItr->second->State == PLAYERSPELL_TEMPORARY ? "in the spell map (temporary)" : "in the spell map";
+            if (learned)
+                where += (where.empty() ? "" : ", ") + std::string("learned");
+            uint32 refusal = sMWClassMgr->GetClassSpellGateRefusal(spellId);
+            std::string stateText;
+            if (refusal != 0)
+            {
+                std::string owners = (refusal & MW_CLASS_SPELL_GATE_OWNER_WITHOUT_ROW) != 0 ? GetMWClassSpellOwnersWithoutRowText(spellId) : std::string();
+                stateText = Acore::StringFormat("not gated ({}{}): as today", MWClassMgr::GetClassSpellGateRefusalText(refusal), owners.empty() ? "" : ": " + owners);
+            }
+            else
+            {
+                ++gated;
+                MWClassSpellStateInfo state = player->GetClassSpellState(spellId);
+                std::string classText = state.slot < MAX_MW_CLASS_SLOTS ? Acore::StringFormat("{} {}", GetMWClassSlotName(state.slot),
+                    sMWClassMgr->GetClassName(classSet.slots[state.slot].cls)) : std::string();
+                char const* adoptText = (inMap && !learned) ? "taken into the learned record at the first login and " : "";
+                switch (state.state)
+                {
+                    case MW_CLASS_SPELL_UNLOCKED:
+                        ++unlocked;
+                        stateText = Acore::StringFormat("gated; would be {}unlocked ({} plays at {}, its row {})", adoptText, classText, uint32(state.gateLevel), uint32(state.rowLevel));
+                        break;
+                    case MW_CLASS_SPELL_LOCKED:
+                        ++locked;
+                        lockedIds += Acore::StringFormat(" {}", spellId);
+                        stateText = Acore::StringFormat("gated; WOULD BE {}LOCKED until {} level {} (plays at {})", adoptText, classText, uint32(state.rowLevel), uint32(state.gateLevel));
+                        break;
+                    default:
+                        if (inMap && !learned)
+                        {
+                            ++fourthCase;
+                            stateText = "gated; no active class has a level row: stays a live row (the fourth case, D88)";
+                        }
+                        else
+                        {
+                            ++dormant;
+                            stateText = "gated; would be dormant (no active class has a level row)";
+                        }
+                        break;
+                }
+            }
+            handler->PSendSysMessage("  {} {}: rows {}; {}; {}", spellId, GetMWClassSpellName(spellId), GetMWClassSpellRowsText(spellId), where, stateText);
+        }
+        for (size_t i = 0; i < withoutRows.size(); i += 25)
+        {
+            std::string idText;
+            for (size_t j = i; j < withoutRows.size() && j < i + 25; ++j)
+                idText += Acore::StringFormat(" {}", withoutRows[j]);
+            handler->PSendSysMessage("  no level rows ({} of {}):{}", uint32(std::min<size_t>(i + 25, withoutRows.size())), uint32(withoutRows.size()), idText);
+        }
+        handler->PSendSysMessage("mwclass spells: {} spells ({} in the learned record); {} with level rows or learned, {} gated: would be {} unlocked, {} locked{}{}, {} dormant, "
+            "{} live rows of the fourth case; {} without level rows", uint32(spellIds.size()), uint32(player->GetLearnedClassSpells().size()), withRows, gated, unlocked, locked,
+            lockedIds.empty() ? "" : " (", lockedIds.empty() ? std::string() : lockedIds.substr(1) + ")", dormant, fourthCase, uint32(withoutRows.size()));
+        return true;
+    }
+
+    // .mwclass level <primary|secondary> <level> [player] (D107): a class's own level.  The Primary's goes through the stock level change, exactly as GM
+    // .character level does it for an online character (GiveLevel, InitTalentForLevel, PLAYER_XP 0, the same line to the player; above the hard-coded
+    // maximum it is held to it).  The Secondary's through Player::SetClassRealLevel: the record takes the level with no experience in it and the same
+    // seam as the experience pool follows (levels worked out again, the class set sent, the world handler told); a world module's own experience pool
+    // is not touched.  Nothing is written now: the next save writes it.  The world thread while no map updates (a command)
+    static bool HandleMWClassLevelCommand(ChatHandler* handler, std::string slotName, int32 level, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        if (slotName == "primary")
+        {
+            if (level < 1)
+            {
+                handler->SendErrorMessage("mwclass level primary: the level must be 1 or more");
+                return false;
+            }
+            if (level > DEFAULT_MAX_LEVEL)
+                level = DEFAULT_MAX_LEVEL;
+            uint8 const oldLevel = player->GetLevel();
+            player->GiveLevel(uint8(level));
+            player->InitTalentForLevel();
+            player->SetUInt32Value(PLAYER_XP, 0);
+            if (handler->needReportToTarget(player))
+            {
+                if (oldLevel == level)
+                    ChatHandler(player->GetSession()).PSendSysMessage(LANG_YOURS_LEVEL_PROGRESS_RESET, handler->GetNameLink());
+                else if (oldLevel < level)
+                    ChatHandler(player->GetSession()).PSendSysMessage(LANG_YOURS_LEVEL_UP, handler->GetNameLink(), level);
+                else
+                    ChatHandler(player->GetSession()).PSendSysMessage(LANG_YOURS_LEVEL_DOWN, handler->GetNameLink(), level);
+            }
+            handler->PSendSysMessage("mwclass level: {} ({}): Primary {} level {} -> {} (real {}, effective {}), experience 0", player->GetName(), player->GetGUID().GetCounter(),
+                sMWClassMgr->GetClassName(player->GetPrimaryClass().cls), uint32(oldLevel), uint32(player->GetLevel()), uint32(player->GetClassRealLevel(MW_CLASS_SLOT_PRIMARY)),
+                uint32(player->GetClassEffectiveLevel(MW_CLASS_SLOT_PRIMARY)));
+            return true;
+        }
+        if (slotName == "secondary")
+        {
+            uint8 const oldLevel = player->GetClassRealLevel(MW_CLASS_SLOT_SECONDARY);
+            uint32 const oldXP = player->GetClassRealXP(MW_CLASS_SLOT_SECONDARY);
+            std::string refusal;
+            // A level outside 0 to 255 is asked as 0, which the setter turns down with the class's own range
+            uint8 const asked = (level < 0 || level > 255) ? uint8(0) : uint8(level);
+            if (!player->SetClassRealLevel(MW_CLASS_SLOT_SECONDARY, asked, &refusal))
+            {
+                handler->SendErrorMessage("mwclass level secondary: refused for {}: {}", player->GetName(), refusal);
+                return false;
+            }
+            MWActiveClass const& secondary = player->GetClassSet().slots[MW_CLASS_SLOT_SECONDARY];
+            handler->PSendSysMessage("mwclass level: {} ({}): Secondary {} {} level {} -> {} (effective {}), experience {} -> {}", player->GetName(), player->GetGUID().GetCounter(),
+                MWWorlds::GetWorldName(secondary.cls.world), sMWClassMgr->GetClassName(secondary.cls), uint32(oldLevel), uint32(player->GetClassRealLevel(MW_CLASS_SLOT_SECONDARY)),
+                uint32(player->GetClassEffectiveLevel(MW_CLASS_SLOT_SECONDARY)), oldXP, player->GetClassRealXP(MW_CLASS_SLOT_SECONDARY));
+            return true;
+        }
+        handler->SendErrorMessage("mwclass level <primary|secondary> <level> [player]");
+        return false;
+    }
+
+    // .mwclass spellcoverage: what the gate would do to every character of the characters database (research 11 section 9), written to a file.
+    // A model of each character (its classes and their levels as the database holds them; for a character with no class set yet, what the stage 2
+    // bootstrap would make of it), never a login.  Synchronous reads on the world thread that runs the command, as .mwclass coverage
+    struct MWSpellCoverageCharacter
+    {
+        std::string name;
+        uint8 level = 0;
+        bool hasClassSet = false;
+        MWActiveClass slots[MAX_MW_CLASS_SLOTS];
+        uint8 own[MAX_MW_CLASS_SLOTS] = { };        // A slot class's own level for the gate (no hold by the Primary)
+        uint8 gate[MAX_MW_CLASS_SLOTS] = { };       // Its gate level (the Secondary held by the Primary's)
+        std::map<uint32, uint8> ownByClass;         // Every held class's own level for the gate, by MWClassId::Packed
+        std::map<uint32, uint32> recordFlagsByClass; // The class records' flags, by MWClassId::Packed
+        uint8 legacySecondary = 0;                  // A character with no class set: its pre-rewrite current secondary EQ class
+    };
+
+    struct MWSpellCoverageSourceTally
+    {
+        uint32 rows = 0;            // Rows of spells with level rows
+        uint32 gatedRows = 0;
+        uint32 adopted = 0;         // Would go into the learned record (live: an active class has a row; parked: the row's class has one)
+        uint32 unlocked = 0;
+        uint32 locked = 0;
+        uint32 dormant = 0;
+        uint32 fourthCase = 0;      // Live rows no active class has a row for (stay live rows, D88)
+        uint32 notAdopted = 0;      // Parked rows whose class has no row for the spell (or no class): stay parked
+    };
+
+    static std::string GetMWSpellCoverageClassesText(MWSpellCoverageCharacter const& character)
+    {
+        std::string text;
+        for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
+        {
+            if (!character.slots[i].IsSet())
+                continue;
+            text += Acore::StringFormat("{}{} {} {} own {} gate {}", text.empty() ? "" : ", ", GetMWClassSlotName(i), MWWorlds::GetWorldName(character.slots[i].cls.world),
+                sMWClassMgr->GetClassName(character.slots[i].cls), uint32(character.own[i]), uint32(character.gate[i]));
+        }
+        return text;
+    }
+
+    static bool HandleMWClassSpellCoverageCommand(ChatHandler* handler, Optional<std::string> pathArg)
+    {
+        if (!sMWClassMgr->IsClassSpellLevelsBuilt())
+        {
+            handler->SendErrorMessage("mwclass spellcoverage: the class spell levels are not built");
+            return false;
+        }
+
+        // Characters, their class records and class sets
+        std::map<uint32, MWSpellCoverageCharacter> characters;
+        if (QueryResult result = CharacterDatabase.Query("SELECT guid, name, class, level FROM characters"))
+        {
+            do
+            {
+                Field* fields = result->Fetch();
+                MWSpellCoverageCharacter& character = characters[fields[0].Get<uint32>()];
+                character.name = fields[1].Get<std::string>();
+                character.slots[MW_CLASS_SLOT_PRIMARY].cls = MWClassId(MW_WORLD_AZEROTH, fields[2].Get<uint8>());
+                character.slots[MW_CLASS_SLOT_PRIMARY].key = fields[2].Get<uint8>();
+                character.level = fields[3].Get<uint8>();
+            } while (result->NextRow());
+        }
+        std::map<std::tuple<uint32, uint8, uint32>, uint16> classIdByRecordKey;
+        std::map<std::tuple<uint32, uint8, uint32>, uint8> recordOwnLevel;
+        if (QueryResult result = CharacterDatabase.Query("SELECT guid, world, class_key, class_id, level, talent_hold_level, peak_level, flags FROM mw_character_class"))
+        {
+            do
+            {
+                Field* fields = result->Fetch();
+                uint32 guid = fields[0].Get<uint32>();
+                MWClassId cls(fields[1].Get<uint8>(), fields[3].Get<uint16>());
+                uint8 own = std::max({ fields[4].Get<uint8>(), fields[5].Get<uint8>(), fields[6].Get<uint8>() });
+                classIdByRecordKey[std::make_tuple(guid, cls.world, fields[2].Get<uint32>())] = cls.id;
+                recordOwnLevel[std::make_tuple(guid, cls.world, fields[2].Get<uint32>())] = own;
+                auto characterItr = characters.find(guid);
+                if (characterItr == characters.end())
+                    continue;
+                characterItr->second.ownByClass[cls.Packed()] = own;
+                characterItr->second.recordFlagsByClass[cls.Packed()] = fields[7].Get<uint32>();
+            } while (result->NextRow());
+        }
+        if (QueryResult result = CharacterDatabase.Query("SELECT guid, primary_world, primary_key, secondary_world, secondary_key FROM mw_character"))
+        {
+            do
+            {
+                Field* fields = result->Fetch();
+                auto characterItr = characters.find(fields[0].Get<uint32>());
+                if (characterItr == characters.end())
+                    continue;
+                MWSpellCoverageCharacter& character = characterItr->second;
+                character.hasClassSet = true;
+                for (uint8 slot = 0; slot < 2; ++slot)
+                {
+                    uint8 world = fields[1 + slot * 2].Get<uint8>();
+                    uint32 key = fields[2 + slot * 2].Get<uint32>();
+                    if (world == MW_CLASS_WORLD_NONE)
+                    {
+                        character.slots[slot] = MWActiveClass();
+                        continue;
+                    }
+                    auto classIdItr = classIdByRecordKey.find(std::make_tuple(fields[0].Get<uint32>(), world, key));
+                    character.slots[slot].cls = MWClassId(world, classIdItr != classIdByRecordKey.end() ? classIdItr->second : uint16(key));
+                    character.slots[slot].key = key;
+                }
+            } while (result->NextRow());
+        }
+
+        // What the world handlers add: the pre-rewrite current secondary class, the parked profiles' rows, their levels and death holds
+        MWClassCoverageInput input;
+        for (uint32 world = 0; world < 256; ++world)
+            if (MWClassWorldHandler const* worldHandler = sMWClassMgr->GetWorldHandler(uint8(world)))
+                worldHandler->AddCoverageInput(input);
+        for (auto const& guidPair : input.classesByGuid)
+        {
+            auto characterItr = characters.find(guidPair.first);
+            if (characterItr == characters.end() || characterItr->second.hasClassSet || guidPair.second.empty())
+                continue;
+            // A character with no class set: the stage 2 bootstrap makes its pre-rewrite current secondary class the Secondary, at the character's level
+            characterItr->second.slots[MW_CLASS_SLOT_SECONDARY].cls = guidPair.second.front();
+            characterItr->second.slots[MW_CLASS_SLOT_SECONDARY].key = guidPair.second.front().id;
+            characterItr->second.legacySecondary = uint8(guidPair.second.front().id);
+        }
+
+        // Each character's slots, own and gate levels (Player::GetClassSpellGateLevel's rule on the database's values)
+        for (auto& characterPair : characters)
+        {
+            MWSpellCoverageCharacter& character = characterPair.second;
+            uint32 const guid = characterPair.first;
+            MWActiveClass& primary = character.slots[MW_CLASS_SLOT_PRIMARY];
+            MWActiveClass& secondary = character.slots[MW_CLASS_SLOT_SECONDARY];
+            MWClassId bonus = sMWClassMgr->GetBonusClass(primary.cls, secondary.cls);
+            character.slots[MW_CLASS_SLOT_BONUS] = MWActiveClass();
+            if (bonus.IsSet())
+            {
+                character.slots[MW_CLASS_SLOT_BONUS].cls = bonus;
+                character.slots[MW_CLASS_SLOT_BONUS].key = bonus.id;
+            }
+            uint8 primaryOwn = character.level;
+            if (character.hasClassSet)
+            {
+                auto recordItr = recordOwnLevel.find(std::make_tuple(guid, primary.cls.world, primary.key));
+                if (recordItr != recordOwnLevel.end())
+                    primaryOwn = std::max(primaryOwn, recordItr->second);
+            }
+            else
+            {
+                // The pre-rewrite death hold of the current profile is carried onto the Primary's record at the first login (stage 3b-1)
+                auto holdItr = input.levelsByGuidClass.find(std::make_pair(guid, MWClassId(MW_WORLD_NORRATH, character.legacySecondary).Packed()));
+                if (holdItr != input.levelsByGuidClass.end())
+                    primaryOwn = std::max(primaryOwn, holdItr->second.holdLevel);
+            }
+            character.own[MW_CLASS_SLOT_PRIMARY] = primaryOwn;
+            character.gate[MW_CLASS_SLOT_PRIMARY] = primaryOwn;
+            if (secondary.IsSet())
+            {
+                uint8 secondaryOwn = character.level;
+                if (character.hasClassSet)
+                {
+                    auto recordItr = recordOwnLevel.find(std::make_tuple(guid, secondary.cls.world, secondary.key));
+                    secondaryOwn = recordItr != recordOwnLevel.end() ? recordItr->second : character.level;
+                }
+                character.own[MW_CLASS_SLOT_SECONDARY] = secondaryOwn;
+                character.gate[MW_CLASS_SLOT_SECONDARY] = std::min(secondaryOwn, primaryOwn);
+            }
+            if (character.slots[MW_CLASS_SLOT_BONUS].IsSet())
+            {
+                character.own[MW_CLASS_SLOT_BONUS] = primaryOwn;
+                character.gate[MW_CLASS_SLOT_BONUS] = primaryOwn;
+            }
+            for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
+                if (character.slots[i].IsSet() && !character.hasClassSet)
+                    character.ownByClass[character.slots[i].cls.Packed()] = character.own[i];
+            // A pre-rewrite profile's own level (its level and death hold), for the classes not active
+            if (!character.hasClassSet)
+                for (auto const& levelPair : input.levelsByGuidClass)
+                    if (levelPair.first.first == guid && levelPair.first.second != MWClassId(MW_WORLD_NORRATH, character.legacySecondary).Packed())
+                        character.ownByClass[levelPair.first.second] = std::max(levelPair.second.level, levelPair.second.holdLevel);
+        }
+
+        // The rows: live, parked by the engine, parked by a world's pre-rewrite tables
+        struct SpellRow
+        {
+            uint32 guid = 0;
+            uint32 spell = 0;
+            MWClassId parkedClass;
+            bool parked = false;
+        };
+        std::map<std::string, std::vector<SpellRow>> rowsBySource;
+        if (QueryResult result = CharacterDatabase.Query("SELECT guid, spell FROM character_spell"))
+        {
+            do
+            {
+                SpellRow row;
+                row.guid = (*result)[0].Get<uint32>();
+                row.spell = (*result)[1].Get<uint32>();
+                rowsBySource["character_spell"].push_back(row);
+            } while (result->NextRow());
+        }
+        if (QueryResult result = CharacterDatabase.Query("SELECT guid, world, class_key, spell FROM mw_character_class_spell"))
+        {
+            do
+            {
+                Field* fields = result->Fetch();
+                SpellRow row;
+                row.guid = fields[0].Get<uint32>();
+                auto classIdItr = classIdByRecordKey.find(std::make_tuple(row.guid, fields[1].Get<uint8>(), fields[2].Get<uint32>()));
+                row.parkedClass = MWClassId(fields[1].Get<uint8>(), classIdItr != classIdByRecordKey.end() ? classIdItr->second : uint16(fields[2].Get<uint32>()));
+                row.spell = fields[3].Get<uint32>();
+                row.parked = true;
+                rowsBySource["mw_character_class_spell"].push_back(row);
+            } while (result->NextRow());
+        }
+        for (auto const& sourcePair : input.spellRowsBySource)
+        {
+            for (MWClassCoverageRow const& inputRow : sourcePair.second)
+            {
+                SpellRow row;
+                row.guid = inputRow.guid;
+                row.spell = inputRow.id;
+                row.parkedClass = inputRow.parkedClass;
+                row.parked = true;
+                rowsBySource[sourcePair.first].push_back(row);
+            }
+        }
+
+        // Tally by world and source; the rows that would lock, and those that would lock even with one class at its own level
+        std::map<uint8, std::map<std::string, MWSpellCoverageSourceTally>> tallies;
+        std::vector<std::string> lockLines;
+        std::vector<std::string> ownLevelLockLines;
+        uint32 skippedImportedProfileRows = 0;
+        for (auto const& sourcePair : rowsBySource)
+        {
+            bool const live = sourcePair.first == "character_spell";
+            for (SpellRow const& row : sourcePair.second)
+            {
+                std::vector<MWClassSpellLevel> const* levelRows = sMWClassMgr->GetClassSpellLevels(row.spell);
+                if (!levelRows)
+                    continue;
+                auto characterItr = characters.find(row.guid);
+                if (characterItr == characters.end())
+                    continue;
+                MWSpellCoverageCharacter const& character = characterItr->second;
+                // A pre-rewrite profile row of a class the engine already marked (native or imported) is never brought over again; of the current
+                // secondary of a character with no class set, it is the live tables that hold that class
+                if (row.parked && !live && sourcePair.first != "mw_character_class_spell" && row.parkedClass.IsSet())
+                {
+                    auto flagsItr = character.recordFlagsByClass.find(row.parkedClass.Packed());
+                    bool marked = flagsItr != character.recordFlagsByClass.end() && (flagsItr->second & MW_CHARACTER_CLASS_FLAGS_MARKED) != 0;
+                    bool currentLegacy = !character.hasClassSet && character.legacySecondary == row.parkedClass.id && row.parkedClass.world == MW_WORLD_NORRATH;
+                    if (marked || currentLegacy)
+                    {
+                        ++skippedImportedProfileRows;
+                        continue;
+                    }
+                }
+                uint8 world = levelRows->front().cls.world;
+                MWSpellCoverageSourceTally& tally = tallies[world][sourcePair.first];
+                ++tally.rows;
+                if (!sMWClassMgr->IsGatedSpell(row.spell))
+                    continue;
+                ++tally.gatedRows;
+
+                // Adoption (research 11 sections 3.3 and 3.7)
+                bool adopted = false;
+                if (live)
+                {
+                    for (MWActiveClass const& slot : character.slots)
+                        if (slot.IsSet() && sMWClassMgr->GetClassSpellLevel(slot.cls, row.spell) != 0)
+                            adopted = true;
+                    if (!adopted)
+                    {
+                        ++tally.fourthCase;
+                        continue;
+                    }
+                }
+                else
+                {
+                    adopted = row.parkedClass.IsSet() && sMWClassMgr->GetClassSpellLevel(row.parkedClass, row.spell) != 0;
+                    if (!adopted)
+                    {
+                        ++tally.notAdopted;
+                        continue;
+                    }
+                }
+                ++tally.adopted;
+
+                // The state with the character's classes at their gate levels
+                uint8 state = MW_CLASS_SPELL_DORMANT;
+                uint8 lockSlot = MAX_MW_CLASS_SLOTS;
+                uint8 fewestMissing = 0;
+                for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS && state != MW_CLASS_SPELL_UNLOCKED; ++i)
+                {
+                    if (!character.slots[i].IsSet())
+                        continue;
+                    uint8 rowLevel = sMWClassMgr->GetClassSpellLevel(character.slots[i].cls, row.spell);
+                    if (rowLevel == 0)
+                        continue;
+                    if (character.gate[i] >= rowLevel)
+                        state = MW_CLASS_SPELL_UNLOCKED;
+                    else if (state != MW_CLASS_SPELL_LOCKED || rowLevel - character.gate[i] < fewestMissing)
+                    {
+                        state = MW_CLASS_SPELL_LOCKED;
+                        lockSlot = i;
+                        fewestMissing = rowLevel - character.gate[i];
+                    }
+                }
+                if (state == MW_CLASS_SPELL_UNLOCKED)
+                    ++tally.unlocked;
+                else if (state == MW_CLASS_SPELL_DORMANT)
+                    ++tally.dormant;
+                else
+                {
+                    ++tally.locked;
+                    lockLines.push_back(Acore::StringFormat("{} {} | {} | {} {} | locked until {} {} level {} (gate {}) | rows {} | classes: {}", row.guid, character.name,
+                        sourcePair.first + (row.parkedClass.IsSet() ? " under " + sMWClassMgr->GetClassName(row.parkedClass) : std::string()), row.spell, GetMWClassSpellName(row.spell),
+                        GetMWClassSlotName(lockSlot), sMWClassMgr->GetClassName(character.slots[lockSlot].cls), uint32(sMWClassMgr->GetClassSpellLevel(character.slots[lockSlot].cls, row.spell)),
+                        uint32(character.gate[lockSlot]), GetMWClassSpellRowsText(row.spell), GetMWSpellCoverageClassesText(character)));
+                }
+
+                // One class at its own level: a live row judged by each active class with a row, alone and at its own level (no hold by the
+                // Primary); a parked row by its own class at that class's own level.  None reaching its row: a registry error or a GM's gift
+                std::string ownText;
+                bool reached = false;
+                bool judged = false;
+                if (live)
+                {
+                    for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
+                    {
+                        if (!character.slots[i].IsSet())
+                            continue;
+                        uint8 rowLevel = sMWClassMgr->GetClassSpellLevel(character.slots[i].cls, row.spell);
+                        if (rowLevel == 0)
+                            continue;
+                        judged = true;
+                        reached = reached || character.own[i] >= rowLevel;
+                        ownText += Acore::StringFormat("{}{} {} own {} row {}", ownText.empty() ? "" : ", ", GetMWClassSlotName(i), sMWClassMgr->GetClassName(character.slots[i].cls),
+                            uint32(character.own[i]), uint32(rowLevel));
+                    }
+                }
+                else
+                {
+                    auto ownItr = character.ownByClass.find(row.parkedClass.Packed());
+                    uint8 rowLevel = sMWClassMgr->GetClassSpellLevel(row.parkedClass, row.spell);
+                    if (ownItr != character.ownByClass.end())
+                    {
+                        judged = true;
+                        reached = ownItr->second >= rowLevel;
+                        ownText = Acore::StringFormat("{} own {} row {}", sMWClassMgr->GetClassName(row.parkedClass), uint32(ownItr->second), uint32(rowLevel));
+                    }
+                    else
+                        ownText = Acore::StringFormat("{} own level unknown, row {}", sMWClassMgr->GetClassName(row.parkedClass), uint32(rowLevel));
+                }
+                if (!reached)
+                {
+                    ownLevelLockLines.push_back(Acore::StringFormat("{} {} (level {}{}) | {} | {} {} | {}{} | rows {}", row.guid, character.name, uint32(character.level),
+                        character.hasClassSet ? ", class set" : ", no class set yet", sourcePair.first + (row.parkedClass.IsSet() ? " under " + sMWClassMgr->GetClassName(row.parkedClass) : std::string()),
+                        row.spell, GetMWClassSpellName(row.spell), ownText, judged ? "" : " (NOT JUDGED)", GetMWClassSpellRowsText(row.spell)));
+                }
+            }
+        }
+
+        std::string path = pathArg ? *pathArg : sLog->GetLogsDir() + "mwclass_spellcoverage.txt";
+        std::ofstream file(path, std::ios::out | std::ios::trunc);
+        if (!file.is_open())
+        {
+            handler->SendErrorMessage("mwclass spellcoverage: cannot write {}", path);
+            return false;
+        }
+
+        MWClassSpellLevelTotals const& totals = sMWClassMgr->GetClassSpellLevelTotals();
+        file << "MergedWorlds class spell coverage (GM .mwclass spellcoverage; stage 6 chunk 6.1, MWDevNotes research 11 section 9), " << characters.size() << " characters.\n"
+            << "What the Norrath gate (chunk 6.2) would do to this characters database.  Nothing is gated in play yet.  A character with a class set is judged by its\n"
+            << "mw_character and mw_character_class rows; one with none yet by what the stage 2 bootstrap would make of it: the class byte's WoW class as the Primary\n"
+            << "at the character's level (raised by the death hold of its current pre-rewrite profile), the pre-rewrite current secondary EQ class as the Secondary\n"
+            << "at the character's level, the Bonus from the bonus rules.  A class's OWN level for the gate is the highest of its level, peak_level and talent hold\n"
+            << "level (W1); its GATE level is its own, the Secondary's held to the Primary's (Player::GetClassSpellGateLevel).  A pre-rewrite profile's own level\n"
+            << "is its mod_everquest_characters level (or death hold).  Rows of a profile already brought over (its class marked native or imported), and of the\n"
+            << "current secondary of a character with no class set (its truth is the live tables), are left out (" << skippedImportedProfileRows << " rows).\n\n";
+
+        file << "== Registry totals\n";
+        file << "registrations " << totals.registeredRows << " (" << totals.levelZeroRows << " at level 0, kept at 1; " << totals.refusedRegistrations << " refused); spells with rows "
+            << totals.spells << "; gated " << totals.gatedSpells << "\n";
+        for (auto const& worldPair : totals.rowsByWorld)
+            file << "world " << uint32(worldPair.first) << " " << MWWorlds::GetWorldName(worldPair.first) << ": " << worldPair.second << " level rows, "
+                << totals.spellsByWorld.at(worldPair.first) << " spells\n";
+        for (auto const& flagPair : totals.rowsByFlag)
+            file << "level rows with flag " << MWClassMgr::GetClassSpellLevelFlagsText(uint8(1u << flagPair.first)) << ": " << flagPair.second << "\n";
+        for (auto const& reasonPair : totals.refusedByReason)
+            file << "spells with rows not gated, " << MWClassMgr::GetClassSpellGateRefusalText(reasonPair.first) << ": " << reasonPair.second << "\n";
+
+        // Every spell with rows that is not gated, by its full reason
+        std::map<uint32, std::vector<uint32>> refusedByMask;
+        std::vector<uint32> allFifteen;
+        std::vector<std::string> stanceOrChain;
+        for (auto const& spellPair : sMWClassMgr->GetAllClassSpellLevels())
+        {
+            uint32 refusal = sMWClassMgr->GetClassSpellGateRefusal(spellPair.first);
+            if (refusal != 0)
+            {
+                refusedByMask[refusal].push_back(spellPair.first);
+                continue;
+            }
+            // Gated spells whose rows name every class of their world (research 11 section 13 item 21)
+            uint8 world = spellPair.second.front().cls.world;
+            uint32 worldClasses = 0;
+            for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+                if (cls.world == world)
+                    ++worldClasses;
+            if (spellPair.second.size() >= worldClasses)
+                allFifteen.push_back(spellPair.first);
+            // Gated spells that are a form's stance spell or in a rank chain (research 11 section 9)
+            SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellPair.first);
+            bool stance = spellInfo && spellInfo->HasAura(SPELL_AURA_MOD_SHAPESHIFT);
+            uint32 firstRank = sSpellMgr->GetFirstSpellInChain(spellPair.first);
+            bool chain = firstRank != spellPair.first || sSpellMgr->GetNextSpellInChain(spellPair.first) != 0;
+            if (stance || chain)
+                stanceOrChain.push_back(Acore::StringFormat("{} {}: {}{}{} | rows {}", spellPair.first, GetMWClassSpellName(spellPair.first), stance ? "a form's stance spell" : "",
+                    stance && chain ? ", " : "", chain ? Acore::StringFormat("rank {} of the chain of {}", uint32(sSpellMgr->GetSpellRank(spellPair.first)), firstRank) : std::string(),
+                    GetMWClassSpellRowsText(spellPair.first)));
+        }
+        file << "\n== Spells with level rows that are NOT gated, by reason (" << (totals.spells - totals.gatedSpells) << " spells)\n";
+        for (auto& maskPair : refusedByMask)
+        {
+            std::sort(maskPair.second.begin(), maskPair.second.end());
+            file << "-- " << MWClassMgr::GetClassSpellGateRefusalText(maskPair.first) << ": " << maskPair.second.size() << " spells\n";
+            for (uint32 spellId : maskPair.second)
+            {
+                std::string owners = (maskPair.first & MW_CLASS_SPELL_GATE_OWNER_WITHOUT_ROW) != 0 ? GetMWClassSpellOwnersWithoutRowText(spellId) : std::string();
+                uint32 characterWide = sMWClassMgr->GetCharacterWideSpellReasons(spellId);
+                file << spellId << " " << GetMWClassSpellName(spellId) << " | rows " << GetMWClassSpellRowsText(spellId)
+                    << (owners.empty() ? std::string() : " | owners without a row: " + owners)
+                    << (characterWide != 0 ? " | character-wide: " + GetMWClassCoverageReasonNames(characterWide) : std::string()) << "\n";
+            }
+        }
+        std::sort(allFifteen.begin(), allFifteen.end());
+        file << "\n== Gated spells whose rows name every class of their world (" << allFifteen.size() << ")\n";
+        for (uint32 spellId : allFifteen)
+            file << spellId << " " << GetMWClassSpellName(spellId) << " | rows " << GetMWClassSpellRowsText(spellId) << "\n";
+        std::sort(stanceOrChain.begin(), stanceOrChain.end());
+        file << "\n== Gated spells that are a form's stance spell or in a rank chain (" << stanceOrChain.size() << ")\n";
+        for (std::string const& line : stanceOrChain)
+            file << line << "\n";
+
+        file << "\n== Rows by world and source: what the first login with the gate (or a profile's import) would do\n"
+            << "rows: rows of spells with level rows; gated; adopted: into the learned record (a live row an active class has a row for; a parked row its class has a\n"
+            << "row for); of those unlocked / locked / dormant at the character's gate levels; fourth case: live rows of gated spells no active class has a row for\n"
+            << "(stay live rows, D88); not adopted: parked rows of gated spells their class has no row for (stay parked)\n";
+        for (auto const& worldPair : tallies)
+        {
+            for (auto const& sourcePair : worldPair.second)
+            {
+                MWSpellCoverageSourceTally const& tally = sourcePair.second;
+                file << "world " << uint32(worldPair.first) << " " << MWWorlds::GetWorldName(worldPair.first) << " | " << sourcePair.first << ": rows " << tally.rows << ", gated "
+                    << tally.gatedRows << ", adopted " << tally.adopted << " (unlocked " << tally.unlocked << ", locked " << tally.locked << ", dormant " << tally.dormant
+                    << "), fourth case " << tally.fourthCase << ", not adopted " << tally.notAdopted << "\n";
+            }
+        }
+
+        file << "\n== Adopted rows that would be LOCKED at the character's gate levels (" << lockLines.size() << ")\n";
+        for (std::string const& line : lockLines)
+            file << line << "\n";
+
+        file << "\n== Rows that would lock on a character with one class at its own level (" << ownLevelLockLines.size() << ")\n"
+            << "A live row: each active class with a level row for the spell, alone and at its OWN level (not held by the Primary); a parked row: its own class at\n"
+            << "its own level.  Every line is a registry error or a GM's gift (or a level the database lost), to be explained before chunk 6.2 turns the gate on\n";
+        for (std::string const& line : ownLevelLockLines)
+            file << line << "\n";
+
+        file << "\n== Characters (guid name level | classes)\n";
+        for (auto const& characterPair : characters)
+            file << characterPair.first << " " << characterPair.second.name << " " << uint32(characterPair.second.level) << (characterPair.second.hasClassSet ? " (class set)" : "")
+                << " | " << GetMWSpellCoverageClassesText(characterPair.second) << "\n";
+        file.close();
+
+        handler->PSendSysMessage("mwclass spellcoverage: {} characters; {} spells with level rows, {} gated; {} adopted rows would be locked; {} rows would lock with one class at its own level",
+            uint32(characters.size()), totals.spells, totals.gatedSpells, uint32(lockLines.size()), uint32(ownLevelLockLines.size()));
+        handler->PSendSysMessage("mwclass spellcoverage: written to {}", path);
         return true;
     }
 

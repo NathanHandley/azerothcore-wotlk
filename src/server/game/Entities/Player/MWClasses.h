@@ -211,6 +211,10 @@ struct MWClassRecordRow
     uint32 xp = 0;
     uint32 flags = 0;                   // MWCharacterClassFlags
     uint8 talentHoldLevel = 0;          // mw_character_class.talent_hold_level as loaded (the Primary's is held in MWClassSet::talentHoldLevel)
+    // Stage 6 chunk 6.1 (W1: once a spell is unlocked for a class it stays unlocked for that class): mw_character_class.peak_level as loaded, the
+    // highest own level the class has had (0: none recorded beyond level).  Read, never written, in chunk 6.1: chunk 6.2 keeps it.  A class's own
+    // level for the gate is the highest of level, peakLevel and talentHoldLevel (Player::GetClassSpellGateLevel)
+    uint8 peakLevel = 0;
 };
 
 // What the class switch engine reads about one class of a character before it activates it (Player::QueryClassRecordState; a blocking read)
@@ -483,11 +487,116 @@ struct MWClassCoverageRow
     MWClassId parkedClass;              // The class the row is parked under (it counts as held for this row); none for a live row
 };
 
+// Stage 6 chunk 6.1 (GM .mwclass spellcoverage): a held class's own level as a world's pre-rewrite tables keep it (a parked profile's level), and the
+// highest level it held before a death took levels (0: none)
+struct MWClassCoverageLevel
+{
+    uint8 level = 0;
+    uint8 holdLevel = 0;
+};
+
 struct MWClassCoverageInput
 {
     std::unordered_map<uint32, std::vector<MWClassId>> classesByGuid;               // Held classes beyond mw_character's
     std::map<std::string, std::vector<MWClassCoverageRow>> spellRowsBySource;       // By table name
     std::map<std::string, std::vector<MWClassCoverageRow>> skillRowsBySource;
+    // Stage 6 chunk 6.1: by (guid, MWClassId::Packed()) of the class (a Norrath profile of eqclass E: (5, E)); filled only by .mwclass spellcoverage
+    std::map<std::pair<uint32, uint32>, MWClassCoverageLevel> levelsByGuidClass;
+};
+
+// MergedWorlds class system, stage 6 chunk 6.1 (MWDevNotes research 11 sections 3.2 and 9; DESIGN.md section 9, D85, D86, W1, W5, W6, W13): the
+// class-spell registry.  A LEVEL ROW says "class C has spell S from level L": (world, class id, spell, level 1 to 255, flags).  A world's module
+// registers its rows from OnAfterConfigLoad with its handler (MWClassMgr::RegisterClassSpellLevel); MWClassMgr::BuildClassSpellLevels closes the
+// registry once at startup, after class ownership, and works out which spells are GATED: the spells whose availability the level rows decide (a spell
+// learned once for the character, which each class that can have it gets at its own level).  Only Norrath registers rows (W6: the rule is not applied
+// to World of Warcraft abilities, so Azeroth registers none and has no gate).  Chunk 6.1 builds the registry and the read-only answers; nothing is
+// gated in play until chunk 6.2
+enum MWClassSpellLevelFlags : uint8
+{
+    MW_CLASS_SPELL_LEVEL_AUTO           = 0x01,     // The class gets it by reaching the level, with nothing to use or buy (a module's own grant)
+    MW_CLASS_SPELL_LEVEL_ITEM           = 0x02,     // An item teaches it (a class scroll)
+    MW_CLASS_SPELL_LEVEL_TRAINER        = 0x04,     // A trainer teaches it (no world registers these: W6)
+    MW_CLASS_SPELL_LEVEL_CONDITIONAL    = 0x08,     // The module's own grant has a condition beyond the class (mod-everquest: a WoW class, 86947; some races only, 86911)
+    MW_CLASS_SPELL_LEVEL_DISCIPLINE     = 0x10      // A discipline (mod-everquest's mod_everquest_discipline UseLevel)
+};
+
+struct MWClassSpellLevel
+{
+    MWClassId cls;
+    uint8 level = 0;                    // 1 to 255
+    uint8 flags = 0;                    // MWClassSpellLevelFlags
+};
+
+// Why a spell with level rows is NOT gated (MWClassMgr::GetClassSpellGateRefusal; research 11 section 3.2's rules).  Every reason that applies is
+// given.  0 for a gated spell
+enum MWClassSpellGateRefusal : uint32
+{
+    MW_CLASS_SPELL_GATE_NO_ROWS             = 0x01,     // No level row (every spell no world registered: not a refusal, the answer for "not in the registry")
+    MW_CLASS_SPELL_GATE_NO_SPELL_INFO       = 0x02,     // The spell store has no such spell
+    MW_CLASS_SPELL_GATE_CHARACTER_WIDE      = 0x04,     // Rule 1: character-wide (racial, profession, mount, companion, a module's registered spell, ...)
+    MW_CLASS_SPELL_GATE_OWNER_WITHOUT_ROW   = 0x08,     // Rule 2: a class that owns it has no level row for it (with W6, every WoW owner)
+    MW_CLASS_SPELL_GATE_TALENT              = 0x10,     // Rule 3: a talent rank, a spell a talent teaches, or a rank of a chain whose first rank is one
+    MW_CLASS_SPELL_GATE_TEACHES_SKILL       = 0x20,     // Rule 4: it teaches a skill line (a proficiency): taking it away would take the line and its value
+    MW_CLASS_SPELL_GATE_SKILL_LINE_GRANT    = 0x40,     // Rule 5: a SkillLineAbility row gives it by itself (acquire method 1 or 2)
+    MW_CLASS_SPELL_GATE_ROW_NOT_OWNED       = 0x80      // A level row names a class that does not own the spell (a registration error; the spell is refused)
+};
+#define MW_CLASS_SPELL_GATE_REFUSAL_COUNT 8
+
+// The state a gated spell has, or would have once learned, for a character's active classes (Player::GetClassSpellState; research 11 section 3.3)
+enum MWClassSpellState : uint8
+{
+    MW_CLASS_SPELL_NOT_GATED    = 0,    // Not a gated spell: the stock rules decide (the spell map, the class switch engine's parking)
+    MW_CLASS_SPELL_UNLOCKED     = 1,    // An active class with a level row for it has reached that level (at its gate level)
+    MW_CLASS_SPELL_LOCKED       = 2,    // An active class has a level row for it and none has reached it
+    MW_CLASS_SPELL_DORMANT      = 3     // No active class has a level row for it
+};
+
+struct MWClassSpellStateInfo
+{
+    uint8 state = MW_CLASS_SPELL_NOT_GATED;
+    // UNLOCKED: the first slot (Primary, Secondary, Bonus) that reached its level.  LOCKED: the slot with the fewest levels to go (a tie goes to the
+    // Primary, then the Secondary, then the Bonus).  MAX_MW_CLASS_SLOTS otherwise
+    uint8 slot = MAX_MW_CLASS_SLOTS;
+    uint8 rowLevel = 0;                 // That slot's class's level row
+    uint8 gateLevel = 0;                // That slot's gate level (Player::GetClassSpellGateLevel)
+};
+
+// A row of the learned record (mw_character_learned_spell; research 11 section 3.3, W5, W13): a gated spell the character has learned at all, once,
+// whichever class's scroll, grant or trainer taught it.  Player::m_mwLearnedSpells by spell
+enum MWLearnedClassSpellSource : uint8
+{
+    MW_LEARNED_SPELL_SOURCE_PLAY        = 0,    // Learned in play
+    MW_LEARNED_SPELL_SOURCE_LIVE_ROW    = 1,    // Taken over from a live character_spell row
+    MW_LEARNED_SPELL_SOURCE_PARKED_ROW  = 2,    // Taken over from a parked mw_character_class_spell row
+    MW_LEARNED_SPELL_SOURCE_PROFILE     = 3     // Taken over from a pre-rewrite profile at its import
+};
+
+enum MWLearnedClassSpellSaveState : uint8
+{
+    MW_LEARNED_SPELL_UNCHANGED          = 0,    // As the database has it
+    MW_LEARNED_SPELL_NEW                = 1,    // To be inserted at the next save
+    MW_LEARNED_SPELL_REMOVED            = 2     // To be deleted at the next save (then forgotten)
+};
+
+struct MWLearnedClassSpell
+{
+    uint32 learnedAt = 0;               // Unix time, for audit only
+    uint8 source = MW_LEARNED_SPELL_SOURCE_PLAY;
+    uint8 saveState = MW_LEARNED_SPELL_UNCHANGED;
+};
+
+// Startup totals of the registry, for the log line and GM .mwclass spellcoverage
+struct MWClassSpellLevelTotals
+{
+    uint32 registeredRows = 0;          // RegisterClassSpellLevel calls that were kept (before rows for the same class and spell were joined)
+    uint32 levelZeroRows = 0;           // Of them, rows registered at level 0 (kept at level 1: "from the start")
+    uint32 refusedRegistrations = 0;    // Calls after the build, or with no spell, class or world
+    std::map<uint8, uint32> rowsByWorld;        // Level rows (one per class and spell) by world
+    std::map<uint8, uint32> spellsByWorld;      // Spells with a row of that world
+    std::map<uint8, uint32> rowsByFlag;         // Level rows having each MWClassSpellLevelFlags bit (by bit)
+    uint32 spells = 0;                  // Spells with at least one row
+    uint32 gatedSpells = 0;
+    std::map<uint32, uint32> refusedByReason;   // MWClassSpellGateRefusal bit -> spells with rows refused by it (a spell can count under several)
 };
 
 // MergedWorlds: a world's class rules (DESIGN.md appendix B.2).  One per world, registered with MWClassMgr::RegisterWorldHandler at startup
@@ -648,6 +757,33 @@ public:
     std::vector<MWClassId> GetSpellOwners(uint32 spellId) const { return GetOwnersAmong(_classIds, spellId); }
     std::vector<MWClassId> GetSkillOwners(uint32 skillId) const { return GetSkillOwnersAmong(_classIds, skillId); }
 
+    // Stage 6 chunk 6.1: the class-spell registry (MWClassOwnership.cpp; research 11 section 3.2).  Thread safety, the rule class ownership follows: a
+    // world module registers its rows from OnAfterConfigLoad (the startup thread, before the world runs; never on a reload), and BuildClassSpellLevels
+    // runs once on the same thread in World::SetInitialWorldSettings, straight after BuildClassOwnership.  Nothing writes the registry after that
+    // (a registration then is refused and logged), and every reader (GM commands on the world thread, a player's own thread from chunk 6.2) comes
+    // after the world started, so every lookup below reads frozen data with no lock.
+    //
+    // A row for a class and spell that already has one keeps the lower level and joins the flags.  A level of 0 is kept as 1 (from the start).
+    // classId is the class's id in its world (mw_class.class_id)
+    void RegisterClassSpellLevel(uint8 world, uint16 classId, uint32 spellId, uint8 level, uint8 flags);
+    // Closes the registry and works out each spell's gate (research 11 section 3.2): a spell is GATED when it has a level row, its spell exists, and
+    // none of MWClassSpellGateRefusal's rules refuses it.  Logs the totals by world, the gated count and the refused spells by reason
+    void BuildClassSpellLevels();
+    bool IsClassSpellLevelsBuilt() const { return _classSpellLevelsBuilt; }
+    // The three questions (the third, the state for a player, is Player::GetClassSpellState):
+    // the level rows of a spell (null: none), in registration order of their classes; and one class's level row for it (0: none)
+    std::vector<MWClassSpellLevel> const* GetClassSpellLevels(uint32 spellId) const;
+    uint8 GetClassSpellLevel(MWClassId cls, uint32 spellId) const;
+    // Whether the level rows decide a spell, and if not why: 0 for a gated spell, else MWClassSpellGateRefusal bits (NO_ROWS for a spell with none)
+    uint32 GetClassSpellGateRefusal(uint32 spellId) const;
+    bool IsGatedSpell(uint32 spellId) const { return GetClassSpellGateRefusal(spellId) == 0; }
+    // Every spell with rows (for the coverage command and the log)
+    std::unordered_map<uint32, std::vector<MWClassSpellLevel>> const& GetAllClassSpellLevels() const { return _classSpellLevels; }
+    MWClassSpellLevelTotals const& GetClassSpellLevelTotals() const { return _classSpellLevelTotals; }
+    // Words for a refusal mask ("an owner without a level row, teaches a skill line") and for a row's flags ("item, auto")
+    static std::string GetClassSpellGateRefusalText(uint32 refusal);
+    static std::string GetClassSpellLevelFlagsText(uint8 flags);
+
 private:
     static uint32 MakeBonusRuleKey(uint8 primaryWorld, uint16 primaryClass, uint8 secondaryWorld)
     {
@@ -671,6 +807,12 @@ private:
     std::unordered_map<uint32, uint32> _characterWideSpellReasons;      // Spell -> MWCharacterWideReason bits
     std::unordered_map<uint32, uint32> _characterWideSkillReasons;      // Skill line -> MWCharacterWideReason bits
     bool _ownershipBuilt = false;
+
+    // Stage 6 chunk 6.1: the class-spell registry, written at startup only (registration, then BuildClassSpellLevels), read lock free after
+    std::unordered_map<uint32, std::vector<MWClassSpellLevel>> _classSpellLevels;  // Spell -> its level rows
+    std::unordered_map<uint32, uint32> _classSpellGateRefusals;                     // Spell with rows -> MWClassSpellGateRefusal bits (0: gated)
+    MWClassSpellLevelTotals _classSpellLevelTotals;
+    bool _classSpellLevelsBuilt = false;
 };
 
 #define sMWClassMgr MWClassMgr::instance()

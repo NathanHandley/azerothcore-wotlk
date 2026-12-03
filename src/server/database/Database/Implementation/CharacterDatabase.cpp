@@ -681,7 +681,8 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_DEL_CHAR_WORLD_ITEMS, "DELETE FROM character_world_item WHERE guid = ?", CONNECTION_ASYNC);
     // MergedWorlds class system (PlayerClassSet.cpp).  A class row's created_at is written once, when the row is made
     PrepareStatement(CHAR_SEL_MW_CHARACTER, "SELECT role, alignment, primary_world, primary_key, secondary_world, secondary_key, active_inventory, flags, secondary_role FROM mw_character WHERE guid = ?", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_SEL_MW_CHARACTER_CLASSES, "SELECT world, class_key, class_id, level, xp, flags, talent_hold_level FROM mw_character_class WHERE guid = ? ORDER BY world, class_key", CONNECTION_ASYNC);
+    // Stage 6 chunk 6.1: peak_level last (W1: the highest own level the class has had; read, not written, until chunk 6.2)
+    PrepareStatement(CHAR_SEL_MW_CHARACTER_CLASSES, "SELECT world, class_key, class_id, level, xp, flags, talent_hold_level, peak_level FROM mw_character_class WHERE guid = ? ORDER BY world, class_key", CONNECTION_ASYNC);
     PrepareStatement(CHAR_UPS_MW_CHARACTER, "INSERT INTO mw_character (guid, role, alignment, primary_world, primary_key, secondary_world, secondary_key, active_inventory, flags, secondary_role) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON DUPLICATE KEY UPDATE role = VALUES(role), alignment = VALUES(alignment), primary_world = VALUES(primary_world), primary_key = VALUES(primary_key), "
         "secondary_world = VALUES(secondary_world), secondary_key = VALUES(secondary_key), active_inventory = VALUES(active_inventory), flags = VALUES(flags), "
@@ -920,6 +921,13 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     // means).  Binds: guid, world, key, under world, under key, glyph version
     PrepareStatement(CHAR_UPS_MW_CLASS_BUILD_GLYPH_VERSION, "INSERT INTO mw_character_class_build (guid, world, class_key, under_world, under_key, talent_version, glyph_version) VALUES (?, ?, ?, ?, ?, 0, ?) "
         "ON DUPLICATE KEY UPDATE glyph_version = VALUES(glyph_version)", CONNECTION_ASYNC);
+    // Stage 6 chunk 6.1 (research 11 section 3.3): the learned record.  Read at login (binds: guid); a row added in the character's save, kept as it is
+    // if there (the save must never fail on it; binds: guid, spell, learned at, source); one row or all of a character's deleted (an explicit unlearn
+    // from chunk 6.2; character delete).  Nothing writes a row in chunk 6.1
+    PrepareStatement(CHAR_SEL_MW_CHARACTER_LEARNED_SPELLS, "SELECT spell, learned_at, source FROM mw_character_learned_spell WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_CHARACTER_LEARNED_SPELL, "INSERT IGNORE INTO mw_character_learned_spell (guid, spell, learned_at, source) VALUES (?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CHARACTER_LEARNED_SPELL, "DELETE FROM mw_character_learned_spell WHERE guid = ? AND spell = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CHARACTER_LEARNED_SPELLS, "DELETE FROM mw_character_learned_spell WHERE guid = ?", CONNECTION_ASYNC);
     // Pick rows: written with the talents, deleted per build and spec.  A build's sequence numbers only rise, so a row is new; it is still written
     // as an upsert, because it rides in the character's save transaction, which must never fail on a pick row (the talents and everything else
     // would not be saved).  Binds: guid, world, key, under world, under key, spec, seq, kind, entry, rank, level taken, level 2 taken, taken at; the

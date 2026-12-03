@@ -669,6 +669,12 @@ enum CharacterDatabaseStatements : uint32
     CHAR_DEL_MW_CLASS_GLYPHS_OF_BUILD,
     CHAR_INS_MW_CLASS_GLYPHS_OF_BUILD,
     CHAR_UPS_MW_CLASS_BUILD_GLYPH_VERSION,
+    // Stage 6 chunk 6.1 (MWDevNotes research 11 section 3.3): the learned record (mw_character_learned_spell), the gated spells a character has
+    // learned at all, one row per character and spell.  Read at login, written in the character's save, deleted with the character
+    CHAR_SEL_MW_CHARACTER_LEARNED_SPELLS,
+    CHAR_INS_MW_CHARACTER_LEARNED_SPELL,
+    CHAR_DEL_MW_CHARACTER_LEARNED_SPELL,
+    CHAR_DEL_MW_CHARACTER_LEARNED_SPELLS,
 
     MAX_CHARACTERDATABASE_STATEMENTS
 };
