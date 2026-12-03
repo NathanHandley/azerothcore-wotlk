@@ -964,6 +964,11 @@ uint32 InstanceSaveMgr::PlayerGetDestinationInstanceId(Player* player, uint32 ma
     // returning 0 means a new instance will be created
     // non-zero implicates that InstanceSave exists
 
+    // MergedWorlds gm-summon: the copy a GM is summoning the player into, while it still has its save
+    if (uint32 gmSummonInstanceId = player->GetGMSummonInstanceId(mapid))
+        if (GetInstanceSave(gmSummonInstanceId))
+            return gmSummonInstanceId;
+
     InstancePlayerBind* ipb = PlayerGetBoundInstance(player->GetGUID(), mapid, difficulty);
     if (ipb && ipb->perm) // 1. self perm
         return ipb->save->GetInstanceId();
