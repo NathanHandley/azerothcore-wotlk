@@ -878,7 +878,7 @@ bool Player::_CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std:
     // A WoW or EverQuest class's record key is its class id (D75); no other world's class passes the candidate test below
     if (request.primaryKey != request.primary.id)
     {
-        reason = "Your Primary class can only be changed from one World of Warcraft class to another.";
+        reason = "Your Primary class can only be a World of Warcraft or an EverQuest class.";
         return false;
     }
     if (!_CheckPrimaryClassCandidate(request.primary, reason))
@@ -957,7 +957,7 @@ bool Player::_CheckSecondaryClassRequest(MWClassSwitchRequest const& request, st
 // Stage 2c: the part of _CheckPrimaryClassRequest about the class alone (the Primary fallback, FindFallbackPrimaryClass, asks it of every
 // candidate): whether the engine can seat it as this character's Primary today.  Stage 5b (chunk 5b.1, research 10 section 7.4 item 4): a class of
 // any world that THE GATE opens (MWClassMgr::CanClassOfWorldBePrimary, asked of the current Primary's world and of the new one's: closed for every
-// world but Azeroth until chunk 5b.2, so with it closed this refuses exactly what it refused before, with the same text) and that has a world
+// world but Azeroth until chunk 5b.2, which opened Norrath; Ragnarok and City of Heroes stay closed, and the text names the two worlds that are open) and that has a world
 // handler (Ragnarok and City of Heroes have none, TODO T22); every test made on the class id before is made on the class byte it gives
 // (MWClassMgr::GetClassByte: the id of a WoW class, the stand-in of another world's).  For a WoW class the byte is its id, so each test is the one
 // it was.  Registry rows, startup data and the player's own set: the player's thread
@@ -970,7 +970,7 @@ bool Player::_CheckPrimaryClassCandidate(MWClassId cls, std::string& reason) con
     if (!MWClassMgr::CanClassOfWorldBePrimary(primary.cls.world) || primary.key != primary.cls.id || !MWClassMgr::CanClassOfWorldBePrimary(cls.world)
         || !sMWClassMgr->GetWorldHandler(cls.world))
     {
-        reason = "Your Primary class can only be changed from one World of Warcraft class to another.";
+        reason = "Your Primary class can only be a World of Warcraft or an EverQuest class.";
         return false;
     }
 
@@ -1060,7 +1060,8 @@ bool Player::_CanChangePrimaryClassNow(std::string& reason) const
 // (nobody lands in a new level 1 class while an open one it has played is there), then the others; the first class open under the given values
 // that the engine can seat as Primary today (_CheckPrimaryClassCandidate) is the one.  The current Primary is never its own fallback.  Stage 5
 // (chunk 5.1, D61, D82): nor is the class of the Secondary the change keeps (keptSecondary): the request would be refused (_CheckSecondaryClassRequest)
-// and the whole change called off.  Today a kept Secondary is an EverQuest class, which the candidate test refuses anyway, so the pick is unchanged.
+// and the whole change called off.  Stage 5b (chunk 5b.2): with Norrath open, a kept EverQuest Secondary would pass the candidate test, so this is
+// what keeps the fallback off it.
 // Startup data and the player's own records: the thread that runs the player
 MWClassId Player::FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, MWClassId keptSecondary)
 {
@@ -1558,6 +1559,19 @@ void Player::_PerformClassSwitch()
     for (SwitchClass const& cls : newSet)
         if (!SetHasClass(oldSet, cls))
             entering.push_back(cls);
+    // Stage 5b (chunk 5b.2, decision D134): a class moving from the Bonus slot into the Primary slot (.mwclass primary eq_warrior from a WoW Warrior with
+    // a Norrath Secondary, whose Bonus is the EverQuest Warrior) is in both sets, so the comparison above sees it neither leave nor enter.  It ENTERS the
+    // Primary slot, as any class taken as Primary does: its record is made (below, at the start level when it has none: the Bonus has no record of its
+    // own, D5), it gets its import mark and its world's OnClassActivated for the Primary slot, first time when it never had a record.  It leaves
+    // nothing: what it owns as the Bonus stays live (its parked tables are empty while it is active, so its restore below moves nothing).  The reverse,
+    // a Primary that becomes the Bonus, stays active with its rows and its record and needs nothing: it plays at the Primary's level, as every Bonus does
+    // (_RecomputeClassLevels)
+    if (primaryChanges)
+        for (SwitchClass const& cls : newSet)
+            if (cls.slot == MW_CLASS_SLOT_PRIMARY)
+                for (SwitchClass const& old : oldSet)
+                    if (old.slot == MW_CLASS_SLOT_BONUS && IsSameClass(old, cls))
+                        entering.push_back(cls);
     std::vector<MWClassId> newClasses;
     for (SwitchClass const& cls : newSet)
         newClasses.push_back(cls.cls);
@@ -1622,6 +1636,11 @@ void Player::_PerformClassSwitch()
             return;
         }
         cls.firstTime = state.IsNew();
+        // Stage 5b (chunk 5b.2, D78, D134): a class of another world entering the Primary slot starts for the first time when it has no record and no mark.
+        // Rows it has parked from a time as the Bonus (which has no record, D5) do not make it a class that was played: it gets its start and its
+        // native mark as the Bonus moving into the Primary slot does.  A WoW class entering the Primary slot keeps the rule above (it is never a Bonus)
+        if (cls.slot == MW_CLASS_SLOT_PRIMARY && cls.cls.world != MW_WORLD_AZEROTH)
+            cls.firstTime = !state.hasRecord && (state.flags & MW_CHARACTER_CLASS_FLAGS_MARKED) == 0;
     }
 
     // Stage 4 (step 4): the incoming Primary's level, experience and talent hold level, from its record (loaded at login; an inactive class's row

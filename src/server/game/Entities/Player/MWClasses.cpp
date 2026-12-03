@@ -148,10 +148,12 @@ uint8 MWClassMgr::GetClassByte(MWClassId cls) const
     return info ? info->ClassByte : 0;
 }
 
-// THE GATE (stage 5b chunk 5b.1; MWClasses.h).  Chunk 5b.2 opens Norrath here once mod-everquest is right for a Norrath Primary
+// THE GATE (stage 5b chunk 5b.1; MWClasses.h).  Chunk 5b.2 opened Norrath: mod-everquest registers its world handler, every Norrath class has a usable
+// stand-in (checked and logged at load above), and the module's OnClassActivated and CanSwitch handle the Primary slot.  Ragnarok (Midgard) and City of
+// Heroes (Primal Earth) stay closed: no class handler and no registry rows (TODO T22, T74)
 bool MWClassMgr::CanClassOfWorldBePrimary(uint8 world)
 {
-    return world == MW_WORLD_AZEROTH;
+    return world == MW_WORLD_AZEROTH || world == MW_WORLD_NORRATH;
 }
 
 MWClassInfo const* MWClassMgr::GetClassInfo(uint8 world, uint16 classId) const

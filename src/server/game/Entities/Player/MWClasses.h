@@ -466,9 +466,9 @@ public:
 
     // Stage 5b (chunk 5b.1, coordinator point 6): THE GATE.  Whether a class of this world may be a character's Primary through the class switch
     // engine (Player::_CheckPrimaryClassCandidate asks it of the current Primary's world and of the new one's, so it covers every request, GM, player
-    // or the stage 2c fallback).  Azeroth: always.  Any other world: no, until chunk 5b.2 makes mod-everquest right for a Norrath Primary and opens
-    // Norrath here.  The login is NOT gated: a Primary of another world that a database holds is loaded as its stand-in (Player::LoadFromDB).
-    // A constant answer: any thread, no lock
+    // or the stage 2c fallback).  Azeroth: always.  Norrath: since chunk 5b.2 (mod-everquest is right for a Norrath Primary).  Any other world: no
+    // (Ragnarok and City of Heroes have no class handler and no registry rows).  The login is NOT gated: a Primary of another world that a database
+    // holds is loaded as its stand-in (Player::LoadFromDB).  A constant answer: any thread, no lock
     static bool CanClassOfWorldBePrimary(uint8 world);
 
     // Bonus rules (DESIGN.md 3.5): a Primary of (primaryWorld, primaryClass) with a Secondary of any class of secondaryWorld gives the Bonus

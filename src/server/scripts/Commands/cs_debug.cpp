@@ -2867,8 +2867,8 @@ public:
     // class switch engine, with the Secondary kept, no cast and no cooldown: the switch runs at the target's next update.  Stage 5b (chunk 5b.1,
     // research 10 section 7.4 item 8): <class> is read as .mwclass secondary reads it: a mw_class token of any world (EQ_MONK, PALADIN), else a class
     // name, the World of Warcraft class's first where two worlds share one (Paladin is WoW's; the EverQuest one by its token), else a WoW class id
-    // (1 to 9, 11); case-insensitive; the key is the class id (D75).  The engine decides the rest: a class of another world is refused while the
-    // gate is closed (MWClassMgr::CanClassOfWorldBePrimary, with the text it always had).  Every refusal reaches the target's chat from the engine;
+    // (1 to 9, 11); case-insensitive; the key is the class id (D75).  The engine decides the rest: a class of a world the gate keeps closed is refused
+    // (MWClassMgr::CanClassOfWorldBePrimary: Azeroth and, since chunk 5b.2, Norrath are open).  Every refusal reaches the target's chat from the engine;
     // this prints what it asked for and, when the target is not the GM's own character, the refusal
     static bool HandleMWClassPrimaryCommand(ChatHandler* handler, std::string className, Optional<PlayerIdentifier> playerTarget)
     {
