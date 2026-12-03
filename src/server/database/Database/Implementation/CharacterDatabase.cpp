@@ -688,15 +688,16 @@ void CharacterDatabaseConnection::DoPrepareStatements()
         "secondary_world = VALUES(secondary_world), secondary_key = VALUES(secondary_key), active_inventory = VALUES(active_inventory), flags = VALUES(flags), "
         "secondary_role = VALUES(secondary_role)", CONNECTION_ASYNC);
     // The Primary's row: every value mirrored from the live character, and the talent hold level (stage 3b-1) from memory
-    PrepareStatement(CHAR_UPS_MW_CHARACTER_CLASS, "INSERT INTO mw_character_class (guid, world, class_key, class_id, level, xp, rest_bonus, leveltime, health, power1, power2, power3, power4, power5, power6, power7, talentGroupsCount, activeTalentGroup, resettalents_cost, resettalents_time, created_at, talent_hold_level) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+    PrepareStatement(CHAR_UPS_MW_CHARACTER_CLASS, "INSERT INTO mw_character_class (guid, world, class_key, class_id, level, xp, rest_bonus, leveltime, health, power1, power2, power3, power4, power5, power6, power7, talentGroupsCount, activeTalentGroup, resettalents_cost, resettalents_time, created_at, talent_hold_level, peak_level) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON DUPLICATE KEY UPDATE class_id = VALUES(class_id), level = VALUES(level), xp = VALUES(xp), rest_bonus = VALUES(rest_bonus), leveltime = VALUES(leveltime), health = VALUES(health), "
         "power1 = VALUES(power1), power2 = VALUES(power2), power3 = VALUES(power3), power4 = VALUES(power4), power5 = VALUES(power5), power6 = VALUES(power6), power7 = VALUES(power7), "
         "talentGroupsCount = VALUES(talentGroupsCount), activeTalentGroup = VALUES(activeTalentGroup), resettalents_cost = VALUES(resettalents_cost), resettalents_time = VALUES(resettalents_time), "
-        "talent_hold_level = VALUES(talent_hold_level)", CONNECTION_ASYNC);
+        "talent_hold_level = VALUES(talent_hold_level), peak_level = GREATEST(peak_level, VALUES(peak_level))", CONNECTION_ASYNC);
     // The Secondary's row: its own level and experience as memory holds them (stage 3b-1: each class has its own; never the character's), the
     // rest only when the row is made
-    PrepareStatement(CHAR_UPS_MW_CHARACTER_CLASS_LEVEL, "INSERT INTO mw_character_class (guid, world, class_key, class_id, level, xp, rest_bonus, leveltime, health, power1, power2, power3, power4, power5, power6, power7, talentGroupsCount, activeTalentGroup, resettalents_cost, resettalents_time, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-        "ON DUPLICATE KEY UPDATE class_id = VALUES(class_id), level = VALUES(level), xp = VALUES(xp)", CONNECTION_ASYNC);
+    // Stage 6 chunk 6.2 (W1): both upserts write peak_level last, as the highest of the stored and the given (a class's highest own level never falls)
+    PrepareStatement(CHAR_UPS_MW_CHARACTER_CLASS_LEVEL, "INSERT INTO mw_character_class (guid, world, class_key, class_id, level, xp, rest_bonus, leveltime, health, power1, power2, power3, power4, power5, power6, power7, talentGroupsCount, activeTalentGroup, resettalents_cost, resettalents_time, created_at, peak_level) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON DUPLICATE KEY UPDATE class_id = VALUES(class_id), level = VALUES(level), xp = VALUES(xp), peak_level = GREATEST(peak_level, VALUES(peak_level))", CONNECTION_ASYNC);
     // A class row made outside a save from the values `characters` holds, the row left as it is if there: the Primary's at the first login, and
     // the Secondary's only at the stage 2 bootstrap (a character with no mw_character row yet, whose active profile's level was the character's)
     PrepareStatement(CHAR_INS_MW_CHARACTER_CLASS_FROM_CHARACTER, "INSERT INTO mw_character_class (guid, world, class_key, class_id, level, xp, rest_bonus, leveltime, health, power1, power2, power3, power4, power5, power6, power7, talentGroupsCount, activeTalentGroup, resettalents_cost, resettalents_time, created_at) "
@@ -928,6 +929,10 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_INS_MW_CHARACTER_LEARNED_SPELL, "INSERT IGNORE INTO mw_character_learned_spell (guid, spell, learned_at, source) VALUES (?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_CHARACTER_LEARNED_SPELL, "DELETE FROM mw_character_learned_spell WHERE guid = ? AND spell = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_CHARACTER_LEARNED_SPELLS, "DELETE FROM mw_character_learned_spell WHERE guid = ?", CONNECTION_ASYNC);
+    // Stage 6 chunk 6.2 (research 11 section 3.7): the take-over at the first login with chunk 6.2.  Every parked spell row of the character, read with
+    // the login (binds: guid), and one parked row deleted in the take-over's transaction (binds: guid, world, class key, spell)
+    PrepareStatement(CHAR_SEL_MW_CLASS_SPELLS_PARKED, "SELECT world, class_key, spell FROM mw_character_class_spell WHERE guid = ? ORDER BY world, class_key, spell", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CLASS_SPELL, "DELETE FROM mw_character_class_spell WHERE guid = ? AND world = ? AND class_key = ? AND spell = ?", CONNECTION_ASYNC);
     // Pick rows: written with the talents, deleted per build and spec.  A build's sequence numbers only rise, so a row is new; it is still written
     // as an upsert, because it rides in the character's save transaction, which must never fail on a pick row (the talents and everything else
     // would not be saved).  Binds: guid, world, key, under world, under key, spec, seq, kind, entry, rank, level taken, level 2 taken, taken at; the

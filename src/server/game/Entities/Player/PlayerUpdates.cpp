@@ -327,6 +327,10 @@ void Player::Update(uint32 p_time)
     // half way through it (PlayerClassSwitch.cpp)
     _UpdateClassSwitch();
 
+    // MergedWorlds class system, stage 6 chunk 6.2: a level, record or skill change that reached no other safe point (a level set by another path, a
+    // skill line lost with a learned spell on it) has the learned spells' states worked out here
+    ProcessClassSpellsChange();
+
     if (IsAlive())
     {
         m_regenTimer += p_time;

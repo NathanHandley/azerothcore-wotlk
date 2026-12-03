@@ -2694,6 +2694,10 @@ void Player::GiveLevel(uint8 level)
 
     SendQuestGiverStatusMultiple();
 
+    // MergedWorlds class system, stage 6 chunk 6.2 (research 11 section 3.4): the learned class spells follow the new level here, with the stats worked
+    // out again (never inside Unit::SetLevel), before the modules' level hooks see the spell map
+    ProcessClassSpellsChange();
+
     sScriptMgr->OnPlayerLevelChanged(this, oldLevel);
 }
 
@@ -3282,23 +3286,30 @@ void Player::_addTalentAurasAndSpells(uint32 spellId)
     }
 }
 
-void Player::SendLearnPacket(uint32 spellId, bool learn)
+void Player::SendLearnPacket(uint32 spellId, bool learn, bool quiet /*= false*/)
 {
     // MergedWorlds live profile swap: the whole spellbook follows in one packet
     if (_profileSwapReloading)
         return;
 
+    // MergedWorlds class system (stage 6 chunk 6.2, research 11 section 2.9): the trailing 1 makes the client quiet about it (no chat line, no action
+    // bar change: MergedWorldClient's Packet_SMSG_LEARNED_SPELL/REMOVED_SPELL); a learned spell's unlock and lock are quiet (m_mwQuietSpellPackets)
+    quiet = quiet || m_mwQuietSpellPackets;
     if (learn)
     {
-        WorldPacket data(SMSG_LEARNED_SPELL, 6);
+        WorldPacket data(SMSG_LEARNED_SPELL, 7);
         data << uint32(spellId);
         data << uint16(0);
+        if (quiet)
+            data << uint8(1);
         SendDirectMessage(&data);
     }
     else
     {
-        WorldPacket data(SMSG_REMOVED_SPELL, 4);
+        WorldPacket data(SMSG_REMOVED_SPELL, 5);
         data << uint32(spellId);
+        if (quiet)
+            data << uint8(1);
         SendDirectMessage(&data);
     }
 }
@@ -3607,6 +3618,19 @@ void Player::learnSpell(uint32 spellId, bool temporary /*= false*/, bool learnFr
     if (!sScriptMgr->OnPlayerCanLearnSpell(this, spellId))
         return;
 
+    // MergedWorlds class system, stage 6 chunk 6.2 (research 11 section 3.3, "What enters the record in play"; W5, W13): a gated spell that an active
+    // class has a level row for is learned through the learned record, once for the character: nothing happens if it is learned already (through
+    // any class); otherwise the record takes it and the character has it now only if an active class has reached its level (else it is locked and
+    // the character is told which class will have it at which level).  A scroll, autolearn, a GM's .learn, a quest and a trainer all end here.  A
+    // temporary learn (a talent's or a skill line's own grant) goes the stock way, as does a gated spell no active class has a row for (it becomes a
+    // plain live row, the fourth case, and is taken into the record when such a class is active).  A caller that tests HasSpell straight after
+    // this can get false (SHARED.md section 11)
+    if (!temporary && IsClassSpellGateOn() && sMWClassMgr->IsGatedSpell(spellId) && HasActiveClassSpellRow(spellId))
+    {
+        _LearnClassSpellThroughRecord(spellId, MW_LEARNED_SPELL_SOURCE_PLAY);
+        return;
+    }
+
     // Xinef: don't allow to learn active spell once more
     if (HasActiveSpell(spellId))
     {
@@ -3689,6 +3713,12 @@ uint8 Player::GetLearnSpellSpecMask(uint32 spellId) const
 
 void Player::removeSpell(uint32 spell_id, uint8 removeSpecMask, bool onlyTemporary, bool sendPacket /*= true*/)
 {
+    // MergedWorlds class system, stage 6 chunk 6.2 (research 11 section 3.3, "What leaves the record"): an explicit unlearn (GM .unlearn, .reset spells,
+    // an unlearn effect, a script) of a learned class spell forgets the record's row too, also for a spell that is locked or dormant (not in the map).
+    // Never a load's clean-up or a skill line's removal (m_mwKeepLearnedOnRemove), nor a temporary removal (a talent's, a skill line's, a form's)
+    if (!onlyTemporary && !m_mwKeepLearnedOnRemove)
+        _ForgetLearnedClassSpell(spell_id);
+
     PlayerSpellMap::iterator itr = m_spells.find(spell_id);
     if (itr == m_spells.end())
         return;
@@ -6023,12 +6053,17 @@ void Player::SetSkill(uint16 id, uint16 step, uint16 newVal, uint16 maxVal)
             else
                 mSkillStatus.erase(itr);
 
-            // remove all spells that related to this skill
+            // remove all spells that related to this skill.  MergedWorlds class system, stage 6 chunk 6.2: a learned class spell on the line stays
+            // learned (losing a skill line is not unlearning a spell); its map entry goes, and the gate's next pass puts it back if it is unlocked
+            bool const keepLearned = m_mwKeepLearnedOnRemove;
+            m_mwKeepLearnedOnRemove = true;
             for (SkillLineAbilityEntry const* pAbility : GetSkillLineAbilitiesBySkillLine(id))
             {
                 removeSpell(sSpellMgr->GetFirstSpellInChain(pAbility->Spell), SPEC_MASK_ALL, false);
                 RemoveAurasDueToSpell(pAbility->Spell);
             }
+            m_mwKeepLearnedOnRemove = keepLearned;
+            MarkClassSpellsChanged();   // The gate's next pass (the next update) puts an unlocked learned spell back
         }
         sScriptMgr->OnPlayerSetSkill(this, id, currVal, maxVal, step, newVal);
     }
@@ -6256,7 +6291,8 @@ bool Player::IsActionButtonDataValid(uint8 button, uint32 action, uint8 type)
                 return false;
             }
 
-            if (!HasSpell(action))
+            // MergedWorlds class system, stage 6 chunk 6.2 (D92): a learned class spell's button is kept while the spell is locked or dormant
+            if (!HasSpell(action) && !HasLearnedClassSpell(action))
             {
                 LOG_DEBUG("entities.player.loading", "Player::IsActionButtonDataValid Spell action {} not added into button {} for player {}: player don't known this spell", action, button, GetName());
                 return false;
@@ -8083,6 +8119,26 @@ void Player::CastItemUseSpell(Item* item, SpellCastTargets const& targets, uint8
     {
         uint32 learn_spell_id = proto->Spells[0].SpellId;
         uint32 learning_spell_id = proto->Spells[1].SpellId;
+
+        // MergedWorlds class system, stage 6 chunk 6.2 (research 11 section 3.9, D93, W5): a learning item of a spell the character has learned
+        // already (through any class: the learned record) or has, is refused here and not used up.  The client refuses a spell it knows, but a
+        // locked or dormant spell is not known to it.  Every world's learning items get it
+        if (HasLearnedClassSpell(learning_spell_id) || HasSpell(learning_spell_id))
+        {
+            Spell::SendCastResult(this, sSpellMgr->GetSpellInfo(learn_spell_id), cast_count, SPELL_FAILED_SPELL_LEARNED);
+            SendEquipError(EQUIP_ERR_NONE, item, nullptr);
+            MWClassSpellStateInfo const state = GetClassSpellState(learning_spell_id);
+            SpellInfo const* learningInfo = sSpellMgr->GetSpellInfo(learning_spell_id);
+            std::string const spellName = learningInfo && learningInfo->SpellName[0] ? std::string(learningInfo->SpellName[0]) : std::to_string(learning_spell_id);
+            if (state.state == MW_CLASS_SPELL_LOCKED && state.slot < MAX_MW_CLASS_SLOTS)
+                ChatHandler(GetSession()).SendSysMessage(Acore::StringFormat("You have already learned {}. Your {} will have it at level {}.", spellName,
+                    sMWClassMgr->GetClassName(m_mwClassSet.slots[state.slot].cls), uint32(state.rowLevel)));
+            else
+                ChatHandler(GetSession()).SendSysMessage(Acore::StringFormat("You have already learned {}.", spellName));
+            LOG_INFO("server.mwclass", "Player::CastItemUseSpell: player {} ({}) kept item {} (entry {}): it teaches spell {}, which is learned already (state {})", GetName(),
+                GetGUID().GetCounter(), item->GetGUID().ToString(), proto->ItemId, learning_spell_id, uint32(state.state));
+            return;
+        }
 
         SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(learn_spell_id);
         if (!spellInfo)
@@ -12343,6 +12399,8 @@ void Player::SendInitialPacketsBeforeAddToMap()
     SendClassSet();
     // Stage 6 chunk 6.4a: the talent builds after the class set (only to a character with a WoW class in the Secondary slot)
     SendClassBuilds(true);
+    // Stage 6 chunk 6.2: the learned class spells' states (SMSG_MW_CLASS_SPELLS), after the class set and before the spell list
+    SendClassSpells(true);
 
     SendInitialSpells();
     SendUnlearnSpells();
@@ -12649,6 +12707,16 @@ void Player::resetSpells()
 
     for (PlayerSpellMap::const_iterator iter = spellMap.begin(); iter != spellMap.end(); ++iter)
         removeSpell(iter->first, SPEC_MASK_ALL, false);
+
+    // MergedWorlds class system, stage 6 chunk 6.2: every learned class spell is forgotten with them, the locked and dormant ones too (they are not in
+    // the map the loop walks)
+    std::vector<uint32> learnedSpellIds;
+    for (auto const& learnedPair : m_mwLearnedSpells)
+        if (learnedPair.second.saveState != MW_LEARNED_SPELL_REMOVED)
+            learnedSpellIds.push_back(learnedPair.first);
+    for (uint32 learnedSpellId : learnedSpellIds)
+        _ForgetLearnedClassSpell(learnedSpellId);
+    ProcessClassSpellsChange();
 
     LearnDefaultSkills();
     LearnCustomSpells();

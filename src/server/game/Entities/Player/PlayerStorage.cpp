@@ -6093,6 +6093,10 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     // states out straight after _LoadSpells; in 6.1 it is only read into memory).  Character-wide: the class switch's reload keeps it as it is
     _LoadLearnedClassSpells(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_LEARNED_SPELLS));
     _LoadSpells(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_SPELLS));
+    // Stage 6 chunk 6.2 (research 11 sections 3.4 and 3.7): straight after the spells, before the talents, the auras and the action buttons: the take-over
+    // at the first login with chunk 6.2 (one transaction with the flag, waited for), the live rows held back taken into the record, the unlocked
+    // learned spells added.  Silent
+    _LoadClassSpellGate(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SPELLS_PARKED));
     _LoadTalents(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_TALENTS));
     // MergedWorlds class system, stage 6 chunk 6.4a: the talent build toggles, the parked rows' copy and the pick order, once the class set and the
     // live talents are known (the pick repair compares the order with the live builds)
@@ -6793,6 +6797,10 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
                     addSpell(*itr, SPEC_MASK_ALL, true);
 
     _LoadSpells(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_SPELLS));
+    // MergedWorlds class system, stage 6 chunk 6.2: the learned spells for the new class set, straight after the spells (the record is the character's
+    // and stays in memory as it is; the set and its levels are in memory: the engine put the slots there and SetLevel above set the level).  Silent:
+    // FinishProfileSwap sends the list
+    _LoadClassSpellGate(PreparedQueryResult(nullptr));
     _LoadTalents(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_TALENTS));
     // MergedWorlds class system, stage 6 chunk 6.4a: the talent builds as the switch left them (its transaction 2 moved the rows and made the toggles)
     _LoadClassBuilds(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_BUILDS), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_TALENTS_PARKED),
@@ -6893,6 +6901,8 @@ void Player::FinishProfileSwap()
     // What SendInitialPacketsBeforeAddToMap sends for the parts that changed.  The spellbook has to be known before the action bars: the
     // client drops, and tells the server to drop, a button for a spell it does not know
     SendTalentsInfoData(false);
+    // MergedWorlds class system, stage 6 chunk 6.2: the learned class spells' states before the spell list, as the login sends them
+    SendClassSpells(true);
     SendInitialSpells();
     SendUnlearnSpells();
     SendActionButtons(1);
@@ -8116,13 +8126,26 @@ void Player::_LoadSpells(PreparedQueryResult result)
             uint32 spellId = fields[0].Get<uint32>();
             uint8 specMask = fields[1].Get<uint8>();
 
+            // MergedWorlds class system, stage 6 chunk 6.2 (research 11 sections 3.3 and 3.7): a live row of a gated spell that an active class has
+            // a level row for is held back from the map; _LoadClassSpellGate takes it into the learned record and adds it only if it is unlocked, so
+            // a locked passive is never cast.  A gated spell with no active class's row stays a plain live row (the fourth case)
+            if (IsClassSpellGateOn() && sMWClassMgr->IsGatedSpell(spellId) && HasActiveClassSpellRow(spellId))
+            {
+                m_mwHeldBackLiveSpells.emplace_back(spellId, specMask);
+                continue;
+            }
+
             if (CheckSkillLearnedBySpell(spellId))
                 addSpell(spellId, specMask, true);
             else
             {
                 // Spell was never addSpell()'d, so removeSpell is often a no-op and would
                 // leave an orphan character_spell row (MySQL 1062 on later re-learn/save).
+                // MergedWorlds (stage 6 chunk 6.2): a clean-up, not an unlearn: a learned class spell stays learned
+                bool const keepLearned = m_mwKeepLearnedOnRemove;
+                m_mwKeepLearnedOnRemove = true;
                 removeSpell(spellId, SPEC_MASK_ALL, false);
+                m_mwKeepLearnedOnRemove = keepLearned;
 
                 CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_SPELL_BY_SPELL);
                 stmt->SetData(0, GetGUID().GetRawValue());
@@ -8806,7 +8829,7 @@ void Player::SaveToDB(CharacterDatabaseTransaction trans, bool create, bool logo
     _SaveMonthlyQuestStatus(trans);
     _SaveTalents(trans);                                    // MergedWorlds stage 6 chunk 6.4a: the pick rows with them (_SaveTalentPicks)
     _SaveSpells(trans);
-    _SaveLearnedClassSpells(trans);                         // MergedWorlds stage 6 chunk 6.1: the learned record (nothing to write in 6.1)
+    _SaveLearnedClassSpells(trans);                         // MergedWorlds stage 6 chunk 6.1: the learned record (chunk 6.2: with the live rows it adopted)
     _SaveSpellCooldowns(trans, logout);
     _SaveActions(trans);
     _SaveAuras(trans, logout);

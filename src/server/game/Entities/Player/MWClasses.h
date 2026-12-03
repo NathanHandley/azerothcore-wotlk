@@ -54,6 +54,7 @@ class Player;
 #define MW_CLASS_SET_PACKET_VERSION 3       // SMSG_MW_CLASS_SET's first byte (2: the secondary role after the slots, stage 2b; 3: the free talent points of each slot after it, stage 5 chunk 5.3)
 #define MW_TALENT_RESET_ALL_CLASSES 0xFF    // Player::resetTalents: everything changeable of the active spec (stage 5 chunk 5.3, D54; stage 6 chunk 6.4a, D114: the Primary's own build and the WoW Secondary's Secondary version, never its Primary version)
 #define MW_CLASS_NAME_MAX_BYTES     127     // The client drops a class set packet with a longer name
+#define MW_CLASS_SPELLS_PACKET_VERSION 1    // SMSG_MW_CLASS_SPELLS' first byte (stage 6 chunk 6.2; Player::BuildClassSpellsPacket has the layout)
 #define MW_STOCK_POWER_COUNT        7       // MAX_STOCK_POWERS (SharedDefines.h; checked in PlayerClassSet.cpp): the power1..7 columns' powers
 
 enum MWClassSlot : uint8
@@ -103,7 +104,12 @@ enum MWCharacterFlags : uint32
     // A world module's pre-rewrite talent hold level (mod-everquest's death-held talent level) was brought onto the Primary's record
     // (mw_character_class.talent_hold_level) at the character's first login with stage 3b-1.  Set once, whether or not there was one to bring,
     // so it is never brought again (Player::AddClassSetFlags)
-    MW_CHARACTER_FLAG_TALENT_HOLD_CARRIED       = 0x00000004
+    MW_CHARACTER_FLAG_TALENT_HOLD_CARRIED       = 0x00000004,
+    // Stage 6 chunk 6.2 (research 11 section 3.7): the character's gated spells were taken into the learned record (mw_character_learned_spell) at
+    // its first login with chunk 6.2: its parked rows of gated spells moved into it, and its live rows of gated spells an active class has a level
+    // row for.  Written in ONE transaction with those rows (Player::_TakeOverLearnedClassSpells), so a take-over that did not commit leaves the
+    // character exactly as it was and is tried again at its next login
+    MW_CHARACTER_FLAG_LEARNED_SPELLS_BUILT      = 0x00000008
 };
 
 // mw_character_class.flags (DESIGN.md appendix B.0's import marks).  The class switch engine (stage 3a-2) marks the Primary and the Secondary
@@ -538,9 +544,13 @@ enum MWClassSpellGateRefusal : uint32
     MW_CLASS_SPELL_GATE_TALENT              = 0x10,     // Rule 3: a talent rank, a spell a talent teaches, or a rank of a chain whose first rank is one
     MW_CLASS_SPELL_GATE_TEACHES_SKILL       = 0x20,     // Rule 4: it teaches a skill line (a proficiency): taking it away would take the line and its value
     MW_CLASS_SPELL_GATE_SKILL_LINE_GRANT    = 0x40,     // Rule 5: a SkillLineAbility row gives it by itself (acquire method 1 or 2)
-    MW_CLASS_SPELL_GATE_ROW_NOT_OWNED       = 0x80      // A level row names a class that does not own the spell (a registration error; the spell is refused)
+    MW_CLASS_SPELL_GATE_ROW_NOT_OWNED       = 0x80,     // A level row names a class that does not own the spell (a registration error; the spell is refused)
+    // Stage 6 chunk 6.2 (the coordinator's point 1b): the gate has no rank handling, so a spell of a rank chain (spell_ranks) and a form's stance
+    // spell (a shapeshift aura) stay out of it whatever the data becomes.  Chunk 6.1 found none of either among the gated spells
+    MW_CLASS_SPELL_GATE_RANK_CHAIN          = 0x100,    // A rank of a chain (it has a previous or a next rank)
+    MW_CLASS_SPELL_GATE_STANCE              = 0x200     // A form's stance spell (SPELL_AURA_MOD_SHAPESHIFT)
 };
-#define MW_CLASS_SPELL_GATE_REFUSAL_COUNT 8
+#define MW_CLASS_SPELL_GATE_REFUSAL_COUNT 10
 
 // The state a gated spell has, or would have once learned, for a character's active classes (Player::GetClassSpellState; research 11 section 3.3)
 enum MWClassSpellState : uint8

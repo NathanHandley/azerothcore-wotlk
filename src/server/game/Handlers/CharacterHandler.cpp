@@ -267,6 +267,12 @@ bool LoginQueryHolder::Initialize()
     stmt->SetData(0, rawGUID);
     res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_LEARNED_SPELLS, stmt);
 
+    // Stage 6 chunk 6.2: every parked spell row, read for the take-over at the first login with chunk 6.2 (Player::_TakeOverLearnedClassSpells; a
+    // character whose take-over is done reads it and leaves it).  In the holder, so it is read after everything queued for the character was written
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_SPELLS_PARKED);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SPELLS_PARKED, stmt);
+
     return res;
 }
 

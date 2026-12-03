@@ -1130,6 +1130,11 @@ void ScriptMgr::OnPlayerClassSetChanged(Player* player)
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CLASS_SET_CHANGED, script->OnPlayerClassSetChanged(player));
 }
 
+void ScriptMgr::OnPlayerClassSpellsChanged(Player* player)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CLASS_SPELLS_CHANGED, script->OnPlayerClassSpellsChanged(player));
+}
+
 PlayerScript::PlayerScript(char const* name, std::vector<uint16> enabledHooks)
     : ScriptObject(name, PLAYERHOOK_END)
 {

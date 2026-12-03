@@ -3485,17 +3485,21 @@ public:
                 MWClassSpellStateInfo state = player->GetClassSpellState(spellId);
                 std::string classText = state.slot < MAX_MW_CLASS_SLOTS ? Acore::StringFormat("{} {}", GetMWClassSlotName(state.slot),
                     sMWClassMgr->GetClassName(classSet.slots[state.slot].cls)) : std::string();
-                char const* adoptText = (inMap && !learned) ? "taken into the learned record at the first login and " : "";
+                // Stage 6 chunk 6.2: the gate is on, so a learned spell's state is what it is; a live row an active class has a row for is taken into
+                // the record at the next load or class set change
+                char const* adoptText = (inMap && !learned) ? "taken into the learned record at the next load and " : "";
+                char const* wouldText = learned ? "" : "would be ";
+                char const* wouldLockedText = learned ? "" : "WOULD BE ";
                 switch (state.state)
                 {
                     case MW_CLASS_SPELL_UNLOCKED:
                         ++unlocked;
-                        stateText = Acore::StringFormat("gated; would be {}unlocked ({} plays at {}, its row {})", adoptText, classText, uint32(state.gateLevel), uint32(state.rowLevel));
+                        stateText = Acore::StringFormat("gated; {}{}unlocked ({} plays at {}, its row {})", wouldText, adoptText, classText, uint32(state.gateLevel), uint32(state.rowLevel));
                         break;
                     case MW_CLASS_SPELL_LOCKED:
                         ++locked;
                         lockedIds += Acore::StringFormat(" {}", spellId);
-                        stateText = Acore::StringFormat("gated; WOULD BE {}LOCKED until {} level {} (plays at {})", adoptText, classText, uint32(state.rowLevel), uint32(state.gateLevel));
+                        stateText = Acore::StringFormat("gated; {}{}LOCKED until {} level {} (plays at {})", wouldLockedText, adoptText, classText, uint32(state.rowLevel), uint32(state.gateLevel));
                         break;
                     default:
                         if (inMap && !learned)
@@ -3506,7 +3510,7 @@ public:
                         else
                         {
                             ++dormant;
-                            stateText = "gated; would be dormant (no active class has a level row)";
+                            stateText = learned ? "gated; dormant (no active class has a level row)" : "gated; would be dormant (no active class has a level row)";
                         }
                         break;
                 }
@@ -3520,7 +3524,7 @@ public:
                 idText += Acore::StringFormat(" {}", withoutRows[j]);
             handler->PSendSysMessage("  no level rows ({} of {}):{}", uint32(std::min<size_t>(i + 25, withoutRows.size())), uint32(withoutRows.size()), idText);
         }
-        handler->PSendSysMessage("mwclass spells: {} spells ({} in the learned record); {} with level rows or learned, {} gated: would be {} unlocked, {} locked{}{}, {} dormant, "
+        handler->PSendSysMessage("mwclass spells: {} spells ({} in the learned record); {} with level rows or learned, {} gated: {} unlocked, {} locked{}{}, {} dormant, "
             "{} live rows of the fourth case; {} without level rows", uint32(spellIds.size()), uint32(player->GetLearnedClassSpells().size()), withRows, gated, unlocked, locked,
             lockedIds.empty() ? "" : " (", lockedIds.empty() ? std::string() : lockedIds.substr(1) + ")", dormant, fourthCase, uint32(withoutRows.size()));
         return true;

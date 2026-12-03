@@ -448,6 +448,13 @@ namespace
                 break;
             }
         }
+
+        // Stage 6 chunk 6.2 (the coordinator's point 1b): the gate builds no rank handling (a lower rank made active again, ranks learned in order),
+        // so a rank of a chain and a form's stance spell never enter it.  Chunk 6.1's coverage found none of either among the gated spells
+        if (firstRankSpellId != spellId || sSpellMgr->GetNextSpellInChain(spellId) != 0)
+            refusal |= MW_CLASS_SPELL_GATE_RANK_CHAIN;
+        if (spellInfo->HasAura(SPELL_AURA_MOD_SHAPESHIFT))
+            refusal |= MW_CLASS_SPELL_GATE_STANCE;
         return refusal;
     }
 
@@ -460,7 +467,9 @@ namespace
         "a talent or taught by one",
         "teaches a skill line or a proficiency",
         "a skill line grants it by itself",
-        "a level row of a class that does not own it"
+        "a level row of a class that does not own it",
+        "a rank of a chain",
+        "a form's stance spell"
     };
 
     char const* const ClassSpellLevelFlagNames[8] = { "auto", "item", "trainer", "conditional", "discipline", "flag 0x20", "flag 0x40", "flag 0x80" };

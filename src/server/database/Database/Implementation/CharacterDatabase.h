@@ -675,6 +675,10 @@ enum CharacterDatabaseStatements : uint32
     CHAR_INS_MW_CHARACTER_LEARNED_SPELL,
     CHAR_DEL_MW_CHARACTER_LEARNED_SPELL,
     CHAR_DEL_MW_CHARACTER_LEARNED_SPELLS,
+    // Stage 6 chunk 6.2 (research 11 section 3.7): the take-over of a character's gated spells at its first login with chunk 6.2: every parked spell
+    // row (read with the login), one parked row deleted
+    CHAR_SEL_MW_CLASS_SPELLS_PARKED,
+    CHAR_DEL_MW_CLASS_SPELL,
 
     MAX_CHARACTERDATABASE_STATEMENTS
 };

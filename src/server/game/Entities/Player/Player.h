@@ -1023,6 +1023,7 @@ enum PlayerLoginQueryIndex
     PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_PICKS               = 47,      // Stage 6 chunk 6.4a: the pick order (mw_character_class_pick)
     PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_GLYPHS              = 48,      // Stage 6 chunk 6.4c: every glyph page at rest (mw_character_class_glyphs)
     PLAYER_LOGIN_QUERY_LOAD_MW_LEARNED_SPELLS            = 49,      // Stage 6 chunk 6.1: the learned record (mw_character_learned_spell)
+    PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SPELLS_PARKED       = 50,      // Stage 6 chunk 6.2: every parked spell row, for the take-over at the first login
     MAX_PLAYER_LOGIN_QUERY
 };
 
@@ -2025,6 +2026,33 @@ public:
     // Read only: chunk 6.1 asks it only for the GM commands
     [[nodiscard]] MWClassSpellStateInfo GetClassSpellState(uint32 spellId) const;
 
+    // Stage 6 chunk 6.2 (research 11 sections 3.3 to 3.7 and 3.9; the owner's W1, W2, W4, W5, W6, W11, W13; the coordinator's points 1 to 5): the
+    // gate on for Norrath.  A gated spell is learned through the learned record; it is in the spell map, as a TEMPORARY entry the save never writes,
+    // only while an active class has reached its level for it (unlocked), and kept out while none has (locked) or while no active class has a level
+    // row for it at all (dormant).  The player's own thread (its map thread, the login on the world thread, the class switch's reload).
+    //
+    // Whether the gate works for this character now: its class set is loaded, its take-over is done (or being done by this load), and a take-over
+    // that did not commit has not switched it off for this session
+    [[nodiscard]] bool IsClassSpellGateOn() const;
+    // Whether an active class has a level row for the spell (the gate decides it for this character now; else a learn goes the stock way: the
+    // fourth case of research 11 section 3.3)
+    [[nodiscard]] bool HasActiveClassSpellRow(uint32 spellId) const;
+    // Works out every learned spell's state for the active classes at their gate levels and makes the spell map follow: a live row of a gated
+    // spell that an active class has a row for is taken into the record (adopted); an unlocked spell missing from the map is added (quietly in
+    // the world, with one chat line, W11); a learned spell in the map that is no longer unlocked is taken out (_LockClassSpell: only the
+    // first-login Secondary setter can do that in the world, the coordinator's point 1a).  In the world, when anything changed, the client gets
+    // SMSG_MW_CLASS_SPELLS and the modules OnPlayerClassSpellsChanged.  At a load (the login, the switch's reload) silent.  True when it changed
+    // anything
+    bool UpdateClassSpells();
+    // The level, the class set or the record changed in the world: UpdateClassSpells runs at the next safe point (the end of GiveLevel, of the
+    // Secondary's level seam, of a class set change, of a learn, or the start of the next update)
+    void MarkClassSpellsChanged() { m_mwClassSpellsDirty = true; }
+    void ProcessClassSpellsChange();
+    // SMSG_MW_CLASS_SPELLS (0x541): the learned record's spells that are not dormant, with their level rows, and the abilities to come.  force: the
+    // login and the switch send it whatever was sent before; otherwise only when it differs from the last one sent
+    void SendClassSpells(bool force = false);
+    void BuildClassSpellsPacket(WorldPacket& data) const;
+
     // MergedWorlds class switch engine (PlayerClassSwitch.cpp; DESIGN.md 5 and appendix B.3).  BeginClassSwitch checks the switch, then the
     // player casts castSpellId (0: no cast); the switch itself is carried out on the player's next update after the cast went through
     // (_UpdateClassSwitch, on the map thread), never inside the spell.  Every refusal tells the player why, and is also written to refusal when
@@ -2187,7 +2215,9 @@ public:
 
     void SendProficiency(ItemClass itemClass, uint32 itemSubclassMask);
     void SendInitialSpells();
-    void SendLearnPacket(uint32 spellId, bool learn);
+    // MergedWorlds (stage 6 chunk 6.2, research 11 section 2.9): quiet writes the trailing byte 1 the client reads as "no chat line, no action bar
+    // change" (also forced while UpdateClassSpells runs, m_mwQuietSpellPackets)
+    void SendLearnPacket(uint32 spellId, bool learn, bool quiet = false);
     bool addSpell(uint32 spellId, uint8 addSpecMask, bool updateActive, bool temporary = false, bool learnFromSkill = false);
     bool _addSpell(uint32 spellId, uint8 addSpecMask, bool temporary, bool learnFromSkill = false,
         bool sendPacket = true);
@@ -3458,6 +3488,22 @@ protected:
     // Stage 6 chunk 6.1: the learned record, read at login and written in the character's save
     void _LoadLearnedClassSpells(PreparedQueryResult result);
     void _SaveLearnedClassSpells(CharacterDatabaseTransaction trans);
+    // Stage 6 chunk 6.2: the class set's statements as _PersistClassSetNow writes them, appended to a transaction (the take-over's)
+    void _AppendClassSetPersist(CharacterDatabaseTransaction trans);
+    // Stage 6 chunk 6.2: after _LoadSpells (the login and the switch's reload): the live rows held back from the map (m_mwHeldBackLiveSpells) taken
+    // into the record, at the first login by the take-over (_TakeOverLearnedClassSpells), then the states worked out (UpdateClassSpells)
+    void _LoadClassSpellGate(PreparedQueryResult parkedResult);
+    bool _TakeOverLearnedClassSpells(PreparedQueryResult parkedResult);
+    // A gated spell learned through the record (Player::learnSpell); source MWLearnedClassSpellSource
+    void _LearnClassSpellThroughRecord(uint32 spellId, uint8 source);
+    // The record's row of a spell forgotten (an explicit unlearn); true when it had one
+    bool _ForgetLearnedClassSpell(uint32 spellId);
+    // A learned spell taken out of the spell map in the world (research 11 section 3.5 without its rank handling: point 1b keeps chains out)
+    void _LockClassSpell(uint32 spellId);
+    // A saved spell map entry of a learned spell becomes the gate's own (TEMPORARY), its live row deleted at the next save
+    void _AdoptLiveClassSpell(uint32 spellId);
+    // Stage 6 chunk 6.2 (W1): a record's peak_level raised to the highest of its peak and the levels given
+    void _RaiseClassPeakLevel(uint8 world, uint32 key, uint8 level);
     void _OnClassSetChanged();
     uint8 _GetClassSetLevel();
     void _UpdateActivePowers();
@@ -3738,6 +3784,19 @@ protected:
     std::vector<MWHeldTalent> m_mwHeldTalents[2];
     // Stage 6 chunk 6.1 (research 11 section 3.3; the player's own thread): the learned record by spell, with each row's save state
     std::unordered_map<uint32, MWLearnedClassSpell> m_mwLearnedSpells;
+    // Stage 6 chunk 6.2 (the player's own thread): the gate switched off for this session (a take-over that did not commit: the character plays as
+    // before chunk 6.2 until its next login, which tries again); the states to be worked out again; packets made quiet while the states change;
+    // the live rows _LoadSpells held back from the map (spell, spec mask) for the gate to take over; the live rows of adopted spells still to be
+    // deleted (by the next save, in its transaction with the learned rows); the last SMSG_MW_CLASS_SPELLS sent; a removal that must not forget a
+    // learned spell (a load's clean-up, a skill line's spells)
+    bool m_mwClassSpellGateOff = false;
+    bool m_mwClassSpellsDirty = false;
+    bool m_mwQuietSpellPackets = false;
+    bool m_mwKeepLearnedOnRemove = false;
+    std::vector<std::pair<uint32, uint8>> m_mwHeldBackLiveSpells;
+    std::set<uint32> m_mwAdoptedLiveRowDeletes;
+    std::vector<uint8> m_mwLastClassSpellsPacket;
+    bool m_mwClassSpellsSent = false;
     uint32 m_mwLastBuildFlipMS = 0;
     bool m_mwBuildFlipped = false;
     // Stage 6 chunk 6.4c (glyph pages; the player's own thread): the WoW Secondary's own page and its Secondary page under the current Primary, as

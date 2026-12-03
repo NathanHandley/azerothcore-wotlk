@@ -511,6 +511,7 @@ public: /* PlayerScript */
     void OnPlayerGetVendorItemPrice(Player const* player, Creature const* vendor, uint32 vendorEntry, uint32 itemID, uint32& price); // MergedWorlds
     bool OnPlayerGetDestinationInstanceId(Player* player, uint32 mapId, Difficulty difficulty, uint32& instanceId); // MergedWorlds
     void OnPlayerClassSetChanged(Player* player); // MergedWorlds class system
+    void OnPlayerClassSpellsChanged(Player* player); // MergedWorlds class system (stage 6 chunk 6.2)
 
     // Anti cheat
     void AnticheatSetCanFlybyServer(Player* player, bool apply);

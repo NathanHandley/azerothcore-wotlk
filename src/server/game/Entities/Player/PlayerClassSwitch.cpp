@@ -2143,6 +2143,7 @@ void Player::_PerformClassSwitch()
     // fails takes nothing the character earned with it.  Waiting on it also waits out everything queued ahead (the pet's own save among
     // them).  Transaction 2 then reads the character tables as its statements run
     bool committed = false;
+    std::vector<uint32> importedLearnedSpells;     // Stage 6 chunk 6.2: the import's gated spells, written into the learned record by transaction 2
     uint32 talentRowsParked = 0;
     SwitchPetPlan petPlan;
     std::string petRefusal;
@@ -2219,6 +2220,10 @@ void Player::_PerformClassSwitch()
                 for (PlayerSpellMap::const_iterator itr = m_spells.begin(); itr != m_spells.end(); ++itr)
                 {
                     if (itr->second->State == PLAYERSPELL_REMOVED || !sMWClassMgr->ClassOwnsSpell(cls.cls, itr->first))
+                        continue;
+                    // Stage 6 chunk 6.2 (research 11 section 3.3): a learned class spell is the character's, in the learned record; it has no live
+                    // row to park and nothing of it moves (its state follows the new set at the reload)
+                    if (HasLearnedClassSpell(itr->first))
                         continue;
                     stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CLASS_SPELL_FROM_LIVE);
                     stmt->SetData(0, cls.cls.world);
@@ -2361,6 +2366,19 @@ void Player::_PerformClassSwitch()
                     AppendClassFlags(trans, lowGuid, request.secondary.world, request.secondaryKey, MW_CHARACTER_CLASS_FLAG_IMPORTED);
                     for (MWClassImportSpell const& row : imported.spells)
                     {
+                        // Stage 6 chunk 6.2 (research 11 section 3.7): a gated spell the imported class has a level row for goes into the learned
+                        // record (source 3), not to a parked row; memory takes it once this transaction has committed (importedLearnedSpells)
+                        if (sMWClassMgr->IsGatedSpell(row.spell) && sMWClassMgr->GetClassSpellLevel(request.secondary, row.spell) != 0)
+                        {
+                            stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CHARACTER_LEARNED_SPELL);
+                            stmt->SetData(0, lowGuid);
+                            stmt->SetData(1, row.spell);
+                            stmt->SetData(2, uint32(GameTime::GetGameTime().count()));
+                            stmt->SetData(3, uint8(MW_LEARNED_SPELL_SOURCE_PROFILE));
+                            trans->Append(stmt);
+                            importedLearnedSpells.push_back(row.spell);
+                            continue;
+                        }
                         stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CLASS_SPELL);
                         stmt->SetData(0, lowGuid);
                         stmt->SetData(1, request.secondary.world);
@@ -2593,6 +2611,23 @@ void Player::_PerformClassSwitch()
         return;
     }
     uint32 switchCommittedMS = getMSTime();
+
+    // Stage 6 chunk 6.2: the learned rows the import wrote are in memory from here (the reload keeps the record as memory has it)
+    for (uint32 spellId : importedLearnedSpells)
+    {
+        auto learnedItr = m_mwLearnedSpells.find(spellId);
+        if (learnedItr != m_mwLearnedSpells.end())
+        {
+            if (learnedItr->second.saveState == MW_LEARNED_SPELL_REMOVED)
+                learnedItr->second.saveState = MW_LEARNED_SPELL_UNCHANGED;
+            continue;
+        }
+        MWLearnedClassSpell row;
+        row.learnedAt = uint32(GameTime::GetGameTime().count());
+        row.source = MW_LEARNED_SPELL_SOURCE_PROFILE;
+        row.saveState = MW_LEARNED_SPELL_UNCHANGED;
+        m_mwLearnedSpells[spellId] = row;
+    }
 
     // Spec section 10 risk 6: a spec change's action bar read still in flight is for the bars this switch has just replaced (Player::ActivateSpec
     // drops its result when this has changed).  Raised for every switch that committed, Secondary changes included
@@ -2943,8 +2978,8 @@ void Player::_PerformClassSwitch()
     SendSwitchMessage(this, Acore::StringFormat("Your {} class is now |cff4CFF00{}|r.", slotName, toName));
     if (importing)
     {
-        LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}) imported {} as Secondary {}: {} spells, {} skills, {} action buttons, {} auras, {} worn items ({} of {} rows skipped){}",
-            GetName(), lowGuid, imported.source, toName, uint32(imported.spells.size()), uint32(imported.skills.size()), uint32(imported.actions.size()), uint32(imported.auras.size()),
+        LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}) imported {} as Secondary {}: {} spells ({} of them into the learned record), {} skills, {} action buttons, {} auras, {} worn items ({} of {} rows skipped){}",
+            GetName(), lowGuid, imported.source, toName, uint32(imported.spells.size()), uint32(importedLearnedSpells.size()), uint32(imported.skills.size()), uint32(imported.actions.size()), uint32(imported.auras.size()),
             uint32(imported.items.size()), importSkippedItems, uint32(import.items.size()),
             imported.hasLevel ? Acore::StringFormat(", level {} and {} xp", uint32(imported.level), imported.xp) : std::string());
         SendSwitchMessage(this, "What you had stored for this class from before has been brought over.");

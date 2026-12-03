@@ -274,6 +274,7 @@ enum PlayerHook
     PLAYERHOOK_ON_GET_VENDOR_ITEM_PRICE, // MergedWorlds
     PLAYERHOOK_ON_GET_DESTINATION_INSTANCE_ID, // MergedWorlds
     PLAYERHOOK_ON_CLASS_SET_CHANGED, // MergedWorlds class system
+    PLAYERHOOK_ON_CLASS_SPELLS_CHANGED, // MergedWorlds class system (stage 6 chunk 6.2: E:\MW\SHARED.md sections 7 and 11)
     PLAYERHOOK_END
 };
 
@@ -1226,6 +1227,16 @@ public:
      * @param player Contains information about the Player
      */
     virtual void OnPlayerClassSetChanged(Player* /*player*/) { }
+
+    /**
+     * @brief MergedWorlds class system (stage 6 chunk 6.2, MWDevNotes research 11 section 3.4): the states of the character's learned class spells
+     *        changed in the world (a learned spell unlocked by a level, learned, unlearned, or taken out by a class set change), after the spell map
+     *        and the client were brought up to date.  A module that derives state from known spells refreshes it here.  Not called while a login
+     *        or a class switch's reload loads the spells (the login and the switch's end have their own hooks).  The player's own thread
+     *
+     * @param player Contains information about the Player
+     */
+    virtual void OnPlayerClassSpellsChanged(Player* /*player*/) { }
 };
 
 #endif

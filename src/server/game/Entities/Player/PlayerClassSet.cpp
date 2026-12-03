@@ -31,6 +31,7 @@
 #include "ScriptMgr.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
+#include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StringFormat.h"
@@ -433,6 +434,10 @@ void Player::_LoadClassSet(PreparedQueryResult characterResult, std::vector<MWCl
     ObjectGuid::LowType lowGuid = GetGUID().GetCounter();
 
     classSet.records = records;
+    // Stage 6 chunk 6.2 (W1, the coordinator's point 1a): a class's peak level is the highest own level it has had, so it holds at least the level and
+    // the death hold its record has now.  Chunk 6.1's rows were never written with one (0), and a first change of a level could be downwards
+    for (MWClassRecordRow& row : classSet.records)
+        row.peakLevel = std::max({ row.peakLevel, row.level, row.talentHoldLevel });
 
     // Stage 2a: the Primary is the class byte's WoW class.  Stage 5b (chunk 5b.1, D74): unless the row names a Primary of another world, whose
     // stand-in the byte is (LoadFromDB): then the Primary is that class, keyed as its record is
@@ -942,6 +947,8 @@ void Player::_OnClassRealLevelChanged(uint8 slot, uint8 oldLevel)
     MWActiveClass const& active = m_mwClassSet.slots[slot];
     MWClassRecordRow const* row = GetClassRecord(active.cls.world, active.key);
     uint8 const level = row ? row->level : oldLevel;
+    // Stage 6 chunk 6.2 (W1): the class's highest own level, also when this change goes down
+    _RaiseClassPeakLevel(active.cls.world, active.key, std::max(level, oldLevel));
 
     _RecomputeClassLevels();
     // Stage 5 (chunk 5.2, D58): a WoW Secondary's level can be the one its base mana is read at (GetClassBaseMana), so the pool follows it now as a
@@ -957,6 +964,10 @@ void Player::_OnClassRealLevelChanged(uint8 slot, uint8 oldLevel)
     }
     if (IsInWorld())
         SendClassSet();
+    // Stage 6 chunk 6.2 (research 11 section 3.4): the learned spells follow the new level before the world module hears of it (its autolearn and
+    // class auras then see the spell map as it is now)
+    MarkClassSpellsChanged();
+    ProcessClassSpellsChange();
     if (level != oldLevel)
         if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(active.cls.world))
             handler->OnClassLevelChanged(this, slot, active.cls, oldLevel);
@@ -998,6 +1009,12 @@ void Player::SetClassTalentHoldLevel(uint8 level)
     if (!m_mwClassSet.loaded || m_mwClassSet.talentHoldLevel == level)
         return;
     m_mwClassSet.talentHoldLevel = level;
+    // Stage 6 chunk 6.2 (W1): a level the Primary held before a death is a level it had (its peak); clearing the hold lowers nothing
+    MWActiveClass const& holdPrimary = m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY];
+    if (holdPrimary.IsSet())
+        _RaiseClassPeakLevel(holdPrimary.cls.world, holdPrimary.key, level);
+    if (IsInWorld())
+        MarkClassSpellsChanged();
     // While loading, LoadFromDB writes it with mw_character at its end (_PersistClassSetNow), so a carry-over and its flag commit together.  In
     // the world the record's next save writes it, in the same transaction as the level it was set for
     if (!IsInWorld())
@@ -1041,6 +1058,11 @@ void Player::_OnClassSetChanged()
         if (!_profileSwapSaveBlocked)
             _PersistClassSetNow();
         SendClassSet();
+        // Stage 6 chunk 6.2 (the coordinator's point 1a): a setter in the world can take a class out of the set (the first login's Secondary,
+        // mod-everquest's SetInitialEQClassesForPlayer in OnPlayerLogin, where the session's loading flag is already off), so the learned
+        // spells' states are worked out again at once, the lock included
+        MarkClassSpellsChanged();
+        ProcessClassSpellsChange();
     }
 
     sScriptMgr->OnPlayerClassSetChanged(this);
@@ -1135,7 +1157,19 @@ void Player::UpdateClassSetLevels()
     if (!m_mwClassSet.loaded)
         return;
 
+    uint8 const oldPrimaryLevel = m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY].realLevel;
     _RecomputeClassLevels();
+    // Stage 6 chunk 6.2 (W1, the coordinator's point 1a): the Primary's peak is the highest of its own levels, before and after the change, so a
+    // level lost (a death, a GM) never lowers its gate.  Never inside the class switch's reload, where the Primary in the slot is the incoming one
+    // and the level still the outgoing one's until the reload sets it
+    if (!IsProfileSwapReloading())
+    {
+        MWActiveClass const& peakPrimary = m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY];
+        if (peakPrimary.IsSet())
+            _RaiseClassPeakLevel(peakPrimary.cls.world, peakPrimary.key, std::max(oldPrimaryLevel, peakPrimary.realLevel));
+        if (IsInWorld())
+            MarkClassSpellsChanged();
+    }
     // A profile reload (the class switch engine's, ReloadProfileFromDB) sets the level partway through: the switch sends the set itself when it
     // is done (stage 4, step 0j)
     if (!IsInWorld() || IsProfileSwapReloading())
@@ -1401,12 +1435,22 @@ void Player::_PersistClassSetNow()
     if (!m_mwClassSet.loaded)
         return;
 
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    _AppendClassSetPersist(trans);
+    CharacterDatabase.CommitTransaction(trans);
+    m_mwClassSet.dirty = false;
+    _RecomputeClassLevels();
+}
+
+// Stage 6 chunk 6.2: _PersistClassSetNow's statements, appended to the caller's transaction (also the take-over's, so a character's first login with
+// chunk 6.2 writes its class set, its flag and its learned rows together).  Memory: the records of the active classes are made if missing (the rows
+// the statements make), the Primary's talent hold level copied onto its record
+void Player::_AppendClassSetPersist(CharacterDatabaseTransaction trans)
+{
     ObjectGuid::LowType lowGuid = GetGUID().GetCounter();
     MWClassSet& classSet = m_mwClassSet;
     MWActiveClass const& primary = classSet.slots[MW_CLASS_SLOT_PRIMARY];
     MWActiveClass const& secondary = classSet.slots[MW_CLASS_SLOT_SECONDARY];
-
-    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
 
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPS_MW_CHARACTER);
     stmt->SetData(0, lowGuid);
@@ -1459,10 +1503,6 @@ void Player::_PersistClassSetNow()
     stmt->SetData(3, primary.key);
     trans->Append(stmt);
     _GetOrAddClassRecord(primary).talentHoldLevel = classSet.talentHoldLevel;
-
-    CharacterDatabase.CommitTransaction(trans);
-    classSet.dirty = false;
-    _RecomputeClassLevels();
 }
 
 // In SaveToDB's transaction (from _SaveCharacter, with the values `characters` gets: a game identity form saves the character's own):
@@ -1533,6 +1573,11 @@ void Player::_SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues 
         stmt->SetData(index++, createdAt);
         if (isPrimary)
             stmt->SetData(index++, classSet.talentHoldLevel);
+        // Stage 6 chunk 6.2 (W1): the peak level, kept as the highest of the stored and this one by the statement.  The Primary's own level is
+        // the one just saved (outside a game identity form's level, which saveValues already leaves out)
+        if (isPrimary)
+            row.peakLevel = std::max({ row.peakLevel, row.level, row.talentHoldLevel });
+        stmt->SetData(index++, row.peakLevel);
         trans->Append(stmt);
     }
 }
@@ -3446,4 +3491,736 @@ void Player::_SaveLearnedClassSpells(CharacterDatabaseTransaction trans)
                 break;
         }
     }
+
+    // Stage 6 chunk 6.2: the live rows of spells taken into the record in play (an adoption), deleted in the same transaction as the learned rows.  Not
+    // one whose spell has a saved entry again (an unlearn and a stock learn since: _SaveSpells has just written that row)
+    for (uint32 spellId : m_mwAdoptedLiveRowDeletes)
+    {
+        PlayerSpellMap::const_iterator mapItr = m_spells.find(spellId);
+        if (mapItr != m_spells.end() && mapItr->second->State != PLAYERSPELL_REMOVED && mapItr->second->State != PLAYERSPELL_TEMPORARY)
+            continue;
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_SPELL_BY_SPELL);
+        stmt->SetData(0, GetGUID().GetRawValue());
+        stmt->SetData(1, spellId);
+        trans->Append(stmt);
+    }
+    m_mwAdoptedLiveRowDeletes.clear();
+}
+
+// =====================================================================================================================================================
+// MergedWorlds class system, stage 6 chunk 6.2 (MWDevNotes research 11 sections 3.3 to 3.7, 3.9 and 6.1; DESIGN.md section 9, D85 to D96 and the
+// owner's W1, W2, W4, W5, W6, W11, W13; the coordinator's points 1 to 9): the gate on for Norrath.  A gated spell (MWClassMgr::IsGatedSpell: only
+// Norrath registers level rows, W6) is learned through the learned record, once for the character whichever class's scroll or grant taught it (W5,
+// W13).  It is in the spell map, as a TEMPORARY entry the save never writes, only while an active class has reached its level for it at its gate
+// level (UNLOCKED); kept out while an active class has a row and none has reached it (LOCKED), or while no active class has a row (DORMANT, W2).
+//
+// Where the map is built: _LoadSpells holds back every live row of a gated spell an active class has a row for (so a passive that is locked is never
+// cast), and _LoadClassSpellGate takes those rows into the record (the take-over at the first login, an adoption at any later load) and adds the
+// unlocked spells, at the login and in the class switch's reload.  The coordinator's point 1a: a class's gate level only rises while the class set
+// stays as it is (W1: peak_level, raised at every level change), and every change of the set goes through the switch's reload or a login, except
+// mod-everquest's first-login Secondary (SetInitialEQClassesForPlayer in OnPlayerLogin), which can replace the Secondary the load put on.  So the
+// only live change is an unlock, and _LockClassSpell is reached only from that setter.
+//
+// Threads: everything here is the player's own state on the thread that owns it (its map thread; the login on the world thread; the switch's reload
+// on its map thread; a GM command on the world thread while the maps do not update).  The registry it reads is frozen at startup.  The take-over's
+// commit is waited for on the login's thread, once per character
+// =====================================================================================================================================================
+
+namespace
+{
+    std::string GetClassSpellNameText(uint32 spellId)
+    {
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
+        return spellInfo && spellInfo->SpellName[0] && *spellInfo->SpellName[0] ? std::string(spellInfo->SpellName[0]) : Acore::StringFormat("spell {}", spellId);
+    }
+
+    bool IsClassSpellPassiveWithAura(uint32 spellId)
+    {
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
+        return spellInfo && spellInfo->HasAttribute(SpellAttr0(SPELL_ATTR0_PASSIVE | SPELL_ATTR0_DO_NOT_DISPLAY)) && spellInfo->HasAnyAura() &&
+            !spellInfo->HasEffect(SPELL_EFFECT_LEARN_SPELL);
+    }
+}
+
+bool Player::IsClassSpellGateOn() const
+{
+    return m_mwClassSet.loaded && !m_mwClassSpellGateOff && sMWClassMgr->IsClassSpellLevelsBuilt();
+}
+
+bool Player::HasActiveClassSpellRow(uint32 spellId) const
+{
+    if (!m_mwClassSet.loaded)
+        return false;
+    for (MWActiveClass const& slot : m_mwClassSet.slots)
+        if (slot.IsSet() && sMWClassMgr->GetClassSpellLevel(slot.cls, spellId) != 0)
+            return true;
+    return false;
+}
+
+void Player::_RaiseClassPeakLevel(uint8 world, uint32 key, uint8 level)
+{
+    for (MWClassRecordRow& row : m_mwClassSet.records)
+        if (row.world == world && row.key == key && row.peakLevel < level)
+            row.peakLevel = level;
+}
+
+void Player::ProcessClassSpellsChange()
+{
+    if (!m_mwClassSpellsDirty)
+        return;
+    if (!IsClassSpellGateOn())
+    {
+        m_mwClassSpellsDirty = false;
+        return;
+    }
+    // Not while loading (the login, the switch's reload): those work the states out themselves; the flag waits for the next update
+    if (!IsInWorld() || isBeingLoaded() || IsProfileSwapReloading())
+        return;
+    m_mwClassSpellsDirty = false;
+    // A change of the record alone (an unlearn) changes no state in the map: the list still goes to the client when it differs from the last one
+    if (!UpdateClassSpells())
+        SendClassSpells();
+}
+
+void Player::_AdoptLiveClassSpell(uint32 spellId)
+{
+    PlayerSpellMap::iterator mapItr = m_spells.find(spellId);
+    if (mapItr != m_spells.end() && mapItr->second->State != PLAYERSPELL_REMOVED)
+    {
+        mapItr->second->State = PLAYERSPELL_TEMPORARY;
+        mapItr->second->specMask = SPEC_MASK_ALL;
+    }
+    auto learnedItr = m_mwLearnedSpells.find(spellId);
+    if (learnedItr == m_mwLearnedSpells.end())
+    {
+        MWLearnedClassSpell row;
+        row.learnedAt = uint32(GameTime::GetGameTime().count());
+        row.source = MW_LEARNED_SPELL_SOURCE_LIVE_ROW;
+        row.saveState = MW_LEARNED_SPELL_NEW;
+        m_mwLearnedSpells[spellId] = row;
+    }
+    else if (learnedItr->second.saveState == MW_LEARNED_SPELL_REMOVED)
+        learnedItr->second.saveState = MW_LEARNED_SPELL_UNCHANGED;     // Its row is still in the database
+    // The live row goes with the next save, in its transaction with the learned row
+    m_mwAdoptedLiveRowDeletes.insert(spellId);
+}
+
+bool Player::_ForgetLearnedClassSpell(uint32 spellId)
+{
+    auto itr = m_mwLearnedSpells.find(spellId);
+    if (itr == m_mwLearnedSpells.end() || itr->second.saveState == MW_LEARNED_SPELL_REMOVED)
+        return false;
+    if (itr->second.saveState == MW_LEARNED_SPELL_NEW)
+        m_mwLearnedSpells.erase(itr);
+    else
+        itr->second.saveState = MW_LEARNED_SPELL_REMOVED;
+    LOG_INFO("server.mwclass", "Player::_ForgetLearnedClassSpell: player {} ({}) unlearned learned class spell {} ({})", GetName(), GetGUID().GetCounter(), spellId,
+        GetClassSpellNameText(spellId));
+    MarkClassSpellsChanged();
+    return true;
+}
+
+void Player::_LockClassSpell(uint32 spellId)
+{
+    bool const inWorld = IsInWorld() && !isBeingLoaded() && !IsProfileSwapReloading();
+    // A cast of it in progress ends
+    for (CurrentSpellTypes spellType : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL })
+        if (Spell* spell = GetCurrentSpell(spellType))
+            if (spell->m_spellInfo && spell->m_spellInfo->Id == spellId)
+                InterruptSpell(spellType, true, true);
+
+    PlayerSpellMap::iterator itr = m_spells.find(spellId);
+    if (itr != m_spells.end())
+    {
+        delete itr->second;
+        m_spells.erase(itr);
+    }
+    // Its own aura on the character, its pet auras and the auras of its trigger spells (removeSpell's lines); never a skill line, a profession
+    // point, a cooldown (D22) or OnPlayerForgotSpell (the modules hear OnPlayerClassSpellsChanged)
+    RemoveOwnedAura(spellId);
+    if (SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId))
+    {
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+        {
+            if (PetAura const* petSpell = sSpellMgr->GetPetAura(spellId, i))
+                RemovePetAura(petSpell);
+            if (spellInfo->Effects[i].TriggerSpell > 0)
+                RemoveAurasDueToSpell(spellInfo->Effects[i].TriggerSpell);
+        }
+    }
+    // The quiet remove: the client leaves the action bars alone (D92)
+    if (inWorld)
+        SendLearnPacket(spellId, false, true);
+}
+
+bool Player::UpdateClassSpells()
+{
+    if (!IsClassSpellGateOn())
+        return false;
+    bool const loading = !IsInWorld() || isBeingLoaded() || IsProfileSwapReloading();
+
+    // 1. Adoption: a saved entry of a gated spell that an active class has a row for becomes the record's (in the world only after a set change;
+    //    at a load _LoadSpells held those rows back and _LoadClassSpellGate took them already)
+    std::vector<uint32> adopted;
+    for (auto const& spellPair : m_spells)
+        if (spellPair.second->State != PLAYERSPELL_REMOVED && spellPair.second->State != PLAYERSPELL_TEMPORARY && sMWClassMgr->IsGatedSpell(spellPair.first) &&
+            HasActiveClassSpellRow(spellPair.first))
+            adopted.push_back(spellPair.first);
+    for (uint32 spellId : adopted)
+        _AdoptLiveClassSpell(spellId);
+
+    // 2. Each learned spell's state against the map.  An entry is the gate's own because its spell is in the record, never because it is TEMPORARY
+    std::vector<std::pair<uint32, MWClassSpellStateInfo>> unlocks;
+    std::vector<std::pair<uint32, MWClassSpellStateInfo>> locks;
+    for (auto const& learnedPair : m_mwLearnedSpells)
+    {
+        if (learnedPair.second.saveState == MW_LEARNED_SPELL_REMOVED)
+            continue;
+        MWClassSpellStateInfo const state = GetClassSpellState(learnedPair.first);
+        PlayerSpellMap::const_iterator mapItr = m_spells.find(learnedPair.first);
+        bool const inMap = mapItr != m_spells.end() && mapItr->second->State != PLAYERSPELL_REMOVED;
+        // A learned spell that is not gated any more (the game data changed after it was learned: a rank chain, a new owner without a level row,
+        // its rows gone) has no live row to come back from (the take-over deleted it), so it stays the character's: in the map like an unlocked one,
+        // never taken out.  Nothing learned is lost to a change of the data
+        bool const available = state.state == MW_CLASS_SPELL_UNLOCKED || state.state == MW_CLASS_SPELL_NOT_GATED;
+        if (available && !inMap)
+            unlocks.emplace_back(learnedPair.first, state);
+        else if (!available && inMap && mapItr->second->State == PLAYERSPELL_TEMPORARY)
+            locks.emplace_back(learnedPair.first, state);
+    }
+
+    m_mwQuietSpellPackets = !loading;
+    for (auto const& lockPair : locks)
+        _LockClassSpell(lockPair.first);
+    for (auto const& unlockPair : unlocks)
+    {
+        uint32 const spellId = unlockPair.first;
+        // _addSpell tells the client of a temporary spell itself (quietly now), except a passive with an aura: that one is told here
+        if (addSpell(spellId, SPEC_MASK_ALL, true, true) && !loading && IsClassSpellPassiveWithAura(spellId))
+            SendLearnPacket(spellId, true, true);
+    }
+    m_mwQuietSpellPackets = false;
+
+    bool const changed = !adopted.empty() || !unlocks.empty() || !locks.empty();
+    if (!changed)
+        return false;
+
+    std::string unlockText;
+    for (auto const& unlockPair : unlocks)
+        unlockText += Acore::StringFormat(" {}", unlockPair.first);
+    std::string lockText;
+    for (auto const& lockPair : locks)
+        lockText += Acore::StringFormat(" {}", lockPair.first);
+    std::string adoptText;
+    for (uint32 spellId : adopted)
+        adoptText += Acore::StringFormat(" {}", spellId);
+    LOG_INFO("server.mwclass", "Player::UpdateClassSpells: player {} ({}){}: {} unlocked{}{}, {} taken out{}{}, {} live rows taken into the learned record{}{}; gate levels {} {} {}",
+        GetName(), GetGUID().GetCounter(), loading ? " (loading)" : "", uint32(unlocks.size()), unlockText.empty() ? "" : ":", unlockText, uint32(locks.size()),
+        lockText.empty() ? "" : ":", lockText, uint32(adopted.size()), adoptText.empty() ? "" : ":", adoptText, uint32(GetClassSpellGateLevel(MW_CLASS_SLOT_PRIMARY)),
+        uint32(GetClassSpellGateLevel(MW_CLASS_SLOT_SECONDARY)), uint32(GetClassSpellGateLevel(MW_CLASS_SLOT_BONUS)));
+
+    if (loading)
+        return true;
+
+    // W11: one quiet chat line per spell that became available, at most ten, then a count
+    ChatHandler chat(GetSession());
+    uint32 lines = 0;
+    for (auto const& unlockPair : unlocks)
+    {
+        MWClassSpellStateInfo const& state = unlockPair.second;
+        if (state.state != MW_CLASS_SPELL_UNLOCKED)
+            continue;   // No longer gated: it comes back without a line
+        if (++lines > 10)
+            break;
+        std::string className = state.slot < MAX_MW_CLASS_SLOTS ? sMWClassMgr->GetClassName(m_mwClassSet.slots[state.slot].cls) : std::string();
+        chat.SendSysMessage(Acore::StringFormat("{} is now available ({} level {}).", GetClassSpellNameText(unlockPair.first), className, uint32(state.rowLevel)));
+    }
+    if (unlocks.size() > 10)
+        chat.SendSysMessage(Acore::StringFormat("{} more of your spells are now available.", uint32(unlocks.size() - 10)));
+    for (auto const& lockPair : locks)
+    {
+        MWClassSpellStateInfo const& state = lockPair.second;
+        if (state.state == MW_CLASS_SPELL_LOCKED && state.slot < MAX_MW_CLASS_SLOTS)
+            chat.SendSysMessage(Acore::StringFormat("{} is held until level {} ({}).", GetClassSpellNameText(lockPair.first), uint32(state.rowLevel),
+                sMWClassMgr->GetClassName(m_mwClassSet.slots[state.slot].cls)));
+    }
+
+    SendClassSpells();
+    sScriptMgr->OnPlayerClassSpellsChanged(this);
+    return true;
+}
+
+void Player::_LearnClassSpellThroughRecord(uint32 spellId, uint8 source)
+{
+    auto learnedItr = m_mwLearnedSpells.find(spellId);
+    if (learnedItr != m_mwLearnedSpells.end() && learnedItr->second.saveState != MW_LEARNED_SPELL_REMOVED)
+        return;     // Learned already, through any class: nothing happens (research 11 section 3.3)
+    if (learnedItr != m_mwLearnedSpells.end())
+        learnedItr->second.saveState = MW_LEARNED_SPELL_UNCHANGED;     // An unlearn not saved yet is undone: the database still has the row
+    else
+    {
+        MWLearnedClassSpell row;
+        row.learnedAt = uint32(GameTime::GetGameTime().count());
+        row.source = source;
+        row.saveState = MW_LEARNED_SPELL_NEW;
+        m_mwLearnedSpells[spellId] = row;
+    }
+    // A live row of it (one a GM gave before an active class had a row) is taken into the record with it
+    PlayerSpellMap::iterator mapItr = m_spells.find(spellId);
+    if (mapItr != m_spells.end() && mapItr->second->State != PLAYERSPELL_REMOVED && mapItr->second->State != PLAYERSPELL_TEMPORARY)
+        _AdoptLiveClassSpell(spellId);
+
+    bool const inWorld = IsInWorld() && !isBeingLoaded() && !IsProfileSwapReloading();
+    MWClassSpellStateInfo const state = GetClassSpellState(spellId);
+    std::string const className = state.slot < MAX_MW_CLASS_SLOTS ? sMWClassMgr->GetClassName(m_mwClassSet.slots[state.slot].cls) : std::string();
+    if (state.state == MW_CLASS_SPELL_UNLOCKED)
+    {
+        mapItr = m_spells.find(spellId);
+        bool const inMap = mapItr != m_spells.end() && mapItr->second->State != PLAYERSPELL_REMOVED;
+        // A learn is told as the stock learn tells it (not quietly): _addSpell tells the client itself, except of a passive with an aura
+        if (!inMap && addSpell(spellId, SPEC_MASK_ALL, true, true) && inWorld && IsClassSpellPassiveWithAura(spellId))
+            SendLearnPacket(spellId, true);
+        sScriptMgr->OnPlayerLearnSpell(this, spellId);
+    }
+    else if (inWorld && state.state == MW_CLASS_SPELL_LOCKED)
+        ChatHandler(GetSession()).SendSysMessage(Acore::StringFormat("You have learned {}. Your {} will have it at level {}.", GetClassSpellNameText(spellId), className,
+            uint32(state.rowLevel)));
+
+    LOG_INFO("server.mwclass", "Player::_LearnClassSpellThroughRecord: player {} ({}) learned class spell {} ({}) through the learned record (source {}): {}{}", GetName(),
+        GetGUID().GetCounter(), spellId, GetClassSpellNameText(spellId), uint32(source),
+        state.state == MW_CLASS_SPELL_UNLOCKED ? "unlocked" : (state.state == MW_CLASS_SPELL_LOCKED ? "locked" : "dormant"),
+        className.empty() ? std::string() : Acore::StringFormat(" ({} level {}, plays at {})", className, uint32(state.rowLevel), uint32(state.gateLevel)));
+    if (inWorld)
+    {
+        SendClassSpells();
+        sScriptMgr->OnPlayerClassSpellsChanged(this);
+    }
+}
+
+void Player::_LoadClassSpellGate(PreparedQueryResult parkedResult)
+{
+    if (!IsClassSpellGateOn())
+    {
+        // Nothing was held back while the gate is off; the rows go into the map as the stock load puts them, should any be there
+        for (auto const& heldBack : m_mwHeldBackLiveSpells)
+            addSpell(heldBack.first, heldBack.second, true);
+        m_mwHeldBackLiveSpells.clear();
+        return;
+    }
+
+    if ((m_mwClassSet.flags & MW_CHARACTER_FLAG_LEARNED_SPELLS_BUILT) == 0)
+    {
+        // The first login with chunk 6.2: the take-over, in one transaction with the flag.  If it does not commit, the character plays this session as
+        // it did before chunk 6.2 (the gate off: the rows held back go into the map as stock loads them) and the next login tries again
+        if (!_TakeOverLearnedClassSpells(parkedResult))
+        {
+            m_mwClassSpellGateOff = true;
+            for (auto const& heldBack : m_mwHeldBackLiveSpells)
+                addSpell(heldBack.first, heldBack.second, true);
+            m_mwHeldBackLiveSpells.clear();
+            return;
+        }
+    }
+    else
+    {
+        // Any later load: a live row of a gated spell an active class has a row for (one the fourth case kept, a parked row the switch put back) is
+        // adopted: its learned row and the delete of the live row go with the next save, in one transaction
+        for (auto const& heldBack : m_mwHeldBackLiveSpells)
+            _AdoptLiveClassSpell(heldBack.first);
+        if (!m_mwHeldBackLiveSpells.empty())
+            LOG_INFO("server.mwclass", "Player::_LoadClassSpellGate: player {} ({}) took {} live rows into the learned record at this load", GetName(), GetGUID().GetCounter(),
+                uint32(m_mwHeldBackLiveSpells.size()));
+    }
+    m_mwHeldBackLiveSpells.clear();
+    UpdateClassSpells();
+}
+
+bool Player::_TakeOverLearnedClassSpells(PreparedQueryResult parkedResult)
+{
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    uint32 const now = uint32(GameTime::GetGameTime().count());
+
+    // What the take-over writes, worked out before anything in memory changes.  A spell can be live and parked under several classes: it gets one
+    // learned row (live first), and every one of its rows is deleted
+    std::map<uint32, uint8> newLearned;                                 // Spell -> source
+    std::vector<std::tuple<uint8, uint32, uint32>> parkedDeletes;       // world, class key, spell
+    std::map<std::string, uint32> movedByClass;
+    uint32 parkedGatedLeft = 0;         // Parked rows of a gated spell whose class has no level row for it (they stay parked)
+    uint32 lockedAtOwnLevel = 0;        // Rows whose class(es) at their own level have not reached the row (6.1's "would lock with one class at its own level")
+    std::string lockedAtOwnText;
+
+    // Live rows: the ones _LoadSpells held back (a gated spell an active class has a row for)
+    for (auto const& heldBack : m_mwHeldBackLiveSpells)
+    {
+        uint32 const spellId = heldBack.first;
+        if (!HasLearnedClassSpell(spellId))
+            newLearned.emplace(spellId, MW_LEARNED_SPELL_SOURCE_LIVE_ROW);
+        bool reached = false;
+        for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
+        {
+            MWActiveClass const& slot = m_mwClassSet.slots[i];
+            uint8 const rowLevel = slot.IsSet() ? sMWClassMgr->GetClassSpellLevel(slot.cls, spellId) : 0;
+            if (rowLevel != 0 && _GetClassOwnLevelForSpells(slot, slot.realLevel) >= rowLevel)
+                reached = true;
+        }
+        if (!reached)
+        {
+            ++lockedAtOwnLevel;
+            lockedAtOwnText += Acore::StringFormat(" {} (live)", spellId);
+        }
+    }
+    // The fourth case: live rows of a gated spell no active class has a row for stay as they are
+    uint32 liveLeft = 0;
+    for (auto const& spellPair : m_spells)
+        if (spellPair.second->State != PLAYERSPELL_REMOVED && spellPair.second->State != PLAYERSPELL_TEMPORARY && sMWClassMgr->IsGatedSpell(spellPair.first))
+            ++liveLeft;
+
+    // Parked rows: each one of a gated spell its class has a level row for moves into the record
+    uint32 parkedRows = 0;
+    if (parkedResult)
+    {
+        do
+        {
+            Field* fields = parkedResult->Fetch();
+            uint8 const world = fields[0].Get<uint8>();
+            uint32 const key = fields[1].Get<uint32>();
+            uint32 const spellId = fields[2].Get<uint32>();
+            ++parkedRows;
+            if (!sMWClassMgr->IsGatedSpell(spellId))
+                continue;
+            // The record's class (a Norrath or WoW record's key is its class id)
+            uint16 classId = uint16(key);
+            MWClassRecordRow const* record = GetClassRecord(world, key);
+            if (record)
+                classId = record->classId;
+            MWClassId const cls(world, classId);
+            uint8 const rowLevel = sMWClassMgr->GetClassSpellLevel(cls, spellId);
+            if (rowLevel == 0)
+            {
+                ++parkedGatedLeft;
+                continue;
+            }
+            parkedDeletes.emplace_back(world, key, spellId);
+            ++movedByClass[sMWClassMgr->GetClassName(cls)];
+            if (!HasLearnedClassSpell(spellId))
+                newLearned.emplace(spellId, MW_LEARNED_SPELL_SOURCE_PARKED_ROW);
+            uint8 const ownLevel = record ? std::max({ record->level, record->peakLevel, record->talentHoldLevel }) : 0;
+            if (ownLevel < rowLevel)
+            {
+                ++lockedAtOwnLevel;
+                lockedAtOwnText += Acore::StringFormat(" {} ({} own {} row {})", spellId, sMWClassMgr->GetClassName(cls), uint32(ownLevel), uint32(rowLevel));
+            }
+        } while (parkedResult->NextRow());
+    }
+
+    // ONE transaction: the class set with the flag (so a character whose mw_character row this login makes gets it with its rows), the learned rows,
+    // the live rows' deletes and the parked rows' deletes.  Waited for: memory changes only once it committed
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    uint32 const oldFlags = m_mwClassSet.flags;
+    m_mwClassSet.flags |= MW_CHARACTER_FLAG_LEARNED_SPELLS_BUILT;
+    _AppendClassSetPersist(trans);
+    for (auto const& learnedPair : newLearned)
+    {
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CHARACTER_LEARNED_SPELL);
+        stmt->SetData(0, lowGuid);
+        stmt->SetData(1, learnedPair.first);
+        stmt->SetData(2, now);
+        stmt->SetData(3, learnedPair.second);
+        trans->Append(stmt);
+    }
+    for (auto const& heldBack : m_mwHeldBackLiveSpells)
+    {
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_SPELL_BY_SPELL);
+        stmt->SetData(0, GetGUID().GetRawValue());
+        stmt->SetData(1, heldBack.first);
+        trans->Append(stmt);
+    }
+    for (auto const& parkedDelete : parkedDeletes)
+    {
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CLASS_SPELL);
+        stmt->SetData(0, lowGuid);
+        stmt->SetData(1, std::get<0>(parkedDelete));
+        stmt->SetData(2, std::get<1>(parkedDelete));
+        stmt->SetData(3, std::get<2>(parkedDelete));
+        trans->Append(stmt);
+    }
+    if (!CharacterDatabase.AsyncCommitTransaction(trans).m_future.get())
+    {
+        m_mwClassSet.flags = oldFlags;
+        LOG_ERROR("entities.player", "Player::_TakeOverLearnedClassSpells: the take-over of player {} ({}) did not commit ({} learned rows, {} live and {} parked rows to move); "
+            "nothing changed, the character plays this session as before chunk 6.2 and its next login tries again", GetName(), lowGuid, uint32(newLearned.size()),
+            uint32(m_mwHeldBackLiveSpells.size()), uint32(parkedDeletes.size()));
+        return false;
+    }
+    m_mwClassSet.dirty = false;
+
+    for (auto const& learnedPair : newLearned)
+    {
+        MWLearnedClassSpell row;
+        row.learnedAt = now;
+        row.source = learnedPair.second;
+        row.saveState = MW_LEARNED_SPELL_UNCHANGED;
+        m_mwLearnedSpells[learnedPair.first] = row;
+    }
+
+    // The counts line (the coordinator's conservation check and the release audit), worked out against the states the take-over leaves
+    uint32 lockedNow = 0;
+    uint32 dormantNow = 0;
+    for (auto const& learnedPair : newLearned)
+    {
+        uint8 const state = GetClassSpellState(learnedPair.first).state;
+        if (state == MW_CLASS_SPELL_LOCKED)
+            ++lockedNow;
+        else if (state == MW_CLASS_SPELL_DORMANT)
+            ++dormantNow;
+    }
+    std::string movedText;
+    for (auto const& movedPair : movedByClass)
+        movedText += Acore::StringFormat("{}{} {}", movedText.empty() ? "" : ", ", movedPair.first, movedPair.second);
+    LOG_INFO("server.mwclass", "Player::_TakeOverLearnedClassSpells: player {} ({}) took over its gated spells: {} live rows adopted, {} live rows left as the fourth case; "
+        "{} parked rows read, {} moved ({}), {} parked rows of a gated spell left with a class that has no level row; {} learned rows written; of them {} locked "
+        "and {} dormant now; {} rows adopted locked for a class at its own level{}", GetName(), lowGuid, uint32(m_mwHeldBackLiveSpells.size()), liveLeft, parkedRows,
+        uint32(parkedDeletes.size()), movedText.empty() ? std::string("none") : movedText, parkedGatedLeft, uint32(newLearned.size()), lockedNow, dormantNow,
+        lockedAtOwnLevel, lockedAtOwnText.empty() ? std::string() : ":" + lockedAtOwnText);
+    return true;
+}
+
+// SMSG_MW_CLASS_SPELLS (0x541, E:\MW\SHARED.md section 3; research 11 section 6.1 with the coordinator's point 5: a version byte first and a size
+// before every block and entry, so a later field can be added without breaking an older reader).  Little endian:
+//   uint8  version (1)
+//   uint32 classBlockSize: the bytes of the class block that follows
+//     uint8  classCount, then per class:
+//       uint8  entrySize: the bytes of this class's entry that follow this byte
+//       uint8  world, uint16 classId,
+//       uint8  flags: bits 0-1 the slot plus one (1 Primary, 2 Secondary, 3 Bonus; 0 not active), bit 2 the character holds a record of it
+//       uint8  realLevel (its own level; 0 when the character neither holds it nor has it active), uint8 level (the level it plays at; 0 not active),
+//       uint8  gateLevel (the level the gate judges it at: its own with its peak and death hold, a Secondary's held to the Primary's; 0 not active),
+//       cstring name (mw_class.name, at most 127 bytes)
+//   uint32 spellBlockSize: the bytes of the spell block that follows
+//     uint16 spellCount, uint8 rowSize (the bytes of one level row: 3 in version 1), then per spell:
+//       uint8  entrySize: the bytes of this spell's entry that follow this byte
+//       uint32 spellId
+//       uint8  state: 0 unlocked, 1 locked, 3 to come (an AUTO row of the Secondary above the level it plays at and not above its own level, for a
+//              spell not in the learned record: research 11's D95).  2 (dormant) is never sent: a dormant spell is not listed at all (W2)
+//       uint8  unlockClass (an index into the class list: the class that unlocked it, or that will unlock it first; 0xFF none), uint8 unlockLevel
+//              (that class's level row; 0 none), uint8 unlockFlags (bit 0: that class's own level has reached it and it waits for the Primary's)
+//       uint8  rowCount, then rowCount rows of rowSize bytes: uint8 classIndex, uint8 level, uint8 flags (bit 0 the class has reached it: an active
+//              class at its gate level, another held class at its own level; bit 1 AUTO: the class gets it by reaching the level)
+// A reader skips the bytes of a block, an entry or a row it does not know (the sizes), and a version it does not know entirely.  The class list
+// holds the active classes first (Primary, Secondary, Bonus) and then every class a listed row names
+void Player::BuildClassSpellsPacket(WorldPacket& data) const
+{
+    struct SpellEntry
+    {
+        uint32 spellId = 0;
+        uint8 state = 0;
+        MWClassSpellStateInfo info;
+        bool ownReached = false;
+    };
+    std::vector<SpellEntry> entries;
+    for (auto const& learnedPair : m_mwLearnedSpells)
+    {
+        if (learnedPair.second.saveState == MW_LEARNED_SPELL_REMOVED)
+            continue;
+        MWClassSpellStateInfo const info = GetClassSpellState(learnedPair.first);
+        if (info.state != MW_CLASS_SPELL_UNLOCKED && info.state != MW_CLASS_SPELL_LOCKED)
+            continue;   // W2: dormant spells are not sent (nor one that is no longer gated)
+        SpellEntry entry;
+        entry.spellId = learnedPair.first;
+        entry.state = info.state == MW_CLASS_SPELL_UNLOCKED ? 0 : 1;
+        entry.info = info;
+        if (info.state == MW_CLASS_SPELL_LOCKED && info.slot < MAX_MW_CLASS_SLOTS)
+        {
+            MWActiveClass const& slot = m_mwClassSet.slots[info.slot];
+            entry.ownReached = _GetClassOwnLevelForSpells(slot, slot.realLevel) >= info.rowLevel;
+        }
+        entries.push_back(entry);
+    }
+    // To come (D95): only a Secondary can play below its own level
+    MWActiveClass const& secondary = m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY];
+    if (secondary.IsSet())
+    {
+        uint8 const gateLevel = GetClassSpellGateLevel(MW_CLASS_SLOT_SECONDARY);
+        uint8 const ownLevel = _GetClassOwnLevelForSpells(secondary, secondary.realLevel);
+        if (ownLevel > gateLevel)
+        {
+            for (auto const& spellPair : sMWClassMgr->GetAllClassSpellLevels())
+            {
+                if (HasLearnedClassSpell(spellPair.first) || !sMWClassMgr->IsGatedSpell(spellPair.first))
+                    continue;
+                for (MWClassSpellLevel const& row : spellPair.second)
+                {
+                    if (row.cls != secondary.cls || (row.flags & MW_CLASS_SPELL_LEVEL_AUTO) == 0 || (row.flags & MW_CLASS_SPELL_LEVEL_CONDITIONAL) != 0)
+                        continue;
+                    if (row.level > gateLevel && row.level <= ownLevel)
+                    {
+                        SpellEntry entry;
+                        entry.spellId = spellPair.first;
+                        entry.state = 3;
+                        entry.info.state = MW_CLASS_SPELL_LOCKED;
+                        entry.info.slot = MW_CLASS_SLOT_SECONDARY;
+                        entry.info.rowLevel = row.level;
+                        entry.info.gateLevel = gateLevel;
+                        entry.ownReached = true;
+                        entries.push_back(entry);
+                    }
+                }
+            }
+        }
+    }
+    std::sort(entries.begin(), entries.end(), [](SpellEntry const& a, SpellEntry const& b) { return a.spellId < b.spellId; });
+
+    // The class list: the active classes first (Primary, Secondary, Bonus), then every other class a listed row names, in the order met
+    std::vector<MWClassId> classes;
+    auto classIndex = [&classes](MWClassId cls) -> uint8
+    {
+        for (std::size_t i = 0; i < classes.size(); ++i)
+            if (classes[i] == cls)
+                return uint8(i);
+        if (classes.size() >= 0xFF)
+            return 0xFF;
+        classes.push_back(cls);
+        return uint8(classes.size() - 1);
+    };
+    uint8 slotIndex[MAX_MW_CLASS_SLOTS];
+    for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
+        slotIndex[i] = m_mwClassSet.slots[i].IsSet() ? classIndex(m_mwClassSet.slots[i].cls) : uint8(0xFF);
+    for (SpellEntry const& entry : entries)
+        if (std::vector<MWClassSpellLevel> const* rows = sMWClassMgr->GetClassSpellLevels(entry.spellId))
+            for (MWClassSpellLevel const& row : *rows)
+                classIndex(row.cls);
+
+    // A class's slot (the first that holds it) and its record
+    auto classSlot = [this](MWClassId cls) -> uint8
+    {
+        for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
+            if (m_mwClassSet.slots[i].IsSet() && m_mwClassSet.slots[i].cls == cls)
+                return i;
+        return MAX_MW_CLASS_SLOTS;
+    };
+    auto classRecord = [this](MWClassId cls) -> MWClassRecordRow const*
+    {
+        for (MWClassRecordRow const& row : m_mwClassSet.records)
+            if (row.world == cls.world && row.classId == cls.id)
+                return &row;
+        return nullptr;
+    };
+
+    ByteBuffer classBlock;
+    classBlock << uint8(classes.size());
+    for (MWClassId const& cls : classes)
+    {
+        uint8 const slot = classSlot(cls);
+        MWClassRecordRow const* record = classRecord(cls);
+        uint8 flags = slot < MAX_MW_CLASS_SLOTS ? uint8(slot + 1) : 0;
+        if (record)
+            flags |= 0x04;
+        uint8 realLevel = 0;
+        uint8 level = 0;
+        uint8 gateLevel = 0;
+        if (slot < MAX_MW_CLASS_SLOTS)
+        {
+            realLevel = m_mwClassSet.slots[slot].realLevel;
+            level = m_mwClassSet.slots[slot].level;
+            gateLevel = GetClassSpellGateLevel(slot);
+        }
+        else if (record)
+            realLevel = record->level;
+        std::string name = sMWClassMgr->GetClassName(cls);
+        if (name.size() > MW_CLASS_NAME_MAX_BYTES)
+            name.resize(MW_CLASS_NAME_MAX_BYTES);
+        classBlock << uint8(1 + 2 + 1 + 1 + 1 + 1 + name.size() + 1);
+        classBlock << uint8(cls.world);
+        classBlock << uint16(cls.id);
+        classBlock << uint8(flags);
+        classBlock << uint8(realLevel);
+        classBlock << uint8(level);
+        classBlock << uint8(gateLevel);
+        classBlock << name;
+    }
+
+    // Whether a class has reached a row: an active class at its gate level, a held class that is not active at its own level
+    auto reachedRow = [&](MWClassId cls, uint8 rowLevel) -> bool
+    {
+        uint8 const slot = classSlot(cls);
+        if (slot < MAX_MW_CLASS_SLOTS)
+            return GetClassSpellGateLevel(slot) >= rowLevel;
+        if (MWClassRecordRow const* record = classRecord(cls))
+            return std::max({ record->level, record->peakLevel, record->talentHoldLevel }) >= rowLevel;
+        return false;
+    };
+
+    uint8 const rowSize = 3;
+    ByteBuffer spellBlock;
+    spellBlock << uint16(entries.size());
+    spellBlock << uint8(rowSize);
+    for (SpellEntry const& entry : entries)
+    {
+        std::vector<MWClassSpellLevel> const* rows = sMWClassMgr->GetClassSpellLevels(entry.spellId);
+        uint8 const rowCount = rows ? uint8(std::min<std::size_t>(rows->size(), 40)) : 0;
+        spellBlock << uint8(4 + 1 + 1 + 1 + 1 + 1 + rowCount * rowSize);
+        spellBlock << uint32(entry.spellId);
+        spellBlock << uint8(entry.state);
+        spellBlock << uint8(entry.info.slot < MAX_MW_CLASS_SLOTS ? slotIndex[entry.info.slot] : 0xFF);
+        spellBlock << uint8(entry.info.rowLevel);
+        spellBlock << uint8(entry.state != 0 && entry.ownReached ? 0x01 : 0x00);
+        spellBlock << uint8(rowCount);
+        for (uint8 i = 0; i < rowCount; ++i)
+        {
+            MWClassSpellLevel const& row = (*rows)[i];
+            uint8 rowFlags = 0;
+            if (reachedRow(row.cls, row.level))
+                rowFlags |= 0x01;
+            if ((row.flags & MW_CLASS_SPELL_LEVEL_AUTO) != 0)
+                rowFlags |= 0x02;
+            spellBlock << uint8(classIndex(row.cls));
+            spellBlock << uint8(row.level);
+            spellBlock << uint8(rowFlags);
+        }
+    }
+
+    data << uint8(MW_CLASS_SPELLS_PACKET_VERSION);
+    data << uint32(classBlock.size());
+    data.append(classBlock);
+    data << uint32(spellBlock.size());
+    data.append(spellBlock);
+}
+
+void Player::SendClassSpells(bool force)
+{
+    if (!IsClassSpellGateOn() || !GetSession())
+        return;
+    // The login and the class switch send it themselves (force), before the spell list
+    if (!force && (!IsInWorld() || IsProfileSwapReloading() || GetSession()->PlayerLoading()))
+        return;
+
+    WorldPacket data(SMSG_MW_CLASS_SPELLS, 64);
+    BuildClassSpellsPacket(data);
+    std::vector<uint8> bytes(data.contents(), data.contents() + data.size());
+    // A character with nothing learned and nothing to come gets no packet it did not get before (a plain WoW character never gets one); one that was
+    // told of spells is told when they go.  The spell count sits after the version, the class block and its size, and the spell block's size
+    bool empty = true;
+    if (bytes.size() >= 5)
+    {
+        uint32 const classBlockSize = uint32(bytes[1]) | (uint32(bytes[2]) << 8) | (uint32(bytes[3]) << 16) | (uint32(bytes[4]) << 24);
+        std::size_t const countPos = std::size_t(1) + 4 + classBlockSize + 4;
+        empty = countPos + 1 < bytes.size() && bytes[countPos] == 0 && bytes[countPos + 1] == 0;
+    }
+    if (empty && !m_mwClassSpellsSent)
+        return;
+    if (!force && m_mwClassSpellsSent && bytes == m_mwLastClassSpellsPacket)
+        return;
+    SendDirectMessage(&data);
+    m_mwLastClassSpellsPacket = bytes;
+    m_mwClassSpellsSent = true;
+
+    LOG_INFO("server.mwclass", "Player::SendClassSpells: player {} ({}) sent SMSG_MW_CLASS_SPELLS, {} bytes", GetName(), GetGUID().GetCounter(), uint32(bytes.size()));
+    if (!sLog->ShouldLog("server.mwclass", LogLevel::LOG_LEVEL_DEBUG))
+        return;
+    std::string hex;
+    for (std::size_t i = 0; i < bytes.size() && i < 4096; ++i)
+        hex += Acore::StringFormat("{:02X}", uint32(bytes[i]));
+    // The bytes at DEBUG only (Logger.server.mwclass=1 in the environment's configuration to read them): a line of up to 8 KB at every login otherwise
+    LOG_DEBUG("server.mwclass", "Player::SendClassSpells: player {} ({}) sent SMSG_MW_CLASS_SPELLS, {} bytes{}: {}", GetName(), GetGUID().GetCounter(), uint32(bytes.size()),
+        bytes.size() > 4096 ? " (the first 4096 shown)" : "", hex);
 }
