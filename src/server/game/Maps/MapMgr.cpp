@@ -162,6 +162,10 @@ Map::EnterState MapMgr::PlayerCannotEnter(uint32 mapid, Player* player, bool log
     if (player->IsGameMaster())
         return Map::CAN_ENTER;
 
+    // MergedWorlds gm-summon: and for a player a GM is summoning into a copy of this map
+    if (player->GetGMSummonInstanceId(mapid))
+        return Map::CAN_ENTER;
+
     char const* mapName = entry->name[player->GetSession()->GetSessionDbcLocale()];
 
     if (!sScriptMgr->OnPlayerCanEnterMap(player, entry, instance, mapDiff, loginCheck))

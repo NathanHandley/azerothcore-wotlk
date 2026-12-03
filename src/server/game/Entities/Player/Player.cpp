@@ -12583,6 +12583,21 @@ void Player::SendTransferAborted(uint32 mapid, TransferAbortReason reason, uint8
     SendDirectMessage(&data);
 }
 
+// MergedWorlds gm-summon
+void Player::SetGMSummonInstance(uint32 mapId, uint32 instanceId)
+{
+    _gmSummonMapId = mapId;
+    _gmSummonInstanceId = instanceId;
+    _gmSummonExpireTime = GameTime::GetGameTime().count() + MINUTE;
+}
+
+uint32 Player::GetGMSummonInstanceId(uint32 mapId) const
+{
+    if (_gmSummonInstanceId == 0 || _gmSummonMapId != mapId || GameTime::GetGameTime().count() > _gmSummonExpireTime)
+        return 0;
+    return _gmSummonInstanceId;
+}
+
 void Player::SendInstanceResetWarning(uint32 mapid, Difficulty difficulty, uint32 time, bool onEnterMap)
 {
     // pussywizard:

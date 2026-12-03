@@ -974,32 +974,46 @@ public:
             }
             else if (map->IsDungeon())
             {
-                // Allow GM to summon players or only other GM accounts inside instances.
-                if (!sWorld->getBoolConfig(CONFIG_INSTANCE_GMSUMMON_PLAYER))
+                // MergedWorlds gm-summon: Instance.GMSummonPlayer is no longer asked, as a server's own config file has it off and the summon
+                // is meant to work everywhere.  Any player can be summoned into the copy the GM is in, with or without a group. The player's bind
+                // to another copy of this instance is removed, and the player takes this copy's lock: a permanent one when someone in it
+                // already has one (a boss has been killed), else the ordinary one that entering gives
+                Map* targetMap = targetPlayer->GetMap();
+                if (targetMap->GetId() == map->GetId() && targetMap->GetInstanceId() != map->GetInstanceId())
                 {
-                    // pussywizard: prevent unbinding normal player's perm bind by just summoning him >_>
-                    if (!targetPlayer->GetSession()->GetSecurity())
-                    {
-                        handler->SendErrorMessage("Only GMs can be summoned to an instance!");
-                        return false;
-                    }
+                    // A teleport within one map id never changes the copy
+                    handler->SendErrorMessage("{} is in another copy of this instance, and has to leave it first.", nameLink);
+                    return false;
                 }
 
-                Map* destMap = targetPlayer->GetMap();
-
-                if (destMap->Instanceable() && destMap->GetInstanceId() != map->GetInstanceId())
-                {
-                    sInstanceSaveMgr->PlayerUnbindInstance(target->GetGUID(), map->GetInstanceId(), targetPlayer->GetDungeonDifficulty(), true, targetPlayer);
-                }
-
-                // we are in an instance, and can only summon players in our group with us as leader
-                if (!handler->GetSession()->GetPlayer()->GetGroup() || !targetPlayer->GetGroup() ||
-                        (targetPlayer->GetGroup()->GetLeaderGUID() != handler->GetSession()->GetPlayer()->GetGUID()) ||
-                        (handler->GetSession()->GetPlayer()->GetGroup()->GetLeaderGUID() != handler->GetSession()->GetPlayer()->GetGUID()))
-                    // the last check is a bit excessive, but let it be, just in case
+                InstanceSave* instanceSave = sInstanceSaveMgr->GetInstanceSave(map->GetInstanceId());
+                if (!instanceSave)
                 {
                     handler->SendErrorMessage(LANG_CANNOT_SUMMON_TO_INST, nameLink);
                     return false;
+                }
+
+                if (targetMap != map)
+                {
+                    Difficulty difficulty = instanceSave->GetDifficulty();
+                    InstancePlayerBind* targetBind = sInstanceSaveMgr->PlayerGetBoundInstance(target->GetGUID(), map->GetId(), difficulty);
+                    if (targetBind && targetBind->save != instanceSave)
+                    {
+                        sInstanceSaveMgr->PlayerUnbindInstance(target->GetGUID(), map->GetId(), difficulty, true, targetPlayer);
+                        targetBind = nullptr;
+                    }
+
+                    bool isLockPermanent = false;
+                    for (MapReference const& mapReference : map->GetPlayers())
+                        if (Player* playerInMap = mapReference.GetSource())
+                            if (InstancePlayerBind* playerInMapBind = sInstanceSaveMgr->PlayerGetBoundInstance(playerInMap->GetGUID(), map->GetId(), difficulty))
+                                if (playerInMapBind->perm && playerInMapBind->save == instanceSave)
+                                    isLockPermanent = true;
+
+                    if (isLockPermanent && (!targetBind || !targetBind->perm))
+                        sInstanceSaveMgr->PlayerBindToInstance(target->GetGUID(), instanceSave, true, targetPlayer);
+
+                    targetPlayer->SetGMSummonInstance(map->GetId(), map->GetInstanceId());
                 }
             }
 

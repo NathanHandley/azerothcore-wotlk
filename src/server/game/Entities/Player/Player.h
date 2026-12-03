@@ -3151,6 +3151,13 @@ public:
     void BindToInstance();
     void SetPendingBind(uint32 instanceId, uint32 bindTimer) { _pendingBindId = instanceId; _pendingBindTimer = bindTimer; }
     [[nodiscard]] bool HasPendingBind() const { return _pendingBindId > 0; }
+
+    // MergedWorlds gm-summon: a GM's .summon into an instance names the copy the player is going to. Until the player is in it (or a
+    // minute has passed) that copy is the map's destination for the player, whatever the player's or the group's binds say, and the
+    // entry checks (raid group, the group inside, access requirements) let the player in as they do a GM
+    void SetGMSummonInstance(uint32 mapId, uint32 instanceId);
+    [[nodiscard]] uint32 GetGMSummonInstanceId(uint32 mapId) const;
+    void ClearGMSummonInstance() { _gmSummonMapId = 0; _gmSummonInstanceId = 0; _gmSummonExpireTime = 0; }
     [[nodiscard]] uint32 GetPendingBind() const { return _pendingBindId; }
     void SendRaidInfo();
     void SendSavedInstances();
@@ -3929,6 +3936,10 @@ private:
     InstanceTimeMap _instanceResetTimes;
     uint32 _pendingBindId;
     uint32 _pendingBindTimer;
+    // MergedWorlds gm-summon
+    uint32 _gmSummonMapId = 0;
+    uint32 _gmSummonInstanceId = 0;
+    time_t _gmSummonExpireTime = 0;
 
     uint32 _activeCheats;
 
