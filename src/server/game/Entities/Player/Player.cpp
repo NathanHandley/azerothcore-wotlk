@@ -3558,7 +3558,9 @@ bool Player::_addSpell(uint32 spellId, uint8 addSpecMask, bool temporary, bool l
     // xinef: set appropriate skill value
     if (spellLearnSkill)
     {
-        uint32 skill_value = GetPureSkillValue(spellLearnSkill->skill);
+        // MergedWorlds stage 6 chunk 6.5 (W7): from the TRAINED value (this runs for every known spell at each login and switch reload; the shown
+        // value of a held line passed back would be a lowering, which SetSkill would refuse anyway)
+        uint32 skill_value = GetSkillTrainedValue(spellLearnSkill->skill);
         uint32 skill_max_value = GetPureMaxSkillValue(spellLearnSkill->skill);
         uint32 new_skill_max_value = spellLearnSkill->maxvalue == 0 ? maxskill : spellLearnSkill->maxvalue;
 
@@ -3821,7 +3823,8 @@ void Player::removeSpell(uint32 spell_id, uint8 removeSpecMask, bool onlyTempora
                 SetSkill(spellLearnSkill->skill, 0, 0, 0);
             else // pussywizard: set to prev skill setting values
             {
-                uint32 skill_value = GetPureSkillValue(prevSkill->skill);
+                // MergedWorlds stage 6 chunk 6.5 (W7): from the TRAINED value (a rank chain's lines go by rank, never by level, so nothing changes)
+                uint32 skill_value = GetSkillTrainedValue(prevSkill->skill);
                 uint32 skill_max_value = GetPureMaxSkillValue(prevSkill->skill);
                 uint32 new_skill_max_value = prevSkill->maxvalue == 0 ? GetMaxSkillValueForLevel() : prevSkill->maxvalue;
 
@@ -6008,7 +6011,37 @@ void Player::ModifySkillBonus(uint32 skillid, int32 val, bool talent)
 
 // This functions sets a skill line value (and adds if doesn't exist yet)
 // To "remove" a skill line, set it's values to zero
-void Player::SetSkill(uint16 id, uint16 step, uint16 newVal, uint16 maxVal)
+// MergedWorlds class system, stage 6 chunk 6.5 (W7, TODO T66): see SkillStatusData::trained.  The field's value is the line's shown and counted
+// value, so every getter, the client's skill window and character sheet, and every roll read the lower of trained and maximum on a held line
+bool Player::IsSkillHeldToMax(uint32 skill, uint16 maxVal) const
+{
+    if (maxVal <= 1)
+        return false;
+    SkillRaceClassInfoEntry const* rcEntry = GetSkillRaceClassInfoForClasses(skill);
+    return rcEntry && GetSkillRangeType(rcEntry) == SKILL_RANGE_LEVEL;
+}
+
+uint16 Player::_SetSkillValueField(SkillStatusData& status, uint32 skill, uint16 trained, uint16 maxVal)
+{
+    status.trained = trained;
+    uint16 const shown = IsSkillHeldToMax(skill, maxVal) ? std::min(trained, maxVal) : trained;
+    SetUInt32Value(PLAYER_SKILL_VALUE_INDEX(status.pos), MAKE_SKILL_VALUE(shown, maxVal));
+    return shown;
+}
+
+uint16 Player::GetSkillTrainedValue(uint32 skill) const
+{
+    if (!skill)
+        return 0;
+
+    SkillStatusMap::const_iterator itr = mSkillStatus.find(skill);
+    if (itr == mSkillStatus.end() || itr->second.uState == SKILL_DELETED)
+        return 0;
+
+    return itr->second.trained;
+}
+
+void Player::SetSkill(uint16 id, uint16 step, uint16 newVal, uint16 maxVal, bool explicitValue /*= false*/)
 {
     if (!id)
         return;
@@ -6022,19 +6055,25 @@ void Player::SetSkill(uint16 id, uint16 step, uint16 newVal, uint16 maxVal)
         currVal = SKILL_VALUE(GetUInt32Value(PLAYER_SKILL_VALUE_INDEX(itr->second.pos)));
         if (newVal)
         {
+            // Stage 6 chunk 6.5 (W7): newVal is the trained value.  On a held line a write that is not an explicit change keeps a higher trained
+            // value (a caller that passes back what a getter returned passes the shown value, which is below it); the shown value is what moves
+            uint16 trainedVal = newVal;
+            if (!explicitValue && IsSkillHeldToMax(id, maxVal) && itr->second.trained > trainedVal)
+                trainedVal = itr->second.trained;
+            uint16 const shownVal = IsSkillHeldToMax(id, maxVal) ? std::min(trainedVal, maxVal) : trainedVal;
             // if skill value is going down, update enchantments before setting the new value
-            if (newVal < currVal)
-                UpdateSkillEnchantments(id, currVal, newVal);
+            if (shownVal < currVal)
+                UpdateSkillEnchantments(id, currVal, shownVal);
             // update step
             SetUInt32Value(PLAYER_SKILL_INDEX(itr->second.pos), MAKE_PAIR32(id, step));
             // update value
-            SetUInt32Value(PLAYER_SKILL_VALUE_INDEX(itr->second.pos), MAKE_SKILL_VALUE(newVal, maxVal));
+            _SetSkillValueField(itr->second, id, trainedVal, maxVal);
             if (itr->second.uState != SKILL_NEW)
                 itr->second.uState = SKILL_CHANGED;
-            learnSkillRewardedSpells(id, newVal);
+            learnSkillRewardedSpells(id, shownVal);
             // if skill value is going up, update enchantments after setting the new value
-            if (newVal > currVal)
-                UpdateSkillEnchantments(id, currVal, newVal);
+            if (shownVal > currVal)
+                UpdateSkillEnchantments(id, currVal, shownVal);
             UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_REACH_SKILL_LEVEL, id);
             UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_LEARN_SKILL_LEVEL, id);
         }
@@ -6081,8 +6120,6 @@ void Player::SetSkill(uint16 id, uint16 step, uint16 newVal, uint16 maxVal)
                 }
 
                 SetUInt32Value(PLAYER_SKILL_INDEX(i), MAKE_PAIR32(id, step));
-                SetUInt32Value(PLAYER_SKILL_VALUE_INDEX(i), MAKE_SKILL_VALUE(newVal, maxVal));
-                UpdateSkillEnchantments(id, currVal, newVal);
 
                 // insert new entry or update if not deleted old entry yet
                 if (itr != mSkillStatus.end())
@@ -6091,7 +6128,11 @@ void Player::SetSkill(uint16 id, uint16 step, uint16 newVal, uint16 maxVal)
                     itr->second.uState = SKILL_CHANGED;
                 }
                 else
-                    mSkillStatus.insert(SkillStatusMap::value_type(id, SkillStatusData(i, SKILL_NEW)));
+                    itr = mSkillStatus.insert(SkillStatusMap::value_type(id, SkillStatusData(i, SKILL_NEW))).first;
+
+                // Stage 6 chunk 6.5 (W7): newVal is the trained value; the field shows the lower of it and the maximum on a held line
+                uint16 const shownVal = _SetSkillValueField(itr->second, id, newVal, maxVal);
+                UpdateSkillEnchantments(id, currVal, shownVal);
 
                 // apply skill bonuses
                 SetUInt32Value(PLAYER_SKILL_BONUS_INDEX(i), 0);
@@ -6109,7 +6150,7 @@ void Player::SetSkill(uint16 id, uint16 step, uint16 newVal, uint16 maxVal)
                         (*j)->HandleEffect(this, AURA_EFFECT_HANDLE_SKILL, true);
 
                 // Learn all spells for skill
-                learnSkillRewardedSpells(id, newVal);
+                learnSkillRewardedSpells(id, shownVal);
                 UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_REACH_SKILL_LEVEL, id);
                 UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_LEARN_SKILL_LEVEL, id);
                 sScriptMgr->OnPlayerSetSkill(this, id, currVal, maxVal, step, newVal);
@@ -14809,12 +14850,13 @@ void Player::_LoadSkills(PreparedQueryResult result)
 
             SetUInt32Value(PLAYER_SKILL_INDEX(count), MAKE_PAIR32(skill, skillStep));
 
-            SetUInt32Value(PLAYER_SKILL_VALUE_INDEX(count), MAKE_SKILL_VALUE(value, max));
+            // MergedWorlds stage 6 chunk 6.5 (W7): the row's value is the trained value; the field shows the lower of it and the maximum on a line
+            // that goes by level (a row may hold a value above the level's maximum: a class played at a lower level, or a level gone down)
+            SkillStatusData& status = mSkillStatus.insert(SkillStatusMap::value_type(skill, SkillStatusData(count, SKILL_UNCHANGED))).first->second;
+            uint16 const shown = _SetSkillValueField(status, skill, value, max);
             SetUInt32Value(PLAYER_SKILL_BONUS_INDEX(count), 0);
 
-            mSkillStatus.insert(SkillStatusMap::value_type(skill, SkillStatusData(count, SKILL_UNCHANGED)));
-
-            loadedSkillValues[skill] = value;
+            loadedSkillValues[skill] = shown;
 
             ++count;
 

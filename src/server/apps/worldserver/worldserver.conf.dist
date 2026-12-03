@@ -5052,3 +5052,20 @@ MW.Rollover.SunsetFile = ""
 
 #
 ###################################################################################################
+
+###################################################################################################
+# MERGEDWORLDS CLASS SYSTEM (MW-DEV)
+#
+#    MW.ClassSwitch.KeptAuras
+#        Description: Stock auras that stay on the character through every class switch, Primary
+#                     or Secondary, with their time running, instead of being kept with the class
+#                     combination left behind: a comma list of spell ids, read at startup only (a
+#                     config reload does not change it). An id that is not a spell is left out and
+#                     logged. A world module names its own (MWClassWorldHandler::AddClassSwitchKeptAuras).
+#        Default:     "15007,26013,71041,71328" - (Resurrection Sickness, Deserter, Dungeon Deserter,
+#                                                  Dungeon Cooldown)
+
+MW.ClassSwitch.KeptAuras = "15007,26013,71041,71328"
+
+#
+###################################################################################################

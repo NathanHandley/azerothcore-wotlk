@@ -658,11 +658,15 @@ enum SkillUpdateState
 
 struct SkillStatusData
 {
-    SkillStatusData(uint8 _pos, SkillUpdateState _uState) : pos(_pos), uState(_uState)
+    SkillStatusData(uint8 _pos, SkillUpdateState _uState, uint16 _trained = 0) : pos(_pos), uState(_uState), trained(_trained)
     {
     }
     uint8 pos;
     SkillUpdateState uState;
+    // MergedWorlds class system, stage 6 chunk 6.5 (W7, TODO T66): the line's TRAINED value, what character_skills and the parked rows hold.  The
+    // update field's value is what the line shows and counts: the lower of this and the field's maximum for a line that goes by level
+    // (Player::IsSkillHeldToMax), this value for any other line.  Written only through Player::_SetSkillValueField
+    uint16 trained;
 };
 
 typedef std::unordered_map<uint32, SkillStatusData> SkillStatusMap;
@@ -2754,7 +2758,16 @@ public:
     void UpdateWeaponSkill(Unit* victim, WeaponAttackType attType, Item* item = nullptr);
     void UpdateCombatSkills(Unit* victim, WeaponAttackType attType, bool defence, Item* item = nullptr);
 
-    void SetSkill(uint16 id, uint16 step, uint16 currVal, uint16 maxVal);
+    // MergedWorlds stage 6 chunk 6.5 (W7): newVal is the TRAINED value.  On a line that goes by level a call that is not an explicit change of the
+    // value (explicitValue false: a spell's learn or unlearn, a default grant, a module passing back what a getter returned) never lowers the trained
+    // value; a GM command passes true.  Removing (newVal 0) always removes
+    void SetSkill(uint16 id, uint16 step, uint16 currVal, uint16 maxVal, bool explicitValue = false);
+    // The trained value (character_skills.value): above the maximum on a line held by the level; GetPureSkillValue and the other getters give the
+    // value the line shows and counts (the update field's)
+    [[nodiscard]] uint16 GetSkillTrainedValue(uint32 skill) const;
+    // A line whose maximum goes by the level (the test UpdateSkillsForLevel makes: SkillRaceClassInfo range by level) with a maximum above 1: it shows
+    // and counts min(trained, maximum).  Profession, language and one-point lines are never held
+    [[nodiscard]] bool IsSkillHeldToMax(uint32 skill, uint16 maxVal) const;
     [[nodiscard]] uint16 GetMaxSkillValue(uint32 skill) const;        // max + perm. bonus + temp bonus
     [[nodiscard]] uint16 GetPureMaxSkillValue(uint32 skill) const;    // max
     [[nodiscard]] uint16 GetSkillValue(uint32 skill) const;           // skill value + perm. bonus + temp bonus
@@ -3588,6 +3601,9 @@ protected:
     void _LoadRandomBGStatus(PreparedQueryResult result);
     void _LoadGroup();
     void _LoadSkills(PreparedQueryResult result);
+    // Stage 6 chunk 6.5 (W7): the one writer of a skill line's value field: keeps the trained value in the status entry and puts the shown value
+    // (IsSkillHeldToMax: the lower of trained and max) with max in the field.  Returns the shown value.  Does not change the entry's save state
+    uint16 _SetSkillValueField(SkillStatusData& status, uint32 skill, uint16 trained, uint16 maxVal);
     void _LoadSpells(PreparedQueryResult result);
     void _LoadFriendList(PreparedQueryResult result);
     bool _LoadHomeBind(PreparedQueryResult result);

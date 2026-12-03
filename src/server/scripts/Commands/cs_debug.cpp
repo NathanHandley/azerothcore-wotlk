@@ -174,6 +174,8 @@ public:
             // Stage 6 chunk 6.1: the class-spell registry seen from a character and over the database, and a class's own level (D107)
             { "spells",         HandleMWClassSpellsCommand,            rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "spellcoverage",  HandleMWClassSpellCoverageCommand,     rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            // Stage 6 chunk 6.5 (W7): each skill line's trained, shown and counted value and maximum, and whether the level holds it
+            { "skills",         HandleMWClassSkillsCommand,            rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "level",          HandleMWClassLevelCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
         // MergedWorlds power extension (MWDevNotes research 08): a character's power indexes 0..31 and its displayed power, for testing
@@ -3628,6 +3630,47 @@ public:
                 sMWClassMgr->GetClassName(character.slots[i].cls), uint32(character.own[i]), uint32(character.gate[i]));
         }
         return text;
+    }
+
+    // MergedWorlds class system, stage 6 chunk 6.5 (W7, TODO T66): .mwclass skills [player], read only.  Each skill line of an online character, in id
+    // order: the TRAINED value (what character_skills holds), the value it shows (the update field's, what the client draws), the value every roll
+    // counts (Player::GetSkillValue: the shown value with its bonuses), the maximum, the range type, and "held" when the level holds the line below
+    // its trained value (a line that goes by level shows and counts at most its maximum).  The world thread or the console
+    static bool HandleMWClassSkillsCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+
+        static char const* const rangeNames[] = { "language", "level", "mono", "rank", "none" };   // SkillRangeType's order
+        std::map<uint32, SkillStatusData const*> lines;
+        for (auto const& skillPair : player->GetSkillStatusMap())
+            if (skillPair.second.uState != SKILL_DELETED)
+                lines[skillPair.first] = &skillPair.second;
+
+        uint32 heldCount = 0;
+        handler->PSendSysMessage("mwclass skills {} ({}): level {}, a level's maximum {}, {} skill lines (trained / shown / counted of maximum)", player->GetName(),
+            player->GetGUID().GetCounter(), uint32(player->GetLevel()), uint32(player->GetMaxSkillValueForLevel()), uint32(lines.size()));
+        for (auto const& linePair : lines)
+        {
+            uint32 const skillId = linePair.first;
+            SkillLineEntry const* skillLine = sSkillLineStore.LookupEntry(skillId);
+            SkillRaceClassInfoEntry const* rcEntry = player->GetSkillRaceClassInfoForClasses(skillId);
+            uint32 const range = rcEntry ? uint32(GetSkillRangeType(rcEntry)) : uint32(SKILL_RANGE_NONE);
+            uint16 const trained = player->GetSkillTrainedValue(skillId);
+            uint16 const shown = player->GetPureSkillValue(skillId);
+            uint16 const counted = player->GetSkillValue(skillId);
+            uint16 const maxValue = player->GetPureMaxSkillValue(skillId);
+            bool const levelRanged = player->IsSkillHeldToMax(skillId, maxValue);
+            bool const held = shown < trained;
+            if (held)
+                ++heldCount;
+            handler->PSendSysMessage("  {} {}: trained {}, shown {}, counted {}, max {}; range {}{}{}{}", skillId, skillLine ? skillLine->name[0] : "?", trained, shown, counted,
+                maxValue, range < 5 ? rangeNames[range] : "?", levelRanged ? ", goes by level" : "", (rcEntry && (rcEntry->Flags & SKILL_FLAG_ALWAYS_MAX_VALUE)) ? ", always at its maximum" : "",
+                held ? ", HELD by the level" : "");
+        }
+        handler->PSendSysMessage("mwclass skills: {} lines held below their trained value", heldCount);
+        return true;
     }
 
     static bool HandleMWClassSpellCoverageCommand(ChatHandler* handler, Optional<std::string> pathArg)

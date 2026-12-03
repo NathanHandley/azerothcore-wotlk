@@ -761,7 +761,9 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_INS_MW_LIVE_SKILLS_FROM_CLASS, "INSERT INTO character_skills (guid, skill, value, max) SELECT guid, skill, value, max FROM mw_character_class_skill WHERE guid = ? AND world = ? AND class_key = ? "
         "ON DUPLICATE KEY UPDATE value = GREATEST(character_skills.value, VALUES(value)), max = GREATEST(character_skills.max, VALUES(max))", CONNECTION_ASYNC);
     // A combination's action bars and auras: moved out of the live tables and back.  The auras that stay through a switch are a comma list
-    // (FIND_IN_SET), and an aura an item cast is not parked: it comes back with the item (the legacy rule)
+    // (FIND_IN_SET), and an aura an item cast is not parked: it comes back with the item (the legacy rule).  Stage 6 chunk 6.5 (D105): the park's
+    // list is the kept auras and the derived ones (a module's class auras), the live delete's the kept ones only, and the restore leaves out the
+    // derived ones (its last parameter), so a row of one parked before 6.5 is dropped with its combination's rows
     PrepareStatement(CHAR_DEL_MW_COMBO_ACTIONS_OF_COMBO, "DELETE FROM mw_character_combo_action WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_COMBO_ACTIONS_FROM_LIVE, "INSERT INTO mw_character_combo_action (guid, p_world, p_key, s_world, s_key, spec, button, action, type) "
         "SELECT guid, ?, ?, ?, ?, spec, button, action, type FROM character_action WHERE guid = ?", CONNECTION_ASYNC);
@@ -781,7 +783,7 @@ void CharacterDatabaseConnection::DoPrepareStatements()
         "base_amount4, base_amount5, base_amount6, base_amount7, base_amount8, base_amount9, base_amount10, base_amount11) "
         "SELECT guid, casterGuid, itemGuid, spell, effectMask, recalculateMask, stackCount, amount0, amount1, amount2, base_amount0, base_amount1, base_amount2, maxDuration, remainTime, remainCharges, "
         "amount3, amount4, amount5, amount6, amount7, amount8, amount9, amount10, amount11, base_amount3, base_amount4, base_amount5, base_amount6, base_amount7, base_amount8, base_amount9, "
-        "base_amount10, base_amount11 FROM mw_character_combo_aura WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ? "
+        "base_amount10, base_amount11 FROM mw_character_combo_aura WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ? AND FIND_IN_SET(spell, ?) = 0 "
         "ON DUPLICATE KEY UPDATE remainTime = character_aura.remainTime", CONNECTION_ASYNC);
     // A combination's worn items (equipment slots below ?, and the light source slot ?).  A combo row means the item is NOT live: any combo row
     // of an item that is live is deleted before anything is parked; the parking and the restore are plain inserts, never INSERT IGNORE, so a

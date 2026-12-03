@@ -9589,8 +9589,10 @@ void Player::_SaveSkills(CharacterDatabaseTransaction trans)
             continue;
         }
 
+        // MergedWorlds stage 6 chunk 6.5 (W7): the row holds the TRAINED value (the field holds what the line shows: lower on a held line), so the
+        // save, and the class switch's park and restore, which copy the rows, never write the held value over it
         uint32 valueData = GetUInt32Value(PLAYER_SKILL_VALUE_INDEX(itr->second.pos));
-        uint16 value = SKILL_VALUE(valueData);
+        uint16 value = itr->second.trained;
         uint16 max = SKILL_MAX(valueData);
 
         switch (itr->second.uState)

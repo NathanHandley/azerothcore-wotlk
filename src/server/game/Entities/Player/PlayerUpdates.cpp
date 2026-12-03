@@ -761,7 +761,9 @@ bool Player::UpdateSkill(uint32 skill_id, uint32 step)
         if (new_value > max)
             new_value = max;
 
-        SetUInt32Value(valueIndex, MAKE_SKILL_VALUE(new_value, max));
+        // Stage 6 chunk 6.5 (W7): a skill gain is the trained value's own change.  A held line shows its maximum and never gets here (value >= max),
+        // so the shown value is the trained value
+        _SetSkillValueField(itr->second, skill_id, uint16(new_value), uint16(max));
         if (itr->second.uState != SKILL_NEW)
             itr->second.uState = SKILL_CHANGED;
 
@@ -1003,7 +1005,8 @@ bool Player::UpdateSkillPro(uint16 SkillId, int32 Chance, uint32 step)
         if (new_value > MaxValue)
             new_value = MaxValue;
 
-        SetUInt32Value(valueIndex, MAKE_SKILL_VALUE(new_value, MaxValue));
+        // Stage 6 chunk 6.5 (W7): as UpdateSkill (a held line never gets here)
+        _SetSkillValueField(itr->second, SkillId, uint16(new_value), uint16(MaxValue));
         if (itr->second.uState != SKILL_NEW)
             itr->second.uState = SKILL_CHANGED;
 
@@ -1134,6 +1137,8 @@ void Player::UpdateSkillsForLevel()
 {
     uint16 maxconfskill = sWorld->GetConfigMaxSkillValue();
     uint32 maxSkill     = GetMaxSkillValueForLevel();
+    // MergedWorlds stage 6 chunk 6.5 (W7): a held line's shown value moves with the maximum here, which it never did before (see the end)
+    uint16 const defenseShownBefore = GetPureSkillValue(SKILL_DEFENSE);
 
     bool alwaysMaxSkill =
         sWorld->getBoolConfig(CONFIG_ALWAYS_MAX_SKILL_FOR_LEVEL);
@@ -1156,29 +1161,36 @@ void Player::UpdateSkillsForLevel()
         uint32 valueIndex = PLAYER_SKILL_VALUE_INDEX(itr->second.pos);
         uint32 data       = GetUInt32Value(valueIndex);
         uint32 max        = SKILL_MAX(data);
-        uint32 val        = SKILL_VALUE(data);
 
         /// update only level dependent max skill values
+        // MergedWorlds stage 6 chunk 6.5 (W7): the value moved is the TRAINED one (the field shows the lower of it and the new maximum), so a
+        // level going up shows more of what was trained, up to the trained value, and a level going down holds it without losing it.  A line
+        // always at its maximum keeps the higher of its trained value and the maximum (it shows the maximum either way)
         if (max != 1)
         {
             /// maximize skill always
             if (alwaysMaxSkill ||
                 (rcEntry->Flags & SKILL_FLAG_ALWAYS_MAX_VALUE))
             {
-                SetUInt32Value(valueIndex,
-                               MAKE_SKILL_VALUE(maxSkill, maxSkill));
+                _SetSkillValueField(itr->second, pskill, std::max<uint16>(itr->second.trained, uint16(maxSkill)), uint16(maxSkill));
                 if (itr->second.uState != SKILL_NEW)
                     itr->second.uState = SKILL_CHANGED;
             }
             else if (max != maxconfskill) /// update max skill value if current
                                           /// max skill not maximized
             {
-                SetUInt32Value(valueIndex, MAKE_SKILL_VALUE(val, maxSkill));
+                _SetSkillValueField(itr->second, pskill, itr->second.trained, uint16(maxSkill));
                 if (itr->second.uState != SKILL_NEW)
                     itr->second.uState = SKILL_CHANGED;
             }
         }
     }
+
+    // MergedWorlds stage 6 chunk 6.5 (W7): Defense held by the level shows another value after its maximum moved, and dodge, parry and block are
+    // worked out from it.  Not every caller follows with UpdateAllStats (a module's level change, mentorship's return), so it is done here; in the
+    // world only (a load works its stats out afterwards)
+    if (IsInWorld() && GetPureSkillValue(SKILL_DEFENSE) != defenseShownBefore)
+        UpdateDefenseBonusesMod();
 }
 
 void Player::UpdateSkillsToMaxSkillsForLevel()
@@ -1198,7 +1210,9 @@ void Player::UpdateSkillsToMaxSkillsForLevel()
 
         if (max > 1)
         {
-            SetUInt32Value(valueIndex, MAKE_SKILL_VALUE(max, max));
+            // MergedWorlds stage 6 chunk 6.5 (W7): raised to the maximum, never below what was trained (a held line keeps its trained value)
+            uint16 const trained = IsSkillHeldToMax(pskill, uint16(max)) ? std::max<uint16>(itr->second.trained, uint16(max)) : uint16(max);
+            _SetSkillValueField(itr->second, pskill, trained, uint16(max));
             if (itr->second.uState != SKILL_NEW)
                 itr->second.uState = SKILL_CHANGED;
         }

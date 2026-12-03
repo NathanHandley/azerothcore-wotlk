@@ -2085,7 +2085,8 @@ public:
         // If the player has the skill, we get the current skill step. If they don't have the skill, we
         // add the skill to the player's book with step 1 (which is the first rank, in most cases something
         // like 'Apprentice <skill>'.
-        target->SetSkill(skillID, targetHasSkill ? target->GetSkillStep(skillID) : 1, level, max);
+        // MergedWorlds stage 6 chunk 6.5 (W7): a GM's explicit change of the trained value, which may lower it
+        target->SetSkill(skillID, targetHasSkill ? target->GetSkillStep(skillID) : 1, level, max, true);
         handler->PSendSysMessage(LANG_SET_SKILL, skillID, skillLine->name[handler->GetSessionDbcLocale()], handler->GetNameLink(target), level, max);
         return true;
     }

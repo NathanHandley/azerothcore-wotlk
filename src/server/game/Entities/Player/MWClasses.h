@@ -654,6 +654,12 @@ public:
     // after startup; any thread
     virtual void AddClassSwitchKeptAuras(std::unordered_set<uint32>& /*spellIds*/) const { }
 
+    // Stage 6 chunk 6.5 (D105, research 11 section 5 item 2): auras the module itself puts on and takes off from what the character has (a class's
+    // permanent aura worked out from its passive), which are no class combination's state.  The engine neither parks nor restores them (a row of
+    // one already parked is dropped when its combination is entered) and takes them off in memory with the rest; the module puts the right ones back
+    // when the switch ends, as it does at a login.  A spell named here and as kept is kept.  Data that never changes after startup; any thread
+    virtual void AddClassSwitchDerivedAuras(std::unordered_set<uint32>& /*spellIds*/) const { }
+
     // The legacy import (stage 3a-3, DESIGN.md B.0 and B.4).  Asked by the engine, on the player's map thread before anything of the switch is
     // written (blocking reads allowed, never a write), only for a Secondary the switch enters that has no import mark and no row in a new parked
     // or combination table: cls is a class of this handler's world, or unset for having no Secondary (then every handler is asked, until one
@@ -747,6 +753,11 @@ public:
     void BuildClassOwnership();
     bool IsClassOwnershipBuilt() const { return _ownershipBuilt; }
 
+    // Stage 6 chunk 6.5 (D104, W10): the stock auras that stay with the character through every class switch (Resurrection Sickness, the Deserter
+    // marks, the dungeon finder cooldown), the world setting MW.ClassSwitch.KeptAuras read once by BuildClassOwnership (startup, never on a config
+    // reload) and named by the Azeroth handler's AddClassSwitchKeptAuras.  Frozen after startup: any thread, no lock
+    std::unordered_set<uint32> const& GetConfigKeptAuraSpellIds() const { return _configKeptAuraSpellIds; }
+
     // Character-wide: never parked with a class (professions, riding, mounts, companions, racials, languages, weapon and armor skills and
     // what modules register).  The reasons are MWCharacterWideReason bits, 0 for a spell or skill that is not character-wide
     uint32 GetCharacterWideSpellReasons(uint32 spellId) const;
@@ -817,6 +828,7 @@ private:
     std::unordered_map<uint32, uint32> _characterWideSpellReasons;      // Spell -> MWCharacterWideReason bits
     std::unordered_map<uint32, uint32> _characterWideSkillReasons;      // Skill line -> MWCharacterWideReason bits
     bool _ownershipBuilt = false;
+    std::unordered_set<uint32> _configKeptAuraSpellIds;     // MW.ClassSwitch.KeptAuras (stage 6 chunk 6.5), read once by BuildClassOwnership
 
     // Stage 6 chunk 6.1: the class-spell registry, written at startup only (registration, then BuildClassSpellLevels), read lock free after
     std::unordered_map<uint32, std::vector<MWClassSpellLevel>> _classSpellLevels;  // Spell -> its level rows

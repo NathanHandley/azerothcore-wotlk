@@ -1949,6 +1949,27 @@ void Player::_PerformClassSwitch()
         keptAuraList += std::to_string(spellId);
     }
 
+    // Stage 6 chunk 6.5 (D105, research 11 section 5 item 2): the auras a module derives from what the character has (its class auras) are no
+    // combination's state: never parked, never restored (a row parked before is dropped when its combination is entered), taken off in memory with
+    // the rest (they are not kept), and put back by their module when the switch ends.  A spell also named as kept stays kept
+    std::string derivedAuraList;
+    {
+        std::unordered_set<uint32> derivedAuraSpellIds;
+        for (uint32 world = 0; world < 256; ++world)
+            if (MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(uint8(world)))
+                handler->AddClassSwitchDerivedAuras(derivedAuraSpellIds);
+        for (uint32 spellId : derivedAuraSpellIds)
+        {
+            if (keepableAuraSpellIds.count(spellId) != 0)
+                continue;
+            if (!derivedAuraList.empty())
+                derivedAuraList += ",";
+            derivedAuraList += std::to_string(spellId);
+        }
+    }
+    // What the park leaves out: the kept auras (they stay live) and the derived ones (they are no combination's)
+    std::string const unparkedAuraList = derivedAuraList.empty() ? keptAuraList : (keptAuraList.empty() ? derivedAuraList : keptAuraList + "," + derivedAuraList);
+
     // The legacy import (stage 3a-3, DESIGN.md B.0 and B.4): a Secondary entering with no import mark and no row in a new table, whose world holds
     // a pre-rewrite profile of it (or no Secondary, unmarked and with no row of its combination), is brought over in transaction 2, before the
     // restore that puts it live.  It is read and checked here, before anything is ended or written; what fails a check is skipped and logged.
@@ -2530,7 +2551,8 @@ void Player::_PerformClassSwitch()
                 AppendComboStatement(trans, CHAR_INS_MW_LIVE_ACTIONS_FROM_COMBO, lowGuid, newCombo);
                 AppendComboStatement(trans, CHAR_DEL_MW_COMBO_ACTIONS_OF_COMBO, lowGuid, newCombo);
 
-                // Its auras, remaining time frozen while parked; the kept ones stay on, an item's come back with the item
+                // Its auras, remaining time frozen while parked; the kept ones stay on, an item's come back with the item.  Stage 6 chunk 6.5 (D105):
+                // the derived ones are neither parked nor restored, and a row of one parked before goes with the incoming combination's rows
                 AppendComboStatement(trans, CHAR_DEL_MW_COMBO_AURAS_OF_COMBO, lowGuid, oldCombo);
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_COMBO_AURAS_FROM_LIVE);
                 index = 0;
@@ -2539,13 +2561,16 @@ void Player::_PerformClassSwitch()
                 stmt->SetData(index++, oldCombo.secondaryWorld);
                 stmt->SetData(index++, oldCombo.secondaryKey);
                 stmt->SetData(index++, lowGuid);
-                stmt->SetData(index++, keptAuraList);
+                stmt->SetData(index++, unparkedAuraList);
                 trans->Append(stmt);
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_LIVE_AURAS_NOT_KEPT);
                 stmt->SetData(0, lowGuid);
                 stmt->SetData(1, keptAuraList);
                 trans->Append(stmt);
-                AppendComboStatement(trans, CHAR_INS_MW_LIVE_AURAS_FROM_COMBO, lowGuid, newCombo);
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_LIVE_AURAS_FROM_COMBO);
+                index = BindSwitchCombo(stmt, 0, lowGuid, newCombo);
+                stmt->SetData(index++, derivedAuraList);
+                trans->Append(stmt);
                 AppendComboStatement(trans, CHAR_DEL_MW_COMBO_AURAS_OF_COMBO, lowGuid, newCombo);
 
                 // Its worn items.  A combo row of a live item goes first; then the outgoing gear is parked and taken off, the incoming put on
@@ -2823,7 +2848,8 @@ void Player::_PerformClassSwitch()
         // login).  The value is kept, also above the maximum, as the stock core keeps it when a level goes down (Player::UpdateCombatSkills
         // says so) and as a login loads it: cutting it here lost for good what a class that stays (the Secondary) had trained, since only a
         // leaving class has a parked copy to get it back from.  It cannot rise while it is at or above the maximum (Player::UpdateSkillPro).
-        // Then the level's own rules once more (UpdateSkillsForLevel: a line always at its maximum)
+        // Stage 6 chunk 6.5 (W7): the kept value is the TRAINED value (SkillStatusData::trained, what the rows hold); the line shows and counts the
+        // lower of it and the maximum.  Then the level's own rules once more (UpdateSkillsForLevel: a line always at its maximum)
         uint32 const levelSkillMax = GetMaxSkillValueForLevel();
         for (SkillStatusMap::iterator itr = mSkillStatus.begin(); itr != mSkillStatus.end(); ++itr)
         {
@@ -2836,11 +2862,14 @@ void Player::_PerformClassSwitch()
             uint32 const data = GetUInt32Value(valueIndex);
             if (SKILL_MAX(data) == levelSkillMax)
                 continue;
-            SetUInt32Value(valueIndex, MAKE_SKILL_VALUE(SKILL_VALUE(data), levelSkillMax));
+            // Stage 6 chunk 6.5 (W7): the trained value is kept and the field shows the lower of it and the new maximum
+            _SetSkillValueField(itr->second, itr->first, itr->second.trained, uint16(levelSkillMax));
             if (itr->second.uState != SKILL_NEW)
                 itr->second.uState = SKILL_CHANGED;
         }
         UpdateSkillsForLevel();
+        // Stage 6 chunk 6.5 (W7): Defense may now show another value than the reload's stats were worked out with (dodge, parry, block)
+        UpdateDefenseBonusesMod();
 
         // Step 10 item 4 (D20): the health share the character had before the switch, never a refill
         SetHealth(std::max<uint32>(1, uint32(float(GetMaxHealth()) * healthShare / 100.0f)));

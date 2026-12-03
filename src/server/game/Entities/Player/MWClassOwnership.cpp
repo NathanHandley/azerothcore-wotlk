@@ -17,6 +17,7 @@
  */
 
 #include "MWClasses.h"
+#include "Config.h"
 #include "DBCStores.h"
 #include "Log.h"
 #include "MWWorlds.h"
@@ -24,8 +25,10 @@
 #include "SharedDefines.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "StringConvert.h"
 #include "StringFormat.h"
 #include "Timer.h"
+#include "Tokenize.h"
 
 // MergedWorlds class system: class ownership (DESIGN.md 4.2 invariant I2 and appendix B.2).  Which class a spell or a skill line belongs to is
 // computed from static data, never stored per character: each world's handler answers for its classes, and the core keeps the character-wide
@@ -107,6 +110,13 @@ namespace
         }
         void OnClassDeactivated(Player* /*player*/, uint8 /*slot*/, MWClassId /*cls*/) override { }
         bool CanSwitch(Player* /*player*/, uint8 /*slot*/, MWClassId /*from*/, MWClassId /*to*/, MWClassSwitchRequest const& /*request*/, std::string& /*reason*/) const override { return true; }
+
+        // Stage 6 chunk 6.5 (D104, W10): the stock penalties stay with the character through every switch (MW.ClassSwitch.KeptAuras, read at startup)
+        void AddClassSwitchKeptAuras(std::unordered_set<uint32>& spellIds) const override
+        {
+            for (uint32 spellId : sMWClassMgr->GetConfigKeptAuraSpellIds())
+                spellIds.insert(spellId);
+        }
 
         // Once, from MWClassMgr::BuildClassOwnership (world thread, startup)
         void Build()
@@ -324,6 +334,32 @@ void MWClassMgr::BuildClassOwnership()
     AzerothClassHandler.Build();
     if (_worldHandlers[MW_WORLD_AZEROTH] == nullptr)
         _worldHandlers[MW_WORLD_AZEROTH] = &AzerothClassHandler;
+
+    // Stage 6 chunk 6.5 (D104, W10; research 11 section 5 item 1): the stock auras every class switch leaves on the character.  Default: Resurrection
+    // Sickness (15007), Deserter (26013), Dungeon Deserter (71041), Dungeon Cooldown (71328).  Read here once (the startup thread; a config reload does
+    // not change it, since map threads read the list with no lock); an id with no spell is left out and logged
+    _configKeptAuraSpellIds.clear();
+    {
+        std::string const keptAuraSetting = sConfigMgr->GetOption<std::string>("MW.ClassSwitch.KeptAuras", "15007,26013,71041,71328");
+        for (std::string_view token : Acore::Tokenize(keptAuraSetting, ',', false))
+        {
+            std::string const trimmed = Acore::String::Trim(std::string(token));
+            if (trimmed.empty())
+                continue;
+            Optional<uint32> spellId = Acore::StringTo<uint32>(trimmed);
+            if (!spellId || !*spellId || !sSpellMgr->GetSpellInfo(*spellId))
+            {
+                LOG_ERROR("server.loading", "MWClassMgr: MW.ClassSwitch.KeptAuras names '{}', which is not a spell; it is left out", trimmed);
+                continue;
+            }
+            _configKeptAuraSpellIds.insert(*spellId);
+        }
+        std::string keptAuraText;
+        for (uint32 spellId : _configKeptAuraSpellIds)
+            keptAuraText += Acore::StringFormat("{}{} ({})", keptAuraText.empty() ? "" : ", ", spellId, sSpellMgr->GetSpellInfo(spellId)->SpellName[0]);
+        LOG_INFO("server.loading", ">> MergedWorlds class switch: {} stock auras stay with the character (MW.ClassSwitch.KeptAuras): {}", _configKeptAuraSpellIds.size(),
+            keptAuraText.empty() ? std::string("none") : keptAuraText);
+    }
 
     _ownershipBuilt = true;
 
