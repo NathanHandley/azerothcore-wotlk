@@ -7118,6 +7118,14 @@ void Player::_LoadGlyphAuras()
         }
     }
 
+    // MergedWorlds MW-DEV chunk 5b.3 (TODO T102 b): the six glyph fields hold the Primary slot's page of the active spec, as stock SetGlyph and
+    // ActivateSpec keep them: the stored glyph id, whether its socket is open at this level or not (stock ActivateSpec writes the page whole, and a
+    // level loss closes a socket without touching the field).  Stock never wrote them at a login (only m_Glyphs was filled), so the client's own
+    // "already inscribed" test on the page saw nothing until a glyph changed, and the class switch's reload zeroes them; both come here after
+    // _LoadGlyphs.  Sockets 6 to 11 (a WoW Secondary's pages) never reach these fields
+    for (uint8 i = 0; i < MAX_GLYPH_SLOT_INDEX; ++i)
+        SetUInt32Value(PLAYER_FIELD_GLYPHS_1 + i, GetGlyph(i));
+
     // Stage 6 chunk 6.4c (research 11a 6.2 and 6.3): each page's open sockets by its level (the class set is loaded now: the talent hold level and a
     // WoW Secondary's level are known), PLAYER_GLYPHS_ENABLED, then the glyphs in effect of both active WoW classes' selected pages applied as stock
     // applied the six (a stance-bound glyph's aura is left to the stance).  With one WoW class whose level opens the sockets it uses: the stock six.
