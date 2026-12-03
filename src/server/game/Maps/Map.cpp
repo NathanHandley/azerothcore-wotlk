@@ -2061,6 +2061,10 @@ Map::EnterState InstanceMap::CannotEnter(Player* player, bool loginCheck)
     if (player->IsGameMaster())
         return Map::CannotEnter(player, loginCheck);
 
+    // MergedWorlds gm-summon: and a player a GM is summoning into this copy
+    if (player->GetGMSummonInstanceId(GetId()) == GetInstanceId())
+        return Map::CannotEnter(player, loginCheck);
+
     // cannot enter if the instance is full (player cap), GMs don't count
     uint32 maxPlayers = GetMaxPlayers();
     if (GetPlayersCountExceptGMs() >= (loginCheck ? maxPlayers + 1 : maxPlayers))
@@ -2119,6 +2123,9 @@ Map::EnterState InstanceMap::CannotEnter(Player* player, bool loginCheck)
 */
 bool InstanceMap::AddPlayerToMap(Player* player)
 {
+    // MergedWorlds gm-summon: the summon has brought the player to a copy of the map, so it's over
+    player->ClearGMSummonInstance();
+
     if (m_resetAfterUnload) // this instance has been reset, it's not meant to be used anymore
         return false;
 

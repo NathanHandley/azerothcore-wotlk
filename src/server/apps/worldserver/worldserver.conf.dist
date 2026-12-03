@@ -3314,9 +3314,11 @@ Group.RandomRollMaximum = 1000000
 # INSTANCE
 #
 #    Instance.GMSummonPlayer
-#        Description: Allow GM to summon players or only other GM accounts inside instances.
-#        Default:     0 - (Disabled, Only GM accounts can be summoned by GM)
-#                     1 - (Enabled, GM and Player accounts can be summoned by GM)
+#        Description: MergedWorlds: no longer read. A GM can always summon a player into the
+#                     instance the GM is in (.summon). The player needs no group. A bind to
+#                     another copy of the instance is removed, and the player takes the lock
+#                     of the copy the GM is in.
+#        Default:     0
 
 Instance.GMSummonPlayer = 0
 
