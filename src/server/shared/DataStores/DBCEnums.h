@@ -352,7 +352,10 @@ enum MapTypes                                               // Lua_IsInInstance
 
 enum MapFlags
 {
-    MAP_FLAG_DYNAMIC_DIFFICULTY = 0x100
+    MAP_FLAG_DYNAMIC_DIFFICULTY = 0x100,
+    // MergedWorlds (E:\MW\SHARED.md section 7): a WMO game object on this map is placed by its whole rotation, not its heading alone (set by the
+    // converter on City of Heroes maps; another game's maps can set it too).  The stock client reads only 0x100 of these flags
+    MAP_FLAG_MW_WMO_GAMEOBJECT_WHOLE_ROTATION = 0x40000000
 };
 
 enum AbilytyLearnType

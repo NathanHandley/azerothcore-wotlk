@@ -3041,14 +3041,19 @@ public:
     // MergedWorlds: the turn the client draws the model with, which is its rotation, not the orientation column.  A game object's WMO (not a transport's, nor a
     // trap door's) is drawn turned by the rotation's heading alone, level whatever its tilt (CGGameObject_C::CreateWorldObject: CWorld::ObjectCreate with
     // GetFacing(), the heading of the quaternion; CMapObjDef::UpdatePos turns it about up only), and an M2 by the whole rotation (UpdateWorldObject: Translate,
-    // Rotate(quaternion), Scale).  The two agree with the orientation in WoW's own data; City of Heroes pieces keep their facing there, a half turn from their
-    // model's heading, and some are tilted (Pocket D's Winter Event snow: the server's floor was a half turn and a tilt off the snow the client stands on)
+    // Rotate(quaternion), Scale).  On a map whose Map.dbc row carries MAP_FLAG_MW_WMO_GAMEOBJECT_WHOLE_ROTATION (decision 100: the converter's City of Heroes
+    // maps) the client draws such a WMO by its whole rotation too (CGGameObject_C::MWPlaceWorldObject), and so it collides here.
+    // The two agree with the orientation in WoW's own data; City of Heroes pieces keep their facing there, a half turn from their model's heading, and some are tilted (Pocket D's Winter Event snow: the server's floor was a half turn and a tilt off the snow the client stands on)
     bool GetRotation(G3D::Matrix3& rotation, bool isWmo) const override
     {
         if (_owner->IsTransport())
             return false;
         G3D::Quat quat = _owner->GetWorldRotation();
-        if (isWmo && _owner->GetGoType() != GAMEOBJECT_TYPE_TRAPDOOR)
+        // A map whose Map.dbc row carries MAP_FLAG_MW_WMO_GAMEOBJECT_WHOLE_ROTATION (the converter's City of Heroes maps, which place a piece by its whole
+        // matrix) takes the whole rotation for its WMOs too
+        MapEntry const* mapEntry = sMapStore.LookupEntry(_owner->GetMapId());
+        bool wholeRotation = mapEntry && mapEntry->IsWmoGameObjectWholeRotationMap();
+        if (isWmo && _owner->GetGoType() != GAMEOBJECT_TYPE_TRAPDOOR && !wholeRotation)
         {
             float heading = std::atan2(2.0f * (quat.w * quat.z + quat.x * quat.y), 1.0f - 2.0f * (quat.y * quat.y + quat.z * quat.z));
             rotation = G3D::Matrix3::fromEulerAnglesZYX(heading, 0.0f, 0.0f);
