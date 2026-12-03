@@ -2688,30 +2688,24 @@ bool Player::IsMaxLevel() const
 }
 
 // MergedWorlds stage 5 (chunk 5.3, D53, research 10 section 5.3 item 4): per class.  Stage 6 chunk 6.4a (MWDevNotes research 11a sections 4.2,
-// 4.3, D120): NOTHING IS RESET BY A LEVEL ANY MORE, for any class in any slot.  A build over its allowance keeps every talent and has 0 free
-// points; chunk 6.4b holds its last points by its pick order (until then every point stays in effect).  The Primary's free points go to
-// PLAYER_CHARACTER_POINTS1 as stock; a WoW Secondary's are worked out (GetClassFreeTalentPoints) and told in the builds message.  With one WoW
-// class and a level that covers the build this is the stock function; the stock reset of a Primary over its allowance (an account without the
-// permission to keep more talents than allowed) is what goes
+// 4.3, D120): NOTHING IS RESET BY A LEVEL ANY MORE, for any class in any slot.  Stage 6 chunk 6.4b (research 11a 4.3): a build over its allowance
+// is HELD by its pick order: the pass (UpdateHeldTalents) puts in effect only the first allowance-many points of each active WoW class's live
+// build (the Primary of an account allowed to keep more talents than allowed is never held, D121), and brings the points back as the level
+// rises.  A held build has 0 free points.  The Primary's free points go to PLAYER_CHARACTER_POINTS1 as stock; a WoW Secondary's are worked out
+// (GetClassFreeTalentPoints) and told in the builds message, sent when its content changed (and to a character with one WoW class only while
+// something of it is held).  With one WoW class and a level that covers the build this is the stock function: the pass finds nothing held and
+// every ability spell in step, and changes and sends nothing
 void Player::InitTalentForLevel()
 {
     uint32 talentPointsForLevel = CalculateTalentsPoints();
 
     if (m_usedTalentCount > talentPointsForLevel)
-    {
         SetFreeTalentPoints(0);
-        LOG_INFO("server.mwclass", "Player::InitTalentForLevel: player {} ({}) Primary has {} talent points spent of {} allowed at level {}; nothing is reset (D120), free 0{}",
-            GetName(), GetGUID().GetCounter(), m_usedTalentCount, talentPointsForLevel, uint32(GetTalentLevelForSlot(MW_CLASS_SLOT_PRIMARY)),
-            GetSession()->HasPermission(rbac::RBAC_PERM_SKIP_CHECK_MORE_TALENTS_THAN_ALLOWED) ? " (the account may keep more talents than allowed)" : "");
-    }
     // else update amount of free points
     else
         SetFreeTalentPoints(talentPointsForLevel - m_usedTalentCount);
 
-    if (HasWowSecondaryForTalents() && m_mwSecondaryUsedTalentCount > CalculateTalentsPoints(MW_CLASS_SLOT_SECONDARY))
-        LOG_INFO("server.mwclass", "Player::InitTalentForLevel: player {} ({}) Secondary build {} has {} talent points spent of {} allowed at level {}; nothing is reset (D120), free 0",
-            GetName(), GetGUID().GetCounter(), GetLiveTalentBuildKey(MW_CLASS_SLOT_SECONDARY).ToString(), m_mwSecondaryUsedTalentCount,
-            CalculateTalentsPoints(MW_CLASS_SLOT_SECONDARY), uint32(GetTalentLevelForSlot(MW_CLASS_SLOT_SECONDARY)));
+    UpdateHeldTalents();
 
     if (!GetSession()->PlayerLoading())
         SendTalentsInfoData(false);                         // update at client
@@ -2951,7 +2945,12 @@ void Player::SendInitialSpells()
         if (itr->second->inSpellBook)
             continue;
 
-        data << uint32(itr->first);
+        // MergedWorlds stage 6 chunk 6.4b (research 11a 3.1): the rank in effect, which the client is told of as a spec change tells it (a held
+        // talent's lower rank, or nothing while it is wholly held); with nothing held the entry's own rank spell, as stock
+        if (!itr->second->effectSpell)
+            continue;
+
+        data << uint32(itr->second->effectSpell);
         data << uint16(0);                                  // it's not slot id
 
         ++spellCount;
@@ -3123,15 +3122,27 @@ bool Player::addTalent(uint32 spellId, uint8 addSpecMask, uint8 oldTalentRank, b
     if (!talentInfo)
         return false;
 
-    // xinef: remove old talent rank if any
+    // xinef: remove old talent rank if any.  MergedWorlds stage 6 chunk 6.4b (research 11a 3.1): what was in effect of the old rank goes, which is
+    // the old rank itself unless some of its points were held (then a lower rank's, or nothing); with nothing held this is the stock removal
     if (oldTalentRank)
     {
-        _removeTalent(talentInfo->RankID[oldTalentRank - 1], addSpecMask);
-        _removeTalentAurasAndSpells(talentInfo->RankID[oldTalentRank - 1]);
-        SendLearnPacket(talentInfo->RankID[oldTalentRank - 1], false);
+        uint32 const oldRankSpell = talentInfo->RankID[oldTalentRank - 1];
+        uint32 oldEffectSpell = oldRankSpell;
+        PlayerTalentMap::const_iterator oldItr = m_talents.find(oldRankSpell);
+        if (oldItr != m_talents.end() && oldItr->second->State != PLAYERSPELL_REMOVED && (oldItr->second->specMask & GetActiveSpecMask()) != 0)
+            oldEffectSpell = oldItr->second->effectSpell;
+        _removeTalent(oldRankSpell, addSpecMask);
+        _removeTalentAurasAndSpells(oldRankSpell);
+        SendLearnPacket(oldRankSpell, false);
+        if (oldEffectSpell != 0 && oldEffectSpell != oldRankSpell)
+        {
+            _removeTalentAurasAndSpells(oldEffectSpell);
+            SendLearnPacket(oldEffectSpell, false);
+        }
     }
 
-    // xinef: add talent auras and spells
+    // xinef: add talent auras and spells.  Stage 6 chunk 6.4b: the full rank is put in effect, as stock; the pass (UpdateHeldTalents) that follows
+    // every learn and load holds it again when its points are outside the allowance
     if (GetActiveSpecMask() & addSpecMask)
         _addTalentAurasAndSpells(spellId);
 
@@ -3153,6 +3164,7 @@ bool Player::addTalent(uint32 spellId, uint8 addSpecMask, uint8 oldTalentRank, b
         newTalent->specMask = addSpecMask;
         newTalent->talentID = talentInfo->TalentID;
         newTalent->inSpellBook = talentInfo->addToSpellBook && !spellInfo->HasAttribute(SPELL_ATTR0_PASSIVE) && !spellInfo->HasEffect(SPELL_EFFECT_LEARN_SPELL);
+        newTalent->effectSpell = (GetActiveSpecMask() & addSpecMask) ? spellId : 0;   // Stage 6 chunk 6.4b: in effect as applied above
         m_talents[spellId] = newTalent;
 
         if ((GetActiveSpecMask() & addSpecMask) && usedTalentCount)
@@ -3166,6 +3178,8 @@ bool Player::addTalent(uint32 spellId, uint8 addSpecMask, uint8 oldTalentRank, b
         itr->second->specMask |= addSpecMask;
         if (itr->second->State != PLAYERSPELL_NEW)
             itr->second->State = PLAYERSPELL_CHANGED;
+        if (GetActiveSpecMask() & addSpecMask)
+            itr->second->effectSpell = spellId;     // Stage 6 chunk 6.4b: in effect as applied above
 
         if ((GetActiveSpecMask() & addSpecMask) && usedTalentCount)
             *usedTalentCount += (talentPos->rank + 1) - oldTalentRank;
@@ -3189,6 +3203,9 @@ void Player::_removeTalent(PlayerTalentMap::iterator& itr, uint8 specMask)
 {
     // xinef: remove spec mask from iterator
     itr->second->specMask &= ~specMask;
+    // Stage 6 chunk 6.4b: out of the active spec, nothing of it is in effect (the caller has taken its effect out)
+    if ((itr->second->specMask & GetActiveSpecMask()) == 0)
+        itr->second->effectSpell = 0;
 
     // xinef: if talent is not present in any spec - remove
     if (itr->second->specMask == 0)
@@ -3207,7 +3224,7 @@ void Player::_removeTalent(PlayerTalentMap::iterator& itr, uint8 specMask)
         itr->second->State = PLAYERSPELL_CHANGED;
 }
 
-void Player::_removeTalentAurasAndSpells(uint32 spellId)
+void Player::_removeTalentAurasAndSpells(uint32 spellId, bool sendPacket /*= true*/)
 {
     RemoveOwnedAura(spellId);
 
@@ -3226,8 +3243,8 @@ void Player::_removeTalentAurasAndSpells(uint32 spellId)
         // xinef: recursively remove all learnt spells
         if (spellInfo->Effects[i].TriggerSpell > 0 && spellInfo->Effects[i].Effect == SPELL_EFFECT_LEARN_SPELL)
         {
-            removeSpell(spellInfo->Effects[i].TriggerSpell, SPEC_MASK_ALL, true);
-            _removeTalentAurasAndSpells(spellInfo->Effects[i].TriggerSpell);
+            removeSpell(spellInfo->Effects[i].TriggerSpell, SPEC_MASK_ALL, true, sendPacket);
+            _removeTalentAurasAndSpells(spellInfo->Effects[i].TriggerSpell, sendPacket);
         }
     }
 }
@@ -4218,8 +4235,15 @@ bool Player::ResetTalentBuilds(std::vector<MWBuildKey> const& builds, bool noRes
             if (!((talentSlot == MW_CLASS_SLOT_PRIMARY && clearPrimary) || (talentSlot == MW_CLASS_SLOT_SECONDARY && clearSecondary)))
                 continue;
 
-            // xinef: remove talent auras
+            // xinef: remove talent auras.  Stage 6 chunk 6.4b: and what was in effect of it when that was a lower rank (some points held)
+            uint32 const effectSpell = itr->second->effectSpell;
             _removeTalentAurasAndSpells(itr->first);
+            if (effectSpell != 0 && effectSpell != itr->first)
+            {
+                _removeTalentAurasAndSpells(effectSpell);
+                if (!itr->second->inSpellBook)
+                    SendLearnPacket(effectSpell, false);
+            }
 
             bool removed = false;
             if (talentInfo->addToSpellBook)
@@ -4257,8 +4281,8 @@ bool Player::ResetTalentBuilds(std::vector<MWBuildKey> const& builds, bool noRes
         }
 
         // xinef: remove titan grip if player had it set.  Stage 6 (chunk 6.4a): when the Titan's Grip talent is no longer in the spec, as a spec change
-        // judges it (with one WoW class the stock reset, which clears the Warrior's talents and with them Titan's Grip)
-        if (m_canTitanGrip && !HasTalent(46917, GetActiveSpec()))
+        // judges it (with one WoW class the stock reset, which clears the Warrior's talents and with them Titan's Grip).  Stage 6 chunk 6.4b: in effect
+        if (m_canTitanGrip && !HasTalentInEffect(46917, GetActiveSpec()))
             SetCanTitanGrip(false);
         // xinef: remove dual wield if player does not have dual wield spell (shamans)
         if (!HasSpell(674) && CanDualWield())
@@ -4284,6 +4308,8 @@ bool Player::ResetTalentBuilds(std::vector<MWBuildKey> const& builds, bool noRes
     }
 
     LOG_INFO("server.mwclass", "Player::ResetTalentBuilds: player {} ({}) reset spec {}:{} price {}", GetName(), lowGuid, uint32(GetActiveSpec()), clearedText, resetCost);
+    // Stage 6 chunk 6.4b (research 11a 3.5): the pass after a reset (a build that was not cleared may still be held; the ability spells follow)
+    UpdateHeldTalents();
     SendClassBuilds();
     return true;
 }
@@ -4405,6 +4431,28 @@ bool Player::HasTalent(uint32 spell, uint8 spec) const
 {
     PlayerTalentMap::const_iterator itr = m_talents.find(spell);
     return (itr != m_talents.end() && itr->second->State != PLAYERSPELL_REMOVED && itr->second->IsInSpec(spec));
+}
+
+// MergedWorlds stage 6 chunk 6.4b (research 11a 3.4; Player.h): the entry of the spell's talent, whichever of its ranks the build holds, has this
+// exact rank in effect.  Exact, not "this rank or higher": the stock callers test one rank spell each, as the talent map holds only the highest
+// rank (Feral Swiftness asks rank 1 before rank 2, and rank 2 must not answer rank 1's test), so with nothing held the answer is HasTalent's
+bool Player::HasTalentInEffect(uint32 spell, uint8 spec) const
+{
+    if (spec != GetActiveSpec() || spell == 0)
+        return false;
+    TalentSpellPos const* talentPos = GetTalentSpellPos(spell);
+    TalentEntry const* talentInfo = talentPos ? sTalentStore.LookupEntry(talentPos->talent_id) : nullptr;
+    if (!talentInfo)
+        return false;
+    for (uint8 rank = 0; rank < MAX_TALENT_RANK; ++rank)
+    {
+        if (!talentInfo->RankID[rank])
+            continue;
+        PlayerTalentMap::const_iterator itr = m_talents.find(talentInfo->RankID[rank]);
+        if (itr != m_talents.end() && itr->second->State != PLAYERSPELL_REMOVED && itr->second->IsInSpec(spec) && itr->second->effectSpell == spell)
+            return true;
+    }
+    return false;
 }
 
 bool Player::HasActiveSpell(uint32 spell) const
@@ -7697,13 +7745,18 @@ void Player::ApplyItemDependentAuras(Item* item, bool apply)
                 AddAura(spellId, this);  // no SMSG_SPELL_GO in sniff found
         }
 
-        // Check talents (they are stored separately from regular spells)
-        for (auto [spellId, playerTalent] : GetTalentMap())
+        // Check talents (they are stored separately from regular spells).  MergedWorlds stage 6 chunk 6.4b (research 11a 3.4): the rank IN EFFECT
+        // (PlayerTalent::effectSpell; none for a talent wholly held), so equipping a fitting item never puts a held rank's passive back
+        for (auto [talentSpellId, playerTalent] : GetTalentMap())
         {
             if (playerTalent->State == PLAYERSPELL_REMOVED)
                 continue;
 
             if (!(playerTalent->IsInSpec(GetActiveSpec())))
+                continue;
+
+            uint32 const spellId = playerTalent->effectSpell;
+            if (!spellId)
                 continue;
 
             SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
@@ -15027,6 +15080,9 @@ void Player::LearnTalent(uint32 talentId, uint32 talentRank, bool command /*= fa
     {
         SetFreeTalentPoints(CurTalentPoints - talentPointsChange);
     }
+    // Stage 6 chunk 6.4b (research 11a 3.5): the pass (a point learned in command mode beyond the allowance is held at once; the ability spells
+    // follow).  With the point inside the allowance it changes nothing
+    UpdateHeldTalents();
     SendClassBuilds();
 
     sScriptMgr->OnPlayerLearnTalents(this, talentId, talentRank, spellId);
@@ -16199,6 +16255,18 @@ void Player::ActivateSpec(uint8 spec)
             SendLearnPacket(itr->first, false);
 
         removedSpecAuras.insert(itr->first);
+
+        // MergedWorlds stage 6 chunk 6.4b (research 11a 3.1): a held talent's lower rank in effect goes too, and the client is told (the new spec's
+        // ranks in effect are worked out by the pass in InitTalentForLevel below).  With nothing held effectSpell is the key: the stock code above
+        uint32 const effectSpell = itr->second->effectSpell;
+        if (effectSpell != 0 && effectSpell != itr->first)
+        {
+            _removeTalentAurasAndSpells(effectSpell);
+            if (!itr->second->inSpellBook)
+                SendLearnPacket(effectSpell, false);
+            removedSpecAuras.insert(effectSpell);
+        }
+        itr->second->effectSpell = 0;
     }
 
     // xinef: remove glyph auras
@@ -16230,6 +16298,7 @@ void Player::ActivateSpec(uint8 spec)
             SendLearnPacket(itr->first, true);
 
         _addTalentAurasAndSpells(itr->first);
+        itr->second->effectSpell = itr->first;  // Stage 6 chunk 6.4b: the full rank, as stock; the pass below holds what is outside the allowance
         TalentSpellPos const* talentPos = GetTalentSpellPos(itr->first);
         // Stage 5 (chunk 5.3, D53): each class's points to its own count (with one WoW class every talent in m_talents is the Primary's, as
         // _LoadTalents and LearnTalent keep it, so this is the stock count)
@@ -16343,8 +16412,8 @@ void Player::ActivateSpec(uint8 spec)
         SetPower(POWER_MANA, 0); // Mana must be 0 even if it isn't the active power type.
     SetPower(pw, 0);
 
-    // xinef: remove titan grip if player had it set and does not have appropriate talent
-    if (!HasTalent(46917, GetActiveSpec()) && m_canTitanGrip)
+    // xinef: remove titan grip if player had it set and does not have appropriate talent.  Stage 6 chunk 6.4b: in effect (research 11a 3.4)
+    if (!HasTalentInEffect(46917, GetActiveSpec()) && m_canTitanGrip)
         SetCanTitanGrip(false);
     // xinef: remove dual wield if player does not have dual wield spell (shamans)
     if (!HasSpell(674) && CanDualWield())
@@ -16356,12 +16425,12 @@ void Player::ActivateSpec(uint8 spec)
     if (IsClass(CLASS_PALADIN, CLASS_CONTEXT_ABILITY))
         RemoveAurasDueToSpell(25780);
 
-    // Xinef: Remove talented single target auras at other targets
+    // Xinef: Remove talented single target auras at other targets.  Stage 6 chunk 6.4b: a talent's rank in effect (research 11a 3.4)
     AuraList& scAuras = GetSingleCastAuras();
     for (AuraList::iterator iter = scAuras.begin(); iter != scAuras.end();)
     {
         Aura* aura = *iter;
-        if (!HasActiveSpell(aura->GetId()) && !HasTalent(aura->GetId(), GetActiveSpec()) && !aura->GetCastItemGUID())
+        if (!HasActiveSpell(aura->GetId()) && !HasTalentInEffect(aura->GetId(), GetActiveSpec()) && !aura->GetCastItemGUID())
         {
             aura->Remove();
             iter = scAuras.begin();

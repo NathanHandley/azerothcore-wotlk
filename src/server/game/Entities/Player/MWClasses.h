@@ -371,6 +371,7 @@ struct MWClassSet
 #define MW_PICK_KIND_WOW_TALENT         1       // mw_character_class_pick.kind of a WoW talent point (2 to 7 kept for Ragnarok and City of Heroes)
 #define MW_BUILD_VERSION_PRIMARY        0       // A toggle on the class's own build (its Primary version)
 #define MW_BUILD_VERSION_SECONDARY      1       // A toggle on the Secondary version under the Primary
+#define MW_CLASS_BUILD_FLIP_MIN_MS      2000    // Stage 6 chunk 6.4b (D164): the least time between two talent version flips of a character
 
 enum MWClassBuildKind : uint8
 {
@@ -442,6 +443,17 @@ struct MWPickList
     std::vector<MWPickRow> rows;
     uint32 savedCount = 0;
     bool rewrite = false;
+};
+
+// Stage 6 chunk 6.4b (research 11a sections 3.1 and 7.2): a talent of a live build whose effective rank is below its real rank (its last points are
+// outside its class's allowance, held by the build's pick order).  levelOfNextRank: the level that counts for the class (research 11a 4.1) at
+// which its next held point comes into effect (0: not by a level, e.g. the Death Knight's start-zone rule)
+struct MWHeldTalent
+{
+    uint32 talentId = 0;
+    uint8 realRank = 0;
+    uint8 effectiveRank = 0;
+    uint8 levelOfNextRank = 0;
 };
 
 // MergedWorlds: what a world handler adds to GM .mwclass coverage (an offline analysis of the characters database, run on the world thread):

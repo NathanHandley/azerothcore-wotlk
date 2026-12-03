@@ -947,10 +947,12 @@ uint32 Player::GiveClassXP(uint8 slot, uint32 xp)
     _RecomputeClassLevels();
     // Stage 5 (chunk 5.2, D58): a WoW Secondary's level can be the one its base mana is read at (GetClassBaseMana), so the pool follows it now as a
     // relog would give it.  An EverQuest Secondary's level never is: nothing is recomputed for it, as before.  Stage 5 (chunk 5.3, D53): its
-    // talent allowance follows its level.  Stage 6 chunk 6.4a (D120): nothing is reset by it; the builds message says the new numbers
+    // talent allowance follows its level.  Stage 6 chunk 6.4a (D120): nothing is reset by it; the builds message says the new numbers.  Stage 6
+    // chunk 6.4b (research 11a 3.5): the pass holds or brings back its points by the new level
     if (level != oldLevel && active.cls.world == MW_WORLD_AZEROTH)
     {
         _UpdateActivePowers();
+        UpdateHeldTalents();
         SendClassBuilds();
     }
     if (IsInWorld())
@@ -970,7 +972,10 @@ void Player::SetClassTalentHoldLevel(uint8 level)
     // the world the record's next save writes it, in the same transaction as the level it was set for
     if (!IsInWorld())
         m_mwClassSet.dirty = true;
-    // Stage 6 chunk 6.4a (research 11a 4.1): a WoW Secondary's allowance counts by the Primary's talent level, which this raises or lowers
+    // Stage 6 chunk 6.4a (research 11a 4.1): a WoW Secondary's allowance counts by the Primary's talent level, which this raises or lowers.
+    // Stage 6 chunk 6.4b (research 11a 3.5): the pass, in the world (at login InitTalentForLevel runs it after the module has set this)
+    if (IsInWorld() && GetSession() && !GetSession()->PlayerLoading())
+        UpdateHeldTalents();
     SendClassBuilds();
 }
 
@@ -1505,8 +1510,8 @@ void Player::_SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues 
 // its level and P's).  The toggle between them is kept per class and Primary (mw_character_class_build.talent_version).  The live talent table
 // holds each active WoW class's SELECTED build and nothing else; every other build rests in mw_character_class_talent under its build key
 // (research 11a 1.3).  The class switch engine moves rows by that key (PlayerClassSwitch.cpp); a flip moves one class's rows (SetClassBuildVersion).
-// Chunk 6.4b holds the points of a build over its allowance by its pick order; until then a build over its allowance keeps every point in effect
-// with 0 free points.  Glyph pages per version are chunk 6.4c (the glyph toggle is stored, not used).
+// Chunk 6.4b (the block at the end of this file) holds the points of a build over its allowance by its pick order (0 free points, the first
+// allowance-many points in effect).  Glyph pages per version are chunk 6.4c (the glyph toggle is stored, not used).
 //
 // Threads: everything here is the player's own state, read and written on the thread that owns the player: its map thread (a learn, a reset at a
 // trainer, a level change, the class switch engine) or the world thread while no map updates (a GM command, the client's CMSG_MW_CLASS_BUILD_SET,
@@ -1920,9 +1925,10 @@ void Player::_SaveTalentPicks(CharacterDatabaseTransaction trans)
 //   uint32 spent (the selected build, active spec, real ranks), uint32 free, uint32 otherSpent (the version not selected, active spec; 0 when
 //   there is none), uint32 otherFree (what it would have free if selected; always 0 for a Primary version), uint8 heldCount, heldCount times
 //   (uint32 talentId, uint8 effectiveRank, uint8 levelOfNextRank), uint8 specCount, specCount times (uint8 openSocketMask, 6 times uint16 glyphId)
-// Chunk 6.4a sends the held list and the glyph block empty (heldCount 0: nothing is held before chunk 6.4b; specCount 0: glyph pages are chunk
-// 6.4c), and flag 4 only for the Primary (a Secondary's glyphs cannot be placed before 6.4c).  A later field goes at the end of a class's block
-// only with a new version number
+// Stage 6 chunk 6.4b fills the held list (each talent of the live build whose effective rank is below its real rank, from the last pass, in talent
+// id order; effectiveRank 0 to real rank - 1; levelOfNextRank the level that counts at which its next point comes back, 0 when no level brings it).
+// The glyph block stays empty (specCount 0: glyph pages are chunk 6.4c), and flag 4 only for the Primary (a Secondary's glyphs cannot be placed
+// before 6.4c).  A later field goes at the end of a class's block only with a new version number
 void Player::BuildClassBuildsPacket(WorldPacket& data) const
 {
     uint8 const specMask = GetActiveSpecMask();
@@ -1975,7 +1981,14 @@ void Player::BuildClassBuildsPacket(WorldPacket& data) const
         data << uint32(GetClassFreeTalentPoints(slot));
         data << uint32(otherSpent);
         data << uint32(otherFree);
-        data << uint8(0);                   // heldCount: chunk 6.4b
+        std::vector<MWHeldTalent> const& held = GetHeldTalents(slot);
+        data << uint8(std::min<std::size_t>(held.size(), 255));     // heldCount (stage 6 chunk 6.4b)
+        for (std::size_t i = 0; i < held.size() && i < 255; ++i)
+        {
+            data << uint32(held[i].talentId);
+            data << uint8(held[i].effectiveRank);
+            data << uint8(held[i].levelOfNextRank);
+        }
         data << uint8(0);                   // specCount: chunk 6.4c
     }
 }
@@ -1987,8 +2000,10 @@ void Player::SendClassBuilds(bool force)
     // The login and the class switch send it themselves (force) after the class set
     if (!force && (!IsInWorld() || IsProfileSwapReloading() || GetSession()->PlayerLoading()))
         return;
-    // A character with one WoW class (or none) gets no packet it did not get before; one that was told of two classes is told when one goes
-    if (!HasWowSecondaryForTalents() && !m_mwClassBuildsSent)
+    // A character with one WoW class (or none) gets no packet it did not get before; one that was told of two classes is told when one goes.
+    // Stage 6 chunk 6.4b (research 11a 7.2): nor while nothing of it is held; a held Primary is told (the held list), and told again when the
+    // hold ends
+    if (!HasWowSecondaryForTalents() && !HasHeldTalents() && !m_mwClassBuildsSent)
         return;
 
     WorldPacket data(SMSG_MW_CLASS_BUILDS, 3 + 2 * 34);
@@ -2014,8 +2029,9 @@ void Player::SendClassBuilds(bool force)
 // does not commit nothing in memory has changed.  Memory after: the outgoing entries' effects off and the entries dropped without a save mark
 // (their rows have moved), the incoming rows added as unchanged entries with their effects on, both counters recounted, the cleanups a spec
 // change makes for talents that went (auras they triggered, Titan's Grip, dual wield, the off hand, single-target auras on others, shapeshift
-// passives), then the free points, SMSG_TALENTS_INFO and the builds message.  An ability talent's spell keeps its spec bits: chunk 6.4b's
-// reconcile makes the spells follow the build (research 11a 3.3)
+// passives), then the free points, SMSG_TALENTS_INFO and the builds message.  Stage 6 chunk 6.4b: the pass in InitTalentForLevel holds the
+// incoming build by its pick order and makes the ability spells of the class's tabs follow it (research 11a 3.3); a character may begin a flip
+// only MW_CLASS_BUILD_FLIP_MIN_MS after its last one (D164)
 bool Player::SetClassBuildVersion(uint8 slot, uint8 kind, uint8 version, std::string& reason)
 {
     uint32 const startMS = getMSTime();
@@ -2061,6 +2077,11 @@ bool Player::SetClassBuildVersion(uint8 slot, uint8 kind, uint8 version, std::st
         reason = "You cannot change your talent version in a battleground or arena that has started.";
     else if (m_mwClassSwitch.pending)
         reason = "You cannot change your talent version while your class is being changed.";
+    // Stage 6 chunk 6.4b (D164): a flip waits for three transactions on this thread, so a character may begin one only MW_CLASS_BUILD_FLIP_MIN_MS
+    // after the last one began its database work (whether that committed or not).  Kept in memory only: a relog clears it.  The GM command calls
+    // this function, so it has the same limit
+    else if (m_mwBuildFlipped && getMSTimeDiff(m_mwLastBuildFlipMS, getMSTime()) < MW_CLASS_BUILD_FLIP_MIN_MS)
+        reason = "You cannot change your talent version again so soon.";
     if (!reason.empty())
         return false;
 
@@ -2082,6 +2103,10 @@ bool Player::SetClassBuildVersion(uint8 slot, uint8 kind, uint8 version, std::st
         stmt->SetData(0, lowGuid);
         trans->Append(stmt);
     };
+
+    // The database work begins: the flip's minimum time counts from here
+    m_mwLastBuildFlipMS = getMSTime();
+    m_mwBuildFlipped = true;
 
     // Everything queued for the character is written first, then the rows the move copies are saved
     {
@@ -2210,6 +2235,15 @@ bool Player::SetClassBuildVersion(uint8 slot, uint8 kind, uint8 version, std::st
             if (!itr->second->inSpellBook)
                 SendLearnPacket(itr->first, false);
             removedSpecAuras.insert(itr->first);
+            // Stage 6 chunk 6.4b: a held talent's lower rank in effect goes too
+            uint32 const effectSpell = itr->second->effectSpell;
+            if (effectSpell != 0 && effectSpell != itr->first)
+            {
+                _removeTalentAurasAndSpells(effectSpell);
+                if (!itr->second->inSpellBook)
+                    SendLearnPacket(effectSpell, false);
+                removedSpecAuras.insert(effectSpell);
+            }
         }
         delete itr->second;
         itr = m_talents.erase(itr);
@@ -2271,52 +2305,13 @@ bool Player::SetClassBuildVersion(uint8 slot, uint8 kind, uint8 version, std::st
     }
 
     // The cleanups a spec change makes (Player::ActivateSpec) for the talents that went: auras they triggered, Titan's Grip, dual wield, the off
-    // hand, this character's single-target auras on others, shapeshift passives.  The pet, the totems and the power are left alone
-    if (!removedSpecAuras.empty())
-    {
-        for (AuraMap::iterator iter = m_ownedAuras.begin(); iter != m_ownedAuras.end();)
-        {
-            Aura* aura = iter->second;
-            if (SpellInfo const* triggeredByAuraSpellInfo = aura->GetTriggeredByAuraSpellInfo())
-            {
-                if (removedSpecAuras.find(triggeredByAuraSpellInfo->Id) != removedSpecAuras.end())
-                {
-                    RemoveOwnedAura(iter);
-                    continue;
-                }
-            }
-            ++iter;
-        }
-    }
-    if (m_canTitanGrip && !HasTalent(46917, GetActiveSpec()))
-        SetCanTitanGrip(false);
-    if (!HasSpell(674) && CanDualWield())
-        SetCanDualWield(false);
-    AutoUnequipOffhandIfNeed();
-    AuraList& singleCastAuras = GetSingleCastAuras();
-    for (AuraList::iterator iter = singleCastAuras.begin(); iter != singleCastAuras.end();)
-    {
-        Aura* aura = *iter;
-        if (!HasActiveSpell(aura->GetId()) && !HasTalent(aura->GetId(), GetActiveSpec()) && !aura->GetCastItemGUID())
-        {
-            aura->Remove();
-            iter = singleCastAuras.begin();
-        }
-        else
-            ++iter;
-    }
-    if (!removedSpecAuras.empty())
-    {
-        Unit::AuraEffectList const& shapeshiftAuras = GetAuraEffectsByType(SPELL_AURA_MOD_SHAPESHIFT);
-        for (AuraEffect* aurEff : shapeshiftAuras)
-        {
-            aurEff->HandleShapeshiftBoosts(this, false);
-            aurEff->HandleShapeshiftBoosts(this, true);
-        }
-    }
+    // hand, this character's single-target auras on others, shapeshift passives.  The pet, the totems and the power are left alone.  Stage 6
+    // chunk 6.4b: one helper with the pass, which judges by what is in effect (HasTalentInEffect)
+    _CleanupAfterTalentEffectsRemoved(removedSpecAuras);
 
-    // The newly live build's pick order (a build made before chunk 6.4a gets its made-up order), then the free points, SMSG_TALENTS_INFO and the
-    // builds message
+    // The newly live build's pick order (a build made before chunk 6.4a gets its made-up order), then the free points, the pass (stage 6 chunk
+    // 6.4b: the incoming build held by its pick order, the ability spells of the class's tabs made to follow it, research 11a 3.3),
+    // SMSG_TALENTS_INFO and the builds message
     _ReconcileTalentPicks();
     InitTalentForLevel();
 
@@ -2325,4 +2320,332 @@ bool Player::SetClassBuildVersion(uint8 slot, uint8 kind, uint8 version, std::st
         getMSTimeDiff(startMS, committedMS));
     ChatHandler(GetSession()).SendSysMessage(Acore::StringFormat("Your {} now uses its {} talent version.", className, versionName));
     return true;
+}
+
+// =====================================================================================================================================================
+// MergedWorlds class system, stage 6 chunk 6.4b: held talents (MWDevNotes research 11a sections 3, 4.3 and 7.2; DESIGN.md section 9, D119 to D121,
+// D164).
+//
+// A build over its allowance is HELD by its pick order: it stays in m_talents, character_talent and its pick rows exactly as it is, and only the
+// first allowance-many points of its pick order (the active spec's) are in effect.  What is in effect is one value per talent entry worked out in
+// memory, PlayerTalent::effectSpell (the entry's own rank spell, a lower rank's, or 0), applied with the stock calls a rank change and a spec change
+// use.  The pass (UpdateHeldTalents) runs wherever InitTalentForLevel runs (login and the class switch's reload, every level change, a spec
+// change, a quest's talent reward, .character level, .reset level|stats, mod-everquest's level loss and mentorship), after a flip, a learn and a
+// reset, and when a WoW Secondary's own level or the Primary's talent hold level changes.  The Primary of an account allowed to keep more talents
+// than allowed is never held (D121); a WoW Secondary always can be.  Nothing is reset, saved or parked by it: the only rows it can change are
+// character_spell's spec masks of the ability spells it makes follow what is in effect (research 11a 3.3; through learnSpell and removeSpell, the
+// rows stay with mask 0 meanwhile).  The pet is left alone (the owner, 2026-12-02: a pet stays out while the class responsible for it is present
+// before and after; a hold changes no class): a held talent's pet auras go with it (_removeTalentAurasAndSpells), as the stock code removes them.
+// HasTalent keeps meaning "in the build"; code that wants the effect asks HasTalentInEffect or reads effectSpell.
+//
+// Threads: the player's own state, on the thread that owns the player (its map thread, or the world thread for a GM command, the client's
+// CMSG_MW_CLASS_BUILD_SET and a load).  Startup stores only otherwise.  Nothing is shared between players
+// =====================================================================================================================================================
+
+std::vector<MWHeldTalent> const& Player::GetHeldTalents(uint8 slot) const
+{
+    static std::vector<MWHeldTalent> const none;
+    return slot == MW_CLASS_SLOT_PRIMARY || slot == MW_CLASS_SLOT_SECONDARY ? m_mwHeldTalents[slot] : none;
+}
+
+bool Player::HasHeldTalents() const
+{
+    return !m_mwHeldTalents[MW_CLASS_SLOT_PRIMARY].empty() || !m_mwHeldTalents[MW_CLASS_SLOT_SECONDARY].empty();
+}
+
+// Research 11a 7.2: the level that counts for the slot (4.1) at which the point at this place (1-based) of the live build's pick order comes into
+// effect.  The level part of the allowance grows as CalculateTalentsPoints works it out ((level - 9) times the talent rate, truncated, so a rate
+// that is not a whole number is answered exactly, research 11a section 12 item 8); what else the allowance holds now (quest, bonus and module
+// points of the Primary) is taken to stay.  0 when no level up to the strong maximum brings it (the Death Knight's start-zone rule, a rate of 0)
+uint8 Player::_GetLevelForTalentPoint(uint8 slot, uint32 place) const
+{
+    float const rate = sWorld->getRate(RATE_TALENT);
+    uint8 const level = GetTalentLevelForSlot(slot);
+    uint32 const allowance = CalculateTalentsPoints(slot);
+    if (place <= allowance)
+        return level;
+    if (rate <= 0.0f)
+        return 0;
+    uint32 const levelPointsNow = uint32((level < 10 ? 0u : uint32(level) - 9u) * rate);
+    for (uint32 next = std::max<uint32>(level, 9) + 1; next <= STRONG_MAX_LEVEL; ++next)
+    {
+        uint32 const levelPoints = uint32((next - 9) * rate);
+        if (allowance + levelPoints >= place + levelPointsNow)
+            return uint8(next);
+    }
+    return 0;
+}
+
+// Research 11a 3.1 step 4: the cleanups Player::ActivateSpec makes once talent effects or spells went (the 6.4a flip makes them too): auras that a
+// removed spell triggered, Titan's Grip and dual wield by what is in effect, the off hand (to the bags, or the mail), this character's
+// single-target auras on others whose spell is no longer in effect, and the shapeshift passives worked out again.  Not the pet, not the totems,
+// not the power (the owner's rules for a flip, and a hold changes no class)
+void Player::_CleanupAfterTalentEffectsRemoved(std::unordered_set<uint32> const& removed)
+{
+    if (!removed.empty())
+    {
+        for (AuraMap::iterator iter = m_ownedAuras.begin(); iter != m_ownedAuras.end();)
+        {
+            Aura* aura = iter->second;
+            if (SpellInfo const* triggeredByAuraSpellInfo = aura->GetTriggeredByAuraSpellInfo())
+            {
+                if (removed.find(triggeredByAuraSpellInfo->Id) != removed.end())
+                {
+                    RemoveOwnedAura(iter);
+                    continue;
+                }
+            }
+            ++iter;
+        }
+    }
+    if (m_canTitanGrip && !HasTalentInEffect(46917, GetActiveSpec()))
+        SetCanTitanGrip(false);
+    if (!HasSpell(674) && CanDualWield())
+        SetCanDualWield(false);
+    AutoUnequipOffhandIfNeed();
+    AuraList& singleCastAuras = GetSingleCastAuras();
+    for (AuraList::iterator iter = singleCastAuras.begin(); iter != singleCastAuras.end();)
+    {
+        Aura* aura = *iter;
+        if (!HasActiveSpell(aura->GetId()) && !HasTalentInEffect(aura->GetId(), GetActiveSpec()) && !aura->GetCastItemGUID())
+        {
+            aura->Remove();
+            iter = singleCastAuras.begin();
+        }
+        else
+            ++iter;
+    }
+    if (!removed.empty())
+    {
+        Unit::AuraEffectList const& shapeshiftAuras = GetAuraEffectsByType(SPELL_AURA_MOD_SHAPESHIFT);
+        for (AuraEffect* aurEff : shapeshiftAuras)
+        {
+            aurEff->HandleShapeshiftBoosts(this, false);
+            aurEff->HandleShapeshiftBoosts(this, true);
+        }
+    }
+}
+
+// Research 11a 3.3: an ability talent's spell (and the ranked "additional" spell a talent teaches) is a row of character_spell whose spec bits are
+// the only thing that says "in this spec", shared by both builds of its class.  For every talent of the slot's class's tabs in Talent.dbc (not
+// only those in the build): wanted = its rank in effect (the active spec) reaches the rank that gives the spell; wanted and not in the active spec:
+// learnSpell (the trainer ranks the character owns come back with it); not wanted and in the active spec: removeSpell with the active spec's mask,
+// not "only temporary", as the stock reset does (the rows stay, mask 0).  The test of an ability talent is addTalent's (addToSpellBook, not
+// passive, teaches no spell).  With every ability in step with its talent (any character the stock code made) it changes nothing
+bool Player::_ReconcileTalentAbilitySpells(uint8 slot, bool sendPackets, std::unordered_set<uint32>& removed)
+{
+    uint8 const activeSpecMask = GetActiveSpecMask();
+    std::string learnedText;
+    std::string removedText;
+    auto follow = [&](uint32 spellId, bool wanted, uint32 talentId)
+    {
+        bool const inSpec = HasSpell(spellId);
+        if (wanted && !inSpec)
+        {
+            learnSpell(spellId);
+            learnedText += Acore::StringFormat(" {} (talent {})", spellId, talentId);
+        }
+        else if (!wanted && inSpec)
+        {
+            removeSpell(spellId, activeSpecMask, false, sendPackets);
+            removed.insert(spellId);
+            removedText += Acore::StringFormat(" {} (talent {})", spellId, talentId);
+        }
+    };
+
+    for (uint32 i = 0; i < sTalentStore.GetNumRows(); ++i)
+    {
+        TalentEntry const* talentInfo = sTalentStore.LookupEntry(i);
+        if (!talentInfo || GetTalentClassSlot(talentInfo->TalentTab) != slot)
+            continue;
+
+        // Its rank in effect in the active spec (0: not in the build, wholly held, or not in this spec)
+        uint32 effectiveRank = 0;
+        for (uint8 rank = 0; rank < MAX_TALENT_RANK; ++rank)
+        {
+            if (!talentInfo->RankID[rank])
+                continue;
+            PlayerTalentMap::const_iterator itr = m_talents.find(talentInfo->RankID[rank]);
+            if (itr == m_talents.end() || itr->second->State == PLAYERSPELL_REMOVED || (itr->second->specMask & activeSpecMask) == 0 || !itr->second->effectSpell)
+                continue;
+            if (TalentSpellPos const* effectPos = GetTalentSpellPos(itr->second->effectSpell))
+                effectiveRank = std::max<uint32>(effectiveRank, effectPos->rank + 1);
+        }
+
+        for (uint8 rank = 0; rank < MAX_TALENT_RANK; ++rank)
+        {
+            uint32 const rankSpell = talentInfo->RankID[rank];
+            SpellInfo const* spellInfo = rankSpell ? sSpellMgr->GetSpellInfo(rankSpell) : nullptr;
+            if (!spellInfo)
+                continue;
+            bool const wanted = effectiveRank >= uint32(rank) + 1;
+            if (talentInfo->addToSpellBook && !spellInfo->HasAttribute(SPELL_ATTR0_PASSIVE) && !spellInfo->HasEffect(SPELL_EFFECT_LEARN_SPELL))
+                follow(rankSpell, wanted, talentInfo->TalentID);
+            for (uint8 effect = 0; effect < MAX_SPELL_EFFECTS; ++effect)
+                if (spellInfo->Effects[effect].Effect == SPELL_EFFECT_LEARN_SPELL && sSpellMgr->IsAdditionalTalentSpell(spellInfo->Effects[effect].TriggerSpell))
+                    follow(spellInfo->Effects[effect].TriggerSpell, wanted, talentInfo->TalentID);
+        }
+    }
+
+    if (learnedText.empty() && removedText.empty())
+        return false;
+    LOG_INFO("server.mwclass", "Player::UpdateHeldTalents: player {} ({}) {} ability spells made to follow the talents in effect in spec {}: into the spec:{}; out of the spec (rows kept):{}",
+        GetName(), GetGUID().GetCounter(), slot == MW_CLASS_SLOT_PRIMARY ? "Primary" : "Secondary", uint32(GetActiveSpec()), learnedText.empty() ? std::string(" none") : learnedText,
+        removedText.empty() ? std::string(" none") : removedText);
+    return true;
+}
+
+bool Player::UpdateHeldTalents()
+{
+    if (!m_mwClassSet.loaded)
+        return false;
+    // A game identity form (a Ragnarok or City of Heroes form) sets the character's level to the form's, which no allowance of the character's
+    // classes counts by, and hides the character's talents: nothing is held or brought back while it is on.  Its module runs InitTalentForLevel
+    // once the character's own level is back
+    if (GetFormPowerMask() != 0)
+    {
+        LOG_DEBUG("server.mwclass", "Player::UpdateHeldTalents: player {} ({}) is in a game identity form (power mask 0x{:X}); the pass waits for its end", GetName(),
+            GetGUID().GetCounter(), GetFormPowerMask());
+        return false;
+    }
+
+    WorldSession* session = GetSession();
+    // While the character is loaded (login, or the class switch's reload) nothing is sent: the client gets the whole spellbook after
+    bool const sendPackets = IsInWorld() && session && !session->PlayerLoading();
+    uint8 const activeSpec = GetActiveSpec();
+    uint8 const activeSpecMask = GetActiveSpecMask();
+    std::unordered_set<uint32> removed;
+    bool changed = false;
+    std::string heldText;
+    bool heldChanged = false;
+
+    for (uint8 slot : { uint8(MW_CLASS_SLOT_PRIMARY), uint8(MW_CLASS_SLOT_SECONDARY) })
+    {
+        std::vector<MWHeldTalent> held;
+        MWBuildKey const build = GetLiveTalentBuildKey(slot);
+        uint32 allowance = 0;
+        uint32 spent = 0;
+        bool limited = false;
+        if (build.world != MW_CLASS_WORLD_NONE)
+        {
+            allowance = CalculateTalentsPoints(slot);
+            spent = GetUsedTalentPoints(slot);
+            // D121: the permission to keep more talents than allowed is honoured for the Primary only
+            bool const mayKeepMore = slot == MW_CLASS_SLOT_PRIMARY && session && session->HasPermission(rbac::RBAC_PERM_SKIP_CHECK_MORE_TALENTS_THAN_ALLOWED);
+            limited = spent > allowance && !mayKeepMore;
+
+            // Step 1: the effective rank of each talent is the number of its points among the first allowance-many of the pick order
+            std::map<uint32, uint32> effectiveRanks;
+            std::map<uint32, uint32> nextPlaces;
+            if (limited)
+            {
+                // The order matches the build (the load, a learn, a flip and a reset keep it so; this is the fence, normally changing nothing)
+                _ReconcileTalentPicks();
+                for (MWPickList const& list : m_mwPicks)
+                {
+                    if (list.build != build || list.spec != activeSpec)
+                        continue;
+                    uint32 place = 0;
+                    for (MWPickRow const& row : list.rows)
+                    {
+                        if (row.kind != MW_PICK_KIND_WOW_TALENT)
+                            continue;
+                        ++place;
+                        if (place <= allowance)
+                            ++effectiveRanks[row.entry];
+                        else if (nextPlaces.find(row.entry) == nextPlaces.end())
+                            nextPlaces[row.entry] = place;
+                    }
+                }
+            }
+
+            // Step 2: each entry of the class whose rank in effect is not the one it should be: the old one out, the new one in, with the
+            // packets a spec change sends for a talent that is not in the spellbook
+            for (PlayerTalentMap::iterator itr = m_talents.begin(); itr != m_talents.end(); ++itr)
+            {
+                PlayerTalent* talent = itr->second;
+                if (talent->State == PLAYERSPELL_REMOVED || GetTalentSpellClassSlot(itr->first) != slot)
+                    continue;
+                TalentSpellPos const* talentPos = GetTalentSpellPos(itr->first);
+                TalentEntry const* talentInfo = talentPos ? sTalentStore.LookupEntry(talentPos->talent_id) : nullptr;
+                if (!talentInfo)
+                    continue;
+
+                uint32 wanted = 0;
+                if ((talent->specMask & activeSpecMask) != 0)
+                {
+                    uint32 const realRank = talentPos->rank + 1;
+                    uint32 effectiveRank = realRank;
+                    if (limited)
+                    {
+                        std::map<uint32, uint32>::const_iterator rankItr = effectiveRanks.find(talentInfo->TalentID);
+                        effectiveRank = std::min<uint32>(realRank, rankItr != effectiveRanks.end() ? rankItr->second : 0);
+                    }
+                    if (effectiveRank < realRank)
+                    {
+                        MWHeldTalent heldTalent;
+                        heldTalent.talentId = talentInfo->TalentID;
+                        heldTalent.realRank = uint8(realRank);
+                        heldTalent.effectiveRank = uint8(effectiveRank);
+                        std::map<uint32, uint32>::const_iterator placeItr = nextPlaces.find(talentInfo->TalentID);
+                        heldTalent.levelOfNextRank = placeItr != nextPlaces.end() ? _GetLevelForTalentPoint(slot, placeItr->second) : 0;
+                        held.push_back(heldTalent);
+                    }
+                    wanted = effectiveRank ? talentInfo->RankID[effectiveRank - 1] : 0;
+                }
+                if (talent->effectSpell == wanted)
+                    continue;
+
+                uint32 const oldSpell = talent->effectSpell;
+                if (oldSpell)
+                {
+                    _removeTalentAurasAndSpells(oldSpell, sendPackets);
+                    if (!talent->inSpellBook && sendPackets)
+                        SendLearnPacket(oldSpell, false);
+                    removed.insert(oldSpell);
+                }
+                if (wanted)
+                {
+                    _addTalentAurasAndSpells(wanted);
+                    if (!talent->inSpellBook && sendPackets)
+                        SendLearnPacket(wanted, true);
+                    removed.erase(wanted);
+                }
+                talent->effectSpell = wanted;
+                changed = true;
+            }
+
+            // Step 3: the ability spells of the class's tabs follow what is in effect
+            if (_ReconcileTalentAbilitySpells(slot, sendPackets, removed))
+                changed = true;
+        }
+
+        std::sort(held.begin(), held.end(), [](MWHeldTalent const& left, MWHeldTalent const& right) { return left.talentId < right.talentId; });
+        std::vector<MWHeldTalent>& was = m_mwHeldTalents[slot];
+        bool const same = was.size() == held.size() && std::equal(was.begin(), was.end(), held.begin(), [](MWHeldTalent const& left, MWHeldTalent const& right)
+        {
+            return left.talentId == right.talentId && left.realRank == right.realRank && left.effectiveRank == right.effectiveRank && left.levelOfNextRank == right.levelOfNextRank;
+        });
+        if (!same)
+        {
+            heldChanged = true;
+            std::string list;
+            for (MWHeldTalent const& heldTalent : held)
+                list += Acore::StringFormat(" {} rank {} of {} (next at {})", heldTalent.talentId, uint32(heldTalent.effectiveRank), uint32(heldTalent.realRank),
+                    uint32(heldTalent.levelOfNextRank));
+            heldText += Acore::StringFormat("; {} {}: allowance {}, spent {}, level {}: held{}", slot == MW_CLASS_SLOT_PRIMARY ? "Primary" : "Secondary",
+                build.world == MW_CLASS_WORLD_NONE ? std::string("none") : build.ToString(), allowance, spent, uint32(GetTalentLevelForSlot(slot)),
+                list.empty() ? std::string(" nothing") : list);
+        }
+        was = held;
+    }
+
+    // Step 4: the cleanups a spec change makes, when something went
+    if (!removed.empty())
+        _CleanupAfterTalentEffectsRemoved(removed);
+
+    // Research 11a 4.3 and TODO T97 (g): one line, only when what is held changed
+    if (heldChanged)
+        LOG_INFO("server.mwclass", "Player::UpdateHeldTalents: player {} ({}) spec {}{}", GetName(), GetGUID().GetCounter(), uint32(activeSpec), heldText);
+    return changed || heldChanged;
 }

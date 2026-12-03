@@ -3222,15 +3222,20 @@ public:
                     live.ToString(), changeable ? "changeable" : "NOT changeable: " + refusal, uint32(player->GetTalentLevelForSlot(slot)), allowance, player->GetUsedTalentPoints(slot),
                     player->GetClassFreeTalentPoints(slot));
 
-            // The live talents of the class, each with its rank and whether its rank spell's aura is on (a passive talent's effect)
+            // The live talents of the class, each with its rank and whether its rank spell's aura is on (a passive talent's effect).  Stage 6 chunk
+            // 6.4b: and the rank in effect (PlayerTalent::effectSpell) with whether that spell's aura is on
             std::string talentsText;
             for (PlayerTalentMap::value_type const& talent : player->GetTalentMap())
             {
                 if (talent.second->State == PLAYERSPELL_REMOVED || player->GetTalentSpellClassSlot(talent.first) != slot)
                     continue;
                 TalentSpellPos const* talentPos = GetTalentSpellPos(talent.first);
-                talentsText += Acore::StringFormat(" {} (talent {} rank {}, spec mask {}, aura {})", talent.first, talentPos ? talentPos->talent_id : 0u, talentPos ? talentPos->rank + 1 : 0u,
-                    uint32(talent.second->specMask), player->HasAura(talent.first) ? "on" : "off");
+                uint32 const effectSpell = talent.second->effectSpell;
+                TalentSpellPos const* effectPos = effectSpell ? GetTalentSpellPos(effectSpell) : nullptr;
+                talentsText += Acore::StringFormat(" {} (talent {} rank {}, spec mask {}, aura {}; in effect: {})", talent.first, talentPos ? talentPos->talent_id : 0u,
+                    talentPos ? talentPos->rank + 1 : 0u, uint32(talent.second->specMask), player->HasAura(talent.first) ? "on" : "off",
+                    effectSpell == talent.first ? std::string("the same") : (effectSpell ? Acore::StringFormat("rank {} {} aura {}", effectPos ? effectPos->rank + 1 : 0u, effectSpell,
+                        player->HasAura(effectSpell) ? "on" : "off") : std::string("none")));
             }
             handler->PSendSysMessage("    live talents:{}", talentsText.empty() ? std::string(" none") : talentsText);
             std::string picksText;
@@ -3242,7 +3247,12 @@ public:
                     picksText += Acore::StringFormat(" {}:{}r{}@{}", pick.seq, pick.entry, uint32(pick.rank), uint32(pick.levelTaken));
             }
             handler->PSendSysMessage("    pick order (seq:talent r rank @ level taken):{}", picksText.empty() ? std::string(" none") : picksText);
-            handler->PSendSysMessage("    held talents: none (suspension is chunk 6.4b; a build over its allowance keeps every point in effect until then)");
+            // Stage 6 chunk 6.4b: the held talents of the live build (the last pass), as the builds message carries them
+            std::string heldText;
+            for (MWHeldTalent const& held : player->GetHeldTalents(slot))
+                heldText += Acore::StringFormat(" talent {} at effective rank {} of {}, its next rank at level {};", held.talentId, uint32(held.effectiveRank), uint32(held.realRank),
+                    uint32(held.levelOfNextRank));
+            handler->PSendSysMessage("    held talents:{}", heldText.empty() ? std::string(" none") : heldText);
         }
         if (!anyClass)
             handler->PSendSysMessage("  no active World of Warcraft class: no talent builds");
@@ -3258,7 +3268,7 @@ public:
         for (std::size_t i = 0; i < data.size(); ++i)
             hex += Acore::StringFormat("{}{:02X}", i == 0 ? "" : " ", uint32(data.contents()[i]));
         handler->PSendSysMessage("  SMSG_MW_CLASS_BUILDS ({} bytes{}): {}", uint32(data.size()),
-            player->HasTwoTalentVersions(MW_CLASS_SLOT_SECONDARY) ? "" : "; not sent to this character: no WoW class in its Secondary slot", hex);
+            player->HasTwoTalentVersions(MW_CLASS_SLOT_SECONDARY) || player->HasHeldTalents() ? "" : "; not sent to this character: no WoW class in its Secondary slot and nothing held", hex);
         return true;
     }
 

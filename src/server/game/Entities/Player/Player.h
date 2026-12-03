@@ -144,6 +144,11 @@ struct PlayerTalent
     uint8 specMask         : 8;
     uint32 talentID;
     bool inSpellBook;
+    // MergedWorlds stage 6 chunk 6.4b (MWDevNotes research 11a section 3.1): the rank spell that is IN EFFECT for this entry: the entry's own rank
+    // spell when nothing of it is held, a lower rank's spell when its last points are outside its class's allowance, 0 when none of it is in
+    // effect or the entry is not in the active spec.  Worked out in memory by Player::UpdateHeldTalents, never saved, never sent as the talent's
+    // rank (SMSG_TALENTS_INFO carries the real rank).  Code that applies or tests a talent's effect reads this; code about the build reads the key
+    uint32 effectSpell = 0;
     bool IsInSpec(uint8 spec) { return (specMask & (1 << spec)); }
 };
 
@@ -2261,9 +2266,28 @@ public:
     bool addTalent(uint32 spellId, uint8 addSpecMask, uint8 oldTalentRank, bool fromDatabase = false);
     void _removeTalent(PlayerTalentMap::iterator& itr, uint8 specMask);
     void _removeTalent(uint32 spellId, uint8 specMask);
-    void _removeTalentAurasAndSpells(uint32 spellId);
+    // sendPacket (stage 6 chunk 6.4b): false while the character is being loaded, so the removal of a held talent's taught spells sends nothing
+    // before the client is in the world (the spellbook goes whole after); true, the default, is the stock call
+    void _removeTalentAurasAndSpells(uint32 spellId, bool sendPacket = true);
     void _addTalentAurasAndSpells(uint32 spellId);
+    // "In the build": the talent map holds this rank spell in that spec (learning, SMSG_TALENTS_INFO, the save, the parking, the counters).  Stage 6
+    // chunk 6.4b (research 11a 3.4): code that wants the talent's EFFECT asks HasTalentInEffect instead
     [[nodiscard]] bool HasTalent(uint32 spell_id, uint8 spec) const;
+    // "In effect" (stage 6 chunk 6.4b, research 11a 3.4): this exact rank spell is the rank in effect of its talent (PlayerTalent::effectSpell) in
+    // the active spec; false for another spec.  The same answer as HasTalent while nothing is held (the map holds one rank per talent, the highest;
+    // so with nothing held the rank in effect is that rank).  A held rank, or a rank above the one in effect, answers false
+    [[nodiscard]] bool HasTalentInEffect(uint32 spell_id, uint8 spec) const;
+    // Stage 6 chunk 6.4b (research 11a sections 3 and 4.3; PlayerClassSet.cpp): THE PASS.  For each active WoW class works out each talent's
+    // effective rank (the first allowance-many points of its live build's pick order in the active spec, or every point when the build fits or
+    // the class is the Primary of an account allowed to keep more talents than allowed), applies the differences with the stock calls
+    // (_removeTalentAurasAndSpells / _addTalentAurasAndSpells and the learned / removed spell packets), makes the ability spells of the class's
+    // tabs follow what is in effect (learnSpell / removeSpell with the active spec's mask: rows stay, mask 0 meanwhile), and makes the cleanups a
+    // spec change makes when something went.  Never resets, never changes a talent or pick row, never touches the pet.  Changes nothing while a
+    // game identity form is on (its level is not the character's; the form's module runs InitTalentForLevel when it ends).  Idempotent: with
+    // nothing held and the spells in step it changes and sends nothing.  The player's own thread.  Returns whether anything changed
+    bool UpdateHeldTalents();
+    [[nodiscard]] std::vector<MWHeldTalent> const& GetHeldTalents(uint8 slot) const;   // The held talents of the slot's live build (the last pass)
+    [[nodiscard]] bool HasHeldTalents() const;
 
     // Stage 5 (chunk 5.3, D53): the allowance of the class in a slot.  The Primary's is the stock rule unchanged; a WoW Secondary's is (its level
     // - 9, none below 10) times the talent rate with no quest, bonus or module points, its level being (stage 6 chunk 6.4a, D122) the LOWER of its
@@ -3374,6 +3398,13 @@ protected:
     void _ReconcileTalentPicks();
     void _AddTalentPicks(uint8 slot, uint32 talentId, uint32 fromRank, uint32 toRank);
     MWPickList& _GetTalentPickList(MWBuildKey const& build, uint8 spec);
+    // Stage 6 chunk 6.4b (PlayerClassSet.cpp): the pass's parts.  The ability spells of one active WoW class's tabs follow what is in effect
+    // (research 11a 3.3; removed: the spells taken out of the active spec); the level that counts for a slot at which a build's point at a place
+    // (1-based) in its pick order comes into effect; the cleanups a spec change makes once talent effects or spells went (triggered auras,
+    // Titan's Grip, dual wield, the off hand, single-target auras on others, shapeshift passives; the pet is left alone)
+    bool _ReconcileTalentAbilitySpells(uint8 slot, bool sendPackets, std::unordered_set<uint32>& removed);
+    [[nodiscard]] uint8 _GetLevelForTalentPoint(uint8 slot, uint32 place) const;
+    void _CleanupAfterTalentEffectsRemoved(std::unordered_set<uint32> const& removed);
     // MergedWorlds class switch engine (PlayerClassSwitch.cpp)
     void _UpdateClassSwitch();
     void _PerformClassSwitch();
@@ -3617,6 +3648,12 @@ protected:
     std::vector<MWPickList> m_mwPicks;
     std::vector<uint8> m_mwLastClassBuildsPacket;
     bool m_mwClassBuildsSent = false;
+    // Stage 6 chunk 6.4b (the player's own thread): the held talents of the Primary's and the Secondary's live builds, as the last pass left them;
+    // and when the last talent version flip began its database work (getMSTime; a flip waits MW_CLASS_BUILD_FLIP_MIN_MS after it, D164; not
+    // saved, a relog clears it)
+    std::vector<MWHeldTalent> m_mwHeldTalents[2];
+    uint32 m_mwLastBuildFlipMS = 0;
+    bool m_mwBuildFlipped = false;
     // Stage 5 (chunk 5.5c): the spell modifier sums the client was last told, nonzero only, keyed by MakeSentSpellModKey (family 0: the stock packets)
     std::unordered_map<uint32, int32> m_mwSentSpellMods;
     uint32 m_questRewardTalentCount;

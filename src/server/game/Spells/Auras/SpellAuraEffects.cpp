@@ -1418,23 +1418,28 @@ void AuraEffect::HandleShapeshiftBoosts(Unit* target, bool apply) const
                     target->CastSpell(target, itr->first, true, nullptr, this, target->GetGUID());
             }
 
-            // xinef: talent stance auras are not on m_spells map, so iterate talents
+            // xinef: talent stance auras are not on m_spells map, so iterate talents.  MergedWorlds stage 6 chunk 6.4b (MWDevNotes research 11a 3.4):
+            // the rank in effect (PlayerTalent::effectSpell, 0 while the talent is wholly held), so a form or stance never casts a held rank
             PlayerTalentMap const& tl_list = player->GetTalentMap();
             for (PlayerTalentMap::const_iterator itr = tl_list.begin(); itr != tl_list.end(); ++itr)
             {
                 if (itr->second->State == PLAYERSPELL_REMOVED || !itr->second->IsInSpec(player->GetActiveSpec()))
                     continue;
 
-                if (itr->first == spellId || itr->first == spellId2)
+                uint32 const talentEffectSpell = itr->second->effectSpell;
+                if (!talentEffectSpell)
+                    continue;
+
+                if (talentEffectSpell == spellId || talentEffectSpell == spellId2)
                     continue;
 
                 // Xinef: skip talents with effect learn spell
-                SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(itr->first);
+                SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(talentEffectSpell);
                 if (!spellInfo || !spellInfo->HasAttribute(SpellAttr0(SPELL_ATTR0_PASSIVE | SPELL_ATTR0_DO_NOT_DISPLAY)) || spellInfo->HasEffect(SPELL_EFFECT_LEARN_SPELL))
                     continue;
 
                 if (spellInfo->Stances & (1 << (GetMiscValue() - 1)))
-                    target->CastSpell(target, itr->first, true, nullptr, this, target->GetGUID());
+                    target->CastSpell(target, talentEffectSpell, true, nullptr, this, target->GetGUID());
             }
 
             // Also do it for Glyphs
@@ -1453,15 +1458,15 @@ void AuraEffect::HandleShapeshiftBoosts(Unit* target, bool apply) const
                 }
             }
 
-            // Leader of the Pack
-            if (player->HasTalent(17007, player->GetActiveSpec()))
+            // Leader of the Pack.  Stage 6 chunk 6.4b: in effect (research 11a 3.4)
+            if (player->HasTalentInEffect(17007, player->GetActiveSpec()))
             {
                 SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(24932);
                 if (spellInfo && spellInfo->Stances & (1 << (GetMiscValue() - 1)))
                     target->CastSpell(target, 24932, true, nullptr, this, target->GetGUID());
             }
-            // Improved Barkskin - apply/remove armor bonus due to shapeshift
-            if (player->HasTalent(63410, player->GetActiveSpec()) || player->HasTalent(63411, player->GetActiveSpec()))
+            // Improved Barkskin - apply/remove armor bonus due to shapeshift.  Stage 6 chunk 6.4b: in effect
+            if (player->HasTalentInEffect(63410, player->GetActiveSpec()) || player->HasTalentInEffect(63411, player->GetActiveSpec()))
             {
                 target->RemoveAurasDueToSpell(66530);
                 if (GetMiscValue() == FORM_TRAVEL || GetMiscValue() == FORM_NONE) // "while in Travel Form or while not shapeshifted"
@@ -1555,10 +1560,10 @@ void AuraEffect::HandleShapeshiftBoosts(Unit* target, bool apply) const
         if (spellId2)
             target->RemoveOwnedAura(spellId2);
 
-        // Improved Barkskin - apply/remove armor bonus due to shapeshift
+        // Improved Barkskin - apply/remove armor bonus due to shapeshift.  Stage 6 chunk 6.4b: in effect
         if (player)
         {
-            if (player->HasTalent(63410, player->GetActiveSpec()) || player->HasTalent(63411, player->GetActiveSpec()))
+            if (player->HasTalentInEffect(63410, player->GetActiveSpec()) || player->HasTalentInEffect(63411, player->GetActiveSpec()))
             {
                 target->RemoveAurasDueToSpell(66530);
                 target->CastSpell(target, 66530, true);
@@ -2164,14 +2169,14 @@ void AuraEffect::HandleAuraModShapeshift(AuraApplication const* aurApp, uint8 mo
                                 Rage_val += target->CalculateSpellDamage(target, spellInfo, 0) * 10;
                         }
 
-                        // Tactical Mastery - talent
+                        // Tactical Mastery - talent.  MergedWorlds stage 6 chunk 6.4b (research 11a 3.4): the rank in effect (none while held)
                         PlayerTalentMap const& tp_list = target->ToPlayer()->GetTalentMap();
                         for (PlayerTalentMap::const_iterator itr = tp_list.begin(); itr != tp_list.end(); ++itr)
                         {
                             if (itr->second->State == PLAYERSPELL_REMOVED || !itr->second->IsInSpec(target->ToPlayer()->GetActiveSpec()))
                                 continue;
 
-                            SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(itr->first);
+                            SpellInfo const* spellInfo = itr->second->effectSpell ? sSpellMgr->GetSpellInfo(itr->second->effectSpell) : nullptr;
                             if (spellInfo && spellInfo->SpellFamilyName == SPELLFAMILY_WARRIOR && spellInfo->SpellIconID == 139)
                                 Rage_val += target->CalculateSpellDamage(target, spellInfo, 0) * 10;
                         }
