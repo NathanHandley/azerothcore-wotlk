@@ -1351,6 +1351,8 @@ void WorldSession::HandlePlayerLoginToCharInWorld(Player* pCurrChar)
             pCurrChar->SendMovementFlagUpdate();
     }
 
+    // MergedWorlds stage 5 (chunk 5.5c): the client starts this login from empty spell modifier tables
+    pCurrChar->ForgetSentSpellMods();
     pCurrChar->SendInitialPacketsBeforeAddToMap();
 
     // necessary actions from AddPlayerToMap:
@@ -1369,7 +1371,9 @@ void WorldSession::HandlePlayerLoginToCharInWorld(Player* pCurrChar)
     pCurrChar->SendInitWorldStates(currZone, currArea);
     pCurrChar->SetInGameTime(GameTime::GetGameTimeMS().count());
 
-    // Xinef: we need to resend all spell mods
+    // Xinef: we need to resend all spell mods.  MergedWorlds stage 5 (chunk 5.5c): the stock sums only (all of them with one WoW class); the
+    // other families' went with the class set in SendInitialPacketsBeforeAddToMap (Player::SyncSpellModsWithClient)
+    MWSpellModFamilies const otherSpellModFamilies = pCurrChar->GetSpellModOtherClientFamilies();
     for (uint16 Opcode = SMSG_SET_FLAT_SPELL_MODIFIER; Opcode <= SMSG_SET_PCT_SPELL_MODIFIER; ++Opcode) // PCT = FLAT+1
     {
         uint32 modType = (Opcode == SMSG_SET_FLAT_SPELL_MODIFIER) ? SPELLMOD_FLAT : SPELLMOD_PCT;
@@ -1389,7 +1393,7 @@ void WorldSession::HandlePlayerLoginToCharInWorld(Player* pCurrChar)
                 _mask[i] = uint32(1) << (eff - (32 * i));
                 int32 val = 0;
                 for (auto const& spellMod : spellMods)
-                    if (spellMod->type == modType && spellMod->mask & _mask)
+                    if (spellMod->type == modType && spellMod->mask & _mask && Player::GetSpellModClientFamily(spellMod, otherSpellModFamilies) == 0)
                         val += spellMod->value;
 
                 if (val == 0)
@@ -1400,6 +1404,7 @@ void WorldSession::HandlePlayerLoginToCharInWorld(Player* pCurrChar)
                 data << uint8(opType);
                 data << int32(val);
                 SendPacket(&data);
+                pCurrChar->NoteSentSpellMod(0, SpellModType(modType), uint8(opType), uint8(eff), val);
             }
         }
     }

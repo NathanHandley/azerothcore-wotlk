@@ -200,6 +200,22 @@ typedef std::unordered_map<uint32, PlayerTalent*> PlayerTalentMap;
 typedef std::unordered_map<uint32, PlayerSpell*> PlayerSpellMap;
 typedef std::unordered_set<SpellModifier*> SpellModContainer;
 
+// MergedWorlds stage 5 (chunk 5.5c): the spell families of the active WoW classes other than the class byte's (Player::GetSpellModOtherClientFamilies)
+struct MWSpellModFamilies
+{
+    static constexpr uint32 MAX = 4;
+    uint32 count = 0;
+    uint32 family[MAX] = { };
+
+    [[nodiscard]] bool Has(uint32 spellFamily) const
+    {
+        for (uint32 i = 0; i < count; ++i)
+            if (family[i] == spellFamily)
+                return true;
+        return false;
+    }
+};
+
 typedef GuidList WhisperListContainer;
 
 struct SpellCooldown
@@ -2238,6 +2254,24 @@ public:
     template <class T>
     void ApplySpellMod(uint32 spellId, SpellModOp op, T& basevalue, Spell* spell = nullptr, bool temporaryPet = false, uint8 effIndex = MAX_SPELL_EFFECTS); // MergedWorlds extended-effects: effIndex
     void RemoveSpellMods(Spell* spell);
+    // MergedWorlds stage 5 (chunk 5.5c): the client is told the spell modifier sums per spell family.  SMSG_SET_FLAT/PCT_SPELL_MODIFIER carry one
+    // sum per operation and class mask bit with no family, which the stock client applies to the spells of its class byte's family alone.  A
+    // modifier of the family of another active WoW class (a Mage Secondary beside a Warrior byte: GetSpellModOtherClientFamilies) is left out of
+    // those sums and told in SMSG_MW_SPELL_MOD_FAMILY (0x542, E:\MW\SHARED.md section 3) with its family; every other modifier (the class
+    // byte's family, family 0, a module's own families, an inactive class's family) stays in the stock sums, and a family 0 modifier is also
+    // counted in each other family's sums, as it is in the stock ones.  With one WoW class the list is empty and the stock packets are what they
+    // always were.  The values the client was last told are kept (m_mwSentSpellMods) so that a change of the class set can put right what
+    // moved between the stock sums and a family's (SyncSpellModsWithClient, from SendClassSet).  All on the thread that runs the player
+    [[nodiscard]] MWSpellModFamilies GetSpellModOtherClientFamilies() const;
+    // 0: the modifier is in the stock packets' sums; else the family it is told under in SMSG_MW_SPELL_MOD_FAMILY
+    [[nodiscard]] static uint32 GetSpellModClientFamily(SpellModifier const* mod, MWSpellModFamilies const& otherFamilies);
+    // The sum the client is told for one family (0: the stock packets), operation, type and mask bit, over the modifiers held now
+    [[nodiscard]] int32 GetSpellModClientSum(uint32 clientFamily, SpellModType type, uint8 op, uint8 bit, MWSpellModFamilies const& otherFamilies) const;
+    void NoteSentSpellMod(uint32 clientFamily, SpellModType type, uint8 op, uint8 bit, int32 value);
+    void ForgetSentSpellMods() { m_mwSentSpellMods.clear(); }    // The client starts from empty tables (a login)
+    // Sends what differs between the sums the client was last told and the ones held now (resendFamilies: every family sum, as a login needs).
+    // Nothing at all while no other family is in play and none was ever told
+    void SyncSpellModsWithClient(bool resendFamilies);
     void RestoreSpellMods(Spell* spell, uint32 ownerAuraId = 0, Aura* aura = nullptr);
     void RestoreAllSpellMods(uint32 ownerAuraId = 0, Aura* aura = nullptr);
     static void ApplyModToSpell(SpellModifier* mod, Spell* spell);
@@ -3482,6 +3516,8 @@ protected:
     time_t m_resetTalentsTime;
     uint32 m_usedTalentCount;                       // MergedWorlds stage 5 (chunk 5.3): the Primary's (the class byte's tabs) spent points of the active spec
     uint32 m_mwSecondaryUsedTalentCount = 0;        // Stage 5 (chunk 5.3): a WoW Secondary's spent points of the active spec (0 with no WoW Secondary)
+    // Stage 5 (chunk 5.5c): the spell modifier sums the client was last told, nonzero only, keyed by MakeSentSpellModKey (family 0: the stock packets)
+    std::unordered_map<uint32, int32> m_mwSentSpellMods;
     uint32 m_questRewardTalentCount;
     uint32 m_extraBonusTalentCount;
 

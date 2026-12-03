@@ -1348,6 +1348,7 @@ enum Opcodes : uint16
     SMSG_COH_MAP_COMPOSITION                        = 0x526, // MergedWorlds: the pieces a composed map is made of (ComposedMap.h), for the client to place
     SMSG_COH_UNIT_NAME                              = 0x527, // MergedWorlds: a unit's own name, where it isn't its template's (a mission's named villain)
     SMSG_MW_CLASS_SET                               = 0x540, // MergedWorlds class system: role, alignment and the Primary, Secondary and Bonus classes (0x541-0x547 reserved for it, E:\MW\SHARED.md section 3)
+    SMSG_MW_SPELL_MOD_FAMILY                        = 0x542, // MergedWorlds class system (stage 5 chunk 5.5c): spell modifier sums of a spell family other than the class byte's (Player::AddSpellMod)
     NUM_MSG_TYPES                                   = 0x548
 };
 

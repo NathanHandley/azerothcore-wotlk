@@ -10362,27 +10362,70 @@ void Player::AddSpellMod(SpellModifier* mod, bool apply)
     LOG_DEBUG("spells.aura", "Player::AddSpellMod {}", mod->spellId);
     uint16 Opcode = (mod->type == SPELLMOD_FLAT) ? SMSG_SET_FLAT_SPELL_MODIFIER : SMSG_SET_PCT_SPELL_MODIFIER;
 
-    int i = 0;
-    flag96 _mask = 0;
-    for (int eff = 0; eff < 96; ++eff)
-    {
-        if (eff != 0 && eff % 32 == 0)
-            _mask[i++] = 0;
+    // MergedWorlds stage 5 (chunk 5.5c): the stock packets carry the sums of the modifiers that stay in them (all of them with one WoW class);
+    // a modifier of another active WoW class's family is told in SMSG_MW_SPELL_MOD_FAMILY below (Player.h, GetSpellModOtherClientFamilies)
+    MWSpellModFamilies const otherFamilies = GetSpellModOtherClientFamilies();
+    uint32 const modClientFamily = GetSpellModClientFamily(mod, otherFamilies);
 
-        _mask[i] = uint32(1) << (eff - (32 * i));
-        if (mod->mask & _mask)
+    if (modClientFamily == 0)
+    {
+        int i = 0;
+        flag96 _mask = 0;
+        for (int eff = 0; eff < 96; ++eff)
         {
-            int32 val = 0;
-            for (SpellModContainer::iterator itr = m_spellMods[mod->op].begin(); itr != m_spellMods[mod->op].end(); ++itr)
+            if (eff != 0 && eff % 32 == 0)
+                _mask[i++] = 0;
+
+            _mask[i] = uint32(1) << (eff - (32 * i));
+            if (mod->mask & _mask)
             {
-                if ((*itr)->type == mod->type && (*itr)->mask & _mask)
-                    val += (*itr)->value;
+                int32 val = 0;
+                for (SpellModContainer::iterator itr = m_spellMods[mod->op].begin(); itr != m_spellMods[mod->op].end(); ++itr)
+                {
+                    if ((*itr)->type == mod->type && (*itr)->mask & _mask && (!otherFamilies.count || GetSpellModClientFamily(*itr, otherFamilies) == 0))
+                        val += (*itr)->value;
+                }
+                val += apply ? mod->value : -(mod->value);
+                WorldPacket data(Opcode, (1 + 1 + 4));
+                data << uint8(eff);
+                data << uint8(mod->op);
+                data << int32(val);
+                SendDirectMessage(&data);
+                NoteSentSpellMod(0, mod->type, uint8(mod->op), uint8(eff), val);
             }
-            val += apply ? mod->value : -(mod->value);
-            WorldPacket data(Opcode, (1 + 1 + 4));
-            data << uint8(eff);
-            data << uint8(mod->op);
-            data << int32(val);
+        }
+    }
+
+    // Each other family whose sums hold this modifier: its own family's, or every one for a family 0 modifier (counted as the stock sums count it)
+    if (otherFamilies.count && mod->mask)
+    {
+        SpellInfo const* modSpellInfo = sSpellMgr->GetSpellInfo(mod->spellId);
+        bool const generic = modClientFamily == 0 && modSpellInfo && modSpellInfo->SpellFamilyName == SPELLFAMILY_GENERIC;
+        for (uint32 f = 0; f < otherFamilies.count; ++f)
+        {
+            uint32 const family = otherFamilies.family[f];
+            if (family != modClientFamily && !generic)
+                continue;
+
+            WorldPacket data(SMSG_MW_SPELL_MOD_FAMILY, 1 + 2 + 96 * 8);
+            data << uint8(0);                       // flags: none yet
+            size_t const countPos = data.wpos();
+            data << uint16(0);
+            uint16 count = 0;
+            for (uint8 bit = 0; bit < 96; ++bit)
+            {
+                if (!(mod->mask[bit / 32] & (uint32(1) << (bit % 32))))
+                    continue;
+                int32 val = GetSpellModClientSum(family, mod->type, uint8(mod->op), bit, otherFamilies) + (apply ? mod->value : -(mod->value));
+                data << uint8(family);
+                data << uint8(mod->type == SPELLMOD_FLAT ? 0 : 1);
+                data << uint8(mod->op);
+                data << uint8(bit);
+                data << int32(val);
+                ++count;
+                NoteSentSpellMod(family, mod->type, uint8(mod->op), bit, val);
+            }
+            data.put<uint16>(countPos, count);
             SendDirectMessage(&data);
         }
     }

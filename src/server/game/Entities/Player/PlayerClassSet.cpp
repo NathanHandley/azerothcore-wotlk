@@ -1105,6 +1105,186 @@ void Player::SendClassSet()
         m_mwClassSet.lastSentLevels[i] = m_mwClassSet.slots[i].level;
         m_mwClassSet.lastSentFreeTalentPoints[i] = freeTalentPoints[i];
     }
+
+    // Stage 5 (chunk 5.5c): what a change of the set moved between the stock spell modifier sums and a family's.  The set is sent at the login
+    // (after SMSG_LOGIN_VERIFY_WORLD: every family sum is sent again there, whatever went before it) and at the end of a class switch
+    SyncSpellModsWithClient(GetSession()->PlayerLoading());
+}
+
+// Stage 5 (chunk 5.5c): spell modifier sums per spell family (Player.h, GetSpellModOtherClientFamilies)
+static uint32 MakeSentSpellModKey(uint32 clientFamily, SpellModType type, uint8 op, uint8 bit)
+{
+    return (clientFamily << 24) | (uint32(type == SPELLMOD_FLAT ? 0 : 1) << 16) | (uint32(op) << 8) | bit;
+}
+
+MWSpellModFamilies Player::GetSpellModOtherClientFamilies() const
+{
+    MWSpellModFamilies families;
+    uint32 const classMask = GetWowClassRuleMask();
+    uint8 const classByte = getClass();
+    // One WoW class (or none): the class byte's bit alone, nothing to look up
+    if (!classMask || (classByte > 0 && classByte <= 32 && classMask == (1u << (classByte - 1))))
+        return families;
+
+    ChrClassesEntry const* byteEntry = sChrClassesStore.LookupEntry(classByte);
+    uint32 const byteFamily = byteEntry ? byteEntry->spellfamily : 0;
+    for (uint8 cls = 1; cls <= 32; ++cls)
+    {
+        if (!(classMask & (1u << (cls - 1))))
+            continue;
+        ChrClassesEntry const* entry = sChrClassesStore.LookupEntry(cls);
+        // A family the one byte of the message cannot hold stays in the stock sums
+        if (!entry || !entry->spellfamily || entry->spellfamily == byteFamily || entry->spellfamily > 0xFF || families.Has(entry->spellfamily))
+            continue;
+        if (families.count < MWSpellModFamilies::MAX)
+            families.family[families.count++] = entry->spellfamily;
+    }
+    return families;
+}
+
+uint32 Player::GetSpellModClientFamily(SpellModifier const* mod, MWSpellModFamilies const& otherFamilies)
+{
+    if (!otherFamilies.count)
+        return 0;
+    // The family IsAffectedBySpellMod tests: the modifier's own spell's
+    SpellInfo const* modSpellInfo = sSpellMgr->GetSpellInfo(mod->spellId);
+    if (!modSpellInfo || !otherFamilies.Has(modSpellInfo->SpellFamilyName))
+        return 0;
+    return modSpellInfo->SpellFamilyName;
+}
+
+int32 Player::GetSpellModClientSum(uint32 clientFamily, SpellModType type, uint8 op, uint8 bit, MWSpellModFamilies const& otherFamilies) const
+{
+    if (op >= MAX_SPELLMOD || bit >= 96)
+        return 0;
+    int32 sum = 0;
+    for (SpellModifier const* mod : m_spellMods[op])
+    {
+        if (mod->type != type || !(mod->mask[bit / 32] & (uint32(1) << (bit % 32))))
+            continue;
+        uint32 const modClientFamily = GetSpellModClientFamily(mod, otherFamilies);
+        if (modClientFamily == clientFamily)
+            sum += mod->value;
+        else if (clientFamily != 0 && modClientFamily == 0)
+        {
+            // A family 0 modifier is in every family's sums
+            SpellInfo const* modSpellInfo = sSpellMgr->GetSpellInfo(mod->spellId);
+            if (modSpellInfo && modSpellInfo->SpellFamilyName == SPELLFAMILY_GENERIC)
+                sum += mod->value;
+        }
+    }
+    return sum;
+}
+
+void Player::NoteSentSpellMod(uint32 clientFamily, SpellModType type, uint8 op, uint8 bit, int32 value)
+{
+    uint32 const key = MakeSentSpellModKey(clientFamily, type, op, bit);
+    if (value)
+        m_mwSentSpellMods[key] = value;
+    else
+        m_mwSentSpellMods.erase(key);
+}
+
+void Player::SyncSpellModsWithClient(bool resendFamilies)
+{
+    if (!GetSession())
+        return;
+
+    MWSpellModFamilies const otherFamilies = GetSpellModOtherClientFamilies();
+    bool familyTold = false;
+    for (auto const& [key, value] : m_mwSentSpellMods)
+    {
+        if ((key >> 24) != 0)
+        {
+            familyTold = true;
+            break;
+        }
+    }
+    // One WoW class, and no family sum ever told: the stock packets alone, as they always were
+    if (!otherFamilies.count && !familyTold)
+        return;
+
+    // Every sum as it should stand now
+    std::unordered_map<uint32, int32> wanted;
+    for (uint8 op = 0; op < MAX_SPELLMOD; ++op)
+    {
+        for (SpellModifier const* mod : m_spellMods[op])
+        {
+            if (!mod->mask)
+                continue;
+            uint32 const modClientFamily = GetSpellModClientFamily(mod, otherFamilies);
+            bool generic = false;
+            if (modClientFamily == 0 && otherFamilies.count)
+            {
+                SpellInfo const* modSpellInfo = sSpellMgr->GetSpellInfo(mod->spellId);
+                generic = modSpellInfo && modSpellInfo->SpellFamilyName == SPELLFAMILY_GENERIC;
+            }
+            for (uint8 bit = 0; bit < 96; ++bit)
+            {
+                if (!(mod->mask[bit / 32] & (uint32(1) << (bit % 32))))
+                    continue;
+                wanted[MakeSentSpellModKey(modClientFamily, mod->type, op, bit)] += mod->value;
+                if (generic)
+                    for (uint32 f = 0; f < otherFamilies.count; ++f)
+                        wanted[MakeSentSpellModKey(otherFamilies.family[f], mod->type, op, bit)] += mod->value;
+            }
+        }
+    }
+    for (auto itr = wanted.begin(); itr != wanted.end();)
+    {
+        if (!itr->second)
+            itr = wanted.erase(itr);
+        else
+            ++itr;
+    }
+
+    // What differs from what the client holds: the new value, or 0 for one it holds and should no longer.  Sorted, so the packets come in one order
+    std::vector<std::pair<uint32, int32>> changes;
+    for (auto const& [key, value] : wanted)
+    {
+        auto sent = m_mwSentSpellMods.find(key);
+        if (sent == m_mwSentSpellMods.end() || sent->second != value || (resendFamilies && (key >> 24) != 0))
+            changes.emplace_back(key, value);
+    }
+    for (auto const& [key, value] : m_mwSentSpellMods)
+        if (wanted.find(key) == wanted.end())
+            changes.emplace_back(key, 0);
+    std::sort(changes.begin(), changes.end());
+
+    WorldPacket familyData(SMSG_MW_SPELL_MOD_FAMILY, 1 + 2 + changes.size() * 8);
+    familyData << uint8(0);                         // flags: none yet
+    size_t const countPos = familyData.wpos();
+    familyData << uint16(0);
+    uint16 familyCount = 0;
+    for (auto const& [key, value] : changes)
+    {
+        uint32 const family = key >> 24;
+        uint8 const typeIndex = uint8((key >> 16) & 0xFF);
+        uint8 const op = uint8((key >> 8) & 0xFF);
+        uint8 const bit = uint8(key & 0xFF);
+        if (family == 0)
+        {
+            WorldPacket data(typeIndex == 0 ? SMSG_SET_FLAT_SPELL_MODIFIER : SMSG_SET_PCT_SPELL_MODIFIER, (1 + 1 + 4));
+            data << uint8(bit);
+            data << uint8(op);
+            data << int32(value);
+            SendDirectMessage(&data);
+            continue;
+        }
+        familyData << uint8(family);
+        familyData << uint8(typeIndex);
+        familyData << uint8(op);
+        familyData << uint8(bit);
+        familyData << int32(value);
+        ++familyCount;
+    }
+    if (familyCount)
+    {
+        familyData.put<uint16>(countPos, familyCount);
+        SendDirectMessage(&familyData);
+    }
+
+    m_mwSentSpellMods = std::move(wanted);
 }
 
 // mw_character as memory holds it, a mw_character_class row for an active class that has none, and the Primary's talent hold level.  A missing
