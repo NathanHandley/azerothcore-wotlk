@@ -17,6 +17,7 @@
 
 #include "MWRollover.h"
 #include "MWStandby.h"
+#include "MWWorlds.h"
 #include "Player.h"
 #include "AccountMgr.h"
 #include "AchievementMgr.h"
@@ -1393,7 +1394,9 @@ bool Player::IsClass(Classes unitClass, ClassContext context) const
     if (scriptResult != std::nullopt)
         return *scriptResult;
 
-    if (!m_mwClassSet.loaded)
+    // Stage 5b (chunk 5b.1): a stand-in byte is answered by the table also before the set is loaded (the first lines of a login, where the
+    // byte is already the stand-in): a class context then answers false, a byte context (stats, tables, displays) the byte
+    if (!m_mwClassSet.loaded && !m_mwClassByteIsStandIn)
         return getClass() == unitClass;
 
     switch (context)
@@ -2516,6 +2519,11 @@ void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward)
 
     // XP to money conversion processed in Player::RewardQuest
     uint32 maxLevel = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
+    // MergedWorlds class system, stage 5b (chunk 5b.1, research 10 section 7.4 item 6, D81): the Primary's own maximum level (its class's, its
+    // world's, never above the server's), so a class or world maximum below the server's stops its own Primary.  With this env's rows
+    // (mw_world Azeroth 80 and Norrath 80, every mw_class.max_level 0) and MaxPlayerLevel 71 it is the server's for every Primary today
+    if (m_mwClassSet.loaded && GetPrimaryClass().IsSet())
+        maxLevel = std::min<uint32>(maxLevel, GetClassMaxLevel(GetPrimaryClass().cls));
 
     // Trial account level cap (0 disables the cap)
     if (uint32 trialLevelCap = sWorld->getIntConfig(CONFIG_TRIAL_LEVEL_CAP))
@@ -12494,6 +12502,42 @@ void Player::LearnDefaultSkills()
             LearnDefaultSkill(skillId, itr->Rank);
         }
     }
+
+    // Stage 5b (chunk 5b.1, research 10 section 7.2): a stand-in class byte (a Primary of another world) is not a class the character has, so the
+    // loop above gives it nothing.  Its create rows of (race, byte) are still walked for what belongs to the race and to every class (the race's
+    // languages and racial line, Defense, Unarmed and the like), but a row whose skill line some WoW classes own is skipped unless one of the
+    // active classes owns it too (an EverQuest class's own line): the stand-in's kit (a Rogue's Assassination for an EverQuest Monk) is never
+    // taught.  A line EVERY playable WoW class owns is no class's kit and is taught: Defense and Unarmed are owned by all ten through the stock
+    // SkillRaceClassInfo rows, one for every class but the Death Knight and one for the Death Knight (MWClassOwnership.cpp's rule reads each row
+    // alone).  The spells such a line teaches follow the rule mask (learnSkillRewardedSpells), which holds no stand-in
+    if (m_mwClassSet.loaded && m_mwClassByteIsStandIn)
+    {
+        PlayerInfo const* info = sObjectMgr->GetPlayerInfo(getRace(), getClass());
+        if (!info)
+        {
+            LOG_ERROR("entities.player", "Player::LearnDefaultSkills: player {} ({}) has no create info for race {} and its stand-in class {}; its race's default skills are not given",
+                GetName(), GetGUID().ToString(), uint32(getRace()), uint32(getClass()));
+            return;
+        }
+        std::vector<MWClassId> activeClasses;
+        for (MWActiveClass const& slot : m_mwClassSet.slots)
+            if (slot.IsSet())
+                activeClasses.push_back(slot.cls);
+        for (PlayerCreateInfoSkills::const_iterator itr = info->skills.begin(); itr != info->skills.end(); ++itr)
+        {
+            uint32 const skillId = itr->SkillId;
+            if (HasSkill(skillId) || IsProfessionOrRidingSkill(skillId))
+                continue;
+            uint32 wowOwnerMask = 0;
+            for (MWClassId const& owner : sMWClassMgr->GetSkillOwners(skillId))
+                if (owner.world == MW_WORLD_AZEROTH && owner.id > 0 && owner.id <= 32)
+                    wowOwnerMask |= 1u << (owner.id - 1);
+            bool const standinKitLine = wowOwnerMask != 0 && (wowOwnerMask & CLASSMASK_ALL_PLAYABLE) != CLASSMASK_ALL_PLAYABLE;
+            if (standinKitLine && sMWClassMgr->GetSkillOwnersAmong(activeClasses, skillId).empty())
+                continue;
+            LearnDefaultSkill(skillId, itr->Rank);
+        }
+    }
 }
 
 void Player::LearnDefaultSkill(uint32 skillId, uint16 rank)
@@ -14002,6 +14046,11 @@ void Player::InitGlyphsForLevel()
     if (level >= 80)
         value |= 0x20;
 
+    // Stage 5b (chunk 5b.1, research 10 section 7.2, D59, D79): glyphs are the Primary's WoW class's, so a Primary that is not a WoW class (the
+    // class byte a stand-in) has no socket enabled
+    if (m_mwClassByteIsStandIn)
+        value = 0;
+
     SetUInt32Value(PLAYER_GLYPHS_ENABLED, value);
 }
 
@@ -14324,6 +14373,11 @@ LootItem* Player::StoreLootItem(uint8 lootSlot, Loot* loot, InventoryResult& msg
 
 uint32 Player::CalculateTalentsPoints(uint8 slot) const
 {
+    // Stage 5b (chunk 5b.1, research 10 section 7.2, D79): a Primary that is not a WoW class (the class byte a stand-in) has no talent points of
+    // its own: no allowance, so PLAYER_CHARACTER_POINTS1 is 0 and the client's unspent points alert never shows; no module adjustment either
+    if (slot == MW_CLASS_SLOT_PRIMARY && m_mwClassByteIsStandIn)
+        return 0;
+
     // MergedWorlds stage 5 (chunk 5.3, D53; research 10 section 5.3 item 1): a WoW Secondary's allowance comes from its own real level (its
     // record's), never from the level it plays at: a lower effective level suspends and never deletes (DESIGN.md 4.4; the clamp is stage 6's),
     // so a Primary that is low, or lost levels to death, never resets the Secondary's talents.  No quest, bonus or module points for it.  The

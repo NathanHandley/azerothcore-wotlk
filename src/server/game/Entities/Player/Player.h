@@ -1887,8 +1887,20 @@ public:
     // stock reader expects the old class.  A stand-in byte (stage 5b: a Primary of another world) never counts.  Before the class set is loaded
     // (a character being created, the first lines of a login): the class byte alone.  So for a character with one WoW class every one of these
     // is the class byte's answer.  Reads of the player's own set, on the thread that runs the player, no lock (DESIGN.md invariant I5)
+    // Stage 5b (chunk 5b.1): the class byte counts as the Primary's WoW class unless it is a STAND-IN (IsClassByteStandIn), which never counts, not
+    // even before the class set is loaded.  Whether it is one is fixed where the byte is set (the login, the switch's reload), so inside a Primary
+    // change the rules keep answering for the OUTGOING Primary in both directions: a WoW class's fences while it comes off (WoW to Norrath, its
+    // byte not a stand-in yet), none for a stand-in (Norrath to WoW, its stand-in byte still a stand-in), until the reload sets the new byte
     [[nodiscard]] uint32 GetWowClassRuleMask() const;                   // Bit (class - 1) of each WoW class the rules answer for
-    [[nodiscard]] bool IsPrimaryWowClass(uint8 wowClass) const;        // The class byte is wowClass and the Primary slot holds a WoW class (byte alone before the set loads)
+    [[nodiscard]] bool IsPrimaryWowClass(uint8 wowClass) const;        // The class byte is wowClass and is not a stand-in (byte alone before the set loads)
+    // Stage 5b (chunk 5b.1, research 10 sections 7.1 and 7.4): the class byte stands in for a Primary of another world (MWClassMgr::GetClassByte:
+    // mw_class.standin_wow_class), so it is not a class the character has: no active WoW class, no real Primary, no talents or glyph sockets, no
+    // class quests, no default class lines.  Set by Player::LoadFromDB where the byte is composed (before anything reads it) and by
+    // ReloadProfileFromDB where a class switch sets the byte; false on a character being created.  The player's own field, its own thread
+    [[nodiscard]] bool IsClassByteStandIn() const { return m_mwClassByteIsStandIn; }
+    // Stage 5b (chunk 5b.1; the owner, 2026-12-02: class quests go by the Primary only): a quest's or a quest condition's class mask is met by the
+    // class byte's bit when the byte is the Primary's WoW class; a stand-in meets only a mask that names every playable class
+    [[nodiscard]] bool SatisfiesPrimaryClassMask(uint32 classMask) const;
     // A class mask (an item's AllowableClass, a quest's) names one of the rule mask's classes, or names every playable class (so a character with
     // no active WoW class, stage 5b, is not shut out of what is open to all)
     [[nodiscard]] bool HasWowClassIn(uint32 classMask) const;
@@ -1935,7 +1947,10 @@ public:
     // engine can seat as Primary today (_CheckPrimaryClassCandidate), the classes the character holds a record of before the others.  Unset: none.
     // Stage 5 (chunk 5.1, D61, D82): keptSecondary is the class of the Secondary the change keeps beside the new Primary (unset: none kept); it is
     // never picked, since a class sits in one slot only
-    [[nodiscard]] MWClassId FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, MWClassId keptSecondary = MWClassId()) const;
+    // Stage 5b (chunk 5b.1, D82 with the owner's answer of 2026-12-02): nor is a class of another world with a pre-rewrite profile waiting to be
+    // brought over (_IsClassImportWaiting: one blocking read per such candidate, after the gate and the candidate test passed).  Not const: the
+    // world handler's import question takes the Player
+    [[nodiscard]] MWClassId FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, MWClassId keptSecondary = MWClassId());
     // Stage 2b (D41, D42): the class matrix for this character.  HasClassMatrixAttributes: its two roles and its alignment are all set, the
     // only case the class switch engine asks the matrix (and the world modules' legacy class lists are not asked).  GetClassClosedReasons:
     // MWClassMgr::GetClassClosedReasons with its native gender, alignment and two roles (MWClassClosedReason bits, 0 open), whether or not they
@@ -3273,7 +3288,21 @@ protected:
     int8 _GetWorldEquipmentSetBlock(uint8 world, uint32 key) const;
     bool _IsWorldEquipmentSetUsable(uint8 world, uint8 slot) const;
     // MergedWorlds class system (PlayerClassSet.cpp)
-    void _LoadClassSet(PreparedQueryResult characterResult, PreparedQueryResult classesResult, PreparedQueryResult powersResult);
+    // Stage 5b (chunk 5b.1, D74): the login's Primary, worked out from the mw_character row and the class records where LoadFromDB composes the
+    // class byte, before anything reads the byte, and then handed to _LoadClassSet.  A row whose Primary is of another world names the class
+    // byte (its stand-in, MWClassMgr::GetClassByte); one that cannot be resolved refuses the login (false, logged)
+    struct MWLoginPrimary
+    {
+        bool otherWorld = false;        // The row's Primary is of a world other than Azeroth (then cls, key and classByte are set)
+        MWClassId cls;
+        uint32 key = 0;
+        uint8 classByte = 0;
+    };
+    static std::vector<MWClassRecordRow> _ReadClassRecords(PreparedQueryResult classesResult);
+    bool _ResolveLoginPrimary(PreparedQueryResult characterResult, std::vector<MWClassRecordRow> const& records, uint8 race, uint8 characterClass,
+        MWLoginPrimary& loginPrimary) const;
+    void _LoadClassSet(PreparedQueryResult characterResult, std::vector<MWClassRecordRow> const& records, PreparedQueryResult powersResult,
+        MWLoginPrimary const& loginPrimary);
     void _SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues const& saveValues);
     void _PersistClassSetNow();
     void _RecomputeClassSet();
@@ -3296,8 +3325,14 @@ protected:
     bool _CheckClassMatrixSwitch(MWClassSwitchRequest const& request, std::string& reason) const;
     // Stage 4 (chunk 4.2): a request that changes the Primary is put to these at the request and again before it is carried out.  Stage 2c:
     // _CheckPrimaryClassCandidate is its part about the class alone (no word on the Secondary), which FindFallbackPrimaryClass also asks
-    bool _CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std::string& reason) const;
+    // Stage 5b (chunk 5b.1): _CheckPrimaryClassRequest also refuses a class of another world with a pre-rewrite profile waiting
+    // (_IsClassImportWaiting, a blocking read through its world handler), so it is not const
+    bool _CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std::string& reason);
     bool _CheckPrimaryClassCandidate(MWClassId cls, std::string& reason) const;
+    // Stage 5b (chunk 5b.1; the owner's answer of 2026-12-02 replacing D77's text): a class never played under the class system whose world holds a
+    // pre-rewrite profile of it still to bring over (Player::QueryClassImport's pending), which the engine will not seat as the Primary until the
+    // one-time conversion of TODO T1 brings it over.  readFailed: the read did not complete (treated as a refusal by the callers)
+    bool _IsClassImportWaiting(MWClassId cls, uint32 key, bool& readFailed);
     // Stage 5 (chunk 5.1, D61): every request, the system's own switches of stage 2c included, is put to this at the request and again before it
     // is carried out: a class cannot be both the Primary and the Secondary, and (until chunk 5.2) a WoW class cannot be the Secondary
     bool _CheckSecondaryClassRequest(MWClassSwitchRequest const& request, std::string& reason) const;
@@ -3595,6 +3630,7 @@ private:
     bool _profileSwapReloading = false;   // MergedWorlds live profile swap: the spellbook is sent whole afterwards, so nothing is sent per spell
     bool _profileSwapSaveBlocked = false; // MergedWorlds live profile swap: the database is ahead of this object, which must not be written over it
     MWClassSet m_mwClassSet;              // MergedWorlds class system
+    bool m_mwClassByteIsStandIn = false;  // Stage 5b (chunk 5b.1): the class byte stands in for a Primary of another world (IsClassByteStandIn)
     uint32 m_mwFormPowerMask = 0;         // MergedWorlds powers: a game identity form's power mask (SetFormPowerMask), 0 outside a form
     Powers m_mwFormDisplayPower = POWER_MANA; // ... and the power the form shows (GetDefaultDisplayPower)
     MWClassSwitchState m_mwClassSwitch;   // MergedWorlds class switch engine: the switch waiting on its cast (the player's map thread, or a command)

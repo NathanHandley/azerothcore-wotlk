@@ -868,12 +868,14 @@ bool Player::_CheckClassMatrixSwitch(MWClassSwitchRequest const& request, std::s
 }
 
 // Stage 4 (chunk 4.2, spec section 5 step 1): a request that changes the Primary, validated before anything else, at the request and again
-// before it is carried out.  The class byte is only ever written from a class that passed this (and the reload checks the row again, step 9a)
-bool Player::_CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std::string& reason) const
+// before it is carried out.  The class byte is only ever written from a class that passed this (and the reload checks the row again, step 9a).
+// Stage 5b (chunk 5b.1, research 10 section 7.4 item 4): a Primary of any world the gate opens and that has a class handler (_CheckPrimaryClassCandidate);
+// a class of another world with a pre-rewrite profile waiting is refused (_IsClassImportWaiting; the owner's answer of 2026-12-02 replacing D77)
+bool Player::_CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std::string& reason)
 {
     MWActiveClass const& secondary = GetSecondaryClass();
 
-    // A WoW class's record key is its class id
+    // A WoW or EverQuest class's record key is its class id (D75); no other world's class passes the candidate test below
     if (request.primaryKey != request.primary.id)
     {
         reason = "Your Primary class can only be changed from one World of Warcraft class to another.";
@@ -881,6 +883,17 @@ bool Player::_CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std:
     }
     if (!_CheckPrimaryClassCandidate(request.primary, reason))
         return false;
+    if (request.primary.world != MW_WORLD_AZEROTH)
+    {
+        bool readFailed = false;
+        if (_IsClassImportWaiting(request.primary, request.primaryKey, readFailed))
+        {
+            reason = readFailed ? std::string("Your classes could not be changed right now.")
+                : Acore::StringFormat("|cffFF0000{}|r cannot be your Primary class yet: what you had for it from before has not been brought over yet.",
+                    GetSwitchClassText(request.primary));
+            return false;
+        }
+    }
 
     // One change at a time: the legacy import is written for a Secondary entering under the current Primary
     bool const sameSecondary = request.secondary.IsSet()
@@ -942,23 +955,30 @@ bool Player::_CheckSecondaryClassRequest(MWClassSwitchRequest const& request, st
 }
 
 // Stage 2c: the part of _CheckPrimaryClassRequest about the class alone (the Primary fallback, FindFallbackPrimaryClass, asks it of every
-// candidate): whether the engine can seat it as this character's Primary today
+// candidate): whether the engine can seat it as this character's Primary today.  Stage 5b (chunk 5b.1, research 10 section 7.4 item 4): a class of
+// any world that THE GATE opens (MWClassMgr::CanClassOfWorldBePrimary, asked of the current Primary's world and of the new one's: closed for every
+// world but Azeroth until chunk 5b.2, so with it closed this refuses exactly what it refused before, with the same text) and that has a world
+// handler (Ragnarok and City of Heroes have none, TODO T22); every test made on the class id before is made on the class byte it gives
+// (MWClassMgr::GetClassByte: the id of a WoW class, the stand-in of another world's).  For a WoW class the byte is its id, so each test is the one
+// it was.  Registry rows, startup data and the player's own set: the player's thread
 bool Player::_CheckPrimaryClassCandidate(MWClassId cls, std::string& reason) const
 {
     MWActiveClass const& primary = GetPrimaryClass();
     std::string const targetName = GetSwitchClassText(cls);
 
-    // Stage 5b (a Primary of another world, the stand-in class byte) is not built: a WoW class to a WoW class, whose record key is its class id
-    if (primary.cls.world != MW_WORLD_AZEROTH || primary.key != primary.cls.id || cls.world != MW_WORLD_AZEROTH)
+    // The gate, and the key: a WoW or EverQuest class's record key is its class id (D75)
+    if (!MWClassMgr::CanClassOfWorldBePrimary(primary.cls.world) || primary.key != primary.cls.id || !MWClassMgr::CanClassOfWorldBePrimary(cls.world)
+        || !sMWClassMgr->GetWorldHandler(cls.world))
     {
         reason = "Your Primary class can only be changed from one World of Warcraft class to another.";
         return false;
     }
 
-    // The client crashes on a class byte with no ChrClasses.dbc row, and the power mask comes from mw_class
-    uint16 const classId = cls.id;
-    bool const playable = classId != 0 && classId < 32 && (CLASSMASK_ALL_PLAYABLE & (1u << (classId - 1))) != 0;
-    if (!playable || !sChrClassesStore.LookupEntry(classId) || !sMWClassMgr->GetClassInfo(cls))
+    // The client crashes on a class byte with no ChrClasses.dbc row, and the power mask comes from mw_class.  The registry checked the stand-in
+    // at load (0: none valid)
+    uint8 const classByte = sMWClassMgr->GetClassByte(cls);
+    bool const playable = classByte != 0 && classByte < 32 && (CLASSMASK_ALL_PLAYABLE & (1u << (classByte - 1))) != 0;
+    if (!playable || !sChrClassesStore.LookupEntry(classByte) || !sMWClassMgr->GetClassInfo(cls))
     {
         reason = "That is not a class your Primary class can be changed to.";
         return false;
@@ -966,15 +986,17 @@ bool Player::_CheckPrimaryClassCandidate(MWClassId cls, std::string& reason) con
 
     // Chunk 4.4 (spec section 6, D30): the Death Knight's start zone keeps a Death Knight in it until it learns Death Gate (teleport, summon and
     // queue locks, talent points counted by the map), and those locks assume the class, so no change to or from Death Knight there.  The heroic
-    // class creation limits are not applied (D28: the only trigger is a GM command)
-    if ((classId == CLASS_DEATH_KNIGHT || primary.cls.id == CLASS_DEATH_KNIGHT) && GetMapId() == MAP_EBON_HOLD)
+    // class creation limits are not applied (D28: the only trigger is a GM command).  Stage 5b: a REAL Death Knight (a Shadow Knight's stand-in
+    // byte is the Death Knight's, D73, and none of those locks applies to it)
+    MWClassId const deathKnight(MW_WORLD_AZEROTH, CLASS_DEATH_KNIGHT);
+    if ((cls == deathKnight || primary.cls == deathKnight) && GetMapId() == MAP_EBON_HOLD)
     {
         reason = "Your Primary class cannot be changed to or from Death Knight in Acherus: The Ebon Hold.";
         return false;
     }
 
     // Dereferenced unchecked by the loaders (LoadFromDB's position fallback, LearnDefaultSkills, LearnCustomSpells)
-    if (!sObjectMgr->GetPlayerInfo(getRace(true), classId) || !sObjectMgr->GetPlayerInfo(getRace(), classId))
+    if (!sObjectMgr->GetPlayerInfo(getRace(true), classByte) || !sObjectMgr->GetPlayerInfo(getRace(), classByte))
     {
         reason = Acore::StringFormat("Your race cannot be a |cff4CFF00{}|r.", targetName);
         return false;
@@ -985,15 +1007,37 @@ bool Player::_CheckPrimaryClassCandidate(MWClassId cls, std::string& reason) con
     if (MWClassRecordRow const* row = GetClassRecord(cls.world, cls.id))
         level = std::max<uint8>(row->level, 1);
     PlayerClassLevelInfo levelInfo;
-    sObjectMgr->GetPlayerClassLevelInfo(classId, level, &levelInfo);
+    sObjectMgr->GetPlayerClassLevelInfo(classByte, level, &levelInfo);
     if (levelInfo.basehealth == 0)
     {
-        LOG_ERROR("entities.player", "Player::_CheckPrimaryClassCandidate: class {} has no base health at level {} (player_class_stats), so player {} ({}) cannot take it as Primary",
-            uint32(classId), uint32(level), GetName(), GetGUID().GetCounter());
+        LOG_ERROR("entities.player", "Player::_CheckPrimaryClassCandidate: class {} has no base health at level {} (player_class_stats), so player {} ({}) cannot take {} as Primary",
+            uint32(classByte), uint32(level), GetName(), GetGUID().GetCounter(), targetName);
         reason = Acore::StringFormat("|cff4CFF00{}|r cannot be your Primary class right now.", targetName);
         return false;
     }
     return true;
+}
+
+// Stage 5b (chunk 5b.1; Player.h).  The same reads as the legacy import's for a Secondary (QueryClassImport: the record state, then the world
+// handler's PrepareClassImport, which answers true whether or not it could bring the profile over under the current Primary).  Blocking reads on
+// the player's thread, no write
+bool Player::_IsClassImportWaiting(MWClassId cls, uint32 key, bool& readFailed)
+{
+    readFailed = false;
+    bool pending = false;
+    MWClassImport import;
+    std::string refusal;
+    if (!QueryClassImport(cls, key, pending, import, refusal))
+    {
+        LOG_ERROR("entities.player", "Player::_IsClassImportWaiting: could not read whether class ({}, {}) of player {} ({}) has a pre-rewrite profile waiting; it is not taken as Primary",
+            uint32(cls.world), key, GetName(), GetGUID().GetCounter());
+        readFailed = true;
+        return true;
+    }
+    if (pending)
+        LOG_INFO("server.mwclass", "Player::_IsClassImportWaiting: player {} ({}): {} has a pre-rewrite profile waiting ({}), so it is not taken as the Primary until it is brought over",
+            GetName(), GetGUID().GetCounter(), GetSwitchClassText(cls), import.source);
+    return pending;
 }
 
 // Stage 4 (chunk 4.2, spec section 5 step 2): the character's state, for a Primary change only (a Secondary change keeps CanSwitchClassesNow's
@@ -1018,7 +1062,7 @@ bool Player::_CanChangePrimaryClassNow(std::string& reason) const
 // (chunk 5.1, D61, D82): nor is the class of the Secondary the change keeps (keptSecondary): the request would be refused (_CheckSecondaryClassRequest)
 // and the whole change called off.  Today a kept Secondary is an EverQuest class, which the candidate test refuses anyway, so the pick is unchanged.
 // Startup data and the player's own records: the thread that runs the player
-MWClassId Player::FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, MWClassId keptSecondary) const
+MWClassId Player::FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, MWClassId keptSecondary)
 {
     MWActiveClass const& primary = GetPrimaryClass();
     uint8 const gender = GetNativeGender();
@@ -1030,14 +1074,20 @@ MWClassId Player::FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRol
                 continue;
             if (keptSecondary.IsSet() && cls == keptSecondary)
                 continue;
-            // A WoW class's record key is its class id (only a WoW class passes the candidate test below)
+            // A WoW or EverQuest class's record key is its class id (no other world's class passes the candidate test below)
             if ((GetClassRecord(cls.world, cls.id) != nullptr) != held)
                 continue;
             if (sMWClassMgr->GetClassClosedReasons(cls, gender, alignment, primaryRole, secondaryRole) != 0)
                 continue;
             std::string reason;
-            if (_CheckPrimaryClassCandidate(cls, reason))
-                return cls;
+            if (!_CheckPrimaryClassCandidate(cls, reason))
+                continue;
+            // Stage 5b (chunk 5b.1, D82): a class of another world with a pre-rewrite profile waiting would be refused by the switch, and the whole
+            // change of roles or alignment called off, so it is passed by (a read only for a candidate the gate and the tests above let through)
+            bool readFailed = false;
+            if (cls.world != MW_WORLD_AZEROTH && _IsClassImportWaiting(cls, cls.id, readFailed))
+                continue;
+            return cls;
         }
     }
     return MWClassId();
@@ -1985,7 +2035,8 @@ void Player::_PerformClassSwitch()
                 // reload's loaders (_LoadSkills marks it deleted, _LoadSpells deletes it at once).  It is taken as the outgoing Primary's: parked
                 // under it (unless it parked a copy above already) and taken out of the live table, so it comes back with that class and nothing
                 // is ever deleted.  Memory equals the database here (transaction 1 has just saved it)
-                uint8 const newClassByte = uint8(request.primary.id);
+                // Stage 5b (chunk 5b.1): the class byte the new Primary gives (its stand-in for a class of another world)
+                uint8 const newClassByte = sMWClassMgr->GetClassByte(request.primary);
                 SwitchClass outgoingPrimary;
                 outgoingPrimary.slot = MW_CLASS_SLOT_PRIMARY;
                 outgoingPrimary.cls = oldPrimary.cls;
@@ -2259,10 +2310,11 @@ void Player::_PerformClassSwitch()
             // transaction as every row above, so a login never finds a class whose rows are another's (spec 2.6)
             if (primaryChanges)
             {
+                // Stage 5b (chunk 5b.1): the class column takes the byte the new Primary gives, never its class id
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CHARACTER_PRIMARY_FROM_RECORD);
                 stmt->SetData(0, request.primary.world);
                 stmt->SetData(1, request.primaryKey);
-                stmt->SetData(2, uint8(request.primary.id));
+                stmt->SetData(2, sMWClassMgr->GetClassByte(request.primary));
                 stmt->SetData(3, lowGuid);
                 trans->Append(stmt);
             }
@@ -2457,10 +2509,11 @@ void Player::_PerformClassSwitch()
 
     // Stage 4 (step 10 item 1): the reload took the class byte from the row; anything else means this object and the database disagree, which is
     // handled as a reload that failed (no save from now on, a disconnect, and the login loads the database's class)
-    if (reloaded && primaryChanges && getClass() != request.primary.id)
+    // Stage 5b (chunk 5b.1): the byte the new Primary gives (MWClassMgr::GetClassByte), and with it whether it stands in
+    if (reloaded && primaryChanges && (getClass() != sMWClassMgr->GetClassByte(request.primary) || IsClassByteStandIn() != (request.primary.world != MW_WORLD_AZEROTH)))
     {
-        LOG_ERROR("entities.player", "Player::_PerformClassSwitch: player {} ({}) has class byte {} after the reload, where the switch wrote {}", GetName(), lowGuid,
-            uint32(getClass()), uint32(request.primary.id));
+        LOG_ERROR("entities.player", "Player::_PerformClassSwitch: player {} ({}) has class byte {} (stand-in {}) after the reload, where the switch wrote {}", GetName(), lowGuid,
+            uint32(getClass()), IsClassByteStandIn() ? "yes" : "no", uint32(sMWClassMgr->GetClassByte(request.primary)));
         _profileSwapSaveBlocked = true;
         reloaded = false;
     }
@@ -2663,8 +2716,8 @@ void Player::_PerformClassSwitch()
         talentRowsParked,
         uint32(petPlan.pets.size()), petsStamped, petsParked, petsReturned,
         comboChanges ? Acore::StringFormat(", combination {} to {} ({} worn items restored)", oldCombo.ToString(), newCombo.ToString(), uint32(levelExemptItemGuids.size())) : std::string(),
-        primaryChanges ? Acore::StringFormat("; class byte {}, runes block {}, level {} to {}", uint32(getClass()), HasRunes() ? "yes" : "no", uint32(levelBeforeReload),
-            uint32(GetLevel())) : std::string());
+        primaryChanges ? Acore::StringFormat("; class byte {}{}, runes block {}, level {} to {}", uint32(getClass()), IsClassByteStandIn() ? " (a stand-in)" : "",
+            HasRunes() ? "yes" : "no", uint32(levelBeforeReload), uint32(GetLevel())) : std::string());
 
     // Stage 2c: a change of roles or alignment: the values this switch landed, or the second switch it needs
     if (request.landsMatrixValues)

@@ -2228,7 +2228,7 @@ public:
             player->GetName(), player->GetGUID().GetCounter(), uint32(classSet.role), GetMWClassRoleName(classSet.role), uint32(classSet.secondaryRole),
             GetMWClassRoleName(classSet.secondaryRole), uint32(classSet.alignment), GetMWClassAlignmentName(classSet.alignment),
             player->HasClassMatrixAttributes() ? "in force" : "not in force (a role or the alignment is unset: the legacy rules apply)", classSet.flags,
-            uint32(classSet.activeInventory), uint32(player->getClass()));
+            uint32(classSet.activeInventory), std::to_string(uint32(player->getClass())) + std::string(player->IsClassByteStandIn() ? " (a stand-in: not a class the character has)" : ""));
         static char const* const slotNames[MAX_MW_CLASS_SLOTS] = { "Primary", "Secondary", "Bonus" };
         for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
         {
@@ -2863,26 +2863,44 @@ public:
         return true;
     }
 
-    // MergedWorlds class system, stage 4 (chunk 4.2, D32): .mwclass primary <class> [player] changes an online character's Primary WoW class to
-    // another WoW class through the class switch engine, with the Secondary kept, no cast and no cooldown: the switch runs at the target's next
-    // update.  <class> is a WoW class id (1 to 9, 11) or a world 0 mw_class token or name, case-insensitive.  Every refusal reaches the target's
-    // chat from the engine; this prints what it asked for and, when the target is not the GM's own character, the refusal
+    // MergedWorlds class system, stage 4 (chunk 4.2, D32): .mwclass primary <class> [player] changes an online character's Primary class through the
+    // class switch engine, with the Secondary kept, no cast and no cooldown: the switch runs at the target's next update.  Stage 5b (chunk 5b.1,
+    // research 10 section 7.4 item 8): <class> is read as .mwclass secondary reads it: a mw_class token of any world (EQ_MONK, PALADIN), else a class
+    // name, the World of Warcraft class's first where two worlds share one (Paladin is WoW's; the EverQuest one by its token), else a WoW class id
+    // (1 to 9, 11); case-insensitive; the key is the class id (D75).  The engine decides the rest: a class of another world is refused while the
+    // gate is closed (MWClassMgr::CanClassOfWorldBePrimary, with the text it always had).  Every refusal reaches the target's chat from the engine;
+    // this prints what it asked for and, when the target is not the GM's own character, the refusal
     static bool HandleMWClassPrimaryCommand(ChatHandler* handler, std::string className, Optional<PlayerIdentifier> playerTarget)
     {
         MWClassId target;
         bool const numeric = !className.empty() && std::all_of(className.begin(), className.end(), [](char c) { return c >= '0' && c <= '9'; });
         for (MWClassId const& cls : sMWClassMgr->GetClassIds())
         {
-            if (cls.world != MW_WORLD_AZEROTH)
-                continue;
             MWClassInfo const* info = sMWClassMgr->GetClassInfo(cls);
-            if (numeric ? (className.size() <= 3 && uint32(std::stoul(className)) == cls.id)
-                : (info && (StringEqualI(className, info->Token) || StringEqualI(className, info->Name))))
+            if (info && StringEqualI(className, info->Token))
                 target = cls;
+        }
+        if (!target.IsSet() && numeric && className.size() <= 3)
+        {
+            uint32 const id = uint32(std::stoul(className));
+            for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+                if (cls.world == MW_WORLD_AZEROTH && cls.id == id)
+                    target = cls;
         }
         if (!target.IsSet())
         {
-            handler->SendErrorMessage("mwclass primary: {} is not a World of Warcraft class (an id 1 to 9 or 11, or a name or token such as Paladin or DEATHKNIGHT)", className);
+            for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+            {
+                MWClassInfo const* info = sMWClassMgr->GetClassInfo(cls);
+                if (!info || !StringEqualI(className, info->Name))
+                    continue;
+                if (!target.IsSet() || (target.world != MW_WORLD_AZEROTH && cls.world == MW_WORLD_AZEROTH))
+                    target = cls;
+            }
+        }
+        if (!target.IsSet())
+        {
+            handler->SendErrorMessage("mwclass primary: {} is not a class (a token such as PALADIN or EQ_MONK, a name such as Paladin, or a World of Warcraft class id 1 to 9 or 11)", className);
             return false;
         }
 
@@ -2911,8 +2929,9 @@ public:
             request.secondary = secondary.cls;
             request.secondaryKey = secondary.key;
         }
-        handler->PSendSysMessage("mwclass primary: {} ({}): Primary {} to {}, Secondary {} kept", player->GetName(), player->GetGUID().GetCounter(),
-            sMWClassMgr->GetClassName(primary.cls), targetName, secondary.IsSet() ? sMWClassMgr->GetClassName(secondary.cls) : std::string("none"));
+        handler->PSendSysMessage("mwclass primary: {} ({}): Primary {} to {} ({}, {}; class byte {}), Secondary {} kept", player->GetName(), player->GetGUID().GetCounter(),
+            sMWClassMgr->GetClassName(primary.cls), targetName, MWWorlds::GetWorldName(target.world), uint32(target.id), uint32(sMWClassMgr->GetClassByte(target)),
+            secondary.IsSet() ? sMWClassMgr->GetClassName(secondary.cls) : std::string("none"));
 
         std::string refusal;
         if (!player->BeginClassSwitch(request, 0, &refusal))

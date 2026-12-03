@@ -1130,8 +1130,10 @@ bool Player::SatisfyQuestClass(Quest const* qInfo, bool msg) const
         return true;
 
     // MergedWorlds stage 5 (chunk 5.2; the owner, 2026-12-02: "quest logs used should be the primary only since the primary drives the level in
-    // all cases"): a class quest goes by the Primary's class alone (the class byte), never by a WoW Secondary.  Unchanged on purpose
-    if ((reqClass & getClassMask()) == 0)
+    // all cases"): a class quest goes by the Primary's class alone (the class byte), never by a WoW Secondary.  Stage 5b (chunk 5b.1; the owner,
+    // 2026-12-02): a stand-in byte is not the Primary's class, so a Primary of another world is offered no WoW class quest
+    // (Player::SatisfiesPrimaryClassMask: the byte's bit for a WoW Primary, as before; only a mask naming every class for a stand-in)
+    if (!SatisfiesPrimaryClassMask(reqClass))
     {
         if (msg)
             SendCanTakeQuestResponse(INVALIDREASON_DONT_HAVE_REQ);

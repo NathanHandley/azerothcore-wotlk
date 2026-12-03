@@ -170,7 +170,11 @@ struct MWClassInfo
     uint32 PowerMask = 0;           // Bit = Powers index, 0..31 (MAX_POWERS; MergedWorlds power extension)
     uint8 MaxLevel = 0;             // 0: the world's
     uint8 StandinWowClass = 0;      // The class byte when this class is a Primary and not a WoW class
-    uint8 StatWowClass = 0;         // Whose level stats it uses
+    uint8 StatWowClass = 0;         // Whose level stats it uses (stage 5b, D71: must equal StandinWowClass until TODO T3; the registry uses the stand-in for both)
+    // Stage 5b (chunk 5b.1, research 10 sections 7.1 and 7.4 item 1): the class byte this class gives when it is the Primary, worked out once at load
+    // (MWClassMgr::GetClassByte): a WoW class's own id; for a class of another world its stand-in when that is a playable WoW class with a
+    // ChrClasses row, else 0 (the class cannot be a Primary)
+    uint8 ClassByte = 0;
 };
 
 // One mw_world row
@@ -452,6 +456,20 @@ public:
     uint8 GetWorldMaxLevel(uint8 world) const;          // 0 for a world with no row
     // The class's name ("Warrior", "Shadow Knight"), "Unknown" for a class the registry does not know
     std::string GetClassName(MWClassId cls) const;
+
+    // Stage 5b (chunk 5b.1, research 10 section 7.4 item 1, D71): the class byte (UNIT_FIELD_BYTES_0 byte 1, characters.class) a character has
+    // while this class is its Primary: the class id for a class of Azeroth, mw_class.standin_wow_class for a class of any other world (a stand-in:
+    // the byte indexes the level stats and the game tables and is what other players see, D72, but it is not a class the character has).  0 when
+    // the registry has no row for the class or its stand-in is not a playable WoW class with a ChrClasses row (checked and logged at load).
+    // Registry rows, frozen at startup: any thread, no lock
+    uint8 GetClassByte(MWClassId cls) const;
+
+    // Stage 5b (chunk 5b.1, coordinator point 6): THE GATE.  Whether a class of this world may be a character's Primary through the class switch
+    // engine (Player::_CheckPrimaryClassCandidate asks it of the current Primary's world and of the new one's, so it covers every request, GM, player
+    // or the stage 2c fallback).  Azeroth: always.  Any other world: no, until chunk 5b.2 makes mod-everquest right for a Norrath Primary and opens
+    // Norrath here.  The login is NOT gated: a Primary of another world that a database holds is loaded as its stand-in (Player::LoadFromDB).
+    // A constant answer: any thread, no lock
+    static bool CanClassOfWorldBePrimary(uint8 world);
 
     // Bonus rules (DESIGN.md 3.5): a Primary of (primaryWorld, primaryClass) with a Secondary of any class of secondaryWorld gives the Bonus
     // (bonusWorld, bonusClass), unless that equals the Secondary.  Written at startup (and a module's reload) by the owning module, under the

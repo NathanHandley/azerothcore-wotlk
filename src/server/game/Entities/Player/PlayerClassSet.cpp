@@ -114,13 +114,17 @@ bool Player::HasActiveClass(uint8 world, uint16 classId) const
     return false;
 }
 
-// Stage 5 (chunk 5.1, D51; Player.h): the WoW classes the class rules answer for.  The Primary's is the class byte's whenever the Primary slot holds
-// a WoW class (equal to the slot except inside a Primary change before its reload sets the new byte); the Secondary's and the Bonus's from their
-// slots (no WoW class reaches either before chunk 5.2).  Three slot reads per call: IsClass asks it on every update (the rune fences)
+// Stage 5 (chunk 5.1, D51; Player.h): the WoW classes the class rules answer for.  The Primary's is the class byte's (equal to the slot except inside a
+// Primary change before its reload sets the new byte); the Secondary's and the Bonus's from their slots.  Stage 5b (chunk 5b.1): the byte counts
+// unless it is a stand-in (m_mwClassByteIsStandIn), which is decided where the byte is set, not by the slot: so inside a Primary change between a
+// WoW class and a class of another world the rules answer for the outgoing Primary until the reload sets the new byte, in both directions (chunk
+// 5.1's reason for taking the byte, kept), and a stand-in never counts, also before the set is loaded (the first lines of a login).  For a
+// character whose Primary is a WoW class the flag is always false and the slot always of Azeroth: the answer is the one chunk 5.1 gave.  Three slot
+// reads per call: IsClass asks it on every update (the rune fences)
 uint32 Player::GetWowClassRuleMask() const
 {
     uint8 const classByte = getClass();
-    uint32 const byteBit = (classByte > 0 && classByte <= 32) ? (1u << (classByte - 1)) : 0u;
+    uint32 const byteBit = (classByte > 0 && classByte <= 32 && !m_mwClassByteIsStandIn) ? (1u << (classByte - 1)) : 0u;
     if (!m_mwClassSet.loaded)
         return byteBit;
 
@@ -128,11 +132,11 @@ uint32 Player::GetWowClassRuleMask() const
     for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
     {
         MWActiveClass const& slot = m_mwClassSet.slots[i];
-        if (!slot.IsSet() || slot.cls.world != MW_WORLD_AZEROTH)
+        if (!slot.IsSet())
             continue;
         if (i == MW_CLASS_SLOT_PRIMARY)
             mask |= byteBit;
-        else if (slot.cls.id > 0 && slot.cls.id <= 32)
+        else if (slot.cls.world == MW_WORLD_AZEROTH && slot.cls.id > 0 && slot.cls.id <= 32)
             mask |= 1u << (slot.cls.id - 1);
     }
     return mask;
@@ -140,12 +144,18 @@ uint32 Player::GetWowClassRuleMask() const
 
 bool Player::IsPrimaryWowClass(uint8 wowClass) const
 {
-    if (wowClass == 0 || getClass() != wowClass)
+    if (wowClass == 0 || getClass() != wowClass || m_mwClassByteIsStandIn)
         return false;
     if (!m_mwClassSet.loaded)
         return true;
-    MWActiveClass const& primary = m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY];
-    return primary.IsSet() && primary.cls.world == MW_WORLD_AZEROTH;
+    return m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY].IsSet();
+}
+
+bool Player::SatisfiesPrimaryClassMask(uint32 classMask) const
+{
+    if (m_mwClassByteIsStandIn)
+        return (classMask & CLASSMASK_ALL_PLAYABLE) == CLASSMASK_ALL_PLAYABLE;
+    return (classMask & getClassMask()) != 0;
 }
 
 bool Player::HasWowClassIn(uint32 classMask) const
@@ -184,7 +194,7 @@ uint8 Player::GetWowClassRealLevel(uint8 wowClass) const
     if (wowClass == 0)
         return 0;
     if (!m_mwClassSet.loaded)
-        return getClass() == wowClass ? GetLevel() : 0;
+        return IsPrimaryWowClass(wowClass) ? GetLevel() : 0;     // Stage 5b: never a stand-in byte's
     if (IsPrimaryWowClass(wowClass))
         return GetClassRealLevel(MW_CLASS_SLOT_PRIMARY);
     for (uint8 i = MW_CLASS_SLOT_PRIMARY + 1; i < MAX_MW_CLASS_SLOTS; ++i)
@@ -365,18 +375,11 @@ bool Player::CanApplyGlyphForClasses(uint32 glyphId, Item const* castItem) const
     return IsPrimaryWowClass(classByte) && (classMask & primaryBit) != 0;
 }
 
-// Reads mw_character and mw_character_class.  A character with no mw_character row (every character on its first login after the rewrite)
-// gets one made here in memory from its legacy classes (DESIGN.md 4.6): Primary = the WoW class, no role or alignment, flagged as made from
-// legacy.  The Secondary is the legacy module's: mod-everquest puts its current secondary class on in OnPlayerLoadFromDB, right after this.
-// The new rows are written at the end of LoadFromDB (_PersistClassSetNow), in their own transaction
-void Player::_LoadClassSet(PreparedQueryResult characterResult, PreparedQueryResult classesResult, PreparedQueryResult powersResult)
+// The login's mw_character_class rows (CHAR_SEL_MW_CHARACTER_CLASSES), read once: LoadFromDB needs the Primary's record before it composes the
+// class byte, and _LoadClassSet keeps them all (a result set is read forward once)
+std::vector<MWClassRecordRow> Player::_ReadClassRecords(PreparedQueryResult classesResult)
 {
-    MWClassSet& classSet = m_mwClassSet;
-    classSet = MWClassSet();
-
-    uint8 wowClass = getClass();
-    ObjectGuid::LowType lowGuid = GetGUID().GetCounter();
-
+    std::vector<MWClassRecordRow> records;
     if (classesResult)
     {
         do
@@ -390,14 +393,96 @@ void Player::_LoadClassSet(PreparedQueryResult characterResult, PreparedQueryRes
             row.xp = fields[4].Get<uint32>();
             row.flags = fields[5].Get<uint32>();
             row.talentHoldLevel = fields[6].Get<uint8>();
-            classSet.records.push_back(row);
+            records.push_back(row);
         } while (classesResult->NextRow());
     }
+    return records;
+}
 
-    // Stage 2a: the Primary is always the class byte's WoW class (the byte is not changed by this stage)
+// Stage 5b (chunk 5b.1, research 10 section 7.4 item 2, D74): the record names the Primary, and the class byte is settled from it before anything
+// reads it.  No mw_character row, or a row whose Primary is of Azeroth (or names no world): nothing is resolved here and the byte is
+// characters.class, exactly as before (a GM class change still moves the Primary, _LoadClassSet).  A row whose Primary is of another world: its
+// class id is its record's (mw_character_class at (world, key), else the key: a Norrath record's key is its class id, D75), and it is resolved
+// when the registry knows the class, the world has a class handler, the class has a valid stand-in (MWClassMgr::GetClassByte) and the race has
+// create info for that stand-in (the loaders and the client index by it).  Then the stand-in IS the byte; a characters.class that differs (the
+// registry's stand-in edited, or the column changed by hand) is logged and the next save writes the stand-in.  One that cannot be resolved
+// refuses the login (false, an error line), as LoadFromDB refuses other broken rows: falling back to "the Primary follows the byte" would make
+// the stand-in a real class over the other class's live rows (research 10 section 9, risk 5).  Nothing is written.  The world thread (a login)
+bool Player::_ResolveLoginPrimary(PreparedQueryResult characterResult, std::vector<MWClassRecordRow> const& records, uint8 race, uint8 characterClass,
+    MWLoginPrimary& loginPrimary) const
+{
+    loginPrimary = MWLoginPrimary();
+    if (!characterResult)
+        return true;
+    Field* fields = characterResult->Fetch();
+    uint8 const primaryWorld = fields[2].Get<uint8>();
+    uint32 const primaryKey = fields[3].Get<uint32>();
+    if (primaryWorld == MW_WORLD_AZEROTH || primaryWorld == MW_CLASS_WORLD_NONE)
+        return true;
+
+    uint16 classId = uint16(primaryKey);
+    for (MWClassRecordRow const& row : records)
+        if (row.world == primaryWorld && row.key == primaryKey)
+            classId = row.classId;
+    MWClassId const cls(primaryWorld, classId);
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+
+    std::string problem;
+    uint8 const classByte = sMWClassMgr->GetClassByte(cls);
+    if (!sMWClassMgr->GetClassInfo(cls))
+        problem = "the class registry (mw_class) has no such class";
+    else if (!sMWClassMgr->GetWorldHandler(primaryWorld))
+        problem = "its world has no class handler";
+    else if (classByte == 0)
+        problem = "it has no valid stand-in WoW class (mw_class.standin_wow_class)";
+    else if (!sObjectMgr->GetPlayerInfo(race, classByte))
+        problem = Acore::StringFormat("race {} has no create info for its stand-in class {}", uint32(race), uint32(classByte));
+    if (!problem.empty())
+    {
+        LOG_ERROR("entities.player", "Player::LoadFromDB: player {} ({}) has Primary class ({}, {}, key {}) in mw_character, which cannot be loaded: {}. The login is refused",
+            GetName(), lowGuid, uint32(primaryWorld), uint32(classId), primaryKey, problem);
+        return false;
+    }
+
+    if (characterClass != classByte)
+        LOG_ERROR("entities.player", "Player::LoadFromDB: player {} ({}) has class {} in `characters` but its Primary class {} ({}, {}) stands in as class {}. The class is {}, and the next save writes it",
+            GetName(), lowGuid, uint32(characterClass), sMWClassMgr->GetClassName(cls), uint32(primaryWorld), uint32(classId), uint32(classByte), uint32(classByte));
+    loginPrimary.otherWorld = true;
+    loginPrimary.cls = cls;
+    loginPrimary.key = primaryKey;
+    loginPrimary.classByte = classByte;
+    return true;
+}
+
+// Reads mw_character and mw_character_class.  A character with no mw_character row (every character on its first login after the rewrite)
+// gets one made here in memory from its legacy classes (DESIGN.md 4.6): Primary = the WoW class, no role or alignment, flagged as made from
+// legacy.  The Secondary is the legacy module's: mod-everquest puts its current secondary class on in OnPlayerLoadFromDB, right after this.
+// The new rows are written at the end of LoadFromDB (_PersistClassSetNow), in their own transaction.  Stage 5b (chunk 5b.1): a Primary of another
+// world comes from the record (loginPrimary, resolved by LoadFromDB before the class byte was composed from it)
+void Player::_LoadClassSet(PreparedQueryResult characterResult, std::vector<MWClassRecordRow> const& records, PreparedQueryResult powersResult,
+    MWLoginPrimary const& loginPrimary)
+{
+    MWClassSet& classSet = m_mwClassSet;
+    classSet = MWClassSet();
+
+    uint8 wowClass = getClass();
+    ObjectGuid::LowType lowGuid = GetGUID().GetCounter();
+
+    classSet.records = records;
+
+    // Stage 2a: the Primary is the class byte's WoW class.  Stage 5b (chunk 5b.1, D74): unless the row names a Primary of another world, whose
+    // stand-in the byte is (LoadFromDB): then the Primary is that class, keyed as its record is
     MWActiveClass& primary = classSet.slots[MW_CLASS_SLOT_PRIMARY];
-    primary.cls = MWClassId(MW_WORLD_AZEROTH, wowClass);
-    primary.key = wowClass;
+    if (loginPrimary.otherWorld)
+    {
+        primary.cls = loginPrimary.cls;
+        primary.key = loginPrimary.key;
+    }
+    else
+    {
+        primary.cls = MWClassId(MW_WORLD_AZEROTH, wowClass);
+        primary.key = wowClass;
+    }
 
     if (characterResult)
     {
@@ -442,8 +527,9 @@ void Player::_LoadClassSet(PreparedQueryResult characterResult, PreparedQueryRes
             classSet.dirty = true;
         }
 
-        // A class byte changed outside the class system (a GM class change) moves the Primary with it
-        if (primaryWorld != MW_WORLD_AZEROTH || primaryKey != wowClass)
+        // A class byte changed outside the class system (a GM class change) moves the Primary with it.  Stage 5b: a Primary of another world was
+        // taken from the row (loginPrimary) and is not moved
+        if (!loginPrimary.otherWorld && (primaryWorld != MW_WORLD_AZEROTH || primaryKey != wowClass))
         {
             LOG_INFO("entities.player.loading", "Player::_LoadClassSet: player {} had Primary class ({}, {}) in mw_character but is class {}. The Primary follows the class",
                 lowGuid, primaryWorld, primaryKey, wowClass);

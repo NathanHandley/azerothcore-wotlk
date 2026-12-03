@@ -829,7 +829,10 @@ void WorldSession::HandleAuctionListItems(WorldPacket& recvData)
         // MergedWorlds stage 5 (chunk 5.2, D57): the active WoW classes (the class byte's bit alone with one WoW class); the class byte's bit when
         // there is none (stage 5b), so the filter still finds what every class may use.  Copied here, on the player's thread: the list is built
         // from this copy
-        usablePlayerInfo.classMask = GetPlayer()->GetWowClassRuleMask() != 0 ? GetPlayer()->GetWowClassRuleMask() : GetPlayer()->getClassMask();
+        // Stage 5b (chunk 5b.1): never a stand-in byte's bit; a character with no active WoW class gets 0, which the searcher reads as "only what
+        // every class may use" (Player::HasWowClassIn's rule)
+        usablePlayerInfo.classMask = GetPlayer()->IsClassByteStandIn() ? GetPlayer()->GetWowClassRuleMask()
+            : (GetPlayer()->GetWowClassRuleMask() != 0 ? GetPlayer()->GetWowClassRuleMask() : GetPlayer()->getClassMask());
         usablePlayerInfo.raceMask = GetPlayer()->getRaceMask();
         usablePlayerInfo.level = GetPlayer()->GetLevel();
 

@@ -17,9 +17,13 @@
  */
 
 #include "MWClasses.h"
+#include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "Log.h"
+#include "MWWorlds.h"
 #include "QueryResult.h"
+#include "SharedDefines.h"
+#include "StringFormat.h"
 #include "Timer.h"
 #include <algorithm>
 #include <mutex>
@@ -80,6 +84,29 @@ void MWClassMgr::LoadFromDB()
             }
             if (classInfo.Name.size() > MW_CLASS_NAME_MAX_BYTES)
                 classInfo.Name.resize(MW_CLASS_NAME_MAX_BYTES);
+
+            // Stage 5b (chunk 5b.1, research 10 section 7.1, D71): the class byte the class gives as a Primary.  A WoW class is its own byte.  A class
+            // of another world stands in as standin_wow_class, which must be a playable WoW class with a ChrClasses row (the client cannot enter
+            // the world with any other byte), else the class cannot be a Primary.  stat_wow_class must equal it until TODO T3: the byte indexes the
+            // level stats and the game tables on both sides, so a row where the two differ is logged and the stand-in is used for both
+            if (classInfo.World == MW_WORLD_AZEROTH)
+                classInfo.ClassByte = uint8(classInfo.ClassId);
+            else
+            {
+                uint8 const standin = classInfo.StandinWowClass;
+                bool const playable = standin != 0 && standin < 32 && (CLASSMASK_ALL_PLAYABLE & (1u << (standin - 1))) != 0;
+                if (!playable || !sChrClassesStore.LookupEntry(standin))
+                    LOG_ERROR("sql.sql", "Table `mw_class` has class {} ({}, {}) with stand-in WoW class {}, which is not a playable class with a ChrClasses row. It cannot be a Primary.",
+                        classInfo.Token, classInfo.World, classInfo.ClassId, standin);
+                else
+                    classInfo.ClassByte = standin;
+                if (classInfo.StatWowClass != standin)
+                {
+                    LOG_ERROR("sql.sql", "Table `mw_class` has class {} ({}, {}) with stat class {} and stand-in {}: they must be equal until the stat class is built (TODO T3). The stand-in is used for both.",
+                        classInfo.Token, classInfo.World, classInfo.ClassId, classInfo.StatWowClass, standin);
+                    classInfo.StatWowClass = standin;
+                }
+            }
             _classes[MWClassId(classInfo.World, classInfo.ClassId).Packed()] = classInfo;
         } while (result->NextRow());
     }
@@ -89,8 +116,42 @@ void MWClassMgr::LoadFromDB()
         _classIds.push_back(MWClassId(classPair.second.World, classPair.second.ClassId));
     std::sort(_classIds.begin(), _classIds.end(), [](MWClassId const& left, MWClassId const& right) { return left.Packed() < right.Packed(); });
 
+    // Stage 5b (chunk 5b.1): each class of another world's stand-in, per world, and whether the world can give a Primary (its handler is
+    // registered from a module's OnAfterConfigLoad, before this; the gate, CanClassOfWorldBePrimary, is reported as it stands)
+    std::map<uint8, std::string> standinsByWorld;
+    std::map<uint8, uint32> invalidByWorld;
+    for (MWClassId const& cls : _classIds)
+    {
+        if (cls.world == MW_WORLD_AZEROTH)
+            continue;
+        MWClassInfo const& info = _classes[cls.Packed()];
+        std::string& text = standinsByWorld[cls.world];
+        text += Acore::StringFormat("{}{} {}", text.empty() ? "" : ", ", info.Name, info.ClassByte != 0 ? std::to_string(info.ClassByte) : std::string("NONE"));
+        if (info.ClassByte == 0)
+            ++invalidByWorld[cls.world];
+    }
+    for (auto const& [world, text] : standinsByWorld)
+    {
+        auto worldItr = _worlds.find(world);
+        LOG_INFO("server.loading", ">> MergedWorlds class stand-ins of world {} ({}): {}; {} with no usable stand-in; world handler {}, Primary gate {}", uint32(world),
+            worldItr != _worlds.end() ? worldItr->second.Name : std::string("no mw_world row"), text, invalidByWorld[world],
+            _worldHandlers[world] ? "registered" : "none (its classes are never a Primary)", CanClassOfWorldBePrimary(world) ? "open" : "closed");
+    }
+
     LOG_INFO("server.loading", ">> Loaded {} MergedWorlds worlds and {} classes in {} ms", _worlds.size(), _classes.size(), GetMSTimeDiffToNow(oldMSTime));
     LOG_INFO("server.loading", " ");
+}
+
+uint8 MWClassMgr::GetClassByte(MWClassId cls) const
+{
+    MWClassInfo const* info = GetClassInfo(cls);
+    return info ? info->ClassByte : 0;
+}
+
+// THE GATE (stage 5b chunk 5b.1; MWClasses.h).  Chunk 5b.2 opens Norrath here once mod-everquest is right for a Norrath Primary
+bool MWClassMgr::CanClassOfWorldBePrimary(uint8 world)
+{
+    return world == MW_WORLD_AZEROTH;
 }
 
 MWClassInfo const* MWClassMgr::GetClassInfo(uint8 world, uint16 classId) const

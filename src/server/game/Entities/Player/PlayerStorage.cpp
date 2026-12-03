@@ -44,6 +44,7 @@
 #include "LootItemStorage.h"
 #include "MailMgr.h"
 #include "MapMgr.h"
+#include "MWWorlds.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
@@ -5605,10 +5606,20 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
         return false;
     }
 
+    // MergedWorlds class system, stage 5b (chunk 5b.1, research 10 section 7.4 item 2, D74): the class byte is settled before anything reads it.
+    // A mw_character row whose Primary is of another world names it (its stand-in, Player::_ResolveLoginPrimary), and one that cannot be resolved
+    // refuses the login here, before anything is written; with no row or a WoW Primary it is characters.class, as always
+    std::vector<MWClassRecordRow> classRecords = _ReadClassRecords(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_CLASSES));
+    MWLoginPrimary loginPrimary;
+    if (!_ResolveLoginPrimary(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER), classRecords, fields[3].Get<uint8>(), fields[4].Get<uint8>(), loginPrimary))
+        return false;
+    uint8 const classByte = loginPrimary.otherWorld ? loginPrimary.classByte : fields[4].Get<uint8>();
+    m_mwClassByteIsStandIn = loginPrimary.otherWorld;
+
     // overwrite some data fields
     uint32 bytes0 = 0;
     bytes0 |= fields[3].Get<uint8>();                         // race
-    bytes0 |= fields[4].Get<uint8>() << 8;                    // class
+    bytes0 |= classByte << 8;                                 // class
     bytes0 |= Gender << 16;                                 // gender
     SetUInt32Value(UNIT_FIELD_BYTES_0, bytes0);
 
@@ -6030,8 +6041,8 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
 
     // MergedWorlds class system: the class set is known before anything below asks what the character is (DESIGN.md invariant I1: before
     // _LoadSkills, _LoadSpells, _LoadTalents and _LoadInventory), and before OnPlayerLoadFromDB, where a module puts its legacy class on it
-    _LoadClassSet(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_CLASSES),
-        holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_POWERS));
+    _LoadClassSet(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER), classRecords, holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_POWERS),
+        loginPrimary);
 
     // Stage 5 (chunk 5.1, D52): the runes follow the class set (HasRunes: the Death Knight is an active WoW class), so they are set up once it is
     // loaded (stock and stage 4 did it just above, by the class byte).  Nothing between the two places reads runes.  A module's setter in
@@ -6690,8 +6701,12 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
     // every rune conversion aura came off with its fence passing (RemoveRunesByAuraEffect); InitRunes clears every conversion pointer in any case.
     // The kept auras are module auras and forms, none of them a Death Knight's.  The next rune regeneration (Player::RegenerateAll, later in the
     // same Player::Update as _UpdateClassSwitch) sees the new byte and fields together
+    // Stage 5b (chunk 5b.1): whether the byte stands in for a Primary of another world is set with it, from the Primary the engine has put in
+    // memory (also when the byte stays the same: a WoW Paladin to an EverQuest Paladin, both on byte 2).  Until here the rules answered for the
+    // outgoing Primary (Player::GetWowClassRuleMask); from here for the incoming one
     if (classChanged)
         SetByteValue(UNIT_FIELD_BYTES_0, 1, newClass);
+    m_mwClassByteIsStandIn = m_mwClassSet.loaded && GetPrimaryClass().IsSet() && GetPrimaryClass().cls.world != MW_WORLD_AZEROTH;
     if (classChanged || HasRunes() != m_runesActive)
         InitRunes();
 
