@@ -74,7 +74,8 @@ namespace EverQuestMovementHooks
 
     AC_GAME_API extern SpellInstaKillHandlerFunction SpellInstaKillHandler;
 
-    // Asked for each heal over time tick before its heal threat is forwarded.  True means the tick draws no threat (EverQuest's long heals over time)
+    // Asked for each heal over time or mana regen (energize, obs mod power) tick before its threat is forwarded.  True means the tick draws
+    // no threat (EverQuest's long heals and regen buffs)
     typedef bool (*HealTickThreatlessFunction)(AuraEffect const* auraEffect);
 
     AC_GAME_API extern HealTickThreatlessFunction HealTickThreatless;

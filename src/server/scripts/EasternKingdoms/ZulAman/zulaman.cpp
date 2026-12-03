@@ -303,8 +303,19 @@ public:
 
         creature->RemoveNpcFlag(UNIT_NPC_FLAG_GOSSIP);
 
+        // The chest's reward tier is fixed by how many hostages were freed when it appears, not when it is opened
+        uint32 chestCount = 1;
         if (InstanceScript* instance = creature->GetInstanceScript())
+        {
             instance->SetData(DATA_CHEST_LOOTED, 0);
+            chestCount = instance->GetData(DATA_CHEST_LOOTED);
+        }
+        // 1st: LOOT_MODE_HARD_MODE_1, 2nd: _2, 3rd and 4th: _3 (LootMode of references 35100-35102)
+        uint16 tierLootMode = LOOT_MODE_HARD_MODE_3;
+        if (chestCount <= 1)
+            tierLootMode = LOOT_MODE_HARD_MODE_1;
+        else if (chestCount == 2)
+            tierLootMode = LOOT_MODE_HARD_MODE_2;
 
         float x, y, z;
         creature->GetPosition(x, y, z);
@@ -314,7 +325,10 @@ public:
             {
                 GameObject* obj = creature->SummonGameObject(ChestEntry[i], x - 2, y, z, 0, 0, 0, 0, 0, 0);
                 if (obj)
+                {
                     obj->RemoveFlag(GAMEOBJECT_FLAGS, GO_FLAG_LOCKED);
+                    obj->SetLootMode(LOOT_MODE_DEFAULT | tierLootMode);
+                }
                 break;
             }
         }
