@@ -985,7 +985,9 @@ void Player::_OnClassSetChanged()
     m_mwClassSet.dirty = true;
 
     // Stage 5 (chunk 5.1, D52): the runes follow the Death Knight's being active.  Only on a flip: a change that leaves it as it was (a role, an
-    // alignment, an EverQuest Secondary) must not reset a Death Knight's rune cooldowns and conversions.  No setter changes it before chunk 5.4
+    // alignment, an EverQuest Secondary) must not reset a Death Knight's rune cooldowns and conversions.  Since chunk 5.4 a Death Knight can be the
+    // Secondary, but only through the class switch engine, which writes the slots itself and sets the runes up in its reload (ReloadProfileFromDB,
+    // step 9c); the setters' one caller (mod-everquest's stage 2 bootstrap) sets a Norrath Secondary, so no setter flips it today
     if (HasRunes() != m_runesActive)
         InitRunes();
 

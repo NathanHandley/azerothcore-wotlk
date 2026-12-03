@@ -5761,26 +5761,31 @@ void AuraEffect::HandleAuraConvertRune(AuraApplication const* aurApp, uint8 mode
 
     Player* player = target->ToPlayer();
 
+    // MergedWorlds stage 5 (chunk 5.4, D52; research 10 section 5.4 item 3, as chunk 5.1 did for Aura::HandleAuraSpecificMods): the removal is not
+    // fenced.  Every Player has a runes block, and a class switch puts the new class set in memory before its reload takes the auras off, so a
+    // Death Knight Secondary that is leaving would fail the fence here and keep its runes converted, with pointers to an aura that no longer
+    // exists, until InitRunes.  Only a rune this aura converted matches (a player without the Death Knight has none); the apply stays fenced
+    if (!apply)
+    {
+        player->RemoveRunesByAuraEffect(this);
+        return;
+    }
+
     if (!player->IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_ABILITY))
         return;
 
     uint32 runes = m_amount;
     // convert number of runes specified in aura amount of rune type in miscvalue to runetype in miscvalueb
-    if (apply)
+    for (uint32 i = 0; i < MAX_RUNES && runes; ++i)
     {
-        for (uint32 i = 0; i < MAX_RUNES && runes; ++i)
+        if (GetMiscValue() != player->GetCurrentRune(i))
+            continue;
+        if (!player->GetRuneCooldown(i))
         {
-            if (GetMiscValue() != player->GetCurrentRune(i))
-                continue;
-            if (!player->GetRuneCooldown(i))
-            {
-                player->AddRuneByAuraEffect(i, RuneType(GetMiscValueB()), this);
-                --runes;
-            }
+            player->AddRuneByAuraEffect(i, RuneType(GetMiscValueB()), this);
+            --runes;
         }
     }
-    else
-        player->RemoveRunesByAuraEffect(this);
 }
 
 void AuraEffect::HandleAuraLinked(AuraApplication const* aurApp, uint8 mode, bool apply) const

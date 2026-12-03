@@ -957,7 +957,8 @@ bool Player::_CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std:
     }
     // Stage 5 (chunk 5.3, research 10 section 5.3 item 6): a Primary change beside a WoW Secondary is allowed (chunk 5.2 refused it): talents are
     // parked by class, so the outgoing Primary parks its own talents and the kept Secondary's stay live.  The kept Secondary itself is still put
-    // to _CheckSecondaryClassRequest (not the Primary's class, not a Death Knight) and to its world's handler (_CanSwitchClassSet)
+    // to _CheckSecondaryClassRequest (not the Primary's class) and to its world's handler (_CanSwitchClassSet).  Chunk 5.4: a kept Death Knight
+    // Secondary is allowed beside any Primary change; the reload sets its runes up again with the new class byte (InitRunes)
 
     // Pets move with their class since chunk 4.5 (_PerformClassSwitch, PlanSwitchPets): a character with a pet can change its Primary
     return true;
@@ -968,12 +969,30 @@ bool Player::_CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std:
 // the same class in both slots would park and restore against itself; it moves between slots in two switches.  (2) Stage 5 (chunk 5.2, research 10
 // section 5.2 step 2): a WoW class may be the Secondary when the engine and the loaders can index it: a playable class with a ChrClasses row and a
 // mw_class row, create info for the character's native and current race (LearnDefaultSkills reads it at every load), and a record key equal to
-// its class id (a WoW class's record is keyed by its id).  The Death Knight is refused until chunk 5.4 (its runes as a Secondary).  Whether the
-// class may go with the character's roles and alignment is the class matrix's (_CheckClassMatrixSwitch, when they are all set); with them unset
-// no rule exists for a WoW Secondary and the GM command is the only way to one (D68).  No request a character with one WoW class makes is
-// refused here: its Secondary is an EverQuest class or none.  Reads the request, the registry and startup data; the player's thread
+// its class id (a WoW class's record is keyed by its id).  Whether the class may go with the character's roles and alignment is the class
+// matrix's (_CheckClassMatrixSwitch, when they are all set); with them unset no rule exists for a WoW Secondary and the GM command is the only way
+// to one (D68).  No request a character with one WoW class makes is refused here: its Secondary is an EverQuest class or none.  (3) Stage 5 (chunk
+// 5.4, research 10 section 5.4 item 5, D60): the Death Knight may be the Secondary (chunk 5.2 refused it): every Player has a runes block (D52)
+// and HasRunes() follows the class set, so it has runes and runic power (its mw_class power mask) and none of the Death Knight's character
+// rules, which are the real Primary's (Player::IsClass, CLASS_CONTEXT_INIT, TELEPORT, GRAVEYARD, TALENT_POINT_CALC, SKILL, QUEST).  D30 extended:
+// no Death Knight enters or leaves the Secondary slot on map 609 (Acherus), as none enters or leaves the Primary slot there
+// (_CheckPrimaryClassCandidate), and Player::TeleportTo lets no character with a Death Knight Secondary onto it, so the start zone's scripts
+// never meet a Death Knight that is not the character's Primary.  A Secondary the request keeps is not a change, so a Primary change beside a
+// kept Death Knight Secondary is not refused by it (the character cannot be on map 609 then).  No GM exemption, as for the Primary.  Reads the
+// request, the registry and startup data; the player's thread
 bool Player::_CheckSecondaryClassRequest(MWClassSwitchRequest const& request, std::string& reason) const
 {
+    MWClassId const deathKnight(MW_WORLD_AZEROTH, CLASS_DEATH_KNIGHT);
+    MWActiveClass const& currentSecondary = GetSecondaryClass();
+    bool const secondaryKept = request.secondary.IsSet() ? (currentSecondary.IsSet() && currentSecondary.cls == request.secondary)
+        : !currentSecondary.IsSet();
+    if (!secondaryKept && GetMapId() == MAP_EBON_HOLD && ((request.secondary.IsSet() && request.secondary == deathKnight)
+        || (currentSecondary.IsSet() && currentSecondary.cls == deathKnight)))
+    {
+        reason = "Your Secondary class cannot be changed to or from Death Knight in Acherus: The Ebon Hold.";
+        return false;
+    }
+
     if (!request.secondary.IsSet())
         return true;
     if (request.primary.IsSet() && request.secondary == request.primary)
@@ -985,11 +1004,6 @@ bool Player::_CheckSecondaryClassRequest(MWClassSwitchRequest const& request, st
     {
         uint16 const classId = request.secondary.id;
         std::string const targetName = GetSwitchClassText(request.secondary);
-        if (classId == CLASS_DEATH_KNIGHT)
-        {
-            reason = "A Death Knight cannot be your Secondary class yet.";
-            return false;
-        }
         bool const playable = classId != 0 && classId < 32 && (CLASSMASK_ALL_PLAYABLE & (1u << (classId - 1))) != 0;
         if (!playable || !sChrClassesStore.LookupEntry(classId) || !sMWClassMgr->GetClassInfo(request.secondary) || request.secondaryKey != classId)
         {

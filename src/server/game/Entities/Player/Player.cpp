@@ -1487,6 +1487,21 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
         return false;
     }
 
+    // MergedWorlds stage 5 (chunk 5.4, research 10 section 5.4 item 5; D30 extended): a character whose Secondary is the Death Knight is not let
+    // onto map 609 (Acherus: The Ebon Hold, the Death Knight's start zone), whose scripts, phases and quests assume the character IS a Death
+    // Knight; the class switch engine refuses a Death Knight entering or leaving the Secondary slot there (_CheckSecondaryClassRequest), so no
+    // character is on it with one.  Every teleport, a GM's .go and .tele, a summon, a portal and Death Gate's gate alike (no GM exemption, as the
+    // switch has none); a teleport inside the map is let through.  Before anything is changed.  The player's own thread, its class set
+    if (mapid == MAP_EBON_HOLD && GetMapId() != MAP_EBON_HOLD && m_mwClassSet.loaded && GetSecondaryClass().IsSet()
+        && GetSecondaryClass().cls == MWClassId(MW_WORLD_AZEROTH, CLASS_DEATH_KNIGHT))
+    {
+        LOG_INFO("server.mwclass", "Player::TeleportTo: player {} ({}) has the Death Knight as its Secondary class and is not let onto map {} (Acherus: The Ebon Hold)",
+            GetName(), GetGUID().GetCounter(), mapid);
+        ChatHandler(GetSession()).SendSysMessage("You cannot enter Acherus: The Ebon Hold while the Death Knight is your Secondary class.");
+        SendTransferAborted(mapid, TRANSFER_ABORT_MAP_NOT_ALLOWED);
+        return false;
+    }
+
     // preparing unsummon pet if lost (we must get pet before teleportation or will not find it later)
     Pet* pet = GetPet();
 
