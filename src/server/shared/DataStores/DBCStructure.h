@@ -1409,6 +1409,7 @@ struct MapEntry
     }
 
     [[nodiscard]] bool IsDynamicDifficultyMap() const { return Flags & MAP_FLAG_DYNAMIC_DIFFICULTY; }
+    [[nodiscard]] bool IsWmoGameObjectWholeRotationMap() const { return Flags & MAP_FLAG_MW_WMO_GAMEOBJECT_WHOLE_ROTATION; } // MergedWorlds
 };
 
 struct MapDifficultyEntry
