@@ -4000,14 +4000,18 @@ bool Player::_TakeOverLearnedClassSpells(PreparedQueryResult parkedResult)
 //     uint16 spellCount, uint8 rowSize (the bytes of one level row: 3 in version 1), then per spell:
 //       uint8  entrySize: the bytes of this spell's entry that follow this byte
 //       uint32 spellId
-//       uint8  state: 0 unlocked, 1 locked, 3 to come (an AUTO row of the Secondary above the level it plays at and not above its own level, for a
-//              spell not in the learned record: research 11's D95).  2 (dormant) is never sent: a dormant spell is not listed at all (W2)
-//       uint8  unlockClass (an index into the class list: the class that unlocked it, or that will unlock it first; 0xFF none), uint8 unlockLevel
-//              (that class's level row; 0 none), uint8 unlockFlags (bit 0: that class's own level has reached it and it waits for the Primary's)
-//       uint8  rowCount, then rowCount rows of rowSize bytes: uint8 classIndex, uint8 level, uint8 flags (bit 0 the class has reached it: an active
-//              class at its gate level, another held class at its own level; bit 1 AUTO: the class gets it by reaching the level)
+//       uint8  state: 0 unlocked, 1 locked, 2 dormant (learned, and no active class has a level row for it), 3 to come (an AUTO row of the
+//              Secondary above the level it plays at and not above its own level, for a spell not in the learned record: research 11's D95).
+//              Dormant spells are listed since chunk 6.3 (D210, changing D208): the client needs them only for a scroll's "Already known" and to keep
+//              an action button, and never puts one in the spell book (W2)
+//       uint8  unlockClass (an index into the class list: the class that unlocked it, or that will unlock it first; 0xFF none: always for a dormant
+//              spell), uint8 unlockLevel (that class's level row; 0 none), uint8 unlockFlags (bit 0: that class's own level has reached it and it waits
+//              for the Primary's)
+//       uint8  rowCount (0 for a dormant spell), then rowCount rows of rowSize bytes: uint8 classIndex, uint8 level, uint8 flags (bit 0 the class has
+//              reached it: an active class at its gate level, another held class at its own level; bit 1 AUTO: the class gets it by reaching the level)
 // A reader skips the bytes of a block, an entry or a row it does not know (the sizes), and a version it does not know entirely.  The class list
-// holds the active classes first (Primary, Secondary, Bonus) and then every class a listed row names
+// holds the active classes first (Primary, Secondary, Bonus) and then every class a listed row names (a dormant spell names none).  A character with
+// nothing learned and nothing to come gets no packet at all (SendClassSpells)
 void Player::BuildClassSpellsPacket(WorldPacket& data) const
 {
     struct SpellEntry
@@ -4023,12 +4027,18 @@ void Player::BuildClassSpellsPacket(WorldPacket& data) const
         if (learnedPair.second.saveState == MW_LEARNED_SPELL_REMOVED)
             continue;
         MWClassSpellStateInfo const info = GetClassSpellState(learnedPair.first);
-        if (info.state != MW_CLASS_SPELL_UNLOCKED && info.state != MW_CLASS_SPELL_LOCKED)
-            continue;   // W2: dormant spells are not sent (nor one that is no longer gated)
+        if (info.state != MW_CLASS_SPELL_UNLOCKED && info.state != MW_CLASS_SPELL_LOCKED && info.state != MW_CLASS_SPELL_DORMANT)
+            continue;   // A learned spell that is no longer gated is in the spell map: known to the client as any spell (D206)
         SpellEntry entry;
         entry.spellId = learnedPair.first;
-        entry.state = info.state == MW_CLASS_SPELL_UNLOCKED ? 0 : 1;
+        entry.state = info.state == MW_CLASS_SPELL_UNLOCKED ? 0 : info.state == MW_CLASS_SPELL_LOCKED ? 1 : 2;
         entry.info = info;
+        if (entry.state == 2)
+        {
+            // D210: listed with no class, no level and no rows (the client keeps it out of the spell book, W2)
+            entry.info.slot = MAX_MW_CLASS_SLOTS;
+            entry.info.rowLevel = 0;
+        }
         if (info.state == MW_CLASS_SPELL_LOCKED && info.slot < MAX_MW_CLASS_SLOTS)
         {
             MWActiveClass const& slot = m_mwClassSet.slots[info.slot];
@@ -4086,9 +4096,10 @@ void Player::BuildClassSpellsPacket(WorldPacket& data) const
     for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
         slotIndex[i] = m_mwClassSet.slots[i].IsSet() ? classIndex(m_mwClassSet.slots[i].cls) : uint8(0xFF);
     for (SpellEntry const& entry : entries)
-        if (std::vector<MWClassSpellLevel> const* rows = sMWClassMgr->GetClassSpellLevels(entry.spellId))
-            for (MWClassSpellLevel const& row : *rows)
-                classIndex(row.cls);
+        if (entry.state != 2)
+            if (std::vector<MWClassSpellLevel> const* rows = sMWClassMgr->GetClassSpellLevels(entry.spellId))
+                for (MWClassSpellLevel const& row : *rows)
+                    classIndex(row.cls);
 
     // A class's slot (the first that holds it) and its record
     auto classSlot = [this](MWClassId cls) -> uint8
@@ -4156,14 +4167,14 @@ void Player::BuildClassSpellsPacket(WorldPacket& data) const
     spellBlock << uint8(rowSize);
     for (SpellEntry const& entry : entries)
     {
-        std::vector<MWClassSpellLevel> const* rows = sMWClassMgr->GetClassSpellLevels(entry.spellId);
+        std::vector<MWClassSpellLevel> const* rows = entry.state != 2 ? sMWClassMgr->GetClassSpellLevels(entry.spellId) : nullptr;
         uint8 const rowCount = rows ? uint8(std::min<std::size_t>(rows->size(), 40)) : 0;
         spellBlock << uint8(4 + 1 + 1 + 1 + 1 + 1 + rowCount * rowSize);
         spellBlock << uint32(entry.spellId);
         spellBlock << uint8(entry.state);
         spellBlock << uint8(entry.info.slot < MAX_MW_CLASS_SLOTS ? slotIndex[entry.info.slot] : 0xFF);
         spellBlock << uint8(entry.info.rowLevel);
-        spellBlock << uint8(entry.state != 0 && entry.ownReached ? 0x01 : 0x00);
+        spellBlock << uint8((entry.state == 1 || entry.state == 3) && entry.ownReached ? 0x01 : 0x00);
         spellBlock << uint8(rowCount);
         for (uint8 i = 0; i < rowCount; ++i)
         {

@@ -8130,11 +8130,13 @@ void Player::CastItemUseSpell(Item* item, SpellCastTargets const& targets, uint8
             MWClassSpellStateInfo const state = GetClassSpellState(learning_spell_id);
             SpellInfo const* learningInfo = sSpellMgr->GetSpellInfo(learning_spell_id);
             std::string const spellName = learningInfo && learningInfo->SpellName[0] ? std::string(learningInfo->SpellName[0]) : std::to_string(learning_spell_id);
+            // The cast result is the red "You have already learned the spell"; the chat line says only what that line cannot (chunk 6.3, research 11's
+            // 13.3: a spell the character has needs none, as the client refuses it first; a dormant one the client of chunk 6.3 refuses first too)
             if (state.state == MW_CLASS_SPELL_LOCKED && state.slot < MAX_MW_CLASS_SLOTS)
                 ChatHandler(GetSession()).SendSysMessage(Acore::StringFormat("You have already learned {}. Your {} will have it at level {}.", spellName,
                     sMWClassMgr->GetClassName(m_mwClassSet.slots[state.slot].cls), uint32(state.rowLevel)));
-            else
-                ChatHandler(GetSession()).SendSysMessage(Acore::StringFormat("You have already learned {}.", spellName));
+            else if (state.state == MW_CLASS_SPELL_DORMANT)
+                ChatHandler(GetSession()).SendSysMessage(Acore::StringFormat("You have already learned {}. None of your active classes has it.", spellName));
             LOG_INFO("server.mwclass", "Player::CastItemUseSpell: player {} ({}) kept item {} (entry {}): it teaches spell {}, which is learned already (state {})", GetName(),
                 GetGUID().GetCounter(), item->GetGUID().ToString(), proto->ItemId, learning_spell_id, uint32(state.state));
             return;
