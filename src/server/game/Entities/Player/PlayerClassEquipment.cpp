@@ -2033,7 +2033,16 @@ void Player::HandleClientClassEquipmentSwap(uint8 srcBag, uint8 srcSlot, uint8 d
     else if (srcClass && dstClass)
         result = MoveClassEquipmentItem(srcClassSlot, srcSlot, dstClassSlot, dstSlot, &reason);
     else if (dstClass)
+    {
         result = WearClassEquipmentItem(dstClassSlot, dstSlot, srcItem, &reason);
+        // Nothing moved (the chosen class's own active item dropped on its own place: chunk 8.4a's client does not send it, but its choices may
+        // be a message behind): the client holds the item locked until an answer names it, and only a refusal does (result 0 is not read)
+        if (result == EQUIP_ERR_OK && GetItemByPos(srcBag, srcSlot) == srcItem)
+        {
+            result = EQUIP_ERR_CANT_DO_RIGHT_NOW;
+            reason = "it is already the active item there";
+        }
+    }
     else if (dstBag == INVENTORY_SLOT_BAG_0 && dstSlot < EQUIPMENT_SLOT_END)
     {
         // A container item dropped on the stock slot of its own group: that class becomes the chosen one there.  Another stock slot is refused (a
