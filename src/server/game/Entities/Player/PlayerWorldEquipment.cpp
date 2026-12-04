@@ -214,6 +214,9 @@ std::vector<Bag*> Player::_GetWorldContainers() const
 
 void Player::_DeleteWorldEquipment()
 {
+    // Stage 8 chunk 8.5b: the objects go with their containers (the character is leaving): the record of what was in effect must not outlive them
+    for (uint8 i = 0; i < MW_EQUIP_GROUP_NO_STOCK_COUNT; ++i)
+        m_mwClassItemInEffect[i] = nullptr;
     for (uint8 block = 0; block < MAX_WORLD_CONTAINER_BLOCK; ++block)
     {
         for (uint8 world = 1; world <= WORLD_CONTAINER_WORLD_COUNT; ++world)

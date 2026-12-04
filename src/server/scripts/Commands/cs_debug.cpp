@@ -188,7 +188,9 @@ public:
             { "wear",           HandleMWEquipWearCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "takeoff",        HandleMWEquipTakeoffCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "move",           HandleMWEquipMoveCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
-            { "check",          HandleMWEquipCheckCommand,             rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes}
+            { "check",          HandleMWEquipCheckCommand,             rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            // Stage 8 chunk 8.5b: a class's item loses (or, with a negative number, regains) durability through the stock path, to break one and see it mended
+            { "damage",         HandleMWEquipDamageCommand,            rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
         // MergedWorlds power extension (MWDevNotes research 08): a character's power indexes 0..31 and its displayed power, for testing
         static ChatCommandTable mwPowerCommandTable =
@@ -2350,9 +2352,12 @@ public:
         uint8 group = NULL_SLOT;
         for (uint8 pass = 0; pass < 3 && group == NULL_SLOT; ++pass)
         {
-            for (uint8 g = 0; g < EQUIPMENT_SLOT_END && group == NULL_SLOT; ++g)
+            for (uint8 g = 0; g < MW_EQUIP_GROUP_COUNT && group == NULL_SLOT; ++g)
             {
-                if ((player->GetClassEquipmentGroupMask(classSlot) & (1u << g)) == 0 || player->FindEquipSlot(item->GetTemplate(), g, true) != g)
+                // Stage 8 chunk 8.5b: Face (19) and Arms (20) take their own inventory type; they have no stock slot to ask FindEquipSlot about
+                bool const fits = g < EQUIPMENT_SLOT_END ? player->FindEquipSlot(item->GetTemplate(), g, true) == g
+                    : (Player::GetEquipGroupMaskOfItem(item->GetTemplate()) & (1u << g)) != 0;
+                if ((player->GetClassEquipmentGroupMask(classSlot) & (1u << g)) == 0 || !fits)
                     continue;
                 bool const chosen = player->GetEquipmentChoice(g) == classSlot + 1;
                 if ((pass == 0 && !chosen && !player->GetClassContainerItem(classSlot, g)) || (pass == 1 && !chosen) || pass == 2)
@@ -2405,6 +2410,40 @@ public:
         std::string reason;
         InventoryResult result = player->MoveClassEquipmentItem(uint8(classNumber - 1), group, uint8(toClassNumber - 1), toGroup, &reason);
         SendMWEquipOutcome(handler, Acore::StringFormat("move {} {} {} {}", uint32(classNumber), uint32(group), uint32(toClassNumber), uint32(toGroup)), player, result, reason);
+        return true;
+    }
+
+    // Stage 8 chunk 8.5b: .mwequip damage <class 1-3> <group> <points> [player]: Player::DurabilityPointsLoss on that class's item of the group (the stock
+    // slot's when the class is the chosen one there and the group has one, else its container's); a negative number gives durability back (up to the
+    // maximum).  0 durability is broken: the item's effects come off, and come back when it is mended (here, .repairitems or a vendor's repair all)
+    static bool HandleMWEquipDamageCommand(ChatHandler* handler, uint8 classNumber, uint8 group, int32 points, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        if (classNumber < 1 || classNumber > MAX_MW_CLASS_SLOTS || group >= MW_EQUIP_GROUP_COUNT)
+        {
+            handler->SendErrorMessage("mwequip damage: the class is 1 (Primary), 2 (Secondary) or 3 (Bonus) and the group 0 to 20");
+            return false;
+        }
+        uint8 const classSlot = uint8(classNumber - 1);
+        Item* item = group < EQUIPMENT_SLOT_END && player->GetEquipmentChoice(group) == classNumber ? player->GetItemByPos(INVENTORY_SLOT_BAG_0, group)
+            : player->GetClassContainerItem(classSlot, group);
+        if (!item)
+        {
+            handler->SendErrorMessage("mwequip damage: {}: the class {} has no item at group {}", player->GetName(), uint32(classNumber), uint32(group));
+            return false;
+        }
+        uint32 const before = item->GetUInt32Value(ITEM_FIELD_DURABILITY);
+        player->DurabilityPointsLoss(item, points);
+        handler->PSendSysMessage("mwequip damage {} {} {}: {}: item {} (entry {}) durability {} -> {} of {}{}", uint32(classNumber), uint32(group), points, player->GetName(),
+            item->GetGUID().GetCounter(), item->GetEntry(), before, item->GetUInt32Value(ITEM_FIELD_DURABILITY), item->GetUInt32Value(ITEM_FIELD_MAXDURABILITY),
+            group >= EQUIPMENT_SLOT_END ? (player->GetClassContainerItemInEffect(group) == item ? "; in effect" : "; not in effect") : "");
+        std::vector<std::string> breaches;
+        player->CheckClassEquipmentInvariant(breaches);
+        handler->PSendSysMessage("mwequip damage: check: {} breaches", uint32(breaches.size()));
+        for (std::string const& breach : breaches)
+            handler->PSendSysMessage("  BREACH: {}", breach);
         return true;
     }
 

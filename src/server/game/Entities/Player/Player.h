@@ -834,10 +834,17 @@ enum WorldContainerBlock : uint8
 };
 
 // MergedWorlds equipment per class (stage 8): a GROUP is one wearable position.  Groups 0-18 are the stock equipment slots' numbers (so the
-// group's active item is the item in that stock slot); 19 EverQuest Face and 20 EverQuest Arms have no stock slot (chunk 8.5, not built: no
-// world answers them yet).  A group's CHOICE says which class slot's item is the active one: 0 none, 1 Primary, 2 Secondary, 3 Bonus
+// group's active item is the item in that stock slot); 19 EverQuest Face (inventory type 29) and 20 EverQuest Arms (31) have no stock slot (chunk
+// 8.5b): their item lives in its class's container always and is IN EFFECT there while its class is the chosen one (Player::GetClassContainerItemInEffect).
+// A group's CHOICE says which class slot's item is the active one: 0 none, 1 Primary, 2 Secondary, 3 Bonus.  Groups 19 and 20 are also the numbers of
+// bag slots 19 and 20: never use one as a stock slot (m_items, a BAG_0 position, CanEquipItem)
 #define MW_EQUIP_GROUP_COUNT                21
 #define MW_EQUIP_GROUP_STOCK_MASK           0x0007FFFFu     // groups 0-18
+#define MW_EQUIP_GROUP_FACE                 19              // chunk 8.5b: INVTYPE_EQ_FACE
+#define MW_EQUIP_GROUP_ARMS                 20              // chunk 8.5b: INVTYPE_EQ_ARMS
+#define MW_EQUIP_GROUP_NO_STOCK_FIRST       MW_EQUIP_GROUP_FACE
+#define MW_EQUIP_GROUP_NO_STOCK_COUNT       2
+#define MW_EQUIP_GROUP_NO_STOCK_MASK        ((1u << MW_EQUIP_GROUP_FACE) | (1u << MW_EQUIP_GROUP_ARMS))
 #define MW_EQUIP_CHOICE_NONE                0
 #define MW_EQUIP_CHOICE_KEEP                0xFF            // Stage 8 chunk 8.3: Player::PlaceUnnamedEquipItem leaves the choice as it is
 #define MW_EQUIPMENT_PACKET_VERSION         1               // SMSG_MW_EQUIPMENT (Player::SendClassEquipment)
@@ -1571,6 +1578,15 @@ public:
     [[nodiscard]] uint8 GetEquipmentChoice(uint8 group) const;
     [[nodiscard]] bool IsEquipmentChoiceStored(uint8 group) const;
     [[nodiscard]] Item* GetClassContainerItem(uint8 classSlot, uint8 group) const;
+    // Stage 8 chunk 8.5b (research 12 sections 6.3 and 6.4; E:\MW\SHARED.md section 10): the item of group 19 (Face) or 20 (Arms) whose stats and equip
+    // spells are applied right now, from its class's container (the chosen class's unbroken item there), or null; null for any other group.  The one
+    // record of what is applied: a module's loop over the worn items (focus effects, the orphaned aura sweep, armor tests) adds these two.  The
+    // player's own thread
+    [[nodiscard]] Item* GetClassContainerItemInEffect(uint8 group) const;
+    // GetItemByGuid, and failing that an item in effect in a class container.  Only for the spell and aura code (a cast item: an equip spell's aura
+    // names its item).  GetItemByGuid itself never finds an item in a class container, so no handler that finds an item by guid (sell, mail, auction,
+    // socket, refund, repair, the equipment manager) can take one away with its stats applied
+    [[nodiscard]] Item* GetItemInEffectByGuid(ObjectGuid guid) const;
     // GM .mwequip info and distribute (cs_debug.cpp)
     void BuildClassEquipmentInfo(std::vector<std::string>& lines) const;
     bool DistributeEquipInboxNow(std::string& outcome);
@@ -3585,6 +3601,20 @@ protected:
     bool _SendOffhandHome(Item* offItem);
     uint32 _GetClassContainerItemCount(uint32 entry, Item* skipItem) const;
     uint32 _GetClassContainerItemCountWithLimitCategory(uint32 limitCategory, Item* skipItem) const;
+    // Stage 8 chunk 8.5b (research 12 section 6.3): the apply path of groups 19 and 20.  _ApplyClassContainerItemMods is the ONE function that applies or
+    // removes such an item's effects (its bonuses with a stand-in armor slot, its equip spells); it keeps the record m_mwClassItemInEffect and refuses,
+    // with an error in the log, an apply while the group already has an item in effect or a removal of an item that is not in effect.  Everything else
+    // goes through _UpdateClassContainerItemsInEffect, which brings the record to what should be in effect now (removing first), or through
+    // _OnClassContainerItemLeaving, which the primitives that take an item out of a container (RemoveItem, DestroyItem) call before it leaves
+    bool _ApplyClassContainerItemMods(Item* item, uint8 group, bool apply);
+    [[nodiscard]] Item* _GetClassContainerItemWantedInEffect(uint8 group) const;
+    void _UpdateClassContainerItemsInEffect(bool notify);
+    void _HoldClassContainerItemEffects(bool hold);
+    void _OnClassContainerItemLeaving(Item* item);
+    void _UpdateClassContainerEquipSpellsAtFormChange();
+    InventoryResult _CanClassItemComeIntoEffect(uint8 group, Item* item) const;
+    InventoryResult _SetNoStockGroupChoice(uint8 group, uint8 choice, std::string* reason);
+    bool _PlaceUnnamedNoStockItem(Item* item, uint8 group);
     void _LoadAccountBank(PreparedQueryResult settingsResult, PreparedQueryResult itemsResult, uint32 timeDiff);
     bool _CreateAccountBankVaults();
     // MergedWorlds world equipment (PlayerWorldEquipment.cpp)
@@ -3823,6 +3853,11 @@ protected:
     };
     std::vector<MWHeldEquipItem> m_mwHeldEquipItems;
     std::vector<std::string> m_mwEquipChatLines;            // Stage 8 chunk 8.1: told at the first update in the world (_UpdateClassSwitch)
+    // Stage 8 chunk 8.5b: the item of group 19 / 20 whose effects are applied now (written only by _ApplyClassContainerItemMods), and whether the
+    // effects of every such item are held off: from the object's creation until the login's _ApplyAllItemMods, by the walkers that take every worn
+    // item's effects off (until they put them back), and through a class switch's reload (from _UnloadClassEquipment to the end of _LoadProfileSwapItems)
+    Item* m_mwClassItemInEffect[MW_EQUIP_GROUP_NO_STOCK_COUNT];
+    bool m_mwClassItemEffectsHeld;
 
     uint32 m_ExtraFlags;
 

@@ -822,6 +822,21 @@ bool Player::HasItemOrGemWithIdEquipped(uint32 item, uint32 count, uint8 except_
         }
     }
 
+    // MergedWorlds stage 8 chunk 8.5b (research 12 section 4.7): an item in effect in a class container (Face, Arms) is worn: it counts for
+    // unique-equipped; except_slot 19 or 20 leaves out the one of that group (it is the one being replaced)
+    for (uint8 g = MW_EQUIP_GROUP_NO_STOCK_FIRST; g < MW_EQUIP_GROUP_NO_STOCK_FIRST + MW_EQUIP_GROUP_NO_STOCK_COUNT; ++g)
+    {
+        if (g == except_slot)
+            continue;
+        Item* pItem = GetClassContainerItemInEffect(g);
+        if (pItem && pItem->GetEntry() == item)
+        {
+            tempcount += pItem->GetCount();
+            if (tempcount >= count)
+                return true;
+        }
+    }
+
     ItemTemplate const* pProto = sObjectMgr->GetItemTemplate(item);
     if (pProto && pProto->GemProperties)
     {
@@ -869,6 +884,22 @@ bool Player::HasItemOrGemWithLimitCategoryEquipped(uint32 limitCategory, uint32 
         if (pProto->Socket[0].Color || pItem->GetEnchantmentId(PRISMATIC_ENCHANTMENT_SLOT))
         {
             tempcount += pItem->GetGemCountWithLimitCategory(limitCategory);
+            if (tempcount >= count)
+                return true;
+        }
+    }
+
+    // MergedWorlds stage 8 chunk 8.5b (research 12 section 4.7): an item in effect in a class container counts for a limit category; one that is not in
+    // effect does not.  except_slot 19 or 20 leaves out the one of that group
+    for (uint8 g = MW_EQUIP_GROUP_NO_STOCK_FIRST; g < MW_EQUIP_GROUP_NO_STOCK_FIRST + MW_EQUIP_GROUP_NO_STOCK_COUNT; ++g)
+    {
+        if (g == except_slot)
+            continue;
+        Item* pItem = GetClassContainerItemInEffect(g);
+        ItemTemplate const* pProto = pItem ? pItem->GetTemplate() : nullptr;
+        if (pProto && pProto->ItemLimitCategory == limitCategory)
+        {
+            tempcount += pItem->GetCount();
             if (tempcount >= count)
                 return true;
         }
@@ -3551,6 +3582,10 @@ void Player::RemoveItem(uint8 bag, uint8 slot, bool update)
     {
         LOG_DEBUG("entities.player.items", "STORAGE: RemoveItem bag = {}, slot = {}, item = {}", bag, slot, pItem->GetEntry());
 
+        // MergedWorlds stage 8 chunk 8.5b: a Face or Arms item in effect in a class container has its effects taken off here, once, before it
+        // leaves, whoever takes it out
+        _OnClassContainerItemLeaving(pItem);
+
         RemoveEnchantmentDurations(pItem);
         RemoveItemDurations(pItem);
         RemoveTradeableItem(pItem);
@@ -3668,6 +3703,8 @@ void Player::DestroyItem(uint8 bag, uint8 slot, bool update)
     if (pItem)
     {
         LOG_DEBUG("entities.player.items", "STORAGE: DestroyItem bag = {}, slot = {}, item = {}", bag, slot, pItem->GetEntry());
+        // MergedWorlds stage 8 chunk 8.5b: as RemoveItem (a timer running out, a script destroying it by its place)
+        _OnClassContainerItemLeaving(pItem);
         // Also remove all contained items if the item is a bag.
         // This if () prevents item saving crashes if the condition for a bag to be empty before being destroyed was bypassed somehow.
         if (pItem->IsNotEmptyBag())
@@ -6683,6 +6720,10 @@ void Player::_LoadProfileSwapItems(PreparedQueryResult result, PreparedQueryResu
             AddItemsSetItem(this, item);
         _ApplyItemMods(item, item->GetSlot(), true);
     }
+
+    // MergedWorlds stage 8 chunk 8.5b: the reload's hold ends (_UnloadClassEquipment began it): the new set's Face and Arms items that should be in
+    // effect are applied, once each
+    _HoldClassContainerItemEffects(false);
 }
 
 bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std::unordered_set<uint32> const& keptAuraSpellIds)

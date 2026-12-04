@@ -1451,6 +1451,9 @@ void Player::UpdateEquipSpellsAtFormChange()
         }
     }
 
+    // MergedWorlds stage 8 chunk 8.5b: the Face and Arms items in effect in the class containers, the same way
+    _UpdateClassContainerEquipSpellsAtFormChange();
+
     // item set bonuses not dependent from item broken state
     for (std::size_t setindex = 0; setindex < ItemSetEff.size(); ++setindex)
     {

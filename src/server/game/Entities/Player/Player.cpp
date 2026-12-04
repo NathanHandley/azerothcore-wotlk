@@ -312,6 +312,10 @@ Player::Player(WorldSession* session): Unit(), m_mover(this), _cinematicMgr(*thi
         }
     }
     m_worldEquipmentLoaded = false;
+    // Stage 8 chunk 8.5b: nothing of a class container is in effect, and nothing may be until the login's _ApplyAllItemMods
+    for (uint8 i = 0; i < MW_EQUIP_GROUP_NO_STOCK_COUNT; ++i)
+        m_mwClassItemInEffect[i] = nullptr;
+    m_mwClassItemEffectsHeld = true;
 
     for (uint8 i = 0; i < MAX_MOVE_TYPE; ++i)
         m_forced_speed_changes[i] = 0;
@@ -5332,6 +5336,15 @@ void Player::DurabilityLossAll(double percent, bool inventory)
         if (Item* pItem = GetItemByPos(INVENTORY_SLOT_BAG_0, i))
             DurabilityLoss(pItem, percent);
 
+    // MergedWorlds stage 8 chunk 8.5b (research 12 section 6.3): the Face and Arms items in effect lose durability as worn items do (read first: a break
+    // takes one out of effect)
+    Item* inEffect[MW_EQUIP_GROUP_NO_STOCK_COUNT];
+    for (uint8 i = 0; i < MW_EQUIP_GROUP_NO_STOCK_COUNT; ++i)
+        inEffect[i] = GetClassContainerItemInEffect(uint8(MW_EQUIP_GROUP_NO_STOCK_FIRST + i));
+    for (Item* pItem : inEffect)
+        if (pItem)
+            DurabilityLoss(pItem, percent);
+
     if (inventory)
     {
         // bags not have durability
@@ -5374,6 +5387,14 @@ void Player::DurabilityPointsLossAll(int32 points, bool inventory)
 {
     for (uint8 i = EQUIPMENT_SLOT_START; i < EQUIPMENT_SLOT_END; i++)
         if (Item* pItem = GetItemByPos(INVENTORY_SLOT_BAG_0, i))
+            DurabilityPointsLoss(pItem, points);
+
+    // MergedWorlds stage 8 chunk 8.5b: the Face and Arms items in effect too (as DurabilityLossAll)
+    Item* inEffect[MW_EQUIP_GROUP_NO_STOCK_COUNT];
+    for (uint8 i = 0; i < MW_EQUIP_GROUP_NO_STOCK_COUNT; ++i)
+        inEffect[i] = GetClassContainerItemInEffect(uint8(MW_EQUIP_GROUP_NO_STOCK_FIRST + i));
+    for (Item* pItem : inEffect)
+        if (pItem)
             DurabilityPointsLoss(pItem, points);
 
     if (inventory)
@@ -5423,6 +5444,11 @@ void Player::DurabilityPointsLoss(Item* item, int32 points)
             _ApplyItemMods(item, item->GetSlot(), true);
 
         item->SetState(ITEM_CHANGED, this);
+
+        // MergedWorlds stage 8 chunk 8.5b: a Face or Arms item in a class container goes out of effect when it breaks and back in when it is mended
+        // (IsEquipped is false for anything in a bag, so the two tests above never meet it)
+        if ((pNewDurability == 0) != (pOldDurability == 0) && item->IsInBag() && IsWorldContainerAddress(item->GetBagSlot()))
+            _UpdateClassContainerItemsInEffect(true);
     }
 }
 
@@ -5532,6 +5558,9 @@ uint32 Player::DurabilityRepair(uint16 pos, bool cost, float discountMod, bool g
     // reapply mods for total broken and repaired item if equipped
     if (IsEquipmentPos(pos) && !curDurability)
         _ApplyItemMods(item, pos & 255, true);
+    // MergedWorlds stage 8 chunk 8.5b: a broken Face or Arms item mended in its class's container is in effect again when its class is chosen
+    else if (!curDurability && IsWorldContainerAddress(uint8(pos >> 8)))
+        _UpdateClassContainerItemsInEffect(true);
     return TotalCost;
 }
 
@@ -8371,6 +8400,10 @@ void Player::_RemoveAllItemMods()
 {
     LOG_DEBUG("entities.player.items", "_RemoveAllItemMods start.");
 
+    // MergedWorlds stage 8 chunk 8.5b: the Face and Arms items in effect in the class containers come off with the rest, and stay off until
+    // _ApplyAllItemMods (the record says what is applied, so a second walker before that removes nothing twice)
+    _HoldClassContainerItemEffects(true);
+
     for (uint8 i = 0; i < INVENTORY_SLOT_BAG_END; ++i)
     {
         if (m_items[i])
@@ -8459,11 +8492,19 @@ void Player::_ApplyAllItemMods()
         }
     }
 
+    // MergedWorlds stage 8 chunk 8.5b: and the Face and Arms items that should be in effect (the login's first apply ends the hold the object was
+    // created with; a walker's ends the hold _RemoveAllItemMods began).  Each is applied once: the record refuses a second
+    _HoldClassContainerItemEffects(false);
+
     LOG_DEBUG("entities.player.items", "_ApplyAllItemMods complete.");
 }
 
 void Player::_ApplyAllLevelScaleItemMods(bool apply)
 {
+    // MergedWorlds stage 8 chunk 8.5b: the Face and Arms items in effect come off with the worn items and go back on with them (a level change)
+    if (!apply)
+        _HoldClassContainerItemEffects(true);
+
     for (uint8 i = 0; i < INVENTORY_SLOT_BAG_END; ++i)
     {
         if (m_items[i])
@@ -8478,6 +8519,9 @@ void Player::_ApplyAllLevelScaleItemMods(bool apply)
             _ApplyItemMods(m_items[i], i, apply);
         }
     }
+
+    if (apply)
+        _HoldClassContainerItemEffects(false);
 }
 
 void Player::_ApplyAmmoBonuses()

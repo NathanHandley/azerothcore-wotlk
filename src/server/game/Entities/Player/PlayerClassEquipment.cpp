@@ -17,8 +17,8 @@
  */
 
 // MergedWorlds equipment per class (MW-DEV stage 8 chunk 8.1; MWDevNotes research 12 sections 3, 4.1, 4.2, 5.1, 5.2, 5.4 and 5.5; E:\MW\SHARED.md
-// sections 10 and 11).  Each class has its own equipment: one item per group (a stock slot's number, 0 to 18; 19 Face and 20 Arms come with chunk
-// 8.5).  The model (research 12 invariants E1 to E5):
+// sections 10 and 11).  Each class has its own equipment: one item per group (a stock slot's number, 0 to 18; 19 Face and 20 Arms, EverQuest's, since
+// chunk 8.5b: see below).  The model (research 12 invariants E1 to E5):
 //   - for each group of the current pair, the CHOICE names the class slot whose item is the active one; the active item is in the stock slot, so
 //     stats, sets, procs, enchants, looks, durability and inspect stay the stock code's (D136);
 //   - every other item of an active class is in that class's CONTAINER: block 2 of the world container framework (PlayerWorldEquipment.cpp), one
@@ -46,6 +46,14 @@
 //
 // No path here deletes an item to settle a conflict (the coordinator's point 3): an item that cannot go where it should goes to the bags, then the
 // mail, and the log says which item and why.  Every write that moves an item is a plain INSERT and a DELETE, so a conflict fails the transaction.
+//
+// Face and Arms (stage 8 chunk 8.5b, research 12 sections 6.3 and 6.4): groups 19 and 20 take inventory types 29 and 31 only and have no stock slot.  Their
+// item lives in its class's container always (block 2, slot = group), never in a stock slot, and is IN EFFECT (its stats and its equip spells applied, the
+// one place an item is in effect outside a stock slot) exactly while its class is the chosen one for the group, the item is not broken and nothing holds
+// the effects off.  One function applies and removes (_ApplyClassContainerItemMods), with one record (m_mwClassItemInEffect) that refuses a second apply
+// or a removal of what is not applied; the walkers, the choice, the hand's moves, durability and the loads bring the record to what should be in effect
+// (_UpdateClassContainerItemsInEffect); the primitives that take an item out of a container (RemoveItem, DestroyItem) take its effects off first, whoever
+// calls them.  GetItemByGuid never finds such an item; the spell code's cast item lookup does (GetItemInEffectByGuid).
 //
 // Threads: everything here runs on the player's map thread (the switch's reload, a GM command while the maps do not update) or, at a login, on the
 // thread that runs the login (the world thread's session update), before the character is in a map.  Nothing here is shared between players: the
@@ -250,6 +258,8 @@ namespace
         case INVTYPE_RANGEDRIGHT:
         case INVTYPE_RELIC:             return 1u << EQUIPMENT_SLOT_RANGED;
         case INVTYPE_TABARD:            return 1u << EQUIPMENT_SLOT_TABARD;
+        case INVTYPE_EQ_FACE:           return 1u << MW_EQUIP_GROUP_FACE;  // chunk 8.5b: no stock slot (research 12 section 6.2)
+        case INVTYPE_EQ_ARMS:           return 1u << MW_EQUIP_GROUP_ARMS;
         default:                        return 0;   // bags, quivers, ammunition, anything not worn: no group (research 12 section 4.1)
     }
 }
@@ -481,6 +491,11 @@ bool Player::_ResolveLoadedEquipOwner(uint8 slot, Item* item)
     uint8 const choice = m_mwClassSet.equipChoice[slot];
     if (choice != MW_EQUIP_CHOICE_NONE && CanClassWearItem(uint8(choice - 1), proto, true, slot) == EQUIP_ERR_OK)
         return true;
+    // Stage 8 chunk 8.5b (research 12 section 5.5): the owner may wear the item, but in another group (its type changed under it: a helmet that is a Face
+    // item now).  It stays the owner's: the stock check refuses the slot and the item is held with its owner, so the placement puts it in the owner's
+    // container at its new group (case (b)), in effect there when nothing else is
+    if (choice != MW_EQUIP_CHOICE_NONE && CanClassWearItem(uint8(choice - 1), proto, true) == EQUIP_ERR_OK)
+        return true;
     // A stored owner that refuses it: held, and placed by the list (research 12 section 5.1 step 4: another class of its world first)
     if (choice != MW_EQUIP_CHOICE_NONE && IsEquipmentChoiceStored(slot))
         return false;
@@ -564,6 +579,10 @@ void Player::_DeriveMissingEquipChoices()
 
 void Player::_UnloadClassEquipment()
 {
+    // Stage 8 chunk 8.5b (research 12 sections 5.3 and 14 point 8): the effects of the Face and Arms items in effect come off before their objects go, by
+    // the record (the class set and the choices in memory are already the new pair's here: PlayerClassSwitch.cpp sets them before the reload), and stay
+    // held off until _LoadProfileSwapItems has loaded the new set
+    _HoldClassContainerItemEffects(true);
     for (uint8 index = 1; index <= WORLD_CONTAINER_CLASS_SLOT_COUNT; ++index)
     {
         Bag* container = m_worldContainers[WORLD_CONTAINER_CLASS_EQUIPMENT][index];
@@ -963,8 +982,9 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
                     if ((fitting & (1u << h)) == 0 || (pass == 0) != (h == g) || containerTaken[n][h])
                         continue;
                     // Where the class is the chosen one its item has to be the active one: only its own group, while that stock slot is empty (its
-                    // choice then becomes none, as a two-hander leaves the off hand, D144)
-                    if (m_mwClassSet.equipChoice[h] == n + 1 && (h != g || (h < EQUIPMENT_SLOT_END && stockTaken[h])))
+                    // choice then becomes none, as a two-hander leaves the off hand, D144).  Stage 8 chunk 8.5b: a group with no stock slot (19, 20)
+                    // is no such place: the container is where its active item lives
+                    if (h < EQUIPMENT_SLOT_END && m_mwClassSet.equipChoice[h] == n + 1 && (h != g || stockTaken[h]))
                         continue;
                     placement.to = EQUIP_TO_CONTAINER;
                     placement.toClassSlot = int8(n);
@@ -977,6 +997,30 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
                 m_mwClassSet.equipChoice[g] = MW_EQUIP_CHOICE_NONE;
                 m_mwClassSet.equipChoiceStoredMask &= ~(1u << g);
                 m_mwClassSet.equipChoiceDirty = true;
+            }
+            // Stage 8 chunk 8.5b (research 12 section 5.5): an ACTIVE item whose type no longer fits its stock slot (a helmet that is a Face item now)
+            // went to its owner's container at its new group.  It stays in effect: the owner becomes the chosen one of the new group unless another
+            // class's item is in effect there (the rule of an equip into an empty place, research 12 section 4.3 rule 2; otherwise it waits, inactive,
+            // and the chat line says so), and the old group's choice becomes none (section 5.1 step 4 (b))
+            if (placement.to == EQUIP_TO_CONTAINER && placement.from == EQUIP_FROM_STOCK_ROW && placement.toGroup >= EQUIPMENT_SLOT_END)
+            {
+                uint8 const h = placement.toGroup;
+                uint8 const current = m_mwClassSet.equipChoice[h];
+                if (current != n + 1 && (current == MW_EQUIP_CHOICE_NONE || current > MAX_MW_CLASS_SLOTS || !classHasItemAt(uint8(current - 1), h)))
+                {
+                    m_mwClassSet.equipChoice[h] = uint8(n + 1);
+                    m_mwClassSet.equipChoiceStoredMask &= ~(1u << h);
+                    m_mwClassSet.equipChoiceDirty = true;
+                }
+                placement.why += m_mwClassSet.equipChoice[h] == n + 1 ? Acore::StringFormat("; the {} class is the chosen one at {} (in effect)", GetClassSlotName(n), GetEquipGroupName(h))
+                    : Acore::StringFormat("; NOT in effect: the {} class's item is in effect at {}", GetClassSlotName(uint8(m_mwClassSet.equipChoice[h] - 1)), GetEquipGroupName(h));
+                if (g < EQUIPMENT_SLOT_END && m_mwClassSet.equipChoice[g] == n + 1 && !stockTaken[g])
+                {
+                    m_mwClassSet.equipChoice[g] = MW_EQUIP_CHOICE_NONE;
+                    m_mwClassSet.equipChoiceStoredMask &= ~(1u << g);
+                    m_mwClassSet.equipChoiceDirty = true;
+                    placement.why += Acore::StringFormat("; the choice of {} is now none", GetEquipGroupName(g));
+                }
             }
             if (placement.to == EQUIP_TO_CONTAINER)
                 placement.why += Acore::StringFormat("; kept in the {} class's container at {}", GetClassSlotName(n), GetEquipGroupName(placement.toGroup));
@@ -1005,13 +1049,26 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
                     placement.why += Acore::StringFormat("; worn as the {} class's {} (that stock slot was empty)", GetClassSlotName(n), GetEquipGroupName(h));
                     break;
                 }
-                if (m_mwClassSet.equipChoice[h] == n + 1)
+                if (h < EQUIPMENT_SLOT_END && m_mwClassSet.equipChoice[h] == n + 1)
                     continue;
                 placement.to = EQUIP_TO_CONTAINER;
                 placement.toClassSlot = int8(n);
                 placement.toGroup = h;
                 containerTaken[n][h] = true;
                 placement.why += Acore::StringFormat("; put in the {} class's container at {}", GetClassSlotName(n), GetEquipGroupName(h));
+                // Stage 8 chunk 8.5b: a group with no stock slot (19, 20) is "an empty place" when no class's item is in effect there: the class
+                // becomes the chosen one and its item is in effect, as the stock slot case above wears it
+                if (h >= EQUIPMENT_SLOT_END)
+                {
+                    uint8 const current = m_mwClassSet.equipChoice[h];
+                    if (current != n + 1 && (current == MW_EQUIP_CHOICE_NONE || current > MAX_MW_CLASS_SLOTS || !classHasItemAt(uint8(current - 1), h)))
+                    {
+                        m_mwClassSet.equipChoice[h] = uint8(n + 1);
+                        m_mwClassSet.equipChoiceStoredMask &= ~(1u << h);
+                        m_mwClassSet.equipChoiceDirty = true;
+                    }
+                    placement.why += m_mwClassSet.equipChoice[h] == n + 1 ? " (its class is the chosen one there: in effect)" : " (another class's item is in effect there)";
+                }
             }
         }
         // (d) the bags, (e) the mail
@@ -1407,9 +1464,19 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
             AddNewMailDeliverTime(deliverTime);
     }
 
-    // What the player is told: an item that left a worn slot or the inbox for the bags or the mail, with why
+    // What the player is told: an item that left a worn slot or the inbox for the bags or the mail, with why.  Stage 8 chunk 8.5b: and a worn item that
+    // moved to a Face or Arms place because its type changed (research 12 section 5.5)
     for (EquipPlacement const& placement : placements)
     {
+        if (placement.to == EQUIP_TO_CONTAINER && placement.from == EQUIP_FROM_STOCK_ROW && placement.toGroup >= EQUIPMENT_SLOT_END && placement.toClassSlot >= 0)
+        {
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(placement.itemEntry);
+            bool const chosen = m_mwClassSet.equipChoice[placement.toGroup] == placement.toClassSlot + 1;
+            _SendClassEquipChatLine(Acore::StringFormat("{} is now worn in your {}'s {} slot{}.", proto ? proto->Name1 : std::string("An item"),
+                sMWClassMgr->GetClassName(m_mwClassSet.slots[placement.toClassSlot].cls), GetEquipGroupName(placement.toGroup),
+                chosen ? "" : ", which is not the active one"));
+            continue;
+        }
         if (placement.to != EQUIP_TO_BAGS && placement.to != EQUIP_TO_MAIL)
             continue;
         ItemTemplate const* proto = sObjectMgr->GetItemTemplate(placement.itemEntry);
@@ -1461,11 +1528,30 @@ void Player::BuildClassEquipmentInfo(std::vector<std::string>& lines) const
             else
                 text += "; stock slot empty";
         }
+        else
+            text += "; no stock slot";
         for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS; ++n)
+        {
             if (Item* item = GetClassContainerItem(n, g))
-                text += Acore::StringFormat("; {} container: {} {}", GetClassSlotName(n), item->GetEntry(), item->GetGUID().GetCounter());
+            {
+                // Stage 8 chunk 8.5b: whether a Face or Arms item is in effect (the record), and why not when it is not
+                std::string state;
+                if (g >= EQUIPMENT_SLOT_END)
+                    state = GetClassContainerItemInEffect(g) == item ? " IN EFFECT" : item->IsBroken() ? " (not in effect: broken)"
+                        : m_mwClassItemEffectsHeld ? " (not in effect: held)" : m_mwClassSet.equipChoice[g] != n + 1 ? " (not in effect: not chosen)" : " (NOT in effect)";
+                text += Acore::StringFormat("; {} container: {} {}{}", GetClassSlotName(n), item->GetEntry(), item->GetGUID().GetCounter(), state);
+            }
+        }
         lines.push_back(text);
     }
+    // Stage 8 chunk 8.5b: the record of what is applied from the class containers
+    std::string inEffect;
+    for (uint8 g = MW_EQUIP_GROUP_NO_STOCK_FIRST; g < MW_EQUIP_GROUP_NO_STOCK_FIRST + MW_EQUIP_GROUP_NO_STOCK_COUNT; ++g)
+    {
+        Item const* item = GetClassContainerItemInEffect(g);
+        inEffect += Acore::StringFormat("{}{} {}", inEffect.empty() ? "" : ", ", GetEquipGroupName(g), item ? Acore::StringFormat("{} {}", item->GetEntry(), item->GetGUID().GetCounter()) : std::string("none"));
+    }
+    lines.push_back(Acore::StringFormat("  in effect from the class containers: {}; effects {}", inEffect, m_mwClassItemEffectsHeld ? "HELD off" : "not held"));
     // The tables (blocking reads: a GM command)
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_EQUIP_COUNTS);
     stmt->SetData(0, lowGuid);
@@ -1520,6 +1606,7 @@ bool Player::DistributeEquipInboxNow(std::string& outcome)
     }
     uint64 const rows = inbox->GetRowCount();
     _LoadClassEquipment(PreparedQueryResult(nullptr), inbox, false, 0, nullptr);
+    _UpdateClassContainerItemsInEffect(true);           // Stage 8 chunk 8.5b: an item placed at Face or Arms where its class is chosen
     outcome = Acore::StringFormat("{} inbox rows distributed (the server log, server.mwclass, has each item's place)", rows);
     return true;
 }
@@ -1618,9 +1705,9 @@ InventoryResult Player::_CanPutClassItemIn(uint8 classSlot, uint8 group, Item* i
     ItemTemplate const* proto = item->GetTemplate();
     if (!proto)
         return EQUIP_ERR_ITEM_NOT_FOUND;
-    if (group >= EQUIPMENT_SLOT_END)
+    if (group >= MW_EQUIP_GROUP_COUNT)
     {
-        SetReason(reason, "groups 19 and 20 (Face and Arms) come with chunk 8.5");
+        SetReason(reason, "no such group");
         return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
     }
     if (classSlot >= MAX_MW_CLASS_SLOTS || !m_mwClassSet.slots[classSlot].IsSet())
@@ -1633,8 +1720,9 @@ InventoryResult Player::_CanPutClassItemIn(uint8 classSlot, uint8 group, Item* i
         SetReason(reason, Acore::StringFormat("the {} class has no {} slot", GetClassSlotName(classSlot), GetEquipGroupName(group)));
         return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
     }
-    // What the stock slot of the group would take (the item's type; an off hand weapon only with dual wield, a two-hander there only with Titan's Grip)
-    if (FindEquipSlot(proto, group, true) != group)
+    // What the stock slot of the group would take (the item's type; an off hand weapon only with dual wield, a two-hander there only with Titan's Grip).
+    // Stage 8 chunk 8.5b: a group with no stock slot takes its own inventory type only (19 Face: 29; 20 Arms: 31)
+    if (group >= EQUIPMENT_SLOT_END ? (GetEquipGroupMaskOfItem(proto) & (1u << group)) == 0 : FindEquipSlot(proto, group, true) != group)
     {
         SetReason(reason, Acore::StringFormat("the item does not go in the {} slot", GetEquipGroupName(group)));
         return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
@@ -1708,11 +1796,14 @@ InventoryResult Player::SetEquipmentChoice(uint8 group, uint8 choice, std::strin
 {
     if (InventoryResult result = _CanUseClassEquipmentHand(reason); result != EQUIP_ERR_OK)
         return result;
-    if (group >= EQUIPMENT_SLOT_END)
+    if (group >= MW_EQUIP_GROUP_COUNT)
     {
-        SetReason(reason, group < MW_EQUIP_GROUP_COUNT ? "groups 19 and 20 (Face and Arms) come with chunk 8.5" : "no such group");
+        SetReason(reason, "no such group");
         return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
     }
+    // Stage 8 chunk 8.5b: Face and Arms have no stock slot; their choice moves what is in effect, and both items stay where they are
+    if (group >= EQUIPMENT_SLOT_END)
+        return _SetNoStockGroupChoice(group, choice, reason);
     if (choice > MAX_MW_CLASS_SLOTS)
     {
         SetReason(reason, "no such choice (0 none, 1 the Primary, 2 the Secondary, 3 the Bonus)");
@@ -1833,9 +1924,9 @@ InventoryResult Player::WearClassEquipmentItem(uint8 classSlot, uint8 group, Ite
         SetReason(reason, "no class is in that class slot");
         return EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
     }
-    if (group >= EQUIPMENT_SLOT_END)
+    if (group >= MW_EQUIP_GROUP_COUNT)
     {
-        SetReason(reason, "groups 19 and 20 (Face and Arms) come with chunk 8.5");
+        SetReason(reason, "no such group");
         return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
     }
     uint8 const srcBag = item->GetBagSlot();
@@ -1849,8 +1940,9 @@ InventoryResult Player::WearClassEquipmentItem(uint8 classSlot, uint8 group, Ite
         return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
     }
 
-    // The chosen class's own place: the stock equip or swap into the stock slot (the client should not send it; an addon or a command might)
-    if (m_mwClassSet.equipChoice[group] == classSlot + 1)
+    // The chosen class's own place: the stock equip or swap into the stock slot (the client should not send it; an addon or a command might).  Stage 8
+    // chunk 8.5b: a group with no stock slot (Face, Arms) has its chosen class's item in the container, so a drop there is a wear below, in effect at once
+    if (group < EQUIPMENT_SLOT_END && m_mwClassSet.equipChoice[group] == classSlot + 1)
     {
         if (fromStock && srcSlot == group)
             return EQUIP_ERR_OK;                            // already the active item there
@@ -1874,6 +1966,16 @@ InventoryResult Player::WearClassEquipmentItem(uint8 classSlot, uint8 group, Ite
     }
     if (InventoryResult result = _CanPutClassItemIn(classSlot, group, item, reason); result != EQUIP_ERR_OK)
         return result;
+    // Stage 8 chunk 8.5b: into the chosen class's Face or Arms place the item comes into effect at once: unique-equipped and the limit categories count
+    // it (the item it replaces there does not)
+    if (group >= EQUIPMENT_SLOT_END && m_mwClassSet.equipChoice[group] == classSlot + 1)
+    {
+        if (InventoryResult result = _CanClassItemComeIntoEffect(group, item); result != EQUIP_ERR_OK)
+        {
+            SetReason(reason, "it would be in effect, and an item in effect limits it");
+            return result;
+        }
+    }
     Item* worn = GetClassContainerItem(classSlot, group);
 
     if (fromStock)
@@ -1923,6 +2025,8 @@ InventoryResult Player::WearClassEquipmentItem(uint8 classSlot, uint8 group, Ite
     // The save's order: the item leaving the class container place before the one entering it
     _RequeueItemLast(worn);
     _RequeueItemLast(item);
+    // Stage 8 chunk 8.5b: a Face or Arms item put into its chosen class's place is in effect now (the one it replaced came out of effect as it left)
+    _UpdateClassContainerItemsInEffect(true);
     LOG_INFO("server.mwclass", "Player::WearClassEquipmentItem: player {} ({}): {} from the bags (bag {}, slot {}) into the {} class's container at group {} ({}){}",
         GetName(), GetGUID().GetCounter(), DescribeItem(item), uint32(srcBag), uint32(srcSlot), GetClassSlotName(classSlot), uint32(group), GetEquipGroupName(group),
         worn ? Acore::StringFormat("; {} from there to that bag place", DescribeItem(worn)) : std::string());
@@ -1951,9 +2055,10 @@ InventoryResult Player::TakeOffClassEquipmentItem(uint8 classSlot, uint8 group, 
     ItemPosCountVec dest;
     if (InventoryResult result = _CanStoreInCarriedBags(bag, bagSlot, dest, item, false); result != EQUIP_ERR_OK)
         return result;
-    RemoveItem(GetWorldContainerAddress(WORLD_CONTAINER_CLASS_EQUIPMENT, uint8(classSlot + 1)), group, true);
+    RemoveItem(GetWorldContainerAddress(WORLD_CONTAINER_CLASS_EQUIPMENT, uint8(classSlot + 1)), group, true);     // a Face or Arms item's effects come off here
     Item* stored = _StoreFromWorldEquipment(dest, item);
     _RequeueItemLast(stored);
+    _UpdateClassContainerItemsInEffect(true);
     LOG_INFO("server.mwclass", "Player::TakeOffClassEquipmentItem: player {} ({}): {} from the {} class's container at group {} ({}) to the bags (bag {}, slot {})",
         GetName(), GetGUID().GetCounter(), DescribeItem(item), GetClassSlotName(classSlot), uint32(group), GetEquipGroupName(group),
         stored ? uint32(stored->GetBagSlot()) : 0u, stored ? uint32(stored->GetSlot()) : 0u);
@@ -1977,7 +2082,7 @@ InventoryResult Player::MoveClassEquipmentItem(uint8 fromClassSlot, uint8 fromGr
         SetReason(reason, "no class is in that class slot");
         return EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
     }
-    if (toGroup < MW_EQUIP_GROUP_COUNT && m_mwClassSet.equipChoice[toGroup] == toClassSlot + 1)
+    if (toGroup < EQUIPMENT_SLOT_END && m_mwClassSet.equipChoice[toGroup] == toClassSlot + 1)
     {
         SetReason(reason, "that class is the chosen one there: its place is the stock slot (change the choice instead)");
         return EQUIP_ERR_ITEMS_CANT_BE_SWAPPED;
@@ -1994,6 +2099,13 @@ InventoryResult Player::MoveClassEquipmentItem(uint8 fromClassSlot, uint8 fromGr
         if (InventoryResult result = _CanPutClassItemIn(fromClassSlot, fromGroup, other, reason); result != EQUIP_ERR_OK)
             return result;
     }
+    // Stage 8 chunk 8.5b: an item that lands in a chosen class's Face or Arms place comes into effect (the one it replaces there goes out)
+    if (toGroup >= EQUIPMENT_SLOT_END && m_mwClassSet.equipChoice[toGroup] == toClassSlot + 1)
+        if (InventoryResult result = _CanClassItemComeIntoEffect(toGroup, item); result != EQUIP_ERR_OK)
+            return result;
+    if (other && fromGroup >= EQUIPMENT_SLOT_END && m_mwClassSet.equipChoice[fromGroup] == fromClassSlot + 1)
+        if (InventoryResult result = _CanClassItemComeIntoEffect(fromGroup, other); result != EQUIP_ERR_OK)
+            return result;
     RemoveItem(GetWorldContainerAddress(WORLD_CONTAINER_CLASS_EQUIPMENT, uint8(fromClassSlot + 1)), fromGroup, true);
     if (other)
         RemoveItem(GetWorldContainerAddress(WORLD_CONTAINER_CLASS_EQUIPMENT, uint8(toClassSlot + 1)), toGroup, true);
@@ -2004,6 +2116,8 @@ InventoryResult Player::MoveClassEquipmentItem(uint8 fromClassSlot, uint8 fromGr
     // old row, which that item's own statements write again right after in the same transaction
     _RequeueItemLast(other);
     _RequeueItemLast(item);
+    // Stage 8 chunk 8.5b: what left a chosen Face or Arms place came out of effect as it left (RemoveItem); what arrived in one comes into effect now
+    _UpdateClassContainerItemsInEffect(true);
     LOG_INFO("server.mwclass", "Player::MoveClassEquipmentItem: player {} ({}): {} from the {} class's group {} to the {} class's group {}{}", GetName(), GetGUID().GetCounter(),
         DescribeItem(item), GetClassSlotName(fromClassSlot), uint32(fromGroup), GetClassSlotName(toClassSlot), uint32(toGroup),
         other ? Acore::StringFormat("; {} the other way", DescribeItem(other)) : std::string());
@@ -2090,6 +2204,10 @@ bool Player::PlaceUnnamedEquipItem(Item* item, uint8 namedSlot, uint8& group, ui
         return false;
     if (!IsCarriedBagPos(item->GetBagSlot(), item->GetSlot()) || GetItemByPos(item->GetBagSlot(), item->GetSlot()) != item)
         return false;                                       // from the bank, another stock slot: the stock rules as before
+    // Stage 8 chunk 8.5b: a Face or Arms item fits no stock slot, so a right-click or a drop on any stock slot names no place for it: its group's place of
+    // the class the rules below pick (always done here: group 19 or 20 must never reach the stock equip, whose slot of that number is a bag slot)
+    if (uint32 const noStock = GetEquipGroupMaskOfItem(proto) & MW_EQUIP_GROUP_NO_STOCK_MASK)
+        return _PlaceUnnamedNoStockItem(item, (noStock & (1u << MW_EQUIP_GROUP_FACE)) ? uint8(MW_EQUIP_GROUP_FACE) : uint8(MW_EQUIP_GROUP_ARMS));
     if (namedSlot != NULL_SLOT && namedSlot >= EQUIPMENT_SLOT_END)
         return false;
 
@@ -2331,7 +2449,8 @@ void Player::CheckClassEquipmentInvariant(std::vector<std::string>& breaches) co
             }
             if ((GetEquipGroupMaskOfItem(item->GetTemplate()) & (1u << slot)) == 0)
                 breaches.push_back(Acore::StringFormat("{} at {} does not fit group {}", DescribeItem(item), where, uint32(slot)));
-            if (m_mwClassSet.equipChoice[slot] == n + 1)
+            // Stage 8 chunk 8.5b: a group with no stock slot (Face, Arms) keeps its chosen class's item in the container
+            if (slot < EQUIPMENT_SLOT_END && m_mwClassSet.equipChoice[slot] == n + 1)
                 breaches.push_back(Acore::StringFormat("{} at {}: the {} class is the chosen one at group {}, so its item belongs in the stock slot", DescribeItem(item), where,
                     GetClassSlotName(n), uint32(slot)));
             if (CanClassWearItem(n, item->GetTemplate(), true, slot) != EQUIP_ERR_OK)
@@ -2351,6 +2470,10 @@ void Player::CheckClassEquipmentInvariant(std::vector<std::string>& breaches) co
         if (!worn)
             continue;
         see(worn, Acore::StringFormat("stock slot {}", uint32(g)));
+        // Stage 8 chunk 8.5b (the coordinator's point 2): no item of type 29 or 31 in a stock slot
+        if ((GetEquipGroupMaskOfItem(worn->GetTemplate()) & MW_EQUIP_GROUP_NO_STOCK_MASK) != 0)
+            breaches.push_back(Acore::StringFormat("stock slot {} holds {}, a Face or Arms item (inventory type {}), which has no stock slot", uint32(g), DescribeItem(worn),
+                uint32(worn->GetTemplate()->InventoryType)));
         if (choice == MW_EQUIP_CHOICE_NONE)
         {
             if (IsItemJudgedByClass(worn->GetTemplate()))
@@ -2359,6 +2482,22 @@ void Player::CheckClassEquipmentInvariant(std::vector<std::string>& breaches) co
         else if (choice <= MAX_MW_CLASS_SLOTS && m_mwClassSet.slots[choice - 1].IsSet() && IsItemJudgedByClass(worn->GetTemplate())
             && CanClassWearItem(uint8(choice - 1), worn->GetTemplate(), true, g) != EQUIP_ERR_OK)
             breaches.push_back(Acore::StringFormat("stock slot {} holds {}, which its owner (the {} class) may not wear", uint32(g), DescribeItem(worn), GetClassSlotName(uint8(choice - 1))));
+    }
+    // Stage 8 chunk 8.5b: what is applied from the class containers is exactly what should be (the chosen class's unbroken item at Face and Arms, nothing
+    // while the effects are held off), and an applied item is in its place
+    for (uint8 g = MW_EQUIP_GROUP_NO_STOCK_FIRST; g < MW_EQUIP_GROUP_NO_STOCK_FIRST + MW_EQUIP_GROUP_NO_STOCK_COUNT; ++g)
+    {
+        Item* applied = GetClassContainerItemInEffect(g);
+        Item* wanted = _GetClassContainerItemWantedInEffect(g);
+        if (applied != wanted)
+            breaches.push_back(Acore::StringFormat("group {} ({}) has {} in effect where {} should be", uint32(g), GetEquipGroupName(g),
+                applied ? DescribeItem(applied) : std::string("nothing"), wanted ? DescribeItem(wanted) : std::string("nothing")));
+        if (applied)
+        {
+            uint8 const choice = m_mwClassSet.equipChoice[g];
+            if (choice == MW_EQUIP_CHOICE_NONE || choice > MAX_MW_CLASS_SLOTS || GetClassContainerItem(uint8(choice - 1), g) != applied)
+                breaches.push_back(Acore::StringFormat("{} is in effect at group {} but is not the chosen class's item there", DescribeItem(applied), uint32(g)));
+        }
     }
 }
 
@@ -2396,4 +2535,306 @@ void Player::SendClassEquipment()
     SendDirectMessage(&data);
     LOG_INFO("server.mwclass", "Player::SendClassEquipment: player {} ({}): SMSG_MW_EQUIPMENT version {}, {} bytes: classes{}; choices {}", GetName(), GetGUID().GetCounter(),
         uint32(MW_EQUIPMENT_PACKET_VERSION), uint32(data.size()), classes, choices);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------
+// Stage 8 chunk 8.5b: Face and Arms in effect (MWDevNotes research 12 sections 5.5, 6.3 and 6.4; E:\MW\SHARED.md section 10).
+//
+// Groups 19 (Face, inventory type 29) and 20 (Arms, 31) have no stock slot.  Their item lives in its class's container always and is IN EFFECT while
+// its class is the chosen one for the group, the item is not broken and the effects are not held off (_GetClassContainerItemWantedInEffect).
+// - _ApplyClassContainerItemMods is the one function that applies or removes such an item's effects: _ApplyItemBonuses with a stand-in armor slot (the
+//   slot only reaches two module hooks and picks no weapon path) and ApplyItemEquipSpell.  No item set, no enchantment, no socket, no weapon path:
+//   no converted Face or Arms item has a set, a socket or a random property (research 12 section 2.7), ApplyEnchantment needs IsEquipped, and an
+//   enchantment or gem put on such an item would simply never be applied.  Its procs on hit (CastItemCombatSpell) and its use spells are not
+//   reached either.
+// - It keeps the record m_mwClassItemInEffect (one item per group) and refuses, with an error line, an apply while the group's record is filled or
+//   the item is in effect elsewhere, and a removal of an item the record does not name.  So apply and remove can never run twice in a row for one
+//   item, whoever calls: the second call logs "REFUSED" and changes nothing.
+// - _UpdateClassContainerItemsInEffect brings the record to what should be in effect now (the old item off first, then the new one on): every
+//   change of choice, wear, move, break, repair and load ends with it.  _HoldClassContainerItemEffects holds every such item off (the walkers that
+//   take every worn item off, a class switch's reload) and lets them back.
+// - _OnClassContainerItemLeaving runs inside the primitives that take an item out of a container (RemoveItem, DestroyItem): whatever path removes
+//   an item in effect (a take-off, a move, a swap, a timer, a script), its effects come off exactly once, at that moment.
+// - GetItemByGuid never finds an item in a container; the spell code's cast item lookup asks GetItemInEffectByGuid.
+//
+// Threads: the player's own thread, as the rest of this file (its map's update, or the world thread for a login or a GM command while no map
+// updates).  Only this character's items, choices and record are touched; the module hooks fired (OnPlayerEquip, OnPlayerUnequip) run there too.
+// ---------------------------------------------------------------------------------------------------------------------------------------------------
+
+namespace
+{
+    bool IsNoStockGroup(uint8 group)
+    {
+        return group >= MW_EQUIP_GROUP_NO_STOCK_FIRST && group < MW_EQUIP_GROUP_NO_STOCK_FIRST + MW_EQUIP_GROUP_NO_STOCK_COUNT;
+    }
+
+    // The stock slot _ApplyItemBonuses is given for an item of a group with no stock slot: an armor slot of the same body part (it reaches only the
+    // hooks OnPlayerCustomScalingStatValueBefore and OnPlayerApplyItemModsBefore, which no module of this tree implements, and picks no weapon path)
+    uint8 GetNoStockGroupStandInSlot(uint8 group)
+    {
+        return group == MW_EQUIP_GROUP_ARMS ? uint8(EQUIPMENT_SLOT_SHOULDERS) : uint8(EQUIPMENT_SLOT_HEAD);
+    }
+}
+
+Item* Player::GetClassContainerItemInEffect(uint8 group) const
+{
+    return IsNoStockGroup(group) ? m_mwClassItemInEffect[group - MW_EQUIP_GROUP_NO_STOCK_FIRST] : nullptr;
+}
+
+Item* Player::GetItemInEffectByGuid(ObjectGuid guid) const
+{
+    if (Item* item = GetItemByGuid(guid))
+        return item;
+    for (Item* item : m_mwClassItemInEffect)
+        if (item && item->GetGUID() == guid)
+            return item;
+    return nullptr;
+}
+
+bool Player::_ApplyClassContainerItemMods(Item* item, uint8 group, bool apply)
+{
+    ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
+    if (!proto || !IsNoStockGroup(group))
+        return false;
+    uint8 const index = uint8(group - MW_EQUIP_GROUP_NO_STOCK_FIRST);
+    if (apply)
+    {
+        // The guard: a group has at most one item in effect, and an item is in effect at most once
+        Item* elsewhere = nullptr;
+        for (uint8 i = 0; i < MW_EQUIP_GROUP_NO_STOCK_COUNT; ++i)
+            if (i != index && m_mwClassItemInEffect[i] == item)
+                elsewhere = item;
+        if (m_mwClassItemInEffect[index] || elsewhere)
+        {
+            Item const* holder = m_mwClassItemInEffect[index] ? m_mwClassItemInEffect[index] : elsewhere;
+            LOG_ERROR("entities.player", "Player::_ApplyClassContainerItemMods: player {} ({}): REFUSED a second apply: {} at group {} ({}) was to be put in effect while {} is "
+                "in effect{}; nothing was applied (the stats would have doubled)", GetName(), GetGUID().GetCounter(), DescribeItem(item), uint32(group), GetEquipGroupName(group),
+                DescribeItem(holder), elsewhere ? " at the other group" : " there");
+            return false;
+        }
+        // The record first: the equip spells' triggered cast finds its cast item through GetItemInEffectByGuid (Spell::UpdatePointers)
+        m_mwClassItemInEffect[index] = item;
+        _ApplyItemBonuses(proto, GetNoStockGroupStandInSlot(group), true);
+        ApplyItemEquipSpell(item, true);
+    }
+    else
+    {
+        if (m_mwClassItemInEffect[index] != item)
+        {
+            LOG_ERROR("entities.player", "Player::_ApplyClassContainerItemMods: player {} ({}): REFUSED a removal: {} at group {} ({}) is not in effect ({} is); nothing was taken "
+                "off (the stats would have been lost)", GetName(), GetGUID().GetCounter(), DescribeItem(item), uint32(group), GetEquipGroupName(group),
+                m_mwClassItemInEffect[index] ? DescribeItem(m_mwClassItemInEffect[index]) : std::string("nothing"));
+            return false;
+        }
+        // Whatever its durability now (a break takes it out after the durability fell): what was applied comes off
+        ApplyItemEquipSpell(item, false);
+        _ApplyItemBonuses(proto, GetNoStockGroupStandInSlot(group), false);
+        m_mwClassItemInEffect[index] = nullptr;
+    }
+    LOG_INFO("server.mwclass", "Player::_ApplyClassContainerItemMods: player {} ({}): {} at group {} ({}) {}", GetName(), GetGUID().GetCounter(), DescribeItem(item),
+        uint32(group), GetEquipGroupName(group), apply ? "is in effect" : "is out of effect");
+    return true;
+}
+
+Item* Player::_GetClassContainerItemWantedInEffect(uint8 group) const
+{
+    if (!IsNoStockGroup(group) || m_mwClassItemEffectsHeld || !m_mwClassSet.loaded || !m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY].IsSet())
+        return nullptr;
+    uint8 const choice = m_mwClassSet.equipChoice[group];
+    if (choice == MW_EQUIP_CHOICE_NONE || choice > MAX_MW_CLASS_SLOTS || !m_mwClassSet.slots[choice - 1].IsSet())
+        return nullptr;
+    uint8 const classSlot = uint8(choice - 1);
+    if ((GetClassEquipmentGroupMask(classSlot) & (1u << group)) == 0)
+        return nullptr;
+    Item* item = GetClassContainerItem(classSlot, group);
+    if (!item || item->IsBroken())
+        return nullptr;
+    ItemTemplate const* proto = item->GetTemplate();
+    if (!proto || (GetEquipGroupMaskOfItem(proto) & (1u << group)) == 0 || CanClassWearItem(classSlot, proto, true, group) != EQUIP_ERR_OK)
+        return nullptr;
+    return item;
+}
+
+void Player::_UpdateClassContainerItemsInEffect(bool notify)
+{
+    // The module hooks a worn item's change fires (mod-everquest's refreshers: the orphaned aura sweep, focus range, monk and bear form armor, the light;
+    // mod-rowow's display) are told of a change in the world, never from a walker, a load or a switch's reload (those refresh everything themselves)
+    bool const tell = notify && IsInWorld() && !IsProfileSwapReloading() && GetSession() && !GetSession()->PlayerLoading();
+    for (uint8 group = MW_EQUIP_GROUP_NO_STOCK_FIRST; group < MW_EQUIP_GROUP_NO_STOCK_FIRST + MW_EQUIP_GROUP_NO_STOCK_COUNT; ++group)
+    {
+        Item* current = GetClassContainerItemInEffect(group);
+        Item* wanted = _GetClassContainerItemWantedInEffect(group);
+        if (current == wanted)
+            continue;
+        if (current && _ApplyClassContainerItemMods(current, group, false) && tell)
+            sScriptMgr->OnPlayerUnequip(this, current);
+        if (wanted && _ApplyClassContainerItemMods(wanted, group, true) && tell)
+            sScriptMgr->OnPlayerEquip(this, wanted, wanted->GetBagSlot(), group, true);
+    }
+}
+
+void Player::_HoldClassContainerItemEffects(bool hold)
+{
+    m_mwClassItemEffectsHeld = hold;
+    _UpdateClassContainerItemsInEffect(false);
+}
+
+void Player::_OnClassContainerItemLeaving(Item* item)
+{
+    if (!item)
+        return;
+    for (uint8 i = 0; i < MW_EQUIP_GROUP_NO_STOCK_COUNT; ++i)
+    {
+        if (m_mwClassItemInEffect[i] != item)
+            continue;
+        uint8 const group = uint8(MW_EQUIP_GROUP_NO_STOCK_FIRST + i);
+        if (!_ApplyClassContainerItemMods(item, group, false))
+            continue;
+        LOG_INFO("server.mwclass", "Player::_OnClassContainerItemLeaving: player {} ({}): {} leaves its class's container at group {} ({}) while in effect: its effects came off",
+            GetName(), GetGUID().GetCounter(), DescribeItem(item), uint32(group), GetEquipGroupName(group));
+        if (IsInWorld() && !IsProfileSwapReloading() && GetSession() && !GetSession()->PlayerLoading())
+            sScriptMgr->OnPlayerUnequip(this, item);
+    }
+}
+
+void Player::_UpdateClassContainerEquipSpellsAtFormChange()
+{
+    for (Item* item : m_mwClassItemInEffect)
+    {
+        if (!item)
+            continue;
+        ApplyItemEquipSpell(item, false, true);     // what does not fit the form comes off
+        ApplyItemEquipSpell(item, true, true);      // what fits it and is not on goes on
+    }
+}
+
+// Research 12 section 4.7: an item that comes into effect is worn, so unique-equipped and the limit categories count it; the item in effect at its group
+// (the one it replaces) is left out of the count
+InventoryResult Player::_CanClassItemComeIntoEffect(uint8 group, Item* item) const
+{
+    if (!item || !IsNoStockGroup(group))
+        return EQUIP_ERR_ITEM_NOT_FOUND;
+    return CanEquipUniqueItem(item, group, 1);
+}
+
+// Research 12 section 4.4 for a group with no stock slot: a take-off and a put-on by the stock rules, where both items stay in their containers and only
+// what is in effect changes, in one step
+InventoryResult Player::_SetNoStockGroupChoice(uint8 group, uint8 choice, std::string* reason)
+{
+    if (choice > MAX_MW_CLASS_SLOTS)
+    {
+        SetReason(reason, "no such choice (0 none, 1 the Primary, 2 the Secondary, 3 the Bonus)");
+        return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+    }
+    if (choice != MW_EQUIP_CHOICE_NONE && (GetClassEquipmentGroupMask(uint8(choice - 1)) & (1u << group)) == 0)
+    {
+        SetReason(reason, Acore::StringFormat("the {} class slot is empty or its class has no {} slot", GetClassSlotName(uint8(choice - 1)), GetEquipGroupName(group)));
+        return EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
+    }
+    uint8 const oldChoice = m_mwClassSet.equipChoice[group];
+    if (choice == oldChoice)
+    {
+        SendClassEquipment();
+        return EQUIP_ERR_OK;
+    }
+    Item* outgoing = GetClassContainerItemInEffect(group);
+    Item* incoming = choice != MW_EQUIP_CHOICE_NONE ? GetClassContainerItem(uint8(choice - 1), group) : nullptr;
+
+    // Face and Arms are armor: the choice never changes in combat or a running arena, whether or not either side holds an item (the group's rule)
+    if (IsInCombat())
+        return EQUIP_ERR_NOT_IN_COMBAT;
+    if (Battleground* bg = GetBattleground())
+        if (bg->isArena() && bg->GetStatus() == STATUS_IN_PROGRESS)
+            return EQUIP_ERR_NOT_DURING_ARENA_MATCH;
+    // The take-off: the item in effect (loot, a trade).  The put-on: the incoming class's judge with its level, the module hook, binding, the item's use
+    // rules, stun, casting (_CanPutClassItemIn), and unique-equipped and the limit categories with the outgoing item left out
+    if (outgoing)
+        if (InventoryResult result = _CanTakeClassItemOut(outgoing); result != EQUIP_ERR_OK)
+            return result;
+    if (incoming)
+    {
+        if (InventoryResult result = _CanPutClassItemIn(uint8(choice - 1), group, incoming, reason); result != EQUIP_ERR_OK)
+            return result;
+        if (InventoryResult result = _CanClassItemComeIntoEffect(group, incoming); result != EQUIP_ERR_OK)
+        {
+            SetReason(reason, "an item in effect limits it (unique-equipped or a limit category)");
+            return result;
+        }
+    }
+
+    _SetEquipChoiceNow(group, choice);
+    _UpdateClassContainerItemsInEffect(true);
+    Item* nowInEffect = GetClassContainerItemInEffect(group);
+    LOG_INFO("server.mwclass", "Player::SetEquipmentChoice: player {} ({}): group {} ({}) choice {} -> {}; out of effect: {}; in effect: {}", GetName(), GetGUID().GetCounter(),
+        uint32(group), GetEquipGroupName(group), uint32(oldChoice), uint32(choice), outgoing ? DescribeItem(outgoing) : std::string("nothing"),
+        nowInEffect ? DescribeItem(nowInEffect) : std::string("nothing"));
+    SendClassEquipment();
+    return EQUIP_ERR_OK;
+}
+
+// Research 12 section 4.3 for a Face or Arms item (a right-click, or a drop on any stock slot: the item fits none).  Rule 1: the group's chosen class may
+// wear it: into that class's place, in effect at once (a swap when the place holds an item: that one goes to this item's bag place).  Rule 2: else the
+// first active class that may wear it; when no class's item is in effect there (no choice, or the chosen class holds nothing at the group) that class
+// becomes the chosen one and the item is in effect ("equipping into an empty place always works at once"); else it goes into that class's place, not in
+// effect, with the chat line.  Rule 3: no class may wear it: the error and the chat line.  Always done here (true)
+bool Player::_PlaceUnnamedNoStockItem(Item* item, uint8 group)
+{
+    ItemTemplate const* proto = item->GetTemplate();
+    uint8 const current = m_mwClassSet.equipChoice[group];
+    int8 chosenCandidate = -1;
+    int8 first = -1;
+    InventoryResult levelRefusal = EQUIP_ERR_OK;
+    std::string levelReason;
+    for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS; ++n)
+    {
+        std::string why;
+        InventoryResult result = CanClassWearItem(n, proto, false, group, &why);
+        if (result == EQUIP_ERR_OK)
+        {
+            if (first < 0)
+                first = int8(n);
+            if (current == n + 1)
+                chosenCandidate = int8(n);
+        }
+        else if (result == EQUIP_ERR_CANT_EQUIP_LEVEL_I && levelRefusal == EQUIP_ERR_OK)
+        {
+            levelRefusal = result;
+            levelReason = why;
+        }
+    }
+    if (first < 0)
+    {
+        InventoryResult const result = levelRefusal != EQUIP_ERR_OK ? levelRefusal : EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
+        SendEquipError(result, item, nullptr);
+        ChatHandler(GetSession()).PSendSysMessage("{}", levelRefusal != EQUIP_ERR_OK ? Acore::StringFormat("You cannot wear that yet: {}.", levelReason)
+            : Acore::StringFormat("You have no {} class that can wear that.", MWWorlds::GetWorldName(proto->World)));
+        LOG_INFO("server.mwclass", "Player::PlaceUnnamedEquipItem: player {} ({}): {} not placed (equip result {}): no active class may wear it at group {} ({})", GetName(),
+            GetGUID().GetCounter(), DescribeItem(item), uint32(result), uint32(group), GetEquipGroupName(group));
+        return true;
+    }
+
+    uint8 const target = uint8(chosenCandidate >= 0 ? chosenCandidate : first);
+    bool const makeChosen = chosenCandidate < 0 && (current == MW_EQUIP_CHOICE_NONE || current > MAX_MW_CLASS_SLOTS || !GetClassContainerItem(uint8(current - 1), group));
+    std::string const name = proto->Name1;
+    std::string reason;
+    InventoryResult result = WearClassEquipmentItem(target, group, item, &reason);
+    if (result != EQUIP_ERR_OK)
+    {
+        SendEquipError(result, item, nullptr);
+        if (!reason.empty())
+            ChatHandler(GetSession()).PSendSysMessage("You cannot put that into a class's slot now: {}.", reason);
+        LOG_INFO("server.mwclass", "Player::PlaceUnnamedEquipItem: player {} ({}): {} for the {} class's {} place not placed (equip result {}): {}", GetName(), GetGUID().GetCounter(),
+            DescribeItem(item), GetClassSlotName(target), GetEquipGroupName(group), uint32(result), reason.empty() ? std::string("-") : reason);
+        return true;
+    }
+    LOG_INFO("server.mwclass", "Player::PlaceUnnamedEquipItem: player {} ({}): {} into the {} class's {} place ({})", GetName(), GetGUID().GetCounter(), DescribeItem(item),
+        GetClassSlotName(target), GetEquipGroupName(group), chosenCandidate >= 0 ? "its chosen class: in effect" : makeChosen ? "no item was in effect there: it becomes the chosen one"
+        : "another class's item is in effect there");
+    if (chosenCandidate >= 0)
+        return true;
+    if (makeChosen && SetEquipmentChoice(group, uint8(target + 1)) == EQUIP_ERR_OK)
+        return true;
+    ChatHandler(GetSession()).PSendSysMessage("{} is now in your {}'s {} slot, which is not the active one.", name, sMWClassMgr->GetClassName(m_mwClassSet.slots[target].cls),
+        GetEquipGroupName(group));
+    return true;
 }

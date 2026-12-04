@@ -460,7 +460,7 @@ int32 AuraEffect::CalculateAmount(Unit* caster)
     if (!amount && caster)
         if (ObjectGuid itemGUID = GetBase()->GetCastItemGUID())
             if (Player* playerCaster = caster->ToPlayer())
-                if (Item* castItem = playerCaster->GetItemByGuid(itemGUID))
+                if (Item* castItem = playerCaster->GetItemInEffectByGuid(itemGUID))     // MergedWorlds stage 8 chunk 8.5b: an item in effect in a class container too
                     if (castItem->GetItemSuffixFactor())
                     {
                         ItemRandomSuffixEntry const* item_rand_suffix = sItemRandomSuffixStore.LookupEntry(std::abs(castItem->GetItemRandomPropertyId()));

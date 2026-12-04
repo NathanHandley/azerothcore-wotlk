@@ -7565,7 +7565,11 @@ SpellCastResult Spell::CheckItems(uint32* param1, uint32* param2)
     else
     {
         uint32 itemid = m_CastItem->GetEntry();
-        if (!player->HasItemCount(itemid))
+        // MergedWorlds stage 8 chunk 8.5b: a Face or Arms item in effect in a class container is worn, though HasItemCount does not count it (no count
+        // sees a class container: quests, reagents and DestroyItemCount must not take it from there)
+        bool const inEffectInClassContainer = player->GetClassContainerItemInEffect(MW_EQUIP_GROUP_FACE) == m_CastItem
+            || player->GetClassContainerItemInEffect(MW_EQUIP_GROUP_ARMS) == m_CastItem;
+        if (!inEffectInClassContainer && !player->HasItemCount(itemid))
             return SPELL_FAILED_ITEM_NOT_READY;
 
         ItemTemplate const* proto = m_CastItem->GetTemplate();
@@ -8307,7 +8311,8 @@ bool Spell::UpdatePointers()
 
     if (m_castItemGUID && unitCaster && unitCaster->IsPlayer())
     {
-        m_CastItem = unitCaster->ToPlayer()->GetItemByGuid(m_castItemGUID);
+        // MergedWorlds stage 8 chunk 8.5b: a Face or Arms item in effect in a class container is a cast item too (its equip spells name it)
+        m_CastItem = unitCaster->ToPlayer()->GetItemInEffectByGuid(m_castItemGUID);
         // cast item not found, somehow the item is no longer where we expected
         if (!m_CastItem)
             return false;
