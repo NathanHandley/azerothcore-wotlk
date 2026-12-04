@@ -1453,6 +1453,8 @@ void OpcodeTable::Initialize()
     /*0x542*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_SPELL_MOD_FAMILY, STATUS_NEVER); // MergedWorlds class system (stage 5 chunk 5.5c)
     /*0x543*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_CLASS_BUILDS, STATUS_NEVER); // MergedWorlds class system (stage 6 chunk 6.4a)
     /*0x544*/ DEFINE_HANDLER(CMSG_MW_CLASS_BUILD_SET,                                               STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWClassBuildSetOpcode              ); // MergedWorlds class system (stage 6 chunk 6.4a): waits for a transaction, so never inside a map update
+    /*0x545*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_EQUIPMENT, STATUS_NEVER); // MergedWorlds class system (stage 8 chunk 8.3)
+    /*0x546*/ DEFINE_HANDLER(CMSG_MW_EQUIPMENT_CHOICE,                                              STATUS_LOGGEDIN,   PROCESS_INPLACE,        &WorldSession::HandleMWEquipmentChoiceOpcode            ); // MergedWorlds class system (stage 8 chunk 8.3): an item move, processed where the stock item opcodes are
 
 #undef DEFINE_HANDLER
 #undef DEFINE_SERVER_OPCODE_HANDLER

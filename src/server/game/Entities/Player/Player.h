@@ -839,6 +839,9 @@ enum WorldContainerBlock : uint8
 #define MW_EQUIP_GROUP_COUNT                21
 #define MW_EQUIP_GROUP_STOCK_MASK           0x0007FFFFu     // groups 0-18
 #define MW_EQUIP_CHOICE_NONE                0
+#define MW_EQUIP_CHOICE_KEEP                0xFF            // Stage 8 chunk 8.3: Player::PlaceUnnamedEquipItem leaves the choice as it is
+#define MW_EQUIPMENT_PACKET_VERSION         1               // SMSG_MW_EQUIPMENT (Player::SendClassEquipment)
+#define MW_CLASS_EQUIPMENT_LUA_CONTAINER    125             // the client's Lua container id of the Primary's container; + class slot
 #define MW_HELD_EQUIP_NO_OWNER              1   // A load found an item in a stock slot that no active class may wear there (ask 8, research 12 section 5.4 b)
 #define MW_HELD_EQUIP_REFUSED               2   // Its class may wear it but the stock rules refused it there (the hands, uniqueness, a type that no longer fits)
 
@@ -1571,6 +1574,34 @@ public:
     // GM .mwequip info and distribute (cs_debug.cpp)
     void BuildClassEquipmentInfo(std::vector<std::string>& lines) const;
     bool DistributeEquipInboxNow(std::string& outcome);
+    // Stage 8 chunk 8.3 (research 12 sections 4.3, 4.4, 4.6, 4.7, 5.2 and 7.2; E:\MW\SHARED.md section 11): the player's hand.  Every call below runs
+    // on the player's own thread (its map's while the map updates its sessions, or the world thread's while no map updates) and touches this
+    // character's items only.  Class slots are 0 to 2 here; a choice is 0 (no class) or class slot + 1, as stored, on the wire and in .mwequip.
+    // A group's choice changed by the stock rules (section 4.4): the stock slot's item to its own class's container at the group, the chosen class's
+    // container item at the group into the stock slot; choice 0 takes the active item off and chooses no class.  Nothing is written until the next
+    // save, where both items' rows and the choice rows go in its one transaction.  EQUIP_ERR_OK, or the refusal with nothing changed
+    InventoryResult SetEquipmentChoice(uint8 group, uint8 choice, std::string* reason = nullptr);
+    // Block 2's handler (section 5.2).  Wear: an item from the carried bags (or a stock slot) into class slot classSlot's container at group (a swap
+    // when the place holds an item: it goes where the worn one came from); answered as a stock equip when the class is the chosen one there
+    InventoryResult WearClassEquipmentItem(uint8 classSlot, uint8 group, Item* item, std::string* reason = nullptr);
+    // Take off: a container item to the carried bags (one place, a bag, or anywhere: bag NULL_BAG)
+    InventoryResult TakeOffClassEquipmentItem(uint8 classSlot, uint8 group, uint8 bag = NULL_BAG, uint8 bagSlot = NULL_SLOT, std::string* reason = nullptr);
+    // Move: a container item to another class's container or another group (a swap when the place holds an item)
+    InventoryResult MoveClassEquipmentItem(uint8 fromClassSlot, uint8 fromGroup, uint8 toClassSlot, uint8 toGroup, std::string* reason = nullptr);
+    // CMSG_SWAP_ITEM and CMSG_AUTOSTORE_BAG_ITEM with a class container (block 2) on either side (PlayerWorldEquipment.cpp hands them here)
+    void HandleClientClassEquipmentSwap(uint8 srcBag, uint8 srcSlot, uint8 dstBag, uint8 dstSlot);
+    void HandleClientClassEquipmentAutoStore(uint8 srcBag, uint8 srcSlot, uint8 dstBag);
+    // Section 4.3: where an item from the carried bags goes when no class is named (a right-click: namedSlot NULL_SLOT; a drop on stock slot
+    // namedSlot).  True when it is done (put into a class's container with the chat line, or refused with the error and the chat line); false
+    // when the stock equip is to run into stock slot group, with the choice newChoice (MW_EQUIP_CHOICE_KEEP: unchanged) held by
+    // BeginUnnamedEquipChoice / EndUnnamedEquipChoice around it
+    bool PlaceUnnamedEquipItem(Item* item, uint8 namedSlot, uint8& group, uint8& newChoice);
+    uint8 BeginUnnamedEquipChoice(uint8 group, uint8 newChoice);
+    void EndUnnamedEquipChoice(uint8 group, uint8 oldChoice, uint8 newChoice, Item* item);
+    // Point 2 of chunk 8.3: every breach of the model's invariant in memory (one line each; none when it holds)
+    void CheckClassEquipmentInvariant(std::vector<std::string>& breaches) const;
+    // SMSG_MW_EQUIPMENT (0x545): the class slots' containers and group masks, and the choices
+    void SendClassEquipment();
     // EQWOW light source slot: whether an item may go in it, which only the module knows
     typedef bool (*LightSourceItemCheck)(uint32 itemEntry);
     static void SetLightSourceItemCheck(LightSourceItemCheck check) { s_lightSourceItemCheck = check; }
@@ -3543,6 +3574,17 @@ protected:
     Bag* _GetOrCreateClassContainer(uint8 classSlot);
     void _StoreInClassContainer(uint8 classSlot, uint8 group, Item* item, bool rowChanged);
     void _SendClassEquipChatLine(std::string const& text);
+    // Stage 8 chunk 8.3 (PlayerClassEquipment.cpp)
+    InventoryResult _CanUseClassEquipmentHand(std::string* reason) const;
+    InventoryResult _CanTakeClassItemOut(Item* item) const;
+    InventoryResult _CanPutClassItemIn(uint8 classSlot, uint8 group, Item* item, std::string* reason) const;
+    void _RequeueItemLast(Item* item);
+    void _OnClassItemLeftStock(Item* item);
+    void _SetEquipChoiceNow(uint8 group, uint8 choice);
+    bool _CanOffhandGoHome(Item* offItem) const;
+    bool _SendOffhandHome(Item* offItem);
+    uint32 _GetClassContainerItemCount(uint32 entry, Item* skipItem) const;
+    uint32 _GetClassContainerItemCountWithLimitCategory(uint32 limitCategory, Item* skipItem) const;
     void _LoadAccountBank(PreparedQueryResult settingsResult, PreparedQueryResult itemsResult, uint32 timeDiff);
     bool _CreateAccountBankVaults();
     // MergedWorlds world equipment (PlayerWorldEquipment.cpp)

@@ -31,6 +31,34 @@
 
 #include "ItemPackets.h"
 
+namespace
+{
+    // MergedWorlds equipment per class (stage 8 chunk 8.3, MWDevNotes research 12 section 4.3): a drop on a stock slot from the carried bags names no
+    // class.  The item goes where section 4.3's rules put it: the stock swap (true is never returned for it: the caller runs it), or into a class's
+    // container with a chat line, or nowhere with the error and a chat line.  True when it is done here
+    bool SwapIntoStockSlotByClassRules(Player* player, uint16 src, uint16 dst)
+    {
+        uint8 const dstBag = dst >> 8;
+        uint8 const dstSlot = dst & 255;
+        if (dstBag != INVENTORY_SLOT_BAG_0 || dstSlot >= EQUIPMENT_SLOT_END)
+            return false;
+        Item* item = player->GetItemByPos(src);
+        if (!item)
+            return false;
+        uint8 group = NULL_SLOT;
+        uint8 newChoice = MW_EQUIP_CHOICE_KEEP;
+        if (player->PlaceUnnamedEquipItem(item, dstSlot, group, newChoice))
+            return true;
+        if (group == NULL_SLOT || newChoice == MW_EQUIP_CHOICE_KEEP)
+            return false;
+        // The stock swap with the class that becomes the chosen one held for its judge: lasting only when the item went on
+        uint8 const oldChoice = player->BeginUnnamedEquipChoice(group, newChoice);
+        player->SwapItem(src, dst);
+        player->EndUnnamedEquipChoice(group, oldChoice, newChoice, item);
+        return true;
+    }
+}
+
 void WorldSession::HandleSplitItemOpcode(WorldPackets::Item::SplitItem& packet)
 {
     //LOG_DEBUG("network.opcode", "WORLD: CMSG_SPLIT_ITEM");
@@ -105,6 +133,10 @@ void WorldSession::HandleSwapInvItemOpcode(WorldPackets::Item::SwapInventoryItem
     uint16 src = ((INVENTORY_SLOT_BAG_0 << 8) | packet.SourceSlot);
     uint16 dst = ((INVENTORY_SLOT_BAG_0 << 8) | packet.DestinationSlot);
 
+    // MergedWorlds equipment per class (stage 8 chunk 8.3): the backpack onto a stock slot
+    if (SwapIntoStockSlotByClassRules(_player, src, dst))
+        return;
+
     _player->SwapItem(src, dst);
 }
 
@@ -118,6 +150,10 @@ void WorldSession::HandleAutoEquipItemSlotOpcode(WorldPackets::Item::AutoEquipIt
     uint16 dstpos = packet.DestinationSlot | (INVENTORY_SLOT_BAG_0 << 8);
 
     if (!item || item->GetPos() == dstpos)
+        return;
+
+    // MergedWorlds equipment per class (stage 8 chunk 8.3)
+    if (SwapIntoStockSlotByClassRules(_player, item->GetPos(), dstpos))
         return;
 
     _player->SwapItem(item->GetPos(), dstpos);
@@ -165,6 +201,10 @@ void WorldSession::HandleSwapItem(WorldPackets::Item::SwapItem& packet)
         return;
     }
 
+    // MergedWorlds equipment per class (stage 8 chunk 8.3): a bag onto a stock slot
+    if (SwapIntoStockSlotByClassRules(_player, src, dst))
+        return;
+
     _player->SwapItem(src, dst);
 }
 
@@ -198,12 +238,30 @@ void WorldSession::HandleAutoEquipItemOpcode(WorldPackets::Item::AutoEquipItem& 
         return;
     }
 
-    uint8 eslot = _player->FindEquipSlot(pProto, NULL_SLOT, !pSrcItem->IsBag());
+    // MergedWorlds equipment per class (stage 8 chunk 8.3, research 12 section 4.3): a right-click in the bags names no class.  The item goes where
+    // section 4.3's rules put it: a stock slot (the stock equip below, into that slot, with the class that becomes the chosen one held for its judge
+    // and made lasting only when the item went on), or into a class's container with a chat line, or nowhere with the error and a chat line
+    uint8 classGroup = NULL_SLOT;
+    uint8 classChoice = MW_EQUIP_CHOICE_KEEP;
+    if (_player->PlaceUnnamedEquipItem(pSrcItem, NULL_SLOT, classGroup, classChoice))
+        return;
+
+    uint8 eslot = classGroup != NULL_SLOT ? classGroup : _player->FindEquipSlot(pProto, NULL_SLOT, !pSrcItem->IsBag());
     if (eslot == NULL_SLOT)
     {
         _player->SendEquipError(EQUIP_ERR_ITEM_CANT_BE_EQUIPPED, pSrcItem);
         return;
     }
+
+    struct UnnamedEquipChoiceGuard
+    {
+        Player* player;
+        uint8 group;
+        uint8 newChoice;
+        Item* item;
+        uint8 oldChoice;
+        ~UnnamedEquipChoiceGuard() { player->EndUnnamedEquipChoice(group, oldChoice, newChoice, item); }
+    } choiceGuard{ _player, classGroup, classChoice, pSrcItem, _player->BeginUnnamedEquipChoice(classGroup, classChoice) };
 
     uint16 src = pSrcItem->GetPos();
     uint16 dest = ((INVENTORY_SLOT_BAG_0 << 8) | eslot);
@@ -222,7 +280,7 @@ void WorldSession::HandleAutoEquipItemOpcode(WorldPackets::Item::AutoEquipItem& 
         _player->ApplyEnchantment(pDstItem, false);
     }
 
-    InventoryResult msg = _player->CanEquipItem(NULL_SLOT, dest, pSrcItem, !pSrcItem->IsBag());
+    InventoryResult msg = _player->CanEquipItem(classGroup != NULL_SLOT ? classGroup : uint8(NULL_SLOT), dest, pSrcItem, !pSrcItem->IsBag());
     if (msg != EQUIP_ERR_OK)
     {
         // Restore enchantments
@@ -1600,4 +1658,37 @@ bool WorldSession::recoveryItem(Item* pItem)
     }
 
     return false;
+}
+
+// MergedWorlds class system, stage 8 chunk 8.3 (MWDevNotes research 12 section 7.2): CMSG_MW_EQUIPMENT_CHOICE, uint8 group, uint8 choice (0 no class,
+// 1 the Primary, 2 the Secondary, 3 the Bonus).  Player::SetEquipmentChoice answers with SMSG_MW_EQUIPMENT on success; a refusal is the stock equip
+// error.  Both bytes are validated here and again there; it is refused during a class switch.  PROCESS_INPLACE, as the stock item opcodes
+// (CMSG_SWAP_ITEM, CMSG_AUTOEQUIP_ITEM): run by the player's map's session update inside Map::Update, or by World::UpdateSessions on the world
+// thread before the maps update, never by both at once, so the player's items are touched by one thread at a time
+void WorldSession::HandleMWEquipmentChoiceOpcode(WorldPacket& recvData)
+{
+    uint8 group = 0;
+    uint8 choice = 0;
+    recvData >> group >> choice;
+
+    Player* player = GetPlayer();
+    if (!player || !player->IsInWorld())
+        return;
+
+    if (group >= MW_EQUIP_GROUP_COUNT || choice > MAX_MW_CLASS_SLOTS)
+    {
+        LOG_INFO("server.mwclass", "WorldSession::HandleMWEquipmentChoiceOpcode: player {} ({}) sent group {} choice {}: out of range, answered with an equip result", player->GetName(),
+            player->GetGUID().GetCounter(), uint32(group), uint32(choice));
+        player->SendEquipError(EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT, nullptr, nullptr);
+        return;
+    }
+
+    std::string reason;
+    InventoryResult result = player->SetEquipmentChoice(group, choice, &reason);
+    if (result != EQUIP_ERR_OK)
+    {
+        LOG_INFO("server.mwclass", "WorldSession::HandleMWEquipmentChoiceOpcode: player {} ({}) group {} choice {}: not changed (equip result {}){}", player->GetName(),
+            player->GetGUID().GetCounter(), uint32(group), uint32(choice), uint32(result), reason.empty() ? std::string() : ": " + reason);
+        player->SendEquipError(result, group < EQUIPMENT_SLOT_END ? player->GetItemByPos(INVENTORY_SLOT_BAG_0, group) : nullptr, nullptr);
+    }
 }

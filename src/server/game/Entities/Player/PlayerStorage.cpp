@@ -896,7 +896,9 @@ InventoryResult Player::CanTakeMoreSimilarItems(uint32 entry, uint32 count, Item
 
     if (pProto->MaxCount > 0)
     {
-        uint32 curcount = GetItemCount(pProto->ItemId, true, item);
+        // MergedWorlds equipment per class (stage 8 chunk 8.3, research 12 section 4.7): a unique item in an active class's container counts too, so a
+        // container is no place to hide one.  Only here: GetItemCount itself (quests, reagents, DestroyItemCount) does not see the containers
+        uint32 curcount = GetItemCount(pProto->ItemId, true, item) + _GetClassContainerItemCount(pProto->ItemId, item);
         if (curcount + count > uint32(pProto->MaxCount))
         {
             if (no_space_count)
@@ -918,7 +920,7 @@ InventoryResult Player::CanTakeMoreSimilarItems(uint32 entry, uint32 count, Item
 
         if (limitEntry->mode == ITEM_LIMIT_CATEGORY_MODE_HAVE)
         {
-            uint32 curcount = GetItemCountWithLimitCategory(pProto->ItemLimitCategory, item);
+            uint32 curcount = GetItemCountWithLimitCategory(pProto->ItemLimitCategory, item) + _GetClassContainerItemCountWithLimitCategory(pProto->ItemLimitCategory, item);   // MergedWorlds stage 8.3
             if (curcount + count > uint32(limitEntry->maxCount))
             {
                 if (no_space_count)
@@ -2152,11 +2154,13 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
                 if (!CanTitanGrip() || (pProto->SubClass == ITEM_SUBCLASS_WEAPON_POLEARM || pProto->SubClass == ITEM_SUBCLASS_WEAPON_STAFF || pProto->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE))
                 {
                     // offhand item must can be stored in inventory for offhand item and it also must be unequipped
+                    // MergedWorlds equipment per class (stage 8 chunk 8.3, research 12 section 4.6): an off hand item with a class to go back to goes
+                    // to that class's container (Player::AutoUnequipOffhandIfNeed), so it needs no room in the bags
                     Item* offItem = GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
                     ItemPosCountVec off_dest;
                     if (offItem && (!not_loading ||
                                     CanUnequipItem(uint16(INVENTORY_SLOT_BAG_0) << 8 | EQUIPMENT_SLOT_OFFHAND, false) != EQUIP_ERR_OK ||
-                                    CanStoreItem(NULL_BAG, NULL_SLOT, off_dest, offItem, false) != EQUIP_ERR_OK))
+                                    (!_CanOffhandGoHome(offItem) && CanStoreItem(NULL_BAG, NULL_SLOT, off_dest, offItem, false) != EQUIP_ERR_OK)))
                         return swap ? EQUIP_ERR_ITEMS_CANT_BE_SWAPPED : EQUIP_ERR_INVENTORY_FULL;
                 }
             }

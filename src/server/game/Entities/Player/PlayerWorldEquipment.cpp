@@ -700,8 +700,8 @@ InventoryResult Player::PutWorldEquipmentItem(uint8 world, uint8 slot, Item* ite
 // The set a world container holds, as its block and key, for a drag the client made on it
 bool Player::_GetWorldContainerDragSet(uint8 bag, uint8 slot, uint8& block, uint8& world, uint32& key) const
 {
-    // Stage 8 chunk 8.1: a class container (block 2) is no world's set.  Its own handler (wear, take off, move) is chunk 8.3's; until then
-    // every drag on it is refused here with an error that unlocks the item
+    // Stage 8 chunk 8.1: a class container (block 2) is no world's set.  Chunk 8.3: its drags go to the core's own handler before this is asked
+    // (HandleClientWorldEquipmentSwap, HandleClientWorldEquipmentAutoStore); here it stays refused
     if (!GetWorldContainerOfAddress(bag, block, world) || WorldContainerBlocks[block].Kind != WORLD_CONTAINER_KIND_EQUIPMENT)
         return false;
     if (!_IsWorldEquipmentSetUsable(world, slot) || !m_worldContainers[block][world]
@@ -715,6 +715,18 @@ bool Player::_GetWorldContainerDragSet(uint8 bag, uint8 slot, uint8& block, uint
 void Player::HandleClientWorldEquipmentSwap(uint8 srcBag, uint8 srcSlot, uint8 dstBag, uint8 dstSlot)
 {
     LOG_DEBUG("entities.player.items", "Player::HandleClientWorldEquipmentSwap: {} from ({}, {}) to ({}, {})", GetName(), srcBag, srcSlot, dstBag, dstSlot);
+    // Stage 8 chunk 8.3: a class container (block 2) on either side is the core's own handler (PlayerClassEquipment.cpp); a world's blocks go on below
+    // exactly as before
+    {
+        uint8 classBlock = 0;
+        uint8 classIndex = 0;
+        if ((GetWorldContainerOfAddress(srcBag, classBlock, classIndex) && classBlock == WORLD_CONTAINER_CLASS_EQUIPMENT)
+            || (GetWorldContainerOfAddress(dstBag, classBlock, classIndex) && classBlock == WORLD_CONTAINER_CLASS_EQUIPMENT))
+        {
+            HandleClientClassEquipmentSwap(srcBag, srcSlot, dstBag, dstSlot);
+            return;
+        }
+    }
     Item* srcItem = GetItemByPos(srcBag, srcSlot);
     Item* dstItem = GetItemByPos(dstBag, dstSlot);
     InventoryResult result = EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
@@ -763,6 +775,16 @@ void Player::HandleClientWorldEquipmentSwap(uint8 srcBag, uint8 srcSlot, uint8 d
 void Player::HandleClientWorldEquipmentAutoStore(uint8 srcBag, uint8 srcSlot, uint8 dstBag)
 {
     LOG_DEBUG("entities.player.items", "Player::HandleClientWorldEquipmentAutoStore: {} from ({}, {}) to bag {}", GetName(), srcBag, srcSlot, dstBag);
+    // Stage 8 chunk 8.3: from a class container (block 2), the take-off of the core's own handler
+    {
+        uint8 classBlock = 0;
+        uint8 classIndex = 0;
+        if (GetWorldContainerOfAddress(srcBag, classBlock, classIndex) && classBlock == WORLD_CONTAINER_CLASS_EQUIPMENT)
+        {
+            HandleClientClassEquipmentAutoStore(srcBag, srcSlot, dstBag);
+            return;
+        }
+    }
     Item* srcItem = GetItemByPos(srcBag, srcSlot);
     InventoryResult result = EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
     uint8 block = 0, world = 0;

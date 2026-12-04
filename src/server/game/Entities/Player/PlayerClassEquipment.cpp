@@ -52,7 +52,9 @@
 // world handlers' answers are lookups over data fixed at startup
 
 #include "Bag.h"
+#include "Battleground.h"
 #include "CharacterCache.h"
+#include "Chat.h"
 #include "DatabaseEnv.h"
 #include "GameTime.h"
 #include "Item.h"
@@ -64,6 +66,9 @@
 #include "MWWorlds.h"
 #include "ObjectMgr.h"
 #include "Player.h"
+#include "ScriptMgr.h"
+#include "SpellMgr.h"
+#include "WorldPacket.h"
 #include "WorldSession.h"
 #include <algorithm>
 #include <set>
@@ -527,6 +532,9 @@ void Player::_OnStockSlotEquipped(uint8 slot, Item* item)
         m_mwClassSet.equipChoice[slot] = uint8(n + 1);
         m_mwClassSet.equipChoiceStoredMask &= ~(1u << slot);
         m_mwClassSet.equipChoiceDirty = true;
+        // Stage 8 chunk 8.3: the client is told of every choice that changes in the world (SMSG_MW_EQUIPMENT)
+        if (IsInWorld())
+            SendClassEquipment();
         return;
     }
 }
@@ -973,7 +981,9 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
             if (placement.to == EQUIP_TO_CONTAINER)
                 placement.why += Acore::StringFormat("; kept in the {} class's container at {}", GetClassSlotName(n), GetEquipGroupName(placement.toGroup));
         }
-        // (c) a class of its world may wear it and has a free group it fits, where it is not the chosen class: that class's container
+        // (c) a class of its world may wear it and has a free group it fits, where it is not the chosen class: that class's container.  Stage 8 chunk
+        // 8.3 (TODO T112 f, research 12 section 4.3 rule 2): where that group's stock slot is empty and the class holds nothing there, it is worn
+        // instead and the class becomes the chosen one, as an equip into an empty place does in the world
         for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS && placement.to == EQUIP_TO_NONE; ++n)
         {
             if (CanClassWearItem(n, proto, true) != EQUIP_ERR_OK)
@@ -981,7 +991,21 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
             uint32 const fitting = GetEquipGroupMaskOfItem(proto) & GetClassEquipmentGroupMask(n);
             for (uint8 h = 0; h < MW_EQUIP_GROUP_COUNT && placement.to == EQUIP_TO_NONE; ++h)
             {
-                if ((fitting & (1u << h)) == 0 || containerTaken[n][h] || m_mwClassSet.equipChoice[h] == n + 1)
+                if ((fitting & (1u << h)) == 0 || classHasItemAt(n, h))
+                    continue;
+                if (h < EQUIPMENT_SLOT_END && !stockTaken[h] && canActivate(placement.item, n, h))
+                {
+                    placement.to = EQUIP_TO_STOCK;
+                    placement.toClassSlot = int8(n);
+                    placement.toGroup = h;
+                    stockTaken[h] = true;
+                    m_mwClassSet.equipChoice[h] = uint8(n + 1);
+                    m_mwClassSet.equipChoiceStoredMask &= ~(1u << h);
+                    m_mwClassSet.equipChoiceDirty = true;
+                    placement.why += Acore::StringFormat("; worn as the {} class's {} (that stock slot was empty)", GetClassSlotName(n), GetEquipGroupName(h));
+                    break;
+                }
+                if (m_mwClassSet.equipChoice[h] == n + 1)
                     continue;
                 placement.to = EQUIP_TO_CONTAINER;
                 placement.toClassSlot = int8(n);
@@ -1470,6 +1494,12 @@ void Player::BuildClassEquipmentInfo(std::vector<std::string>& lines) const
     if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
         inboxCount = result->Fetch()[0].Get<uint64>();
     lines.push_back(Acore::StringFormat("  inbox (mw_character_combo_inventory): {} rows", inboxCount));
+    // Stage 8 chunk 8.3 (the coordinator's point 2): the invariant, checked in memory
+    std::vector<std::string> breaches;
+    CheckClassEquipmentInvariant(breaches);
+    lines.push_back(Acore::StringFormat("  check: {}", breaches.empty() ? std::string("the invariant holds (0 breaches)") : Acore::StringFormat("{} BREACHES", breaches.size())));
+    for (std::string const& breach : breaches)
+        lines.push_back("    BREACH: " + breach);
 }
 
 // GM .mwequip distribute: the inbox emptied now, as a login does (in the world, outside a class switch)
@@ -1492,4 +1522,869 @@ bool Player::DistributeEquipInboxNow(std::string& outcome)
     _LoadClassEquipment(PreparedQueryResult(nullptr), inbox, false, 0, nullptr);
     outcome = Acore::StringFormat("{} inbox rows distributed (the server log, server.mwclass, has each item's place)", rows);
     return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------
+// Stage 8 chunk 8.3: the player's hand (MWDevNotes research 12 sections 4.3, 4.4, 4.6, 4.7, 5.2 and 7.2; the coordinator's brief, points 2 to 10).
+//
+// Every move below takes an item out of its place before another item enters that place, in memory and in the save: the item that leaves a class
+// container's place is queued for the save before the one that enters it (_RequeueItemLast), so the save's statements delete the leaving item's
+// character_world_item row (by item) before the REPLACE of the entering item's row at the same (class, group) runs (the REPLACE of TODO T111 e
+// never displaces a row whose item is still there).  Nothing is written by the moves themselves: the next save writes every moved item's rows and
+// the choice rows in its one transaction (Player::_SaveInventory), so a crash before it leaves the database as it was before the moves, whole.
+//
+// Threads: every function here runs on the player's own thread: the session update that handles the player's item opcodes (PROCESS_INPLACE: the
+// player's map's Map::Update, or World::UpdateSessions on the world thread before the maps update), or a GM command on the world thread while no
+// map updates.  It reads and writes this character's items, choices and containers only; the world handlers it asks answer from data fixed at
+// startup.
+// ---------------------------------------------------------------------------------------------------------------------------------------------------
+
+namespace
+{
+    // A place in the bags the character carries: the backpack, or inside one of the four bags (PlayerWorldEquipment.cpp has the same test)
+    bool IsCarriedBagPos(uint8 bag, uint8 slot)
+    {
+        if (bag == INVENTORY_SLOT_BAG_0)
+            return slot >= INVENTORY_SLOT_ITEM_START && slot < INVENTORY_SLOT_ITEM_END;
+        return bag >= INVENTORY_SLOT_BAG_START && bag < INVENTORY_SLOT_BAG_END;
+    }
+
+    bool IsHandGroup(uint8 group)
+    {
+        return group == EQUIPMENT_SLOT_MAINHAND || group == EQUIPMENT_SLOT_OFFHAND || group == EQUIPMENT_SLOT_RANGED;
+    }
+
+    void SetReason(std::string* reason, std::string const& text)
+    {
+        if (reason && reason->empty())
+            *reason = text;
+    }
+}
+
+// What every action of the hand needs: the class set with its equipment (the changeover done), no class switch under way, in the world, alive
+InventoryResult Player::_CanUseClassEquipmentHand(std::string* reason) const
+{
+    if (!m_mwClassSet.loaded || !m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY].IsSet() || (m_mwClassSet.flags & MW_CHARACTER_FLAG_EQUIPMENT_PER_CLASS) == 0)
+    {
+        SetReason(reason, "the character's equipment per class is not loaded");
+        return EQUIP_ERR_CANT_DO_RIGHT_NOW;
+    }
+    if (IsClassSwitchPending() || IsProfileSwapReloading())
+    {
+        SetReason(reason, "a class switch is under way");
+        return EQUIP_ERR_CANT_DO_RIGHT_NOW;
+    }
+    if (!IsInWorld())
+    {
+        SetReason(reason, "the character is not in the world");
+        return EQUIP_ERR_CANT_DO_RIGHT_NOW;
+    }
+    if (!IsAlive())
+    {
+        SetReason(reason, "the character is dead");
+        return EQUIP_ERR_YOU_ARE_DEAD;
+    }
+    return EQUIP_ERR_OK;
+}
+
+// An item leaving a class container (the take-off half of research 12 section 4.4's rules, for a place that is not chosen): not looted, not in a
+// trade, and no armor change in combat or a running arena
+InventoryResult Player::_CanTakeClassItemOut(Item* item) const
+{
+    if (InventoryResult result = _CanTakeFromWorldEquipment(item); result != EQUIP_ERR_OK)
+        return result;
+    if (item->m_lootGenerated)
+        return EQUIP_ERR_ALREADY_LOOTED;
+    ItemTemplate const* proto = item->GetTemplate();
+    if (proto && !proto->CanChangeEquipStateInCombat())
+    {
+        if (IsInCombat())
+            return EQUIP_ERR_NOT_IN_COMBAT;
+        if (Battleground* bg = GetBattleground())
+            if (bg->isArena() && bg->GetStatus() == STATUS_IN_PROGRESS)
+                return EQUIP_ERR_NOT_DURING_ARENA_MATCH;
+    }
+    return EQUIP_ERR_OK;
+}
+
+// An item going into class slot classSlot's container at group (a place that is not chosen): the class's judge and the put-on half of section 4.4's
+// rules, as Player::CanEquipItem asks them of a stock equip: the module hook (mod-everquest's mentorship and slotshift tests), the binding, the
+// item's own use rules, stun, combat, the weapon change timer, casting.  Not asked: uniqueness among the active items and the hands, which concern
+// only an item that becomes active
+InventoryResult Player::_CanPutClassItemIn(uint8 classSlot, uint8 group, Item* item, std::string* reason) const
+{
+    if (InventoryResult result = _CanPutInWorldEquipment(item); result != EQUIP_ERR_OK)
+        return result;
+    ItemTemplate const* proto = item->GetTemplate();
+    if (!proto)
+        return EQUIP_ERR_ITEM_NOT_FOUND;
+    if (group >= EQUIPMENT_SLOT_END)
+    {
+        SetReason(reason, "groups 19 and 20 (Face and Arms) come with chunk 8.5");
+        return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+    }
+    if (classSlot >= MAX_MW_CLASS_SLOTS || !m_mwClassSet.slots[classSlot].IsSet())
+    {
+        SetReason(reason, "no class is in that class slot");
+        return EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
+    }
+    if ((GetClassEquipmentGroupMask(classSlot) & (1u << group)) == 0)
+    {
+        SetReason(reason, Acore::StringFormat("the {} class has no {} slot", GetClassSlotName(classSlot), GetEquipGroupName(group)));
+        return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+    }
+    // What the stock slot of the group would take (the item's type; an off hand weapon only with dual wield, a two-hander there only with Titan's Grip)
+    if (FindEquipSlot(proto, group, true) != group)
+    {
+        SetReason(reason, Acore::StringFormat("the item does not go in the {} slot", GetEquipGroupName(group)));
+        return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+    }
+    if (InventoryResult result = CanClassWearItem(classSlot, proto, false, group, reason); result != EQUIP_ERR_OK)
+        return result;
+    uint16 dest = 0;
+    if (!sScriptMgr->OnPlayerCanEquipItem(const_cast<Player*>(this), group, dest, item, true, true))
+    {
+        SetReason(reason, "a module refused it (see the chat)");
+        return EQUIP_ERR_CANT_DO_RIGHT_NOW;
+    }
+    if (item->m_lootGenerated)
+        return EQUIP_ERR_ALREADY_LOOTED;
+    if (item->IsBindedNotWith(this))
+        return EQUIP_ERR_DONT_OWN_THAT_ITEM;
+    if (InventoryResult result = CanUseItem(item, true); result != EQUIP_ERR_OK)
+        return result;
+    if (HasUnitState(UNIT_STATE_STUNNED))
+        return EQUIP_ERR_YOU_ARE_STUNNED;
+    if (!proto->CanChangeEquipStateInCombat())
+    {
+        if (IsInCombat())
+            return EQUIP_ERR_NOT_IN_COMBAT;
+        if (Battleground* bg = GetBattleground())
+            if (bg->isArena() && bg->GetStatus() == STATUS_IN_PROGRESS)
+                return EQUIP_ERR_NOT_DURING_ARENA_MATCH;
+    }
+    if (IsInCombat() && (proto->Class == ITEM_CLASS_WEAPON || proto->InventoryType == INVTYPE_RELIC))
+    {
+        uint32 const cooldownSpell = IsClass(CLASS_ROGUE, CLASS_CONTEXT_WEAPON_SWAP) ? 6123 : 6119;
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(cooldownSpell);
+        if (spellInfo && m_weaponChangeTimer != 0 && m_weaponChangeTimer != spellInfo->StartRecoveryTime)
+            return EQUIP_ERR_CANT_DO_RIGHT_NOW;
+    }
+    if (IsNonMeleeSpellCast(false))
+        return EQUIP_ERR_CANT_DO_RIGHT_NOW;
+    return EQUIP_ERR_OK;
+}
+
+// The item's statements go after everything queued so far (see the head of this part)
+void Player::_RequeueItemLast(Item* item)
+{
+    if (!item || item->GetState() == ITEM_REMOVED)
+        return;
+    item->RemoveFromUpdateQueueOf(this);
+    item->SetState(ITEM_CHANGED, this);     // an ITEM_NEW item stays new
+}
+
+// An item that leaves a stock slot for a class container stops being inventory, as one leaving the bags for world equipment does
+// (_TakeFromBagsForWorldEquipment): the quest counts see it no more, and a refund or a trade-back of soulbound loot ends (GetItemByGuid does not
+// see containers, so neither could find it there)
+void Player::_OnClassItemLeftStock(Item* item)
+{
+    ItemRemovedQuestCheck(item->GetEntry(), item->GetCount());
+    item->SetNotRefundable(this, false);
+    item->ClearSoulboundTradeable(this);
+}
+
+void Player::_SetEquipChoiceNow(uint8 group, uint8 choice)
+{
+    if (group >= MW_EQUIP_GROUP_COUNT)
+        return;
+    m_mwClassSet.equipChoice[group] = choice;
+    m_mwClassSet.equipChoiceStoredMask &= ~(1u << group);
+    m_mwClassSet.equipChoiceDirty = true;
+}
+
+// Section 4.4
+InventoryResult Player::SetEquipmentChoice(uint8 group, uint8 choice, std::string* reason)
+{
+    if (InventoryResult result = _CanUseClassEquipmentHand(reason); result != EQUIP_ERR_OK)
+        return result;
+    if (group >= EQUIPMENT_SLOT_END)
+    {
+        SetReason(reason, group < MW_EQUIP_GROUP_COUNT ? "groups 19 and 20 (Face and Arms) come with chunk 8.5" : "no such group");
+        return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+    }
+    if (choice > MAX_MW_CLASS_SLOTS)
+    {
+        SetReason(reason, "no such choice (0 none, 1 the Primary, 2 the Secondary, 3 the Bonus)");
+        return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+    }
+    if (choice != MW_EQUIP_CHOICE_NONE && (GetClassEquipmentGroupMask(uint8(choice - 1)) & (1u << group)) == 0)
+    {
+        SetReason(reason, Acore::StringFormat("the {} class slot is empty or its class has no {} slot", GetClassSlotName(uint8(choice - 1)), GetEquipGroupName(group)));
+        return EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
+    }
+
+    uint8 const oldChoice = m_mwClassSet.equipChoice[group];
+    uint16 const stockPos = uint16(INVENTORY_SLOT_BAG_0) << 8 | group;
+    Item* outgoing = m_items[group];
+    Item* incoming = choice != MW_EQUIP_CHOICE_NONE ? GetClassContainerItem(uint8(choice - 1), group) : nullptr;
+    if (choice == oldChoice)
+    {
+        if (incoming)
+        {
+            SetReason(reason, "the chosen class's item is in its container (a breach: .mwequip check)");
+            return EQUIP_ERR_ITEMS_CANT_BE_SWAPPED;
+        }
+        SendClassEquipment();
+        return EQUIP_ERR_OK;
+    }
+
+    // Every check before anything moves (a refused change changes nothing).  The take-off: the outgoing item goes to its own class's container, so its
+    // class must be named and its place there empty, and it must pass the stock unequip rules (combat for armor, a running arena, disarm, loot) and not
+    // be in a trade
+    int8 const outOwner = (outgoing && oldChoice != MW_EQUIP_CHOICE_NONE && oldChoice <= MAX_MW_CLASS_SLOTS) ? int8(oldChoice - 1) : int8(-1);
+    if (outgoing)
+    {
+        if (outOwner < 0 || !m_mwClassSet.slots[outOwner].IsSet())
+        {
+            SetReason(reason, "the item in that slot belongs to no class");
+            return EQUIP_ERR_ITEMS_CANT_BE_SWAPPED;
+        }
+        if (!_GetWorldContainer(WORLD_CONTAINER_CLASS_EQUIPMENT, uint8(outOwner + 1)) || GetClassContainerItem(uint8(outOwner), group))
+        {
+            SetReason(reason, Acore::StringFormat("the {} class's container has no free {} place (a breach: .mwequip check)", GetClassSlotName(uint8(outOwner)), GetEquipGroupName(group)));
+            return EQUIP_ERR_ITEMS_CANT_BE_SWAPPED;
+        }
+        if (InventoryResult result = CanUnequipItem(stockPos, true); result != EQUIP_ERR_OK)
+            return result;
+        if (outgoing->IsInTrade() || GetLootGUID() == outgoing->GetGUID())
+            return EQUIP_ERR_CANT_DO_RIGHT_NOW;
+    }
+    // The put-on: the stock equip rules with the new owner (CanEquipItem judges the item by the group's choice: the new one, set for the test only):
+    // stun, combat, the weapon change timer, casting, uniqueness among the active items, the hands (an off hand under a two-hander is refused; a
+    // two-hander's off hand needs a place: its class's container or the bags), the class's level
+    if (incoming)
+    {
+        if (InventoryResult result = _CanTakeFromWorldEquipment(incoming); result != EQUIP_ERR_OK)
+            return result;
+        m_mwClassSet.equipChoice[group] = choice;
+        uint16 dest = 0;
+        InventoryResult result = CanEquipItem(group, dest, incoming, true, true);
+        m_mwClassSet.equipChoice[group] = oldChoice;
+        if (result != EQUIP_ERR_OK)
+            return result;
+        if (dest != stockPos)
+            return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+    }
+    // Neither side has an item: the choice still follows the group's combat rule (the hands may change in combat, the rest may not)
+    if (!outgoing && !incoming && !IsHandGroup(group))
+    {
+        if (IsInCombat())
+            return EQUIP_ERR_NOT_IN_COMBAT;
+        if (Battleground* bg = GetBattleground())
+            if (bg->isArena() && bg->GetStatus() == STATUS_IN_PROGRESS)
+                return EQUIP_ERR_NOT_DURING_ARENA_MATCH;
+    }
+
+    // 1. The outgoing item out of the stock slot (its stats, set count, equip spells and enchants come off in RemoveItem) and into its class's container
+    if (outgoing)
+    {
+        RemoveItem(INVENTORY_SLOT_BAG_0, group, true);
+        _OnClassItemLeftStock(outgoing);
+        _StoreInClassContainer(uint8(outOwner), group, outgoing, true);
+        sScriptMgr->OnPlayerUnequip(this, outgoing);
+    }
+    // 2. The choice, before the incoming item is equipped (so Player::_OnStockSlotEquipped finds the chosen class and keeps it)
+    _SetEquipChoiceNow(group, choice);
+    // 3. The incoming item out of its container and equipped as the stock equip does it (effects, the weapon swap cooldown in combat, the 30 second
+    // cooldown of its use effects)
+    if (incoming)
+    {
+        RemoveItem(GetWorldContainerAddress(WORLD_CONTAINER_CLASS_EQUIPMENT, choice), group, true);
+        EquipItem(stockPos, incoming, true);
+        ItemAddedQuestCheck(incoming->GetEntry(), incoming->GetCount());
+    }
+    // 4. The save's order: the outgoing item (it leaves the stock slot) before the incoming one (it enters it)
+    _RequeueItemLast(outgoing);
+    _RequeueItemLast(incoming);
+    // 5. The hands (section 4.6): a two-hander made active sends the active off hand item to its own class's container (AutoUnequipOffhandIfNeed)
+    if (incoming && group == EQUIPMENT_SLOT_MAINHAND)
+        AutoUnequipOffhandIfNeed();
+    else
+        UpdateTitansGrip();
+    RemoveItemDependentAurasAndCasts((Item*)nullptr);
+
+    LOG_INFO("server.mwclass", "Player::SetEquipmentChoice: player {} ({}): group {} ({}) choice {} -> {}; {} to the {} class's container; {} worn",
+        GetName(), GetGUID().GetCounter(), uint32(group), GetEquipGroupName(group), uint32(oldChoice), uint32(choice),
+        outgoing ? DescribeItem(outgoing) : std::string("no item"), outOwner >= 0 ? GetClassSlotName(uint8(outOwner)) : "no", incoming ? DescribeItem(incoming) : std::string("no item"));
+    SendClassEquipment();
+    return EQUIP_ERR_OK;
+}
+
+// Section 5.2, wear
+InventoryResult Player::WearClassEquipmentItem(uint8 classSlot, uint8 group, Item* item, std::string* reason)
+{
+    if (InventoryResult result = _CanUseClassEquipmentHand(reason); result != EQUIP_ERR_OK)
+        return result;
+    if (!item || item->GetOwnerGUID() != GetGUID())
+        return EQUIP_ERR_ITEM_NOT_FOUND;
+    if (classSlot >= MAX_MW_CLASS_SLOTS || !m_mwClassSet.slots[classSlot].IsSet())
+    {
+        SetReason(reason, "no class is in that class slot");
+        return EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
+    }
+    if (group >= EQUIPMENT_SLOT_END)
+    {
+        SetReason(reason, "groups 19 and 20 (Face and Arms) come with chunk 8.5");
+        return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+    }
+    uint8 const srcBag = item->GetBagSlot();
+    uint8 const srcSlot = item->GetSlot();
+    if (GetItemByPos(srcBag, srcSlot) != item)
+        return EQUIP_ERR_ITEM_NOT_FOUND;
+    bool const fromStock = srcBag == INVENTORY_SLOT_BAG_0 && srcSlot < EQUIPMENT_SLOT_END;
+    if (!fromStock && !IsCarriedBagPos(srcBag, srcSlot))
+    {
+        SetReason(reason, "only an item in the carried bags or a stock slot can be put into a class's slot");
+        return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+    }
+
+    // The chosen class's own place: the stock equip or swap into the stock slot (the client should not send it; an addon or a command might)
+    if (m_mwClassSet.equipChoice[group] == classSlot + 1)
+    {
+        if (fromStock && srcSlot == group)
+            return EQUIP_ERR_OK;                            // already the active item there
+        uint16 dest = 0;
+        if (InventoryResult result = CanEquipItem(group, dest, item, true); result != EQUIP_ERR_OK)
+            return result;
+        SwapItem(item->GetPos(), uint16(INVENTORY_SLOT_BAG_0) << 8 | group);
+        if (m_items[group] != item)
+        {
+            SetReason(reason, "the stock swap refused it (its own error was sent)");
+            return EQUIP_ERR_CANT_DO_RIGHT_NOW;
+        }
+        return EQUIP_ERR_OK;
+    }
+
+    uint8 const address = GetWorldContainerAddress(WORLD_CONTAINER_CLASS_EQUIPMENT, uint8(classSlot + 1));
+    if (!_GetWorldContainer(WORLD_CONTAINER_CLASS_EQUIPMENT, uint8(classSlot + 1)))
+    {
+        SetReason(reason, "the class has no container");
+        return EQUIP_ERR_CANT_DO_RIGHT_NOW;
+    }
+    if (InventoryResult result = _CanPutClassItemIn(classSlot, group, item, reason); result != EQUIP_ERR_OK)
+        return result;
+    Item* worn = GetClassContainerItem(classSlot, group);
+
+    if (fromStock)
+    {
+        // A worn item given to another class's slot (it leaves its own class's set).  The swap with an item already there is refused: that item would
+        // have to become the active one in the stock slot as the receiving class's, which may leave that class two items for one group
+        if (worn)
+        {
+            SetReason(reason, "that place holds an item; take it off first, or change the choice");
+            return EQUIP_ERR_ITEMS_CANT_BE_SWAPPED;
+        }
+        if (InventoryResult result = CanUnequipItem(item->GetPos(), true); result != EQUIP_ERR_OK)
+            return result;
+        RemoveItem(INVENTORY_SLOT_BAG_0, srcSlot, true);
+        _OnClassItemLeftStock(item);
+        _StoreInClassContainer(classSlot, group, item, true);
+        _RequeueItemLast(item);
+        sScriptMgr->OnPlayerUnequip(this, item);
+        UpdateTitansGrip();
+        RemoveItemDependentAurasAndCasts((Item*)nullptr);
+        LOG_INFO("server.mwclass", "Player::WearClassEquipmentItem: player {} ({}): {} from stock slot {} into the {} class's container at group {} ({}); the choice of {} stays {}",
+            GetName(), GetGUID().GetCounter(), DescribeItem(item), uint32(srcSlot), GetClassSlotName(classSlot), uint32(group), GetEquipGroupName(group), uint32(srcSlot),
+            uint32(m_mwClassSet.equipChoice[srcSlot]));
+        return EQUIP_ERR_OK;
+    }
+
+    // From the carried bags; the item already in the place (if any) goes where this one was, by the bags' own rules (a quiver takes only ammunition)
+    ItemPosCountVec dest;
+    if (worn)
+    {
+        if (InventoryResult result = _CanTakeClassItemOut(worn); result != EQUIP_ERR_OK)
+            return result;
+        if (InventoryResult result = CanStoreItem(srcBag, srcSlot, dest, worn, true); result != EQUIP_ERR_OK)
+            return result;
+    }
+    _TakeFromBagsForWorldEquipment(item);                   // out of the bags: quest counts, refund and trade-back cleared
+    if (worn)
+        RemoveItem(address, group, true);                   // the place is empty before another item enters it
+    _StoreInClassContainer(classSlot, group, item, true);
+    // An item in a class's slot is that class's gear: it binds here as it does when equipped (Player::EquipItem), so that a later choice change binds
+    // nothing the player was not asked about (the stock client asks before a right-click equip; chunk 8.4a asks before a drop on a class's slot)
+    if (ItemTemplate const* wornProto = item->GetTemplate())
+        if (wornProto->Bonding == BIND_WHEN_EQUIPPED || wornProto->Bonding == BIND_WHEN_PICKED_UP || wornProto->Bonding == BIND_QUEST_ITEM)
+            item->SetBinding(true);
+    if (worn)
+        _StoreFromWorldEquipment(dest, worn);
+    // The save's order: the item leaving the class container place before the one entering it
+    _RequeueItemLast(worn);
+    _RequeueItemLast(item);
+    LOG_INFO("server.mwclass", "Player::WearClassEquipmentItem: player {} ({}): {} from the bags (bag {}, slot {}) into the {} class's container at group {} ({}){}",
+        GetName(), GetGUID().GetCounter(), DescribeItem(item), uint32(srcBag), uint32(srcSlot), GetClassSlotName(classSlot), uint32(group), GetEquipGroupName(group),
+        worn ? Acore::StringFormat("; {} from there to that bag place", DescribeItem(worn)) : std::string());
+    return EQUIP_ERR_OK;
+}
+
+// Section 5.2, take off
+InventoryResult Player::TakeOffClassEquipmentItem(uint8 classSlot, uint8 group, uint8 bag, uint8 bagSlot, std::string* reason)
+{
+    if (InventoryResult result = _CanUseClassEquipmentHand(reason); result != EQUIP_ERR_OK)
+        return result;
+    if (classSlot >= MAX_MW_CLASS_SLOTS || group >= WORLD_CONTAINER_SIZE)
+        return EQUIP_ERR_ITEM_NOT_FOUND;
+    Item* item = GetClassContainerItem(classSlot, group);
+    if (!item)
+    {
+        SetReason(reason, Acore::StringFormat("the {} class has no item at group {}", GetClassSlotName(classSlot), uint32(group)));
+        return EQUIP_ERR_ITEM_NOT_FOUND;
+    }
+    // A drop on a bag place that holds an item is the swap: that item is put into the class's place
+    if (bag != NULL_BAG && bagSlot != NULL_SLOT)
+        if (Item* other = GetItemByPos(bag, bagSlot))
+            return WearClassEquipmentItem(classSlot, group, other, reason);
+    if (InventoryResult result = _CanTakeClassItemOut(item); result != EQUIP_ERR_OK)
+        return result;
+    ItemPosCountVec dest;
+    if (InventoryResult result = _CanStoreInCarriedBags(bag, bagSlot, dest, item, false); result != EQUIP_ERR_OK)
+        return result;
+    RemoveItem(GetWorldContainerAddress(WORLD_CONTAINER_CLASS_EQUIPMENT, uint8(classSlot + 1)), group, true);
+    Item* stored = _StoreFromWorldEquipment(dest, item);
+    _RequeueItemLast(stored);
+    LOG_INFO("server.mwclass", "Player::TakeOffClassEquipmentItem: player {} ({}): {} from the {} class's container at group {} ({}) to the bags (bag {}, slot {})",
+        GetName(), GetGUID().GetCounter(), DescribeItem(item), GetClassSlotName(classSlot), uint32(group), GetEquipGroupName(group),
+        stored ? uint32(stored->GetBagSlot()) : 0u, stored ? uint32(stored->GetSlot()) : 0u);
+    return EQUIP_ERR_OK;
+}
+
+// Section 5.2, move: between two class containers, or to another group of one, as a take-off and a wear (a swap when the place holds an item)
+InventoryResult Player::MoveClassEquipmentItem(uint8 fromClassSlot, uint8 fromGroup, uint8 toClassSlot, uint8 toGroup, std::string* reason)
+{
+    if (InventoryResult result = _CanUseClassEquipmentHand(reason); result != EQUIP_ERR_OK)
+        return result;
+    if (fromClassSlot >= MAX_MW_CLASS_SLOTS || fromGroup >= WORLD_CONTAINER_SIZE)
+        return EQUIP_ERR_ITEM_NOT_FOUND;
+    Item* item = GetClassContainerItem(fromClassSlot, fromGroup);
+    if (!item)
+        return EQUIP_ERR_ITEM_NOT_FOUND;
+    if (fromClassSlot == toClassSlot && fromGroup == toGroup)
+        return EQUIP_ERR_OK;
+    if (toClassSlot >= MAX_MW_CLASS_SLOTS || !m_mwClassSet.slots[toClassSlot].IsSet() || !_GetWorldContainer(WORLD_CONTAINER_CLASS_EQUIPMENT, uint8(toClassSlot + 1)))
+    {
+        SetReason(reason, "no class is in that class slot");
+        return EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
+    }
+    if (toGroup < MW_EQUIP_GROUP_COUNT && m_mwClassSet.equipChoice[toGroup] == toClassSlot + 1)
+    {
+        SetReason(reason, "that class is the chosen one there: its place is the stock slot (change the choice instead)");
+        return EQUIP_ERR_ITEMS_CANT_BE_SWAPPED;
+    }
+    if (InventoryResult result = _CanTakeClassItemOut(item); result != EQUIP_ERR_OK)
+        return result;
+    if (InventoryResult result = _CanPutClassItemIn(toClassSlot, toGroup, item, reason); result != EQUIP_ERR_OK)
+        return result;
+    Item* other = GetClassContainerItem(toClassSlot, toGroup);
+    if (other)
+    {
+        if (InventoryResult result = _CanTakeClassItemOut(other); result != EQUIP_ERR_OK)
+            return result;
+        if (InventoryResult result = _CanPutClassItemIn(fromClassSlot, fromGroup, other, reason); result != EQUIP_ERR_OK)
+            return result;
+    }
+    RemoveItem(GetWorldContainerAddress(WORLD_CONTAINER_CLASS_EQUIPMENT, uint8(fromClassSlot + 1)), fromGroup, true);
+    if (other)
+        RemoveItem(GetWorldContainerAddress(WORLD_CONTAINER_CLASS_EQUIPMENT, uint8(toClassSlot + 1)), toGroup, true);
+    _StoreInClassContainer(toClassSlot, toGroup, item, true);
+    if (other)
+        _StoreInClassContainer(fromClassSlot, fromGroup, other, true);
+    // A swap is a cycle of two places, and each item's statements are written together: whichever goes first, its REPLACE displaces the other item's
+    // old row, which that item's own statements write again right after in the same transaction
+    _RequeueItemLast(other);
+    _RequeueItemLast(item);
+    LOG_INFO("server.mwclass", "Player::MoveClassEquipmentItem: player {} ({}): {} from the {} class's group {} to the {} class's group {}{}", GetName(), GetGUID().GetCounter(),
+        DescribeItem(item), GetClassSlotName(fromClassSlot), uint32(fromGroup), GetClassSlotName(toClassSlot), uint32(toGroup),
+        other ? Acore::StringFormat("; {} the other way", DescribeItem(other)) : std::string());
+    return EQUIP_ERR_OK;
+}
+
+// CMSG_SWAP_ITEM with a class container on either side
+void Player::HandleClientClassEquipmentSwap(uint8 srcBag, uint8 srcSlot, uint8 dstBag, uint8 dstSlot)
+{
+    LOG_DEBUG("entities.player.items", "Player::HandleClientClassEquipmentSwap: {} from ({}, {}) to ({}, {})", GetName(), srcBag, srcSlot, dstBag, dstSlot);
+    Item* srcItem = GetItemByPos(srcBag, srcSlot);
+    Item* dstItem = GetItemByPos(dstBag, dstSlot);
+    uint8 block = 0;
+    uint8 index = 0;
+    bool const srcClass = GetWorldContainerOfAddress(srcBag, block, index) && block == WORLD_CONTAINER_CLASS_EQUIPMENT;
+    uint8 const srcClassSlot = uint8(index - 1);
+    bool const dstClass = GetWorldContainerOfAddress(dstBag, block, index) && block == WORLD_CONTAINER_CLASS_EQUIPMENT;
+    uint8 const dstClassSlot = uint8(index - 1);
+    bool const otherWorldContainer = (IsWorldContainerAddress(srcBag) && !srcClass) || (IsWorldContainerAddress(dstBag) && !dstClass);
+    std::string reason;
+    InventoryResult result = EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+
+    if (!srcItem)
+        result = EQUIP_ERR_ITEM_NOT_FOUND;
+    else if (otherWorldContainer)
+        result = EQUIP_ERR_ITEMS_CANT_BE_SWAPPED;           // a class's place and a world's equipment (Ragnarok's) never meet
+    else if (srcClass && dstClass)
+        result = MoveClassEquipmentItem(srcClassSlot, srcSlot, dstClassSlot, dstSlot, &reason);
+    else if (dstClass)
+        result = WearClassEquipmentItem(dstClassSlot, dstSlot, srcItem, &reason);
+    else if (dstBag == INVENTORY_SLOT_BAG_0 && dstSlot < EQUIPMENT_SLOT_END)
+    {
+        // A container item dropped on the stock slot of its own group: that class becomes the chosen one there.  Another stock slot is refused (a
+        // ring for the other finger: move it to that group of its container first)
+        if (dstSlot == srcSlot)
+            result = SetEquipmentChoice(srcSlot, uint8(srcClassSlot + 1), &reason);
+        else
+            reason = "a class's item goes to the stock slot of its own group only";
+    }
+    else if (IsCarriedBagPos(dstBag, dstSlot) && (dstBag == INVENTORY_SLOT_BAG_0 || (GetBagByPos(dstBag) && dstSlot < GetBagByPos(dstBag)->GetBagSize())))
+        result = TakeOffClassEquipmentItem(srcClassSlot, srcSlot, dstBag, dstSlot, &reason);
+
+    if (result != EQUIP_ERR_OK)
+    {
+        LOG_DEBUG("entities.player.items", "Player::HandleClientClassEquipmentSwap: {} refused ({}): {}", GetName(), uint32(result), reason);
+        SendEquipError(result, srcItem, dstItem);
+    }
+}
+
+// CMSG_AUTOSTORE_BAG_ITEM with a class container as the source: the take-off into the backpack or a bag
+void Player::HandleClientClassEquipmentAutoStore(uint8 srcBag, uint8 srcSlot, uint8 dstBag)
+{
+    Item* srcItem = GetItemByPos(srcBag, srcSlot);
+    uint8 block = 0;
+    uint8 index = 0;
+    InventoryResult result = EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+    std::string reason;
+    if (!srcItem || !GetWorldContainerOfAddress(srcBag, block, index) || block != WORLD_CONTAINER_CLASS_EQUIPMENT)
+        result = EQUIP_ERR_ITEM_NOT_FOUND;
+    else if (dstBag != INVENTORY_SLOT_BAG_0 && !(dstBag >= INVENTORY_SLOT_BAG_START && dstBag < INVENTORY_SLOT_BAG_END && GetBagByPos(dstBag)))
+        result = EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+    else
+        result = TakeOffClassEquipmentItem(uint8(index - 1), srcSlot, dstBag, NULL_SLOT, &reason);
+    if (result != EQUIP_ERR_OK)
+        SendEquipError(result, srcItem, nullptr);
+}
+
+// Section 4.3: no class named
+bool Player::PlaceUnnamedEquipItem(Item* item, uint8 namedSlot, uint8& group, uint8& newChoice)
+{
+    group = NULL_SLOT;
+    newChoice = MW_EQUIP_CHOICE_KEEP;
+    ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
+    if (!proto || !IsItemJudgedByClass(proto) || (m_mwClassSet.flags & MW_CHARACTER_FLAG_EQUIPMENT_PER_CLASS) == 0 || !IsInWorld())
+        return false;
+    if (!IsCarriedBagPos(item->GetBagSlot(), item->GetSlot()) || GetItemByPos(item->GetBagSlot(), item->GetSlot()) != item)
+        return false;                                       // from the bank, another stock slot: the stock rules as before
+    if (namedSlot != NULL_SLOT && namedSlot >= EQUIPMENT_SLOT_END)
+        return false;
+
+    // The fitting groups: the stock slots FindEquipSlot allows for the item (dual wield, Titan's Grip, a relic's class), only the named one when a
+    // slot is named; an empty one first
+    std::vector<uint8> fitting;
+    for (uint8 g = 0; g < EQUIPMENT_SLOT_END; ++g)
+        if ((namedSlot == NULL_SLOT || g == namedSlot) && FindEquipSlot(proto, g, true) == g)
+            fitting.push_back(g);
+    // A stock slot is free when empty, but the off hand is not free under a two-hander (as FindEquipSlot's own search has it)
+    auto isFreeStock = [this](uint8 g) { return m_items[g] == nullptr && (g != EQUIPMENT_SLOT_OFFHAND || !IsTwoHandUsed()); };
+    std::stable_partition(fitting.begin(), fitting.end(), isFreeStock);
+    if (fitting.empty())
+        return false;                                       // the stock path answers (the item does not go there)
+
+    // Rule 1: a fitting group whose chosen class may wear it: the stock equip or swap there
+    for (uint8 g : fitting)
+    {
+        uint8 const choice = m_mwClassSet.equipChoice[g];
+        if (choice != MW_EQUIP_CHOICE_NONE && CanClassWearItem(uint8(choice - 1), proto, false, g) == EQUIP_ERR_OK)
+        {
+            group = g;
+            return false;
+        }
+    }
+
+    // The candidates: the active classes that may wear it in a fitting group (Primary, Secondary, Bonus)
+    int8 first = -1;
+    InventoryResult levelRefusal = EQUIP_ERR_OK;
+    std::string levelReason;
+    for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS && first < 0; ++n)
+    {
+        for (uint8 g : fitting)
+        {
+            std::string why;
+            InventoryResult result = CanClassWearItem(n, proto, false, g, &why);
+            if (result == EQUIP_ERR_OK)
+            {
+                first = int8(n);
+                break;
+            }
+            if (result == EQUIP_ERR_CANT_EQUIP_LEVEL_I && levelRefusal == EQUIP_ERR_OK)
+            {
+                levelRefusal = result;
+                levelReason = why;
+            }
+        }
+    }
+
+    // Rule 3: no candidate
+    if (first < 0)
+    {
+        InventoryResult const result = levelRefusal != EQUIP_ERR_OK ? levelRefusal : EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
+        SendEquipError(result, item, nullptr);
+        ChatHandler(GetSession()).PSendSysMessage("{}", levelRefusal != EQUIP_ERR_OK ? Acore::StringFormat("You cannot wear that yet: {}.", levelReason)
+            : Acore::StringFormat("You have no {} class that can wear that.", MWWorlds::GetWorldName(proto->World)));
+        LOG_INFO("server.mwclass", "Player::PlaceUnnamedEquipItem: player {} ({}): {} not placed (equip result {}): no active class may wear it in a fitting group", GetName(),
+            GetGUID().GetCounter(), DescribeItem(item), uint32(result));
+        return true;
+    }
+
+    // Rule 2: the first candidate and its first fitting group (an empty stock slot first)
+    uint8 const n1 = uint8(first);
+    std::vector<uint8> groups;
+    for (uint8 g : fitting)
+        if (CanClassWearItem(n1, proto, false, g) == EQUIP_ERR_OK)
+            groups.push_back(g);
+    uint8 const g1 = groups.front();
+    if (isFreeStock(g1) || (m_items[g1] && m_mwClassSet.equipChoice[g1] == MW_EQUIP_CHOICE_NONE))
+    {
+        // An empty place, or one no class owns: worn, and that class becomes the chosen one (D142, Y11).  Never a class that holds a container item
+        // for the group (8.1's rule, D230: it would have two): the next class that may wear it and holds none there; when every one holds one, the
+        // item goes into the first one's container below, its item there going to this item's bag place
+        if (!GetClassContainerItem(n1, g1))
+        {
+            group = g1;
+            newChoice = uint8(n1 + 1);
+            return false;
+        }
+        for (uint8 n = uint8(n1 + 1); n < MAX_MW_CLASS_SLOTS; ++n)
+        {
+            if (CanClassWearItem(n, proto, false, g1) == EQUIP_ERR_OK && !GetClassContainerItem(n, g1))
+            {
+                group = g1;
+                newChoice = uint8(n + 1);
+                return false;
+            }
+        }
+    }
+
+    // Into the first candidate's container: a fitting group whose place there is free first, else its first one (a swap)
+    uint8 target = groups.front();
+    for (uint8 g : groups)
+    {
+        if (!GetClassContainerItem(n1, g))
+        {
+            target = g;
+            break;
+        }
+    }
+    std::string reason;
+    std::string const name = proto->Name1;
+    InventoryResult result = WearClassEquipmentItem(n1, target, item, &reason);
+    if (result != EQUIP_ERR_OK)
+    {
+        SendEquipError(result, item, nullptr);
+        if (!reason.empty())
+            ChatHandler(GetSession()).PSendSysMessage("You cannot put that into a class's slot now: {}.", reason);
+        LOG_INFO("server.mwclass", "Player::PlaceUnnamedEquipItem: player {} ({}): {} for the {} class's container at group {} not placed (equip result {}): {}", GetName(),
+            GetGUID().GetCounter(), DescribeItem(item), GetClassSlotName(n1), uint32(target), uint32(result), reason.empty() ? std::string("-") : reason);
+        return true;
+    }
+    // Section 4.3 rule 2, "equipping into an empty place always works at once": the stock slot of that group is empty (its class held a container item
+    // there, which has just gone to this item's bag place), so that class becomes the chosen one and the item is worn.  A refusal (combat, a stun)
+    // leaves it in the container, with the chat line
+    if (isFreeStock(target) && SetEquipmentChoice(target, uint8(n1 + 1)) == EQUIP_ERR_OK)
+        return true;
+    ChatHandler(GetSession()).PSendSysMessage("{} is now in your {}'s {} slot, which is not the active one.", name,
+        sMWClassMgr->GetClassName(m_mwClassSet.slots[n1].cls), GetEquipGroupName(target));
+    return true;
+}
+
+uint8 Player::BeginUnnamedEquipChoice(uint8 group, uint8 newChoice)
+{
+    if (group >= EQUIPMENT_SLOT_END || newChoice == MW_EQUIP_CHOICE_KEEP)
+        return MW_EQUIP_CHOICE_KEEP;
+    uint8 const oldChoice = m_mwClassSet.equipChoice[group];
+    m_mwClassSet.equipChoice[group] = newChoice;            // held for the stock equip's judge; made lasting below only when the item went on
+    return oldChoice;
+}
+
+void Player::EndUnnamedEquipChoice(uint8 group, uint8 oldChoice, uint8 newChoice, Item* item)
+{
+    if (group >= EQUIPMENT_SLOT_END || newChoice == MW_EQUIP_CHOICE_KEEP || oldChoice == MW_EQUIP_CHOICE_KEEP)
+        return;
+    if (m_items[group] != item)
+    {
+        m_mwClassSet.equipChoice[group] = oldChoice;        // refused: nothing changed
+        return;
+    }
+    _SetEquipChoiceNow(group, newChoice);
+    LOG_INFO("server.mwclass", "Player::PlaceUnnamedEquipItem: player {} ({}): {} equipped in stock slot {} ({}); the {} class is now the chosen one there (was choice {})",
+        GetName(), GetGUID().GetCounter(), DescribeItem(item), uint32(group), GetEquipGroupName(group), GetClassSlotName(uint8(newChoice - 1)), uint32(oldChoice));
+    SendClassEquipment();
+}
+
+// Section 4.6: the off hand item has a home when its group's chosen class is a class slot with a container whose off hand place is free
+bool Player::_CanOffhandGoHome(Item* offItem) const
+{
+    if (!offItem || !IsInWorld() || !m_mwClassSet.loaded || (m_mwClassSet.flags & MW_CHARACTER_FLAG_EQUIPMENT_PER_CLASS) == 0 || IsProfileSwapReloading())
+        return false;
+    if (m_items[EQUIPMENT_SLOT_OFFHAND] != offItem || !IsItemJudgedByClass(offItem->GetTemplate()))
+        return false;
+    uint8 const choice = m_mwClassSet.equipChoice[EQUIPMENT_SLOT_OFFHAND];
+    if (choice == MW_EQUIP_CHOICE_NONE || choice > MAX_MW_CLASS_SLOTS || !m_mwClassSet.slots[choice - 1].IsSet())
+        return false;
+    return _GetWorldContainer(WORLD_CONTAINER_CLASS_EQUIPMENT, choice) && !GetClassContainerItem(uint8(choice - 1), EQUIPMENT_SLOT_OFFHAND);
+}
+
+bool Player::_SendOffhandHome(Item* offItem)
+{
+    if (!_CanOffhandGoHome(offItem))
+        return false;
+    uint8 const owner = uint8(m_mwClassSet.equipChoice[EQUIPMENT_SLOT_OFFHAND] - 1);
+    RemoveItem(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND, true);
+    _OnClassItemLeftStock(offItem);
+    _StoreInClassContainer(owner, EQUIPMENT_SLOT_OFFHAND, offItem, true);
+    _RequeueItemLast(offItem);
+    _SetEquipChoiceNow(EQUIPMENT_SLOT_OFFHAND, MW_EQUIP_CHOICE_NONE);
+    LOG_INFO("server.mwclass", "Player::AutoUnequipOffhandIfNeed: player {} ({}): {} from the off hand to the {} class's container; the off hand's choice is now 0",
+        GetName(), GetGUID().GetCounter(), DescribeItem(offItem), GetClassSlotName(owner));
+    if (ItemTemplate const* proto = offItem->GetTemplate())
+        ChatHandler(GetSession()).PSendSysMessage("{} went back to your {}'s off hand slot.", proto->Name1, sMWClassMgr->GetClassName(m_mwClassSet.slots[owner].cls));
+    SendClassEquipment();
+    return true;
+}
+
+// Section 4.7: the unique count's view of the class containers (CanTakeMoreSimilarItems only)
+uint32 Player::_GetClassContainerItemCount(uint32 entry, Item* skipItem) const
+{
+    uint32 count = 0;
+    for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS; ++n)
+        if (Bag* container = _GetWorldContainer(WORLD_CONTAINER_CLASS_EQUIPMENT, uint8(n + 1)))
+            count += container->GetItemCount(entry, skipItem);
+    return count;
+}
+
+uint32 Player::_GetClassContainerItemCountWithLimitCategory(uint32 limitCategory, Item* skipItem) const
+{
+    uint32 count = 0;
+    for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS; ++n)
+        if (Bag* container = _GetWorldContainer(WORLD_CONTAINER_CLASS_EQUIPMENT, uint8(n + 1)))
+            count += container->GetItemCountWithLimitCategory(limitCategory, skipItem);
+    return count;
+}
+
+// The coordinator's point 2: for every active class and group at most one item (in the stock slot when the class is the chosen one, else in its
+// container); a chosen class's item never in its container; a choice of 0 only for an empty stock slot or one holding an item no class owns
+void Player::CheckClassEquipmentInvariant(std::vector<std::string>& breaches) const
+{
+    if (!m_mwClassSet.loaded || !m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY].IsSet())
+        return;
+    std::set<ObjectGuid::LowType> seen;
+    auto see = [&](Item const* item, std::string const& where)
+    {
+        if (!seen.insert(item->GetGUID().GetCounter()).second)
+            breaches.push_back(Acore::StringFormat("{} is in two places (again at {})", DescribeItem(item), where));
+        if (item->GetOwnerGUID() != GetGUID())
+            breaches.push_back(Acore::StringFormat("{} at {} is owned by another character", DescribeItem(item), where));
+    };
+    for (uint8 index = 1; index <= WORLD_CONTAINER_CLASS_SLOT_COUNT; ++index)
+    {
+        uint8 const n = uint8(index - 1);
+        Bag* container = _GetWorldContainer(WORLD_CONTAINER_CLASS_EQUIPMENT, index);
+        bool const classSet = n < MAX_MW_CLASS_SLOTS && m_mwClassSet.slots[n].IsSet();
+        if (classSet && !container)
+            breaches.push_back(Acore::StringFormat("the {} class slot is filled and has no container", GetClassSlotName(n)));
+        if (!container)
+            continue;
+        uint8 const address = GetWorldContainerAddress(WORLD_CONTAINER_CLASS_EQUIPMENT, index);
+        for (uint8 slot = 0; slot < WORLD_CONTAINER_SIZE; ++slot)
+        {
+            Item* item = container->GetItemByPos(slot);
+            if (!item)
+                continue;
+            std::string const where = Acore::StringFormat("container {} slot {}", uint32(address), uint32(slot));
+            see(item, where);
+            if (!classSet)
+            {
+                breaches.push_back(Acore::StringFormat("{} is in the container of an empty class slot ({})", DescribeItem(item), where));
+                continue;
+            }
+            if (item->GetBagSlot() != address || item->GetSlot() != slot)
+                breaches.push_back(Acore::StringFormat("{} at {} says it is at bag {} slot {}", DescribeItem(item), where, uint32(item->GetBagSlot()), uint32(item->GetSlot())));
+            if (slot >= MW_EQUIP_GROUP_COUNT || (GetClassEquipmentGroupMask(n) & (1u << slot)) == 0)
+            {
+                breaches.push_back(Acore::StringFormat("{} is at {}, no group of the {} class", DescribeItem(item), where, GetClassSlotName(n)));
+                continue;
+            }
+            if ((GetEquipGroupMaskOfItem(item->GetTemplate()) & (1u << slot)) == 0)
+                breaches.push_back(Acore::StringFormat("{} at {} does not fit group {}", DescribeItem(item), where, uint32(slot)));
+            if (m_mwClassSet.equipChoice[slot] == n + 1)
+                breaches.push_back(Acore::StringFormat("{} at {}: the {} class is the chosen one at group {}, so its item belongs in the stock slot", DescribeItem(item), where,
+                    GetClassSlotName(n), uint32(slot)));
+            if (CanClassWearItem(n, item->GetTemplate(), true, slot) != EQUIP_ERR_OK)
+                breaches.push_back(Acore::StringFormat("{} at {}: the {} class may not wear it", DescribeItem(item), where, GetClassSlotName(n)));
+        }
+    }
+    for (uint8 g = 0; g < MW_EQUIP_GROUP_COUNT; ++g)
+    {
+        uint8 const choice = m_mwClassSet.equipChoice[g];
+        if (choice > MAX_MW_CLASS_SLOTS || (choice != MW_EQUIP_CHOICE_NONE && !m_mwClassSet.slots[choice - 1].IsSet()))
+            breaches.push_back(Acore::StringFormat("group {} chooses {}, an empty or unknown class slot", uint32(g), uint32(choice)));
+        else if (choice != MW_EQUIP_CHOICE_NONE && (GetClassEquipmentGroupMask(uint8(choice - 1)) & (1u << g)) == 0)
+            breaches.push_back(Acore::StringFormat("group {} chooses the {} class, which has no such group", uint32(g), GetClassSlotName(uint8(choice - 1))));
+        if (g >= EQUIPMENT_SLOT_END)
+            continue;
+        Item* worn = m_items[g];
+        if (!worn)
+            continue;
+        see(worn, Acore::StringFormat("stock slot {}", uint32(g)));
+        if (choice == MW_EQUIP_CHOICE_NONE)
+        {
+            if (IsItemJudgedByClass(worn->GetTemplate()))
+                breaches.push_back(Acore::StringFormat("stock slot {} holds {}, a class's item, and its group chooses no class", uint32(g), DescribeItem(worn)));
+        }
+        else if (choice <= MAX_MW_CLASS_SLOTS && m_mwClassSet.slots[choice - 1].IsSet() && IsItemJudgedByClass(worn->GetTemplate())
+            && CanClassWearItem(uint8(choice - 1), worn->GetTemplate(), true, g) != EQUIP_ERR_OK)
+            breaches.push_back(Acore::StringFormat("stock slot {} holds {}, which its owner (the {} class) may not wear", uint32(g), DescribeItem(worn), GetClassSlotName(uint8(choice - 1))));
+    }
+}
+
+// Research 12 section 7.2, SMSG_MW_EQUIPMENT (0x545), little endian: uint8 version (1); for the Primary, the Secondary and the Bonus: uint8 world (255 for
+// an empty slot), uint16 class id, uint8 Lua container id (125 to 127; 0 for an empty slot), uint32 group mask; then uint8 group count (21) and one
+// uint8 choice per group (0 none, 1 Primary, 2 Secondary, 3 Bonus).  New fields only at the end.  Sent after the class set (Player::SendClassSet: the
+// login and every class switch) and whenever a choice changes in the world
+void Player::SendClassEquipment()
+{
+    if (!m_mwClassSet.loaded || !GetSession())
+        return;
+    WorldPacket data(SMSG_MW_EQUIPMENT, 1 + MAX_MW_CLASS_SLOTS * 8 + 1 + MW_EQUIP_GROUP_COUNT);
+    data << uint8(MW_EQUIPMENT_PACKET_VERSION);
+    std::string classes;
+    for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS; ++n)
+    {
+        MWActiveClass const& cls = m_mwClassSet.slots[n];
+        if (!cls.IsSet())
+        {
+            data << uint8(MW_CLASS_WORLD_NONE) << uint16(0) << uint8(0) << uint32(0);
+            classes += " -";
+            continue;
+        }
+        uint32 const mask = GetClassEquipmentGroupMask(n);
+        data << uint8(cls.cls.world) << uint16(cls.cls.id) << uint8(MW_CLASS_EQUIPMENT_LUA_CONTAINER + n) << uint32(mask);
+        classes += Acore::StringFormat(" ({},{},{},0x{:X})", uint32(cls.cls.world), uint32(cls.cls.id), uint32(MW_CLASS_EQUIPMENT_LUA_CONTAINER + n), mask);
+    }
+    data << uint8(MW_EQUIP_GROUP_COUNT);
+    std::string choices;
+    for (uint8 g = 0; g < MW_EQUIP_GROUP_COUNT; ++g)
+    {
+        data << uint8(m_mwClassSet.equipChoice[g]);
+        choices += char('0' + std::min<uint8>(m_mwClassSet.equipChoice[g], 9));
+    }
+    SendDirectMessage(&data);
+    LOG_INFO("server.mwclass", "Player::SendClassEquipment: player {} ({}): SMSG_MW_EQUIPMENT version {}, {} bytes: classes{}; choices {}", GetName(), GetGUID().GetCounter(),
+        uint32(MW_EQUIPMENT_PACKET_VERSION), uint32(data.size()), classes, choices);
 }

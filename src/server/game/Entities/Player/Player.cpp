@@ -5445,6 +5445,13 @@ uint32 Player::DurabilityRepairAll(bool cost, float discountMod, bool guildBank)
     for (uint8 j = INVENTORY_SLOT_BAG_START; j < INVENTORY_SLOT_BAG_END; j++)
         for (uint8 i = 0; i < MAX_BAG_SIZE; i++)
             TotalCost += DurabilityRepair(((j << 8) | i), cost, discountMod, guildBank);
+
+    // MergedWorlds equipment per class (stage 8 chunk 8.3, research 12 section 4.5): the active classes' containers too.  Today's client sums the
+    // cost it shows (GetRepairAllCost) over the stock slots, the backpack and the four bags only, so what it shows leaves these out
+    for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS; ++n)
+        if (_GetWorldContainer(WORLD_CONTAINER_CLASS_EQUIPMENT, uint8(n + 1)))
+            for (uint8 i = 0; i < WORLD_CONTAINER_SIZE; ++i)
+                TotalCost += DurabilityRepair((uint16(GetWorldContainerAddress(WORLD_CONTAINER_CLASS_EQUIPMENT, uint8(n + 1))) << 8) | i, cost, discountMod, guildBank);
     return TotalCost;
 }
 
@@ -13582,8 +13589,17 @@ void Player::AutoUnequipOffhandIfNeed(bool force /*= false*/)
     uint8 off_msg = CanStoreItem(NULL_BAG, NULL_SLOT, off_dest, offItem, false);
     if (off_msg == EQUIP_ERR_OK)
     {
+        // The bags first, as stock: the item stays where the player, a right-click and the equipment manager find it, and the off hand's choice stays
         RemoveItem(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND, true);
         StoreItem(off_dest, offItem, true);
+    }
+    // MergedWorlds equipment per class (stage 8 chunk 8.3, research 12 section 4.6 as changed by the coordinator, D241): with no room in the bags an
+    // off hand item that has a class goes back to that class's container and the off hand's choice becomes none, in place of the mail.  Otherwise
+    // (no class owns it, or no place there) the mail as before
+    else if (_SendOffhandHome(offItem))
+    {
+        UpdateTitansGrip();
+        return;
     }
     else
     {

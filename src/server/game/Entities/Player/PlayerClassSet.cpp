@@ -1244,6 +1244,8 @@ void Player::SendClassSet()
         m_mwClassSet.lastSentLevels[i] = m_mwClassSet.slots[i].level;
         m_mwClassSet.lastSentFreeTalentPoints[i] = freeTalentPoints[i];
     }
+    // Stage 8 chunk 8.3: the equipment message after the class set (its containers and group masks follow the set)
+    SendClassEquipment();
 
     // Stage 5 (chunk 5.5c): what a change of the set moved between the stock spell modifier sums and a family's.  The set is sent at the login
     // (after SMSG_LOGIN_VERIFY_WORLD: every family sum is sent again there, whatever went before it) and at the end of a class switch

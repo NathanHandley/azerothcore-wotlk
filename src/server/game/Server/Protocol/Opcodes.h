@@ -1352,7 +1352,9 @@ enum Opcodes : uint16
     SMSG_MW_SPELL_MOD_FAMILY                        = 0x542, // MergedWorlds class system (stage 5 chunk 5.5c): spell modifier sums of a spell family other than the class byte's (Player::AddSpellMod)
     SMSG_MW_CLASS_BUILDS                            = 0x543, // MergedWorlds class system (stage 6 chunk 6.4a): each active WoW class's talent versions, allowance and points (Player::BuildClassBuildsPacket)
     CMSG_MW_CLASS_BUILD_SET                         = 0x544, // MergedWorlds class system (stage 6 chunk 6.4a): uint8 slot, uint8 kind (0 talents, 1 glyphs), uint8 version (0 Primary, 1 Secondary)
-    NUM_MSG_TYPES                                   = 0x548
+    SMSG_MW_EQUIPMENT                               = 0x545, // MergedWorlds class system (stage 8 chunk 8.3): the class containers, group masks and choices (Player::SendClassEquipment)
+    CMSG_MW_EQUIPMENT_CHOICE                        = 0x546, // MergedWorlds class system (stage 8 chunk 8.3): uint8 group, uint8 choice (0 none, 1 Primary, 2 Secondary, 3 Bonus)
+    NUM_MSG_TYPES                                   = 0x548     // MergedWorlds: 0x547 is MW-DEV's last; 0x548-0x54F are reserved for MW-DEV (E:\MW\SHARED.md section 3)
 };
 
 enum OpcodeMisc : uint16

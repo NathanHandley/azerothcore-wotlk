@@ -182,7 +182,13 @@ public:
         static ChatCommandTable mwEquipCommandTable =
         {
             { "info",           HandleMWEquipInfoCommand,              rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
-            { "distribute",     HandleMWEquipDistributeCommand,        rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
+            { "distribute",     HandleMWEquipDistributeCommand,        rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            // Stage 8 chunk 8.3: the player's hand (the same calls as the client's paths) and the invariant check
+            { "choose",         HandleMWEquipChooseCommand,            rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "wear",           HandleMWEquipWearCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "takeoff",        HandleMWEquipTakeoffCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "move",           HandleMWEquipMoveCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "check",          HandleMWEquipCheckCommand,             rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes}
         };
         // MergedWorlds power extension (MWDevNotes research 08): a character's power indexes 0..31 and its displayed power, for testing
         static ChatCommandTable mwPowerCommandTable =
@@ -2262,6 +2268,160 @@ public:
             return false;
         }
         handler->PSendSysMessage("mwequip distribute: {}: {}", player->GetName(), outcome);
+        return true;
+    }
+
+    // Stage 8 chunk 8.3: the stock refusal by name
+    static std::string GetMWEquipResultName(InventoryResult result)
+    {
+        switch (result)
+        {
+            case EQUIP_ERR_OK:                                  return "EQUIP_ERR_OK";
+            case EQUIP_ERR_CANT_EQUIP_LEVEL_I:                  return "EQUIP_ERR_CANT_EQUIP_LEVEL_I";
+            case EQUIP_ERR_CANT_EQUIP_SKILL:                    return "EQUIP_ERR_CANT_EQUIP_SKILL";
+            case EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT:              return "EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT";
+            case EQUIP_ERR_BAG_FULL:                            return "EQUIP_ERR_BAG_FULL";
+            case EQUIP_ERR_ITEMS_CANT_BE_SWAPPED:               return "EQUIP_ERR_ITEMS_CANT_BE_SWAPPED";
+            case EQUIP_ERR_ITEM_NOT_FOUND:                      return "EQUIP_ERR_ITEM_NOT_FOUND";
+            case EQUIP_ERR_ITEM_CANT_BE_EQUIPPED:               return "EQUIP_ERR_ITEM_CANT_BE_EQUIPPED";
+            case EQUIP_ERR_CANT_DUAL_WIELD:                     return "EQUIP_ERR_CANT_DUAL_WIELD";
+            case EQUIP_ERR_NO_REQUIRED_PROFICIENCY:             return "EQUIP_ERR_NO_REQUIRED_PROFICIENCY";
+            case EQUIP_ERR_NO_EQUIPMENT_SLOT_AVAILABLE:         return "EQUIP_ERR_NO_EQUIPMENT_SLOT_AVAILABLE";
+            case EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM:         return "EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM";
+            case EQUIP_ERR_CANT_EQUIP_WITH_TWOHANDED:           return "EQUIP_ERR_CANT_EQUIP_WITH_TWOHANDED";
+            case EQUIP_ERR_INVENTORY_FULL:                      return "EQUIP_ERR_INVENTORY_FULL";
+            case EQUIP_ERR_CANT_CARRY_MORE_OF_THIS:             return "EQUIP_ERR_CANT_CARRY_MORE_OF_THIS";
+            case EQUIP_ERR_YOU_ARE_STUNNED:                     return "EQUIP_ERR_YOU_ARE_STUNNED";
+            case EQUIP_ERR_YOU_ARE_DEAD:                        return "EQUIP_ERR_YOU_ARE_DEAD";
+            case EQUIP_ERR_CANT_DO_RIGHT_NOW:                   return "EQUIP_ERR_CANT_DO_RIGHT_NOW";
+            case EQUIP_ERR_NOT_IN_COMBAT:                       return "EQUIP_ERR_NOT_IN_COMBAT";
+            case EQUIP_ERR_ALREADY_LOOTED:                      return "EQUIP_ERR_ALREADY_LOOTED";
+            case EQUIP_ERR_DONT_OWN_THAT_ITEM:                  return "EQUIP_ERR_DONT_OWN_THAT_ITEM";
+            case EQUIP_ERR_ITEM_UNIQUE_EQUIPABLE:               return "EQUIP_ERR_ITEM_UNIQUE_EQUIPABLE";
+            case EQUIP_ERR_CANT_EQUIP_REPUTATION:               return "EQUIP_ERR_CANT_EQUIP_REPUTATION";
+            case EQUIP_ERR_NOT_WHILE_DISARMED:                  return "EQUIP_ERR_NOT_WHILE_DISARMED";
+            case EQUIP_ERR_NOT_DURING_ARENA_MATCH:              return "EQUIP_ERR_NOT_DURING_ARENA_MATCH";
+            case EQUIP_ERR_ITEM_MAX_LIMIT_CATEGORY_COUNT_EXCEEDED: return "EQUIP_ERR_ITEM_MAX_LIMIT_CATEGORY_COUNT_EXCEEDED";
+            default:                                            return Acore::StringFormat("InventoryResult {}", uint32(result));
+        }
+    }
+
+    static void SendMWEquipOutcome(ChatHandler* handler, std::string const& command, Player* player, InventoryResult result, std::string const& reason)
+    {
+        if (result == EQUIP_ERR_OK)
+            handler->PSendSysMessage("mwequip {}: {}: done", command, player->GetName());
+        else
+            handler->PSendSysMessage("mwequip {}: {}: refused: {}{}", command, player->GetName(), GetMWEquipResultName(result), reason.empty() ? std::string() : " (" + reason + ")");
+        std::vector<std::string> breaches;
+        player->CheckClassEquipmentInvariant(breaches);
+        handler->PSendSysMessage("mwequip {}: check: {} breaches", command, uint32(breaches.size()));
+        for (std::string const& breach : breaches)
+            handler->PSendSysMessage("  BREACH: {}", breach);
+    }
+
+    // Stage 8 chunk 8.3: .mwequip choose <group> <choice 0-3> [player]: Player::SetEquipmentChoice, as CMSG_MW_EQUIPMENT_CHOICE (0 no class, 1 the
+    // Primary, 2 the Secondary, 3 the Bonus)
+    static bool HandleMWEquipChooseCommand(ChatHandler* handler, uint8 group, uint8 choice, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        std::string reason;
+        InventoryResult result = player->SetEquipmentChoice(group, choice, &reason);
+        SendMWEquipOutcome(handler, Acore::StringFormat("choose {} {}", uint32(group), uint32(choice)), player, result, reason);
+        return true;
+    }
+
+    // Stage 8 chunk 8.3: .mwequip wear <class 1-3> <bag> <slot> [player]: the item at the server's position (bag 255 is the backpack, slots 23 to 38, and
+    // the stock slots 0 to 18; bags 19 to 22) into that class's place of a group it fits: a free place where the class is not the chosen one first,
+    // else one where it is not (a swap), else the stock equip where it is.  Player::WearClassEquipmentItem, as a drag onto the class's slot
+    static bool HandleMWEquipWearCommand(ChatHandler* handler, uint8 classNumber, uint8 bag, uint8 slot, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        Item* item = player->GetItemByPos(bag, slot);
+        if (!item || classNumber < 1 || classNumber > MAX_MW_CLASS_SLOTS)
+        {
+            handler->SendErrorMessage("mwequip wear: {}: {}", player->GetName(), !item ? "no item at that bag and slot" : "the class is 1 (Primary), 2 (Secondary) or 3 (Bonus)");
+            return false;
+        }
+        uint8 const classSlot = uint8(classNumber - 1);
+        uint8 group = NULL_SLOT;
+        for (uint8 pass = 0; pass < 3 && group == NULL_SLOT; ++pass)
+        {
+            for (uint8 g = 0; g < EQUIPMENT_SLOT_END && group == NULL_SLOT; ++g)
+            {
+                if ((player->GetClassEquipmentGroupMask(classSlot) & (1u << g)) == 0 || player->FindEquipSlot(item->GetTemplate(), g, true) != g)
+                    continue;
+                bool const chosen = player->GetEquipmentChoice(g) == classSlot + 1;
+                if ((pass == 0 && !chosen && !player->GetClassContainerItem(classSlot, g)) || (pass == 1 && !chosen) || pass == 2)
+                    group = g;
+            }
+        }
+        if (group == NULL_SLOT)
+        {
+            handler->PSendSysMessage("mwequip wear: {}: refused: {} (the {} class has no group the item fits)", player->GetName(), GetMWEquipResultName(EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT),
+                classNumber);
+            return true;
+        }
+        std::string reason;
+        InventoryResult result = player->WearClassEquipmentItem(classSlot, group, item, &reason);
+        SendMWEquipOutcome(handler, Acore::StringFormat("wear {} {} {} (item {} entry {}, group {})", uint32(classNumber), uint32(bag), uint32(slot), item->GetGUID().GetCounter(),
+            item->GetEntry(), uint32(group)), player, result, reason);
+        return true;
+    }
+
+    // Stage 8 chunk 8.3: .mwequip takeoff <class 1-3> <group> [player]: that class's container item at the group to the first free place in the bags.
+    // Player::TakeOffClassEquipmentItem, as a drag from the class's slot to the bags
+    static bool HandleMWEquipTakeoffCommand(ChatHandler* handler, uint8 classNumber, uint8 group, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        if (classNumber < 1 || classNumber > MAX_MW_CLASS_SLOTS)
+        {
+            handler->SendErrorMessage("mwequip takeoff: the class is 1 (Primary), 2 (Secondary) or 3 (Bonus)");
+            return false;
+        }
+        std::string reason;
+        InventoryResult result = player->TakeOffClassEquipmentItem(uint8(classNumber - 1), group, NULL_BAG, NULL_SLOT, &reason);
+        SendMWEquipOutcome(handler, Acore::StringFormat("takeoff {} {}", uint32(classNumber), uint32(group)), player, result, reason);
+        return true;
+    }
+
+    // Stage 8 chunk 8.3: .mwequip move <class 1-3> <group> <to class 1-3> <to group> [player]: a container item to another class's place or another
+    // group (a swap when that place holds an item).  Player::MoveClassEquipmentItem, as a drag between two class slots on the character page
+    static bool HandleMWEquipMoveCommand(ChatHandler* handler, uint8 classNumber, uint8 group, uint8 toClassNumber, uint8 toGroup, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        if (classNumber < 1 || classNumber > MAX_MW_CLASS_SLOTS || toClassNumber < 1 || toClassNumber > MAX_MW_CLASS_SLOTS)
+        {
+            handler->SendErrorMessage("mwequip move: the class is 1 (Primary), 2 (Secondary) or 3 (Bonus)");
+            return false;
+        }
+        std::string reason;
+        InventoryResult result = player->MoveClassEquipmentItem(uint8(classNumber - 1), group, uint8(toClassNumber - 1), toGroup, &reason);
+        SendMWEquipOutcome(handler, Acore::StringFormat("move {} {} {} {}", uint32(classNumber), uint32(group), uint32(toClassNumber), uint32(toGroup)), player, result, reason);
+        return true;
+    }
+
+    // Stage 8 chunk 8.3: .mwequip check [player]: every breach of the invariant (the stock slots, the three containers, the choices)
+    static bool HandleMWEquipCheckCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        std::vector<std::string> breaches;
+        player->CheckClassEquipmentInvariant(breaches);
+        std::string choices;
+        for (uint8 g = 0; g < MW_EQUIP_GROUP_COUNT; ++g)
+            choices += char('0' + player->GetEquipmentChoice(g));
+        handler->PSendSysMessage("mwequip check: {}: {} breaches; choices {}", player->GetName(), uint32(breaches.size()), choices);
+        for (std::string const& breach : breaches)
+            handler->PSendSysMessage("  BREACH: {}", breach);
         return true;
     }
 

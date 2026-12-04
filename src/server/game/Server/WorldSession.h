@@ -984,6 +984,7 @@ public:                                                 // opcodes handlers
     void HandleLearnPreviewTalents(WorldPacket& recvPacket);
     void HandleTalentWipeConfirmOpcode(WorldPacket& recvPacket);
     void HandleMWClassBuildSetOpcode(WorldPacket& recvPacket);    // MergedWorlds class system (stage 6 chunk 6.4a): CMSG_MW_CLASS_BUILD_SET
+    void HandleMWEquipmentChoiceOpcode(WorldPacket& recvPacket);  // MergedWorlds class system (stage 8 chunk 8.3): CMSG_MW_EQUIPMENT_CHOICE
     void HandleUnlearnSkillOpcode(WorldPacket& recvPacket);
 
     void HandleQuestgiverStatusQueryOpcode(WorldPacket& recvPacket);
