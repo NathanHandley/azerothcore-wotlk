@@ -98,12 +98,28 @@ void WorldSession::HandleUseItemOpcode(WorldPacket& recvPacket)
         return;
     }
 
-    if (RefuseWorldContainerPos(bagIndex, slot))     // MergedWorlds world equipment
+    // MergedWorlds equipment per class (stage 8 chunk 8.5u): the one container address a use is admitted at is a class container's Face or Arms place
+    // whose item IS the item in effect for its group (Player::GetClassContainerItemInEffectAt).  It counts as worn for the "only in equipped state"
+    // test below and for nothing else.  Every other world container address (an inactive item, an empty place, a broken item, choice 0, Ragnarok's
+    // blocks) is refused as before.  A use queued below comes back through this handler, so the rule is asked again when it runs.  The log line is
+    // for a class's container only (the client sends no use there for anything but the item in effect); another block's refusal stays quiet
+    Item* inEffectItem = Player::IsWorldContainerAddress(bagIndex) ? pUser->GetClassContainerItemInEffectAt(bagIndex, slot) : nullptr;
+    uint8 useBlock = 0;
+    uint8 useWorld = 0;
+    if (!inEffectItem && Player::GetWorldContainerOfAddress(bagIndex, useBlock, useWorld) && useBlock == WORLD_CONTAINER_CLASS_EQUIPMENT)
+    {
+        Item const* there = pUser->GetItemByPos(bagIndex, slot);
+        LOG_INFO("server.mwclass", "WorldSession::HandleUseItemOpcode: player {} ({}): no use at bag {} slot {}: {} (only a Face or Arms item in effect is used from a "
+            "class's container)", pUser->GetName(), pUser->GetGUID().GetCounter(), uint32(bagIndex), uint32(slot),
+            there ? Acore::StringFormat("item {} (entry {}) is not in effect there", there->GetGUID().GetCounter(), there->GetEntry()) : std::string("no item there"));
+    }
+    if (!inEffectItem && RefuseWorldContainerPos(bagIndex, slot))     // MergedWorlds world equipment
         return;
 
-    Item* pItem = pUser->GetUseableItemByPos(bagIndex, slot);
-    // MergedWorlds account bank: out of reach, or in the account bank (using it there could bind it while it stays shared)
-    if (IsBankPosOutOfReach(bagIndex, slot) || Player::IsAccountBankPos(bagIndex, slot))
+    Item* pItem = inEffectItem ? inEffectItem : pUser->GetUseableItemByPos(bagIndex, slot);
+    // MergedWorlds account bank: out of reach, or in the account bank (using it there could bind it while it stays shared).  An item in effect at its
+    // class container address is neither (IsBankPosOutOfReach answers true for every world container address)
+    if (!inEffectItem && (IsBankPosOutOfReach(bagIndex, slot) || Player::IsAccountBankPos(bagIndex, slot)))
         pItem = nullptr;
     if (!pItem)
     {
@@ -162,8 +178,8 @@ void WorldSession::HandleUseItemOpcode(WorldPacket& recvPacket)
         return;
     }
 
-    // some item classes can be used only in equipped state
-    if (proto->InventoryType != INVTYPE_NON_EQUIP && !pItem->IsEquipped() && !IsWearableKeyOpeningUse(proto, spellId))
+    // some item classes can be used only in equipped state (MergedWorlds stage 8 chunk 8.5u: a Face or Arms item in effect is worn)
+    if (proto->InventoryType != INVTYPE_NON_EQUIP && !pItem->IsEquipped() && !inEffectItem && !IsWearableKeyOpeningUse(proto, spellId))
     {
         pUser->SendEquipError(EQUIP_ERR_ITEM_NOT_FOUND, pItem, nullptr);
         return;

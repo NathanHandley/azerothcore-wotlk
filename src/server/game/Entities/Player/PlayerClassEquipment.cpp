@@ -53,7 +53,8 @@
 // the effects off.  One function applies and removes (_ApplyClassContainerItemMods), with one record (m_mwClassItemInEffect) that refuses a second apply
 // or a removal of what is not applied; the walkers, the choice, the hand's moves, durability and the loads bring the record to what should be in effect
 // (_UpdateClassContainerItemsInEffect); the primitives that take an item out of a container (RemoveItem, DestroyItem) take its effects off first, whoever
-// calls them.  GetItemByGuid never finds such an item; the spell code's cast item lookup does (GetItemInEffectByGuid).
+// calls them.  GetItemByGuid never finds such an item; the spell code's cast item lookup does (GetItemInEffectByGuid).  Since chunk 8.5u an item in
+// effect can be USED at its container address (its use spells; the equip cooldown when the player's hand brings it into effect): see the section's head.
 //
 // Threads: everything here runs on the player's map thread (the switch's reload, a GM command while the maps do not update) or, at a login, on the
 // thread that runs the login (the world thread's session update), before the character is in a map.  Nothing here is shared between players: the
@@ -524,7 +525,7 @@ void Player::_HoldClassEquipItem(Item* item, uint8 fromSlot, uint8 reason)
     m_mwHeldEquipItems.push_back(held);
     LOG_INFO("server.mwclass", "Player::_HoldClassEquipItem: player {} ({}): {} in stock slot {} ({}) is held for placement: {}", GetName(), GetGUID().GetCounter(),
         DescribeItem(item), uint32(fromSlot), GetEquipGroupName(fromSlot), reason == MW_HELD_EQUIP_NO_OWNER ? "no active class of its world may wear it there"
-        : "its class may wear it, but the stock rules refused it there");
+        : "its class may wear it, but not in that stock slot by the stock rules");
 }
 
 void Player::_OnStockSlotEquipped(uint8 slot, Item* item)
@@ -2025,8 +2026,9 @@ InventoryResult Player::WearClassEquipmentItem(uint8 classSlot, uint8 group, Ite
     // The save's order: the item leaving the class container place before the one entering it
     _RequeueItemLast(worn);
     _RequeueItemLast(item);
-    // Stage 8 chunk 8.5b: a Face or Arms item put into its chosen class's place is in effect now (the one it replaced came out of effect as it left)
-    _UpdateClassContainerItemsInEffect(true);
+    // Stage 8 chunk 8.5b: a Face or Arms item put into its chosen class's place is in effect now (the one it replaced came out of effect as it left);
+    // chunk 8.5u: with the equip cooldown (the player's hand)
+    _UpdateClassContainerItemsInEffect(true, true);
     LOG_INFO("server.mwclass", "Player::WearClassEquipmentItem: player {} ({}): {} from the bags (bag {}, slot {}) into the {} class's container at group {} ({}){}",
         GetName(), GetGUID().GetCounter(), DescribeItem(item), uint32(srcBag), uint32(srcSlot), GetClassSlotName(classSlot), uint32(group), GetEquipGroupName(group),
         worn ? Acore::StringFormat("; {} from there to that bag place", DescribeItem(worn)) : std::string());
@@ -2117,7 +2119,8 @@ InventoryResult Player::MoveClassEquipmentItem(uint8 fromClassSlot, uint8 fromGr
     _RequeueItemLast(other);
     _RequeueItemLast(item);
     // Stage 8 chunk 8.5b: what left a chosen Face or Arms place came out of effect as it left (RemoveItem); what arrived in one comes into effect now
-    _UpdateClassContainerItemsInEffect(true);
+    // (chunk 8.5u: with the equip cooldown)
+    _UpdateClassContainerItemsInEffect(true, true);
     LOG_INFO("server.mwclass", "Player::MoveClassEquipmentItem: player {} ({}): {} from the {} class's group {} to the {} class's group {}{}", GetName(), GetGUID().GetCounter(),
         DescribeItem(item), GetClassSlotName(fromClassSlot), uint32(fromGroup), GetClassSlotName(toClassSlot), uint32(toGroup),
         other ? Acore::StringFormat("; {} the other way", DescribeItem(other)) : std::string());
@@ -2545,8 +2548,12 @@ void Player::SendClassEquipment()
 // - _ApplyClassContainerItemMods is the one function that applies or removes such an item's effects: _ApplyItemBonuses with a stand-in armor slot (the
 //   slot only reaches two module hooks and picks no weapon path) and ApplyItemEquipSpell.  No item set, no enchantment, no socket, no weapon path:
 //   no converted Face or Arms item has a set, a socket or a random property (research 12 section 2.7), ApplyEnchantment needs IsEquipped, and an
-//   enchantment or gem put on such an item would simply never be applied.  Its procs on hit (CastItemCombatSpell) and its use spells are not
-//   reached either.
+//   enchantment or gem put on such an item would simply never be applied.  Its procs on hit (CastItemCombatSpell) are not reached either.
+// - Its use spells are (chunk 8.5u): the use handler (WorldSession::HandleUseItemOpcode) admits the one container address whose item IS the item in
+//   effect for its group (GetClassContainerItemInEffectAt) and counts it as worn for its "only in equipped state" test, nothing else; every other
+//   container address is refused as before.  An item coming into effect by the player's hand (a wear, a move, a change of the choice) gets the stock
+//   30 second equip cooldown on its use spells (_UpdateClassContainerItemsInEffect's byHand); a login, a switch's reload, the walkers, a break and
+//   a repair do not.  A use spell's last charge destroys the item through DestroyItem, whose _OnClassContainerItemLeaving takes its effects off once.
 // - It keeps the record m_mwClassItemInEffect (one item per group) and refuses, with an error line, an apply while the group's record is filled or
 //   the item is in effect elsewhere, and a removal of an item the record does not name.  So apply and remove can never run twice in a row for one
 //   item, whoever calls: the second call logs "REFUSED" and changes nothing.
@@ -2589,6 +2596,16 @@ Item* Player::GetItemInEffectByGuid(ObjectGuid guid) const
         if (item && item->GetGUID() == guid)
             return item;
     return nullptr;
+}
+
+Item* Player::GetClassContainerItemInEffectAt(uint8 bag, uint8 slot) const
+{
+    uint8 block;
+    uint8 world;
+    if (!IsNoStockGroup(slot) || !GetWorldContainerOfAddress(bag, block, world) || block != WORLD_CONTAINER_CLASS_EQUIPMENT)
+        return nullptr;
+    Item* item = GetItemByPos(bag, slot);
+    return item && GetClassContainerItemInEffect(slot) == item ? item : nullptr;
 }
 
 bool Player::_ApplyClassContainerItemMods(Item* item, uint8 group, bool apply)
@@ -2655,7 +2672,7 @@ Item* Player::_GetClassContainerItemWantedInEffect(uint8 group) const
     return item;
 }
 
-void Player::_UpdateClassContainerItemsInEffect(bool notify)
+void Player::_UpdateClassContainerItemsInEffect(bool notify, bool byHand)
 {
     // The module hooks a worn item's change fires (mod-everquest's refreshers: the orphaned aura sweep, focus range, monk and bear form armor, the light;
     // mod-rowow's display) are told of a change in the world, never from a walker, a load or a switch's reload (those refresh everything themselves)
@@ -2669,7 +2686,14 @@ void Player::_UpdateClassContainerItemsInEffect(bool notify)
         if (current && _ApplyClassContainerItemMods(current, group, false) && tell)
             sScriptMgr->OnPlayerUnequip(this, current);
         if (wanted && _ApplyClassContainerItemMods(wanted, group, true) && tell)
+        {
+            // Stage 8 chunk 8.5u: put on by the player's hand, it gets the stock equip cooldown on its use spells (Player::EquipItem's), so an item
+            // cannot be brought into effect to click it at once.  A login, a switch's reload, the walkers (all with notify false), a break and a
+            // repair (notify true, byHand false) give none, as a stock item worn through them gets none
+            if (byHand)
+                ApplyEquipCooldown(wanted);
             sScriptMgr->OnPlayerEquip(this, wanted, wanted->GetBagSlot(), group, true);
+        }
     }
 }
 
@@ -2763,7 +2787,7 @@ InventoryResult Player::_SetNoStockGroupChoice(uint8 group, uint8 choice, std::s
     }
 
     _SetEquipChoiceNow(group, choice);
-    _UpdateClassContainerItemsInEffect(true);
+    _UpdateClassContainerItemsInEffect(true, true);     // chunk 8.5u: the incoming item gets the equip cooldown
     Item* nowInEffect = GetClassContainerItemInEffect(group);
     LOG_INFO("server.mwclass", "Player::SetEquipmentChoice: player {} ({}): group {} ({}) choice {} -> {}; out of effect: {}; in effect: {}", GetName(), GetGUID().GetCounter(),
         uint32(group), GetEquipGroupName(group), uint32(oldChoice), uint32(choice), outgoing ? DescribeItem(outgoing) : std::string("nothing"),

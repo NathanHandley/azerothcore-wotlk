@@ -1587,6 +1587,10 @@ public:
     // names its item).  GetItemByGuid itself never finds an item in a class container, so no handler that finds an item by guid (sell, mail, auction,
     // socket, refund, repair, the equipment manager) can take one away with its stats applied
     [[nodiscard]] Item* GetItemInEffectByGuid(ObjectGuid guid) const;
+    // Stage 8 chunk 8.5u: the item at a class container address (bag 87-89, slot = group) when it IS the item in effect for its group, else null.
+    // The one container address the use handler (CMSG_USE_ITEM) admits: an inactive item, an empty place, any other group and any other world
+    // container stay refused
+    [[nodiscard]] Item* GetClassContainerItemInEffectAt(uint8 bag, uint8 slot) const;
     // GM .mwequip info and distribute (cs_debug.cpp)
     void BuildClassEquipmentInfo(std::vector<std::string>& lines) const;
     bool DistributeEquipInboxNow(std::string& outcome);
@@ -3608,7 +3612,10 @@ protected:
     // _OnClassContainerItemLeaving, which the primitives that take an item out of a container (RemoveItem, DestroyItem) call before it leaves
     bool _ApplyClassContainerItemMods(Item* item, uint8 group, bool apply);
     [[nodiscard]] Item* _GetClassContainerItemWantedInEffect(uint8 group) const;
-    void _UpdateClassContainerItemsInEffect(bool notify);
+    // byHand (chunk 8.5u): the change is the player's hand in the world (a wear, a move, a change of the choice): an item coming into effect gets the
+    // stock 30 second equip cooldown on its use spells (ApplyEquipCooldown), as Player::EquipItem gives a worn item.  Never for a login, a switch's
+    // reload, the walkers, a break or a repair
+    void _UpdateClassContainerItemsInEffect(bool notify, bool byHand = false);
     void _HoldClassContainerItemEffects(bool hold);
     void _OnClassContainerItemLeaving(Item* item);
     void _UpdateClassContainerEquipSpellsAtFormChange();
