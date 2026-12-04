@@ -2598,6 +2598,16 @@ Item* Player::GetItemInEffectByGuid(ObjectGuid guid) const
     return nullptr;
 }
 
+Item* Player::GetClassEquipmentItemByGuid(ObjectGuid guid) const
+{
+    for (uint8 classSlot = 0; classSlot < MAX_MW_CLASS_SLOTS; ++classSlot)
+        for (uint8 group = 0; group < MW_EQUIP_GROUP_COUNT; ++group)
+            if (Item* item = GetClassContainerItem(classSlot, group))
+                if (item->GetGUID() == guid)
+                    return item;
+    return nullptr;
+}
+
 Item* Player::GetClassContainerItemInEffectAt(uint8 bag, uint8 slot) const
 {
     uint8 block;

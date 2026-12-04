@@ -791,6 +791,10 @@ void WorldSession::HandleRepairItemOpcode(WorldPacket& recvData)
         LOG_DEBUG("network", "ITEM: Repair item, item {}, npc {}", itemGUID.ToString(), npcGUID.ToString());
 
         Item* item = _player->GetItemByGuid(itemGUID);
+        // MergedWorlds equipment per class (stage 8): a class's item in its container is mended where it is, as repair all mends it.
+        // GetItemByGuid never finds such an item, so it is looked for here (DurabilityRepair brings a Face or Arms item back into effect)
+        if (!item)
+            item = _player->GetClassEquipmentItemByGuid(itemGUID);
         if (item)
             _player->DurabilityRepair(item->GetPos(), true, discountMod, guildBank);
     }

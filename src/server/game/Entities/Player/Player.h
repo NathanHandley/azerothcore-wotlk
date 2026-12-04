@@ -1587,6 +1587,9 @@ public:
     // names its item).  GetItemByGuid itself never finds an item in a class container, so no handler that finds an item by guid (sell, mail, auction,
     // socket, refund, repair, the equipment manager) can take one away with its stats applied
     [[nodiscard]] Item* GetItemInEffectByGuid(ObjectGuid guid) const;
+    // An item in any active class's container (any group, in effect or not) by guid, or null.  For the vendor's single repair only
+    // (CMSG_REPAIR_ITEM names an item by guid; repair all already reaches the containers): nothing that could take the item away asks it
+    [[nodiscard]] Item* GetClassEquipmentItemByGuid(ObjectGuid guid) const;
     // Stage 8 chunk 8.5u: the item at a class container address (bag 87-89, slot = group) when it IS the item in effect for its group, else null.
     // The one container address the use handler (CMSG_USE_ITEM) admits: an inactive item, an empty place, any other group and any other world
     // container stay refused
