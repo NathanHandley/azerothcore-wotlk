@@ -402,6 +402,10 @@ bool Player::_IsItemGuidLoadedAnywhere(ObjectGuid::LowType itemGuid) const
     for (Bag* container : _GetWorldContainers())
         if (inBag(container))
             return true;
+    // Stage 9 chunk 9.1: the holders and held bags of the carried inventories that are not selected
+    for (Bag* container : _GetCarriedContainers())
+        if (inBag(container))
+            return true;
     for (uint8 world = 1; world <= WORLD_CONTAINER_WORLD_COUNT; ++world)
         for (auto const& setPair : m_worldEquipmentSets[world])
             for (Item* item : setPair.second.Items)

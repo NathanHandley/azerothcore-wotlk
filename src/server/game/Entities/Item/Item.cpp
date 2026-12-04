@@ -545,6 +545,11 @@ void Item::DeleteFromInventoryDB(CharacterDatabaseTransaction trans, ObjectGuid:
     stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ACCOUNT_BANK_ITEM_BY_ITEM);
     stmt->SetData(0, itemGuid);
     trans->Append(stmt);
+
+    // MergedWorlds stage 9 chunk 9.1: or from a class's carried inventory (mw_character_inventory)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CARRIED_ITEM_BY_ITEM);
+    stmt->SetData(0, itemGuid);
+    trans->Append(stmt);
 }
 
 void Item::DeleteFromInventoryDB(CharacterDatabaseTransaction trans)

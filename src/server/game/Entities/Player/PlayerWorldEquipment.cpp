@@ -84,6 +84,27 @@ namespace
     }
 
     static_assert(AreWorldContainerAddressesFree(), "A world container address block overlaps a player slot that holds a container: move the block (E:\\MW\\SHARED.md)");
+
+    // MergedWorlds stage 9 (the four carried inventories, PlayerCarriedInventory.cpp): bag bytes 91-110 are the holders and held bags of the inventories
+    // that are not selected.  The same rule as a world container's (never a player slot that holds a bag, never 0 or 255), and no world container block
+    // may share one of them.  The holders' GUID counters are block 2's formula continued (n = address - 86), which must stay inside block 2's 32
+    constexpr bool AreCarriedAddressesFree()
+    {
+        for (uint32 address = MW_CARRIED_ADDRESS_FIRST; address < MW_CARRIED_ADDRESS_END; ++address)
+        {
+            if (address == INVENTORY_SLOT_BAG_0 || address == NULL_BAG || IsBagHolderSlotNumber(address))
+                return false;
+            for (WorldContainerBlockInfo const& block : WorldContainerBlocks)
+                if (address >= block.AddressFirst && address < uint32(block.AddressFirst) + block.Count)
+                    return false;
+        }
+        return true;
+    }
+
+    static_assert(AreCarriedAddressesFree(), "The carried inventories' bag addresses overlap a player slot that holds a container or a world container block (E:\\MW\\SHARED.md)");
+    static_assert(MW_CARRIED_ADDRESS_END - 1 - MW_CARRIED_HOLDER_GUID_BASE_ADDRESS <= WORLD_CONTAINER_WORLD_COUNT, "A holder's GUID counter must stay inside block 2's 32");
+    static_assert(MW_CARRIED_ADDRESS_FIRST - MW_CARRIED_HOLDER_GUID_BASE_ADDRESS > WORLD_CONTAINER_CLASS_SLOT_COUNT, "A holder's GUID counter must not be a class container's");
+    static_assert(MW_CARRIED_HOLDER_SIZE <= MAX_BAG_SIZE, "A holder is a Bag");
     static_assert(PLAYER_SLOT_END <= WORLD_CONTAINER_OWN_SLOT, "WORLD_CONTAINER_OWN_SLOT must stay a slot number no player slot uses");
     static_assert(WORLD_CONTAINER_SIZE <= MAX_BAG_SIZE, "A world container is a Bag");
 

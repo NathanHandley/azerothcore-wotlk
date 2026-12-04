@@ -893,7 +893,8 @@ void WorldSession::HandleSetTradeItemOpcode(WorldPacket& recvPacket)
 
     // check cheating, can't fail with correct client operations (MergedWorlds account bank: nothing straight out of the bank)
     Item* item = _player->GetItemByPos(bag, slot);
-    if (!item || Player::IsBankPos(bag, slot) || Player::IsWorldContainerAddress(bag) || (tradeSlot != TRADE_SLOT_NONTRADED && !item->CanBeTraded(false, true)))
+    // (MergedWorlds stage 9 chunk 9.1: nor from a carried inventory that is not selected, D303)
+    if (!item || Player::IsBankPos(bag, slot) || Player::IsWorldContainerAddress(bag) || Player::IsCarriedHolderAddress(bag) || (tradeSlot != TRADE_SLOT_NONTRADED && !item->CanBeTraded(false, true)))
     {
         info.Status = TRADE_STATUS_TRADE_CANCELED;
         SendTradeStatus(info);

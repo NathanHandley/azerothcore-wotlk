@@ -48,6 +48,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <type_traits>
 #include <unordered_set>
 #include <vector>
 
@@ -826,6 +827,43 @@ enum WorldBankWorld : uint8
 #define WORLD_CONTAINER_CLASS_SLOT_COUNT            4       // 3 class slots and the viewer kept for later
 #define WORLD_CONTAINER_KIND_CLASS_EQUIPMENT        1       // character_world_item.kind of a class's equipment
 
+// MergedWorlds four carried inventories (stage 9, MWDevNotes research 13 sections 3.1 to 3.7; PlayerCarriedInventory.cpp; E:\MW\SHARED.md sections
+// 10 and 11).  A character has up to four inventories (a backpack of 16 places and four bag places with the bags in them): 0 the Shared one (its rows
+// stay in character_inventory) and 1 to 3 the inventory of the class in the Primary, Secondary and Bonus slot (inventory = class slot + 1; rows in
+// mw_character_inventory under the CLASS's world and key).  The selected inventory is in the stock carried slots (19 to 38); every other loaded
+// inventory is held at five bag addresses of its own: a HOLDER (a hidden 16 place bag made like a world container, never saved) for its backpack,
+// and its four bags at HELD BAG ADDRESSES (the real bag items, in no player slot, their own slot 19 + n kept).  Bag bytes 91 to 110 (bank item slot
+// numbers, never a bag holder: the static_assert in PlayerWorldEquipment.cpp): inventory i's holder is 91 + 5 i, its bag place n is 92 + 5 i + n.
+// The holder's GUID counter is block 2's formula continued: GetWorldContainerGuidCounter(WORLD_CONTAINER_CLASS_EQUIPMENT, address - 86), n = 5, 10,
+// 15, 20.  Client Lua container ids 129 to 148 (not built: stage 9 chunk 9.4).  Chunk 9.1 builds the storage only: the selection stays Shared
+#define MW_CARRIED_INVENTORY_COUNT              4
+#define MW_CARRIED_INVENTORY_SHARED             0
+#define MW_CARRIED_ADDRESS_FIRST                91      // bag bytes 91-110
+#define MW_CARRIED_ADDRESSES_PER_INVENTORY      5       // the holder, then the four held bag places
+#define MW_CARRIED_ADDRESS_END                  (MW_CARRIED_ADDRESS_FIRST + MW_CARRIED_INVENTORY_COUNT * MW_CARRIED_ADDRESSES_PER_INVENTORY)
+#define MW_CARRIED_HOLDER_SIZE                  (INVENTORY_SLOT_ITEM_END - INVENTORY_SLOT_ITEM_START)  // 16
+#define MW_CARRIED_BAG_PLACES                   (INVENTORY_SLOT_BAG_END - INVENTORY_SLOT_BAG_START)    // 4
+#define MW_CARRIED_HOLDER_GUID_BASE_ADDRESS     86      // the holder's GUID counter: block 2's with "world" = address - 86
+
+// What _GetCarriedInventoryDBPosition answers
+enum MWCarriedRowKind : uint8
+{
+    MW_CARRIED_ROW_NONE     = 0,    // not a carried place: the stock save
+    MW_CARRIED_ROW_CARRIED  = 1,    // inventory 0 writes character_inventory, 1 to 3 mw_character_inventory
+    MW_CARRIED_ROW_BROKEN   = 2     // a carried place with no class to name: never written
+};
+
+// One inventory in memory.  For the selected inventory both are empty (its objects are in the stock slots); a class inventory is loaded only while its
+// class is in its slot, and remembers which class it was loaded for (its rows are written under that class, whatever the class set says meanwhile)
+struct MWCarriedInventory
+{
+    Bag* holder = nullptr;                                  // the backpack places of an inventory that is not selected (made at login, kept)
+    Bag* heldBags[MW_CARRIED_BAG_PLACES] = {};              // the bags of an inventory that is not selected
+    bool loaded = false;                                    // Shared always; a class inventory while its class is in its slot
+    uint8 world = 0;                                        // the class it was loaded for (a class inventory)
+    uint32 key = 0;
+};
+
 enum WorldContainerBlock : uint8
 {
     WORLD_CONTAINER_EQUIPMENT           = 0,
@@ -1137,6 +1175,7 @@ enum PlayerLoginQueryIndex
     PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_EQUIP_ITEMS         = 52,      // Stage 8 chunk 8.1: the class sets (character_world_item kind 1), with the item columns
     PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_INBOX               = 53,      // Stage 8 chunk 8.1: the inbox (mw_character_combo_inventory), with the item columns
     PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SKILLS_BEST         = 54,      // Stage 6 chunk 6.5b (D221): the greatest parked value of each skill line
+    PLAYER_LOGIN_QUERY_LOAD_MW_CARRIED_ITEMS             = 55,      // Stage 9 chunk 9.1: the classes' carried inventories (mw_character_inventory), with the item columns
     MAX_PLAYER_LOGIN_QUERY
 };
 
@@ -1598,6 +1637,38 @@ public:
     static bool IsWorldEquipmentPos(uint16 pos) { return IsWorldEquipmentPos(pos >> 8, pos & 255); }
     static bool IsWorldEquipmentPos(uint8 bag, uint8 slot);
     static ObjectGuid::LowType GetWorldContainerGuidCounter(uint8 block, uint8 world);
+
+    // MergedWorlds four carried inventories (stage 9, PlayerCarriedInventory.cpp).  The address test: bag bytes 91 to 110 are the holders and held bag
+    // places of the inventories that are not selected.  They are NOT world containers for the classifiers (IsWorldContainerAddress is false for them),
+    // GetBagByPos resolves them, and every packet that names a place refuses them (IsValidPos, WorldSession::RefuseWorldContainerPos)
+    static bool IsCarriedHolderAddress(uint8 bag) { return bag >= MW_CARRIED_ADDRESS_FIRST && bag < MW_CARRIED_ADDRESS_END; }
+    // The inventory (0 to 3) an address belongs to, and the bag place (0 to 3) it is, or -1 for the holder
+    static bool GetCarriedAddressInfo(uint8 bag, uint8& inventory, int8& bagPlace);
+    static uint8 GetCarriedHolderAddress(uint8 inventory) { return uint8(MW_CARRIED_ADDRESS_FIRST + MW_CARRIED_ADDRESSES_PER_INVENTORY * inventory); }
+    static uint8 GetCarriedBagAddress(uint8 inventory, uint8 bagPlace) { return uint8(GetCarriedHolderAddress(inventory) + 1 + bagPlace); }
+    // The inventory in the stock carried slots (chunk 9.1: always the Shared one)
+    [[nodiscard]] uint8 GetSelectedCarriedInventory() const { return m_mwSelectedInventory; }
+    [[nodiscard]] bool IsCarriedInventoryLoaded(uint8 inventory) const { return inventory < MW_CARRIED_INVENTORY_COUNT && m_mwInventories[inventory].loaded; }
+    // The class a loaded class inventory belongs to (false for Shared or an inventory that is not loaded)
+    bool GetCarriedInventoryClass(uint8 inventory, uint8& world, uint32& key) const;
+    // A bag held at a held bag address (not in the stock slots), and which inventory and place
+    bool IsHeldCarriedBag(Item const* item, uint8* inventory = nullptr, uint8* bagPlace = nullptr) const;
+    // Every item of the inventories in inventoryMask (bit i: inventory i), wherever they are (the stock slots for the selected one, else its holder
+    // and held bags): the backpack places first, then each bag place's bag before its contents.  The visitor is visit(Item*, uint8 inventory); when it
+    // returns bool, false stops the walk (and the call returns false)
+    template<class F> bool ForEachCarriedItem(uint8 inventoryMask, F&& visit) const;
+    // Chunk 9.1's one way an item changes inventory (the GM test tool .mwinv put; chunk 9.2b's MoveItemToCarriedInventory and its opcode build on it):
+    // the item, at a carried place of a loaded inventory (the stock backpack or a bag in a stock bag place of the selected inventory, a holder or a held
+    // bag of another), to the first free place of inventory toInventory, or with intoBagPlace 0 to 3 into that bag place's bag.  An empty bag goes to the
+    // first free bag place of an inventory that is not selected, else to a backpack place.  No rule but the world rule (a class inventory takes only
+    // items of its class's world).  The move is the stock RemoveItem and StoreItem: the item is queued and the next save writes its new row and deletes
+    // its old one in ONE transaction, by item guid; until that save nothing in the database has changed
+    InventoryResult MoveItemToCarriedInventory(Item* item, uint8 toInventory, uint8 intoBagPlace, std::string* refusal);
+    // .mwinv info and .mwinv check (the invariants C1 to C6 of research 13 section 3.8: memory, and the rows of items that are saved)
+    void BuildCarriedInventoryInfo(std::vector<std::string>& lines) const;
+    void CheckCarriedInventoryInvariant(std::vector<std::string>& breaches) const;
+    // A GM stand-in for a server crash (.mwinv nosave): from now on this object is never saved, so a server stop leaves the database as the last save left it
+    void SetSaveSuppressedForTest() { m_mwSaveSuppressedForTest = true; }
 
     // A world's sets: the one in use (its equipment container), the one staged (shown, not worn) and the rest put away.  A set is created on
     // first use; the module picks its keys.  All of it is ready once the character is loaded
@@ -3714,6 +3785,27 @@ protected:
     // The choices of groups with no valid stored or derived choice, by rules 2 and 3 of research 12 section 3.4
     void _DeriveMissingEquipChoices();
     bool _IsItemGuidLoadedAnywhere(ObjectGuid::LowType itemGuid) const;
+    // MergedWorlds four carried inventories (stage 9 chunk 9.1, PlayerCarriedInventory.cpp; research 13 sections 3.5, 4.4 and 7.1).  The holders are
+    // made at login and kept; the class inventories of the classes in the class slots are loaded after _LoadInventory (login step 2, and the switch's
+    // reload) and unloaded at every class switch's reload.  A row that cannot be placed goes to the item error mail with its row deleted in the same
+    // transaction; a row is never deleted without its item going to a mail, and an item with no template is left where it is
+    void _CreateCarriedHolders();
+    void _LoadCarriedInventories(PreparedQueryResult result, uint32 timeDiff);
+    void _UnloadCarriedInventories();
+    // A class set changed outside the switch engine (a module's setter, _OnClassSetChanged): an empty class inventory whose slot changed is not loaded until
+    // the next login or switch; one with items keeps the class it was loaded for (its rows stay right) and is logged
+    void _SyncCarriedInventoryClasses();
+    void _DeleteCarriedInventories();               // the destructor: the holders and held bags with what they hold
+    std::vector<Bag*> _GetCarriedContainers() const;   // the holders and the held bags (what m_items gets from the world, the client and the destructor)
+    void _GetCarriedItemsInOrder(uint8 inventoryMask, std::vector<std::pair<Item*, uint8>>& items) const;   // ForEachCarriedItem's walk
+    void _HoldCarriedBag(uint8 inventory, uint8 bagPlace, Bag* bag, bool update);
+    Bag* _UnholdCarriedBag(uint8 inventory, uint8 bagPlace, bool update);
+    // Where an item of a carried inventory is saved (research 13 section 3.5): its inventory, and its home place there (bag 0 and slot 19 to 38, or its
+    // bag's guid and the place in it).  MW_CARRIED_ROW_NONE: not a carried place (the stock save as before); MW_CARRIED_ROW_BROKEN: a carried place this
+    // character cannot name a class for (never written)
+    uint8 _GetCarriedInventoryDBPosition(Item const* item, uint8& inventory, ObjectGuid::LowType& bagGuid, uint8& slot) const;
+    // Stage 9 (research 13 section 7.1 step 6): every item objective counted again (the switch's reload, after a class inventory with items went or came)
+    void _RecountQuestItemObjectives(char const* why);
     Bag* _GetOrCreateClassContainer(uint8 classSlot);
     void _StoreInClassContainer(uint8 classSlot, uint8 group, Item* item, bool rowChanged);
     void _SendClassEquipChatLine(std::string const& text);
@@ -3976,6 +4068,11 @@ protected:
     std::map<uint32, WorldEquipmentSet> m_worldEquipmentSets[WORLD_CONTAINER_WORLD_COUNT + 1];  // the sets put away, by world and key
     std::vector<Item*> m_worldEquipmentRemovedItems;        // destroyed while put away: their rows go in the next save
     bool m_worldEquipmentLoaded;
+    // MergedWorlds four carried inventories (stage 9): by inventory number (0 Shared, 1 to 3 the Primary's, Secondary's, Bonus's), and the selected one
+    MWCarriedInventory m_mwInventories[MW_CARRIED_INVENTORY_COUNT];
+    uint8 m_mwSelectedInventory = MW_CARRIED_INVENTORY_SHARED;
+    bool m_mwCarriedReloadMovedItems = false;   // the switch's reload unloaded or loaded a class inventory with items in it (the quest recount)
+    bool m_mwSaveSuppressedForTest = false;     // .mwinv nosave
     // MergedWorlds equipment per class (stage 8 chunk 8.1): items a load took out of a stock slot because their class may not wear them there,
     // in no slot and not in the world until _LoadClassEquipment places them (their character_inventory row stays until that placement's
     // transaction moves it), with the slot each came from and why (MWHeldEquipReason)
@@ -4284,5 +4381,25 @@ private:
 
 void AddItemsSetItem(Player* player, Item* item);
 void RemoveItemsSetItem(Player* player, ItemTemplate const* proto);
+
+// MergedWorlds four carried inventories (stage 9): the walk over the items is worked out by _GetCarriedItemsInOrder (PlayerCarriedInventory.cpp), so
+// this header needs nothing of Bag.  A visitor may return void, or bool (false stops the walk)
+template<class F>
+bool Player::ForEachCarriedItem(uint8 inventoryMask, F&& visit) const
+{
+    std::vector<std::pair<Item*, uint8>> items;
+    _GetCarriedItemsInOrder(inventoryMask, items);
+    for (std::pair<Item*, uint8> const& entry : items)
+    {
+        if constexpr (std::is_same_v<decltype(visit(entry.first, entry.second)), bool>)
+        {
+            if (!visit(entry.first, entry.second))
+                return false;
+        }
+        else
+            visit(entry.first, entry.second);
+    }
+    return true;
+}
 
 #endif

@@ -292,6 +292,11 @@ bool LoginQueryHolder::Initialize()
     stmt->SetData(0, rawGUID);
     res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SKILLS_BEST, stmt);
 
+    // Stage 9 chunk 9.1: the classes' carried inventories (mw_character_inventory) with the item columns (Player::_LoadCarriedInventories)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CARRIED_ITEMS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CARRIED_ITEMS, stmt);
+
     return res;
 }
 
@@ -2607,6 +2612,13 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
                     continue;
 
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_INVENTORY_FACTION_CHANGE);
+                stmt->SetData(0, new_entry);
+                stmt->SetData(1, old_entry);
+                stmt->SetData(2, lowGuid);
+                trans->Append(stmt);
+
+                // MergedWorlds stage 9 chunk 9.1: and the items of the classes' carried inventories
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CARRIED_FACTION_CHANGE);
                 stmt->SetData(0, new_entry);
                 stmt->SetData(1, old_entry);
                 stmt->SetData(2, lowGuid);

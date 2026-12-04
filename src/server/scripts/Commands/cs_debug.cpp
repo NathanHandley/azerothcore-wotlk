@@ -192,6 +192,17 @@ public:
             // Stage 8 chunk 8.5b: a class's item loses (or, with a negative number, regains) durability through the stock path, to break one and see it mended
             { "damage",         HandleMWEquipDamageCommand,            rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
+        // MergedWorlds four carried inventories (stage 9 chunk 9.1, MWDevNotes research 13 section 10.2): a character's inventories, the invariants C1 to C6,
+        // and the test tools (put: chunk 9.1's one way an item reaches a class inventory; nosave: a stand-in for a server crash; packet: a client packet
+        // naming a place, queued on the character's session as if the client had sent it)
+        static ChatCommandTable mwInvCommandTable =
+        {
+            { "info",           HandleMWInvInfoCommand,                rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            { "check",          HandleMWInvCheckCommand,               rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            { "put",            HandleMWInvPutCommand,                 rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "nosave",         HandleMWInvNoSaveCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "packet",         HandleMWInvPacketCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
+        };
         // MergedWorlds power extension (MWDevNotes research 08): a character's power indexes 0..31 and its displayed power, for testing
         static ChatCommandTable mwPowerCommandTable =
         {
@@ -207,6 +218,7 @@ public:
             { "mwclass", mwClassCommandTable },
             { "mwpower", mwPowerCommandTable },
             { "mwequip", mwEquipCommandTable },
+            { "mwinv", mwInvCommandTable },
             { "wpgps", HandleWPGPSCommand, rbac::RBAC_PERM_COMMAND_DEBUG_COSMETIC, Console::No }
         };
         return commandTable;
@@ -2461,6 +2473,129 @@ public:
         handler->PSendSysMessage("mwequip check: {}: {} breaches; choices {}", player->GetName(), uint32(breaches.size()), choices);
         for (std::string const& breach : breaches)
             handler->PSendSysMessage("  BREACH: {}", breach);
+        return true;
+    }
+
+    // Stage 9 chunk 9.1: .mwinv info [player]: the four inventories, which is selected, each one's class and items with their places; the rows of the
+    // classes in no slot (stored: rows only)
+    static bool HandleMWInvInfoCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        std::vector<std::string> lines;
+        player->BuildCarriedInventoryInfo(lines);
+        for (std::string const& line : lines)
+            handler->PSendSysMessage("{}", line);
+        return true;
+    }
+
+    static void SendMWInvCheck(ChatHandler* handler, Player* player, std::string const& command)
+    {
+        std::vector<std::string> breaches;
+        player->CheckCarriedInventoryInvariant(breaches);
+        uint32 unsaved = 0;
+        player->ForEachCarriedItem(0x0F, [&unsaved](Item* item, uint8) { if (item->GetState() != ITEM_UNCHANGED) ++unsaved; });
+        handler->PSendSysMessage("mwinv {}: {}: {} breaches ({} carried items with a change not saved yet, not compared with the rows)", command, player->GetName(),
+            uint32(breaches.size()), unsaved);
+        for (std::string const& breach : breaches)
+            handler->PSendSysMessage("  BREACH: {}", breach);
+    }
+
+    // Stage 9 chunk 9.1: .mwinv check [player]: the invariants C1 to C6 (research 13 section 3.8) from memory, and against the rows for every item whose
+    // state is saved (after a save every item is compared)
+    static bool HandleMWInvCheckCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        SendMWInvCheck(handler, player, "check");
+        return true;
+    }
+
+    // Stage 9 chunk 9.1: .mwinv put <bag> <slot> <inventory 0-3> [bag place 0-3, or 4 for none] [player]: the item at that server position (bag 255 slots 23
+    // to 38 the backpack, bags 19 to 22 the stock bags' contents; a holder or held bag address 91 to 110 with its place, and a held bag itself as its
+    // address with slot 255) to the first free place of the inventory (0 Shared, 1 the Primary's, 2 the Secondary's, 3 the Bonus's), or into the bag at
+    // the bag place given.  Player::MoveItemToCarriedInventory: no rule but the world rule; the next save writes the move in one transaction
+    static bool HandleMWInvPutCommand(ChatHandler* handler, uint8 bag, uint8 slot, uint8 inventory, Optional<uint8> bagPlace, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        Item* item = nullptr;
+        uint8 heldInventory = 0;
+        int8 heldPlace = -1;
+        if (slot == NULL_SLOT && Player::GetCarriedAddressInfo(bag, heldInventory, heldPlace) && heldPlace >= 0)
+            item = player->GetBagByPos(bag);
+        else
+            item = player->GetItemByPos(bag, slot);
+        if (!item)
+        {
+            handler->SendErrorMessage("mwinv put: {}: no item at bag {} slot {}", player->GetName(), uint32(bag), uint32(slot));
+            return false;
+        }
+        std::string reason;
+        ObjectGuid::LowType const itemGuid = item->GetGUID().GetCounter();
+        uint32 const entry = item->GetEntry();
+        InventoryResult result = player->MoveItemToCarriedInventory(item, inventory, bagPlace.value_or(MW_CARRIED_BAG_PLACES), &reason);
+        if (result == EQUIP_ERR_OK)
+            handler->PSendSysMessage("mwinv put {} {} {}: {}: item {} (entry {}) is now at bag {} slot {} of inventory {} (written at the next save)", uint32(bag), uint32(slot), uint32(inventory),
+                player->GetName(), itemGuid, entry, uint32(item->GetBagSlot()), uint32(item->GetSlot()), uint32(inventory));
+        else
+            handler->PSendSysMessage("mwinv put {} {} {}: {}: item {} (entry {}) refused: {} ({})", uint32(bag), uint32(slot), uint32(inventory), player->GetName(), itemGuid, entry,
+                GetMWEquipResultName(result), reason);
+        SendMWInvCheck(handler, player, "put");
+        return true;
+    }
+
+    // Stage 9 chunk 9.1: .mwinv nosave [player]: this character is never saved again in this session, so a server stop (which saves every character) leaves
+    // the database as the last save left it: a stand-in for a crash between a change and its save (research 13 section 10.3, 9.1 (c))
+    static bool HandleMWInvNoSaveCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        player->SetSaveSuppressedForTest();
+        handler->PSendSysMessage("mwinv nosave: {} is not saved again until it logs in again (a stand-in for a server crash)", player->GetName());
+        return true;
+    }
+
+    // Stage 9 chunk 9.1: .mwinv packet <opcode> <hex bytes> [player]: one client packet of the item opcodes that name a place, queued on the character's
+    // session as the client's would be (the real handler runs at the session's next update).  Research 13 section 10.3, 9.1 (h): every packet naming bag
+    // bytes 91 to 110 must be refused with nothing changed
+    static bool HandleMWInvPacketCommand(ChatHandler* handler, uint32 opcode, std::string hex, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        static uint32 const allowed[] = { CMSG_USE_ITEM, CMSG_OPEN_ITEM, CMSG_READ_ITEM, CMSG_AUTOEQUIP_ITEM, CMSG_AUTOSTORE_BAG_ITEM, CMSG_SWAP_ITEM, CMSG_SWAP_INV_ITEM,
+            CMSG_SPLIT_ITEM, CMSG_DESTROYITEM, CMSG_SET_TRADE_ITEM, CMSG_WRAP_ITEM, CMSG_AUTOSTORE_BANK_ITEM, CMSG_AUTOBANK_ITEM };
+        if (std::find(std::begin(allowed), std::end(allowed), opcode) == std::end(allowed))
+        {
+            handler->SendErrorMessage("mwinv packet: opcode 0x{:X} is not one of the item opcodes that name a place", opcode);
+            return false;
+        }
+        if (hex.size() % 2 != 0 || hex.size() > 512 || !player->GetSession() || !player->IsInWorld())
+        {
+            handler->SendErrorMessage("mwinv packet: an even number of hex digits (at most 256 bytes), for a character in the world");
+            return false;
+        }
+        std::vector<uint8> bytes;
+        for (std::size_t i = 0; i < hex.size(); i += 2)
+        {
+            Optional<uint32> value = Acore::StringTo<uint32>(hex.substr(i, 2), 16);
+            if (!value)
+            {
+                handler->SendErrorMessage("mwinv packet: '{}' is not hex", hex.substr(i, 2));
+                return false;
+            }
+            bytes.push_back(uint8(*value));
+        }
+        WorldPacket* packet = new WorldPacket(uint16(opcode), bytes.size());
+        if (!bytes.empty())
+            packet->append(bytes.data(), bytes.size());
+        player->GetSession()->QueuePacket(packet);
+        handler->PSendSysMessage("mwinv packet: opcode 0x{:X} with {} bytes queued on {}'s session", opcode, uint32(bytes.size()), player->GetName());
         return true;
     }
 

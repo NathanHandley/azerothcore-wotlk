@@ -341,6 +341,8 @@ namespace
                     row.problem = Acore::StringFormat("belongs to character {}", owner);
                 else if (!fields[4].IsNull())
                     row.problem = Acore::StringFormat("is in the slots or bags of character {}", fields[4].Get<uint64>());
+                else if (!fields[10].IsNull())  // Stage 9 chunk 9.1: a class's carried inventory
+                    row.problem = Acore::StringFormat("is in a class's carried inventory (mw_character_inventory) of character {}", fields[10].Get<uint64>());
                 else if (!fields[5].IsNull())
                     row.problem = Acore::StringFormat("is in a mail to character {}", fields[5].Get<uint64>());
                 else if (!fields[6].IsNull())
@@ -796,7 +798,7 @@ namespace
         ownLive = false;
 
         CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_IMPORT_ITEM_CHECK);
-        for (uint8 i = 0; i < 9; ++i)
+        for (uint8 i = 0; i < 10; ++i)     // Stage 9 chunk 9.1: the tenth, a class's carried inventory
             stmt->SetData(i, itemGuid);
         PreparedQueryResult result = CharacterDatabase.Query(stmt);
         if (!result)
@@ -816,6 +818,12 @@ namespace
         {
             ownLive = fields[2].Get<uint64>() == lowGuid;
             reason = ownLive ? std::string("is already in this character's slots or bags") : Acore::StringFormat("is in the slots or bags of character {}", fields[2].Get<uint64>());
+        }
+        else if (!fields[9].IsNull())
+        {
+            // Stage 9 chunk 9.1: a class's carried inventory is the character's bags too (the profile's row is stale when it is this character's)
+            ownLive = fields[9].Get<uint64>() == lowGuid;
+            reason = ownLive ? std::string("is already in this character's carried inventory of a class") : Acore::StringFormat("is in a class's carried inventory of character {}", fields[9].Get<uint64>());
         }
         else if (!fields[3].IsNull())
             reason = Acore::StringFormat("is in a world container of character {}", fields[3].Get<uint64>());
@@ -3625,43 +3633,14 @@ void Player::_PerformClassSwitch()
 
         // Step 10 item 5: a quest log parked for a while was saved with the item counts of its time, and the bags are the character's.  Each item
         // objective is counted again (as AddQuest does), and a quest whose counts changed is put to complete or incomplete by what it now needs
-        // (CanCompleteQuest only answers for an incomplete quest, so it is asked with a copy marked incomplete)
-        for (QuestStatusMap::iterator itr = m_QuestStatus.begin(); itr != m_QuestStatus.end(); ++itr)
-        {
-            Quest const* quest = sObjectMgr->GetQuestTemplate(itr->first);
-            // A tracking quest is rewarded by CompleteQuest itself, so it is left as it was saved
-            if (!quest || !quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_DELIVER) || quest->IsAutoComplete() || quest->HasFlag(QUEST_FLAGS_TRACKING))
-                continue;
-            QuestStatusData& questStatus = itr->second;
-            if (questStatus.Status != QUEST_STATUS_INCOMPLETE && questStatus.Status != QUEST_STATUS_COMPLETE)
-                continue;
-            bool countsChanged = false;
-            for (uint8 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
-            {
-                uint32 const required = quest->RequiredItemCount[i];
-                if (required == 0)
-                    continue;
-                uint16 const count = uint16(std::min<uint32>(GetItemCount(quest->RequiredItemId[i], true), required));
-                if (questStatus.ItemCount[i] != count)
-                {
-                    questStatus.ItemCount[i] = count;
-                    countsChanged = true;
-                }
-            }
-            if (!countsChanged)
-                continue;
-            m_QuestStatusSave[itr->first] = true;
-            QuestStatusData asked = questStatus;
-            asked.Status = QUEST_STATUS_INCOMPLETE;
-            bool const canComplete = CanCompleteQuest(itr->first, &asked);
-            LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): quest {} item counts follow the bags (status {}, can complete {})", GetName(), lowGuid,
-                itr->first, uint32(questStatus.Status), canComplete ? 1 : 0);
-            if (questStatus.Status == QUEST_STATUS_INCOMPLETE && canComplete)
-                CompleteQuest(itr->first);
-            else if (questStatus.Status == QUEST_STATUS_COMPLETE && !canComplete)
-                IncompleteQuest(itr->first);
-        }
+        // (CanCompleteQuest only answers for an incomplete quest, so it is asked with a copy marked incomplete).  Stage 9 chunk 9.1: the loop is
+        // Player::_RecountQuestItemObjectives, unchanged
+        _RecountQuestItemObjectives("");
     }
+    // Stage 9 chunk 9.1 (research 13 section 7.1 step 6): a class inventory with items in it went or came in the reload, and the stored counts only
+    // ever change by increments, so they are counted again on this switch too
+    else if (m_mwCarriedReloadMovedItems)
+        _RecountQuestItemObjectives(" (a class inventory went or came)");
 
     // Power step P7: what was parked and given back (the reload put a given-back value on, not above the new maximum)
     if ((parkingPowerMask | restoringPowerMask | droppingPowerMask) != 0)

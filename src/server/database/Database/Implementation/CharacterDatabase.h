@@ -705,6 +705,15 @@ enum CharacterDatabaseStatements : uint32
     CHAR_UPD_MW_LIVE_SKILLS_TO_PARKED_BEST,
     // Stage 6 chunk 6.5b (D222): the penalties that stay with the Primary, parked with the Primary alone
     CHAR_INS_MW_PRIMARY_AURAS_FROM_LIVE,
+    // Stage 9 chunk 9.1 (MWDevNotes research 13 section 3.3): the carried inventories of the classes (mw_character_inventory): read with the login and
+    // the class switch's reload, one row written (a plain insert, after the save's deletes) and deleted by item, the character's rows deleted, the
+    // startup cleanup, a faction change's entries, and the .mwinv check's read
+    CHAR_SEL_MW_CARRIED_ITEMS,
+    CHAR_INS_MW_CARRIED_ITEM,
+    CHAR_DEL_MW_CARRIED_ITEM_BY_ITEM,
+    CHAR_DEL_MW_CARRIED_ITEMS,
+    CHAR_UPD_MW_CARRIED_FACTION_CHANGE,
+    CHAR_SEL_MW_CARRIED_ROWS_CHECK,
 
     MAX_CHARACTERDATABASE_STATEMENTS
 };

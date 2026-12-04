@@ -480,6 +480,11 @@ Bag* Player::GetBagByPos(uint8 bag) const
     uint8 world;
     if (GetWorldContainerOfAddress(bag, block, world))
         return m_worldContainers[block][world];
+    // MergedWorlds four carried inventories (stage 9, PlayerCarriedInventory.cpp): an inventory that is not selected, its holder or a held bag
+    uint8 inventory;
+    int8 bagPlace;
+    if (GetCarriedAddressInfo(bag, inventory, bagPlace))
+        return bagPlace < 0 ? m_mwInventories[inventory].holder : m_mwInventories[inventory].heldBags[bagPlace];
     return nullptr;
 }
 
@@ -670,6 +675,11 @@ bool Player::IsValidPos(uint8 bag, uint8 slot, bool explicit_pos)
     // MergedWorlds world equipment: never a place a packet may name for the stock handlers.  The drags that may are handed to the world's
     // module before this (WorldSession::HandleSwapItem, HandleAutoStoreBagItemOpcode)
     if (IsWorldContainerAddress(bag))
+        return false;
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.1, D303): nor the holders and held bags of the inventories that are not selected (GetBagByPos
+    // resolves them).  A packet names the selected inventory's places (the stock slots) only
+    if (IsCarriedHolderAddress(bag))
         return false;
 
     // post selected
@@ -3269,8 +3279,9 @@ Item* Player::_StoreItem(uint16 pos, Item* pItem, uint32 count, bool clone, bool
 
     LOG_DEBUG("entities.player.items", "STORAGE: StoreItem bag = {}, slot = {}, item = {}, count = {}, {}", bag, slot, pItem->GetEntry(), count, pItem->GetGUID().ToString());
 
-    // MergedWorlds world equipment: a world address with no container must never fall through to m_items below
-    if (IsWorldContainerAddress(bag) && !GetBagByPos(bag))
+    // MergedWorlds world equipment: a world address with no container must never fall through to m_items below (stage 9: nor a carried
+    // inventory's holder or held bag address)
+    if ((IsWorldContainerAddress(bag) || IsCarriedHolderAddress(bag)) && !GetBagByPos(bag))
     {
         LOG_ERROR("entities.player.items", "Player::_StoreItem: {} has no world container at bag {} for item {}", GetName(), bag, pItem->GetGUID().ToString());
         return nullptr;
@@ -6226,6 +6237,10 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
 
     _LoadInventory(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY), time_diff);
 
+    // MergedWorlds four carried inventories (stage 9 chunk 9.1, research 13 section 4.4 steps 1 to 3): the inventory just loaded is the Shared one; the
+    // holders are made and the inventories of the classes in the class slots loaded, before anything below places an item "in the bags"
+    _LoadCarriedInventories(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CARRIED_ITEMS), time_diff);
+
     // MergedWorlds account bank
     _LoadAccountBank(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_ACCOUNT_BANK), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_ACCOUNT_BANK_ITEMS), time_diff);
 
@@ -6522,6 +6537,8 @@ std::shared_ptr<CharacterDatabaseQueryHolder> Player::CreateProfileSwapQueryHold
     setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_INBOX, CHAR_SEL_MW_EQUIP_INBOX_ITEMS);
     // Stage 6 chunk 6.5b (D221): the greatest parked value of each skill line, as the login reads it (after the switch's transaction 2 parked the leaving lines)
     setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SKILLS_BEST, CHAR_SEL_MW_CLASS_SKILLS_BEST);
+    // Stage 9 chunk 9.1 (research 13 section 7.1 step 4): the classes' carried inventories, as the login reads them (after transaction 1 wrote every item)
+    setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CARRIED_ITEMS, CHAR_SEL_MW_CARRIED_ITEMS);
     if (withReputation)
         setQuery(PLAYER_LOGIN_QUERY_LOAD_REPUTATION, CHAR_SEL_CHARACTER_REPUTATION);
     return holder;
@@ -6791,6 +6808,9 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
     // MergedWorlds equipment per class (stage 8 chunk 8.1, research 12 finding 5): the class containers' objects go too, since the switch's transaction 2
     // moved their rows; they are loaded again from the database below (_LoadProfileSwapItems), so no item lives twice in memory or is saved twice
     _UnloadClassEquipment();
+    // MergedWorlds four carried inventories (stage 9 chunk 9.1, research 13 section 7.1 step 4): every class inventory's objects go too (transaction 1
+    // saved every item at its home row, and no row moves in a switch); the new set's are loaded again below, before _LoadProfileSwapItems
+    _UnloadCarriedInventories();
     _UnloadProfileSwapAuras(keptAuraSpellIds);
 
     for (PlayerTalentMap::iterator itr = m_talents.begin(); itr != m_talents.end(); ++itr)
@@ -6958,6 +6978,10 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
 
     // after spell, bonus talents, and quest load
     InitTalentForLevel();
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.1): the inventories of the classes now in the class slots, as the login loads them, before
+    // the class sets are placed (their "else the bags" paths)
+    _LoadCarriedInventories(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CARRIED_ITEMS), 0);
 
     _LoadProfileSwapItems(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_EQUIP_ITEMS),
         holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_INBOX));
@@ -7421,11 +7445,12 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
                     }
                     else
                     {
-                        LOG_ERROR("entities.player", "Player::_LoadInventory: player ({}, name: '{}') has item ({}, entry: {}) which doesnt have a valid bag (Bag GUID: {}, slot: {}). Possible cheat?",
+                        // MergedWorlds stage 9 chunk 9.1 (MWDevNotes research 13, section 11 risk 3, D321): the stock code deleted the row here and
+                        // dropped the object, which left the item_instance row with no place: the item was lost.  It goes to the item error mail
+                        // below with the other items that cannot be placed (its row deleted in the same transaction as the mail is written)
+                        LOG_ERROR("entities.player", "Player::_LoadInventory: player ({}, name: '{}') has item ({}, entry: {}) which doesnt have a valid bag (Bag GUID: {}, slot: {}). Possible cheat? Item will be sent by mail.",
                                   GetGUID().ToString(), GetName(), item->GetGUID().ToString(), item->GetEntry(), bagGuid, slot);
-                        item->DeleteFromInventoryDB(trans);
-                        delete item;
-                        continue;
+                        err = EQUIP_ERR_INT_BAG_ERROR;
                     }
                 }
 
@@ -8941,6 +8966,13 @@ void Player::SaveToDB(CharacterDatabaseTransaction trans, bool create, bool logo
         return;
     }
 
+    // MergedWorlds stage 9 chunk 9.1: a GM test's stand-in for a server crash (.mwinv nosave): the database keeps what the last save wrote
+    if (m_mwSaveSuppressedForTest)
+    {
+        LOG_INFO("server.mwclass", "Player::SaveToDB: player ({}, name: '{}') is not saved: .mwinv nosave stands in for a server crash", GetGUID().ToString(), GetName());
+        return;
+    }
+
     //lets allow only players in world to be saved
     if (IsBeingTeleportedFar())
     {
@@ -9274,6 +9306,18 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
         return;
 
     uint64 guid = GetGUID().GetRawValue();
+    // MergedWorlds stage 9 chunk 9.1: the rows of the classes' carried inventories (mw_character_inventory) are written last, as plain INSERTs, once every
+    // queued item's rows were deleted by item above them: two queued items that change places (a swap) never meet a row the save is about to delete,
+    // and a conflict with a row that stays (two items claiming one home place) fails the transaction, so nothing moves rather than an item losing its row
+    struct CarriedRowInsert
+    {
+        uint8 world;
+        uint32 key;
+        ObjectGuid::LowType bag;
+        uint8 slot;
+        ObjectGuid::LowType item;
+    };
+    std::vector<CarriedRowInsert> carriedRowInserts;
     for (std::size_t i = 0; i < m_itemUpdateQueue.size(); ++i)
     {
         Item* item = m_itemUpdateQueue[i];
@@ -9285,41 +9329,34 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
 
         if (item->GetState() != ITEM_REMOVED)
         {
-            // MergedWorlds world bank: the slots hold one tab's bags, so a position says nothing about another tab's
-            Item* test = _IsOnHiddenBankBagPage(item) ? item : GetItemByPos(item->GetBagSlot(), item->GetSlot());
+            // MergedWorlds world bank: the slots hold one tab's bags, so a position says nothing about another tab's.  MergedWorlds stage 9: nor about a
+            // bag held at a held bag address (in no player slot, its own slot the stock bag place it has in its inventory)
+            Item* test = (_IsOnHiddenBankBagPage(item) || IsHeldCarriedBag(item)) ? item : GetItemByPos(item->GetBagSlot(), item->GetSlot());
             if (!test)
             {
-                ObjectGuid::LowType bagTestGUID = 0;
-                if (Item* test2 = GetItemByPos(INVENTORY_SLOT_BAG_0, item->GetBagSlot()))
-                    bagTestGUID = test2->GetGUID().GetCounter();
                 LOG_ERROR("entities.player", "Player(GUID: {} Name: {})::_SaveInventory - the bag({}) and slot({}) values for the item {} (state {}) are incorrect, the player doesn't have an item at that position!",
                           guid, GetName(), item->GetBagSlot(), item->GetSlot(), item->GetGUID().ToString(), (int32)item->GetState());
-                // according to the test that was just performed nothing should be in this slot, delete
-                // (MergedWorlds account bank: not by position for its slots - the vaults are hidden from GetItemByPos, so that would
-                // hit a character_inventory row at bag 0 - but the item's own rows, from both tables)
-                // (MergedWorlds world equipment: nor for a world container's, whose address is no player slot)
-                if (!IsAccountBankPos(item->GetBagSlot(), item->GetSlot()) && !IsWorldContainerAddress(item->GetBagSlot()))
-                {
-                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_INVENTORY_BY_BAG_SLOT);
-                    stmt->SetData(0, bagTestGUID);
-                    stmt->SetData(1, item->GetSlot());
-                    stmt->SetData(2, guid);
-                    trans->Append(stmt);
-                }
-                else
-                {
-                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ACCOUNT_BANK_ITEM_BY_ITEM);
-                    stmt->SetData(0, item->GetGUID().GetCounter());
-                    trans->Append(stmt);
+                // according to the test that was just performed nothing should be in this slot: the item's own rows go.  MergedWorlds stage 9
+                // chunk 9.1 (MWDevNotes research 13, section 11 risk 2, D321): never a row BY POSITION any more.  The stock code deleted the
+                // character_inventory row at this bag and slot (CHAR_DEL_CHAR_INVENTORY_BY_BAG_SLOT), which may be another item's: with the four
+                // carried inventories a stock slot number in character_inventory is the Shared inventory's home place, also while another
+                // inventory is in the stock slots.  The form the account bank and the world containers already had here: this item's rows, by its
+                // guid, in every item table
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ACCOUNT_BANK_ITEM_BY_ITEM);
+                stmt->SetData(0, item->GetGUID().GetCounter());
+                trans->Append(stmt);
 
-                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_INVENTORY_BY_ITEM);
-                    stmt->SetData(0, item->GetGUID().GetCounter());
-                    trans->Append(stmt);
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_INVENTORY_BY_ITEM);
+                stmt->SetData(0, item->GetGUID().GetCounter());
+                trans->Append(stmt);
 
-                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_WORLD_ITEM_BY_ITEM);
-                    stmt->SetData(0, item->GetGUID().GetCounter());
-                    trans->Append(stmt);
-                }
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_WORLD_ITEM_BY_ITEM);
+                stmt->SetData(0, item->GetGUID().GetCounter());
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CARRIED_ITEM_BY_ITEM);
+                stmt->SetData(0, item->GetGUID().GetCounter());
+                trans->Append(stmt);
 
                 RemoveTradeableItem(item); // pussywizard
                 RemoveEnchantmentDurationsReferences(item); // pussywizard
@@ -9368,6 +9405,21 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
         uint8 worldEquipmentSlot = 0;
         bool isInWorldEquipment = item->GetState() != ITEM_REMOVED && !isInAccountBank
             && _GetWorldEquipmentDBPosition(item, worldEquipmentKind, worldEquipmentWorld, worldEquipmentKey, worldEquipmentSlot);
+        // MergedWorlds stage 9 chunk 9.1 (research 13 section 3.5): or, for an item of a carried inventory, its home row: inventory 0 (Shared) in
+        // character_inventory, 1 to 3 in mw_character_inventory under the class that inventory was loaded for.  For the Shared inventory in the stock
+        // slots the place is exactly the stock bag guid and slot.  A carried place with no class to name is never written
+        uint8 carriedInventory = MW_CARRIED_INVENTORY_SHARED;
+        ObjectGuid::LowType carriedBagGuid = 0;
+        uint8 carriedSlot = 0;
+        uint8 const carriedRow = (item->GetState() != ITEM_REMOVED && !isInAccountBank && !isInWorldEquipment)
+            ? _GetCarriedInventoryDBPosition(item, carriedInventory, carriedBagGuid, carriedSlot) : uint8(MW_CARRIED_ROW_NONE);
+        if (carriedRow == MW_CARRIED_ROW_BROKEN)
+        {
+            LOG_ERROR("entities.player", "Player(GUID: {} Name: {})::_SaveInventory - item {} (state {}) is at bag {} slot {} of carried inventory {}, which has no class to name: "
+                "nothing of it is written (its rows stay as the last save left them)", guid, GetName(), item->GetGUID().ToString(), (int32)item->GetState(), item->GetBagSlot(),
+                item->GetSlot(), carriedInventory);
+            continue;
+        }
 
         switch (item->GetState())
         {
@@ -9391,6 +9443,10 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
                     stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ACCOUNT_BANK_ITEM_BY_ITEM);
                     stmt->SetData(0, item->GetGUID().GetCounter());
                     trans->Append(stmt);
+
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CARRIED_ITEM_BY_ITEM);
+                    stmt->SetData(0, item->GetGUID().GetCounter());
+                    trans->Append(stmt);
                     break;
                 }
 
@@ -9399,7 +9455,26 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
                 stmt->SetData(0, item->GetGUID().GetCounter());
                 trans->Append(stmt);
 
-                if (isInAccountBank)
+                // MergedWorlds stage 9 chunk 9.1: nor in mw_character_inventory (its own row there, when it has one, is written again below)
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CARRIED_ITEM_BY_ITEM);
+                stmt->SetData(0, item->GetGUID().GetCounter());
+                trans->Append(stmt);
+
+                if (carriedRow == MW_CARRIED_ROW_CARRIED && carriedInventory != MW_CARRIED_INVENTORY_SHARED)
+                {
+                    // A class's carried inventory: out of character_inventory and the account bank, its row after the loop
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_INVENTORY_BY_ITEM);
+                    stmt->SetData(0, item->GetGUID().GetCounter());
+                    trans->Append(stmt);
+
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ACCOUNT_BANK_ITEM_BY_ITEM);
+                    stmt->SetData(0, item->GetGUID().GetCounter());
+                    trans->Append(stmt);
+
+                    carriedRowInserts.push_back({ m_mwInventories[carriedInventory].world, m_mwInventories[carriedInventory].key, carriedBagGuid, carriedSlot,
+                        item->GetGUID().GetCounter() });
+                }
+                else if (isInAccountBank)
                 {
                     stmt = CharacterDatabase.GetPreparedStatement(CHAR_REP_ACCOUNT_BANK_ITEM);
                     stmt->SetData(0, GetSession()->GetAccountId());
@@ -9415,10 +9490,12 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
                 }
                 else
                 {
+                    // MergedWorlds stage 9 chunk 9.1: an item of the Shared inventory at its home place (with the Shared inventory in the stock slots,
+                    // always in chunk 9.1, that is the stock bag guid and slot); every other place as before
                     stmt = CharacterDatabase.GetPreparedStatement(CHAR_REP_INVENTORY_ITEM);
                     stmt->SetData(0, guid);
-                    stmt->SetData(1, bag_guid);
-                    stmt->SetData (2, item->GetSlot());
+                    stmt->SetData(1, carriedRow == MW_CARRIED_ROW_CARRIED ? carriedBagGuid : bag_guid);
+                    stmt->SetData (2, carriedRow == MW_CARRIED_ROW_CARRIED ? carriedSlot : item->GetSlot());
                     stmt->SetData(3, item->GetGUID().GetCounter());
                     trans->Append(stmt);
 
@@ -9439,6 +9516,11 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_WORLD_ITEM_BY_ITEM);
                 stmt->SetData(0, item->GetGUID().GetCounter());
                 trans->Append(stmt);
+
+                // MergedWorlds stage 9 chunk 9.1
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CARRIED_ITEM_BY_ITEM);
+                stmt->SetData(0, item->GetGUID().GetCounter());
+                trans->Append(stmt);
                 [[fallthrough]];
             case ITEM_UNCHANGED:
                 break;
@@ -9455,6 +9537,19 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
             stmt->SetData(1, item->GetGUID().GetCounter());
             trans->Append(stmt);
         }
+    }
+
+    // MergedWorlds stage 9 chunk 9.1: the carried inventories' rows of the classes, after every delete above
+    for (CarriedRowInsert const& row : carriedRowInserts)
+    {
+        stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CARRIED_ITEM);
+        stmt->SetData(0, GetGUID().GetCounter());
+        stmt->SetData(1, row.world);
+        stmt->SetData(2, row.key);
+        stmt->SetData(3, row.bag);
+        stmt->SetData(4, row.slot);
+        stmt->SetData(5, row.item);
+        trans->Append(stmt);
     }
     m_itemUpdateQueue.clear();
 }

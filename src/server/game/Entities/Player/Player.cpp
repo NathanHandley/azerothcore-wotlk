@@ -470,6 +470,7 @@ Player::~Player()
         delete bag;
 
     _DeleteWorldEquipment();                // MergedWorlds world equipment: its containers, what they hold and the sets put away (stage 8: the class containers too)
+    _DeleteCarriedInventories();            // MergedWorlds stage 9: the holders and held bags, with what they hold
     for (MWHeldEquipItem const& held : m_mwHeldEquipItems)  // Stage 8 chunk 8.1: items a load held and never placed (a load that stopped half way)
         delete held.item;
 
@@ -1858,6 +1859,9 @@ void Player::AddToWorld()
 
     for (Bag* container : _GetWorldContainers()) // MergedWorlds world equipment
         container->AddToWorld();
+
+    for (Bag* container : _GetCarriedContainers()) // MergedWorlds stage 9: the holders and held bags of the inventories that are not selected
+        container->AddToWorld();
 }
 
 void Player::RemoveFromWorld()
@@ -1889,6 +1893,9 @@ void Player::RemoveFromWorld()
         bag->RemoveFromWorld();
 
     for (Bag* container : _GetWorldContainers()) // MergedWorlds world equipment
+        container->RemoveFromWorld();
+
+    for (Bag* container : _GetCarriedContainers()) // MergedWorlds stage 9: the holders and held bags
         container->RemoveFromWorld();
 
     for (ItemMap::iterator iter = mMitems.begin(); iter != mMitems.end(); ++iter)
@@ -4428,6 +4435,9 @@ void Player::BuildCreateUpdateBlockForPlayer(UpdateData* data, Player* target)
         // MergedWorlds world equipment: the containers (each sends what it holds), found by the client by their fixed GUIDs
         for (Bag* container : _GetWorldContainers())
             container->BuildCreateUpdateBlockForPlayer(data, target);
+        // MergedWorlds stage 9: the holders (fixed GUIDs, block 2's formula continued) and the held bags, each with what it holds
+        for (Bag* container : _GetCarriedContainers())
+            container->BuildCreateUpdateBlockForPlayer(data, target);
     }
 
     Unit::BuildCreateUpdateBlockForPlayer(data, target);
@@ -4472,6 +4482,8 @@ void Player::DestroyForPlayer(Player* target, bool onDeath) const
         for (Item* bag : _GetHiddenBankBags())
             bag->DestroyForPlayer(target);
         for (Bag* container : _GetWorldContainers())
+            container->DestroyForPlayer(target);
+        for (Bag* container : _GetCarriedContainers())  // MergedWorlds stage 9
             container->DestroyForPlayer(target);
     }
 }
@@ -4725,6 +4737,11 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
 
                 // MergedWorlds world equipment: its items go with CHAR_DEL_ITEM_INSTANCE_BY_OWNER
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_WORLD_ITEMS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                // MergedWorlds stage 9 chunk 9.1: the classes' carried inventories; their items go with CHAR_DEL_ITEM_INSTANCE_BY_OWNER as the bags' do
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CARRIED_ITEMS);
                 stmt->SetData(0, lowGuid);
                 trans->Append(stmt);
 

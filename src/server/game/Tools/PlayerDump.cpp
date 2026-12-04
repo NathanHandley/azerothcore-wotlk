@@ -128,6 +128,7 @@ DumpTable const DumpTables[] =
     { "mw_character_learned_spell",     DTT_CHAR_TABLE   }, // MergedWorlds class system (stage 6 chunk 6.1): the gated spells learned at all
     { "mw_character_combo_inventory",   DTT_WORLD_ITEM   }, // MergedWorlds class system: parked worn items, remapped as character_world_item's; they come with item_instance (by owner)
     { "mw_character_combo_equip_choice", DTT_CHAR_TABLE  }, // MergedWorlds class system (stage 8 chunk 8.1): the equipment choice of each group, per pair
+    { "mw_character_inventory",         DTT_INVENTORY    }, // MergedWorlds class system (stage 9 chunk 9.1): the classes' carried inventories; guid, bag and item remapped as character_inventory's, the items come with item_instance (by owner)
     { "mail",                           DTT_MAIL         },
     { "mail_items",                     DTT_MAIL_ITEM    }, // must be after mail
     { "pet_aura",                       DTT_PET_TABLE    }, // must be after character_pet

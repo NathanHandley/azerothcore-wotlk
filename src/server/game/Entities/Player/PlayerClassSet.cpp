@@ -1100,6 +1100,8 @@ void Player::_OnClassSetChanged()
 {
     _RecomputeClassSet();
     m_mwClassSet.dirty = true;
+    // Stage 9 chunk 9.1: the class inventories follow (only after the login loaded them; the switch engine reloads them itself)
+    _SyncCarriedInventoryClasses();
 
     // Stage 5 (chunk 5.1, D52): the runes follow the Death Knight's being active.  Only on a flip: a change that leaves it as it was (a role, an
     // alignment, an EverQuest Secondary) must not reset a Death Knight's rune cooldowns and conversions.  Since chunk 5.4 a Death Knight can be the

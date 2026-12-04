@@ -59,12 +59,17 @@ bool WorldSession::IsBankPosOutOfReach(uint8 bag, uint8 slot) const
     // module, HandleSwapItem and HandleAutoStoreBagItemOpcode, which check before this)
     if (Player::IsWorldContainerAddress(bag))
         return true;
+    // MergedWorlds stage 9 chunk 9.1 (D303): nor a holder or held bag address of a carried inventory that is not selected
+    if (Player::IsCarriedHolderAddress(bag))
+        return true;
     return bag != NULL_BAG && Player::IsBankPos(bag, slot) && !CanUseBank();
 }
 
 bool WorldSession::RefuseWorldContainerPos(uint8 bag, uint8 slot, Item* lockedItem)
 {
-    if (!Player::IsWorldContainerAddress(bag))
+    // MergedWorlds stage 9 chunk 9.1 (D303): a holder or held bag address of a carried inventory that is not selected is refused the same way (the use of
+    // an item there is admitted by chunk 9.2a, not yet)
+    if (!Player::IsWorldContainerAddress(bag) && !Player::IsCarriedHolderAddress(bag))
         return false;
     _player->SendEquipError(EQUIP_ERR_CANT_DO_RIGHT_NOW, lockedItem ? lockedItem : _player->GetItemByPos(bag, slot), nullptr);
     return true;

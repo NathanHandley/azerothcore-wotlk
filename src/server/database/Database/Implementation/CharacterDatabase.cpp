@@ -805,7 +805,9 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_SEL_MW_CLASS_EQUIP_CHECK, "SELECT cwi.slot, cwi.item, CAST(ii.owner_guid AS UNSIGNED), CAST(ii.itemEntry AS UNSIGNED), "
         "CAST((SELECT MIN(guid) FROM character_inventory WHERE item = cwi.item) AS UNSIGNED), CAST((SELECT MIN(receiver) FROM mail_items WHERE item_guid = cwi.item) AS UNSIGNED), "
         "CAST((SELECT MIN(guid) FROM mw_character_combo_inventory WHERE item = cwi.item) AS UNSIGNED), CAST((SELECT MIN(account) FROM account_bank_item WHERE item = cwi.item) AS UNSIGNED), "
-        "CAST((SELECT MIN(guildid) FROM guild_bank_item WHERE item_guid = cwi.item) AS UNSIGNED), CAST((SELECT MIN(id) FROM auctionhouse WHERE itemguid = cwi.item) AS UNSIGNED) "
+        "CAST((SELECT MIN(guildid) FROM guild_bank_item WHERE item_guid = cwi.item) AS UNSIGNED), CAST((SELECT MIN(id) FROM auctionhouse WHERE itemguid = cwi.item) AS UNSIGNED), "
+        // Stage 9 chunk 9.1: last, a class's carried inventory (mw_character_inventory) holding it
+        "CAST((SELECT MIN(guid) FROM mw_character_inventory WHERE item = cwi.item) AS UNSIGNED) "
         "FROM character_world_item cwi LEFT JOIN item_instance ii ON ii.guid = cwi.item WHERE cwi.guid = ? AND cwi.kind = 1 AND cwi.world = ? AND cwi.set_key = ? ORDER BY cwi.slot", CONNECTION_SYNCH);
     PrepareStatement(CHAR_SEL_MW_CLASS_EQUIP_KEYS, "SELECT world, set_key, slot, item FROM character_world_item WHERE guid = ? AND kind = 1", CONNECTION_SYNCH);
     PrepareStatement(CHAR_SEL_MW_CLASS_EQUIP_COUNTS, "SELECT world, set_key, COUNT(*) FROM character_world_item WHERE guid = ? AND kind = 1 GROUP BY world, set_key ORDER BY world, set_key", CONNECTION_SYNCH);
@@ -858,7 +860,9 @@ void CharacterDatabaseConnection::DoPrepareStatements()
         "CAST((SELECT MIN(guid) FROM character_inventory WHERE item = ?) AS UNSIGNED), CAST((SELECT MIN(guid) FROM character_world_item WHERE item = ?) AS UNSIGNED), "
         "CAST((SELECT MIN(guid) FROM mw_character_combo_inventory WHERE item = ?) AS UNSIGNED), CAST((SELECT MIN(receiver) FROM mail_items WHERE item_guid = ?) AS UNSIGNED), "
         "CAST((SELECT MIN(account) FROM account_bank_item WHERE item = ?) AS UNSIGNED), CAST((SELECT MIN(guildid) FROM guild_bank_item WHERE item_guid = ?) AS UNSIGNED), "
-        "CAST((SELECT MIN(id) FROM auctionhouse WHERE itemguid = ?) AS UNSIGNED)", CONNECTION_SYNCH);
+        "CAST((SELECT MIN(id) FROM auctionhouse WHERE itemguid = ?) AS UNSIGNED), "
+        // Stage 9 chunk 9.1: last (the item bound a tenth time), the character a class's carried inventory (mw_character_inventory) holding it belongs to
+        "CAST((SELECT MIN(guid) FROM mw_character_inventory WHERE item = ?) AS UNSIGNED)", CONNECTION_SYNCH);
     PrepareStatement(CHAR_UPD_MW_CHARACTER_CLASS_IMPORT_LEVEL, "UPDATE mw_character_class SET level = ?, xp = ? WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
     // Plain inserts: the class and the combination have no rows in these tables when an import is made, so a conflict fails the switch
     PrepareStatement(CHAR_INS_MW_CLASS_SPELL, "INSERT INTO mw_character_class_spell (guid, world, class_key, spell, specMask) VALUES (?, ?, ?, ?, ?)", CONNECTION_ASYNC);
@@ -1017,6 +1021,32 @@ void CharacterDatabaseConnection::DoPrepareStatements()
         "AND (specMask & ?) <> 0", CONNECTION_ASYNC);
     PrepareStatement(CHAR_UPD_MW_CLASS_TALENTS_OF_BUILD_SPEC, "UPDATE mw_character_class_talent SET specMask = specMask & ~? WHERE guid = ? AND world = ? AND class_key = ? AND under_world = ? AND under_key = ? "
         "AND (specMask & ?) <> 0", CONNECTION_ASYNC);
+    // Stage 9 chunk 9.1 (MWDevNotes research 13 sections 3.3 and 3.5): a class's carried inventory is mw_character_inventory rows keyed by the class
+    // (world, class_key) with the item's home place inside that inventory (bag 0 and slot 19 to 38, or the bag's item guid and the place in it).  The
+    // Shared inventory stays in character_inventory.  The first 15 columns are CHAR_SEL_CHARACTER_INVENTORY's, for Player::_LoadItem (11: bag, 12: slot,
+    // 13: item, 14: entry; then 15: world, 16: class key), every class's rows (the loader takes the active classes' and leaves the rest), ordered so a
+    // bag's own row comes before its contents.  The write is a plain INSERT after the save has deleted every queued item's rows by item (never REPLACE,
+    // never INSERT IGNORE: a conflict fails the save's transaction and nothing moves)
+    PrepareStatement(CHAR_SEL_MW_CARRIED_ITEMS, "SELECT creatorGuid, giftCreatorGuid, count, duration, charges, flags, enchantments, randomPropertyId, durability, playedTime, text, "
+        "mci.bag, mci.slot, mci.item, itemEntry, mci.world, mci.class_key FROM mw_character_inventory mci JOIN item_instance ii ON mci.item = ii.guid WHERE mci.guid = ? "
+        "ORDER BY mci.world, mci.class_key, mci.bag, mci.slot", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_CARRIED_ITEM, "INSERT INTO mw_character_inventory (guid, world, class_key, bag, slot, item) VALUES (?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CARRIED_ITEM_BY_ITEM, "DELETE FROM mw_character_inventory WHERE item = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CARRIED_ITEMS, "DELETE FROM mw_character_inventory WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_UPD_MW_CARRIED_FACTION_CHANGE, "UPDATE item_instance ii, mw_character_inventory mci SET ii.itemEntry = ? WHERE ii.itemEntry = ? AND mci.guid = ? AND mci.item = ii.guid", CONNECTION_ASYNC);
+    // The .mwinv check's read (bound: the character twice; every column unsigned 64-bit): every carried row of the character in either table, with its item's entry and owner
+    // (null: no item_instance), whether the item is also in the other table, and for a content row whether its bag is a bag place row of the same
+    // inventory.  0 table = character_inventory (the Shared inventory and every other stock place), 1 = mw_character_inventory
+    PrepareStatement(CHAR_SEL_MW_CARRIED_ROWS_CHECK, "SELECT CAST(1 AS UNSIGNED), CAST(mci.world AS UNSIGNED), CAST(mci.class_key AS UNSIGNED), CAST(mci.bag AS UNSIGNED), "
+        "CAST(mci.slot AS UNSIGNED), CAST(mci.item AS UNSIGNED), CAST(ii.itemEntry AS UNSIGNED), CAST(ii.owner_guid AS UNSIGNED), "
+        "CAST((SELECT COUNT(*) FROM character_inventory ci WHERE ci.item = mci.item) AS UNSIGNED), "
+        "CAST((SELECT COUNT(*) FROM mw_character_inventory b WHERE b.guid = mci.guid AND b.world = mci.world AND b.class_key = mci.class_key AND b.bag = 0 AND b.slot BETWEEN 19 AND 22 AND b.item = mci.bag) AS UNSIGNED) "
+        "FROM mw_character_inventory mci LEFT JOIN item_instance ii ON ii.guid = mci.item WHERE mci.guid = ? "
+        "UNION ALL SELECT CAST(0 AS UNSIGNED), CAST(0 AS UNSIGNED), CAST(0 AS UNSIGNED), CAST(ci.bag AS UNSIGNED), CAST(ci.slot AS UNSIGNED), CAST(ci.item AS UNSIGNED), "
+        "CAST(ii.itemEntry AS UNSIGNED), CAST(ii.owner_guid AS UNSIGNED), "
+        "CAST((SELECT COUNT(*) FROM mw_character_inventory m WHERE m.item = ci.item) AS UNSIGNED), "
+        "CAST((SELECT COUNT(*) FROM character_inventory b WHERE b.guid = ci.guid AND b.bag = 0 AND b.item = ci.bag) AS UNSIGNED) "
+        "FROM character_inventory ci LEFT JOIN item_instance ii ON ii.guid = ci.item WHERE ci.guid = ?", CONNECTION_SYNCH);
 }
 
 CharacterDatabaseConnection::CharacterDatabaseConnection(MySQLConnectionInfo& connInfo) : MySQLConnection(connInfo)
