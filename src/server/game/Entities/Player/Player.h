@@ -2053,6 +2053,14 @@ public:
     // class (both: two switches), the values landing with the last switch (at the player's next update).  outcome, when given, says which.
     // True when the values are set or will land with the switches
     bool ChangeClassMatrixAttributes(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, std::string* refusal = nullptr, std::string* outcome = nullptr);
+    // Stage 8 chunk 8.6 (research 12 section 8; D44, D48, D49; PlayerClassSwitch.cpp): THE way a class's equipment set leaves the character: every item
+    // of the class's character_world_item kind 1 rows goes, in ONE transaction waited for, into item error mails (the character to itself, the game
+    // master stationery, the "copied" mark, 30 days or 90 on a game master's account, then deleted with the items) of at most 12 items each, and its
+    // rows and the choice rows of every pair it is in go with them.  Refused (false, nothing changed, the reason in refusal and one log line): a class
+    // in any of the three slots now, a row whose item is missing, another's or somewhere else, an item loaded anywhere in memory, and, when expected
+    // is given (what the class left a switch with, from memory), a read that does not find every one of those items.  True with mailedItems 0: the
+    // class has no row.  Nothing of any other class is touched.  The player's map thread or a GM command's world thread
+    bool MailClassEquipment(MWClassId cls, uint32 key, std::vector<uint32> const* expected = nullptr, uint32* mailedItems = nullptr, std::string* refusal = nullptr);
     // A change of roles or alignment waiting on its switch (the system's: Player::BeginClassSwitch refuses every other pick meanwhile)
     [[nodiscard]] bool IsClassMatrixChangePending() const { return m_mwClassSwitch.pending && m_mwClassSwitch.request.matrixChange; }
     // Stage 2c (D47, U1 to confirm): the ONE place the Primary fallback's order is decided.  The class a change of roles or alignment to these
@@ -2075,8 +2083,8 @@ public:
     [[nodiscard]] bool HasClassMatrixAttributes(MWClassSwitchRequest const& request) const;
     [[nodiscard]] uint32 GetClassClosedReasons(MWClassId cls, MWClassSwitchRequest const& request) const;
     // Stage 2c (D44): a class the character holds a record of is dormant while its roles and alignment are all set and the class is not open to
-    // it.  Derived, never stored.  A dormant class is left out of the player's listings and rules and every row of it stays as it is; GM tools show
-    // it marked.  The Bonus is derived from the Primary and never put to the matrix (D43), so a dormant class can be the active Bonus
+    // it.  Derived, never stored.  A dormant class is left out of the player's listings and rules and every row of it stays as it is, except its
+    // equipment set, which is mailed once a change of roles or alignment is final (stage 8 chunk 8.6, MailClassEquipment); GM tools show it marked.  The Bonus is derived from the Primary and never put to the matrix (D43), so a dormant class can be the active Bonus
     [[nodiscard]] bool IsClassRecordDormant(MWClassRecordRow const& row) const;
     void SendClassSet();
     void UpdateClassSetLevels(); // The character's level changed (Unit::SetLevel): the slots' levels follow, and the client is told
@@ -3736,6 +3744,10 @@ protected:
     bool _CheckSecondaryClassRequest(MWClassSwitchRequest const& request, std::string& reason) const;
     // Stage 2c: the first of two switches of a change of roles or alignment went through; the second (the Primary to its fallback) starts here
     void _ContinueClassMatrixChange(MWClassSwitchRequest const& done);
+    // Stage 8 chunk 8.6: a change of roles or alignment is final (no switch needed, or its last switch landed the values): every class with an
+    // equipment set (kind 1 rows, or items it left one of the change's switches with) that the values now close and that is in no slot has its set
+    // mailed (MailClassEquipment), whichever slot it had; a closed class still active (only the Bonus can be one) is not, and is logged
+    void _MailClosedClassEquipment(std::vector<MWClassDroppedItems> const& dropped);
     bool _CanChangePrimaryClassNow(std::string& reason) const;
     Item* _DetachWorldEquipmentItem(uint8 world, uint32 key, uint8 slot);
     void _AttachWorldEquipmentItem(uint8 world, uint32 key, uint8 slot, Item* item, bool isRowChanged);

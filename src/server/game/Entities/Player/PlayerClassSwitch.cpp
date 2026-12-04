@@ -19,6 +19,7 @@
 #include "AreaDefines.h"
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
+#include "Bag.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "DBCStores.h"
@@ -30,6 +31,7 @@
 #include "LFGMgr.h"
 #include "Log.h"
 #include "Mail.h"
+#include "MailMgr.h"
 #include "Map.h"
 #include "MWClasses.h"
 #include "MWWorlds.h"
@@ -125,7 +127,7 @@
 // Secondary by them (_CheckClassMatrixSwitch).  So the database never holds the new values with a closed class active: a crash or a failed commit
 // leaves the old values with the old classes or, between two switches, with the Secondary dropped, which the old values allow too.  A class left
 // out is dormant: nothing of it moves beyond what any switch parks, and it comes back as it was when a later change opens it and it is switched to
-// again.  Mailing its items is not built (TODO at ChangeClassMatrixAttributes).
+// again.  Its equipment set is mailed when the change is final (stage 8 chunk 8.6, MailClassEquipment); it comes back with an empty set.
 //
 // Threads: BeginClassSwitch runs from a command (the world thread, while no map updates) or the player's map thread; OnClassSwitchCastLanded
 // from Spell::cast and the rest from Player::Update, both on the player's map thread.  The state they share is the Player's own and the two
@@ -354,6 +356,24 @@ namespace
             rows.push_back(row);
         } while (result->NextRow());
         return true;
+    }
+
+    // Stage 8 chunk 8.6: one item a class left a switch with, added to that class's entry
+    void AddClassDroppedItem(std::vector<MWClassDroppedItems>& list, uint8 world, uint32 key, uint32 item)
+    {
+        for (MWClassDroppedItems& entry : list)
+        {
+            if (entry.world == world && entry.key == key)
+            {
+                entry.items.push_back(item);
+                return;
+            }
+        }
+        MWClassDroppedItems entry;
+        entry.world = world;
+        entry.key = key;
+        entry.items.push_back(item);
+        list.push_back(entry);
     }
 
     void AppendSwitchRowLock(CharacterDatabaseTransaction trans, ObjectGuid::LowType lowGuid)
@@ -1199,10 +1219,12 @@ MWClassId Player::FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRol
 // NOT applied meanwhile, since they would close an active class), retried from Player::Update once CanSwitchClassesNow (and, for a Primary
 // fallback, _CanChangePrimaryClassNow) passes, the player told that it waits, and a later change replacing a waiting one.  Not built.
 //
-// TODO (stage 2c, D44 and D48, the mail; DESIGN.md TODO to number): mailing what a dormant class has equipped or holds is NOT built.  Today worn gear
-// belongs to the class PAIR (mw_character_combo_inventory), so mailing "the Bard's gear" would mail everything worn with the Bard, the Primary's own
-// items too; a class gets gear of its own in stage 8 and bags of its own in stage 9.  Until then the gear parked with a combination that includes a
-// dormant class stays parked, untouched, and comes back when that combination is active again.
+// Stage 8 chunk 8.6 (D44, D48, D49; research 12 section 8; TODO T79 a): once the change is final (here at once when no switch is needed, else at the
+// end of the switch that lands the values), every class with an equipment set that the values close and that is in no slot has its set mailed,
+// whichever slot it had, the Bonus's included (_MailClosedClassEquipment, MailClassEquipment; the owner's rule of 2026-12-04: the Bonus is always
+// assumed open, so it is no special case).  Not mailed: a class still active (only a Bonus the data closes: logged), its bag inventory (stage 9), its
+// spells, pets, the shared bags, the banks and the light source slot.  A class closed while the character is offline, or by a change of the matrix
+// DATA, is not acted on then (TODO T79 c): its rows stay until the next change of roles or alignment, which mails them.
 //
 // The thread that runs the player: a GM command's (the world thread while the maps are not updating), an event's (the player's map thread)
 bool Player::ChangeClassMatrixAttributes(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, std::string* refusal, std::string* outcome)
@@ -1256,6 +1278,8 @@ bool Player::ChangeClassMatrixAttributes(uint8 primaryRole, uint8 secondaryRole,
             lowGuid, fromText, toText, dormant);
         if (outcome)
             *outcome = Acore::StringFormat("set at once (no active class closes); dormant classes now: {}", dormant);
+        // Stage 8 chunk 8.6: no switch, so the change is final now; a class it closed that the character holds but has not active is mailed at once
+        _MailClosedClassEquipment(std::vector<MWClassDroppedItems>());
         return true;
     }
 
@@ -1366,6 +1390,8 @@ void Player::_ContinueClassMatrixChange(MWClassSwitchRequest const& done)
         next.role = done.role;
         next.secondaryRole = done.secondaryRole;
         next.alignment = done.alignment;
+        // Stage 8 chunk 8.6: what switch 1 dropped, for the mail at the end of switch 2
+        next.matrixDroppedItems = done.matrixDroppedItems;
         if (BeginClassSwitch(next, 0, &reason))
         {
             LOG_INFO("server.mwclass", "Player::_ContinueClassMatrixChange: player {} ({}): switch 2 of 2 asked for: Primary {} to {}, at the next update", GetName(), lowGuid,
@@ -1378,6 +1404,341 @@ void Player::_ContinueClassMatrixChange(MWClassSwitchRequest const& done)
     LOG_INFO("server.mwclass", "Player::_ContinueClassMatrixChange: player {} ({}): switch 2 of 2 could not start ({}); the change stops: the old values stay, with the Secondary dropped",
         GetName(), lowGuid, reason);
     SendSwitchMessage(this, "Your roles and alignment could not change, and stay as they were (your Secondary class was dropped).");
+}
+
+// Stage 8 chunk 8.6 (research 12 section 8; D44, D48, D49; TODO T79 a; the owner's rule of 2026-12-04: "The 'bonus class' will always safely be assumed
+// to be an otherwise eligible secondary or primary class", so the Bonus is no special case): a change of roles or alignment is final.  Called once per
+// change: by ChangeClassMatrixAttributes when no switch is needed (the values were just set), else at the end of the switch that landed the values (memory
+// and the database hold them and the new classes; that switch's transaction 2 was waited for).  The candidates are every class with an equipment set:
+// those with kind 1 rows (one read, after a flush) and those that left one of the change's switches with items (dropped, from memory, so a read that
+// missed a write cannot hide one).  Each is mailed (MailClassEquipment) when the values now close it and it is in no slot, whatever slot it had: the
+// Primary, the Secondary, the Bonus or none (a class held as the Bonus has no record, D5, and is mailed the same).  A class the values leave open is never
+// mailed (its rows stay, as any held class's).  A class the values close that is still active cannot be mailed (what is worn stays worn): only the Bonus
+// can be one, which breaks the owner's assumption; it is named in one server.mwclass line and nothing of it moves.  A class closed earlier and still
+// closed (a mail refused then, a server stop between a switch and its mail, a matrix DATA change, TODO T79 c) is mailed by the next change too
+void Player::_MailClosedClassEquipment(std::vector<MWClassDroppedItems> const& dropped)
+{
+    if (!m_mwClassSet.loaded || !HasClassMatrixAttributes())
+        return;
+
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    std::string const valuesText = GetMatrixValuesText(m_mwClassSet.role, m_mwClassSet.secondaryRole, m_mwClassSet.alignment);
+
+    // The candidates: (world, key) of every class with kind 1 rows, then every class that left a switch of the change with items
+    {
+        CharacterDatabaseTransaction flushTrans = CharacterDatabase.BeginTransaction();
+        AppendSwitchRowLock(flushTrans, lowGuid);
+        CharacterDatabase.AsyncCommitTransaction(flushTrans).m_future.wait();
+    }
+    std::vector<std::pair<uint8, uint32>> candidates;
+    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_EQUIP_COUNTS);
+    stmt->SetData(0, lowGuid);
+    if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            candidates.emplace_back(fields[0].Get<uint8>(), fields[1].Get<uint32>());
+        } while (result->NextRow());
+    }
+    for (MWClassDroppedItems const& entry : dropped)
+        if (!entry.items.empty() && std::find(candidates.begin(), candidates.end(), std::make_pair(entry.world, entry.key)) == candidates.end())
+            candidates.emplace_back(entry.world, entry.key);
+
+    std::string mailedText;
+    std::string keptText;
+    // A class the values close that is still active (only the Bonus can be one), whether or not it has rows: named, nothing of it moves
+    for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS; ++n)
+    {
+        MWActiveClass const& slot = m_mwClassSet.slots[n];
+        if (!slot.IsSet() || IsClassOpen(slot.cls))
+            continue;
+        MWWorldInfo const* worldInfo = sMWClassMgr->GetWorldInfo(slot.cls.world);
+        std::string const name = worldInfo ? Acore::StringFormat("{} {}", worldInfo->Name, sMWClassMgr->GetClassName(slot.cls)) : sMWClassMgr->GetClassName(slot.cls);
+        LOG_INFO("server.mwclass", "Player::_MailClosedClassEquipment: player {} ({}): class ({}, {}) {} is closed by {} but still active in class slot {} (the Bonus is assumed "
+            "always open to a character, the owner's rule of 2026-12-04; this data does not hold to it); nothing of it is mailed, its set stays where it is", GetName(), lowGuid,
+            uint32(slot.cls.world), slot.key, name, valuesText, uint32(n + 1));
+        keptText += Acore::StringFormat("{}{} ({}, {}): closed but active in class slot {}, not mailed", keptText.empty() ? "" : "; ", name, uint32(slot.cls.world), slot.key,
+            uint32(n + 1));
+    }
+    for (std::pair<uint8, uint32> const& candidate : candidates)
+    {
+        // The class: its record's id, else (a class only ever held as the Bonus) its key, which is the class id for every world with groups (WoW, Norrath)
+        MWClassRecordRow const* record = GetClassRecord(candidate.first, candidate.second);
+        MWClassId const cls(candidate.first, record ? record->classId : uint16(candidate.second));
+        MWWorldInfo const* worldInfo = sMWClassMgr->GetWorldInfo(cls.world);
+        std::string const name = worldInfo ? Acore::StringFormat("{} {}", worldInfo->Name, sMWClassMgr->GetClassName(cls)) : sMWClassMgr->GetClassName(cls);
+        uint32 const closedReasons = GetClassClosedReasons(cls);
+        if (!closedReasons)
+        {
+            keptText += Acore::StringFormat("{}{} ({}, {}): open, its set stays", keptText.empty() ? "" : "; ", name, uint32(cls.world), candidate.second);
+            continue;
+        }
+        // Mailed only when the roles or the alignment close it.  Never a class the registry does not know (its world's module not loaded at this start, or a
+        // key that is no class id): its set would go into a mail that is deleted with its items.  Nor one that only its gender closes: no change of
+        // roles or alignment did that, and none opens it again (the owner to decide what happens to such a set)
+        if ((closedReasons & MW_CLASS_CLOSED_UNKNOWN) || !(closedReasons & (MW_CLASS_CLOSED_ALIGNMENT | MW_CLASS_CLOSED_ROLE)))
+        {
+            keptText += Acore::StringFormat("{}{} ({}, {}): closed by {} only, not by the roles or the alignment: its set stays", keptText.empty() ? "" : "; ", name,
+                uint32(cls.world), candidate.second, MWClassMgr::GetClassClosedReasonText(closedReasons));
+            continue;
+        }
+        int8 activeSlot = -1;
+        for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS; ++n)
+            if (m_mwClassSet.slots[n].IsSet() && m_mwClassSet.slots[n].cls == cls && m_mwClassSet.slots[n].key == candidate.second)
+                activeSlot = int8(n);
+        if (activeSlot >= 0)
+            continue;   // Named above
+        std::vector<uint32> const* expected = nullptr;
+        for (MWClassDroppedItems const& entry : dropped)
+            if (entry.world == candidate.first && entry.key == candidate.second)
+                expected = &entry.items;
+        uint32 mailed = 0;
+        std::string refusal;
+        if (MailClassEquipment(cls, candidate.second, expected, &mailed, &refusal))
+            mailedText += Acore::StringFormat("{}{} ({}, {}): {} items", mailedText.empty() ? "" : "; ", name, uint32(cls.world), candidate.second, mailed);
+        else
+            keptText += Acore::StringFormat("{}{} ({}, {}): NOT mailed ({}), its rows stay", keptText.empty() ? "" : "; ", name, uint32(cls.world), candidate.second, refusal);
+    }
+    LOG_INFO("server.mwclass", "Player::_MailClosedClassEquipment: player {} ({}) under {}: mailed: {}; not mailed: {}", GetName(), lowGuid, valuesText,
+        mailedText.empty() ? std::string("none") : mailedText, keptText.empty() ? std::string("none") : keptText);
+}
+
+// Stage 8 chunk 8.6 (research 12 section 8): one class's whole equipment set into the mail.  The order of what happens, and why it is safe:
+//   1. a flush: the switch's row lock in a transaction of its own, waited for, so a write queued for the character before it has landed;
+//   2. the reads, blocking: the class's rows, each checked as the switch checks a class's rows (the item exists, is the character's, and is in no
+//      slot, bag, mail, inbox, bank or auction), then the same rows with the item columns.  Refused with nothing changed: a bad row, the two reads
+//      disagreeing, an item loaded anywhere in memory (an active class's items are; a dropped class's were destroyed by the switch's reload, and the
+//      effects of its Face and Arms items taken off before that: the record of items in effect is checked to hold none of them), and, when expected
+//      is given, a read that does not hold every item the class left its switch with (the read can never stand in for a write it missed);
+//   3. ONE transaction, waited for: the mails, then per item its mail_items row taken FROM its class row (INSERT ... SELECT, so an item is mailed only
+//      from the row that is deleted beside it: never doubled) and that row deleted by its item guid (never "every row of the class"), then the choice
+//      rows of every pair the class is in (the class cannot be in the current pair: refused above), so a pair it comes back to derives them again;
+//   4. memory only once it committed: the mails and their items, as a login loads a mailed item.  If the commit fails, nothing changed and the rows
+//      stay: the class keeps its set as rows, as before this chunk.
+// The server stopping at any point leaves the items either as the class's rows or in the mails, never both and never neither (one transaction).  The
+// mail is the item error mail (MailDraft::SendMailTo is not used: it puts the mail into memory before the commit): sent by the character to itself,
+// the game master stationery, MAIL_CHECK_MASK_COPIED, 30 days or 90 when the character's session is a game master's, then deleted with its items
+// (MailMgr::ReturnOrDeleteOldMails never returns the game master stationery).  item_instance is not written: the owner stays the character
+bool Player::MailClassEquipment(MWClassId cls, uint32 key, std::vector<uint32> const* expected, uint32* mailedItems, std::string* refusal)
+{
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    if (mailedItems)
+        *mailedItems = 0;
+    MWWorldInfo const* worldInfo = sMWClassMgr->GetWorldInfo(cls.world);
+    std::string const className = worldInfo ? Acore::StringFormat("{} {}", worldInfo->Name, sMWClassMgr->GetClassName(cls)) : sMWClassMgr->GetClassName(cls);
+    auto refuse = [&](std::string const& text)
+    {
+        LOG_ERROR("entities.player", "Player::MailClassEquipment: player {} ({}): the set of class ({}, {}) {} was not mailed and nothing changed: {}", GetName(), lowGuid,
+            uint32(cls.world), key, className, text);
+        if (refusal)
+            *refusal = text;
+        return false;
+    };
+
+    if (!m_mwClassSet.loaded || !cls.IsSet())
+        return refuse("no class set");
+    if (!sMWClassMgr->GetClassInfo(cls))
+        return refuse("not a class of the registry");
+    for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS; ++n)
+        if (m_mwClassSet.slots[n].IsSet() && m_mwClassSet.slots[n].cls == cls && m_mwClassSet.slots[n].key == key)
+            return refuse(Acore::StringFormat("the class is active (class slot {})", uint32(n + 1)));
+
+    // 1. Everything queued for the character before this is written
+    {
+        CharacterDatabaseTransaction flushTrans = CharacterDatabase.BeginTransaction();
+        AppendSwitchRowLock(flushTrans, lowGuid);
+        CharacterDatabase.AsyncCommitTransaction(flushTrans).m_future.wait();
+    }
+
+    // 2. The reads
+    std::vector<SwitchClassEquipRow> rows;
+    ReadSwitchClassEquipRows(lowGuid, cls.world, key, rows);
+    std::set<uint32> rowItems;
+    for (SwitchClassEquipRow const& row : rows)
+    {
+        if (!row.problem.empty())
+            return refuse(Acore::StringFormat("the row at group {} for item {} (entry {}) {}", uint32(row.group), row.item, row.itemEntry, row.problem));
+        rowItems.insert(row.item);
+    }
+    if (expected)
+    {
+        std::string missing;
+        uint32 found = 0;
+        for (uint32 item : *expected)
+        {
+            if (rowItems.count(item))
+                ++found;
+            else
+                missing += Acore::StringFormat("{}{}", missing.empty() ? "" : " ", item);
+        }
+        if (!missing.empty())
+            return refuse(Acore::StringFormat("its rows hold {} of the {} items it left its class switch with (missing: {})", found, uint32(expected->size()), missing));
+    }
+    if (rows.empty())
+        return true;
+    for (uint32 item : rowItems)
+        if (_IsItemGuidLoadedAnywhere(item))
+            return refuse(Acore::StringFormat("item {} is loaded in memory", item));
+    for (uint8 i = 0; i < MW_EQUIP_GROUP_NO_STOCK_COUNT; ++i)
+        if (m_mwClassItemInEffect[i] && rowItems.count(m_mwClassItemInEffect[i]->GetGUID().GetCounter()))
+            return refuse(Acore::StringFormat("item {} is in effect", m_mwClassItemInEffect[i]->GetGUID().GetCounter()));
+
+    struct MailedClassItem
+    {
+        Item* item;
+        uint8 group;
+    };
+    std::vector<MailedClassItem> items;
+    auto dropLoaded = [&items]()
+    {
+        for (MailedClassItem const& loaded : items)
+            delete loaded.item;
+        items.clear();
+    };
+    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_EQUIP_ITEMS_OF_CLASS);
+    stmt->SetData(0, lowGuid);
+    stmt->SetData(1, cls.world);
+    stmt->SetData(2, key);
+    if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            uint8 const group = fields[11].Get<uint8>();
+            uint32 const itemGuid = fields[12].Get<uint32>();
+            uint32 const itemEntry = fields[13].Get<uint32>();
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemEntry);
+            if (!rowItems.count(itemGuid) || !proto)
+            {
+                dropLoaded();
+                return refuse(Acore::StringFormat("item {} (entry {}) {}", itemGuid, itemEntry, proto ? "was not in the first read" : "has no template"));
+            }
+            Item* item = NewItemOrBag(proto);
+            if (!item->LoadFromDB(itemGuid, GetGUID(), fields, itemEntry))
+            {
+                delete item;
+                dropLoaded();
+                return refuse(Acore::StringFormat("item {} (entry {}) could not be loaded", itemGuid, itemEntry));
+            }
+            items.push_back({ item, group });
+        } while (result->NextRow());
+    }
+    if (items.size() != rowItems.size())
+    {
+        uint32 const loadedCount = uint32(items.size());
+        dropLoaded();
+        return refuse(Acore::StringFormat("the item read found {} of its {} rows", loadedCount, uint32(rowItems.size())));
+    }
+
+    // 3. ONE transaction, waited for
+    uint32 const itemCount = uint32(items.size());
+    uint32 const mailCount = (itemCount + MAX_MAIL_ITEMS - 1) / MAX_MAIL_ITEMS;
+    std::vector<uint32> mailIds(mailCount, 0);
+    for (uint32& mailId : mailIds)
+        mailId = sObjectMgr->GenerateMailID();
+    time_t const deliverTime = GameTime::GetGameTime().count();
+    time_t const expireTime = deliverTime + (GetSession() && GetSession()->GetSecurity() ? 90 : 30) * DAY;
+    std::string const mailBody = Acore::StringFormat("Your {} is not open to your new roles or alignment, so it has been set aside, and this is the equipment it had. "
+        "If a later change opens it again, it comes back without it. This mail is deleted with its items when it expires.", className);
+    std::vector<std::string> subjects(mailCount);
+    for (uint32 m = 0; m < mailCount; ++m)
+        subjects[m] = mailCount > 1 ? Acore::StringFormat("Your {}'s equipment ({} of {})", className, m + 1, mailCount) : Acore::StringFormat("Your {}'s equipment", className);
+
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    AppendSwitchRowLock(trans, lowGuid);
+    for (uint32 m = 0; m < mailCount; ++m)
+    {
+        uint8 index = 0;
+        stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MAIL);
+        stmt->SetData(index, mailIds[m]);
+        stmt->SetData(++index, uint8(MAIL_NORMAL));
+        stmt->SetData(++index, int8(MAIL_STATIONERY_GM));
+        stmt->SetData(++index, uint16(0));
+        stmt->SetData(++index, lowGuid);
+        stmt->SetData(++index, lowGuid);
+        stmt->SetData(++index, subjects[m]);
+        stmt->SetData(++index, mailBody);
+        stmt->SetData(++index, true);
+        stmt->SetData(++index, uint32(expireTime));
+        stmt->SetData(++index, uint32(deliverTime));
+        stmt->SetData(++index, uint32(0));
+        stmt->SetData(++index, uint32(0));
+        stmt->SetData(++index, uint8(MAIL_CHECK_MASK_COPIED));
+        trans->Append(stmt);
+    }
+    std::string itemText;
+    for (uint32 i = 0; i < itemCount; ++i)
+    {
+        uint32 const itemGuid = items[i].item->GetGUID().GetCounter();
+        stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_MAIL_ITEM_FROM_CLASS_EQUIP);
+        stmt->SetData(0, mailIds[i / MAX_MAIL_ITEMS]);
+        stmt->SetData(1, lowGuid);
+        stmt->SetData(2, cls.world);
+        stmt->SetData(3, key);
+        stmt->SetData(4, itemGuid);
+        trans->Append(stmt);
+        stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CLASS_EQUIP_ITEM_OF_CLASS);
+        stmt->SetData(0, lowGuid);
+        stmt->SetData(1, cls.world);
+        stmt->SetData(2, key);
+        stmt->SetData(3, itemGuid);
+        trans->Append(stmt);
+        itemText += Acore::StringFormat("{}{} (entry {}, group {}, mail {})", itemText.empty() ? "" : ", ", itemGuid, items[i].item->GetEntry(), uint32(items[i].group),
+            mailIds[i / MAX_MAIL_ITEMS]);
+    }
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_EQUIP_CHOICES_OF_CLASS);
+    stmt->SetData(0, lowGuid);
+    stmt->SetData(1, cls.world);
+    stmt->SetData(2, key);
+    stmt->SetData(3, cls.world);
+    stmt->SetData(4, key);
+    trans->Append(stmt);
+    if (!CharacterDatabase.AsyncCommitTransaction(trans).m_future.get())
+    {
+        dropLoaded();
+        return refuse("the mail's transaction did not commit");
+    }
+
+    // 4. Memory takes what the database holds now
+    for (uint32 m = 0; m < mailCount; ++m)
+    {
+        Mail* mail = new Mail;
+        mail->messageID = mailIds[m];
+        mail->mailTemplateId = 0;
+        mail->subject = subjects[m];
+        mail->body = mailBody;
+        mail->money = 0;
+        mail->COD = 0;
+        mail->messageType = MAIL_NORMAL;
+        mail->stationery = MAIL_STATIONERY_GM;
+        mail->sender = lowGuid;
+        mail->receiver = lowGuid;
+        mail->expire_time = expireTime;
+        mail->deliver_time = deliverTime;
+        mail->checked = MAIL_CHECK_MASK_COPIED;
+        mail->state = MAIL_STATE_UNCHANGED;
+        for (uint32 i = m * MAX_MAIL_ITEMS; i < itemCount && i < (m + 1) * MAX_MAIL_ITEMS; ++i)
+        {
+            Item* item = items[i].item;
+            mail->AddItem(item->GetGUID().GetCounter(), item->GetEntry());
+            AddMItem(item);
+        }
+        AddMail(mail);
+        sMailMgr->OnMailSent(lowGuid);
+        if (IsInWorld())
+            AddNewMailDeliverTime(deliverTime);
+    }
+    if (mailedItems)
+        *mailedItems = itemCount;
+
+    LOG_INFO("server.mwclass", "Player::MailClassEquipment: player {} ({}): the set of class ({}, {}) {} is mailed: {} items in {} mails, its rows and the choice rows of its pairs "
+        "deleted; {} of them checked against what it left its class switch with; items in effect: none of them; items: {}", GetName(), lowGuid, uint32(cls.world), key, className,
+        itemCount, mailCount, expected ? Acore::StringFormat("{}", uint32(expected->size())) : std::string("none"), itemText);
+    if (IsInWorld())
+        SendSwitchMessage(this, Acore::StringFormat("Your |cffFF0000{}|r is set aside, and its equipment ({} items) has been mailed to you. Take it from your mailbox before the mail "
+            "expires: it is deleted with its items.", className, itemCount));
+    return true;
 }
 
 bool Player::QueryClassRecordState(MWClassId cls, uint32 key, MWClassRecordState& state) const
@@ -1918,6 +2279,8 @@ void Player::_PerformClassSwitch()
     uint32 newEquipGroups = 0;              // The groups the new set's classes have: the choice rows written for the new pair
     uint32 classItemsParked = 0;
     uint32 classItemsPutLive = 0;
+    // Stage 8 chunk 8.6: every worn item transaction 2 parks, with the class it parks it with (memory's, before anything changes)
+    std::vector<MWClassDroppedItems> parkedWornItems;
     if (comboChanges)
     {
         std::map<std::pair<uint8, uint32>, uint32> enteringItemGroups;     // (world, key) of an entering class -> the groups it has an item in
@@ -2779,6 +3142,7 @@ void Player::_PerformClassSwitch()
                     stmt->SetData(1, g);
                     trans->Append(stmt);
                     ++classItemsParked;
+                    AddClassDroppedItem(parkedWornItems, ownerWorld, ownerKey, worn->GetGUID().GetCounter());
                 }
                 for (uint8 g = 0; g < EQUIPMENT_SLOT_END; ++g)
                 {
@@ -2856,6 +3220,25 @@ void Player::_PerformClassSwitch()
         return;
     }
     uint32 switchCommittedMS = getMSTime();
+
+    // Stage 8 chunk 8.6 (the coordinator's point 2 b): a change of roles or alignment keeps, from MEMORY, what each class leaving the set left with: its
+    // worn items as transaction 2 parked them, and its container's items (the class set is still the old one here, and the reload has not run).  The
+    // mail at the end of the change mails a closed class only when its rows hold every one of them, so it never acts on a read that missed a write
+    if (request.matrixChange)
+    {
+        for (SwitchClass const& cls : leaving)
+        {
+            if (cls.slot >= MAX_MW_CLASS_SLOTS)
+                continue;
+            for (MWClassDroppedItems const& parked : parkedWornItems)
+                if (parked.world == cls.cls.world && parked.key == cls.key)
+                    for (uint32 item : parked.items)
+                        AddClassDroppedItem(request.matrixDroppedItems, cls.cls.world, cls.key, item);
+            for (uint8 g = 0; g < MW_EQUIP_GROUP_COUNT; ++g)
+                if (Item* held = GetClassContainerItem(cls.slot, g))
+                    AddClassDroppedItem(request.matrixDroppedItems, cls.cls.world, cls.key, held->GetGUID().GetCounter());
+        }
+    }
 
     // Stage 6 chunk 6.2: the learned rows the import wrote are in memory from here (the reload keeps the record as memory has it)
     for (uint32 spellId : importedLearnedSpells)
@@ -3280,6 +3663,9 @@ void Player::_PerformClassSwitch()
             lowGuid, GetMatrixValuesText(m_mwClassSet.role, m_mwClassSet.secondaryRole, m_mwClassSet.alignment), GetDormantClassesText(this));
         SendSwitchMessage(this, Acore::StringFormat("Your roles are now {} and {}, and your alignment {}.", GetMatrixRoleText(m_mwClassSet.role),
             GetMatrixRoleText(m_mwClassSet.secondaryRole), GetMatrixAlignmentText(m_mwClassSet.alignment)));
+        // Stage 8 chunk 8.6: the change is final now; every class it closed has its set as rows (this switch's transaction 2 parked what it wore, and
+        // waited), and those sets are mailed
+        _MailClosedClassEquipment(request.matrixDroppedItems);
     }
     else if (request.primaryFallbackFollows)
         _ContinueClassMatrixChange(request);

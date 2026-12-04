@@ -49,7 +49,8 @@ struct ItemTemplate;
 // class switch engine asks it only for a character whose two roles and alignment are all set (Player::HasClassMatrixAttributes).
 // Stage 2c (D44, D47): a change of roles or alignment (Player::ChangeClassMatrixAttributes) that closes an active class goes through with class
 // switches of the system's own (a closed Secondary dropped, a closed Primary to its fallback); a class the character holds a record of that is
-// not open is DORMANT (Player::IsClassRecordDormant): derived from the matrix, never stored, every row of it left as it is.
+// not open is DORMANT (Player::IsClassRecordDormant): derived from the matrix, never stored, every row of it left as it is, except its equipment
+// set, which is mailed to the character once the change is final (stage 8 chunk 8.6, Player::MailClassEquipment).
 
 #define MW_CLASS_WORLD_NONE         0xFF    // A slot that holds no class (and mw_character.secondary_world of none)
 // Stage 6 chunk 6.5b (D222): the Secondary key of a mw_character_combo_aura row kept with the PRIMARY ALONE (the penalties of MW.ClassSwitch.PrimaryKeptAuras),
@@ -322,6 +323,16 @@ enum MWClassSwitchOutcome : uint8
 // the classes, memory takes them after the commit, and its matrix test judges every class of the new Primary and Secondary by them
 // (Player::HasClassMatrixAttributes / GetClassClosedReasons with the request).  The first of two (the Secondary dropped while the Primary closes
 // too) lands nothing and says a Primary fallback follows: once it went through, the engine starts the second (Player::_ContinueClassMatrixChange)
+// Stage 8 chunk 8.6 (the dormant mail): the items a class LEFT with in a switch of the change, as memory held them when that switch committed (its
+// worn items by the owner transaction 2 parked them with, and its container's), one entry per class; Player::MailClassEquipment mails a closed
+// class only when its rows hold every one of them
+struct MWClassDroppedItems
+{
+    uint8 world = MW_CLASS_WORLD_NONE;
+    uint32 key = 0;
+    std::vector<uint32> items;          // item_instance guids
+};
+
 struct MWClassSwitchRequest
 {
     MWClassId primary;
@@ -335,6 +346,9 @@ struct MWClassSwitchRequest
     uint8 role = MW_ROLE_UNSET;         // The new values (a matrix change only)
     uint8 secondaryRole = MW_ROLE_UNSET;
     uint8 alignment = MW_ALIGNMENT_UNSET;
+    // Stage 8 chunk 8.6, a matrix change only, carried from the first switch to the second (_ContinueClassMatrixChange): what each class left with
+    // in the switches made so far (filled after each switch's commit)
+    std::vector<MWClassDroppedItems> matrixDroppedItems;
 };
 
 struct MWClassSwitchState

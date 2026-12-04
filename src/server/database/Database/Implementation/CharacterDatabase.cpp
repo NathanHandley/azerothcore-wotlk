@@ -820,6 +820,18 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_DEL_MW_CLASS_EQUIP_ROW, "DELETE FROM character_world_item WHERE guid = ? AND kind = 1 AND world = ? AND set_key = ? AND slot = ?", CONNECTION_ASYNC);
     // The placement (login, the switch's reload, .mwequip distribute): plain inserts
     PrepareStatement(CHAR_INS_MW_CLASS_EQUIP_ITEM, "INSERT INTO character_world_item (guid, kind, world, set_key, slot, item) VALUES (?, 1, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    // Stage 8 chunk 8.6, the dormant mail (Player::MailClassEquipment).  One class's kind 1 rows with the item columns (the first 11 are Item::LoadFromDB's;
+    // 11: the group, 12: the item, 13: its entry; bound: guid, world, class key).  Then, in the mail's transaction, per item: into the mail only from the
+    // class's own row (an INSERT ... SELECT, so an item whose row is not there is not mailed: never doubled), and that one row out (bound: mail id, then
+    // guid, world, class key, item for both); last the choice rows of every pair the class is in (guid, world, key, world, key)
+    PrepareStatement(CHAR_SEL_MW_CLASS_EQUIP_ITEMS_OF_CLASS, "SELECT creatorGuid, giftCreatorGuid, count, duration, charges, flags, enchantments, randomPropertyId, durability, playedTime, text, "
+        "cwi.slot, cwi.item, ii.itemEntry FROM character_world_item cwi JOIN item_instance ii ON cwi.item = ii.guid "
+        "WHERE cwi.guid = ? AND cwi.kind = 1 AND cwi.world = ? AND cwi.set_key = ? AND ii.owner_guid = cwi.guid ORDER BY cwi.slot", CONNECTION_SYNCH);
+    PrepareStatement(CHAR_INS_MW_MAIL_ITEM_FROM_CLASS_EQUIP, "INSERT INTO mail_items (mail_id, item_guid, receiver) SELECT ?, item, guid FROM character_world_item "
+        "WHERE guid = ? AND kind = 1 AND world = ? AND set_key = ? AND item = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CLASS_EQUIP_ITEM_OF_CLASS, "DELETE FROM character_world_item WHERE guid = ? AND kind = 1 AND world = ? AND set_key = ? AND item = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_EQUIP_CHOICES_OF_CLASS, "DELETE FROM mw_character_combo_equip_choice WHERE guid = ? AND ((p_world = ? AND p_key = ?) OR (s_world = ? AND s_key = ?))",
+        CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_INVENTORY_ITEM, "INSERT INTO character_inventory (guid, bag, slot, item) VALUES (?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_EQUIP_INBOX_ITEM, "DELETE FROM mw_character_combo_inventory WHERE guid = ? AND item = ?", CONNECTION_ASYNC);
     // Stage 3a-3: the legacy import (a class's pre-rewrite profile, read by its world handler, written by the engine in its transaction 2).  The
