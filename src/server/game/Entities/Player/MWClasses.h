@@ -29,6 +29,7 @@
 #include <vector>
 
 class Player;
+struct ItemTemplate;
 
 // MergedWorlds class system (MW-DEV, E:\MW\SHARED.md section 11; design MWDevNotes\DESIGN.md sections 3 and 4).  Every character has a Primary
 // class (required), a Secondary class (optional) and a Bonus class (derived from the two by rules the owning modules register), each a class of
@@ -109,7 +110,12 @@ enum MWCharacterFlags : uint32
     // its first login with chunk 6.2: its parked rows of gated spells moved into it, and its live rows of gated spells an active class has a level
     // row for.  Written in ONE transaction with those rows (Player::_TakeOverLearnedClassSpells), so a take-over that did not commit leaves the
     // character exactly as it was and is tried again at its next login
-    MW_CHARACTER_FLAG_LEARNED_SPELLS_BUILT      = 0x00000008
+    MW_CHARACTER_FLAG_LEARNED_SPELLS_BUILT      = 0x00000008,
+    // Stage 8 chunk 8.1 (MWDevNotes research 12 section 5.4, the changeover): the character's first login under equipment per class gave every
+    // worn item an owner (its group's choice rows of the current pair were written), placed the worn items no active class may wear (the bags, the
+    // mail when they are full) and emptied the inbox (mw_character_combo_inventory) into the class sets.  Written in ONE transaction with those
+    // rows (Player::_LoadClassEquipment), so a changeover that did not commit leaves the character as it was and is tried again at its next login
+    MW_CHARACTER_FLAG_EQUIPMENT_PER_CLASS       = 0x00000010
 };
 
 // mw_character_class.flags (DESIGN.md appendix B.0's import marks).  The class switch engine (stage 3a-2) marks the Primary and the Secondary
@@ -368,6 +374,14 @@ struct MWClassSet
     // switch engine only, after its transaction committed (the player's map thread)
     uint32 parkedPowerMask = 0;
     uint32 parkedPowers[MW_STOCK_POWER_COUNT] = { };
+    // Stage 8 chunk 8.1 (MWDevNotes research 12 sections 3.4 and 3.5): equipment per class.  For each group (MW_EQUIP_GROUP_COUNT, Player.h) of
+    // the current pair, which class slot's item is the active one (0 none, 1 Primary, 2 Secondary, 3 Bonus); equipChoiceStoredMask has bit g when
+    // group g's choice was read from mw_character_combo_equip_choice or written there (else it is derived and is written at the next save, with
+    // equipChoiceDirty).  Loaded before the inventory at a login, set by the class switch engine once its transaction 2 committed (it writes the
+    // new pair's rows there), written in the character's save with the items (Player::_SaveInventory).  The player's map thread only
+    uint8 equipChoice[21] = { };
+    uint32 equipChoiceStoredMask = 0;
+    bool equipChoiceDirty = false;
 };
 
 // MergedWorlds class system, stage 6 chunk 6.4a (MWDevNotes research 11a, D112 to D133): talent builds.  A build is one complete set of a WoW class's
@@ -671,6 +685,14 @@ public:
 
     // GM .mwclass coverage only (world thread, synchronous queries): the world's pre-rewrite data
     virtual void AddCoverageInput(MWClassCoverageInput& /*input*/) const { }
+
+    // Stage 8 chunk 8.1 (MWDevNotes research 12 sections 4.1 and 4.2): equipment per class.  An item worn in a class's slot is judged by that class
+    // (Player::CanClassWearItem): the class's world must be the item's (the core tests that), the class must have the group, and its world's handler
+    // must allow the item.  The defaults are for a world that does not answer yet (Norrath until chunk 8.2): every stock group (0 to 18; Face and
+    // Arms, 19 and 20, come with chunk 8.5) and every item allowed, the world's own permission test staying where it is (mod-everquest's
+    // OnPlayerCanEquipItem).  Pure lookups over data fixed at startup and the player's own state: the player's map thread
+    virtual uint32 GetEquipmentGroupMask(uint16 /*classId*/) const { return 0x0007FFFFu; }
+    virtual bool ClassMayWearItem(Player const* /*player*/, uint16 /*classId*/, ItemTemplate const* /*proto*/, std::string* /*reason*/) const { return true; }
 };
 
 class AC_GAME_API MWClassMgr
@@ -777,6 +799,10 @@ public:
     // Of every class of the registry
     std::vector<MWClassId> GetSpellOwners(uint32 spellId) const { return GetOwnersAmong(_classIds, spellId); }
     std::vector<MWClassId> GetSkillOwners(uint32 skillId) const { return GetSkillOwnersAmong(_classIds, skillId); }
+    // Stage 8 chunk 8.1 (research 12 section 4.2, the proficiency rule of a class's slot): whether a class can have a proficiency line, by its world
+    // handler's OWN answer (weapon and armor lines are character-wide, so ClassOwnsSkill above is false for them): the class owns the line, or no
+    // class of its world owns it at all (Cloth, Defense, Unarmed: a line every class may have).  True for a class of a world with no handler
+    bool CanClassHaveSkill(MWClassId cls, uint32 skillId) const;
 
     // Stage 6 chunk 6.1: the class-spell registry (MWClassOwnership.cpp; research 11 section 3.2).  Thread safety, the rule class ownership follows: a
     // world module registers its rows from OnAfterConfigLoad (the startup thread, before the world runs; never on a reload), and BuildClassSpellLevels

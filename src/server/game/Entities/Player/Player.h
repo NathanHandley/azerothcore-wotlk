@@ -816,13 +816,31 @@ enum WorldBankWorld : uint8
 #define WORLD_CONTAINER_ADDRESS_EQUIPMENT           147     // bag bytes 147-178: world W's equipment in use is 146 + W
 #define WORLD_CONTAINER_ADDRESS_EQUIPMENT_STAGING   179     // bag bytes 179-210: world W's staged set is 178 + W
 #define WORLD_CONTAINER_KIND_EQUIPMENT              0       // character_world_item.kind
+// MergedWorlds equipment per class (stage 8 chunk 8.1, MWDevNotes research 12; PlayerClassEquipment.cpp): block 2 of the framework holds the
+// class containers, one per class SLOT (not per world): the items of an active class that are not in effect.  Its "world" index is the class
+// slot + 1 (1 Primary, 2 Secondary, 3 Bonus; 4 kept for a viewer of a class that is not active, not built).  Bag bytes 87-90 (bank item slot
+// numbers, never a bag holder: the static_assert in PlayerWorldEquipment.cpp), GUID counter GetMaxCounter(Item) - 32 - 64 - n, client container
+// ids 125-128.  Its rows are character_world_item kind 1, keyed by the CLASS (world, set_key = class key, slot = group); the core owns kind 1
+#define WORLD_CONTAINER_ADDRESS_CLASS_EQUIPMENT     87      // bag bytes 87-90: class slot n's container is 87 + n (n = MWClassSlot)
+#define WORLD_CONTAINER_CLASS_SLOT_COUNT            4       // 3 class slots and the viewer kept for later
+#define WORLD_CONTAINER_KIND_CLASS_EQUIPMENT        1       // character_world_item.kind of a class's equipment
 
 enum WorldContainerBlock : uint8
 {
     WORLD_CONTAINER_EQUIPMENT           = 0,
     WORLD_CONTAINER_EQUIPMENT_STAGING   = 1,
-    MAX_WORLD_CONTAINER_BLOCK           = 2
+    WORLD_CONTAINER_CLASS_EQUIPMENT     = 2,    // Stage 8: indexed by class slot + 1, not by world
+    MAX_WORLD_CONTAINER_BLOCK           = 3
 };
+
+// MergedWorlds equipment per class (stage 8): a GROUP is one wearable position.  Groups 0-18 are the stock equipment slots' numbers (so the
+// group's active item is the item in that stock slot); 19 EverQuest Face and 20 EverQuest Arms have no stock slot (chunk 8.5, not built: no
+// world answers them yet).  A group's CHOICE says which class slot's item is the active one: 0 none, 1 Primary, 2 Secondary, 3 Bonus
+#define MW_EQUIP_GROUP_COUNT                21
+#define MW_EQUIP_GROUP_STOCK_MASK           0x0007FFFFu     // groups 0-18
+#define MW_EQUIP_CHOICE_NONE                0
+#define MW_HELD_EQUIP_NO_OWNER              1   // A load found an item in a stock slot that no active class may wear there (ask 8, research 12 section 5.4 b)
+#define MW_HELD_EQUIP_REFUSED               2   // Its class may wear it but the stock rules refused it there (the hands, uniqueness, a type that no longer fits)
 
 // What a world's module decides when the client drags on its equipment (Player::RegisterWorldEquipment).  The core has checked only what it
 // owns (the item is the player's, is where the packet says, isn't a bag, looted or in a trade); the module checks the rest and moves the items
@@ -1028,6 +1046,9 @@ enum PlayerLoginQueryIndex
     PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_GLYPHS              = 48,      // Stage 6 chunk 6.4c: every glyph page at rest (mw_character_class_glyphs)
     PLAYER_LOGIN_QUERY_LOAD_MW_LEARNED_SPELLS            = 49,      // Stage 6 chunk 6.1: the learned record (mw_character_learned_spell)
     PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SPELLS_PARKED       = 50,      // Stage 6 chunk 6.2: every parked spell row, for the take-over at the first login
+    PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_CHOICES             = 51,      // Stage 8 chunk 8.1: the equipment choices of every pair (mw_character_combo_equip_choice)
+    PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_EQUIP_ITEMS         = 52,      // Stage 8 chunk 8.1: the class sets (character_world_item kind 1), with the item columns
+    PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_INBOX               = 53,      // Stage 8 chunk 8.1: the inbox (mw_character_combo_inventory), with the item columns
     MAX_PLAYER_LOGIN_QUERY
 };
 
@@ -1524,6 +1545,31 @@ public:
     void HandleClientWorldEquipmentSwap(uint8 srcBag, uint8 srcSlot, uint8 dstBag, uint8 dstSlot);
     void HandleClientWorldEquipmentAutoStore(uint8 srcBag, uint8 srcSlot, uint8 dstBag);
     [[nodiscard]] std::vector<Bag*> _GetWorldContainers() const;
+
+    // MergedWorlds equipment per class (stage 8 chunk 8.1; PlayerClassEquipment.cpp; MWDevNotes research 12 sections 3 to 5; E:\MW\SHARED.md
+    // sections 10 and 11).  Each class has its own set: one item per group.  For each group the ACTIVE item (the chosen class's) is in the stock
+    // slot; every other item of an active class is in that class's container (block 2, bag byte 87 + class slot); a class that is not active has
+    // only rows (character_world_item kind 1).  The choice is per group and per pair (mw_character_combo_equip_choice).  Every function here runs
+    // on the player's map thread (or the world thread for a command while the maps do not update); the world handlers' answers are lookups over
+    // data fixed at startup.
+    // The groups an item fits (bit g): its inventory type's stock slots; 0 for anything that is not class equipment (bags, ammunition, a light)
+    [[nodiscard]] static uint32 GetEquipGroupMaskOfItem(ItemTemplate const* proto);
+    // Whether the class set is loaded and the item is judged by its class (its world has a class world handler: Azeroth and Norrath today; an
+    // item of any other world, Ragnarok's or City of Heroes', is judged as before stage 8)
+    [[nodiscard]] bool IsItemJudgedByClass(ItemTemplate const* proto) const;
+    // The judge (research 12 section 4.1): the class in classSlot is filled and of the item's world, has the group (when one is given, else any
+    // group the item fits), its world's handler allows it (MWClassWorldHandler::ClassMayWearItem), and unless atLoad the item's required level
+    // is at most that class's effective level.  EQUIP_ERR_OK or the refusal; reason (optional) says why in words
+    [[nodiscard]] InventoryResult CanClassWearItem(uint8 classSlot, ItemTemplate const* proto, bool atLoad, uint8 group = 0xFF, std::string* reason = nullptr) const;
+    // The groups the class in a slot has (its world handler's GetEquipmentGroupMask); 0 for an empty slot
+    [[nodiscard]] uint32 GetClassEquipmentGroupMask(uint8 classSlot) const;
+    // A group's choice (MW_EQUIP_CHOICE_NONE, or class slot + 1) and whether it was read from or written to the table (else derived)
+    [[nodiscard]] uint8 GetEquipmentChoice(uint8 group) const;
+    [[nodiscard]] bool IsEquipmentChoiceStored(uint8 group) const;
+    [[nodiscard]] Item* GetClassContainerItem(uint8 classSlot, uint8 group) const;
+    // GM .mwequip info and distribute (cs_debug.cpp)
+    void BuildClassEquipmentInfo(std::vector<std::string>& lines) const;
+    bool DistributeEquipInboxNow(std::string& outcome);
     // EQWOW light source slot: whether an item may go in it, which only the module knows
     typedef bool (*LightSourceItemCheck)(uint32 itemEntry);
     static void SetLightSourceItemCheck(LightSourceItemCheck check) { s_lightSourceItemCheck = check; }
@@ -1873,10 +1919,8 @@ public:
     // withReputation: the class switch engine's Primary change (stage 4, step 9e): the reload reads character_reputation again when the class
     // byte changes, since a faction's default flags depend on the class
     static std::shared_ptr<CharacterDatabaseQueryHolder> CreateProfileSwapQueryHolder(ObjectGuid guid, bool withReputation = false);
-    // levelExemptItemGuids: worn items whose required level is not checked when they go back on (MergedWorlds class switch: a class
-    // combination's own gear coming back from mw_character_combo_inventory, DESIGN.md B.0)
-    bool ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std::unordered_set<uint32> const& keptAuraSpellIds,
-        std::unordered_set<ObjectGuid::LowType> const* levelExemptItemGuids = nullptr);
+    // Stage 8 chunk 8.1: every worn item goes back on with no level test (it is a class's own gear, D7), so no list of exempt items is passed any more
+    bool ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std::unordered_set<uint32> const& keptAuraSpellIds);
     void FinishProfileSwap();
     [[nodiscard]] bool IsProfileSwapReloading() const { return _profileSwapReloading; }
 
@@ -3467,14 +3511,39 @@ protected:
     // MergedWorlds live profile swap
     void _UnloadProfileSwapItems();
     void _UnloadProfileSwapAuras(std::unordered_set<uint32> const& keptAuraSpellIds);
-    void _LoadProfileSwapItems(PreparedQueryResult result, std::unordered_set<ObjectGuid::LowType> const* levelExemptItemGuids);
-    static bool IsProfileSwapItemSlot(uint8 slot) { return slot < EQUIPMENT_SLOT_END || slot == LIGHT_SOURCE_SLOT; }
+    void _LoadProfileSwapItems(PreparedQueryResult result, PreparedQueryResult classItems, PreparedQueryResult inbox);
+    // Stage 8 chunk 8.1 (D148, the owner's Y6): the light source slot is the character's own and no class change touches it, so the swap holds
+    // the stock equipment slots only
+    static bool IsProfileSwapItemSlot(uint8 slot) { return slot < EQUIPMENT_SLOT_END; }
+    // MergedWorlds equipment per class (stage 8 chunk 8.1, PlayerClassEquipment.cpp)
+    void _LoadClassEquipChoices(PreparedQueryResult result);
+    void _AppendClassEquipChoices(CharacterDatabaseTransaction trans);
+    void _SaveClassEquipChoices(CharacterDatabaseTransaction trans);
+    // Before an item loaded into stock slot `slot` (0-18) is judged: its owner (the stored choice, else the first class of its world that may wear
+    // it, research 12 section 3.4 rule 1).  False when no active class can be its owner: the caller holds it (_HoldClassEquipItem)
+    bool _ResolveLoadedEquipOwner(uint8 slot, Item* item);
+    void _HoldClassEquipItem(Item* item, uint8 fromSlot, uint8 reason);
+    // The class containers, the class sets of the active classes and the held and inbox items placed (login steps 4 and 5, the switch's reload);
+    // atLogin also runs the changeover (MW_CHARACTER_FLAG_EQUIPMENT_PER_CLASS) when the flag is not set
+    // classItems null: the containers are loaded already (.mwequip distribute).  equippedOut: the items it wore whose effects the caller applies (the
+    // switch's reload); null in the world: applied here; at a login _ApplyAllItemMods applies them
+    void _LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryResult inbox, bool atLogin, uint32 timeDiff, std::vector<Item*>* equippedOut);
+    // The switch's reload: every class container object destroyed (its items are rows the switch's transaction 2 left right)
+    void _UnloadClassEquipment();
+    // An item went into stock slot `slot` by an equip: the group's choice follows it when the chosen class may not wear it (D142, Y11)
+    void _OnStockSlotEquipped(uint8 slot, Item* item);
+    // The choices of groups with no valid stored or derived choice, by rules 2 and 3 of research 12 section 3.4
+    void _DeriveMissingEquipChoices();
+    bool _IsItemGuidLoadedAnywhere(ObjectGuid::LowType itemGuid) const;
+    Bag* _GetOrCreateClassContainer(uint8 classSlot);
+    void _StoreInClassContainer(uint8 classSlot, uint8 group, Item* item, bool rowChanged);
+    void _SendClassEquipChatLine(std::string const& text);
     void _LoadAccountBank(PreparedQueryResult settingsResult, PreparedQueryResult itemsResult, uint32 timeDiff);
     bool _CreateAccountBankVaults();
     // MergedWorlds world equipment (PlayerWorldEquipment.cpp)
     void _LoadWorldEquipment(PreparedQueryResult result, uint32 timeDiff);
     void _SaveWorldEquipment(CharacterDatabaseTransaction trans);
-    bool _GetWorldEquipmentDBPosition(Item const* item, uint8& world, uint32& key, uint8& slot) const;
+    bool _GetWorldEquipmentDBPosition(Item const* item, uint8& kind, uint8& world, uint32& key, uint8& slot) const;
     void _DeleteWorldEquipment();
     Bag* _GetWorldContainer(uint8 block, uint8 world) const;
     Bag* _CreateWorldContainer(uint8 block, uint8 world);
@@ -3694,6 +3763,17 @@ protected:
     std::map<uint32, WorldEquipmentSet> m_worldEquipmentSets[WORLD_CONTAINER_WORLD_COUNT + 1];  // the sets put away, by world and key
     std::vector<Item*> m_worldEquipmentRemovedItems;        // destroyed while put away: their rows go in the next save
     bool m_worldEquipmentLoaded;
+    // MergedWorlds equipment per class (stage 8 chunk 8.1): items a load took out of a stock slot because their class may not wear them there,
+    // in no slot and not in the world until _LoadClassEquipment places them (their character_inventory row stays until that placement's
+    // transaction moves it), with the slot each came from and why (MWHeldEquipReason)
+    struct MWHeldEquipItem
+    {
+        Item* item = nullptr;
+        uint8 fromSlot = 0;
+        uint8 reason = 0;
+    };
+    std::vector<MWHeldEquipItem> m_mwHeldEquipItems;
+    std::vector<std::string> m_mwEquipChatLines;            // Stage 8 chunk 8.1: told at the first update in the world (_UpdateClassSwitch)
 
     uint32 m_ExtraFlags;
 

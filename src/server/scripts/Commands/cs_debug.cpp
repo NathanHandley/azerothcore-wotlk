@@ -178,6 +178,12 @@ public:
             { "skills",         HandleMWClassSkillsCommand,            rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "level",          HandleMWClassLevelCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
+        // MergedWorlds equipment per class (stage 8 chunk 8.1, MWDevNotes research 12 section 10.2): a character's class sets, choices and inbox
+        static ChatCommandTable mwEquipCommandTable =
+        {
+            { "info",           HandleMWEquipInfoCommand,              rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            { "distribute",     HandleMWEquipDistributeCommand,        rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
+        };
         // MergedWorlds power extension (MWDevNotes research 08): a character's power indexes 0..31 and its displayed power, for testing
         static ChatCommandTable mwPowerCommandTable =
         {
@@ -192,6 +198,7 @@ public:
             { "mwworld", mwWorldCommandTable },
             { "mwclass", mwClassCommandTable },
             { "mwpower", mwPowerCommandTable },
+            { "mwequip", mwEquipCommandTable },
             { "wpgps", HandleWPGPSCommand, rbac::RBAC_PERM_COMMAND_DEBUG_COSMETIC, Console::No }
         };
         return commandTable;
@@ -2225,6 +2232,37 @@ public:
         return Acore::StringFormat("awaiting import of {} ({} spells, {} skills, {} action buttons, {} auras, {} worn item rows{})", import.source,
             uint32(import.spells.size()), uint32(import.skills.size()), uint32(import.actions.size()), uint32(import.auras.size()), uint32(import.items.size()),
             import.hasLevel ? Acore::StringFormat(", level {}", uint32(import.level)) : std::string());
+    }
+
+    // Stage 8 chunk 8.1: .mwequip info [player]: per class slot the class and its container, per group the choice (stored or derived) and the items in
+    // the stock slot and the containers; the class sets in the database counted by class; the inbox; the flag
+    static bool HandleMWEquipInfoCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        std::vector<std::string> lines;
+        player->BuildClassEquipmentInfo(lines);
+        for (std::string const& line : lines)
+            handler->PSendSysMessage("{}", line);
+        return true;
+    }
+
+    // Stage 8 chunk 8.1: .mwequip distribute [player]: the inbox (mw_character_combo_inventory) emptied into the class sets now, as a login does
+    static bool HandleMWEquipDistributeCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        std::string outcome;
+        bool const done = player->DistributeEquipInboxNow(outcome);
+        if (!done)
+        {
+            handler->SendErrorMessage("mwequip distribute: {}: {}", player->GetName(), outcome);
+            return false;
+        }
+        handler->PSendSysMessage("mwequip distribute: {}: {}", player->GetName(), outcome);
+        return true;
     }
 
     static bool HandleMWClassInfoCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)

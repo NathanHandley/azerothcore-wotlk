@@ -98,10 +98,16 @@
 // a class's first-time start; the character cache, guild, arena teams and dungeon finder are told; the player gets its own field update before
 // the class-dependent packets, and the others in sight, the group and the guild an SMSG_INVALIDATE_PLAYER.
 //
-// Items (DESIGN.md I3, B.1; research 01 section 3d): a mw_character_combo_inventory row means the item is NOT live.  Before anything is parked
-// every combo row of an item that is live is deleted; the parking and the restore are plain inserts (never INSERT IGNORE), so a conflict
-// fails the switch instead of losing an item; the restored rows are deleted once their items are live; a restored item that cannot be worn
-// is mailed by _LoadProfileSwapItems (logged with the reason), except that its required level is not checked (B.0).
+// Items: equipment per class (stage 8 chunk 8.1, MWDevNotes research 12 section 5.3; PlayerClassEquipment.cpp).  Worn gear belongs to its CLASS, no
+// longer to the pair.  Step 3 reads each entering class's set (its character_world_item kind 1 rows), each checked as the import checks an item (it
+// exists, is this character's and is in no slot, bag, mail, inbox, bank or auction: a bad row refuses the switch and is named in the log, TODO T63
+// point 4), and the new pair's stored choice rows; the new pair's choices are worked out from them before anything changes.  Transaction 2 parks
+// every live worn row (bag 0, slots 0 to 18) as a kind 1 row of the class its group's choice names, puts the new pair's chosen rows live and writes the
+// new pair's choice rows: every one a plain INSERT ... SELECT and a DELETE, so a conflict fails the switch rather than losing or doubling an item.
+// No combination row is read or deleted any more (TODO T63 point 5: CHAR_DEL_MW_COMBO_INVENTORY_OF_LIVE_ITEMS is gone); mw_character_combo_inventory is
+// the inbox, which the legacy import still writes and the reload empties into class sets.  The light source slot (237) is the character's and never
+// moves (D148).  The reload destroys the class container objects and loads them again; an item that cannot go back on goes to its class's
+// container, never to the mail (D150).  A switch mails nothing; the inbox's distribution can, as the last resort when the bags are full.
 //
 // Powers (power step P7, TODO T49; mw_character_power): a stock power (index 0 to 6, never the runes) is the character's, one value per power.
 // A stock power the switch takes out of the classes' power mask (Player::GetClassesPowerMask of the old set and of the new; never the active
@@ -296,44 +302,58 @@ namespace
         return index;
     }
 
-    // One parked worn item row of a combination (CHAR_SEL_MW_COMBO_INVENTORY_CHECK)
-    struct SwitchComboItem
+    // Stage 8 chunk 8.1 (research 12 section 5.3 step 3 a): one kind 1 row of an entering class, with where else its item is
+    // (CHAR_SEL_MW_CLASS_EQUIP_CHECK).  problem is empty for a row whose item exists, is this character's and is nowhere else
+    struct SwitchClassEquipRow
     {
-        uint8 slot = 0;
+        uint8 group = 0;
         ObjectGuid::LowType item = 0;
-        bool exists = false;            // An item_instance row
-        ObjectGuid::LowType ownerGuid = 0;
         uint32 itemEntry = 0;
-        bool isLive = false;            // A character_inventory row
-        ObjectGuid::LowType liveGuid = 0;
-        uint32 liveBag = 0;
-        uint8 liveSlot = 0;
+        std::string problem;
     };
 
-    std::vector<SwitchComboItem> ReadSwitchComboItems(ObjectGuid::LowType lowGuid, SwitchCombo const& combo)
+    // False when the read failed
+    bool ReadSwitchClassEquipRows(ObjectGuid::LowType lowGuid, uint8 world, uint32 key, std::vector<SwitchClassEquipRow>& rows)
     {
-        std::vector<SwitchComboItem> items;
-        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_COMBO_INVENTORY_CHECK);
-        BindSwitchCombo(stmt, 0, lowGuid, combo);
-        if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_EQUIP_CHECK);
+        stmt->SetData(0, lowGuid);
+        stmt->SetData(1, world);
+        stmt->SetData(2, key);
+        PreparedQueryResult result = CharacterDatabase.Query(stmt);
+        if (!result)
+            return true;    // no row: an empty set (a failed read and an empty result look the same here; the transaction's plain inserts still guard)
+        do
         {
-            do
+            Field* fields = result->Fetch();
+            SwitchClassEquipRow row;
+            row.group = fields[0].Get<uint8>();
+            row.item = fields[1].Get<uint32>();
+            if (fields[2].IsNull())
+                row.problem = "does not exist";
+            else
             {
-                Field* fields = result->Fetch();
-                SwitchComboItem item;
-                item.slot = fields[0].Get<uint8>();
-                item.item = fields[1].Get<uint32>();
-                item.exists = !fields[2].IsNull();
-                item.ownerGuid = fields[2].Get<uint32>();
-                item.itemEntry = fields[3].Get<uint32>();
-                item.isLive = !fields[4].IsNull();
-                item.liveGuid = fields[4].Get<uint32>();
-                item.liveBag = fields[5].Get<uint32>();
-                item.liveSlot = fields[6].Get<uint8>();
-                items.push_back(item);
-            } while (result->NextRow());
-        }
-        return items;
+                row.itemEntry = uint32(fields[3].Get<uint64>());
+                uint64 const owner = fields[2].Get<uint64>();
+                if (owner != lowGuid)
+                    row.problem = Acore::StringFormat("belongs to character {}", owner);
+                else if (!fields[4].IsNull())
+                    row.problem = Acore::StringFormat("is in the slots or bags of character {}", fields[4].Get<uint64>());
+                else if (!fields[5].IsNull())
+                    row.problem = Acore::StringFormat("is in a mail to character {}", fields[5].Get<uint64>());
+                else if (!fields[6].IsNull())
+                    row.problem = Acore::StringFormat("is in the inbox (mw_character_combo_inventory) of character {}", fields[6].Get<uint64>());
+                else if (!fields[7].IsNull())
+                    row.problem = Acore::StringFormat("is in the bank of account {}", fields[7].Get<uint64>());
+                else if (!fields[8].IsNull())
+                    row.problem = Acore::StringFormat("is in the bank of guild {}", fields[8].Get<uint64>());
+                else if (!fields[9].IsNull())
+                    row.problem = Acore::StringFormat("is in auction {}", fields[9].Get<uint64>());
+            }
+            if (row.group >= MW_EQUIP_GROUP_COUNT && row.problem.empty())
+                row.problem = Acore::StringFormat("is at group {}, which does not exist", uint32(row.group));
+            rows.push_back(row);
+        } while (result->NextRow());
+        return true;
     }
 
     void AppendSwitchRowLock(CharacterDatabaseTransaction trans, ObjectGuid::LowType lowGuid)
@@ -1562,6 +1582,15 @@ void Player::OnClassSwitchCastLanded(uint32 spellId)
 
 void Player::_UpdateClassSwitch()
 {
+    // Stage 8 chunk 8.1: what a login's equipment placement had to tell the player (the login cannot send chat before the character is in the world)
+    if (!m_mwEquipChatLines.empty() && IsInWorld() && GetSession() && !GetSession()->PlayerLoading())
+    {
+        std::vector<std::string> lines;
+        lines.swap(m_mwEquipChatLines);
+        for (std::string const& line : lines)
+            SendSwitchMessage(this, line);
+    }
+
     if (!m_mwClassSwitch.pending)
         return;
 
@@ -1879,47 +1908,101 @@ void Player::_PerformClassSwitch()
                 newPrimaryFirstTime = cls.firstTime;
     }
 
-    std::unordered_set<ObjectGuid::LowType> levelExemptItemGuids;
+    // Stage 8 chunk 8.1 (research 12 section 5.3 step 3): the worn items.  (a) Each entering class's set, every row checked; one whose item is missing,
+    // another character's or somewhere else refuses the switch with nothing changed, and the row is named in the log (TODO T63 point 4).  (b) The new
+    // pair's stored choices.  From them the new pair's choices: a stored one that is valid (its class slot is filled in the new set and that class has
+    // the group), else the first class slot in the order Primary, Secondary, Bonus whose class has an item for the group (rule 2), else the first whose
+    // class has the group (rule 3), else none.  A staying class's items are memory's (transaction 1 below saves them as they are); an entering class's
+    // are its rows
+    uint8 newEquipChoice[MW_EQUIP_GROUP_COUNT] = { };
+    uint32 newEquipGroups = 0;              // The groups the new set's classes have: the choice rows written for the new pair
+    uint32 classItemsParked = 0;
+    uint32 classItemsPutLive = 0;
     if (comboChanges)
     {
-        // The outgoing combination is active, so it can hold no parked row of an item that is not live (a live one's row is deleted below)
-        for (SwitchComboItem const& item : ReadSwitchComboItems(lowGuid, oldCombo))
+        std::map<std::pair<uint8, uint32>, uint32> enteringItemGroups;     // (world, key) of an entering class -> the groups it has an item in
+        for (SwitchClass const& cls : entering)
         {
-            if (item.isLive && item.liveGuid == lowGuid)
+            std::vector<SwitchClassEquipRow> rows;
+            ReadSwitchClassEquipRows(lowGuid, cls.cls.world, cls.key, rows);
+            for (SwitchClassEquipRow const& row : rows)
             {
-                LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}) has a stale parked row of combination {} for item {} (slot {}), which is live (bag {}, slot {}); the row is dropped",
-                    GetName(), lowGuid, oldCombo.ToString(), item.item, uint32(item.slot), item.liveBag, uint32(item.liveSlot));
-                continue;
+                if (!row.problem.empty())
+                {
+                    LOG_ERROR("entities.player", "Player::_PerformClassSwitch: player {} ({}) has a class set row of class ({}, {}) at group {} for item {} (entry {}) that {}; the switch to {} was "
+                        "refused and nothing changed", GetName(), lowGuid, uint32(cls.cls.world), cls.key, uint32(row.group), row.item, row.itemEntry, row.problem, toName);
+                    SendSwitchMessage(this, "Your classes cannot be changed: some of your stored gear needs a game master's attention (it is safe and has been logged).");
+                    NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF, primaryChanges);
+                    return;
+                }
+                enteringItemGroups[{ cls.cls.world, cls.key }] |= 1u << row.group;
             }
-            LOG_ERROR("entities.player", "Player::_PerformClassSwitch: player {} ({}) has a parked row of its active combination {} for item {} (entry {}, slot {}, owner {}) that is not in this character's slots; "
-                "the switch to {} was refused so the item stays where it is", GetName(), lowGuid, oldCombo.ToString(), item.item, item.itemEntry, uint32(item.slot), item.ownerGuid, toName);
-            SendSwitchMessage(this, "Your classes cannot be changed: some of your stored gear needs a game master's attention (it is safe and has been logged).");
-            NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF, primaryChanges);
-            return;
         }
 
-        // The incoming combination's gear has to be this character's and not live anywhere
-        for (SwitchComboItem const& item : ReadSwitchComboItems(lowGuid, newCombo))
+        uint32 groupMaskOf[MAX_MW_CLASS_SLOTS] = { };
+        SwitchClass const* newSlotClass[MAX_MW_CLASS_SLOTS] = { };
+        for (SwitchClass const& cls : newSet)
         {
-            if (item.isLive && item.liveGuid == lowGuid)
+            if (cls.slot >= MAX_MW_CLASS_SLOTS)
+                continue;
+            newSlotClass[cls.slot] = &cls;
+            MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(cls.cls.world);
+            groupMaskOf[cls.slot] = (handler ? handler->GetEquipmentGroupMask(cls.cls.id) : MW_EQUIP_GROUP_STOCK_MASK) & ((1u << MW_EQUIP_GROUP_COUNT) - 1);
+            newEquipGroups |= groupMaskOf[cls.slot];
+        }
+        // Whether the class in new slot n has an item for group g
+        auto newClassHasItem = [&](uint8 n, uint8 g) -> bool
+        {
+            SwitchClass const* cls = newSlotClass[n];
+            if (!cls)
+                return false;
+            auto entered = enteringItemGroups.find({ cls->cls.world, cls->key });
+            if (entered != enteringItemGroups.end() && (entered->second & (1u << g)) != 0)
+                return true;
+            for (SwitchClass const& old : oldSet)
             {
-                LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}) has a stale parked row of combination {} for item {} (slot {}), which is live (owner {}, bag {}, slot {}); "
-                    "the row is dropped and the item stays where it is", GetName(), lowGuid, newCombo.ToString(), item.item, uint32(item.slot), item.liveGuid, item.liveBag, uint32(item.liveSlot));
+                if (!IsSameClass(old, *cls) || old.slot >= MAX_MW_CLASS_SLOTS)
+                    continue;
+                if (GetClassContainerItem(old.slot, g))
+                    return true;
+                if (g < EQUIPMENT_SLOT_END && m_items[g] && m_mwClassSet.equipChoice[g] == old.slot + 1)
+                    return true;
+            }
+            return false;
+        };
+
+        uint8 storedChoice[MW_EQUIP_GROUP_COUNT] = { };
+        uint32 storedMask = 0;
+        {
+            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_EQUIP_CHOICES_OF_PAIR);
+            BindSwitchCombo(stmt, 0, lowGuid, newCombo);
+            if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
+            {
+                do
+                {
+                    Field* fields = result->Fetch();
+                    uint8 const g = fields[0].Get<uint8>();
+                    if (g >= MW_EQUIP_GROUP_COUNT)
+                        continue;
+                    storedChoice[g] = fields[1].Get<uint8>();
+                    storedMask |= 1u << g;
+                } while (result->NextRow());
+            }
+        }
+        for (uint8 g = 0; g < MW_EQUIP_GROUP_COUNT; ++g)
+        {
+            uint8 const stored = storedChoice[g];
+            if ((storedMask & (1u << g)) != 0 && (stored == MW_EQUIP_CHOICE_NONE || (stored <= MAX_MW_CLASS_SLOTS && (groupMaskOf[stored - 1] & (1u << g)) != 0)))
+            {
+                newEquipChoice[g] = stored;
                 continue;
             }
-            // One in another character's slots is refused too: its row cannot be dropped as stale (the item is not this character's to
-            // judge), and the plain insert below would fail on it
-            if (!item.exists || item.ownerGuid != lowGuid || item.isLive)
-            {
-                LOG_ERROR("entities.player", "Player::_PerformClassSwitch: player {} ({}) has a parked row of combination {} for item {} (slot {}) that {}; the switch to {} was refused",
-                    GetName(), lowGuid, newCombo.ToString(), item.item, uint32(item.slot),
-                    !item.exists ? std::string("does not exist") : item.isLive ? Acore::StringFormat("is in the slots of character {}", item.liveGuid) :
-                    Acore::StringFormat("belongs to character {}", item.ownerGuid), toName);
-                SendSwitchMessage(this, "Your classes cannot be changed: some of your stored gear needs a game master's attention (it is safe and has been logged).");
-                NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF, primaryChanges);
-                return;
-            }
-            levelExemptItemGuids.insert(item.item);
+            for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS && newEquipChoice[g] == MW_EQUIP_CHOICE_NONE; ++n)
+                if ((groupMaskOf[n] & (1u << g)) != 0 && newClassHasItem(n, g))
+                    newEquipChoice[g] = uint8(n + 1);
+            for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS && newEquipChoice[g] == MW_EQUIP_CHOICE_NONE; ++n)
+                if ((groupMaskOf[n] & (1u << g)) != 0)
+                    newEquipChoice[g] = uint8(n + 1);
         }
     }
 
@@ -2104,7 +2187,6 @@ void Player::_PerformClassSwitch()
             if (reason.empty())
             {
                 imported.items.push_back(row);
-                levelExemptItemGuids.insert(row.item);
                 continue;
             }
 
@@ -2449,7 +2531,8 @@ void Player::_PerformClassSwitch()
                     stmt->SetData(index++, row.remainCharges);
                     trans->Append(stmt);
                 }
-                // Plain inserts: an item already somewhere else fails the switch rather than being in two places
+                // Plain inserts: an item already somewhere else fails the switch rather than being in two places.  Stage 8 chunk 8.1 (D152): the worn
+                // rows go into the INBOX under the new pair; the reload below empties it into class sets (PlayerClassEquipment.cpp)
                 for (MWClassImportItem const& row : imported.items)
                 {
                     stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_COMBO_INVENTORY_ITEM);
@@ -2573,26 +2656,90 @@ void Player::_PerformClassSwitch()
                 trans->Append(stmt);
                 AppendComboStatement(trans, CHAR_DEL_MW_COMBO_AURAS_OF_COMBO, lowGuid, newCombo);
 
-                // Its worn items.  A combo row of a live item goes first; then the outgoing gear is parked and taken off, the incoming put on
-                // (plain inserts: a conflict fails the switch), and its rows deleted now their items are live
-                AppendGuidStatement(trans, CHAR_DEL_MW_COMBO_INVENTORY_OF_LIVE_ITEMS, lowGuid);
-                stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_COMBO_INVENTORY_FROM_LIVE);
-                index = 0;
-                stmt->SetData(index++, oldCombo.primaryWorld);
-                stmt->SetData(index++, oldCombo.primaryKey);
-                stmt->SetData(index++, oldCombo.secondaryWorld);
-                stmt->SetData(index++, oldCombo.secondaryKey);
-                stmt->SetData(index++, lowGuid);
-                stmt->SetData(index++, uint8(EQUIPMENT_SLOT_END));
-                stmt->SetData(index++, uint8(LIGHT_SOURCE_SLOT));
-                trans->Append(stmt);
-                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_LIVE_WORN_ITEMS);
-                stmt->SetData(0, lowGuid);
-                stmt->SetData(1, uint8(EQUIPMENT_SLOT_END));
-                stmt->SetData(2, uint8(LIGHT_SOURCE_SLOT));
-                trans->Append(stmt);
-                AppendComboStatement(trans, CHAR_INS_MW_LIVE_WORN_ITEMS_FROM_COMBO, lowGuid, newCombo);
-                AppendGuidStatement(trans, CHAR_DEL_MW_COMBO_INVENTORY_OF_LIVE_ITEMS, lowGuid);
+                // Stage 8 chunk 8.1 (research 12 section 5.3): the worn items, by class.  1. Every live worn row (bag 0, slot 0 to 18; transaction 1
+                // saved memory, so the rows are memory's) is parked as a kind 1 row of the class its group's choice names, and taken out of the live
+                // table.  2. The new pair's chosen rows are put live and taken out of the class sets.  3. The new pair's choice rows.  A class that
+                // stays has its items parked and put back within this transaction.  Plain INSERT ... SELECT and DELETE: a row already at a class's
+                // group (two items for one place) fails the whole switch, nothing changed.  The light source slot is never touched (D148)
+                for (uint8 g = 0; g < EQUIPMENT_SLOT_END; ++g)
+                {
+                    Item* worn = m_items[g];
+                    if (!worn)
+                        continue;
+                    uint8 ownerWorld = MW_CLASS_WORLD_NONE;
+                    uint32 ownerKey = 0;
+                    uint8 const choice = m_mwClassSet.equipChoice[g];
+                    if (choice != MW_EQUIP_CHOICE_NONE && choice <= MAX_MW_CLASS_SLOTS && m_mwClassSet.slots[choice - 1].IsSet())
+                    {
+                        ownerWorld = m_mwClassSet.slots[choice - 1].cls.world;
+                        ownerKey = m_mwClassSet.slots[choice - 1].key;
+                    }
+                    else
+                    {
+                        // No owner named (an item of a world with no class handler, or one worn before the class set was known): the first class of
+                        // its world, else the Primary
+                        ItemTemplate const* proto = worn->GetTemplate();
+                        for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS && ownerWorld == MW_CLASS_WORLD_NONE; ++n)
+                        {
+                            if (m_mwClassSet.slots[n].IsSet() && proto && m_mwClassSet.slots[n].cls.world == proto->World)
+                            {
+                                ownerWorld = m_mwClassSet.slots[n].cls.world;
+                                ownerKey = m_mwClassSet.slots[n].key;
+                            }
+                        }
+                        if (ownerWorld == MW_CLASS_WORLD_NONE)
+                        {
+                            ownerWorld = oldPrimary.cls.world;
+                            ownerKey = oldPrimary.key;
+                        }
+                        LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): item {} (entry {}) in stock slot {} has no owner by its group's choice ({}); it is parked "
+                            "with class ({}, {})", GetName(), lowGuid, worn->GetGUID().GetCounter(), worn->GetEntry(), uint32(g), uint32(choice), uint32(ownerWorld), ownerKey);
+                    }
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CLASS_EQUIP_FROM_LIVE);
+                    stmt->SetData(0, ownerWorld);
+                    stmt->SetData(1, ownerKey);
+                    stmt->SetData(2, lowGuid);
+                    stmt->SetData(3, g);
+                    trans->Append(stmt);
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_LIVE_WORN_ITEM);
+                    stmt->SetData(0, lowGuid);
+                    stmt->SetData(1, g);
+                    trans->Append(stmt);
+                    ++classItemsParked;
+                }
+                for (uint8 g = 0; g < EQUIPMENT_SLOT_END; ++g)
+                {
+                    uint8 const choice = newEquipChoice[g];
+                    if (choice == MW_EQUIP_CHOICE_NONE)
+                        continue;
+                    SwitchClass const* owner = nullptr;
+                    for (SwitchClass const& cls : newSet)
+                        if (cls.slot == choice - 1)
+                            owner = &cls;
+                    if (!owner)
+                        continue;
+                    for (CharacterDatabaseStatements statement : { CHAR_INS_MW_LIVE_WORN_FROM_CLASS_EQUIP, CHAR_DEL_MW_CLASS_EQUIP_ROW })
+                    {
+                        stmt = CharacterDatabase.GetPreparedStatement(statement);
+                        stmt->SetData(0, lowGuid);
+                        stmt->SetData(1, owner->cls.world);
+                        stmt->SetData(2, owner->key);
+                        stmt->SetData(3, g);
+                        trans->Append(stmt);
+                    }
+                    ++classItemsPutLive;
+                }
+                AppendComboStatement(trans, CHAR_DEL_MW_EQUIP_CHOICES_OF_PAIR, lowGuid, newCombo);
+                for (uint8 g = 0; g < MW_EQUIP_GROUP_COUNT; ++g)
+                {
+                    if ((newEquipGroups & (1u << g)) == 0)
+                        continue;
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_EQUIP_CHOICE);
+                    index = BindSwitchCombo(stmt, 0, lowGuid, newCombo);
+                    stmt->SetData(index++, g);
+                    stmt->SetData(index++, newEquipChoice[g]);
+                    trans->Append(stmt);
+                }
             }
 
             // Chunk 4.5 (step 7 item 11): pets leave and return with their class, for every slot (PlanSwitchPets)
@@ -2781,6 +2928,14 @@ void Player::_PerformClassSwitch()
         m_mwClassSet.talentHoldLevel = newPrimaryHoldLevel;
     }
     m_mwClassSet.flags = newCharacterFlags;
+    // Stage 8 chunk 8.1: the new pair's choices, as transaction 2 wrote them (the reload below judges each worn item by them)
+    if (comboChanges)
+    {
+        for (uint8 g = 0; g < MW_EQUIP_GROUP_COUNT; ++g)
+            m_mwClassSet.equipChoice[g] = newEquipChoice[g];
+        m_mwClassSet.equipChoiceStoredMask = newEquipGroups;
+        m_mwClassSet.equipChoiceDirty = false;
+    }
     // Stage 2c: the values transaction 2 wrote, taken with the classes (and before the reload, whose module load hooks may ask the matrix)
     if (request.landsMatrixValues)
     {
@@ -2815,7 +2970,7 @@ void Player::_PerformClassSwitch()
     }
 
     uint8 const levelBeforeReload = GetLevel();
-    bool reloaded = ReloadProfileFromDB(*holder, keptAuraSpellIds, &levelExemptItemGuids);
+    bool reloaded = ReloadProfileFromDB(*holder, keptAuraSpellIds);
 
     // Stage 4 (step 10 item 1): the reload took the class byte from the row; anything else means this object and the database disagree, which is
     // handled as a reload that failed (no save from now on, a disconnect, and the login loads the database's class)
@@ -3040,7 +3195,8 @@ void Player::_PerformClassSwitch()
         GetName(), lowGuid, slotName, fromName, toName, getMSTimeDiff(switchStartMS, getMSTime()), getMSTimeDiff(switchStartMS, switchCommittedMS), uint32(leaving.size()), uint32(entering.size()),
         talentRowsParked, talentBuildText.empty() ? std::string(" none moved") : talentBuildText,
         uint32(petPlan.pets.size()), petsStamped, petsParked, petsReturned,
-        comboChanges ? Acore::StringFormat(", combination {} to {} ({} worn items restored)", oldCombo.ToString(), newCombo.ToString(), uint32(levelExemptItemGuids.size())) : std::string(),
+        comboChanges ? Acore::StringFormat(", combination {} to {} ({} worn items parked with their classes, {} groups taken from the new pair's class sets)", oldCombo.ToString(), newCombo.ToString(), classItemsParked,
+            classItemsPutLive) : std::string(),
         primaryChanges ? Acore::StringFormat("; class byte {}{}, runes block {}, level {} to {}", uint32(getClass()), IsClassByteStandIn() ? " (a stand-in)" : "",
             HasRunes() ? "yes" : "no", uint32(levelBeforeReload), uint32(GetLevel())) : std::string());
 
@@ -3137,8 +3293,38 @@ void Player::ApplyWowClassStart(MWClassId cls, uint8 slot, bool firstTime)
             }
         };
 
+        // Stage 8 chunk 8.1 (research 12 section 5.3): a wearable start item is the class's own.  One that cannot be equipped (another class is the
+        // chosen one in its group) goes into the class's container at a group it fits where the class is not the chosen one, while that place is
+        // free; the bags and the mail come after.  Created there as a new item, so the next save writes its kind 1 row
+        uint32 inContainer = 0;
+        auto intoClassContainer = [this, slot, &inContainer](uint32 itemId, uint32& left)
+        {
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
+            if (!proto || !IsItemJudgedByClass(proto) || CanClassWearItem(slot, proto, true) != EQUIP_ERR_OK)
+                return;
+            uint32 const fitting = GetEquipGroupMaskOfItem(proto) & GetClassEquipmentGroupMask(slot);
+            for (uint8 group = 0; group < MW_EQUIP_GROUP_COUNT && left > 0; ++group)
+            {
+                if ((fitting & (1u << group)) == 0 || GetClassContainerItem(slot, group) || GetEquipmentChoice(group) == slot + 1)
+                    continue;
+                Item* item = Item::CreateItem(itemId, 1, this);
+                if (!item)
+                    return;
+                _StoreInClassContainer(slot, group, item, true);
+                if (GetClassContainerItem(slot, group) != item)
+                {
+                    LOG_ERROR("entities.player", "Player::ApplyWowClassStart: could not put start item {} into the class container of player {} ({}); it goes to the bags",
+                        itemId, GetName(), GetGUID().GetCounter());
+                    delete item;
+                    return;
+                }
+                ++inContainer;
+                --left;
+            }
+        };
+
         // Equipped first, all of it, then a second pass equips what needed another item on first (an off-hand after the main hand), else the
-        // bags take it, else the mail
+        // class's container (stage 8), else the bags take it, else the mail
         uint32 equipped = 0;
         uint32 stored = 0;
         std::vector<std::pair<uint32, uint32>> leftOver;
@@ -3156,6 +3342,8 @@ void Player::ApplyWowClassStart(MWClassId cls, uint8 slot, bool firstTime)
             uint32 left = entry.second;
             equipNew(entry.first, left);
             equipped += entry.second - left;
+            if (left > 0)
+                intoClassContainer(entry.first, left);
             if (left > 0)
             {
                 ItemPosCountVec dest;
@@ -3198,8 +3386,8 @@ void Player::ApplyWowClassStart(MWClassId cls, uint8 slot, bool firstTime)
         for (uint32 spellId : info->castSpells)
             CastSpell(this, spellId, true);
 
-        LOG_INFO("server.mwclass", "Player::ApplyWowClassStart: player {} ({}) took on class {} for the first time, as its {}: start outfit of {} items ({} equipped, {} in the bags, {} mailed), {} create spells cast",
-            GetName(), GetGUID().GetCounter(), uint32(classId), slotName, uint32(outfit.size()), equipped, stored, mailed, uint32(info->castSpells.size()));
+        LOG_INFO("server.mwclass", "Player::ApplyWowClassStart: player {} ({}) took on class {} for the first time, as its {}: start outfit of {} items ({} equipped, {} in its class container, {} in the bags, {} mailed), {} create spells cast",
+            GetName(), GetGUID().GetCounter(), uint32(classId), slotName, uint32(outfit.size()), equipped, inContainer, stored, mailed, uint32(info->castSpells.size()));
     }
 
     bool hasButton = false;

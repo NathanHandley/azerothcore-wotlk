@@ -738,11 +738,6 @@ void CharacterDatabaseConnection::DoPrepareStatements()
         "CAST((SELECT COUNT(*) FROM mw_character_combo_action WHERE guid = ? AND ((p_world = ? AND p_key = ?) OR (s_world = ? AND s_key = ?))) + "
         "(SELECT COUNT(*) FROM mw_character_combo_aura WHERE guid = ? AND ((p_world = ? AND p_key = ?) OR (s_world = ? AND s_key = ?))) + "
         "(SELECT COUNT(*) FROM mw_character_combo_inventory WHERE guid = ? AND ((p_world = ? AND p_key = ?) OR (s_world = ? AND s_key = ?))) AS UNSIGNED)", CONNECTION_SYNCH);
-    // A combination's worn item rows, with what the item is and where else it is: its item_instance owner (null: no such item) and a live
-    // character_inventory row of it (null: not live)
-    PrepareStatement(CHAR_SEL_MW_COMBO_INVENTORY_CHECK, "SELECT combo.slot, combo.item, ii.owner_guid, ii.itemEntry, live.guid, live.bag, live.slot FROM mw_character_combo_inventory combo "
-        "LEFT JOIN item_instance ii ON ii.guid = combo.item LEFT JOIN character_inventory live ON live.item = combo.item "
-        "WHERE combo.guid = ? AND combo.p_world = ? AND combo.p_key = ? AND combo.s_world = ? AND combo.s_key = ? ORDER BY combo.slot", CONNECTION_SYNCH);
     PrepareStatement(CHAR_SEL_MW_SAVED_AURA_SPELLS, "SELECT DISTINCT spell FROM character_aura WHERE guid = ?", CONNECTION_SYNCH);
     // The switch's transactions start with this, so the character's row is locked for the length of each (the legacy switch's anchor)
     PrepareStatement(CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK, "UPDATE characters SET online = online WHERE guid = ?", CONNECTION_ASYNC);
@@ -785,15 +780,48 @@ void CharacterDatabaseConnection::DoPrepareStatements()
         "amount3, amount4, amount5, amount6, amount7, amount8, amount9, amount10, amount11, base_amount3, base_amount4, base_amount5, base_amount6, base_amount7, base_amount8, base_amount9, "
         "base_amount10, base_amount11 FROM mw_character_combo_aura WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ? AND FIND_IN_SET(spell, ?) = 0 "
         "ON DUPLICATE KEY UPDATE remainTime = character_aura.remainTime", CONNECTION_ASYNC);
-    // A combination's worn items (equipment slots below ?, and the light source slot ?).  A combo row means the item is NOT live: any combo row
-    // of an item that is live is deleted before anything is parked; the parking and the restore are plain inserts, never INSERT IGNORE, so a
-    // conflict fails the whole switch rather than losing an item; the restored rows are deleted by the same join once their items are live
-    PrepareStatement(CHAR_DEL_MW_COMBO_INVENTORY_OF_LIVE_ITEMS, "DELETE combo FROM mw_character_combo_inventory combo INNER JOIN character_inventory live ON live.item = combo.item WHERE live.guid = ?", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_INS_MW_COMBO_INVENTORY_FROM_LIVE, "INSERT INTO mw_character_combo_inventory (guid, p_world, p_key, s_world, s_key, slot, item) "
-        "SELECT guid, ?, ?, ?, ?, slot, item FROM character_inventory WHERE guid = ? AND bag = 0 AND (slot < ? OR slot = ?)", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_DEL_MW_LIVE_WORN_ITEMS, "DELETE FROM character_inventory WHERE guid = ? AND bag = 0 AND (slot < ? OR slot = ?)", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_INS_MW_LIVE_WORN_ITEMS_FROM_COMBO, "INSERT INTO character_inventory (guid, bag, slot, item) "
-        "SELECT guid, 0, slot, item FROM mw_character_combo_inventory WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?", CONNECTION_ASYNC);
+    // MergedWorlds equipment per class (stage 8 chunk 8.1; MWDevNotes research 12 sections 3.2, 5.1 to 5.4).  A class's items are character_world_item
+    // kind 1 rows keyed by the class (world, set_key = class key, slot = group) while they are not in a stock slot; the stock slots hold the active
+    // items as ever.  The choice of each group is per pair (mw_character_combo_equip_choice, p_* and s_* as the engine's combination; slot = group,
+    // choice 0 none, 1 Primary, 2 Secondary, 3 Bonus).  mw_character_combo_inventory is the INBOX: rows the legacy import writes, emptied into class
+    // sets.  Every write that moves an item is a plain INSERT and a DELETE (never REPLACE, never INSERT IGNORE), so a conflict fails the whole
+    // transaction rather than losing or doubling an item
+    PrepareStatement(CHAR_SEL_MW_EQUIP_CHOICES, "SELECT p_world, p_key, s_world, s_key, slot, choice FROM mw_character_combo_equip_choice WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_MW_EQUIP_CHOICES_OF_PAIR, "SELECT slot, choice FROM mw_character_combo_equip_choice WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?", CONNECTION_SYNCH);
+    PrepareStatement(CHAR_DEL_MW_EQUIP_CHOICES_OF_PAIR, "DELETE FROM mw_character_combo_equip_choice WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_EQUIP_CHOICE, "INSERT INTO mw_character_combo_equip_choice (guid, p_world, p_key, s_world, s_key, slot, choice) VALUES (?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CHARACTER_EQUIP_CHOICES, "DELETE FROM mw_character_combo_equip_choice WHERE guid = ?", CONNECTION_ASYNC);
+    // The first 15 columns are CHAR_SEL_CHARACTER_INVENTORY's, for Player::_LoadItem (11: the class's world, 12: the group, 15: the class key)
+    PrepareStatement(CHAR_SEL_MW_CLASS_EQUIP_ITEMS, "SELECT creatorGuid, giftCreatorGuid, count, duration, charges, flags, enchantments, randomPropertyId, durability, playedTime, text, "
+        "world, slot, item, itemEntry, set_key FROM character_world_item cwi JOIN item_instance ii ON cwi.item = ii.guid "
+        "WHERE cwi.guid = ? AND cwi.kind = 1 AND ii.owner_guid = cwi.guid ORDER BY world, set_key, slot", CONNECTION_ASYNC);
+    // The inbox with the item columns (11: p_world, 12: the slot, 15 to 17: p_key, s_world, s_key)
+    PrepareStatement(CHAR_SEL_MW_EQUIP_INBOX_ITEMS, "SELECT creatorGuid, giftCreatorGuid, count, duration, charges, flags, enchantments, randomPropertyId, durability, playedTime, text, "
+        "combo.p_world, combo.slot, combo.item, ii.itemEntry, combo.p_key, combo.s_world, combo.s_key FROM mw_character_combo_inventory combo JOIN item_instance ii ON ii.guid = combo.item "
+        "WHERE combo.guid = ? AND ii.owner_guid = combo.guid ORDER BY combo.item", CONNECTION_BOTH);
+    // A class's kind 1 rows, each with where else its item is (the switch's read before anything changes, TODO T63 point 4): its owner and entry
+    // (null: no such item), then the character whose slots or bags hold it, a mail's receiver, an inbox row's character, the account bank, the
+    // guild bank and an auction (each null where it is not; unsigned 64-bit)
+    PrepareStatement(CHAR_SEL_MW_CLASS_EQUIP_CHECK, "SELECT cwi.slot, cwi.item, CAST(ii.owner_guid AS UNSIGNED), CAST(ii.itemEntry AS UNSIGNED), "
+        "CAST((SELECT MIN(guid) FROM character_inventory WHERE item = cwi.item) AS UNSIGNED), CAST((SELECT MIN(receiver) FROM mail_items WHERE item_guid = cwi.item) AS UNSIGNED), "
+        "CAST((SELECT MIN(guid) FROM mw_character_combo_inventory WHERE item = cwi.item) AS UNSIGNED), CAST((SELECT MIN(account) FROM account_bank_item WHERE item = cwi.item) AS UNSIGNED), "
+        "CAST((SELECT MIN(guildid) FROM guild_bank_item WHERE item_guid = cwi.item) AS UNSIGNED), CAST((SELECT MIN(id) FROM auctionhouse WHERE itemguid = cwi.item) AS UNSIGNED) "
+        "FROM character_world_item cwi LEFT JOIN item_instance ii ON ii.guid = cwi.item WHERE cwi.guid = ? AND cwi.kind = 1 AND cwi.world = ? AND cwi.set_key = ? ORDER BY cwi.slot", CONNECTION_SYNCH);
+    PrepareStatement(CHAR_SEL_MW_CLASS_EQUIP_KEYS, "SELECT world, set_key, slot, item FROM character_world_item WHERE guid = ? AND kind = 1", CONNECTION_SYNCH);
+    PrepareStatement(CHAR_SEL_MW_CLASS_EQUIP_COUNTS, "SELECT world, set_key, COUNT(*) FROM character_world_item WHERE guid = ? AND kind = 1 GROUP BY world, set_key ORDER BY world, set_key", CONNECTION_SYNCH);
+    PrepareStatement(CHAR_SEL_MW_EQUIP_INBOX_COUNT, "SELECT COUNT(*) FROM mw_character_combo_inventory WHERE guid = ?", CONNECTION_SYNCH);
+    // The switch's transaction 2: a live worn row parked to its owner (bound: world, class key, guid, slot), the live row deleted (guid, slot); a
+    // class's row put live (guid, world, class key, slot) and its row deleted (the same)
+    PrepareStatement(CHAR_INS_MW_CLASS_EQUIP_FROM_LIVE, "INSERT INTO character_world_item (guid, kind, world, set_key, slot, item) SELECT guid, 1, ?, ?, slot, item FROM character_inventory "
+        "WHERE guid = ? AND bag = 0 AND slot = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_LIVE_WORN_ITEM, "DELETE FROM character_inventory WHERE guid = ? AND bag = 0 AND slot = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_LIVE_WORN_FROM_CLASS_EQUIP, "INSERT INTO character_inventory (guid, bag, slot, item) SELECT guid, 0, slot, item FROM character_world_item "
+        "WHERE guid = ? AND kind = 1 AND world = ? AND set_key = ? AND slot = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CLASS_EQUIP_ROW, "DELETE FROM character_world_item WHERE guid = ? AND kind = 1 AND world = ? AND set_key = ? AND slot = ?", CONNECTION_ASYNC);
+    // The placement (login, the switch's reload, .mwequip distribute): plain inserts
+    PrepareStatement(CHAR_INS_MW_CLASS_EQUIP_ITEM, "INSERT INTO character_world_item (guid, kind, world, set_key, slot, item) VALUES (?, 1, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_INVENTORY_ITEM, "INSERT INTO character_inventory (guid, bag, slot, item) VALUES (?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_EQUIP_INBOX_ITEM, "DELETE FROM mw_character_combo_inventory WHERE guid = ? AND item = ?", CONNECTION_ASYNC);
     // Stage 3a-3: the legacy import (a class's pre-rewrite profile, read by its world handler, written by the engine in its transaction 2).  The
     // rows a combination has in the combination tables (no Secondary's import mark stands in for a class's state there)
     PrepareStatement(CHAR_SEL_MW_COMBO_ROW_COUNT, "SELECT CAST("

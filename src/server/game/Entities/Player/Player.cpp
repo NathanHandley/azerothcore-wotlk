@@ -465,7 +465,9 @@ Player::~Player()
     for (Item* bag : _GetHiddenBankBags()) // MergedWorlds world bank
         delete bag;
 
-    _DeleteWorldEquipment();                // MergedWorlds world equipment: its containers, what they hold and the sets put away
+    _DeleteWorldEquipment();                // MergedWorlds world equipment: its containers, what they hold and the sets put away (stage 8: the class containers too)
+    for (MWHeldEquipItem const& held : m_mwHeldEquipItems)  // Stage 8 chunk 8.1: items a load held and never placed (a load that stopped half way)
+        delete held.item;
 
     for (PlayerSpellMap::const_iterator itr = m_spells.begin(); itr != m_spells.end(); ++itr)
         delete itr->second;
@@ -4785,6 +4787,11 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
                 trans->Append(stmt);
 
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_COMBO_INVENTORY);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                // Stage 8 chunk 8.1: the equipment choices of every pair (the class sets are character_world_item kind 1 rows, deleted with that table)
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_EQUIP_CHOICES);
                 stmt->SetData(0, lowGuid);
                 trans->Append(stmt);
 

@@ -2037,6 +2037,27 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
             if (res != EQUIP_ERR_OK)
                 return res;
 
+            // MergedWorlds equipment per class (stage 8 chunk 8.1, research 12 section 4.1): an item going into stock slot g is judged by its OWNER,
+            // the class the choice of g names (its world, its group, its world's rule and, outside a load, the item's level against that class's
+            // effective level).  Into an empty stock slot, or a group with no choice, the first class that may wear it becomes the chosen one when it
+            // is equipped (D142, the owner's Y11; Player::_OnStockSlotEquipped).  Anything else is refused here: putting an item into the slot of a
+            // class that is not the chosen one is the player's hand of chunk 8.3.  A bag slot and an item of a world with no class handler are judged
+            // as before
+            if (eslot < EQUIPMENT_SLOT_END && IsItemJudgedByClass(pProto))
+            {
+                bool const atLoad = !not_loading || _equipLevelCheckSuspended;
+                uint8 const choice = GetEquipmentChoice(eslot);
+                InventoryResult ownerResult = choice == MW_EQUIP_CHOICE_NONE ? EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM : CanClassWearItem(uint8(choice - 1), pProto, atLoad, eslot);
+                if (ownerResult != EQUIP_ERR_OK && (choice == MW_EQUIP_CHOICE_NONE || !GetItemByPos(INVENTORY_SLOT_BAG_0, eslot)))
+                    for (uint8 classSlot = 0; classSlot < MAX_MW_CLASS_SLOTS && ownerResult != EQUIP_ERR_OK; ++classSlot)
+                        // Not a class that already holds an item for this group in its container: it would have two for one place (E2), and the
+                        // next switch's park would fail on it (the same test as Player::_OnStockSlotEquipped; at a load the containers are empty)
+                        if (CanClassWearItem(classSlot, pProto, atLoad, eslot) == EQUIP_ERR_OK && !GetClassContainerItem(classSlot, eslot))
+                            ownerResult = EQUIP_ERR_OK;
+                if (ownerResult != EQUIP_ERR_OK)
+                    return ownerResult == EQUIP_ERR_CANT_EQUIP_LEVEL_I ? ownerResult : EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
+            }
+
             if (!swap && GetItemByPos(INVENTORY_SLOT_BAG_0, eslot))
                 return EQUIP_ERR_NO_EQUIPMENT_SLOT_AVAILABLE;
 
@@ -2849,6 +2870,19 @@ InventoryResult Player::CanUseItem(ItemTemplate const* proto) const
         return EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
     }
 
+    // MergedWorlds equipment per class (stage 8 chunk 8.1, research 12 section 4.1, ask 8): an item worn in a class's slot (one whose inventory type
+    // maps to a group) is usable when some active class may wear it: of the item's world, with a group it fits, by its world's rule.  So a character
+    // with no class of an item's world cannot use it (the owner's Y1).  The level stays the character's test below; the class's own level is asked
+    // where the slot is known (CanEquipItem).  Bags, ammunition and an item of a world with no class handler are judged as before
+    if (IsItemJudgedByClass(proto))
+    {
+        bool anyClass = false;
+        for (uint8 classSlot = 0; classSlot < MAX_MW_CLASS_SLOTS && !anyClass; ++classSlot)
+            anyClass = CanClassWearItem(classSlot, proto, true) == EQUIP_ERR_OK;
+        if (!anyClass)
+            return EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
+    }
+
     if (proto->InventoryType == INVTYPE_RELIC)
     {
         switch (proto->SubClass)
@@ -3335,6 +3369,10 @@ Item* Player::EquipItem(uint16 pos, Item* pItem, bool update)
     if (!pItem2)
     {
         VisualizeItem(slot, pItem);
+
+        // MergedWorlds equipment per class (stage 8 chunk 8.1): the group's choice follows the item when the chosen class may not wear it (D142, Y11)
+        if (bag == INVENTORY_SLOT_BAG_0)
+            _OnStockSlotEquipped(slot, pItem);
 
         if (IsAlive())
         {
@@ -6139,6 +6177,10 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     // xinef: load mails before inventory, so problematic items can be added to already loaded mails
     _LoadMail(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MAILS), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MAIL_ITEMS));
 
+    // MergedWorlds equipment per class (stage 8 chunk 8.1, research 12 section 5.1 step 1): the stored choices of the current pair, before any worn
+    // item is judged (the class set is final here: OnPlayerLoadFromDB ran above)
+    _LoadClassEquipChoices(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_CHOICES));
+
     _LoadInventory(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY), time_diff);
 
     // MergedWorlds account bank
@@ -6147,6 +6189,15 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     // MergedWorlds world equipment: after everything else that holds items, so a stale row loses to the place the item really is.  Its sets
     // are put away; each world's module puts one in use
     _LoadWorldEquipment(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_WORLD_ITEMS), time_diff);
+
+    // MergedWorlds equipment per class (stage 8 chunk 8.1, research 12 section 5.1 steps 4 and 5 and 5.4): the class containers and the active classes'
+    // sets, last of everything that holds items (a stale row loses to the item's real place); the items the inventory load held placed; the inbox
+    // emptied; at the first login the changeover with its flag, in one transaction, waited for
+    _LoadClassEquipment(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_EQUIP_ITEMS), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_INBOX), true,
+        time_diff, nullptr);
+
+    // Every worn item's effects in one go (stage 8: moved here from the end of _LoadInventory, so an item the placement above wore is counted too)
+    _ApplyAllItemMods();
 
     // update items with duration and realtime
     UpdateItemDuration(time_diff, true);
@@ -6422,6 +6473,10 @@ std::shared_ptr<CharacterDatabaseQueryHolder> Player::CreateProfileSwapQueryHold
     setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_TALENTS_PARKED, CHAR_SEL_MW_CLASS_TALENTS_PARKED);
     setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_PICKS, CHAR_SEL_MW_CLASS_PICKS);
     setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_GLYPHS, CHAR_SEL_MW_CLASS_GLYPH_PAGES);    // Stage 6 chunk 6.4c: the glyph pages at rest
+    // Stage 8 chunk 8.1: the class sets (character_world_item kind 1) and the inbox, as the login reads them.  The choices are not read: the switch put
+    // the new pair's in memory when its transaction 2 had written them
+    setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_EQUIP_ITEMS, CHAR_SEL_MW_CLASS_EQUIP_ITEMS);
+    setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_INBOX, CHAR_SEL_MW_EQUIP_INBOX_ITEMS);
     if (withReputation)
         setQuery(PLAYER_LOGIN_QUERY_LOAD_REPUTATION, CHAR_SEL_CHARACTER_REPUTATION);
     return holder;
@@ -6504,11 +6559,8 @@ void Player::_UnloadProfileSwapAuras(std::unordered_set<uint32> const& keptAuraS
     }
 }
 
-void Player::_LoadProfileSwapItems(PreparedQueryResult result, std::unordered_set<ObjectGuid::LowType> const* levelExemptItemGuids)
+void Player::_LoadProfileSwapItems(PreparedQueryResult result, PreparedQueryResult classItems, PreparedQueryResult inbox)
 {
-    if (!result)
-        return;
-
     // The same handling _LoadInventory gives an item outside the bags, for the slots a profile holds
     uint32 zoneId = GetZoneId();
     std::list<Item*> problematicItems;
@@ -6516,68 +6568,89 @@ void Player::_LoadProfileSwapItems(PreparedQueryResult result, std::unordered_se
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
 
     m_itemUpdateQueueBlocked = true;
-    do
+    if (result)
     {
-        Field* fields = result->Fetch();
-        ObjectGuid::LowType bagGuid = fields[11].Get<uint32>();
-        uint8 slot = fields[12].Get<uint8>();
-        if (bagGuid || !IsProfileSwapItemSlot(slot))
-            continue;
-
-        // Nothing but the swap may have put an item here
-        if (m_items[slot])
+        do
         {
-            LOG_ERROR("entities.player", "Player::_LoadProfileSwapItems: player ({}, name: '{}') already holds an item in slot {}, so item guid {} is left for the next login to place",
-                      GetGUID().ToString(), GetName(), slot, fields[13].Get<uint32>());
-            continue;
-        }
+            Field* fields = result->Fetch();
+            ObjectGuid::LowType bagGuid = fields[11].Get<uint32>();
+            uint8 slot = fields[12].Get<uint8>();
+            if (bagGuid || !IsProfileSwapItemSlot(slot))
+                continue;
 
-        Item* item = _LoadItem(trans, zoneId, 0, fields);
-        if (!item)
-            continue;
-
-        item->SetContainer(nullptr);
-        item->SetSlot(slot);
-
-        uint8 err = EQUIP_ERR_OK;
-        if (IsInventoryPos(INVENTORY_SLOT_BAG_0, slot))
-        {
-            ItemPosCountVec dest;
-            err = CanStoreItem(INVENTORY_SLOT_BAG_0, slot, dest, item, false);
-            if (err == EQUIP_ERR_OK)
-                item = StoreItem(dest, item, true);
-        }
-        else
-        {
-            // MergedWorlds class switch: a class combination's own gear goes back on whatever its required level (DESIGN.md B.0).  Only the
-            // level test is left out (CanUseItem reads the flag): proficiency, uniqueness and the hands are checked as ever
-            bool levelExempt = levelExemptItemGuids && levelExemptItemGuids->count(item->GetGUID().GetCounter()) != 0;
-            _equipLevelCheckSuspended = levelExempt;
-            uint16 dest;
-            if (sScriptMgr->OnPlayerCheckItemInSlotAtLoadInventory(this, item, slot, err, dest))
-                err = CanEquipItem(slot, dest, item, false, false);
-            _equipLevelCheckSuspended = false;
-            if (err == EQUIP_ERR_OK)
+            // Nothing but the swap may have put an item here
+            if (m_items[slot])
             {
-                if (levelExempt && item->GetTemplate() && item->GetTemplate()->RequiredLevel > GetLevel())
-                    LOG_INFO("server.mwclass", "Player::_LoadProfileSwapItems: player ({}, name: '{}') wears item ({}, entry: {}) in slot {} again above its required level {} (class combination gear)",
-                        GetGUID().ToString(), GetName(), item->GetGUID().ToString(), item->GetEntry(), slot, item->GetTemplate()->RequiredLevel);
-                QuickEquipItem(dest, item);
-                equippedItems.push_back(item);
+                LOG_ERROR("entities.player", "Player::_LoadProfileSwapItems: player ({}, name: '{}') already holds an item in slot {}, so item guid {} is left for the next login to place",
+                          GetGUID().ToString(), GetName(), slot, fields[13].Get<uint32>());
+                continue;
             }
-        }
 
-        if (err == EQUIP_ERR_OK)
-            item->SetState(ITEM_UNCHANGED, this);
-        else
-        {
-            LOG_ERROR("entities.player", "Player::_LoadProfileSwapItems: player ({}, name: '{}') has item ({}, entry: {}) which can't be loaded into slot {} by reason {}. Item will be sent by mail.",
-                      GetGUID().ToString(), GetName(), item->GetGUID().ToString(), item->GetEntry(), slot, err);
-            item->DeleteFromInventoryDB(trans);
-            problematicItems.push_back(item);
-        }
-    } while (result->NextRow());
+            Item* item = _LoadItem(trans, zoneId, 0, fields);
+            if (!item)
+                continue;
+
+            item->SetContainer(nullptr);
+            item->SetSlot(slot);
+
+            uint8 err = EQUIP_ERR_OK;
+            if (IsInventoryPos(INVENTORY_SLOT_BAG_0, slot))
+            {
+                ItemPosCountVec dest;
+                err = CanStoreItem(INVENTORY_SLOT_BAG_0, slot, dest, item, false);
+                if (err == EQUIP_ERR_OK)
+                    item = StoreItem(dest, item, true);
+            }
+            else
+            {
+                // MergedWorlds equipment per class (stage 8 chunk 8.1, research 12 section 5.3): every item here is a class's own gear coming back (the
+                // switch's transaction 2 put the new pair's chosen rows live), judged by its new owner with no level test (D7).  One its owner may not
+                // wear, or the stock rules refuse, is held and placed by _LoadClassEquipment below: another class, else its class's container with
+                // the group's choice none.  It is never mailed for that (D150)
+                bool const judgedByClass = slot < EQUIPMENT_SLOT_END && IsItemJudgedByClass(item->GetTemplate());
+                if (judgedByClass && !_ResolveLoadedEquipOwner(slot, item))
+                {
+                    _HoldClassEquipItem(item, slot, MW_HELD_EQUIP_NO_OWNER);
+                    continue;
+                }
+                _equipLevelCheckSuspended = true;
+                uint16 dest;
+                if (sScriptMgr->OnPlayerCheckItemInSlotAtLoadInventory(this, item, slot, err, dest))
+                    err = CanEquipItem(slot, dest, item, false, false);
+                _equipLevelCheckSuspended = false;
+                if (err == EQUIP_ERR_OK)
+                {
+                    if (item->GetTemplate() && item->GetTemplate()->RequiredLevel > GetLevel())
+                        LOG_INFO("server.mwclass", "Player::_LoadProfileSwapItems: player ({}, name: '{}') wears item ({}, entry: {}) in slot {} again above its required level {} (a class's own gear)",
+                            GetGUID().ToString(), GetName(), item->GetGUID().ToString(), item->GetEntry(), slot, item->GetTemplate()->RequiredLevel);
+                    QuickEquipItem(dest, item);
+                    equippedItems.push_back(item);
+                }
+                else if (judgedByClass)
+                {
+                    LOG_INFO("server.mwclass", "Player::_LoadProfileSwapItems: player ({}, name: '{}') has item ({}, entry: {}) in slot {} that the stock rules refuse there (reason {}); it is held for placement",
+                        GetGUID().ToString(), GetName(), item->GetGUID().ToString(), item->GetEntry(), slot, err);
+                    _HoldClassEquipItem(item, slot, MW_HELD_EQUIP_REFUSED);
+                    continue;
+                }
+            }
+
+            if (err == EQUIP_ERR_OK)
+                item->SetState(ITEM_UNCHANGED, this);
+            else
+            {
+                LOG_ERROR("entities.player", "Player::_LoadProfileSwapItems: player ({}, name: '{}') has item ({}, entry: {}) which can't be loaded into slot {} by reason {}. Item will be sent by mail.",
+                          GetGUID().ToString(), GetName(), item->GetGUID().ToString(), item->GetEntry(), slot, err);
+                item->DeleteFromInventoryDB(trans);
+                problematicItems.push_back(item);
+            }
+        } while (result->NextRow());
+    }
     m_itemUpdateQueueBlocked = false;
+
+    // MergedWorlds equipment per class (stage 8 chunk 8.1): the new set's containers and their items, the held items placed and the inbox emptied (the
+    // legacy import's worn rows), in that function's own transaction, waited for
+    _LoadClassEquipment(classItems, inbox, false, 0, &equippedItems);
 
     while (!problematicItems.empty())
     {
@@ -6604,8 +6677,7 @@ void Player::_LoadProfileSwapItems(PreparedQueryResult result, std::unordered_se
     }
 }
 
-bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std::unordered_set<uint32> const& keptAuraSpellIds,
-    std::unordered_set<ObjectGuid::LowType> const* levelExemptItemGuids)
+bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std::unordered_set<uint32> const& keptAuraSpellIds)
 {
     PreparedQueryResult result = holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_FROM);
     if (!result || !IsInWorld() || !IsAlive() || GetPet())
@@ -6667,6 +6739,9 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
     // Out with the old.  Items and auras are taken off properly, so everything they changed is changed back.  The rest is only forgotten
     //
     _UnloadProfileSwapItems();
+    // MergedWorlds equipment per class (stage 8 chunk 8.1, research 12 finding 5): the class containers' objects go too, since the switch's transaction 2
+    // moved their rows; they are loaded again from the database below (_LoadProfileSwapItems), so no item lives twice in memory or is saved twice
+    _UnloadClassEquipment();
     _UnloadProfileSwapAuras(keptAuraSpellIds);
 
     for (PlayerTalentMap::iterator itr = m_talents.begin(); itr != m_talents.end(); ++itr)
@@ -6833,7 +6908,8 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
     // after spell, bonus talents, and quest load
     InitTalentForLevel();
 
-    _LoadProfileSwapItems(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY), levelExemptItemGuids);
+    _LoadProfileSwapItems(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_EQUIP_ITEMS),
+        holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_INBOX));
 
     // An item in the bags gives its on-pickup aura when it is put there, which login does for every item and this never did
     CastAllObtainSpells();
@@ -7214,6 +7290,17 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
                     }
                     else if (IsEquipmentPos(INVENTORY_SLOT_BAG_0, slot))
                     {
+                        // MergedWorlds equipment per class (stage 8 chunk 8.1, research 12 section 5.1 steps 2 and 3): an item in a stock slot 0 to 18
+                        // is judged by its owner, the class its group's choice names (the stored choice, else the first class of its world that may
+                        // wear it).  One no class may own, or one the stock rules refuse there, is HELD, out of every slot, and placed once the class
+                        // containers are loaded (_LoadClassEquipment: another class, its class's container, the bags, the mail last); it is no longer
+                        // mailed on the spot.  An item of a world with no class handler, and a bag in a bag slot, are judged as before
+                        bool const judgedByClass = slot < EQUIPMENT_SLOT_END && IsItemJudgedByClass(item->GetTemplate());
+                        if (judgedByClass && !_ResolveLoadedEquipOwner(slot, item))
+                        {
+                            _HoldClassEquipItem(item, slot, MW_HELD_EQUIP_NO_OWNER);
+                            continue;
+                        }
                         // MergedWorlds class system (TODO T30, DESIGN.md B.0 and D7): an item already worn is not taken off at login for its
                         // required level alone, so a class combination's gear a switch put back on above the character's level stays on.  Only
                         // the level test is left out (CanUseItem reads the flag; a module's hook may call CanEquipItem itself, so the flag is up
@@ -7230,6 +7317,13 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
                                 LOG_INFO("server.mwclass", "Player::_LoadInventory: player ({}, name: '{}') wears item ({}, entry: {}) in slot {} above its required level {}",
                                     GetGUID().ToString(), GetName(), item->GetGUID().ToString(), item->GetEntry(), slot, item->GetTemplate()->RequiredLevel);
                             QuickEquipItem(dest, item);
+                        }
+                        else if (judgedByClass)
+                        {
+                            LOG_INFO("server.mwclass", "Player::_LoadInventory: player ({}, name: '{}') has item ({}, entry: {}) in slot {} that the stock rules refuse there (reason {}); it is held for placement",
+                                GetGUID().ToString(), GetName(), item->GetGUID().ToString(), item->GetEntry(), slot, err);
+                            _HoldClassEquipItem(item, slot, MW_HELD_EQUIP_REFUSED);
+                            continue;
                         }
                     }
                     else if (IsBankPos(INVENTORY_SLOT_BAG_0, slot))
@@ -7314,8 +7408,8 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
         }
         CharacterDatabase.CommitTransaction(trans);
     }
-    //if (IsAlive())
-    _ApplyAllItemMods();
+    // MergedWorlds equipment per class (stage 8 chunk 8.1): every worn item's effects are applied once LoadFromDB has placed the class sets
+    // (_ApplyAllItemMods after _LoadClassEquipment)
 }
 
 bool Player::_CreateAccountBankVaults()
@@ -9119,6 +9213,10 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
     // MergedWorlds world equipment: the sets put away are outside the queue
     _SaveWorldEquipment(trans);
 
+    // MergedWorlds equipment per class (stage 8 chunk 8.1, research 12 invariant E5): the choice rows of the current pair, in the same transaction
+    // as the item rows they describe
+    _SaveClassEquipChoices(trans);
+
     // if no changes
     if (m_itemUpdateQueue.empty())
         return;
@@ -9210,12 +9308,14 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
         ObjectGuid::LowType accountBankBagGuid = 0;
         uint8 accountBankSlot = 0;
         bool isInAccountBank = item->GetState() != ITEM_REMOVED && _GetAccountBankDBPosition(item, accountBankWorld, accountBankBagGuid, accountBankSlot);
-        // MergedWorlds world equipment: or in character_world_item, for an item in a world container
+        // MergedWorlds world equipment: or in character_world_item, for an item in a world container.  Stage 8 chunk 8.1: of the kind its block
+        // gives (kind 1 for a class container, keyed by the class in that slot)
+        uint8 worldEquipmentKind = WORLD_CONTAINER_KIND_EQUIPMENT;
         uint8 worldEquipmentWorld = 0;
         uint32 worldEquipmentKey = 0;
         uint8 worldEquipmentSlot = 0;
         bool isInWorldEquipment = item->GetState() != ITEM_REMOVED && !isInAccountBank
-            && _GetWorldEquipmentDBPosition(item, worldEquipmentWorld, worldEquipmentKey, worldEquipmentSlot);
+            && _GetWorldEquipmentDBPosition(item, worldEquipmentKind, worldEquipmentWorld, worldEquipmentKey, worldEquipmentSlot);
 
         switch (item->GetState())
         {
@@ -9225,7 +9325,7 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
                 {
                     stmt = CharacterDatabase.GetPreparedStatement(CHAR_REP_CHAR_WORLD_ITEM);
                     stmt->SetData(0, GetGUID().GetCounter());
-                    stmt->SetData(1, uint8(WORLD_CONTAINER_KIND_EQUIPMENT));
+                    stmt->SetData(1, worldEquipmentKind);
                     stmt->SetData(2, worldEquipmentWorld);
                     stmt->SetData(3, worldEquipmentKey);
                     stmt->SetData(4, worldEquipmentSlot);

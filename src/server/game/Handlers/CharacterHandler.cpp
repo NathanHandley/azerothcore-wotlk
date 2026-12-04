@@ -273,6 +273,20 @@ bool LoginQueryHolder::Initialize()
     stmt->SetData(0, rawGUID);
     res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SPELLS_PARKED, stmt);
 
+    // Stage 8 chunk 8.1 (equipment per class): the choices of every pair (Player::_LoadClassEquipChoices keeps the current pair's), the class sets
+    // (character_world_item kind 1) and the inbox (mw_character_combo_inventory), with the item columns (Player::_LoadClassEquipment)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_EQUIP_CHOICES);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_CHOICES, stmt);
+
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_EQUIP_ITEMS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_EQUIP_ITEMS, stmt);
+
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_EQUIP_INBOX_ITEMS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_INBOX, stmt);
+
     return res;
 }
 

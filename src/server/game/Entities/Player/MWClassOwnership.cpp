@@ -19,6 +19,7 @@
 #include "MWClasses.h"
 #include "Config.h"
 #include "DBCStores.h"
+#include "ItemTemplate.h"
 #include "Log.h"
 #include "MWWorlds.h"
 #include "Player.h"
@@ -110,6 +111,54 @@ namespace
         }
         void OnClassDeactivated(Player* /*player*/, uint8 /*slot*/, MWClassId /*cls*/) override { }
         bool CanSwitch(Player* /*player*/, uint8 /*slot*/, MWClassId /*from*/, MWClassId /*to*/, MWClassSwitchRequest const& /*request*/, std::string& /*reason*/) const override { return true; }
+
+        // Stage 8 chunk 8.1 (MWDevNotes research 12 section 4.2): a WoW class has the 19 stock groups (the default), and may wear an item when the
+        // item's AllowableClass names it (a mask naming every playable class passes), a relic is of its own kind, and, for an item with a
+        // proficiency line, the class can have that line (MWClassMgr::CanClassHaveSkill: it owns it, or no WoW class owns it, as Cloth).  Whether
+        // the CHARACTER has the line, the required skill, spell, reputation and race stay the character's tests (Player::CanUseItem).  Startup data
+        // only: any thread
+        bool ClassMayWearItem(Player const* /*player*/, uint16 classId, ItemTemplate const* proto, std::string* reason) const override
+        {
+            if (!proto || classId == 0 || classId > 32)
+                return false;
+            uint32 const classBit = 1u << (classId - 1);
+            uint32 const allowable = uint32(proto->AllowableClass) & CLASSMASK_ALL_PLAYABLE;
+            if (allowable != CLASSMASK_ALL_PLAYABLE && (uint32(proto->AllowableClass) & classBit) == 0)
+            {
+                if (reason)
+                    *reason = "the item is not for that class";
+                return false;
+            }
+            if (proto->InventoryType == INVTYPE_RELIC)
+            {
+                uint32 relicClass = 0;
+                switch (proto->SubClass)
+                {
+                    case ITEM_SUBCLASS_ARMOR_LIBRAM: relicClass = CLASS_PALADIN; break;
+                    case ITEM_SUBCLASS_ARMOR_IDOL: relicClass = CLASS_DRUID; break;
+                    case ITEM_SUBCLASS_ARMOR_TOTEM: relicClass = CLASS_SHAMAN; break;
+                    case ITEM_SUBCLASS_ARMOR_MISC: relicClass = CLASS_WARLOCK; break;
+                    case ITEM_SUBCLASS_ARMOR_SIGIL: relicClass = CLASS_DEATH_KNIGHT; break;
+                    default: break;
+                }
+                if (relicClass != 0 && relicClass != classId)
+                {
+                    if (reason)
+                        *reason = "the relic is another class's";
+                    return false;
+                }
+            }
+            if (uint32 skill = proto->GetSkill())
+            {
+                if (!sMWClassMgr->CanClassHaveSkill(MWClassId(MW_WORLD_AZEROTH, classId), skill))
+                {
+                    if (reason)
+                        *reason = Acore::StringFormat("that class cannot have its proficiency (skill line {})", skill);
+                    return false;
+                }
+            }
+            return true;
+        }
 
         // Stage 6 chunk 6.5 (D104, W10): the stock penalties stay with the character through every switch (MW.ClassSwitch.KeptAuras, read at startup)
         void AddClassSwitchKeptAuras(std::unordered_set<uint32>& spellIds) const override
@@ -416,6 +465,20 @@ bool MWClassMgr::ClassOwnsSkill(MWClassId cls, uint32 skillId) const
         return false;
     MWClassWorldHandler const* handler = _worldHandlers[cls.world];
     return handler != nullptr && handler->ClassOwnsSkill(cls.id, skillId);
+}
+
+bool MWClassMgr::CanClassHaveSkill(MWClassId cls, uint32 skillId) const
+{
+    if (!cls.IsSet())
+        return false;
+    MWClassWorldHandler const* handler = _worldHandlers[cls.world];
+    if (!handler || handler->ClassOwnsSkill(cls.id, skillId))
+        return true;
+    // No class of the world owns it: a line every class may have
+    for (MWClassId const& other : _classIds)
+        if (other.world == cls.world && handler->ClassOwnsSkill(other.id, skillId))
+            return false;
+    return true;
 }
 
 std::vector<MWClassId> MWClassMgr::GetOwnersAmong(std::vector<MWClassId> const& classes, uint32 spellId) const
