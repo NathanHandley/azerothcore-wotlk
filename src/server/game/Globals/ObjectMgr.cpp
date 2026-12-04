@@ -4046,7 +4046,7 @@ void ObjectMgr::LoadItemSetNames()
         data.name = fields[1].Get<std::string>();
 
         uint32 invType = fields[2].Get<uint8>();
-        if (invType >= MAX_INVTYPE)
+        if (invType >= MAX_INVTYPE || invType == 30)        // MergedWorlds: 30 is never an inventory type (ItemTemplate.h, INVTYPE_EQ_FACE)
         {
             LOG_ERROR("sql.sql", "Item set name (Entry: {}) has wrong InventoryType value ({})", entry, invType);
             invType = INVTYPE_NON_EQUIP;

@@ -285,10 +285,16 @@ enum InventoryType
     INVTYPE_THROWN                              = 25,
     INVTYPE_RANGEDRIGHT                         = 26,
     INVTYPE_QUIVER                              = 27,
-    INVTYPE_RELIC                               = 28
+    INVTYPE_RELIC                               = 28,
+    // MergedWorlds (MW-DEV stage 8 chunk 8.5a; E:\MW\SHARED.md section 11): EverQuest's two wear places WoW has no slot for.  Armor that fits no
+    // stock equipment slot (FindEquipSlot answers none); chunk 8.5b gives them their own equipment groups (19 Face, 20 Arms).  30 is never used:
+    // the client passes 30 as a marker in CGUnit_C::UpdateAmmoModel ("the ranged weapon's ammunition").  A client older than chunk 8.5a reads
+    // past its tables for 29 and 31, so the client ships before or with the convert that makes such items
+    INVTYPE_EQ_FACE                             = 29,
+    INVTYPE_EQ_ARMS                             = 31
 };
 
-#define MAX_INVTYPE                               29
+#define MAX_INVTYPE                               32
 
 enum ItemClass
 {
