@@ -43,6 +43,7 @@
 #include "TradeData.h"
 #include "Unit.h"
 #include "WorldSession.h"
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -851,6 +852,82 @@ enum WorldContainerBlock : uint8
 #define MW_CLASS_EQUIPMENT_LUA_CONTAINER    125             // the client's Lua container id of the Primary's container; + class slot
 #define MW_HELD_EQUIP_NO_OWNER              1   // A load found an item in a stock slot that no active class may wear there (ask 8, research 12 section 5.4 b)
 #define MW_HELD_EQUIP_REFUSED               2   // Its class may wear it but the stock rules refused it there (the hands, uniqueness, a type that no longer fits)
+
+// MergedWorlds equipment per class, stage 8 chunks 8.6 and 8.7 (PlayerClassSwitch.cpp, Player::PrepareClassEquipmentMail): some or all of the items of a
+// class that is in no class slot, taken from its character_world_item kind 1 rows into mails.  The dormant mail (Player::MailClassEquipment) takes every
+// item to the character itself and deletes the class's choice rows; mod-everquest's Adventurer restore takes the items that are not EverQuest's to a game
+// master and keeps the choice rows (the class stays held and open)
+struct MWClassEquipmentMailItem
+{
+    uint32 item = 0;        // item_instance guid
+    uint32 entry = 0;
+    uint8 group = 0;        // the class's place (0 to 20)
+};
+
+struct MWClassEquipmentMailSpec
+{
+    std::function<bool(uint32 entry)> filter;   // the items taken (empty: every item of the class)
+    ObjectGuid::LowType receiver = 0;           // the mails' receiver (0: the character itself); another character becomes the items' owner
+    uint32 expireDays = 0;                      // 0: 30 days, 90 when the character's session is a game master's (the item error mail)
+    bool classLeaves = false;                   // the class leaves the character (the dormant mail): its choice rows go, and the dormant mail's texts
+    std::string logName = "Player::MailClassEquipment";     // the log lines' name
+    // A mail's subject and body (mail is 0-based; mails the count); empty: the dormant mail's texts
+    std::function<void(uint32 mail, uint32 mails, std::vector<MWClassEquipmentMailItem> const& items, std::string& subject, std::string& body)> text;
+};
+
+// What Player::PrepareClassEquipmentMail read and checked, ready for one transaction.  It owns the loaded item objects until
+// Player::FinishClassEquipmentMail hands them to the mails (after the commit); destroyed before that (the commit failed, or the caller refused), it
+// deletes them and nothing changed.  Not copyable
+struct MWClassEquipmentMailPlan
+{
+    MWClassId cls;
+    uint32 key = 0;
+    std::string className;
+    MWClassEquipmentMailSpec spec;
+    std::vector<std::pair<Item*, uint8>> items;     // the taken items, loaded, with their group
+    uint32 rowCount = 0;                            // every row the class has (the read checked them all)
+    std::vector<uint32> mailIds;
+    std::vector<std::string> subjects;
+    std::vector<std::string> bodies;
+    time_t deliverTime = 0;
+    time_t expireTime = 0;
+    std::string expectedText = "none";
+    bool appended = false;
+
+    MWClassEquipmentMailPlan() = default;
+    MWClassEquipmentMailPlan(MWClassEquipmentMailPlan const&) = delete;
+    MWClassEquipmentMailPlan& operator=(MWClassEquipmentMailPlan const&) = delete;
+    MWClassEquipmentMailPlan(MWClassEquipmentMailPlan&& other) noexcept { *this = std::move(other); }
+    MWClassEquipmentMailPlan& operator=(MWClassEquipmentMailPlan&& other) noexcept
+    {
+        if (this != &other)
+        {
+            Clear();
+            cls = other.cls;
+            key = other.key;
+            className = std::move(other.className);
+            spec = std::move(other.spec);
+            items = std::move(other.items);
+            other.items.clear();
+            rowCount = other.rowCount;
+            mailIds = std::move(other.mailIds);
+            subjects = std::move(other.subjects);
+            bodies = std::move(other.bodies);
+            deliverTime = other.deliverTime;
+            expireTime = other.expireTime;
+            expectedText = std::move(other.expectedText);
+            appended = other.appended;
+        }
+        return *this;
+    }
+    ~MWClassEquipmentMailPlan() { Clear(); }
+    void Clear()
+    {
+        for (std::pair<Item*, uint8> const& entry : items)
+            delete entry.first;
+        items.clear();
+    }
+};
 
 // What a world's module decides when the client drags on its equipment (Player::RegisterWorldEquipment).  The core has checked only what it
 // owns (the item is the player's, is where the packet says, isn't a bag, looted or in a trade); the module checks the rest and moves the items
@@ -2056,11 +2133,46 @@ public:
     // Stage 8 chunk 8.6 (research 12 section 8; D44, D48, D49; PlayerClassSwitch.cpp): THE way a class's equipment set leaves the character: every item
     // of the class's character_world_item kind 1 rows goes, in ONE transaction waited for, into item error mails (the character to itself, the game
     // master stationery, the "copied" mark, 30 days or 90 on a game master's account, then deleted with the items) of at most 12 items each, and its
-    // rows and the choice rows of every pair it is in go with them.  Refused (false, nothing changed, the reason in refusal and one log line): a class
+    // rows and the choice rows of every pair it is in go with them (stage 8 chunk 8.7: Prepare, Append and Finish below, with every item, to the
+    // character itself, its own transaction).  Refused (false, nothing changed, the reason in refusal and one log line): a class
     // in any of the three slots now, a row whose item is missing, another's or somewhere else, an item loaded anywhere in memory, and, when expected
     // is given (what the class left a switch with, from memory), a read that does not find every one of those items.  True with mailedItems 0: the
     // class has no row.  Nothing of any other class is touched.  The player's map thread or a GM command's world thread
     bool MailClassEquipment(MWClassId cls, uint32 key, std::vector<uint32> const* expected = nullptr, uint32* mailedItems = nullptr, std::string* refusal = nullptr);
+    // Stage 8 chunk 8.7: MailClassEquipment's body in three steps, so a caller can take SOME of a class's items into mails in its own transaction (the
+    // Adventurer restore of mod-everquest, with the character's live items).  The rules are MailClassEquipment's, for the class whatever the filter:
+    //   1. Prepare: a flush (the row lock, waited), then the reads; refused (false, nothing changed, the reason in refusal and one LOG_ERROR line named
+    //      spec.logName) for a class the registry does not know, a class in any of the three slots now, ANY bad row of the class (a missing item,
+    //      another's, somewhere else), an item of the class loaded anywhere in memory or in effect, the two reads disagreeing, and (expected given)
+    //      a read that does not hold every item the class left its switch with.  The items spec.filter takes are loaded into the plan (the plan owns
+    //      them); a plan with no item needs no transaction.  Blocking reads on the player's thread (its map's, or the world thread for a GM command);
+    //   2. Append: into the caller's transaction, per mail its row, per item its mail_items row taken FROM its class row (INSERT ... SELECT), its owner
+    //      made the receiver when that is another character (only for an item in that mail), and that one row deleted by item guid; with
+    //      spec.classLeaves the choice rows of every pair the class is in (else they stay: they name a class slot, not an item, and a class that
+    //      becomes active again with an empty place leaves its stock slot empty, as for an active class whose item was taken);
+    //   3. Finish, only once that transaction COMMITTED (waited for): the mails into the receiver's memory (the character's, or another online
+    //      character's; an offline receiver reads them at its login), the log line, and the chat line of the dormant mail.  If the commit failed, the
+    //      caller destroys the plan (its items are deleted, nothing changed).
+    // The server stopping at any point leaves each item as its class's row or in a mail, never both and never neither (one transaction)
+    bool PrepareClassEquipmentMail(MWClassId cls, uint32 key, MWClassEquipmentMailSpec const& spec, std::vector<uint32> const* expected, MWClassEquipmentMailPlan& plan,
+        std::string* refusal);
+    void AppendClassEquipmentMail(MWClassEquipmentMailPlan& plan, CharacterDatabaseTransaction trans);
+    void FinishClassEquipmentMail(MWClassEquipmentMailPlan& plan);
+    // Stage 8 chunk 8.7: every class with character_world_item kind 1 rows that is in no class slot now (world, class key), and the rows in the engine's
+    // inbox (mw_character_combo_inventory, items a placement did not finish with).  After a flush (the row lock, waited); blocking reads; false when a
+    // read failed.  The player's thread
+    bool QueryStoredClassEquipment(std::vector<std::pair<uint8, uint32>>& classes, uint32& inboxRows);
+    // Stage 8 chunk 8.7: an ACTIVE class's item out of its class container (class slot 0 to 2, group 0 to 20), for a caller that mails it: its effects
+    // taken off when it was in effect (a Face or Arms item), out of the world and the save queue, its kind 1 row and any inventory row deleted in the
+    // caller's transaction (as RemoveWorldEquipmentSetItem does for a world's set), the in-effect record brought to what is wanted now, the group's
+    // choice unchanged.  The caller owns the item; null when the place is empty.  The player's thread
+    Item* RemoveClassContainerItem(uint8 classSlot, uint8 group, CharacterDatabaseTransaction trans);
+    // Stage 8 chunk 8.7: the own level of a class the character holds a record of and that is in no class slot (the record's level, no experience in it,
+    // its peak level kept as the highest it had: W1), written at once (its own transaction, waited for), the record in memory only after that commit.
+    // Refused (false, nothing changed): no class set, a class the registry does not know, a class in a slot now (the Primary's level is the character's,
+    // GiveLevel; the Secondary's SetClassRealLevel; the Bonus has none of its own), no record, a level outside 1 to GetClassMaxLevel, a failed commit.
+    // The player's thread
+    bool SetHeldClassLevel(MWClassId cls, uint32 key, uint8 level, std::string* refusal = nullptr);
     // A change of roles or alignment waiting on its switch (the system's: Player::BeginClassSwitch refuses every other pick meanwhile)
     [[nodiscard]] bool IsClassMatrixChangePending() const { return m_mwClassSwitch.pending && m_mwClassSwitch.request.matrixChange; }
     // Stage 2c (D47, U1 to confirm): the ONE place the Primary fallback's order is decided.  The class a change of roles or alignment to these

@@ -35,6 +35,7 @@
 #include "Map.h"
 #include "MWClasses.h"
 #include "MWWorlds.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Pet.h"
 #include "Player.h"
@@ -1519,20 +1520,59 @@ void Player::_MailClosedClassEquipment(std::vector<MWClassDroppedItems> const& d
 // The server stopping at any point leaves the items either as the class's rows or in the mails, never both and never neither (one transaction).  The
 // mail is the item error mail (MailDraft::SendMailTo is not used: it puts the mail into memory before the commit): sent by the character to itself,
 // the game master stationery, MAIL_CHECK_MASK_COPIED, 30 days or 90 when the character's session is a game master's, then deleted with its items
-// (MailMgr::ReturnOrDeleteOldMails never returns the game master stationery).  item_instance is not written: the owner stays the character
+// (MailMgr::ReturnOrDeleteOldMails never returns the game master stationery).  item_instance is not written: the owner stays the character.
+// Stage 8 chunk 8.7: the body is PrepareClassEquipmentMail (steps 1 and 2), AppendClassEquipmentMail (step 3's statements) and FinishClassEquipmentMail
+// (step 4), which mod-everquest's Adventurer restore also calls with a filter (the items that are not EverQuest's) and a receiver (the game master), in
+// its own transaction with the character's live items.  This function's behaviour, texts and log lines are as chunk 8.6 built them
 bool Player::MailClassEquipment(MWClassId cls, uint32 key, std::vector<uint32> const* expected, uint32* mailedItems, std::string* refusal)
 {
-    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
     if (mailedItems)
         *mailedItems = 0;
+    MWClassEquipmentMailSpec spec;
+    spec.classLeaves = true;
+    MWClassEquipmentMailPlan plan;
+    if (!PrepareClassEquipmentMail(cls, key, spec, expected, plan, refusal))
+        return false;
+    if (plan.items.empty())
+        return true;
+
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    AppendSwitchRowLock(trans, GetGUID().GetCounter());
+    AppendClassEquipmentMail(plan, trans);
+    if (!CharacterDatabase.AsyncCommitTransaction(trans).m_future.get())
+    {
+        LOG_ERROR("entities.player", "Player::MailClassEquipment: player {} ({}): the set of class ({}, {}) {} was not mailed and nothing changed: {}", GetName(),
+            GetGUID().GetCounter(), uint32(cls.world), key, plan.className, "the mail's transaction did not commit");
+        if (refusal)
+            *refusal = "the mail's transaction did not commit";
+        return false;   // the plan's destructor deletes the loaded items
+    }
+    if (mailedItems)
+        *mailedItems = uint32(plan.items.size());
+    FinishClassEquipmentMail(plan);
+    return true;
+}
+
+// Stage 8 chunk 8.7: steps 1 and 2 above, for the items spec.filter takes (every item without one).  Every row of the class is read and checked whatever
+// the filter: a class whose set the server cannot read whole is refused whole
+bool Player::PrepareClassEquipmentMail(MWClassId cls, uint32 key, MWClassEquipmentMailSpec const& spec, std::vector<uint32> const* expected, MWClassEquipmentMailPlan& plan,
+    std::string* refusal)
+{
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    plan = MWClassEquipmentMailPlan();
+    plan.cls = cls;
+    plan.key = key;
+    plan.spec = spec;
     MWWorldInfo const* worldInfo = sMWClassMgr->GetWorldInfo(cls.world);
     std::string const className = worldInfo ? Acore::StringFormat("{} {}", worldInfo->Name, sMWClassMgr->GetClassName(cls)) : sMWClassMgr->GetClassName(cls);
+    plan.className = className;
     auto refuse = [&](std::string const& text)
     {
-        LOG_ERROR("entities.player", "Player::MailClassEquipment: player {} ({}): the set of class ({}, {}) {} was not mailed and nothing changed: {}", GetName(), lowGuid,
+        LOG_ERROR("entities.player", "{}: player {} ({}): the set of class ({}, {}) {} was not mailed and nothing changed: {}", spec.logName, GetName(), lowGuid,
             uint32(cls.world), key, className, text);
         if (refusal)
             *refusal = text;
+        plan.Clear();
         return false;
     };
 
@@ -1574,7 +1614,9 @@ bool Player::MailClassEquipment(MWClassId cls, uint32 key, std::vector<uint32> c
         }
         if (!missing.empty())
             return refuse(Acore::StringFormat("its rows hold {} of the {} items it left its class switch with (missing: {})", found, uint32(expected->size()), missing));
+        plan.expectedText = Acore::StringFormat("{}", uint32(expected->size()));
     }
+    plan.rowCount = uint32(rowItems.size());
     if (rows.empty())
         return true;
     for (uint32 item : rowItems)
@@ -1584,18 +1626,7 @@ bool Player::MailClassEquipment(MWClassId cls, uint32 key, std::vector<uint32> c
         if (m_mwClassItemInEffect[i] && rowItems.count(m_mwClassItemInEffect[i]->GetGUID().GetCounter()))
             return refuse(Acore::StringFormat("item {} is in effect", m_mwClassItemInEffect[i]->GetGUID().GetCounter()));
 
-    struct MailedClassItem
-    {
-        Item* item;
-        uint8 group;
-    };
-    std::vector<MailedClassItem> items;
-    auto dropLoaded = [&items]()
-    {
-        for (MailedClassItem const& loaded : items)
-            delete loaded.item;
-        items.clear();
-    };
+    uint32 seen = 0;
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_EQUIP_ITEMS_OF_CLASS);
     stmt->SetData(0, lowGuid);
     stmt->SetData(1, cls.world);
@@ -1610,134 +1641,241 @@ bool Player::MailClassEquipment(MWClassId cls, uint32 key, std::vector<uint32> c
             uint32 const itemEntry = fields[13].Get<uint32>();
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemEntry);
             if (!rowItems.count(itemGuid) || !proto)
-            {
-                dropLoaded();
                 return refuse(Acore::StringFormat("item {} (entry {}) {}", itemGuid, itemEntry, proto ? "was not in the first read" : "has no template"));
-            }
+            ++seen;
+            if (spec.filter && !spec.filter(itemEntry))
+                continue;
             Item* item = NewItemOrBag(proto);
             if (!item->LoadFromDB(itemGuid, GetGUID(), fields, itemEntry))
             {
                 delete item;
-                dropLoaded();
                 return refuse(Acore::StringFormat("item {} (entry {}) could not be loaded", itemGuid, itemEntry));
             }
-            items.push_back({ item, group });
+            plan.items.emplace_back(item, group);
         } while (result->NextRow());
     }
-    if (items.size() != rowItems.size())
-    {
-        uint32 const loadedCount = uint32(items.size());
-        dropLoaded();
-        return refuse(Acore::StringFormat("the item read found {} of its {} rows", loadedCount, uint32(rowItems.size())));
-    }
+    if (seen != rowItems.size())
+        return refuse(Acore::StringFormat("the item read found {} of its {} rows", seen, uint32(rowItems.size())));
+    if (plan.items.empty())
+        return true;
 
-    // 3. ONE transaction, waited for
-    uint32 const itemCount = uint32(items.size());
+    // The mails: at most 12 items each, their ids, texts and times fixed now (an id a dropped plan does not use is simply not used)
+    uint32 const itemCount = uint32(plan.items.size());
     uint32 const mailCount = (itemCount + MAX_MAIL_ITEMS - 1) / MAX_MAIL_ITEMS;
-    std::vector<uint32> mailIds(mailCount, 0);
-    for (uint32& mailId : mailIds)
+    plan.mailIds.assign(mailCount, 0);
+    for (uint32& mailId : plan.mailIds)
         mailId = sObjectMgr->GenerateMailID();
-    time_t const deliverTime = GameTime::GetGameTime().count();
-    time_t const expireTime = deliverTime + (GetSession() && GetSession()->GetSecurity() ? 90 : 30) * DAY;
+    plan.deliverTime = GameTime::GetGameTime().count();
+    uint32 const expireDays = spec.expireDays ? spec.expireDays : (GetSession() && GetSession()->GetSecurity() ? 90 : 30);
+    plan.expireTime = plan.deliverTime + expireDays * DAY;
+    plan.subjects.assign(mailCount, std::string());
+    plan.bodies.assign(mailCount, std::string());
     std::string const mailBody = Acore::StringFormat("Your {} is not open to your new roles or alignment, so it has been set aside, and this is the equipment it had. "
         "If a later change opens it again, it comes back without it. This mail is deleted with its items when it expires.", className);
-    std::vector<std::string> subjects(mailCount);
     for (uint32 m = 0; m < mailCount; ++m)
-        subjects[m] = mailCount > 1 ? Acore::StringFormat("Your {}'s equipment ({} of {})", className, m + 1, mailCount) : Acore::StringFormat("Your {}'s equipment", className);
+    {
+        if (spec.text)
+        {
+            std::vector<MWClassEquipmentMailItem> mailItems;
+            for (uint32 i = m * MAX_MAIL_ITEMS; i < itemCount && i < (m + 1) * MAX_MAIL_ITEMS; ++i)
+            {
+                MWClassEquipmentMailItem entry;
+                entry.item = plan.items[i].first->GetGUID().GetCounter();
+                entry.entry = plan.items[i].first->GetEntry();
+                entry.group = plan.items[i].second;
+                mailItems.push_back(entry);
+            }
+            spec.text(m, mailCount, mailItems, plan.subjects[m], plan.bodies[m]);
+        }
+        else
+        {
+            plan.subjects[m] = mailCount > 1 ? Acore::StringFormat("Your {}'s equipment ({} of {})", className, m + 1, mailCount) : Acore::StringFormat("Your {}'s equipment", className);
+            plan.bodies[m] = mailBody;
+        }
+    }
+    return true;
+}
 
-    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
-    AppendSwitchRowLock(trans, lowGuid);
+// Stage 8 chunk 8.7: step 3's statements into the caller's transaction (the caller locks the character's row first and waits for the commit)
+void Player::AppendClassEquipmentMail(MWClassEquipmentMailPlan& plan, CharacterDatabaseTransaction trans)
+{
+    if (plan.items.empty())
+        return;
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    ObjectGuid::LowType const receiver = plan.spec.receiver ? plan.spec.receiver : lowGuid;
+    uint32 const itemCount = uint32(plan.items.size());
+    uint32 const mailCount = uint32(plan.mailIds.size());
+    CharacterDatabasePreparedStatement* stmt = nullptr;
     for (uint32 m = 0; m < mailCount; ++m)
     {
         uint8 index = 0;
         stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MAIL);
-        stmt->SetData(index, mailIds[m]);
+        stmt->SetData(index, plan.mailIds[m]);
         stmt->SetData(++index, uint8(MAIL_NORMAL));
         stmt->SetData(++index, int8(MAIL_STATIONERY_GM));
         stmt->SetData(++index, uint16(0));
         stmt->SetData(++index, lowGuid);
-        stmt->SetData(++index, lowGuid);
-        stmt->SetData(++index, subjects[m]);
-        stmt->SetData(++index, mailBody);
+        stmt->SetData(++index, receiver);
+        stmt->SetData(++index, plan.subjects[m]);
+        stmt->SetData(++index, plan.bodies[m]);
         stmt->SetData(++index, true);
-        stmt->SetData(++index, uint32(expireTime));
-        stmt->SetData(++index, uint32(deliverTime));
+        stmt->SetData(++index, uint32(plan.expireTime));
+        stmt->SetData(++index, uint32(plan.deliverTime));
         stmt->SetData(++index, uint32(0));
         stmt->SetData(++index, uint32(0));
         stmt->SetData(++index, uint8(MAIL_CHECK_MASK_COPIED));
         trans->Append(stmt);
     }
-    std::string itemText;
     for (uint32 i = 0; i < itemCount; ++i)
     {
-        uint32 const itemGuid = items[i].item->GetGUID().GetCounter();
+        uint32 const itemGuid = plan.items[i].first->GetGUID().GetCounter();
+        uint32 const mailId = plan.mailIds[i / MAX_MAIL_ITEMS];
         stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_MAIL_ITEM_FROM_CLASS_EQUIP);
-        stmt->SetData(0, mailIds[i / MAX_MAIL_ITEMS]);
-        stmt->SetData(1, lowGuid);
-        stmt->SetData(2, cls.world);
-        stmt->SetData(3, key);
-        stmt->SetData(4, itemGuid);
+        stmt->SetData(0, mailId);
+        stmt->SetData(1, receiver);
+        stmt->SetData(2, lowGuid);
+        stmt->SetData(3, plan.cls.world);
+        stmt->SetData(4, plan.key);
+        stmt->SetData(5, itemGuid);
         trans->Append(stmt);
+        if (receiver != lowGuid)
+        {
+            stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_MAILED_CLASS_ITEM_OWNER);
+            stmt->SetData(0, receiver);
+            stmt->SetData(1, itemGuid);
+            stmt->SetData(2, mailId);
+            stmt->SetData(3, lowGuid);
+            trans->Append(stmt);
+        }
         stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CLASS_EQUIP_ITEM_OF_CLASS);
         stmt->SetData(0, lowGuid);
-        stmt->SetData(1, cls.world);
-        stmt->SetData(2, key);
+        stmt->SetData(1, plan.cls.world);
+        stmt->SetData(2, plan.key);
         stmt->SetData(3, itemGuid);
         trans->Append(stmt);
-        itemText += Acore::StringFormat("{}{} (entry {}, group {}, mail {})", itemText.empty() ? "" : ", ", itemGuid, items[i].item->GetEntry(), uint32(items[i].group),
-            mailIds[i / MAX_MAIL_ITEMS]);
     }
-    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_EQUIP_CHOICES_OF_CLASS);
-    stmt->SetData(0, lowGuid);
-    stmt->SetData(1, cls.world);
-    stmt->SetData(2, key);
-    stmt->SetData(3, cls.world);
-    stmt->SetData(4, key);
-    trans->Append(stmt);
-    if (!CharacterDatabase.AsyncCommitTransaction(trans).m_future.get())
+    if (plan.spec.classLeaves)
     {
-        dropLoaded();
-        return refuse("the mail's transaction did not commit");
+        stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_EQUIP_CHOICES_OF_CLASS);
+        stmt->SetData(0, lowGuid);
+        stmt->SetData(1, plan.cls.world);
+        stmt->SetData(2, plan.key);
+        stmt->SetData(3, plan.cls.world);
+        stmt->SetData(4, plan.key);
+        trans->Append(stmt);
     }
+    plan.appended = true;
+}
 
-    // 4. Memory takes what the database holds now
+// Stage 8 chunk 8.7: step 4, once the caller's transaction committed: memory takes what the database holds now
+void Player::FinishClassEquipmentMail(MWClassEquipmentMailPlan& plan)
+{
+    if (plan.items.empty() || !plan.appended)
+        return;
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    ObjectGuid::LowType const receiver = plan.spec.receiver ? plan.spec.receiver : lowGuid;
+    // The receiver's memory: the character's own, or another character's that is online (it reads the mails from the database at its next login otherwise)
+    Player* receiverPlayer = receiver == lowGuid ? this : ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(receiver));
+    uint32 const itemCount = uint32(plan.items.size());
+    uint32 const mailCount = uint32(plan.mailIds.size());
+    std::string itemText;
+    for (uint32 i = 0; i < itemCount; ++i)
+        itemText += Acore::StringFormat("{}{} (entry {}, group {}, mail {})", itemText.empty() ? "" : ", ", plan.items[i].first->GetGUID().GetCounter(),
+            plan.items[i].first->GetEntry(), uint32(plan.items[i].second), plan.mailIds[i / MAX_MAIL_ITEMS]);
     for (uint32 m = 0; m < mailCount; ++m)
     {
         Mail* mail = new Mail;
-        mail->messageID = mailIds[m];
+        mail->messageID = plan.mailIds[m];
         mail->mailTemplateId = 0;
-        mail->subject = subjects[m];
-        mail->body = mailBody;
+        mail->subject = plan.subjects[m];
+        mail->body = plan.bodies[m];
         mail->money = 0;
         mail->COD = 0;
         mail->messageType = MAIL_NORMAL;
         mail->stationery = MAIL_STATIONERY_GM;
         mail->sender = lowGuid;
-        mail->receiver = lowGuid;
-        mail->expire_time = expireTime;
-        mail->deliver_time = deliverTime;
+        mail->receiver = receiver;
+        mail->expire_time = plan.expireTime;
+        mail->deliver_time = plan.deliverTime;
         mail->checked = MAIL_CHECK_MASK_COPIED;
         mail->state = MAIL_STATE_UNCHANGED;
         for (uint32 i = m * MAX_MAIL_ITEMS; i < itemCount && i < (m + 1) * MAX_MAIL_ITEMS; ++i)
         {
-            Item* item = items[i].item;
+            Item* item = plan.items[i].first;
+            if (receiver != lowGuid)
+                item->SetOwnerGUID(ObjectGuid::Create<HighGuid::Player>(receiver));
             mail->AddItem(item->GetGUID().GetCounter(), item->GetEntry());
-            AddMItem(item);
+            if (receiverPlayer)
+                receiverPlayer->AddMItem(item);
+            else
+                delete item;
+            plan.items[i].first = nullptr;
         }
-        AddMail(mail);
-        sMailMgr->OnMailSent(lowGuid);
-        if (IsInWorld())
-            AddNewMailDeliverTime(deliverTime);
+        sMailMgr->OnMailSent(receiver);
+        if (receiverPlayer)
+        {
+            receiverPlayer->AddMail(mail);
+            if (receiverPlayer->IsInWorld())
+                receiverPlayer->AddNewMailDeliverTime(plan.deliverTime);
+        }
+        else
+            delete mail;
     }
-    if (mailedItems)
-        *mailedItems = itemCount;
+    // The items are the mails' (or deleted with an offline receiver's copy): the plan holds none now
+    std::vector<std::pair<Item*, uint8>> taken;
+    taken.swap(plan.items);
 
-    LOG_INFO("server.mwclass", "Player::MailClassEquipment: player {} ({}): the set of class ({}, {}) {} is mailed: {} items in {} mails, its rows and the choice rows of its pairs "
-        "deleted; {} of them checked against what it left its class switch with; items in effect: none of them; items: {}", GetName(), lowGuid, uint32(cls.world), key, className,
-        itemCount, mailCount, expected ? Acore::StringFormat("{}", uint32(expected->size())) : std::string("none"), itemText);
-    if (IsInWorld())
-        SendSwitchMessage(this, Acore::StringFormat("Your |cffFF0000{}|r is set aside, and its equipment ({} items) has been mailed to you. Take it from your mailbox before the mail "
-            "expires: it is deleted with its items.", className, itemCount));
+    if (plan.spec.classLeaves)
+    {
+        LOG_INFO("server.mwclass", "Player::MailClassEquipment: player {} ({}): the set of class ({}, {}) {} is mailed: {} items in {} mails, its rows and the choice rows of its pairs "
+            "deleted; {} of them checked against what it left its class switch with; items in effect: none of them; items: {}", GetName(), lowGuid, uint32(plan.cls.world), plan.key,
+            plan.className, itemCount, mailCount, plan.expectedText, itemText);
+        if (IsInWorld())
+            SendSwitchMessage(this, Acore::StringFormat("Your |cffFF0000{}|r is set aside, and its equipment ({} items) has been mailed to you. Take it from your mailbox before the mail "
+                "expires: it is deleted with its items.", plan.className, itemCount));
+    }
+    else
+        LOG_INFO("server.mwclass", "{}: player {} ({}): {} of the {} items of class ({}, {}) {} are mailed to character {} in {} mails, their rows deleted, the class's choice rows "
+            "kept; items in effect: none of them; items: {}", plan.spec.logName, GetName(), lowGuid, itemCount, plan.rowCount, uint32(plan.cls.world), plan.key, plan.className,
+            receiver, mailCount, itemText);
+}
+
+// Stage 8 chunk 8.7 (Player.h): the classes with kind 1 rows that are in no class slot, and the inbox's rows
+bool Player::QueryStoredClassEquipment(std::vector<std::pair<uint8, uint32>>& classes, uint32& inboxRows)
+{
+    classes.clear();
+    inboxRows = 0;
+    if (!m_mwClassSet.loaded)
+        return false;
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    {
+        CharacterDatabaseTransaction flushTrans = CharacterDatabase.BeginTransaction();
+        AppendSwitchRowLock(flushTrans, lowGuid);
+        CharacterDatabase.AsyncCommitTransaction(flushTrans).m_future.wait();
+    }
+    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_EQUIP_COUNTS);
+    stmt->SetData(0, lowGuid);
+    if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            uint8 const world = fields[0].Get<uint8>();
+            uint32 const key = fields[1].Get<uint32>();
+            bool active = false;
+            for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS; ++n)
+                if (m_mwClassSet.slots[n].IsSet() && m_mwClassSet.slots[n].cls.world == world && m_mwClassSet.slots[n].key == key)
+                    active = true;
+            if (!active)
+                classes.emplace_back(world, key);
+        } while (result->NextRow());
+    }
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_EQUIP_INBOX_COUNT);
+    stmt->SetData(0, lowGuid);
+    PreparedQueryResult inbox = CharacterDatabase.Query(stmt);
+    if (!inbox)
+        return false;
+    inboxRows = uint32(inbox->Fetch()[0].Get<uint64>());
     return true;
 }
 

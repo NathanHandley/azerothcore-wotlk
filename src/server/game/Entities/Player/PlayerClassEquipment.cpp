@@ -2067,6 +2067,36 @@ InventoryResult Player::TakeOffClassEquipmentItem(uint8 classSlot, uint8 group, 
     return EQUIP_ERR_OK;
 }
 
+// Stage 8 chunk 8.7 (Player.h): an active class's container item out, for a caller that mails it in its transaction (mod-everquest's Adventurer restore).
+// As _UnloadClassEquipment drops a container item, but the caller keeps the object; its rows go in the caller's transaction, as
+// RemoveWorldEquipmentSetItem does for a world's set, so whenever the server stops the item is here or wherever the caller put it.  The group's choice is
+// not changed (a choice names a class slot, not an item: the place is empty now)
+Item* Player::RemoveClassContainerItem(uint8 classSlot, uint8 group, CharacterDatabaseTransaction trans)
+{
+    if (classSlot >= MAX_MW_CLASS_SLOTS || group >= MW_EQUIP_GROUP_COUNT)
+        return nullptr;
+    Item* item = GetClassContainerItem(classSlot, group);
+    if (!item)
+        return nullptr;
+    bool const wasInEffect = group >= MW_EQUIP_GROUP_NO_STOCK_FIRST && GetClassContainerItemInEffect(group) == item;
+    RemoveItem(GetWorldContainerAddress(WORLD_CONTAINER_CLASS_EQUIPMENT, uint8(classSlot + 1)), group, true);     // a Face or Arms item's effects come off here
+    DeleteRefundReference(item->GetGUID());
+    item->RemoveFromUpdateQueueOf(this);
+    if (item->IsInWorld())
+    {
+        item->RemoveFromWorld();
+        item->DestroyForPlayer(this);
+    }
+    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_WORLD_ITEM_BY_ITEM);
+    stmt->SetData(0, item->GetGUID().GetCounter());
+    trans->Append(stmt);
+    Item::DeleteFromInventoryDB(trans, item->GetGUID().GetCounter());
+    _UpdateClassContainerItemsInEffect(true);
+    LOG_INFO("server.mwclass", "Player::RemoveClassContainerItem: player {} ({}): {} taken from the {} class's container at group {} ({}){} for the caller's transaction",
+        GetName(), GetGUID().GetCounter(), DescribeItem(item), GetClassSlotName(classSlot), uint32(group), GetEquipGroupName(group), wasInEffect ? ", where it was in effect," : "");
+    return item;
+}
+
 // Section 5.2, move: between two class containers, or to another group of one, as a take-off and a wear (a swap when the place holds an item)
 InventoryResult Player::MoveClassEquipmentItem(uint8 fromClassSlot, uint8 fromGroup, uint8 toClassSlot, uint8 toGroup, std::string* reason)
 {

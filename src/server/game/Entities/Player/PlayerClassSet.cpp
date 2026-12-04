@@ -1004,6 +1004,63 @@ bool Player::SetClassRealLevel(uint8 slot, uint8 level, std::string* refusal)
     return true;
 }
 
+// Stage 8 chunk 8.7 (Player.h; mod-everquest's Adventurer restore): a held class's own level while it is in no slot.  The saves write only the Primary's
+// and the Secondary's rows (_SaveClassSet), so the row is written here, in its own transaction waited for, and the record in memory (which a switch that
+// activates the class reads) only after that commit.  No world handler is told: a class in no slot has no level hooks to run; its spells are gated by
+// its level and peak when it becomes active again (GetClassSpellGateLevel), and the peak keeps the highest level it had (W1)
+bool Player::SetHeldClassLevel(MWClassId cls, uint32 key, uint8 level, std::string* refusal)
+{
+    auto refuse = [refusal](std::string const& text)
+    {
+        if (refusal)
+            *refusal = text;
+        return false;
+    };
+    if (!m_mwClassSet.loaded)
+        return refuse("no class set is loaded");
+    if (!cls.IsSet() || !sMWClassMgr->GetClassInfo(cls))
+        return refuse("not a class of the registry");
+    for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS; ++n)
+        if (m_mwClassSet.slots[n].IsSet() && m_mwClassSet.slots[n].cls == cls && m_mwClassSet.slots[n].key == key)
+            return refuse(Acore::StringFormat("the class is in class slot {} (the Primary's level is the character's, the Secondary's is set by its own setter, the Bonus has "
+                "none of its own)", uint32(n + 1)));
+    MWClassRecordRow* row = nullptr;
+    for (MWClassRecordRow& record : m_mwClassSet.records)
+        if (record.world == cls.world && record.key == key)
+            row = &record;
+    if (!row)
+        return refuse("the character holds no record of the class");
+    uint8 const maxLevel = GetClassMaxLevel(cls);
+    if (level < 1 || level > maxLevel)
+        return refuse(Acore::StringFormat("the level must be 1 to {} (the class's max level)", uint32(maxLevel)));
+    if (row->level == level && row->xp == 0)
+        return true;
+
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CHARACTER_CLASS_HELD_LEVEL);
+    stmt->SetData(0, level);
+    stmt->SetData(1, level);
+    stmt->SetData(2, lowGuid);
+    stmt->SetData(3, cls.world);
+    stmt->SetData(4, key);
+    trans->Append(stmt);
+    if (!CharacterDatabase.AsyncCommitTransaction(trans).m_future.get())
+    {
+        LOG_ERROR("entities.player", "Player::SetHeldClassLevel: player {} ({}): the level of class ({}, {}) was not set and nothing changed: the transaction did not commit",
+            GetName(), lowGuid, uint32(cls.world), key);
+        return refuse("the transaction did not commit");
+    }
+    uint8 const oldLevel = row->level;
+    uint32 const oldXP = row->xp;
+    row->peakLevel = std::max({ row->peakLevel, oldLevel, level });
+    row->level = level;
+    row->xp = 0;
+    LOG_INFO("server.mwclass", "Player::SetHeldClassLevel: player {} ({}) held class ({}, {}) level {} -> {}, xp {} -> 0, peak level {}", GetName(), lowGuid,
+        uint32(cls.world), key, uint32(oldLevel), uint32(level), oldXP, uint32(row->peakLevel));
+    return true;
+}
+
 void Player::SetClassTalentHoldLevel(uint8 level)
 {
     if (!m_mwClassSet.loaded || m_mwClassSet.talentHoldLevel == level)

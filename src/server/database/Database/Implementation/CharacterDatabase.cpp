@@ -822,16 +822,25 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_INS_MW_CLASS_EQUIP_ITEM, "INSERT INTO character_world_item (guid, kind, world, set_key, slot, item) VALUES (?, 1, ?, ?, ?, ?)", CONNECTION_ASYNC);
     // Stage 8 chunk 8.6, the dormant mail (Player::MailClassEquipment).  One class's kind 1 rows with the item columns (the first 11 are Item::LoadFromDB's;
     // 11: the group, 12: the item, 13: its entry; bound: guid, world, class key).  Then, in the mail's transaction, per item: into the mail only from the
-    // class's own row (an INSERT ... SELECT, so an item whose row is not there is not mailed: never doubled), and that one row out (bound: mail id, then
-    // guid, world, class key, item for both); last the choice rows of every pair the class is in (guid, world, key, world, key)
+    // class's own row (an INSERT ... SELECT, so an item whose row is not there is not mailed: never doubled), and that one row out (bound: mail id, the
+    // mail's receiver, then guid, world, class key, item; the delete: guid, world, class key, item); last the choice rows of every pair the class is in
+    // (guid, world, key, world, key).  Stage 8 chunk 8.7 (the Adventurer restore mails some of a class's items to a game master): the receiver is bound,
+    // and when it is another character the item's owner becomes it, only for an item now in that mail (bound: new owner, item, mail id, old owner)
     PrepareStatement(CHAR_SEL_MW_CLASS_EQUIP_ITEMS_OF_CLASS, "SELECT creatorGuid, giftCreatorGuid, count, duration, charges, flags, enchantments, randomPropertyId, durability, playedTime, text, "
         "cwi.slot, cwi.item, ii.itemEntry FROM character_world_item cwi JOIN item_instance ii ON cwi.item = ii.guid "
         "WHERE cwi.guid = ? AND cwi.kind = 1 AND cwi.world = ? AND cwi.set_key = ? AND ii.owner_guid = cwi.guid ORDER BY cwi.slot", CONNECTION_SYNCH);
-    PrepareStatement(CHAR_INS_MW_MAIL_ITEM_FROM_CLASS_EQUIP, "INSERT INTO mail_items (mail_id, item_guid, receiver) SELECT ?, item, guid FROM character_world_item "
+    PrepareStatement(CHAR_INS_MW_MAIL_ITEM_FROM_CLASS_EQUIP, "INSERT INTO mail_items (mail_id, item_guid, receiver) SELECT ?, item, ? FROM character_world_item "
         "WHERE guid = ? AND kind = 1 AND world = ? AND set_key = ? AND item = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_CLASS_EQUIP_ITEM_OF_CLASS, "DELETE FROM character_world_item WHERE guid = ? AND kind = 1 AND world = ? AND set_key = ? AND item = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_EQUIP_CHOICES_OF_CLASS, "DELETE FROM mw_character_combo_equip_choice WHERE guid = ? AND ((p_world = ? AND p_key = ?) OR (s_world = ? AND s_key = ?))",
         CONNECTION_ASYNC);
+    PrepareStatement(CHAR_UPD_MW_MAILED_CLASS_ITEM_OWNER, "UPDATE item_instance ii JOIN mail_items mi ON mi.item_guid = ii.guid SET ii.owner_guid = ? "
+        "WHERE ii.guid = ? AND mi.mail_id = ? AND ii.owner_guid = ?", CONNECTION_ASYNC);
+    // Stage 8 chunk 8.7: a held class's own level set while it is in no class slot (Player::SetHeldClassLevel; the saves write only the active classes'
+    // rows).  Its peak level keeps the highest it had (W1: a class never loses a spell because its own level went down); no experience in the new level.
+    // MySQL evaluates SET left to right, so the peak takes the old level and the new one (bound: level, level, guid, world, class key)
+    PrepareStatement(CHAR_UPD_MW_CHARACTER_CLASS_HELD_LEVEL, "UPDATE mw_character_class SET peak_level = GREATEST(peak_level, level, ?), level = ?, xp = 0 "
+        "WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_INVENTORY_ITEM, "INSERT INTO character_inventory (guid, bag, slot, item) VALUES (?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_EQUIP_INBOX_ITEM, "DELETE FROM mw_character_combo_inventory WHERE guid = ? AND item = ?", CONNECTION_ASYNC);
     // Stage 3a-3: the legacy import (a class's pre-rewrite profile, read by its world handler, written by the engine in its transaction 2).  The
