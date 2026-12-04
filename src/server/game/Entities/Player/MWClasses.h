@@ -52,6 +52,10 @@ struct ItemTemplate;
 // not open is DORMANT (Player::IsClassRecordDormant): derived from the matrix, never stored, every row of it left as it is.
 
 #define MW_CLASS_WORLD_NONE         0xFF    // A slot that holds no class (and mw_character.secondary_world of none)
+// Stage 6 chunk 6.5b (D222): the Secondary key of a mw_character_combo_aura row kept with the PRIMARY ALONE (the penalties of MW.ClassSwitch.PrimaryKeptAuras),
+// with s_world MW_CLASS_WORLD_NONE.  No pair has it: a pair with no Secondary always has the key 0 (the engine binds 0 when the Secondary is unset), and no
+// class is of world 255 (MWClassId::IsSet), so a real Secondary never has s_world 255
+#define MW_COMBO_PRIMARY_ALONE_KEY  0xFFFFFFFFu
 #define MW_CLASS_SET_PACKET_VERSION 3       // SMSG_MW_CLASS_SET's first byte (2: the secondary role after the slots, stage 2b; 3: the free talent points of each slot after it, stage 5 chunk 5.3)
 #define MW_TALENT_RESET_ALL_CLASSES 0xFF    // Player::resetTalents: everything changeable of the active spec (stage 5 chunk 5.3, D54; stage 6 chunk 6.4a, D114: the Primary's own build and the WoW Secondary's Secondary version, never its Primary version)
 #define MW_CLASS_NAME_MAX_BYTES     127     // The client drops a class set packet with a longer name
@@ -779,6 +783,19 @@ public:
     // marks, the dungeon finder cooldown), the world setting MW.ClassSwitch.KeptAuras read once by BuildClassOwnership (startup, never on a config
     // reload) and named by the Azeroth handler's AddClassSwitchKeptAuras.  Frozen after startup: any thread, no lock
     std::unordered_set<uint32> const& GetConfigKeptAuraSpellIds() const { return _configKeptAuraSpellIds; }
+    // Stage 6 chunk 6.5b (D222, the owner's "they should sticky to the primary"): the penalties that stay with the PRIMARY class, the world setting
+    // MW.ClassSwitch.PrimaryKeptAuras read once by BuildClassOwnership (a spell also in MW.ClassSwitch.KeptAuras is left out: it is kept through everything).  On
+    // through a change of the Secondary; at a change of the Primary parked with the outgoing Primary alone (MW_COMBO_PRIMARY_ALONE_KEY) and given back when
+    // that Primary returns, whatever the Secondary.  Frozen after startup: any thread, no lock
+    std::unordered_set<uint32> const& GetConfigPrimaryKeptAuraSpellIds() const { return _configPrimaryKeptAuraSpellIds; }
+
+    // Stage 6 chunk 6.5b (D221, TODO T110 a): the skill lines whose TRAINED value is the character's: Defense, Unarmed and the weapon lines (SkillLine.dbc
+    // category weapon), not Dual Wield (a proficiency, always at its maximum).  Such a line is still owned and parked by its classes; wherever it is
+    // live its trained value is at least the greatest the character holds for it in any row (Player::GetParkedSkillBest), held by the level as every
+    // line that goes by level is (chunk 6.5).  Built once by BuildClassOwnership, frozen after: any thread, no lock.  The list is the comma list of the
+    // same ids, for the switch's FIND_IN_SET
+    bool IsCharacterTrainedSkill(uint32 skillId) const { return _characterTrainedSkills.count(skillId) != 0; }
+    std::string const& GetCharacterTrainedSkillList() const { return _characterTrainedSkillList; }
 
     // Character-wide: never parked with a class (professions, riding, mounts, companions, racials, languages, weapon and armor skills and
     // what modules register).  The reasons are MWCharacterWideReason bits, 0 for a spell or skill that is not character-wide
@@ -855,6 +872,9 @@ private:
     std::unordered_map<uint32, uint32> _characterWideSkillReasons;      // Skill line -> MWCharacterWideReason bits
     bool _ownershipBuilt = false;
     std::unordered_set<uint32> _configKeptAuraSpellIds;     // MW.ClassSwitch.KeptAuras (stage 6 chunk 6.5), read once by BuildClassOwnership
+    std::unordered_set<uint32> _configPrimaryKeptAuraSpellIds;  // MW.ClassSwitch.PrimaryKeptAuras (stage 6 chunk 6.5b), read once by BuildClassOwnership
+    std::unordered_set<uint32> _characterTrainedSkills;     // Stage 6 chunk 6.5b (D221): built once by BuildClassOwnership
+    std::string _characterTrainedSkillList;
 
     // Stage 6 chunk 6.1: the class-spell registry, written at startup only (registration, then BuildClassSpellLevels), read lock free after
     std::unordered_map<uint32, std::vector<MWClassSpellLevel>> _classSpellLevels;  // Spell -> its level rows

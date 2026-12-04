@@ -410,6 +410,56 @@ void MWClassMgr::BuildClassOwnership()
             keptAuraText.empty() ? std::string("none") : keptAuraText);
     }
 
+    // Stage 6 chunk 6.5b (D222, TODO T110 b): the penalties that stay with the Primary.  Default: Exhaustion (57723) and Sated (57724), the Heroism and
+    // Bloodlust lockouts; Forbearance (25771); Recently Bandaged (11196); Weakened Soul (6788); Hypothermia (41425).  Read here once, as the kept list
+    // above; a spell also on the kept list is kept through everything and left out here (logged); an id with no spell is left out and logged
+    _configPrimaryKeptAuraSpellIds.clear();
+    {
+        std::string const primaryKeptSetting = sConfigMgr->GetOption<std::string>("MW.ClassSwitch.PrimaryKeptAuras", "57723,57724,25771,11196,6788,41425");
+        for (std::string_view token : Acore::Tokenize(primaryKeptSetting, ',', false))
+        {
+            std::string const trimmed = Acore::String::Trim(std::string(token));
+            if (trimmed.empty())
+                continue;
+            Optional<uint32> spellId = Acore::StringTo<uint32>(trimmed);
+            if (!spellId || !*spellId || !sSpellMgr->GetSpellInfo(*spellId))
+            {
+                LOG_ERROR("server.loading", "MWClassMgr: MW.ClassSwitch.PrimaryKeptAuras names '{}', which is not a spell; it is left out", trimmed);
+                continue;
+            }
+            if (_configKeptAuraSpellIds.count(*spellId) != 0)
+            {
+                LOG_INFO("server.loading", "MWClassMgr: MW.ClassSwitch.PrimaryKeptAuras names {}, which MW.ClassSwitch.KeptAuras keeps through every switch; it is kept so", *spellId);
+                continue;
+            }
+            _configPrimaryKeptAuraSpellIds.insert(*spellId);
+        }
+        std::string primaryKeptText;
+        for (uint32 spellId : _configPrimaryKeptAuraSpellIds)
+            primaryKeptText += Acore::StringFormat("{}{} ({})", primaryKeptText.empty() ? "" : ", ", spellId, sSpellMgr->GetSpellInfo(spellId)->SpellName[0]);
+        LOG_INFO("server.loading", ">> MergedWorlds class switch: {} stock auras stay with the Primary class (MW.ClassSwitch.PrimaryKeptAuras): {}", _configPrimaryKeptAuraSpellIds.size(),
+            primaryKeptText.empty() ? std::string("none") : primaryKeptText);
+    }
+
+    // Stage 6 chunk 6.5b (D221, TODO T110 a): the lines whose trained value is the character's: every line of the weapon category (Defense and Unarmed
+    // are in it) but Dual Wield, which is a proficiency always at its maximum and trains nothing.  Armor lines, class lines and professions are not
+    _characterTrainedSkills.clear();
+    _characterTrainedSkillList.clear();
+    {
+        std::string trainedText;
+        for (uint32 skillId = 0; skillId < sSkillLineStore.GetNumRows(); ++skillId)
+        {
+            SkillLineEntry const* skillLine = sSkillLineStore.LookupEntry(skillId);
+            if (!skillLine || skillLine->categoryId != SKILL_CATEGORY_WEAPON || skillId == SKILL_DUAL_WIELD)
+                continue;
+            _characterTrainedSkills.insert(skillId);
+            _characterTrainedSkillList += Acore::StringFormat("{}{}", _characterTrainedSkillList.empty() ? "" : ",", skillId);
+            trainedText += Acore::StringFormat("{}{} ({})", trainedText.empty() ? "" : ", ", skillId, skillLine->name[0]);
+        }
+        LOG_INFO("server.loading", ">> MergedWorlds class switch: {} skill lines whose trained value is the character's (D221): {}", _characterTrainedSkills.size(),
+            trainedText.empty() ? std::string("none") : trainedText);
+    }
+
     _ownershipBuilt = true;
 
     LOG_INFO("server.loading", ">> Built MergedWorlds class ownership in {} ms: {} character-wide spells, {} character-wide skill lines ({} registered by modules, "

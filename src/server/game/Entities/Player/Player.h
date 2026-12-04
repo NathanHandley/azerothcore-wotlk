@@ -1049,6 +1049,7 @@ enum PlayerLoginQueryIndex
     PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_CHOICES             = 51,      // Stage 8 chunk 8.1: the equipment choices of every pair (mw_character_combo_equip_choice)
     PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_EQUIP_ITEMS         = 52,      // Stage 8 chunk 8.1: the class sets (character_world_item kind 1), with the item columns
     PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_INBOX               = 53,      // Stage 8 chunk 8.1: the inbox (mw_character_combo_inventory), with the item columns
+    PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SKILLS_BEST         = 54,      // Stage 6 chunk 6.5b (D221): the greatest parked value of each skill line
     MAX_PLAYER_LOGIN_QUERY
 };
 
@@ -2082,8 +2083,8 @@ public:
     // Whether the gate works for this character now: its class set is loaded, its take-over is done (or being done by this load), and a take-over
     // that did not commit has not switched it off for this session
     [[nodiscard]] bool IsClassSpellGateOn() const;
-    // Whether an active class has a level row for the spell (the gate decides it for this character now; else a learn goes the stock way: the
-    // fourth case of research 11 section 3.3)
+    // Whether an active class has a level row for the spell (else a learned gated spell is dormant; before chunk 6.5b a learn of it went the stock
+    // way, the fourth case of research 11 section 3.3, which D225 ended: the take-over's count reads it)
     [[nodiscard]] bool HasActiveClassSpellRow(uint32 spellId) const;
     // Works out every learned spell's state for the active classes at their gate levels and makes the spell map follow: a live row of a gated
     // spell that an active class has a row for is taken into the record (adopted); an unlocked spell missing from the map is added (quietly in
@@ -2809,6 +2810,10 @@ public:
     // The trained value (character_skills.value): above the maximum on a line held by the level; GetPureSkillValue and the other getters give the
     // value the line shows and counts (the update field's)
     [[nodiscard]] uint16 GetSkillTrainedValue(uint32 skill) const;
+    // Stage 6 chunk 6.5b (D221): for a line whose trained value is the character's (MWClassMgr::IsCharacterTrainedSkill), the greatest value any class's
+    // parked row holds for it (read at the login and at the switch's reload, before the skills load); 0 for any other line or none.  _LoadSkills and
+    // SetSkill's add branch raise such a line to it, so it is live with the greatest value the character holds in any row.  The player's own thread
+    [[nodiscard]] uint16 GetParkedSkillBest(uint32 skill) const;
     // A line whose maximum goes by the level (the test UpdateSkillsForLevel makes: SkillRaceClassInfo range by level) with a maximum above 1: it shows
     // and counts min(trained, maximum).  Profession, language and one-point lines are never held
     [[nodiscard]] bool IsSkillHeldToMax(uint32 skill, uint16 maxVal) const;
@@ -3577,6 +3582,8 @@ protected:
     // Stage 6 chunk 6.1: the learned record, read at login and written in the character's save
     void _LoadLearnedClassSpells(PreparedQueryResult result);
     void _SaveLearnedClassSpells(CharacterDatabaseTransaction trans);
+    // Stage 6 chunk 6.5b (D221): m_mwParkedSkillBest from CHAR_SEL_MW_CLASS_SKILLS_BEST (the character's trained lines only), before _LoadSkills
+    void _LoadParkedSkillBest(PreparedQueryResult result);
     // Stage 6 chunk 6.2: the class set's statements as _PersistClassSetNow writes them, appended to a transaction (the take-over's)
     void _AppendClassSetPersist(CharacterDatabaseTransaction trans);
     // Stage 6 chunk 6.2: after _LoadSpells (the login and the switch's reload): the live rows held back from the map (m_mwHeldBackLiveSpells) taken
@@ -3897,6 +3904,8 @@ protected:
     bool m_mwQuietSpellPackets = false;
     bool m_mwKeepLearnedOnRemove = false;
     std::vector<std::pair<uint32, uint8>> m_mwHeldBackLiveSpells;
+    // Stage 6 chunk 6.5b (D221): skill line -> its greatest parked value, for the lines whose trained value is the character's (GetParkedSkillBest)
+    std::unordered_map<uint32, uint16> m_mwParkedSkillBest;
     std::set<uint32> m_mwAdoptedLiveRowDeletes;
     std::vector<uint8> m_mwLastClassSpellsPacket;
     bool m_mwClassSpellsSent = false;

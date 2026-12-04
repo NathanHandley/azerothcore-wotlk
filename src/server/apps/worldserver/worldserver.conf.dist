@@ -5068,4 +5068,18 @@ MW.Rollover.SunsetFile = ""
 MW.ClassSwitch.KeptAuras = "15007,26013,71041,71328"
 
 #
+#    MW.ClassSwitch.PrimaryKeptAuras
+#        Description: Stock penalties that stay with the PRIMARY class (stage 6 chunk 6.5b, D222): on
+#                     through a change of the Secondary, with their time running; at a change of the
+#                     Primary kept with the outgoing Primary alone (remaining time frozen) and given back
+#                     when that Primary returns, whatever the Secondary then is. A comma list of spell
+#                     ids, read at startup only (a config reload does not change it). An id that is not a
+#                     spell is left out and logged; one also in MW.ClassSwitch.KeptAuras is kept through
+#                     every switch.
+#        Default:     "57723,57724,25771,11196,6788,41425" - (Exhaustion, Sated, Forbearance, Recently
+#                                                            Bandaged, Weakened Soul, Hypothermia)
+
+MW.ClassSwitch.PrimaryKeptAuras = "57723,57724,25771,11196,6788,41425"
+
+#
 ###################################################################################################

@@ -3626,10 +3626,10 @@ void Player::learnSpell(uint32 spellId, bool temporary /*= false*/, bool learnFr
     // class has a level row for is learned through the learned record, once for the character: nothing happens if it is learned already (through
     // any class); otherwise the record takes it and the character has it now only if an active class has reached its level (else it is locked and
     // the character is told which class will have it at which level).  A scroll, autolearn, a GM's .learn, a quest and a trainer all end here.  A
-    // temporary learn (a talent's or a skill line's own grant) goes the stock way, as does a gated spell no active class has a row for (it becomes a
-    // plain live row, the fourth case, and is taken into the record when such a class is active).  A caller that tests HasSpell straight after
-    // this can get false (SHARED.md section 11)
-    if (!temporary && IsClassSpellGateOn() && sMWClassMgr->IsGatedSpell(spellId) && HasActiveClassSpellRow(spellId))
+    // temporary learn (a talent's or a skill line's own grant) goes the stock way.  Stage 6 chunk 6.5b (D225, changing D88's fourth case): a gated
+    // spell no active class has a row for is recorded too, and is dormant (hidden, W2) until a class that has it is active and at its level.  A
+    // caller that tests HasSpell straight after this can get false (SHARED.md section 11)
+    if (!temporary && IsClassSpellGateOn() && sMWClassMgr->IsGatedSpell(spellId))
     {
         _LearnClassSpellThroughRecord(spellId, MW_LEARNED_SPELL_SOURCE_PLAY);
         return;
@@ -6048,6 +6048,33 @@ uint16 Player::GetSkillTrainedValue(uint32 skill) const
     return itr->second.trained;
 }
 
+// MergedWorlds class system, stage 6 chunk 6.5b (D221, TODO T110 a; the owner's words of 2026-12-03: "the trained value of Defense, Unarmed and the
+// weapon skills belongs to the character.  A class that gets such a skill starts from what the character has already trained", held by the level
+// as chunk 6.5 holds every line that goes by level).  The lines stay their classes' (a line no active class owns is parked and absent, D87); only
+// the VALUE is the character's: wherever such a line is live its trained value is at least the greatest value any parked row of it holds.  The
+// parked rows change only in the class switch's transaction 2 (and the legacy import's rows it writes), so this is read with the login and with the
+// switch's reload, and the lines loaded or created after it start from it.  The player's own thread
+void Player::_LoadParkedSkillBest(PreparedQueryResult result)
+{
+    m_mwParkedSkillBest.clear();
+    if (!result)
+        return;
+    do
+    {
+        Field* fields = result->Fetch();
+        uint32 const skill = fields[0].Get<uint16>();
+        uint64 const best = fields[1].Get<uint64>();
+        if (sMWClassMgr->IsCharacterTrainedSkill(skill) && best > 0)
+            m_mwParkedSkillBest[skill] = uint16(std::min<uint64>(best, 0xFFFF));
+    } while (result->NextRow());
+}
+
+uint16 Player::GetParkedSkillBest(uint32 skill) const
+{
+    auto itr = m_mwParkedSkillBest.find(skill);
+    return itr != m_mwParkedSkillBest.end() ? itr->second : 0;
+}
+
 void Player::SetSkill(uint16 id, uint16 step, uint16 newVal, uint16 maxVal, bool explicitValue /*= false*/)
 {
     if (!id)
@@ -6115,6 +6142,22 @@ void Player::SetSkill(uint16 id, uint16 step, uint16 newVal, uint16 maxVal, bool
     }
     else if (newVal)                                        //add
     {
+        // MergedWorlds stage 6 chunk 6.5b (D221): a line whose trained value is the character's is created from the greatest value a class's parked row
+        // holds for it, whoever creates it (the default skills, a spell's line, the switch's start, a module's grant such as mod-everquest's autolearn
+        // 1 of 1).  Raised, it takes the level's maximum as a login gives a line that goes by level (_LoadSkills), so it shows min(trained, maximum)
+        // now as after a relog, never "trained of 1"
+        if (uint16 const parkedBest = GetParkedSkillBest(id); parkedBest > newVal)
+        {
+            SkillRaceClassInfoEntry const* rcEntry = GetSkillRaceClassInfoForClasses(id);
+            if (rcEntry && GetSkillRangeType(rcEntry) == SKILL_RANGE_LEVEL)
+            {
+                LOG_INFO("server.mwclass", "Player::SetSkill: player {} ({}): skill {} is created from the character's trained value {} (asked {} of {}; now of {})", GetName(),
+                    GetGUID().GetCounter(), id, parkedBest, newVal, maxVal, uint32(GetMaxSkillValueForLevel()));
+                newVal = parkedBest;
+                maxVal = uint16(GetMaxSkillValueForLevel());
+            }
+        }
+
         currVal = 0;
         for (int i = 0; i < PLAYER_MAX_SKILLS; ++i)
             if (!GetUInt32Value(PLAYER_SKILL_INDEX(i)))
@@ -14857,9 +14900,21 @@ void Player::_LoadSkills(PreparedQueryResult result)
 
             SetUInt32Value(PLAYER_SKILL_INDEX(count), MAKE_PAIR32(skill, skillStep));
 
+            // MergedWorlds stage 6 chunk 6.5b (D221): a line whose trained value is the character's starts from the greatest value any class's parked
+            // row holds for it (a line a staying class kept live, one a class's restore put back with its own value, one an older build left lower).
+            // Only upwards; the row is written by the next save (the class switch's transaction 2 has already raised it in the database)
+            bool raisedToParked = false;
+            if (uint16 const parkedBest = GetParkedSkillBest(skill); parkedBest > value && GetSkillRangeType(rcEntry) == SKILL_RANGE_LEVEL)
+            {
+                LOG_INFO("server.mwclass", "Player::_LoadSkills: player {} ({}): skill {} starts from the character's trained value {} (its row held {}, a class's parked row {})",
+                    GetName(), GetGUID().GetCounter(), skill, parkedBest, value, parkedBest);
+                value = parkedBest;
+                raisedToParked = true;
+            }
+
             // MergedWorlds stage 6 chunk 6.5 (W7): the row's value is the trained value; the field shows the lower of it and the maximum on a line
             // that goes by level (a row may hold a value above the level's maximum: a class played at a lower level, or a level gone down)
-            SkillStatusData& status = mSkillStatus.insert(SkillStatusMap::value_type(skill, SkillStatusData(count, SKILL_UNCHANGED))).first->second;
+            SkillStatusData& status = mSkillStatus.insert(SkillStatusMap::value_type(skill, SkillStatusData(count, raisedToParked ? SKILL_CHANGED : SKILL_UNCHANGED))).first->second;
             uint16 const shown = _SetSkillValueField(status, skill, value, max);
             SetUInt32Value(PLAYER_SKILL_BONUS_INDEX(count), 0);
 

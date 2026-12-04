@@ -287,6 +287,11 @@ bool LoginQueryHolder::Initialize()
     stmt->SetData(0, rawGUID);
     res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_INBOX, stmt);
 
+    // Stage 6 chunk 6.5b (D221): the greatest parked value of each skill line (Player::_LoadParkedSkillBest, before the skills)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_SKILLS_BEST);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SKILLS_BEST, stmt);
+
     return res;
 }
 

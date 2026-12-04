@@ -6115,7 +6115,9 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
         SetRestFlag(REST_FLAG_IN_TAVERN, innTriggerId);
     }
 
-    // load skills after InitStatsForLevel because it triggering aura apply also
+    // load skills after InitStatsForLevel because it triggering aura apply also.  MergedWorlds stage 6 chunk 6.5b (D221): the greatest parked value of
+    // each trained line first: _LoadSkills and every line created after it (LearnDefaultSkills, a spell's line, a module's grant) start from it
+    _LoadParkedSkillBest(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SKILLS_BEST));
     _LoadSkills(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_SKILLS));
     UpdateSkillsForLevel(); //update skills after load, to make sure they are correctly update at player load
 
@@ -6477,6 +6479,8 @@ std::shared_ptr<CharacterDatabaseQueryHolder> Player::CreateProfileSwapQueryHold
     // the new pair's in memory when its transaction 2 had written them
     setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_EQUIP_ITEMS, CHAR_SEL_MW_CLASS_EQUIP_ITEMS);
     setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_INBOX, CHAR_SEL_MW_EQUIP_INBOX_ITEMS);
+    // Stage 6 chunk 6.5b (D221): the greatest parked value of each skill line, as the login reads it (after the switch's transaction 2 parked the leaving lines)
+    setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SKILLS_BEST, CHAR_SEL_MW_CLASS_SKILLS_BEST);
     if (withReputation)
         setQuery(PLAYER_LOGIN_QUERY_LOAD_REPUTATION, CHAR_SEL_CHARACTER_REPUTATION);
     return holder;
@@ -6842,6 +6846,8 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
         keptSkillEffects.insert(keptSkillEffects.end(), skillEffects.begin(), skillEffects.end());
     }
 
+    // MergedWorlds stage 6 chunk 6.5b (D221): the greatest parked value of each trained line as the switch's transaction 2 left it, before the skills
+    _LoadParkedSkillBest(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SKILLS_BEST));
     _LoadSkills(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_SKILLS));
     UpdateSkillsForLevel();
 
@@ -8220,10 +8226,11 @@ void Player::_LoadSpells(PreparedQueryResult result)
             uint32 spellId = fields[0].Get<uint32>();
             uint8 specMask = fields[1].Get<uint8>();
 
-            // MergedWorlds class system, stage 6 chunk 6.2 (research 11 sections 3.3 and 3.7): a live row of a gated spell that an active class has
-            // a level row for is held back from the map; _LoadClassSpellGate takes it into the learned record and adds it only if it is unlocked, so
-            // a locked passive is never cast.  A gated spell with no active class's row stays a plain live row (the fourth case)
-            if (IsClassSpellGateOn() && sMWClassMgr->IsGatedSpell(spellId) && HasActiveClassSpellRow(spellId))
+            // MergedWorlds class system, stage 6 chunk 6.2 (research 11 sections 3.3 and 3.7): a live row of a gated spell is held back from the map;
+            // _LoadClassSpellGate takes it into the learned record and adds it only if it is unlocked, so a locked passive is never cast.  Stage 6 chunk
+            // 6.5b (D225, the owner's 4b option B, changing D88's fourth case): also one no active class has a level row for: it goes into the record
+            // at once and is dormant (hidden, W2) until a class that has it is active and at its level
+            if (IsClassSpellGateOn() && sMWClassMgr->IsGatedSpell(spellId))
             {
                 m_mwHeldBackLiveSpells.emplace_back(spellId, specMask);
                 continue;

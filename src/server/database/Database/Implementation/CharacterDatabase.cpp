@@ -963,6 +963,24 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     // the login (binds: guid), and one parked row deleted in the take-over's transaction (binds: guid, world, class key, spell)
     PrepareStatement(CHAR_SEL_MW_CLASS_SPELLS_PARKED, "SELECT world, class_key, spell FROM mw_character_class_spell WHERE guid = ? ORDER BY world, class_key, spell", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_CLASS_SPELL, "DELETE FROM mw_character_class_spell WHERE guid = ? AND world = ? AND class_key = ? AND spell = ?", CONNECTION_ASYNC);
+    // Stage 6 chunk 6.5b (D221): the greatest value each skill line has in any class's parked row (binds: guid; the login's holder and the switch's).  The
+    // switch's raise (binds: guid, the trained lines as a comma list, guid): a live row of such a line below its greatest parked value takes that value
+    // (only ever upwards; the maximum is the level's business and is set at the reload).  Never a delete, never a lower value
+    PrepareStatement(CHAR_SEL_MW_CLASS_SKILLS_BEST, "SELECT skill, CAST(MAX(value) AS UNSIGNED) FROM mw_character_class_skill WHERE guid = ? GROUP BY skill", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_UPD_MW_LIVE_SKILLS_TO_PARKED_BEST, "UPDATE character_skills cs JOIN (SELECT skill, MAX(value) AS best FROM mw_character_class_skill WHERE guid = ? AND FIND_IN_SET(skill, ?) <> 0 "
+        "GROUP BY skill) parked ON parked.skill = cs.skill SET cs.value = parked.best WHERE cs.guid = ? AND cs.value < parked.best", CONNECTION_ASYNC);
+    // Stage 6 chunk 6.5b (D222): the live auras of the Primary's penalties (MW.ClassSwitch.PrimaryKeptAuras) parked with the outgoing Primary alone (binds: p_world,
+    // p_key, s_world 255, s_key MW_COMBO_PRIMARY_ALONE_KEY, guid, the list).  A row of the same aura already there (none is expected: the Primary's rows are
+    // given back and deleted when it comes back) takes the live one's values, so the switch never fails on it and the newest state wins.  The restore is
+    // CHAR_INS_MW_LIVE_AURAS_FROM_COMBO bound with the same key, then CHAR_DEL_MW_COMBO_AURAS_OF_COMBO
+    PrepareStatement(CHAR_INS_MW_PRIMARY_AURAS_FROM_LIVE, "INSERT INTO mw_character_combo_aura (guid, p_world, p_key, s_world, s_key, casterGuid, itemGuid, spell, effectMask, recalculateMask, stackCount, "
+        "amount0, amount1, amount2, base_amount0, base_amount1, base_amount2, maxDuration, remainTime, remainCharges, amount3, amount4, amount5, amount6, amount7, amount8, amount9, amount10, amount11, "
+        "base_amount3, base_amount4, base_amount5, base_amount6, base_amount7, base_amount8, base_amount9, base_amount10, base_amount11) "
+        "SELECT guid, ?, ?, ?, ?, casterGuid, itemGuid, spell, effectMask, recalculateMask, stackCount, amount0, amount1, amount2, base_amount0, base_amount1, base_amount2, maxDuration, remainTime, "
+        "remainCharges, amount3, amount4, amount5, amount6, amount7, amount8, amount9, amount10, amount11, base_amount3, base_amount4, base_amount5, base_amount6, base_amount7, base_amount8, "
+        "base_amount9, base_amount10, base_amount11 FROM character_aura WHERE guid = ? AND itemGuid = 0 AND FIND_IN_SET(spell, ?) <> 0 "
+        "ON DUPLICATE KEY UPDATE recalculateMask = VALUES(recalculateMask), stackCount = VALUES(stackCount), maxDuration = VALUES(maxDuration), remainTime = VALUES(remainTime), "
+        "remainCharges = VALUES(remainCharges)", CONNECTION_ASYNC);
     // Pick rows: written with the talents, deleted per build and spec.  A build's sequence numbers only rise, so a row is new; it is still written
     // as an upsert, because it rides in the character's save transaction, which must never fail on a pick row (the talents and everything else
     // would not be saved).  Binds: guid, world, key, under world, under key, spec, seq, kind, entry, rank, level taken, level 2 taken, taken at; the

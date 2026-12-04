@@ -3545,7 +3545,7 @@ public:
                         if (inMap && !learned)
                         {
                             ++fourthCase;
-                            stateText = "gated; no active class has a level row: stays a live row (the fourth case, D88)";
+                            stateText = "gated; no active class has a level row: taken into the learned record at the next load and dormant (D225; was the fourth case, D88)";
                         }
                         else
                         {
@@ -3565,7 +3565,7 @@ public:
             handler->PSendSysMessage("  no level rows ({} of {}):{}", uint32(std::min<size_t>(i + 25, withoutRows.size())), uint32(withoutRows.size()), idText);
         }
         handler->PSendSysMessage("mwclass spells: {} spells ({} in the learned record); {} with level rows or learned, {} gated: {} unlocked, {} locked{}{}, {} dormant, "
-            "{} live rows of the fourth case; {} without level rows", uint32(spellIds.size()), uint32(player->GetLearnedClassSpells().size()), withRows, gated, unlocked, locked,
+            "{} live rows of no active class still to be taken in (D225); {} without level rows", uint32(spellIds.size()), uint32(player->GetLearnedClassSpells().size()), withRows, gated, unlocked, locked,
             lockedIds.empty() ? "" : " (", lockedIds.empty() ? std::string() : lockedIds.substr(1) + ")", dormant, fourthCase, uint32(withoutRows.size()));
         return true;
     }
@@ -3653,7 +3653,7 @@ public:
         uint32 unlocked = 0;
         uint32 locked = 0;
         uint32 dormant = 0;
-        uint32 fourthCase = 0;      // Live rows no active class has a row for (stay live rows, D88)
+        uint32 fourthCase = 0;      // Live rows no active class has a row for: adopted and dormant at once since chunk 6.5b (D225; they stayed live rows before, D88)
         uint32 notAdopted = 0;      // Parked rows whose class has no row for the spell (or no class): stay parked
     };
 
@@ -3935,6 +3935,7 @@ public:
 
                 // Adoption (research 11 sections 3.3 and 3.7)
                 bool adopted = false;
+                bool dormantLive = false;   // Stage 6 chunk 6.5b (D225): a live row no active class has a row for: adopted dormant, nothing to judge
                 if (live)
                 {
                     for (MWActiveClass const& slot : character.slots)
@@ -3942,8 +3943,10 @@ public:
                             adopted = true;
                     if (!adopted)
                     {
+                        // Stage 6 chunk 6.5b (D225): adopted all the same, and dormant (no active class has a row); counted apart too
                         ++tally.fourthCase;
-                        continue;
+                        adopted = true;
+                        dormantLive = true;
                     }
                 }
                 else
@@ -3991,7 +3994,10 @@ public:
                 }
 
                 // One class at its own level: a live row judged by each active class with a row, alone and at its own level (no hold by the
-                // Primary); a parked row by its own class at that class's own level.  None reaching its row: a registry error or a GM's gift
+                // Primary); a parked row by its own class at that class's own level.  None reaching its row: a registry error or a GM's gift.
+                // Stage 6 chunk 6.5b (D225): a live row no active class has a row for is dormant, not a lock: not listed here
+                if (dormantLive)
+                    continue;
                 std::string ownText;
                 bool reached = false;
                 bool judged = false;
@@ -4115,9 +4121,10 @@ public:
             file << line << "\n";
 
         file << "\n== Rows by world and source: what the first login with the gate (or a profile's import) would do\n"
-            << "rows: rows of spells with level rows; gated; adopted: into the learned record (a live row an active class has a row for; a parked row its class has a\n"
-            << "row for); of those unlocked / locked / dormant at the character's gate levels; fourth case: live rows of gated spells no active class has a row for\n"
-            << "(stay live rows, D88); not adopted: parked rows of gated spells their class has no row for (stay parked)\n";
+            << "rows: rows of spells with level rows; gated; adopted: into the learned record (every live row of a gated spell; a parked row its class has a\n"
+            << "row for); of those unlocked / locked / dormant at the character's gate levels; fourth case: of the adopted, live rows of gated spells no active class\n"
+            << "has a row for (dormant at once since chunk 6.5b, D225; they stayed live rows before, D88); not adopted: parked rows of gated spells their class has no\n"
+            << "row for (stay parked)\n";
         for (auto const& worldPair : tallies)
         {
             for (auto const& sourcePair : worldPair.second)

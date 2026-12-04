@@ -2024,6 +2024,35 @@ void Player::_PerformClassSwitch()
         if (!leavesWithItsClass || !sMWClassMgr->GetOwnersAmong(newClasses, formSpellId).empty())
             keepableAuraSpellIds.insert(formSpellId);
     }
+    // Stage 6 chunk 6.5 (D105, research 11 section 5 item 2): the auras a module derives from what the character has (its class auras) are no
+    // combination's state: never parked, never restored (a row parked before is dropped when its combination is entered), taken off in memory with
+    // the rest (they are not kept), and put back by their module when the switch ends.  A spell also named as kept stays kept
+    std::unordered_set<uint32> derivedAuraSpellIds;
+    for (uint32 world = 0; world < 256; ++world)
+        if (MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(uint8(world)))
+            handler->AddClassSwitchDerivedAuras(derivedAuraSpellIds);
+
+    // Stage 6 chunk 6.5b (D222, TODO T110 b; the owner: "they should sticky to the primary"): the penalties of MW.ClassSwitch.PrimaryKeptAuras (not one
+    // kept through everything, not one a module derives) stay with the Primary.  A switch that keeps the Primary keeps them on, as a kept aura, time
+    // running.  A switch that changes the Primary parks them with the outgoing Primary ALONE (mw_character_combo_aura, s_world 255 and s_key
+    // MW_COMBO_PRIMARY_ALONE_KEY), never with the pair, remaining time frozen, and gives the incoming Primary its own back, whatever the Secondary
+    std::unordered_set<uint32> primaryKeptAuraSpellIds;
+    for (uint32 spellId : sMWClassMgr->GetConfigPrimaryKeptAuraSpellIds())
+        if (keepableAuraSpellIds.count(spellId) == 0 && derivedAuraSpellIds.count(spellId) == 0)
+            primaryKeptAuraSpellIds.insert(spellId);
+    if (!primaryChanges)
+    {
+        keepableAuraSpellIds.insert(primaryKeptAuraSpellIds.begin(), primaryKeptAuraSpellIds.end());
+        primaryKeptAuraSpellIds.clear();
+    }
+    std::string primaryKeptAuraList;
+    for (uint32 spellId : primaryKeptAuraSpellIds)
+    {
+        if (!primaryKeptAuraList.empty())
+            primaryKeptAuraList += ",";
+        primaryKeptAuraList += std::to_string(spellId);
+    }
+
     std::string keptAuraList;
     for (uint32 spellId : keepableAuraSpellIds)
     {
@@ -2031,27 +2060,21 @@ void Player::_PerformClassSwitch()
             keptAuraList += ",";
         keptAuraList += std::to_string(spellId);
     }
-
-    // Stage 6 chunk 6.5 (D105, research 11 section 5 item 2): the auras a module derives from what the character has (its class auras) are no
-    // combination's state: never parked, never restored (a row parked before is dropped when its combination is entered), taken off in memory with
-    // the rest (they are not kept), and put back by their module when the switch ends.  A spell also named as kept stays kept
     std::string derivedAuraList;
+    for (uint32 spellId : derivedAuraSpellIds)
     {
-        std::unordered_set<uint32> derivedAuraSpellIds;
-        for (uint32 world = 0; world < 256; ++world)
-            if (MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(uint8(world)))
-                handler->AddClassSwitchDerivedAuras(derivedAuraSpellIds);
-        for (uint32 spellId : derivedAuraSpellIds)
-        {
-            if (keepableAuraSpellIds.count(spellId) != 0)
-                continue;
-            if (!derivedAuraList.empty())
-                derivedAuraList += ",";
-            derivedAuraList += std::to_string(spellId);
-        }
+        if (keepableAuraSpellIds.count(spellId) != 0)
+            continue;
+        if (!derivedAuraList.empty())
+            derivedAuraList += ",";
+        derivedAuraList += std::to_string(spellId);
     }
-    // What the park leaves out: the kept auras (they stay live) and the derived ones (they are no combination's)
-    std::string const unparkedAuraList = derivedAuraList.empty() ? keptAuraList : (keptAuraList.empty() ? derivedAuraList : keptAuraList + "," + derivedAuraList);
+    // What the pair's park leaves out: the kept auras (they stay live), the derived ones (they are no combination's) and, at a Primary change, the
+    // Primary's penalties (parked with the Primary alone)
+    std::string unparkedAuraList = keptAuraList;
+    for (std::string const* list : { &derivedAuraList, &primaryKeptAuraList })
+        if (!list->empty())
+            unparkedAuraList += (unparkedAuraList.empty() ? "" : ",") + *list;
 
     // The legacy import (stage 3a-3, DESIGN.md B.0 and B.4): a Secondary entering with no import mark and no row in a new table, whose world holds
     // a pre-rewrite profile of it (or no Secondary, unmarked and with no row of its combination), is brought over in transaction 2, before the
@@ -2551,6 +2574,18 @@ void Player::_PerformClassSwitch()
                 AppendClassStatement(trans, CHAR_INS_MW_LIVE_SKILLS_FROM_CLASS, lowGuid, cls);
                 AppendClassStatement(trans, CHAR_DEL_MW_CLASS_SKILLS_OF_CLASS, lowGuid, cls);
             }
+            // Stage 6 chunk 6.5b (D221, TODO T110 a): the trained value of Defense, Unarmed and the weapon lines is the character's.  Parking stays as it
+            // is (each leaving class keeps its copy, nothing is deleted or written lower); a live row of such a line, staying or put back just above, is
+            // raised to the greatest value any parked row of it holds, so the new set starts from what the character has trained.  A line the reload
+            // then creates for the first time starts from the same rows (Player::_LoadParkedSkillBest, SetSkill), and so does a login
+            if (!sMWClassMgr->GetCharacterTrainedSkillList().empty())
+            {
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_LIVE_SKILLS_TO_PARKED_BEST);
+                stmt->SetData(0, lowGuid);
+                stmt->SetData(1, sMWClassMgr->GetCharacterTrainedSkillList());
+                stmt->SetData(2, lowGuid);
+                trans->Append(stmt);
+            }
             // Stage 5 (chunk 5.3, D53): talents come back by class.  Stage 6 (chunk 6.4a): by BUILD: each build that becomes live (talentRestores)
             // has the rows of its key put back and deleted from the parked table, never the class's other builds (plain inserts: the live rows of
             // its class were parked just above or were none, so a conflict means a row is out of place, and the switch fails rather than lose
@@ -2646,10 +2681,48 @@ void Player::_PerformClassSwitch()
                 stmt->SetData(index++, lowGuid);
                 stmt->SetData(index++, unparkedAuraList);
                 trans->Append(stmt);
-                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_LIVE_AURAS_NOT_KEPT);
-                stmt->SetData(0, lowGuid);
-                stmt->SetData(1, keptAuraList);
-                trans->Append(stmt);
+                // Stage 6 chunk 6.5b (D222): at a Primary change the Primary's penalties are parked with the outgoing Primary alone (the live delete
+                // below takes them off: they are not on the kept list), and the incoming Primary's own come back first, whatever the Secondary (a pair's
+                // row of one parked before this chunk then yields to it, or comes back with its pair: the restore keeps the live row on a duplicate)
+                if (primaryChanges)
+                {
+                    SwitchCombo oldPrimaryAlone;
+                    oldPrimaryAlone.primaryWorld = oldCombo.primaryWorld;
+                    oldPrimaryAlone.primaryKey = oldCombo.primaryKey;
+                    oldPrimaryAlone.secondaryWorld = MW_CLASS_WORLD_NONE;
+                    oldPrimaryAlone.secondaryKey = MW_COMBO_PRIMARY_ALONE_KEY;
+                    if (!primaryKeptAuraList.empty())
+                    {
+                        stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_PRIMARY_AURAS_FROM_LIVE);
+                        index = 0;
+                        stmt->SetData(index++, oldPrimaryAlone.primaryWorld);
+                        stmt->SetData(index++, oldPrimaryAlone.primaryKey);
+                        stmt->SetData(index++, oldPrimaryAlone.secondaryWorld);
+                        stmt->SetData(index++, oldPrimaryAlone.secondaryKey);
+                        stmt->SetData(index++, lowGuid);
+                        stmt->SetData(index++, primaryKeptAuraList);
+                        trans->Append(stmt);
+                    }
+                    SwitchCombo newPrimaryAlone = oldPrimaryAlone;
+                    newPrimaryAlone.primaryWorld = newCombo.primaryWorld;
+                    newPrimaryAlone.primaryKey = newCombo.primaryKey;
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_LIVE_AURAS_NOT_KEPT);
+                    stmt->SetData(0, lowGuid);
+                    stmt->SetData(1, keptAuraList);
+                    trans->Append(stmt);
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_LIVE_AURAS_FROM_COMBO);
+                    index = BindSwitchCombo(stmt, 0, lowGuid, newPrimaryAlone);
+                    stmt->SetData(index++, derivedAuraList);
+                    trans->Append(stmt);
+                    AppendComboStatement(trans, CHAR_DEL_MW_COMBO_AURAS_OF_COMBO, lowGuid, newPrimaryAlone);
+                }
+                else
+                {
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_LIVE_AURAS_NOT_KEPT);
+                    stmt->SetData(0, lowGuid);
+                    stmt->SetData(1, keptAuraList);
+                    trans->Append(stmt);
+                }
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_LIVE_AURAS_FROM_COMBO);
                 index = BindSwitchCombo(stmt, 0, lowGuid, newCombo);
                 stmt->SetData(index++, derivedAuraList);

@@ -693,6 +693,12 @@ enum CharacterDatabaseStatements : uint32
     // row (read with the login), one parked row deleted
     CHAR_SEL_MW_CLASS_SPELLS_PARKED,
     CHAR_DEL_MW_CLASS_SPELL,
+    // Stage 6 chunk 6.5b (D221): the greatest parked value of each skill line (read with the login and the switch's reload), and the switch's raise of
+    // the live rows of the character's trained lines to it
+    CHAR_SEL_MW_CLASS_SKILLS_BEST,
+    CHAR_UPD_MW_LIVE_SKILLS_TO_PARKED_BEST,
+    // Stage 6 chunk 6.5b (D222): the penalties that stay with the Primary, parked with the Primary alone
+    CHAR_INS_MW_PRIMARY_AURAS_FROM_LIVE,
 
     MAX_CHARACTERDATABASE_STATEMENTS
 };

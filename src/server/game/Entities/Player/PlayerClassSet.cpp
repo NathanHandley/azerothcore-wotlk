@@ -3659,12 +3659,12 @@ bool Player::UpdateClassSpells()
         return false;
     bool const loading = !IsInWorld() || isBeingLoaded() || IsProfileSwapReloading();
 
-    // 1. Adoption: a saved entry of a gated spell that an active class has a row for becomes the record's (in the world only after a set change;
-    //    at a load _LoadSpells held those rows back and _LoadClassSpellGate took them already)
+    // 1. Adoption: a saved entry of a gated spell becomes the record's (at a load _LoadSpells held those rows back and _LoadClassSpellGate took them
+    //    already; in the world only one a stock path added straight to the map).  Stage 6 chunk 6.5b (D225): also one no active class has a row for,
+    //    which is then dormant
     std::vector<uint32> adopted;
     for (auto const& spellPair : m_spells)
-        if (spellPair.second->State != PLAYERSPELL_REMOVED && spellPair.second->State != PLAYERSPELL_TEMPORARY && sMWClassMgr->IsGatedSpell(spellPair.first) &&
-            HasActiveClassSpellRow(spellPair.first))
+        if (spellPair.second->State != PLAYERSPELL_REMOVED && spellPair.second->State != PLAYERSPELL_TEMPORARY && sMWClassMgr->IsGatedSpell(spellPair.first))
             adopted.push_back(spellPair.first);
     for (uint32 spellId : adopted)
         _AdoptLiveClassSpell(spellId);
@@ -3785,6 +3785,11 @@ void Player::_LearnClassSpellThroughRecord(uint32 spellId, uint8 source)
     else if (inWorld && state.state == MW_CLASS_SPELL_LOCKED)
         ChatHandler(GetSession()).SendSysMessage(Acore::StringFormat("You have learned {}. Your {} will have it at level {}.", GetClassSpellNameText(spellId), className,
             uint32(state.rowLevel)));
+    // Stage 6 chunk 6.5b (D225): a gated spell no active class has a row for (a GM's .learn, a reward) is learned and dormant.  No automatic path
+    // learns one (mod-everquest's autolearn walks the active Norrath classes, whose rows it is; the core's start spells and a WoW class's own learns
+    // are never gated, W6), and a load is silent (not in the world)
+    else if (inWorld && state.state == MW_CLASS_SPELL_DORMANT)
+        ChatHandler(GetSession()).SendSysMessage(Acore::StringFormat("You have learned {}. None of your active classes has it.", GetClassSpellNameText(spellId)));
 
     LOG_INFO("server.mwclass", "Player::_LearnClassSpellThroughRecord: player {} ({}) learned class spell {} ({}) through the learned record (source {}): {}{}", GetName(),
         GetGUID().GetCounter(), spellId, GetClassSpellNameText(spellId), uint32(source),
@@ -3823,8 +3828,9 @@ void Player::_LoadClassSpellGate(PreparedQueryResult parkedResult)
     }
     else
     {
-        // Any later load: a live row of a gated spell an active class has a row for (one the fourth case kept, a parked row the switch put back) is
-        // adopted: its learned row and the delete of the live row go with the next save, in one transaction
+        // Any later load: a live row of a gated spell (one the fourth case kept before chunk 6.5b, a parked row the switch put back, one an older build
+        // wrote) is adopted, whether or not an active class has a row for it (D225: one none has is dormant at once): its learned row and the delete of
+        // the live row go with the next save, in one transaction
         for (auto const& heldBack : m_mwHeldBackLiveSpells)
             _AdoptLiveClassSpell(heldBack.first);
         if (!m_mwHeldBackLiveSpells.empty())
@@ -3849,12 +3855,21 @@ bool Player::_TakeOverLearnedClassSpells(PreparedQueryResult parkedResult)
     uint32 lockedAtOwnLevel = 0;        // Rows whose class(es) at their own level have not reached the row (6.1's "would lock with one class at its own level")
     std::string lockedAtOwnText;
 
-    // Live rows: the ones _LoadSpells held back (a gated spell an active class has a row for)
+    // Live rows: the ones _LoadSpells held back (every gated spell).  Stage 6 chunk 6.5b (D225): one no active class has a row for is adopted too and
+    // is dormant at once; it is counted apart (named in the line), not as a row that would lock for a class at its own level
+    uint32 liveDormant = 0;
+    std::string liveDormantText;
     for (auto const& heldBack : m_mwHeldBackLiveSpells)
     {
         uint32 const spellId = heldBack.first;
         if (!HasLearnedClassSpell(spellId))
             newLearned.emplace(spellId, MW_LEARNED_SPELL_SOURCE_LIVE_ROW);
+        if (!HasActiveClassSpellRow(spellId))
+        {
+            ++liveDormant;
+            liveDormantText += Acore::StringFormat(" {} ({})", spellId, GetClassSpellNameText(spellId));
+            continue;
+        }
         bool reached = false;
         for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
         {
@@ -3869,7 +3884,7 @@ bool Player::_TakeOverLearnedClassSpells(PreparedQueryResult parkedResult)
             lockedAtOwnText += Acore::StringFormat(" {} (live)", spellId);
         }
     }
-    // The fourth case: live rows of a gated spell no active class has a row for stay as they are
+    // Stage 6 chunk 6.5b (D225): no live row of a gated spell is left as the fourth case any more (_LoadSpells holds them all back); counted to be sure
     uint32 liveLeft = 0;
     for (auto const& spellPair : m_spells)
         if (spellPair.second->State != PLAYERSPELL_REMOVED && spellPair.second->State != PLAYERSPELL_TEMPORARY && sMWClassMgr->IsGatedSpell(spellPair.first))
@@ -3977,9 +3992,11 @@ bool Player::_TakeOverLearnedClassSpells(PreparedQueryResult parkedResult)
     std::string movedText;
     for (auto const& movedPair : movedByClass)
         movedText += Acore::StringFormat("{}{} {}", movedText.empty() ? "" : ", ", movedPair.first, movedPair.second);
-    LOG_INFO("server.mwclass", "Player::_TakeOverLearnedClassSpells: player {} ({}) took over its gated spells: {} live rows adopted, {} live rows left as the fourth case; "
+    LOG_INFO("server.mwclass", "Player::_TakeOverLearnedClassSpells: player {} ({}) took over its gated spells: {} live rows adopted ({} of them of no active class: "
+        "dormant at once{}), {} live rows left as the fourth case; "
         "{} parked rows read, {} moved ({}), {} parked rows of a gated spell left with a class that has no level row; {} learned rows written; of them {} locked "
-        "and {} dormant now; {} rows adopted locked for a class at its own level{}", GetName(), lowGuid, uint32(m_mwHeldBackLiveSpells.size()), liveLeft, parkedRows,
+        "and {} dormant now; {} rows adopted locked for a class at its own level{}", GetName(), lowGuid, uint32(m_mwHeldBackLiveSpells.size()), liveDormant,
+        liveDormantText.empty() ? std::string() : ":" + liveDormantText, liveLeft, parkedRows,
         uint32(parkedDeletes.size()), movedText.empty() ? std::string("none") : movedText, parkedGatedLeft, uint32(newLearned.size()), lockedNow, dormantNow,
         lockedAtOwnLevel, lockedAtOwnText.empty() ? std::string() : ":" + lockedAtOwnText);
     return true;
