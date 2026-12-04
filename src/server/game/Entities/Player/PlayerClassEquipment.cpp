@@ -693,13 +693,17 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
     _DeriveMissingEquipChoices();
 
     // Each loaded row: in its class's container at its group; the active item of its group when its class is the chosen one there and the stock slot
-    // is empty (E1); anywhere else (a group the class lacks or the item does not fit, a second item for one group) it is placed by the list below
+    // is empty (E1); anywhere else (a group the class lacks or the item does not fit, a second item for one group) it is placed by the list below.
+    // Stage 8 chunk 8.2 (invariant E2 with the worlds' real answers): a row whose class may not wear its item at all (a class mask a convert changed,
+    // or an item 8.1's changeover filed under the Secondary by the default answer) goes where a held item with no owner goes: another active class of
+    // its world that may wear it, else the bags, else the mail, in this load's one transaction
     for (LoadedClassItem const& loaded : loadedClassItems)
     {
         ItemTemplate const* proto = loaded.item->GetTemplate();
         uint8 const n = loaded.classSlot;
         uint8 const g = loaded.group;
-        bool const fits = g < MW_EQUIP_GROUP_COUNT && (GetClassEquipmentGroupMask(n) & (1u << g)) != 0 && (GetEquipGroupMaskOfItem(proto) & (1u << g)) != 0;
+        bool const classMayWear = CanClassWearItem(n, proto, true) == EQUIP_ERR_OK;
+        bool const fits = classMayWear && g < MW_EQUIP_GROUP_COUNT && (GetClassEquipmentGroupMask(n) & (1u << g)) != 0 && (GetEquipGroupMaskOfItem(proto) & (1u << g)) != 0;
         bool const chosen = fits && m_mwClassSet.equipChoice[g] == n + 1 && g < EQUIPMENT_SLOT_END;
         if (fits && !chosen && !GetClassContainerItem(n, g))
         {
@@ -718,8 +722,9 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
         if (chosen && !m_items[g])
             placement.heldReason = 0;   // To become the active item (below)
         else
-            placement.heldReason = MW_HELD_EQUIP_REFUSED;
-        placement.why = !fits ? "its group is not one its class has or the item fits" : (chosen ? "its class is the chosen one there" : "a second item for one group");
+            placement.heldReason = classMayWear ? MW_HELD_EQUIP_REFUSED : MW_HELD_EQUIP_NO_OWNER;    // NO_OWNER: never back into its own class's container (4b's (b))
+        placement.why = !classMayWear ? "its class may not wear it (its world's rule)" : !fits ? "its group is not one its class has or the item fits"
+            : (chosen ? "its class is the chosen one there" : "a second item for one group");
         placements.push_back(placement);
     }
 
@@ -1038,28 +1043,28 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
             candidates.emplace_back(primary, pair.primaryKey);
         }
         InboxTarget target;
-        for (uint8 pass = 0; pass < 2 && !target.has; ++pass)
+        // Stage 8 chunk 8.2: only a class that may wear the item (its world's rule) is its target.  There was a second pass, "else the first class of
+        // the world", for the time a world gave no answer; with both worlds answering it only filed the item under a class that may not wear it, for
+        // the next load to move it again.  With no such class the item goes to the bags (below)
+        for (std::pair<MWClassId, uint32> const& candidate : candidates)
         {
-            for (std::pair<MWClassId, uint32> const& candidate : candidates)
-            {
-                if (!candidate.first.IsSet() || candidate.first.world != proto->World)
-                    continue;
-                MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(candidate.first.world);
-                uint32 const groups = handler ? handler->GetEquipmentGroupMask(candidate.first.id) : MW_EQUIP_GROUP_STOCK_MASK;
-                if ((groups & (1u << g)) == 0)
-                    continue;
-                if (pass == 0 && handler && !handler->ClassMayWearItem(this, candidate.first.id, proto, nullptr))
-                    continue;
-                target.has = true;
-                target.world = candidate.first.world;
-                target.key = candidate.second;
-                target.classId = candidate.first.id;
-                break;
-            }
+            if (!candidate.first.IsSet() || candidate.first.world != proto->World)
+                continue;
+            MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(candidate.first.world);
+            uint32 const groups = handler ? handler->GetEquipmentGroupMask(candidate.first.id) : MW_EQUIP_GROUP_STOCK_MASK;
+            if ((groups & (1u << g)) == 0)
+                continue;
+            if (handler && !handler->ClassMayWearItem(this, candidate.first.id, proto, nullptr))
+                continue;
+            target.has = true;
+            target.world = candidate.first.world;
+            target.key = candidate.second;
+            target.classId = candidate.first.id;
+            break;
         }
         if (!target.has)
         {
-            placement.why = Acore::StringFormat("its pair ({}, {}, {}, {}) has no class of {} with that slot", uint32(pair.primaryWorld), pair.primaryKey, uint32(pair.secondaryWorld),
+            placement.why = Acore::StringFormat("its pair ({}, {}, {}, {}) has no class of {} that has that slot and may wear it", uint32(pair.primaryWorld), pair.primaryKey, uint32(pair.secondaryWorld),
                 pair.secondaryKey, MWWorlds::GetWorldName(proto->World));
             continue;
         }
