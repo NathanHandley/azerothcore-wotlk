@@ -1527,7 +1527,7 @@ void Player::_MailClosedClassEquipment(std::vector<MWClassDroppedItems> const& d
 //      stay: the class keeps its set as rows, as before this chunk.
 // The server stopping at any point leaves the items either as the class's rows or in the mails, never both and never neither (one transaction).  The
 // mail is the item error mail (MailDraft::SendMailTo is not used: it puts the mail into memory before the commit): sent by the character to itself,
-// the game master stationery, MAIL_CHECK_MASK_COPIED, 30 days or 90 when the character's session is a game master's, then deleted with its items
+// the game master stationery, MAIL_CHECK_MASK_COPIED, a life of ten years (the owner's answer Z6 of 2026-12-04: the dormant mail does not expire)
 // (MailMgr::ReturnOrDeleteOldMails never returns the game master stationery).  item_instance is not written: the owner stays the character.
 // Stage 8 chunk 8.7: the body is PrepareClassEquipmentMail (steps 1 and 2), AppendClassEquipmentMail (step 3's statements) and FinishClassEquipmentMail
 // (step 4), which mod-everquest's Adventurer restore also calls with a filter (the items that are not EverQuest's) and a receiver (the game master), in
@@ -1674,12 +1674,16 @@ bool Player::PrepareClassEquipmentMail(MWClassId cls, uint32 key, MWClassEquipme
     for (uint32& mailId : plan.mailIds)
         mailId = sObjectMgr->GenerateMailID();
     plan.deliverTime = GameTime::GetGameTime().count();
-    uint32 const expireDays = spec.expireDays ? spec.expireDays : (GetSession() && GetSession()->GetSecurity() ? 90 : 30);
+    // The dormant mail (the class leaves the character) does not expire (the owner, 2026-12-04, his answer Z6: one class's inventory can be many mails,
+    // the mailbox shows fifty, and an expired mail is deleted with its items).  The mail system has no "never", so its life is ten years.  Any other
+    // caller: its own days, else the item error mail's 30 (90 on a game master's account)
+    uint32 const dormantMailLifeDays = 3650;
+    uint32 const expireDays = spec.expireDays ? spec.expireDays : (spec.classLeaves ? dormantMailLifeDays : (GetSession() && GetSession()->GetSecurity() ? 90 : 30));
     plan.expireTime = plan.deliverTime + expireDays * DAY;
     plan.subjects.assign(mailCount, std::string());
     plan.bodies.assign(mailCount, std::string());
     std::string const mailBody = Acore::StringFormat("Your {} is not open to your new roles or alignment, so it has been set aside, and this is the equipment it had. "
-        "If a later change opens it again, it comes back without it. This mail is deleted with its items when it expires.", className);
+        "If a later change opens it again, it comes back without it. This mail does not expire.", className);
     for (uint32 m = 0; m < mailCount; ++m)
     {
         if (spec.text)
@@ -1839,8 +1843,8 @@ void Player::FinishClassEquipmentMail(MWClassEquipmentMailPlan& plan)
             "deleted; {} of them checked against what it left its class switch with; items in effect: none of them; items: {}", GetName(), lowGuid, uint32(plan.cls.world), plan.key,
             plan.className, itemCount, mailCount, plan.expectedText, itemText);
         if (IsInWorld())
-            SendSwitchMessage(this, Acore::StringFormat("Your |cffFF0000{}|r is set aside, and its equipment ({} items) has been mailed to you. Take it from your mailbox before the mail "
-                "expires: it is deleted with its items.", plan.className, itemCount));
+            SendSwitchMessage(this, Acore::StringFormat("Your |cffFF0000{}|r is set aside, and its equipment ({} items) has been mailed to you. The mail "
+                "does not expire.", plan.className, itemCount));
     }
     else
         LOG_INFO("server.mwclass", "{}: player {} ({}): {} of the {} items of class ({}, {}) {} are mailed to character {} in {} mails, their rows deleted, the class's choice rows "

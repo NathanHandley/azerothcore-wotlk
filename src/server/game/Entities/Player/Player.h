@@ -906,7 +906,7 @@ struct MWClassEquipmentMailSpec
 {
     std::function<bool(uint32 entry)> filter;   // the items taken (empty: every item of the class)
     ObjectGuid::LowType receiver = 0;           // the mails' receiver (0: the character itself); another character becomes the items' owner
-    uint32 expireDays = 0;                      // 0: 30 days, 90 when the character's session is a game master's (the item error mail)
+    uint32 expireDays = 0;                      // 0: ten years when the class leaves (the dormant mail does not expire), else 30 days, 90 on a game master's account
     bool classLeaves = false;                   // the class leaves the character (the dormant mail): its choice rows go, and the dormant mail's texts
     std::string logName = "Player::MailClassEquipment";     // the log lines' name
     // A mail's subject and body (mail is 0-based; mails the count); empty: the dormant mail's texts
@@ -2203,7 +2203,7 @@ public:
     bool ChangeClassMatrixAttributes(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, std::string* refusal = nullptr, std::string* outcome = nullptr);
     // Stage 8 chunk 8.6 (research 12 section 8; D44, D48, D49; PlayerClassSwitch.cpp): THE way a class's equipment set leaves the character: every item
     // of the class's character_world_item kind 1 rows goes, in ONE transaction waited for, into item error mails (the character to itself, the game
-    // master stationery, the "copied" mark, 30 days or 90 on a game master's account, then deleted with the items) of at most 12 items each, and its
+    // master stationery, the "copied" mark, a life of ten years: the dormant mail does not expire) of at most 12 items each, and its
     // rows and the choice rows of every pair it is in go with them (stage 8 chunk 8.7: Prepare, Append and Finish below, with every item, to the
     // character itself, its own transaction).  Refused (false, nothing changed, the reason in refusal and one log line): a class
     // in any of the three slots now, a row whose item is missing, another's or somewhere else, an item loaded anywhere in memory, and, when expected
