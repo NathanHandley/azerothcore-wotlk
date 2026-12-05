@@ -2626,9 +2626,11 @@ public:
     //  - Never mailed: a conjured item (the mail would let it outlive the logout that deletes it); an item with a carry limit (MaxCount, or a limit
     //    category counted in the bags) beyond that limit, counting the copies already in the character's mailbox (the unique test does not see a
     //    mail, so a path run again could otherwise pile copies up there).
-    //  - The mail is the stock retrieval mail (sender The Postmaster 34337, "Recovered Item", the stock life of 30 days).  Not the stock entry
+    //  - The mail is the stock retrieval mail (sender The Postmaster 34337, "Recovered Item"), but it does not expire (a life of ten years; the owner,
+    //    2026-12-05).  Not the stock entry
     //    overloads themselves: they drop a random property, send nothing at all for a count above MaxCount and put up to 14 items in a mail.  Here
-    //    the items are created with the character as owner and the random property kept, one stack an item, twelve items a mail, in one transaction.
+    //    the items are the character's (created without an owner, which is set after) with the random property kept, one stack an item, twelve
+    //    items a mail, in one transaction.
     //  - No quest count, achievement or "item obtained" hook for the mailed part, as the quest reward's mail: they run when the mail is taken
     //    (MoveItemToInventory).  The player is told once, one system line; the caller sends its stock error only for what was not mailed.
     //  - The freeze (AreCarriedSlotsBorrowed): nothing overflows, so "no room" means the stock slots only while another inventory may have room.  The

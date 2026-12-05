@@ -2051,7 +2051,9 @@ uint32 Player::MailItemsWithNoRoom(uint32 itemEntry, uint32 owed, uint32 notStor
         }
     }
 
-    // The stock retrieval mail's sender, text and life; one stack an item, twelve items a mail, one transaction
+    // The stock retrieval mail's sender and text; one stack an item, twelve items a mail, one transaction.  The mail does not expire (the owner,
+    // 2026-12-05: "Never expire"): the mail system has no "never", so its life is ten years, as the dormant class mail's (PrepareClassEquipmentMail)
+    uint32 const noRoomMailLifeDays = 3650;
     uint32 const maxStack = std::max<uint32>(1, proto->GetMaxStackSize());
     uint32 left = toMail;
     uint32 mailed = 0;
@@ -2059,7 +2061,7 @@ uint32 Player::MailItemsWithNoRoom(uint32 itemEntry, uint32 owed, uint32 notStor
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
     while (left > 0)
     {
-        MailDraft draft("Recovered Item", "We recovered a lost item in the twisting nether and noted that it was yours.$B$BPlease find said object enclosed.");
+        MailDraft draft("Recovered Item", "We recovered a lost item in the twisting nether and noted that it was yours.$B$BPlease find said object enclosed.$B$BThis mail does not expire.");
         uint8 items = 0;
         while (left > 0 && items < MAX_MAIL_ITEMS)
         {
@@ -2084,7 +2086,7 @@ uint32 Player::MailItemsWithNoRoom(uint32 itemEntry, uint32 owed, uint32 notStor
         }
         if (items == 0)
             break;
-        draft.SendMailTo(trans, MailReceiver(this, GetGUID().GetCounter()), MailSender(MAIL_CREATURE, 34337 /* The Postmaster */));
+        draft.SendMailTo(trans, MailReceiver(this, GetGUID().GetCounter()), MailSender(MAIL_CREATURE, 34337 /* The Postmaster */), MAIL_CHECK_MASK_NONE, 0, noRoomMailLifeDays);
         ++mails;
     }
     CharacterDatabase.CommitTransaction(trans);
