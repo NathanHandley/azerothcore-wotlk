@@ -8811,9 +8811,12 @@ bool Player::Satisfy(DungeonProgressionRequirements const* ar, uint32 target_map
 
         if (!sWorld->getBoolConfig(CONFIG_INSTANCE_IGNORE_LEVEL))
         {
-            if (ar->levelMin && GetLevel() < ar->levelMin)
+            // MergedWorlds stage 3b-2: the level the character will have on the target map (GetLevelForMap), not the one the world level clamp
+            // holds it at where it stands
+            uint8 const levelOnTargetMap = GetLevelForMap(target_map);
+            if (ar->levelMin && levelOnTargetMap < ar->levelMin)
                 LevelMin = ar->levelMin;
-            if (ar->levelMax && GetLevel() > ar->levelMax)
+            if (ar->levelMax && levelOnTargetMap > ar->levelMax)
                 LevelMax = ar->levelMax;
         }
 

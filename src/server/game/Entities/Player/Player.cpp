@@ -13527,7 +13527,9 @@ bool Player::GetBGAccessByLevel(BattlegroundTypeId bgTypeId) const
         return false;
 
     // limit check leel to dbc compatible level range
-    uint32 level = GetLevel();
+    // MergedWorlds stage 3b-2: the level the character will have on the battleground's map (GetLevelForMap), as its queue bracket is; else a
+    // character the world level clamp holds below a battleground's minimum would be refused one it may play in
+    uint32 level = GetLevelForMap(bgt->GetMapId());
     if (level > DEFAULT_MAX_LEVEL)
         level = DEFAULT_MAX_LEVEL;
 

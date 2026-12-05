@@ -628,8 +628,9 @@ void BattlegroundMgr::BuildBattlegroundListPacket(WorldPacket* data, ObjectGuid 
         auto const& it = bgDataStore.find(bgTypeId);
         if (it != bgDataStore.end())
         {
-            // expected bracket entry
-            if (PvPDifficultyEntry const* bracketEntry = GetBattlegroundBracketByLevel(it->second._Battlegrounds.begin()->second->GetMapId(), player->GetLevel()))
+            // expected bracket entry (MergedWorlds stage 3b-2: of the level the character will have on the battleground's map, GetLevelForMap)
+            uint32 const bracketMapId = it->second._Battlegrounds.begin()->second->GetMapId();
+            if (PvPDifficultyEntry const* bracketEntry = GetBattlegroundBracketByLevel(bracketMapId, player->GetLevelForMap(bracketMapId)))
             {
                 uint32 count = 0;
                 BattlegroundBracketId bracketId = bracketEntry->GetBracketId();

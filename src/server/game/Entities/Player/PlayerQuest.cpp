@@ -763,7 +763,9 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
 
     sScriptMgr->OnPlayerQuestComputeXP(this, quest, XP);
     int32 moneyRew = 0;
-    if (GetLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL) || sScriptMgr->OnPlayerShouldBeRewardedWithMoneyInsteadOfExp(this))
+    // MergedWorlds stage 3b-2: under the world level clamp GiveXP gives nothing (it would level from the clamped level), so the quest pays the
+    // money it pays at the server's max level in place of the experience
+    if (GetLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL) || IsWorldLevelClamped() || sScriptMgr->OnPlayerShouldBeRewardedWithMoneyInsteadOfExp(this))
     {
         moneyRew = quest->GetRewMoneyMaxLevel();
     }
@@ -2441,7 +2443,8 @@ void Player::SendQuestReward(Quest const* quest, uint32 XP)
     questGiverQuestComplete.QuestId = questid;
     uint32 rewardMoney = quest->GetRewOrReqMoney(GetLevel());
 
-    if (!IsMaxLevel())
+    // MergedWorlds stage 3b-2: the client is told what RewardQuest paid: money in place of the experience under the world level clamp
+    if (!IsMaxLevel() && !IsWorldLevelClamped())
         questGiverQuestComplete.Experience = XP;
     else
         rewardMoney += quest->GetRewMoneyMaxLevel();

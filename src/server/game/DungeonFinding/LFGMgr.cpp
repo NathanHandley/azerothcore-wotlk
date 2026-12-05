@@ -492,6 +492,11 @@ namespace lfg
             MapEntry const* mapEntry = sMapStore.LookupEntry(dungeon->map);
             DungeonProgressionRequirements const* ar = sObjectMgr->GetAccessRequirement(dungeon->map, Difficulty(dungeon->difficulty));
 
+            // MergedWorlds stage 3b-2: a character the world level clamp holds is judged by the level it will have in the dungeon's map
+            // (GetLevelForMap), not the clamped one; unclamped, level stays as it was set above (and as a hook below may have left it)
+            if (player->IsWorldLevelClamped())
+                level = player->GetLevelForMap(dungeon->map);
+
             uint32 lockData = 0;
 
             if (!player->GetSession()->HasPermission(rbac::RBAC_PERM_JOIN_DUNGEON_FINDER))
