@@ -1970,7 +1970,9 @@ public:
         uint32 count = pItem->GetCount();
         return CanStoreItem(bag, slot, dest, pItem->GetEntry(), count, pItem, swap, nullptr);
     }
-    InventoryResult CanStoreItems(Item** items, int count, uint32* itemLimitedByLimitCategory) const;
+    // leaving (MergedWorlds stage 9 chunk 9.8): an item that leaves its place before the stores the test stands for (Player::RefundItem destroys the
+    // refunded item first): its place counts as free.  Null (the trade, and every stock caller) changes nothing
+    InventoryResult CanStoreItems(Item** items, int count, uint32* itemLimitedByLimitCategory, Item const* leaving = nullptr) const;
     InventoryResult CanEquipNewItem(uint8 slot, uint16& dest, uint32 item, bool swap) const;
     InventoryResult CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool swap, bool not_loading = true) const;
 

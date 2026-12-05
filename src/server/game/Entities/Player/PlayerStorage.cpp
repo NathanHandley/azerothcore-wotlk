@@ -1831,7 +1831,7 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
 }
 
 //////////////////////////////////////////////////////////////////////////
-InventoryResult Player::CanStoreItems(Item** items, int count, uint32* itemLimitedByLimitCategory) const
+InventoryResult Player::CanStoreItems(Item** items, int count, uint32* itemLimitedByLimitCategory, Item const* leaving) const
 {
     // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 section 6.4 and risk 5): the trade's test for several items at once, made
     // to simulate exactly what the stores after it do (WorldSession::moveItems: CanStoreItem "anywhere" then MoveItemToInventory, item by item; a store
@@ -1864,17 +1864,18 @@ InventoryResult Player::CanStoreItems(Item** items, int count, uint32* itemLimit
     MockPlace currency[CURRENCYTOKEN_SLOT_END - CURRENCYTOKEN_SLOT_START];
     MockInventory inventories[MW_CARRIED_INVENTORY_COUNT];
 
-    auto fill = [](MockPlace& place, Item* item)
+    // Chunk 9.8: an item that leaves its place before the stores (leaving: the refunded item) leaves it free, as an item in a trade does
+    auto fill = [leaving](MockPlace& place, Item* item)
     {
-        if (item && !item->IsInTrade())
+        if (item && !item->IsInTrade() && item != leaving)
         {
             place.item = item;
             place.count = item->GetCount();
         }
     };
-    auto fillBag = [&fill](MockBag& mock, Bag* bag)
+    auto fillBag = [&fill, leaving](MockBag& mock, Bag* bag)
     {
-        if (!bag || !bag->GetTemplate())
+        if (!bag || !bag->GetTemplate() || bag == leaving)
             return;
         mock.proto = bag->GetTemplate();
         mock.plain = mock.proto->Class == ITEM_CLASS_CONTAINER && mock.proto->SubClass == ITEM_SUBCLASS_CONTAINER;

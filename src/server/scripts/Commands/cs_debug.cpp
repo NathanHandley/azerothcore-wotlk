@@ -2786,7 +2786,8 @@ public:
         static uint32 const allowed[] = { CMSG_USE_ITEM, CMSG_OPEN_ITEM, CMSG_READ_ITEM, CMSG_AUTOEQUIP_ITEM, CMSG_AUTOSTORE_BAG_ITEM, CMSG_SWAP_ITEM, CMSG_SWAP_INV_ITEM,
             CMSG_SPLIT_ITEM, CMSG_DESTROYITEM, CMSG_SET_TRADE_ITEM, CMSG_WRAP_ITEM, CMSG_AUTOSTORE_BANK_ITEM, CMSG_AUTOBANK_ITEM,
             CMSG_AUTOEQUIP_ITEM_SLOT,   // chunk 9.2a: the by-guid equip (an item GetItemByGuid finds in a held inventory)
-            CMSG_MW_INVENTORY_SELECT, CMSG_MW_INVENTORY_MOVE };     // chunk 9.3: the two requests the client's selector will send (chunk 9.5)
+            CMSG_MW_INVENTORY_SELECT, CMSG_MW_INVENTORY_MOVE,       // chunk 9.3: the two requests the client's selector will send (chunk 9.5)
+            CMSG_ITEM_REFUND };     // chunk 9.8: a refund of an item the client will not refund (a banked one), the way a modified client would send it
         if (std::find(std::begin(allowed), std::end(allowed), opcode) == std::end(allowed))
         {
             handler->SendErrorMessage("mwinv packet: opcode 0x{:X} is not one of the item opcodes that name a place", opcode);

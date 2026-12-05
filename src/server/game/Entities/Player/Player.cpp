@@ -17160,6 +17160,55 @@ void Player::RefundItem(Item* item)
         }
     }
 
+    // MergedWorlds stage 9 chunk 9.8 (TODO T129): the cost items are checked above one kind at a time, and the grant below asserted when they did not
+    // fit together (a crash a player could reach: an equipped or banked item, whose place does not free into the bags, refunded for two kinds with
+    // room for one).  So they are now also checked together, as the grant stores them: after the refunded item has left its place (it is destroyed
+    // first), through the four inventories' simulation the trade uses.  Refused whole, before anything changes, with the stock answer; the item
+    // stays refundable.  A refund that passes is unchanged.  A bag with items in it is refused too: its destroy would take its contents with it
+    if (!store_error && item->IsNotEmptyBag())
+        store_error = true;
+    if (!store_error)
+    {
+        std::vector<Item*> costItems;
+        for (uint8 i = 0; i < MAX_ITEM_EXTENDED_COST_REQUIREMENTS && !store_error; ++i)
+        {
+            uint32 count = iece->reqitemcount[i];
+            uint32 itemid = iece->reqitem[i];
+            if (!count || !itemid)
+                continue;
+            ItemTemplate const* costProto = sObjectMgr->GetItemTemplate(itemid);
+            if (!costProto)
+            {
+                store_error = true;
+                break;
+            }
+            // One test item a stack, as the grant's StoreNewItem places them (never stored, never saved, deleted below)
+            uint32 const maxStack = std::max<uint32>(1, costProto->GetMaxStackSize());
+            for (uint32 left = count; left > 0;)
+            {
+                uint32 const part = std::min(left, maxStack);
+                // A clone: no random property is rolled, so the test item never marks itself changed and never enters the save queue, where it
+                // would dangle after the delete below
+                Item* costItem = Item::CreateItem(itemid, part, this, true);
+                if (!costItem)
+                {
+                    store_error = true;
+                    break;
+                }
+                costItems.push_back(costItem);
+                left -= part;
+            }
+        }
+        if (!store_error && !costItems.empty() && CanStoreItems(costItems.data(), int(costItems.size()), nullptr, item) != EQUIP_ERR_OK)
+        {
+            store_error = true;
+            LOG_INFO("server.mwclass", "Player::RefundItem: player {} ({}): the refund of item {} (entry {}) is not made: its {} cost item(s) do not fit together",
+                GetName(), GetGUID().GetCounter(), item->GetGUID().GetCounter(), item->GetEntry(), uint32(costItems.size()));
+        }
+        for (Item* costItem : costItems)
+            delete costItem;
+    }
+
     if (store_error)
     {
         WorldPacket data(SMSG_ITEM_REFUND_RESULT, 8 + 4);
@@ -17201,8 +17250,19 @@ void Player::RefundItem(Item* item)
         if (count && itemid)
         {
             ItemPosCountVec dest;
-            InventoryResult msg = CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemid, count);
-            ASSERT(msg == EQUIP_ERR_OK); /// Already checked before
+            uint32 noSpace = 0;
+            InventoryResult msg = CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemid, count, &noSpace);
+            // MergedWorlds chunk 9.8: checked together above, so this cannot fail; if it ever does, the item is already destroyed and a refusal is no
+            // longer possible: what does not fit goes by mail (no assert), what fits is stored
+            if (msg != EQUIP_ERR_OK)
+            {
+                LOG_ERROR("server.mwclass", "Player::RefundItem: player {} ({}): cost item {} x{} does not fit after the check ({}, {} without a place)", GetName(),
+                    GetGUID().GetCounter(), itemid, count, uint32(msg), noSpace);
+                MailItemsWithNoRoom(itemid, count, noSpace ? noSpace : count, msg, 0, "a refund's cost item");
+                if (noSpace == 0 || noSpace >= count || dest.empty())
+                    continue;
+                count -= noSpace;
+            }
             Item* it = StoreNewItem(dest, itemid, true, true);
             SendNewItem(it, count, true, false, true);
         }
