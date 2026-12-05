@@ -10068,6 +10068,11 @@ void Player::RemovePet(Pet* pet, PetSaveMode mode, bool returnreagent)
                         if (IsInWorld())
                             SendNewItem(item, spellInfo->ReagentCount[i], true, false);
                     }
+                    // MergedWorlds stage 9 chunk 9.8 (Z5): the reagent the summon took, given back; with no room in any inventory it went nowhere: now
+                    // by mail (all or nothing, as the store).  It returns what the summon paid, so it cannot be farmed; a capped item (the Soul Shard's
+                    // 32) stays within its cap, the mailbox counted
+                    else if (spellInfo->ReagentCount[i] > 0)
+                        MailItemsWithNoRoom(spellInfo->Reagent[i], uint32(spellInfo->ReagentCount[i]), uint32(spellInfo->ReagentCount[i]), msg, 0, "a pet's reagent given back");
                 }
             }
         }
@@ -14738,7 +14743,7 @@ bool Player::IsBaseRuneSlotsOnCooldown(RuneType runeType) const
     return true;
 }
 
-void Player::AutoStoreLoot(uint8 bag, uint8 slot, uint32 loot_id, LootStore const& store, bool broadcast)
+void Player::AutoStoreLoot(uint8 bag, uint8 slot, uint32 loot_id, LootStore const& store, bool broadcast, bool mailNoRoom)
 {
     Loot loot;
     loot.FillLoot (loot_id, store, this, true);
@@ -14756,7 +14761,10 @@ void Player::AutoStoreLoot(uint8 bag, uint8 slot, uint32 loot_id, LootStore cons
             msg = CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, lootItem->itemid, lootItem->count);
         if (msg != EQUIP_ERR_OK)
         {
-            SendEquipError(msg, nullptr, nullptr, lootItem->itemid);
+            // MergedWorlds stage 9 chunk 9.8 (Z5): a caller whose loot was paid for or earned once mails what no inventory has room for (all or
+            // nothing, as the store: the last ask was "anywhere"); the stock error for what it did not mail
+            if (!mailNoRoom || MailItemsWithNoRoom(lootItem->itemid, lootItem->count, lootItem->count, msg, lootItem->randomPropertyId, "a loot stored without a window") == 0)
+                SendEquipError(msg, nullptr, nullptr, lootItem->itemid);
             continue;
         }
 

@@ -1833,6 +1833,14 @@ void Spell::DoCreateItem(uint8 /*effIndex*/, uint32 itemId)
     InventoryResult msg = player->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, newitemid, addNumber, &no_space);
     if (msg != EQUIP_ERR_OK)
     {
+        // MergedWorlds stage 9 chunk 9.8 (Z5): what no inventory has room for was dropped; now mailed, for a player's own cast only.  Its CheckCast
+        // (at the start and again at the end of the cast time) refused a cast whose base count did not fit before anything was paid, so this is
+        // only the excess of a paid cast (a specialization's extra items, a perfect gem, a count rolled above the check), each needing a new cast
+        // whose base count fits.  A triggered cast is not mailed: those include free script and gossip casts and the Drain Soul shard tick.  Never
+        // a loot-crafting stand-in (it is destroyed and replaced by its loot, which AutoStoreLoot mails)
+        if (msg == EQUIP_ERR_INVENTORY_FULL && !IsTriggered() && !m_spellInfo->IsLootCrafting())
+            player->MailItemsWithNoRoom(newitemid, addNumber, no_space, msg, 0, "a spell's created item");
+
         // convert to possible store amount
         if (msg == EQUIP_ERR_INVENTORY_FULL || msg == EQUIP_ERR_CANT_CARRY_MORE_OF_THIS)
             addNumber -= no_space;
@@ -1912,10 +1920,10 @@ void Spell::EffectCreateItem2(SpellEffIndex effIndex)
             player->DestroyItemCount(itemId, count, true);
 
             // create some random items
-            player->AutoStoreLoot(m_spellInfo->Id, LootTemplates_Spell);
+            player->AutoStoreLoot(m_spellInfo->Id, LootTemplates_Spell, false, !IsTriggered());   // MergedWorlds chunk 9.8: a player's own craft mails what has no room
         }
         else
-            player->AutoStoreLoot(m_spellInfo->Id, LootTemplates_Spell);    // create some random items
+            player->AutoStoreLoot(m_spellInfo->Id, LootTemplates_Spell, false, !IsTriggered());    // create some random items
     }
     /// @todo: ExecuteLogEffectCreateItem(i, m_spellInfo->Effects[i].ItemType);
 }
@@ -1934,8 +1942,8 @@ void Spell::EffectCreateRandomItem(SpellEffIndex /*effIndex*/)
         return;
     }
 
-    // create some random items
-    player->AutoStoreLoot(m_spellInfo->Id, LootTemplates_Spell);
+    // create some random items (MergedWorlds chunk 9.8: a player's own cast, which CheckCast let through only with a free place, mails what has no room)
+    player->AutoStoreLoot(m_spellInfo->Id, LootTemplates_Spell, false, !IsTriggered());
     /// @todo: ExecuteLogEffectCreateItem(i, m_spellInfo->Effects[i].ItemType);
 }
 

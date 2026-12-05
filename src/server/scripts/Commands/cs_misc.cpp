@@ -1908,11 +1908,22 @@ public:
         ItemPosCountVec dest;
         InventoryResult msg = playerTarget->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemId, count, &noSpaceForCount);
 
+        // MergedWorlds stage 9 chunk 9.8 (Z5, "GM gifts"): what no inventory of the target has room for is mailed to it (a GM command: no player can
+        // repeat it); a refusal that is not a lack of room (the unique count, a limit category) is answered as before
+        uint32 const mailedCount = msg != EQUIP_ERR_OK ? playerTarget->MailItemsWithNoRoom(itemId, count, noSpaceForCount, msg, 0, "the GM command .additem") : 0;
+        if (mailedCount)
+        {
+            handler->PSendSysMessage("Item {} x{} had no room in the bags and was mailed.", itemId, mailedCount);
+            noSpaceForCount -= mailedCount;
+        }
+
         if (msg != EQUIP_ERR_OK) // convert to possible store amount
-            count -= noSpaceForCount;
+            count -= noSpaceForCount + mailedCount;
 
         if (!count || dest.empty()) // can't add any
         {
+            if (mailedCount && !noSpaceForCount)
+                return true;
             handler->SendErrorMessage(LANG_ITEM_CANNOT_CREATE, itemId, noSpaceForCount);
             return false;
         }

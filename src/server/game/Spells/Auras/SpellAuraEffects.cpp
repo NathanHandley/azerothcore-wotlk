@@ -5613,8 +5613,13 @@ void AuraEffect::HandleChannelDeathItem(AuraApplication const* aurApp, uint8 mod
     InventoryResult msg = plCaster->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, GetSpellInfo()->Effects[m_effIndex].ItemType, count, &noSpaceForCount);
     if (msg != EQUIP_ERR_OK)
     {
+        // MergedWorlds stage 9 chunk 9.8 (Z5): earned by a kill (the Drain Soul and Shadowburn scripts give it only for an honor or experience
+        // target): what no inventory has room for is mailed (a capped item, the Soul Shard's 32, within its cap with the mailbox counted); the stock
+        // error only when nothing was mailed
+        uint32 const mailed = plCaster->MailItemsWithNoRoom(GetSpellInfo()->Effects[m_effIndex].ItemType, count, noSpaceForCount, msg, 0, "a channel's death item");
         count -= noSpaceForCount;
-        plCaster->SendEquipError(msg, nullptr, nullptr, GetSpellInfo()->Effects[m_effIndex].ItemType);
+        if (!mailed)
+            plCaster->SendEquipError(msg, nullptr, nullptr, GetSpellInfo()->Effects[m_effIndex].ItemType);
         if (count == 0)
             return;
     }
@@ -6078,7 +6083,7 @@ void AuraEffect::HandlePeriodicTriggerSpellAuraTick(Unit* target, Unit* caster) 
                                     if (!creature->GetCreatureTemplate()->SkinLootId)
                                         return;
 
-                                    player->AutoStoreLoot(creature->GetCreatureTemplate()->SkinLootId, LootTemplates_Skinning, true);
+                                    player->AutoStoreLoot(creature->GetCreatureTemplate()->SkinLootId, LootTemplates_Skinning, true, true);   // MergedWorlds chunk 9.8: the cloud is used up: mailed when no room
 
                                     creature->DespawnOrUnsummon();
                                 }

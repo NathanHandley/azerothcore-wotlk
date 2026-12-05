@@ -1992,8 +1992,10 @@ public:
     Item* EquipItem(uint16 pos, Item* pItem, bool update);
     void AutoUnequipOffhandIfNeed(bool force = false);
     bool StoreNewItemInBestSlots(uint32 item_id, uint32 item_count);
-    void AutoStoreLoot(uint8 bag, uint8 slot, uint32 loot_id, LootStore const& store, bool broadcast = false);
-    void AutoStoreLoot(uint32 loot_id, LootStore const& store, bool broadcast = false) { AutoStoreLoot(NULL_BAG, NULL_SLOT, loot_id, store, broadcast); }
+    // mailNoRoom (MergedWorlds stage 9 chunk 9.8): what no carried inventory has room for goes by MailItemsWithNoRoom instead of being dropped; only
+    // for a caller whose loot was paid for or earned once (loot-crafting, a random item cast, the disenchant roll, a gas cloud).  False: stock
+    void AutoStoreLoot(uint8 bag, uint8 slot, uint32 loot_id, LootStore const& store, bool broadcast = false, bool mailNoRoom = false);
+    void AutoStoreLoot(uint32 loot_id, LootStore const& store, bool broadcast = false, bool mailNoRoom = false) { AutoStoreLoot(NULL_BAG, NULL_SLOT, loot_id, store, broadcast, mailNoRoom); }
     LootItem* StoreLootItem(uint8 lootSlot, Loot* loot, InventoryResult& msg);
     void UpdateLootAchievements(LootItem* item, Loot* loot);
     void UpdateTitansGrip();
@@ -2611,6 +2613,29 @@ public:
     void SendItemRetrievalMail(uint32 itemEntry, uint32 count); // Item retrieval mails sent by The Postmaster (34337)
     void SendItemRetrievalMail(std::vector<std::pair<uint32, uint32>> mailItems); // Item retrieval mails sent by The Postmaster (34337)
     void SendItemRetrievalMail(Item* item); // As above, but for a pre-created item (preserves randomPropertyId)
+    // MergedWorlds stage 9 chunk 9.8 (Nathan's answer Z5, TODO T129; MWDevNotes research 13 section 6.4): the mail for a stock path that would otherwise
+    // create nothing, or drop the excess, when no carried inventory that may hold the item has room.  The contract:
+    //  - The caller asked CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemEntry, owed, &noSpace) ("anywhere", so the selected inventory and then the
+    //    overflow order) and got storeResult; it calls this BEFORE it stores dest, then stores dest exactly as it did (the overflow and its chat line
+    //    unchanged).  notStored: what that call could not place (its no_space_count, or owed for a caller that stores all or nothing).
+    //  - Only a lack of room is mailed: storeResult must be EQUIP_ERR_INVENTORY_FULL, and the part CanTakeMoreSimilarItems refuses (the unique count, a
+    //    limit category) is taken off.  Any other refusal (an item the character may not hold more of, no template, a world container) mails nothing
+    //    and the caller answers as it did.  So stored + mailed <= owed, and nothing is both stored and mailed (dest holds only what fits).
+    //  - Never mailed: a conjured item (the mail would let it outlive the logout that deletes it); an item with a carry limit (MaxCount, or a limit
+    //    category counted in the bags) beyond that limit, counting the copies already in the character's mailbox (the unique test does not see a
+    //    mail, so a path run again could otherwise pile copies up there).
+    //  - The mail is the stock retrieval mail (sender The Postmaster 34337, "Recovered Item", the stock life of 30 days).  Not the stock entry
+    //    overloads themselves: they drop a random property, send nothing at all for a count above MaxCount and put up to 14 items in a mail.  Here
+    //    the items are created with the character as owner and the random property kept, one stack an item, twelve items a mail, in one transaction.
+    //  - No quest count, achievement or "item obtained" hook for the mailed part, as the quest reward's mail: they run when the mail is taken
+    //    (MoveItemToInventory).  The player is told once, one system line; the caller sends its stock error only for what was not mailed.
+    //  - The freeze (AreCarriedSlotsBorrowed): nothing overflows, so "no room" means the stock slots only while another inventory may have room.  The
+    //    rest is mailed all the same: nothing can be lost, and no more is mailed than the same paid paths mail with every inventory full, so the freeze
+    //    opens no way to pile up mails.  Storing into an inventory that is not selected would break the freeze.  The line then says the other bags
+    //    are put away, not that every bag is full.
+    //  - Opt-in: a caller is a path with a cost, a cooldown or a once-only gain.  A free path a player can repeat at will must not call it (a mailbox
+    //    must not become unlimited storage).  path: a few words for the log line.  Returns the count mailed (0: nothing mailed).  The player's thread
+    uint32 MailItemsWithNoRoom(uint32 itemEntry, uint32 owed, uint32 notStored, InventoryResult storeResult, int32 randomPropertyId = 0, char const* path = "");
 
     /*********************************************************/
     /*** MAILED ITEMS SYSTEM ***/

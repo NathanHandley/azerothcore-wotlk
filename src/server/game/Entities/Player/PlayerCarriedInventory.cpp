@@ -26,6 +26,7 @@
 
 #include "Bag.h"
 #include "Chat.h"
+#include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "Item.h"
 #include "Language.h"
@@ -1980,4 +1981,125 @@ bool Player::DestroyHeldCarriedBagOnExpiry(Item* item)
         GetName(), GetGUID().GetCounter(), item->GetGUID().GetCounter(), item->GetEntry(), uint32(inventory), uint32(bagPlace));
     _DestroyHeldCarriedBag(inventory, bagPlace, true);
     return true;
+}
+
+// Chunk 9.8 (Nathan's answer Z5, TODO T129; research 13 section 6.4): the mail for a stock path that would otherwise drop what no inventory has room
+// for.  The contract is at the declaration (Player.h)
+uint32 Player::MailItemsWithNoRoom(uint32 itemEntry, uint32 owed, uint32 notStored, InventoryResult storeResult, int32 randomPropertyId, char const* path)
+{
+    // Only a lack of room, never another refusal
+    if (storeResult != EQUIP_ERR_INVENTORY_FULL || owed == 0 || notStored == 0)
+        return 0;
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemEntry);
+    if (!proto)
+        return 0;
+    if (notStored > owed)
+        notStored = owed;
+
+    // CanStoreItem answers "inventory full" with the part the unique count or a limit category refuses counted in: that part is no lack of room
+    uint32 noSimilar = 0;
+    CanTakeMoreSimilarItems(itemEntry, owed, nullptr, &noSimilar);
+    if (noSimilar >= notStored)
+        return 0;
+    uint32 toMail = notStored - noSimilar;
+    uint32 const storedNow = owed - notStored;
+
+    // A conjured item is deleted at a logout after a while; a mail would let it outlive that
+    if (proto->HasFlag(ITEM_FLAG_CONJURED))
+    {
+        LOG_INFO("server.mwclass", "Player::MailItemsWithNoRoom: player {} ({}): {} x{} (entry {}, {}) had no room and is conjured: not mailed",
+            GetName(), GetGUID().GetCounter(), proto->Name1, toMail, itemEntry, path);
+        return 0;
+    }
+
+    // A carry limit counts the copies already in the mailbox too, so a path run again cannot pile copies up there.  The limit category's items are
+    // counted by their templates (a mail item is known by its entry; its count from the item when it is loaded, else one)
+    uint32 const maxCount = (proto->MaxCount > 0 && proto->MaxCount != 2147483647) ? uint32(proto->MaxCount) : 0;
+    ItemLimitCategoryEntry const* limitEntry = proto->ItemLimitCategory ? sItemLimitCategoryStore.LookupEntry(proto->ItemLimitCategory) : nullptr;
+    bool const limitHave = limitEntry && limitEntry->mode == ITEM_LIMIT_CATEGORY_MODE_HAVE;
+    if (maxCount || limitHave)
+    {
+        uint32 sameInMail = 0;
+        uint32 categoryInMail = 0;
+        for (Mail const* mail : m_mail)
+        {
+            if (!mail || mail->state == MAIL_STATE_DELETED)
+                continue;
+            for (MailItemInfo const& info : mail->items)
+            {
+                Item* mailed = GetMItem(info.item_guid);
+                uint32 const n = mailed ? mailed->GetCount() : 1;
+                if (info.item_template == itemEntry)
+                    sameInMail += n;
+                if (limitHave)
+                    if (ItemTemplate const* other = sObjectMgr->GetItemTemplate(info.item_template))
+                        if (other->ItemLimitCategory == proto->ItemLimitCategory)
+                            categoryInMail += n;
+            }
+        }
+        auto room = [](uint32 limit, uint32 used) { return limit > used ? limit - used : 0u; };
+        if (maxCount)
+            toMail = std::min(toMail, room(maxCount, GetItemCount(itemEntry, true) + _GetClassContainerItemCount(itemEntry, nullptr) + storedNow + sameInMail));
+        if (limitHave)
+            toMail = std::min(toMail, room(limitEntry->maxCount, GetItemCountWithLimitCategory(proto->ItemLimitCategory)
+                + _GetClassContainerItemCountWithLimitCategory(proto->ItemLimitCategory, nullptr) + storedNow + categoryInMail));
+        if (toMail == 0)
+        {
+            LOG_INFO("server.mwclass", "Player::MailItemsWithNoRoom: player {} ({}): {} x{} (entry {}, {}) had no room; not mailed: its carry limit is reached with {} in the mailbox",
+                GetName(), GetGUID().GetCounter(), proto->Name1, notStored - noSimilar, itemEntry, path, limitHave ? categoryInMail : sameInMail);
+            return 0;
+        }
+    }
+
+    // The stock retrieval mail's sender, text and life; one stack an item, twelve items a mail, one transaction
+    uint32 const maxStack = std::max<uint32>(1, proto->GetMaxStackSize());
+    uint32 left = toMail;
+    uint32 mailed = 0;
+    uint32 mails = 0;
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    while (left > 0)
+    {
+        MailDraft draft("Recovered Item", "We recovered a lost item in the twisting nether and noted that it was yours.$B$BPlease find said object enclosed.");
+        uint8 items = 0;
+        while (left > 0 && items < MAX_MAIL_ITEMS)
+        {
+            uint32 const count = std::min(left, maxStack);
+            // Created without an owner, as the stock retrieval mail's items are: an item that rolls a random property marks itself changed for its
+            // owner, and an owned one would enter this player's save queue, where the next save judges a mailed item by a bag place it does not
+            // have (and deletes it when that place is empty).  The owner is set after, for the row
+            Item* item = Item::CreateItem(itemEntry, count, nullptr, false, randomPropertyId);
+            if (!item)
+            {
+                LOG_ERROR("server.mwclass", "Player::MailItemsWithNoRoom: player {} ({}): could not create {} x{} (entry {}, {}) for the mail", GetName(),
+                    GetGUID().GetCounter(), proto->Name1, count, itemEntry, path);
+                left = 0;
+                break;
+            }
+            item->SetOwnerGUID(GetGUID());
+            item->SaveToDB(trans);
+            draft.AddItem(item);
+            left -= count;
+            mailed += count;
+            ++items;
+        }
+        if (items == 0)
+            break;
+        draft.SendMailTo(trans, MailReceiver(this, GetGUID().GetCounter()), MailSender(MAIL_CREATURE, 34337 /* The Postmaster */));
+        ++mails;
+    }
+    CharacterDatabase.CommitTransaction(trans);
+    if (mailed == 0)
+        return 0;
+
+    std::string const link = Acore::StringFormat("|c{:08x}|Hitem:{}:0:0:0:0:0:0:0:0:0|h[{}]|h|r", ItemQualityColors[proto->Quality < MAX_ITEM_QUALITY ? proto->Quality : 0],
+        proto->ItemId, proto->Name1);
+    std::string const what = mailed > 1 ? Acore::StringFormat("{} x{}", link, mailed) : link;
+    bool const frozen = AreCarriedSlotsBorrowed();
+    if (frozen)
+        _SendCarriedChatLine(Acore::StringFormat("Your bags in use have no room for {}, and your other bags are put away for now: it was sent to your mailbox.", what));
+    else
+        _SendCarriedChatLine(Acore::StringFormat("None of your bags has room for {}: it was sent to your mailbox.", what));
+    LOG_INFO("server.mwclass", "Player::MailItemsWithNoRoom: player {} ({}): {} x{} (entry {}, random property {}) mailed in {} mail(s) ({}; owed {}, stored {}, held back by the carry limit {}, frozen {})",
+        GetName(), GetGUID().GetCounter(), proto->Name1, mailed, itemEntry, randomPropertyId, mails, path, owed, storedNow, noSimilar, frozen ? "yes" : "no");
+    return mailed;
 }

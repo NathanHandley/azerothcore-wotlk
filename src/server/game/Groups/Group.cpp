@@ -1793,7 +1793,9 @@ void Group::CountTheRoll(Rolls::iterator rollI)
 
                         if (msg == EQUIP_ERR_OK)
                         {
-                            player->AutoStoreLoot(pProto->DisenchantID, LootTemplates_Disenchant, true);
+                            // MergedWorlds stage 9 chunk 9.8 (Z5): the test above is for the rolled item, not its materials; materials with no room in
+                            // any inventory were lost: now mailed (the roll is earned once)
+                            player->AutoStoreLoot(pProto->DisenchantID, LootTemplates_Disenchant, true, true);
                         }
                         else
                         {
