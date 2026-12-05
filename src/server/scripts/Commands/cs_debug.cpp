@@ -199,6 +199,7 @@ public:
         {
             { "info",           HandleMWInvInfoCommand,                rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "check",          HandleMWInvCheckCommand,               rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            { "count",          HandleMWInvCountCommand,               rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "put",            HandleMWInvPutCommand,                 rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "nosave",         HandleMWInvNoSaveCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "packet",         HandleMWInvPacketCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
@@ -2500,6 +2501,39 @@ public:
             uint32(breaches.size()), unsaved);
         for (std::string const& breach : breaches)
             handler->PSendSysMessage("  BREACH: {}", breach);
+        // Chunk 9.2a (T139 b): the places reserved for rows the loader left (not breaches: known, and kept unusable)
+        std::vector<std::string> reserved;
+        player->ListCarriedReservedPlaces(reserved);
+        for (std::string const& line : reserved)
+            handler->PSendSysMessage("  {}", line);
+    }
+
+    // Stage 9 chunk 9.2a: .mwinv count <item entry> [player]: what the server's counting and finding primitives answer for that entry (research 13 section
+    // 6.2: all four inventories), and where the copies are by inventory; the free places (the stock count, and the count for an item of that entry)
+    static bool HandleMWInvCountCommand(ChatHandler* handler, uint32 entry, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
+        uint32 perInventory[MW_CARRIED_INVENTORY_COUNT] = {};
+        std::string places;
+        player->ForEachCarriedItem(0x0F, [&](Item* item, uint8 inventory)
+        {
+            if (item->GetEntry() != entry)
+                return;
+            perInventory[inventory] += item->GetCount();
+            places += Acore::StringFormat(" {}x{}@inv{}:{}/{}", item->GetGUID().GetCounter(), item->GetCount(), uint32(inventory), uint32(item->GetBagSlot()), uint32(item->GetSlot()));
+        });
+        Item* found = player->GetItemByEntry(entry);
+        handler->PSendSysMessage("mwinv count {} ({}): {}: GetItemCount {} (with the bank {}), HasItemCount(1) {}, GetItemByEntry {}; by inventory: Shared {}, Primary's {}, "
+            "Secondary's {}, Bonus's {} (selected {}); copies:{}", entry, proto ? proto->Name1 : std::string("?"), player->GetName(), player->GetItemCount(entry),
+            player->GetItemCount(entry, true), player->HasItemCount(entry, 1) ? 1 : 0,
+            found ? Acore::StringFormat("item {} at bag {} slot {}", found->GetGUID().GetCounter(), uint32(found->GetBagSlot()), uint32(found->GetSlot())) : std::string("none"),
+            perInventory[0], perInventory[1], perInventory[2], perInventory[3], uint32(player->GetSelectedCarriedInventory()), places.empty() ? std::string(" none") : places);
+        handler->PSendSysMessage("mwinv count {}: free places: GetFreeInventorySpace() {}, GetFreeInventorySpace(this item) {}; CanTakeMoreSimilarItems(1) {}", entry,
+            player->GetFreeInventorySpace(), player->GetFreeInventorySpace(proto), proto ? uint32(player->CanTakeMoreSimilarItems(entry, 1)) : 0);
+        return true;
     }
 
     // Stage 9 chunk 9.1: .mwinv check [player]: the invariants C1 to C6 (research 13 section 3.8) from memory, and against the rows for every item whose
@@ -2569,7 +2603,8 @@ public:
         if (!player)
             return false;
         static uint32 const allowed[] = { CMSG_USE_ITEM, CMSG_OPEN_ITEM, CMSG_READ_ITEM, CMSG_AUTOEQUIP_ITEM, CMSG_AUTOSTORE_BAG_ITEM, CMSG_SWAP_ITEM, CMSG_SWAP_INV_ITEM,
-            CMSG_SPLIT_ITEM, CMSG_DESTROYITEM, CMSG_SET_TRADE_ITEM, CMSG_WRAP_ITEM, CMSG_AUTOSTORE_BANK_ITEM, CMSG_AUTOBANK_ITEM };
+            CMSG_SPLIT_ITEM, CMSG_DESTROYITEM, CMSG_SET_TRADE_ITEM, CMSG_WRAP_ITEM, CMSG_AUTOSTORE_BANK_ITEM, CMSG_AUTOBANK_ITEM,
+            CMSG_AUTOEQUIP_ITEM_SLOT };   // chunk 9.2a: the by-guid equip (an item GetItemByGuid finds in a held inventory)
         if (std::find(std::begin(allowed), std::end(allowed), opcode) == std::end(allowed))
         {
             handler->SendErrorMessage("mwinv packet: opcode 0x{:X} is not one of the item opcodes that name a place", opcode);

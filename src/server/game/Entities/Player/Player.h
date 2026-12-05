@@ -862,6 +862,11 @@ struct MWCarriedInventory
     bool loaded = false;                                    // Shared always; a class inventory while its class is in its slot
     uint8 world = 0;                                        // the class it was loaded for (a class inventory)
     uint32 key = 0;
+    // Chunk 9.2a (TODO T139 b): the home places (bag guid or 0, slot) of the rows the loader left where they are (an item with no template, or one
+    // loaded elsewhere), with the item guid and entry of each.  Such a place is EMPTY in memory but its row holds the table's unique place key, so no
+    // item may be stored there: the stores into a held inventory respect it (Player::IsCarriedPlaceReserved).  Kept until the inventory is loaded
+    // again (the next login or class switch), which rebuilds it from the rows then present
+    std::map<std::pair<uint32, uint8>, std::pair<uint32, uint32>> reserved;
 };
 
 enum WorldContainerBlock : uint8
@@ -1591,6 +1596,11 @@ public:
     [[nodiscard]] Item* GetItemByPos(uint8 bag, uint8 slot) const;
     [[nodiscard]] Bag*  GetBagByPos(uint8 slot) const;
     [[nodiscard]] uint32 GetFreeInventorySpace() const;
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2): the free places for an item to be made (nullptr: an item not
+    // known yet), in the inventories the store would put it in: the selected inventory (the stock count above, unchanged) and every other inventory
+    // CanStoreItem overflows into for that item.  So a spell that asks for free space and then stores (Spell::CheckItems, AutoStoreLoot) agrees with
+    // the store.  Until chunk 9.2b gives CanStoreItem the overflow, that is the selected inventory alone (Player::_GetCarriedOverflowMask)
+    [[nodiscard]] uint32 GetFreeInventorySpace(ItemTemplate const* proto) const;
     [[nodiscard]] inline Item* GetUseableItemByPos(uint8 bag, uint8 slot) const //Does additional check for disarmed weapons
     {
         if (!CanUseAttackType(GetAttackBySlot(slot)))
@@ -1657,6 +1667,14 @@ public:
     // and held bags): the backpack places first, then each bag place's bag before its contents.  The visitor is visit(Item*, uint8 inventory); when it
     // returns bool, false stops the walk (and the call returns false)
     template<class F> bool ForEachCarriedItem(uint8 inventoryMask, F&& visit) const;
+    // Chunk 9.2a (research 13 section 6.2, D302): the inventories that are loaded and NOT selected (bit i: inventory i).  The stock carried slots are the
+    // selected inventory; ForEachCarriedItem over this mask walks the others in the overflow order (Shared, the Primary's, the Secondary's, the Bonus's),
+    // so a primitive that walks the stock slots and then this mask sees all four, the selected one first.  0 for a character with no class inventory
+    [[nodiscard]] uint8 GetHeldCarriedInventoryMask() const;
+    // Chunk 9.2a (TODO T139 b): a home place of a class inventory (bag 0 and slot 19 to 38, or a bag's guid and a place in it) holding a row the loader
+    // left; nothing may be stored there until the row is gone (MWCarriedInventory::reserved)
+    [[nodiscard]] bool IsCarriedPlaceReserved(uint8 inventory, ObjectGuid::LowType bagGuid, uint8 slot) const;
+    void ListCarriedReservedPlaces(std::vector<std::string>& lines) const;     // .mwinv info and check: one "RESERVED:" line per reserved place
     // Chunk 9.1's one way an item changes inventory (the GM test tool .mwinv put; chunk 9.2b's MoveItemToCarriedInventory and its opcode build on it):
     // the item, at a carried place of a loaded inventory (the stock backpack or a bag in a stock bag place of the selected inventory, a holder or a held
     // bag of another), to the first free place of inventory toInventory, or with intoBagPlace 0 to 3 into that bag place's bag.  An empty bag goes to the
@@ -3800,6 +3818,18 @@ protected:
     void _GetCarriedItemsInOrder(uint8 inventoryMask, std::vector<std::pair<Item*, uint8>>& items) const;   // ForEachCarriedItem's walk
     void _HoldCarriedBag(uint8 inventory, uint8 bagPlace, Bag* bag, bool update);
     Bag* _UnholdCarriedBag(uint8 inventory, uint8 bagPlace, bool update);
+    // Chunk 9.2a: a held bag destroyed with what is in it, as Player::DestroyItem destroys a bag in a stock bag place.  A held bag has no address a stock
+    // path can name (its container is none and its own slot 19 + n is the selected inventory's bag place n), so it is never destroyed by its position
+    void _DestroyHeldCarriedBag(uint8 inventory, uint8 bagPlace, bool update);
+    // Chunk 9.2a: every item of the inventories that are not selected that matches (the conjured and zone-bound removals): the items first, by their own
+    // holder or held bag address, then the held bags that match, with what is left in them
+    void _DestroyHeldCarriedItemsIf(std::function<bool(Item*)> const& match, bool update);
+    // Chunk 9.2a: the inventories (bit i) CanStoreItem overflows into for an item of that template, in the overflow order; 0 until chunk 9.2b builds the
+    // overflow (the store reaches the selected inventory only before it).  GetFreeInventorySpace(proto) counts exactly these, so check and store agree
+    [[nodiscard]] uint8 _GetCarriedOverflowMask(ItemTemplate const* proto) const;
+    // Chunk 9.2a: the free places of an inventory that is not selected an item of that template may go into (its holder's free places, and the free
+    // places of its held bags the item may enter), reserved places left out
+    [[nodiscard]] uint32 _GetCarriedFreePlaces(uint8 inventory, ItemTemplate const* proto) const;
     // Where an item of a carried inventory is saved (research 13 section 3.5): its inventory, and its home place there (bag 0 and slot 19 to 38, or its
     // bag's guid and the place in it).  MW_CARRIED_ROW_NONE: not a carried place (the stock save as before); MW_CARRIED_ROW_BROKEN: a carried place this
     // character cannot name a class for (never written)

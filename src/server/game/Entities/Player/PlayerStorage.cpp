@@ -329,6 +329,20 @@ InventoryResult Player::CanUnequipItems(uint32 item, uint32 count) const
                             return EQUIP_ERR_OK;
                     }
 
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2, D302): the inventories that are not selected are carried too
+    // (nothing in them is worn, so nothing there needs unequipping).  None for a character with no class inventory
+    bool enough = false;
+    ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* pItem, uint8) -> bool
+    {
+        if (pItem->GetEntry() != item)
+            return true;
+        tempcount += pItem->GetCount();
+        enough = tempcount >= count;
+        return !enough;
+    });
+    if (enough)
+        return EQUIP_ERR_OK;
+
     // not found req. item count and have unequippable items
     return res;
 }
@@ -355,6 +369,18 @@ uint32 Player::GetItemCount(uint32 item, bool inBankAlso, Item* skipItem) const
             if (Item* pItem = GetItemByPos(INVENTORY_SLOT_BAG_0, i))
                 if (pItem != skipItem && pItem->HasSocket())
                     count += pItem->GetGemCountWithID(item);
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2, D302): the inventories that are not selected count as the stock
+    // carried slots above do (their backpack places, their bags, what is in their bags; gems as above).  Nothing for a character with no class inventory
+    ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* pItem, uint8)
+    {
+        if (pItem == skipItem)
+            return;
+        if (pItem->GetEntry() == item)
+            count += pItem->GetCount();
+        if (skipItem && skipItem->GetTemplate()->GemProperties && pItem->HasSocket())
+            count += pItem->GetGemCountWithID(item);
+    });
 
     if (inBankAlso)
     {
@@ -398,6 +424,15 @@ uint32 Player::GetItemCountWithLimitCategory(uint32 limitCategory, Item* skipIte
     for (int i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; ++i)
         if (Bag* pBag = GetBagByPos(i))
             count += pBag->GetItemCountWithLimitCategory(limitCategory, skipItem);
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2): the inventories that are not selected too
+    ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* pItem, uint8)
+    {
+        if (pItem != skipItem)
+            if (ItemTemplate const* pProto = pItem->GetTemplate())
+                if (pProto->ItemLimitCategory == limitCategory)
+                    count += pItem->GetCount();
+    });
 
     for (int i = BANK_SLOT_ITEM_START; i < BANK_SLOT_BAG_END; ++i)
         if (Item* pItem = GetItemByPos(INVENTORY_SLOT_BAG_0, i))
@@ -443,6 +478,22 @@ Item* Player::GetItemByGuid(ObjectGuid guid) const
                 if (Item* pItem = pBag->GetItemByPos(j))
                     if (pItem->GetGUID() == guid)
                         return pItem;
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2): an item in an inventory that is not selected, at its holder or
+    // held bag address (Item::GetBagSlot), as an item in the bank is found here.  A held bag ITSELF is not: it has no address a stock path can name (no
+    // container, and its own slot 19 + n is the selected inventory's bag place n), so every handler that acts on GetBagSlot / GetSlot would act on
+    // another bag.  Its guid answers nullptr, the stock "not found"
+    Item* held = nullptr;
+    ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* pItem, uint8) -> bool
+    {
+        if (pItem->GetGUID() != guid)
+            return true;
+        if (!IsHeldCarriedBag(pItem))
+            held = pItem;
+        return false;
+    });
+    if (held)
+        return held;
 
     return nullptr;
 }
@@ -507,6 +558,18 @@ uint32 Player::GetFreeInventorySpace() const
             freeSpace += bag->GetFreeSlots();
     }
 
+    return freeSpace;
+}
+
+// MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2): the selected inventory's free places exactly as the stock count above,
+// plus those of each inventory the store overflows into for this item (none before chunk 9.2b: _GetCarriedOverflowMask), so a check and the store agree
+uint32 Player::GetFreeInventorySpace(ItemTemplate const* proto) const
+{
+    uint32 freeSpace = GetFreeInventorySpace();
+    uint8 const overflow = _GetCarriedOverflowMask(proto);
+    for (uint8 i = 0; i < MW_CARRIED_INVENTORY_COUNT; ++i)
+        if (overflow & (1u << i))
+            freeSpace += _GetCarriedFreePlaces(i, proto);
     return freeSpace;
 }
 
@@ -782,6 +845,20 @@ bool Player::HasItemCount(uint32 item, uint32 count, bool inBankAlso) const
         }
     }
 
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2, D302): the inventories that are not selected count too.  Nothing
+    // for a character with no class inventory
+    bool enough = false;
+    ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* pItem, uint8) -> bool
+    {
+        if (pItem->GetEntry() != item || pItem->IsInTrade())
+            return true;
+        tempcount += pItem->GetCount();
+        enough = tempcount >= count;
+        return !enough;
+    });
+    if (enough)
+        return true;
+
     if (inBankAlso)
     {
         for (uint8 i = BANK_SLOT_ITEM_START; i < BANK_SLOT_ITEM_END; i++)
@@ -1003,7 +1080,11 @@ bool Player::HasItemTotemCategory(uint32 TotemCategory) const
             }
         }
     }
-    return false;
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2): a tool in an inventory that is not selected is carried too
+    return !ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* heldItem, uint8) -> bool
+    {
+        return !IsTotemCategoryCompatiableWith(heldItem->GetTemplate(), TotemCategory);
+    });
 }
 
 bool Player::IsTotemCategoryCompatiableWith(ItemTemplate const* pProto, uint32 requiredTotemCategoryId) const
@@ -3900,6 +3981,38 @@ void Player::DestroyItemCount(uint32 itemEntry, uint32 count, bool update, bool 
         }
     }
 
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2, D302; the owner's rule of 2026-12-04: all four count, "but
+    // should pull from active first").  The loops above are the selected inventory (the stock carried slots), unchanged.  Then the inventories that are
+    // not selected, in the overflow order (Shared, the Primary's, the Secondary's, the Bonus's): their backpack places and the contents of their bags
+    // here, each item taken where it is (a stack that is enough is reduced in place, by its own address); their bags themselves after the worn items
+    // below, as the stock bag places are.  Nothing for a character with no class inventory
+    uint8 const heldMask = GetHeldCarriedInventoryMask();
+    if (heldMask)
+    {
+        bool done = false;
+        ForEachCarriedItem(heldMask, [&](Item* item, uint8) -> bool
+        {
+            if (item->GetEntry() != itemEntry || item->IsInTrade() || IsHeldCarriedBag(item))
+                return true;
+            if (item->GetCount() + remcount <= count)
+            {
+                remcount += item->GetCount();
+                DestroyItem(item->GetBagSlot(), item->GetSlot(), update);
+                done = remcount >= count;
+                return !done;
+            }
+            ItemRemovedQuestCheck(item->GetEntry(), count - remcount);
+            item->SetCount(item->GetCount() - count + remcount);
+            if (IsInWorld() && update)
+                item->SendUpdateToPlayer(this);
+            item->SetState(ITEM_CHANGED, this);
+            done = true;
+            return false;
+        });
+        if (done)
+            return;
+    }
+
     // in equipment and bag list
     for (uint8 i = EQUIPMENT_SLOT_START; i < INVENTORY_SLOT_BAG_END; i++)
     {
@@ -3927,6 +4040,40 @@ void Player::DestroyItemCount(uint32 itemEntry, uint32 count, bool update, bool 
                     item->SetState(ITEM_CHANGED, this);
                     return;
                 }
+            }
+        }
+    }
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a): the bags of the inventories that are not selected, as the stock bag places just above (with
+    // unequip_check only an empty one, as CanUnequipItem allows; without it, with what is in it, as DestroyItem does).  By their inventory and place,
+    // never by a position (Player::_DestroyHeldCarriedBag)
+    for (uint8 inventory = 0; heldMask && inventory < MW_CARRIED_INVENTORY_COUNT; ++inventory)
+    {
+        if (!(heldMask & (1u << inventory)))
+            continue;
+        for (uint8 bagPlace = 0; bagPlace < MW_CARRIED_BAG_PLACES; ++bagPlace)
+        {
+            Bag* bag = m_mwInventories[inventory].heldBags[bagPlace];
+            if (!bag || bag->GetEntry() != itemEntry || bag->IsInTrade())
+                continue;
+            if (bag->GetCount() + remcount <= count)
+            {
+                if (!unequip_check || bag->IsEmpty())
+                {
+                    remcount += bag->GetCount();
+                    _DestroyHeldCarriedBag(inventory, bagPlace, update);
+                    if (remcount >= count)
+                        return;
+                }
+            }
+            else
+            {
+                ItemRemovedQuestCheck(bag->GetEntry(), count - remcount);
+                bag->SetCount(bag->GetCount() - count + remcount);
+                if (IsInWorld() && update)
+                    bag->SendUpdateToPlayer(this);
+                bag->SetState(ITEM_CHANGED, this);
+                return;
             }
         }
     }
@@ -4022,6 +4169,10 @@ void Player::DestroyZoneLimitedItem(bool update, uint32 new_zone)
         if (Item* pItem = GetItemByPos(INVENTORY_SLOT_BAG_0, i))
             if (pItem->IsLimitedToAnotherMapOrZone(GetMapId(), new_zone))
                 DestroyItem(INVENTORY_SLOT_BAG_0, i, update);
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2, D323): a zone-bound item must not survive in an inventory that is
+    // not selected either
+    _DestroyHeldCarriedItemsIf([this, new_zone](Item* item) { return item->IsLimitedToAnotherMapOrZone(GetMapId(), new_zone); }, update);
 }
 
 void Player::DestroyConjuredItems(bool update)
@@ -4049,6 +4200,9 @@ void Player::DestroyConjuredItems(bool update)
         if (Item* pItem = GetItemByPos(INVENTORY_SLOT_BAG_0, i))
             if (pItem->IsConjuredConsumable())
                 DestroyItem(INVENTORY_SLOT_BAG_0, i, update);
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2, D323): nor in an inventory that is not selected
+    _DestroyHeldCarriedItemsIf([](Item* item) { return item->IsConjuredConsumable(); }, update);
 }
 
 Item* Player::GetItemByEntry(uint32 entry) const
@@ -4076,7 +4230,17 @@ Item* Player::GetItemByEntry(uint32 entry) const
             if (pItem->GetEntry() == entry)
                 return pItem;
 
-    return nullptr;
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2): after every stock place (the selected inventory first), the
+    // inventories that are not selected in the overflow order.  A held bag itself is never answered (no address a stock path can name: GetItemByGuid)
+    Item* held = nullptr;
+    ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* pItem, uint8) -> bool
+    {
+        if (pItem->GetEntry() != entry || IsHeldCarriedBag(pItem))
+            return true;
+        held = pItem;
+        return false;
+    });
+    return held;
 }
 
 void Player::DestroyItemCount(Item* pItem, uint32& count, bool update)
@@ -4235,6 +4399,16 @@ void Player::SwapItem(uint16 src, uint16 dst)
         return;
 
     LOG_DEBUG("entities.player.items", "STORAGE: SwapItem bag = {}, slot = {}, item = {}", dstbag, dstslot, pSrcItem->GetEntry());
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2, D303): never from or to a holder or held bag address (an inventory
+    // that is not selected).  The handlers that name a place refuse those addresses through IsValidPos; the handlers that name an item BY GUID
+    // (HandleAutoEquipItemSlotOpcode, HandleEquipmentSetUse) reach here with the position of an item GetItemByGuid found there, and no classifier below
+    // knows the address: an occupied destination's item would be taken out and put nowhere.  The stock refusal; to equip it, its inventory is selected
+    if (IsCarriedHolderAddress(srcbag) || IsCarriedHolderAddress(dstbag))
+    {
+        SendEquipError(EQUIP_ERR_CANT_DO_RIGHT_NOW, pSrcItem, pDstItem);
+        return;
+    }
 
     if (!IsAlive())
     {
@@ -4989,6 +5163,17 @@ void Player::RemoveArenaEnchantments(EnchantmentSlot slot)
                     if (uint32 enchId = pItem->GetEnchantmentId(slot))
                         if (!sSpellMgr->IsArenaAllowedEnchancment(enchId))
                             pItem->ClearEnchantment(slot);
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2): in the inventories that are not selected (their backpack places
+    // and what is in their bags, as the two loops above; a bag itself carries no such enchantment there either)
+    ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* pItem, uint8)
+    {
+        if (IsHeldCarriedBag(pItem))
+            return;
+        if (uint32 enchId = pItem->GetEnchantmentId(slot))
+            if (!sSpellMgr->IsArenaAllowedEnchancment(enchId))
+                pItem->ClearEnchantment(slot);
+    });
 }
 
 // duration == 0 will remove item enchant

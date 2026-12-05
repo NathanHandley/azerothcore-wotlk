@@ -113,13 +113,20 @@ void WorldSession::HandleUseItemOpcode(WorldPacket& recvPacket)
             "class's container)", pUser->GetName(), pUser->GetGUID().GetCounter(), uint32(bagIndex), uint32(slot),
             there ? Acore::StringFormat("item {} (entry {}) is not in effect there", there->GetGUID().GetCounter(), there->GetEntry()) : std::string("no item there"));
     }
-    if (!inEffectItem && RefuseWorldContainerPos(bagIndex, slot))     // MergedWorlds world equipment
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2, D303): the one packet admitted at a holder or held bag address
+    // (bag bytes 91 to 110, an inventory that is not selected) is the use of an item.  The stock handler then runs unchanged: the item at that place,
+    // the guid the packet carries compared below, the cast; a charge or a stack it uses up is taken from that item where it is.  Every other packet that
+    // names a place still refuses these addresses (IsValidPos, RefuseWorldContainerPos, IsBankPosOutOfReach).  An empty place, the selected inventory's
+    // empty holder, a held bag's own guid: the stock "not found"
+    bool const heldCarriedUse = !inEffectItem && Player::IsCarriedHolderAddress(bagIndex);
+    if (!inEffectItem && !heldCarriedUse && RefuseWorldContainerPos(bagIndex, slot))     // MergedWorlds world equipment
         return;
 
     Item* pItem = inEffectItem ? inEffectItem : pUser->GetUseableItemByPos(bagIndex, slot);
     // MergedWorlds account bank: out of reach, or in the account bank (using it there could bind it while it stays shared).  An item in effect at its
-    // class container address is neither (IsBankPosOutOfReach answers true for every world container address)
-    if (!inEffectItem && (IsBankPosOutOfReach(bagIndex, slot) || Player::IsAccountBankPos(bagIndex, slot)))
+    // class container address is neither (IsBankPosOutOfReach answers true for every world container address); nor is an item at a carried holder
+    // address (stage 9: IsBankPosOutOfReach answers true for those too)
+    if (!inEffectItem && !heldCarriedUse && (IsBankPosOutOfReach(bagIndex, slot) || Player::IsAccountBankPos(bagIndex, slot)))
         pItem = nullptr;
     if (!pItem)
     {

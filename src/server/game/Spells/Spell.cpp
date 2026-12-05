@@ -7748,8 +7748,10 @@ SpellCastResult Spell::CheckItems(uint32* param1, uint32* param2)
                 {
                     // SPELL_EFFECT_CREATE_ITEM_2 differs from SPELL_EFFECT_CREATE_ITEM in that it picks the random item to create from a pool of potential items,
                     // so we need to make sure there is at least one free space in the player's inventory
+                    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2): the free places for the item to be made, as the store
+                    // will look for them (the selected inventory, and from chunk 9.2b each inventory the store overflows into for that item)
                     if (m_spellInfo->Effects[i].Effect == SPELL_EFFECT_CREATE_ITEM_2)
-                        if (target->ToPlayer()->GetFreeInventorySpace() == 0)
+                        if (target->ToPlayer()->GetFreeInventorySpace(sObjectMgr->GetItemTemplate(m_spellInfo->Effects[i].ItemType)) == 0)
                         {
                             player->SendEquipError(EQUIP_ERR_INVENTORY_FULL, nullptr, nullptr, m_spellInfo->Effects[i].ItemType);
                             return SPELL_FAILED_DONT_REPORT;
@@ -7794,7 +7796,8 @@ SpellCastResult Spell::CheckItems(uint32* param1, uint32* param2)
             }
             case SPELL_EFFECT_CREATE_RANDOM_ITEM:
             {
-                if (player->GetFreeInventorySpace() == 0)
+                // MergedWorlds stage 9 chunk 9.2a: an item not known yet (nullptr): the places any item may go (as CREATE_ITEM_2 above)
+                if (player->GetFreeInventorySpace(nullptr) == 0)
                 {
                     player->SendEquipError(EQUIP_ERR_INVENTORY_FULL, nullptr, nullptr, m_spellInfo->Effects[i].ItemType);
                     return SPELL_FAILED_DONT_REPORT;

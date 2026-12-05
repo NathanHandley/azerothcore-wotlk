@@ -5379,6 +5379,14 @@ void Player::DurabilityLossAll(double percent, bool inventory)
                 for (uint32 j = 0; j < pBag->GetBagSize(); j++)
                     if (Item* pItem = GetItemByPos(i, j))
                         DurabilityLoss(pItem, percent);
+
+        // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2, D323): the inventories that are not selected wear as the
+        // backpack and the bags do (bags have no durability)
+        ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* pItem, uint8)
+        {
+            if (!IsHeldCarriedBag(pItem))
+                DurabilityLoss(pItem, percent);
+        });
     }
 }
 
@@ -5431,6 +5439,13 @@ void Player::DurabilityPointsLossAll(int32 points, bool inventory)
                 for (uint32 j = 0; j < pBag->GetBagSize(); j++)
                     if (Item* pItem = GetItemByPos(i, j))
                         DurabilityPointsLoss(pItem, points);
+
+        // MergedWorlds four carried inventories (stage 9 chunk 9.2a, D323): the inventories that are not selected too (as DurabilityLossAll)
+        ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* pItem, uint8)
+        {
+            if (!IsHeldCarriedBag(pItem))
+                DurabilityPointsLoss(pItem, points);
+        });
     }
 }
 
@@ -5495,6 +5510,14 @@ uint32 Player::DurabilityRepairAll(bool cost, float discountMod, bool guildBank)
         if (_GetWorldContainer(WORLD_CONTAINER_CLASS_EQUIPMENT, uint8(n + 1)))
             for (uint8 i = 0; i < WORLD_CONTAINER_SIZE; ++i)
                 TotalCost += DurabilityRepair((uint16(GetWorldContainerAddress(WORLD_CONTAINER_CLASS_EQUIPMENT, uint8(n + 1))) << 8) | i, cost, discountMod, guildBank);
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2, D323): the items of the inventories that are not selected, at
+    // their holder and held bag addresses (the client's repair-all figure includes them from chunk 9.4 on; until then it shows less than this charges)
+    ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* pItem, uint8)
+    {
+        if (!IsHeldCarriedBag(pItem))
+            TotalCost += DurabilityRepair((uint16(pItem->GetBagSlot()) << 8) | pItem->GetSlot(), cost, discountMod, guildBank);
+    });
     return TotalCost;
 }
 
@@ -7854,6 +7877,13 @@ void Player::CastAllObtainSpells()
             if (Item* item = bag->GetItemByPos(slot))
                 ApplyItemObtainSpells(item, true);
     }
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2): the items of the inventories that are not selected are carried
+    ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* item, uint8)
+    {
+        if (!IsHeldCarriedBag(item))
+            ApplyItemObtainSpells(item, true);
+    });
 }
 
 void Player::ApplyItemObtainSpells(Item* item, bool apply)
@@ -7883,6 +7913,10 @@ void Player::UpdateItemObtainSpells(Item* item, uint8 bag, uint8 slot)
     if (IsBankPos(bag, slot))
         ApplyItemObtainSpells(item, false);
     else if (bag == INVENTORY_SLOT_BAG_0 || (bag >= INVENTORY_SLOT_BAG_START && bag < INVENTORY_SLOT_BAG_END))
+        ApplyItemObtainSpells(item, true);
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a): an item stored into an inventory that is not selected is carried (a move between
+    // inventories is RemoveItem, which takes the aura, then StoreItem, which gives it back here)
+    else if (IsCarriedHolderAddress(bag))
         ApplyItemObtainSpells(item, true);
 }
 
