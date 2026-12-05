@@ -1695,7 +1695,7 @@ bool Player::SelectCarriedInventory(uint8 inventory, std::string* refusal)
 }
 
 // Research 13 section 9.2, SMSG_MW_INVENTORY (0x547), little endian: uint8 version (1); uint8 selected (0 to 3); uint8 flags (bit 0: frozen, the selection
-// cannot change now); then for each of the four inventories: uint8 world (254 Shared, 255 an empty class slot), uint16 class id (0 for those two), uint8
+// cannot change now: a module's set in the stock slots, or, from chunk 9.6, a trade open); then for each of the four inventories: uint8 world (254 Shared, 255 an empty class slot), uint16 class id (0 for those two), uint8
 // holder container id (129, 134, 139, 144), uint8 backpack size (16), four uint64 bag GUIDs (0 for an empty bag place; for the selected inventory the
 // bags in the stock bag places, which the player's slot fields also say).  151 bytes.  New fields only at the end.  Sent after SMSG_MW_EQUIPMENT at a
 // login and after every class switch (Player::SendClassSet), after every change of selection, and when a bag entered or left a bag place of any
@@ -1704,7 +1704,9 @@ void Player::SendCarriedInventories()
 {
     if (!GetSession() || !m_mwInventories[MW_CARRIED_INVENTORY_SHARED].holder)
         return;
-    bool const frozen = AreCarriedSlotsBorrowed();
+    // Chunk 9.6 (TODO T143 l): frozen while a module's set is in the stock slots (the freeze), and while a trade is open (SelectCarriedInventory refuses
+    // it; the message is sent at its start and end: OnCarriedFreezeChanged).  The trade is only in this flag, never in AreCarriedSlotsBorrowed
+    bool const frozen = AreCarriedSlotsBorrowed() || GetTradeData();
     WorldPacket data(SMSG_MW_INVENTORY, 3 + MW_CARRIED_INVENTORY_COUNT * (5 + 8 * MW_CARRIED_BAG_PLACES));
     data << uint8(MW_INVENTORY_PACKET_VERSION) << uint8(m_mwSelectedInventory) << uint8(frozen ? 1 : 0);
     std::string text;
@@ -1739,6 +1741,14 @@ void Player::SendCarriedInventories()
     SendDirectMessage(&data);
     LOG_INFO("server.mwclass", "Player::SendCarriedInventories: player {} ({}): SMSG_MW_INVENTORY version {}, {} bytes: selected {}, frozen {};{}", GetName(), GetGUID().GetCounter(),
         uint32(MW_INVENTORY_PACKET_VERSION), uint32(data.size()), uint32(m_mwSelectedInventory), frozen ? 1 : 0, text);
+}
+
+void Player::OnCarriedFreezeChanged()
+{
+    // As _UpdateCarriedInventoryMessage: only once the login's message went, in the world, not while leaving it, and not inside a switch's reload
+    if (!m_mwCarriedMessageSent || !IsInWorld() || !GetSession() || GetSession()->PlayerLoading() || GetSession()->PlayerLogout() || IsProfileSwapReloading())
+        return;
+    SendCarriedInventories();
 }
 
 void Player::_UpdateCarriedInventoryMessage()

@@ -361,6 +361,119 @@ namespace
         return true;
     }
 
+    // Stage 9 chunk 9.6 (research 13 section 7.3): one carried inventory row of a class in no slot, as the dormant mail reads it
+    struct ClassInventoryRow
+    {
+        uint32 bag = 0;         // 0, or the item guid of the bag it is in
+        uint8 slot = 0;         // bag 0: 19 to 22 a bag place, 23 to 38 a backpack place; else the place in the bag
+        uint32 item = 0;
+        uint32 entry = 0;
+    };
+
+    std::string DescribeClassInventoryPlace(uint32 bag, uint8 slot)
+    {
+        if (bag)
+            return Acore::StringFormat("bag {} place {}", bag, uint32(slot));
+        if (slot >= INVENTORY_SLOT_BAG_START && slot < INVENTORY_SLOT_BAG_END)
+            return Acore::StringFormat("bag place {}", uint32(slot - INVENTORY_SLOT_BAG_START));
+        if (slot >= INVENTORY_SLOT_ITEM_START && slot < INVENTORY_SLOT_ITEM_END)
+            return Acore::StringFormat("backpack place {}", uint32(slot - INVENTORY_SLOT_ITEM_START));
+        return Acore::StringFormat("bag 0 slot {}", uint32(slot));
+    }
+
+    // Every carried inventory row of the class (CHAR_SEL_MW_CLASS_INV_CHECK), each checked as a kind 1 row is (the item exists, is the character's and is
+    // nowhere else: stock rows, world item rows of any kind, a mail, the inbox, a bank, an auction), plus the inventory's own rules: a place that is a
+    // carried place, a bag place holding a bag, a row in a bag only when that bag is a bag place row of the same class and only within its size, one row
+    // a place, and no row of anything else inside one of its items.  False with the first problem (the class is refused whole); rows in the read's order
+    bool ReadClassInventoryRows(ObjectGuid::LowType lowGuid, uint8 world, uint32 key, std::vector<ClassInventoryRow>& rows, std::string& problem)
+    {
+        rows.clear();
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_INV_CHECK);
+        stmt->SetData(0, lowGuid);
+        stmt->SetData(1, world);
+        stmt->SetData(2, key);
+        PreparedQueryResult result = CharacterDatabase.Query(stmt);
+        if (!result)
+            return true;    // no row: an empty inventory (a failed read and an empty result look the same here; the transaction's INSERT ... SELECT still guards)
+        std::set<std::pair<uint32, uint8>> places;
+        std::map<uint32, uint32> bagSizes;      // a bag place row's item: its size
+        do
+        {
+            Field* fields = result->Fetch();
+            ClassInventoryRow row;
+            row.bag = uint32(fields[0].Get<uint64>());
+            row.slot = uint8(fields[1].Get<uint64>());
+            row.item = uint32(fields[2].Get<uint64>());
+            std::string const what = Acore::StringFormat("the carried inventory row at {} for item {}", DescribeClassInventoryPlace(row.bag, row.slot), row.item);
+            if (fields[3].IsNull())
+            {
+                problem = what + " does not exist";
+                return false;
+            }
+            row.entry = uint32(fields[4].Get<uint64>());
+            uint64 const owner = fields[3].Get<uint64>();
+            if (owner != lowGuid)
+                problem = Acore::StringFormat("{} (entry {}) belongs to character {}", what, row.entry, owner);
+            else if (!fields[5].IsNull())
+                problem = Acore::StringFormat("{} (entry {}) is in the slots or bags of character {}", what, row.entry, fields[5].Get<uint64>());
+            else if (!fields[6].IsNull())
+                problem = Acore::StringFormat("{} (entry {}) is in a world item row (character_world_item) of character {}", what, row.entry, fields[6].Get<uint64>());
+            else if (!fields[7].IsNull())
+                problem = Acore::StringFormat("{} (entry {}) is in a mail to character {}", what, row.entry, fields[7].Get<uint64>());
+            else if (!fields[8].IsNull())
+                problem = Acore::StringFormat("{} (entry {}) is in the inbox (mw_character_combo_inventory) of character {}", what, row.entry, fields[8].Get<uint64>());
+            else if (!fields[9].IsNull())
+                problem = Acore::StringFormat("{} (entry {}) is in the bank of account {}", what, row.entry, fields[9].Get<uint64>());
+            else if (!fields[10].IsNull())
+                problem = Acore::StringFormat("{} (entry {}) is in the bank of guild {}", what, row.entry, fields[10].Get<uint64>());
+            else if (!fields[11].IsNull())
+                problem = Acore::StringFormat("{} (entry {}) is in auction {}", what, row.entry, fields[11].Get<uint64>());
+            else if (fields[12].Get<uint64>() || fields[13].Get<uint64>() || fields[14].Get<uint64>())
+                problem = Acore::StringFormat("{} (entry {}) is named as their bag by {} stock rows, {} account bank rows and {} rows of another carried inventory", what, row.entry,
+                    fields[12].Get<uint64>(), fields[13].Get<uint64>(), fields[14].Get<uint64>());
+            if (!problem.empty())
+                return false;
+
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(row.entry);
+            if (!proto)
+                problem = Acore::StringFormat("{} (entry {}) has no item template", what, row.entry);
+            else if (!places.insert(std::make_pair(row.bag, row.slot)).second)
+                problem = Acore::StringFormat("{} (entry {}) is a second row at that place", what, row.entry);
+            else if (!row.bag)
+            {
+                if (row.slot >= INVENTORY_SLOT_BAG_START && row.slot < INVENTORY_SLOT_BAG_END)
+                {
+                    if (proto->InventoryType != INVTYPE_BAG)
+                        problem = Acore::StringFormat("{} (entry {}) is at a bag place but is not a bag", what, row.entry);
+                    else
+                        bagSizes[row.item] = proto->ContainerSlots;
+                }
+                else if (row.slot < INVENTORY_SLOT_ITEM_START || row.slot >= INVENTORY_SLOT_ITEM_END)
+                    problem = Acore::StringFormat("{} (entry {}) is at no carried place", what, row.entry);
+            }
+            else if (!fields[15].Get<uint64>())
+                problem = Acore::StringFormat("{} (entry {}) is in a bag that is no bag place row of the same class", what, row.entry);
+            if (!problem.empty())
+                return false;
+            rows.push_back(row);
+        } while (result->NextRow());
+
+        // A row in a bag within the bag's size (the bag place rows come first in the read: bag 0)
+        for (ClassInventoryRow const& row : rows)
+        {
+            if (!row.bag)
+                continue;
+            auto sizeItr = bagSizes.find(row.bag);
+            if (sizeItr == bagSizes.end() || row.slot >= sizeItr->second)
+            {
+                problem = Acore::StringFormat("the carried inventory row at {} for item {} (entry {}) is past the bag's {} places", DescribeClassInventoryPlace(row.bag, row.slot),
+                    row.item, row.entry, sizeItr == bagSizes.end() ? 0 : sizeItr->second);
+                return false;
+            }
+        }
+        return true;
+    }
+
     // Stage 8 chunk 8.6: one item a class left a switch with, added to that class's entry
     void AddClassDroppedItem(std::vector<MWClassDroppedItems>& list, uint8 world, uint32 key, uint32 item)
     {
@@ -1428,7 +1541,9 @@ void Player::_ContinueClassMatrixChange(MWClassSwitchRequest const& done)
 // Primary, the Secondary, the Bonus or none (a class held as the Bonus has no record, D5, and is mailed the same).  A class the values leave open is never
 // mailed (its rows stay, as any held class's).  A class the values close that is still active cannot be mailed (what is worn stays worn): only the Bonus
 // can be one, which breaks the owner's assumption; it is named in one server.mwclass line and nothing of it moves.  A class closed earlier and still
-// closed (a mail refused then, a server stop between a switch and its mail, a matrix DATA change, TODO T79 c) is mailed by the next change too
+// closed (a mail refused then, a server stop between a switch and its mail, a matrix DATA change, TODO T79 c) is mailed by the next change too.
+// Stage 9 chunk 9.6 (research 13 section 7.3): the candidates also include every class with carried inventory rows (mw_character_inventory), and what a
+// class left a switch with includes its carried inventory's items (unloaded by the switch's reload); MailClassEquipment mails a class's bags with its set
 void Player::_MailClosedClassEquipment(std::vector<MWClassDroppedItems> const& dropped)
 {
     if (!m_mwClassSet.loaded || !HasClassMatrixAttributes())
@@ -1457,6 +1572,19 @@ void Player::_MailClosedClassEquipment(std::vector<MWClassDroppedItems> const& d
     for (MWClassDroppedItems const& entry : dropped)
         if (!entry.items.empty() && std::find(candidates.begin(), candidates.end(), std::make_pair(entry.world, entry.key)) == candidates.end())
             candidates.emplace_back(entry.world, entry.key);
+    // Stage 9 chunk 9.6 (research 13 section 7.3): and every class with carried inventory rows (its bags go with its set, in the same mails)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_INV_COUNTS);
+    stmt->SetData(0, lowGuid);
+    if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            std::pair<uint8, uint32> const candidate(fields[0].Get<uint8>(), fields[1].Get<uint32>());
+            if (std::find(candidates.begin(), candidates.end(), candidate) == candidates.end())
+                candidates.push_back(candidate);
+        } while (result->NextRow());
+    }
 
     std::string mailedText;
     std::string keptText;
@@ -1532,16 +1660,23 @@ void Player::_MailClosedClassEquipment(std::vector<MWClassDroppedItems> const& d
 // The server stopping at any point leaves the items either as the class's rows or in the mails, never both and never neither (one transaction).  The
 // mail is the item error mail (MailDraft::SendMailTo is not used: it puts the mail into memory before the commit): sent by the character to itself,
 // the game master stationery, MAIL_CHECK_MASK_COPIED, a life of ten years (the owner's answer Z6 of 2026-12-04: the dormant mail does not expire)
-// (MailMgr::ReturnOrDeleteOldMails never returns the game master stationery).  item_instance is not written: the owner stays the character.
+// (MailMgr::ReturnOrDeleteOldMails never returns the game master stationery).  item_instance is not written by the mail: the owner stays the character (only the stock fix-ups of Item::LoadFromDB may write an item's own row when it
+// is loaded for the plan, outside the transaction: a soulbound flag on a template that does not bind, a durability above the maximum, a duration the
+// template does not have).
 // Stage 8 chunk 8.7: the body is PrepareClassEquipmentMail (steps 1 and 2), AppendClassEquipmentMail (step 3's statements) and FinishClassEquipmentMail
 // (step 4), which mod-everquest's Adventurer restore also calls with a filter (the items that are not EverQuest's) and a receiver (the game master), in
-// its own transaction with the character's live items.  This function's behaviour, texts and log lines are as chunk 8.6 built them
+// its own transaction with the character's live items.  This function's behaviour, texts and log lines are as chunk 8.6 built them for a class with no
+// carried inventory rows.  Stage 9 chunk 9.6 (research 13 section 7.3): it asks for the class's carried inventory too (spec.withInventory): its rows are
+// read and checked in step 2 with the set's, and taken in step 3's transaction by their own INSERT ... SELECT and delete, each item its own mail item
+// after the set's: the backpack, then each bag's contents followed by the bag (a bag is "not empty" in the database only through rows that name it,
+// and the same transaction deletes them all, so each bag is empty in its mail)
 bool Player::MailClassEquipment(MWClassId cls, uint32 key, std::vector<uint32> const* expected, uint32* mailedItems, std::string* refusal)
 {
     if (mailedItems)
         *mailedItems = 0;
     MWClassEquipmentMailSpec spec;
     spec.classLeaves = true;
+    spec.withInventory = true;
     MWClassEquipmentMailPlan plan;
     if (!PrepareClassEquipmentMail(cls, key, spec, expected, plan, refusal))
         return false;
@@ -1613,13 +1748,33 @@ bool Player::PrepareClassEquipmentMail(MWClassId cls, uint32 key, MWClassEquipme
             return refuse(Acore::StringFormat("the row at group {} for item {} (entry {}) {}", uint32(row.group), row.item, row.itemEntry, row.problem));
         rowItems.insert(row.item);
     }
+
+    // Stage 9 chunk 9.6 (research 13 section 7.3): the class's carried inventory rows, read and checked as the kind 1 rows are (and by the inventory's
+    // own rules), all before any item is loaded.  Only when the caller asks for them: the Adventurer restore does not (chunk 9.7), and then they are never read
+    std::vector<ClassInventoryRow> inventoryRows;
+    std::set<uint32> inventoryRowItems;
+    if (spec.withInventory)
+    {
+        if (spec.filter)
+            return refuse("a filter with the carried inventory is not built (its bag rule is chunk 9.7's)");
+        std::string problem;
+        if (!ReadClassInventoryRows(lowGuid, cls.world, key, inventoryRows, problem))
+            return refuse(problem);
+        for (ClassInventoryRow const& row : inventoryRows)
+        {
+            if (rowItems.count(row.item))
+                return refuse(Acore::StringFormat("item {} has a kind 1 row and a carried inventory row", row.item));
+            inventoryRowItems.insert(row.item);
+        }
+    }
+
     if (expected)
     {
         std::string missing;
         uint32 found = 0;
         for (uint32 item : *expected)
         {
-            if (rowItems.count(item))
+            if (rowItems.count(item) || inventoryRowItems.count(item))
                 ++found;
             else
                 missing += Acore::StringFormat("{}{}", missing.empty() ? "" : " ", item);
@@ -1629,14 +1784,66 @@ bool Player::PrepareClassEquipmentMail(MWClassId cls, uint32 key, MWClassEquipme
         plan.expectedText = Acore::StringFormat("{}", uint32(expected->size()));
     }
     plan.rowCount = uint32(rowItems.size());
-    if (rows.empty())
+    plan.inventoryRowCount = uint32(inventoryRows.size());
+    if (rows.empty() && inventoryRows.empty())
         return true;
     for (uint32 item : rowItems)
         if (_IsItemGuidLoadedAnywhere(item))
             return refuse(Acore::StringFormat("item {} is loaded in memory", item));
+    for (uint32 item : inventoryRowItems)
+        if (_IsItemGuidLoadedAnywhere(item))
+            return refuse(Acore::StringFormat("item {} of the carried inventory is loaded in memory", item));
     for (uint8 i = 0; i < MW_EQUIP_GROUP_NO_STOCK_COUNT; ++i)
-        if (m_mwClassItemInEffect[i] && rowItems.count(m_mwClassItemInEffect[i]->GetGUID().GetCounter()))
+        if (m_mwClassItemInEffect[i] && (rowItems.count(m_mwClassItemInEffect[i]->GetGUID().GetCounter()) ||
+            inventoryRowItems.count(m_mwClassItemInEffect[i]->GetGUID().GetCounter())))
             return refuse(Acore::StringFormat("item {} is in effect", m_mwClassItemInEffect[i]->GetGUID().GetCounter()));
+
+    // Stage 9 chunk 9.6: the carried inventory in the mails' order (the backpack, then each bag place's bag's contents followed by the bag), and its item
+    // read checked against the first read, still before any item is loaded
+    std::vector<ClassInventoryRow const*> inventoryOrder;
+    std::map<uint32, Field*> inventoryFields;
+    PreparedQueryResult inventoryResult;
+    if (!inventoryRows.empty())
+    {
+        for (ClassInventoryRow const& row : inventoryRows)
+            if (!row.bag && row.slot >= INVENTORY_SLOT_ITEM_START && row.slot < INVENTORY_SLOT_ITEM_END)
+                inventoryOrder.push_back(&row);
+        for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
+        {
+            for (ClassInventoryRow const& bagRow : inventoryRows)
+            {
+                if (bagRow.bag || bagRow.slot != bagSlot)
+                    continue;
+                for (ClassInventoryRow const& row : inventoryRows)
+                    if (row.bag == bagRow.item)
+                        inventoryOrder.push_back(&row);
+                inventoryOrder.push_back(&bagRow);
+            }
+        }
+        if (inventoryOrder.size() != inventoryRows.size())
+            return refuse(Acore::StringFormat("the carried inventory's {} rows give {} mail items", uint32(inventoryRows.size()), uint32(inventoryOrder.size())));
+
+        CharacterDatabasePreparedStatement* inventoryStmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_INV_ITEMS_OF_CLASS);
+        inventoryStmt->SetData(0, lowGuid);
+        inventoryStmt->SetData(1, cls.world);
+        inventoryStmt->SetData(2, key);
+        inventoryResult = CharacterDatabase.Query(inventoryStmt);
+        if (inventoryResult)
+        {
+            do
+            {
+                Field* fields = inventoryResult->Fetch();
+                uint32 const itemGuid = fields[13].Get<uint32>();
+                uint32 const itemEntry = fields[14].Get<uint32>();
+                if (!inventoryRowItems.count(itemGuid) || !sObjectMgr->GetItemTemplate(itemEntry) || inventoryFields.count(itemGuid))
+                    return refuse(Acore::StringFormat("carried inventory item {} (entry {}) {}", itemGuid, itemEntry, !inventoryRowItems.count(itemGuid) ? "was not in the first read" :
+                        (inventoryFields.count(itemGuid) ? "was read twice" : "has no template")));
+                inventoryFields[itemGuid] = fields;
+            } while (inventoryResult->NextRow());
+        }
+        if (inventoryFields.size() != inventoryRows.size())
+            return refuse(Acore::StringFormat("the item read found {} of its {} carried inventory rows", uint32(inventoryFields.size()), uint32(inventoryRows.size())));
+    }
 
     uint32 seen = 0;
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_EQUIP_ITEMS_OF_CLASS);
@@ -1664,10 +1871,36 @@ bool Player::PrepareClassEquipmentMail(MWClassId cls, uint32 key, MWClassEquipme
                 return refuse(Acore::StringFormat("item {} (entry {}) could not be loaded", itemGuid, itemEntry));
             }
             plan.items.emplace_back(item, group);
+            MWClassMailItemSource source;
+            source.table = MW_CLASS_MAIL_FROM_EQUIPMENT;
+            source.slot = group;
+            plan.sources.push_back(source);
         } while (result->NextRow());
     }
     if (seen != rowItems.size())
         return refuse(Acore::StringFormat("the item read found {} of its {} rows", seen, uint32(rowItems.size())));
+
+    // Stage 9 chunk 9.6: the carried inventory's items after the set's, in the order worked out above (every row was read and checked: no filter here)
+    for (ClassInventoryRow const* row : inventoryOrder)
+    {
+        Field* fields = inventoryFields[row->item];
+        uint32 const itemEntry = fields[14].Get<uint32>();     // the item read's (checked above to have a template)
+        Item* item = NewItemOrBag(sObjectMgr->GetItemTemplate(itemEntry));
+        if (!item->LoadFromDB(row->item, GetGUID(), fields, itemEntry))
+        {
+            delete item;
+            return refuse(Acore::StringFormat("carried inventory item {} (entry {}) could not be loaded", row->item, itemEntry));
+        }
+        plan.items.emplace_back(item, row->slot);
+        MWClassMailItemSource source;
+        source.table = MW_CLASS_MAIL_FROM_INVENTORY;
+        source.bag = row->bag;
+        source.slot = row->slot;
+        plan.sources.push_back(source);
+        ++plan.inventoryItems;
+    }
+    if (plan.sources.size() != plan.items.size())
+        return refuse(Acore::StringFormat("the plan has {} items but {} sources", uint32(plan.items.size()), uint32(plan.sources.size())));
     if (plan.items.empty())
         return true;
 
@@ -1686,8 +1919,13 @@ bool Player::PrepareClassEquipmentMail(MWClassId cls, uint32 key, MWClassEquipme
     plan.expireTime = plan.deliverTime + expireDays * DAY;
     plan.subjects.assign(mailCount, std::string());
     plan.bodies.assign(mailCount, std::string());
-    std::string const mailBody = Acore::StringFormat("Your {} is not open to your new roles or alignment, so it has been set aside, and this is the equipment it had. "
-        "If a later change opens it again, it comes back without it. This mail does not expire.", className);
+    // Stage 9 chunk 9.6: a class that had carried inventory rows: "equipment and bags" (a class with none keeps chunk 8.6's texts)
+    bool const withBags = plan.inventoryRowCount != 0;
+    std::string const mailBody = withBags
+        ? Acore::StringFormat("Your {} is not open to your new roles or alignment, so it has been set aside, and these are the equipment and the bags it had. "
+            "If a later change opens it again, it comes back without them. This mail does not expire.", className)
+        : Acore::StringFormat("Your {} is not open to your new roles or alignment, so it has been set aside, and this is the equipment it had. "
+            "If a later change opens it again, it comes back without it. This mail does not expire.", className);
     for (uint32 m = 0; m < mailCount; ++m)
     {
         if (spec.text)
@@ -1705,7 +1943,8 @@ bool Player::PrepareClassEquipmentMail(MWClassId cls, uint32 key, MWClassEquipme
         }
         else
         {
-            plan.subjects[m] = mailCount > 1 ? Acore::StringFormat("Your {}'s equipment ({} of {})", className, m + 1, mailCount) : Acore::StringFormat("Your {}'s equipment", className);
+            std::string const what = withBags ? "equipment and bags" : "equipment";
+            plan.subjects[m] = mailCount > 1 ? Acore::StringFormat("Your {}'s {} ({} of {})", className, what, m + 1, mailCount) : Acore::StringFormat("Your {}'s {}", className, what);
             plan.bodies[m] = mailBody;
         }
     }
@@ -1746,7 +1985,9 @@ void Player::AppendClassEquipmentMail(MWClassEquipmentMailPlan& plan, CharacterD
     {
         uint32 const itemGuid = plan.items[i].first->GetGUID().GetCounter();
         uint32 const mailId = plan.mailIds[i / MAX_MAIL_ITEMS];
-        stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_MAIL_ITEM_FROM_CLASS_EQUIP);
+        // Stage 9 chunk 9.6: the row each item was read from says which table it is taken from (never inferred here)
+        bool const fromInventory = i < plan.sources.size() && plan.sources[i].table == MW_CLASS_MAIL_FROM_INVENTORY;
+        stmt = CharacterDatabase.GetPreparedStatement(fromInventory ? CHAR_INS_MW_MAIL_ITEM_FROM_CLASS_INV : CHAR_INS_MW_MAIL_ITEM_FROM_CLASS_EQUIP);
         stmt->SetData(0, mailId);
         stmt->SetData(1, receiver);
         stmt->SetData(2, lowGuid);
@@ -1763,7 +2004,7 @@ void Player::AppendClassEquipmentMail(MWClassEquipmentMailPlan& plan, CharacterD
             stmt->SetData(3, lowGuid);
             trans->Append(stmt);
         }
-        stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CLASS_EQUIP_ITEM_OF_CLASS);
+        stmt = CharacterDatabase.GetPreparedStatement(fromInventory ? CHAR_DEL_MW_CLASS_INV_ITEM_OF_CLASS : CHAR_DEL_MW_CLASS_EQUIP_ITEM_OF_CLASS);
         stmt->SetData(0, lowGuid);
         stmt->SetData(1, plan.cls.world);
         stmt->SetData(2, plan.key);
@@ -1796,8 +2037,15 @@ void Player::FinishClassEquipmentMail(MWClassEquipmentMailPlan& plan)
     uint32 const mailCount = uint32(plan.mailIds.size());
     std::string itemText;
     for (uint32 i = 0; i < itemCount; ++i)
-        itemText += Acore::StringFormat("{}{} (entry {}, group {}, mail {})", itemText.empty() ? "" : ", ", plan.items[i].first->GetGUID().GetCounter(),
-            plan.items[i].first->GetEntry(), uint32(plan.items[i].second), plan.mailIds[i / MAX_MAIL_ITEMS]);
+    {
+        // Stage 9 chunk 9.6: a carried inventory item is named by its place (a set's by its group, as before)
+        if (i < plan.sources.size() && plan.sources[i].table == MW_CLASS_MAIL_FROM_INVENTORY)
+            itemText += Acore::StringFormat("{}{} (entry {}, carried {}, mail {})", itemText.empty() ? "" : ", ", plan.items[i].first->GetGUID().GetCounter(),
+                plan.items[i].first->GetEntry(), DescribeClassInventoryPlace(plan.sources[i].bag, plan.sources[i].slot), plan.mailIds[i / MAX_MAIL_ITEMS]);
+        else
+            itemText += Acore::StringFormat("{}{} (entry {}, group {}, mail {})", itemText.empty() ? "" : ", ", plan.items[i].first->GetGUID().GetCounter(),
+                plan.items[i].first->GetEntry(), uint32(plan.items[i].second), plan.mailIds[i / MAX_MAIL_ITEMS]);
+    }
     for (uint32 m = 0; m < mailCount; ++m)
     {
         Mail* mail = new Mail;
@@ -1841,7 +2089,18 @@ void Player::FinishClassEquipmentMail(MWClassEquipmentMailPlan& plan)
     std::vector<std::pair<Item*, uint8>> taken;
     taken.swap(plan.items);
 
-    if (plan.spec.classLeaves)
+    if (plan.spec.classLeaves && plan.inventoryRowCount != 0)
+    {
+        // Stage 9 chunk 9.6: the set and the bags
+        LOG_INFO("server.mwclass", "Player::MailClassEquipment: player {} ({}): the set and the carried inventory of class ({}, {}) {} are mailed: {} items ({} of the set, {} of the "
+            "carried inventory, contents before their bag) in {} mails, their rows and the choice rows of its pairs deleted; {} of them checked against what it left its class "
+            "switch with; items in effect: none of them; items: {}", GetName(), lowGuid, uint32(plan.cls.world), plan.key, plan.className, itemCount,
+            itemCount - plan.inventoryItems, plan.inventoryItems, mailCount, plan.expectedText, itemText);
+        if (IsInWorld())
+            SendSwitchMessage(this, Acore::StringFormat("Your |cffFF0000{}|r is set aside, and its equipment and bags ({} items) have been mailed to you. The mail "
+                "does not expire.", plan.className, itemCount));
+    }
+    else if (plan.spec.classLeaves)
     {
         LOG_INFO("server.mwclass", "Player::MailClassEquipment: player {} ({}): the set of class ({}, {}) {} is mailed: {} items in {} mails, its rows and the choice rows of its pairs "
             "deleted; {} of them checked against what it left its class switch with; items in effect: none of them; items: {}", GetName(), lowGuid, uint32(plan.cls.world), plan.key,
@@ -1884,6 +2143,23 @@ bool Player::QueryStoredClassEquipment(std::vector<std::pair<uint8, uint32>>& cl
                     active = true;
             if (!active)
                 classes.emplace_back(world, key);
+        } while (result->NextRow());
+    }
+    // Stage 9 chunk 9.6 (research 13 section 7.2): the classes in no slot with carried inventory rows too, each class once
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_INV_COUNTS);
+    stmt->SetData(0, lowGuid);
+    if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            std::pair<uint8, uint32> const stored(fields[0].Get<uint8>(), fields[1].Get<uint32>());
+            bool active = false;
+            for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS; ++n)
+                if (m_mwClassSet.slots[n].IsSet() && m_mwClassSet.slots[n].cls.world == stored.first && m_mwClassSet.slots[n].key == stored.second)
+                    active = true;
+            if (!active && std::find(classes.begin(), classes.end(), stored) == classes.end())
+                classes.push_back(stored);
         } while (result->NextRow());
     }
     stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_EQUIP_INBOX_COUNT);
@@ -3415,6 +3691,16 @@ void Player::_PerformClassSwitch()
             for (uint8 g = 0; g < MW_EQUIP_GROUP_COUNT; ++g)
                 if (Item* held = GetClassContainerItem(cls.slot, g))
                     AddClassDroppedItem(request.matrixDroppedItems, cls.cls.world, cls.key, held->GetGUID().GetCounter());
+            // Stage 9 chunk 9.6 (research 13 section 7.3): and its carried inventory, which the reload unloads (step 1 selected Shared, so it is held;
+            // transaction 1 saved it): the inventory of its old slot, when that inventory is loaded for this class
+            uint8 const inventory = uint8(cls.slot + 1);
+            uint8 inventoryWorld = 0;
+            uint32 inventoryKey = 0;
+            if (GetCarriedInventoryClass(inventory, inventoryWorld, inventoryKey) && inventoryWorld == cls.cls.world && inventoryKey == cls.key)
+                ForEachCarriedItem(uint8(1u << inventory), [&](Item* item, uint8)
+                {
+                    AddClassDroppedItem(request.matrixDroppedItems, cls.cls.world, cls.key, item->GetGUID().GetCounter());
+                });
         }
     }
 

@@ -1822,6 +1822,11 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
     if (no_space_count)
         *no_space_count = count + no_similar_count;
 
+    // MergedWorlds four carried inventories (chunk 9.6, TODO T142 e and T143 l): a named bag (the backpack included) of an inventory that may not hold
+    // the item answered "Inventory is full", which it need not be: the stock "That item doesn't go in that container." (as a named place answers)
+    if (bag != NULL_BAG && !namedBagMayHold)
+        return EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
+
     return EQUIP_ERR_INVENTORY_FULL;
 }
 
@@ -5044,6 +5049,10 @@ void Player::TradeCancel(bool sendback, TradeStatus status /*= TRADE_STATUS_TRAD
         m_trade = nullptr;
         delete trader->m_trade;
         trader->m_trade = nullptr;
+
+        // MergedWorlds four carried inventories (chunk 9.6, TODO T143 l): the trade froze both selections; SMSG_MW_INVENTORY says it ended
+        OnCarriedFreezeChanged();
+        trader->OnCarriedFreezeChanged();
     }
 }
 

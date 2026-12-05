@@ -714,6 +714,14 @@ enum CharacterDatabaseStatements : uint32
     CHAR_DEL_MW_CARRIED_ITEMS,
     CHAR_UPD_MW_CARRIED_FACTION_CHANGE,
     CHAR_SEL_MW_CARRIED_ROWS_CHECK,
+    // Stage 9 chunk 9.6 (research 13 section 7.3): the dormant mail takes a closed class's carried inventory with its equipment: the classes with rows,
+    // one class's rows with where else each item is, the same rows with the item columns, and in the mail's transaction each mail item taken from its
+    // class's row and that row deleted
+    CHAR_SEL_MW_CLASS_INV_COUNTS,
+    CHAR_SEL_MW_CLASS_INV_CHECK,
+    CHAR_SEL_MW_CLASS_INV_ITEMS_OF_CLASS,
+    CHAR_INS_MW_MAIL_ITEM_FROM_CLASS_INV,
+    CHAR_DEL_MW_CLASS_INV_ITEM_OF_CLASS,
 
     MAX_CHARACTERDATABASE_STATEMENTS
 };

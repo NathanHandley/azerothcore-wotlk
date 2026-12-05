@@ -921,6 +921,21 @@ struct MWClassEquipmentMailSpec
     std::string logName = "Player::MailClassEquipment";     // the log lines' name
     // A mail's subject and body (mail is 0-based; mails the count); empty: the dormant mail's texts
     std::function<void(uint32 mail, uint32 mails, std::vector<MWClassEquipmentMailItem> const& items, std::string& subject, std::string& body)> text;
+    // Stage 9 chunk 9.6 (research 13 section 7.3): the class's carried inventory (its mw_character_inventory rows) is read, checked and taken too,
+    // every item its own mail item after the equipment: the backpack, then each bag's contents followed by the bag.  Asked for by the dormant mail
+    // (MailClassEquipment) only; false (mod-everquest's Adventurer restore until chunk 9.7): those rows are never read and stay as they are
+    bool withInventory = false;
+};
+
+// Stage 9 chunk 9.6: where a planned mail item was read from (MWClassEquipmentMailPlan::sources, one per item): the class's kind 1 row (slot: its
+// group), or its carried inventory row (bag: 0 or the bag's item guid; slot: the place)
+#define MW_CLASS_MAIL_FROM_EQUIPMENT    0
+#define MW_CLASS_MAIL_FROM_INVENTORY    1
+struct MWClassMailItemSource
+{
+    uint8 table = MW_CLASS_MAIL_FROM_EQUIPMENT;
+    uint32 bag = 0;
+    uint8 slot = 0;
 };
 
 // What Player::PrepareClassEquipmentMail read and checked, ready for one transaction.  It owns the loaded item objects until
@@ -932,8 +947,11 @@ struct MWClassEquipmentMailPlan
     uint32 key = 0;
     std::string className;
     MWClassEquipmentMailSpec spec;
-    std::vector<std::pair<Item*, uint8>> items;     // the taken items, loaded, with their group
+    std::vector<std::pair<Item*, uint8>> items;     // the taken items, loaded, with their group (an inventory item: its place's slot)
+    std::vector<MWClassMailItemSource> sources;     // stage 9 chunk 9.6: per item (same order), the row it is taken from
     uint32 rowCount = 0;                            // every row the class has (the read checked them all)
+    uint32 inventoryRowCount = 0;                   // stage 9 chunk 9.6: every carried inventory row the class has (spec.withInventory; checked them all)
+    uint32 inventoryItems = 0;                      // of items, how many are taken from carried inventory rows
     std::vector<uint32> mailIds;
     std::vector<std::string> subjects;
     std::vector<std::string> bodies;
@@ -957,7 +975,11 @@ struct MWClassEquipmentMailPlan
             spec = std::move(other.spec);
             items = std::move(other.items);
             other.items.clear();
+            sources = std::move(other.sources);
+            other.sources.clear();
             rowCount = other.rowCount;
+            inventoryRowCount = other.inventoryRowCount;
+            inventoryItems = other.inventoryItems;
             mailIds = std::move(other.mailIds);
             subjects = std::move(other.subjects);
             bodies = std::move(other.bodies);
@@ -974,6 +996,8 @@ struct MWClassEquipmentMailPlan
         for (std::pair<Item*, uint8> const& entry : items)
             delete entry.first;
         items.clear();
+        sources.clear();
+        inventoryItems = 0;
     }
 };
 
@@ -1674,6 +1698,10 @@ public:
     bool SelectCarriedInventory(uint8 inventory, std::string* refusal);
     // Chunk 9.3 (research 13 section 9.2): SMSG_MW_INVENTORY (0x547), the four inventories and which one is selected
     void SendCarriedInventories();
+    // Chunk 9.6 (TODO T143 c and l): the message again when the selection's freeze may have started or ended where the core is told: a trade opened or
+    // closed (TradeHandler, Player::TradeCancel), and a module registered with RegisterCarriedSlotsUser whose set went into or out of the stock slots
+    // (the module calls this; none does yet: T127).  Nothing before the login's message went, or while leaving the world
+    void OnCarriedFreezeChanged();
     // Chunk 9.3: the expiry of a held bag's duration (Item::UpdateDuration): a bag held at a held bag address is destroyed there with its contents, never
     // by its own slot (19 + n is the selected inventory's bag place n).  False when the item is no held bag (the stock destroy then runs)
     bool DestroyHeldCarriedBagOnExpiry(Item* item);
@@ -2276,7 +2304,10 @@ public:
     // character itself, its own transaction).  Refused (false, nothing changed, the reason in refusal and one log line): a class
     // in any of the three slots now, a row whose item is missing, another's or somewhere else, an item loaded anywhere in memory, and, when expected
     // is given (what the class left a switch with, from memory), a read that does not find every one of those items.  True with mailedItems 0: the
-    // class has no row.  Nothing of any other class is touched.  The player's map thread or a GM command's world thread
+    // class has no row.  Nothing of any other class is touched.  The player's map thread or a GM command's world thread.
+    // Stage 9 chunk 9.6 (research 13 section 7.3): the class's carried inventory (mw_character_inventory rows) goes with its set, in the same mails and
+    // transaction (spec.withInventory): every item its own mail item, the equipment first, then the backpack, then each bag's contents followed by the
+    // bag, so each bag is empty in its mail; the subject and body say "equipment and bags" when the class had inventory rows
     bool MailClassEquipment(MWClassId cls, uint32 key, std::vector<uint32> const* expected = nullptr, uint32* mailedItems = nullptr, std::string* refusal = nullptr);
     // Stage 8 chunk 8.7: MailClassEquipment's body in three steps, so a caller can take SOME of a class's items into mails in its own transaction (the
     // Adventurer restore of mod-everquest, with the character's live items).  The rules are MailClassEquipment's, for the class whatever the filter:
@@ -2292,14 +2323,19 @@ public:
     //   3. Finish, only once that transaction COMMITTED (waited for): the mails into the receiver's memory (the character's, or another online
     //      character's; an offline receiver reads them at its login), the log line, and the chat line of the dormant mail.  If the commit failed, the
     //      caller destroys the plan (its items are deleted, nothing changed).
-    // The server stopping at any point leaves each item as its class's row or in a mail, never both and never neither (one transaction)
+    // The server stopping at any point leaves each item as its class's row or in a mail, never both and never neither (one transaction).
+    // Stage 9 chunk 9.6: with spec.withInventory the class's carried inventory rows are read and checked as the kind 1 rows are (row for row, plus: a
+    // place that is no carried place, a bag place holding no bag, a row in a bag that is not a bag place row of the same class or past its size, two
+    // rows at one place, a row of anything else inside one of its bags), all before any item is loaded; then taken by their own two statements.  Without
+    // it (the restore) they are never read, and a class with only inventory rows gives an empty plan, no line, nothing changed
     bool PrepareClassEquipmentMail(MWClassId cls, uint32 key, MWClassEquipmentMailSpec const& spec, std::vector<uint32> const* expected, MWClassEquipmentMailPlan& plan,
         std::string* refusal);
     void AppendClassEquipmentMail(MWClassEquipmentMailPlan& plan, CharacterDatabaseTransaction trans);
     void FinishClassEquipmentMail(MWClassEquipmentMailPlan& plan);
     // Stage 8 chunk 8.7: every class with character_world_item kind 1 rows that is in no class slot now (world, class key), and the rows in the engine's
     // inbox (mw_character_combo_inventory, items a placement did not finish with).  After a flush (the row lock, waited); blocking reads; false when a
-    // read failed.  The player's thread
+    // read failed.  The player's thread.  Stage 9 chunk 9.6 (research 13 section 7.2): also every class in no class slot that has carried inventory rows
+    // (mw_character_inventory), after the equipment's, each class once
     bool QueryStoredClassEquipment(std::vector<std::pair<uint8, uint32>>& classes, uint32& inboxRows);
     // Stage 8 chunk 8.7: an ACTIVE class's item out of its class container (class slot 0 to 2, group 0 to 20), for a caller that mails it: its effects
     // taken off when it was in effect (a Face or Arms item), out of the world and the save queue, its kind 1 row and any inventory row deleted in the
@@ -4066,7 +4102,8 @@ protected:
     void _ContinueClassMatrixChange(MWClassSwitchRequest const& done);
     // Stage 8 chunk 8.6: a change of roles or alignment is final (no switch needed, or its last switch landed the values): every class with an
     // equipment set (kind 1 rows, or items it left one of the change's switches with) that the values now close and that is in no slot has its set
-    // mailed (MailClassEquipment), whichever slot it had; a closed class still active (only the Bonus can be one) is not, and is logged
+    // mailed (MailClassEquipment), whichever slot it had; a closed class still active (only the Bonus can be one) is not, and is logged.  Stage 9 chunk
+    // 9.6: a class with carried inventory rows is a candidate too, and its bags go with its set (its inventory's items count among what it left a switch with)
     void _MailClosedClassEquipment(std::vector<MWClassDroppedItems> const& dropped);
     bool _CanChangePrimaryClassNow(std::string& reason) const;
     Item* _DetachWorldEquipmentItem(uint8 world, uint32 key, uint8 slot);

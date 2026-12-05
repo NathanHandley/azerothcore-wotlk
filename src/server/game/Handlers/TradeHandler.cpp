@@ -648,6 +648,9 @@ void WorldSession::HandleAcceptTradeOpcode(WorldPacket& /*recvPacket*/)
         _player->m_trade = nullptr;
         delete trader->m_trade;
         trader->m_trade = nullptr;
+        // MergedWorlds four carried inventories (chunk 9.6, TODO T143 l): the trade froze both selections; SMSG_MW_INVENTORY says it ended
+        _player->OnCarriedFreezeChanged();
+        trader->OnCarriedFreezeChanged();
 
         // We can't use single transaction with different databases.
         if (needsCrossrealmHandling)
@@ -845,6 +848,9 @@ void WorldSession::HandleInitiateTradeOpcode(WorldPacket& recvPacket)
     // OK start trade
     _player->m_trade = new TradeData(_player, pOther);
     pOther->m_trade = new TradeData(pOther, _player);
+    // MergedWorlds four carried inventories (chunk 9.6, TODO T143 l): the trade freezes both selections (SelectCarriedInventory refuses it)
+    _player->OnCarriedFreezeChanged();
+    pOther->OnCarriedFreezeChanged();
 
     // WorldPacket data(SMSG_TRADE_STATUS, 12);
     // data << uint32(TRADE_STATUS_BEGIN_TRADE);

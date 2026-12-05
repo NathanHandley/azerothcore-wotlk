@@ -1047,6 +1047,37 @@ void CharacterDatabaseConnection::DoPrepareStatements()
         "CAST((SELECT COUNT(*) FROM mw_character_inventory m WHERE m.item = ci.item) AS UNSIGNED), "
         "CAST((SELECT COUNT(*) FROM character_inventory b WHERE b.guid = ci.guid AND b.bag = 0 AND b.item = ci.bag) AS UNSIGNED) "
         "FROM character_inventory ci LEFT JOIN item_instance ii ON ii.guid = ci.item WHERE ci.guid = ?", CONNECTION_SYNCH);
+    // Stage 9 chunk 9.6 (research 13 section 7.3), the dormant mail with the bags (Player::PrepareClassEquipmentMail with
+    // MWClassEquipmentMailSpec::withInventory).  The classes with carried inventory rows (bound: guid).  One class's rows (bound: guid, world, class key),
+    // each with where else its item is, every column unsigned 64-bit: 0 bag, 1 slot, 2 item, 3 its owner and 4 its entry (null: no item_instance), then
+    // the character whose stock rows hold it (character_inventory), whose world item rows hold it (character_world_item, any kind), a mail's receiver,
+    // an inbox row's character, the account bank, the guild bank, an auction (each null where it is not), 12 the rows of character_inventory, 13 of the
+    // character's account's bank and 14 of another class's carried inventory of the character that name this item as their bag (a bag of this class may
+    // hold only this class's rows; one account's and one character's rows are read, by their indexes, never the whole tables), 15 for a row in a bag: the bag place rows (bag 0, slots 19 to 22) of the same class that are that bag
+    PrepareStatement(CHAR_SEL_MW_CLASS_INV_COUNTS, "SELECT world, class_key, COUNT(*) FROM mw_character_inventory WHERE guid = ? GROUP BY world, class_key ORDER BY world, class_key",
+        CONNECTION_SYNCH);
+    PrepareStatement(CHAR_SEL_MW_CLASS_INV_CHECK, "SELECT CAST(mci.bag AS UNSIGNED), CAST(mci.slot AS UNSIGNED), CAST(mci.item AS UNSIGNED), CAST(ii.owner_guid AS UNSIGNED), "
+        "CAST(ii.itemEntry AS UNSIGNED), "
+        "CAST((SELECT MIN(guid) FROM character_inventory WHERE item = mci.item) AS UNSIGNED), CAST((SELECT MIN(guid) FROM character_world_item WHERE item = mci.item) AS UNSIGNED), "
+        "CAST((SELECT MIN(receiver) FROM mail_items WHERE item_guid = mci.item) AS UNSIGNED), CAST((SELECT MIN(guid) FROM mw_character_combo_inventory WHERE item = mci.item) AS UNSIGNED), "
+        "CAST((SELECT MIN(account) FROM account_bank_item WHERE item = mci.item) AS UNSIGNED), CAST((SELECT MIN(guildid) FROM guild_bank_item WHERE item_guid = mci.item) AS UNSIGNED), "
+        "CAST((SELECT MIN(id) FROM auctionhouse WHERE itemguid = mci.item) AS UNSIGNED), "
+        "CAST((SELECT COUNT(*) FROM character_inventory c WHERE c.guid = mci.guid AND c.bag = mci.item) AS UNSIGNED), "
+        "CAST((SELECT COUNT(*) FROM account_bank_item a WHERE a.account = (SELECT ch.account FROM characters ch WHERE ch.guid = mci.guid) AND a.bag = mci.item) AS UNSIGNED), "
+        "CAST((SELECT COUNT(*) FROM mw_character_inventory o WHERE o.guid = mci.guid AND o.bag = mci.item AND (o.world <> mci.world OR o.class_key <> mci.class_key)) AS UNSIGNED), "
+        "CAST((SELECT COUNT(*) FROM mw_character_inventory b WHERE b.guid = mci.guid AND b.world = mci.world AND b.class_key = mci.class_key AND b.bag = 0 AND b.slot BETWEEN 19 AND 22 "
+        "AND b.item = mci.bag) AS UNSIGNED) "
+        "FROM mw_character_inventory mci LEFT JOIN item_instance ii ON ii.guid = mci.item WHERE mci.guid = ? AND mci.world = ? AND mci.class_key = ? ORDER BY mci.bag, mci.slot, mci.item",
+        CONNECTION_SYNCH);
+    // The same rows with the item columns (the first 11 are Item::LoadFromDB's; 11 bag, 12 slot, 13 item, 14 entry; bound: guid, world, class key).  Then,
+    // in the mail's transaction, per item: into the mail only from the class's own row (an INSERT ... SELECT, so an item whose row is not there is not
+    // mailed: never doubled; bound: mail id, the mail's receiver, guid, world, class key, item), and that one row out (bound: guid, world, class key, item)
+    PrepareStatement(CHAR_SEL_MW_CLASS_INV_ITEMS_OF_CLASS, "SELECT creatorGuid, giftCreatorGuid, count, duration, charges, flags, enchantments, randomPropertyId, durability, playedTime, text, "
+        "mci.bag, mci.slot, mci.item, ii.itemEntry FROM mw_character_inventory mci JOIN item_instance ii ON mci.item = ii.guid "
+        "WHERE mci.guid = ? AND mci.world = ? AND mci.class_key = ? AND ii.owner_guid = mci.guid ORDER BY mci.bag, mci.slot, mci.item", CONNECTION_SYNCH);
+    PrepareStatement(CHAR_INS_MW_MAIL_ITEM_FROM_CLASS_INV, "INSERT INTO mail_items (mail_id, item_guid, receiver) SELECT ?, item, ? FROM mw_character_inventory "
+        "WHERE guid = ? AND world = ? AND class_key = ? AND item = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CLASS_INV_ITEM_OF_CLASS, "DELETE FROM mw_character_inventory WHERE guid = ? AND world = ? AND class_key = ? AND item = ?", CONNECTION_ASYNC);
 }
 
 CharacterDatabaseConnection::CharacterDatabaseConnection(MySQLConnectionInfo& connInfo) : MySQLConnection(connInfo)
