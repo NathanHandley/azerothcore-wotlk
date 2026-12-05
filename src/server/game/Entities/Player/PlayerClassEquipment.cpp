@@ -1354,18 +1354,10 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
             {
                 // Chunk 9.2b: a stock place of the Shared inventory is the INSERT into character_inventory it always was (the bag's guid, the slot); a
                 // holder or held bag place is its inventory's home row (research 13 section 3.5)
-                if (IsCarriedHolderAddress(placement.toBag))
-                {
-                    _AppendCarriedPlaceRow(trans, placement.toBag, placement.toBagSlot, itemGuid);
-                    break;
-                }
-                Bag* pBag = placement.toBag == INVENTORY_SLOT_BAG_0 ? nullptr : GetBagByPos(placement.toBag);
-                CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_INVENTORY_ITEM);
-                stmt->SetData(0, lowGuid);
-                stmt->SetData(1, pBag ? pBag->GetGUID().GetCounter() : 0u);
-                stmt->SetData(2, placement.toBagSlot);
-                stmt->SetData(3, itemGuid);
-                trans->Append(stmt);
+                // Chunk 9.3: a stock place too, which is the SELECTED inventory's (a class's when one is selected): _AppendCarriedPlaceRow writes it under
+                // that inventory (for the Shared inventory exactly the INSERT into character_inventory this was).  At a login and in a switch's reload the
+                // Shared inventory is selected while this runs (Player::_ApplyLoginCarriedSelection runs after it; the switch selects Shared first)
+                _AppendCarriedPlaceRow(trans, placement.toBag, placement.toBagSlot, itemGuid);
                 break;
             }
             case EQUIP_TO_MAIL:

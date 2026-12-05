@@ -1692,3 +1692,66 @@ void WorldSession::HandleMWEquipmentChoiceOpcode(WorldPacket& recvData)
         player->SendEquipError(result, group < EQUIPMENT_SLOT_END ? player->GetItemByPos(INVENTORY_SLOT_BAG_0, group) : nullptr, nullptr);
     }
 }
+
+// MergedWorlds class system, stage 9 chunk 9.3 (MWDevNotes research 13 sections 4.2 and 9.2): CMSG_MW_INVENTORY_SELECT, uint8 inventory (0 Shared, 1 the
+// Primary's, 2 the Secondary's, 3 the Bonus's).  Player::SelectCarriedInventory answers with SMSG_MW_INVENTORY on success; a refusal is its one chat line
+// and SMSG_MW_INVENTORY again, so the client's selector is drawn from the server's state.  PROCESS_INPLACE, as the stock item opcodes: the exchange moves
+// item pointers between the stock slots and the holders, on the one thread that touches this player's items
+void WorldSession::HandleMWInventorySelectOpcode(WorldPacket& recvData)
+{
+    uint8 inventory = 0;
+    recvData >> inventory;
+
+    Player* player = GetPlayer();
+    if (!player || !player->IsInWorld())
+        return;
+
+    std::string refusal;
+    if (!player->SelectCarriedInventory(inventory, &refusal))
+    {
+        LOG_INFO("server.mwclass", "WorldSession::HandleMWInventorySelectOpcode: player {} ({}) asked for inventory {}: not changed: {}", player->GetName(),
+            player->GetGUID().GetCounter(), uint32(inventory), refusal);
+        player->SendCarriedInventories();
+    }
+}
+
+// MergedWorlds class system, stage 9 chunk 9.3 (research 13 sections 6.5 and 9.2, D303, D317): CMSG_MW_INVENTORY_MOVE, uint8 bag, uint8 slot (a place of
+// the selected inventory: bag 255 slot 19 to 38, or a stock bag 19 to 22 and a place in it), uint8 target inventory.  The move is
+// Player::MoveItemToCarriedInventory (the target's own search, the whole stack or nothing); a refusal is a stock equip error, which unlocks the item on the
+// client.  After the call the item is never touched again: a move that merges the whole item into a stack deletes it.  On a refusal the item is looked up
+// again by its guid for the error
+void WorldSession::HandleMWInventoryMoveOpcode(WorldPacket& recvData)
+{
+    uint8 bag = 0;
+    uint8 slot = 0;
+    uint8 inventory = 0;
+    recvData >> bag >> slot >> inventory;
+
+    Player* player = GetPlayer();
+    if (!player || !player->IsInWorld())
+        return;
+
+    // Only a place of the selected inventory (the stock carried places); never a holder or held bag address, the keyring, the bank or equipment
+    bool const stockPlace = (bag == INVENTORY_SLOT_BAG_0 && slot >= INVENTORY_SLOT_BAG_START && slot < INVENTORY_SLOT_ITEM_END)
+        || (bag >= INVENTORY_SLOT_BAG_START && bag < INVENTORY_SLOT_BAG_END);
+    Item* item = stockPlace ? player->GetItemByPos(bag, slot) : nullptr;
+    if (!item)
+    {
+        LOG_INFO("server.mwclass", "WorldSession::HandleMWInventoryMoveOpcode: player {} ({}) bag {} slot {} to inventory {}: no item at a place of the selected inventory",
+            player->GetName(), player->GetGUID().GetCounter(), uint32(bag), uint32(slot), uint32(inventory));
+        player->SendEquipError(EQUIP_ERR_ITEM_NOT_FOUND, nullptr, nullptr);
+        return;
+    }
+
+    ObjectGuid const itemGuid = item->GetGUID();
+    uint32 const itemEntry = item->GetEntry();
+    std::string refusal;
+    InventoryResult const result = player->MoveItemToCarriedInventory(item, inventory, MW_CARRIED_BAG_PLACES, &refusal);
+    item = nullptr;     // from here on, never touched: merged whole into a stack, it is deleted
+    if (result != EQUIP_ERR_OK)
+    {
+        LOG_INFO("server.mwclass", "WorldSession::HandleMWInventoryMoveOpcode: player {} ({}) item {} (entry {}) at bag {} slot {} to inventory {}: not moved (equip result {}): {}",
+            player->GetName(), player->GetGUID().GetCounter(), itemGuid.GetCounter(), itemEntry, uint32(bag), uint32(slot), uint32(inventory), uint32(result), refusal);
+        player->SendEquipError(result, player->GetItemByGuid(itemGuid), nullptr);
+    }
+}

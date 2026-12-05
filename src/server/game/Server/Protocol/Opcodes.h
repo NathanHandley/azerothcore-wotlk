@@ -1354,7 +1354,10 @@ enum Opcodes : uint16
     CMSG_MW_CLASS_BUILD_SET                         = 0x544, // MergedWorlds class system (stage 6 chunk 6.4a): uint8 slot, uint8 kind (0 talents, 1 glyphs), uint8 version (0 Primary, 1 Secondary)
     SMSG_MW_EQUIPMENT                               = 0x545, // MergedWorlds class system (stage 8 chunk 8.3): the class containers, group masks and choices (Player::SendClassEquipment)
     CMSG_MW_EQUIPMENT_CHOICE                        = 0x546, // MergedWorlds class system (stage 8 chunk 8.3): uint8 group, uint8 choice (0 none, 1 Primary, 2 Secondary, 3 Bonus)
-    NUM_MSG_TYPES                                   = 0x548     // MergedWorlds: 0x547 is MW-DEV's last; 0x548-0x54F are reserved for MW-DEV (E:\MW\SHARED.md section 3)
+    SMSG_MW_INVENTORY                               = 0x547, // MergedWorlds class system (stage 9 chunk 9.3): the four carried inventories and the selected one (Player::SendCarriedInventories)
+    CMSG_MW_INVENTORY_SELECT                        = 0x548, // MergedWorlds class system (stage 9 chunk 9.3): uint8 inventory (0 Shared, 1 the Primary's, 2 the Secondary's, 3 the Bonus's)
+    CMSG_MW_INVENTORY_MOVE                          = 0x549, // MergedWorlds class system (stage 9 chunk 9.3): uint8 bag, uint8 slot (a place of the selected inventory), uint8 target inventory
+    NUM_MSG_TYPES                                   = 0x550     // MergedWorlds: 0x54A-0x54F are still reserved for MW-DEV (E:\MW\SHARED.md section 3)
 };
 
 enum OpcodeMisc : uint16

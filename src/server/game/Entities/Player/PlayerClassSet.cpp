@@ -1305,6 +1305,8 @@ void Player::SendClassSet()
     }
     // Stage 8 chunk 8.3: the equipment message after the class set (its containers and group masks follow the set)
     SendClassEquipment();
+    // Stage 9 chunk 9.3 (research 13 section 9.2): the carried inventories after the equipment message (the login and every class switch)
+    SendCarriedInventories();
 
     // Stage 5 (chunk 5.5c): what a change of the set moved between the stock spell modifier sums and a family's.  The set is sent at the login
     // (after SMSG_LOGIN_VERIFY_WORLD: every family sum is sent again there, whatever went before it) and at the end of a class switch

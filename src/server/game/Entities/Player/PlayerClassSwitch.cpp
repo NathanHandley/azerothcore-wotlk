@@ -860,6 +860,10 @@ bool Player::CanSwitchClassesNow(std::string& reason) const
     // A game identity form (RO, CoH) wears and uses the other game's things, which the switch would park as the class's
     else if (!sScriptMgr->OnPlayerCanUseClassAbilities(const_cast<Player*>(this)))
         reason = "You cannot change your class while you are in another world's form.";
+    // Stage 9 chunk 9.3 (research 13 sections 4.5 and 7.1, D311): nor while a game module has its own set in the stock carried slots, which the form
+    // hook above does not see out of a form (mod-rowow's Ragnarok page viewed; until it registers, the stand-in: a Midgard item in the stock slots)
+    else if (AreCarriedSlotsBorrowed())
+        reason = "You cannot change your class while another world's set is in your bags.";
     else
     {
         // Queues are matched on level and role.  A group the dungeon finder already made is left alone
@@ -2093,6 +2097,9 @@ void Player::OnClassSwitchCastLanded(uint32 spellId)
 
 void Player::_UpdateClassSwitch()
 {
+    // Stage 9 chunk 9.3 (research 13 section 9.2): SMSG_MW_INVENTORY again when a bag entered or left a bag place of any inventory
+    _UpdateCarriedInventoryMessage();
+
     // Stage 8 chunk 8.1: what a login's equipment placement had to tell the player (the login cannot send chat before the character is in the world)
     if (!m_mwEquipChatLines.empty() && IsInWorld() && GetSession() && !GetSession()->PlayerLoading())
     {
@@ -2778,6 +2785,22 @@ void Player::_PerformClassSwitch()
     }
     PrepareForProfileSwap(&keptSummons);
 
+    // Stage 9 chunk 9.3 (research 13 section 7.1 step 1, D312): before the save, the class of the selected inventory is noted and the Shared inventory
+    // selected (PrepareForProfileSwap has closed the trade, the loot and the casts; no refusal test, nothing sent).  From here to the end of the switch
+    // Shared is the selected one, so the reload unloads only holders and held bags, and transaction 2 writes active_inventory 0.  If Shared cannot be
+    // selected (logged), the switch does not go on: nothing is saved and the character carries on as it was
+    uint8 const carriedSelectedBefore = m_mwSelectedInventory;
+    uint8 carriedSelectedWorld = 0;
+    uint32 carriedSelectedKey = 0;
+    bool carriedSharedSelected = false;
+    bool carriedReady = true;
+    if (carriedSelectedBefore != MW_CARRIED_INVENTORY_SHARED)
+    {
+        GetCarriedInventoryClass(carriedSelectedBefore, carriedSelectedWorld, carriedSelectedKey);
+        carriedSharedSelected = _ExchangeCarriedInventory(MW_CARRIED_INVENTORY_SHARED, true, "a class switch, step 1");
+        carriedReady = carriedSharedSelected;
+    }
+
     // 5. and 6. The character as it stands is saved first, in a transaction of its own, as the logout save always was: a switch that then
     // fails takes nothing the character earned with it.  Waiting on it also waits out everything queued ahead (the pet's own save among
     // them).  Transaction 2 then reads the character tables as its statements run
@@ -2786,7 +2809,7 @@ void Player::_PerformClassSwitch()
     uint32 talentRowsParked = 0;
     SwitchPetPlan petPlan;
     std::string petRefusal;
-    if (!IsBeingTeleported())
+    if (!IsBeingTeleported() && carriedReady)
     {
         CharacterDatabaseTransaction saveTrans = CharacterDatabase.BeginTransaction();
         AppendSwitchRowLock(saveTrans, lowGuid);
@@ -3352,6 +3375,11 @@ void Player::_PerformClassSwitch()
 
     if (!committed)
     {
+        // Stage 9 chunk 9.3 (research 13 section 7.1 step 7): nothing was unloaded, so the selection of step 1 is put back (active_inventory with it, for
+        // the next save: transaction 1 may have written 0)
+        if (carriedSharedSelected && _ExchangeCarriedInventory(carriedSelectedBefore, true, "a class switch that did not commit, step 7"))
+            SendCarriedInventories();
+
         // The switch did not reach the database, so the character carries on as it was, with what was ended for the change started again.  A
         // returning pet with no place (PlanSwitchPets, logged there) refuses it the same way, once transaction 1 saved the character
         if (petRefusal.empty())
@@ -3596,6 +3624,26 @@ void Player::_PerformClassSwitch()
             GetName(), lowGuid, slotName, fromName, toName);
         GetSession()->KickPlayer("MergedWorlds class switch could not be loaded");
         return;
+    }
+
+    // Stage 9 chunk 9.3 (research 13 section 7.1 step 5, D310): the class whose inventory was selected before the switch has it selected again when it is
+    // in a class slot of the new set (the slot's number may differ); otherwise Shared stays selected.  Before the class set and SMSG_MW_INVENTORY go to
+    // the client (Player::SendClassSet below)
+    if (carriedSharedSelected)
+    {
+        uint8 reselect = MW_CARRIED_INVENTORY_SHARED;
+        for (uint8 i = 1; i < MW_CARRIED_INVENTORY_COUNT && reselect == MW_CARRIED_INVENTORY_SHARED; ++i)
+        {
+            uint8 world = 0;
+            uint32 key = 0;
+            if (GetCarriedInventoryClass(i, world, key) && world == carriedSelectedWorld && key == carriedSelectedKey)
+                reselect = i;
+        }
+        if (reselect != MW_CARRIED_INVENTORY_SHARED)
+            _ExchangeCarriedInventory(reselect, true, "a class switch, step 5");
+        else
+            LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): the inventory of class ({}, {}) was selected and its class left the set; Shared stays selected",
+                GetName(), lowGuid, uint32(carriedSelectedWorld), carriedSelectedKey);
     }
 
     if (primaryChanges)

@@ -543,11 +543,11 @@ uint32 Player::GetFreeInventorySpace() const
 {
     uint32 freeSpace = 0;
 
-    // Check backpack
+    // Check backpack (MergedWorlds stage 9 chunk 9.3: a reserved place of the selected class inventory is not free)
     for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
     {
         Item* item = GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-        if (!item)
+        if (!item && !_IsSelectedStockPlaceReserved(INVENTORY_SLOT_BAG_0, slot))
             freeSpace += 1;
     }
 
@@ -555,7 +555,12 @@ uint32 Player::GetFreeInventorySpace() const
     for (uint8 i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; i++)
     {
         if (Bag* bag = GetBagByPos(i))
+        {
             freeSpace += bag->GetFreeSlots();
+            for (uint32 j = 0; j < bag->GetBagSize(); ++j)
+                if (!bag->GetItemByPos(uint8(j)) && _IsSelectedStockPlaceReserved(i, uint8(j)) && freeSpace)
+                    --freeSpace;
+        }
     }
 
     return freeSpace;
@@ -1147,6 +1152,10 @@ InventoryResult Player::CanStoreItem_InSpecificSlot(uint8 bag, uint8 slot, ItemP
             // prevent cheating (MergedWorlds account bank: the vault slots never hold anything but the vaults)
             if ((slot >= BUYBACK_SLOT_START && slot < BUYBACK_SLOT_END) || IsAccountBankVaultSlot(slot) || slot >= PLAYER_SLOT_END)
                 return EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
+
+            // MergedWorlds four carried inventories (stage 9 chunk 9.3): a stock place of the selected class inventory that holds a row the loader left
+            if (_IsSelectedStockPlaceReserved(bag, slot))
+                return EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
         }
         else
         {
@@ -1167,6 +1176,9 @@ InventoryResult Player::CanStoreItem_InSpecificSlot(uint8 bag, uint8 slot, ItemP
             // MergedWorlds four carried inventories (stage 9 chunk 9.2b): a holder has 16 places (its template has the vault's 36), and a place holding a
             // row the loader left is never free (IsCarriedPlaceReserved)
             if (IsCarriedHolderAddress(bag) && (slot >= pBag->GetBagSize() || _IsCarriedAddressPlaceReserved(bag, slot)))
+                return EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
+            // Chunk 9.3: a stock bag's place of the selected class inventory that holds one
+            if (_IsSelectedStockPlaceReserved(bag, slot))
                 return EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
         }
 
@@ -1233,6 +1245,9 @@ InventoryResult Player::CanStoreItem_InBag(uint8 bag, ItemPosCountVec& dest, Ite
 
         if (carriedAddress && _IsCarriedAddressPlaceReserved(bag, uint8(j)))
             continue;
+        // Chunk 9.3: and a stock bag's places of the selected class inventory that hold one
+        if (_IsSelectedStockPlaceReserved(bag, uint8(j)))
+            continue;
 
         Item* pItem2 = GetItemByPos(bag, j);
 
@@ -1283,6 +1298,10 @@ InventoryResult Player::CanStoreItem_InInventorySlots(uint8 slot_begin, uint8 sl
     {
         // skip specific slot already processed in first called CanStoreItem_InSpecificSlot
         if (INVENTORY_SLOT_BAG_0 == skip_bag && j == skip_slot)
+            continue;
+
+        // MergedWorlds four carried inventories (stage 9 chunk 9.3): a stock place of the selected class inventory that holds a row the loader left
+        if (_IsSelectedStockPlaceReserved(INVENTORY_SLOT_BAG_0, uint8(j)))
             continue;
 
         Item* pItem2 = GetItemByPos(INVENTORY_SLOT_BAG_0, j);
@@ -1873,9 +1892,16 @@ InventoryResult Player::CanStoreItems(Item** items, int count, uint32* itemLimit
         if (inv == m_mwSelectedInventory)
         {
             for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
+            {
                 fill(mock.backpack[i - INVENTORY_SLOT_ITEM_START], GetItemByPos(INVENTORY_SLOT_BAG_0, i));
+                mock.backpack[i - INVENTORY_SLOT_ITEM_START].blocked = _IsSelectedStockPlaceReserved(INVENTORY_SLOT_BAG_0, i);     // chunk 9.3
+            }
             for (uint8 n = 0; n < MW_CARRIED_BAG_PLACES; ++n)
+            {
                 fillBag(mock.bags[n], GetBagByPos(uint8(INVENTORY_SLOT_BAG_START + n)));
+                for (uint32 j = 0; j < mock.bags[n].places.size(); ++j)
+                    mock.bags[n].places[j].blocked = _IsSelectedStockPlaceReserved(uint8(INVENTORY_SLOT_BAG_START + n), uint8(j));     // chunk 9.3
+            }
             continue;
         }
         if (!held.holder)
@@ -2110,6 +2136,9 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
             // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 section 5.2, D305): a stock bag place is the selected inventory's,
             // and a class inventory's bag place takes only a bag of its class's world (the Shared inventory's any; anything while the slots are borrowed)
             if (eslot >= INVENTORY_SLOT_BAG_START && eslot < INVENTORY_SLOT_BAG_END && !_MaySelectedInventoryHold(pProto))
+                return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+            // Chunk 9.3: nor a stock bag place of the selected class inventory that holds a row the loader left (a reserved place)
+            if (eslot >= INVENTORY_SLOT_BAG_START && eslot < INVENTORY_SLOT_BAG_END && _IsSelectedStockPlaceReserved(INVENTORY_SLOT_BAG_0, eslot))
                 return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
 
             // Xinef: dont allow to equip items on disarmed slot
@@ -6457,6 +6486,10 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     _LoadClassEquipment(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_EQUIP_ITEMS), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_INBOX), true,
         time_diff, nullptr);
 
+    // MergedWorlds four carried inventories (stage 9 chunk 9.3, research 13 section 4.4 step 4): the saved selection, once everything above that places an
+    // item "in the bags" ran with the Shared inventory selected, and before the effects below (they include the selected inventory's bags')
+    _ApplyLoginCarriedSelection();
+
     // Every worn item's effects in one go (stage 8: moved here from the end of _LoadInventory, so an item the placement above wore is counted too)
     _ApplyAllItemMods();
 
@@ -9456,6 +9489,12 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
         }
 
         stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_INVENTORY_BY_ITEM);
+        stmt->SetData(0, item->GetGUID().GetCounter());
+        trans->Append(stmt);
+
+        // MergedWorlds four carried inventories (stage 9 chunk 9.3): an item sold from a class inventory (selected, or by guid from a held one) has its row
+        // in mw_character_inventory; it goes with the item_instance row, or it would be an orphan holding its home place's unique key
+        stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CARRIED_ITEM_BY_ITEM);
         stmt->SetData(0, item->GetGUID().GetCounter());
         trans->Append(stmt);
 

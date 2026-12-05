@@ -18,8 +18,8 @@
 
 // MergedWorlds four carried inventories (stage 9; MWDevNotes research 13 sections 3, 4.4 and 7.1; E:\MW\SHARED.md sections 10 and 11).  Chunk 9.1 is
 // the storage: the holders and held bag addresses, the rows of the classes' inventories (mw_character_inventory, keyed by the class), the load, the
-// switch's unload and reload, the save's position, the walk over the items, and the GM tools.  The selection stays the Shared inventory, so the stock
-// carried slots hold exactly what they always held; the only way an item reaches a class inventory is the GM test tool (.mwinv put).
+// switch's unload and reload, the save's position, the walk over the items, and the GM tools.  Chunk 9.3 is the selection (at the end of this file): the
+// stock carried slots hold the SELECTED inventory, which may be a class's.
 //
 // Threads: everything here runs on the player's own thread, as the inventory does (DESIGN.md I5): its map thread, or the world thread while it is in
 // no map (the login, a GM command through the console while the maps are not updating).
@@ -647,7 +647,9 @@ uint8 Player::_GetCarriedInventoryDBPosition(Item const* item, uint8& inventory,
             inventory = selected;
             bagGuid = 0;
             slot = own;
-            return MW_CARRIED_ROW_CARRIED;
+            // Chunk 9.3: a class inventory in the stock slots is written under the class it was loaded for, so it must be loaded (never rows under (0, 0)); Shared is
+            // always written (also before the login made its holder, as at a character's creation)
+            return (selected == MW_CARRIED_INVENTORY_SHARED || m_mwInventories[selected].loaded) ? MW_CARRIED_ROW_CARRIED : MW_CARRIED_ROW_BROKEN;
         }
         return MW_CARRIED_ROW_NONE;
     }
@@ -681,7 +683,7 @@ uint8 Player::_GetCarriedInventoryDBPosition(Item const* item, uint8& inventory,
         inventory = selected;
         bagGuid = container->GetGUID().GetCounter();
         slot = item->GetSlot();
-        return MW_CARRIED_ROW_CARRIED;
+        return (selected == MW_CARRIED_INVENTORY_SHARED || m_mwInventories[selected].loaded) ? MW_CARRIED_ROW_CARRIED : MW_CARRIED_ROW_BROKEN;     // chunk 9.3, as above
     }
     return MW_CARRIED_ROW_NONE;
 }
@@ -801,6 +803,9 @@ void Player::_LoadCarriedInventories(PreparedQueryResult result, uint32 timeDiff
                 {
                     _HoldCarriedBag(uint8(inventory), bagPlace, item->ToBag(), true);
                     bagMap[itemGuid] = std::make_pair(uint8(inventory), item->ToBag());
+                    // Chunk 9.3: a held bag's duration runs as a bag's in a stock bag place does (its expiry: DestroyHeldCarriedBagOnExpiry); it stays in
+                    // the list through every exchange, and leaves it when the bag is destroyed or unloaded
+                    AddItemDurations(item);
                 }
             }
             else if (slot >= INVENTORY_SLOT_ITEM_START && slot < INVENTORY_SLOT_ITEM_END)
@@ -916,12 +921,23 @@ void Player::_UnloadCarriedInventories()
         m_mwCarriedReloadMovedItems = true;
     };
 
+    // Chunk 9.3 (research 13 section 7.1 step 1): the switch selected Shared before its save, so a class inventory is never selected here.  Should one
+    // be, it goes back to its holder first, so that what is unloaded is its own objects and never the stock slots
+    if (m_mwSelectedInventory != MW_CARRIED_INVENTORY_SHARED)
+    {
+        LOG_ERROR("entities.player", "Player::_UnloadCarriedInventories: player {} ({}): inventory {} is selected at a switch's reload; Shared is selected first",
+            GetName(), GetGUID().GetCounter(), uint32(m_mwSelectedInventory));
+        _ExchangeCarriedInventory(MW_CARRIED_INVENTORY_SHARED, true, "the unload of a switch's reload");
+    }
     for (uint8 i = 1; i < MW_CARRIED_INVENTORY_COUNT; ++i)
     {
         MWCarriedInventory& inventory = m_mwInventories[i];
         if (i == m_mwSelectedInventory)
-            LOG_ERROR("entities.player", "Player::_UnloadCarriedInventories: player {} ({}): inventory {} is selected at a switch's reload; its stock slots are left as they are",
-                GetName(), GetGUID().GetCounter(), i);
+        {
+            // The exchange above did not run (logged there): this inventory's objects are in the stock slots and stay; nothing of it is dropped
+            LOG_ERROR("entities.player", "Player::_UnloadCarriedInventories: player {} ({}): inventory {} is still selected; it is left loaded", GetName(), GetGUID().GetCounter(), i);
+            continue;
+        }
         for (uint8 n = 0; n < MW_CARRIED_BAG_PLACES; ++n)
         {
             Bag* bag = inventory.heldBags[n];
@@ -932,6 +948,11 @@ void Player::_UnloadCarriedInventories()
                 if (Item* item = bag->GetItemByPos(uint8(j)))
                     dropItem(address, uint8(j), item);
             _UnholdCarriedBag(i, n, false);
+            // Chunk 9.3: a held bag can be in the lists that hold item pointers (its duration, a temporary enchantment it had in a stock bag place before an
+            // exchange held it, a trade-back window): out of them before it is deleted, as RemoveItem takes an item out of them
+            RemoveEnchantmentDurations(bag);
+            RemoveItemDurations(bag);
+            RemoveTradeableItem(bag);
             DeleteRefundReference(bag->GetGUID());
             bag->RemoveFromUpdateQueueOf(this);
             if (bag->IsInWorld())
@@ -968,6 +989,14 @@ void Player::_SyncCarriedInventoryClasses()
         bool const wantLoaded = m_mwClassSet.loaded && slotClass.IsSet();
         if (inventory.loaded == wantLoaded && (!wantLoaded || (inventory.world == slotClass.cls.world && inventory.key == slotClass.key)))
             continue;
+        // Chunk 9.3: a selected inventory's objects are in the stock slots, where the test below does not look.  Shared is selected first (no refusal
+        // test: the class has left its slot), so its objects are in its holder and held bags and stay under the class they were loaded for
+        if (i == m_mwSelectedInventory && !_ExchangeCarriedInventory(MW_CARRIED_INVENTORY_SHARED, IsInWorld(), "a class slot changed outside a class switch"))
+        {
+            LOG_ERROR("entities.player", "Player::_SyncCarriedInventoryClasses: player {} ({}): class slot {} changed outside a class switch while its inventory {} is selected, "
+                "and Shared could not be selected; it stays loaded for class ({}, {})", GetName(), GetGUID().GetCounter(), uint32(i - 1), uint32(i), uint32(inventory.world), inventory.key);
+            continue;
+        }
         bool holds = inventory.holder && !inventory.holder->IsEmpty();
         for (Bag* bag : inventory.heldBags)
             holds = holds || bag;
@@ -1037,7 +1066,7 @@ InventoryResult Player::MoveItemToCarriedInventory(Item* item, uint8 toInventory
                 return refuse(EQUIP_ERR_CAN_ONLY_DO_WITH_EMPTY_BAGS, Acore::StringFormat("the bag holds a reserved place (the row of item {} left by the loader)", entry.second.first));
     ItemTemplate const* proto = item->GetTemplate();
     if (item->IsBag() && item->GetUInt32Value(ITEM_FIELD_DURATION))
-        return refuse(EQUIP_ERR_CANT_DO_RIGHT_NOW, "a bag with a duration (a held bag's timer is not run before chunk 9.3)");
+        return refuse(EQUIP_ERR_CANT_DO_RIGHT_NOW, "a bag with a duration (it keeps its inventory: its timer would be counted twice by the stock store)");
 
     // The world rule (section 5.1, C6), with its chat line to the player (section 5.2)
     if (!CanInventoryHoldItem(toInventory, proto))
@@ -1064,7 +1093,8 @@ InventoryResult Player::MoveItemToCarriedInventory(Item* item, uint8 toInventory
         {
             for (uint32 j = 0; j < bag->GetBagSize() && destVector.empty(); ++j)
             {
-                bool const reserved = toSelected ? false : IsCarriedPlaceReserved(toInventory, bag->GetGUID().GetCounter(), uint8(j));
+                // Chunk 9.3: a selected class inventory's stock bag may hold a reserved place too (_IsSelectedStockPlaceReserved)
+                bool const reserved = toSelected ? _IsSelectedStockPlaceReserved(bag->GetBagAddress(), uint8(j)) : IsCarriedPlaceReserved(toInventory, bag->GetGUID().GetCounter(), uint8(j));
                 if (!bag->GetItemByPos(uint8(j)) && !reserved)
                     destVector.push_back(ItemPosCount(uint16((uint16(bag->GetBagAddress()) << 8) | j), item->GetCount()));
             }
@@ -1202,12 +1232,17 @@ void Player::CheckCarriedInventoryInvariant(std::vector<std::string>& breaches) 
 {
     ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
 
-    // C5: active_inventory names Shared or a class slot that holds a class.  Chunk 9.1 never selects anything but Shared
+    // C5: active_inventory names Shared or a class slot that holds a class.  Chunk 9.3: it is the selected inventory, which is loaded
     uint8 const active = m_mwClassSet.activeInventory;
     if (active != MW_CARRIED_INVENTORY_SHARED && (active >= MW_CARRIED_INVENTORY_COUNT || !m_mwClassSet.slots[active - 1].IsSet()))
         breaches.push_back(Acore::StringFormat("C5: active_inventory {} names no class slot that holds a class", uint32(active)));
-    if (m_mwSelectedInventory != MW_CARRIED_INVENTORY_SHARED)
-        breaches.push_back(Acore::StringFormat("C5: inventory {} is selected (chunk 9.1 never selects one)", uint32(m_mwSelectedInventory)));
+    if (m_mwSelectedInventory != active)
+        breaches.push_back(Acore::StringFormat("C5: inventory {} is selected but active_inventory is {}", uint32(m_mwSelectedInventory), uint32(active)));
+    if (m_mwSelectedInventory >= MW_CARRIED_INVENTORY_COUNT || !m_mwInventories[m_mwSelectedInventory].loaded)
+    {
+        breaches.push_back(Acore::StringFormat("C5: the selected inventory {} is not loaded", uint32(m_mwSelectedInventory)));
+        return;
+    }
 
     // C3: an inventory is loaded exactly for the class in its slot
     for (uint8 i = 0; i < MW_CARRIED_INVENTORY_COUNT; ++i)
@@ -1285,6 +1320,7 @@ void Player::CheckCarriedInventoryInvariant(std::vector<std::string>& breaches) 
     // C6: every item of a class inventory is of its class's world; and no item is in two inventories (C1, memory)
     std::map<ObjectGuid::LowType, uint8> inventoryOfItem;
     std::map<ObjectGuid::LowType, Item*> itemOfGuid;
+    bool const borrowed = m_mwSelectedInventory != MW_CARRIED_INVENTORY_SHARED && AreCarriedSlotsBorrowed();
     ForEachCarriedItem(0x0F, [&](Item* item, uint8 inventory)
     {
         ObjectGuid::LowType const itemGuid = item->GetGUID().GetCounter();
@@ -1293,7 +1329,8 @@ void Player::CheckCarriedInventoryInvariant(std::vector<std::string>& breaches) 
         inventoryOfItem[itemGuid] = inventory;
         itemOfGuid[itemGuid] = item;
         ItemTemplate const* proto = item->GetTemplate();
-        if (inventory != MW_CARRIED_INVENTORY_SHARED && proto && proto->World != m_mwInventories[inventory].world)
+        // Section 4.5: a module's own set in the stock slots is the one exception (the world rule is not asked there while they are borrowed)
+        if (inventory != MW_CARRIED_INVENTORY_SHARED && proto && proto->World != m_mwInventories[inventory].world && !(inventory == m_mwSelectedInventory && borrowed))
             breaches.push_back(Acore::StringFormat("C6: item {} (entry {}) of {} is in the inventory of a class of {}", itemGuid, item->GetEntry(), MWWorlds::GetWorldName(proto->World),
                 MWWorlds::GetWorldName(m_mwInventories[inventory].world)));
     });
@@ -1457,4 +1494,305 @@ void Player::_RecountQuestItemObjectives(char const* why)
         else if (questStatus.Status == QUEST_STATUS_COMPLETE && !canComplete)
             IncompleteQuest(itr->first);
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------
+// Chunk 9.3: the selection (research 13 section 4, D309 to D312).  The selected inventory is the one in the stock carried slots; every other loaded one
+// is in its holder and held bag addresses.  A change exchanges the objects in memory, as Player::SetBankBagPage pages the bank's bag slots: pointers,
+// the player's slot fields and the items' container fields, never RemoveItem and StoreItem, so no item's save state changes and nothing enters the
+// update queue.  Every item's row is its home row (section 3.5), the same in both places, so a change of selection writes no item row; the one byte it
+// writes is mw_character.active_inventory, with the class set at the next save.
+
+bool Player::_IsSelectedStockPlaceReserved(uint8 bag, uint8 slot) const
+{
+    uint8 const selected = m_mwSelectedInventory;
+    if (selected == MW_CARRIED_INVENTORY_SHARED || selected >= MW_CARRIED_INVENTORY_COUNT || m_mwInventories[selected].reserved.empty())
+        return false;
+    if (bag == INVENTORY_SLOT_BAG_0)
+        return slot >= INVENTORY_SLOT_BAG_START && slot < INVENTORY_SLOT_ITEM_END && IsCarriedPlaceReserved(selected, 0, slot);
+    if (bag >= INVENTORY_SLOT_BAG_START && bag < INVENTORY_SLOT_BAG_END)
+        if (Item* stockBag = m_items[bag])
+            return IsCarriedPlaceReserved(selected, stockBag->GetGUID().GetCounter(), slot);
+    return false;
+}
+
+bool Player::_ExchangeCarriedInventory(uint8 toInventory, bool live, char const* why)
+{
+    uint8 const fromInventory = m_mwSelectedInventory;
+    if (toInventory == fromInventory)
+        return true;
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    auto fail = [&](std::string const& problem)
+    {
+        LOG_ERROR("entities.player", "Player::_ExchangeCarriedInventory: player {} ({}): inventory {} cannot be selected in place of inventory {} ({}): {}; nothing changed",
+            GetName(), lowGuid, uint32(toInventory), uint32(fromInventory), why, problem);
+        return false;
+    };
+
+    // Everything is checked before anything moves: the exchange below cannot stop half way
+    if (toInventory >= MW_CARRIED_INVENTORY_COUNT || fromInventory >= MW_CARRIED_INVENTORY_COUNT)
+        return fail("not an inventory");
+    MWCarriedInventory& from = m_mwInventories[fromInventory];
+    MWCarriedInventory& to = m_mwInventories[toInventory];
+    if (!to.loaded)
+        return fail("it is not loaded (its class slot is empty)");
+    if (!from.holder || !to.holder)
+        return fail("a holder is missing");
+    if (from.holder->GetBagSize() < MW_CARRIED_HOLDER_SIZE || to.holder->GetBagSize() < MW_CARRIED_HOLDER_SIZE)
+        return fail("a holder has fewer than 16 places");
+    if (!from.holder->IsEmpty())
+        return fail("the selected inventory's holder is not empty (C4)");
+    for (uint32 j = MW_CARRIED_HOLDER_SIZE; j < to.holder->GetBagSize(); ++j)
+        if (to.holder->GetItemByPos(uint8(j)))
+            return fail(Acore::StringFormat("its holder has an item at place {}, past the backpack's 16", j));
+    for (uint8 n = 0; n < MW_CARRIED_BAG_PLACES; ++n)
+    {
+        if (from.heldBags[n])
+            return fail(Acore::StringFormat("the selected inventory has a bag held at bag place {} (C4)", uint32(n)));
+        Item* stockBag = m_items[INVENTORY_SLOT_BAG_START + n];
+        if (stockBag && !stockBag->ToBag())
+            return fail(Acore::StringFormat("stock bag place {} holds item {}, which is not a bag", uint32(n), stockBag->GetGUID().GetCounter()));
+    }
+
+    // 1. The selected inventory's bags out of the stock bag places to its held bag addresses (their equip effects off; their contents stay in them)
+    uint32 movedOut = 0;
+    for (uint8 n = 0; n < MW_CARRIED_BAG_PLACES; ++n)
+    {
+        uint8 const slot = uint8(INVENTORY_SLOT_BAG_START + n);
+        Item* item = m_items[slot];
+        if (!item)
+            continue;
+        if (live)
+        {
+            // As RemoveItem takes a bag's effects off a stock bag place (a quiver's or an ammunition pouch's haste)
+            ItemTemplate const* proto = item->GetTemplate();
+            if (proto && proto->ItemSet)
+                RemoveItemsSetItem(this, proto);
+            _ApplyItemMods(item, slot, false);
+        }
+        m_items[slot] = nullptr;
+        SetGuidValue(GetInventorySlotUpdateField(slot), ObjectGuid::Empty);
+        _HoldCarriedBag(fromInventory, n, item->ToBag(), false);
+        ++movedOut;
+    }
+    // 2. Its backpack into its holder
+    for (uint8 k = 0; k < MW_CARRIED_HOLDER_SIZE; ++k)
+    {
+        uint8 const slot = uint8(INVENTORY_SLOT_ITEM_START + k);
+        Item* item = m_items[slot];
+        if (!item)
+            continue;
+        m_items[slot] = nullptr;
+        SetGuidValue(GetInventorySlotUpdateField(slot), ObjectGuid::Empty);
+        from.holder->StoreItem(k, item, false);       // its container, slot and container field; not its save state
+        ++movedOut;
+    }
+    // 3. The asked inventory's backpack into the stock backpack places, and its bags into the stock bag places (their equip effects on)
+    uint32 movedIn = 0;
+    for (uint8 k = 0; k < MW_CARRIED_HOLDER_SIZE; ++k)
+    {
+        Item* item = to.holder->GetItemByPos(k);
+        if (!item)
+            continue;
+        uint8 const slot = uint8(INVENTORY_SLOT_ITEM_START + k);
+        to.holder->RemoveItem(k, false);
+        m_items[slot] = item;
+        item->SetContainer(nullptr);
+        item->SetSlot(slot);
+        item->SetGuidValue(ITEM_FIELD_CONTAINED, GetGUID());
+        item->SetGuidValue(ITEM_FIELD_OWNER, GetGUID());
+        SetGuidValue(GetInventorySlotUpdateField(slot), item->GetGUID());
+        ++movedIn;
+    }
+    for (uint8 n = 0; n < MW_CARRIED_BAG_PLACES; ++n)
+    {
+        Bag* bag = to.heldBags[n];
+        if (!bag)
+            continue;
+        uint8 const slot = uint8(INVENTORY_SLOT_BAG_START + n);
+        to.heldBags[n] = nullptr;
+        bag->SetBagAddress(0);                          // its contents report the stock bag place again (Item::GetBagSlot)
+        bag->SetContainer(nullptr);
+        bag->SetSlot(slot);
+        bag->SetGuidValue(ITEM_FIELD_CONTAINED, GetGUID());
+        bag->SetGuidValue(ITEM_FIELD_OWNER, GetGUID());
+        m_items[slot] = bag;
+        SetGuidValue(GetInventorySlotUpdateField(slot), bag->GetGUID());
+        if (live)
+        {
+            // As EquipItem puts a bag's effects on in a stock bag place (symmetric with step 1, also while dead: nothing here is equipment)
+            ItemTemplate const* proto = bag->GetTemplate();
+            if (proto && proto->ItemSet)
+                AddItemsSetItem(this, bag);
+            _ApplyItemMods(bag, slot, true);
+        }
+        ++movedIn;
+    }
+
+    // 4. The selection, and the one byte the next save writes
+    m_mwSelectedInventory = toInventory;
+    if (m_mwClassSet.loaded && m_mwClassSet.activeInventory != toInventory)
+    {
+        m_mwClassSet.activeInventory = toInventory;
+        m_mwClassSet.dirty = true;
+    }
+    LOG_INFO("server.mwclass", "Player::_ExchangeCarriedInventory: player {} ({}): inventory {} ({}) selected in place of inventory {} ({}) ({}): {} objects held, {} into the stock "
+        "slots{}", GetName(), lowGuid, uint32(toInventory), GetCarriedInventoryDisplayName(toInventory), uint32(fromInventory), GetCarriedInventoryDisplayName(fromInventory), why,
+        movedOut, movedIn, live ? "" : " (quiet: no equip effects, nothing sent)");
+    return true;
+}
+
+bool Player::SelectCarriedInventory(uint8 inventory, std::string* refusal)
+{
+    // Refused with nothing changed: one chat line to the player, the reason to the caller
+    auto refuse = [&](std::string const& line, std::string const& why)
+    {
+        if (refusal)
+            *refusal = why;
+        _SendCarriedChatLine(line);
+        LOG_INFO("server.mwclass", "Player::SelectCarriedInventory: player {} ({}) asked for inventory {} (inventory {} is selected): not changed: {}", GetName(),
+            GetGUID().GetCounter(), uint32(inventory), uint32(m_mwSelectedInventory), why);
+        return false;
+    };
+
+    if (inventory >= MW_CARRIED_INVENTORY_COUNT)
+        return refuse("There are no such bags.", Acore::StringFormat("there is no inventory {} (0 Shared, 1 the Primary's, 2 the Secondary's, 3 the Bonus's)", uint32(inventory)));
+    if (!m_mwInventories[inventory].loaded || !m_mwInventories[inventory].holder)
+        return refuse("You have no class in that slot, so it has no bags.", Acore::StringFormat("inventory {}'s class slot is empty", uint32(inventory)));
+    if (inventory == m_mwSelectedInventory)
+    {
+        // Nothing to do; the message again, so a client's selector is drawn from the server's state
+        if (refusal)
+            refusal->clear();
+        SendCarriedInventories();
+        return true;
+    }
+    if (!IsInWorld() || IsBeingTeleported() || !GetSession() || GetSession()->PlayerLogout() || GetSession()->PlayerLoading())
+        return refuse("You cannot change your bags right now.", "the character is leaving or entering the world");
+    if (IsClassSwitchPending() || IsProfileSwapReloading())
+        return refuse("You cannot change your bags while your classes are being changed.", "a class switch is waiting or running");
+    if (GetTradeData())
+        return refuse("You cannot change your bags while trading.", "a trade is open");
+    char const* borrowedBy = nullptr;
+    if (AreCarriedSlotsBorrowed(&borrowedBy))
+        return refuse("You cannot change your bags while another world's set is in them.", Acore::StringFormat("the inventories are frozen: {}", borrowedBy));
+    if (GetLootGUID().IsItem())
+        return refuse("You cannot change your bags while looting an item.", Acore::StringFormat("looting item {}", GetLootGUID().GetCounter()));
+    for (uint8 i = 0; i < CURRENT_MAX_SPELL; ++i)
+        if (Spell* spell = GetCurrentSpell(CurrentSpellTypes(i)))
+            if (spell->m_CastItem || spell->m_targets.GetItemTarget() || spell->m_targets.GetItemTargetGUID())
+                return refuse("You cannot change your bags while a spell is cast from or at an item.", Acore::StringFormat("spell {} is cast from or at an item",
+                    spell->m_spellInfo ? spell->m_spellInfo->Id : 0));
+    uint32 const now = getMSTime();
+    if (m_mwCarriedSelectedAtMS && getMSTimeDiff(m_mwCarriedSelectedAtMS, now) < IN_MILLISECONDS)
+        return refuse("You changed your bags a moment ago.", "the last change was less than a second ago");
+
+    if (!_ExchangeCarriedInventory(inventory, true, "a selection"))
+        return refuse("You cannot change your bags right now.", "the inventories are not as they should be (the server's error log says why); nothing changed");
+    m_mwCarriedSelectedAtMS = now ? now : 1;
+    SendCarriedInventories();
+    return true;
+}
+
+// Research 13 section 9.2, SMSG_MW_INVENTORY (0x547), little endian: uint8 version (1); uint8 selected (0 to 3); uint8 flags (bit 0: frozen, the selection
+// cannot change now); then for each of the four inventories: uint8 world (254 Shared, 255 an empty class slot), uint16 class id (0 for those two), uint8
+// holder container id (129, 134, 139, 144), uint8 backpack size (16), four uint64 bag GUIDs (0 for an empty bag place; for the selected inventory the
+// bags in the stock bag places, which the player's slot fields also say).  151 bytes.  New fields only at the end.  Sent after SMSG_MW_EQUIPMENT at a
+// login and after every class switch (Player::SendClassSet), after every change of selection, and when a bag entered or left a bag place of any
+// inventory (_UpdateCarriedInventoryMessage).  A client that does not know the opcode drops it (NetClient::ProcessMessage: no handler)
+void Player::SendCarriedInventories()
+{
+    if (!GetSession() || !m_mwInventories[MW_CARRIED_INVENTORY_SHARED].holder)
+        return;
+    bool const frozen = AreCarriedSlotsBorrowed();
+    WorldPacket data(SMSG_MW_INVENTORY, 3 + MW_CARRIED_INVENTORY_COUNT * (5 + 8 * MW_CARRIED_BAG_PLACES));
+    data << uint8(MW_INVENTORY_PACKET_VERSION) << uint8(m_mwSelectedInventory) << uint8(frozen ? 1 : 0);
+    std::string text;
+    for (uint8 i = 0; i < MW_CARRIED_INVENTORY_COUNT; ++i)
+    {
+        MWCarriedInventory const& inventory = m_mwInventories[i];
+        uint8 world = MW_INVENTORY_WORLD_NONE;
+        uint16 classId = 0;
+        if (i == MW_CARRIED_INVENTORY_SHARED)
+            world = MW_INVENTORY_WORLD_SHARED;
+        else if (inventory.loaded)
+        {
+            world = inventory.world;
+            MWActiveClass const& slotClass = m_mwClassSet.slots[i - 1];
+            if (slotClass.IsSet() && slotClass.cls.world == inventory.world && slotClass.key == inventory.key)
+                classId = slotClass.cls.id;
+        }
+        uint8 const holderId = uint8(MW_CARRIED_LUA_CONTAINER_FIRST + MW_CARRIED_ADDRESSES_PER_INVENTORY * i);
+        data << uint8(world) << uint16(classId) << uint8(holderId) << uint8(MW_CARRIED_HOLDER_SIZE);
+        text += Acore::StringFormat(" [{}: world {} class {} holder {} bags", uint32(i), uint32(world), uint32(classId), uint32(holderId));
+        for (uint8 n = 0; n < MW_CARRIED_BAG_PLACES; ++n)
+        {
+            Item* bag = i == m_mwSelectedInventory ? m_items[INVENTORY_SLOT_BAG_START + n] : inventory.heldBags[n];
+            data << uint64(bag ? bag->GetGUID().GetRawValue() : 0);
+            m_mwCarriedSentBags[i][n] = bag ? bag->GetGUID().GetCounter() : 0;
+            text += Acore::StringFormat(" {}", bag ? bag->GetGUID().GetCounter() : 0);
+        }
+        text += "]";
+    }
+    m_mwCarriedSentSelected = m_mwSelectedInventory;
+    m_mwCarriedMessageSent = true;
+    SendDirectMessage(&data);
+    LOG_INFO("server.mwclass", "Player::SendCarriedInventories: player {} ({}): SMSG_MW_INVENTORY version {}, {} bytes: selected {}, frozen {};{}", GetName(), GetGUID().GetCounter(),
+        uint32(MW_INVENTORY_PACKET_VERSION), uint32(data.size()), uint32(m_mwSelectedInventory), frozen ? 1 : 0, text);
+}
+
+void Player::_UpdateCarriedInventoryMessage()
+{
+    // Only once the login's message went (Player::SendClassSet), in the world, and not inside a switch's reload (the switch sends its own)
+    if (!m_mwCarriedMessageSent || !IsInWorld() || !GetSession() || GetSession()->PlayerLoading() || GetSession()->PlayerLogout() || IsProfileSwapReloading())
+        return;
+    bool changed = m_mwCarriedSentSelected != m_mwSelectedInventory;
+    for (uint8 i = 0; i < MW_CARRIED_INVENTORY_COUNT && !changed; ++i)
+    {
+        for (uint8 n = 0; n < MW_CARRIED_BAG_PLACES && !changed; ++n)
+        {
+            Item* bag = i == m_mwSelectedInventory ? m_items[INVENTORY_SLOT_BAG_START + n] : m_mwInventories[i].heldBags[n];
+            changed = (bag ? bag->GetGUID().GetCounter() : 0) != m_mwCarriedSentBags[i][n];
+        }
+    }
+    if (changed)
+        SendCarriedInventories();
+}
+
+// Login step 4 (research 13 section 4.4): the saved selection, applied once the inventories are loaded and everything that places an item "in the bags"
+// at a login has run (the account bank, the world equipment, the class equipment's placement: with Shared selected, as at a switch, D324), before the
+// worn items' effects are put on (_ApplyAllItemMods puts on the selected inventory's bags' effects).  No refusal test, nothing sent: the character is not
+// in the world yet.  A value naming an empty class slot, or no inventory, is read as Shared and written back as 0 (section 4.1)
+void Player::_ApplyLoginCarriedSelection()
+{
+    if (!m_mwClassSet.loaded || !m_mwInventories[MW_CARRIED_INVENTORY_SHARED].holder)
+        return;
+    uint8 const wanted = m_mwClassSet.activeInventory;
+    if (wanted == MW_CARRIED_INVENTORY_SHARED)
+        return;
+    if (wanted >= MW_CARRIED_INVENTORY_COUNT || !m_mwInventories[wanted].loaded)
+    {
+        LOG_INFO("server.mwclass", "Player::_ApplyLoginCarriedSelection: player {} ({}): active_inventory {} names {}; Shared is selected", GetName(), GetGUID().GetCounter(),
+            uint32(wanted), wanted >= MW_CARRIED_INVENTORY_COUNT ? "no inventory" : "an empty class slot");
+        m_mwClassSet.activeInventory = MW_CARRIED_INVENTORY_SHARED;
+        m_mwClassSet.dirty = true;
+        return;
+    }
+    if (!_ExchangeCarriedInventory(wanted, false, "the login"))
+    {
+        m_mwClassSet.activeInventory = MW_CARRIED_INVENTORY_SHARED;
+        m_mwClassSet.dirty = true;
+    }
+}
+
+bool Player::DestroyHeldCarriedBagOnExpiry(Item* item)
+{
+    uint8 inventory = 0;
+    uint8 bagPlace = 0;
+    if (!item || !IsHeldCarriedBag(item, &inventory, &bagPlace))
+        return false;
+    LOG_INFO("server.mwclass", "Player::DestroyHeldCarriedBagOnExpiry: player {} ({}): bag {} (entry {}) held at inventory {} bag place {} expired; destroyed there with its contents",
+        GetName(), GetGUID().GetCounter(), item->GetGUID().GetCounter(), item->GetEntry(), uint32(inventory), uint32(bagPlace));
+    _DestroyHeldCarriedBag(inventory, bagPlace, true);
+    return true;
 }

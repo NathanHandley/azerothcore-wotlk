@@ -327,7 +327,10 @@ void Item::UpdateDuration(Player* owner, uint32 diff)
     if (GetUInt32Value(ITEM_FIELD_DURATION) <= diff)
     {
         sScriptMgr->OnItemExpire(owner, GetTemplate());
-        owner->DestroyItem(GetBagSlot(), GetSlot(), true);
+        // MergedWorlds four carried inventories (stage 9 chunk 9.3): a bag held at a held bag address has no position a stock destroy can name (its own
+        // slot 19 + n is the selected inventory's bag place n): it is destroyed where it is held
+        if (!owner->DestroyHeldCarriedBagOnExpiry(this))
+            owner->DestroyItem(GetBagSlot(), GetSlot(), true);
         return;
     }
 

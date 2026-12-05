@@ -844,6 +844,11 @@ enum WorldBankWorld : uint8
 #define MW_CARRIED_HOLDER_SIZE                  (INVENTORY_SLOT_ITEM_END - INVENTORY_SLOT_ITEM_START)  // 16
 #define MW_CARRIED_BAG_PLACES                   (INVENTORY_SLOT_BAG_END - INVENTORY_SLOT_BAG_START)    // 4
 #define MW_CARRIED_HOLDER_GUID_BASE_ADDRESS     86      // the holder's GUID counter: block 2's with "world" = address - 86
+// Chunk 9.3 (research 13 section 9.2): SMSG_MW_INVENTORY (Player::SendCarriedInventories)
+#define MW_INVENTORY_PACKET_VERSION             1
+#define MW_CARRIED_LUA_CONTAINER_FIRST          129     // the client's Lua container id of inventory i's holder is 129 + 5 i (its held bags the four after it)
+#define MW_INVENTORY_WORLD_SHARED               254     // the message's world byte for the Shared inventory
+#define MW_INVENTORY_WORLD_NONE                 255     // and for an empty class slot
 
 // What _GetCarriedInventoryDBPosition answers
 enum MWCarriedRowKind : uint8
@@ -1656,8 +1661,22 @@ public:
     static bool GetCarriedAddressInfo(uint8 bag, uint8& inventory, int8& bagPlace);
     static uint8 GetCarriedHolderAddress(uint8 inventory) { return uint8(MW_CARRIED_ADDRESS_FIRST + MW_CARRIED_ADDRESSES_PER_INVENTORY * inventory); }
     static uint8 GetCarriedBagAddress(uint8 inventory, uint8 bagPlace) { return uint8(GetCarriedHolderAddress(inventory) + 1 + bagPlace); }
-    // The inventory in the stock carried slots (chunk 9.1: always the Shared one)
+    // The inventory in the stock carried slots: the SELECTED one (chunk 9.3: Shared, or the inventory of a class in a class slot; research 13 section 4)
     [[nodiscard]] uint8 GetSelectedCarriedInventory() const { return m_mwSelectedInventory; }
+    // Chunk 9.3 (research 13 section 4.2, D309): the player's choice of which inventory sits in the stock carried slots.  Instant and memory only: the
+    // selected inventory's objects go to its holder and held bag addresses and the asked one's come into the stock slots (pointers and slot fields, as
+    // Player::SetBankBagPage pages the bank's bag slots; no item enters the update queue, no item row is written); the one byte written is
+    // mw_character.active_inventory, with the next save.  Refused with nothing changed and one chat line (refusal: the reason, for a GM command): not
+    // one of the four or its class slot empty, a class switch waiting or running, a trade open, the slots borrowed by a game module
+    // (AreCarriedSlotsBorrowed), looting an item, a spell cast from or at an item, leaving the world, the last change less than a second ago.  Allowed in
+    // combat, dead, and at a vendor, bank, mail or auction window.  Asking for the inventory already selected changes nothing and succeeds.  On success
+    // SMSG_MW_INVENTORY is sent
+    bool SelectCarriedInventory(uint8 inventory, std::string* refusal);
+    // Chunk 9.3 (research 13 section 9.2): SMSG_MW_INVENTORY (0x547), the four inventories and which one is selected
+    void SendCarriedInventories();
+    // Chunk 9.3: the expiry of a held bag's duration (Item::UpdateDuration): a bag held at a held bag address is destroyed there with its contents, never
+    // by its own slot (19 + n is the selected inventory's bag place n).  False when the item is no held bag (the stock destroy then runs)
+    bool DestroyHeldCarriedBagOnExpiry(Item* item);
     [[nodiscard]] bool IsCarriedInventoryLoaded(uint8 inventory) const { return inventory < MW_CARRIED_INVENTORY_COUNT && m_mwInventories[inventory].loaded; }
     // The class a loaded class inventory belongs to (false for Shared or an inventory that is not loaded)
     bool GetCarriedInventoryClass(uint8 inventory, uint8& world, uint32& key) const;
@@ -3890,6 +3909,19 @@ protected:
     uint8 _GetCarriedInventoryDBPosition(Item const* item, uint8& inventory, ObjectGuid::LowType& bagGuid, uint8& slot) const;
     // Stage 9 (research 13 section 7.1 step 6): every item objective counted again (the switch's reload, after a class inventory with items went or came)
     void _RecountQuestItemObjectives(char const* why);
+    // Chunk 9.3 (research 13 section 4.2 steps 1 to 4): the exchange itself, with no refusal test (the selection, the login, the class switch and the sync
+    // call it).  Everything is checked first (both holders, the selected inventory's holder empty and no bag held for it, the asked inventory loaded, a
+    // bag in every non-empty stock bag place), so it either changes nothing (false, logged) or runs whole.  live: the bags' equip effects are taken off
+    // and put on (a login's is not live: _ApplyAllItemMods runs after it).  Sets active_inventory (the class set marked for the next save)
+    bool _ExchangeCarriedInventory(uint8 toInventory, bool live, char const* why);
+    // Login step 4 (research 13 section 4.4): the saved selection applied quietly, or Shared when it names an empty class slot or is no inventory
+    void _ApplyLoginCarriedSelection();
+    // Chunk 9.3 (research 13 section 9.2): SMSG_MW_INVENTORY again when a bag entered or left a bag place of any inventory (compared at each update)
+    void _UpdateCarriedInventoryMessage();
+    // Chunk 9.3: a stock carried place (bag 255 slot 19 to 38, or a place in a stock bag) of the selected CLASS inventory that holds a row the loader left
+    // (IsCarriedPlaceReserved): never free (CanStoreItem_InInventorySlots, _InSpecificSlot, _InBag, CanEquipItem, CanStoreItems, the move).  Always false
+    // with the Shared inventory selected (nothing of Shared is ever reserved)
+    [[nodiscard]] bool _IsSelectedStockPlaceReserved(uint8 bag, uint8 slot) const;
     Bag* _GetOrCreateClassContainer(uint8 classSlot);
     void _StoreInClassContainer(uint8 classSlot, uint8 group, Item* item, bool rowChanged);
     void _SendClassEquipChatLine(std::string const& text);
@@ -4156,6 +4188,10 @@ protected:
     MWCarriedInventory m_mwInventories[MW_CARRIED_INVENTORY_COUNT];
     uint8 m_mwSelectedInventory = MW_CARRIED_INVENTORY_SHARED;
     bool m_mwCarriedReloadMovedItems = false;   // the switch's reload unloaded or loaded a class inventory with items in it (the quest recount)
+    uint32 m_mwCarriedSelectedAtMS = 0;         // chunk 9.3: when the selection last changed by request (getMSTime; 0 never): at most one a second
+    bool m_mwCarriedMessageSent = false;        // chunk 9.3: SMSG_MW_INVENTORY was sent this session, with these (the selection and the 16 bag guids)
+    uint8 m_mwCarriedSentSelected = 0;
+    ObjectGuid::LowType m_mwCarriedSentBags[MW_CARRIED_INVENTORY_COUNT][MW_CARRIED_BAG_PLACES] = {};
     bool m_mwSaveSuppressedForTest = false;     // .mwinv nosave
     // MergedWorlds equipment per class (stage 8 chunk 8.1): items a load took out of a stock slot because their class may not wear them there,
     // in no slot and not in the world until _LoadClassEquipment places them (their character_inventory row stays until that placement's

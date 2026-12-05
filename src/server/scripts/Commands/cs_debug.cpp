@@ -205,6 +205,7 @@ public:
             { "overflow",       HandleMWInvOverflowCommand,            rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "trade",          HandleMWInvTradeCommand,               rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "nosave",         HandleMWInvNoSaveCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "select",         HandleMWInvSelectCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "packet",         HandleMWInvPacketCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
         // MergedWorlds power extension (MWDevNotes research 08): a character's power indexes 0..31 and its displayed power, for testing
@@ -2739,6 +2740,29 @@ public:
         return true;
     }
 
+    // Stage 9 chunk 9.3: .mwinv select <0-3> [player]: the selection (research 13 sections 4.2 and 4.3, D325): Player::SelectCarriedInventory with every
+    // refusal of the player's request (the one-a-second limit too); the inventory now selected, and the stock slots' items by guid
+    static bool HandleMWInvSelectCommand(ChatHandler* handler, uint8 inventory, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        uint8 const before = player->GetSelectedCarriedInventory();
+        std::string refusal;
+        bool const selected = player->SelectCarriedInventory(inventory, &refusal);
+        std::string stock;
+        for (uint8 slot = INVENTORY_SLOT_BAG_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+            if (Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                stock += Acore::StringFormat(" {}:{}", uint32(slot), item->GetGUID().GetCounter());
+        if (selected)
+            handler->PSendSysMessage("mwinv select {}: {}: inventory {} selected (was {}); stock slots:{}", uint32(inventory), player->GetName(), uint32(player->GetSelectedCarriedInventory()),
+                uint32(before), stock.empty() ? std::string(" none") : stock);
+        else
+            handler->PSendSysMessage("mwinv select {}: {}: refused: {}; inventory {} stays selected; stock slots:{}", uint32(inventory), player->GetName(), refusal,
+                uint32(player->GetSelectedCarriedInventory()), stock.empty() ? std::string(" none") : stock);
+        return true;
+    }
+
     // Stage 9 chunk 9.1: .mwinv nosave [player]: this character is never saved again in this session, so a server stop (which saves every character) leaves
     // the database as the last save left it: a stand-in for a crash between a change and its save (research 13 section 10.3, 9.1 (c))
     static bool HandleMWInvNoSaveCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
@@ -2761,7 +2785,8 @@ public:
             return false;
         static uint32 const allowed[] = { CMSG_USE_ITEM, CMSG_OPEN_ITEM, CMSG_READ_ITEM, CMSG_AUTOEQUIP_ITEM, CMSG_AUTOSTORE_BAG_ITEM, CMSG_SWAP_ITEM, CMSG_SWAP_INV_ITEM,
             CMSG_SPLIT_ITEM, CMSG_DESTROYITEM, CMSG_SET_TRADE_ITEM, CMSG_WRAP_ITEM, CMSG_AUTOSTORE_BANK_ITEM, CMSG_AUTOBANK_ITEM,
-            CMSG_AUTOEQUIP_ITEM_SLOT };   // chunk 9.2a: the by-guid equip (an item GetItemByGuid finds in a held inventory)
+            CMSG_AUTOEQUIP_ITEM_SLOT,   // chunk 9.2a: the by-guid equip (an item GetItemByGuid finds in a held inventory)
+            CMSG_MW_INVENTORY_SELECT, CMSG_MW_INVENTORY_MOVE };     // chunk 9.3: the two requests the client's selector will send (chunk 9.5)
         if (std::find(std::begin(allowed), std::end(allowed), opcode) == std::end(allowed))
         {
             handler->SendErrorMessage("mwinv packet: opcode 0x{:X} is not one of the item opcodes that name a place", opcode);
