@@ -905,11 +905,36 @@ enum WorldContainerBlock : uint8
 // class that is in no class slot, taken from its character_world_item kind 1 rows into mails.  The dormant mail (Player::MailClassEquipment) takes every
 // item to the character itself and deletes the class's choice rows; mod-everquest's Adventurer restore takes the items that are not EverQuest's to a game
 // master and keeps the choice rows (the class stays held and open)
+// Stage 9 chunk 9.6: where a planned mail item was read from (MWClassEquipmentMailPlan::sources, one per item): the class's kind 1 row (slot: its
+// group), or its carried inventory row (bag: 0 or the bag's item guid; slot: the place).  Chunk 9.7: for an item inside a bag, also that bag's
+// entry and its bag place (19 to 22), so a mail's text can name the bag (the bag itself may be in a later mail, or stay)
+#define MW_CLASS_MAIL_FROM_EQUIPMENT    0
+#define MW_CLASS_MAIL_FROM_INVENTORY    1
+struct MWClassMailItemSource
+{
+    uint8 table = MW_CLASS_MAIL_FROM_EQUIPMENT;
+    uint32 bag = 0;
+    uint8 slot = 0;
+    uint32 bagEntry = 0;    // chunk 9.7: bag <> 0: the bag's entry
+    uint8 bagSlot = 0;      // chunk 9.7: bag <> 0: the bag's bag place (19 to 22)
+};
+
 struct MWClassEquipmentMailItem
 {
     uint32 item = 0;        // item_instance guid
     uint32 entry = 0;
-    uint8 group = 0;        // the class's place (0 to 20)
+    uint8 group = 0;        // the class's place (0 to 20); an inventory item: its place's slot (as before; source says where it was)
+    MWClassMailItemSource source;   // stage 9 chunk 9.7: where it was (the set or the carried inventory, the bag, the place)
+};
+
+// Stage 9 chunk 9.7: a bag of a class's stored carried inventory that the filter named but that stays as its row, because the filter left
+// items in it (a bag goes only when every item in it goes: MWClassEquipmentMailPlan::keptBags)
+struct MWClassMailKeptBag
+{
+    uint32 item = 0;        // the bag's item guid
+    uint32 entry = 0;
+    uint8 slot = 0;         // its bag place (19 to 22)
+    uint32 itemsLeft = 0;   // the items in it the filter did not take
 };
 
 struct MWClassEquipmentMailSpec
@@ -923,19 +948,12 @@ struct MWClassEquipmentMailSpec
     std::function<void(uint32 mail, uint32 mails, std::vector<MWClassEquipmentMailItem> const& items, std::string& subject, std::string& body)> text;
     // Stage 9 chunk 9.6 (research 13 section 7.3): the class's carried inventory (its mw_character_inventory rows) is read, checked and taken too,
     // every item its own mail item after the equipment: the backpack, then each bag's contents followed by the bag.  Asked for by the dormant mail
-    // (MailClassEquipment) only; false (mod-everquest's Adventurer restore until chunk 9.7): those rows are never read and stay as they are
+    // (MailClassEquipment) and, since chunk 9.7, mod-everquest's Adventurer restore (with its filter); false: those rows are never read and stay as
+    // they are.  Chunk 9.7, WITH a filter: every row is still read and checked whatever is taken; an item is taken when the filter takes its entry,
+    // and a bag (a row at a bag place) only when the filter takes the bag AND every item in it is taken.  A bag that is not taken stays as its row
+    // with the items the filter left in it (a taken item's row inside it is deleted as any other); the plan lists the bags that stayed although the
+    // filter named them (MWClassEquipmentMailPlan::keptBags).  Without a filter everything is taken, exactly as chunk 9.6 built it
     bool withInventory = false;
-};
-
-// Stage 9 chunk 9.6: where a planned mail item was read from (MWClassEquipmentMailPlan::sources, one per item): the class's kind 1 row (slot: its
-// group), or its carried inventory row (bag: 0 or the bag's item guid; slot: the place)
-#define MW_CLASS_MAIL_FROM_EQUIPMENT    0
-#define MW_CLASS_MAIL_FROM_INVENTORY    1
-struct MWClassMailItemSource
-{
-    uint8 table = MW_CLASS_MAIL_FROM_EQUIPMENT;
-    uint32 bag = 0;
-    uint8 slot = 0;
 };
 
 // What Player::PrepareClassEquipmentMail read and checked, ready for one transaction.  It owns the loaded item objects until
@@ -952,6 +970,7 @@ struct MWClassEquipmentMailPlan
     uint32 rowCount = 0;                            // every row the class has (the read checked them all)
     uint32 inventoryRowCount = 0;                   // stage 9 chunk 9.6: every carried inventory row the class has (spec.withInventory; checked them all)
     uint32 inventoryItems = 0;                      // of items, how many are taken from carried inventory rows
+    std::vector<MWClassMailKeptBag> keptBags;       // stage 9 chunk 9.7: the bags the filter named that stay as rows (items the filter left in them)
     std::vector<uint32> mailIds;
     std::vector<std::string> subjects;
     std::vector<std::string> bodies;
@@ -980,6 +999,8 @@ struct MWClassEquipmentMailPlan
             rowCount = other.rowCount;
             inventoryRowCount = other.inventoryRowCount;
             inventoryItems = other.inventoryItems;
+            keptBags = std::move(other.keptBags);
+            other.keptBags.clear();
             mailIds = std::move(other.mailIds);
             subjects = std::move(other.subjects);
             bodies = std::move(other.bodies);
@@ -998,6 +1019,7 @@ struct MWClassEquipmentMailPlan
         items.clear();
         sources.clear();
         inventoryItems = 0;
+        keptBags.clear();
     }
 };
 
@@ -1760,6 +1782,23 @@ public:
     // quest count: the count did not change): the item is queued and the next save writes its new row and deletes its old one in ONE transaction, by
     // item guid; until that save nothing in the database has changed
     InventoryResult MoveItemToCarriedInventory(Item* item, uint8 toInventory, uint8 intoBagPlace, std::string* refusal);
+    // Chunk 9.7 (research 13 section 7.4), for a caller that takes the character's items into mails in its own transaction (mod-everquest's Adventurer
+    // restore).  TakeCarriedItem: an item of a loaded carried inventory (any of the four: a stock backpack or bag place or a place in a stock bag of the
+    // selected one; a holder place, a held bag or a place in a held bag of another) out of it, as MoveItemFromInventory takes an item out of a stock
+    // place: the quest count, its durations and obtain spells, the refund and trade-back state, out of the save queue, off the world and the client (a
+    // bag in a stock bag place has its equip effects taken off by RemoveItem; a held bag, which has none, is unheld, and SMSG_MW_INVENTORY follows at the
+    // next update); its rows deleted in trans by item guid (Item::DeleteFromInventoryDB).  The caller owns the item.  Null with nothing changed: not at
+    // a carried place, a bag with items in it, a class switch under way.  The player's thread
+    Item* TakeCarriedItem(Item* item, CharacterDatabaseTransaction trans);
+    // Chunk 9.7: items of ONE loaded carried inventory each into an EMPTY place of that same inventory: its backpack's places first, then each bag place's
+    // bag in order, never inside a bag one of the items is in nor a bag mayEnterBag refuses (null: any).  Each place is judged by CanStoreItem as a named
+    // place (the inventory's world rule, the bag's family, a reserved place never, the unique count), and two items never get one place; never a merge
+    // into a stack (each item keeps its guid).  All or nothing: every place is found before anything moves.  The move is the stock RemoveItem and
+    // StoreItem (no overflow line; no quest count: the count does not change), so the item is queued and the next save writes its new row.  False
+    // with nothing changed (the reason in refusal): an item not in that inventory, a bag, being looted, traded or cast from, a class switch under way,
+    // the stock slots borrowed, no place for one of them.  where: the places, for a log line.  The player's thread
+    bool MoveCarriedItemsWithinInventory(std::vector<Item*> const& items, std::function<bool(Item const* bag)> const& mayEnterBag, std::string* refusal,
+        std::string* where = nullptr);
     // .mwinv info and .mwinv check (the invariants C1 to C6 of research 13 section 3.8: memory, and the rows of items that are saved)
     void BuildCarriedInventoryInfo(std::vector<std::string>& lines) const;
     void CheckCarriedInventoryInvariant(std::vector<std::string>& breaches) const;
@@ -2327,7 +2366,8 @@ public:
     // Stage 9 chunk 9.6: with spec.withInventory the class's carried inventory rows are read and checked as the kind 1 rows are (row for row, plus: a
     // place that is no carried place, a bag place holding no bag, a row in a bag that is not a bag place row of the same class or past its size, two
     // rows at one place, a row of anything else inside one of its bags), all before any item is loaded; then taken by their own two statements.  Without
-    // it (the restore) they are never read, and a class with only inventory rows gives an empty plan, no line, nothing changed
+    // it they are never read, and a class with only inventory rows gives an empty plan, no line, nothing changed.  Chunk 9.7: with a filter too (the
+    // restore), by the bag rule of MWClassEquipmentMailSpec::withInventory; the bags that stay although the filter named them are in plan.keptBags
     bool PrepareClassEquipmentMail(MWClassId cls, uint32 key, MWClassEquipmentMailSpec const& spec, std::vector<uint32> const* expected, MWClassEquipmentMailPlan& plan,
         std::string* refusal);
     void AppendClassEquipmentMail(MWClassEquipmentMailPlan& plan, CharacterDatabaseTransaction trans);

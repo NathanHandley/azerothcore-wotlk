@@ -1750,13 +1750,12 @@ bool Player::PrepareClassEquipmentMail(MWClassId cls, uint32 key, MWClassEquipme
     }
 
     // Stage 9 chunk 9.6 (research 13 section 7.3): the class's carried inventory rows, read and checked as the kind 1 rows are (and by the inventory's
-    // own rules), all before any item is loaded.  Only when the caller asks for them: the Adventurer restore does not (chunk 9.7), and then they are never read
+    // own rules), all before any item is loaded.  Only when the caller asks for them (the dormant mail; since chunk 9.7 the Adventurer restore too, with
+    // its filter: every row read and checked whatever is taken); otherwise they are never read
     std::vector<ClassInventoryRow> inventoryRows;
     std::set<uint32> inventoryRowItems;
     if (spec.withInventory)
     {
-        if (spec.filter)
-            return refuse("a filter with the carried inventory is not built (its bag rule is chunk 9.7's)");
         std::string problem;
         if (!ReadClassInventoryRows(lowGuid, cls.world, key, inventoryRows, problem))
             return refuse(problem);
@@ -1845,6 +1844,47 @@ bool Player::PrepareClassEquipmentMail(MWClassId cls, uint32 key, MWClassEquipme
             return refuse(Acore::StringFormat("the item read found {} of its {} carried inventory rows", uint32(inventoryFields.size()), uint32(inventoryRows.size())));
     }
 
+    // Stage 9 chunk 9.7 (research 13 section 7.4 step 2): what is taken of the carried inventory, decided for every row before any item is loaded, by the
+    // item read's entries.  An item is taken when the filter takes its entry; a bag (a row at a bag place) only when the filter takes the bag AND every
+    // row inside it is taken.  A bag that is not taken stays as its row with the items the filter left in it (a taken item's row inside it is deleted as
+    // any other); one the filter named is listed in plan.keptBags.  Without a filter every row is taken (chunk 9.6's dormant mail, unchanged)
+    std::set<uint32> inventoryTaken;
+    std::map<uint32, ClassInventoryRow const*> inventoryBagRows;     // a bag place row's item: that row
+    auto inventoryEntry = [&inventoryFields](uint32 item) -> uint32
+    {
+        auto fieldsItr = inventoryFields.find(item);
+        return fieldsItr != inventoryFields.end() ? fieldsItr->second[14].Get<uint32>() : 0;
+    };
+    for (ClassInventoryRow const& row : inventoryRows)
+        if (!row.bag && row.slot >= INVENTORY_SLOT_BAG_START && row.slot < INVENTORY_SLOT_BAG_END)
+            inventoryBagRows[row.item] = &row;
+    for (ClassInventoryRow const& row : inventoryRows)
+        if (!inventoryBagRows.count(row.item) && (!spec.filter || spec.filter(inventoryEntry(row.item))))
+            inventoryTaken.insert(row.item);
+    for (ClassInventoryRow const* bagRow : inventoryOrder)
+    {
+        if (!inventoryBagRows.count(bagRow->item))
+            continue;
+        uint32 itemsLeft = 0;
+        for (ClassInventoryRow const& row : inventoryRows)
+            if (row.bag == bagRow->item && !inventoryTaken.count(row.item))
+                ++itemsLeft;
+        bool const named = !spec.filter || spec.filter(inventoryEntry(bagRow->item));
+        if (named && !itemsLeft)
+            inventoryTaken.insert(bagRow->item);
+        else if (named)
+        {
+            MWClassMailKeptBag kept;
+            kept.item = bagRow->item;
+            kept.entry = inventoryEntry(bagRow->item);
+            kept.slot = bagRow->slot;
+            kept.itemsLeft = itemsLeft;
+            plan.keptBags.push_back(kept);
+        }
+    }
+    if (!spec.filter && inventoryTaken.size() != inventoryRows.size())
+        return refuse(Acore::StringFormat("with no filter {} of the carried inventory's {} rows are taken", uint32(inventoryTaken.size()), uint32(inventoryRows.size())));
+
     uint32 seen = 0;
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_EQUIP_ITEMS_OF_CLASS);
     stmt->SetData(0, lowGuid);
@@ -1880,9 +1920,12 @@ bool Player::PrepareClassEquipmentMail(MWClassId cls, uint32 key, MWClassEquipme
     if (seen != rowItems.size())
         return refuse(Acore::StringFormat("the item read found {} of its {} rows", seen, uint32(rowItems.size())));
 
-    // Stage 9 chunk 9.6: the carried inventory's items after the set's, in the order worked out above (every row was read and checked: no filter here)
+    // Stage 9 chunk 9.6: the carried inventory's items after the set's, in the order worked out above (every row was read and checked).  Chunk 9.7: only
+    // the rows taken (all of them without a filter)
     for (ClassInventoryRow const* row : inventoryOrder)
     {
+        if (!inventoryTaken.count(row->item))
+            continue;
         Field* fields = inventoryFields[row->item];
         uint32 const itemEntry = fields[14].Get<uint32>();     // the item read's (checked above to have a template)
         Item* item = NewItemOrBag(sObjectMgr->GetItemTemplate(itemEntry));
@@ -1896,6 +1939,15 @@ bool Player::PrepareClassEquipmentMail(MWClassId cls, uint32 key, MWClassEquipme
         source.table = MW_CLASS_MAIL_FROM_INVENTORY;
         source.bag = row->bag;
         source.slot = row->slot;
+        if (row->bag)
+        {
+            // Chunk 9.7: the bag it is in, so a mail's text can name it (checked by the read to be a bag place row of this class)
+            auto bagItr = inventoryBagRows.find(row->bag);
+            if (bagItr == inventoryBagRows.end())
+                return refuse(Acore::StringFormat("carried inventory item {} is in bag {}, which is no bag place row of the class", row->item, row->bag));
+            source.bagEntry = inventoryEntry(row->bag);
+            source.bagSlot = bagItr->second->slot;
+        }
         plan.sources.push_back(source);
         ++plan.inventoryItems;
     }
@@ -1937,6 +1989,8 @@ bool Player::PrepareClassEquipmentMail(MWClassId cls, uint32 key, MWClassEquipme
                 entry.item = plan.items[i].first->GetGUID().GetCounter();
                 entry.entry = plan.items[i].first->GetEntry();
                 entry.group = plan.items[i].second;
+                if (i < plan.sources.size())
+                    entry.source = plan.sources[i];     // chunk 9.7: where it was
                 mailItems.push_back(entry);
             }
             spec.text(m, mailCount, mailItems, plan.subjects[m], plan.bodies[m]);
@@ -2108,6 +2162,18 @@ void Player::FinishClassEquipmentMail(MWClassEquipmentMailPlan& plan)
         if (IsInWorld())
             SendSwitchMessage(this, Acore::StringFormat("Your |cffFF0000{}|r is set aside, and its equipment ({} items) has been mailed to you. The mail "
                 "does not expire.", plan.className, itemCount));
+    }
+    else if (plan.inventoryRowCount != 0)
+    {
+        // Stage 9 chunk 9.7: some of the set and of the carried inventory (the restore's filter), and the bags that stayed although the filter named them
+        std::string keptText;
+        for (MWClassMailKeptBag const& kept : plan.keptBags)
+            keptText += Acore::StringFormat("{}{} (entry {}, {}, {} items left in it)", keptText.empty() ? "" : ", ", kept.item, kept.entry,
+                DescribeClassInventoryPlace(0, kept.slot), kept.itemsLeft);
+        LOG_INFO("server.mwclass", "{}: player {} ({}): {} of the items of class ({}, {}) {} are mailed to character {} in {} mails ({} of its {} set rows, {} of its {} carried "
+            "inventory rows, contents before their bag), their rows deleted, the class's choice rows kept; bags kept as rows with items left in them: {}; items in effect: none "
+            "of them; items: {}", plan.spec.logName, GetName(), lowGuid, itemCount, uint32(plan.cls.world), plan.key, plan.className, receiver, mailCount,
+            itemCount - plan.inventoryItems, plan.rowCount, plan.inventoryItems, plan.inventoryRowCount, keptText.empty() ? std::string("none") : keptText, itemText);
     }
     else
         LOG_INFO("server.mwclass", "{}: player {} ({}): {} of the {} items of class ({}, {}) {} are mailed to character {} in {} mails, their rows deleted, the class's choice rows "
