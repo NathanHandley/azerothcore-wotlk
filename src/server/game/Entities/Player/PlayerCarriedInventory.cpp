@@ -25,6 +25,7 @@
 // no map (the login, a GM command through the console while the maps are not updating).
 
 #include "Bag.h"
+#include "Chat.h"
 #include "DatabaseEnv.h"
 #include "Item.h"
 #include "Language.h"
@@ -190,13 +191,282 @@ void Player::_DestroyHeldCarriedItemsIf(std::function<bool(Item*)> const& match,
                         _DestroyHeldCarriedBag(inventory, bagPlace, update);
 }
 
-// Chunk 9.2a: which inventories CanStoreItem overflows into for an item.  Before chunk 9.2b none: the store's search for "anywhere" covers the stock
-// carried slots (the selected inventory) only, and a free place counted where the store cannot reach would let Spell::CheckItems pass a create that
-// AutoStoreLoot then drops.  Chunk 9.2b sets this with the overflow, from the same rule CanStoreItem uses (the world rule, the freeze), so the two
-// cannot drift apart
-uint8 Player::_GetCarriedOverflowMask(ItemTemplate const* /*proto*/) const
+// Chunk 9.2b (research 13 section 5.1): the world rule
+bool Player::CanInventoryHoldItem(uint8 inventory, ItemTemplate const* proto) const
 {
-    return 0;
+    if (inventory == MW_CARRIED_INVENTORY_SHARED)
+        return true;
+    if (inventory >= MW_CARRIED_INVENTORY_COUNT || !proto || !m_mwInventories[inventory].loaded)
+        return false;
+    return proto->World == m_mwInventories[inventory].world;
+}
+
+// Chunk 9.2b (research 13 section 4.5): the registry of the modules that put their own set into the stock carried slots.  Written at startup only
+// (before any session exists), read from any map thread after
+namespace
+{
+    std::vector<Player::CarriedSlotsUserTest>& CarriedSlotsUsers()
+    {
+        static std::vector<Player::CarriedSlotsUserTest> users;
+        return users;
+    }
+}
+
+void Player::RegisterCarriedSlotsUser(CarriedSlotsUserTest isBorrowing)
+{
+    if (!isBorrowing)
+        return;
+    std::vector<CarriedSlotsUserTest>& users = CarriedSlotsUsers();
+    if (std::find(users.begin(), users.end(), isBorrowing) == users.end())
+        users.push_back(isBorrowing);
+    LOG_INFO("server.mwclass", "Player::RegisterCarriedSlotsUser: a module registered a test for its own set in the stock carried slots ({} registered)", uint32(users.size()));
+}
+
+bool Player::AreCarriedSlotsBorrowed(char const** which) const
+{
+    Player* self = const_cast<Player*>(this);
+    // 1. A form is on (mod-rowow's Ragnarok form, mod-cityofheroes' form)
+    if (!sScriptMgr->OnPlayerCanUseClassAbilities(self))
+    {
+        if (which)
+            *which = "a form is on (OnPlayerCanUseClassAbilities)";
+        return true;
+    }
+    // 2. A registered module says its set is in the slots (mod-rowow's Ragnarok page viewed out of the form, once it registers: TODO T127)
+    for (CarriedSlotsUserTest test : CarriedSlotsUsers())
+    {
+        if (test(self))
+        {
+            if (which)
+                *which = "a registered module has its set in the slots (RegisterCarriedSlotsUser)";
+            return true;
+        }
+    }
+    // 3. The stand-in until mod-rowow registers: a Midgard item in the stock carried slots (the Ragnarok set's Adventurer's Bags sit in the bag places
+    // while it is in).  Midgard only: City of Heroes items live in the normal bags and must not freeze them
+    auto isMidgard = [](Item const* item) { return item && item->GetTemplate() && item->GetTemplate()->World == MW_WORLD_MIDGARD; };
+    for (uint8 slot = INVENTORY_SLOT_BAG_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+    {
+        Item* item = m_items[slot];
+        if (!item)
+            continue;
+        bool midgard = isMidgard(item);
+        if (!midgard && slot < INVENTORY_SLOT_BAG_END)
+            if (Bag* bag = item->ToBag())
+                for (uint32 j = 0; j < bag->GetBagSize() && !midgard; ++j)
+                    midgard = isMidgard(bag->GetItemByPos(uint8(j)));
+        if (midgard)
+        {
+            if (which)
+                *which = "a Midgard item is in the stock carried slots (the stand-in test)";
+            return true;
+        }
+    }
+    if (which)
+        *which = "no";
+    return false;
+}
+
+std::string Player::GetCarriedInventoryDisplayName(uint8 inventory, bool possessive) const
+{
+    if (inventory >= MW_CARRIED_INVENTORY_COUNT)
+        return std::string("?");
+    if (inventory == MW_CARRIED_INVENTORY_SHARED || !m_mwInventories[inventory].loaded)
+        return std::string(CarriedInventoryNames[inventory]);
+    MWCarriedInventory const& held = m_mwInventories[inventory];
+    std::string name = Acore::StringFormat("{} {}", MWWorlds::GetWorldName(held.world), sMWClassMgr->GetClassName(MWClassId(held.world, uint16(held.key))));
+    return possessive ? name + "'s" : name;
+}
+
+void Player::_SendCarriedChatLine(std::string const& text)
+{
+    if (IsInWorld() && GetSession() && !GetSession()->PlayerLoading())
+        ChatHandler(GetSession()).SendSysMessage(text);
+    else
+        _SendClassEquipChatLine(text);      // told at the first update in the world, with the class system's other lines
+}
+
+void Player::SendCarriedWorldRuleRefusal(uint8 inventory)
+{
+    if (inventory == MW_CARRIED_INVENTORY_SHARED || inventory >= MW_CARRIED_INVENTORY_COUNT || !m_mwInventories[inventory].loaded)
+        return;
+    _SendCarriedChatLine(Acore::StringFormat("Only {} items can go in your {} bags.", MWWorlds::GetWorldName(m_mwInventories[inventory].world),
+        GetCarriedInventoryDisplayName(inventory, true)));
+}
+
+// Chunk 9.2b (research 13 section 6.1): which inventories CanStoreItem overflows into for an item, from the same rule CanStoreItem uses (the world rule,
+// the freeze), so the store, the trade's test and GetFreeInventorySpace(proto) cannot drift apart
+uint8 Player::_GetCarriedOverflowMask(ItemTemplate const* proto) const
+{
+    uint8 mask = 0;
+    for (uint8 i = 0; i < MW_CARRIED_INVENTORY_COUNT; ++i)
+    {
+        if (i == m_mwSelectedInventory || !m_mwInventories[i].loaded)
+            continue;
+        if (proto ? CanInventoryHoldItem(i, proto) : i == MW_CARRIED_INVENTORY_SHARED)
+            mask |= uint8(1u << i);
+    }
+    // Section 4.5: nothing overflows while a module's set is in the stock slots (the test is asked only when there is something to overflow into)
+    if (mask && AreCarriedSlotsBorrowed())
+        return 0;
+    return mask;
+}
+
+bool Player::_MaySelectedInventoryHold(ItemTemplate const* proto) const
+{
+    return m_mwSelectedInventory == MW_CARRIED_INVENTORY_SHARED || CanInventoryHoldItem(m_mwSelectedInventory, proto) || AreCarriedSlotsBorrowed();
+}
+
+bool Player::_GetCarriedInventoryOfPos(uint8 bag, uint8 slot, uint8& inventory) const
+{
+    int8 bagPlace = -1;
+    if (GetCarriedAddressInfo(bag, inventory, bagPlace))
+        return true;
+    if ((bag == INVENTORY_SLOT_BAG_0 && slot >= INVENTORY_SLOT_BAG_START && slot < INVENTORY_SLOT_ITEM_END) || (bag >= INVENTORY_SLOT_BAG_START && bag < INVENTORY_SLOT_BAG_END))
+    {
+        inventory = m_mwSelectedInventory;
+        return true;
+    }
+    return false;
+}
+
+bool Player::_IsCarriedAddressPlaceReserved(uint8 bag, uint8 slot) const
+{
+    uint8 inventory = 0;
+    int8 bagPlace = -1;
+    if (!GetCarriedAddressInfo(bag, inventory, bagPlace) || m_mwInventories[inventory].reserved.empty())
+        return false;
+    if (bagPlace < 0)
+        return IsCarriedPlaceReserved(inventory, 0, uint8(INVENTORY_SLOT_ITEM_START + slot));
+    Bag* held = m_mwInventories[inventory].heldBags[bagPlace];
+    return held && IsCarriedPlaceReserved(inventory, held->GetGUID().GetCounter(), slot);
+}
+
+InventoryResult Player::_CanStoreItemInInventory(uint8 inventory, ItemPosCountVec& dest, ItemTemplate const* proto, uint32& count, Item* pItem) const
+{
+    if (inventory >= MW_CARRIED_INVENTORY_COUNT || !m_mwInventories[inventory].loaded || !proto || count == 0)
+        return EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
+    if (pItem && pItem->IsNotEmptyBag())
+        return EQUIP_ERR_CAN_ONLY_DO_WITH_EMPTY_BAGS;
+
+    bool const selected = inventory == m_mwSelectedInventory;
+    // The four bag places (stock 19 to 22, or the held bag addresses) and the backpack (stock 23 to 38, or the holder)
+    uint8 bagAddress[MW_CARRIED_BAG_PLACES];
+    for (uint8 n = 0; n < MW_CARRIED_BAG_PLACES; ++n)
+        bagAddress[n] = selected ? uint8(INVENTORY_SLOT_BAG_START + n) : GetCarriedBagAddress(inventory, n);
+    uint8 const holderAddress = GetCarriedHolderAddress(inventory);
+    if (!selected && !m_mwInventories[inventory].holder)
+        return EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
+    auto backpack = [&](bool merge)
+    {
+        if (selected)
+            CanStoreItem_InInventorySlots(INVENTORY_SLOT_ITEM_START, INVENTORY_SLOT_ITEM_END, dest, proto, count, merge, pItem, NULL_BAG, NULL_SLOT);
+        else
+            CanStoreItem_InBag(holderAddress, dest, proto, count, merge, true, pItem, NULL_BAG, NULL_SLOT);
+    };
+    auto bags = [&](bool merge, bool nonSpecialized)
+    {
+        for (uint8 n = 0; n < MW_CARRIED_BAG_PLACES && count > 0; ++n)
+            CanStoreItem_InBag(bagAddress[n], dest, proto, count, merge, nonSpecialized, pItem, NULL_BAG, NULL_SLOT);
+    };
+
+    // Its stacks
+    if (proto->Stackable != 1)
+    {
+        backpack(true);
+        if (count > 0 && proto->BagFamily)
+            bags(true, false);
+        if (count > 0)
+            bags(true, true);
+    }
+    // Its special bags, its backpack, its plain bags
+    if (count > 0 && proto->BagFamily)
+        bags(false, false);
+    if (count > 0)
+        backpack(false);
+    if (count > 0)
+        bags(false, true);
+    return count == 0 ? EQUIP_ERR_OK : EQUIP_ERR_INVENTORY_FULL;
+}
+
+void Player::_CanStoreItemInOverflow(ItemPosCountVec& dest, ItemTemplate const* proto, uint32& count, Item* pItem) const
+{
+    if (count == 0 || !proto)
+        return;
+    uint8 const overflow = _GetCarriedOverflowMask(proto);
+    for (uint8 i = 0; i < MW_CARRIED_INVENTORY_COUNT && count > 0; ++i)
+        if (overflow & (1u << i))
+            _CanStoreItemInInventory(i, dest, proto, count, pItem);
+}
+
+void Player::_SendCarriedOverflowLines(ItemTemplate const* proto, uint32 const (&counts)[MW_CARRIED_INVENTORY_COUNT])
+{
+    if (!proto)
+        return;
+    uint8 const selected = m_mwSelectedInventory;
+    // The two texts of section 6.3: the selected inventory was full, or the world rule kept the item out of it
+    bool const selectedMayHold = _MaySelectedInventoryHold(proto);
+    std::string const link = Acore::StringFormat("|c{:08x}|Hitem:{}:0:0:0:0:0:0:0:0:0|h[{}]|h|r", ItemQualityColors[proto->Quality < MAX_ITEM_QUALITY ? proto->Quality : 0],
+        proto->ItemId, proto->Name1);
+    for (uint8 i = 0; i < MW_CARRIED_INVENTORY_COUNT; ++i)
+    {
+        if (!counts[i] || i == selected)
+            continue;
+        std::string const what = counts[i] > 1 ? Acore::StringFormat("{} x{}", link, counts[i]) : link;
+        std::string text;
+        if (selectedMayHold)
+            text = Acore::StringFormat("Your {} bags are full: {} went to your {} bags.", GetCarriedInventoryDisplayName(selected, true), what, GetCarriedInventoryDisplayName(i, true));
+        else
+            text = Acore::StringFormat("{} went to your {} bags (your {} bags hold only {} items).", what, GetCarriedInventoryDisplayName(i, true),
+                GetCarriedInventoryDisplayName(selected, true), MWWorlds::GetWorldName(m_mwInventories[selected].world));
+        _SendCarriedChatLine(text);
+        LOG_INFO("server.mwclass", "Player::StoreItem: player {} ({}): {} x{} (entry {}) went to the {} inventory ({}), not the selected {} ({})", GetName(), GetGUID().GetCounter(),
+            proto->Name1, counts[i], proto->ItemId, CarriedInventoryNames[i], GetCarriedInventoryDisplayName(i), CarriedInventoryNames[selected],
+            selectedMayHold ? "it was full" : "its world rule");
+    }
+}
+
+void Player::_AppendCarriedPlaceRow(CharacterDatabaseTransaction trans, uint8 bag, uint8 slot, ObjectGuid::LowType itemGuid) const
+{
+    uint8 inventory = 0;
+    int8 bagPlace = -1;
+    ObjectGuid::LowType bagGuid = 0;
+    uint8 homeSlot = slot;
+    if (GetCarriedAddressInfo(bag, inventory, bagPlace))
+    {
+        if (bagPlace < 0)
+            homeSlot = uint8(INVENTORY_SLOT_ITEM_START + slot);
+        else if (Bag* held = m_mwInventories[inventory].heldBags[bagPlace])
+            bagGuid = held->GetGUID().GetCounter();
+    }
+    else
+    {
+        // A stock place: the selected inventory's
+        inventory = m_mwSelectedInventory;
+        if (bag != INVENTORY_SLOT_BAG_0)
+            if (Bag* stockBag = GetBagByPos(bag))
+                bagGuid = stockBag->GetGUID().GetCounter();
+    }
+    CharacterDatabasePreparedStatement* stmt = nullptr;
+    if (inventory == MW_CARRIED_INVENTORY_SHARED)
+    {
+        stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_INVENTORY_ITEM);
+        stmt->SetData(0, GetGUID().GetCounter());
+        stmt->SetData(1, bagGuid);
+        stmt->SetData(2, homeSlot);
+        stmt->SetData(3, itemGuid);
+    }
+    else
+    {
+        stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CARRIED_ITEM);
+        stmt->SetData(0, GetGUID().GetCounter());
+        stmt->SetData(1, m_mwInventories[inventory].world);
+        stmt->SetData(2, m_mwInventories[inventory].key);
+        stmt->SetData(3, bagGuid);
+        stmt->SetData(4, homeSlot);
+        stmt->SetData(5, itemGuid);
+    }
+    trans->Append(stmt);
 }
 
 uint32 Player::_GetCarriedFreePlaces(uint8 inventory, ItemTemplate const* proto) const
@@ -453,6 +723,7 @@ void Player::_LoadCarriedInventories(PreparedQueryResult result, uint32 timeDiff
 
     bool const wasQueueBlocked = m_itemUpdateQueueBlocked;
     m_itemUpdateQueueBlocked = true;
+    ++m_mwCarriedStoreQuiet;        // chunk 9.2b: a load is not an item obtained (no overflow line of section 6.3)
     do
     {
         Field* fields = result->Fetch();
@@ -594,6 +865,7 @@ void Player::_LoadCarriedInventories(PreparedQueryResult result, uint32 timeDiff
         if (std::find(stateChanged.begin(), stateChanged.end(), bagEntry.second.second) == stateChanged.end())
             bagEntry.second.second->SetState(ITEM_UNCHANGED, this);
     m_itemUpdateQueueBlocked = wasQueueBlocked;
+    --m_mwCarriedStoreQuiet;
 
     // A cleared refund or trade-back state is written at the next save
     for (Item* item : stateChanged)
@@ -730,6 +1002,10 @@ InventoryResult Player::MoveItemToCarriedInventory(Item* item, uint8 toInventory
         return refuse(EQUIP_ERR_CANT_DO_RIGHT_NOW, Acore::StringFormat("inventory {} is not loaded (0 Shared, 1 to 3 the class slots; an empty class slot has none)", uint32(toInventory)));
     if (IsClassSwitchPending() || IsProfileSwapReloading())
         return refuse(EQUIP_ERR_CANT_DO_RIGHT_NOW, "a class switch is under way");
+    // Chunk 9.2b (research 13 section 4.5, D311): frozen while a game module has its own set in the stock carried slots
+    char const* borrowedBy = nullptr;
+    if (AreCarriedSlotsBorrowed(&borrowedBy))
+        return refuse(EQUIP_ERR_CANT_DO_RIGHT_NOW, Acore::StringFormat("the inventories are frozen: {}", borrowedBy));
     if (InventoryResult result = _CanTakeFromWorldEquipment(item); result != EQUIP_ERR_OK)
         return refuse(result, "the item is being looted or traded");
     for (uint8 i = CURRENT_FIRST_NON_MELEE_SPELL; i < CURRENT_MAX_SPELL; ++i)
@@ -753,7 +1029,7 @@ InventoryResult Player::MoveItemToCarriedInventory(Item* item, uint8 toInventory
     if (fromInventory == toInventory)
         return refuse(EQUIP_ERR_CANT_DO_RIGHT_NOW, "the item is in that inventory already");
     if (item->IsNotEmptyBag())
-        return refuse(EQUIP_ERR_CAN_ONLY_DO_WITH_EMPTY_BAGS, "a bag with items in it (D317)");
+        return refuse(EQUIP_ERR_CAN_ONLY_DO_WITH_EMPTY_BAGS, "a bag with items in it: empty the bag first (D317)");
     // Chunk 9.2a (T139 b): nor a bag that holds a reserved place (a row the loader left inside it would lose its bag)
     if (item->IsBag())
         for (auto const& entry : m_mwInventories[fromInventory].reserved)
@@ -763,80 +1039,62 @@ InventoryResult Player::MoveItemToCarriedInventory(Item* item, uint8 toInventory
     if (item->IsBag() && item->GetUInt32Value(ITEM_FIELD_DURATION))
         return refuse(EQUIP_ERR_CANT_DO_RIGHT_NOW, "a bag with a duration (a held bag's timer is not run before chunk 9.3)");
 
-    // The world rule (C6): a class inventory takes only items of its class's world, the bag in a bag place included
-    if (toInventory != MW_CARRIED_INVENTORY_SHARED && proto->World != m_mwInventories[toInventory].world)
+    // The world rule (section 5.1, C6), with its chat line to the player (section 5.2)
+    if (!CanInventoryHoldItem(toInventory, proto))
+    {
+        SendCarriedWorldRuleRefusal(toInventory);
         return refuse(EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG, Acore::StringFormat("the world rule: the item is of {}, the {} inventory takes only items of {}", MWWorlds::GetWorldName(proto->World),
             CarriedInventoryNames[toInventory], MWWorlds::GetWorldName(m_mwInventories[toInventory].world)));
+    }
 
-    // The first free place
+    // Where it goes
     bool const toSelected = toInventory == m_mwSelectedInventory;
     MWCarriedInventory& target = m_mwInventories[toInventory];
-    auto bagAt = [this, &target, toSelected](uint8 bagPlace) -> Bag*
-    {
-        if (toSelected)
-            return m_items[INVENTORY_SLOT_BAG_START + bagPlace] ? m_items[INVENTORY_SLOT_BAG_START + bagPlace]->ToBag() : nullptr;
-        return target.heldBags[bagPlace];
-    };
-    // Chunk 9.2a (T139 b): a place holding a row the loader left is never a free place
-    auto freePlaceInBag = [this, proto, toInventory](Bag* bag, uint16& pos) -> bool
-    {
-        if (!bag || !bag->GetTemplate() || !ItemCanGoIntoBag(proto, bag->GetTemplate()))
-            return false;
-        for (uint32 j = 0; j < bag->GetBagSize(); ++j)
-        {
-            if (!bag->GetItemByPos(uint8(j)) && !IsCarriedPlaceReserved(toInventory, bag->GetGUID().GetCounter(), uint8(j)))
-            {
-                pos = uint16((uint16(bag->GetBagAddress()) << 8) | j);
-                return true;
-            }
-        }
-        return false;
-    };
-
-    uint16 dest = 0;
-    bool haveDest = false;
+    ItemPosCountVec destVector;
     int8 destBagPlace = -1;
     if (intoBagPlace < MW_CARRIED_BAG_PLACES)
     {
-        Bag* bag = bagAt(intoBagPlace);
+        // The GM tool's bag place: the first free place of that bag (a place holding a reserved row is never free)
+        Bag* bag = toSelected ? (m_items[INVENTORY_SLOT_BAG_START + intoBagPlace] ? m_items[INVENTORY_SLOT_BAG_START + intoBagPlace]->ToBag() : nullptr) : target.heldBags[intoBagPlace];
         if (!bag)
             return refuse(EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG, Acore::StringFormat("the {} inventory has no bag at bag place {}", CarriedInventoryNames[toInventory], uint32(intoBagPlace)));
         if (item->IsBag())
             return refuse(EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG, "a bag does not go into a bag");
-        haveDest = freePlaceInBag(bag, dest);
-        if (!haveDest)
+        if (bag->GetTemplate() && ItemCanGoIntoBag(proto, bag->GetTemplate()))
+        {
+            for (uint32 j = 0; j < bag->GetBagSize() && destVector.empty(); ++j)
+            {
+                bool const reserved = toSelected ? false : IsCarriedPlaceReserved(toInventory, bag->GetGUID().GetCounter(), uint8(j));
+                if (!bag->GetItemByPos(uint8(j)) && !reserved)
+                    destVector.push_back(ItemPosCount(uint16((uint16(bag->GetBagAddress()) << 8) | j), item->GetCount()));
+            }
+        }
+        if (destVector.empty())
             return refuse(EQUIP_ERR_BAG_FULL, Acore::StringFormat("the bag at bag place {} has no free place the item may go into", uint32(intoBagPlace)));
     }
     else
     {
+        // An empty bag goes to a free bag place of a held inventory (a held bag is held by hand: it is in no player slot)
         if (item->IsBag() && !toSelected)
             for (uint8 n = 0; n < MW_CARRIED_BAG_PLACES && destBagPlace < 0; ++n)
                 if (!target.heldBags[n] && !IsCarriedPlaceReserved(toInventory, 0, uint8(INVENTORY_SLOT_BAG_START + n)))
                     destBagPlace = int8(n);
         if (destBagPlace < 0)
         {
-            for (uint8 place = 0; place < MW_CARRIED_HOLDER_SIZE && !haveDest; ++place)
-            {
-                if (IsCarriedPlaceReserved(toInventory, 0, uint8(INVENTORY_SLOT_ITEM_START + place)))
-                    continue;
-                if (toSelected ? !m_items[INVENTORY_SLOT_ITEM_START + place] : (target.holder && !target.holder->GetItemByPos(place)))
-                {
-                    dest = toSelected ? uint16((uint16(INVENTORY_SLOT_BAG_0) << 8) | (INVENTORY_SLOT_ITEM_START + place))
-                        : uint16((uint16(GetCarriedHolderAddress(toInventory)) << 8) | place);
-                    haveDest = true;
-                }
-            }
-            if (!haveDest && !item->IsBag())
-                for (uint8 n = 0; n < MW_CARRIED_BAG_PLACES && !haveDest; ++n)
-                    haveDest = freePlaceInBag(bagAt(n), dest);
-            if (!haveDest)
-                return refuse(EQUIP_ERR_INVENTORY_FULL, Acore::StringFormat("the {} inventory has no free place", CarriedInventoryNames[toInventory]));
+            // Chunk 9.2b: the target inventory's own search, stacks first (section 6.1's inner order); the whole stack or nothing
+            uint32 count = item->GetCount();
+            _CanStoreItemInInventory(toInventory, destVector, proto, count, item);
+            if (count > 0)
+                return refuse(EQUIP_ERR_INVENTORY_FULL, Acore::StringFormat("the {} inventory has no room for the whole stack ({} of {} would not fit)", CarriedInventoryNames[toInventory],
+                    count, item->GetCount()));
         }
     }
 
     // Out of its place, into the new one.  The stock calls (as Player::SwapItem moves an item): RemoveItem, then StoreItem, which marks it changed and
-    // queues it; a bag in a bag place of a held inventory is held by hand (it is in no player slot).  The next save writes the row in the table of the
-    // inventory it is in now and deletes its rows in every other item table, in one transaction
+    // queues it (or, merged whole into a stack, marks it removed); a bag in a bag place of a held inventory is held by hand.  The next save writes the row
+    // in the table of the inventory it is in now and deletes its rows in every other item table, in one transaction
+    ObjectGuid::LowType const itemGuid = item->GetGUID().GetCounter();
+    uint32 const itemEntry = item->GetEntry();
     if (fromHeldBag)
         _UnholdCarriedBag(fromInventory, fromBagPlace, true);
     else
@@ -844,14 +1102,14 @@ InventoryResult Player::MoveItemToCarriedInventory(Item* item, uint8 toInventory
 
     if (!toSelected)
     {
-        // The refund and trade-back state ends when an item leaves the selected inventory (the class containers' D245; GetItemByGuid sees only the stock
-        // places before chunk 9.2a, and the save would drop a refund reference it cannot find)
+        // The refund and trade-back state ends when an item leaves the selected inventory (the class containers' D245; the loader ends it too)
         if (item->IsRefundable())
             item->SetNotRefundable(this);
         if (item->IsBOPTradable())
             item->ClearSoulboundTradeable(this);
     }
 
+    std::string where;
     if (destBagPlace >= 0)
     {
         // A bag place binds a bag that binds when equipped, as a stock bag place does (Player::_StoreItem)
@@ -859,23 +1117,25 @@ InventoryResult Player::MoveItemToCarriedInventory(Item* item, uint8 toInventory
             item->SetBinding(true);
         _HoldCarriedBag(toInventory, uint8(destBagPlace), item->ToBag(), true);
         item->SetState(ITEM_CHANGED, this);
+        where = Acore::StringFormat("bag place {}", int32(destBagPlace));
     }
     else
     {
-        ItemPosCountVec destVector;
-        destVector.push_back(ItemPosCount(dest, item->GetCount()));
-        if (!StoreItem(destVector, item, true))
+        for (ItemPosCount const& pos : destVector)
+            where += Acore::StringFormat("{}bag {} slot {} x{}", where.empty() ? "" : ", ", uint32(pos.pos >> 8), uint32(pos.pos & 255), pos.count);
+        ++m_mwCarriedStoreQuiet;        // a move is not an item obtained: no line of section 6.3
+        Item* stored = StoreItem(destVector, item, true);
+        --m_mwCarriedStoreQuiet;
+        if (!stored)
         {
-            // Cannot happen (the place was checked empty): the item is out of every place; it goes back where it was by the same stock call, or to the mail
-            LOG_ERROR("entities.player", "Player::MoveItemToCarriedInventory: player {} ({}): item {} could not be stored at bag {} slot {}", GetName(), GetGUID().GetCounter(),
-                item->GetGUID().GetCounter(), uint32(dest >> 8), uint32(dest & 255));
+            // Cannot happen (the places were found by the search): the item is out of every place
+            LOG_ERROR("entities.player", "Player::MoveItemToCarriedInventory: player {} ({}): item {} could not be stored at {}", GetName(), GetGUID().GetCounter(), itemGuid, where);
             return refuse(EQUIP_ERR_CANT_DO_RIGHT_NOW, "the store failed (see the error log)");
         }
     }
 
     LOG_INFO("server.mwclass", "Player::MoveItemToCarriedInventory: player {} ({}): item {} (entry {}) from the {} inventory to the {} inventory at {}", GetName(), GetGUID().GetCounter(),
-        item->GetGUID().GetCounter(), item->GetEntry(), CarriedInventoryNames[fromInventory], CarriedInventoryNames[toInventory],
-        destBagPlace >= 0 ? Acore::StringFormat("bag place {}", int32(destBagPlace)) : Acore::StringFormat("bag {} slot {}", uint32(dest >> 8), uint32(dest & 255)));
+        itemGuid, itemEntry, CarriedInventoryNames[fromInventory], CarriedInventoryNames[toInventory], where);
     return EQUIP_ERR_OK;
 }
 

@@ -917,6 +917,43 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
                 }
             }
         }
+        // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 section 7.1): the stock search above is the selected inventory's (its
+        // places refuse an item its world rule does not allow); then the overflow order, each inventory that may hold the item (GetCarriedOverflowMask:
+        // none while the stock slots are borrowed), its backpack places in its holder, then its held bags.  A place holding a reserved row is refused by
+        // CanStoreItem; a place promised to an earlier placement is skipped.  The row is written at the item's home place in its inventory's table by
+        // the transaction below (Player::_AppendCarriedPlaceRow)
+        if (placement.to == EQUIP_TO_NONE)
+        {
+            uint8 const overflow = _GetCarriedOverflowMask(placement.item->GetTemplate());
+            for (uint8 inventory = 0; inventory < MW_CARRIED_INVENTORY_COUNT && placement.to == EQUIP_TO_NONE; ++inventory)
+            {
+                if ((overflow & (1u << inventory)) == 0)
+                    continue;
+                uint8 addresses[1 + MW_CARRIED_BAG_PLACES] = { GetCarriedHolderAddress(inventory) };
+                for (uint8 n = 0; n < MW_CARRIED_BAG_PLACES; ++n)
+                    addresses[1 + n] = GetCarriedBagAddress(inventory, n);
+                for (uint8 address : addresses)
+                {
+                    Bag* pBag = GetBagByPos(address);
+                    if (!pBag)
+                        continue;
+                    for (uint8 slot = 0; slot < pBag->GetBagSize() && placement.to == EQUIP_TO_NONE; ++slot)
+                    {
+                        if (pBag->GetItemByPos(slot) || bagsTaken.count({ address, slot }))
+                            continue;
+                        ItemPosCountVec dest;
+                        if (CanStoreItem(address, slot, dest, placement.item, false) == EQUIP_ERR_OK)
+                        {
+                            placement.to = EQUIP_TO_BAGS;
+                            placement.toBag = address;
+                            placement.toBagSlot = slot;
+                        }
+                    }
+                    if (placement.to != EQUIP_TO_NONE)
+                        break;
+                }
+            }
+        }
         if (placement.to == EQUIP_TO_BAGS)
         {
             bagsTaken.insert({ placement.toBag, placement.toBagSlot });
@@ -1315,6 +1352,13 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
             }
             case EQUIP_TO_BAGS:
             {
+                // Chunk 9.2b: a stock place of the Shared inventory is the INSERT into character_inventory it always was (the bag's guid, the slot); a
+                // holder or held bag place is its inventory's home row (research 13 section 3.5)
+                if (IsCarriedHolderAddress(placement.toBag))
+                {
+                    _AppendCarriedPlaceRow(trans, placement.toBag, placement.toBagSlot, itemGuid);
+                    break;
+                }
                 Bag* pBag = placement.toBag == INVENTORY_SLOT_BAG_0 ? nullptr : GetBagByPos(placement.toBag);
                 CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_INVENTORY_ITEM);
                 stmt->SetData(0, lowGuid);
@@ -1438,7 +1482,9 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
                 dest.push_back(ItemPosCount((uint16(placement.toBag) << 8) | placement.toBagSlot, item->GetCount()));
                 bool const wasQueueBlocked = m_itemUpdateQueueBlocked;
                 m_itemUpdateQueueBlocked = true;
+                ++m_mwCarriedStoreQuiet;        // chunk 9.2b: the stage 8 line below names the inventory
                 Item* stored = StoreItem(dest, item, true);
+                --m_mwCarriedStoreQuiet;
                 m_itemUpdateQueueBlocked = wasQueueBlocked;
                 if (stored)
                 {
@@ -1486,7 +1532,12 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
             continue;
         ItemTemplate const* proto = sObjectMgr->GetItemTemplate(placement.itemEntry);
         std::string const name = proto ? proto->Name1 : std::string("An item");
-        std::string const where = placement.to == EQUIP_TO_BAGS ? "your bags" : "your mailbox (your bags are full; the mail lasts 30 days, 90 on a game master's account, and is then deleted with its items)";
+        // Chunk 9.2b: an item that went down the overflow order names the inventory it is in
+        uint8 bagsInventory = 0;
+        int8 bagsPlace = -1;
+        std::string const where = placement.to != EQUIP_TO_BAGS ? std::string("your mailbox (your bags are full; the mail lasts 30 days, 90 on a game master's account, and is then deleted with its items)")
+            : GetCarriedAddressInfo(placement.toBag, bagsInventory, bagsPlace) ? Acore::StringFormat("your {} bags", GetCarriedInventoryDisplayName(bagsInventory, true))
+            : std::string("your bags");
         std::string const from = placement.from == EQUIP_FROM_INBOX ? "your stored gear" : "your equipment";
         _SendClassEquipChatLine(Acore::StringFormat("{} was moved from {} to {}: {}.", name, from, where, placement.why));
     }

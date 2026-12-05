@@ -1599,7 +1599,7 @@ public:
     // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2): the free places for an item to be made (nullptr: an item not
     // known yet), in the inventories the store would put it in: the selected inventory (the stock count above, unchanged) and every other inventory
     // CanStoreItem overflows into for that item.  So a spell that asks for free space and then stores (Spell::CheckItems, AutoStoreLoot) agrees with
-    // the store.  Until chunk 9.2b gives CanStoreItem the overflow, that is the selected inventory alone (Player::_GetCarriedOverflowMask)
+    // the store (chunk 9.2b: the selected inventory only when it may hold the item, then each inventory of Player::GetCarriedOverflowMask)
     [[nodiscard]] uint32 GetFreeInventorySpace(ItemTemplate const* proto) const;
     [[nodiscard]] inline Item* GetUseableItemByPos(uint8 bag, uint8 slot) const //Does additional check for disarmed weapons
     {
@@ -1671,16 +1671,47 @@ public:
     // selected inventory; ForEachCarriedItem over this mask walks the others in the overflow order (Shared, the Primary's, the Secondary's, the Bonus's),
     // so a primitive that walks the stock slots and then this mask sees all four, the selected one first.  0 for a character with no class inventory
     [[nodiscard]] uint8 GetHeldCarriedInventoryMask() const;
+    // Chunk 9.2b (research 13 section 5.1, D305): the world rule, in this one function.  The Shared inventory (0) holds anything; a class inventory (1 to
+    // 3) holds only items of its class's world (ItemTemplate::World; a bag is an item like any other), and nothing while it is not loaded.  Asked by
+    // CanStoreItem (a named place by the inventory it belongs to, "anywhere" for the selected inventory and each overflow), CanEquipItem (a bag going
+    // into a stock bag place), SwapItem (a bag with items entering a stock bag place) and MoveItemToCarriedInventory; never at a load (D306), and not for
+    // the stock places while they are borrowed (AreCarriedSlotsBorrowed)
+    [[nodiscard]] bool CanInventoryHoldItem(uint8 inventory, ItemTemplate const* proto) const;
+    // Chunk 9.2b (research 13 section 4.5, D311): a game module has its own set of items in the stock carried slots (mod-rowow's Ragnarok set).  While
+    // true the four inventories are frozen: nothing overflows into an inventory that is not selected, nothing moves between inventories, the world rule
+    // is not asked for the stock places, and the selection cannot change (chunk 9.3); the stock carried slots then behave exactly as before stage 9.
+    // Three tests, any of which freezes: a form is on (ScriptMgr::OnPlayerCanUseClassAbilities false), a registered module says its set is in
+    // (RegisterCarriedSlotsUser), and the stand-in until mod-rowow registers: a Midgard item anywhere in the stock carried slots.  which (optional): the
+    // test that fired, for the GM tools
+    [[nodiscard]] bool AreCarriedSlotsBorrowed(char const** which = nullptr) const;
+    // The registry of section 4.5: a module that puts its own set into the stock carried slots registers, at startup before any session exists (as
+    // RegisterWorldEquipment), a function that answers true while its set is in them.  Read only after startup (any map thread)
+    typedef bool (*CarriedSlotsUserTest)(Player* player);
+    static void RegisterCarriedSlotsUser(CarriedSlotsUserTest isBorrowing);
+    // Chunk 9.2b (research 13 section 6.3, D256): an inventory as the chat lines name it: "Shared", or the class as the character page names it ("Norrath
+    // Bard"); with possessive true, "Norrath Bard's" (the Shared inventory stays "Shared")
+    [[nodiscard]] std::string GetCarriedInventoryDisplayName(uint8 inventory, bool possessive = false) const;
+    // The chat line of a refusal by the world rule (section 5.2): "Only <world> items can go in your <world> <class>'s bags."
+    void SendCarriedWorldRuleRefusal(uint8 inventory);
+    // Chunk 9.2b (research 13 section 6.1): the inventories CanStoreItem overflows into for an item of that template, bit i inventory i, in the overflow
+    // order (Shared, the Primary's, the Secondary's, the Bonus's): loaded, not selected, allowed by the world rule; none while the stock slots are borrowed.
+    // A template not known yet (nullptr: a random item) overflows into the Shared inventory only.  The store, the trade's test and
+    // GetFreeInventorySpace(proto) all take their order from here
+    [[nodiscard]] uint8 GetCarriedOverflowMask(ItemTemplate const* proto) const { return _GetCarriedOverflowMask(proto); }
     // Chunk 9.2a (TODO T139 b): a home place of a class inventory (bag 0 and slot 19 to 38, or a bag's guid and a place in it) holding a row the loader
     // left; nothing may be stored there until the row is gone (MWCarriedInventory::reserved)
     [[nodiscard]] bool IsCarriedPlaceReserved(uint8 inventory, ObjectGuid::LowType bagGuid, uint8 slot) const;
     void ListCarriedReservedPlaces(std::vector<std::string>& lines) const;     // .mwinv info and check: one "RESERVED:" line per reserved place
-    // Chunk 9.1's one way an item changes inventory (the GM test tool .mwinv put; chunk 9.2b's MoveItemToCarriedInventory and its opcode build on it):
-    // the item, at a carried place of a loaded inventory (the stock backpack or a bag in a stock bag place of the selected inventory, a holder or a held
-    // bag of another), to the first free place of inventory toInventory, or with intoBagPlace 0 to 3 into that bag place's bag.  An empty bag goes to the
-    // first free bag place of an inventory that is not selected, else to a backpack place.  No rule but the world rule (a class inventory takes only
-    // items of its class's world).  The move is the stock RemoveItem and StoreItem: the item is queued and the next save writes its new row and deletes
-    // its old one in ONE transaction, by item guid; until that save nothing in the database has changed
+    // The move of an item to another inventory by hand (research 13 section 6.5, D317; chunk 9.1 built it as the path of the GM tool .mwinv put, chunk
+    // 9.2b made it the real move: .mwinv move, and later CMSG_MW_INVENTORY_MOVE): the item, at a carried place of a loaded inventory (the stock backpack or
+    // a bag in a stock bag place of the selected inventory, a holder or a held bag of another), into inventory toInventory by that inventory's own search
+    // (its stacks, its special bags, its backpack places, its bags: _CanStoreItemInInventory), the whole stack or nothing; or with intoBagPlace 0 to 3
+    // (the GM tool only) into the first free place of that bag place's bag.  An empty bag goes to the first free bag place of an inventory that is not
+    // selected, else by the search.  Refused with nothing changed: not in a carried place, a bag with items in it, in a trade or being looted or cast
+    // from, the target the inventory it is in or not loaded or not allowed by the world rule (with its chat line to the player), no room, a class switch
+    // under way, the stock slots borrowed (AreCarriedSlotsBorrowed).  The move is the stock RemoveItem and StoreItem (no overflow line of section 6.3, no
+    // quest count: the count did not change): the item is queued and the next save writes its new row and deletes its old one in ONE transaction, by
+    // item guid; until that save nothing in the database has changed
     InventoryResult MoveItemToCarriedInventory(Item* item, uint8 toInventory, uint8 intoBagPlace, std::string* refusal);
     // .mwinv info and .mwinv check (the invariants C1 to C6 of research 13 section 3.8: memory, and the rows of items that are saved)
     void BuildCarriedInventoryInfo(std::vector<std::string>& lines) const;
@@ -3824,9 +3855,32 @@ protected:
     // Chunk 9.2a: every item of the inventories that are not selected that matches (the conjured and zone-bound removals): the items first, by their own
     // holder or held bag address, then the held bags that match, with what is left in them
     void _DestroyHeldCarriedItemsIf(std::function<bool(Item*)> const& match, bool update);
-    // Chunk 9.2a: the inventories (bit i) CanStoreItem overflows into for an item of that template, in the overflow order; 0 until chunk 9.2b builds the
-    // overflow (the store reaches the selected inventory only before it).  GetFreeInventorySpace(proto) counts exactly these, so check and store agree
+    // Chunk 9.2a, set by chunk 9.2b: the inventories (bit i) CanStoreItem overflows into for an item of that template, in the overflow order
+    // (GetCarriedOverflowMask).  GetFreeInventorySpace(proto) counts exactly these, so check and store agree
     [[nodiscard]] uint8 _GetCarriedOverflowMask(ItemTemplate const* proto) const;
+    // Chunk 9.2b (research 13 sections 5 and 6.1): may the selected inventory (the stock carried slots) take an item of that template: the Shared one
+    // always, a class inventory by the world rule, and anything while the stock slots are borrowed (a module's set: the stock behaviour)
+    [[nodiscard]] bool _MaySelectedInventoryHold(ItemTemplate const* proto) const;
+    // The inventory a place belongs to: a stock backpack place, a stock bag place or a place in a stock bag is the selected inventory's, a holder or held
+    // bag address its inventory's; false for every other place (the keyring, the currency places, the bank, equipment, a world container)
+    [[nodiscard]] bool _GetCarriedInventoryOfPos(uint8 bag, uint8 slot, uint8& inventory) const;
+    // Chunk 9.2b (section 6.1): one inventory's search for "anywhere", in the stock inner order: its stacks (backpack, special bags, plain bags), its
+    // special bags' free places, its backpack's free places, its plain bags' free places.  The selected inventory on the stock slots, any other on its
+    // holder and held bags; places appended to dest, count lowered by what fits; a reserved place is never chosen (CanStoreItem_InBag and
+    // CanStoreItem_InSpecificSlot refuse it).  No keyring or currency place (the character's, searched by CanStoreItem itself)
+    InventoryResult _CanStoreItemInInventory(uint8 inventory, ItemPosCountVec& dest, ItemTemplate const* proto, uint32& count, Item* pItem) const;
+    // Section 6.1 step 3: each inventory of _GetCarriedOverflowMask in the overflow order, until count is 0
+    void _CanStoreItemInOverflow(ItemPosCountVec& dest, ItemTemplate const* proto, uint32& count, Item* pItem) const;
+    // A place in a holder or held bag that holds a reserved row (IsCarriedPlaceReserved by address)
+    [[nodiscard]] bool _IsCarriedAddressPlaceReserved(uint8 bag, uint8 slot) const;
+    // Chunk 9.2b (section 6.3): the overflow lines of one store (counts by target inventory), sent to the player now, or queued while it is loading
+    void _SendCarriedOverflowLines(ItemTemplate const* proto, uint32 const (&counts)[MW_CARRIED_INVENTORY_COUNT]);
+    void _SendCarriedChatLine(std::string const& text);
+    // Chunk 9.2b (research 13 section 7.1): the row of an item stored at a carried place by a caller that writes its rows in its own transaction
+    // (_LoadClassEquipment's placement): character_inventory for the Shared inventory, mw_character_inventory under the class for a class inventory
+    void _AppendCarriedPlaceRow(CharacterDatabaseTransaction trans, uint8 bag, uint8 slot, ObjectGuid::LowType itemGuid) const;
+    // Chunk 9.2b: while > 0, StoreItem writes no overflow line (the move, the loaders: not an item obtained)
+    uint8 m_mwCarriedStoreQuiet = 0;
     // Chunk 9.2a: the free places of an inventory that is not selected an item of that template may go into (its holder's free places, and the free
     // places of its held bags the item may enter), reserved places left out
     [[nodiscard]] uint32 _GetCarriedFreePlaces(uint8 inventory, ItemTemplate const* proto) const;

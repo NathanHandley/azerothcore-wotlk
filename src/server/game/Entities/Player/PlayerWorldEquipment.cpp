@@ -574,6 +574,13 @@ InventoryResult Player::_CanStoreInCarriedBags(uint8 bag, uint8 bagSlot, ItemPos
         dest.clear();
         result = CanStoreItem(bagSlotNumber, NULL_SLOT, dest, item, false);
     }
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 sections 6.4 and 7.1): the selected inventory (the stock carried slots)
+    // first, exactly as before; when it has no room (or may not hold the item), "anywhere", whose search then goes down the overflow order
+    if (result != EQUIP_ERR_OK)
+    {
+        dest.clear();
+        result = CanStoreItem(NULL_BAG, NULL_SLOT, dest, item, false);
+    }
     return result == EQUIP_ERR_OK ? result : EQUIP_ERR_INVENTORY_FULL;
 }
 

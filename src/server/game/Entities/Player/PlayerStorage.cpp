@@ -565,7 +565,9 @@ uint32 Player::GetFreeInventorySpace() const
 // plus those of each inventory the store overflows into for this item (none before chunk 9.2b: _GetCarriedOverflowMask), so a check and the store agree
 uint32 Player::GetFreeInventorySpace(ItemTemplate const* proto) const
 {
-    uint32 freeSpace = GetFreeInventorySpace();
+    // Chunk 9.2b: the selected inventory's places count when the store may put the item there (an item not known yet: only when it is the Shared one)
+    bool const selectedCounts = proto ? _MaySelectedInventoryHold(proto) : (m_mwSelectedInventory == MW_CARRIED_INVENTORY_SHARED || AreCarriedSlotsBorrowed());
+    uint32 freeSpace = selectedCounts ? GetFreeInventorySpace() : 0;
     uint8 const overflow = _GetCarriedOverflowMask(proto);
     for (uint8 i = 0; i < MW_CARRIED_INVENTORY_COUNT; ++i)
         if (overflow & (1u << i))
@@ -1161,6 +1163,11 @@ InventoryResult Player::CanStoreItem_InSpecificSlot(uint8 bag, uint8 slot, ItemP
 
             if (!ItemCanGoIntoBag(pProto, pBagProto))
                 return EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
+
+            // MergedWorlds four carried inventories (stage 9 chunk 9.2b): a holder has 16 places (its template has the vault's 36), and a place holding a
+            // row the loader left is never free (IsCarriedPlaceReserved)
+            if (IsCarriedHolderAddress(bag) && (slot >= pBag->GetBagSize() || _IsCarriedAddressPlaceReserved(bag, slot)))
+                return EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
         }
 
         // non empty stack with space
@@ -1215,10 +1222,16 @@ InventoryResult Player::CanStoreItem_InBag(uint8 bag, ItemPosCountVec& dest, Ite
     if (!ItemCanGoIntoBag(pProto, pBagProto))
         return EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
 
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2b): a holder or held bag's places that hold a row the loader left are never chosen
+    bool const carriedAddress = IsCarriedHolderAddress(bag);
+
     for (uint32 j = 0; j < pBag->GetBagSize(); j++)
     {
         // skip specific slot already processed in first called CanStoreItem_InSpecificSlot
         if (j == skip_slot)
+            continue;
+
+        if (carriedAddress && _IsCarriedAddressPlaceReserved(bag, uint8(j)))
             continue;
 
         Item* pItem2 = GetItemByPos(bag, j);
@@ -1368,9 +1381,28 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
         count -= no_similar_count;
     }
 
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 sections 5.1, 5.2 and 6.1): the world rule.  The stock carried slots are
+    // the selected inventory's; a holder or held bag address is its inventory's; the keyring and the currency places are the character's and take
+    // anything as before.  With the Shared inventory selected (always before chunk 9.3) both are true and every search below is the stock one
+    bool const selectedMayHold = _MaySelectedInventoryHold(pProto);
+    bool namedBagMayHold = true;
+    if (bag != NULL_BAG)
+    {
+        uint8 placeInventory = 0;
+        if (_GetCarriedInventoryOfPos(bag, slot == NULL_SLOT ? uint8(INVENTORY_SLOT_ITEM_START) : slot, placeInventory))
+            namedBagMayHold = placeInventory == m_mwSelectedInventory ? selectedMayHold : CanInventoryHoldItem(placeInventory, pProto);
+    }
+
     // in specific slot
     if (bag != NULL_BAG && slot != NULL_SLOT)
     {
+        // MergedWorlds (chunk 9.2b): a named place is judged by the inventory it belongs to, and never overflows
+        if (!namedBagMayHold)
+        {
+            if (no_space_count)
+                *no_space_count = count + no_similar_count;
+            return EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
+        }
         res = CanStoreItem_InSpecificSlot(bag, slot, dest, pProto, count, swap, pItem);
         if (res != EQUIP_ERR_OK)
         {
@@ -1418,7 +1450,7 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
                     return EQUIP_ERR_CANT_CARRY_MORE_OF_THIS;
                 }
 
-                res = CanStoreItem_InInventorySlots(INVENTORY_SLOT_ITEM_START, INVENTORY_SLOT_ITEM_END, dest, pProto, count, true, pItem, bag, slot);
+                res = selectedMayHold ? CanStoreItem_InInventorySlots(INVENTORY_SLOT_ITEM_START, INVENTORY_SLOT_ITEM_END, dest, pProto, count, true, pItem, bag, slot) : EQUIP_ERR_OK;
                 if (res != EQUIP_ERR_OK)
                 {
                     if (no_space_count)
@@ -1439,9 +1471,9 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
             else                                            // equipped bag
             {
                 // we need check 2 time (specialized/non_specialized), use NULL_BAG to prevent skipping bag
-                res = CanStoreItem_InBag(bag, dest, pProto, count, true, false, pItem, NULL_BAG, slot);
+                res = namedBagMayHold ? CanStoreItem_InBag(bag, dest, pProto, count, true, false, pItem, NULL_BAG, slot) : EQUIP_ERR_OK;
                 if (res != EQUIP_ERR_OK)
-                    res = CanStoreItem_InBag(bag, dest, pProto, count, true, true, pItem, NULL_BAG, slot);
+                    res = namedBagMayHold ? CanStoreItem_InBag(bag, dest, pProto, count, true, true, pItem, NULL_BAG, slot) : EQUIP_ERR_OK;
 
                 if (res != EQUIP_ERR_OK)
                 {
@@ -1526,7 +1558,7 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
                 }
             }
 
-            res = CanStoreItem_InInventorySlots(INVENTORY_SLOT_ITEM_START, INVENTORY_SLOT_ITEM_END, dest, pProto, count, false, pItem, bag, slot);
+            res = selectedMayHold ? CanStoreItem_InInventorySlots(INVENTORY_SLOT_ITEM_START, INVENTORY_SLOT_ITEM_END, dest, pProto, count, false, pItem, bag, slot) : EQUIP_ERR_OK;
             if (res != EQUIP_ERR_OK)
             {
                 if (no_space_count)
@@ -1546,9 +1578,9 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
         }
         else                                                // equipped bag
         {
-            res = CanStoreItem_InBag(bag, dest, pProto, count, false, false, pItem, NULL_BAG, slot);
+            res = namedBagMayHold ? CanStoreItem_InBag(bag, dest, pProto, count, false, false, pItem, NULL_BAG, slot) : EQUIP_ERR_OK;
             if (res != EQUIP_ERR_OK)
-                res = CanStoreItem_InBag(bag, dest, pProto, count, false, true, pItem, NULL_BAG, slot);
+                res = namedBagMayHold ? CanStoreItem_InBag(bag, dest, pProto, count, false, true, pItem, NULL_BAG, slot) : EQUIP_ERR_OK;
 
             if (res != EQUIP_ERR_OK)
             {
@@ -1592,7 +1624,7 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
             return EQUIP_ERR_CANT_CARRY_MORE_OF_THIS;
         }
 
-        res = CanStoreItem_InInventorySlots(INVENTORY_SLOT_ITEM_START, INVENTORY_SLOT_ITEM_END, dest, pProto, count, true, pItem, bag, slot);
+        res = selectedMayHold ? CanStoreItem_InInventorySlots(INVENTORY_SLOT_ITEM_START, INVENTORY_SLOT_ITEM_END, dest, pProto, count, true, pItem, bag, slot) : EQUIP_ERR_OK;
         if (res != EQUIP_ERR_OK)
         {
             if (no_space_count)
@@ -1614,7 +1646,7 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
         {
             for (uint32 i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; i++)
             {
-                res = CanStoreItem_InBag(i, dest, pProto, count, true, false, pItem, bag, slot);
+                res = selectedMayHold ? CanStoreItem_InBag(i, dest, pProto, count, true, false, pItem, bag, slot) : EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
                 if (res != EQUIP_ERR_OK)
                     continue;
 
@@ -1632,7 +1664,7 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
 
         for (uint32 i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; i++)
         {
-            res = CanStoreItem_InBag(i, dest, pProto, count, true, true, pItem, bag, slot);
+            res = selectedMayHold ? CanStoreItem_InBag(i, dest, pProto, count, true, true, pItem, bag, slot) : EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
             if (res != EQUIP_ERR_OK)
                 continue;
 
@@ -1695,7 +1727,7 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
 
         for (uint32 i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; i++)
         {
-            res = CanStoreItem_InBag(i, dest, pProto, count, false, false, pItem, bag, slot);
+            res = selectedMayHold ? CanStoreItem_InBag(i, dest, pProto, count, false, false, pItem, bag, slot) : EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
             if (res != EQUIP_ERR_OK)
                 continue;
 
@@ -1715,7 +1747,7 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
         return EQUIP_ERR_NONEMPTY_BAG_OVER_OTHER_BAG;
 
     // search free slot
-    res = CanStoreItem_InInventorySlots(INVENTORY_SLOT_ITEM_START, INVENTORY_SLOT_ITEM_END, dest, pProto, count, false, pItem, bag, slot);
+    res = selectedMayHold ? CanStoreItem_InInventorySlots(INVENTORY_SLOT_ITEM_START, INVENTORY_SLOT_ITEM_END, dest, pProto, count, false, pItem, bag, slot) : EQUIP_ERR_OK;
     if (res != EQUIP_ERR_OK)
     {
         if (no_space_count)
@@ -1735,10 +1767,28 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
 
     for (uint8 i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; i++)
     {
-        res = CanStoreItem_InBag(i, dest, pProto, count, false, true, pItem, bag, slot);
+        res = selectedMayHold ? CanStoreItem_InBag(i, dest, pProto, count, false, true, pItem, bag, slot) : EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
         if (res != EQUIP_ERR_OK)
             continue;
 
+        if (count == 0)
+        {
+            if (no_similar_count == 0)
+                return EQUIP_ERR_OK;
+
+            if (no_space_count)
+                *no_space_count = count + no_similar_count;
+            return EQUIP_ERR_CANT_CARRY_MORE_OF_THIS;
+        }
+    }
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 section 6.1 step 3, D304): what the selected inventory had no room for, or
+    // may not hold, goes down the overflow order (Shared, the Primary's, the Secondary's, the Bonus's), each inventory that may hold it searched whole
+    // with the same inner order.  Only for "anywhere" (NULL_BAG): a named place or bag, and the stock search it falls through to, never overflows.  None
+    // while a module has its own set in the stock slots (section 4.5).  A character with room in its selected inventory never gets here
+    if (bag == NULL_BAG && count > 0)
+    {
+        _CanStoreItemInOverflow(dest, pProto, count, pItem);
         if (count == 0)
         {
             if (no_similar_count == 0)
@@ -1759,309 +1809,213 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
 //////////////////////////////////////////////////////////////////////////
 InventoryResult Player::CanStoreItems(Item** items, int count, uint32* itemLimitedByLimitCategory) const
 {
-    Item* item2;
-
-    // fill space tables, creating a mock-up of the player's inventory
-
-    // counts
-    uint32 inventoryCounts[INVENTORY_SLOT_ITEM_END - INVENTORY_SLOT_ITEM_START] = {};
-    uint32 bagCounts[INVENTORY_SLOT_BAG_END - INVENTORY_SLOT_BAG_START][MAX_BAG_SIZE] = {};
-    uint32 keyringCounts[KEYRING_SLOT_END - KEYRING_SLOT_START] = {};
-    uint32 currencyCounts[CURRENCYTOKEN_SLOT_END - CURRENCYTOKEN_SLOT_START] = {};
-
-    // Item pointers
-    Item* inventoryPointers[INVENTORY_SLOT_ITEM_END - INVENTORY_SLOT_ITEM_START] = {};
-    Item* bagPointers[INVENTORY_SLOT_BAG_END - INVENTORY_SLOT_BAG_START][MAX_BAG_SIZE] = {};
-    Item* keyringPointers[KEYRING_SLOT_END - KEYRING_SLOT_START] = {};
-    Item* currencyPointers[CURRENCYTOKEN_SLOT_END - CURRENCYTOKEN_SLOT_START] = {};
-
-    // filling inventory
-    for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; i++)
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 section 6.4 and risk 5): the trade's test for several items at once, made
+    // to simulate exactly what the stores after it do (WorldSession::moveItems: CanStoreItem "anywhere" then MoveItemToInventory, item by item; a store
+    // that fails after this test passed leaves the item in nobody's bags).  A mock-up of every place the store can choose, in CanStoreItem's own order:
+    // the keyring and currency places (the character's), the selected inventory if the world rule lets it hold the item (its stacks: backpack, special
+    // bags, plain bags; then its special bags', backpack's and plain bags' free places), then each inventory of the overflow order that may hold it
+    // (GetCarriedOverflowMask: its holder and held bags, the same inner order; a place holding a reserved row is never free).  An item in a trade leaves
+    // its place first (the trade removes both sides' items before it stores any).  Stricter than the stock test where that was looser: a merge books
+    // only what the stack has room for, and the unique and limit counts are asked for every copy of an entry in the trade together
+    struct MockPlace
     {
-        // build items in stock backpack
-        item2 = GetItemByPos(INVENTORY_SLOT_BAG_0, i);
-        if (item2 && !item2->IsInTrade())
+        Item* item = nullptr;       // what is there, or the traded item booked there
+        uint32 count = 0;
+        bool blocked = false;       // a reserved place (a row the loader left)
+    };
+    struct MockBag
+    {
+        ItemTemplate const* proto = nullptr;
+        bool plain = false;
+        std::vector<MockPlace> places;
+    };
+    struct MockInventory
+    {
+        bool present = false;
+        MockPlace backpack[MW_CARRIED_HOLDER_SIZE];
+        MockBag bags[MW_CARRIED_BAG_PLACES];
+    };
+
+    MockPlace keyring[KEYRING_SLOT_END - KEYRING_SLOT_START];
+    MockPlace currency[CURRENCYTOKEN_SLOT_END - CURRENCYTOKEN_SLOT_START];
+    MockInventory inventories[MW_CARRIED_INVENTORY_COUNT];
+
+    auto fill = [](MockPlace& place, Item* item)
+    {
+        if (item && !item->IsInTrade())
         {
-            inventoryCounts[i - INVENTORY_SLOT_ITEM_START] = item2->GetCount();
-            inventoryPointers[i - INVENTORY_SLOT_ITEM_START] = item2;
+            place.item = item;
+            place.count = item->GetCount();
+        }
+    };
+    auto fillBag = [&fill](MockBag& mock, Bag* bag)
+    {
+        if (!bag || !bag->GetTemplate())
+            return;
+        mock.proto = bag->GetTemplate();
+        mock.plain = mock.proto->Class == ITEM_CLASS_CONTAINER && mock.proto->SubClass == ITEM_SUBCLASS_CONTAINER;
+        mock.places.resize(bag->GetBagSize());
+        for (uint32 j = 0; j < bag->GetBagSize(); ++j)
+            fill(mock.places[j], bag->GetItemByPos(uint8(j)));
+    };
+
+    for (uint8 i = KEYRING_SLOT_START; i < KEYRING_SLOT_END; ++i)
+        fill(keyring[i - KEYRING_SLOT_START], GetItemByPos(INVENTORY_SLOT_BAG_0, i));
+    for (uint8 i = CURRENCYTOKEN_SLOT_START; i < CURRENCYTOKEN_SLOT_END; ++i)
+        fill(currency[i - CURRENCYTOKEN_SLOT_START], GetItemByPos(INVENTORY_SLOT_BAG_0, i));
+    for (uint8 inv = 0; inv < MW_CARRIED_INVENTORY_COUNT; ++inv)
+    {
+        MockInventory& mock = inventories[inv];
+        MWCarriedInventory const& held = m_mwInventories[inv];
+        if (!held.loaded)
+            continue;
+        mock.present = true;
+        if (inv == m_mwSelectedInventory)
+        {
+            for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
+                fill(mock.backpack[i - INVENTORY_SLOT_ITEM_START], GetItemByPos(INVENTORY_SLOT_BAG_0, i));
+            for (uint8 n = 0; n < MW_CARRIED_BAG_PLACES; ++n)
+                fillBag(mock.bags[n], GetBagByPos(uint8(INVENTORY_SLOT_BAG_START + n)));
+            continue;
+        }
+        if (!held.holder)
+        {
+            mock.present = false;
+            continue;
+        }
+        for (uint8 j = 0; j < MW_CARRIED_HOLDER_SIZE; ++j)
+        {
+            fill(mock.backpack[j], j < held.holder->GetBagSize() ? held.holder->GetItemByPos(j) : nullptr);
+            mock.backpack[j].blocked = j >= held.holder->GetBagSize() || IsCarriedPlaceReserved(inv, 0, uint8(INVENTORY_SLOT_ITEM_START + j));
+        }
+        for (uint8 n = 0; n < MW_CARRIED_BAG_PLACES; ++n)
+        {
+            fillBag(mock.bags[n], held.heldBags[n]);
+            if (held.heldBags[n])
+                for (uint32 j = 0; j < mock.bags[n].places.size(); ++j)
+                    mock.bags[n].places[j].blocked = IsCarriedPlaceReserved(inv, held.heldBags[n]->GetGUID().GetCounter(), uint8(j));
         }
     }
 
-    for (uint8 i = KEYRING_SLOT_START; i < KEYRING_SLOT_END; i++)
-    {
-        // build items in key ring 'bag'
-        item2 = GetItemByPos(INVENTORY_SLOT_BAG_0, i);
-        if (item2 && !item2->IsInTrade())
-        {
-            keyringCounts[i - KEYRING_SLOT_START] = item2->GetCount();
-            keyringPointers[i - KEYRING_SLOT_START] = item2;
-        }
-    }
-
-    for (uint8 i = CURRENCYTOKEN_SLOT_START; i < CURRENCYTOKEN_SLOT_END; i++)
-    {
-        // build items in currency 'bag'
-        item2 = GetItemByPos(INVENTORY_SLOT_BAG_0, i);
-        if (item2 && !item2->IsInTrade())
-        {
-            currencyCounts[i - CURRENCYTOKEN_SLOT_START] = item2->GetCount();
-            currencyPointers[i - CURRENCYTOKEN_SLOT_START] = item2;
-        }
-    }
-
-    for (uint8 i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; i++)
-        if (Bag* pBag = GetBagByPos(i))
-            for (uint32 j = 0; j < pBag->GetBagSize(); j++)
-            {
-                // build item counts in equippable bags
-                item2 = GetItemByPos(i, j);
-                if (item2 && !item2->IsInTrade())
-                {
-                    bagCounts[i - INVENTORY_SLOT_BAG_START][j] = item2->GetCount();
-                    bagPointers[i - INVENTORY_SLOT_BAG_START][j] = item2;
-                }
-            }
-
-    // check free space for all items that we wish to add
+    std::map<uint32, uint32> entryCounts;
     for (int k = 0; k < count; ++k)
     {
-        // Incoming item
         Item* item = items[k];
-
-        // no item
         if (!item)
             continue;
 
-        uint32 remaining_count = item->GetCount();
-
         LOG_DEBUG("entities.player.items", "STORAGE: CanStoreItems {}. item = {}, count = {}", k + 1, item->GetEntry(), item->GetCount());
         ItemTemplate const* pProto = item->GetTemplate();
-
-        // strange item
         if (!pProto)
             return EQUIP_ERR_ITEM_NOT_FOUND;
-
-        /// swapping/merging with currently looted item
         if (item->GetGUID() == GetLootGUID())
             return EQUIP_ERR_ALREADY_LOOTED;
-
-        // item it 'bind'
         if (item->IsBindedNotWith(this))
             return EQUIP_ERR_DONT_OWN_THAT_ITEM;
 
-        ItemTemplate const* pBagProto;
-
-        // item is 'one item only'
-        InventoryResult res = CanTakeMoreSimilarItems(item, itemLimitedByLimitCategory);
+        // Every copy of the entry in this trade together, as the stores will hold them
+        uint32& entryCount = entryCounts[item->GetEntry()];
+        entryCount += item->GetCount();
+        InventoryResult res = CanTakeMoreSimilarItems(item->GetEntry(), entryCount, item, nullptr, itemLimitedByLimitCategory);
         if (res != EQUIP_ERR_OK)
             return res;
 
-        // search stack for merge to
-        if (pProto->Stackable != 1)
+        uint32 remaining = item->GetCount();
+        uint32 const maxStack = pProto->GetMaxStackSize();
+        bool const stackable = pProto->Stackable != 1;
+        auto merge = [&](MockPlace& place)
         {
-            bool b_found = false;
-
-            for (uint8 t = KEYRING_SLOT_START; t < KEYRING_SLOT_END; ++t)
-            {
-                item2 = keyringPointers[t - KEYRING_SLOT_START];
-                if (item2 && item2->CanBeMergedPartlyWith(pProto, item) == EQUIP_ERR_OK && keyringCounts[t - KEYRING_SLOT_START] < pProto->GetMaxStackSize()) // MergedWorlds: the source
-                {
-                    keyringCounts[t - KEYRING_SLOT_START] += remaining_count;
-                    remaining_count = keyringCounts[t - KEYRING_SLOT_START] < pProto->GetMaxStackSize() ? 0 : keyringCounts[t - KEYRING_SLOT_START] - pProto->GetMaxStackSize();
-
-                    b_found = remaining_count == 0;
-
-                    // if no pieces of the stack remain, then stop checking keyring
-                    if (b_found)
-                        break;
-                }
-            }
-
-            if (b_found)
-                continue;
-
-            for (int t = CURRENCYTOKEN_SLOT_START; t < CURRENCYTOKEN_SLOT_END; ++t)
-            {
-                item2 = currencyPointers[t - CURRENCYTOKEN_SLOT_START];
-                if (item2 && item2->CanBeMergedPartlyWith(pProto, item) == EQUIP_ERR_OK && currencyCounts[t - CURRENCYTOKEN_SLOT_START] < pProto->GetMaxStackSize()) // MergedWorlds: the source
-                {
-                    currencyCounts[t - CURRENCYTOKEN_SLOT_START] += remaining_count;
-                    remaining_count =
-                        currencyCounts[t - CURRENCYTOKEN_SLOT_START] < pProto->GetMaxStackSize() ? 0 : currencyCounts[t - CURRENCYTOKEN_SLOT_START] - pProto->GetMaxStackSize();
-
-                    b_found = remaining_count == 0;
-                    // if no pieces of the stack remain, then stop checking currency 'bag'
-                    if (b_found)
-                        break;
-                }
-            }
-
-            if (b_found)
-                continue;
-
-            for (int t = INVENTORY_SLOT_ITEM_START; t < INVENTORY_SLOT_ITEM_END; ++t)
-            {
-                item2 = inventoryPointers[t - INVENTORY_SLOT_ITEM_START];
-                if (item2 && item2->CanBeMergedPartlyWith(pProto, item) == EQUIP_ERR_OK && inventoryCounts[t - INVENTORY_SLOT_ITEM_START] < pProto->GetMaxStackSize()) // MergedWorlds: the source
-                {
-                    inventoryCounts[t - INVENTORY_SLOT_ITEM_START] += remaining_count;
-                    remaining_count =
-                        inventoryCounts[t - INVENTORY_SLOT_ITEM_START] < pProto->GetMaxStackSize() ? 0 : inventoryCounts[t - INVENTORY_SLOT_ITEM_START] - pProto->GetMaxStackSize();
-
-                    b_found = remaining_count == 0;
-                    // if no pieces of the stack remain, then stop checking stock bag
-                    if (b_found)
-                        break;
-                }
-            }
-
-            if (b_found)
-                continue;
-
-            for (int t = INVENTORY_SLOT_BAG_START; !b_found && t < INVENTORY_SLOT_BAG_END; ++t)
-            {
-                if (Bag* bag = GetBagByPos(t))
-                {
-                    if (!ItemCanGoIntoBag(item->GetTemplate(), bag->GetTemplate()))
-                        continue;
-
-                    for (uint32 j = 0; j < bag->GetBagSize(); j++)
-                    {
-                        item2 = bagPointers[t - INVENTORY_SLOT_BAG_START][j];
-                        if (item2 && item2->CanBeMergedPartlyWith(pProto, item) == EQUIP_ERR_OK && bagCounts[t - INVENTORY_SLOT_BAG_START][j] < pProto->GetMaxStackSize()) // MergedWorlds: the source
-                        {
-                            // add count to stack so that later items in the list do not double-book
-                            bagCounts[t - INVENTORY_SLOT_BAG_START][j] += remaining_count;
-                            remaining_count =
-                                bagCounts[t - INVENTORY_SLOT_BAG_START][j] < pProto->GetMaxStackSize() ? 0 : bagCounts[t - INVENTORY_SLOT_BAG_START][j] - pProto->GetMaxStackSize();
-
-                            b_found = remaining_count == 0;
-
-                            // if no pieces of the stack remain, then stop checking equippable bags
-                            if (b_found)
-                                break;
-                        }
-                    }
-                }
-            }
-
-            if (b_found)
-                continue;
-        }
-
-        // special bag case
-        if (pProto->BagFamily)
+            if (remaining == 0 || place.blocked || !place.item || place.count >= maxStack || place.item->CanBeMergedPartlyWith(pProto, item) != EQUIP_ERR_OK)
+                return;
+            uint32 const added = std::min(remaining, maxStack - place.count);
+            place.count += added;
+            remaining -= added;
+        };
+        auto putFree = [&](MockPlace& place)
         {
-            bool b_found = false;
-            if (pProto->BagFamily & BAG_FAMILY_MASK_KEYS)
-            {
-                uint32 keyringSize = GetMaxKeyringSize();
-                for (uint32 t = KEYRING_SLOT_START; t < KEYRING_SLOT_START + keyringSize; ++t)
-                {
-                    if (keyringCounts[t - KEYRING_SLOT_START] == 0)
-                    {
-                        keyringCounts[t - KEYRING_SLOT_START] = remaining_count;
-                        keyringPointers[t - KEYRING_SLOT_START] = item;
-
-                        b_found = true;
-                        break;
-                    }
-                }
-            }
-
-            if (b_found)
-                continue;
-
-            if (pProto->IsCurrencyToken())
-            {
-                for (uint32 t = CURRENCYTOKEN_SLOT_START; t < CURRENCYTOKEN_SLOT_END; ++t)
-                {
-                    if (currencyCounts[t - CURRENCYTOKEN_SLOT_START] == 0)
-                    {
-                        currencyCounts[t - CURRENCYTOKEN_SLOT_START] = remaining_count;
-                        currencyPointers[t - CURRENCYTOKEN_SLOT_START] = item;
-
-                        b_found = true;
-                        break;
-                    }
-                }
-            }
-
-            if (b_found)
-                continue;
-
-            for (int t = INVENTORY_SLOT_BAG_START; !b_found && t < INVENTORY_SLOT_BAG_END; ++t)
-            {
-                if (Bag* bag = GetBagByPos(t))
-                {
-                    pBagProto = bag->GetTemplate();
-
-                    // not plain container check
-                    if (pBagProto && (pBagProto->Class != ITEM_CLASS_CONTAINER || pBagProto->SubClass != ITEM_SUBCLASS_CONTAINER) && ItemCanGoIntoBag(pProto, pBagProto))
-                    {
-                        for (uint32 j = 0; j < bag->GetBagSize(); j++)
-                        {
-                            if (bagCounts[t - INVENTORY_SLOT_BAG_START][j] == 0)
-                            {
-                                bagCounts[t - INVENTORY_SLOT_BAG_START][j] = remaining_count;
-                                bagPointers[t - INVENTORY_SLOT_BAG_START][j] = item;
-
-                                b_found = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (b_found)
-                continue;
-        }
-
-        // search free slot
-        bool b_found = false;
-        for (int t = INVENTORY_SLOT_ITEM_START; t < INVENTORY_SLOT_ITEM_END; ++t)
+            if (remaining == 0 || place.blocked || place.item)
+                return;
+            uint32 const put = std::min(remaining, maxStack);
+            place.item = item;
+            place.count = put;
+            remaining -= put;
+        };
+        // A bag's places, for a merge or a free place, in plain bags or in special ones (CanStoreItem_InBag's non_specialized)
+        auto inBags = [&](MockInventory& mock, bool doMerge, bool plain)
         {
-            if (inventoryCounts[t - INVENTORY_SLOT_ITEM_START] == 0)
+            for (MockBag& bag : mock.bags)
             {
-                inventoryCounts[t - INVENTORY_SLOT_ITEM_START] = remaining_count;
-                inventoryPointers[t - INVENTORY_SLOT_ITEM_START] = item;
-
-                b_found = true;
-                break;
-            }
-        }
-
-        if (b_found)
-            continue;
-
-        // search free slot in bags
-        for (uint8 t = INVENTORY_SLOT_BAG_START; !b_found && t < INVENTORY_SLOT_BAG_END; ++t)
-        {
-            if (Bag* bag = GetBagByPos(t))
-            {
-                pBagProto = bag->GetTemplate();
-
-                // special bag already checked
-                if (pBagProto && (pBagProto->Class != ITEM_CLASS_CONTAINER || pBagProto->SubClass != ITEM_SUBCLASS_CONTAINER))
+                if (remaining == 0)
+                    return;
+                if (!bag.proto || bag.plain != plain || !ItemCanGoIntoBag(pProto, bag.proto))
                     continue;
-
-                for (uint32 j = 0; j < bag->GetBagSize(); j++)
-                {
-                    if (bagCounts[t - INVENTORY_SLOT_BAG_START][j] == 0)
-                    {
-                        bagCounts[t - INVENTORY_SLOT_BAG_START][j] = remaining_count;
-                        bagPointers[t - INVENTORY_SLOT_BAG_START][j] = item;
-
-                        b_found = true;
-                        break;
-                    }
-                }
+                for (MockPlace& place : bag.places)
+                    doMerge ? merge(place) : putFree(place);
             }
+        };
+        // One inventory's search (Player::_CanStoreItemInInventory's order): its stacks, its special bags, its backpack, its plain bags
+        auto inInventory = [&](MockInventory& mock, bool withKeyringFree)
+        {
+            if (!mock.present)
+                return;
+            if (stackable)
+            {
+                for (MockPlace& place : mock.backpack)
+                    merge(place);
+                if (pProto->BagFamily)
+                    inBags(mock, true, false);
+                inBags(mock, true, true);
+            }
+            if (pProto->BagFamily)
+            {
+                // CanStoreItem's own order for the selected inventory: the keyring or the currency places before its special bags
+                if (withKeyringFree)
+                {
+                    if (pProto->BagFamily & BAG_FAMILY_MASK_KEYS)
+                    {
+                        uint32 const keyringSize = GetMaxKeyringSize();
+                        for (uint32 t = 0; t < keyringSize && t < uint32(KEYRING_SLOT_END - KEYRING_SLOT_START); ++t)
+                            putFree(keyring[t]);
+                    }
+                    else if (pProto->IsCurrencyToken())
+                        for (MockPlace& place : currency)
+                            putFree(place);
+                }
+                inBags(mock, false, false);
+            }
+            for (MockPlace& place : mock.backpack)
+                putFree(place);
+            inBags(mock, false, true);
+        };
+
+        // The keyring and the currency places' stacks (the character's)
+        if (stackable)
+        {
+            for (MockPlace& place : keyring)
+                merge(place);
+            for (MockPlace& place : currency)
+                merge(place);
         }
+        // The selected inventory, if it may hold the item; else only the keyring or the currency places' free places
+        if (_MaySelectedInventoryHold(pProto))
+            inInventory(inventories[m_mwSelectedInventory], true);
+        else if (pProto->BagFamily & BAG_FAMILY_MASK_KEYS)
+        {
+            uint32 const keyringSize = GetMaxKeyringSize();
+            for (uint32 t = 0; t < keyringSize && t < uint32(KEYRING_SLOT_END - KEYRING_SLOT_START); ++t)
+                putFree(keyring[t]);
+        }
+        else if (pProto->BagFamily && pProto->IsCurrencyToken())
+            for (MockPlace& place : currency)
+                putFree(place);
+        // The overflow order (section 6.1 step 3)
+        uint8 const overflow = remaining ? _GetCarriedOverflowMask(pProto) : 0;
+        for (uint8 inv = 0; inv < MW_CARRIED_INVENTORY_COUNT && remaining; ++inv)
+            if (overflow & (1u << inv))
+                inInventory(inventories[inv], false);
 
         // if no free slot found for all pieces of the item, then return an error
-        if (!b_found)
+        if (remaining)
             return EQUIP_ERR_BAG_FULL;
     }
 
@@ -2152,6 +2106,11 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
             uint8 eslot = FindEquipSlot(pProto, slot, swap);
             if (eslot == NULL_SLOT)
                 return EQUIP_ERR_ITEM_CANT_BE_EQUIPPED;
+
+            // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 section 5.2, D305): a stock bag place is the selected inventory's,
+            // and a class inventory's bag place takes only a bag of its class's world (the Shared inventory's any; anything while the slots are borrowed)
+            if (eslot >= INVENTORY_SLOT_BAG_START && eslot < INVENTORY_SLOT_BAG_END && !_MaySelectedInventoryHold(pProto))
+                return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
 
             // Xinef: dont allow to equip items on disarmed slot
             if (!CanUseAttackType(GetAttackBySlot(eslot)))
@@ -3329,6 +3288,28 @@ Item* Player::StoreItem(ItemPosCountVec const& dest, Item* pItem, bool update)
     if (!pItem)
         return nullptr;
 
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 section 6.3): what of this store lands in an inventory that is not the
+    // selected one (a holder or held bag address), counted before the store (a merge retires the source item); one line per target inventory after it.
+    // Not for a move between inventories or a load (m_mwCarriedStoreQuiet)
+    uint32 carriedCounts[MW_CARRIED_INVENTORY_COUNT] = {};
+    bool toHeld = false;
+    ItemTemplate const* carriedProto = nullptr;
+    if (!m_mwCarriedStoreQuiet)
+    {
+        for (ItemPosCount const& part : dest)
+        {
+            uint8 inventory = 0;
+            int8 bagPlace = -1;
+            if (GetCarriedAddressInfo(uint8(part.pos >> 8), inventory, bagPlace) && inventory != m_mwSelectedInventory)
+            {
+                carriedCounts[inventory] += part.count;
+                toHeld = true;
+            }
+        }
+        if (toHeld)
+            carriedProto = pItem->GetTemplate();
+    }
+
     Item* lastItem = pItem;
     for (ItemPosCountVec::const_iterator itr = dest.begin(); itr != dest.end();)
     {
@@ -3345,6 +3326,9 @@ Item* Player::StoreItem(ItemPosCountVec const& dest, Item* pItem, bool update)
 
         lastItem = _StoreItem(pos, pItem, count, true, update);
     }
+
+    if (toHeld && lastItem)
+        _SendCarriedOverflowLines(carriedProto, carriedCounts);
 
     return lastItem;
 }
@@ -4504,6 +4488,40 @@ void Player::SwapItem(uint16 src, uint16 dst)
                     SendEquipError(contentsResult, nullptr, pSrcItem, offendingEntry);
                 else
                     SendEquipError(contentsResult, pSrcItem, pDstItem);
+                return;
+            }
+        }
+    }
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 section 5.2, D305): a bag that enters a stock bag place while a class
+    // inventory is selected must be of its class's world, and so must everything that will be in it (its own contents, or both bags' in a bag exchange,
+    // which moves the full bag's contents into the empty one); else the swap is refused with nothing changed.  An item going into a stock bag or the
+    // backpack is judged by CanStoreItem, a bag by CanEquipItem; this is the contents' test.  Never while the Shared inventory is selected or the slots
+    // are borrowed
+    if (m_mwSelectedInventory != MW_CARRIED_INVENTORY_SHARED && !AreCarriedSlotsBorrowed())
+    {
+        auto mayHold = [this](Item const* item) { return !item || CanInventoryHoldItem(m_mwSelectedInventory, item->GetTemplate()); };
+        auto contentsMayStay = [&mayHold](Item* item)
+        {
+            if (Bag* bag = item ? item->ToBag() : nullptr)
+                for (uint32 j = 0; j < bag->GetBagSize(); ++j)
+                    if (!mayHold(bag->GetItemByPos(uint8(j))))
+                        return false;
+            return true;
+        };
+        bool const exchange = pDstItem && pSrcItem->ToBag() && pDstItem->ToBag();
+        for (uint8 side = 0; side < 2; ++side)
+        {
+            uint8 const placeBag = side ? srcbag : dstbag;
+            uint8 const placeSlot = side ? srcslot : dstslot;
+            Item* arriving = side ? pDstItem : pSrcItem;
+            if (!arriving || placeBag != INVENTORY_SLOT_BAG_0 || placeSlot < INVENTORY_SLOT_BAG_START || placeSlot >= INVENTORY_SLOT_BAG_END || !arriving->ToBag())
+                continue;
+            bool const allowed = mayHold(arriving) && contentsMayStay(arriving) && (!exchange || (contentsMayStay(pSrcItem) && contentsMayStay(pDstItem)));
+            if (!allowed)
+            {
+                SendEquipError(EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT, pSrcItem, pDstItem);
+                SendCarriedWorldRuleRefusal(m_mwSelectedInventory);
                 return;
             }
         }

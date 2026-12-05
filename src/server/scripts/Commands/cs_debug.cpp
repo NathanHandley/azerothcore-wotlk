@@ -201,6 +201,9 @@ public:
             { "check",          HandleMWInvCheckCommand,               rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "count",          HandleMWInvCountCommand,               rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "put",            HandleMWInvPutCommand,                 rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "move",           HandleMWInvMoveCommand,                rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "overflow",       HandleMWInvOverflowCommand,            rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            { "trade",          HandleMWInvTradeCommand,               rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "nosave",         HandleMWInvNoSaveCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "packet",         HandleMWInvPacketCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
@@ -2571,14 +2574,168 @@ public:
         std::string reason;
         ObjectGuid::LowType const itemGuid = item->GetGUID().GetCounter();
         uint32 const entry = item->GetEntry();
+        bool const isBag = item->IsBag();
         InventoryResult result = player->MoveItemToCarriedInventory(item, inventory, bagPlace.value_or(MW_CARRIED_BAG_PLACES), &reason);
         if (result == EQUIP_ERR_OK)
-            handler->PSendSysMessage("mwinv put {} {} {}: {}: item {} (entry {}) is now at bag {} slot {} of inventory {} (written at the next save)", uint32(bag), uint32(slot), uint32(inventory),
-                player->GetName(), itemGuid, entry, uint32(item->GetBagSlot()), uint32(item->GetSlot()), uint32(inventory));
+        {
+            // Chunk 9.2b: the move merges into stacks, and a new item merged whole is deleted at once: never read the pointer after the move (a bag never merges)
+            Item* now = isBag ? item : player->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(itemGuid));
+            if (now)
+                handler->PSendSysMessage("mwinv put {} {} {}: {}: item {} (entry {}) is now at bag {} slot {} of inventory {} (written at the next save)", uint32(bag), uint32(slot), uint32(inventory),
+                    player->GetName(), itemGuid, entry, uint32(now->GetBagSlot()), uint32(now->GetSlot()), uint32(inventory));
+            else
+                handler->PSendSysMessage("mwinv put {} {} {}: {}: item {} (entry {}) merged whole into a stack of inventory {} (written at the next save)", uint32(bag), uint32(slot),
+                    uint32(inventory), player->GetName(), itemGuid, entry, uint32(inventory));
+        }
         else
             handler->PSendSysMessage("mwinv put {} {} {}: {}: item {} (entry {}) refused: {} ({})", uint32(bag), uint32(slot), uint32(inventory), player->GetName(), itemGuid, entry,
                 GetMWEquipResultName(result), reason);
         SendMWInvCheck(handler, player, "put");
+        return true;
+    }
+
+    // The item at a server position for the .mwinv tools: bag 255 slots 23 to 38 the backpack, bags 19 to 22 the stock bags' contents, a holder or held
+    // bag address 91 to 110 with its place, and a held bag itself as its address with slot 255
+    static Item* GetMWInvItemAt(Player* player, uint8 bag, uint8 slot)
+    {
+        uint8 heldInventory = 0;
+        int8 heldPlace = -1;
+        if (slot == NULL_SLOT && Player::GetCarriedAddressInfo(bag, heldInventory, heldPlace) && heldPlace >= 0)
+            return player->GetBagByPos(bag);
+        return player->GetItemByPos(bag, slot);
+    }
+
+    // Stage 9 chunk 9.2b: .mwinv move <bag> <slot> <inventory 0-3> [player]: the move of an item to another inventory by hand (research 13 section 6.5,
+    // D317), what CMSG_MW_INVENTORY_MOVE will do: Player::MoveItemToCarriedInventory, by the target inventory's own search (stacks first), the whole stack
+    // or nothing, refused by the world rule (with the chat line to the player), a bag with items, the freeze...  Written at the next save
+    static bool HandleMWInvMoveCommand(ChatHandler* handler, uint8 bag, uint8 slot, uint8 inventory, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        Item* item = GetMWInvItemAt(player, bag, slot);
+        if (!item)
+        {
+            handler->SendErrorMessage("mwinv move: {}: no item at bag {} slot {}", player->GetName(), uint32(bag), uint32(slot));
+            return false;
+        }
+        std::string reason;
+        ObjectGuid::LowType const itemGuid = item->GetGUID().GetCounter();
+        uint32 const entry = item->GetEntry();
+        uint32 const itemCount = item->GetCount();
+        bool const isBag = item->IsBag();
+        InventoryResult result = player->MoveItemToCarriedInventory(item, inventory, MW_CARRIED_BAG_PLACES, &reason);
+        if (result == EQUIP_ERR_OK)
+        {
+            // Where it is now.  Never the pointer after the move unless it is a bag (bags never merge): an item merged whole into a stack is retired, and one
+            // that was never saved (ITEM_NEW) is deleted at once; its copies are listed by .mwinv count
+            Item* now = isBag ? item : player->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(itemGuid));
+            handler->PSendSysMessage("mwinv move {} {} {}: {}: item {} (entry {}) x{} {} (written at the next save)", uint32(bag), uint32(slot), uint32(inventory), player->GetName(),
+                itemGuid, entry, itemCount, !now ? std::string("merged whole into a stack there") : Acore::StringFormat("is now at bag {} slot {} of inventory {}", uint32(now->GetBagSlot()),
+                uint32(now->GetSlot()), uint32(inventory)));
+        }
+        else
+            handler->PSendSysMessage("mwinv move {} {} {}: {}: item {} (entry {}) refused: {} ({})", uint32(bag), uint32(slot), uint32(inventory), player->GetName(), itemGuid, entry,
+                GetMWEquipResultName(result), reason);
+        SendMWInvCheck(handler, player, "move");
+        return true;
+    }
+
+    // Stage 9 chunk 9.2b: .mwinv overflow <item entry> [count] [player]: what the store of "anywhere" would do with that many of the entry (research 13
+    // section 6.1): the freeze and which test fired, the overflow order for the entry, CanStoreNewItem's answer and the places it chose, by inventory
+    static bool HandleMWInvOverflowCommand(ChatHandler* handler, uint32 entry, Optional<uint32> count, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
+        if (!proto)
+        {
+            handler->SendErrorMessage("mwinv overflow: no item template {}", entry);
+            return false;
+        }
+        char const* which = nullptr;
+        bool const borrowed = player->AreCarriedSlotsBorrowed(&which);
+        uint8 const mask = player->GetCarriedOverflowMask(proto);
+        std::string order;
+        for (uint8 i = 0; i < MW_CARRIED_INVENTORY_COUNT; ++i)
+        {
+            if (!(mask & (1u << i)))
+                continue;
+            order += Acore::StringFormat("{}{} ({})", order.empty() ? "" : ", ", uint32(i), player->GetCarriedInventoryDisplayName(i));
+        }
+        ItemPosCountVec dest;
+        uint32 noSpace = 0;
+        InventoryResult result = player->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, entry, count.value_or(1), &noSpace);
+        std::string places;
+        for (ItemPosCount const& pos : dest)
+        {
+            uint8 inventory = 0;
+            int8 bagPlace = -1;
+            uint8 const posBag = uint8(pos.pos >> 8);
+            std::string const of = Player::GetCarriedAddressInfo(posBag, inventory, bagPlace) ? Acore::StringFormat("inventory {}", uint32(inventory))
+                : std::string("the stock slots");
+            places += Acore::StringFormat(" {}/{}x{} ({})", uint32(posBag), uint32(pos.pos & 255), pos.count, of);
+        }
+        handler->PSendSysMessage("mwinv overflow {} x{} ({}, world {}): {}: frozen {} ({}); selected {} may hold it {}; overflow order: {}; CanStoreNewItem {} (not placed {}); places:{}",
+            entry, count.value_or(1), proto->Name1, MWWorlds::GetWorldName(proto->World), player->GetName(), borrowed ? "yes" : "no", which ? which : "?",
+            uint32(player->GetSelectedCarriedInventory()), player->CanInventoryHoldItem(player->GetSelectedCarriedInventory(), proto) ? "yes" : "no",
+            order.empty() ? std::string("none") : order, GetMWEquipResultName(result), noSpace, places.empty() ? std::string(" none") : places);
+        return true;
+    }
+
+    // Stage 9 chunk 9.2b: .mwinv trade <entry1> <count1> [entry2] [count2] [player]: the trade's test driven on one character (research 13 section 10.3,
+    // 9.2b (e)): the items are made (new, as another character's would arrive), Player::CanStoreItems is asked for them together, and when it accepts,
+    // each is stored the way WorldSession::moveItems does (CanStoreItem anywhere, then MoveItemToInventory), with a loud line if a store fails after the
+    // test passed (the trade's hazard: an item in nobody's bags).  When it refuses, nothing is made
+    static bool HandleMWInvTradeCommand(ChatHandler* handler, uint32 entry1, uint32 count1, Optional<uint32> entry2, Optional<uint32> count2, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        Item* items[2] = {};
+        uint32 const entries[2] = { entry1, entry2.value_or(0) };
+        uint32 const counts[2] = { count1, count2.value_or(1) };
+        for (uint8 i = 0; i < 2; ++i)
+        {
+            if (!entries[i])
+                continue;
+            items[i] = Item::CreateItem(entries[i], counts[i], player);
+            if (!items[i])
+            {
+                handler->SendErrorMessage("mwinv trade: item {} x{} could not be made", entries[i], counts[i]);
+                delete items[0];
+                return false;
+            }
+        }
+        uint32 limitCategory = 0;
+        InventoryResult test = player->CanStoreItems(items, 2, &limitCategory);
+        handler->PSendSysMessage("mwinv trade: {}: CanStoreItems({} x{}{}) = {}", player->GetName(), entries[0], counts[0],
+            entries[1] ? Acore::StringFormat(", {} x{}", entries[1], counts[1]) : std::string(), GetMWEquipResultName(test));
+        for (uint8 i = 0; i < 2; ++i)
+        {
+            if (!items[i])
+                continue;
+            if (test != EQUIP_ERR_OK)
+            {
+                delete items[i];
+                continue;
+            }
+            ItemPosCountVec dest;
+            InventoryResult store = player->CanStoreItem(NULL_BAG, NULL_SLOT, dest, items[i], false);
+            if (store != EQUIP_ERR_OK)
+            {
+                handler->PSendSysMessage("mwinv trade: STORE FAILED AFTER THE TEST PASSED: item {} x{}: {} (the trade's hazard)", entries[i], counts[i], GetMWEquipResultName(store));
+                delete items[i];
+                continue;
+            }
+            std::string places;
+            for (ItemPosCount const& pos : dest)
+                places += Acore::StringFormat(" {}/{}x{}", uint32(pos.pos >> 8), uint32(pos.pos & 255), pos.count);
+            Item* stored = player->MoveItemToInventory(dest, items[i], true, false);
+            handler->PSendSysMessage("mwinv trade: item {} x{} stored at{} (item {})", entries[i], counts[i], places, stored ? stored->GetGUID().GetCounter() : 0);
+        }
+        SendMWInvCheck(handler, player, "trade");
         return true;
     }
 
