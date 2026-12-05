@@ -5082,4 +5082,25 @@ MW.ClassSwitch.KeptAuras = "15007,26013,71041,71328"
 MW.ClassSwitch.PrimaryKeptAuras = "57723,57724,25771,11196,6788,41425"
 
 #
+#    MW.World.0.MaxLevel
+#    MW.World.1.MaxLevel
+#    MW.World.2.MaxLevel
+#    MW.World.5.MaxLevel
+#        Description: The world clamp's play max of a world (stage 3b-2): on a map of that world a
+#                     character whose Primary is above it plays at it (its level, stats, talents and
+#                     gated spells; it gains no experience there), and is back at its own level on
+#                     a map of a world that does not hold it lower. The saved level is always the
+#                     character's own. 0 uses the world's mw_world.max_level. For testing: the
+#                     levelling caps of the world's classes keep mw_world.max_level whatever this is.
+#                     Any world id from 0 to 15 can be given; 0 Azeroth, 1 Midgard, 2 Primal Earth,
+#                     5 Norrath. Read at startup and at .reload config (applied to every character
+#                     at its next update).
+#        Default:     0 - (mw_world.max_level)
+
+MW.World.0.MaxLevel = 0
+MW.World.1.MaxLevel = 0
+MW.World.2.MaxLevel = 0
+MW.World.5.MaxLevel = 0
+
+#
 ###################################################################################################

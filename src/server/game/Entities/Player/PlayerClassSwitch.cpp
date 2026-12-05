@@ -2468,6 +2468,11 @@ void Player::_UpdateClassSwitch()
 
 void Player::_PerformClassSwitch()
 {
+    // Stage 3b-2: the switch saves the outgoing Primary at the unit's level and lands the incoming one's: the world clamp is lifted first, so every
+    // level it reads is real (the next update holds the new Primary down if the world clamps it; a switch called off is held down again the same way)
+    if (IsWorldLevelClamped())
+        LiftWorldLevelClamp();
+
     MWClassSwitchRequest request = m_mwClassSwitch.request;
     m_mwClassSwitch = MWClassSwitchState();
 

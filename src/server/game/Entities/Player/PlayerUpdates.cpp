@@ -327,6 +327,11 @@ void Player::Update(uint32 p_time)
     // half way through it (PlayerClassSwitch.cpp)
     _UpdateClassSwitch();
 
+    // MergedWorlds class system, stage 3b-2: the world clamp of the Primary is worked out here, only when something asked (an arrival, a level
+    // change, a form's start or end, a class switch, a config reload): GetWorldOfMap takes a lock, so never every tick
+    if (m_mwWorldClampCheck)
+        _UpdateWorldLevelClamp();
+
     // MergedWorlds class system, stage 6 chunk 6.2: a level, record or skill change that reached no other safe point (a level set by another path, a
     // skill line lost with a learned spell on it) has the learned spells' states worked out here
     ProcessClassSpellsChange();

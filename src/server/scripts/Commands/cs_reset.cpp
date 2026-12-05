@@ -144,6 +144,9 @@ public:
         if (!HandleResetStatsOrLevelHelper(playerTarget))
             return false;
 
+        // MergedWorlds stage 3b-2: a raw level set below, so the world clamp is lifted first (the real level is the one reset)
+        playerTarget->LiftWorldLevelClamp();
+
         uint8 oldLevel = playerTarget->GetLevel();
 
         // set starting level

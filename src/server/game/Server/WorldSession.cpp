@@ -706,6 +706,10 @@ void WorldSession::LogoutPlayer(bool save, bool redirecting)
 
     if (_player)
     {
+        // MergedWorlds stage 3b-2: the real level goes back on before the logout, so every logout hook, the guild, the character cache and the save
+        // see it (nothing while no world clamp is on)
+        _player->LiftWorldLevelClamp();
+
         //! Call script hook before other logout events
         sScriptMgr->OnPlayerBeforeLogout(_player);
 

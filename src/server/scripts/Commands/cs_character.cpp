@@ -445,7 +445,8 @@ public:
         if (!player)
             return false;
 
-        uint8 oldlevel = player->IsConnected() ? player->GetConnectedPlayer()->GetLevel() : sCharacterCache->GetCharacterLevelByGuid(player->GetGUID());
+        // MergedWorlds stage 3b-2: an online character's real level when the world clamp holds it lower (GetUnclampedLevel: else GetLevel())
+        uint8 oldlevel = player->IsConnected() ? player->GetConnectedPlayer()->GetUnclampedLevel() : sCharacterCache->GetCharacterLevelByGuid(player->GetGUID());
 
         if (newlevel < 1)
             return false;                                       // invalid level
@@ -793,7 +794,8 @@ public:
         if (!player)
             return false;
 
-        uint8 oldlevel = player->IsConnected() ? player->GetConnectedPlayer()->GetLevel() : sCharacterCache->GetCharacterLevelByGuid(player->GetGUID());
+        // MergedWorlds stage 3b-2: an online character's real level when the world clamp holds it lower (GetUnclampedLevel: else GetLevel())
+        uint8 oldlevel = player->IsConnected() ? player->GetConnectedPlayer()->GetUnclampedLevel() : sCharacterCache->GetCharacterLevelByGuid(player->GetGUID());
         int16 newlevel = static_cast<int16>(oldlevel) + level;
 
         if (newlevel < 1)

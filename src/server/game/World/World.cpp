@@ -201,6 +201,17 @@ void World::LoadConfigSettings(bool reload)
 
     _worldConfig.Initialize(reload);
 
+    // MergedWorlds stage 3b-2: the world clamp's testing overrides (MW.World.<id>.MaxLevel).  A reload flags every character, so a changed value
+    // is applied or lifted at its next update with no relog (the world thread, no map updating: a command)
+    sMWClassMgr->LoadWorldPlayMaxLevels();
+    if (reload)
+    {
+        WorldSessionMgr::SessionMap const& clampSessions = sWorldSessionMgr->GetAllSessions();
+        for (WorldSessionMgr::SessionMap::const_iterator itr = clampSessions.begin(); itr != clampSessions.end(); ++itr)
+            if (Player* player = itr->second->GetPlayer())
+                player->RequestWorldLevelClampCheck();
+    }
+
     for (uint8 i = 0; i < MAX_MOVE_TYPE; ++i)
         playerBaseMoveSpeed[i] = baseMoveSpeed[i] * getRate(RATE_MOVESPEED_PLAYER);
 

@@ -21,10 +21,13 @@
 #include "DatabaseEnv.h"
 #include "DBCStores.h"
 #include "GameTime.h"
+#include "Guild.h"
 #include "Item.h"
 #include "Log.h"
 #include "MWClasses.h"
 #include "MWWorlds.h"
+#include "MapWorlds.h"
+#include "Pet.h"
 #include "Player.h"
 #include "QueryResult.h"
 #include "RBAC.h"
@@ -560,10 +563,11 @@ void Player::_LoadClassSet(PreparedQueryResult characterResult, std::vector<MWCl
 
 // The Primary's own level: the character's.  In a game identity form (RO, CoH: the character cannot use its class abilities,
 // OnPlayerCanUseClassAbilities) the unit's level is the form's, so the last own level is kept; the forms set their flag before they change the
-// level going in and clear it before they put it back going out (TODO T14)
+// level going in and clear it before they put it back going out (TODO T14).  Stage 3b-2: nor while the world clamp is on (the unit's level is
+// the play level then; the clamp sets its state before it moves the level and clears it before it moves it back)
 uint8 Player::_GetClassSetLevel()
 {
-    if (m_mwClassSet.ownLevel == 0 || sScriptMgr->OnPlayerCanUseClassAbilities(this))
+    if (m_mwClassSet.ownLevel == 0 || (m_mwClassSet.worldClampLevel == 0 && sScriptMgr->OnPlayerCanUseClassAbilities(this)))
         m_mwClassSet.ownLevel = GetLevel();
     return m_mwClassSet.ownLevel;
 }
@@ -656,6 +660,8 @@ void Player::SetFormPowerMask(uint32 mask, Powers displayPower /*= POWER_MANA*/)
     LOG_DEBUG("entities.player", "Player::SetFormPowerMask: player {} ({}) form power mask 0x{:X} -> 0x{:X}", GetName(), GetGUID().GetCounter(),
         m_mwFormPowerMask, mask);
     m_mwFormPowerMask = mask;
+    // Stage 3b-2: a form's start or end is where the world clamp stands down or may apply again; worked out at the next update, never here
+    RequestWorldLevelClampCheck();
     // The maxima follow at once: a power the form does not have clamps to 0 now, and the module puts back the values it saved after it cleared
     // the mask; the form's own index from 8 gets its maximum (its module's hook), and the one of the form left clamps to 0.  The displayed
     // power is the module's to set
@@ -754,7 +760,8 @@ uint32 Player::GetClassBaseMana(uint8 level) const
 // setters (GM commands) park nothing
 void Player::_UpdateActivePowers()
 {
-    SetCreateMana(GetClassBaseMana(_GetClassSetLevel()));
+    // Stage 3b-2: the base mana of the level played at, as _SetPlayLevel sets it
+    SetCreateMana(GetClassBaseMana(m_mwClassSet.worldClampLevel != 0 ? m_mwClassSet.worldClampLevel : _GetClassSetLevel()));
     // While loading the stats are not built yet: LoadFromDB's UpdateAllStats sets every maximum
     if (CanModifyStats())
     {
@@ -769,14 +776,15 @@ void Player::_UpdateActivePowers()
     }
 }
 
-// Each slot's real and effective level (MWActiveClass; DESIGN.md 4.4).  The Primary plays at its own level (stage 3b-2 adds the world clamp),
-// the Secondary at min(its record's level, the Primary's), the Bonus (no record, D5) at the Primary's.  A Secondary with no row in memory yet
-// is one the stage 2 bootstrap is about to write from the character's values, so it has the character's level until then.  True when any
-// level changed
+// Each slot's real and effective level (MWActiveClass; DESIGN.md 4.4).  The Primary plays at its own level, held to the world clamp's level
+// while that is on (stage 3b-2), the Secondary at min(its record's level, the Primary's play level), the Bonus (no record, D5) at the Primary's
+// play level.  A Secondary with no row in memory yet is one the stage 2 bootstrap is about to write from the character's values, so it has the
+// character's level until then.  True when any level changed
 bool Player::_RecomputeClassLevels()
 {
     MWClassSet& classSet = m_mwClassSet;
     uint8 primaryLevel = _GetClassSetLevel();
+    uint8 const primaryPlay = classSet.worldClampLevel != 0 ? std::min(classSet.worldClampLevel, primaryLevel) : primaryLevel;
     bool changed = false;
     for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
     {
@@ -789,12 +797,12 @@ bool Player::_RecomputeClassLevels()
             {
                 MWClassRecordRow const* row = GetClassRecord(slot.cls.world, slot.key);
                 realLevel = row ? row->level : primaryLevel;
-                level = std::min(realLevel, primaryLevel);
+                level = std::min(realLevel, primaryPlay);
             }
             else
             {
                 realLevel = primaryLevel;
-                level = primaryLevel;
+                level = primaryPlay;
             }
         }
         if (slot.realLevel != realLevel || slot.level != level)
@@ -1216,6 +1224,8 @@ void Player::UpdateClassSetLevels()
     if (!m_mwClassSet.loaded)
         return;
 
+    // Stage 3b-2: a level change (a level-up, a GM, a form, the class switch's reload) may change the world clamp; the next update works it out
+    RequestWorldLevelClampCheck();
     uint8 const oldPrimaryLevel = m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY].realLevel;
     _RecomputeClassLevels();
     // Stage 6 chunk 6.2 (W1, the coordinator's point 1a): the Primary's peak is the highest of its own levels, before and after the change, so a
@@ -1241,6 +1251,170 @@ void Player::UpdateClassSetLevels()
             return;
         }
     }
+}
+
+// =====================================================================================================================================================
+// MergedWorlds class system, stage 3b-2 (MWDevNotes research 14, TODO T45): the world max level clamp of the Primary.  The unit's level is moved to
+// the play level (MWClassMgr::GetWorldPlayMaxLevel of the map's world) when the Primary's real level is above it; the real level stays in
+// MWClassSet::ownLevel, which the save writes.  THE INVARIANT: while worldClampLevel != 0 nothing takes the unit's level, or a value a module hands
+// back, as the real level.  The state is set before the level moves down and cleared before it moves back (Unit::SetLevel reads it in the same
+// call, through UpdateClassSetLevels and _GetClassSetLevel), and is never applied, lifted or cleared while a game identity form is on (the form
+// keeps the level it captured; its end is resolved at the next update).  Threads: the player's own state on the thread that owns it (its map
+// thread; the world thread for a command, a logout and the config reload, while no map updates)
+// =====================================================================================================================================================
+
+uint8 Player::GetLevelForMap(uint32 mapId) const
+{
+    // Not clamped: the level as today (a character in a form, and every character the clamp never holds).  An unclamped character asking about a
+    // map of a world that would clamp it is judged by the level it has where it stands
+    if (m_mwClassSet.worldClampLevel == 0)
+        return GetLevel();
+    uint8 const playMax = sMWClassMgr->GetWorldPlayMaxLevel(MapWorlds::GetWorldOfMap(mapId));
+    return (playMax != 0 && m_mwClassSet.ownLevel > playMax) ? playMax : m_mwClassSet.ownLevel;
+}
+
+void Player::LiftWorldLevelClamp(bool announce /*= false*/)
+{
+    if (m_mwClassSet.worldClampLevel == 0)
+        return;
+    // A game identity form keeps the state as it is: the form shows its own level and puts back the one it captured when it ends, which is the
+    // clamp's; lifting under it would put the real level on a form (or have the form take it as its own)
+    if (!sScriptMgr->OnPlayerCanUseClassAbilities(this))
+        return;
+
+    uint8 const realLevel = m_mwClassSet.ownLevel;
+    uint8 const playLevel = GetLevel();
+    uint8 const world = m_mwClassSet.worldClampWorld;
+    // The state goes first: SetLevel (inside _SetPlayLevel) refreshes ownLevel from the unit only once the clamp is off
+    m_mwClassSet.worldClampLevel = 0;
+    m_mwClassSet.worldClampWorld = 0;
+    _SetPlayLevel(realLevel);
+    // The experience bar is the real level's throughout; a .reset stats while clamped set it to the play level's
+    SetUInt32Value(PLAYER_NEXT_LEVEL_XP, sObjectMgr->GetXPForLevel(realLevel));
+    RequestWorldLevelClampCheck();
+
+    LOG_INFO("server.mwclass", "Player::LiftWorldLevelClamp: player {} ({}) on map {}: the world clamp of world {} is lifted, real level {}, play level {} -> {}",
+        GetName(), GetGUID().GetCounter(), GetMapId(), uint32(world), uint32(realLevel), uint32(playLevel), uint32(GetLevel()));
+    if (announce && GetSession())
+        ChatHandler(GetSession()).SendSysMessage(Acore::StringFormat("Your level is {} again.", uint32(realLevel)));
+}
+
+void Player::_UpdateWorldLevelClamp()
+{
+    MWClassSet& classSet = m_mwClassSet;
+    if (!classSet.loaded)
+    {
+        m_mwWorldClampCheck = false;
+        return;
+    }
+    // Not now: tried again at the next update, the flag kept
+    if (!IsInWorld() || IsBeingTeleported() || !GetSession() || GetSession()->PlayerLoading() || GetSession()->PlayerLogout() ||
+        IsProfileSwapReloading() || IsClassSwitchPending())
+        return;
+
+    m_mwWorldClampCheck = false;
+    uint32 const mapId = GetMapId();
+    uint8 const world = MapWorlds::GetWorldOfMap(mapId);
+    uint8 const playMax = sMWClassMgr->GetWorldPlayMaxLevel(world);
+
+    // The no-op: not clamped, and the world does not hold this level lower.  Nothing is written, sent or called
+    if (classSet.worldClampLevel == 0 && (playMax == 0 || GetLevel() <= playMax))
+        return;
+
+    // A game identity form is on: the state stays as it is until the form ends (its end asks again, SetFormPowerMask)
+    if (!sScriptMgr->OnPlayerCanUseClassAbilities(this))
+        return;
+
+    uint8 const realLevel = classSet.worldClampLevel != 0 ? classSet.ownLevel : GetLevel();
+    uint8 const target = (playMax != 0 && realLevel > playMax) ? playMax : 0;
+    if (target == classSet.worldClampLevel && (target == 0 || (GetLevel() == target && classSet.worldClampWorld == world)))
+        return;
+
+    uint8 const oldPlayLevel = GetLevel();
+    if (target == 0)
+    {
+        // The world no longer holds it lower (the setting raised or removed by a reload)
+        LiftWorldLevelClamp(true);
+        return;
+    }
+
+    // The state before the level moves, so SetLevel keeps ownLevel as the real level
+    classSet.ownLevel = realLevel;
+    classSet.worldClampLevel = target;
+    classSet.worldClampWorld = world;
+    _SetPlayLevel(target);
+
+    LOG_INFO("server.mwclass", "Player::_UpdateWorldLevelClamp: player {} ({}) on map {} (world {}): real level {}, play level {} -> {} (play max {}{})",
+        GetName(), GetGUID().GetCounter(), mapId, uint32(world), uint32(realLevel), uint32(oldPlayLevel), uint32(GetLevel()), uint32(playMax),
+        sMWClassMgr->GetWorldMaxLevelOverride(world) != 0 ? ", the MW.World setting" : "");
+    MWWorldInfo const* worldInfo = sMWClassMgr->GetWorldInfo(world);
+    std::string const worldName = worldInfo ? worldInfo->Name : std::string(MWWorlds::GetWorldName(world));
+    ChatHandler(GetSession()).SendSysMessage(Acore::StringFormat("Your level is held to {} in {}. You gain no experience here.", uint32(target), worldName));
+}
+
+bool Player::_SetPlayLevel(uint8 level)
+{
+    uint8 const oldLevel = GetLevel();
+    if (level == 0 || level == oldLevel)
+        return false;
+
+    // The level's base values, by the class byte (a stand-in for a Primary of another world), as GiveLevel takes them
+    PlayerLevelInfo info;
+    sObjectMgr->GetPlayerLevelInfo(getRace(true), getClass(), level, &info);
+    PlayerClassLevelInfo classInfo;
+    sObjectMgr->GetPlayerClassLevelInfo(getClass(), level, &classInfo);
+
+    // _ApplyAllLevelScaleItemMods takes the maxima down with the items' stats, which would pull health and every power down with them: what the
+    // character has is put back after, capped by the new maxima (never a refill)
+    uint32 const health = GetHealth();
+    uint32 powers[MAX_POWERS];
+    for (uint8 i = POWER_MANA; i < MAX_POWERS; ++i)
+        powers[i] = GetPower(Powers(i));
+    // The slots' play levels before (SetLevel works them out again in the same call), for the world handlers below
+    uint8 oldSlotLevels[MAX_MW_CLASS_SLOTS];
+    for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
+        oldSlotLevels[i] = m_mwClassSet.slots[i].level;
+
+    _ApplyAllLevelScaleItemMods(false);
+    SetLevel(level);
+    // D216: the level-ranged skills show min(trained, the new maximum); the trained value is never lowered
+    UpdateSkillsForLevel();
+    for (uint8 i = STAT_STRENGTH; i < MAX_STATS; ++i)
+        SetCreateStat(Stats(i), info.stats[i]);
+    SetCreateHealth(classInfo.basehealth);
+    SetCreateMana(GetClassBaseMana(level));
+    // Nothing is reset by a level (stage 6): a build over the new allowance is held by its pick order, glyph sockets close, and both come back
+    InitTalentForLevel();
+    UpdateAllStats();
+    _ApplyAllLevelScaleItemMods(true);
+
+    if (IsAlive())
+    {
+        SetHealth(health);
+        for (uint8 i = POWER_MANA; i < MAX_POWERS; ++i)
+            SetPower(Powers(i), powers[i]);
+    }
+
+    if (Pet* pet = GetPet())
+        pet->SynchronizeLevelWithOwner();
+    if (Guild* guild = GetGuild())
+        guild->UpdateMemberData(this, GUILD_MEMBER_DATA_LEVEL, level);
+
+    // The learned class spells follow the gate (held to the play level) now; out of the world it waits for the next update
+    ProcessClassSpellsChange();
+    SendQuestGiverStatusMultiple();
+
+    // The world modules refresh what goes by a class's play level (mod-everquest: autolearn, class auras, discipline reuse, tracking range); the
+    // real level did not change, so oldRealLevel is the slot's real level
+    for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
+    {
+        MWActiveClass const& slot = m_mwClassSet.slots[i];
+        if (!slot.IsSet() || slot.level == oldSlotLevels[i])
+            continue;
+        if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(slot.cls.world))
+            handler->OnClassLevelChanged(this, i, slot.cls, slot.realLevel);
+    }
+    return true;
 }
 
 // SMSG_MW_CLASS_SET (E:\MW\SHARED.md section 3), read by the client as written here, little endian:
@@ -1749,8 +1923,11 @@ bool Player::CanChangeTalentsOfSlot(uint8 slot, std::string* reason) const
 
 uint8 Player::GetTalentLevelForSlot(uint8 slot) const
 {
-    // The Primary's talent level: its level, raised to the level whose talent points it kept after a death (W1)
-    uint8 const primaryLevel = std::max<uint8>(GetLevel(), GetClassTalentHoldLevel());
+    // The Primary's talent level: its level, raised to the level whose talent points it kept after a death (W1).  Stage 3b-2: never above the
+    // world clamp's level while that is on (the hold level would otherwise lift the talents and glyph sockets over the clamp)
+    uint8 primaryLevel = std::max<uint8>(GetLevel(), GetClassTalentHoldLevel());
+    if (m_mwClassSet.worldClampLevel != 0)
+        primaryLevel = std::min(primaryLevel, m_mwClassSet.worldClampLevel);
     if (slot == MW_CLASS_SLOT_PRIMARY)
         return primaryLevel;
     if (slot == MW_CLASS_SLOT_SECONDARY && HasWowSecondaryForTalents())
@@ -3446,9 +3623,12 @@ uint8 Player::GetClassSpellGateLevel(uint8 slot) const
         return 0;
     MWActiveClass const& primary = m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY];
     // The Primary at its own level, its peak and its talent hold level (D89: a level lost to a death does not lock; W1: nor one lost any other way).
-    // The per-world clamp of the Primary (TODO T45), when it is built, holds this down as it holds the effective level
+    // Stage 3b-2: the world clamp of the Primary holds this down to its level while it is on, as it holds the effective level (the peak itself is
+    // never lowered).  Only classes with level rows lock by it: Azeroth registers none, so a WoW class's spells stay usable
     uint8 primaryGateLevel = _GetClassOwnLevelForSpells(primary, primary.realLevel);
     primaryGateLevel = std::max(primaryGateLevel, m_mwClassSet.talentHoldLevel);
+    if (m_mwClassSet.worldClampLevel != 0)
+        primaryGateLevel = std::min(primaryGateLevel, m_mwClassSet.worldClampLevel);
     switch (slot)
     {
         case MW_CLASS_SLOT_PRIMARY:

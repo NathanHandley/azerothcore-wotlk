@@ -2449,11 +2449,17 @@ void Pet::SynchronizeLevelWithOwner()
             break;
         // can't be greater owner level
         case HUNTER_PET:
-            if (GetLevel() > owner->GetLevel())
-                GivePetLevel(owner->GetLevel());
-            else if (GetLevel() + 5 < owner->GetLevel())
-                GivePetLevel(owner->GetLevel() - 5);
+        {
+            // MergedWorlds stage 3b-2 (the owner's Q8): a hunter pet keeps its own level under its owner's world clamp, so it is judged by the owner's
+            // real level then (pulled down to the play level, it would keep the lower level for good and lose its talents)
+            Player* ownerPlayer = owner->ToPlayer();
+            uint8 const ownerLevel = ownerPlayer->IsWorldLevelClamped() ? ownerPlayer->GetUnclampedLevel() : owner->GetLevel();
+            if (GetLevel() > ownerLevel)
+                GivePetLevel(ownerLevel);
+            else if (GetLevel() + 5 < ownerLevel)
+                GivePetLevel(ownerLevel - 5);
             break;
+        }
         default:
             break;
     }

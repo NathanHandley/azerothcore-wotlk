@@ -2428,6 +2428,20 @@ public:
     [[nodiscard]] uint32 GetClassRealXP(uint8 slot) const;
     [[nodiscard]] uint8 GetClassEffectiveLevel(uint8 slot) const;
     [[nodiscard]] MWClassRecordRow const* GetClassRecord(uint8 world, uint32 key) const;
+    // Stage 3b-2 (MWDevNotes research 14), the world max level clamp of the Primary (PlayerClassSet.cpp).  On a map of a world whose play max
+    // (MWClassMgr::GetWorldPlayMaxLevel) is below the Primary's real level the unit's level (GetLevel()) is that play max: the character plays as
+    // if it were that level, the Secondary and the Bonus follow down.  While it is on, the real level is GetClassRealLevel(MW_CLASS_SLOT_PRIMARY)
+    // and nothing may take GetLevel() as the real level: a real level change goes through GiveLevel (which lifts the clamp first) or calls
+    // LiftWorldLevelClamp before its own SetLevel.  Applied by the character's first update on a map (never at the arrival, where the game identity
+    // forms read the level), lifted before a teleport to a map of another world, at a class switch, at GiveLevel and at logout; never applied,
+    // lifted or cleared while a game identity form is on.  GetUnclampedLevel: GetLevel() unless the clamp is on, then the real level.
+    // GetLevelForMap: the level the character would have on that map (unclamped: GetLevel(), as before).  LiftWorldLevelClamp: the real level put
+    // back on the unit now (announce: the player is told), the next update works the clamp out again
+    [[nodiscard]] bool IsWorldLevelClamped() const { return m_mwClassSet.worldClampLevel != 0; }
+    [[nodiscard]] uint8 GetUnclampedLevel() const { return IsWorldLevelClamped() ? m_mwClassSet.ownLevel : GetLevel(); }
+    [[nodiscard]] uint8 GetLevelForMap(uint32 mapId) const;
+    void RequestWorldLevelClampCheck() { m_mwWorldClampCheck = true; }
+    void LiftWorldLevelClamp(bool announce = false);
     // The highest level a class's own level can reach: its world's mw_world.max_level (and its mw_class.max_level), never above the configured
     // max player level
     [[nodiscard]] static uint8 GetClassMaxLevel(MWClassId cls);
@@ -4118,6 +4132,10 @@ protected:
     void _OnClassSetChanged();
     uint8 _GetClassSetLevel();
     void _UpdateActivePowers();
+    // Stage 3b-2: the world clamp's resolver (Player::Update, only when m_mwWorldClampCheck is set) and its "set the play level live" step (the
+    // stats, skills' shown values, talents held, the spell gate, the pet, the guild; never the experience fields, the level-up packet or hooks)
+    void _UpdateWorldLevelClamp();
+    bool _SetPlayLevel(uint8 level);
     // Stage 6 chunk 6.4a (research 11a sections 1.5 and 2; PlayerClassSet.cpp): the toggles, the parked rows' copy and the pick order, read at
     // login and in the class switch's reload (after _LoadTalents: the pick repair compares with the live builds); the pick rows written with the
     // talents (_SaveTalents); the repair (2.3: rows the build does not have dropped, points the order lacks appended in a made-up order that is a
@@ -4534,6 +4552,7 @@ private:
     bool _profileSwapReloading = false;   // MergedWorlds live profile swap: the spellbook is sent whole afterwards, so nothing is sent per spell
     bool _profileSwapSaveBlocked = false; // MergedWorlds live profile swap: the database is ahead of this object, which must not be written over it
     MWClassSet m_mwClassSet;              // MergedWorlds class system
+    bool m_mwWorldClampCheck = false;     // Stage 3b-2: work the world clamp out at the next update (RequestWorldLevelClampCheck)
     bool m_mwClassByteIsStandIn = false;  // Stage 5b (chunk 5b.1): the class byte stands in for a Primary of another world (IsClassByteStandIn)
     uint32 m_mwFormPowerMask = 0;         // MergedWorlds powers: a game identity form's power mask (SetFormPowerMask), 0 outside a form
     Powers m_mwFormDisplayPower = POWER_MANA; // ... and the power the form shows (GetDefaultDisplayPower)

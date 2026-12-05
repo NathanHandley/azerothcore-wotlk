@@ -62,6 +62,7 @@
 #include "Log.h"
 #include "LootItemStorage.h"
 #include "MapMgr.h"
+#include "MapWorlds.h"
 #include "MiscPackets.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -1681,6 +1682,12 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
                 return true;
             }
 
+            // MergedWorlds stage 3b-2: leaving the world clamp's world, the real level goes back on before the character leaves the map, so the
+            // arrival (a game identity form taking the level as the character's own) never sees the play level.  After the delayed-teleport
+            // block above, so it never runs inside a spell effect (a teleport asked for in Unit::Update comes back here from Player::Update)
+            if (IsWorldLevelClamped() && MapWorlds::GetWorldOfMap(mapid) != m_mwClassSet.worldClampWorld)
+                LiftWorldLevelClamp(true);
+
             SetSelection(ObjectGuid::Empty);
 
             CombatStop();
@@ -2534,6 +2541,11 @@ void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward)
     if (victim && victim->IsCreature() && !victim->ToCreature()->hasLootRecipient())
         return;
 
+    // MergedWorlds stage 3b-2: no experience while the world clamp holds the level lower (the owner's Q1 default).  Without this the level-up
+    // loop below would count from the play level and GiveLevel(play level + 1) would take the real level DOWN to it
+    if (IsWorldLevelClamped())
+        return;
+
     uint8 level = GetLevel();
     sScriptMgr->OnPlayerBeforeGetLevelForXPGain(this, level);
 
@@ -2603,6 +2615,11 @@ void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward)
 // Current player experience not update (must be update by caller)
 void Player::GiveLevel(uint8 level)
 {
+    // MergedWorlds stage 3b-2: level is a REAL level, so the change starts from the real level: the world clamp is lifted first (the next update
+    // holds the new level down again if the world still clamps it)
+    if (IsWorldLevelClamped())
+        LiftWorldLevelClamp();
+
     uint8 oldLevel = GetLevel();
     if (level == oldLevel)
         return;
@@ -12631,6 +12648,10 @@ void Player::SendInitialPacketsBeforeAddToMap()
 
 void Player::SendInitialPacketsAfterAddToMap()
 {
+    // MergedWorlds stage 3b-2: an arrival (a login, a map change) has the world clamp worked out at the character's first update on the map,
+    // after the game identity forms' arrival hooks and while the live senders work
+    RequestWorldLevelClampCheck();
+
     UpdateVisibilityForPlayer(true);
 
     GetSession()->ResetTimeSync();
@@ -14896,7 +14917,10 @@ uint32 Player::CalculateTalentsPoints(uint8 slot) const
         return uint32(secondaryTalents * sWorld->getRate(RATE_TALENT));
     }
 
-    uint32 base_talent = GetLevel() < 10 ? 0 : GetLevel() - 9;
+    // MergedWorlds stage 3b-2 (the owner's Q5, default): while the world clamp is on the allowance is the play level's, so the talents above it are
+    // held by pick order until the clamp ends.  To keep every talent in effect instead, this one line takes GetUnclampedLevel()
+    uint8 const talentLevel = GetLevel();
+    uint32 base_talent = talentLevel < 10 ? 0 : talentLevel - 9;
 
     uint32 talentPointsForLevel = 0;
     if (!IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_TALENT_POINT_CALC) || GetMapId() != MAP_EBON_HOLD)
@@ -14915,7 +14939,12 @@ uint32 Player::CalculateTalentsPoints(uint8 slot) const
     }
 
     talentPointsForLevel += m_extraBonusTalentCount;
+    uint32 const talentPointsBeforeModules = talentPointsForLevel;
     sScriptMgr->OnPlayerCalculateTalentsPoints(this, talentPointsForLevel);
+    // MergedWorlds stage 3b-2: while the world clamp is on, a module may not raise the allowance above the clamp's (mod-everquest raises it to the
+    // death talent hold level, which is above the play level)
+    if (IsWorldLevelClamped())
+        talentPointsForLevel = std::min(talentPointsForLevel, talentPointsBeforeModules);
     return uint32(talentPointsForLevel * sWorld->getRate(RATE_TALENT));
 }
 
@@ -16113,6 +16142,10 @@ void Player::_SaveCharacter(bool create, CharacterDatabaseTransaction trans)
     for (uint32 i = 0; i < MAX_STOCK_POWERS; ++i)      // MergedWorlds power extension: the power1..7 columns
         saveValues.Powers[i] = GetPower(Powers(i));
     sScriptMgr->OnPlayerSaveCharacterValues(this, trans, saveValues);
+    // MergedWorlds stage 3b-2: the world clamp's play level is never saved: the real level is.  After the modules' hook, which in a game identity
+    // form entered while clamped hands back the level the form captured (the play level)
+    if (IsWorldLevelClamped())
+        saveValues.Level = m_mwClassSet.ownLevel;
 
     // MergedWorlds class system: the active classes' rows hold the character's own values, as `characters` does
     _SaveClassSet(trans, saveValues);

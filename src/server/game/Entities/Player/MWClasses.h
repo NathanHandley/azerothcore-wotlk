@@ -204,8 +204,9 @@ struct MWWorldInfo
 
 // A class slot on a character (DESIGN.md 4.3 and 4.4; stage 3b-1).  realLevel is the class's own level: the Primary's is the character's
 // own (kept through a game identity form, whose level is not the character's: Player::_GetClassSetLevel), a Secondary's is its record's,
-// the Bonus has no record and takes the Primary's.  level is what the class plays at: the Primary's own level (stage 3b-2 clamps it to the
-// map's world), min(own, the Primary's) for the Secondary, the Primary's for the Bonus.  Written only by Player::_RecomputeClassLevels
+// the Bonus has no record and takes the Primary's.  level is what the class plays at: the Primary's own level, held to the play max of the
+// map's world while the world clamp is on (stage 3b-2, MWClassSet::worldClampLevel), min(own, the Primary's play level) for the Secondary, the
+// Primary's play level for the Bonus.  Written only by Player::_RecomputeClassLevels
 struct MWActiveClass
 {
     MWClassId cls;
@@ -383,7 +384,15 @@ struct MWClassSet
     uint8 lastSentRealLevels[MAX_MW_CLASS_SLOTS] = { };     // The levels the client was last told, to send again when one changes
     uint8 lastSentLevels[MAX_MW_CLASS_SLOTS] = { };
     uint32 lastSentFreeTalentPoints[MAX_MW_CLASS_SLOTS] = { };   // Stage 5 chunk 5.3: the free talent points the client was last told (SMSG_MW_CLASS_SET version 3)
-    uint8 ownLevel = 0;                 // The character's own level (the Primary's), kept while a game identity form shows another
+    // The character's own (real) level, the Primary's: kept while a game identity form shows another, and while the world clamp holds the unit's
+    // level lower (then it is the only home of the real level: the save writes it, Player::_GetClassSetLevel does not refresh it)
+    uint8 ownLevel = 0;
+    // Stage 3b-2, the world max level clamp of the Primary (MWDevNotes research 14): the level the clamp set the unit to (0: the clamp is off) and
+    // the world it was worked out for (meaningful only while worldClampLevel != 0).  Written only by Player::_UpdateWorldLevelClamp and
+    // Player::LiftWorldLevelClamp, always BEFORE the unit's level moves (Unit::SetLevel reads them in the same call); never saved.  The player's
+    // map thread (or the world thread for a command, a logout and the config reload)
+    uint8 worldClampLevel = 0;
+    uint8 worldClampWorld = 0;
     // The Primary's record's talent_hold_level (stage 3b-1, TODO T29): the highest level whose talent points the Primary still holds after it
     // lost levels (0: none).  A world module reads and writes it (mod-everquest's death-held talent level); the core saves it with the record
     uint8 talentHoldLevel = 0;
@@ -679,7 +688,9 @@ public:
     // A class of this world in a slot changed its own level outside the character's level-up (stage 3b-1: Player::GiveClassXP raising a
     // Secondary's record), on the player's map thread (or the world thread while the maps are not updating, a command).  The class set is
     // already updated and sent; GetClassRealLevel / GetClassEffectiveLevel give the new levels.  The Primary's level changes reach a module
-    // through OnPlayerLevelChanged as before, and so does a Secondary's effective level rising with the Primary's
+    // through OnPlayerLevelChanged as before, and so does a Secondary's effective level rising with the Primary's.  Stage 3b-2: also called, for
+    // each slot whose PLAY level changed, when the world clamp of the Primary moves the play level (on or off); then oldRealLevel equals the
+    // slot's real level (nothing was gained) and OnPlayerLevelChanged is not called
     virtual void OnClassLevelChanged(Player* /*player*/, uint8 /*slot*/, MWClassId /*cls*/, uint8 /*oldRealLevel*/) { }
 
     // Auras that stay on the character through a class switch whatever the classes (a world's tethers, a feat aura).  Data that never changes
@@ -733,6 +744,15 @@ public:
     MWClassInfo const* GetClassInfo(MWClassId cls) const { return GetClassInfo(cls.world, cls.id); }
     MWWorldInfo const* GetWorldInfo(uint8 world) const;
     uint8 GetWorldMaxLevel(uint8 world) const;          // 0 for a world with no row
+    // Stage 3b-2: the play max of a world, the level the world clamp holds a higher Primary to on that world's maps: the world setting
+    // MW.World.<id>.MaxLevel when it is not 0 (a testing override), else GetWorldMaxLevel (0: no limit).  Only the clamp reads it: the levelling
+    // caps (Player::GetClassMaxLevel) keep the mw_world value, so an override never stops a class from levelling or zeroes a record's experience.
+    // GetWorldMaxLevelOverride is the setting alone (0: not set)
+    uint8 GetWorldPlayMaxLevel(uint8 world) const;
+    uint8 GetWorldMaxLevelOverride(uint8 world) const;
+    // Reads MW.World.<id>.MaxLevel for every world id (values above STRONG_MAX_LEVEL held to it).  World::LoadConfigSettings calls it at startup
+    // and at .reload config, on the world thread while no map updates; map threads read the array with no lock afterwards, as they read the rows
+    void LoadWorldPlayMaxLevels();
     // The class's name ("Warrior", "Shadow Knight"), "Unknown" for a class the registry does not know
     std::string GetClassName(MWClassId cls) const;
 
@@ -870,8 +890,9 @@ private:
 
     std::unordered_map<uint32, MWClassInfo> _classes;   // By MWClassId::Packed
     std::unordered_map<uint8, MWWorldInfo> _worlds;
+    uint8 _worldMaxLevelOverrides[16] = { };            // MW.World.<id>.MaxLevel by world id (MAX_MAP_WORLDS), 0: not set
 
-    std::map<uint32, MWClassId> _bonusRules;            // By MakeBonusRuleKey
+    std::map<uint32, MWClassId> _bonusRules;           // By MakeBonusRuleKey
     mutable std::shared_mutex _bonusRuleMutex;
 
     std::vector<InfoLineProvider> _infoLineProviders;

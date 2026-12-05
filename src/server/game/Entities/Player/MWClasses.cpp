@@ -17,10 +17,13 @@
  */
 
 #include "MWClasses.h"
+#include "Config.h"
+#include "DBCEnums.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "Log.h"
 #include "MWWorlds.h"
+#include "MapWorlds.h"
 #include "QueryResult.h"
 #include "SharedDefines.h"
 #include "StringFormat.h"
@@ -172,6 +175,34 @@ uint8 MWClassMgr::GetWorldMaxLevel(uint8 world) const
 {
     MWWorldInfo const* worldInfo = GetWorldInfo(world);
     return worldInfo ? worldInfo->MaxLevel : 0;
+}
+
+uint8 MWClassMgr::GetWorldMaxLevelOverride(uint8 world) const
+{
+    return world < MAX_MAP_WORLDS ? _worldMaxLevelOverrides[world] : 0;
+}
+
+uint8 MWClassMgr::GetWorldPlayMaxLevel(uint8 world) const
+{
+    if (uint8 overrideLevel = GetWorldMaxLevelOverride(world))
+        return overrideLevel;
+    return GetWorldMaxLevel(world);
+}
+
+void MWClassMgr::LoadWorldPlayMaxLevels()
+{
+    static_assert(sizeof(_worldMaxLevelOverrides) == MAX_MAP_WORLDS, "one override per map world id");
+    for (uint8 world = 0; world < MAX_MAP_WORLDS; ++world)
+    {
+        // No log for a missing key: the setting is optional, and only the worlds with a row are in worldserver.conf.dist
+        uint32 value = sConfigMgr->GetOption<uint32>(Acore::StringFormat("MW.World.{}.MaxLevel", uint32(world)), 0, false);
+        if (value > STRONG_MAX_LEVEL)
+            value = STRONG_MAX_LEVEL;
+        if (value != 0 || _worldMaxLevelOverrides[world] != 0)
+            LOG_INFO("server.loading", "MW.World.{}.MaxLevel = {}: the world clamp's play max of world {} is {}", uint32(world), value, uint32(world),
+                value != 0 ? std::to_string(value) + " (the setting)" : std::string("its mw_world row's again"));
+        _worldMaxLevelOverrides[world] = uint8(value);
+    }
 }
 
 std::string MWClassMgr::GetClassName(MWClassId cls) const

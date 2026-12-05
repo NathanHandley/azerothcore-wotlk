@@ -41,6 +41,7 @@
 #include "MWWorlds.h"
 #include "Mail.h"
 #include "MapMgr.h"
+#include "MapWorlds.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PoolMgr.h"
@@ -2853,6 +2854,18 @@ public:
         // Power step P4: the powers in play (a game identity form's mask replaces the classes'), the displayed power and the base mana
         handler->PSendSysMessage("  active powers 0x{:X} (form mask 0x{:X}), displayed power {} (default {}), base mana {}", player->GetActivePowerMask(),
             player->GetFormPowerMask(), uint32(player->getPowerType()), uint32(player->GetDefaultDisplayPower()), player->GetCreateMana());
+        // Stage 3b-2: the world clamp of the Primary, and the play max of the world the character stands in (the regressions' filters skip this line:
+        // it names no level)
+        {
+            uint8 const world = MapWorlds::GetWorldOfMap(player->GetMapId());
+            uint8 const playMax = sMWClassMgr->GetWorldPlayMaxLevel(world);
+            std::string const clampText = classSet.worldClampLevel != 0
+                ? Acore::StringFormat("ON at {} (real {}) for world {}", uint32(classSet.worldClampLevel), uint32(classSet.ownLevel), uint32(classSet.worldClampWorld))
+                : std::string("off");
+            handler->PSendSysMessage("  world clamp: {}; map {} in world {} {}, play max {} ({})", clampText, player->GetMapId(), uint32(world),
+                MWWorlds::GetWorldName(world), uint32(playMax), sMWClassMgr->GetWorldMaxLevelOverride(world) != 0 ? "the MW.World setting" :
+                (playMax != 0 ? "mw_world" : "no limit"));
+        }
         // Each row's import state (DESIGN.md B.0, stage 3a-3): native, imported, or not marked yet, and then whether switching to it would bring a
         // pre-rewrite profile over (blocking reads; nothing is written)
         std::vector<MWClassRecordRow> records = classSet.records;
@@ -4141,7 +4154,8 @@ public:
             }
             if (level > DEFAULT_MAX_LEVEL)
                 level = DEFAULT_MAX_LEVEL;
-            uint8 const oldLevel = player->GetLevel();
+            // Stage 3b-2: the real level for the text when the world clamp holds it lower (GiveLevel lifts the clamp first)
+            uint8 const oldLevel = player->GetUnclampedLevel();
             player->GiveLevel(uint8(level));
             player->InitTalentForLevel();
             player->SetUInt32Value(PLAYER_XP, 0);

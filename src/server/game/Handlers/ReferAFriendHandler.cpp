@@ -82,5 +82,6 @@ void WorldSession::HandleAcceptGrantLevel(WorldPacket& recvData)
     else
         return;
 
-    _player->GiveLevel(_player->GetLevel() + 1);
+    // MergedWorlds stage 3b-2: one level above the REAL level when the world clamp holds it lower (GiveLevel lifts the clamp first)
+    _player->GiveLevel(_player->GetUnclampedLevel() + 1);
 }
