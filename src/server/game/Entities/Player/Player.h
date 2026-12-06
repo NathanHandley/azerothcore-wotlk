@@ -1730,6 +1730,10 @@ public:
     [[nodiscard]] bool IsCarriedInventoryLoaded(uint8 inventory) const { return inventory < MW_CARRIED_INVENTORY_COUNT && m_mwInventories[inventory].loaded; }
     // The class a loaded class inventory belongs to (false for Shared or an inventory that is not loaded)
     bool GetCarriedInventoryClass(uint8 inventory, uint8& world, uint32& key) const;
+    // Stage 10 chunk 10.1 (MWDevNotes research 15 section 5.4, D369): whether class slot classSlot (0 Primary, 1 Secondary, 2 Bonus) has a carried class
+    // inventory: it holds a class and that class's world handler does not say UsesClassInventory false.  The one test of the loaders and the invariant
+    // (C3, C5), so a slot holding such a class is treated as an empty slot is.  True for every class of Azeroth and Norrath
+    [[nodiscard]] bool HasClassSlotInventory(uint8 classSlot) const;
     // A bag held at a held bag address (not in the stock slots), and which inventory and place
     bool IsHeldCarriedBag(Item const* item, uint8* inventory = nullptr, uint8* bagPlace = nullptr) const;
     // Every item of the inventories in inventoryMask (bit i: inventory i), wherever they are (the stock slots for the selected one, else its holder
@@ -2392,6 +2396,16 @@ public:
     // GiveLevel; the Secondary's SetClassRealLevel; the Bonus has none of its own), no record, a level outside 1 to GetClassMaxLevel, a failed commit.
     // The player's thread
     bool SetHeldClassLevel(MWClassId cls, uint32 key, uint8 level, std::string* refusal = nullptr);
+    // Stage 10 chunk 10.1 (MWDevNotes research 15 section 4.2): THE writer of the level and experience of a record whose world's handler owns its
+    // progress (MWClassWorldHandler::OwnsClassProgress: a Ragnarok or City of Heroes class, whose level is its game character's).  The module calls it
+    // whenever its character's level or experience changed; the core's own writers never move such a record.  level 1 to 255 (not capped by the server's
+    // max player level); the record's key is the class id.  Refused (false, logged, nothing changed): a class whose world does not own its progress, a
+    // class switch pending, level 0.  DECLARED, NOT EXERCISED in chunk 10.1 (no handler owns any progress yet), and deliberately narrow until chunk
+    // 10.3: it moves only the active SECONDARY's record in memory (the character's next save writes it, as for any Secondary) and runs the Secondary's
+    // level seam (_OnClassRealLevelChanged: peak, play levels, the class set sent, OnClassLevelChanged).  A class in no slot, such a class as the
+    // Primary (chunk 10.10) and a write into a given transaction are refused until the save writes marked rows of held classes (chunk 10.3).  The
+    // player's own thread (its map thread, or the world thread while it is in no map or the maps are not updating)
+    bool SetClassProgress(MWClassId cls, uint8 level, uint32 xp, CharacterDatabaseTransaction trans = CharacterDatabaseTransaction(nullptr));
     // A change of roles or alignment waiting on its switch (the system's: Player::BeginClassSwitch refuses every other pick meanwhile)
     [[nodiscard]] bool IsClassMatrixChangePending() const { return m_mwClassSwitch.pending && m_mwClassSwitch.request.matrixChange; }
     // Stage 2c (D47, U1 to confirm): the ONE place the Primary fallback's order is decided.  The class a change of roles or alignment to these
@@ -2443,10 +2457,12 @@ public:
     void RequestWorldLevelClampCheck() { m_mwWorldClampCheck = true; }
     void LiftWorldLevelClamp(bool announce = false);
     // The highest level a class's own level can reach: its world's mw_world.max_level (and its mw_class.max_level), never above the configured
-    // max player level
+    // max player level.  Stage 10 chunk 10.1: for a class whose world owns its progress the world's and the class's only (the server's max is the
+    // cap of the stock curve, not of Ragnarok's 99)
     [[nodiscard]] static uint8 GetClassMaxLevel(MWClassId cls);
     // The level a class the character has never had starts at: the configured start level, the heroic one when cls is the Death Knight (stage 4,
-    // step 0c: by the class being taken on, never by the class byte)
+    // step 0c: by the class being taken on, never by the class byte).  Stage 10 chunk 10.1: 1 for a class whose world owns its progress (a Novice,
+    // a level 1 hero)
     [[nodiscard]] static uint8 GetNewClassStartLevel(MWClassId cls);
     // Experience for the Secondary's own record (stage 3b-1: the only way a Secondary levels, until TODO T4).  Raises the record's xp and level
     // on the stock curve (ObjectMgr::GetXPForLevel), stopping at GetClassMaxLevel; the normal save writes it.  Never touches the character's
@@ -4106,6 +4122,8 @@ protected:
     MWClassRecordRow& _GetOrAddClassRecord(MWActiveClass const& slot);
     // Stage 6 chunk 6.1: the seam a Secondary's own level change runs (GiveClassXP and SetClassRealLevel), after the record took the new level
     void _OnClassRealLevelChanged(uint8 slot, uint8 oldLevel);
+    // Stage 10 chunk 10.1: SetClassRealLevel and SetHeldClassLevel for a class whose world owns its progress (its handler's SetClassLevelByCore)
+    bool _SetOwnedClassLevelByCore(MWClassId cls, uint8 level, std::string* refusal);
     // Stage 6 chunk 6.1: a class's own level for the gate (the highest of the level given, the record's peak_level and its talent hold level)
     [[nodiscard]] uint8 _GetClassOwnLevelForSpells(MWActiveClass const& slot, uint8 level) const;
     // Stage 6 chunk 6.1: the learned record, read at login and written in the character's save

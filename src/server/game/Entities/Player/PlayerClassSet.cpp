@@ -847,7 +847,8 @@ MWClassRecordRow const* Player::GetClassRecord(uint8 world, uint32 key) const
 
 uint8 Player::GetClassMaxLevel(MWClassId cls)
 {
-    uint32 maxLevel = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
+    // Stage 10 chunk 10.1: a class whose game moves its level (a Ragnarok class to 99) is not held to the server's max, which caps the stock curve
+    uint32 maxLevel = sMWClassMgr->IsClassProgressOwnedByWorld(cls) ? uint32(STRONG_MAX_LEVEL) : sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
     uint8 worldMaxLevel = sMWClassMgr->GetWorldMaxLevel(cls.world);
     if (worldMaxLevel != 0 && worldMaxLevel < maxLevel)
         maxLevel = worldMaxLevel;
@@ -859,6 +860,9 @@ uint8 Player::GetClassMaxLevel(MWClassId cls)
 
 uint8 Player::GetNewClassStartLevel(MWClassId cls)
 {
+    // Stage 10 chunk 10.1: such a class starts where its game starts (a Novice, a level 1 hero), never at the server's start level
+    if (sMWClassMgr->IsClassProgressOwnedByWorld(cls))
+        return 1;
     bool const deathKnight = cls.world == MW_WORLD_AZEROTH && cls.id == CLASS_DEATH_KNIGHT;
     uint32 startLevel = deathKnight ? sWorld->getIntConfig(CONFIG_START_HEROIC_PLAYER_LEVEL) : sWorld->getIntConfig(CONFIG_START_PLAYER_LEVEL);
     return uint8(std::clamp<uint32>(startLevel, 1, STRONG_MAX_LEVEL));
@@ -906,6 +910,10 @@ uint32 Player::GiveClassXP(uint8 slot, uint32 xp)
         return 0;
     MWActiveClass const& active = m_mwClassSet.slots[slot];
     if (!active.IsSet())
+        return 0;
+    // Stage 10 chunk 10.1 (research 15 section 4.2): a class whose game moves its level takes no experience on the stock curve (the Secondary's pool
+    // keeps what it holds); its module reports its own experience through SetClassProgress
+    if (sMWClassMgr->IsClassProgressOwnedByWorld(active.cls))
         return 0;
 
     MWClassRecordRow& row = _GetOrAddClassRecord(active);
@@ -996,6 +1004,9 @@ bool Player::SetClassRealLevel(uint8 slot, uint8 level, std::string* refusal)
     MWActiveClass const& active = m_mwClassSet.slots[slot];
     if (!active.IsSet())
         return refuse("there is no Secondary");
+    // Stage 10 chunk 10.1: such a record is written only by SetClassProgress, so its module changes its game character and reports back
+    if (sMWClassMgr->IsClassProgressOwnedByWorld(active.cls))
+        return _SetOwnedClassLevelByCore(active.cls, level, refusal);
     uint8 const maxLevel = GetClassMaxLevel(active.cls);
     if (level < 1 || level > maxLevel)
         return refuse(Acore::StringFormat("the level must be 1 to {} (the class's max level)", uint32(maxLevel)));
@@ -1038,6 +1049,9 @@ bool Player::SetHeldClassLevel(MWClassId cls, uint32 key, uint8 level, std::stri
             row = &record;
     if (!row)
         return refuse("the character holds no record of the class");
+    // Stage 10 chunk 10.1: as SetClassRealLevel, such a record is its module's to move
+    if (sMWClassMgr->IsClassProgressOwnedByWorld(cls))
+        return _SetOwnedClassLevelByCore(cls, level, refusal);
     uint8 const maxLevel = GetClassMaxLevel(cls);
     if (level < 1 || level > maxLevel)
         return refuse(Acore::StringFormat("the level must be 1 to {} (the class's max level)", uint32(maxLevel)));
@@ -1066,6 +1080,60 @@ bool Player::SetHeldClassLevel(MWClassId cls, uint32 key, uint8 level, std::stri
     row->xp = 0;
     LOG_INFO("server.mwclass", "Player::SetHeldClassLevel: player {} ({}) held class ({}, {}) level {} -> {}, xp {} -> 0, peak level {}", GetName(), lowGuid,
         uint32(cls.world), key, uint32(oldLevel), uint32(level), oldXP, uint32(row->peakLevel));
+    return true;
+}
+
+// Stage 10 chunk 10.1: the two GM setters above for a class whose world owns its progress.  The module changes its game character by its own rules and
+// reports the new values through SetClassProgress; the record is never written here
+bool Player::_SetOwnedClassLevelByCore(MWClassId cls, uint8 level, std::string* refusal)
+{
+    MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(cls.world);
+    std::string text;
+    if (handler && handler->SetClassLevelByCore(this, cls, level, &text))
+        return true;
+    if (refusal)
+        *refusal = text.empty() ? std::string("the class's own game sets its level, and it did not") : text;
+    return false;
+}
+
+// Stage 10 chunk 10.1 (Player.h).  Not called by anything yet: no handler owns a class's progress until chunk 10.3
+bool Player::SetClassProgress(MWClassId cls, uint8 level, uint32 xp, CharacterDatabaseTransaction trans)
+{
+    auto refuse = [this, cls, level, xp](char const* why)
+    {
+        LOG_ERROR("entities.player", "Player::SetClassProgress: player {} ({}): class ({}, {}) level {} xp {} refused, nothing changed: {}", GetName(), GetGUID().GetCounter(),
+            uint32(cls.world), cls.id, uint32(level), xp, why);
+        return false;
+    };
+    if (!m_mwClassSet.loaded)
+        return refuse("no class set is loaded");
+    // The one-writer rule: a class the core levels by its own rules (WoW, EverQuest) is never written from a module's report
+    if (!sMWClassMgr->GetClassInfo(cls) || !sMWClassMgr->IsClassProgressOwnedByWorld(cls))
+        return refuse("its world's handler does not own its progress");
+    if (level == 0)
+        return refuse("level 0");
+    // The switch reads and writes the records in its two transactions: a level moved between them would be overwritten or half saved
+    if (m_mwClassSwitch.pending)
+        return refuse("a class switch is pending");
+    MWActiveClass const& primary = m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY];
+    if (primary.IsSet() && primary.cls == cls)
+        return refuse("such a class as the Primary is chunk 10.10's (its level is the character's)");
+    MWActiveClass const& secondary = m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY];
+    if (!secondary.IsSet() || secondary.cls != cls || secondary.key != cls.id)
+        return refuse("a class in no slot is written by the save's marked rows, chunk 10.3");
+    if (trans)
+        return refuse("a write into a given transaction is chunk 10.3's");
+
+    MWClassRecordRow& row = _GetOrAddClassRecord(secondary);
+    uint8 const oldLevel = row.level;
+    uint32 const oldXP = row.xp;
+    if (oldLevel == level && oldXP == xp)
+        return true;
+    row.level = level;
+    row.xp = xp;
+    LOG_INFO("server.mwclass", "Player::SetClassProgress: player {} ({}) Secondary ({}, {}) level {} -> {}, xp {} -> {} (its module's report)", GetName(), GetGUID().GetCounter(),
+        uint32(cls.world), cls.id, uint32(oldLevel), uint32(level), oldXP, xp);
+    _OnClassRealLevelChanged(MW_CLASS_SLOT_SECONDARY, oldLevel);
     return true;
 }
 

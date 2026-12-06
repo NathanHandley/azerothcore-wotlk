@@ -1166,6 +1166,14 @@ bool Player::_CheckSecondaryClassRequest(MWClassSwitchRequest const& request, st
         reason = "A class cannot be both your Primary and your Secondary class.";
         return false;
     }
+    // Stage 10 chunk 10.1 (research 15 section 2.5): a class enters the slot only if it is offered (a world with a class handler, not flagged off).
+    // Without it a Ragnarok or City of Heroes row would pass: no handler of its world is there to refuse it in _CanSwitchClassSet.  A Secondary the
+    // request keeps is not entering and is never refused here
+    if (!secondaryKept && !sMWClassMgr->IsClassOffered(request.secondary))
+    {
+        reason = Acore::StringFormat("|cffFF0000{}|r cannot be your Secondary class: it is not a class you can take yet.", GetSwitchClassText(request.secondary));
+        return false;
+    }
     if (request.secondary.world == MW_WORLD_AZEROTH)
     {
         uint16 const classId = request.secondary.id;
@@ -1202,6 +1210,12 @@ bool Player::_CheckPrimaryClassCandidate(MWClassId cls, std::string& reason) con
         || !sMWClassMgr->GetWorldHandler(cls.world))
     {
         reason = "Your Primary class can only be a World of Warcraft or an EverQuest class.";
+        return false;
+    }
+    // Stage 10 chunk 10.1: the class must be offered too (a class flagged off in a world the gate opens; the fallback asks this of every class)
+    if (!sMWClassMgr->IsClassOffered(cls))
+    {
+        reason = Acore::StringFormat("|cffFF0000{}|r cannot be your Primary class: it is not a class you can take yet.", targetName);
         return false;
     }
 

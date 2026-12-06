@@ -79,6 +79,14 @@ bool Player::GetCarriedInventoryClass(uint8 inventory, uint8& world, uint32& key
     return true;
 }
 
+bool Player::HasClassSlotInventory(uint8 classSlot) const
+{
+    if (!m_mwClassSet.loaded || classSlot >= MAX_MW_CLASS_SLOTS)
+        return false;
+    MWActiveClass const& slotClass = m_mwClassSet.slots[classSlot];
+    return slotClass.IsSet() && sMWClassMgr->DoesClassUseClassInventory(slotClass.cls);
+}
+
 bool Player::IsHeldCarriedBag(Item const* item, uint8* inventory, uint8* bagPlace) const
 {
     if (!item || const_cast<Item*>(item)->GetContainer())
@@ -698,12 +706,13 @@ void Player::_LoadCarriedInventories(PreparedQueryResult result, uint32 timeDiff
 {
     _CreateCarriedHolders();
 
-    // Which classes have an inventory loaded: the class in each slot (a class set not loaded, as at a character's creation: none)
+    // Which classes have an inventory loaded: the class in each slot (a class set not loaded, as at a character's creation: none).  Stage 10 chunk
+    // 10.1: not a class whose handler says it uses none (a Ragnarok class: its rows, if any, are left as a class in no slot's are)
     for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS; ++n)
     {
         MWCarriedInventory& inventory = m_mwInventories[n + 1];
         MWActiveClass const& slotClass = m_mwClassSet.slots[n];
-        inventory.loaded = m_mwClassSet.loaded && slotClass.IsSet();
+        inventory.loaded = HasClassSlotInventory(n);
         inventory.world = inventory.loaded ? slotClass.cls.world : 0;
         inventory.key = inventory.loaded ? slotClass.key : 0;
         inventory.reserved.clear();     // rebuilt below from the rows left where they are (chunk 9.2a, T139 b)
@@ -987,7 +996,7 @@ void Player::_SyncCarriedInventoryClasses()
     {
         MWCarriedInventory& inventory = m_mwInventories[i];
         MWActiveClass const& slotClass = m_mwClassSet.slots[i - 1];
-        bool const wantLoaded = m_mwClassSet.loaded && slotClass.IsSet();
+        bool const wantLoaded = HasClassSlotInventory(i - 1);      // stage 10 chunk 10.1: a class that uses none is as an empty slot
         if (inventory.loaded == wantLoaded && (!wantLoaded || (inventory.world == slotClass.cls.world && inventory.key == slotClass.key)))
             continue;
         // Chunk 9.3: a selected inventory's objects are in the stock slots, where the test below does not look.  Shared is selected first (no refusal
@@ -1408,10 +1417,11 @@ void Player::CheckCarriedInventoryInvariant(std::vector<std::string>& breaches) 
 {
     ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
 
-    // C5: active_inventory names Shared or a class slot that holds a class.  Chunk 9.3: it is the selected inventory, which is loaded
+    // C5: active_inventory names Shared or a class slot that holds a class (stage 10 chunk 10.1: one with a class inventory).  Chunk 9.3: it is the
+    // selected inventory, which is loaded
     uint8 const active = m_mwClassSet.activeInventory;
-    if (active != MW_CARRIED_INVENTORY_SHARED && (active >= MW_CARRIED_INVENTORY_COUNT || !m_mwClassSet.slots[active - 1].IsSet()))
-        breaches.push_back(Acore::StringFormat("C5: active_inventory {} names no class slot that holds a class", uint32(active)));
+    if (active != MW_CARRIED_INVENTORY_SHARED && (active >= MW_CARRIED_INVENTORY_COUNT || !HasClassSlotInventory(active - 1)))
+        breaches.push_back(Acore::StringFormat("C5: active_inventory {} names no class slot that holds a class with an inventory", uint32(active)));
     if (m_mwSelectedInventory != active)
         breaches.push_back(Acore::StringFormat("C5: inventory {} is selected but active_inventory is {}", uint32(m_mwSelectedInventory), uint32(active)));
     if (m_mwSelectedInventory >= MW_CARRIED_INVENTORY_COUNT || !m_mwInventories[m_mwSelectedInventory].loaded)
@@ -1433,9 +1443,11 @@ void Player::CheckCarriedInventoryInvariant(std::vector<std::string>& breaches) 
             continue;
         }
         MWActiveClass const& slotClass = m_mwClassSet.slots[i - 1];
-        if (inventory.loaded != slotClass.IsSet())
+        // Stage 10 chunk 10.1: a slot whose class uses no class inventory must have none loaded, as an empty slot
+        bool const wantLoaded = HasClassSlotInventory(i - 1);
+        if (inventory.loaded != wantLoaded)
             breaches.push_back(Acore::StringFormat("C3: inventory {} is {} while its class slot {}", uint32(i), inventory.loaded ? "loaded" : "not loaded",
-                slotClass.IsSet() ? "holds a class" : "is empty"));
+                wantLoaded ? "holds a class" : (slotClass.IsSet() ? "holds a class that uses no class inventory" : "is empty")));
         else if (inventory.loaded && (inventory.world != slotClass.cls.world || inventory.key != slotClass.key))
             breaches.push_back(Acore::StringFormat("C3: inventory {} is loaded for class ({}, {}) but its slot holds ({}, {})", uint32(i), uint32(inventory.world), inventory.key,
                 uint32(slotClass.cls.world), slotClass.key));

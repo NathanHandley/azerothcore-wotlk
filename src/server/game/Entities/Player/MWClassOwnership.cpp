@@ -30,6 +30,7 @@
 #include "StringFormat.h"
 #include "Timer.h"
 #include "Tokenize.h"
+#include <array>
 
 // MergedWorlds class system: class ownership (DESIGN.md 4.2 invariant I2 and appendix B.2).  Which class a spell or a skill line belongs to is
 // computed from static data, never stored per character: each world's handler answers for its classes, and the core keeps the character-wide
@@ -98,6 +99,9 @@ namespace
             auto itr = _skillClassMask.find(skillId);
             return itr != _skillClassMask.end() && (itr->second & (1u << (classId - 1))) != 0;
         }
+
+        // Stage 10 chunk 10.1: a WoW class may always be a Primary (not asked yet: the gate is still MWClassMgr::CanClassOfWorldBePrimary)
+        bool CanBePrimary() const override { return true; }
 
         // A WoW class's spells, skills and the rest move by ownership; the class byte, the level and the power type are the engine's (stage 4).
         // A WoW class entering the Primary slot gets its start after the reload (stage 4 chunk 4.2, spec section 4: the first time its start
@@ -486,7 +490,41 @@ void MWClassMgr::BuildClassOwnership()
     for (uint32 world = 0; world < 256; ++world)
         if (_worldHandlers[world] != nullptr)
             LOG_INFO("server.loading", ">> Class world handler for world {} {}: {}", world, MWWorlds::GetWorldName(uint8(world)), _worldHandlers[world]->GetName());
+    // Stage 10 chunk 10.1: per world of the registry, how many classes are offered (MWClassMgr::IsClassOffered: here, after Azeroth's handler is set,
+    // the answer every later caller gets), what the handler says of their progress and inventories, the lines, and the game form handler
+    {
+        std::map<uint8, std::array<uint32, 6>> countsByWorld;   // classes, offered, flagged not offered, progress owned, no class inventory, with a line
+        for (MWClassId const& cls : _classIds)
+        {
+            MWClassInfo const* info = GetClassInfo(cls);
+            std::array<uint32, 6>& counts = countsByWorld[cls.world];
+            ++counts[0];
+            counts[1] += IsClassOffered(cls) ? 1 : 0;
+            counts[2] += (info && (info->Flags & MW_CLASS_FLAG_NOT_OFFERED) != 0) ? 1 : 0;
+            counts[3] += IsClassProgressOwnedByWorld(cls) ? 1 : 0;
+            counts[4] += DoesClassUseClassInventory(cls) ? 0 : 1;
+            counts[5] += (info && !info->Stages.empty()) ? 1 : 0;
+        }
+        for (auto const& [world, counts] : countsByWorld)
+            LOG_INFO("server.loading", ">> MergedWorlds classes of world {} {}: {} offered of {} ({} flagged not offered); class handler {}; {} owning their progress, {} with no "
+                "class inventory, {} with a line; game form handler {}", uint32(world), MWWorlds::GetWorldName(world), counts[1], counts[0], counts[2],
+                _worldHandlers[world] ? _worldHandlers[world]->GetName() : "none (no class of this world is offered)", counts[3], counts[4], counts[5],
+                _gameFormHandlers[world] ? _gameFormHandlers[world]->GetName() : "none");
+    }
     LOG_INFO("server.loading", " ");
+}
+
+void MWClassMgr::RegisterGameFormHandler(uint8 world, MWGameFormHandler* handler)
+{
+    if (_ownershipBuilt)
+    {
+        LOG_ERROR("server.loading", "MWClassMgr: a game form handler for world {} was registered after startup; ignored", uint32(world));
+        return;
+    }
+    if (_gameFormHandlers[world] != nullptr && _gameFormHandlers[world] != handler)
+        LOG_ERROR("server.loading", "MWClassMgr: world {} already has a game form handler ({}); replaced by {}", uint32(world), _gameFormHandlers[world]->GetName(),
+            handler ? handler->GetName() : "none");
+    _gameFormHandlers[world] = handler;
 }
 
 uint32 MWClassMgr::GetCharacterWideSpellReasons(uint32 spellId) const

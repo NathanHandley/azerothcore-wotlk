@@ -177,7 +177,9 @@ public:
             { "spellcoverage",  HandleMWClassSpellCoverageCommand,     rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             // Stage 6 chunk 6.5 (W7): each skill line's trained, shown and counted value and maximum, and whether the level holds it
             { "skills",         HandleMWClassSkillsCommand,            rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
-            { "level",          HandleMWClassLevelCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
+            { "level",          HandleMWClassLevelCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            // Stage 10 chunk 10.1: the registry, the classes offered and a class's line
+            { "registry",       HandleMWClassRegistryCommand,          rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes}
         };
         // MergedWorlds equipment per class (stage 8 chunk 8.1, MWDevNotes research 12 section 10.2): a character's class sets, choices and inbox
         static ChatCommandTable mwEquipCommandTable =
@@ -2818,6 +2820,92 @@ public:
         return true;
     }
 
+    // Stage 10 chunk 10.1: a class's line (mw_class_stage) as text: "0 Novice (0), 1 Swordman (1), ..., 5 Clown / Gypsy (4020, female 4021)"
+    static std::string GetMWClassStagesText(MWClassId cls)
+    {
+        std::string text;
+        for (MWClassStage const& stage : sMWClassMgr->GetClassStages(cls))
+            text += Acore::StringFormat("{}{} {} ({}{})", text.empty() ? "" : ", ", uint32(stage.Step), stage.Name, stage.StageId,
+                stage.StageIdFemale != 0 ? Acore::StringFormat(", female {}", stage.StageIdFemale) : std::string());
+        return text.empty() ? std::string("none") : text;
+    }
+
+    // Stage 10 chunk 10.1: .mwclass registry [class]: the registry as the class switch engine sees it.  With no class, a line per world: its classes,
+    // how many are offered (MWClassMgr::IsClassOffered) and why the others are not, its class handler, what the handler says of the classes' progress
+    // and inventories, its lines and its game form handler.  With a class (a mw_class token of any world, else a name, the WoW class's first where
+    // two worlds share one), that class's row, whether it is offered and why not, and its line.  Reads frozen startup data only
+    static bool HandleMWClassRegistryCommand(ChatHandler* handler, Optional<std::string> className)
+    {
+        if (!className)
+        {
+            std::map<uint8, std::vector<MWClassId>> classesByWorld;
+            for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+                classesByWorld[cls.world].push_back(cls);
+            handler->PSendSysMessage("mwclass registry: {} classes, {} class stage rows", uint32(sMWClassMgr->GetClassIds().size()), sMWClassMgr->GetClassStageRowCount());
+            for (auto const& [world, classes] : classesByWorld)
+            {
+                uint32 offered = 0, owned = 0, noInventory = 0, withLine = 0;
+                std::map<std::string, uint32> notOfferedReasons;
+                for (MWClassId const& cls : classes)
+                {
+                    std::string const why = sMWClassMgr->GetClassNotOfferedReason(cls);
+                    if (why.empty())
+                        ++offered;
+                    else
+                        ++notOfferedReasons[why];
+                    owned += sMWClassMgr->IsClassProgressOwnedByWorld(cls) ? 1 : 0;
+                    noInventory += sMWClassMgr->DoesClassUseClassInventory(cls) ? 0 : 1;
+                    withLine += sMWClassMgr->GetClassStages(cls).empty() ? 0 : 1;
+                }
+                std::string reasonText;
+                for (auto const& [why, count] : notOfferedReasons)
+                    reasonText += Acore::StringFormat("{}{} {}", reasonText.empty() ? "; not offered: " : ", ", count, why);
+                MWClassWorldHandler const* worldHandler = sMWClassMgr->GetWorldHandler(world);
+                MWGameFormHandler const* formHandler = sMWClassMgr->GetGameFormHandler(world);
+                handler->PSendSysMessage("  world {} {}: {} classes, {} offered{}; class handler {}; {} owning their progress, {} with no class inventory, {} with a line; "
+                    "game form handler {}", uint32(world), MWWorlds::GetWorldName(world), uint32(classes.size()), offered, reasonText,
+                    worldHandler ? worldHandler->GetName() : "none", owned, noInventory, withLine, formHandler ? formHandler->GetName() : "none");
+            }
+            return true;
+        }
+
+        MWClassId target;
+        for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+        {
+            MWClassInfo const* info = sMWClassMgr->GetClassInfo(cls);
+            if (info && StringEqualI(*className, info->Token))
+                target = cls;
+        }
+        if (!target.IsSet())
+        {
+            for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+            {
+                MWClassInfo const* info = sMWClassMgr->GetClassInfo(cls);
+                if (!info || !StringEqualI(*className, info->Name))
+                    continue;
+                if (!target.IsSet() || (target.world != MW_WORLD_AZEROTH && cls.world == MW_WORLD_AZEROTH))
+                    target = cls;
+            }
+        }
+        MWClassInfo const* info = target.IsSet() ? sMWClassMgr->GetClassInfo(target) : nullptr;
+        if (!info)
+        {
+            handler->SendErrorMessage("mwclass registry: {} is not a class (a token such as RO_LORD_KNIGHT, Class_Blaster or EQ_MONK, or a name)", *className);
+            return false;
+        }
+        std::string const notOffered = sMWClassMgr->GetClassNotOfferedReason(target);
+        handler->PSendSysMessage("mwclass registry: {} ({}, {}) {} {}: flags {}, gender 0x{:X}, alignment 0x{:X}, role 0x{:X}, power 0x{:X}, max level {} (its own {}, world {}), "
+            "stand-in {} (class byte {}), stat class {}", MWWorlds::GetWorldName(target.world), uint32(target.world), uint32(target.id), info->Token, info->Name, info->Flags,
+            uint32(info->GenderMask), uint32(info->AlignmentMask), info->RoleMask, info->PowerMask, uint32(Player::GetClassMaxLevel(target)), uint32(info->MaxLevel),
+            uint32(sMWClassMgr->GetWorldMaxLevel(target.world)), uint32(info->StandinWowClass), uint32(info->ClassByte), uint32(info->StatWowClass));
+        handler->PSendSysMessage("  offered: {}; Primary gate {}; its world's handler: owns its progress {}, a class inventory {}; a new record starts at level {}",
+            notOffered.empty() ? std::string("yes") : "NO, " + notOffered, MWClassMgr::CanClassOfWorldBePrimary(target.world) ? "open" : "closed",
+            sMWClassMgr->IsClassProgressOwnedByWorld(target) ? "yes" : "no", sMWClassMgr->DoesClassUseClassInventory(target) ? "yes" : "no",
+            uint32(Player::GetNewClassStartLevel(target)));
+        handler->PSendSysMessage("  line ({} steps): {}", uint32(sMWClassMgr->GetClassStages(target).size()), GetMWClassStagesText(target));
+        return true;
+    }
+
     static bool HandleMWClassInfoCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
     {
         Player* player = GetMWClassCommandPlayer(handler, playerTarget);
@@ -2843,6 +2931,9 @@ public:
             handler->PSendSysMessage("  {}: world {} {}, class {} {}, key {}, real level {}, effective level {}, xp {}, max level {}", slotNames[i], uint32(slot.cls.world),
                 MWWorlds::GetWorldName(slot.cls.world), uint32(slot.cls.id), slot.info ? slot.info->Name : std::string("(not in mw_class)"), slot.key,
                 uint32(player->GetClassRealLevel(i)), uint32(player->GetClassEffectiveLevel(i)), player->GetClassRealXP(i), uint32(Player::GetClassMaxLevel(slot.cls)));
+            // Stage 10 chunk 10.1: the class's line, for a class that has one (a Ragnarok class; no line is printed for any other)
+            if (!sMWClassMgr->GetClassStages(slot.cls).empty())
+                handler->PSendSysMessage("    line: {}", GetMWClassStagesText(slot.cls));
         }
         // Stage 5 (chunk 5.3, D53): each active WoW class's talent points
         handler->PSendSysMessage("  talent points (active spec {} of {}): {}", uint32(player->GetActiveSpec()), uint32(player->GetSpecsCount()), GetMWClassTalentPointsText(player));
@@ -3439,8 +3530,14 @@ public:
             player->HasClassMatrixAttributes() ? "asks this" : "does not ask this (a role or the alignment is unset)");
         uint32 openCount = 0;
         uint32 dormantCount = 0;
+        uint32 offeredCount = 0;
         for (MWClassId const& cls : sMWClassMgr->GetClassIds())
         {
+            // Stage 10 chunk 10.1: only the classes a player could be offered (the Ragnarok and City of Heroes rows are not, while their worlds have no
+            // class handler: .mwclass registry lists them)
+            if (!sMWClassMgr->IsClassOffered(cls))
+                continue;
+            ++offeredCount;
             MWClassInfo const* info = sMWClassMgr->GetClassInfo(cls);
             uint32 reasons = player->GetClassClosedReasons(cls);
             if (reasons == 0)
@@ -3463,7 +3560,7 @@ public:
                 MWClassMgr::GetClassClosedReasonText(reasons), uint32(info ? info->GenderMask : 0), uint32(info ? info->AlignmentMask : 0),
                 info ? info->RoleMask : 0u, held);
         }
-        handler->PSendSysMessage("mwclass open: {} of {} classes open; {} held classes dormant", openCount, uint32(sMWClassMgr->GetClassIds().size()), dormantCount);
+        handler->PSendSysMessage("mwclass open: {} of {} classes open; {} held classes dormant", openCount, offeredCount, dormantCount);
         // Stage 2c (D47): the class a change to these values would make the Primary if it closed the current one
         if (player->HasClassMatrixAttributes())
         {

@@ -99,6 +99,14 @@ enum MWClassClosedReason : uint32
     MW_CLASS_CLOSED_UNKNOWN     = 0x08      // Not a class of the registry
 };
 
+// mw_class.flags (stage 10 chunk 10.1)
+enum MWClassFlags : uint32
+{
+    // The class is in the registry but is never listed to a player nor taken into a slot (MWClassMgr::IsClassOffered): City of Heroes' Sentinel,
+    // which has no archetype data, so its world's module could not play it
+    MW_CLASS_FLAG_NOT_OFFERED                   = 0x00000001
+};
+
 // mw_character.flags
 enum MWCharacterFlags : uint32
 {
@@ -173,6 +181,16 @@ struct MWClassId
     bool operator!=(MWClassId const& other) const { return !(*this == other); }
 };
 
+// One mw_class_stage row (stage 10 chunk 10.1, D45): a step of a class's line, the game's own id of it (a Ragnarok job id).  The core does not
+// interpret it beyond reading it at startup and showing it; the class's world module enforces the line
+struct MWClassStage
+{
+    uint8 Step = 0;                 // 0: where the class starts
+    uint16 StageId = 0;
+    uint16 StageIdFemale = 0;       // 0: the same as StageId (Ragnarok's Bard and Dancer, Clown and Gypsy differ by gender)
+    std::string Name;
+};
+
 // One mw_class row
 struct MWClassInfo
 {
@@ -192,6 +210,8 @@ struct MWClassInfo
     // (MWClassMgr::GetClassByte): a WoW class's own id; for a class of another world its stand-in when that is a playable WoW class with a
     // ChrClasses row, else 0 (the class cannot be a Primary)
     uint8 ClassByte = 0;
+    // Stage 10 chunk 10.1: the class's line (mw_class_stage), by step; empty for a class of a world with no lines (WoW, EverQuest, City of Heroes)
+    std::vector<MWClassStage> Stages;
 };
 
 // One mw_world row
@@ -723,6 +743,44 @@ public:
     // OnPlayerCanEquipItem).  Pure lookups over data fixed at startup and the player's own state: the player's map thread
     virtual uint32 GetEquipmentGroupMask(uint16 /*classId*/) const { return 0x0007FFFFu; }
     virtual bool ClassMayWearItem(Player const* /*player*/, uint16 /*classId*/, ItemTemplate const* /*proto*/, std::string* /*reason*/) const { return true; }
+
+    // Stage 10 chunk 10.1 (MWDevNotes research 15 sections 2.5, 4.2, 5.4): what a world whose classes are another game's own characters (Ragnarok,
+    // City of Heroes) answers differently.  The defaults are today's behaviour, so the Azeroth and Norrath handlers need no change.  Pure lookups
+    // over data fixed at startup unless said otherwise.
+    //
+    // OwnsClassProgress: the module, not the core, moves this class's level and experience (they are its game character's).  Then the core's own
+    // writers leave the record alone (Player::GiveClassXP gives nothing, Player::SetClassRealLevel and SetHeldClassLevel ask SetClassLevelByCore,
+    // Player::GetClassMaxLevel is the world's and the class's only, a new record starts at level 1) and the module reports every change through
+    // Player::SetClassProgress, the only writer of such a record
+    virtual bool OwnsClassProgress(uint16 /*classId*/) const { return false; }
+    // The core wants such a class's level changed (GM .mwclass level): the module does it by its own rules and reports back through
+    // Player::SetClassProgress.  False with a text when it cannot.  The thread that runs the player (a command: the world thread)
+    virtual bool SetClassLevelByCore(Player* /*player*/, MWClassId /*cls*/, uint8 /*level*/, std::string* /*refusal*/) { return false; }
+    // False: a slot holding this class has no carried class inventory (stage 9), as an empty slot has none.  A Ragnarok class's items are its
+    // game character's set, and one Midgard item in a selected class inventory would freeze all four inventories (Player::AreCarriedSlotsBorrowed)
+    virtual bool UsesClassInventory(uint16 /*classId*/) const { return true; }
+    // A change of roles or alignment closed this class (it went dormant), for a class with no class container to mail from (the dormant mail of
+    // stage 8 chunk 8.6 knows the containers only).  The player's map thread.  Not called yet: the call is chunk 10.5's
+    virtual void OnClassClosed(Player* /*player*/, MWClassId /*cls*/) { }
+    // Whether a class of this world may be a Primary.  Not asked yet: the gate is MWClassMgr::CanClassOfWorldBePrimary until it becomes this
+    // per-world answer (chunk 10.10); Azeroth's handler says true, and Norrath's must say true before the gate asks it
+    virtual bool CanBePrimary() const { return false; }
+};
+
+// Stage 10 chunk 10.1 (MWDevNotes research 15 section 4.5; DECLARED ONLY: nothing registers one and nothing calls one until chunk 10.2): a world's
+// game form (the character playing its game identity on that world's maps), apart from its class handler, since a world can have a form before
+// its classes are offered.  One per world, registered with MWClassMgr::RegisterGameFormHandler from OnAfterConfigLoad, never replaced
+class AC_GAME_API MWGameFormHandler
+{
+public:
+    virtual ~MWGameFormHandler() = default;
+
+    virtual char const* GetName() const = 0;
+    // On this map this character is in this world's form
+    virtual bool WantsGameForm(Player* player, uint32 mapId) const = 0;
+    // The module's whole entry and whole leave, in the world (both halves of a form change)
+    virtual void EnterGameFormNow(Player* player) = 0;
+    virtual void LeaveGameFormNow(Player* player) = 0;
 };
 
 class AC_GAME_API MWClassMgr
@@ -769,7 +827,7 @@ public:
     // Stage 5b (chunk 5b.1, coordinator point 6): THE GATE.  Whether a class of this world may be a character's Primary through the class switch
     // engine (Player::_CheckPrimaryClassCandidate asks it of the current Primary's world and of the new one's, so it covers every request, GM, player
     // or the stage 2c fallback).  Azeroth: always.  Norrath: since chunk 5b.2 (mod-everquest is right for a Norrath Primary).  Any other world: no
-    // (Ragnarok and City of Heroes have no class handler and no registry rows).  The login is NOT gated: a Primary of another world that a database
+    // (Ragnarok and City of Heroes have registry rows since stage 10 chunk 10.1, but no class handler).  The login is NOT gated: a Primary of another world that a database
     // holds is loaded as its stand-in (Player::LoadFromDB).  A constant answer: any thread, no lock
     static bool CanClassOfWorldBePrimary(uint8 world);
 
@@ -803,6 +861,22 @@ public:
     // The reasons as words for a message: "gender", "alignment", "role", "alignment and role", ...  "" for 0
     static std::string GetClassClosedReasonText(uint32 reasons);
 
+    // Stage 10 chunk 10.1 (MWDevNotes research 15 section 2.5).  Whether a class may be listed to a player and taken into a slot at all: a row of
+    // the registry, a world with a registered class handler, and not flagged MW_CLASS_FLAG_NOT_OFFERED.  The class matrix decides on top of it.
+    // Asked by the class switch engine of a class ENTERING a slot (Player::_CheckSecondaryClassRequest, _CheckPrimaryClassCandidate), so the
+    // Ragnarok and City of Heroes rows, which have no handler until their modules register one, can be neither taken nor listed.  Registry rows
+    // and handlers are frozen at startup (BuildClassOwnership): any thread, no lock.  The reason words for a refusal or a GM line: "" when offered
+    bool IsClassOffered(MWClassId cls) const { return GetClassNotOfferedReason(cls).empty(); }
+    std::string GetClassNotOfferedReason(MWClassId cls) const;
+    // The class's line (mw_class_stage), by step; empty for a class with none or not in the registry.  Frozen at startup: any thread, no lock
+    std::vector<MWClassStage> const& GetClassStages(MWClassId cls) const;
+    // The class's world handler says it owns the class's progress (MWClassWorldHandler::OwnsClassProgress); false for a world with no handler
+    bool IsClassProgressOwnedByWorld(MWClassId cls) const;
+    // The class gets a carried class inventory in a slot (MWClassWorldHandler::UsesClassInventory); true for a world with no handler (today's rule)
+    bool DoesClassUseClassInventory(MWClassId cls) const;
+    // Rows of mw_class_stage loaded (the startup line and GM .mwclass registry)
+    uint32 GetClassStageRowCount() const { return _classStageRows; }
+
     // Class ownership (DESIGN.md 4.2 invariant I2: ownership is computed, not stored; appendix B.2).  MWClassOwnership.cpp.
     //
     // Startup order: a module registers its world handler and its character-wide skill lines and spells from OnAfterConfigLoad (not on a
@@ -811,6 +885,10 @@ public:
     // below reads data that never changes after the build, so any thread may call it with no lock
     void RegisterWorldHandler(uint8 world, MWClassWorldHandler* handler);
     MWClassWorldHandler* GetWorldHandler(uint8 world) const { return _worldHandlers[world]; }   // Non-const for the engine's OnClassActivated / OnClassDeactivated
+    // Stage 10 chunk 10.1 (declared; nothing registers one until chunk 10.2): a world's game form handler, under the same startup rule as the
+    // class handlers (refused after BuildClassOwnership)
+    void RegisterGameFormHandler(uint8 world, MWGameFormHandler* handler);
+    MWGameFormHandler* GetGameFormHandler(uint8 world) const { return _gameFormHandlers[world]; }
     void RegisterCharacterWideSkill(uint32 skillId);
     void RegisterCharacterWideSpell(uint32 spellId);
     void BuildClassOwnership();
@@ -902,8 +980,11 @@ private:
 
     std::vector<MWClassId> _classIds;
 
+    uint32 _classStageRows = 0;
+
     // Ownership: written at startup only (registration, then BuildClassOwnership), read lock free after
     MWClassWorldHandler* _worldHandlers[256] = { };
+    MWGameFormHandler* _gameFormHandlers[256] = { };    // Stage 10 chunk 10.1: the same rule
     std::set<uint32> _registeredCharacterWideSkills;
     std::set<uint32> _registeredCharacterWideSpells;
     std::unordered_map<uint32, uint32> _characterWideSpellReasons;      // Spell -> MWCharacterWideReason bits

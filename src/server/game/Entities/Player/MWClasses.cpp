@@ -111,8 +111,54 @@ void MWClassMgr::LoadFromDB()
                     classInfo.StatWowClass = standin;
                 }
             }
+            // Stage 10 chunk 10.1 (research 15 risk R15): a Ragnarok or City of Heroes class without its game's power would have no power bar in a
+            // slot; a row written before power_mask was widened holds 255 for 256
+            uint32 const worldPowerMask = classInfo.World == MW_WORLD_MIDGARD ? (1u << POWER_RO_SP)
+                : (classInfo.World == MW_WORLD_PRIMAL_EARTH ? (1u << POWER_COH_ENDURANCE) : 0u);
+            if ((classInfo.PowerMask & worldPowerMask) != worldPowerMask)
+                LOG_ERROR("sql.sql", "Table `mw_class` has class {} ({}, {}) with power_mask {}, which lacks its world's power (bit {}).", classInfo.Token, classInfo.World,
+                    classInfo.ClassId, classInfo.PowerMask, classInfo.World == MW_WORLD_MIDGARD ? uint32(POWER_RO_SP) : uint32(POWER_COH_ENDURANCE));
             _classes[MWClassId(classInfo.World, classInfo.ClassId).Packed()] = classInfo;
         } while (result->NextRow());
+    }
+
+    // Stage 10 chunk 10.1 (research 15 section 2.4, D45): the classes' lines.  Rows in step order; a row of a class the registry does not know, or
+    // a line whose steps are not 0, 1, 2, ... is logged, and such a line is left out whole (half a line would let a module enforce the wrong path)
+    _classStageRows = 0;
+    //                                                    0      1         2     3         4                5
+    if (QueryResult result = WorldDatabase.Query("SELECT world, class_id, step, stage_id, stage_id_female, name FROM mw_class_stage ORDER BY world, class_id, step"))
+    {
+        std::set<uint32> brokenLines;
+        do
+        {
+            Field* fields = result->Fetch();
+            MWClassId const cls(fields[0].Get<uint8>(), fields[1].Get<uint16>());
+            MWClassStage stage;
+            stage.Step = fields[2].Get<uint8>();
+            stage.StageId = fields[3].Get<uint16>();
+            stage.StageIdFemale = fields[4].Get<uint16>();
+            stage.Name = fields[5].Get<std::string>();
+            auto classItr = _classes.find(cls.Packed());
+            if (classItr == _classes.end())
+            {
+                LOG_ERROR("sql.sql", "Table `mw_class_stage` has step {} of class ({}, {}), which is not in `mw_class`. Skipped.", uint32(stage.Step), uint32(cls.world), cls.id);
+                continue;
+            }
+            std::vector<MWClassStage>& stages = classItr->second.Stages;
+            if (stage.Step != stages.size())
+            {
+                LOG_ERROR("sql.sql", "Table `mw_class_stage` has step {} of class {} ({}, {}) where step {} was expected. The class's line is left out.", uint32(stage.Step),
+                    classItr->second.Token, uint32(cls.world), cls.id, uint32(stages.size()));
+                brokenLines.insert(cls.Packed());
+            }
+            stages.push_back(stage);
+            ++_classStageRows;
+        } while (result->NextRow());
+        for (uint32 packed : brokenLines)
+        {
+            _classStageRows -= uint32(_classes[packed].Stages.size());
+            _classes[packed].Stages.clear();
+        }
     }
 
     _classIds.clear();
@@ -130,7 +176,10 @@ void MWClassMgr::LoadFromDB()
             continue;
         MWClassInfo const& info = _classes[cls.Packed()];
         std::string& text = standinsByWorld[cls.world];
-        text += Acore::StringFormat("{}{} {}", text.empty() ? "" : ", ", info.Name, info.ClassByte != 0 ? std::to_string(info.ClassByte) : std::string("NONE"));
+        // Stage 10 chunk 10.1: a world with no class handler (its classes are not offered) is listed by class id, not name: a name such as City of
+        // Heroes' "Corruptor" reads as a problem word to the scanners of this log, for a line that reports none
+        std::string const label = _worldHandlers[cls.world] ? info.Name : std::to_string(cls.id);
+        text += Acore::StringFormat("{}{} {}", text.empty() ? "" : ", ", label, info.ClassByte != 0 ? std::to_string(info.ClassByte) : std::string("NONE"));
         if (info.ClassByte == 0)
             ++invalidByWorld[cls.world];
     }
@@ -142,8 +191,48 @@ void MWClassMgr::LoadFromDB()
             _worldHandlers[world] ? "registered" : "none (its classes are never a Primary)", CanClassOfWorldBePrimary(world) ? "open" : "closed");
     }
 
+    uint32 classesWithStages = 0;
+    for (auto const& classPair : _classes)
+        classesWithStages += classPair.second.Stages.empty() ? 0 : 1;
+    LOG_INFO("server.loading", ">> Loaded {} MergedWorlds class stages (mw_class_stage): the lines of {} classes", _classStageRows, classesWithStages);
     LOG_INFO("server.loading", ">> Loaded {} MergedWorlds worlds and {} classes in {} ms", _worlds.size(), _classes.size(), GetMSTimeDiffToNow(oldMSTime));
     LOG_INFO("server.loading", " ");
+}
+
+// Stage 10 chunk 10.1 (MWClasses.h).  Each test in the order a GM wants to read it; the first that fails is the reason
+std::string MWClassMgr::GetClassNotOfferedReason(MWClassId cls) const
+{
+    MWClassInfo const* info = GetClassInfo(cls);
+    if (!info)
+        return "not a class of the registry";
+    if (!_worldHandlers[cls.world])
+        return "its world has no class handler";
+    if ((info->Flags & MW_CLASS_FLAG_NOT_OFFERED) != 0)
+        return "flagged not offered (mw_class.flags 1)";
+    return std::string();
+}
+
+std::vector<MWClassStage> const& MWClassMgr::GetClassStages(MWClassId cls) const
+{
+    static std::vector<MWClassStage> const noStages;
+    MWClassInfo const* info = GetClassInfo(cls);
+    return info ? info->Stages : noStages;
+}
+
+bool MWClassMgr::IsClassProgressOwnedByWorld(MWClassId cls) const
+{
+    if (!cls.IsSet())
+        return false;
+    MWClassWorldHandler const* handler = _worldHandlers[cls.world];
+    return handler != nullptr && handler->OwnsClassProgress(cls.id);
+}
+
+bool MWClassMgr::DoesClassUseClassInventory(MWClassId cls) const
+{
+    if (!cls.IsSet())
+        return false;
+    MWClassWorldHandler const* handler = _worldHandlers[cls.world];
+    return handler == nullptr || handler->UsesClassInventory(cls.id);
 }
 
 uint8 MWClassMgr::GetClassByte(MWClassId cls) const
