@@ -1564,6 +1564,33 @@ public:
     // Worldwalker) adds GetClassSetPowerMask() to its mask, or those abilities' powers have maximum 0 in it.  Every maximum follows at once,
     // the form's own index from 8 too (UpdateAllMaxPowers)
     void SetFormPowerMask(uint32 mask, Powers displayPower = POWER_MANA);
+    // Stage 10 chunk 10.2 (MWDevNotes research 15 section 4.5, TODO T24): the core holds a game form's seam (PlayerClassSet.cpp).  A module with a
+    // form (registered MWGameFormHandler) calls BeginGameForm exactly where it takes the character's own values today, before its own flag goes
+    // on, and EndGameForm exactly where its flag goes off; it keeps no copy of its own of the character's level, experience, money, health or
+    // powers, and reads them back from GetGameFormOwnValues.  Only one form can be on.  The player's own thread (its map thread, or the world
+    // thread while it is in no map or the maps are not updating), as SetFormPowerMask
+    // The world whose form is on, MW_CLASS_WORLD_NONE for none
+    [[nodiscard]] uint8 GetGameFormWorld() const { return m_mwGameFormWorld; }
+    // Valid from BeginGameForm until the next BeginGameForm (so a module's leave still reads them after EndGameForm)
+    [[nodiscard]] MWGameFormOwnValues const& GetGameFormOwnValues() const { return m_mwGameFormOwn; }
+    // A stock power that is live in the form (Midgard Worldwalker): its value now is the one put back and saved.  Only while a form is on
+    void SetGameFormOwnPower(Powers power, uint32 value);
+    // False (logged) if any form is on, while IsGameFormHeld(), or if the world's form handler does not want the map the character is on: the
+    // module then does not enter.  Else the own values are taken from the unit, once, and the world's form is on
+    bool BeginGameForm(uint8 world);
+    // The form is off; its own values stay readable, and the own level is "being put back" (_GetClassSetLevel keeps the last own level until the
+    // unit holds it again, and the saves write the own values until then)
+    void EndGameForm(uint8 world);
+    // A transfer is under way after a forced leave (LeaveGameFormForTransfer): no form is entered until the arrival
+    [[nodiscard]] bool IsGameFormHeld() const { return m_mwGameFormHeld; }
+    // Milliseconds since a form last ended, 0xFFFFFFFF when none has since the login
+    [[nodiscard]] uint32 GetGameFormEndedMSAgo() const;
+    // The forced leave: the form's handler leaves the form now (both halves, in the world, on the form's own map) and the hold is set.  Its one
+    // caller (Player::TeleportTo's far branch) decides that the destination is not the form's world; nothing here looks at a world or a map.
+    // False when the teleport was asked for inside a spell that is being carried out (an instant cast or an item's use, from a packet): it is then
+    // put on the stock delayed path (as a teleport asked for in Unit::Update is) and the leave runs when Player::Update carries it out, never
+    // inside the spell (the leave moves bags, which may hold the item being used, and unlearns the form's spells)
+    bool LeaveGameFormForTransfer(WorldLocation const& destination, uint32 options);
     // Every power's maximum again (UpdateMaxPower): the stock seven, and each index from POWER_EXT_START that is active or still has a maximum
     // (one that just stopped being active clamps to 0), never all 32, so OnPlayerAfterUpdateMaxPower is not sent for 25 unused indexes.  An
     // active index from 8 gets its maximum from its game's module through that hook (research 08 section 2.7: the hook is the per-power handler)
@@ -4165,6 +4192,10 @@ protected:
     void _RaiseClassPeakLevel(uint8 world, uint32 key, uint8 level);
     void _OnClassSetChanged();
     uint8 _GetClassSetLevel();
+    // Stage 10 chunk 10.2: a save's values are the game form's own values while a form is on, or its own level is being put back (the two saves,
+    // after the modules' hook); and Player::Update's net for the hold (a transfer that did not happen) and for a put back level left over
+    void _ApplyGameFormOwnValues(PlayerSaveValues& values) const;
+    void _UpdateGameFormHold();
     void _UpdateActivePowers();
     // Stage 3b-2: the world clamp's resolver (Player::Update, only when m_mwWorldClampCheck is set) and its "set the play level live" step (the
     // stats, skills' shown values, talents held, the spell gate, the pet, the guild; never the experience fields, the level-up packet or hooks)
@@ -4603,6 +4634,12 @@ private:
     bool m_mwClassByteIsStandIn = false;  // Stage 5b (chunk 5b.1): the class byte stands in for a Primary of another world (IsClassByteStandIn)
     uint32 m_mwFormPowerMask = 0;         // MergedWorlds powers: a game identity form's power mask (SetFormPowerMask), 0 outside a form
     Powers m_mwFormDisplayPower = POWER_MANA; // ... and the power the form shows (GetDefaultDisplayPower)
+    uint8 m_mwGameFormWorld = MW_CLASS_WORLD_NONE;  // Stage 10 chunk 10.2: the world whose game form is on (BeginGameForm .. EndGameForm)
+    MWGameFormOwnValues m_mwGameFormOwn;            // ... the character's own values, taken by BeginGameForm
+    uint8 m_mwGameFormLevelPutBack = 0;             // ... the own level EndGameForm's module is putting back, until the unit holds it (0: none)
+    bool m_mwGameFormHeld = false;                  // ... the hold: set by the forced leave, cleared at the arrival or by Player::Update
+    bool m_mwGameFormEnded = false;                 // ... a form ended since the login, at m_mwGameFormEndedAtMS (GameTime::GetGameTimeMS)
+    uint64 m_mwGameFormEndedAtMS = 0;
     MWClassSwitchState m_mwClassSwitch;   // MergedWorlds class switch engine: the switch waiting on its cast (the player's map thread, or a command)
     uint32 m_mwClassSwitchSerial = 0;     // MergedWorlds class switch engine: see GetClassSwitchSerial
     bool _equipLevelCheckSuspended = false; // MergedWorlds class switch engine: see IsEquipLevelCheckSuspended

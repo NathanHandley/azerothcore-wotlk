@@ -9322,7 +9322,7 @@ void Player::SaveInventoryAndGoldToDB(CharacterDatabaseTransaction trans)
 
 void Player::SaveGoldToDB(CharacterDatabaseTransaction trans, bool isInventorySaved)
 {
-    // MergedWorlds: a game identity form saves the character's own money (see OnPlayerSaveCharacterValues)
+    // MergedWorlds: a game identity form saves the character's own money (_ApplyGameFormOwnValues, below the modules' OnPlayerSaveCharacterValues)
     PlayerSaveValues saveValues;
     saveValues.Level = GetLevel();
     saveValues.XP = GetUInt32Value(PLAYER_XP);
@@ -9332,6 +9332,7 @@ void Player::SaveGoldToDB(CharacterDatabaseTransaction trans, bool isInventorySa
         saveValues.Powers[i] = GetPower(Powers(i));
     saveValues.IsInventorySaved = isInventorySaved;
     sScriptMgr->OnPlayerSaveCharacterValues(this, trans, saveValues);
+    _ApplyGameFormOwnValues(saveValues);    // MergedWorlds stage 10 chunk 10.2: a game form's own money is the core's (BeginGameForm)
 
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UDP_CHAR_MONEY);
     stmt->SetData(0, saveValues.Money);

@@ -767,9 +767,23 @@ public:
     virtual bool CanBePrimary() const { return false; }
 };
 
-// Stage 10 chunk 10.1 (MWDevNotes research 15 section 4.5; DECLARED ONLY: nothing registers one and nothing calls one until chunk 10.2): a world's
-// game form (the character playing its game identity on that world's maps), apart from its class handler, since a world can have a form before
-// its classes are offered.  One per world, registered with MWClassMgr::RegisterGameFormHandler from OnAfterConfigLoad, never replaced
+// Stage 10 chunk 10.2 (MWDevNotes research 15 section 4.5, TODO T24): the character's own values while a game form shows another game's.  Taken
+// from the unit once, by Player::BeginGameForm; the character's saves write them while a form is on; the form's module puts them back on leaving
+// (Player::GetGameFormOwnValues).  Only the player's own thread reads or writes them
+struct MWGameFormOwnValues
+{
+    uint8 level = 0;
+    uint32 xp = 0;
+    uint32 money = 0;
+    uint32 health = 0;
+    uint32 powers[MW_STOCK_POWER_COUNT] = { };     // The stock seven (the characters.power1..7 columns)
+    uint8 powerType = 0;
+};
+
+// Stage 10 chunk 10.1 (MWDevNotes research 15 section 4.5), registered from chunk 10.2: a world's game form (the character playing its game
+// identity on that world's maps), apart from its class handler, since a world can have a form before its classes are offered.  One per world,
+// registered with MWClassMgr::RegisterGameFormHandler from OnAfterConfigLoad, never replaced.  Its module enters its form only through
+// Player::BeginGameForm and ends it with Player::EndGameForm (Player.h)
 class AC_GAME_API MWGameFormHandler
 {
 public:
@@ -885,7 +899,7 @@ public:
     // below reads data that never changes after the build, so any thread may call it with no lock
     void RegisterWorldHandler(uint8 world, MWClassWorldHandler* handler);
     MWClassWorldHandler* GetWorldHandler(uint8 world) const { return _worldHandlers[world]; }   // Non-const for the engine's OnClassActivated / OnClassDeactivated
-    // Stage 10 chunk 10.1 (declared; nothing registers one until chunk 10.2): a world's game form handler, under the same startup rule as the
+    // Stage 10 chunk 10.1: a world's game form handler (mod-rowow's and mod-cityofheroes' since chunk 10.2), under the same startup rule as the
     // class handlers (refused after BuildClassOwnership)
     void RegisterGameFormHandler(uint8 world, MWGameFormHandler* handler);
     MWGameFormHandler* GetGameFormHandler(uint8 world) const { return _gameFormHandlers[world]; }

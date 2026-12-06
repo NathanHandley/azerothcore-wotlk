@@ -2979,6 +2979,21 @@ public:
         // Power step P4: the powers in play (a game identity form's mask replaces the classes'), the displayed power and the base mana
         handler->PSendSysMessage("  active powers 0x{:X} (form mask 0x{:X}), displayed power {} (default {}), base mana {}", player->GetActivePowerMask(),
             player->GetFormPowerMask(), uint32(player->getPowerType()), uint32(player->GetDefaultDisplayPower()), player->GetCreateMana());
+        // Stage 10 chunk 10.2: the game form the core holds, beside the hook's answer (equal by construction), and the own values it keeps (the
+        // regressions' filters skip this line: it names no level, slot or role)
+        {
+            uint8 const formWorld = player->GetGameFormWorld();
+            MWGameFormOwnValues const& own = player->GetGameFormOwnValues();
+            uint32 const endedAgo = player->GetGameFormEndedMSAgo();
+            std::string powersText;
+            for (uint32 i = 0; i < MW_STOCK_POWER_COUNT; ++i)
+                powersText += Acore::StringFormat("{}{}", i == 0 ? "" : "/", own.powers[i]);
+            handler->PSendSysMessage("  game form: {}; class abilities hook says {}; hold {}; last ended {}; own values kept: lv {}, xp {}, money {}, health {}, "
+                "powers {}, power type {}", formWorld == MW_CLASS_WORLD_NONE ? std::string("none") : Acore::StringFormat("world {} {}", uint32(formWorld),
+                MWWorlds::GetWorldName(formWorld)), sScriptMgr->OnPlayerCanUseClassAbilities(player) ? "usable (no form)" : "not usable (a form is on)",
+                player->IsGameFormHeld() ? "on" : "off", endedAgo == 0xFFFFFFFF ? std::string("never") : Acore::StringFormat("{} ms ago", endedAgo),
+                uint32(own.level), own.xp, own.money, own.health, powersText, uint32(own.powerType));
+        }
         // Stage 3b-2: the world clamp of the Primary, and the play max of the world the character stands in (the regressions' filters skip this line:
         // it names no level)
         {

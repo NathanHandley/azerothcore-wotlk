@@ -323,6 +323,10 @@ void Player::Update(uint32 p_time)
 
     sScriptMgr->OnPlayerUpdate(this, p_time);
 
+    // MergedWorlds stage 10 chunk 10.2: a game form's hold with no transfer under way, and a put back level left over (two member tests a tick)
+    if (m_mwGameFormHeld || m_mwGameFormLevelPutBack != 0)
+        _UpdateGameFormHold();
+
     // MergedWorlds class switch engine: a switch whose cast went through is carried out here, after the modules' own updates, so nothing runs
     // half way through it (PlayerClassSwitch.cpp)
     _UpdateClassSwitch();

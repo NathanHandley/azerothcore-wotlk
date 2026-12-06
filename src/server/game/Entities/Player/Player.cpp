@@ -1682,6 +1682,21 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
                 return true;
             }
 
+            // MergedWorlds stage 10 chunk 10.2: a trade never spans two maps.  Stock leaves a trade open when one side far-teleports, and the trader's
+            // trade data is then written from two map threads (the forced leave below cancels trades from the player's map thread: mod-rowow's
+            // UpdateCarriedSet).  Here every refusal has passed and a delayed teleport has already returned above, so it is cancelled once
+            if (GetTradeData())
+                TradeCancel(true);
+
+            // MergedWorlds stage 10 chunk 10.2 (T24): a game form is left on its own map before a transfer to a map of another world, so the character
+            // departs as itself and no arrival meets another world's form.  Here: after every refusal above (the form is never left for a transfer
+            // that does not start), after the delayed-teleport block (a teleport asked for in Unit::Update comes back here from Player::Update), in
+            // the world on the old map, and before the clamp's lift.  The caller decides "another world"; the leave itself tests no world or map.
+            // Asked for inside a spell being carried out, the teleport is put on the delayed path instead and comes back here from Player::Update
+            if (GetGameFormWorld() != MW_CLASS_WORLD_NONE && IsInWorld() && MapWorlds::GetWorldOfMap(mapid) != GetGameFormWorld()
+                && !LeaveGameFormForTransfer(WorldLocation(mapid, x, y, z, orientation), options))
+                return true;
+
             // MergedWorlds stage 3b-2: leaving the world clamp's world, the real level goes back on before the character leaves the map, so the
             // arrival (a game identity form taking the level as the character's own) never sees the play level.  After the delayed-teleport
             // block above, so it never runs inside a spell effect (a teleport asked for in Unit::Update comes back here from Player::Update)
@@ -12587,6 +12602,9 @@ void Player::SetGroup(Group* group, int8 subgroup)
 
 void Player::SendInitialPacketsBeforeAddToMap()
 {
+    // MergedWorlds stage 10 chunk 10.2: the arrival ends a forced leave's hold, before the modules' arrival hooks (the last line) enter a form
+    m_mwGameFormHeld = false;
+
     /// Pass 'this' as argument because we're not stored in ObjectAccessor yet
     GetSocial()->SendSocialList(this, SOCIAL_FLAG_ALL);
 
@@ -16135,7 +16153,7 @@ void Player::_SaveCharacter(bool create, CharacterDatabaseTransaction trans)
 
     auto finiteAlways = [](float f) { return std::isfinite(f) ? f : 0.0f; };
 
-    // MergedWorlds: a game identity form saves the character's own values (see OnPlayerSaveCharacterValues)
+    // MergedWorlds: a game identity form saves the character's own values (_ApplyGameFormOwnValues, below the modules' OnPlayerSaveCharacterValues)
     PlayerSaveValues saveValues;
     saveValues.Level = GetLevel();
     saveValues.XP = GetUInt32Value(PLAYER_XP);
@@ -16144,8 +16162,11 @@ void Player::_SaveCharacter(bool create, CharacterDatabaseTransaction trans)
     for (uint32 i = 0; i < MAX_STOCK_POWERS; ++i)      // MergedWorlds power extension: the power1..7 columns
         saveValues.Powers[i] = GetPower(Powers(i));
     sScriptMgr->OnPlayerSaveCharacterValues(this, trans, saveValues);
-    // MergedWorlds stage 3b-2: the world clamp's play level is never saved: the real level is.  After the modules' hook, which in a game identity
-    // form entered while clamped hands back the level the form captured (the play level)
+    // MergedWorlds stage 10 chunk 10.2: a game form's own values are the core's (BeginGameForm); after the hook, where mod-rowow's Midgard Worldwalker
+    // brings the live stock powers into them (SetGameFormOwnPower)
+    _ApplyGameFormOwnValues(saveValues);
+    // MergedWorlds stage 3b-2: the world clamp's play level is never saved: the real level is.  After the game form's own values, which in a
+    // game identity form entered while clamped hold the level the form captured (the play level)
     if (IsWorldLevelClamped())
         saveValues.Level = m_mwClassSet.ownLevel;
 

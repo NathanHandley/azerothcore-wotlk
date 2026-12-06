@@ -564,11 +564,21 @@ void Player::_LoadClassSet(PreparedQueryResult characterResult, std::vector<MWCl
 // The Primary's own level: the character's.  In a game identity form (RO, CoH: the character cannot use its class abilities,
 // OnPlayerCanUseClassAbilities) the unit's level is the form's, so the last own level is kept; the forms set their flag before they change the
 // level going in and clear it before they put it back going out (TODO T14).  Stage 3b-2: nor while the world clamp is on (the unit's level is
-// the play level then; the clamp sets its state before it moves the level and clears it before it moves it back)
+// the play level then; the clamp sets its state before it moves the level and clears it before it moves it back).  Stage 10 chunk 10.2: nor
+// while a form that ended is putting the own level back (Player::EndGameForm): its flag goes off a few lines before its SetLevel, and in
+// between the unit's level is still the form's
 uint8 Player::_GetClassSetLevel()
 {
     if (m_mwClassSet.ownLevel == 0 || (m_mwClassSet.worldClampLevel == 0 && sScriptMgr->OnPlayerCanUseClassAbilities(this)))
+    {
+        if (m_mwGameFormLevelPutBack != 0 && m_mwClassSet.ownLevel != 0)
+        {
+            if (GetLevel() != m_mwGameFormLevelPutBack)
+                return m_mwClassSet.ownLevel;
+            m_mwGameFormLevelPutBack = 0;
+        }
         m_mwClassSet.ownLevel = GetLevel();
+    }
     return m_mwClassSet.ownLevel;
 }
 
@@ -667,6 +677,156 @@ void Player::SetFormPowerMask(uint32 mask, Powers displayPower /*= POWER_MANA*/)
     // power is the module's to set
     if (CanModifyStats())
         UpdateAllMaxPowers();
+}
+
+// =====================================================================================================================================================
+// Stage 10 chunk 10.2 (MWDevNotes research 15 section 4.5, TODO T24): the core holds a game form's seam.  Before it each form module took "the
+// character's own values" from the live unit into a copy of its own and wrote that copy at every save, so a direct teleport from a Midgard map to a
+// Primal Earth map (mod-cityofheroes' arrival hook runs before mod-rowow's) let the City of Heroes form take the Ragnarok form's level, experience,
+// money and health as the character's own and save them.  Now the values are taken once, here, never while a form is on, and a form is left on its
+// own map before a transfer to another world (LeaveGameFormForTransfer, called from Player::TeleportTo).  Threads: the player's own state on the
+// player's own thread (its map thread, or the world thread while it is in no map or the maps are not updating): the forms' modules call these from
+// their entry and leave (the arrival hooks, the map changes, their commands), TeleportTo from whichever thread runs the player, the saves from the
+// thread that saves; no other player reads them
+bool Player::BeginGameForm(uint8 world)
+{
+    MWGameFormHandler* handler = sMWClassMgr->GetGameFormHandler(world);
+    char const* refusal = nullptr;
+    if (m_mwGameFormWorld != MW_CLASS_WORLD_NONE)
+        refusal = "another world's form is on";
+    else if (m_mwGameFormHeld)
+        refusal = "a transfer to another world is under way (the hold)";
+    else if (!handler)
+        refusal = "the world has no game form handler";
+    else if (!handler->WantsGameForm(this, GetMapId()))
+        refusal = "its form handler does not want the map the character is on";
+    if (refusal)
+    {
+        LOG_ERROR("server.mwclass", "Player::BeginGameForm: player {} ({}) on map {}: the form of world {} is refused: {} (form on: world {}, hold {})", GetName(),
+            GetGUID().GetCounter(), GetMapId(), uint32(world), refusal, uint32(m_mwGameFormWorld), m_mwGameFormHeld ? "on" : "off");
+        return false;
+    }
+
+    static_assert(MW_STOCK_POWER_COUNT == MAX_STOCK_POWERS, "MWGameFormOwnValues::powers holds the stock powers");
+    MWGameFormOwnValues& own = m_mwGameFormOwn;
+    own = MWGameFormOwnValues();
+    own.level = GetLevel();
+    own.xp = GetUInt32Value(PLAYER_XP);
+    own.money = GetMoney();
+    own.health = GetHealth();
+    for (uint8 i = 0; i < MAX_STOCK_POWERS; ++i)
+        own.powers[i] = GetPower(Powers(i));
+    own.powerType = uint8(getPowerType());
+    m_mwGameFormWorld = world;
+    m_mwGameFormLevelPutBack = 0;
+    LOG_DEBUG("server.mwclass", "Player::BeginGameForm: player {} ({}) on map {} takes the form of world {} ({}); own level {}, money {}, health {}", GetName(),
+        GetGUID().GetCounter(), GetMapId(), uint32(world), handler->GetName(), uint32(own.level), own.money, own.health);
+    return true;
+}
+
+void Player::EndGameForm(uint8 world)
+{
+    if (m_mwGameFormWorld != world)
+    {
+        LOG_ERROR("server.mwclass", "Player::EndGameForm: player {} ({}): the form of world {} ends, but the form on is world {}; nothing changed", GetName(),
+            GetGUID().GetCounter(), uint32(world), uint32(m_mwGameFormWorld));
+        return;
+    }
+    m_mwGameFormWorld = MW_CLASS_WORLD_NONE;
+    // The module puts the own level back after its flag is off (the hook answers "abilities usable" in between): until the unit holds it again,
+    // the unit's level is still the form's (_GetClassSetLevel, _ApplyGameFormOwnValues)
+    m_mwGameFormLevelPutBack = m_mwGameFormOwn.level;
+    m_mwGameFormEnded = true;
+    m_mwGameFormEndedAtMS = uint64(GameTime::GetGameTimeMS().count());
+}
+
+void Player::SetGameFormOwnPower(Powers power, uint32 value)
+{
+    if (m_mwGameFormWorld == MW_CLASS_WORLD_NONE || uint32(power) >= MAX_STOCK_POWERS)
+        return;
+    m_mwGameFormOwn.powers[power] = value;
+}
+
+uint32 Player::GetGameFormEndedMSAgo() const
+{
+    if (!m_mwGameFormEnded)
+        return 0xFFFFFFFF;
+    uint64 const now = uint64(GameTime::GetGameTimeMS().count());
+    return now <= m_mwGameFormEndedAtMS ? 0 : uint32(std::min<uint64>(now - m_mwGameFormEndedAtMS, 0xFFFFFFFE));
+}
+
+bool Player::LeaveGameFormForTransfer(WorldLocation const& destination, uint32 options)
+{
+    uint8 const world = m_mwGameFormWorld;
+    MWGameFormHandler* handler = world != MW_CLASS_WORLD_NONE ? sMWClassMgr->GetGameFormHandler(world) : nullptr;
+    if (!handler)
+        return true;
+    // A spell being carried out now (Spell::IsInterruptable is false only then) asked for this teleport: the stock delayed path, as TeleportTo's
+    // own block above it does for Unit::Update.  Player::Update's re-entry runs with no spell carried out
+    for (uint8 i = 0; i < CURRENT_MAX_SPELL; ++i)
+    {
+        Spell const* spell = GetCurrentSpell(CurrentSpellTypes(i));
+        if (spell && !spell->IsInterruptable())
+        {
+            SetHasDelayedTeleport(true);
+            SetSemaphoreTeleportFar(GameTime::GetGameTime().count());
+            teleportStore_dest = destination;
+            teleportStore_options = options;
+            LOG_INFO("server.mwclass", "Player::LeaveGameFormForTransfer: player {} ({}) on map {}: spell {} asked for the transfer to map {}; it waits for the end of the update",
+                GetName(), GetGUID().GetCounter(), GetMapId(), spell->GetSpellInfo()->Id, destination.GetMapId());
+            return false;
+        }
+    }
+    // The hold first: the leave's own completion on the form's map (its safety net) must not put the form straight back on, and nothing enters a
+    // form until the arrival
+    m_mwGameFormHeld = true;
+    LOG_INFO("server.mwclass", "Player::LeaveGameFormForTransfer: player {} ({}) leaves the form of world {} ({}) on map {} before its transfer", GetName(),
+        GetGUID().GetCounter(), uint32(world), handler->GetName(), GetMapId());
+    handler->LeaveGameFormNow(this);
+    // The module's leave is finished: the own level is back on the unit.  A form entered while the world clamp was on took the play level as its
+    // own, and with the clamp on _GetClassSetLevel never clears the mark; the clamp's lift right after this call then sets the real level, and a
+    // save before the next update would have written the play level from the own values with no clamp left to override it
+    m_mwGameFormLevelPutBack = 0;
+    if (m_mwGameFormWorld != MW_CLASS_WORLD_NONE)
+        LOG_ERROR("server.mwclass", "Player::LeaveGameFormForTransfer: player {} ({}): the form of world {} is still on after its handler's leave", GetName(),
+            GetGUID().GetCounter(), uint32(m_mwGameFormWorld));
+    return true;
+}
+
+void Player::_ApplyGameFormOwnValues(PlayerSaveValues& values) const
+{
+    if (m_mwGameFormWorld == MW_CLASS_WORLD_NONE && m_mwGameFormLevelPutBack == 0)
+        return;
+    values.Level = m_mwGameFormOwn.level;
+    values.XP = m_mwGameFormOwn.xp;
+    values.Money = m_mwGameFormOwn.money;
+    values.Health = m_mwGameFormOwn.health;
+    for (uint8 i = 0; i < MAX_STOCK_POWERS; ++i)
+        values.Powers[i] = m_mwGameFormOwn.powers[i];
+}
+
+void Player::_UpdateGameFormHold()
+{
+    // A put back level is cleared by the module's own SetLevel at once (_GetClassSetLevel); one still here at the next update was never put back
+    if (m_mwGameFormLevelPutBack != 0 && m_mwGameFormWorld == MW_CLASS_WORLD_NONE)
+    {
+        if (GetLevel() != m_mwGameFormLevelPutBack && m_mwClassSet.worldClampLevel == 0)
+            LOG_ERROR("server.mwclass", "Player::_UpdateGameFormHold: player {} ({}): the own level {} of the form that ended was never put back (the unit's is {})", GetName(),
+                GetGUID().GetCounter(), uint32(m_mwGameFormLevelPutBack), uint32(GetLevel()));
+        m_mwGameFormLevelPutBack = 0;
+    }
+
+    // The hold with no teleport under way: the transfer after a forced leave did not happen, so the form comes back if the map wants it
+    if (!m_mwGameFormHeld || IsBeingTeleported())
+        return;
+    m_mwGameFormHeld = false;
+    uint8 const world = MapWorlds::GetWorldOfMap(GetMapId());
+    MWGameFormHandler* handler = sMWClassMgr->GetGameFormHandler(world);
+    bool const wanted = handler && m_mwGameFormWorld == MW_CLASS_WORLD_NONE && handler->WantsGameForm(this, GetMapId());
+    LOG_INFO("server.mwclass", "Player::_UpdateGameFormHold: player {} ({}) on map {} is held with no transfer under way: the hold ends{}", GetName(),
+        GetGUID().GetCounter(), GetMapId(), wanted ? ", and the map's form comes back" : "");
+    if (wanted)
+        handler->EnterGameFormNow(this);
 }
 
 void Player::UpdateAllMaxPowers()
