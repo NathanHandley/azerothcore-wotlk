@@ -199,7 +199,8 @@ struct MWWorldInfo
 {
     uint8 World = 0;
     std::string Name;
-    uint8 MaxLevel = 0;
+    uint8 MaxLevel = 0;             // the highest level a class of this world reaches
+    uint8 PlayMaxLevel = 0;         // the level the world clamp holds a higher Primary to on this world's maps; 0: it holds nobody
 };
 
 // A class slot on a character (DESIGN.md 4.3 and 4.4; stage 3b-1).  realLevel is the class's own level: the Primary's is the character's
@@ -745,8 +746,10 @@ public:
     MWWorldInfo const* GetWorldInfo(uint8 world) const;
     uint8 GetWorldMaxLevel(uint8 world) const;          // 0 for a world with no row
     // Stage 3b-2: the play max of a world, the level the world clamp holds a higher Primary to on that world's maps: the world setting
-    // MW.World.<id>.MaxLevel when it is not 0 (a testing override), else GetWorldMaxLevel (0: no limit).  Only the clamp reads it: the levelling
-    // caps (Player::GetClassMaxLevel) keep the mw_world value, so an override never stops a class from levelling or zeroes a record's experience.
+    // MW.World.<id>.MaxLevel when it is not 0 (a testing override), else the world's mw_world.play_max_level (0: no limit).  That column is apart
+    // from max_level, the cap of the world's own classes: Primal Earth's classes stop at 50, and a character of another world's class is not
+    // held to 50 on its maps.  Only the clamp reads the play max: the levelling caps (Player::GetClassMaxLevel) keep max_level, so neither an
+    // override nor a play max ever stops a class from levelling or zeroes a record's experience.
     // GetWorldMaxLevelOverride is the setting alone (0: not set)
     uint8 GetWorldPlayMaxLevel(uint8 world) const;
     uint8 GetWorldMaxLevelOverride(uint8 world) const;

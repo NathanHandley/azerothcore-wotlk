@@ -44,8 +44,8 @@ void MWClassMgr::LoadFromDB()
     uint32 oldMSTime = getMSTime();
 
     _worlds.clear();
-    //                                                    0      1     2
-    if (QueryResult result = WorldDatabase.Query("SELECT world, name, max_level FROM mw_world"))
+    //                                                    0      1     2          3
+    if (QueryResult result = WorldDatabase.Query("SELECT world, name, max_level, play_max_level FROM mw_world"))
     {
         do
         {
@@ -54,6 +54,7 @@ void MWClassMgr::LoadFromDB()
             worldInfo.World = fields[0].Get<uint8>();
             worldInfo.Name = fields[1].Get<std::string>();
             worldInfo.MaxLevel = fields[2].Get<uint8>();
+            worldInfo.PlayMaxLevel = fields[3].Get<uint8>();
             _worlds[worldInfo.World] = worldInfo;
         } while (result->NextRow());
     }
@@ -186,7 +187,8 @@ uint8 MWClassMgr::GetWorldPlayMaxLevel(uint8 world) const
 {
     if (uint8 overrideLevel = GetWorldMaxLevelOverride(world))
         return overrideLevel;
-    return GetWorldMaxLevel(world);
+    MWWorldInfo const* worldInfo = GetWorldInfo(world);
+    return worldInfo ? worldInfo->PlayMaxLevel : 0;
 }
 
 void MWClassMgr::LoadWorldPlayMaxLevels()

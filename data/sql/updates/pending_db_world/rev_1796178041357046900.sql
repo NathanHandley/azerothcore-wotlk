@@ -1,7 +1,9 @@
 --
 -- MergedWorlds class system (MW-DEV, E:\MW\SHARED.md section 11): the class registry the core loads at startup (MWClassMgr, MWClasses.h).
 -- mw_world: one row per world of the map-world numbering, with the level a class of that world plays at most (0 Azeroth, 1 Midgard,
--- 2 Primal Earth, 5 Norrath).  mw_class: one row per playable class of a world, keyed (world, class_id), class_id the game's own id
+-- 2 Primal Earth, 5 Norrath) and, apart from it, play_max_level: the level a Primary of a higher level is held to on that world's maps
+-- (0: nobody is held; Primal Earth's classes stop at 50, and no other class is held to 50 there).  The table holds only the rows seeded
+-- here, so it is dropped and made again: that is how an existing table gets a new column.  mw_class: one row per playable class of a world, keyed (world, class_id), class_id the game's own id
 -- (WoW 1-11, EverQuest 1-15).  standin_wow_class is the class byte such a class would use as a Primary, stat_wow_class whose level stats it
 -- uses; power_mask has a bit per Powers index (1 mana, 2 rage, 8 energy, 32 runes, 64 runic power).  alignment_mask and role_mask are the
 -- class matrix (stage 2b, D40; MWDevNotes\rules\ClassMap-2026-12-04b.csv: the owner's revision of 2026-12-04, in which each
@@ -11,10 +13,12 @@
 -- EverQuest rows are seeded here; Ragnarok and City of Heroes rows come later from their modules.  Safe to run again: the tables are made if
 -- missing and the seeded rows are deleted and written again (the updater runs this file again when it changes).
 
-CREATE TABLE IF NOT EXISTS `mw_world` (
+DROP TABLE IF EXISTS `mw_world`;
+CREATE TABLE `mw_world` (
   `world` tinyint unsigned NOT NULL,
   `name` varchar(32) NOT NULL DEFAULT '',
   `max_level` tinyint unsigned NOT NULL DEFAULT '80',
+  `play_max_level` tinyint unsigned NOT NULL DEFAULT '0' COMMENT '0: no level clamp on the maps of this world',
   PRIMARY KEY (`world`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='MergedWorlds class system: worlds';
 
@@ -35,11 +39,11 @@ CREATE TABLE IF NOT EXISTS `mw_class` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='MergedWorlds class system: classes of every world';
 
 DELETE FROM `mw_world` WHERE `world` IN (0, 1, 2, 5);
-INSERT INTO `mw_world` (`world`, `name`, `max_level`) VALUES
-(0, 'Azeroth', 80),
-(1, 'Midgard', 99),
-(2, 'Primal Earth', 50),
-(5, 'Norrath', 80);
+INSERT INTO `mw_world` (`world`, `name`, `max_level`, `play_max_level`) VALUES
+(0, 'Azeroth', 80, 80),
+(1, 'Midgard', 99, 99),
+(2, 'Primal Earth', 50, 0),
+(5, 'Norrath', 80, 80);
 
 -- WoW (world 0): stand-in and stat class are the class itself
 DELETE FROM `mw_class` WHERE `world` = 0 AND `class_id` IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 11);
