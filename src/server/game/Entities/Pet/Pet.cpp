@@ -2453,7 +2453,12 @@ void Pet::SynchronizeLevelWithOwner()
             // MergedWorlds stage 3b-2 (the owner's Q8): a hunter pet keeps its own level under its owner's world clamp, so it is judged by the owner's
             // real level then (pulled down to the play level, it would keep the lower level for good and lose its talents)
             Player* ownerPlayer = owner->ToPlayer();
-            uint8 const ownerLevel = ownerPlayer->IsWorldLevelClamped() ? ownerPlayer->GetUnclampedLevel() : owner->GetLevel();
+            uint8 ownerLevel = ownerPlayer->IsWorldLevelClamped() ? ownerPlayer->GetUnclampedLevel() : owner->GetLevel();
+            // MergedWorlds stage 10 chunk 10.3 (TODO T192): inside a game form the owner's unit level is the form's (a Ragnarok Novice's 1, a City of Heroes
+            // hero's), and a pet pulled down to it came back only at the owner's level minus 5, its experience gone.  It is judged by the owner's own
+            // level, which the core keeps while the form is on (the clamp stands down in a form, so the two never apply together)
+            if (ownerPlayer->GetGameFormWorld() != MW_CLASS_WORLD_NONE && ownerPlayer->GetGameFormOwnValues().level != 0)
+                ownerLevel = ownerPlayer->GetGameFormOwnValues().level;
             if (GetLevel() > ownerLevel)
                 GivePetLevel(ownerLevel);
             else if (GetLevel() + 5 < ownerLevel)

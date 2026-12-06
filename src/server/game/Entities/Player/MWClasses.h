@@ -254,6 +254,10 @@ struct MWClassRecordRow
     // highest own level the class has had (0: none recorded beyond level).  Read, never written, in chunk 6.1: chunk 6.2 keeps it.  A class's own
     // level for the gate is the highest of level, peakLevel and talentHoldLevel (Player::GetClassSpellGateLevel)
     uint8 peakLevel = 0;
+    // Stage 10 chunk 10.3 (research 15 section 4.2): its world's module reported its level or experience (Player::SetClassProgress) and the row has not
+    // been written by a save since.  The character's next save writes every such row, in a slot or not (Player::_SaveClassSet), in the save's own
+    // transaction with the module's game character.  Never loaded (false at a login); the player's own thread
+    bool progressMarked = false;
 };
 
 // What the class switch engine reads about one class of a character before it activates it (Player::QueryClassRecordState; a blocking read)

@@ -843,6 +843,13 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     // MySQL evaluates SET left to right, so the peak takes the old level and the new one (bound: level, level, guid, world, class key)
     PrepareStatement(CHAR_UPD_MW_CHARACTER_CLASS_HELD_LEVEL, "UPDATE mw_character_class SET peak_level = GREATEST(peak_level, level, ?), level = ?, xp = 0 "
         "WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
+    // Stage 10 chunk 10.3: a record whose world's module owns its progress (Player::SetClassProgress, written by _SaveClassSet or into the module's
+    // transaction): only the class, its level and experience, its marks and its peak level; a row made here has every other column at its default
+    // (the character's health, powers and talent columns are never put on such a record).  Bound: guid, world, class key, class id, level, xp, flags,
+    // created_at, peak level
+    PrepareStatement(CHAR_UPS_MW_CHARACTER_CLASS_PROGRESS, "INSERT INTO mw_character_class (guid, world, class_key, class_id, level, xp, flags, created_at, peak_level) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE class_id = VALUES(class_id), level = VALUES(level), xp = VALUES(xp), flags = flags | VALUES(flags), "
+        "peak_level = GREATEST(peak_level, VALUES(peak_level))", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_INVENTORY_ITEM, "INSERT INTO character_inventory (guid, bag, slot, item) VALUES (?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_EQUIP_INBOX_ITEM, "DELETE FROM mw_character_combo_inventory WHERE guid = ? AND item = ?", CONNECTION_ASYNC);
     // Stage 3a-3: the legacy import (a class's pre-rewrite profile, read by its world handler, written by the engine in its transaction 2).  The

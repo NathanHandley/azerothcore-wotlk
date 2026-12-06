@@ -1256,7 +1256,25 @@ bool Player::_SetOwnedClassLevelByCore(MWClassId cls, uint8 level, std::string* 
     return false;
 }
 
-// Stage 10 chunk 10.1 (Player.h).  Not called by anything yet: no handler owns a class's progress until chunk 10.3
+// Stage 10 chunk 10.3: a record whose world's module owns its progress, as SetClassProgress keeps it (CHAR_UPS_MW_CHARACTER_CLASS_PROGRESS): appended to
+// the module's transaction at once, and to the character's save for every marked row (_SaveClassSet)
+static void AppendClassProgressRow(CharacterDatabaseTransaction trans, ObjectGuid::LowType lowGuid, MWClassRecordRow const& row)
+{
+    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPS_MW_CHARACTER_CLASS_PROGRESS);
+    stmt->SetData(0, lowGuid);
+    stmt->SetData(1, row.world);
+    stmt->SetData(2, row.key);
+    stmt->SetData(3, row.classId);
+    stmt->SetData(4, row.level);
+    stmt->SetData(5, row.xp);
+    stmt->SetData(6, row.flags);
+    stmt->SetData(7, GetClassRecordCreationTime());
+    stmt->SetData(8, row.peakLevel);
+    trans->Append(stmt);
+}
+
+// Stage 10 chunk 10.1 (Player.h); since chunk 10.3 also a class in no slot (held), a record made here, and the module's transaction.  Its callers:
+// mod-rowow's Ragnarok class handler (the fill and OnClassActivated with their transactions; the identity's level and experience changes without)
 bool Player::SetClassProgress(MWClassId cls, uint8 level, uint32 xp, CharacterDatabaseTransaction trans)
 {
     auto refuse = [this, cls, level, xp](char const* why)
@@ -1279,21 +1297,54 @@ bool Player::SetClassProgress(MWClassId cls, uint8 level, uint32 xp, CharacterDa
     if (primary.IsSet() && primary.cls == cls)
         return refuse("such a class as the Primary is chunk 10.10's (its level is the character's)");
     MWActiveClass const& secondary = m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY];
-    if (!secondary.IsSet() || secondary.cls != cls || secondary.key != cls.id)
-        return refuse("a class in no slot is written by the save's marked rows, chunk 10.3");
-    if (trans)
-        return refuse("a write into a given transaction is chunk 10.3's");
+    bool const isSecondary = secondary.IsSet() && secondary.cls == cls;
+    // Such a record's key is its class id (D362): a Secondary of the class under another key is not this record
+    if (isSecondary && secondary.key != cls.id)
+        return refuse("the Secondary's record key is not its class id");
 
-    MWClassRecordRow& row = _GetOrAddClassRecord(secondary);
-    uint8 const oldLevel = row.level;
-    uint32 const oldXP = row.xp;
-    if (oldLevel == level && oldXP == xp)
-        return true;
-    row.level = level;
-    row.xp = xp;
-    LOG_INFO("server.mwclass", "Player::SetClassProgress: player {} ({}) Secondary ({}, {}) level {} -> {}, xp {} -> {} (its module's report)", GetName(), GetGUID().GetCounter(),
-        uint32(cls.world), cls.id, uint32(oldLevel), uint32(level), oldXP, xp);
-    _OnClassRealLevelChanged(MW_CLASS_SLOT_SECONDARY, oldLevel);
+    // The record: the active Secondary's as the slot has it (made at the start level if missing, as the switch made it), else the held one, made
+    // here when the character has none (the module's fill and its class taken new)
+    MWClassRecordRow* row = nullptr;
+    bool added = false;
+    if (isSecondary)
+        row = &_GetOrAddClassRecord(secondary);
+    else
+    {
+        for (MWClassRecordRow& record : m_mwClassSet.records)
+            if (record.world == cls.world && record.key == cls.id)
+                row = &record;
+        if (!row)
+        {
+            MWClassRecordRow record;
+            record.world = cls.world;
+            record.key = cls.id;
+            record.classId = cls.id;
+            record.level = level;
+            record.xp = xp;
+            record.flags = MW_CHARACTER_CLASS_FLAG_NATIVE;     // No pre-rewrite profile is ever brought over for it (DESIGN.md B.0)
+            m_mwClassSet.records.push_back(record);
+            row = &m_mwClassSet.records.back();
+            added = true;
+        }
+    }
+    uint8 const oldLevel = row->level;
+    uint32 const oldXP = row->xp;
+    bool const changed = added || oldLevel != level || oldXP != xp;
+    row->classId = cls.id;
+    row->level = level;
+    row->xp = xp;
+    // W1: the highest own level it has had, also when this report goes down (a rebirth)
+    row->peakLevel = std::max({ row->peakLevel, oldLevel, level });
+    // Written by the character's next save (in the same transaction as the module's own row), and now into the given transaction
+    row->progressMarked = true;
+    if (trans)
+        AppendClassProgressRow(trans, GetGUID().GetCounter(), *row);
+    if (changed)
+        LOG_INFO("server.mwclass", "Player::SetClassProgress: player {} ({}) {} ({}, {}) level {} -> {}, xp {} -> {}, peak {} (its module's report{}{})", GetName(),
+            GetGUID().GetCounter(), isSecondary ? "Secondary" : "held class", uint32(cls.world), cls.id, added ? 0u : uint32(oldLevel), uint32(level), added ? 0u : oldXP, xp,
+            uint32(row->peakLevel), added ? "; the record is new" : "", trans ? "; into its transaction" : "");
+    if (isSecondary && !added && (oldLevel != level || oldXP != xp))
+        _OnClassRealLevelChanged(MW_CLASS_SLOT_SECONDARY, oldLevel);
     return true;
 }
 
@@ -2044,6 +2095,21 @@ void Player::_SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues 
             row.peakLevel = std::max({ row.peakLevel, row.level, row.talentHoldLevel });
         stmt->SetData(index++, row.peakLevel);
         trans->Append(stmt);
+    }
+
+    // Stage 10 chunk 10.3 (research 15 sections 3.1 and 4.2): the rows a module's report marked (SetClassProgress), whatever slot they are in.  The
+    // Primary's and the Secondary's were just written with the rest of their row; every other one (a held Ragnarok class whose game character levelled,
+    // or that the module's fill made) is written here, so the record and the module's own row (its save hook, earlier in this transaction) commit
+    // together.  Only the class, the level, the experience, the marks and the peak level (no character value is put on such a record)
+    for (MWClassRecordRow& row : classSet.records)
+    {
+        if (!row.progressMarked)
+            continue;
+        row.progressMarked = false;
+        bool const inSlot = (primary.IsSet() && row.world == primary.cls.world && row.key == primary.key) ||
+            (secondary.IsSet() && row.world == secondary.cls.world && row.key == secondary.key);
+        if (!inSlot)
+            AppendClassProgressRow(trans, lowGuid, row);
     }
 }
 

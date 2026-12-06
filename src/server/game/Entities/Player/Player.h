@@ -2443,11 +2443,13 @@ public:
     // progress (MWClassWorldHandler::OwnsClassProgress: a Ragnarok or City of Heroes class, whose level is its game character's).  The module calls it
     // whenever its character's level or experience changed; the core's own writers never move such a record.  level 1 to 255 (not capped by the server's
     // max player level); the record's key is the class id.  Refused (false, logged, nothing changed): a class whose world does not own its progress, a
-    // class switch pending, level 0.  DECLARED, NOT EXERCISED in chunk 10.1 (no handler owns any progress yet), and deliberately narrow until chunk
-    // 10.3: it moves only the active SECONDARY's record in memory (the character's next save writes it, as for any Secondary) and runs the Secondary's
-    // level seam (_OnClassRealLevelChanged: peak, play levels, the class set sent, OnClassLevelChanged).  A class in no slot, such a class as the
-    // Primary (chunk 10.10) and a write into a given transaction are refused until the save writes marked rows of held classes (chunk 10.3).  The
-    // player's own thread (its map thread, or the world thread while it is in no map or the maps are not updating)
+    // class switch pending, level 0, such a class as the PRIMARY (chunk 10.10: its level is the character's).  Since chunk 10.3 (mod-rowow's handler):
+    // the record is added if the character has none (flags MW_CHARACTER_CLASS_FLAG_NATIVE), its level and experience set, its peak level raised, and the
+    // row marked (MWClassRecordRow::progressMarked): the character's next save writes it (_SaveClassSet), in a slot or not, in the same transaction as
+    // the module's own rows.  The active Secondary also runs its level seam (_OnClassRealLevelChanged: play levels, the class set sent,
+    // OnClassLevelChanged).  With a transaction (the module's fill, its OnClassActivated), the row's statement is also appended to it at once and the
+    // mark stays (the next save writes the row again, so a transaction that did not commit is mended).  The player's own thread (its map thread, or
+    // the world thread while it is in no map or the maps are not updating)
     bool SetClassProgress(MWClassId cls, uint8 level, uint32 xp, CharacterDatabaseTransaction trans = CharacterDatabaseTransaction(nullptr));
     // A change of roles or alignment waiting on its switch (the system's: Player::BeginClassSwitch refuses every other pick meanwhile)
     [[nodiscard]] bool IsClassMatrixChangePending() const { return m_mwClassSwitch.pending && m_mwClassSwitch.request.matrixChange; }
