@@ -726,6 +726,10 @@ void Player::_LoadCarriedInventories(PreparedQueryResult result, uint32 timeDiff
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
     std::list<Item*> problematicItems;
     std::map<ObjectGuid::LowType, std::pair<uint8, Bag*>> bagMap;      // a loaded bag's guid: its inventory and the bag
+    // T173: the conjured bags the 15-minute rule removed (with the inventory each was in), and their contents, mailed after the loop in this transaction
+    MWExpiredConjuredBagMap expiredConjuredBags;
+    std::map<ObjectGuid::LowType, uint8> expiredBagInventory;
+    std::map<ObjectGuid::LowType, std::vector<Item*>> expiredBagContents;
     std::set<ObjectGuid::LowType> loadedHere;
     std::vector<Item*> stateChanged;
     uint32 loaded = 0;
@@ -778,11 +782,13 @@ void Player::_LoadCarriedInventories(PreparedQueryResult result, uint32 timeDiff
             continue;
         }
 
-        Item* item = _LoadItem(trans, zoneId, timeDiff, fields);
+        Item* item = _LoadItem(trans, zoneId, timeDiff, fields, &expiredConjuredBags);
         if (!item)
         {
             // The stock rules of a carried item (conjured and expired, limited to another zone, a holiday over, a broken row): _LoadItem deleted it and
             // Item::DeleteFromInventoryDB its rows, as for the Shared inventory
+            if (expiredConjuredBags.count(itemGuid))
+                expiredBagInventory[itemGuid] = uint8(inventory);
             ++goneRows;
             continue;
         }
@@ -869,9 +875,16 @@ void Player::_LoadCarriedInventories(PreparedQueryResult result, uint32 timeDiff
             continue;
         }
 
+        stateChanged.erase(std::remove(stateChanged.begin(), stateChanged.end(), item), stateChanged.end());
+        if (bagGuid && expiredConjuredBags.count(bagGuid))
+        {
+            // T173: its bag was conjured and has expired: its row deleted in the transaction that writes its mail, one that names the bag
+            item->DeleteFromInventoryDB(trans);
+            expiredBagContents[bagGuid].push_back(item);
+            continue;
+        }
         LOG_ERROR("entities.player", "Player::_LoadCarriedInventories: player {} ({}) has item {} (entry {}) in the inventory of class ({}, {}) at {} which can't be placed ({}). "
             "Item will be sent by mail.", GetName(), lowGuid, itemGuid, itemEntry, uint32(world), key, DescribeCarriedPlace(bagGuid, slot), refusal);
-        stateChanged.erase(std::remove(stateChanged.begin(), stateChanged.end(), item), stateChanged.end());
         item->DeleteFromInventoryDB(trans);         // its row, in the transaction that writes the mail
         problematicItems.push_back(item);
     } while (result->NextRow());
@@ -885,6 +898,14 @@ void Player::_LoadCarriedInventories(PreparedQueryResult result, uint32 timeDiff
     // A cleared refund or trade-back state is written at the next save
     for (Item* item : stateChanged)
         item->SetState(ITEM_CHANGED, this);
+
+    // T173: an expired conjured bag's contents, in mails that name it and the class whose bags it was in
+    for (auto const& contents : expiredBagContents)
+    {
+        auto inventoryItr = expiredBagInventory.find(contents.first);
+        std::string const where = inventoryItr != expiredBagInventory.end() ? "your " + GetCarriedInventoryDisplayName(inventoryItr->second) + " bags" : std::string("your bags");
+        _MailExpiredConjuredBagContents(trans, contents.first, expiredConjuredBags[contents.first].entry, where, contents.second);
+    }
 
     uint32 const mailed = uint32(problematicItems.size());
     while (!problematicItems.empty())
@@ -907,6 +928,44 @@ void Player::_LoadCarriedInventories(PreparedQueryResult result, uint32 timeDiff
             "{} rows left (no template, or loaded elsewhere), {} items gone by the stock load rules, {} items mailed", GetName(), lowGuid, loaded, storedRows, leftRows,
             goneRows, mailed);
     }
+}
+
+// T173 (research 16 section 2; Player.h): the stock 15-minute rule still deletes a conjured bag at a login (_LoadItem), and the loaders put what it held
+// here instead of into the item error mail (30 days, then deleted with its items).  The items are loaded, out of every place, their rows deleted in trans;
+// the mails go in that same transaction, so a crash before its commit leaves everything as it was and the next login does it again
+void Player::_MailExpiredConjuredBagContents(CharacterDatabaseTransaction trans, ObjectGuid::LowType bagGuid, uint32 bagEntry, std::string const& where, std::vector<Item*> const& items)
+{
+    if (items.empty())
+        return;     // an empty bag: nothing lost, and stock says nothing
+
+    // The mail does not expire (the owner, 2026-12-05: "Never expire", for the no-room mail; the same here): the mail system has no "never", so ten years
+    uint32 const lifeDays = 3650;
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(bagEntry);
+    std::string const bagName = proto ? proto->Name1 : Acore::StringFormat("bag {}", bagEntry);
+    uint32 const mails = uint32((items.size() + MAX_MAIL_ITEMS - 1) / MAX_MAIL_ITEMS);
+    std::string const body = Acore::StringFormat("Your {} was conjured, and conjured items vanish when you are logged out for more than 15 minutes. It was in {}; what it held "
+        "is enclosed.$B$BThis mail does not expire.", bagName, where);
+    // The guids for the log first: a mailed item belongs to the mail
+    std::string guids;
+    for (Item* item : items)
+        guids += Acore::StringFormat("{}{}", guids.empty() ? "" : " ", item->GetGUID().GetCounter());
+
+    std::size_t next = 0;
+    for (uint32 mail = 1; mail <= mails; ++mail)
+    {
+        MailDraft draft(mails > 1 ? Acore::StringFormat("{} vanished ({} of {})", bagName, mail, mails) : Acore::StringFormat("{} vanished", bagName), body);
+        for (uint8 i = 0; i < MAX_MAIL_ITEMS && next < items.size(); ++i)
+            draft.AddItem(items[next++]);
+        draft.SendMailTo(trans, MailReceiver(this, GetGUID().GetCounter()), MailSender(MAIL_CREATURE, 34337 /* The Postmaster */), MAIL_CHECK_MASK_NONE, 0, lifeDays);
+    }
+
+    std::string const link = proto ? Acore::StringFormat("|c{:08x}|Hitem:{}:0:0:0:0:0:0:0:0:0|h[{}]|h|r", ItemQualityColors[proto->Quality < MAX_ITEM_QUALITY ? proto->Quality : 0],
+        proto->ItemId, proto->Name1) : bagName;
+    _SendCarriedChatLine(items.size() == 1
+        ? Acore::StringFormat("Your {} vanished (conjured items do not last 15 minutes logged out): the item in it was sent to your mailbox.", link)
+        : Acore::StringFormat("Your {} vanished (conjured items do not last 15 minutes logged out): the {} items in it were sent to your mailbox.", link, items.size()));
+    LOG_INFO("server.mwclass", "Player::_MailExpiredConjuredBagContents: player {} ({}): conjured bag {} (entry {}) in {} expired; its {} items mailed in {} mail(s): {}", GetName(),
+        GetGUID().GetCounter(), bagGuid, bagEntry, where, items.size(), mails, guids);
 }
 
 // The class switch's reload (research 13 section 7.1 step 4): every class inventory's objects go, contents before their bags, as _UnloadClassEquipment
@@ -1177,6 +1236,121 @@ InventoryResult Player::MoveItemToCarriedInventory(Item* item, uint8 toInventory
     LOG_INFO("server.mwclass", "Player::MoveItemToCarriedInventory: player {} ({}): item {} (entry {}) from the {} inventory to the {} inventory at {}", GetName(), GetGUID().GetCounter(),
         itemGuid, itemEntry, CarriedInventoryNames[fromInventory], CarriedInventoryNames[toInventory], where);
     return EQUIP_ERR_OK;
+}
+
+// T172 (research 16 section 1; Player.h): the bulk move, the one-item move in a loop.  The loop only chooses what to pass it: every rule of a move stays
+// in MoveItemToCarriedInventory, and nothing is written here (the next save writes every moved item in its one transaction, as for a single move)
+bool Player::MoveWorldItemsToCarriedInventory(uint8 toInventory, uint8 expectedWorld, MWCarriedMoveAllCounts& counts, std::string* refusal)
+{
+    // Refused as a whole with nothing changed: one chat line to the player, the reason to the caller, and the inventories' message again (it ends any
+    // wait on the client and carries the frozen bit)
+    auto refuse = [&](std::string const& line, std::string const& why)
+    {
+        if (refusal)
+            *refusal = why;
+        _SendCarriedChatLine(line);
+        LOG_INFO("server.mwclass", "Player::MoveWorldItemsToCarriedInventory: player {} ({}) asked to move the Shared items of world {} to inventory {}: nothing moved: {}",
+            GetName(), GetGUID().GetCounter(), uint32(expectedWorld), uint32(toInventory), why);
+        SendCarriedInventories();
+        return false;
+    };
+
+    if (toInventory == MW_CARRIED_INVENTORY_SHARED || toInventory >= MW_CARRIED_INVENTORY_COUNT || !m_mwInventories[toInventory].loaded)
+        return refuse("You have no class in that slot, so it has no bags.", Acore::StringFormat("inventory {} is not a loaded class inventory (1 to 3)", uint32(toInventory)));
+    MWCarriedInventory const& target = m_mwInventories[toInventory];
+    // The client's popup named the class it showed; a class switch since then must not move the items into another class's bags
+    if (target.world != expectedWorld)
+        return refuse("Your classes changed; nothing was moved.", Acore::StringFormat("inventory {} is of world {} now, the request was for world {}", uint32(toInventory),
+            uint32(target.world), uint32(expectedWorld)));
+    if (!IsInWorld() || IsBeingTeleported() || !GetSession() || GetSession()->PlayerLogout() || GetSession()->PlayerLoading())
+        return refuse("You cannot change your bags right now.", "the character is leaving or entering the world");
+    if (IsClassSwitchPending() || IsProfileSwapReloading())
+        return refuse("You cannot change your bags while your classes are being changed.", "a class switch is waiting or running");
+    // The same test as the frozen bit of SMSG_MW_INVENTORY, so the server's answer matches what the client was told
+    if (GetTradeData())
+        return refuse("You cannot move items between your bags while trading.", "a trade is open");
+    char const* borrowedBy = nullptr;
+    if (AreCarriedSlotsBorrowed(&borrowedBy))
+        return refuse("You cannot move items between your bags while another world's set is in them.", Acore::StringFormat("the inventories are frozen: {}", borrowedBy));
+    uint32 const now = getMSTime();
+    if (m_mwCarriedMoveAllAtMS && getMSTimeDiff(m_mwCarriedMoveAllAtMS, now) < IN_MILLISECONDS)
+        return refuse("You moved your items a moment ago.", "the last bulk move was less than a second ago");
+    m_mwCarriedMoveAllAtMS = now ? now : 1;
+
+    // The candidates by guid, in the walk's order (the backpack's places, then each bag place's bag and its contents).  Pointers are not kept across the
+    // moves: a stack merged whole into the target is deleted (never a candidate: merges go into the target inventory, which is not walked)
+    std::vector<std::pair<Item*, uint8>> walk;
+    _GetCarriedItemsInOrder(uint8(1u << MW_CARRIED_INVENTORY_SHARED), walk);
+    std::vector<ObjectGuid> candidates;
+    for (auto const& entry : walk)
+    {
+        Item* item = entry.first;
+        // Only the target's world (the move would refuse the rest with a chat line each)
+        if (!CanInventoryHoldItem(toInventory, item->GetTemplate()))
+            continue;
+        if (item->IsBag())
+        {
+            // A bag in a bag place is the inventory's shape and is not counted; a loose (so empty) bag stays too: the move would put it into a bag
+            // place of the target and bind it (D460)
+            bool const inBagPlace = IsHeldCarriedBag(item) || (!item->GetContainer() && item->GetSlot() >= INVENTORY_SLOT_BAG_START && item->GetSlot() < INVENTORY_SLOT_BAG_END);
+            if (!inBagPlace)
+                counts.looseBags.push_back(item->GetGUID().GetCounter());
+            continue;
+        }
+        // The move into a class inventory that is not selected ends the refund and the trade-back state at once (the refund row is deleted then)
+        if (item->IsRefundable() || item->IsBOPTradable())
+        {
+            counts.refundable.push_back(item->GetGUID().GetCounter());
+            continue;
+        }
+        candidates.push_back(item->GetGUID());
+    }
+
+    for (ObjectGuid const& guid : candidates)
+    {
+        Item* item = GetItemByGuid(guid);
+        if (!item)
+        {
+            counts.inUse.push_back(guid.GetCounter());      // cannot happen (nothing but the moves ran since the walk)
+            continue;
+        }
+        std::string why;
+        InventoryResult const result = MoveItemToCarriedInventory(item, toInventory, MW_CARRIED_BAG_PLACES, &why);
+        item = nullptr;     // never touched again: merged whole into a stack, it is deleted
+        if (result == EQUIP_ERR_OK)
+            counts.moved.push_back(guid.GetCounter());
+        else if (result == EQUIP_ERR_INVENTORY_FULL)
+            counts.noRoom.push_back(guid.GetCounter());
+        else
+            counts.inUse.push_back(guid.GetCounter());
+    }
+
+    // The answer: one chat line
+    std::string const worldName = MWWorlds::GetWorldName(target.world);
+    auto items = [](std::size_t n) { return n == 1 ? "item" : "items"; };
+    std::string line;
+    if (candidates.empty())
+        line = Acore::StringFormat("Your Shared bags hold no {} items to move.", worldName);
+    else
+        line = Acore::StringFormat("Moved {} {} {} from your Shared bags to your {} bags.", counts.moved.size(), worldName, items(counts.moved.size()),
+            GetCarriedInventoryDisplayName(toInventory));
+    if (!counts.noRoom.empty())
+        line += Acore::StringFormat(" {} stayed: no room.", counts.noRoom.size());
+    if (!counts.inUse.empty())
+        line += Acore::StringFormat(" {} stayed: in use.", counts.inUse.size());
+    if (!counts.refundable.empty())
+        line += Acore::StringFormat(" {} stayed: {} can still be refunded or traded.", counts.refundable.size(), counts.refundable.size() == 1 ? "it" : "they");
+    if (!counts.looseBags.empty())
+        line += Acore::StringFormat(" {} empty {} stayed: move a bag by hand.", counts.looseBags.size(), counts.looseBags.size() == 1 ? "bag" : "bags");
+    _SendCarriedChatLine(line);
+    SendCarriedInventories();
+    LOG_INFO("server.mwclass", "Player::MoveWorldItemsToCarriedInventory: player {} ({}): the Shared items of {} to inventory {} ({}): {} candidates, {} moved, stayed: {} no room, "
+        "{} in use, {} refundable or tradeable, {} loose bags (written at the next save)", GetName(), GetGUID().GetCounter(), worldName, uint32(toInventory),
+        GetCarriedInventoryDisplayName(toInventory), candidates.size(), counts.moved.size(), counts.noRoom.size(), counts.inUse.size(), counts.refundable.size(),
+        counts.looseBags.size());
+    if (refusal)
+        refusal->clear();
+    return true;
 }
 
 // Chunk 9.7 (research 13 section 7.4; Player.h): an item of any loaded carried inventory out of it, for a caller that mails it in its own transaction

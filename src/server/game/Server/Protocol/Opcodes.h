@@ -1357,7 +1357,8 @@ enum Opcodes : uint16
     SMSG_MW_INVENTORY                               = 0x547, // MergedWorlds class system (stage 9 chunk 9.3): the four carried inventories and the selected one (Player::SendCarriedInventories)
     CMSG_MW_INVENTORY_SELECT                        = 0x548, // MergedWorlds class system (stage 9 chunk 9.3): uint8 inventory (0 Shared, 1 the Primary's, 2 the Secondary's, 3 the Bonus's)
     CMSG_MW_INVENTORY_MOVE                          = 0x549, // MergedWorlds class system (stage 9 chunk 9.3): uint8 bag, uint8 slot (a place of the selected inventory), uint8 target inventory
-    NUM_MSG_TYPES                                   = 0x550     // MergedWorlds: 0x54A-0x54F are still reserved for MW-DEV (E:\MW\SHARED.md section 3)
+    CMSG_MW_INVENTORY_MOVE_ALL                      = 0x54C, // MergedWorlds class system (T172): uint8 target inventory (1 to 3), uint8 its world; the Shared inventory's items of that world move there
+    NUM_MSG_TYPES                                   = 0x550     // MergedWorlds: 0x54A-0x54B (planned by stage 10) and 0x54D-0x54F are still reserved for MW-DEV (E:\MW\SHARED.md section 3)
 };
 
 enum OpcodeMisc : uint16

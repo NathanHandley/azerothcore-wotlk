@@ -1458,6 +1458,7 @@ void OpcodeTable::Initialize()
     /*0x547*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_INVENTORY, STATUS_NEVER); // MergedWorlds class system (stage 9 chunk 9.3)
     /*0x548*/ DEFINE_HANDLER(CMSG_MW_INVENTORY_SELECT,                                              STATUS_LOGGEDIN,   PROCESS_INPLACE,        &WorldSession::HandleMWInventorySelectOpcode            ); // MergedWorlds class system (stage 9 chunk 9.3): exchanges item pointers, processed where the stock item opcodes are
     /*0x549*/ DEFINE_HANDLER(CMSG_MW_INVENTORY_MOVE,                                                STATUS_LOGGEDIN,   PROCESS_INPLACE,        &WorldSession::HandleMWInventoryMoveOpcode              ); // MergedWorlds class system (stage 9 chunk 9.3): an item move, processed where the stock item opcodes are
+    /*0x54C*/ DEFINE_HANDLER(CMSG_MW_INVENTORY_MOVE_ALL,                                            STATUS_LOGGEDIN,   PROCESS_INPLACE,        &WorldSession::HandleMWInventoryMoveAllOpcode           ); // MergedWorlds class system (T172): item moves, processed where the stock item opcodes are
 
 #undef DEFINE_HANDLER
 #undef DEFINE_SERVER_OPCODE_HANDLER

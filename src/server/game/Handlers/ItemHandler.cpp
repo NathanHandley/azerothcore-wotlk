@@ -1755,3 +1755,21 @@ void WorldSession::HandleMWInventoryMoveOpcode(WorldPacket& recvData)
         player->SendEquipError(result, player->GetItemByGuid(itemGuid), nullptr);
     }
 }
+
+// MergedWorlds class system, T172 (MWDevNotes research 16 section 1.4): CMSG_MW_INVENTORY_MOVE_ALL, uint8 target inventory (1 the Primary's, 2 the
+// Secondary's, 3 the Bonus's), uint8 the world the client showed for it.  Player::MoveWorldItemsToCarriedInventory moves the Shared inventory's items of
+// that world there and answers with its chat line and SMSG_MW_INVENTORY, a refusal included (it logs a refusal itself).  PROCESS_INPLACE, as the stock
+// item opcodes
+void WorldSession::HandleMWInventoryMoveAllOpcode(WorldPacket& recvData)
+{
+    uint8 inventory = 0;
+    uint8 world = 0;
+    recvData >> inventory >> world;
+
+    Player* player = GetPlayer();
+    if (!player || !player->IsInWorld())
+        return;
+
+    Player::MWCarriedMoveAllCounts counts;
+    player->MoveWorldItemsToCarriedInventory(inventory, world, counts, nullptr);
+}

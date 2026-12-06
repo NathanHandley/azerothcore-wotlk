@@ -1786,6 +1786,22 @@ public:
     // quest count: the count did not change): the item is queued and the next save writes its new row and deletes its old one in ONE transaction, by
     // item guid; until that save nothing in the database has changed
     InventoryResult MoveItemToCarriedInventory(Item* item, uint8 toInventory, uint8 intoBagPlace, std::string* refusal);
+    // T172 (the bulk move; MWDevNotes research 16 section 1): every item of the Shared inventory (its backpack and its bags' contents, wherever it is) whose
+    // world is the world of class inventory toInventory (1 to 3), by MoveItemToCarriedInventory one at a time in the walk's order, the target's own search
+    // each time.  Left where they are: bags (in a bag place or loose), refundable items and bind-on-pickup items still tradeable (a move out of the selected
+    // inventory would end that state), and each item the move refuses (counted: no room, or in use).  Refused as a whole with nothing changed: not one of
+    // the three, not loaded, its world is no longer expectedWorld (the client's popup was for another class), a class switch, a trade or the freeze (the
+    // frozen bit of SMSG_MW_INVENTORY), the last bulk move less than a second ago, not in the world.  The player is told by one chat line either way.  As a
+    // single move, nothing is written now: the next save writes every moved item in its one transaction.  moved and the stayed lists get the item guids
+    struct MWCarriedMoveAllCounts
+    {
+        std::vector<ObjectGuid::LowType> moved;
+        std::vector<ObjectGuid::LowType> noRoom;
+        std::vector<ObjectGuid::LowType> inUse;
+        std::vector<ObjectGuid::LowType> refundable;
+        std::vector<ObjectGuid::LowType> looseBags;
+    };
+    bool MoveWorldItemsToCarriedInventory(uint8 toInventory, uint8 expectedWorld, MWCarriedMoveAllCounts& counts, std::string* refusal);
     // Chunk 9.7 (research 13 section 7.4), for a caller that takes the character's items into mails in its own transaction (mod-everquest's Adventurer
     // restore).  TakeCarriedItem: an item of a loaded carried inventory (any of the four: a stock backpack or bag place or a place in a stock bag of the
     // selected one; a holder place, a held bag or a place in a held bag of another) out of it, as MoveItemFromInventory takes an item out of a stock
@@ -4331,6 +4347,7 @@ protected:
     uint8 m_mwSelectedInventory = MW_CARRIED_INVENTORY_SHARED;
     bool m_mwCarriedReloadMovedItems = false;   // the switch's reload unloaded or loaded a class inventory with items in it (the quest recount)
     uint32 m_mwCarriedSelectedAtMS = 0;         // chunk 9.3: when the selection last changed by request (getMSTime; 0 never): at most one a second
+    uint32 m_mwCarriedMoveAllAtMS = 0;          // T172: when the last bulk move ran (getMSTime; 0 never): at most one a second
     bool m_mwCarriedMessageSent = false;        // chunk 9.3: SMSG_MW_INVENTORY was sent this session, with these (the selection and the 16 bag guids)
     uint8 m_mwCarriedSentSelected = 0;
     ObjectGuid::LowType m_mwCarriedSentBags[MW_CARRIED_INVENTORY_COUNT][MW_CARRIED_BAG_PLACES] = {};
@@ -4538,7 +4555,19 @@ private:
     InventoryResult CanStoreItem_InBag(uint8 bag, ItemPosCountVec& dest, ItemTemplate const* pProto, uint32& count, bool merge, bool non_specialized, Item* pSrcItem, uint8 skip_bag, uint8 skip_slot) const;
     InventoryResult CanStoreItem_InInventorySlots(uint8 slot_begin, uint8 slot_end, ItemPosCountVec& dest, ItemTemplate const* pProto, uint32& count, bool merge, Item* pSrcItem, uint8 skip_bag, uint8 skip_slot) const;
     Item* _StoreItem(uint16 pos, Item* pItem, uint32 count, bool clone, bool update);
-    Item* _LoadItem(CharacterDatabaseTransaction trans, uint32 zoneId, uint32 timeDiff, Field* fields);
+    // T173 (MWDevNotes research 16 section 2): a conjured bag the stock 15-minute rule removed at a login, by its item guid: its entry and its row's slot
+    // (a bank bag slot or a bag place).  _LoadItem fills it when a loader passes one; the loader mails the bag's contents (its rows come after the bag's)
+    struct MWExpiredConjuredBag
+    {
+        uint32 entry = 0;
+        uint8 slot = 0;
+    };
+    typedef std::map<ObjectGuid::LowType, MWExpiredConjuredBag> MWExpiredConjuredBagMap;
+    Item* _LoadItem(CharacterDatabaseTransaction trans, uint32 zoneId, uint32 timeDiff, Field* fields, MWExpiredConjuredBagMap* expiredConjuredBags = nullptr);
+    // T173: the contents of an expired conjured bag, loaded and out of every place, into mails of their own in the loader's transaction (the one that
+    // deletes the bag and the contents' rows): from The Postmaster, naming the bag and where it was, ten years, twelve items a mail; one chat line.  where:
+    // "your bags", "your bank", "your Norrath Bard bags"
+    void _MailExpiredConjuredBagContents(CharacterDatabaseTransaction trans, ObjectGuid::LowType bagGuid, uint32 bagEntry, std::string const& where, std::vector<Item*> const& items);
 
     CinematicMgr _cinematicMgr;
 

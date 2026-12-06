@@ -987,6 +987,7 @@ public:                                                 // opcodes handlers
     void HandleMWEquipmentChoiceOpcode(WorldPacket& recvPacket);  // MergedWorlds class system (stage 8 chunk 8.3): CMSG_MW_EQUIPMENT_CHOICE
     void HandleMWInventorySelectOpcode(WorldPacket& recvPacket);  // MergedWorlds class system (stage 9 chunk 9.3): CMSG_MW_INVENTORY_SELECT
     void HandleMWInventoryMoveOpcode(WorldPacket& recvPacket);    // MergedWorlds class system (stage 9 chunk 9.3): CMSG_MW_INVENTORY_MOVE
+    void HandleMWInventoryMoveAllOpcode(WorldPacket& recvPacket); // MergedWorlds class system (T172): CMSG_MW_INVENTORY_MOVE_ALL
     void HandleUnlearnSkillOpcode(WorldPacket& recvPacket);
 
     void HandleQuestgiverStatusQueryOpcode(WorldPacket& recvPacket);

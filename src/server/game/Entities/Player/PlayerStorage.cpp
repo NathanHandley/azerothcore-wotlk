@@ -7583,6 +7583,9 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
         std::map<ObjectGuid::LowType, Bag*> bagMap;                 // fast guid lookup for bags
         std::map<ObjectGuid::LowType, Item*> invalidBagMap;         // fast guid lookup for bags
         std::list<Item*> problematicItems;
+        // MergedWorlds T173: the conjured bags the 15-minute rule removed, and their contents, mailed after the loop in this transaction
+        MWExpiredConjuredBagMap expiredConjuredBags;
+        std::map<ObjectGuid::LowType, std::vector<Item*>> expiredBagContents;
         CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
 
         // Prevent items from being added to the queue while loading
@@ -7590,7 +7593,7 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
         do
         {
             Field* fields = result->Fetch();
-            if (Item* item = _LoadItem(trans, zoneId, timeDiff, fields))
+            if (Item* item = _LoadItem(trans, zoneId, timeDiff, fields, &expiredConjuredBags))
             {
                 ObjectGuid::LowType bagGuid  = fields[11].Get<uint32>();
                 uint8  slot     = fields[12].Get<uint8>();
@@ -7689,6 +7692,8 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
                             err = EQUIP_ERR_INT_BAG_ERROR;
                         }
                     }
+                    else if (expiredConjuredBags.count(bagGuid))
+                        err = EQUIP_ERR_INT_BAG_ERROR;      // MergedWorlds T173: its bag was conjured and has expired: mailed below, in a mail that names it
                     else
                     {
                         // MergedWorlds stage 9 chunk 9.1 (MWDevNotes research 13, section 11 risk 3, D321): the stock code deleted the row here and
@@ -7703,6 +7708,12 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
                 // Item's state may have changed after storing
                 if (err == EQUIP_ERR_OK)
                     item->SetState(ITEM_UNCHANGED, this);
+                else if (bagGuid && expiredConjuredBags.count(bagGuid))
+                {
+                    // MergedWorlds T173: its row deleted in the transaction that writes its mail (as the item error mail's items)
+                    item->DeleteFromInventoryDB(trans);
+                    expiredBagContents[bagGuid].push_back(item);
+                }
                 else
                 {
                     LOG_ERROR("entities.player", "Player::_LoadInventory: player ({}, name: '{}') has item ({}, entry: {}) which can't be loaded into inventory (Bag GUID: {}, slot: {}) by reason {}. Item will be sent by mail.",
@@ -7714,6 +7725,13 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
         } while (result->NextRow());
 
         m_itemUpdateQueueBlocked = false;
+
+        // MergedWorlds T173: an expired conjured bag's contents, in mails that name it (a bank bag slot: "your bank")
+        for (auto const& contents : expiredBagContents)
+        {
+            MWExpiredConjuredBag const& bag = expiredConjuredBags[contents.first];
+            _MailExpiredConjuredBagContents(trans, contents.first, bag.entry, IsBankPos(INVENTORY_SLOT_BAG_0, bag.slot) ? "your bank" : "your bags", contents.second);
+        }
 
         // Send problematic items by mail
         while (!problematicItems.empty())
@@ -7988,7 +8006,7 @@ void Player::_LoadAccountBank(PreparedQueryResult settingsResult, PreparedQueryR
     m_accountBankLoaded = true;
 }
 
-Item* Player::_LoadItem(CharacterDatabaseTransaction trans, uint32 zoneId, uint32 timeDiff, Field* fields)
+Item* Player::_LoadItem(CharacterDatabaseTransaction trans, uint32 zoneId, uint32 timeDiff, Field* fields, MWExpiredConjuredBagMap* expiredConjuredBags)
 {
     Item* item = nullptr;
     ObjectGuid::LowType itemGuid  = fields[13].Get<uint32>();
@@ -8015,6 +8033,9 @@ Item* Player::_LoadItem(CharacterDatabaseTransaction trans, uint32 zoneId, uint3
             {
                 LOG_DEBUG("entities.player.loading", "Player::_LoadInventory: player ({}, name: '{}', diff: {}) has conjured item ({}, entry: {}) with expired lifetime (15 minutes). Deleting item.",
                           GetGUID().ToString(), GetName(), timeDiff, item->GetGUID().ToString(), item->GetEntry());
+                // MergedWorlds T173: a bag's contents are not lost with it: the loader mails them (their rows come after the bag's)
+                if (expiredConjuredBags && item->IsBag())
+                    (*expiredConjuredBags)[itemGuid] = MWExpiredConjuredBag{ itemEntry, fields[12].Get<uint8>() };
                 remove = true;
             }
             else if (item->IsRefundable())

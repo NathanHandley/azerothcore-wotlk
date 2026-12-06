@@ -205,6 +205,7 @@ public:
             { "count",          HandleMWInvCountCommand,               rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "put",            HandleMWInvPutCommand,                 rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "move",           HandleMWInvMoveCommand,                rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "moveall",        HandleMWInvMoveAllCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "overflow",       HandleMWInvOverflowCommand,            rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "trade",          HandleMWInvTradeCommand,               rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "nosave",         HandleMWInvNoSaveCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
@@ -2645,6 +2646,38 @@ public:
         return true;
     }
 
+    // T172: .mwinv moveall <inventory 1-3> [world] [player]: the bulk move, what CMSG_MW_INVENTORY_MOVE_ALL does (Player::MoveWorldItemsToCarriedInventory):
+    // the Shared inventory's items of the inventory's world go there, by the one-item move.  world: the world the request names (default the inventory's
+    // own; another one is the stale request of a popup left open across a class switch, refused).  The counts and the item guids, moved and stayed
+    static bool HandleMWInvMoveAllCommand(ChatHandler* handler, uint8 inventory, Optional<uint8> world, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        uint8 classWorld = 0;
+        uint32 classKey = 0;
+        player->GetCarriedInventoryClass(inventory, classWorld, classKey);
+        Player::MWCarriedMoveAllCounts counts;
+        std::string refusal;
+        if (!player->MoveWorldItemsToCarriedInventory(inventory, world.value_or(classWorld), counts, &refusal))
+        {
+            handler->PSendSysMessage("mwinv moveall {}: {}: refused: {}; nothing moved", uint32(inventory), player->GetName(), refusal);
+            return true;
+        }
+        auto guids = [](std::vector<ObjectGuid::LowType> const& list)
+        {
+            std::string text;
+            for (ObjectGuid::LowType guid : list)
+                text += Acore::StringFormat("{}{}", text.empty() ? "" : " ", guid);
+            return list.empty() ? std::string() : " [" + text + "]";
+        };
+        handler->PSendSysMessage("mwinv moveall {}: {}: moved {}{}, stayed no room {}{}, in use {}{}, refundable {}{}, empty bags {}{} (written at the next save)", uint32(inventory),
+            player->GetName(), counts.moved.size(), guids(counts.moved), counts.noRoom.size(), guids(counts.noRoom), counts.inUse.size(), guids(counts.inUse),
+            counts.refundable.size(), guids(counts.refundable), counts.looseBags.size(), guids(counts.looseBags));
+        SendMWInvCheck(handler, player, "moveall");
+        return true;
+    }
+
     // Stage 9 chunk 9.2b: .mwinv overflow <item entry> [count] [player]: what the store of "anywhere" would do with that many of the entry (research 13
     // section 6.1): the freeze and which test fired, the overflow order for the entry, CanStoreNewItem's answer and the places it chose, by inventory
     static bool HandleMWInvOverflowCommand(ChatHandler* handler, uint32 entry, Optional<uint32> count, Optional<PlayerIdentifier> playerTarget)
@@ -2790,6 +2823,7 @@ public:
             CMSG_SPLIT_ITEM, CMSG_DESTROYITEM, CMSG_SET_TRADE_ITEM, CMSG_WRAP_ITEM, CMSG_AUTOSTORE_BANK_ITEM, CMSG_AUTOBANK_ITEM,
             CMSG_AUTOEQUIP_ITEM_SLOT,   // chunk 9.2a: the by-guid equip (an item GetItemByGuid finds in a held inventory)
             CMSG_MW_INVENTORY_SELECT, CMSG_MW_INVENTORY_MOVE,       // chunk 9.3: the two requests the client's selector will send (chunk 9.5)
+            CMSG_MW_INVENTORY_MOVE_ALL,     // T172: the bulk move (two in a second, a stale world byte)
             CMSG_ITEM_REFUND };     // chunk 9.8: a refund of an item the client will not refund (a banked one), the way a modified client would send it
         if (std::find(std::begin(allowed), std::end(allowed), opcode) == std::end(allowed))
         {
