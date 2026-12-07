@@ -26,14 +26,19 @@
 // MergedWorlds: the who list's world block.  A MergedWorlds client ends CMSG_WHO with WHO_LIST_MERGEDWORLDS_MAGIC and the text of its world
 // filter (w-Midgard, empty for none); only to such a client SMSG_WHO ends with the magic too, then for each player shown, in the list's order,
 // the world's name, a byte of WHO_LIST_CLASS_* flags, and the primary and secondary class's names (empty where a flag says it is the
-// character's class, which the client names itself).  A stock client sends no magic and is sent no block
+// character's class, which the client names itself).  A stock client sends no magic and is sent no block.  MW-DEV chunk 18.31 (D745): a
+// client that sends WHO_LIST_MERGEDWORLDS_MAGIC_ROLES instead is answered with that magic and the same block, each row followed by two bytes,
+// the primary and the secondary role (MWClassRole, 0 unset); one that sends WHO_LIST_MERGEDWORLDS_MAGIC gets the block above unchanged
 #define WHO_LIST_MERGEDWORLDS_MAGIC         0x4D575731  // "MWW1"
+#define WHO_LIST_MERGEDWORLDS_MAGIC_ROLES   0x4D575732  // "MWW2": the MWW1 block with the two roles a row
 #define WHO_LIST_MAX_ZONES                  50          // Zones a MergedWorlds client may send (z-Prontera is one zone and a dozen Ragnarok maps); stock clients send up to 10
 #define WHO_LIST_CLASS_PRIMARY_IS_CLASS     0x01        // The primary class is the character's own (its class color in the list)
 #define WHO_LIST_CLASS_SECONDARY_IS_CLASS   0x02        // The secondary class is the character's own
 
 // MergedWorlds: the world a player is in and the classes it shows there (OnPlayerWhoListInfo fills it).  The core's are Azeroth, the zone,
-// the character's class and no secondary class ("None"); a game module sets its own world's
+// the character's class and no secondary class ("None"); a game module sets its own world's.  MW-DEV chunk 18.31: the core names the world
+// of a map a module registered (MapWorlds) by its mw_world row before the modules' hook (Primal Earth had no module that named it), and
+// sets the two roles after it, so a row's roles are always the character's own, whatever identity shows (research 18 R4.6)
 struct WhoListWorldInfo
 {
     std::string World = "Azeroth";
@@ -42,6 +47,8 @@ struct WhoListWorldInfo
     std::string PrimaryClass;
     bool IsSecondaryClassTheClass = false;  // The secondary class is the character's class (SecondaryClass is then unused)
     std::string SecondaryClass = "None";
+    uint8 PrimaryRole = 0;                  // MW-DEV chunk 18.31: Player::GetRole() (MWClassRole, 0 unset), sent only in the MWW2 block
+    uint8 SecondaryRole = 0;                // Player::GetSecondaryRole()
 };
 
 class WhoListPlayerInfo

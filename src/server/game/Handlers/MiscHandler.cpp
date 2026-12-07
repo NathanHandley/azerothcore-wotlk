@@ -274,12 +274,13 @@ void WorldSession::HandleWhoOpcode(WorldPacket& recvData)
     // MergedWorlds: a MergedWorlds client ends the packet with its world block (WhoListCacheMgr.h): the world filter (w-), and that it reads
     // the world block of the answer
     bool isWorldBlockClient = false;
+    bool isRoleBlockClient = false;     // MW-DEV chunk 18.31 (D745): it sent WHO_LIST_MERGEDWORLDS_MAGIC_ROLES, the block with the two roles a row
     std::wstring wpacketWorldName;
     if (recvData.rpos() + sizeof(uint32) <= recvData.size())
     {
         uint32 magic = 0;
         recvData >> magic;
-        if (magic == WHO_LIST_MERGEDWORLDS_MAGIC)
+        if (magic == WHO_LIST_MERGEDWORLDS_MAGIC || magic == WHO_LIST_MERGEDWORLDS_MAGIC_ROLES)
         {
             std::string packetWorldName;
             recvData >> packetWorldName;
@@ -287,6 +288,7 @@ void WorldSession::HandleWhoOpcode(WorldPacket& recvData)
                 return;
             wstrToLower(wpacketWorldName);
             isWorldBlockClient = true;
+            isRoleBlockClient = magic == WHO_LIST_MERGEDWORLDS_MAGIC_ROLES;
         }
     }
 
@@ -445,10 +447,10 @@ void WorldSession::HandleWhoOpcode(WorldPacket& recvData)
     data.put(0, displaycount);                            // insert right count, count displayed
     data.put(4, matchCount);                              // insert right count, count of matches
 
-    // MergedWorlds: the world block, after the stock fields, to a client that asked for it
+    // MergedWorlds: the world block, after the stock fields, to a client that asked for it (with its own magic: MWW1, or MWW2 with the roles)
     if (isWorldBlockClient)
     {
-        data << uint32(WHO_LIST_MERGEDWORLDS_MAGIC);
+        data << uint32(isRoleBlockClient ? WHO_LIST_MERGEDWORLDS_MAGIC_ROLES : WHO_LIST_MERGEDWORLDS_MAGIC);
         for (WhoListWorldInfo const* worldInfo : displayedWorldInfos)
         {
             uint8 classFlags = 0;
@@ -460,6 +462,11 @@ void WorldSession::HandleWhoOpcode(WorldPacket& recvData)
             data << uint8(classFlags);
             data << (worldInfo->IsPrimaryClassTheClass ? std::string() : worldInfo->PrimaryClass);
             data << (worldInfo->IsSecondaryClassTheClass ? std::string() : worldInfo->SecondaryClass);
+            if (isRoleBlockClient)
+            {
+                data << uint8(worldInfo->PrimaryRole);      // MW-DEV chunk 18.31: MWClassRole, 0 unset
+                data << uint8(worldInfo->SecondaryRole);
+            }
         }
     }
 
