@@ -12632,6 +12632,8 @@ void Player::SendInitialPacketsBeforeAddToMap()
 
     // MergedWorlds class system: after SMSG_LOGIN_VERIFY_WORLD and before the spells, which the client's class set readers come before
     SendClassSet();
+    // Stage 10 chunk 10.7: the class list after the class set, at the login and again only when the world or plane stood on changed (a far teleport)
+    SendClassList(false);
     // Stage 6 chunk 6.4a: the talent builds after the class set (only to a character with a WoW class in the Secondary slot)
     SendClassBuilds(true);
     // Stage 6 chunk 6.2: the learned class spells' states (SMSG_MW_CLASS_SPELLS), after the class set and before the spell list

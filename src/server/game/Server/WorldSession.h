@@ -988,6 +988,10 @@ public:                                                 // opcodes handlers
     void HandleMWInventorySelectOpcode(WorldPacket& recvPacket);  // MergedWorlds class system (stage 9 chunk 9.3): CMSG_MW_INVENTORY_SELECT
     void HandleMWInventoryMoveOpcode(WorldPacket& recvPacket);    // MergedWorlds class system (stage 9 chunk 9.3): CMSG_MW_INVENTORY_MOVE
     void HandleMWInventoryMoveAllOpcode(WorldPacket& recvPacket); // MergedWorlds class system (T172): CMSG_MW_INVENTORY_MOVE_ALL
+    void HandleMWClassSwitchOpcode(WorldPacket& recvPacket);      // MergedWorlds class system (stage 10 chunk 10.7): CMSG_MW_CLASS_SWITCH
+    // MergedWorlds class system (stage 10 chunk 10.7): SMSG_MW_CLASS_LIST to this session, with the place given (MW_CLASS_LIST_PLACE_NONE at the
+    // character list).  After every SMSG_CHAR_ENUM (its own message, never appended to the list) and by Player::SendClassList in the world
+    void SendClassList(uint8 placeWorld, uint8 placePlane);
     void HandleUnlearnSkillOpcode(WorldPacket& recvPacket);
 
     void HandleQuestgiverStatusQueryOpcode(WorldPacket& recvPacket);
@@ -1367,6 +1371,10 @@ private:
     ObjectGuid m_currentGuildBankerGUID; // MergedWorlds: set by SendShowGuildBank
     uint32 _offlineTime;
     bool _kicked;
+    // MergedWorlds class system (stage 10 chunk 10.7, review L1): getMSTime() of the last CMSG_MW_CLASS_SWITCH handled; requests closer than
+    // MW_CLASS_SWITCH_REQUEST_COOLDOWN_MS to it are dropped unanswered (HandleMWClassSwitchOpcode)
+    uint32 _mwClassSwitchRequestTime = 0;
+    bool _mwClassSwitchRequested = false;
     // Packets cooldown
     time_t _calendarEventCreationCooldown;
 

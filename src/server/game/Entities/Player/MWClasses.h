@@ -29,6 +29,7 @@
 #include <vector>
 
 class Player;
+class WorldPacket;
 struct ItemTemplate;
 
 // MergedWorlds class system (MW-DEV, E:\MW\SHARED.md section 11; design MWDevNotes\DESIGN.md sections 3 and 4).  Every character has a Primary
@@ -212,6 +213,9 @@ struct MWClassInfo
     uint8 ClassByte = 0;
     // Stage 10 chunk 10.1: the class's line (mw_class_stage), by step; empty for a class of a world with no lines (WoW, EverQuest, City of Heroes)
     std::vector<MWClassStage> Stages;
+    // Stage 10 chunk 10.7 (research 15a D379): mw_class.list_order, the class's place in its world's list (1 first; 0 after the others).  Read only by
+    // the class list message (MWClassMgr::BuildClassListPacket); every other reader keeps the registry's own order (MWClassMgr::GetClassIds)
+    uint16 ListOrder = 0;
 };
 
 // One mw_world row
@@ -221,6 +225,50 @@ struct MWWorldInfo
     std::string Name;
     uint8 MaxLevel = 0;             // the highest level a class of this world reaches
     uint8 PlayMaxLevel = 0;         // the level the world clamp holds a higher Primary to on this world's maps; 0: it holds nobody
+};
+
+// Stage 10 chunk 10.7 (research 15b section 1, D387): one world and plane's class rule (mw_world_rule, or derived for a world with a mw_world row and
+// no rule row: physical (own bit, own bit), astral (own bit, any)).  Bit W of a mask: a class of world W.  Read by the class list message only until
+// chunk 10.11 makes the engine ask it (MWClassMgr::CanClassBeInSlotAt)
+#define MW_WORLD_RULE_ANY_WORLD     0xFFFFFFFFu     // A Secondary mask that takes every world, a world added later included
+struct MWWorldRule
+{
+    uint32 PrimaryWorldMask = 0;
+    uint32 SecondaryWorldMask = 0;  // 0: no Secondary on this place
+    bool Derived = false;           // No mw_world_rule row: the general rule
+};
+
+// Stage 10 chunk 10.7 (research 15 section 6.2 a, 15a section 9.1, 15b section 6.1): SMSG_MW_CLASS_LIST, the class registry as the client sees it
+// (MWClassMgr::BuildClassListPacket has the layout).  Version 1 is the first that ships
+#define MW_CLASS_LIST_PACKET_VERSION    1
+#define MW_CLASS_LIST_PLACE_NONE        0xFF    // The place byte of a list sent with no character in the world (the character list)
+#define MW_CLASS_SWITCH_REQUEST_COOLDOWN_MS 1000 // CMSG_MW_CLASS_SWITCH: one request handled per session in this time (review L1)
+#define MW_CLASS_LIST_SHORT_STRING_MAX_BYTES 63 // A token, world or stage name in the list, without its terminator (the client's buffer is 64; longer drops the list)
+
+// A class's flags in the class list message
+enum MWClassListClassFlags : uint8
+{
+    MW_CLASS_LIST_CLASS_OFFERED             = 0x01,     // MWClassMgr::IsClassOffered: a player may be offered it
+    MW_CLASS_LIST_CLASS_PRIMARY             = 0x02,     // It may be a Primary now, at creation included (the Primary gate, and a usable class byte)
+    MW_CLASS_LIST_CLASS_GAME_FORM           = 0x04,     // Its world has a game form (MWClassMgr::GetGameFormHandler)
+    MW_CLASS_LIST_CLASS_SECONDARY_LOCKED    = 0x08      // Its world locks the Secondary slot behind an unlock (MWClassMgr::IsWorldSecondaryLocked)
+};
+
+// A world's flags in the class list message
+enum MWClassListWorldFlags : uint8
+{
+    MW_CLASS_LIST_WORLD_OFFERED             = 0x01,     // A class handler is registered: its classes can be offered
+    MW_CLASS_LIST_WORLD_GAME_FORM           = 0x02,     // A game form handler is registered
+    MW_CLASS_LIST_WORLD_SECONDARY_LOCKED    = 0x04      // Its classes may not be the Secondary until its unlock (T211; the test itself is chunk 18.24's)
+};
+
+// One Bonus rule, as the class list message carries it (MWClassMgr::GetBonusRules)
+struct MWBonusRuleInfo
+{
+    uint8 PrimaryWorld = 0;
+    uint16 PrimaryClass = 0;
+    uint8 SecondaryWorld = 0;
+    MWClassId Bonus;
 };
 
 // A class slot on a character (DESIGN.md 4.3 and 4.4; stage 3b-1).  realLevel is the class's own level: the Primary's is the character's
@@ -837,6 +885,14 @@ public:
     // Reads MW.World.<id>.MaxLevel for every world id (values above STRONG_MAX_LEVEL held to it).  World::LoadConfigSettings calls it at startup
     // and at .reload config, on the world thread while no map updates; map threads read the array with no lock afterwards, as they read the rows
     void LoadWorldPlayMaxLevels();
+    // Stage 10 chunk 10.7 (research 15 section 6.2 g): the player's class switch request (CMSG_MW_CLASS_SWITCH).  MW.ClassSwitch.PlayerRequests: 0 off
+    // (the default until the class selector ships), 1 a Secondary change only, 2 a Primary change too; MW.ClassSwitch.PlayerRequestSpell: the class
+    // change cast (86921 by default, the spell mod-everquest's .class change casts, from its own configuration the core does not read).  Read at
+    // startup and at .reload config by World::LoadConfigSettings (the world thread, no map updating); read by the request's handler, which runs on
+    // the world thread too (PROCESS_THREADUNSAFE), so no lock
+    void LoadClassSwitchSettings();
+    uint8 GetPlayerRequestLevel() const { return _playerRequestLevel; }
+    uint32 GetPlayerRequestSpell() const { return _playerRequestSpell; }
     // The class's name ("Warrior", "Shadow Knight"), "Unknown" for a class the registry does not know
     std::string GetClassName(MWClassId cls) const;
 
@@ -861,6 +917,20 @@ public:
     void ClearBonusRules(uint8 bonusWorld);
     MWClassId GetBonusClass(MWClassId primary, MWClassId secondary) const;
     uint32 GetBonusRuleCount() const;
+    // Stage 10 chunk 10.7: a copy of every Bonus rule, taken under the rules' lock (modules may register them again at a config reload)
+    std::vector<MWBonusRuleInfo> GetBonusRules() const;
+
+    // Stage 10 chunk 10.7 (research 15b section 1): a world and plane's class rule.  False, and nothing written, for a world with no mw_world row (its
+    // module is off: no rule binds anyone there) or a plane past MAX_MAP_PLANES.  Rows loaded at startup with the registry: any thread, no lock
+    bool GetWorldRule(uint8 world, uint8 plane, MWWorldRule& rule) const;
+    // Whether the place's rule lets the class sit in the slot (MW_CLASS_SLOT_PRIMARY or MW_CLASS_SLOT_SECONDARY; the Bonus is never judged by it).
+    // A place with no rule binds nobody: true.  Asked by nothing but GM output until chunk 10.11 (the matrix, IsClassOffered and the handlers'
+    // CanSwitch are separate tests and are not asked here)
+    bool CanClassBeInSlotAt(MWClassId cls, uint8 slot, uint8 world, uint8 plane) const;
+    // Stage 10 chunk 10.7, data only (the owner 2026-12-06, TODO T211): a class of this world may never be the Secondary until the character has its
+    // world's achievement (Midgard: Midgard Wayfarer; Primal Earth: its own, not made yet).  The class list carries it so a selector can say so; the
+    // achievement test and the engine's refusal are research 18's chunk 18.24 (Player::IsSecondaryLockedFor), not built: nothing refuses on it yet
+    static bool IsWorldSecondaryLocked(uint8 world);
 
     // Lines a module adds to GM .mwclass info (mod-everquest: the legacy secondary class beside the record's).  Registered from a module's
     // script loader (startup, one thread) and only read after, so no lock.  Called on the thread that runs the command
@@ -870,6 +940,12 @@ public:
 
     // Every class of the registry (mw_class), sorted by world then class id
     std::vector<MWClassId> const& GetClassIds() const { return _classIds; }
+
+    // Stage 10 chunk 10.7: SMSG_MW_CLASS_LIST's body (the layout is at the definition, MWClasses.cpp; E:\MW\SHARED.md section 3).  The same for every
+    // receiver but the place, the world and plane the character stands on (MW_CLASS_LIST_PLACE_NONE for a list sent to the character list).  Reads
+    // startup data and takes the Bonus rules' lock: any thread
+    // False (with an error line, nothing to send) when a count does not fit its field: a list is never sent out of step with its layout
+    [[nodiscard]] bool BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8 placePlane) const;
 
     // The class matrix (stage 2b, D41): whether a class is open to a character of this gender (GENDER_MALE 0, GENDER_FEMALE 1: its native one),
     // alignment and two roles, from mw_class's gender_mask, alignment_mask and role_mask: the gender's bit, the alignment's bit, and the bit of
@@ -997,6 +1073,10 @@ private:
     uint8 _worldMaxLevelOverrides[16] = { };            // MW.World.<id>.MaxLevel by world id (MAX_MAP_WORLDS), 0: not set
 
     std::map<uint32, MWClassId> _bonusRules;           // By MakeBonusRuleKey
+    // Stage 10 chunk 10.7: mw_world_rule by (world << 8 | plane), the derived rules included; loaded with the registry, never changed after
+    std::map<uint16, MWWorldRule> _worldRules;
+    uint8 _playerRequestLevel = 0;                      // MW.ClassSwitch.PlayerRequests (LoadClassSwitchSettings)
+    uint32 _playerRequestSpell = 86921;                 // MW.ClassSwitch.PlayerRequestSpell
     mutable std::shared_mutex _bonusRuleMutex;
 
     std::vector<InfoLineProvider> _infoLineProviders;

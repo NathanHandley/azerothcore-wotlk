@@ -35,6 +35,19 @@
 #define MAP_WORLD_AZEROTH           0   // Every map no module registered: WoW's own
 #define MAX_MAP_WORLDS              16
 
+// MergedWorlds planes (Astral Worlds; MWDevNotes research 17a section 3.1, D405 as corrected by the coordinator; E:\MW\SHARED.md section 12).
+// Declared by stage 10 chunk 10.7 for the class list; the astral maps themselves are research 17a's chunk A1, which also makes GetWorldOfMap
+// answer an astral twin's world.  An astral map is its physical map's id + MAP_ASTRAL_ID_OFFSET (ids 10000 to 19999 are reserved for them); no
+// such map exists until A1, so every map answers physical today
+#define MAP_ASTRAL_ID_OFFSET        10000
+
+enum MapPlane : uint8
+{
+    MAP_PLANE_PHYSICAL          = 0,
+    MAP_PLANE_ASTRAL            = 1,
+    MAX_MAP_PLANES              = 2
+};
+
 namespace MapWorlds
 {
     // A map's world.  world must be under MAX_MAP_WORLDS
@@ -50,6 +63,14 @@ namespace MapWorlds
     uint8 GetWorldOfMap(uint32 mapID);
 
     inline bool IsMapOfWorld(uint32 mapID, uint8 world) { return GetWorldOfMap(mapID) == world; }
+
+    // The plane of a map id (MapPlane): pure arithmetic, no lock, any thread
+    inline uint8 GetPlaneOfMap(uint32 mapID) { return (mapID >= MAP_ASTRAL_ID_OFFSET && mapID < 2 * MAP_ASTRAL_ID_OFFSET) ? MAP_PLANE_ASTRAL : MAP_PLANE_PHYSICAL; }
+
+    // Whether a world's plane is open to play (research 17 section 2.8; research 15b coordinator's note 6: the class list names only open planes).
+    // The stub until research 17's chunks give a world its astral switch (mw_world.astral_open, reserved): every world's physical plane is open,
+    // no astral plane is.  Any thread
+    inline bool IsPlaneOpen(uint8 /*world*/, uint8 plane) { return plane == MAP_PLANE_PHYSICAL; }
 }
 
 #endif

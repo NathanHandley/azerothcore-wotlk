@@ -2510,6 +2510,9 @@ public:
     // equipment set, which is mailed once a change of roles or alignment is final (stage 8 chunk 8.6, MailClassEquipment); GM tools show it marked.  The Bonus is derived from the Primary and never put to the matrix (D43), so a dormant class can be the active Bonus
     [[nodiscard]] bool IsClassRecordDormant(MWClassRecordRow const& row) const;
     void SendClassSet();
+    // Stage 10 chunk 10.7: SMSG_MW_CLASS_LIST with the place the character stands on (the world and plane of its map), when it was not sent since the
+    // login or the place changed since (SendInitialPacketsBeforeAddToMap: a login and every far teleport), or always with force.  The player's own thread
+    void SendClassList(bool force);
     void UpdateClassSetLevels(); // The character's level changed (Unit::SetLevel): the slots' levels follow, and the client is told
 
     // MergedWorlds class system, levels per class (PlayerClassSet.cpp; DESIGN.md 4.4, appendix B.5; stage 3b-1).  A slot's real level is its
@@ -4670,6 +4673,7 @@ private:
     bool _profileSwapReloading = false;   // MergedWorlds live profile swap: the spellbook is sent whole afterwards, so nothing is sent per spell
     bool _profileSwapSaveBlocked = false; // MergedWorlds live profile swap: the database is ahead of this object, which must not be written over it
     MWClassSet m_mwClassSet;              // MergedWorlds class system
+    uint16 m_mwClassListPlace = 0xFFFF;   // Stage 10 chunk 10.7: (world << 8 | plane) of the class list last sent in the world, 0xFFFF none (SendClassList)
     bool m_mwWorldClampCheck = false;     // Stage 3b-2: work the world clamp out at the next update (RequestWorldLevelClampCheck)
     bool m_mwClassByteIsStandIn = false;  // Stage 5b (chunk 5b.1): the class byte stands in for a Primary of another world (IsClassByteStandIn)
     uint32 m_mwFormPowerMask = 0;         // MergedWorlds powers: a game identity form's power mask (SetFormPowerMask), 0 outside a form

@@ -204,6 +204,8 @@ void World::LoadConfigSettings(bool reload)
     // MergedWorlds stage 3b-2: the world clamp's testing overrides (MW.World.<id>.MaxLevel).  A reload flags every character, so a changed value
     // is applied or lifted at its next update with no relog (the world thread, no map updating: a command)
     sMWClassMgr->LoadWorldPlayMaxLevels();
+    // Stage 10 chunk 10.7: whether players may ask for a class change (MW.ClassSwitch.PlayerRequests) and its cast
+    sMWClassMgr->LoadClassSwitchSettings();
     if (reload)
     {
         WorldSessionMgr::SessionMap const& clampSessions = sWorldSessionMgr->GetAllSessions();

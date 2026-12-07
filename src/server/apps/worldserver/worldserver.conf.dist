@@ -5082,6 +5082,30 @@ MW.ClassSwitch.KeptAuras = "15007,26013,71041,71328"
 MW.ClassSwitch.PrimaryKeptAuras = "57723,57724,25771,11196,6788,41425"
 
 #
+#    MW.ClassSwitch.PlayerRequests
+#        Description: What a player may ask for with the class switch request (stage 10 chunk 10.7:
+#                     the client's /class and, later, the class selector). Whatever the value, a
+#                     character whose two roles and alignment are not all set is refused, and every
+#                     rule of the class switch engine applies (the class matrix, the classes offered,
+#                     the worlds' handlers, the class change cast). Game masters' commands are not
+#                     affected. Read at startup and at .reload config; any other value is read as 0,
+#                     with an error line.
+#        Default:     0 - (off: players cannot ask; until the class selector ships)
+#                     1 - (a Secondary change only)
+#                     2 - (a Primary change too)
+
+MW.ClassSwitch.PlayerRequests = 0
+
+#
+#    MW.ClassSwitch.PlayerRequestSpell
+#        Description: The class change cast a player's class switch request is made with (the spell
+#                     mod-everquest's .class change casts; 0: no cast, the change is made at the
+#                     character's next update). Read at startup and at .reload config.
+#        Default:     86921
+
+MW.ClassSwitch.PlayerRequestSpell = 86921
+
+#
 #    MW.World.0.MaxLevel
 #    MW.World.1.MaxLevel
 #    MW.World.2.MaxLevel

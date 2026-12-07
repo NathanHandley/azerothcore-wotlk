@@ -1770,6 +1770,20 @@ void Player::SendClassSet()
     SyncSpellModsWithClient(GetSession()->PlayerLoading());
 }
 
+// Stage 10 chunk 10.7 (Player.h)
+void Player::SendClassList(bool force)
+{
+    if (!GetSession())
+        return;
+    uint8 const world = MapWorlds::GetWorldOfMap(GetMapId());
+    uint8 const plane = MapWorlds::GetPlaneOfMap(GetMapId());
+    uint16 const place = uint16((uint32(world) << 8) | plane);
+    if (!force && place == m_mwClassListPlace)
+        return;
+    m_mwClassListPlace = place;
+    GetSession()->SendClassList(world, plane);
+}
+
 // Stage 5 (chunk 5.5c): spell modifier sums per spell family (Player.h, GetSpellModOtherClientFamilies)
 static uint32 MakeSentSpellModKey(uint32 clientFamily, SpellModType type, uint8 op, uint8 bit)
 {

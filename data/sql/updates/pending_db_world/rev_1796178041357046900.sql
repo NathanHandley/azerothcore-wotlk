@@ -41,12 +41,49 @@ CREATE TABLE IF NOT EXISTS `mw_class` (
   `max_level` tinyint unsigned NOT NULL DEFAULT '0' COMMENT '0: the world max level',
   `standin_wow_class` tinyint unsigned NOT NULL DEFAULT '0',
   `stat_wow_class` tinyint unsigned NOT NULL DEFAULT '0',
+  `list_order` smallint unsigned NOT NULL DEFAULT '0' COMMENT 'the class''s place in its world''s list (the owner''s matrix file order, 1 first; 0: after the others)',
   PRIMARY KEY (`world`, `class_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='MergedWorlds class system: classes of every world';
 
 -- A database made by this file's first form holds power_mask as tinyint, and this file is applied again (it changed) before
 -- rev_1796184995784382200.sql widens it: widen it here too, or 256 and 512 below would not fit.  Running it again changes nothing
 ALTER TABLE `mw_class` MODIFY COLUMN `power_mask` int unsigned NOT NULL DEFAULT '0' COMMENT 'bit = Powers index (0..31)';
+
+-- Stage 10 chunk 10.7 (research 15a D379, 15b section 6.1): list_order, the class's place in its world's list, read only by the class list
+-- message (SMSG_MW_CLASS_LIST).  A database made before it has mw_class without the column: added here when missing (running it again changes
+-- nothing; every other column and value is kept)
+SET @mwListOrderColumnCount = (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mw_class' AND COLUMN_NAME = 'list_order');
+SET @mwListOrderStatement = IF(@mwListOrderColumnCount = 0,
+    'ALTER TABLE `mw_class` ADD COLUMN `list_order` smallint unsigned NOT NULL DEFAULT ''0'' COMMENT ''the class''''s place in its world''''s list (the owner''''s matrix file order, 1 first; 0: after the others)''',
+    'SELECT 1');
+PREPARE mwListOrderPrepared FROM @mwListOrderStatement;
+EXECUTE mwListOrderPrepared;
+DEALLOCATE PREPARE mwListOrderPrepared;
+
+-- Stage 10 chunk 10.7 (research 15b section 1, D387): which worlds' classes may be the Primary and the Secondary on a world's maps, per plane
+-- (0 physical, 1 astral).  Bit W of a mask: a class of world W; 4294967295: any world, a world added later included; a Secondary mask of 0: no
+-- Secondary there.  Only Azeroth and Norrath are exceptions to the general rule (physical: the world's own bit for both; astral: its own bit,
+-- any Secondary), which the core derives and logs for a world with a mw_world row and no row here: a stream adding a world adds no row unless
+-- its world is an exception.  The four worlds' rows are written out all the same.  Read by the class list message only until chunk 10.11
+-- enforces it.  The table holds only the rows seeded here, so it is dropped and made again, as mw_world is
+DROP TABLE IF EXISTS `mw_world_rule`;
+CREATE TABLE `mw_world_rule` (
+  `world` tinyint unsigned NOT NULL,
+  `plane` tinyint unsigned NOT NULL COMMENT '0 physical, 1 astral',
+  `primary_world_mask` int unsigned NOT NULL COMMENT 'bit W: a class of world W may be the Primary here',
+  `secondary_world_mask` int unsigned NOT NULL COMMENT 'bit W: a class of world W may be the Secondary here; 4294967295: any world; 0: no Secondary here',
+  PRIMARY KEY (`world`, `plane`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='MergedWorlds class system: the class rule of a world and plane';
+
+INSERT INTO `mw_world_rule` (`world`, `plane`, `primary_world_mask`, `secondary_world_mask`) VALUES
+(0, 0, 33, 33),
+(0, 1, 33, 4294967295),
+(5, 0, 33, 33),
+(5, 1, 33, 4294967295),
+(1, 0, 2, 2),
+(1, 1, 2, 4294967295),
+(2, 0, 4, 4),
+(2, 1, 4, 4294967295);
 
 DELETE FROM `mw_world` WHERE `world` IN (0, 1, 2, 5);
 INSERT INTO `mw_world` (`world`, `name`, `max_level`, `play_max_level`) VALUES
@@ -131,6 +168,16 @@ INSERT INTO `mw_class` (`world`, `class_id`, `name`, `token`, `flags`, `power_ma
 (2, 13, 'Warshade', 'Class_Warshade', 0, 512, 8, 8, 2, 10),
 (2, 14, 'Arachnos Soldier', 'Class_Arachnos_Soldier', 0, 512, 1, 1, 8, 6),
 (2, 15, 'Arachnos Widow', 'Class_Arachnos_Widow', 0, 512, 4, 4, 8, 12);
+
+-- Stage 10 chunk 10.7 (D379): each world's list order, the owner's matrix file's order (rules\ClassMap-2026-12-04b.csv), 1 first
+UPDATE `mw_class` SET `list_order` = CASE `class_id` WHEN 6 THEN 1 WHEN 11 THEN 2 WHEN 3 THEN 3 WHEN 8 THEN 4 WHEN 2 THEN 5 WHEN 5 THEN 6 WHEN 4 THEN 7
+    WHEN 7 THEN 8 WHEN 9 THEN 9 WHEN 1 THEN 10 ELSE 0 END WHERE `world` = 0;
+UPDATE `mw_class` SET `list_order` = CASE `class_id` WHEN 8 THEN 1 WHEN 15 THEN 2 WHEN 2 THEN 3 WHEN 6 THEN 4 WHEN 14 THEN 5 WHEN 13 THEN 6 WHEN 7 THEN 7
+    WHEN 11 THEN 8 WHEN 3 THEN 9 WHEN 4 THEN 10 WHEN 9 THEN 11 WHEN 5 THEN 12 WHEN 10 THEN 13 WHEN 1 THEN 14 WHEN 12 THEN 15 ELSE 0 END WHERE `world` = 5;
+UPDATE `mw_class` SET `list_order` = CASE `class_id` WHEN 4008 THEN 1 WHEN 4015 THEN 2 WHEN 4010 THEN 3 WHEN 4017 THEN 4 WHEN 4012 THEN 5 WHEN 4020 THEN 6
+    WHEN 4011 THEN 7 WHEN 4019 THEN 8 WHEN 4013 THEN 9 WHEN 4018 THEN 10 WHEN 4009 THEN 11 WHEN 4016 THEN 12 WHEN 24 THEN 13 WHEN 25 THEN 14
+    WHEN 4047 THEN 15 WHEN 4049 THEN 16 WHEN 23 THEN 17 ELSE 0 END WHERE `world` = 1;
+UPDATE `mw_class` SET `list_order` = `class_id` WHERE `world` = 2 AND `class_id` BETWEEN 1 AND 15;
 
 -- The job lines (stage 10 chunk 10.1, D45): each Ragnarok class's jobs in order, step 0 where the class starts; stage_id the rAthena job id,
 -- stage_id_female the female job where it differs (0: the same); the names are the owner's matrix's.  The core reads it at startup

@@ -330,6 +330,19 @@ void WorldSession::HandleCharEnum(PreparedQueryResult result)
     sScriptMgr->OnPlayerCharEnum(enumGuids, data);
 
     SendPacket(&data);
+
+    // MergedWorlds class system (stage 10 chunk 10.7, research 15 section 6.2 a): the class list after every character list, as its own message (a
+    // block appended to the list would be taken for a module's: research 18 K14).  A client that does not know the message drops it
+    SendClassList(MW_CLASS_LIST_PLACE_NONE, MW_CLASS_LIST_PLACE_NONE);
+}
+
+void WorldSession::SendClassList(uint8 placeWorld, uint8 placePlane)
+{
+    WorldPacket data(SMSG_MW_CLASS_LIST, 4096);
+    if (!sMWClassMgr->BuildClassListPacket(data, placeWorld, placePlane))
+        return;
+    LOG_INFO("server.mwclass", "WorldSession::SendClassList: account {}: {} bytes, place ({}, {})", GetAccountId(), data.size(), uint32(placeWorld), uint32(placePlane));
+    SendPacket(&data);
 }
 
 void WorldSession::HandleCharEnumOpcode(WorldPacket& /*recvData*/)

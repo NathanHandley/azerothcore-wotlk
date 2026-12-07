@@ -28,10 +28,22 @@
 #include "SharedDefines.h"
 #include "StringFormat.h"
 #include "Timer.h"
+#include "WorldPacket.h"
 #include <algorithm>
 #include <mutex>
 
 // MergedWorlds class system: the registry (MWClasses.h)
+
+// Stage 10 chunk 10.7 (review L4): cuts text to at most maxBytes bytes at a UTF-8 character boundary (a cut never leaves half a character)
+static void CutUtf8(std::string& text, size_t maxBytes)
+{
+    if (text.size() <= maxBytes)
+        return;
+    size_t cut = maxBytes;
+    while (cut > 0 && (uint8(text[cut]) & 0xC0) == 0x80)
+        --cut;
+    text.resize(cut);
+}
 
 MWClassMgr* MWClassMgr::instance()
 {
@@ -59,11 +71,58 @@ void MWClassMgr::LoadFromDB()
         } while (result->NextRow());
     }
 
+    // Stage 10 chunk 10.7 (research 15b section 1, D387): the class rule of each world and plane.  A world with a mw_world row and no row for a plane
+    // gets the general rule, logged; a Primary mask of 0 is a data error read as the world's own bit; a row of a world with no mw_world row binds
+    // nobody (its module is off) and is left out
+    _worldRules.clear();
+    //                                                    0      1      2                   3
+    if (QueryResult result = WorldDatabase.Query("SELECT world, plane, primary_world_mask, secondary_world_mask FROM mw_world_rule"))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            uint8 const world = fields[0].Get<uint8>();
+            uint8 const plane = fields[1].Get<uint8>();
+            MWWorldRule rule;
+            rule.PrimaryWorldMask = fields[2].Get<uint32>();
+            rule.SecondaryWorldMask = fields[3].Get<uint32>();
+            if (world >= MAX_MAP_WORLDS || plane >= MAX_MAP_PLANES || _worlds.find(world) == _worlds.end())
+            {
+                LOG_INFO("server.loading", ">> MergedWorlds class rule of world {} plane {} left out: no such world or plane in this server (mw_world_rule)", uint32(world), uint32(plane));
+                continue;
+            }
+            if (rule.PrimaryWorldMask == 0)
+            {
+                LOG_ERROR("sql.sql", "Table `mw_world_rule` has a Primary mask of 0 for world {} plane {}: read as the world's own classes.", uint32(world), uint32(plane));
+                rule.PrimaryWorldMask = 1u << world;
+            }
+            _worldRules[uint16((uint32(world) << 8) | plane)] = rule;
+        } while (result->NextRow());
+    }
+    for (auto const& [world, worldInfo] : _worlds)
+    {
+        if (world >= MAX_MAP_WORLDS)
+            continue;
+        for (uint8 plane = 0; plane < MAX_MAP_PLANES; ++plane)
+        {
+            uint16 const key = uint16((uint32(world) << 8) | plane);
+            if (_worldRules.find(key) != _worldRules.end())
+                continue;
+            MWWorldRule rule;
+            rule.PrimaryWorldMask = 1u << world;
+            rule.SecondaryWorldMask = plane == MAP_PLANE_PHYSICAL ? (1u << world) : MW_WORLD_RULE_ANY_WORLD;
+            rule.Derived = true;
+            _worldRules[key] = rule;
+            LOG_INFO("server.loading", ">> MergedWorlds class rule of world {} ({}) plane {}: no mw_world_rule row, the general rule (Primary 0x{:X}, Secondary 0x{:X})",
+                uint32(world), worldInfo.Name, uint32(plane), rule.PrimaryWorldMask, rule.SecondaryWorldMask);
+        }
+    }
+
     _classes.clear();
     //                                                    0      1         2     3      4      5            6          7               8
     if (QueryResult result = WorldDatabase.Query("SELECT world, class_id, name, token, flags, gender_mask, role_mask, alignment_mask, power_mask, "
-        // 9         10                 11
-        "max_level, standin_wow_class, stat_wow_class FROM mw_class"))
+        // 9         10                 11              12
+        "max_level, standin_wow_class, stat_wow_class, list_order FROM mw_class"))
     {
         do
         {
@@ -81,13 +140,13 @@ void MWClassMgr::LoadFromDB()
             classInfo.MaxLevel = fields[9].Get<uint8>();
             classInfo.StandinWowClass = fields[10].Get<uint8>();
             classInfo.StatWowClass = fields[11].Get<uint8>();
+            classInfo.ListOrder = fields[12].Get<uint16>();
             if (classInfo.World == MW_CLASS_WORLD_NONE)
             {
                 LOG_ERROR("sql.sql", "Table `mw_class` has class {} in world {}, which is the number for no world. Skipped.", classInfo.ClassId, classInfo.World);
                 continue;
             }
-            if (classInfo.Name.size() > MW_CLASS_NAME_MAX_BYTES)
-                classInfo.Name.resize(MW_CLASS_NAME_MAX_BYTES);
+            CutUtf8(classInfo.Name, MW_CLASS_NAME_MAX_BYTES);
 
             // Stage 5b (chunk 5b.1, research 10 section 7.1, D71): the class byte the class gives as a Primary.  A WoW class is its own byte.  A class
             // of another world stands in as standin_wow_class, which must be a playable WoW class with a ChrClasses row (the client cannot enter
@@ -195,6 +254,7 @@ void MWClassMgr::LoadFromDB()
     for (auto const& classPair : _classes)
         classesWithStages += classPair.second.Stages.empty() ? 0 : 1;
     LOG_INFO("server.loading", ">> Loaded {} MergedWorlds class stages (mw_class_stage): the lines of {} classes", _classStageRows, classesWithStages);
+    LOG_INFO("server.loading", ">> Loaded {} MergedWorlds class rules (mw_world_rule and derived) for {} worlds", _worldRules.size(), _worlds.size());
     LOG_INFO("server.loading", ">> Loaded {} MergedWorlds worlds and {} classes in {} ms", _worlds.size(), _classes.size(), GetMSTimeDiffToNow(oldMSTime));
     LOG_INFO("server.loading", " ");
 }
@@ -395,4 +455,211 @@ void MWClassMgr::RegisterInfoLineProvider(InfoLineProvider provider)
 {
     if (provider != nullptr)
         _infoLineProviders.push_back(provider);
+}
+
+// Stage 10 chunk 10.7 (MWClasses.h).  No log for a missing key: both are optional and their defaults are the shipped behaviour
+void MWClassMgr::LoadClassSwitchSettings()
+{
+    uint32 level = sConfigMgr->GetOption<uint32>("MW.ClassSwitch.PlayerRequests", 0, false);
+    if (level > 2)
+    {
+        // Review L2: an invalid value fails closed
+        LOG_ERROR("server.loading", "MW.ClassSwitch.PlayerRequests = {} is not 0, 1 or 2: read as 0 (players may not ask for a class change)", level);
+        level = 0;
+    }
+    uint32 const spell = sConfigMgr->GetOption<uint32>("MW.ClassSwitch.PlayerRequestSpell", 86921, false);
+    if (level != _playerRequestLevel || spell != _playerRequestSpell)
+        LOG_INFO("server.loading", "MW.ClassSwitch.PlayerRequests = {} ({}), MW.ClassSwitch.PlayerRequestSpell = {}", level,
+            level == 0 ? "players may not ask for a class change" : (level == 1 ? "a player may ask for a Secondary change" : "a player may ask for a Primary or Secondary change"),
+            spell);
+    _playerRequestLevel = uint8(level);
+    _playerRequestSpell = spell;
+}
+
+std::vector<MWBonusRuleInfo> MWClassMgr::GetBonusRules() const
+{
+    std::vector<MWBonusRuleInfo> rules;
+    std::shared_lock<std::shared_mutex> lock(_bonusRuleMutex);
+    rules.reserve(_bonusRules.size());
+    for (auto const& [key, bonus] : _bonusRules)
+    {
+        MWBonusRuleInfo rule;
+        rule.PrimaryWorld = uint8(key >> 24);
+        rule.PrimaryClass = uint16((key >> 8) & 0xFFFF);
+        rule.SecondaryWorld = uint8(key & 0xFF);
+        rule.Bonus = bonus;
+        rules.push_back(rule);
+    }
+    return rules;
+}
+
+bool MWClassMgr::GetWorldRule(uint8 world, uint8 plane, MWWorldRule& rule) const
+{
+    auto itr = _worldRules.find(uint16((uint32(world) << 8) | plane));
+    if (itr == _worldRules.end())
+        return false;
+    rule = itr->second;
+    return true;
+}
+
+bool MWClassMgr::CanClassBeInSlotAt(MWClassId cls, uint8 slot, uint8 world, uint8 plane) const
+{
+    if (!cls.IsSet() || cls.world >= 32)
+        return false;
+    MWWorldRule rule;
+    if (!GetWorldRule(world, plane, rule))
+        return true;
+    if (slot == MW_CLASS_SLOT_PRIMARY)
+        return (rule.PrimaryWorldMask & (1u << cls.world)) != 0;
+    if (slot == MW_CLASS_SLOT_SECONDARY)
+        return (rule.SecondaryWorldMask & (1u << cls.world)) != 0;
+    return true;
+}
+
+bool MWClassMgr::IsWorldSecondaryLocked(uint8 world)
+{
+    return world == MW_WORLD_MIDGARD || world == MW_WORLD_PRIMAL_EARTH;
+}
+
+// SMSG_MW_CLASS_LIST (stage 10 chunk 10.7; research 15 section 6.2 a with research 15a section 9.1 and 15b section 6.1; E:\MW\SHARED.md section 3), read
+// by the client as written here, little endian:
+//   uint8 version (1), uint8 placeWorld, uint8 placePlane (the world and plane the character stands on; MW_CLASS_LIST_PLACE_NONE twice at the
+//   character list);
+//   uint8 worldCount, then per world with a mw_world row, by id: uint8 world, cstring name, uint8 maxLevel, uint8 playMaxLevel (the world clamp's,
+//   MW.World.<id>.MaxLevel included), uint8 flags (MWClassListWorldFlags), uint8 planeCount, then per OPEN plane (MapWorlds::IsPlaneOpen): uint8
+//   plane, uint32 primaryWorldMask, uint32 secondaryWorldMask (mw_world_rule or the general rule);
+//   uint16 classCount, then per registry class (offered or not), by world id, then list_order (0 last), then class id: uint8 world, uint16 classId,
+//   cstring name (at most 127 bytes), cstring token, uint8 genderMask, uint32 roleMask, uint8 alignmentMask, uint32 powerMask, uint8 maxLevel (the
+//   class's, else its world's), uint8 classByte (the stand-in; 0: it cannot be a Primary), uint8 flags (MWClassListClassFlags), uint16 listOrder,
+//   uint8 stageCount, then per stage: uint16 stageId, uint16 stageIdFemale, cstring name;
+//   uint16 ruleCount, then per Bonus rule: uint8 primaryWorld, uint16 primaryClass, uint8 secondaryWorld, uint8 bonusWorld, uint16 bonusClass.
+// A later version adds fields only at the end of the message (never inside a block): a client reads what it knows and leaves the rest
+bool MWClassMgr::BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8 placePlane) const
+{
+    // The client's buffers (WorldClient/MWClasses.h): a string that does not fit with its terminator makes it drop the whole message, so every
+    // string is cut here; tokens, world and stage names to 63 bytes, class names to MW_CLASS_NAME_MAX_BYTES
+    auto fit = [](std::string text, size_t maxBytes)
+    {
+        CutUtf8(text, maxBytes);
+        return text;
+    };
+
+    // Review L5: every count must fit its field before anything is written
+    std::vector<MWBonusRuleInfo> const rules = GetBonusRules();
+    if (_worlds.size() > 0xFF || _classIds.size() > 0xFFFF || rules.size() > 0xFFFF)
+    {
+        LOG_ERROR("server.mwclass", "MWClassMgr::BuildClassListPacket: {} worlds, {} classes, {} Bonus rules: a count past its field (255, 65535, 65535); no class list is sent",
+            _worlds.size(), _classIds.size(), rules.size());
+        return false;
+    }
+    for (MWClassId const& cls : _classIds)
+    {
+        MWClassInfo const* info = GetClassInfo(cls);
+        if (info && info->Stages.size() > 0xFF)
+        {
+            LOG_ERROR("server.mwclass", "MWClassMgr::BuildClassListPacket: class {} of world {} has {} stages, past 255; no class list is sent", cls.id, uint32(cls.world),
+                info->Stages.size());
+            return false;
+        }
+    }
+
+    data << uint8(MW_CLASS_LIST_PACKET_VERSION);
+    data << uint8(placeWorld);
+    data << uint8(placePlane);
+
+    std::vector<uint8> worldIds;
+    for (auto const& worldPair : _worlds)
+        worldIds.push_back(worldPair.first);
+    std::sort(worldIds.begin(), worldIds.end());
+    data << uint8(worldIds.size());
+    for (uint8 world : worldIds)
+    {
+        MWWorldInfo const& worldInfo = _worlds.at(world);
+        uint8 flags = 0;
+        if (_worldHandlers[world])
+            flags |= MW_CLASS_LIST_WORLD_OFFERED;
+        if (_gameFormHandlers[world])
+            flags |= MW_CLASS_LIST_WORLD_GAME_FORM;
+        if (IsWorldSecondaryLocked(world))
+            flags |= MW_CLASS_LIST_WORLD_SECONDARY_LOCKED;
+        data << uint8(world);
+        data << fit(worldInfo.Name, MW_CLASS_LIST_SHORT_STRING_MAX_BYTES);
+        data << uint8(worldInfo.MaxLevel);
+        data << uint8(GetWorldPlayMaxLevel(world));
+        data << uint8(flags);
+        std::vector<std::pair<uint8, MWWorldRule>> planes;
+        for (uint8 plane = 0; plane < MAX_MAP_PLANES; ++plane)
+        {
+            MWWorldRule rule;
+            if (MapWorlds::IsPlaneOpen(world, plane) && GetWorldRule(world, plane, rule))
+                planes.emplace_back(plane, rule);
+        }
+        data << uint8(planes.size());
+        for (auto const& [plane, rule] : planes)
+        {
+            data << uint8(plane);
+            data << uint32(rule.PrimaryWorldMask);
+            data << uint32(rule.SecondaryWorldMask);
+        }
+    }
+
+    std::vector<MWClassInfo const*> classes;
+    for (MWClassId const& cls : _classIds)
+        if (MWClassInfo const* info = GetClassInfo(cls))
+            classes.push_back(info);
+    std::stable_sort(classes.begin(), classes.end(), [](MWClassInfo const* left, MWClassInfo const* right)
+    {
+        if (left->World != right->World)
+            return left->World < right->World;
+        uint32 const leftOrder = left->ListOrder != 0 ? left->ListOrder : 0x10000u;
+        uint32 const rightOrder = right->ListOrder != 0 ? right->ListOrder : 0x10000u;
+        if (leftOrder != rightOrder)
+            return leftOrder < rightOrder;
+        return left->ClassId < right->ClassId;
+    });
+    data << uint16(classes.size());
+    for (MWClassInfo const* info : classes)
+    {
+        MWClassId const cls(info->World, info->ClassId);
+        bool const offered = IsClassOffered(cls);
+        uint8 flags = 0;
+        if (offered)
+            flags |= MW_CLASS_LIST_CLASS_OFFERED;
+        if (offered && info->ClassByte != 0 && CanClassOfWorldBePrimary(info->World))
+            flags |= MW_CLASS_LIST_CLASS_PRIMARY;
+        if (_gameFormHandlers[info->World])
+            flags |= MW_CLASS_LIST_CLASS_GAME_FORM;
+        if (IsWorldSecondaryLocked(info->World))
+            flags |= MW_CLASS_LIST_CLASS_SECONDARY_LOCKED;
+        data << uint8(info->World);
+        data << uint16(info->ClassId);
+        data << fit(info->Name, MW_CLASS_NAME_MAX_BYTES);
+        data << fit(info->Token, MW_CLASS_LIST_SHORT_STRING_MAX_BYTES);
+        data << uint8(info->GenderMask);
+        data << uint32(info->RoleMask);
+        data << uint8(info->AlignmentMask);
+        data << uint32(info->PowerMask);
+        data << uint8(info->MaxLevel != 0 ? info->MaxLevel : GetWorldMaxLevel(info->World));
+        data << uint8(info->ClassByte);
+        data << uint8(flags);
+        data << uint16(info->ListOrder);
+        data << uint8(info->Stages.size());
+        for (MWClassStage const& stage : info->Stages)
+        {
+            data << uint16(stage.StageId);
+            data << uint16(stage.StageIdFemale);
+            data << fit(stage.Name, MW_CLASS_LIST_SHORT_STRING_MAX_BYTES);
+        }
+    }
+
+    data << uint16(rules.size());
+    for (MWBonusRuleInfo const& rule : rules)
+    {
+        data << uint8(rule.PrimaryWorld);
+        data << uint16(rule.PrimaryClass);
+        data << uint8(rule.SecondaryWorld);
+        data << uint8(rule.Bonus.world);
+        data << uint16(rule.Bonus.id);
+    }
+    return true;
 }
