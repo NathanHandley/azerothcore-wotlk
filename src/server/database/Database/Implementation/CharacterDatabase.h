@@ -724,6 +724,12 @@ enum CharacterDatabaseStatements : uint32
     CHAR_INS_MW_MAIL_ITEM_FROM_CLASS_INV,
     CHAR_DEL_MW_CLASS_INV_ITEM_OF_CLASS,
 
+    // MergedWorlds class system, stage 10 chunk 10.11: the remembered class set of each place (mw_character_world_set)
+    CHAR_SEL_MW_CHARACTER_WORLD_SETS,
+    CHAR_REP_MW_CHARACTER_WORLD_SET,
+    CHAR_INS_MW_CHARACTER_WORLD_SET_KEEP,
+    CHAR_DEL_MW_CHARACTER_WORLD_SETS,
+
     MAX_CHARACTERDATABASE_STATEMENTS
 };
 

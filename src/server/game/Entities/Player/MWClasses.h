@@ -430,10 +430,63 @@ struct MWClassSwitchRequest
     // MW.ClassSwitch.PlayerRequests 2) when it changes both, and by GM .mwclass set.  It never imports a pre-rewrite profile: a Secondary that has one
     // waiting is refused when it would enter beside a new Primary (Player::_CheckPrimaryClassRequest), so the import keeps its one shape
     bool bothSlots = false;
-    // Stage 10 chunk 10.10 (research 15a sections 2.3 and 2.4): the system's own set change for the place the character stands on or travels to
-    // (chunk 10.11's border; GM .mwclass set in place until then).  It implies bothSlots and has no cast.  A world handler's refusal "not on my own
-    // maps" lets it through (mod-rowow, mod-cityofheroes CanSwitch); the character-state refusals a border passes are chunk 10.11's, none here
+    // Stage 10 chunk 10.10 (research 15a sections 2.3 and 2.4): the system's own set change for the place the character stands on or travels to.
+    // It implies bothSlots and has no cast.  A world handler's refusal "not on my own maps" lets it through (mod-rowow, mod-cityofheroes CanSwitch).
+    // Stage 10 chunk 10.11: set only by the border (Player::_CrossBorder at the departure, Player::_UpdateBorderArrival's repair); GM .mwclass set no
+    // longer sets it.  A border request imports no pre-rewrite profile and sets no import mark (the border's own builder passes over a class with one
+    // waiting, Player::_BuildBorderRequest), and its transaction 2 writes the remembered set of the place left (leftWorld, leftPlane)
     bool border = false;
+    // Stage 10 chunk 10.11 (D386): the place whose class rule (mw_world_rule) the classes entering a slot are judged by: a border's destination.
+    // MW_CLASS_WORLD_NONE: the place of the map the character stands on
+    uint8 placeWorld = MW_CLASS_WORLD_NONE;
+    uint8 placePlane = 0;
+    // Stage 10 chunk 10.11 (research 15a section 3.1, 15b section 2.3): a border's place left, whose remembered set becomes the set left (only when
+    // that set fits it).  MW_CLASS_WORLD_NONE: none written (an arrival repair after a relog does not know the place left)
+    uint8 leftWorld = MW_CLASS_WORLD_NONE;
+    uint8 leftPlane = 0;
+    // Stage 10 chunk 10.11's fix batch: set only by GM .mwclass forceset (a test tool): the place's class rule (mw_world_rule) and the Secondary lock
+    // (T211) are not asked of the classes entering, so a test can seat a state that a pre-rewrite character or a later unlock leaves (a Ragnarok
+    // Secondary in Azeroth).  Never set by the system
+    bool ignorePlace = false;
+};
+
+// Stage 10 chunk 10.11 (research 15a section 3.1, research 15b section 2.3, D377, D389): one mw_character_world_set row, the remembered set of a place
+// (world, plane): the Primary and the Secondary the character last had there.  Keys are the classes' record keys (the class id in every world)
+struct MWWorldSetRow
+{
+    uint8 world = 0;
+    uint8 plane = 0;
+    MWClassId primary;
+    uint32 primaryKey = 0;
+    MWClassId secondary;                // Not set: no Secondary
+    uint32 secondaryKey = 0;
+};
+
+// Stage 10 chunk 10.11 (research 15b section 2.1): the step of the one resolver (Player::ResolveBorderSet) that gave the set for a place
+enum MWBorderStep : uint8
+{
+    MW_BORDER_STEP_FITS         = 0,    // Step 0: the set fits the place; nothing changes
+    MW_BORDER_STEP_SECONDARY    = 1,    // Step S: the Primary fits, the Secondary does not: (P, Fill)
+    MW_BORDER_STEP_SWAP         = 2,    // (a): the Secondary fits as the Primary
+    MW_BORDER_STEP_REMEMBERED   = 3,    // (b): the remembered set of the place (or of its world's other plane)
+    MW_BORDER_STEP_FIRST        = 4,    // (c): the first in the list (the world handler's class, held classes by level, list_order)
+    MW_BORDER_STEP_NONE         = 5     // (d): no Primary can be seated
+};
+
+struct MWBorderResolution
+{
+    uint8 step = MW_BORDER_STEP_NONE;
+    MWClassId primary;
+    MWClassId secondary;                // Not set: no Secondary
+};
+
+// Stage 10 chunk 10.11: what the departure hook in Player::TeleportTo does with a far teleport across a border (Player::_PrepareBorderDeparture)
+enum MWBorderDeparture : uint8
+{
+    MW_BORDER_DEPARTURE_REFUSED = 0,    // The character stays (research 15a section 2.4 step 2a): TeleportTo returns false
+    MW_BORDER_DEPARTURE_DELAYED = 1,    // Put on the delayed path: the switch runs at the re-entry from Player::Update; TeleportTo returns true
+    MW_BORDER_DEPARTURE_SWITCH  = 2,    // The re-entry: the switch runs after the form's leave, then the transfer goes on whatever it did
+    MW_BORDER_DEPARTURE_UNFIT   = 3     // A teleport that cannot wait: it crosses with the set as it is (the arrival repair changes it there)
 };
 
 struct MWClassSwitchState
@@ -493,6 +546,9 @@ struct MWClassSet
     uint8 equipChoice[21] = { };
     uint32 equipChoiceStoredMask = 0;
     bool equipChoiceDirty = false;
+    // Stage 10 chunk 10.11 (mw_character_world_set): the remembered set of each place.  Loaded at login (Player::_LoadClassWorldSets), written by a
+    // border's switch after its transaction 2 committed and by the save of the place stood on (Player::_SaveClassSet).  The player's own thread
+    std::vector<MWWorldSetRow> worldSets;
 };
 
 // MergedWorlds class system, stage 6 chunk 6.4a (MWDevNotes research 11a, D112 to D133): talent builds.  A build is one complete set of a WoW class's
@@ -834,7 +890,7 @@ public:
     // Azeroth and Norrath, which stay open in the core (Norrath since stage 5b.2: mod-everquest's handler keeps this default and is not edited by the
     // class system's stream).  mod-rowow and mod-cityofheroes say true.  A constant answer: any thread
     virtual bool CanBePrimary() const { return false; }
-    // Stage 10 chunk 10.10, declared for chunk 10.11 (MWDevNotes research 15a section 1.3 step (c), D378): the class of this world the character
+    // Stage 10 chunk 10.10, asked since chunk 10.11 (MWDevNotes research 15a section 1.3 step (c), D378): the class of this world the character
     // already has a claim to here, for its first time on this world's maps (mod-rowow: the class a linked identity plays, else the first listed class
     // whose line holds the job of the identity in use; mod-cityofheroes: the made hero's archetype).  Not set: none.  Asked by nothing yet.  Its caller
     // (Player::ResolveBorderSet) is reached from the character's own packet handlers (GetLevelForMap): memory only, never the database

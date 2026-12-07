@@ -605,6 +605,11 @@ bool WorldSession::Update(uint32 diff, PacketFilter& updater)
     {
         sScriptMgr->OnSessionUpdate(this, diff);
 
+        // MergedWorlds stage 10 chunk 10.11's fix batch (D384): the queues a border left the character in are left here, on the world thread while the maps
+        // are idle (their managers are the world thread's; the border, on its map's thread, only marked it: Player::LeaveQueuesAfterBorder)
+        if (_player && !m_playerLoading && _player->HasBorderQueueLeave())
+            _player->LeaveQueuesAfterBorder();
+
         // MergedWorlds account bank
         ProcessDelayedPlayerLogin();
 

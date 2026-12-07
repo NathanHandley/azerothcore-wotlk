@@ -171,6 +171,10 @@ public:
             { "secondary",      HandleMWClassSecondaryCommand,         rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             // Stage 10 chunk 10.10: both slots in one switch
             { "set",            HandleMWClassSetCommand,               rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            // Stage 10 chunk 10.11's fix batch: test tools (the same switch with the place's class rule and the Secondary lock not asked; the next
+            // delayed teleport's re-entry refused)
+            { "forceset",       HandleMWClassForceSetCommand,          rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "refusereentry",  HandleMWClassRefuseReentryCommand,     rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "talent",         HandleMWClassTalentCommand,            rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "build",          HandleMWClassBuildCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "glyph",          HandleMWClassGlyphCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
@@ -2826,10 +2830,13 @@ public:
             CMSG_AUTOEQUIP_ITEM_SLOT,   // chunk 9.2a: the by-guid equip (an item GetItemByGuid finds in a held inventory)
             CMSG_MW_INVENTORY_SELECT, CMSG_MW_INVENTORY_MOVE,       // chunk 9.3: the two requests the client's selector will send (chunk 9.5)
             CMSG_MW_INVENTORY_MOVE_ALL,     // T172: the bulk move (two in a second, a stale world byte)
-            CMSG_ITEM_REFUND };     // chunk 9.8: a refund of an item the client will not refund (a banked one), the way a modified client would send it
+            CMSG_ITEM_REFUND,       // chunk 9.8: a refund of an item the client will not refund (a banked one), the way a modified client would send it
+            // Stage 10 chunk 10.11's fix batch: a battleground queue joined, its invitation answered and the battleground left, as the client's PvP
+            // frame sends them (the border's queue proofs, D384), where its protected calls cannot be made from the test rig
+            CMSG_BATTLEMASTER_JOIN, CMSG_BATTLEFIELD_PORT, CMSG_LEAVE_BATTLEFIELD };
         if (std::find(std::begin(allowed), std::end(allowed), opcode) == std::end(allowed))
         {
-            handler->SendErrorMessage("mwinv packet: opcode 0x{:X} is not one of the item opcodes that name a place", opcode);
+            handler->SendErrorMessage("mwinv packet: opcode 0x{:X} is not one of the item opcodes that name a place, nor a battleground queue's", opcode);
             return false;
         }
         if (hex.size() % 2 != 0 || hex.size() > 512 || !player->GetSession() || !player->IsInWorld())
@@ -3824,14 +3831,40 @@ public:
     }
 
     // MergedWorlds class system, stage 10 chunk 10.10 (MWDevNotes research 15a sections 2.3 and 9.1): .mwclass set <primary> <secondary|none> [player] sets
-    // an online character's Primary and Secondary in ONE switch of the class switch engine (a swap, or both new), as chunk 10.11's border will: a request
-    // flagged border (bothSlots, no cast, no cooldown), at the target's next update.  Either slot may also stay as it is (then it is an ordinary one-slot
-    // change, still flagged).  The engine decides the rest: the gate (a Ragnarok or City of Heroes Primary opens with this chunk; where it may be is
-    // chunk 10.11's, so this works in place, anywhere, for tests), the matrix, IsClassOffered, the handlers' CanSwitch; a Secondary entering beside a new
-    // Primary with a pre-rewrite profile waiting is refused.  The Secondary is required (none drops it), so a player name is never read as a class.
+    // an online character's Primary and Secondary in ONE switch of the class switch engine (a swap, or both new): a request flagged bothSlots (no cast, no
+    // cooldown), at the target's next update.  Either slot may also stay as it is (then it is an ordinary one-slot change).  The engine decides the rest:
+    // the gate, the place's class rule (stage 10 chunk 10.11, D386: no longer a border request, so a Ragnarok or City of Heroes Primary only on its own
+    // world's maps, and the Secondary lock of T211), the matrix, IsClassOffered, the handlers' CanSwitch; a Secondary entering beside a new Primary with a
+    // pre-rewrite profile waiting is refused.  The Secondary is required (none drops it), so a player name is never read as a class.
     // Every refusal reaches the target's chat from the engine; this prints what it asked for and, when the target is not the GM's own character, the
     // refusal.  The world thread (a command)
     static bool HandleMWClassSetCommand(ChatHandler* handler, std::string primaryName, std::string secondaryName, Optional<PlayerIdentifier> playerTarget)
+    {
+        return MWClassSetForCommand(handler, primaryName, secondaryName, playerTarget, false);
+    }
+
+    // Stage 10 chunk 10.11's fix batch, a test tool: .mwclass forceset <primary> <secondary|none> [player] is .mwclass set with the place's class rule
+    // (mw_world_rule) and the Secondary lock (T211) not asked of the classes entering (MWClassSwitchRequest::ignorePlace), so a test can seat a state a
+    // pre-rewrite character or a later unlock leaves (a Ragnarok Secondary in Azeroth).  Everything else of the engine is asked as for .mwclass set
+    static bool HandleMWClassForceSetCommand(ChatHandler* handler, std::string primaryName, std::string secondaryName, Optional<PlayerIdentifier> playerTarget)
+    {
+        return MWClassSetForCommand(handler, primaryName, secondaryName, playerTarget, true);
+    }
+
+    // Stage 10 chunk 10.11's fix batch, a test tool: .mwclass refusereentry [player]: the target's next delayed teleport is refused at its re-entry
+    // (Player::Update's end), right after OnPlayerBeforeTeleport, as a module's or a map's own refusal would come.  The world thread (a command)
+    static bool HandleMWClassRefuseReentryCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        player->SetDebugRefuseReentry(true);
+        handler->PSendSysMessage("mwclass refusereentry: {} ({}): the next delayed teleport's re-entry is refused", player->GetName(), player->GetGUID().GetCounter());
+        return true;
+    }
+
+    static bool MWClassSetForCommand(ChatHandler* handler, std::string const& primaryName, std::string const& secondaryName, Optional<PlayerIdentifier>& playerTarget,
+        bool ignorePlace)
     {
         MWClassId const newPrimary = FindMWClassForCommand(primaryName);
         bool const noSecondary = StringEqualI(secondaryName, "none");
@@ -3860,11 +3893,11 @@ public:
             request.secondaryKey = (secondary.IsSet() && secondary.cls == newSecondary) ? secondary.key : uint32(newSecondary.id);
         }
         request.bothSlots = true;
-        request.border = true;
-        handler->PSendSysMessage("mwclass set: {} ({}): Primary {} to {} ({}, {}; class byte {}), Secondary {} to {} (one switch)", player->GetName(),
+        request.ignorePlace = ignorePlace;
+        handler->PSendSysMessage("mwclass set: {} ({}): Primary {} to {} ({}, {}; class byte {}), Secondary {} to {} (one switch{})", player->GetName(),
             player->GetGUID().GetCounter(), sMWClassMgr->GetClassName(primary.cls), sMWClassMgr->GetClassName(newPrimary), MWWorlds::GetWorldName(newPrimary.world),
             uint32(newPrimary.id), uint32(sMWClassMgr->GetClassByte(newPrimary)), secondary.IsSet() ? sMWClassMgr->GetClassName(secondary.cls) : std::string("none"),
-            newSecondary.IsSet() ? sMWClassMgr->GetClassName(newSecondary) : std::string("none"));
+            newSecondary.IsSet() ? sMWClassMgr->GetClassName(newSecondary) : std::string("none"), ignorePlace ? "; the place's rule and the Secondary lock not asked" : "");
 
         std::string refusal;
         if (!player->BeginClassSwitch(request, 0, &refusal))

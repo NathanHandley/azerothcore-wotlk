@@ -1162,7 +1162,10 @@ enum TeleportToOptions
     TELE_TO_SPELL               = 0x10,
     TELE_TO_NOT_LEAVE_VEHICLE   = 0x20,
     TELE_TO_WITH_PET            = 0x40,
-    TELE_TO_NOT_LEAVE_TAXI      = 0x80
+    TELE_TO_NOT_LEAVE_TAXI      = 0x80,
+    // MergedWorlds stage 10 chunk 10.11: a teleport that can neither wait for the border's switch nor be refused (a map's unload sending its players
+    // home): at a border it crosses with the set as it is, and the arrival repair changes it there (Player::_PrepareBorderDeparture)
+    TELE_TO_MW_BORDER_NOW       = 0x100
 };
 
 /// Type of environmental damages
@@ -1252,6 +1255,7 @@ enum PlayerLoginQueryIndex
     PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_INBOX               = 53,      // Stage 8 chunk 8.1: the inbox (mw_character_combo_inventory), with the item columns
     PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SKILLS_BEST         = 54,      // Stage 6 chunk 6.5b (D221): the greatest parked value of each skill line
     PLAYER_LOGIN_QUERY_LOAD_MW_CARRIED_ITEMS             = 55,      // Stage 9 chunk 9.1: the classes' carried inventories (mw_character_inventory), with the item columns
+    PLAYER_LOGIN_QUERY_LOAD_MW_WORLD_SETS                = 56,      // Stage 10 chunk 10.11: the remembered class set of each place (mw_character_world_set)
     MAX_PLAYER_LOGIN_QUERY
 };
 
@@ -2630,7 +2634,37 @@ public:
     [[nodiscard]] bool IsClassSwitchPending() const { return m_mwClassSwitch.pending; }
     [[nodiscard]] MWClassSwitchRequest const& GetPendingClassSwitch() const { return m_mwClassSwitch.request; }
     // The character's state allows a switch (in the world, alive, out of combat, not in a game identity form ...); reason says why not
-    bool CanSwitchClassesNow(std::string& reason) const;
+    // Stage 10 chunk 10.11's fix batch (research 15a section 2.4, D384): border, a border request's: the battleground, queue and dungeon finder tests are passed
+    bool CanSwitchClassesNow(std::string& reason, bool border = false) const;
+
+    // MergedWorlds class system, stage 10 chunk 10.11: the border (PlayerClassSwitch.cpp, the block at its end; MWDevNotes research 15a sections 1.3, 2.3
+    // to 2.5, 3.1, research 15b sections 2.1 to 2.5).  DoesClassSetFitPlace: the Primary is in the place's Primary mask and the Secondary none or in its
+    // Secondary mask (mw_world_rule; a place with no rule binds nobody).  DoesClassPairFitPlace: the same for any pair.  ResolveBorderSet: the one
+    // resolver, the set the character would have on that place and the step that gave it (MWBorderStep); memory only, never the database, so a packet
+    // handler may ask it (GetLevelForMap); skipped: classes not to take as the Primary (the departure's pass over a class with a pre-rewrite profile
+    // waiting).  IsSecondaryLockedFor: THE test of the Secondary lock of Midgard and Primal Earth (T211; chunk 18.24 adds the world's unlock here).
+    // GetWorldSetRow: the remembered set of a place, nullptr when none.  The player's own thread (or the world thread while the maps are idle)
+    [[nodiscard]] bool DoesClassSetFitPlace(uint8 world, uint8 plane) const;
+    [[nodiscard]] static bool DoesClassPairFitPlace(MWClassId primary, MWClassId secondary, uint8 world, uint8 plane);
+    uint8 ResolveBorderSet(uint8 world, uint8 plane, MWBorderResolution& out, std::vector<MWClassId> const* skipped = nullptr) const;
+    [[nodiscard]] bool IsSecondaryLockedFor(uint8 world) const;
+    [[nodiscard]] MWWorldSetRow const* GetWorldSetRow(uint8 world, uint8 plane) const;
+    // The client set its player up after the last arrival (CMSG_SET_ACTIVE_MOVER, the end of its PostInitActivePlayer): the arrival repair's switch
+    // waits for it, since a switch's spell list and action bars that reach a client still setting its player up make it drop, and tell the server to
+    // delete, every button of a spell it does not know yet.  World thread (WorldSession::HandleSetActiveMoverOpcode, PROCESS_THREADUNSAFE: the maps idle)
+    void SetBorderClientReady() { m_mwBorderClientReady = true; }
+    // Stage 10 chunk 10.11's fix batch.  ShouldTellSwitchLine: a chat line of the class switch engine (SendSwitchMessage) goes out, unless a border's
+    // switch (the departure's or the arrival repair's, while IsBorderChatQuiet) already told it since the border began: one line per distinct reason.
+    // LeaveQueuesAfterBorder (D384, research 15a sections 2.4 and 6.4): the battleground, arena and dungeon finder queues the character still holds after
+    // a border are left, with one chat line; the queue of the battleground or arena it is entering or is in stays (its invitation's teleport is the
+    // usual border).  The queue managers are the world thread's: a border only marks it (HasBorderQueueLeave, on the map's thread) and
+    // WorldSession::Update's thread-unsafe part calls it, while the maps are idle.  SetDebugRefuseReentry: GM .mwclass refusereentry (a test tool)
+    bool ShouldTellSwitchLine(std::string const& text);
+    [[nodiscard]] bool IsBorderChatQuiet() const { return m_mwBorderChatQuiet; }
+    void SetBorderChatQuiet(bool quiet) { m_mwBorderChatQuiet = quiet; }
+    [[nodiscard]] bool HasBorderQueueLeave() const { return m_mwBorderLeaveQueues; }
+    void LeaveQueuesAfterBorder();
+    void SetDebugRefuseReentry(bool refuse) { m_mwDebugRefuseReentry = refuse; }
     // A blocking read of one class's record flags and of its rows in the parked and combination tables (MWClassRecordState)
     bool QueryClassRecordState(MWClassId cls, uint32 key, MWClassRecordState& state) const;
     // The legacy import (stage 3a-3): whether a Secondary of cls (unset: no Secondary) under the current Primary would be brought over from a
@@ -4209,6 +4243,23 @@ protected:
         MWLoginPrimary& loginPrimary) const;
     void _LoadClassSet(PreparedQueryResult characterResult, std::vector<MWClassRecordRow> const& records, PreparedQueryResult powersResult,
         MWLoginPrimary const& loginPrimary);
+    // Stage 10 chunk 10.11: the border's private steps (PlayerClassSwitch.cpp).  _LoadClassWorldSets: the login's rows.  _SetWorldSetRow / _AppendWorldSetRow:
+    // a remembered set into memory / into a transaction.  _CanSeatClassAt: "can be seated" of research 15a section 1.3 (offered, the place's rule, the
+    // matrix when in force, the engine's candidate tests, the Secondary lock; memory only).  _FillBorderSecondary: research 15b's Fill.
+    // _FindFirstBorderPrimary: step (c)'s Primary.  _GetSwitchPlace: the place a request is judged by.  _PrepareBorderDeparture: the departure hook's
+    // first part in Player::TeleportTo (MWBorderDeparture).  _BuildBorderRequest: the border request for a place (the pass over a waiting import; blocking
+    // reads).  _CrossBorder: the departure's switch (the re-entry of the delayed teleport, Player::Update's end).  _UpdateBorderArrival: the arrival repair
+    void _LoadClassWorldSets(PreparedQueryResult result);
+    void _SetWorldSetRow(MWWorldSetRow const& row);
+    void _AppendWorldSetRow(CharacterDatabaseTransaction trans, MWWorldSetRow const& row, bool keepExisting = false) const;
+    bool _CanSeatClassAt(MWClassId cls, uint8 slot, uint8 world, uint8 plane, MWClassId other) const;
+    MWClassId _FillBorderSecondary(uint8 world, uint8 plane, MWClassId primary) const;
+    MWClassId _FindFirstBorderPrimary(uint8 world, uint8 plane, std::vector<MWClassId> const* skipped) const;
+    void _GetSwitchPlace(MWClassSwitchRequest const& request, uint8& world, uint8& plane) const;
+    uint8 _PrepareBorderDeparture(WorldLocation const& destination, uint32 options, uint8 world, uint8 plane);
+    bool _BuildBorderRequest(uint8 world, uint8 plane, uint8 leftWorld, uint8 leftPlane, MWClassSwitchRequest& request, std::string& why);
+    void _CrossBorder(uint8 world, uint8 plane);
+    void _UpdateBorderArrival(uint32 diff);
     void _SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues const& saveValues);
     void _PersistClassSetNow();
     void _RecomputeClassSet();
@@ -4318,7 +4369,7 @@ protected:
     // mailed (MailClassEquipment), whichever slot it had; a closed class still active (only the Bonus can be one) is not, and is logged.  Stage 9 chunk
     // 9.6: a class with carried inventory rows is a candidate too, and its bags go with its set (its inventory's items count among what it left a switch with)
     void _MailClosedClassEquipment(std::vector<MWClassDroppedItems> const& dropped);
-    bool _CanChangePrimaryClassNow(std::string& reason) const;
+    bool _CanChangePrimaryClassNow(std::string& reason, bool border = false) const;
     Item* _DetachWorldEquipmentItem(uint8 world, uint32 key, uint8 slot);
     void _AttachWorldEquipmentItem(uint8 world, uint32 key, uint8 slot, Item* item, bool isRowChanged);
     InventoryResult _CanPutInWorldEquipment(Item* item) const;
@@ -4708,6 +4759,31 @@ private:
     bool m_mwClassProgressUndoAdded = false;        // ... that call added the record
     MWClassRecordRow m_mwClassProgressUndoRow;      // ... the record before it (world and key name the class)
     bool m_mwGameFormHeld = false;                  // ... the hold: set by the forced leave, cleared at the arrival or by Player::Update
+    // Stage 10 chunk 10.11, the border (the player's own thread): the delayed teleport's re-entry from Player::Update is under way (the departure's
+    // switch may run); the arrival repair is to look at the set (set at every arrival, SendInitialPacketsAfterAddToMap) and its retry timer, its last
+    // logged wait, whether its switch ran (the map's form then goes on); the place a border crossed unfit left (MW_CLASS_WORLD_NONE: none known);
+    // the getMSTime of the departure's switch (0: none), for the border's time logged at the arrival
+    bool m_mwTeleportReentry = false;
+    bool m_mwBorderArrivalCheck = false;
+    uint32 m_mwBorderRetryTimer = 0;
+    std::string m_mwBorderWait;
+    bool m_mwBorderRepaired = false;
+    uint8 m_mwBorderLeftWorld = MW_CLASS_WORLD_NONE;
+    uint8 m_mwBorderLeftPlane = 0;
+    uint32 m_mwBorderStartMS = 0;
+    bool m_mwBorderClientReady = false;             // ... the client set its player up after the arrival (SetBorderClientReady), and the time the
+    uint32 m_mwBorderClientWaitMS = 0;              // repair has waited for it (it goes on without after 30 seconds)
+    // Stage 10 chunk 10.11's fix batch: the arrival repair's switches since the arrival (its backoff); the chat lines a border's switches told since the
+    // border began, and whether a border's switch runs (ShouldTellSwitchLine); a border marked the queues to leave (LeaveQueuesAfterBorder, the world
+    // thread); the form's leave before the departure's switch, in ms (logged by _CrossBorder); the entry point TeleportToEntryPoint took for a teleport
+    // that waits for its re-entry (put back if that re-entry is refused, review S6); the test tool's refusal of the next re-entry (Player::TeleportTo)
+    uint8 m_mwBorderAttempts = 0;
+    std::unordered_set<std::string> m_mwBorderTold;
+    bool m_mwBorderChatQuiet = false;
+    bool m_mwBorderLeaveQueues = false;
+    uint32 m_mwBorderFormLeaveMS = 0;
+    WorldLocation m_mwEntryPointTaken;
+    bool m_mwDebugRefuseReentry = false;
     bool m_mwGameFormEnded = false;                 // ... a form ended since the login, at m_mwGameFormEndedAtMS (GameTime::GetGameTimeMS)
     uint64 m_mwGameFormEndedAtMS = 0;
     MWClassSwitchState m_mwClassSwitch;   // MergedWorlds class switch engine: the switch waiting on its cast (the player's map thread, or a command)

@@ -1066,7 +1066,8 @@ void Map::RemoveAllPlayers()
             {
                 // this is happening for bg
                 LOG_ERROR("maps", "Map::UnloadAll: player {} is still in map {} during unload, this should not happen!", player->GetName(), GetId());
-                player->TeleportTo(player->m_homebindMapId, player->m_homebindX, player->m_homebindY, player->m_homebindZ, player->GetOrientation());
+                // MergedWorlds stage 10 chunk 10.11: the map is unloading, so a border cannot wait for the player's next update (TELE_TO_MW_BORDER_NOW)
+                player->TeleportTo(player->m_homebindMapId, player->m_homebindX, player->m_homebindY, player->m_homebindZ, player->GetOrientation(), TELE_TO_MW_BORDER_NOW);
             }
         }
     }
@@ -2480,7 +2481,7 @@ void BattlegroundMap::RemoveAllPlayers()
         for (MapRefMgr::iterator itr = m_mapRefMgr.begin(); itr != m_mapRefMgr.end(); ++itr)
             if (Player* player = itr->GetSource())
                 if (!player->IsBeingTeleportedFar())
-                    player->TeleportTo(player->GetEntryPoint());
+                    player->TeleportTo(player->GetEntryPoint(), TELE_TO_MW_BORDER_NOW); // MergedWorlds stage 10 chunk 10.11: an unload cannot wait for a border
 }
 
 Corpse* Map::GetCorpse(ObjectGuid const& guid)

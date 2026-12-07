@@ -1085,6 +1085,15 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_INS_MW_MAIL_ITEM_FROM_CLASS_INV, "INSERT INTO mail_items (mail_id, item_guid, receiver) SELECT ?, item, ? FROM mw_character_inventory "
         "WHERE guid = ? AND world = ? AND class_key = ? AND item = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_CLASS_INV_ITEM_OF_CLASS, "DELETE FROM mw_character_inventory WHERE guid = ? AND world = ? AND class_key = ? AND item = ?", CONNECTION_ASYNC);
+
+    // MergedWorlds class system, stage 10 chunk 10.11 (research 15a section 3.1, research 15b section 2.3): the remembered class set of each place
+    PrepareStatement(CHAR_SEL_MW_CHARACTER_WORLD_SETS, "SELECT world, plane, primary_world, primary_key, secondary_world, secondary_key FROM mw_character_world_set WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_REP_MW_CHARACTER_WORLD_SET, "REPLACE INTO mw_character_world_set (guid, world, plane, primary_world, primary_key, secondary_world, secondary_key, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CHARACTER_WORLD_SETS, "DELETE FROM mw_character_world_set WHERE guid = ?", CONNECTION_ASYNC);
+    // Stage 10 chunk 10.11's fix batch (N9): a row written only where the place has none (an existing row is never overwritten)
+    PrepareStatement(CHAR_INS_MW_CHARACTER_WORLD_SET_KEEP, "INSERT IGNORE INTO mw_character_world_set (guid, world, plane, primary_world, primary_key, secondary_world, secondary_key, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
 }
 
 CharacterDatabaseConnection::CharacterDatabaseConnection(MySQLConnectionInfo& connInfo) : MySQLConnection(connInfo)
