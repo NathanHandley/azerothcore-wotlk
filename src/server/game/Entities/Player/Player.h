@@ -1769,7 +1769,7 @@ public:
     void SendCarriedInventories();
     // Chunk 9.6 (TODO T143 c and l): the message again when the selection's freeze may have started or ended where the core is told: a trade opened or
     // closed (TradeHandler, Player::TradeCancel), and a module registered with RegisterCarriedSlotsUser whose set went into or out of the stock slots
-    // (the module calls this; none does yet: T127).  Nothing before the login's message went, or while leaving the world
+    // (the module calls this: mod-rowow since chunk W1, T127).  Nothing before the login's message went, or while leaving the world
     void OnCarriedFreezeChanged();
     // Chunk 9.3: the expiry of a held bag's duration (Item::UpdateDuration): a bag held at a held bag address is destroyed there with its contents, never
     // by its own slot (19 + n is the selected inventory's bag place n).  False when the item is no held bag (the stock destroy then runs)
@@ -1800,9 +1800,9 @@ public:
     // Chunk 9.2b (research 13 section 4.5, D311): a game module has its own set of items in the stock carried slots (mod-rowow's Ragnarok set).  While
     // true the four inventories are frozen: nothing overflows into an inventory that is not selected, nothing moves between inventories, the world rule
     // is not asked for the stock places, and the selection cannot change (chunk 9.3); the stock carried slots then behave exactly as before stage 9.
-    // Three tests, any of which freezes: a form is on (ScriptMgr::OnPlayerCanUseClassAbilities false), a registered module says its set is in
-    // (RegisterCarriedSlotsUser), and the stand-in until mod-rowow registers: a Midgard item anywhere in the stock carried slots.  which (optional): the
-    // test that fired, for the GM tools
+    // Two tests, either of which freezes: a form is on (ScriptMgr::OnPlayerCanUseClassAbilities false), a registered module says its set is in
+    // (RegisterCarriedSlotsUser).  An item's world is never asked: chunk W1 (research 19, D581, T127) removed the stand-in that froze on any Midgard item
+    // in the stock carried slots, since the main bags hold every world's items.  which (optional): the test that fired, for the GM tools
     [[nodiscard]] bool AreCarriedSlotsBorrowed(char const** which = nullptr) const;
     // The registry of section 4.5: a module that puts its own set into the stock carried slots registers, at startup before any session exists (as
     // RegisterWorldEquipment), a function that answers true while its set is in them.  Read only after startup (any map thread)

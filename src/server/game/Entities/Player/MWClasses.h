@@ -761,7 +761,7 @@ public:
     // Player::SetClassProgress.  False with a text when it cannot.  The thread that runs the player (a command: the world thread)
     virtual bool SetClassLevelByCore(Player* /*player*/, MWClassId /*cls*/, uint8 /*level*/, std::string* /*refusal*/) { return false; }
     // False: a slot holding this class has no carried class inventory (stage 9), as an empty slot has none.  A Ragnarok class's items are its
-    // game character's set, and one Midgard item in a selected class inventory would freeze all four inventories (Player::AreCarriedSlotsBorrowed)
+    // game character's set (mod-rowow's swap) until research 19's chunk W3b gives each Ragnarok class its own bags as its class inventory (D580)
     virtual bool UsesClassInventory(uint16 /*classId*/) const { return true; }
     // A change of roles or alignment closed this class (it went dormant), for a class with no class container to mail from (the dormant mail of
     // stage 8 chunk 8.6 knows the containers only).  Since chunk 10.5 Player::_MailClosedClassEquipment calls it once the change is final, for every

@@ -241,33 +241,15 @@ bool Player::AreCarriedSlotsBorrowed(char const** which) const
             *which = "a form is on (OnPlayerCanUseClassAbilities)";
         return true;
     }
-    // 2. A registered module says its set is in the slots (mod-rowow's Ragnarok page viewed out of the form, once it registers: TODO T127)
+    // 2. A registered module says its set is in the slots (mod-rowow: its Ragnarok set, in the form or on the Ragnarok page viewed out of it).  Chunk
+    // W1 (MWDevNotes research 19, D581, TODO T127): the stand-in that stood here (any Midgard item in the stock carried slots froze them) is gone;
+    // an item's world says nothing about whose set is in the slots (the owner's 2026-12-06 decision: the main bags hold every world's items)
     for (CarriedSlotsUserTest test : CarriedSlotsUsers())
     {
         if (test(self))
         {
             if (which)
                 *which = "a registered module has its set in the slots (RegisterCarriedSlotsUser)";
-            return true;
-        }
-    }
-    // 3. The stand-in until mod-rowow registers: a Midgard item in the stock carried slots (the Ragnarok set's Adventurer's Bags sit in the bag places
-    // while it is in).  Midgard only: City of Heroes items live in the normal bags and must not freeze them
-    auto isMidgard = [](Item const* item) { return item && item->GetTemplate() && item->GetTemplate()->World == MW_WORLD_MIDGARD; };
-    for (uint8 slot = INVENTORY_SLOT_BAG_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
-    {
-        Item* item = m_items[slot];
-        if (!item)
-            continue;
-        bool midgard = isMidgard(item);
-        if (!midgard && slot < INVENTORY_SLOT_BAG_END)
-            if (Bag* bag = item->ToBag())
-                for (uint32 j = 0; j < bag->GetBagSize() && !midgard; ++j)
-                    midgard = isMidgard(bag->GetItemByPos(uint8(j)));
-        if (midgard)
-        {
-            if (which)
-                *which = "a Midgard item is in the stock carried slots (the stand-in test)";
             return true;
         }
     }

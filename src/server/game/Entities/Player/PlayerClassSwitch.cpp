@@ -974,7 +974,8 @@ bool Player::CanSwitchClassesNow(std::string& reason) const
     else if (!sScriptMgr->OnPlayerCanUseClassAbilities(const_cast<Player*>(this)))
         reason = "You cannot change your class while you are in another world's form.";
     // Stage 9 chunk 9.3 (research 13 sections 4.5 and 7.1, D311): nor while a game module has its own set in the stock carried slots, which the form
-    // hook above does not see out of a form (mod-rowow's Ragnarok page viewed; until it registers, the stand-in: a Midgard item in the stock slots)
+    // hook above does not see out of a form (mod-rowow's Ragnarok page viewed: its registered test).  Since chunk W1 (T127) a Midgard item in the bags
+    // alone no longer refuses a class change
     else if (AreCarriedSlotsBorrowed())
         reason = "You cannot change your class while another world's set is in your bags.";
     else
