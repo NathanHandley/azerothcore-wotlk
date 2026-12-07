@@ -694,6 +694,15 @@ void Player::SetFormPowerMask(uint32 mask, Powers displayPower /*= POWER_MANA*/)
 bool Player::BeginGameForm(uint8 world)
 {
     MWGameFormHandler* handler = sMWClassMgr->GetGameFormHandler(world);
+    // Stage 10 chunk 10.11 (research 15a D382): a form plays the Primary's own game character, so it goes on only while the Primary is of the form's
+    // world.  A character that crossed a border with its set as it was (dead, or a switch that could not run) stays as itself until the arrival repair
+    // seats such a Primary, which then puts the map's form on (Player::_UpdateBorderArrival).  Not an error: logged as information
+    if (m_mwClassSet.loaded && GetPrimaryClass().cls.world != world)
+    {
+        LOG_INFO("server.mwclass", "Player::BeginGameForm: player {} ({}) on map {}: the form of world {} waits: the Primary {} is not of that world", GetName(),
+            GetGUID().GetCounter(), GetMapId(), uint32(world), sMWClassMgr->GetClassName(GetPrimaryClass().cls));
+        return false;
+    }
     char const* refusal = nullptr;
     if (m_mwGameFormWorld != MW_CLASS_WORLD_NONE)
         refusal = "another world's form is on";
@@ -1618,6 +1627,22 @@ void Player::UpdateClassSetLevels()
 
 uint8 Player::GetLevelForMap(uint32 mapId) const
 {
+    // Stage 10 chunk 10.11 (research 15a D383, research 15b section 2.5): a map whose place the set does not fit is entered with the set the border
+    // gives there (ResolveBorderSet, memory only), so the level is that Primary's (its record's, else its start level), held to the world's play level
+    if (m_mwClassSet.loaded)
+    {
+        uint8 const world = MapWorlds::GetWorldOfMap(mapId);
+        uint8 const plane = MapWorlds::GetPlaneOfMap(mapId);
+        MWBorderResolution resolution;
+        if (!DoesClassSetFitPlace(world, plane) && ResolveBorderSet(world, plane, resolution) != MW_BORDER_STEP_NONE && resolution.primary != GetPrimaryClass().cls)
+        {
+            uint8 level = GetNewClassStartLevel(resolution.primary);
+            if (MWClassRecordRow const* row = GetClassRecord(resolution.primary.world, resolution.primary.id))
+                level = std::max<uint8>(row->level, 1);
+            uint8 const borderPlayMax = sMWClassMgr->GetWorldPlayMaxLevel(world);
+            return (borderPlayMax != 0 && level > borderPlayMax) ? borderPlayMax : level;
+        }
+    }
     // Not clamped: the level as today (a character in a form, and every character the clamp never holds).  An unclamped character asking about a
     // map of a world that would clamp it is judged by the level it has where it stands
     if (m_mwClassSet.worldClampLevel == 0)
@@ -2357,6 +2382,28 @@ void Player::_SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues 
             (secondary.IsSet() && row.world == secondary.cls.world && row.key == secondary.key);
         if (!inSlot)
             AppendClassProgressRow(trans, lowGuid, row);
+    }
+
+    // Stage 10 chunk 10.11 (research 15a section 3.1, research 15b section 2.3): the remembered set of the place stood on follows the set there, once
+    // the place has one (a border wrote it): a memory comparison, a row only when it differs.  Never while the set does not fit the place, never during
+    // a transfer (the map is still the old one's until the arrival)
+    if (!classSet.worldSets.empty() && IsInWorld() && !IsBeingTeleported())
+    {
+        uint32 const mapId = GetMapId();
+        uint8 const world = MapWorlds::GetWorldOfMap(mapId);
+        uint8 const plane = MapWorlds::GetPlaneOfMap(mapId);
+        MWClassId const secondaryClass = secondary.IsSet() ? secondary.cls : MWClassId();
+        MWWorldSetRow const* placeRow = GetWorldSetRow(world, plane);
+        if (placeRow && (placeRow->primary != primary.cls || placeRow->secondary != secondaryClass) && DoesClassSetFitPlace(world, plane))
+        {
+            MWWorldSetRow updated = *placeRow;
+            updated.primary = primary.cls;
+            updated.primaryKey = primary.key;
+            updated.secondary = secondaryClass;
+            updated.secondaryKey = secondary.IsSet() ? secondary.key : 0;
+            _AppendWorldSetRow(trans, updated);
+            _SetWorldSetRow(updated);
+        }
     }
 }
 

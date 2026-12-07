@@ -1594,6 +1594,17 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
     if (!sScriptMgr->OnPlayerBeforeTeleport(this, mapid, x, y, z, orientation, options, target))
         return false;
 
+    // MergedWorlds stage 10 chunk 10.11's fix batch: the test tool's refusal of a delayed teleport's re-entry (GM .mwclass refusereentry), right after the
+    // hook, where a module's or a map's own refusal comes (Player::Update clears the far flag the first pass set)
+    if (m_mwTeleportReentry && m_mwDebugRefuseReentry)
+    {
+        m_mwDebugRefuseReentry = false;
+        LOG_INFO("server.mwclass", "Player::TeleportTo: player {} ({}) on map {}: the delayed teleport's re-entry to map {} is refused by the test tool", GetName(),
+            GetGUID().GetCounter(), GetMapId(), mapid);
+        SendTransferAborted(mapid, TRANSFER_ABORT_MAP_NOT_ALLOWED);
+        return false;
+    }
+
     // MergedWorlds devops (plan 22): an outgoing process sends nobody to another map.  The player moves to the realm instead
     if (GetMapId() != mapid && !sMWRollover->OnFarTeleport(this, mapid, x, y, z, orientation))
         return false;
@@ -1688,14 +1699,44 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
             if (GetTradeData())
                 TradeCancel(true);
 
+            // MergedWorlds stage 10 chunk 10.11 (research 15a section 2.4, research 15b section 2.5): the border.  The destination's place (world and
+            // plane) is judged against the Primary and the Secondary (mw_world_rule); a set that does not fit it changes in one switch on this map,
+            // before the transfer.  The first pass refuses (the character stays) or puts the teleport on the delayed path; the re-entry from
+            // Player::Update's end switches after the form's leave below; a teleport that cannot wait crosses with the set as it is
+            // (_PrepareBorderDeparture).  After every stock refusal and the delayed-teleport block above, before anything else of the transfer
+            uint8 const destinationWorld = MapWorlds::GetWorldOfMap(mapid);
+            uint8 const destinationPlane = MapWorlds::GetPlaneOfMap(mapid);
+            uint8 borderDeparture = MW_BORDER_DEPARTURE_UNFIT;
+            bool const border = m_mwClassSet.loaded && IsInWorld() && !DoesClassSetFitPlace(destinationWorld, destinationPlane);
+            if (border)
+            {
+                borderDeparture = _PrepareBorderDeparture(WorldLocation(mapid, x, y, z, orientation), options, destinationWorld, destinationPlane);
+                if (borderDeparture == MW_BORDER_DEPARTURE_REFUSED)
+                    return false;
+                if (borderDeparture == MW_BORDER_DEPARTURE_DELAYED)
+                    return true;
+            }
+
             // MergedWorlds stage 10 chunk 10.2 (T24): a game form is left on its own map before a transfer to a map of another world, so the character
             // departs as itself and no arrival meets another world's form.  Here: after every refusal above (the form is never left for a transfer
             // that does not start), after the delayed-teleport block (a teleport asked for in Unit::Update comes back here from Player::Update), in
             // the world on the old map, and before the clamp's lift.  The caller decides "another world"; the leave itself tests no world or map.
-            // Asked for inside a spell being carried out, the teleport is put on the delayed path instead and comes back here from Player::Update
-            if (GetGameFormWorld() != MW_CLASS_WORLD_NONE && IsInWorld() && MapWorlds::GetWorldOfMap(mapid) != GetGameFormWorld()
+            // Asked for inside a spell being carried out, the teleport is put on the delayed path instead and comes back here from Player::Update.
+            // Stage 10 chunk 10.11 (research 15b section 2.5): also at a border to the form's own world (the switch is refused in a form)
+            uint32 const formLeaveStartMS = getMSTime();
+            if (GetGameFormWorld() != MW_CLASS_WORLD_NONE && IsInWorld() && (destinationWorld != GetGameFormWorld() || border)
                 && !LeaveGameFormForTransfer(WorldLocation(mapid, x, y, z, orientation), options))
                 return true;
+            m_mwBorderFormLeaveMS = getMSTimeDiff(formLeaveStartMS, getMSTime()); // Stage 10 chunk 10.11's fix batch (N7): logged by _CrossBorder
+
+            // MergedWorlds stage 10 chunk 10.11: the border's switch, at the re-entry, on this (the old) map's thread.  The engine lifts the world clamp
+            // itself; whatever it does, the transfer goes on (a set that still does not fit is repaired at the arrival).  A pet the switch brought back
+            // is read again, so the far branch below puts it away with the rest
+            if (border && borderDeparture == MW_BORDER_DEPARTURE_SWITCH)
+            {
+                _CrossBorder(destinationWorld, destinationPlane);
+                pet = GetPet();
+            }
 
             // MergedWorlds stage 3b-2: leaving the world clamp's world, the real level goes back on before the character leaves the map, so the
             // arrival (a game identity form taking the level as the character's own) never sees the play level.  After the delayed-teleport
@@ -1781,7 +1822,14 @@ bool Player::TeleportToEntryPoint()
         return TeleportTo(m_homebindMapId, m_homebindX, m_homebindY, m_homebindZ, GetOrientation());
     }
 
-    return TeleportTo(loc);
+    // MergedWorlds stage 10 chunk 10.11's fix batch (review S6): the entry point is put back when the trip is refused, at once or at the delayed
+    // re-entry a border puts it on (Player::Update), so a refused trip does not go to the homebind the next time
+    bool const teleported = TeleportTo(loc);
+    if (!teleported)
+        m_entryPointData.joinPos = loc;
+    else if (HasDelayedTeleport())
+        m_mwEntryPointTaken = loc;
+    return teleported;
 }
 
 void Player::ProcessDelayedOperations()
@@ -4797,6 +4845,11 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
 
                 // MergedWorlds powers, step P7: the parked stock power values
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_POWERS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                // MergedWorlds stage 10 chunk 10.11: the remembered class set of each place
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_WORLD_SETS);
                 stmt->SetData(0, lowGuid);
                 trans->Append(stmt);
 
@@ -12680,6 +12733,28 @@ void Player::SendInitialPacketsAfterAddToMap()
     // MergedWorlds stage 3b-2: an arrival (a login, a map change) has the world clamp worked out at the character's first update on the map,
     // after the game identity forms' arrival hooks and while the live senders work
     RequestWorldLevelClampCheck();
+    // MergedWorlds stage 10 chunk 10.11: and the arrival repair looks at the set (Player::_UpdateBorderArrival); a border's time, from its switch to here
+    m_mwBorderArrivalCheck = true;
+    m_mwBorderRetryTimer = 0;
+    m_mwBorderClientReady = false;
+    m_mwBorderClientWaitMS = 0;
+    // Stage 10 chunk 10.11's fix batch (N6, N1): each arrival's repair starts afresh; the lines a border's switches told are kept from the departure's
+    // switch of this border to its arrival repair (one line per distinct reason), and forgotten at an arrival no departure's switch began (a login)
+    m_mwBorderRepaired = false;
+    m_mwBorderAttempts = 0;
+    if (m_mwBorderStartMS == 0)
+        m_mwBorderTold.clear();
+    // D384 (research 15a section 6.4): the bracket the queue chose (by GetLevelForMap, the level of the set the border seats) against the level seated
+    if (Battleground* bg = GetBattleground(); bg && bg->GetMapId() == GetMapId())
+        LOG_INFO("server.mwclass", "Player::SendInitialPacketsAfterAddToMap: player {} ({}) arrived in battleground {} (type {}, map {}) at level {}, Primary {}: its bracket is {} to {} ({})",
+            GetName(), GetGUID().GetCounter(), bg->GetInstanceID(), uint32(bg->GetBgTypeID()), GetMapId(), uint32(GetLevel()), sMWClassMgr->GetClassName(GetPrimaryClass().cls),
+            uint32(bg->GetMinLevel()), uint32(bg->GetMaxLevel()), (GetLevel() >= bg->GetMinLevel() && GetLevel() <= bg->GetMaxLevel()) ? "inside it" : "OUTSIDE it");
+    if (m_mwBorderStartMS != 0)
+    {
+        LOG_INFO("server.mwclass", "Player::SendInitialPacketsAfterAddToMap: player {} ({}) arrived on map {}: the border took {} ms from its switch to the arrival", GetName(),
+            GetGUID().GetCounter(), GetMapId(), getMSTimeDiff(m_mwBorderStartMS, getMSTime()));
+        m_mwBorderStartMS = 0;
+    }
 
     UpdateVisibilityForPlayer(true);
 

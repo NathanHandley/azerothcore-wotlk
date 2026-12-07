@@ -795,6 +795,8 @@ void WorldSession::HandleSetActiveMoverOpcode(WorldPacket& recvData)
         // bar started then (an airless zone, or logging in under water), while the client is still loading, which drops it.  Send the running
         // mirror timers again now
         _player->UpdateMirrorTimers();
+        // MergedWorlds class system, stage 10 chunk 10.11: and the border's arrival repair may switch now (Player::_UpdateBorderArrival)
+        _player->SetBorderClientReady();
     }
 }
 

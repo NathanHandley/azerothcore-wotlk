@@ -6375,6 +6375,8 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     // _LoadSkills, _LoadSpells, _LoadTalents and _LoadInventory), and before OnPlayerLoadFromDB, where a module puts its legacy class on it
     _LoadClassSet(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER), classRecords, holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_POWERS),
         loginPrimary);
+    // Stage 10 chunk 10.11: the remembered class set of each place, with the set (memory only after this; written by a border and the save)
+    _LoadClassWorldSets(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_WORLD_SETS));
 
     // Stage 5 (chunk 5.1, D52): the runes follow the class set (HasRunes: the Death Knight is an active WoW class), so they are set up once it is
     // loaded (stock and stage 4 did it just above, by the class byte).  Nothing between the two places reads runes.  A module's setter in

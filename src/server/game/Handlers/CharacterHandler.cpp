@@ -297,6 +297,11 @@ bool LoginQueryHolder::Initialize()
     stmt->SetData(0, rawGUID);
     res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CARRIED_ITEMS, stmt);
 
+    // Stage 10 chunk 10.11: the remembered class set of each place (Player::_LoadClassWorldSets)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CHARACTER_WORLD_SETS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_WORLD_SETS, stmt);
+
     return res;
 }
 

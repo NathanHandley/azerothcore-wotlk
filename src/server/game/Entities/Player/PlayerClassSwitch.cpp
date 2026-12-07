@@ -20,6 +20,9 @@
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
 #include "Bag.h"
+#include "Battleground.h"
+#include "BattlegroundMgr.h"
+#include "BattlegroundQueue.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "DBCStores.h"
@@ -33,6 +36,7 @@
 #include "Mail.h"
 #include "MailMgr.h"
 #include "Map.h"
+#include "MapWorlds.h"
 #include "MWClasses.h"
 #include "MWWorlds.h"
 #include "ObjectAccessor.h"
@@ -206,8 +210,30 @@ namespace
     {
         if (text.empty() || !player->GetSession() || player->GetSession()->PlayerLogout())
             return;
+        // Stage 10 chunk 10.11's fix batch (N1, N5): a border's switch tells each line once since the border began
+        if (!player->ShouldTellSwitchLine(text))
+            return;
         ChatHandler(player->GetSession()).SendSysMessage(text);
     }
+
+    // Stage 10 chunk 10.11's fix batch: while a border's switch runs (the departure's, the arrival repair's), its chat lines are told once each
+    // (Player::ShouldTellSwitchLine)
+    class BorderChatQuietScope
+    {
+    public:
+        BorderChatQuietScope(Player* player, bool quiet) : _player(player), _wasQuiet(player->IsBorderChatQuiet())
+        {
+            if (quiet)
+                _player->SetBorderChatQuiet(true);
+        }
+        ~BorderChatQuietScope() { _player->SetBorderChatQuiet(_wasQuiet); }
+        BorderChatQuietScope(BorderChatQuietScope const&) = delete;
+        BorderChatQuietScope& operator=(BorderChatQuietScope const&) = delete;
+
+    private:
+        Player* _player;
+        bool _wasQuiet;
+    };
 
     // Stage 2b and 2c: the names of the roles and alignments, for messages and the log
     char const* GetMatrixRoleText(uint8 role)
@@ -962,7 +988,7 @@ namespace
     }
 }
 
-bool Player::CanSwitchClassesNow(std::string& reason) const
+bool Player::CanSwitchClassesNow(std::string& reason, bool border) const
 {
     if (!IsInWorld() || IsBeingTeleported() || !GetSession() || GetSession()->PlayerLogout())
         reason = "You cannot change your class right now.";
@@ -976,7 +1002,9 @@ bool Player::CanSwitchClassesNow(std::string& reason) const
         reason = "You cannot change your class while something else has control of your character.";
     else if (duel)
         reason = "You cannot change your class during a duel.";
-    else if (InBattleground() || InBattlegroundQueue())
+    // Stage 10 chunk 10.11's fix batch (research 15a sections 2.4 and 6.4, D384): a border request passes the battleground and queue tests (the
+    // invitation's own teleport is the usual border; a queue still held after another border is left, Player::LeaveQueuesAfterBorder)
+    else if (!border && (InBattleground() || InBattlegroundQueue()))
         reason = "You cannot change your class while in a battleground or in the queue for one.";
     // A game identity form (RO, CoH) wears and uses the other game's things, which the switch would park as the class's
     else if (!sScriptMgr->OnPlayerCanUseClassAbilities(const_cast<Player*>(this)))
@@ -990,7 +1018,7 @@ bool Player::CanSwitchClassesNow(std::string& reason) const
     {
         // Queues are matched on level and role.  A group the dungeon finder already made is left alone
         lfg::LfgState lfgState = sLFGMgr->GetState(GetGUID());
-        if (lfgState == lfg::LFG_STATE_ROLECHECK || lfgState == lfg::LFG_STATE_QUEUED || lfgState == lfg::LFG_STATE_PROPOSAL)
+        if (!border && (lfgState == lfg::LFG_STATE_ROLECHECK || lfgState == lfg::LFG_STATE_QUEUED || lfgState == lfg::LFG_STATE_PROPOSAL))
             reason = "You cannot change your class while in the dungeon finder queue.";
         else
             return true;
@@ -1003,7 +1031,7 @@ bool Player::CanSwitchClassesNow(std::string& reason) const
 // put to its world's handler too (from == to): it may not go with the new Primary (stage 4, step 0a, D16)
 bool Player::_CanSwitchClassSet(MWClassSwitchRequest const& request, std::string& reason)
 {
-    if (!CanSwitchClassesNow(reason))
+    if (!CanSwitchClassesNow(reason, request.border))
         return false;
     if (!_CheckClassMatrixSwitch(request, reason))
         return false;
@@ -1109,6 +1137,16 @@ bool Player::_CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std:
     }
     if (!_CheckPrimaryClassCandidate(request.primary, reason))
         return false;
+    // Stage 10 chunk 10.11 (research 15a section 4, D386; TODO T232 a): a class is the Primary only where the place's class rule (mw_world_rule) lets it
+    // be, whoever asks (a GM's .mwclass primary and .mwclass set included); the place is a border's destination, else the map stood on
+    uint8 placeWorld = MW_CLASS_WORLD_NONE;
+    uint8 placePlane = 0;
+    _GetSwitchPlace(request, placeWorld, placePlane);
+    if (!request.ignorePlace && !sMWClassMgr->CanClassBeInSlotAt(request.primary, MW_CLASS_SLOT_PRIMARY, placeWorld, placePlane))
+    {
+        reason = Acore::StringFormat("|cffFF0000{}|r cannot be your Primary class in {}.", GetSwitchClassText(request.primary), MWWorlds::GetWorldName(placeWorld));
+        return false;
+    }
     if (request.primary.world != MW_WORLD_AZEROTH)
     {
         bool readFailed = false;
@@ -1137,7 +1175,10 @@ bool Player::_CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std:
             reason = "Change one class at a time: your Primary class or your Secondary class.";
             return false;
         }
-        if (!request.secondary.IsSet() || !(GetPrimaryClass().cls == request.secondary && GetPrimaryClass().key == request.secondaryKey))
+        // Stage 10 chunk 10.11 (research 15a section 2.3, TODO T232 a): a border request is never refused for a waiting import: its builder
+        // (_BuildBorderRequest) already passed over a Primary with one and left out a Secondary with one (one chat line), and it imports nothing and
+        // sets no mark, so "no Secondary" entering at a border leaves its pre-rewrite profile waiting under the Primary it was made beside
+        if (!request.border && (!request.secondary.IsSet() || !(GetPrimaryClass().cls == request.secondary && GetPrimaryClass().key == request.secondaryKey)))
         {
             bool readFailed = false;
             if (_IsClassImportWaiting(request.secondary, request.secondary.IsSet() ? request.secondaryKey : 0u, readFailed))
@@ -1206,6 +1247,26 @@ bool Player::_CheckSecondaryClassRequest(MWClassSwitchRequest const& request, st
     {
         reason = Acore::StringFormat("|cffFF0000{}|r cannot be your Secondary class: it is not a class you can take yet.", GetSwitchClassText(request.secondary));
         return false;
+    }
+    // Stage 10 chunk 10.11 (TODO T232 a, T211, D386): a class entering the Secondary slot, whoever asks: never one of a world locked until its unlock
+    // (IsSecondaryLockedFor, the one test chunk 18.24 changes), and only where the place's class rule lets it be the Secondary (a border's
+    // destination, else the map stood on).  A Secondary the request keeps is not judged
+    if (!secondaryKept && !request.ignorePlace)
+    {
+        if (IsSecondaryLockedFor(request.secondary.world))
+        {
+            reason = Acore::StringFormat("|cffFF0000{}|r cannot be your Secondary class until you have unlocked {} classes as a Secondary.", GetSwitchClassText(request.secondary),
+                MWWorlds::GetWorldName(request.secondary.world));
+            return false;
+        }
+        uint8 placeWorld = MW_CLASS_WORLD_NONE;
+        uint8 placePlane = 0;
+        _GetSwitchPlace(request, placeWorld, placePlane);
+        if (!sMWClassMgr->CanClassBeInSlotAt(request.secondary, MW_CLASS_SLOT_SECONDARY, placeWorld, placePlane))
+        {
+            reason = Acore::StringFormat("|cffFF0000{}|r cannot be your Secondary class in {}.", GetSwitchClassText(request.secondary), MWWorlds::GetWorldName(placeWorld));
+            return false;
+        }
     }
     if (request.secondary.world == MW_WORLD_AZEROTH)
     {
@@ -1320,9 +1381,11 @@ bool Player::_IsClassImportWaiting(MWClassId cls, uint32 key, bool& readFailed)
 
 // Stage 4 (chunk 4.2, spec section 5 step 2): the character's state, for a Primary change only (a Secondary change keeps CanSwitchClassesNow's
 // rules).  The level and role change under a group and an instance (D31); a resurrection offer and a pending instance bind refer to the old state
-bool Player::_CanChangePrimaryClassNow(std::string& reason) const
+bool Player::_CanChangePrimaryClassNow(std::string& reason, bool border) const
 {
-    if (GetMap() && GetMap()->Instanceable())
+    // Stage 10 chunk 10.11's fix batch (research 15a section 2.4, D384): not for a border request, at the departure (the character leaves that map in
+    // the same call) and in the arrival repair (a character unfit inside an instance is worse than a level that changes under its group)
+    if (!border && GetMap() && GetMap()->Instanceable())
         reason = "You cannot change your Primary class inside a dungeon, raid, battleground or arena.";
     else if (isResurrectRequested())
         reason = "You cannot change your Primary class while a resurrection is offered to you.";
@@ -1345,6 +1408,11 @@ MWClassId Player::FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRol
 {
     MWActiveClass const& primary = GetPrimaryClass();
     uint8 const gender = GetNativeGender();
+    uint32 const placeMapId = GetMapId();
+    uint8 const placeWorld = MapWorlds::GetWorldOfMap(placeMapId);
+    uint8 const placePlane = MapWorlds::GetPlaneOfMap(placeMapId);
+    MWWorldRule placeRule;
+    bool const hasPlaceRule = sMWClassMgr->GetWorldRule(placeWorld, placePlane, placeRule);
     for (bool held : { true, false })
     {
         for (MWClassId const& cls : sMWClassMgr->GetClassIds())
@@ -1353,10 +1421,10 @@ MWClassId Player::FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRol
                 continue;
             if (keptSecondary.IsSet() && cls == keptSecondary)
                 continue;
-            // Stage 10 chunk 10.10: the gate opens Midgard and Primal Earth to an explicit pick only; the system's own fallback stays on Azeroth and
-            // Norrath until chunk 10.11 judges a class by the place (research 15a section 4's last row).  The registry's order puts a held Ragnarok
-            // record before any Norrath class, so without this a change of roles or alignment could seat one anywhere
-            if (!MWClassMgr::CanClassOfWorldBePrimaryByDefault(cls.world))
+            // Stage 10 chunk 10.10: the gate opens Midgard and Primal Earth to an explicit pick only.  Stage 10 chunk 10.11 (research 15a section 4's
+            // last row): the place stood on judges the class (mw_world_rule); a place with no rule keeps 10.10's test (Azeroth and Norrath only), so
+            // the registry's order (a held Ragnarok record before any Norrath class) never seats one where no rule says it may be
+            if (hasPlaceRule ? !sMWClassMgr->CanClassBeInSlotAt(cls, MW_CLASS_SLOT_PRIMARY, placeWorld, placePlane) : !MWClassMgr::CanClassOfWorldBePrimaryByDefault(cls.world))
                 continue;
             // A class's record key is its class id (D75, D362)
             if ((GetClassRecord(cls.world, cls.id) != nullptr) != held)
@@ -2607,7 +2675,7 @@ bool Player::BeginClassSwitch(MWClassSwitchRequest const& request, uint32 castSp
     }
 
     std::string reason;
-    if (primaryChanges && (!_CheckPrimaryClassRequest(request, reason) || !_CanChangePrimaryClassNow(reason)))
+    if (primaryChanges && (!_CheckPrimaryClassRequest(request, reason) || !_CanChangePrimaryClassNow(reason, request.border)))
         return refuse(reason);
     if (!_CheckSecondaryClassRequest(request, reason))
         return refuse(reason);
@@ -2708,6 +2776,7 @@ void Player::_PerformClassSwitch()
 
     MWClassSwitchRequest request = m_mwClassSwitch.request;
     m_mwClassSwitch = MWClassSwitchState();
+    BorderChatQuietScope const borderChat(this, request.border);
 
     ObjectGuid::LowType lowGuid = GetGUID().GetCounter();
     MWActiveClass const oldPrimary = GetPrimaryClass();
@@ -2738,7 +2807,7 @@ void Player::_PerformClassSwitch()
     std::string reason;
     bool allowed = true;
     if (primaryChanges)
-        allowed = _CheckPrimaryClassRequest(request, reason) && _CanChangePrimaryClassNow(reason);
+        allowed = _CheckPrimaryClassRequest(request, reason) && _CanChangePrimaryClassNow(reason, request.border);
     if (allowed)
         allowed = _CheckSecondaryClassRequest(request, reason);
     if (!allowed || !_CanSwitchClassSet(request, reason))
@@ -2826,6 +2895,7 @@ void Player::_PerformClassSwitch()
         AppendSwitchRowLock(flushTrans, lowGuid);
         CharacterDatabase.AsyncCommitTransaction(flushTrans).m_future.wait();
     }
+    uint32 const flushDoneMS = getMSTime();
 
     // 3. Reads, before anything changes.  A class never played under the class system starts as new, unless its world holds a pre-rewrite
     // profile of it to bring over (below)
@@ -3197,7 +3267,7 @@ void Player::_PerformClassSwitch()
     MWClassImport import;
     MWClassImport imported;     // What passed the checks, written in transaction 2
     uint32 importSkippedItems = 0;
-    if (!primaryChanges)
+    if (!primaryChanges && !request.border)
     {
         SwitchClass* enteringSecondary = nullptr;
         for (SwitchClass& cls : entering)
@@ -3339,7 +3409,8 @@ void Player::_PerformClassSwitch()
     // Having no Secondary gets its import mark when a switch leaves it (its truth is the live tables) or enters it (imported now, or nothing to
     // import), so its pre-rewrite profile is brought over at most once (TODO T32)
     uint32 newCharacterFlags = m_mwClassSet.flags;
-    if (!primaryChanges && (!oldSecondary.IsSet() || !request.secondary.IsSet()))
+    // Stage 10 chunk 10.11: never at a border (it imports nothing, so it marks nothing: the profile stays waiting for the change made on its own)
+    if (!primaryChanges && !request.border && (!oldSecondary.IsSet() || !request.secondary.IsSet()))
         newCharacterFlags |= MW_CHARACTER_FLAG_NO_SECONDARY_MARKED;
 
     // 4. What the outgoing classes were doing ends here, as it would at a logout
@@ -3398,17 +3469,75 @@ void Player::_PerformClassSwitch()
     // fails takes nothing the character earned with it.  Waiting on it also waits out everything queued ahead (the pet's own save among
     // them).  Transaction 2 then reads the character tables as its statements run
     bool committed = false;
+    // Stage 10 chunk 10.11: the row of the place a border leaves, when the set left fits it (never a set that does not fit its place)
+    MWWorldSetRow leftRow;
+    bool writeLeftRow = false;
+    if (request.border && request.leftWorld != MW_CLASS_WORLD_NONE &&
+        DoesClassPairFitPlace(oldPrimary.cls, oldSecondary.IsSet() ? oldSecondary.cls : MWClassId(), request.leftWorld, request.leftPlane))
+    {
+        writeLeftRow = true;
+        leftRow.world = request.leftWorld;
+        leftRow.plane = request.leftPlane;
+        leftRow.primary = oldPrimary.cls;
+        leftRow.primaryKey = oldPrimary.key;
+        if (oldSecondary.IsSet())
+        {
+            leftRow.secondary = oldSecondary.cls;
+            leftRow.secondaryKey = oldSecondary.key;
+        }
+    }
+    // Stage 10 chunk 10.11's fix batch (N9): the set a border's switch replaces is remembered, in this transaction, for every place (world, physical
+    // plane, with a class rule) where it fits and that has no remembered set yet, so the first trip back gives the character its own pair (a character
+    // saved before chunk 10.11, a production character saved in a form, has no rows: step (c) would seat its highest class).  An existing row is never
+    // overwritten (in memory: GetWorldSetRow; in the database: INSERT IGNORE).  The astral planes need none: step (b) falls back to the world's other plane
+    std::vector<MWWorldSetRow> keptRows;
+    if (request.border)
+    {
+        MWClassId const oldSecondaryClass = oldSecondary.IsSet() ? oldSecondary.cls : MWClassId();
+        for (uint8 world = 0; world < MAX_MW_WORLDS; ++world)
+        {
+            uint8 const plane = MAP_PLANE_PHYSICAL;
+            MWWorldRule rule;
+            if (!sMWClassMgr->GetWorldRule(world, plane, rule) || (writeLeftRow && leftRow.world == world && leftRow.plane == plane) || GetWorldSetRow(world, plane) ||
+                !DoesClassPairFitPlace(oldPrimary.cls, oldSecondaryClass, world, plane))
+                continue;
+            MWWorldSetRow row;
+            row.world = world;
+            row.plane = plane;
+            row.primary = oldPrimary.cls;
+            row.primaryKey = oldPrimary.key;
+            if (oldSecondary.IsSet())
+            {
+                row.secondary = oldSecondary.cls;
+                row.secondaryKey = oldSecondary.key;
+            }
+            keptRows.push_back(row);
+        }
+    }
     std::vector<uint32> importedLearnedSpells;     // Stage 6 chunk 6.2: the import's gated spells, written into the learned record by transaction 2
     uint32 talentRowsParked = 0;
     SwitchPetPlan petPlan;
     std::string petRefusal;
+    // Stage 10 chunk 10.11's fix batch (N7): each database wait of the switch is timed, and logged after the reload
+    uint32 saveStartMS = 0;
+    uint32 saveBuiltMS = 0;
+    uint32 saveDoneMS = 0;
+    uint32 petsPlannedMS = 0;
+    uint32 trans2StartMS = 0;
+    uint32 trans2DoneMS = 0;
     if (!IsBeingTeleported() && carriedReady)
     {
         CharacterDatabaseTransaction saveTrans = CharacterDatabase.BeginTransaction();
         AppendSwitchRowLock(saveTrans, lowGuid);
+        saveStartMS = getMSTime();
         SaveToDB(saveTrans, false, true);
+        saveBuiltMS = getMSTime();
         // Chunk 4.5: the pets are read once the pet that was out is saved (transaction 1 waited it out), and what happens to them worked out
-        if (CharacterDatabase.AsyncCommitTransaction(saveTrans).m_future.get() && PlanSwitchPets(this, lowGuid, oldSet, newSet, petPlan, petRefusal))
+        bool const saveCommitted = CharacterDatabase.AsyncCommitTransaction(saveTrans).m_future.get();
+        saveDoneMS = getMSTime();
+        bool const petsPlanned = saveCommitted && PlanSwitchPets(this, lowGuid, oldSet, newSet, petPlan, petRefusal);
+        petsPlannedMS = getMSTime();
+        if (petsPlanned)
         {
             CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
             AppendSwitchRowLock(trans, lowGuid);
@@ -3948,6 +4077,13 @@ void Player::_PerformClassSwitch()
             // Chunk 4.5 (step 7 item 11): pets leave and return with their class, for every slot (PlanSwitchPets)
             AppendSwitchPetStatements(trans, lowGuid, petPlan);
 
+            // Stage 10 chunk 10.11 (research 15a section 3.1, 15b section 2.3): a border remembers the set left for the place left, in this transaction,
+            // so a crash after it finds the old place's row (the arrival repair's step (b) then gives the old pair back exactly)
+            if (writeLeftRow)
+                _AppendWorldSetRow(trans, leftRow);
+            for (MWWorldSetRow const& row : keptRows)
+                _AppendWorldSetRow(trans, row, true);
+
             // Stage 4 (step 7 item 12), last: the class column, with the incoming Primary's level, experience, rest, time at level, talent reset
             // cost and time and active spec from its record (made above if missing).  This is the statement that changes the class, in the same
             // transaction as every row above, so a login never finds a class whose rows are another's (spec 2.6)
@@ -3962,7 +4098,9 @@ void Player::_PerformClassSwitch()
                 trans->Append(stmt);
             }
 
+            trans2StartMS = getMSTime();
             committed = CharacterDatabase.AsyncCommitTransaction(trans).m_future.get();
+            trans2DoneMS = getMSTime();
         }
     }
 
@@ -3991,6 +4129,19 @@ void Player::_PerformClassSwitch()
         return;
     }
     uint32 switchCommittedMS = getMSTime();
+    if (writeLeftRow)
+        _SetWorldSetRow(leftRow);
+    if (!keptRows.empty())
+    {
+        std::string keptText;
+        for (MWWorldSetRow const& row : keptRows)
+        {
+            _SetWorldSetRow(row);
+            keptText += Acore::StringFormat(" ({}, {})", uint32(row.world), uint32(row.plane));
+        }
+        LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): the set it replaces, Primary {}, Secondary {}, is remembered for the places that had none:{}",
+            GetName(), lowGuid, GetSwitchClassText(oldPrimary.cls), oldSecondary.IsSet() ? GetSwitchClassText(oldSecondary.cls) : std::string("none"), keptText);
+    }
 
     // Stage 8 chunk 8.6 (the coordinator's point 2 b): a change of roles or alignment keeps, from MEMORY, what each class leaving the set left with: its
     // worn items as transaction 2 parked them, and its container's items (the class set is still the old one here, and the reload has not run).  The
@@ -4187,8 +4338,10 @@ void Player::_PerformClassSwitch()
             GetName(), lowGuid, GetClassSetPowerMask(), toName, newPowerMask);
 
     // Read back what a login would read
+    uint32 const holderStartMS = getMSTime();
     std::shared_ptr<CharacterDatabaseQueryHolder> holder = CreateProfileSwapQueryHolder(GetGUID(), primaryChanges);
     CharacterDatabase.DelayQueryHolder(holder).m_future.wait();
+    uint32 const holderDoneMS = getMSTime();
 
     // The auras that stayed are the kept ones the save really wrote, since one that cannot be saved would not survive a relog either
     std::unordered_set<uint32> keptAuraSpellIds;
@@ -4206,8 +4359,10 @@ void Player::_PerformClassSwitch()
         }
     }
 
+    uint32 const aurasDoneMS = getMSTime();
     uint8 const levelBeforeReload = GetLevel();
     bool reloaded = ReloadProfileFromDB(*holder, keptAuraSpellIds);
+    uint32 const reloadDoneMS = getMSTime();
 
     // Stage 4 (step 10 item 1): the reload took the class byte from the row; anything else means this object and the database disagree, which is
     // handled as a reload that failed (no save from now on, a disconnect, and the login loads the database's class)
@@ -4403,7 +4558,35 @@ void Player::_PerformClassSwitch()
         }
     }
     sScriptMgr->OnPlayerClassSetChanged(this);
-    if (bothChange)
+    if (request.border)
+    {
+        // Stage 10 chunk 10.11 (research 15b sections 2.4 and 5.2): a border says what the character enters as, and names the classes that rest (held, not
+        // closed: nothing of theirs is mailed or dropped)
+        std::string const placeName = MWWorlds::GetWorldName(request.placeWorld);
+        if (primaryChanges)
+        {
+            uint8 level = GetLevel();
+            if (MWClassRecordRow const* row = GetClassRecord(request.primary.world, request.primaryKey))
+                level = std::max<uint8>(row->level, 1);
+            SendSwitchMessage(this, Acore::StringFormat("You enter {} as |cff4CFF00{}|r, level {}{}.", placeName, GetSwitchClassText(request.primary), uint32(level),
+                request.secondary.IsSet() ? Acore::StringFormat(", with |cff4CFF00{}|r as your Secondary class", GetSwitchClassText(request.secondary)) : std::string()));
+        }
+        else if (request.secondary.IsSet())
+            SendSwitchMessage(this, Acore::StringFormat("Your Secondary class is now |cff4CFF00{}|r.", GetSwitchClassText(request.secondary)));
+        std::string resting;
+        uint32 restingCount = 0;
+        for (SwitchClass const& cls : leaving)
+        {
+            if (cls.slot == MW_CLASS_SLOT_BONUS || !cls.cls.IsSet())
+                continue;
+            resting += (resting.empty() ? "" : " and ") + GetSwitchClassText(cls.cls);
+            ++restingCount;
+        }
+        if (restingCount != 0)
+            SendSwitchMessage(this, primaryChanges ? Acore::StringFormat("Your {} {} until you return.", resting, restingCount == 1 ? "rests" : "rest")
+                : Acore::StringFormat("Your {} {} while you are in {}.", resting, restingCount == 1 ? "rests" : "rest", placeName));
+    }
+    else if (bothChange)
         SendSwitchMessage(this, Acore::StringFormat("Your Primary class is now |cff4CFF00{}|r, and your Secondary class {}.", GetSwitchClassText(request.primary),
             request.secondary.IsSet() ? Acore::StringFormat("|cff4CFF00{}|r", GetSwitchClassText(request.secondary)) : std::string("none")));
     else
@@ -4447,6 +4630,11 @@ void Player::_PerformClassSwitch()
             classItemsPutLive) : std::string(),
         primaryChanges ? Acore::StringFormat("; class byte {}{}, runes block {}, level {} to {}", uint32(getClass()), IsClassByteStandIn() ? " (a stand-in)" : "",
             HasRunes() ? "yes" : "no", uint32(levelBeforeReload), uint32(GetLevel())) : std::string());
+    LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}) switch's waits{}: flush {} ms, reads {} ms, save built {} ms, transaction 1 {} ms, pets "
+        "planned {} ms, transaction 2 built {} ms and committed {} ms, reload's queries {} ms, saved auras {} ms, reload {} ms, after it {} ms", GetName(), lowGuid,
+        request.border ? " (a border's)" : "", getMSTimeDiff(switchStartMS, flushDoneMS), getMSTimeDiff(flushDoneMS, saveStartMS), getMSTimeDiff(saveStartMS, saveBuiltMS),
+        getMSTimeDiff(saveBuiltMS, saveDoneMS), getMSTimeDiff(saveDoneMS, petsPlannedMS), getMSTimeDiff(petsPlannedMS, trans2StartMS), getMSTimeDiff(trans2StartMS, trans2DoneMS),
+        getMSTimeDiff(holderStartMS, holderDoneMS), getMSTimeDiff(holderDoneMS, aurasDoneMS), getMSTimeDiff(aurasDoneMS, reloadDoneMS), getMSTimeDiff(reloadDoneMS, getMSTime()));
 
     // Stage 2c: a change of roles or alignment: the values this switch landed, or the second switch it needs
     if (request.landsMatrixValues)
@@ -4654,4 +4842,623 @@ void Player::ApplyWowClassStart(MWClassId cls, uint8 slot, bool firstTime)
         LOG_INFO("server.mwclass", "Player::ApplyWowClassStart: player {} ({}) had no action button for this class combination and got class {}'s {} create buttons ({} listed; it entered as the {})",
             GetName(), GetGUID().GetCounter(), uint32(classId), added, uint32(info->action.size()), slotName);
     }
+}
+
+// =====================================================================================================================================================
+// MergedWorlds class system, stage 10 chunk 10.11: the border (MWDevNotes research 15a sections 1.3, 2.3 to 2.5 and 3.1, as research 15b sections 2.1 to
+// 2.5 amend them; research 18's combined plan row 15).  A place is a world and a plane (MapWorlds::GetWorldOfMap, GetPlaneOfMap); its class rule is
+// mw_world_rule (MWClassMgr::CanClassBeInSlotAt).  A far teleport to a map whose place the Primary and the Secondary do not fit is a border: the set
+// changes in ONE switch of the engine (a request flagged border: no cast, both slots) on the old map, before the transfer, and the arrival meets a set
+// that fits (the game forms' arrival hooks put the form on as before).  The pieces, and the thread each runs on:
+//   - ResolveBorderSet and its helpers: memory only (the class set, the records, the remembered sets, the registry, a world handler's
+//     GetFirstClassFor), const.  Whatever thread runs the player: its map thread, or the world thread while the maps are idle (a command, the queue
+//     managers through GetLevelForMap).
+//   - _PrepareBorderDeparture: inside Player::TeleportTo, on the thread that called it.  The first pass refuses (the character stays: no Primary can be
+//     seated, or a queue the switch cannot leave from a map thread) or puts the teleport on the stock delayed path, so the switch never runs inside a
+//     spell, a command or Unit::Update; a teleport that can neither wait nor be refused crosses with the set as it is.
+//   - _CrossBorder: the delayed teleport's re-entry at the end of Player::Update (m_mwTeleportReentry), on the old map's thread, after the form's leave
+//     and before the character leaves the map.  The switch is the engine's own (_PerformClassSwitch: its save, its transaction 2 with the remembered set
+//     of the place left, its reload).  Whatever happens, the transfer goes on: a switch refused or not committed crosses with the set as it is.
+//   - _UpdateBorderArrival: the arrival repair, in Player::Update on the new map's thread, at the first updates after any arrival (a login included:
+//     a crash between the switch's commit and the transfer's save relogs on the old map with the new set, and is repaired there).  While the set does
+//     not fit, it asks the engine for a border switch every 5 seconds once the character can switch (alive, out of combat ...); after its switch the
+//     map's form goes on.  Nothing is written while the set does not fit its place.
+// =====================================================================================================================================================
+
+void Player::_LoadClassWorldSets(PreparedQueryResult result)
+{
+    m_mwClassSet.worldSets.clear();
+    if (!result)
+        return;
+    do
+    {
+        Field* fields = result->Fetch();
+        MWWorldSetRow row;
+        row.world = fields[0].Get<uint8>();
+        row.plane = fields[1].Get<uint8>();
+        row.primaryKey = fields[3].Get<uint32>();
+        row.primary = MWClassId(fields[2].Get<uint8>(), uint16(row.primaryKey));
+        uint8 const secondaryWorld = fields[4].Get<uint8>();
+        if (secondaryWorld != MW_CLASS_WORLD_NONE)
+        {
+            row.secondaryKey = fields[5].Get<uint32>();
+            row.secondary = MWClassId(secondaryWorld, uint16(row.secondaryKey));
+        }
+        // A row naming a class the registry does not know stays in the table, unread (nothing could be seated from it)
+        if (!sMWClassMgr->GetClassInfo(row.primary) || (row.secondary.IsSet() && !sMWClassMgr->GetClassInfo(row.secondary)))
+        {
+            LOG_INFO("server.mwclass", "Player::_LoadClassWorldSets: player {} ({}): the remembered set of place ({}, {}) names a class the registry does not know; it is not used",
+                GetName(), GetGUID().GetCounter(), uint32(row.world), uint32(row.plane));
+            continue;
+        }
+        m_mwClassSet.worldSets.push_back(row);
+    } while (result->NextRow());
+}
+
+MWWorldSetRow const* Player::GetWorldSetRow(uint8 world, uint8 plane) const
+{
+    for (MWWorldSetRow const& row : m_mwClassSet.worldSets)
+        if (row.world == world && row.plane == plane)
+            return &row;
+    return nullptr;
+}
+
+void Player::_SetWorldSetRow(MWWorldSetRow const& row)
+{
+    for (MWWorldSetRow& kept : m_mwClassSet.worldSets)
+    {
+        if (kept.world == row.world && kept.plane == row.plane)
+        {
+            kept = row;
+            return;
+        }
+    }
+    m_mwClassSet.worldSets.push_back(row);
+}
+
+void Player::_AppendWorldSetRow(CharacterDatabaseTransaction trans, MWWorldSetRow const& row, bool keepExisting) const
+{
+    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(keepExisting ? CHAR_INS_MW_CHARACTER_WORLD_SET_KEEP : CHAR_REP_MW_CHARACTER_WORLD_SET);
+    stmt->SetData(0, GetGUID().GetCounter());
+    stmt->SetData(1, row.world);
+    stmt->SetData(2, row.plane);
+    stmt->SetData(3, row.primary.world);
+    stmt->SetData(4, row.primaryKey);
+    stmt->SetData(5, row.secondary.IsSet() ? row.secondary.world : uint8(MW_CLASS_WORLD_NONE));
+    stmt->SetData(6, row.secondary.IsSet() ? row.secondaryKey : 0u);
+    stmt->SetData(7, uint32(GameTime::GetGameTime().count()));
+    trans->Append(stmt);
+}
+
+bool Player::IsSecondaryLockedFor(uint8 world) const
+{
+    // THE test of the Secondary lock (T211): chunk 18.24 adds the character's unlock of the world here (its achievement), and every caller follows
+    return MWClassMgr::IsWorldSecondaryLocked(world);
+}
+
+bool Player::DoesClassPairFitPlace(MWClassId primary, MWClassId secondary, uint8 world, uint8 plane)
+{
+    return sMWClassMgr->CanClassBeInSlotAt(primary, MW_CLASS_SLOT_PRIMARY, world, plane) &&
+        (!secondary.IsSet() || sMWClassMgr->CanClassBeInSlotAt(secondary, MW_CLASS_SLOT_SECONDARY, world, plane));
+}
+
+bool Player::DoesClassSetFitPlace(uint8 world, uint8 plane) const
+{
+    if (!m_mwClassSet.loaded)
+        return true;
+    MWActiveClass const& secondary = GetSecondaryClass();
+    return DoesClassPairFitPlace(GetPrimaryClass().cls, secondary.IsSet() ? secondary.cls : MWClassId(), world, plane);
+}
+
+void Player::_GetSwitchPlace(MWClassSwitchRequest const& request, uint8& world, uint8& plane) const
+{
+    if (request.placeWorld != MW_CLASS_WORLD_NONE)
+    {
+        world = request.placeWorld;
+        plane = request.placePlane;
+        return;
+    }
+    uint32 const mapId = GetMapId();
+    world = MapWorlds::GetWorldOfMap(mapId);
+    plane = MapWorlds::GetPlaneOfMap(mapId);
+}
+
+// Research 15a section 1.3's "can be seated", in memory: offered, the place's rule for the slot, the class matrix when it is in force (D42), the engine's
+// own tests of a Primary (_CheckPrimaryClassCandidate) or of a Secondary beside other (_CheckSecondaryClassRequest, judged at this place, which holds
+// the T211 lock for a class entering the slot).  Not asked here: a waiting import (a blocking read: the border's builder asks it) and the world
+// handlers' CanSwitch (they take the player's busy states: the switch asks them, and a refusal crosses the border with the set as it is)
+bool Player::_CanSeatClassAt(MWClassId cls, uint8 slot, uint8 world, uint8 plane, MWClassId other) const
+{
+    if (!cls.IsSet() || !sMWClassMgr->GetClassInfo(cls) || !sMWClassMgr->IsClassOffered(cls))
+        return false;
+    if (!sMWClassMgr->CanClassBeInSlotAt(cls, slot, world, plane))
+        return false;
+    if (HasClassMatrixAttributes() && GetClassClosedReasons(cls) != 0)
+        return false;
+    std::string reason;
+    if (slot == MW_CLASS_SLOT_PRIMARY)
+        return _CheckPrimaryClassCandidate(cls, reason);
+    MWClassSwitchRequest request;
+    request.primary = other;
+    request.primaryKey = other.id;
+    request.secondary = cls;
+    request.secondaryKey = cls.id;
+    request.placeWorld = world;
+    request.placePlane = plane;
+    return _CheckSecondaryClassRequest(request, reason);
+}
+
+// Research 15b's Fill(D, p): the remembered Secondary of the place when it is set, is not p, fits the place and can be seated beside p; else none
+MWClassId Player::_FillBorderSecondary(uint8 world, uint8 plane, MWClassId primary) const
+{
+    MWWorldSetRow const* row = GetWorldSetRow(world, plane);
+    if (row && row->secondary.IsSet() && row->secondary != primary && _CanSeatClassAt(row->secondary, MW_CLASS_SLOT_SECONDARY, world, plane, primary))
+        return row->secondary;
+    return MWClassId();
+}
+
+// Step (c)'s Primary (research 15a D378, D379): among the classes the place's Primary mask holds (a place with no rule: its own world's), first the
+// world handlers' class (GetFirstClassFor, by world id: mod-rowow's linked or adopted job's class, mod-cityofheroes' made hero's), then the classes the
+// character holds a record of, the highest level first, then the list's order (mw_class.list_order, 0 after the others), each one only if it can be
+// seated.  Never the current Primary (it does not fit, or the border would not be asked)
+MWClassId Player::_FindFirstBorderPrimary(uint8 world, uint8 plane, std::vector<MWClassId> const* skipped) const
+{
+    MWClassId const current = GetPrimaryClass().cls;
+    auto usable = [&](MWClassId cls)
+    {
+        if (!cls.IsSet() || cls == current)
+            return false;
+        if (skipped && std::find(skipped->begin(), skipped->end(), cls) != skipped->end())
+            return false;
+        return _CanSeatClassAt(cls, MW_CLASS_SLOT_PRIMARY, world, plane, MWClassId());
+    };
+
+    MWWorldRule rule;
+    bool const hasRule = sMWClassMgr->GetWorldRule(world, plane, rule);
+    for (uint8 classWorld = 0; classWorld < 32; ++classWorld)
+    {
+        if (hasRule ? (rule.PrimaryWorldMask & (1u << classWorld)) == 0 : classWorld != world)
+            continue;
+        if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(classWorld))
+        {
+            MWClassId const cls = handler->GetFirstClassFor(this);
+            if (cls.world == classWorld && usable(cls))
+                return cls;
+        }
+    }
+
+    MWClassId best;
+    uint8 bestLevel = 0;
+    for (MWClassRecordRow const& row : m_mwClassSet.records)
+    {
+        MWClassId const cls(row.world, uint16(row.key));
+        if ((!best.IsSet() || row.level > bestLevel) && usable(cls))
+        {
+            best = cls;
+            bestLevel = row.level;
+        }
+    }
+    if (best.IsSet())
+        return best;
+
+    MWClassId listed;
+    uint32 listedOrder = 0;
+    for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+    {
+        MWClassInfo const* info = sMWClassMgr->GetClassInfo(cls);
+        uint32 const order = (info && info->ListOrder != 0) ? uint32(info->ListOrder) : 0x10000u;
+        if ((!listed.IsSet() || order < listedOrder) && usable(cls))
+        {
+            listed = cls;
+            listedOrder = order;
+        }
+    }
+    return listed;
+}
+
+uint8 Player::ResolveBorderSet(uint8 world, uint8 plane, MWBorderResolution& out, std::vector<MWClassId> const* skipped) const
+{
+    out = MWBorderResolution();
+    MWClassId const p = GetPrimaryClass().cls;
+    MWClassId const s = GetSecondaryClass().IsSet() ? GetSecondaryClass().cls : MWClassId();
+    auto done = [&out](uint8 step, MWClassId primary, MWClassId secondary)
+    {
+        out.step = step;
+        out.primary = primary;
+        out.secondary = secondary;
+        return step;
+    };
+    auto isSkipped = [skipped](MWClassId cls) { return skipped && std::find(skipped->begin(), skipped->end(), cls) != skipped->end(); };
+
+    // Step 0: the set fits (a character with no set loaded is never judged)
+    if (!m_mwClassSet.loaded || DoesClassPairFitPlace(p, s, world, plane))
+        return done(MW_BORDER_STEP_FITS, p, s);
+    // Step S: the Primary fits, the Secondary does not: the Primary, the level and the quest log stay
+    if (sMWClassMgr->CanClassBeInSlotAt(p, MW_CLASS_SLOT_PRIMARY, world, plane))
+        return done(MW_BORDER_STEP_SECONDARY, p, _FillBorderSecondary(world, plane, p));
+    // (a) The Secondary can be the Primary here: the old Primary is its Secondary if the place allows it (only an astral place can), else Fill
+    if (s.IsSet() && !isSkipped(s) && _CanSeatClassAt(s, MW_CLASS_SLOT_PRIMARY, world, plane, MWClassId()))
+        return done(MW_BORDER_STEP_SWAP, s, _CanSeatClassAt(p, MW_CLASS_SLOT_SECONDARY, world, plane, s) ? p : _FillBorderSecondary(world, plane, s));
+    // (b) The remembered set of the place, else of the same world's other plane
+    MWWorldSetRow const* row = GetWorldSetRow(world, plane);
+    if (!row)
+        row = GetWorldSetRow(world, plane == MAP_PLANE_PHYSICAL ? uint8(MAP_PLANE_ASTRAL) : uint8(MAP_PLANE_PHYSICAL));
+    if (row && !isSkipped(row->primary) && _CanSeatClassAt(row->primary, MW_CLASS_SLOT_PRIMARY, world, plane, MWClassId()))
+    {
+        MWClassId secondary;
+        if (row->secondary.IsSet() && row->secondary != row->primary && _CanSeatClassAt(row->secondary, MW_CLASS_SLOT_SECONDARY, world, plane, row->primary))
+            secondary = row->secondary;
+        return done(MW_BORDER_STEP_REMEMBERED, row->primary, secondary);
+    }
+    // (c) The first in the list; the Secondary is the old Primary when the place allows it (never on a physical place), else none
+    MWClassId const first = _FindFirstBorderPrimary(world, plane, skipped);
+    if (first.IsSet())
+        return done(MW_BORDER_STEP_FIRST, first, _CanSeatClassAt(p, MW_CLASS_SLOT_SECONDARY, world, plane, first) ? p : MWClassId());
+    // (d) Nothing can be the Primary here
+    return done(MW_BORDER_STEP_NONE, MWClassId(), MWClassId());
+}
+
+// The border request for a place, from the resolver, with research 15a section 2.3's rule for a pre-rewrite profile still waiting (TODO T232 a): a
+// Primary candidate with one is passed over (the resolver asked again without it), a Secondary with one is left out (the slot stays empty, one chat
+// line), so the border is never refused for it and nothing is imported or marked.  Blocking reads (_IsClassImportWaiting) on the player's thread.
+// False: no switch to make (the set fits, or nothing can be seated); why says which
+bool Player::_BuildBorderRequest(uint8 world, uint8 plane, uint8 leftWorld, uint8 leftPlane, MWClassSwitchRequest& request, std::string& why)
+{
+    MWActiveClass const& primary = GetPrimaryClass();
+    MWActiveClass const& secondary = GetSecondaryClass();
+    std::vector<MWClassId> skipped;
+    MWBorderResolution resolution;
+    for (uint32 tries = 0; ; ++tries)
+    {
+        uint8 const step = ResolveBorderSet(world, plane, resolution, &skipped);
+        if (step == MW_BORDER_STEP_FITS)
+        {
+            why = "the set fits";
+            return false;
+        }
+        if (step == MW_BORDER_STEP_NONE || tries >= 32)
+        {
+            why = "no class can be the Primary there";
+            return false;
+        }
+        if (resolution.primary == primary.cls || resolution.primary.world == MW_WORLD_AZEROTH)
+            break;
+        bool readFailed = false;
+        if (!_IsClassImportWaiting(resolution.primary, resolution.primary.id, readFailed))
+            break;
+        LOG_INFO("server.mwclass", "Player::_BuildBorderRequest: player {} ({}): {} is passed over as the Primary for ({}, {}) ({})", GetName(), GetGUID().GetCounter(),
+            GetSwitchClassText(resolution.primary), uint32(world), uint32(plane), readFailed ? "its import could not be read" : "a pre-rewrite profile waits");
+        skipped.push_back(resolution.primary);
+    }
+
+    MWClassId newSecondary = resolution.secondary;
+    bool const secondaryKept = newSecondary.IsSet() && secondary.IsSet() && secondary.cls == newSecondary;
+    if (newSecondary.IsSet() && !secondaryKept && newSecondary != primary.cls)
+    {
+        bool readFailed = false;
+        if (_IsClassImportWaiting(newSecondary, newSecondary.id, readFailed))
+        {
+            LOG_INFO("server.mwclass", "Player::_BuildBorderRequest: player {} ({}): {} is left out as the Secondary for ({}, {}) ({})", GetName(), GetGUID().GetCounter(),
+                GetSwitchClassText(newSecondary), uint32(world), uint32(plane), readFailed ? "its import could not be read" : "a pre-rewrite profile waits");
+            SendSwitchMessage(this, Acore::StringFormat("|cff4CFF00{}|r is not your Secondary class here yet: what you had for it from before is brought over when you take it on its own.",
+                GetSwitchClassText(newSecondary)));
+            newSecondary = MWClassId();
+        }
+    }
+
+    request = MWClassSwitchRequest();
+    request.primary = resolution.primary;
+    request.primaryKey = resolution.primary == primary.cls ? primary.key : uint32(resolution.primary.id);
+    if (newSecondary.IsSet())
+    {
+        request.secondary = newSecondary;
+        request.secondaryKey = secondaryKept ? secondary.key : (newSecondary == primary.cls ? primary.key : uint32(newSecondary.id));
+    }
+    request.bothSlots = true;
+    request.border = true;
+    request.placeWorld = world;
+    request.placePlane = plane;
+    request.leftWorld = leftWorld;
+    request.leftPlane = leftPlane;
+    why = Acore::StringFormat("step {}", uint32(resolution.step));
+    return true;
+}
+
+// Player::m_mwBorderClientWaitMS once the arrival repair has waited for the client (Player::_UpdateBorderArrival)
+static constexpr uint32 MW_BORDER_CLIENT_SETTLED = 0xFFFFFFFFu;
+
+// Research 15a section 2.4, steps 1 and 2 (Player::TeleportTo's far branch, after every stock refusal, the delayed-teleport block and the trade's
+// cancel; before the form's leave).  The thread that called TeleportTo
+uint8 Player::_PrepareBorderDeparture(WorldLocation const& destination, uint32 options, uint8 world, uint8 plane)
+{
+    uint32 const mapId = GetMapId();
+    uint8 const hereWorld = MapWorlds::GetWorldOfMap(mapId);
+    uint8 const herePlane = MapWorlds::GetPlaneOfMap(mapId);
+
+    // Open check 624: a transport's passengers (TELE_TO_NOT_LEAVE_TRANSPORT), a map's unload (TELE_TO_MW_BORDER_NOW) and a teleport while the session
+    // logs out (a battleground's leave: no update follows to re-enter) can neither wait nor be refused
+    bool const loggingOut = GetSession() && GetSession()->PlayerLogout();
+    if ((options & (TELE_TO_NOT_LEAVE_TRANSPORT | TELE_TO_MW_BORDER_NOW)) != 0 || loggingOut)
+    {
+        m_mwBorderLeftWorld = hereWorld;
+        m_mwBorderLeftPlane = herePlane;
+        m_mwBorderLeaveQueues = true;
+        LOG_INFO("server.mwclass", "Player::_PrepareBorderDeparture: player {} ({}) on map {} crosses to map {} (world {}, plane {}) with its set as it is: the teleport does not "
+            "wait (options 0x{:X}{}); the arrival repair changes it there", GetName(), GetGUID().GetCounter(), mapId, destination.GetMapId(), uint32(world), uint32(plane), options,
+            loggingOut ? ", logging out" : "");
+        return MW_BORDER_DEPARTURE_UNFIT;
+    }
+
+    std::string const placeName = MWWorlds::GetWorldName(world);
+    char const* refusal = nullptr;
+    std::string text;
+    MWBorderResolution resolution;
+    if (ResolveBorderSet(world, plane, resolution) == MW_BORDER_STEP_NONE)
+    {
+        // Stage 10 chunk 10.11's fix batch (research 15a section 2.4 step 2a, review S6): refused only when the character can stay, its set fitting the
+        // map it is on and that map no instance, battleground or arena; otherwise it crosses with its set as it is (a battleground's or dungeon's way
+        // out, TeleportToEntryPoint, never meets a refusal), and the arrival repair waits there
+        if ((GetMap() && GetMap()->Instanceable()) || !DoesClassSetFitPlace(hereWorld, herePlane))
+        {
+            m_mwBorderLeftWorld = hereWorld;
+            m_mwBorderLeftPlane = herePlane;
+            m_mwBorderLeaveQueues = true;
+            LOG_INFO("server.mwclass", "Player::_PrepareBorderDeparture: player {} ({}) on map {} crosses to map {} (world {}, plane {}) with its set as it is: no class of "
+                "the character can be the Primary there (step d), and it cannot stay on this map ({})", GetName(), GetGUID().GetCounter(), mapId, destination.GetMapId(),
+                uint32(world), uint32(plane), (GetMap() && GetMap()->Instanceable()) ? "an instance, battleground or arena" : "its set does not fit it either");
+            return MW_BORDER_DEPARTURE_UNFIT;
+        }
+        refusal = "no class of the character can be the Primary there (step d)";
+        text = Acore::StringFormat("None of your classes can be played in {} yet, so you cannot go there.", placeName);
+    }
+    // Stage 10 chunk 10.11's fix batch (research 15a sections 2.4 and 6.4, D384): a queue no longer refuses a border.  The invitation's own teleport (a
+    // battleground's, an arena's, the dungeon finder's, in and out) is the usual border; a queue still held when another border is crossed is left on
+    // the world thread (Player::LeaveQueuesAfterBorder, marked where the crossing is decided below)
+    if (refusal)
+    {
+        LOG_INFO("server.mwclass", "Player::_PrepareBorderDeparture: player {} ({}) on map {} is not let to map {} (world {}, plane {}): {} ({})", GetName(), GetGUID().GetCounter(),
+            mapId, destination.GetMapId(), uint32(world), uint32(plane), refusal, m_mwTeleportReentry ? "at the delayed teleport's re-entry" : "at the teleport's first pass");
+        if (GetSession())
+            ChatHandler(GetSession()).SendSysMessage(text);
+        SendTransferAborted(destination.GetMapId(), TRANSFER_ABORT_MAP_NOT_ALLOWED);
+        // A teleport the stock delayed path brought back (asked for inside a spell, as .ro enter's) had its far flag set: cleared, as the stock
+        // refusals after it leave it
+        if (m_mwTeleportReentry)
+            SetSemaphoreTeleportFar(0);
+        return MW_BORDER_DEPARTURE_REFUSED;
+    }
+
+    // The re-entry of the delayed teleport (Player::Update's end; this border's own delay or the stock one of a teleport asked for inside a spell):
+    // the switch runs after the form's leave (_CrossBorder)
+    if (m_mwTeleportReentry)
+    {
+        LOG_INFO("server.mwclass", "Player::_PrepareBorderDeparture: player {} ({}) on map {} (world {}, plane {}) to map {} (world {}, plane {}) is a border (step {}: Primary {}, "
+            "Secondary {}); the switch runs now, at the re-entry", GetName(), GetGUID().GetCounter(), mapId, uint32(hereWorld), uint32(herePlane), destination.GetMapId(),
+            uint32(world), uint32(plane), uint32(resolution.step), GetSwitchClassText(resolution.primary), GetSwitchClassText(resolution.secondary));
+        m_mwBorderLeaveQueues = true;
+        return MW_BORDER_DEPARTURE_SWITCH;
+    }
+
+    // Step 2b: the stock delayed path, so the switch runs at the end of Player::Update, outside any spell, command or Unit::Update
+    SetHasDelayedTeleport(true);
+    SetSemaphoreTeleportFar(GameTime::GetGameTime().count());
+    teleportStore_dest = destination;
+    teleportStore_options = options;
+    LOG_INFO("server.mwclass", "Player::_PrepareBorderDeparture: player {} ({}) on map {} (world {}, plane {}) to map {} (world {}, plane {}) is a border (step {}: Primary {}, Secondary {}); "
+        "the switch waits for the end of the update", GetName(), GetGUID().GetCounter(), mapId, uint32(hereWorld), uint32(herePlane), destination.GetMapId(), uint32(world), uint32(plane),
+        uint32(resolution.step), GetSwitchClassText(resolution.primary), GetSwitchClassText(resolution.secondary));
+    return MW_BORDER_DEPARTURE_DELAYED;
+}
+
+// Research 15a section 2.4 step 5, at the re-entry (Player::Update's end, the old map's thread), after the form's leave.  Never refuses the transfer
+void Player::_CrossBorder(uint8 world, uint8 plane)
+{
+    uint32 const startMS = getMSTime();
+    uint32 const mapId = GetMapId();
+    uint8 const hereWorld = MapWorlds::GetWorldOfMap(mapId);
+    uint8 const herePlane = MapWorlds::GetPlaneOfMap(mapId);
+    std::string const placeName = MWWorlds::GetWorldName(world);
+    m_mwBorderLeftWorld = hereWorld;
+    m_mwBorderLeftPlane = herePlane;
+    m_mwBorderStartMS = startMS;
+    m_mwBorderTold.clear(); // Stage 10 chunk 10.11's fix batch: a new border tells its lines afresh (ShouldTellSwitchLine)
+
+    std::string outcome;
+    MWClassSwitchRequest request;
+    if (m_mwClassSwitch.pending && m_mwClassSwitch.request.matrixChange)
+        outcome = "a change of roles or alignment is under way";
+    else
+    {
+        // A class change being cast is called off: the border's switch replaces it
+        if (m_mwClassSwitch.pending)
+            CancelClassSwitch(true, Acore::StringFormat("Your class change is called off: you are travelling to {}.", placeName));
+        // The far branch stops combat right after this anyway; first here, so the switch can run.  The delayed path's far flag is cleared so the engine's
+        // own tests and its save run (it is set again when the transfer goes on)
+        CombatStop();
+        SetSemaphoreTeleportFar(0);
+        std::string why;
+        if (!_BuildBorderRequest(world, plane, hereWorld, herePlane, request, why))
+            outcome = why;
+        else
+        {
+            // Its chat lines are told once each, through its arrival repair (ShouldTellSwitchLine)
+            BorderChatQuietScope const borderChat(this, true);
+            std::string refusal;
+            if (!BeginClassSwitch(request, 0, &refusal))
+                outcome = Acore::StringFormat("the engine said no: {}", refusal);
+            else
+                _PerformClassSwitch();
+        }
+    }
+
+    bool const fits = DoesClassSetFitPlace(world, plane);
+    if (fits)
+        m_mwBorderLeftWorld = MW_CLASS_WORLD_NONE;
+    else if (outcome.empty())
+        outcome = "the switch did not go through";
+    LOG_INFO("server.mwclass", "Player::_CrossBorder: player {} ({}) leaves map {} (world {}, plane {}) for world {}, plane {}: {} in {} ms (the form's leave before it {} ms)", GetName(), GetGUID().GetCounter(), mapId,
+        uint32(hereWorld), uint32(herePlane), uint32(world), uint32(plane), fits ? Acore::StringFormat("Primary {}, Secondary {}", GetSwitchClassText(GetPrimaryClass().cls),
+        GetSecondaryClass().IsSet() ? GetSwitchClassText(GetSecondaryClass().cls) : std::string("none")) : Acore::StringFormat("crosses with its set as it is ({})", outcome),
+        getMSTimeDiff(startMS, getMSTime()), m_mwBorderFormLeaveMS);
+    if (!fits)
+        SendSwitchMessage(this, Acore::StringFormat("You travel to {} as you are: your classes change there as soon as they can.", placeName));
+}
+
+// The arrival repair (research 15a section 2.5, 10.12's first version): Player::Update on the new map's thread, before the switch engine's update.
+// Stage 10 chunk 10.11's fix batch: a border request's tests (CanSwitchClassesNow and _CanChangePrimaryClassNow with border: no battleground, queue or
+// instance test) are asked silently first, the lasting refusals among them (a resurrection offered, a pending bind) only logged (N5); a switch the
+// engine takes runs right after this, in the same update (_UpdateClassSwitch), and one that then gives up (parked talents, a stored gear row, no place
+// for a pet ...) is tried again after 5 seconds, 30 seconds, 2 minutes, then every 10 minutes (N1); the engine's chat lines are told once each since
+// the border began (ShouldTellSwitchLine)
+void Player::_UpdateBorderArrival(uint32 diff)
+{
+    if (!m_mwClassSet.loaded)
+    {
+        m_mwBorderArrivalCheck = false;
+        return;
+    }
+    if (!IsInWorld() || IsBeingTeleported() || !GetSession() || GetSession()->PlayerLoading() || GetSession()->PlayerLogout() || IsProfileSwapReloading() ||
+        IsClassSwitchPending())
+        return;
+
+    // The set is looked at every update (memory only), so a switch that went through has the map's form go on at once, whatever the retry timer
+    uint32 const mapId = GetMapId();
+    uint8 const world = MapWorlds::GetWorldOfMap(mapId);
+    uint8 const plane = MapWorlds::GetPlaneOfMap(mapId);
+    if (DoesClassSetFitPlace(world, plane))
+    {
+        // The repair's switch went through: the map's form goes on now (the arrival hooks met a set that did not fit and left the character as itself)
+        if (m_mwBorderRepaired)
+        {
+            MWGameFormHandler* handler = sMWClassMgr->GetGameFormHandler(world);
+            bool const wanted = handler && GetGameFormWorld() == MW_CLASS_WORLD_NONE && handler->WantsGameForm(this, mapId);
+            LOG_INFO("server.mwclass", "Player::_UpdateBorderArrival: player {} ({}) on map {}: the set fits after the repair{}", GetName(), GetGUID().GetCounter(), mapId,
+                wanted ? "; the map's form goes on" : "");
+            if (wanted)
+                handler->EnterGameFormNow(this);
+        }
+        m_mwBorderRepaired = false;
+        m_mwBorderArrivalCheck = false;
+        m_mwBorderLeftWorld = MW_CLASS_WORLD_NONE;
+        m_mwBorderWait.clear();
+        m_mwBorderAttempts = 0;
+        m_mwBorderRetryTimer = 0;
+        return;
+    }
+    if (m_mwBorderRetryTimer > diff)
+    {
+        m_mwBorderRetryTimer -= diff;
+        return;
+    }
+    m_mwBorderRetryTimer = 0;
+
+    // Not before the client has set its player up after the arrival (SetBorderClientReady), and 3 seconds more: the switch's spell list and action
+    // bars would reach a client still setting it up, which drops the buttons of spells it does not know yet and has the server delete them; and
+    // the client's answers to what the arrival sent come in first (a Ragnarok form saved on a map outside Midgard is undone at the login with the
+    // character's own action bars, which the client answers by clearing every empty button: answers that came after the repair's switch deleted
+    // the restored buttons, research run scratch\s1011\t5b).  It goes on without the client after 30 seconds (a session with no client)
+    if (m_mwBorderClientWaitMS != MW_BORDER_CLIENT_SETTLED)
+    {
+        if (!m_mwBorderClientReady)
+        {
+            m_mwBorderClientWaitMS += diff;
+            if (m_mwBorderClientWaitMS < 30000)
+                return;
+            m_mwBorderClientReady = true;
+            LOG_INFO("server.mwclass", "Player::_UpdateBorderArrival: player {} ({}) on map {}: the client did not say it set its player up within 30 seconds; the repair goes on",
+                GetName(), GetGUID().GetCounter(), mapId);
+        }
+        m_mwBorderClientWaitMS = MW_BORDER_CLIENT_SETTLED;
+        m_mwBorderRetryTimer = 3000;
+        return;
+    }
+
+    // Not now: looked at again in 5 seconds (memory tests, and the border's builder reads the database).  Each new reason is logged once and told to
+    // nobody: a test that fails here would only fail again in the engine
+    m_mwBorderRetryTimer = 5000;
+    std::string reason;
+    MWClassSwitchRequest request;
+    if (CanSwitchClassesNow(reason, true) && _BuildBorderRequest(world, plane, m_mwBorderLeftWorld, m_mwBorderLeftPlane, request, reason) &&
+        (!RequestChangesPrimary(request, GetPrimaryClass()) || _CanChangePrimaryClassNow(reason, true)))
+    {
+        // The engine is asked: whether it refuses now or gives up in its switch, the next try waits longer each time (each try saves the character
+        // and waits on the database)
+        static constexpr uint32 MW_BORDER_REPAIR_BACKOFF_MS[] = { 5000, 30000, 120000, 600000 };
+        static constexpr uint8 MW_BORDER_REPAIR_BACKOFF_LAST = 3;
+        m_mwBorderRetryTimer = MW_BORDER_REPAIR_BACKOFF_MS[std::min<uint8>(m_mwBorderAttempts, MW_BORDER_REPAIR_BACKOFF_LAST)];
+        if (m_mwBorderAttempts < 255)
+            ++m_mwBorderAttempts;
+        std::string refusal;
+        bool begun = false;
+        {
+            BorderChatQuietScope const borderChat(this, true);
+            begun = BeginClassSwitch(request, 0, &refusal);
+        }
+        if (begun)
+        {
+            LOG_INFO("server.mwclass", "Player::_UpdateBorderArrival: player {} ({}) on map {} (world {}, plane {}): the set does not fit; the repair switches to Primary {}, Secondary {} ({}; "
+                "try {}, the next in {} s if the set still does not fit)", GetName(), GetGUID().GetCounter(), mapId, uint32(world), uint32(plane), GetSwitchClassText(request.primary),
+                GetSwitchClassText(request.secondary), m_mwBorderLeftWorld != MW_CLASS_WORLD_NONE ? Acore::StringFormat("the place left ({}, {}) remembered", uint32(m_mwBorderLeftWorld),
+                uint32(m_mwBorderLeftPlane)) : std::string("no place left known"), uint32(m_mwBorderAttempts), m_mwBorderRetryTimer / 1000);
+            m_mwBorderRepaired = true;
+            m_mwBorderLeaveQueues = true; // the level changes: a queue still held is left (LeaveQueuesAfterBorder)
+            m_mwBorderWait.clear();
+            return;
+        }
+        reason = Acore::StringFormat("the engine said no: {}", refusal);
+    }
+    if (reason != m_mwBorderWait)
+    {
+        LOG_INFO("server.mwclass", "Player::_UpdateBorderArrival: player {} ({}) on map {} (world {}, plane {}): the set does not fit; the repair waits ({}; looked at again in {} s)",
+            GetName(), GetGUID().GetCounter(), mapId, uint32(world), uint32(plane), reason, m_mwBorderRetryTimer / 1000);
+        m_mwBorderWait = reason;
+    }
+}
+
+// Stage 10 chunk 10.11's fix batch (N1, N5).  The player's own thread
+bool Player::ShouldTellSwitchLine(std::string const& text)
+{
+    if (!m_mwBorderChatQuiet)
+        return true;
+    return m_mwBorderTold.insert(text).second;
+}
+
+// Stage 10 chunk 10.11's fix batch (D384, research 15a sections 2.4 and 6.4).  The world thread, while the maps are idle (WorldSession::Update's
+// thread-unsafe part), after a border marked it on its map's thread (m_mwBorderLeaveQueues): the battleground and dungeon finder managers are the world
+// thread's.  As the stock leave of a queue (WorldSession::HandleBattleFieldPortOpcode's, the logout's): the queue's row, the character's slot, the
+// client's status; the dungeon finder by LFGMgr::LeaveLfg.  The queue of the battleground or arena the character is entering or is in stays (its
+// invitation's teleport was the border; Battleground::RemovePlayerAtLeave removes it when it leaves)
+void Player::LeaveQueuesAfterBorder()
+{
+    m_mwBorderLeaveQueues = false;
+    std::string left;
+    std::string kept;
+    uint32 const battlegroundId = GetBattlegroundId();
+    for (uint8 queueSlot = 0; queueSlot < PLAYER_MAX_BATTLEGROUND_QUEUES; ++queueSlot)
+    {
+        BattlegroundQueueTypeId const queueTypeId = GetBattlegroundQueueTypeId(queueSlot);
+        if (queueTypeId == BATTLEGROUND_QUEUE_NONE)
+            continue;
+        if (battlegroundId != 0 && _BgBattlegroundQueueID[queueSlot].invitedToInstance == battlegroundId)
+        {
+            kept += Acore::StringFormat("{} battleground queue {} (slot {}, its battleground {})", kept.empty() ? "" : ",", uint32(queueTypeId), uint32(queueSlot), battlegroundId);
+            continue;
+        }
+        WorldPacket data;
+        sBattlegroundMgr->BuildBattlegroundStatusPacket(&data, nullptr, queueSlot, STATUS_NONE, 0, 0, 0, TEAM_NEUTRAL);
+        SendDirectMessage(&data);
+        RemoveBattlegroundQueueId(queueTypeId);
+        sBattlegroundMgr->GetBattlegroundQueue(queueTypeId).RemovePlayer(GetGUID(), true);
+        left += Acore::StringFormat("{} battleground queue {} (slot {})", left.empty() ? "" : ",", uint32(queueTypeId), uint32(queueSlot));
+    }
+    lfg::LfgState const lfgState = sLFGMgr->GetState(GetGUID());
+    if (lfgState == lfg::LFG_STATE_ROLECHECK || lfgState == lfg::LFG_STATE_QUEUED || lfgState == lfg::LFG_STATE_PROPOSAL)
+    {
+        sLFGMgr->LeaveLfg(GetGUID());
+        left += Acore::StringFormat("{} dungeon finder (state {})", left.empty() ? "" : ",", uint32(lfgState));
+    }
+    LOG_INFO("server.mwclass", "Player::LeaveQueuesAfterBorder: player {} ({}) on map {}: left{}; kept{}", GetName(), GetGUID().GetCounter(), GetMapId(),
+        left.empty() ? std::string(" none") : left, kept.empty() ? std::string(" none") : kept);
+    if (!left.empty() && GetSession())
+        ChatHandler(GetSession()).SendSysMessage("You left the battleground, arena and dungeon finder queues you were in: your classes changed at the border, and your level and role with them.");
 }

@@ -328,6 +328,11 @@ void Player::Update(uint32 p_time)
     if (m_mwGameFormHeld || m_mwGameFormLevelPutBack != 0 || m_mwGameFormOwnLevelMoved)
         _UpdateGameFormHold();
 
+    // MergedWorlds stage 10 chunk 10.11: the arrival repair (a set that does not fit the place stood on: a border crossed as it was, or a relog after a
+    // stop between a border's switch and its transfer), only after an arrival until the set fits; its switch runs just below
+    if (m_mwBorderArrivalCheck)
+        _UpdateBorderArrival(p_time);
+
     // MergedWorlds class switch engine: a switch whose cast went through is carried out here, after the modules' own updates, so nothing runs
     // half way through it (PlayerClassSwitch.cpp)
     _UpdateClassSwitch();
@@ -458,7 +463,27 @@ void Player::Update(uint32 p_time)
     if (HasDelayedTeleport() /* && IsAlive()*/)
     {
         SetHasDelayedTeleport(false);
-        TeleportTo(teleportStore_dest, teleportStore_options);
+        // MergedWorlds stage 10 chunk 10.11: the re-entry, outside every spell, command and Unit::Update: a border's switch may run in it
+        // (Player::_PrepareBorderDeparture, _CrossBorder)
+        WorldLocation const entryPointTaken = m_mwEntryPointTaken;
+        m_mwEntryPointTaken = WorldLocation();
+        m_mwTeleportReentry = true;
+        bool const teleported = TeleportTo(teleportStore_dest, teleportStore_options);
+        m_mwTeleportReentry = false;
+        // Stage 10 chunk 10.11's fix batch (N4): a re-entry refused before the border (PlayerCannotEnter, a hook's refusal, the coordinates) left the far
+        // flag its first pass set, so the saves would wait for the logout, the switches stay refused and the logout save the refused destination: it is
+        // cleared while the character is still on this map.  An entry point TeleportToEntryPoint took goes back (review S6)
+        if (!teleported && IsInWorld())
+        {
+            bool const farFlag = IsBeingTeleportedFar();
+            if (farFlag)
+                SetSemaphoreTeleportFar(0);
+            if (entryPointTaken.GetMapId() != MAPID_INVALID && m_entryPointData.joinPos.GetMapId() == MAPID_INVALID)
+                m_entryPointData.joinPos = entryPointTaken;
+            LOG_INFO("server.mwclass", "Player::Update: player {} ({}) on map {}: the delayed teleport to map {} was refused at its re-entry; {}{}", GetName(),
+                GetGUID().GetCounter(), GetMapId(), teleportStore_dest.GetMapId(), farFlag ? "its far flag cleared" : "no far flag was set",
+                entryPointTaken.GetMapId() != MAPID_INVALID ? Acore::StringFormat(", the entry point on map {} put back", entryPointTaken.GetMapId()) : std::string());
+        }
     }
 
     if (!IsBeingTeleported() && bRequestForcedVisibilityUpdate)

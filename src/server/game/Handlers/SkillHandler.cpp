@@ -121,8 +121,9 @@ void WorldSession::HandleMWClassBuildSetOpcode(WorldPacket& recvData)
 // character whose two roles and alignment are not all set is refused (the class matrix does not judge it, D42).  A pair for another place than the one
 // stood on is refused until chunk 10.11 builds the prepared pair.  Everything else is the class switch engine's, with the class change cast
 // (Player::BeginClassSwitch, as mod-everquest's .class change): the matrix, IsClassOffered, the handlers' CanSwitch; since chunk 10.10 a request that
-// changes both slots at setting 2 is one switch (MWClassSwitchRequest::bothSlots); the engine tells the player every refusal.  Until chunks 10.11 and 18.24 move them into the engine, this handler also refuses a new Primary or Secondary the
-// place's class rule (mw_world_rule) does not allow, and a new Secondary of a world locked until its unlock (T211; review L3).  One request per session
+// changes both slots at setting 2 is one switch (MWClassSwitchRequest::bothSlots); the engine tells the player every refusal.  This handler also refuses a new Primary or Secondary the
+// place's class rule (mw_world_rule) does not allow, and a new Secondary of a world locked until its unlock (T211; review L3), before the cast: since chunk 10.11
+// the engine refuses both itself too, for every caller (_CheckPrimaryClassRequest, _CheckSecondaryClassRequest, Player::IsSecondaryLockedFor).  One request per session
 // per MW_CLASS_SWITCH_REQUEST_COOLDOWN_MS, the rest dropped unanswered (review L1).  No game master bypass.  PROCESS_THREADUNSAFE: the world thread
 // while no map updates, as the GM class commands
 void WorldSession::HandleMWClassSwitchOpcode(WorldPacket& recvData)
