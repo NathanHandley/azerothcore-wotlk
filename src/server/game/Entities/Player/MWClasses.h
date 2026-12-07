@@ -764,7 +764,12 @@ public:
     // game character's set, and one Midgard item in a selected class inventory would freeze all four inventories (Player::AreCarriedSlotsBorrowed)
     virtual bool UsesClassInventory(uint16 /*classId*/) const { return true; }
     // A change of roles or alignment closed this class (it went dormant), for a class with no class container to mail from (the dormant mail of
-    // stage 8 chunk 8.6 knows the containers only).  The player's map thread.  Not called yet: the call is chunk 10.5's
+    // stage 8 chunk 8.6 knows the containers only).  Since chunk 10.5 Player::_MailClosedClassEquipment calls it once the change is final, for every
+    // class the character holds a record of whose handler gives it no equipment group (GetEquipmentGroupMask 0) and no carried class inventory
+    // (UsesClassInventory false), that the roles or the alignment close and that is in no slot; again at every later change while it stays closed.
+    // The module mails the class's things by the dormant mail (Player::PrepareClassModuleMail) by its own rules, or keeps them with a line in the log.
+    // The thread that runs the player: its map thread (the end of the switch that landed the values, an in-game event), or the world thread while the
+    // maps are not updating (a GM command that needed no switch); a module that must wait for a settled moment marks the class and mails later
     virtual void OnClassClosed(Player* /*player*/, MWClassId /*cls*/) { }
     // Whether a class of this world may be a Primary.  Not asked yet: the gate is MWClassMgr::CanClassOfWorldBePrimary until it becomes this
     // per-world answer (chunk 10.10); Azeroth's handler says true, and Norrath's must say true before the gate asks it

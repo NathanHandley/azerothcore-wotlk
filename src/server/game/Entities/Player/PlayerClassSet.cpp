@@ -719,6 +719,8 @@ bool Player::BeginGameForm(uint8 world)
     own.powerType = uint8(getPowerType());
     m_mwGameFormWorld = world;
     m_mwGameFormLevelPutBack = 0;
+    // MW-DEV stage 10 chunk 10.5 (TODO T108 e): the class spells' list again, its locked entries dormant in the form (at the next safe point)
+    m_mwClassSpellsFormResend = true;
     LOG_DEBUG("server.mwclass", "Player::BeginGameForm: player {} ({}) on map {} takes the form of world {} ({}); own level {}, money {}, health {}", GetName(),
         GetGUID().GetCounter(), GetMapId(), uint32(world), handler->GetName(), uint32(own.level), own.money, own.health);
     return true;
@@ -738,6 +740,8 @@ void Player::EndGameForm(uint8 world)
     m_mwGameFormLevelPutBack = m_mwGameFormOwn.level;
     m_mwGameFormEnded = true;
     m_mwGameFormEndedAtMS = uint64(GameTime::GetGameTimeMS().count());
+    // MW-DEV stage 10 chunk 10.5 (TODO T108 e): the class spells' list again, its locked entries back in the spell book (at the next safe point)
+    m_mwClassSpellsFormResend = true;
 }
 
 void Player::SetGameFormOwnPower(Powers power, uint32 value)
@@ -4103,6 +4107,14 @@ void Player::_RaiseClassPeakLevel(uint8 world, uint32 key, uint8 level)
 
 void Player::ProcessClassSpellsChange()
 {
+    // MW-DEV stage 10 chunk 10.5 (TODO T108 e): a game form started or ended: the list goes again as the form changes it (BuildClassSpellsPacket), with
+    // no state worked out again.  Not while loading: the login and the switch send it themselves
+    if (m_mwClassSpellsFormResend && IsInWorld() && !isBeingLoaded() && !IsProfileSwapReloading())
+    {
+        m_mwClassSpellsFormResend = false;
+        if (IsClassSpellGateOn())
+            SendClassSpells();
+    }
     if (!m_mwClassSpellsDirty)
         return;
     if (!IsClassSpellGateOn())
@@ -4575,6 +4587,11 @@ void Player::BuildClassSpellsPacket(WorldPacket& data) const
         MWClassSpellStateInfo info;
         bool ownReached = false;
     };
+    // MW-DEV stage 10 chunk 10.5 (TODO T108 e): while a game form is on, its own spells are the spell book and the class spells are hidden; the client puts
+    // every locked entry and every entry to come into the book, so in a form a locked entry goes as a dormant one (learned, not usable, never in the
+    // book: the client's "Already known" and kept action buttons stay right) and an entry to come is left out (it is not learned).  An unlocked entry
+    // is listed as before (the client lists only known spells of those).  The form's start and end send the list again (m_mwClassSpellsFormResend)
+    bool const inGameForm = m_mwGameFormWorld != MW_CLASS_WORLD_NONE;
     std::vector<SpellEntry> entries;
     for (auto const& learnedPair : m_mwLearnedSpells)
     {
@@ -4587,6 +4604,8 @@ void Player::BuildClassSpellsPacket(WorldPacket& data) const
         entry.spellId = learnedPair.first;
         entry.state = info.state == MW_CLASS_SPELL_UNLOCKED ? 0 : info.state == MW_CLASS_SPELL_LOCKED ? 1 : 2;
         entry.info = info;
+        if (inGameForm && entry.state == 1)
+            entry.state = 2;
         if (entry.state == 2)
         {
             // D210: listed with no class, no level and no rows (the client keeps it out of the spell book, W2)
@@ -4602,7 +4621,7 @@ void Player::BuildClassSpellsPacket(WorldPacket& data) const
     }
     // To come (D95): only a Secondary can play below its own level
     MWActiveClass const& secondary = m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY];
-    if (secondary.IsSet())
+    if (secondary.IsSet() && !inGameForm)
     {
         uint8 const gateLevel = GetClassSpellGateLevel(MW_CLASS_SLOT_SECONDARY);
         uint8 const ownLevel = _GetClassOwnLevelForSpells(secondary, secondary.realLevel);

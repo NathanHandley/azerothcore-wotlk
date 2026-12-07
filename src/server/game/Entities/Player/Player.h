@@ -917,6 +917,19 @@ struct MWClassMailItemSource
     uint8 slot = 0;
     uint32 bagEntry = 0;    // chunk 9.7: bag <> 0: the bag's entry
     uint8 bagSlot = 0;      // chunk 9.7: bag <> 0: the bag's bag place (19 to 22)
+    bool moduleCarried = false;     // MW-DEV stage 10 chunk 10.5: table MW_CLASS_MAIL_FROM_MODULE: one of the class's carried things (else worn)
+};
+
+// MW-DEV stage 10 chunk 10.5 (MWDevNotes research 15 section 5.3): an item a world's module keeps for a class whose things are its game character's (a
+// Ragnarok class: its identity's worn and carried sets), mailed by the dormant mail when a change of roles or alignment closes the class
+// (MWClassWorldHandler::OnClassClosed, Player::PrepareClassModuleMail).  Taken from the module's own row, by the module, in the mail's transaction
+#define MW_CLASS_MAIL_FROM_MODULE       2
+struct MWClassModuleMailItem
+{
+    Item* item = nullptr;   // the module's object (in memory, or loaded by the module for the mail); the plan never owns it
+    bool carried = false;   // of the class's carried things (counted as its bags in the mail's text), else worn
+    uint8 bag = 0;          // where it was, for the log line only, in the module's own numbers
+    uint8 slot = 0;
 };
 
 struct MWClassEquipmentMailItem
@@ -978,6 +991,10 @@ struct MWClassEquipmentMailPlan
     time_t expireTime = 0;
     std::string expectedText = "none";
     bool appended = false;
+    // MW-DEV stage 10 chunk 10.5: a module's items (Player::PrepareClassModuleMail): the plan never owns them (the module does until
+    // FinishClassEquipmentMail hands them to the mails), and its log line is the module mail's
+    bool ownsItems = true;
+    bool fromModule = false;
 
     MWClassEquipmentMailPlan() = default;
     MWClassEquipmentMailPlan(MWClassEquipmentMailPlan const&) = delete;
@@ -1008,14 +1025,17 @@ struct MWClassEquipmentMailPlan
             expireTime = other.expireTime;
             expectedText = std::move(other.expectedText);
             appended = other.appended;
+            ownsItems = other.ownsItems;
+            fromModule = other.fromModule;
         }
         return *this;
     }
     ~MWClassEquipmentMailPlan() { Clear(); }
     void Clear()
     {
-        for (std::pair<Item*, uint8> const& entry : items)
-            delete entry.first;
+        if (ownsItems)
+            for (std::pair<Item*, uint8> const& entry : items)
+                delete entry.first;
         items.clear();
         sources.clear();
         inventoryItems = 0;
@@ -2423,6 +2443,19 @@ public:
         std::string* refusal);
     void AppendClassEquipmentMail(MWClassEquipmentMailPlan& plan, CharacterDatabaseTransaction trans);
     void FinishClassEquipmentMail(MWClassEquipmentMailPlan& plan);
+    // MW-DEV stage 10 chunk 10.5 (MWDevNotes research 15 section 5.3): the dormant mail for the things a world's module keeps for a class with no class
+    // container (a Ragnarok class: its identity's worn and carried sets), from the module's OnClassClosed.  The same mail as MailClassEquipment's: from
+    // the character to itself, the game master stationery, MAIL_CHECK_MASK_COPIED, a life of ten years, twelve items a mail, the subject and body by the
+    // class's name ("equipment and bags" when carried things are among them).  The module has checked the items against its own rows (memory and
+    // database agree, nothing unsaved); this plans the mails, refused (false, nothing changed, one LOG_ERROR line, the reason in refusal) for no class
+    // set, a class the registry does not know, a class in a slot, an empty or repeated item, another character's item, a bag with something in it.
+    // AppendClassModuleMailRows puts only the mail rows into the module's transaction (which locks the character's row first and is waited for); the
+    // module adds per item its mail_items row taken FROM its own row (INSERT ... SELECT, mail id GetClassModuleMailId) and that row's delete.  Once that
+    // transaction committed and the module let go of the items, FinishClassEquipmentMail hands them to the mails in memory (its own log line and the
+    // dormant mail's chat line).  The plan never owns a module's item: dropped unfinished it deletes nothing.  The player's own thread
+    bool PrepareClassModuleMail(MWClassId cls, std::vector<MWClassModuleMailItem> const& items, MWClassEquipmentMailPlan& plan, std::string* refusal);
+    void AppendClassModuleMailRows(MWClassEquipmentMailPlan& plan, CharacterDatabaseTransaction trans);
+    static uint32 GetClassModuleMailId(MWClassEquipmentMailPlan const& plan, uint32 itemIndex);  // the mail the plan's item (0-based) goes in
     // Stage 8 chunk 8.7: every class with character_world_item kind 1 rows that is in no class slot now (world, class key), and the rows in the engine's
     // inbox (mw_character_combo_inventory, items a placement did not finish with).  After a flush (the row lock, waited); blocking reads; false when a
     // read failed.  The player's thread.  Stage 9 chunk 9.6 (research 13 section 7.2): also every class in no class slot that has carried inventory rows
@@ -2566,7 +2599,9 @@ public:
     void MarkClassSpellsChanged() { m_mwClassSpellsDirty = true; }
     void ProcessClassSpellsChange();
     // SMSG_MW_CLASS_SPELLS (0x541): the learned record's spells that are not dormant, with their level rows, and the abilities to come.  force: the
-    // login and the switch send it whatever was sent before; otherwise only when it differs from the last one sent
+    // login and the switch send it whatever was sent before; otherwise only when it differs from the last one sent.  MW-DEV stage 10 chunk 10.5 (TODO
+    // T108 e): while a game form is on (GetGameFormWorld), a locked entry is sent as a dormant one and an entry to come is left out, so the client lists
+    // none of the class spells in the form's spell book; the form's start and end send it again at the next safe point
     void SendClassSpells(bool force = false);
     void BuildClassSpellsPacket(WorldPacket& data) const;
 
@@ -4529,6 +4564,9 @@ protected:
     std::set<uint32> m_mwAdoptedLiveRowDeletes;
     std::vector<uint8> m_mwLastClassSpellsPacket;
     bool m_mwClassSpellsSent = false;
+    // MW-DEV stage 10 chunk 10.5 (TODO T108 e): a game form started or ended, so SMSG_MW_CLASS_SPELLS goes again at the next safe point
+    // (ProcessClassSpellsChange), with its locked entries dormant while the form is on (BuildClassSpellsPacket)
+    bool m_mwClassSpellsFormResend = false;
     uint32 m_mwLastBuildFlipMS = 0;
     bool m_mwBuildFlipped = false;
     // Stage 6 chunk 6.4c (glyph pages; the player's own thread): the WoW Secondary's own page and its Secondary page under the current Primary, as

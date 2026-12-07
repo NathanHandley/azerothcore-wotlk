@@ -1657,6 +1657,40 @@ void Player::_MailClosedClassEquipment(std::vector<MWClassDroppedItems> const& d
     }
     LOG_INFO("server.mwclass", "Player::_MailClosedClassEquipment: player {} ({}) under {}: mailed: {}; not mailed: {}", GetName(), lowGuid, valuesText,
         mailedText.empty() ? std::string("none") : mailedText, keptText.empty() ? std::string("none") : keptText);
+
+    // MW-DEV stage 10 chunk 10.5 (MWDevNotes research 15 section 5.3, R8): a class with no class container (its world's handler gives it no equipment
+    // group and no carried class inventory: a Ragnarok class, whose things are its game character's) has no rows of the engine's and is never a candidate
+    // above.  Each such class the character holds a record of, that the values close by the roles or the alignment (the test above: never one the
+    // registry does not know, never one only its gender closes) and that is in no slot, is handed to its world's handler (OnClassClosed), which mails its
+    // things by the same mail (PrepareClassModuleMail) by its own rules.  Asked again at every later change while it stays closed, as the engine's
+    // candidates are.  A line only when a class was handed, so a character with none logs exactly what it logged before.  The City of Heroes classes have
+    // no class container either: one of them closed and in no slot is handed too (its handler keeps the default OnClassClosed, which does nothing) and is
+    // named in that line.  A class held only as the Bonus has no record (D5) and is never handed: no bonus rule names a world without class containers
+    std::string handedText;
+    for (MWClassRecordRow const& record : m_mwClassSet.records)
+    {
+        MWClassId const cls(record.world, record.classId);
+        MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(record.world);
+        if (!handler || handler->GetEquipmentGroupMask(cls.id) != 0 || handler->UsesClassInventory(cls.id))
+            continue;
+        uint32 const closedReasons = GetClassClosedReasons(cls);
+        if (!closedReasons || (closedReasons & MW_CLASS_CLOSED_UNKNOWN) || !(closedReasons & (MW_CLASS_CLOSED_ALIGNMENT | MW_CLASS_CLOSED_ROLE)))
+            continue;
+        bool active = false;
+        for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS; ++n)
+            if (m_mwClassSet.slots[n].IsSet() && m_mwClassSet.slots[n].cls == cls)
+                active = true;
+        if (active)
+            continue;   // What is active is never mailed (named above when the values close it)
+        MWWorldInfo const* worldInfo = sMWClassMgr->GetWorldInfo(cls.world);
+        std::string const name = worldInfo ? Acore::StringFormat("{} {}", worldInfo->Name, sMWClassMgr->GetClassName(cls)) : sMWClassMgr->GetClassName(cls);
+        handedText += Acore::StringFormat("{}{} ({}, {}) closed by {}", handedText.empty() ? "" : "; ", name, uint32(cls.world), record.key,
+            MWClassMgr::GetClassClosedReasonText(closedReasons));
+        handler->OnClassClosed(this, cls);
+    }
+    if (!handedText.empty())
+        LOG_INFO("server.mwclass", "Player::_MailClosedClassEquipment: player {} ({}) under {}: classes with no class container handed to their world's module (OnClassClosed): {}",
+            GetName(), lowGuid, valuesText, handedText);
 }
 
 // Stage 8 chunk 8.6 (research 12 section 8): one class's whole equipment set into the mail.  The order of what happens, and why it is safe:
@@ -2107,7 +2141,10 @@ void Player::FinishClassEquipmentMail(MWClassEquipmentMailPlan& plan)
     for (uint32 i = 0; i < itemCount; ++i)
     {
         // Stage 9 chunk 9.6: a carried inventory item is named by its place (a set's by its group, as before)
-        if (i < plan.sources.size() && plan.sources[i].table == MW_CLASS_MAIL_FROM_INVENTORY)
+        if (i < plan.sources.size() && plan.sources[i].table == MW_CLASS_MAIL_FROM_MODULE)
+            itemText += Acore::StringFormat("{}{} (entry {}, the module's {} {}/{}, mail {})", itemText.empty() ? "" : ", ", plan.items[i].first->GetGUID().GetCounter(),
+                plan.items[i].first->GetEntry(), plan.sources[i].moduleCarried ? "carried" : "worn", plan.sources[i].bag, uint32(plan.sources[i].slot), plan.mailIds[i / MAX_MAIL_ITEMS]);
+        else if (i < plan.sources.size() && plan.sources[i].table == MW_CLASS_MAIL_FROM_INVENTORY)
             itemText += Acore::StringFormat("{}{} (entry {}, carried {}, mail {})", itemText.empty() ? "" : ", ", plan.items[i].first->GetGUID().GetCounter(),
                 plan.items[i].first->GetEntry(), DescribeClassInventoryPlace(plan.sources[i].bag, plan.sources[i].slot), plan.mailIds[i / MAX_MAIL_ITEMS]);
         else
@@ -2157,7 +2194,20 @@ void Player::FinishClassEquipmentMail(MWClassEquipmentMailPlan& plan)
     std::vector<std::pair<Item*, uint8>> taken;
     taken.swap(plan.items);
 
-    if (plan.spec.classLeaves && plan.inventoryRowCount != 0)
+    if (plan.fromModule)
+    {
+        // MW-DEV stage 10 chunk 10.5: a world's module's things of the class (PrepareClassModuleMail): its own line, the dormant mail's chat line
+        LOG_INFO("server.mwclass", "Player::FinishClassEquipmentMail: player {} ({}): the things its world's module kept for class ({}, {}) {} are mailed: {} items ({} worn, {} "
+            "carried) in {} mails, taken from the module's rows in one transaction; items: {}", GetName(), lowGuid, uint32(plan.cls.world), plan.key, plan.className, itemCount,
+            itemCount - plan.inventoryItems, plan.inventoryItems, mailCount, itemText);
+        if (IsInWorld())
+            SendSwitchMessage(this, plan.inventoryItems != 0
+                ? Acore::StringFormat("Your |cffFF0000{}|r is set aside, and its equipment and bags ({} items) have been mailed to you. The mail does not expire.", plan.className,
+                    itemCount)
+                : Acore::StringFormat("Your |cffFF0000{}|r is set aside, and its equipment ({} items) has been mailed to you. The mail does not expire.", plan.className,
+                    itemCount));
+    }
+    else if (plan.spec.classLeaves && plan.inventoryRowCount != 0)
     {
         // Stage 9 chunk 9.6: the set and the bags
         LOG_INFO("server.mwclass", "Player::MailClassEquipment: player {} ({}): the set and the carried inventory of class ({}, {}) {} are mailed: {} items ({} of the set, {} of the "
@@ -2193,6 +2243,130 @@ void Player::FinishClassEquipmentMail(MWClassEquipmentMailPlan& plan)
         LOG_INFO("server.mwclass", "{}: player {} ({}): {} of the {} items of class ({}, {}) {} are mailed to character {} in {} mails, their rows deleted, the class's choice rows "
             "kept; items in effect: none of them; items: {}", plan.spec.logName, GetName(), lowGuid, itemCount, plan.rowCount, uint32(plan.cls.world), plan.key, plan.className,
             receiver, mailCount, itemText);
+}
+
+// MW-DEV stage 10 chunk 10.5 (MWDevNotes research 15 section 5.3; Player.h): the dormant mail's plan for the things a world's module keeps for a class
+// with no class container.  The mails, their ids, times and texts are MailClassEquipment's (PrepareClassEquipmentMail's last part, the same texts),
+// for the module's items in the module's order.  Nothing is read or loaded here: the module checked its items against its rows
+bool Player::PrepareClassModuleMail(MWClassId cls, std::vector<MWClassModuleMailItem> const& items, MWClassEquipmentMailPlan& plan, std::string* refusal)
+{
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    plan = MWClassEquipmentMailPlan();
+    plan.ownsItems = false;     // the module's objects, never deleted by the plan
+    plan.fromModule = true;
+    plan.cls = cls;
+    plan.key = cls.id;
+    plan.spec.classLeaves = true;
+    plan.spec.logName = "Player::PrepareClassModuleMail";
+    MWWorldInfo const* worldInfo = sMWClassMgr->GetWorldInfo(cls.world);
+    std::string const className = worldInfo ? Acore::StringFormat("{} {}", worldInfo->Name, sMWClassMgr->GetClassName(cls)) : sMWClassMgr->GetClassName(cls);
+    plan.className = className;
+    auto refuse = [&](std::string const& text)
+    {
+        LOG_ERROR("entities.player", "Player::PrepareClassModuleMail: player {} ({}): the things its world's module keeps for class ({}, {}) {} were not mailed and nothing "
+            "changed: {}", GetName(), lowGuid, uint32(cls.world), cls.id, className, text);
+        if (refusal)
+            *refusal = text;
+        plan.Clear();
+        return false;
+    };
+
+    if (!m_mwClassSet.loaded || !cls.IsSet())
+        return refuse("no class set");
+    if (!sMWClassMgr->GetClassInfo(cls))
+        return refuse("not a class of the registry");
+    for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS; ++n)
+        if (m_mwClassSet.slots[n].IsSet() && m_mwClassSet.slots[n].cls == cls)
+            return refuse(Acore::StringFormat("the class is active (class slot {})", uint32(n + 1)));
+    std::set<Item const*> seen;
+    for (MWClassModuleMailItem const& entry : items)
+    {
+        if (!entry.item)
+            return refuse("an empty item");
+        if (!seen.insert(entry.item).second)
+            return refuse(Acore::StringFormat("item {} is listed twice", entry.item->GetGUID().GetCounter()));
+        if (entry.item->GetOwnerGUID() != GetGUID())
+            return refuse(Acore::StringFormat("item {} is another character's", entry.item->GetGUID().GetCounter()));
+        if (entry.item->IsNotEmptyBag())
+            return refuse(Acore::StringFormat("bag {} has something in it", entry.item->GetGUID().GetCounter()));
+    }
+    for (MWClassModuleMailItem const& entry : items)
+    {
+        plan.items.emplace_back(entry.item, entry.slot);
+        MWClassMailItemSource source;
+        source.table = MW_CLASS_MAIL_FROM_MODULE;
+        source.bag = entry.bag;
+        source.slot = entry.slot;
+        source.moduleCarried = entry.carried;
+        plan.sources.push_back(source);
+        if (entry.carried)
+            ++plan.inventoryItems;
+    }
+    plan.rowCount = uint32(plan.items.size()) - plan.inventoryItems;
+    plan.inventoryRowCount = plan.inventoryItems;
+    plan.expectedText = "the module's";
+    if (plan.items.empty())
+        return true;
+
+    // The mails as the dormant mail's (PrepareClassEquipmentMail): twelve items each, ten years, the same subjects and bodies
+    uint32 const itemCount = uint32(plan.items.size());
+    uint32 const mailCount = (itemCount + MAX_MAIL_ITEMS - 1) / MAX_MAIL_ITEMS;
+    plan.mailIds.assign(mailCount, 0);
+    for (uint32& mailId : plan.mailIds)
+        mailId = sObjectMgr->GenerateMailID();
+    plan.deliverTime = GameTime::GetGameTime().count();
+    uint32 const dormantMailLifeDays = 3650;
+    plan.expireTime = plan.deliverTime + dormantMailLifeDays * DAY;
+    plan.subjects.assign(mailCount, std::string());
+    plan.bodies.assign(mailCount, std::string());
+    bool const withBags = plan.inventoryItems != 0;
+    std::string const mailBody = withBags
+        ? Acore::StringFormat("Your {} is not open to your new roles or alignment, so it has been set aside, and these are the equipment and the bags it had. "
+            "If a later change opens it again, it comes back without them. This mail does not expire.", className)
+        : Acore::StringFormat("Your {} is not open to your new roles or alignment, so it has been set aside, and this is the equipment it had. "
+            "If a later change opens it again, it comes back without it. This mail does not expire.", className);
+    std::string const what = withBags ? "equipment and bags" : "equipment";
+    for (uint32 m = 0; m < mailCount; ++m)
+    {
+        plan.subjects[m] = mailCount > 1 ? Acore::StringFormat("Your {}'s {} ({} of {})", className, what, m + 1, mailCount) : Acore::StringFormat("Your {}'s {}", className, what);
+        plan.bodies[m] = mailBody;
+    }
+    return true;
+}
+
+// MW-DEV stage 10 chunk 10.5: the mail rows of a module's plan into the module's transaction (AppendClassEquipmentMail's mail rows; the items' rows are the
+// module's)
+void Player::AppendClassModuleMailRows(MWClassEquipmentMailPlan& plan, CharacterDatabaseTransaction trans)
+{
+    if (plan.items.empty() || !plan.fromModule)
+        return;
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    for (uint32 m = 0; m < uint32(plan.mailIds.size()); ++m)
+    {
+        uint8 index = 0;
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MAIL);
+        stmt->SetData(index, plan.mailIds[m]);
+        stmt->SetData(++index, uint8(MAIL_NORMAL));
+        stmt->SetData(++index, int8(MAIL_STATIONERY_GM));
+        stmt->SetData(++index, uint16(0));
+        stmt->SetData(++index, lowGuid);
+        stmt->SetData(++index, lowGuid);
+        stmt->SetData(++index, plan.subjects[m]);
+        stmt->SetData(++index, plan.bodies[m]);
+        stmt->SetData(++index, true);
+        stmt->SetData(++index, uint32(plan.expireTime));
+        stmt->SetData(++index, uint32(plan.deliverTime));
+        stmt->SetData(++index, uint32(0));
+        stmt->SetData(++index, uint32(0));
+        stmt->SetData(++index, uint8(MAIL_CHECK_MASK_COPIED));
+        trans->Append(stmt);
+    }
+    plan.appended = true;
+}
+
+uint32 Player::GetClassModuleMailId(MWClassEquipmentMailPlan const& plan, uint32 itemIndex)
+{
+    return itemIndex / MAX_MAIL_ITEMS < plan.mailIds.size() ? plan.mailIds[itemIndex / MAX_MAIL_ITEMS] : 0;
 }
 
 // Stage 8 chunk 8.7 (Player.h): the classes with kind 1 rows that are in no class slot, and the inbox's rows
