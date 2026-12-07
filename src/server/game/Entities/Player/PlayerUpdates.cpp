@@ -323,8 +323,9 @@ void Player::Update(uint32 p_time)
 
     sScriptMgr->OnPlayerUpdate(this, p_time);
 
-    // MergedWorlds stage 10 chunk 10.2: a game form's hold with no transfer under way, and a put back level left over (two member tests a tick)
-    if (m_mwGameFormHeld || m_mwGameFormLevelPutBack != 0)
+    // MergedWorlds stage 10 chunk 10.2: a game form's hold with no transfer under way, and a put back level left over (two member tests a tick).
+    // Stage 10 chunk 10.10: and an own level moved in the form, whose base values follow once the leave put it back
+    if (m_mwGameFormHeld || m_mwGameFormLevelPutBack != 0 || m_mwGameFormOwnLevelMoved)
         _UpdateGameFormHold();
 
     // MergedWorlds class switch engine: a switch whose cast went through is carried out here, after the modules' own updates, so nothing runs
@@ -335,6 +336,11 @@ void Player::Update(uint32 p_time)
     // change, a form's start or end, a class switch, a config reload): GetWorldOfMap takes a lock, so never every tick
     if (m_mwWorldClampCheck)
         _UpdateWorldLevelClamp();
+
+    // MergedWorlds stage 10 chunk 10.10b: an owned Primary's record and the character's own level, after a load or a report given with a transaction
+    // (once the clamp above is worked out: it waits while the clamp check is pending)
+    if (m_mwOwnedLevelCheck)
+        _UpdateOwnedPrimaryLevel();
 
     // MergedWorlds class system, stage 6 chunk 6.2: a level, record or skill change that reached no other safe point (a level set by another path, a
     // skill line lost with a learned spell on it) has the learned spells' states worked out here

@@ -91,6 +91,14 @@
 // Pets (chunk 4.5, every slot): each pet belongs to the class stamped on its row, and a leaving class's are parked in place (owner 0, mw_owner
 // the character), an entering class's come back (PlanSwitchPets).
 //
+// Both slots in one switch (stage 10 chunk 10.10, MWDevNotes research 15a sections 2.2 and 2.3, D375): a request flagged bothSlots (the player's
+// request at MW.ClassSwitch.PlayerRequests 2, GM .mwclass set; chunk 10.11's border) changes the Primary and the Secondary together, a swap included,
+// as ONE switch: everything below is worked out from the two sets compared by class, so a Primary change carries a Secondary change with it.  A class
+// that moves between the two slots (a swap) is in both sets: it neither leaves nor enters, so nothing of it is parked or restored and its rows stay
+// live; its talent build is re-keyed by its new slot (the build plan below), and its world's handler hears it in its new slot (step 8).  Such a
+// switch never imports (the import is a Secondary entering under the current Primary): _CheckPrimaryClassRequest refuses a Secondary entering beside a
+// new Primary with a pre-rewrite profile waiting, before anything changes.
+//
 // A Primary change (stage 4 chunk 4.2, MWDevNotes research 09): a WoW class to another WoW class with the Secondary kept; to and from the Death
 // Knight since chunk 4.4 (its runes are set up again in the reload, step 9c; not in Acherus, D30); beside a WoW Secondary since stage 5 chunk 5.3.
 // Transaction 2 also parks the outgoing Primary's whole glyph, quest log and quest history tables and puts the incoming one's back (its talents
@@ -1093,10 +1101,10 @@ bool Player::_CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std:
 {
     MWActiveClass const& secondary = GetSecondaryClass();
 
-    // A WoW or EverQuest class's record key is its class id (D75); no other world's class passes the candidate test below
+    // A class's record key is its class id in every world (D75, D362)
     if (request.primaryKey != request.primary.id)
     {
-        reason = "Your Primary class can only be a World of Warcraft or an EverQuest class.";
+        reason = Acore::StringFormat("|cffFF0000{}|r cannot be your Primary class.", GetSwitchClassText(request.primary));
         return false;
     }
     if (!_CheckPrimaryClassCandidate(request.primary, reason))
@@ -1113,14 +1121,38 @@ bool Player::_CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std:
         }
     }
 
-    // One change at a time: the legacy import is written for a Secondary entering under the current Primary
+    // One change at a time: the legacy import is written for a Secondary entering under the current Primary.  Stage 10 chunk 10.10 (research 15a
+    // section 2.3, D375): a request flagged bothSlots or border changes both in one switch and imports nothing, so a Secondary entering beside the new
+    // Primary with a pre-rewrite profile waiting is refused (as a Primary with one is above): the profile is brought over only when the class is taken on
+    // its own, under the Primary it was made beside.  So is "no Secondary" with one waiting (QueryClassImport's unset class, under the current Primary:
+    // the switch would enter it without bringing it over, and a later switch leaving it marks it, so it would never be).  The old Primary moving into the
+    // Secondary slot (a swap) is no import
     bool const sameSecondary = request.secondary.IsSet()
         ? (secondary.IsSet() && secondary.cls == request.secondary && secondary.key == request.secondaryKey)
         : !secondary.IsSet();
     if (!sameSecondary)
     {
-        reason = "Change one class at a time: your Primary class or your Secondary class.";
-        return false;
+        if (!request.bothSlots && !request.border)
+        {
+            reason = "Change one class at a time: your Primary class or your Secondary class.";
+            return false;
+        }
+        if (!request.secondary.IsSet() || !(GetPrimaryClass().cls == request.secondary && GetPrimaryClass().key == request.secondaryKey))
+        {
+            bool readFailed = false;
+            if (_IsClassImportWaiting(request.secondary, request.secondary.IsSet() ? request.secondaryKey : 0u, readFailed))
+            {
+                if (readFailed)
+                    reason = "Your classes could not be changed right now.";
+                else if (request.secondary.IsSet())
+                    reason = Acore::StringFormat("|cffFF0000{}|r cannot be your Secondary class in the same change as your Primary class: what you had for it from before is "
+                        "brought over only when it is taken on its own.", GetSwitchClassText(request.secondary));
+                else
+                    reason = "Your Secondary class cannot be dropped in the same change as your Primary class: what you had with no Secondary class from before is brought "
+                        "over only when you drop it on its own.";
+                return false;
+            }
+        }
     }
     // Stage 5 (chunk 5.3, research 10 section 5.3 item 6): a Primary change beside a WoW Secondary is allowed (chunk 5.2 refused it): talents are
     // parked by class, so the outgoing Primary parks its own talents and the kept Secondary's stay live.  The kept Secondary itself is still put
@@ -1196,9 +1228,9 @@ bool Player::_CheckSecondaryClassRequest(MWClassSwitchRequest const& request, st
 
 // Stage 2c: the part of _CheckPrimaryClassRequest about the class alone (the Primary fallback, FindFallbackPrimaryClass, asks it of every
 // candidate): whether the engine can seat it as this character's Primary today.  Stage 5b (chunk 5b.1, research 10 section 7.4 item 4): a class of
-// any world that THE GATE opens (MWClassMgr::CanClassOfWorldBePrimary, asked of the current Primary's world and of the new one's: closed for every
-// world but Azeroth until chunk 5b.2, which opened Norrath; Ragnarok and City of Heroes stay closed, and the text names the two worlds that are open) and that has a world
-// handler (Ragnarok and City of Heroes have none, TODO T22); every test made on the class id before is made on the class byte it gives
+// any world that THE GATE opens (MWClassMgr::CanClassOfWorldBePrimary, asked of the current Primary's world and of the new one's (since stage 10 chunk
+// 10.10 also Midgard and Primal Earth, whose handlers say CanBePrimary; the place a class may be the Primary in is chunk 10.11's): closed for every
+// world but Azeroth until chunk 5b.2, which opened Norrath) and that has a world handler; every test made on the class id before is made on the class byte it gives
 // (MWClassMgr::GetClassByte: the id of a WoW class, the stand-in of another world's).  For a WoW class the byte is its id, so each test is the one
 // it was.  Registry rows, startup data and the player's own set: the player's thread
 bool Player::_CheckPrimaryClassCandidate(MWClassId cls, std::string& reason) const
@@ -1206,11 +1238,11 @@ bool Player::_CheckPrimaryClassCandidate(MWClassId cls, std::string& reason) con
     MWActiveClass const& primary = GetPrimaryClass();
     std::string const targetName = GetSwitchClassText(cls);
 
-    // The gate, and the key: a WoW or EverQuest class's record key is its class id (D75)
-    if (!MWClassMgr::CanClassOfWorldBePrimary(primary.cls.world) || primary.key != primary.cls.id || !MWClassMgr::CanClassOfWorldBePrimary(cls.world)
+    // The gate, and the key: a class's record key is its class id in every world (D75, D362)
+    if (!sMWClassMgr->CanClassOfWorldBePrimary(primary.cls.world) || primary.key != primary.cls.id || !sMWClassMgr->CanClassOfWorldBePrimary(cls.world)
         || !sMWClassMgr->GetWorldHandler(cls.world))
     {
-        reason = "Your Primary class can only be a World of Warcraft or an EverQuest class.";
+        reason = Acore::StringFormat("|cffFF0000{}|r cannot be your Primary class.", targetName);
         return false;
     }
     // Stage 10 chunk 10.1: the class must be offered too (a class flagged off in a world the gate opens; the fallback asks this of every class)
@@ -1321,7 +1353,12 @@ MWClassId Player::FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRol
                 continue;
             if (keptSecondary.IsSet() && cls == keptSecondary)
                 continue;
-            // A WoW or EverQuest class's record key is its class id (no other world's class passes the candidate test below)
+            // Stage 10 chunk 10.10: the gate opens Midgard and Primal Earth to an explicit pick only; the system's own fallback stays on Azeroth and
+            // Norrath until chunk 10.11 judges a class by the place (research 15a section 4's last row).  The registry's order puts a held Ragnarok
+            // record before any Norrath class, so without this a change of roles or alignment could seat one anywhere
+            if (!MWClassMgr::CanClassOfWorldBePrimaryByDefault(cls.world))
+                continue;
+            // A class's record key is its class id (D75, D362)
             if ((GetClassRecord(cls.world, cls.id) != nullptr) != held)
                 continue;
             if (sMWClassMgr->GetClassClosedReasons(cls, gender, alignment, primaryRole, secondaryRole) != 0)
@@ -2531,6 +2568,12 @@ bool Player::BeginClassSwitch(MWClassSwitchRequest const& request, uint32 castSp
     bool const primaryChanges = RequestChangesPrimary(request, primary);
 
     std::string targetName = GetSwitchClassText(primaryChanges ? request.primary : request.secondary);
+    // Stage 10 chunk 10.10: a request that changes both slots (bothSlots; _CheckPrimaryClassRequest refuses it unflagged) names both
+    bool const bothChange = primaryChanges && (request.secondary.IsSet()
+        ? (!secondary.IsSet() || secondary.cls != request.secondary || secondary.key != request.secondaryKey)
+        : secondary.IsSet());
+    if (bothChange)
+        targetName = Acore::StringFormat("{} and {}", GetSwitchClassText(request.primary), GetSwitchClassText(request.secondary));
     bool isCurrent = !primaryChanges && (request.secondary.IsSet()
         ? (secondary.IsSet() && secondary.cls == request.secondary && secondary.key == request.secondaryKey)
         : !secondary.IsSet());
@@ -2554,7 +2597,8 @@ bool Player::BeginClassSwitch(MWClassSwitchRequest const& request, uint32 castSp
     MWClassSwitchRequest const& pendingRequest = m_mwClassSwitch.request;
     if (m_mwClassSwitch.pending && pendingRequest.primary == request.primary && pendingRequest.primaryKey == request.primaryKey
         && pendingRequest.secondary == request.secondary && pendingRequest.secondaryKey == request.secondaryKey)
-        return refuse(Acore::StringFormat("You are already changing your {} class to |cff4CFF00{}|r.", GetSwitchSlotText(primaryChanges), targetName));
+        return refuse(Acore::StringFormat("You are already changing your {} to |cff4CFF00{}|r.", bothChange ? "Primary and Secondary classes" :
+            (primaryChanges ? "Primary class" : "Secondary class"), targetName));
 
     if (castSpellId != 0 && !sSpellMgr->GetSpellInfo(castSpellId))
     {
@@ -2671,11 +2715,24 @@ void Player::_PerformClassSwitch()
     std::vector<SwitchClass> oldSet = GetSwitchSet(oldPrimary.cls, oldPrimary.key, oldSecondary.cls, oldSecondary.key);
     std::vector<SwitchClass> newSet = GetSwitchSet(request.primary, request.primaryKey, request.secondary, request.secondaryKey);
     // Stage 4: everything a Primary change adds hangs on this, so a Secondary change runs exactly what it ran before.  One change at a time: a
-    // Primary change keeps the Secondary (_CheckPrimaryClassRequest)
+    // Primary change keeps the Secondary (_CheckPrimaryClassRequest), unless the request is flagged bothSlots (stage 10 chunk 10.10): then the
+    // Secondary changes with it, and every step below that a Primary change runs also carries the Secondary's change (they follow the two sets)
     bool const primaryChanges = RequestChangesPrimary(request, oldPrimary);
     char const* slotName = GetSwitchSlotText(primaryChanges);
     std::string fromName = GetSwitchClassText(primaryChanges ? oldPrimary.cls : oldSecondary.cls);
     std::string toName = GetSwitchClassText(primaryChanges ? request.primary : request.secondary);
+    // Stage 10 chunk 10.10: a request flagged bothSlots that changes both (the checks below refuse any other request that would): the log and the chat
+    // name both.  Everything else below follows the two sets, whatever the number of slots that change
+    bool const secondaryChanges = request.secondary.IsSet()
+        ? (!oldSecondary.IsSet() || oldSecondary.cls != request.secondary || oldSecondary.key != request.secondaryKey)
+        : oldSecondary.IsSet();
+    bool const bothChange = primaryChanges && secondaryChanges;
+    if (bothChange)
+    {
+        slotName = "Primary and Secondary";
+        fromName = Acore::StringFormat("{} and {}", GetSwitchClassText(oldPrimary.cls), GetSwitchClassText(oldSecondary.cls));
+        toName = Acore::StringFormat("{} and {}", GetSwitchClassText(request.primary), GetSwitchClassText(request.secondary));
+    }
 
     // Things can have changed in the moment since the cast finished (a GM command's switch has no cast and runs at the next update)
     std::string reason;
@@ -4262,6 +4319,22 @@ void Player::_PerformClassSwitch()
     for (SwitchClass const& cls : entering)
         if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(cls.cls.world))
             handler->OnClassActivated(this, cls.slot, cls.cls, cls.firstTime);
+    // Stage 10 chunk 10.10: a class that moved between the Primary and the Secondary slot (a swap) is in both sets, so it neither left nor entered
+    // above and nothing of it was parked or put back.  Its world's handler still hears it in its NEW slot, as a class taken into that slot that is not
+    // new (never first-time things): a module that keeps state by slot follows it (mod-cityofheroes' hero in use, mod-rowow's identity in use and its
+    // link's text; mod-everquest's controller cache; the Azeroth handler's create buttons for a pair that came with none, D21).  The Bonus moving into
+    // the Primary slot is an entering class (D134, above)
+    if (bothChange)
+        for (SwitchClass const& cls : newSet)
+            if (cls.slot != MW_CLASS_SLOT_BONUS)
+                for (SwitchClass const& old : oldSet)
+                    if (old.slot != MW_CLASS_SLOT_BONUS && old.slot != cls.slot && IsSameClass(old, cls))
+                        if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(cls.cls.world))
+                        {
+                            LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): {} moved from class slot {} to {} (its rows stay live; its handler hears it in its "
+                                "new slot)", GetName(), lowGuid, GetSwitchClassText(cls.cls), uint32(old.slot + 1), uint32(cls.slot + 1));
+                            handler->OnClassActivated(this, cls.slot, cls.cls, false);
+                        }
     NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_SWITCHED, primaryChanges);
 
     if (primaryChanges)
@@ -4330,7 +4403,11 @@ void Player::_PerformClassSwitch()
         }
     }
     sScriptMgr->OnPlayerClassSetChanged(this);
-    SendSwitchMessage(this, Acore::StringFormat("Your {} class is now |cff4CFF00{}|r.", slotName, toName));
+    if (bothChange)
+        SendSwitchMessage(this, Acore::StringFormat("Your Primary class is now |cff4CFF00{}|r, and your Secondary class {}.", GetSwitchClassText(request.primary),
+            request.secondary.IsSet() ? Acore::StringFormat("|cff4CFF00{}|r", GetSwitchClassText(request.secondary)) : std::string("none")));
+    else
+        SendSwitchMessage(this, Acore::StringFormat("Your {} class is now |cff4CFF00{}|r.", slotName, toName));
     if (importing)
     {
         LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}) imported {} as Secondary {}: {} spells ({} of them into the learned record), {} skills, {} action buttons, {} auras, {} worn items ({} of {} rows skipped){}",

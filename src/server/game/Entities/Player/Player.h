@@ -2476,14 +2476,25 @@ public:
     // progress (MWClassWorldHandler::OwnsClassProgress: a Ragnarok or City of Heroes class, whose level is its game character's).  The module calls it
     // whenever its character's level or experience changed; the core's own writers never move such a record.  level 1 to 255 (not capped by the server's
     // max player level); the record's key is the class id.  Refused (false, logged, nothing changed): a class whose world does not own its progress, a
-    // class switch pending, level 0, such a class as the PRIMARY (chunk 10.10: its level is the character's).  Since chunk 10.3 (mod-rowow's handler):
+    // class switch pending, level 0.  Since chunk 10.10 also the PRIMARY: its record takes the report and the character's OWN level and experience
+    // follow it by the quiet level path (Player::_ApplyOwnedPrimaryProgress; never GiveLevel): at once with no transaction, else at the next update
+    // (Player::_UpdateOwnedPrimaryLevel), so nothing of the unit moves before the module's commit.  Since chunk 10.3 (mod-rowow's handler):
     // the record is added if the character has none (flags MW_CHARACTER_CLASS_FLAG_NATIVE), its level and experience set, its peak level raised, and the
     // row marked (MWClassRecordRow::progressMarked): the character's next save writes it (_SaveClassSet), in a slot or not, in the same transaction as
     // the module's own rows.  The active Secondary also runs its level seam (_OnClassRealLevelChanged: play levels, the class set sent,
-    // OnClassLevelChanged).  With a transaction (the module's fill, its OnClassActivated), the row's statement is also appended to it at once and the
-    // mark stays (the next save writes the row again, so a transaction that did not commit is mended).  The player's own thread (its map thread, or
-    // the world thread while it is in no map or the maps are not updating)
+    // OnClassLevelChanged).  With a transaction (the module's fill, its OnClassActivated), the row's statement is also appended to it at once, and
+    // the record as it was before is kept: a module whose commit failed calls UndoClassProgress right after (chunk 10.10b), which puts the record back
+    // exactly (removes one this call added) and the Secondary's seam with it.  The player's own thread (its map thread, or the world thread while it
+    // is in no map or the maps are not updating)
     bool SetClassProgress(MWClassId cls, uint8 level, uint32 xp, CharacterDatabaseTransaction trans = CharacterDatabaseTransaction(nullptr));
+    // Stage 10 chunk 10.10b: the last SetClassProgress with a transaction, for this class, undone (its commit failed): false (logged) when that call
+    // kept nothing for this class (refused, no transaction, or already undone).  The player's own thread, right after the failed commit
+    bool UndoClassProgress(MWClassId cls);
+    // Stage 10 chunk 10.10b: whether the character's level is a World of Warcraft level the stock rules give and reward (experience, a quest's
+    // experience, the level achievements' criteria, the level reward mail).  No while the Primary is a class whose world owns its progress (a
+    // Ragnarok or City of Heroes class): its level is its own game's.  THE one test of it (Player::GiveXP, GiveLevel's mail, RewardQuest,
+    // PlayerMenu's quest texts, AchievementMgr's REACH_LEVEL).  The player's own thread, or a thread that reads the player while its map is idle
+    [[nodiscard]] bool IsLevelStockProgress() const;
     // A change of roles or alignment waiting on its switch (the system's: Player::BeginClassSwitch refuses every other pick meanwhile)
     [[nodiscard]] bool IsClassMatrixChangePending() const { return m_mwClassSwitch.pending && m_mwClassSwitch.request.matrixChange; }
     // Stage 2c (D47, U1 to confirm): the ONE place the Primary fallback's order is decided.  The class a change of roles or alignment to these
@@ -4241,6 +4252,16 @@ protected:
     // stats, skills' shown values, talents held, the spell gate, the pet, the guild; never the experience fields, the level-up packet or hooks)
     void _UpdateWorldLevelClamp();
     bool _SetPlayLevel(uint8 level);
+    // Stage 10 chunk 10.10: _SetPlayLevel's base values of the level the unit already holds (after a game form's leave put back an own level that
+    // SetClassProgress moved in the form)
+    void _ApplyLevelBaseValues();
+    // Stage 10 chunk 10.10b: an owned Primary's level and experience onto the character's own values (a form's own values, the clamp's real level, else
+    // the unit by the quiet level path); nullptr when they already hold them, else what was done (for the log)
+    char const* _ApplyOwnedPrimaryProgress(uint8 level, uint32 xp);
+    // Stage 10 chunk 10.10b: the character's own level and experience brought to an owned Primary's record (the record wins), at a settled update
+    // after a load (login, a switch's reload) or a report given with a transaction; silent (no chat, no rewards)
+    void _UpdateOwnedPrimaryLevel();
+    void _KeepClassProgressUndo(MWClassId cls);
     // Stage 6 chunk 6.4a (research 11a sections 1.5 and 2; PlayerClassSet.cpp): the toggles, the parked rows' copy and the pick order, read at
     // login and in the class switch's reload (after _LoadTalents: the pick repair compares with the live builds); the pick rows written with the
     // talents (_SaveTalents); the repair (2.3: rows the build does not have dropped, points the order lacks appended in a made-up order that is a
@@ -4681,6 +4702,11 @@ private:
     uint8 m_mwGameFormWorld = MW_CLASS_WORLD_NONE;  // Stage 10 chunk 10.2: the world whose game form is on (BeginGameForm .. EndGameForm)
     MWGameFormOwnValues m_mwGameFormOwn;            // ... the character's own values, taken by BeginGameForm
     uint8 m_mwGameFormLevelPutBack = 0;             // ... the own level EndGameForm's module is putting back, until the unit holds it (0: none)
+    bool m_mwGameFormOwnLevelMoved = false;         // ... stage 10 chunk 10.10: SetClassProgress moved the own level in the form (_UpdateGameFormHold)
+    bool m_mwOwnedLevelCheck = false;               // Stage 10 chunk 10.10b: bring the own level to an owned Primary's record (_UpdateOwnedPrimaryLevel)
+    bool m_mwClassProgressUndoSet = false;          // ... the last SetClassProgress with a transaction kept the record before it (UndoClassProgress)
+    bool m_mwClassProgressUndoAdded = false;        // ... that call added the record
+    MWClassRecordRow m_mwClassProgressUndoRow;      // ... the record before it (world and key name the class)
     bool m_mwGameFormHeld = false;                  // ... the hold: set by the forced leave, cleared at the arrival or by Player::Update
     bool m_mwGameFormEnded = false;                 // ... a form ended since the login, at m_mwGameFormEndedAtMS (GameTime::GetGameTimeMS)
     uint64 m_mwGameFormEndedAtMS = 0;

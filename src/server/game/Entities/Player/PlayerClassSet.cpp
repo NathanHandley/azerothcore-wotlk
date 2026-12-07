@@ -553,6 +553,9 @@ void Player::_LoadClassSet(PreparedQueryResult characterResult, std::vector<MWCl
 
     classSet.loaded = true;
     classSet.ownLevel = GetLevel();
+    // Stage 10 chunk 10.10b: an owned Primary's record wins over characters.level (a crash between a link's commit and the next save, a GM level
+    // change): brought together at the first settled update (_UpdateOwnedPrimaryLevel; nothing for a WoW or EverQuest Primary)
+    m_mwOwnedLevelCheck = true;
     _RecomputeClassSet();
     for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
     {
@@ -818,6 +821,18 @@ void Player::_UpdateGameFormHold()
             LOG_ERROR("server.mwclass", "Player::_UpdateGameFormHold: player {} ({}): the own level {} of the form that ended was never put back (the unit's is {})", GetName(),
                 GetGUID().GetCounter(), uint32(m_mwGameFormLevelPutBack), uint32(GetLevel()));
         m_mwGameFormLevelPutBack = 0;
+    }
+
+    // Stage 10 chunk 10.10: SetClassProgress moved the own level while the form was on (a Ragnarok or City of Heroes Primary levelled in its own
+    // game).  The modules' leave puts the own level back with a bare SetLevel, right while the own level could not move in a form: the level's base
+    // stats, health and mana stayed those of the level the form was entered at.  Once the form is off and the level is back (not during a transfer),
+    // the base values of the level the unit holds are applied
+    if (m_mwGameFormOwnLevelMoved && m_mwGameFormWorld == MW_CLASS_WORLD_NONE && m_mwGameFormLevelPutBack == 0 && IsInWorld() && !IsBeingTeleported())
+    {
+        m_mwGameFormOwnLevelMoved = false;
+        _ApplyLevelBaseValues();
+        LOG_INFO("server.mwclass", "Player::_UpdateGameFormHold: player {} ({}): the own level moved in the form; the base values of level {} applied after its leave "
+            "(health {}/{})", GetName(), GetGUID().GetCounter(), uint32(GetLevel()), GetHealth(), GetMaxHealth());
     }
 
     // The hold with no teleport under way: the transfer after a forced leave did not happen, so the form comes back if the map wants it
@@ -1163,6 +1178,10 @@ bool Player::SetClassRealLevel(uint8 slot, uint8 level, std::string* refusal)
     };
     if (!m_mwClassSet.loaded)
         return refuse("no class set is loaded");
+    // Stage 10 chunk 10.10b: a Primary whose world owns its progress: its own game sets its level and reports it (SetClassProgress: the record first,
+    // the character's own level after it), as for a Secondary of such a class below
+    if (slot == MW_CLASS_SLOT_PRIMARY && m_mwClassSet.slots[slot].IsSet() && sMWClassMgr->IsClassProgressOwnedByWorld(m_mwClassSet.slots[slot].cls))
+        return _SetOwnedClassLevelByCore(m_mwClassSet.slots[slot].cls, level, refusal);
     if (slot != MW_CLASS_SLOT_SECONDARY)
         return refuse("only the Secondary's own level is set here (the Primary's is the character's level; the Bonus has none of its own)");
     MWActiveClass const& active = m_mwClassSet.slots[slot];
@@ -1287,6 +1306,8 @@ bool Player::SetClassProgress(MWClassId cls, uint8 level, uint32 xp, CharacterDa
             uint32(cls.world), cls.id, uint32(level), xp, why);
         return false;
     };
+    // Stage 10 chunk 10.10b: what an earlier call kept is never undone by a later one's failure
+    m_mwClassProgressUndoSet = false;
     if (!m_mwClassSet.loaded)
         return refuse("no class set is loaded");
     // The one-writer rule: a class the core levels by its own rules (WoW, EverQuest) is never written from a module's report
@@ -1297,14 +1318,63 @@ bool Player::SetClassProgress(MWClassId cls, uint8 level, uint32 xp, CharacterDa
     // The switch reads and writes the records in its two transactions: a level moved between them would be overwritten or half saved
     if (m_mwClassSwitch.pending)
         return refuse("a class switch is pending");
+    // Stage 10 chunk 10.10 (research 15 section 4.3, research 15a section 4): such a class as the Primary.  Its level IS the character's, so the record
+    // takes the report and the character's own level and experience follow it (_ApplyOwnedPrimaryProgress); with a transaction, only at the next update
+    // (_UpdateOwnedPrimaryLevel), so a commit that fails and its UndoClassProgress leave the character as it was.  While a game form is on (its own world's: the unit already plays the
+    // form's level, which is this class's) the form's own values take it, so the saves write it as the character's and the form's leave puts it back:
+    // the form never holds an older level and experience of its own Primary (it swaps money, health and powers only, in effect).  While the world clamp
+    // holds the level down, the real level kept beside it (MWClassSet::ownLevel) takes it and the clamp works the play level out again at the next
+    // update.  Otherwise the unit's level moves by the clamp's quiet level path (_SetPlayLevel: the level's base stats, talents, glyph sockets, skill
+    // maxima, up or down, a rebirth included; health and powers kept, never refilled) and its experience is set.  Never GiveLevel: a level its own game
+    // gave is not a World of Warcraft level-up (no level-up packet or hooks; the chunk's rig saw GiveLevel send the Level 80 reward at .ro level 99).
+    // Nor does any stock reward come from such a level later: IsLevelStockProgress keeps the level achievements (the login's check included), the level
+    // reward mail and stock experience off while such a class is the Primary (chunk 10.10b).  Not prevented: a level-ranged line always at its maximum
+    // is trained up to the new maximum (UpdateSkillsForLevel, D216: it shows the lower of it and the maximum at a lower level later).  The save writes
+    // this record as memory holds it, never the unit's level (_SaveClassSet).  In a form, the base values of the new level follow the form's leave
+    // (_UpdateGameFormHold)
     MWActiveClass const& primary = m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY];
     if (primary.IsSet() && primary.cls == cls)
-        return refuse("such a class as the Primary is chunk 10.10's (its level is the character's)");
+    {
+        if (primary.key != cls.id)
+            return refuse("the Primary's record key is not its class id");
+        if (trans)
+            _KeepClassProgressUndo(cls);
+        MWClassRecordRow& primaryRow = _GetOrAddClassRecord(primary);
+        uint8 const oldPrimaryLevel = primaryRow.level;
+        uint32 const oldPrimaryXP = primaryRow.xp;
+        primaryRow.classId = cls.id;
+        primaryRow.level = level;
+        primaryRow.xp = xp;
+        primaryRow.peakLevel = std::max({ primaryRow.peakLevel, oldPrimaryLevel, level });
+        primaryRow.progressMarked = true;
+        if (trans)
+            AppendClassProgressRow(trans, GetGUID().GetCounter(), primaryRow);
+        // The character's own level and experience follow the record (a report that leaves the record as it was still brings them back to it when
+        // they differ: the record wins, research 15 section 3.6).  With a transaction not before the next update: the module commits first
+        char const* applied = nullptr;
+        if (trans)
+        {
+            m_mwOwnedLevelCheck = true;
+            applied = "the character's own level follows at the next update, once the module's commit stood";
+        }
+        else
+            applied = _ApplyOwnedPrimaryProgress(level, xp);
+        if (!applied && oldPrimaryLevel == level && oldPrimaryXP == xp)
+            return true;
+        if (!applied)
+            applied = "the character's own level and experience already hold it";
+        LOG_INFO("server.mwclass", "Player::SetClassProgress: player {} ({}) Primary ({}, {}) level {} -> {}, xp {} -> {}, peak {} (its module's report{}); {} (unit level {})",
+            GetName(), GetGUID().GetCounter(), uint32(cls.world), cls.id, uint32(oldPrimaryLevel), uint32(level), oldPrimaryXP, xp, uint32(primaryRow.peakLevel),
+            trans ? "; into its transaction" : "", applied, uint32(GetLevel()));
+        return true;
+    }
     MWActiveClass const& secondary = m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY];
     bool const isSecondary = secondary.IsSet() && secondary.cls == cls;
     // Such a record's key is its class id (D362): a Secondary of the class under another key is not this record
     if (isSecondary && secondary.key != cls.id)
         return refuse("the Secondary's record key is not its class id");
+    if (trans)
+        _KeepClassProgressUndo(cls);
 
     // The record: the active Secondary's as the slot has it (made at the start level if missing, as the switch made it), else the held one, made
     // here when the character has none (the module's fill and its class taken new)
@@ -1633,6 +1703,158 @@ void Player::_UpdateWorldLevelClamp()
     MWWorldInfo const* worldInfo = sMWClassMgr->GetWorldInfo(world);
     std::string const worldName = worldInfo ? worldInfo->Name : std::string(MWWorlds::GetWorldName(world));
     ChatHandler(GetSession()).SendSysMessage(Acore::StringFormat("Your level is held to {} in {}. You gain no experience here.", uint32(target), worldName));
+}
+
+// Stage 10 chunk 10.10b (Player.h): the one predicate for "the character's level is a stock World of Warcraft level"
+bool Player::IsLevelStockProgress() const
+{
+    MWActiveClass const& primary = m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY];
+    return !(m_mwClassSet.loaded && primary.IsSet() && sMWClassMgr->IsClassProgressOwnedByWorld(primary.cls));
+}
+
+// Stage 10 chunk 10.10b: an owned Primary's level and experience onto the character's own values.  While a game form is on (its own world's), the
+// form's own values take it (the leave puts them back; its base values follow it, _UpdateGameFormHold); while the world clamp holds the level down,
+// the real level kept beside it (the clamp works the play level out again at the next update); otherwise the unit's level moves by the clamp's
+// quiet level path (_SetPlayLevel: no level-up packet, hooks or rewards) and its experience is set.  Out of the world: at the next update in it
+char const* Player::_ApplyOwnedPrimaryProgress(uint8 level, uint32 xp)
+{
+    bool const inForm = m_mwGameFormWorld != MW_CLASS_WORLD_NONE;
+    uint8 const ownLevel = inForm ? m_mwGameFormOwn.level : (IsWorldLevelClamped() ? m_mwClassSet.ownLevel : GetLevel());
+    uint32 const ownXP = inForm ? m_mwGameFormOwn.xp : GetUInt32Value(PLAYER_XP);
+    if (ownLevel == level && ownXP == xp)
+        return nullptr;
+    if (inForm)
+    {
+        // The leave puts this level back with a bare SetLevel: its base values follow after it (_UpdateGameFormHold)
+        if (m_mwGameFormOwn.level != level)
+            m_mwGameFormOwnLevelMoved = true;
+        m_mwGameFormOwn.level = level;
+        m_mwGameFormOwn.xp = xp;
+        m_mwClassSet.ownLevel = level;
+        UpdateClassSetLevels();
+        return "a game form is on: its own values take it";
+    }
+    if (IsWorldLevelClamped())
+    {
+        m_mwClassSet.ownLevel = level;
+        SetUInt32Value(PLAYER_XP, xp);
+        UpdateClassSetLevels();         // The clamp check is asked for: the next update holds the new real level to the world's play maximum
+        return "the world clamp is on: the real level takes it, the play level follows at the next update";
+    }
+    if (!IsInWorld())
+    {
+        m_mwOwnedLevelCheck = true;
+        return "the character is not in the world: its own level follows at its next update in the world";
+    }
+    _SetPlayLevel(level);
+    SetUInt32Value(PLAYER_NEXT_LEVEL_XP, sObjectMgr->GetXPForLevel(level));
+    SetUInt32Value(PLAYER_XP, xp);
+    return GetLevel() == level ? "the character's own level and experience follow by the quiet level path (no level-up packet, hooks or stock rewards)" :
+        "the character's level did NOT follow; the record keeps the report";
+}
+
+// Stage 10 chunk 10.10b: at a settled update (in the world, no transfer, switch, reload, form leave or clamp check under way) after a load or a report
+// given with a transaction.  A Primary whose world owns its progress: the record wins; a WoW or EverQuest Primary: nothing.  The player's own thread
+void Player::_UpdateOwnedPrimaryLevel()
+{
+    if (!IsInWorld() || IsBeingTeleported() || m_mwClassSwitch.pending || IsProfileSwapReloading() || m_mwGameFormHeld || m_mwGameFormLevelPutBack != 0
+        || m_mwWorldClampCheck || !GetSession() || GetSession()->PlayerLoading())
+        return;
+    m_mwOwnedLevelCheck = false;
+    if (!m_mwClassSet.loaded)
+        return;
+    MWActiveClass const& primary = m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY];
+    if (!primary.IsSet() || !sMWClassMgr->IsClassProgressOwnedByWorld(primary.cls))
+        return;
+    MWClassRecordRow const* row = GetClassRecord(primary.cls.world, primary.key);
+    if (!row || row->level == 0)
+        return;
+    bool const inForm = m_mwGameFormWorld != MW_CLASS_WORLD_NONE;
+    uint8 const ownLevel = inForm ? m_mwGameFormOwn.level : (IsWorldLevelClamped() ? m_mwClassSet.ownLevel : GetLevel());
+    uint32 const ownXP = inForm ? m_mwGameFormOwn.xp : GetUInt32Value(PLAYER_XP);
+    uint8 const level = row->level;
+    uint32 const xp = row->xp;
+    if (char const* applied = _ApplyOwnedPrimaryProgress(level, xp))
+        LOG_INFO("server.mwclass", "Player::_UpdateOwnedPrimaryLevel: player {} ({}): its own level {} xp {} differed from its Primary ({}, {})'s record (level {} xp {}): "
+            "the record wins; {} (unit level {})", GetName(), GetGUID().GetCounter(), uint32(ownLevel), ownXP, uint32(primary.cls.world), primary.cls.id, uint32(level), xp,
+            applied, uint32(GetLevel()));
+}
+
+void Player::_KeepClassProgressUndo(MWClassId cls)
+{
+    m_mwClassProgressUndoSet = true;
+    MWClassRecordRow const* row = GetClassRecord(cls.world, cls.id);
+    m_mwClassProgressUndoAdded = row == nullptr;
+    m_mwClassProgressUndoRow = row ? *row : MWClassRecordRow();
+    m_mwClassProgressUndoRow.world = cls.world;
+    m_mwClassProgressUndoRow.key = cls.id;
+}
+
+bool Player::UndoClassProgress(MWClassId cls)
+{
+    if (!m_mwClassProgressUndoSet || m_mwClassProgressUndoRow.world != cls.world || m_mwClassProgressUndoRow.key != cls.id)
+    {
+        LOG_ERROR("entities.player", "Player::UndoClassProgress: player {} ({}): nothing kept to undo for class ({}, {})", GetName(), GetGUID().GetCounter(),
+            uint32(cls.world), cls.id);
+        return false;
+    }
+    m_mwClassProgressUndoSet = false;
+    std::vector<MWClassRecordRow>& records = m_mwClassSet.records;
+    auto itr = std::find_if(records.begin(), records.end(), [cls](MWClassRecordRow const& row) { return row.world == cls.world && row.key == cls.id; });
+    if (itr == records.end())
+    {
+        LOG_ERROR("entities.player", "Player::UndoClassProgress: player {} ({}): class ({}, {}) has no record to undo", GetName(), GetGUID().GetCounter(),
+            uint32(cls.world), cls.id);
+        return false;
+    }
+    uint8 const movedLevel = itr->level;
+    uint32 const movedXP = itr->xp;
+    if (m_mwClassProgressUndoAdded)
+        records.erase(itr);
+    else
+        *itr = m_mwClassProgressUndoRow;
+    LOG_INFO("server.mwclass", "Player::UndoClassProgress: player {} ({}): class ({}, {}) record level {} xp {} undone ({}): its module's commit failed", GetName(),
+        GetGUID().GetCounter(), uint32(cls.world), cls.id, uint32(movedLevel), movedXP, m_mwClassProgressUndoAdded ? std::string("the record removed") :
+        Acore::StringFormat("back to level {} xp {}", uint32(m_mwClassProgressUndoRow.level), m_mwClassProgressUndoRow.xp));
+    // The Secondary ran its level seam with the moved level: again with the level it has back
+    MWActiveClass const& secondary = m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY];
+    if (!m_mwClassProgressUndoAdded && secondary.IsSet() && secondary.cls == cls && movedLevel != m_mwClassProgressUndoRow.level)
+        _OnClassRealLevelChanged(MW_CLASS_SLOT_SECONDARY, movedLevel);
+    return true;
+}
+
+// Stage 10 chunk 10.10: the base values of the level the unit holds, as _SetPlayLevel sets them for a level it moves to (the level's skill maxima, base
+// stats, health and mana, the talents held, the stats), with health and powers kept (capped by the new maxima, never refilled).  The level-scaled
+// items' stats are left as they are (a form put the character's own items back on at its own level).  The player's own thread
+void Player::_ApplyLevelBaseValues()
+{
+    uint8 const level = GetLevel();
+    PlayerLevelInfo info;
+    sObjectMgr->GetPlayerLevelInfo(getRace(true), getClass(), level, &info);
+    PlayerClassLevelInfo classInfo;
+    sObjectMgr->GetPlayerClassLevelInfo(getClass(), level, &classInfo);
+
+    uint32 const health = GetHealth();
+    uint32 powers[MAX_POWERS];
+    for (uint8 i = POWER_MANA; i < MAX_POWERS; ++i)
+        powers[i] = GetPower(Powers(i));
+
+    UpdateSkillsForLevel();
+    for (uint8 i = STAT_STRENGTH; i < MAX_STATS; ++i)
+        SetCreateStat(Stats(i), info.stats[i]);
+    SetCreateHealth(classInfo.basehealth);
+    SetCreateMana(GetClassBaseMana(level));
+    InitTalentForLevel();
+    UpdateAllStats();
+
+    if (IsAlive())
+    {
+        SetHealth(health);
+        for (uint8 i = POWER_MANA; i < MAX_POWERS; ++i)
+            SetPower(Powers(i), powers[i]);
+    }
+    if (Pet* pet = GetPet())
+        pet->SynchronizeLevelWithOwner();
 }
 
 bool Player::_SetPlayLevel(uint8 level)
@@ -2082,8 +2304,15 @@ void Player::_SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues 
         MWClassRecordRow& row = _GetOrAddClassRecord(*slot);
         if (isPrimary)
         {
-            row.level = saveValues.Level;
-            row.xp = saveValues.XP;
+            // Stage 10 chunk 10.10: a Primary whose world owns its progress keeps the level and experience its module reported (SetClassProgress, which
+            // moves the unit or a form's own values with it), never the unit's: a level the unit got some other way (a GM's .levelup or .character
+            // level) must not overwrite its game character's.  What heals the unit is the core (chunk 10.10b): after every load (a login, a switch's
+            // reload) the first settled update brings the character's own level and experience back to this record (_UpdateOwnedPrimaryLevel)
+            if (!sMWClassMgr->IsClassProgressOwnedByWorld(slot->cls))
+            {
+                row.level = saveValues.Level;
+                row.xp = saveValues.XP;
+            }
             row.talentHoldLevel = classSet.talentHoldLevel;
         }
 

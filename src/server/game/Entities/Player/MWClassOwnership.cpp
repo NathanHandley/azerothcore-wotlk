@@ -100,7 +100,7 @@ namespace
             return itr != _skillClassMask.end() && (itr->second & (1u << (classId - 1))) != 0;
         }
 
-        // Stage 10 chunk 10.1: a WoW class may always be a Primary (not asked yet: the gate is still MWClassMgr::CanClassOfWorldBePrimary)
+        // Stage 10 chunk 10.1: a WoW class may always be a Primary (the gate, MWClassMgr::CanClassOfWorldBePrimary, answers Azeroth itself)
         bool CanBePrimary() const override { return true; }
 
         // A WoW class's spells, skills and the rest move by ownership; the class byte, the level and the power type are the engine's (stage 4).

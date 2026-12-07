@@ -423,6 +423,17 @@ struct MWClassSwitchRequest
     // Stage 8 chunk 8.6, a matrix change only, carried from the first switch to the second (_ContinueClassMatrixChange): what each class left with
     // in the switches made so far (filled after each switch's commit)
     std::vector<MWClassDroppedItems> matrixDroppedItems;
+
+    // Stage 10 chunk 10.10 (MWDevNotes research 15a section 2.3, D375): the Primary and the Secondary may BOTH change in this one switch (a swap, or a
+    // new Primary with a new Secondary or none), carried out as one switch: one save, one transaction 2, one reload.  Unset, a request that changes the
+    // Primary must keep the Secondary ("one change at a time"), as before.  Set by the player's request (CMSG_MW_CLASS_SWITCH at
+    // MW.ClassSwitch.PlayerRequests 2) when it changes both, and by GM .mwclass set.  It never imports a pre-rewrite profile: a Secondary that has one
+    // waiting is refused when it would enter beside a new Primary (Player::_CheckPrimaryClassRequest), so the import keeps its one shape
+    bool bothSlots = false;
+    // Stage 10 chunk 10.10 (research 15a sections 2.3 and 2.4): the system's own set change for the place the character stands on or travels to
+    // (chunk 10.11's border; GM .mwclass set in place until then).  It implies bothSlots and has no cast.  A world handler's refusal "not on my own
+    // maps" lets it through (mod-rowow, mod-cityofheroes CanSwitch); the character-state refusals a border passes are chunk 10.11's, none here
+    bool border = false;
 };
 
 struct MWClassSwitchState
@@ -819,9 +830,15 @@ public:
     // The thread that runs the player: its map thread (the end of the switch that landed the values, an in-game event), or the world thread while the
     // maps are not updating (a GM command that needed no switch); a module that must wait for a settled moment marks the class and mails later
     virtual void OnClassClosed(Player* /*player*/, MWClassId /*cls*/) { }
-    // Whether a class of this world may be a Primary.  Not asked yet: the gate is MWClassMgr::CanClassOfWorldBePrimary until it becomes this
-    // per-world answer (chunk 10.10); Azeroth's handler says true, and Norrath's must say true before the gate asks it
+    // Whether a class of this world may be a Primary.  Since chunk 10.10 THE GATE (MWClassMgr::CanClassOfWorldBePrimary) asks it of every world but
+    // Azeroth and Norrath, which stay open in the core (Norrath since stage 5b.2: mod-everquest's handler keeps this default and is not edited by the
+    // class system's stream).  mod-rowow and mod-cityofheroes say true.  A constant answer: any thread
     virtual bool CanBePrimary() const { return false; }
+    // Stage 10 chunk 10.10, declared for chunk 10.11 (MWDevNotes research 15a section 1.3 step (c), D378): the class of this world the character
+    // already has a claim to here, for its first time on this world's maps (mod-rowow: the class a linked identity plays, else the first listed class
+    // whose line holds the job of the identity in use; mod-cityofheroes: the made hero's archetype).  Not set: none.  Asked by nothing yet.  Its caller
+    // (Player::ResolveBorderSet) is reached from the character's own packet handlers (GetLevelForMap): memory only, never the database
+    virtual MWClassId GetFirstClassFor(Player const* /*player*/) const { return MWClassId(); }
 };
 
 // Stage 10 chunk 10.2 (MWDevNotes research 15 section 4.5, TODO T24): the character's own values while a game form shows another game's.  Taken
@@ -905,10 +922,17 @@ public:
 
     // Stage 5b (chunk 5b.1, coordinator point 6): THE GATE.  Whether a class of this world may be a character's Primary through the class switch
     // engine (Player::_CheckPrimaryClassCandidate asks it of the current Primary's world and of the new one's, so it covers every request, GM, player
-    // or the stage 2c fallback).  Azeroth: always.  Norrath: since chunk 5b.2 (mod-everquest is right for a Norrath Primary).  Any other world: no
-    // (Ragnarok and City of Heroes have registry rows since stage 10 chunk 10.1, but no class handler).  The login is NOT gated: a Primary of another world that a database
-    // holds is loaded as its stand-in (Player::LoadFromDB).  A constant answer: any thread, no lock
-    static bool CanClassOfWorldBePrimary(uint8 world);
+    // or the stage 2c fallback).  Azeroth: always.  Norrath: since chunk 5b.2 (mod-everquest is right for a Norrath Primary).  Stage 10 chunk 10.10
+    // (research 15a section 4): any other world whose class handler says CanBePrimary (Midgard, Primal Earth); a world with no handler, no.  The login
+    // is NOT gated: a Primary of another world that a database holds is loaded as its stand-in (Player::LoadFromDB).  Handlers are frozen at startup
+    // (BuildClassOwnership) and answer constants: any thread, no lock
+    bool CanClassOfWorldBePrimary(uint8 world) const;
+    // Stage 10 chunk 10.10: the worlds whose classes the system itself or a new character may take as the Primary today, with no place rule in force:
+    // Azeroth and Norrath (the exception of research 15a).  A Ragnarok or City of Heroes Primary is only ever an explicit pick (a GM; the border of
+    // chunk 10.11) until chunks 10.11 and 10.12 build the place rule, so the Primary fallback of a change of roles or alignment
+    // (Player::FindFallbackPrimaryClass) never seats one, and SMSG_MW_CLASS_LIST's "may be a Primary, at creation included" flag stays off for them
+    // (research 15a section 7: "not at creation" until 10.12).  A constant answer: any thread
+    static bool CanClassOfWorldBePrimaryByDefault(uint8 world);
 
     // Bonus rules (DESIGN.md 3.5): a Primary of (primaryWorld, primaryClass) with a Secondary of any class of secondaryWorld gives the Bonus
     // (bonusWorld, bonusClass), unless that equals the Secondary.  Written at startup (and a module's reload) by the owning module, under the

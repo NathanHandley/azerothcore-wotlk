@@ -764,8 +764,9 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
     sScriptMgr->OnPlayerQuestComputeXP(this, quest, XP);
     int32 moneyRew = 0;
     // MergedWorlds stage 3b-2: under the world level clamp GiveXP gives nothing (it would level from the clamped level), so the quest pays the
-    // money it pays at the server's max level in place of the experience
-    if (GetLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL) || IsWorldLevelClamped() || sScriptMgr->OnPlayerShouldBeRewardedWithMoneyInsteadOfExp(this))
+    // money it pays at the server's max level in place of the experience.  Stage 10 chunk 10.10b: so does an owned Primary's (IsLevelStockProgress)
+    if (GetLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL) || IsWorldLevelClamped() || !IsLevelStockProgress()
+        || sScriptMgr->OnPlayerShouldBeRewardedWithMoneyInsteadOfExp(this))
     {
         moneyRew = quest->GetRewMoneyMaxLevel();
     }

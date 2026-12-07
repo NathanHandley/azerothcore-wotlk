@@ -302,9 +302,18 @@ uint8 MWClassMgr::GetClassByte(MWClassId cls) const
 }
 
 // THE GATE (stage 5b chunk 5b.1; MWClasses.h).  Chunk 5b.2 opened Norrath: mod-everquest registers its world handler, every Norrath class has a usable
-// stand-in (checked and logged at load above), and the module's OnClassActivated and CanSwitch handle the Primary slot.  Ragnarok (Midgard) and City of
-// Heroes (Primal Earth) stay closed: no class handler and no registry rows (TODO T22, T74)
-bool MWClassMgr::CanClassOfWorldBePrimary(uint8 world)
+// stand-in (checked and logged at load above), and the module's OnClassActivated and CanSwitch handle the Primary slot.  Stage 10 chunk 10.10 (research
+// 15a section 4): every other world asks its class handler (CanBePrimary: mod-rowow's Midgard and mod-cityofheroes' Primal Earth say true); a world with
+// no handler stays closed.  Azeroth and Norrath are answered here and never by their handlers: mod-everquest's keeps the interface's default (false)
+bool MWClassMgr::CanClassOfWorldBePrimary(uint8 world) const
+{
+    if (CanClassOfWorldBePrimaryByDefault(world))
+        return true;
+    MWClassWorldHandler const* handler = _worldHandlers[world];
+    return handler != nullptr && handler->CanBePrimary();
+}
+
+bool MWClassMgr::CanClassOfWorldBePrimaryByDefault(uint8 world)
 {
     return world == MW_WORLD_AZEROTH || world == MW_WORLD_NORRATH;
 }
@@ -625,7 +634,9 @@ bool MWClassMgr::BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8
         uint8 flags = 0;
         if (offered)
             flags |= MW_CLASS_LIST_CLASS_OFFERED;
-        if (offered && info->ClassByte != 0 && CanClassOfWorldBePrimary(info->World))
+        // Stage 10 chunk 10.10: "a Primary now, at creation included" is the default gate's (Azeroth, Norrath), so the list is as before for the
+        // Ragnarok and City of Heroes classes the engine's gate now opens to an explicit pick (research 15a section 7: not at creation until 10.12)
+        if (offered && info->ClassByte != 0 && CanClassOfWorldBePrimaryByDefault(info->World))
             flags |= MW_CLASS_LIST_CLASS_PRIMARY;
         if (_gameFormHandlers[info->World])
             flags |= MW_CLASS_LIST_CLASS_GAME_FORM;

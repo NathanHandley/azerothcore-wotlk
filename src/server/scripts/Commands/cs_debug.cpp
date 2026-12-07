@@ -169,6 +169,8 @@ public:
             { "open",           HandleMWClassOpenCommand,              rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "primary",        HandleMWClassPrimaryCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "secondary",      HandleMWClassSecondaryCommand,         rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            // Stage 10 chunk 10.10: both slots in one switch
+            { "set",            HandleMWClassSetCommand,               rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "talent",         HandleMWClassTalentCommand,            rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "build",          HandleMWClassBuildCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "glyph",          HandleMWClassGlyphCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
@@ -2933,7 +2935,7 @@ public:
             uint32(info->GenderMask), uint32(info->AlignmentMask), info->RoleMask, info->PowerMask, uint32(Player::GetClassMaxLevel(target)), uint32(info->MaxLevel),
             uint32(sMWClassMgr->GetWorldMaxLevel(target.world)), uint32(info->StandinWowClass), uint32(info->ClassByte), uint32(info->StatWowClass));
         handler->PSendSysMessage("  offered: {}; Primary gate {}; its world's handler: owns its progress {}, a class inventory {}; a new record starts at level {}",
-            notOffered.empty() ? std::string("yes") : "NO, " + notOffered, MWClassMgr::CanClassOfWorldBePrimary(target.world) ? "open" : "closed",
+            notOffered.empty() ? std::string("yes") : "NO, " + notOffered, sMWClassMgr->CanClassOfWorldBePrimary(target.world) ? "open" : "closed",
             sMWClassMgr->IsClassProgressOwnedByWorld(target) ? "yes" : "no", sMWClassMgr->DoesClassUseClassInventory(target) ? "yes" : "no",
             uint32(Player::GetNewClassStartLevel(target)));
         handler->PSendSysMessage("  line ({} steps): {}", uint32(sMWClassMgr->GetClassStages(target).size()), GetMWClassStagesText(target));
@@ -3627,7 +3629,8 @@ public:
     // research 10 section 7.4 item 8): <class> is read as .mwclass secondary reads it: a mw_class token of any world (EQ_MONK, PALADIN), else a class
     // name, the World of Warcraft class's first where two worlds share one (Paladin is WoW's; the EverQuest one by its token), else a WoW class id
     // (1 to 9, 11); case-insensitive; the key is the class id (D75).  The engine decides the rest: a class of a world the gate keeps closed is refused
-    // (MWClassMgr::CanClassOfWorldBePrimary: Azeroth and, since chunk 5b.2, Norrath are open).  Every refusal reaches the target's chat from the engine;
+    // (MWClassMgr::CanClassOfWorldBePrimary: Azeroth and, since chunk 5b.2, Norrath are open; since chunk 10.10 Midgard and Primal Earth too, their
+    // handlers' CanBePrimary).  The Secondary is kept, so it is one change (.mwclass set changes both in one switch).  Every refusal reaches the target's chat from the engine;
     // this prints what it asked for and, when the target is not the GM's own character, the refusal
     static bool HandleMWClassPrimaryCommand(ChatHandler* handler, std::string className, Optional<PlayerIdentifier> playerTarget)
     {
@@ -3784,6 +3787,95 @@ public:
             return false;
         }
         handler->PSendSysMessage("mwclass secondary: {} changes at its next update", player->GetName());
+        return true;
+    }
+
+    // Stage 10 chunk 10.10: a class named as the class commands read one: a mw_class token of any world (RO_LORD_KNIGHT, EQ_BARD, WARRIOR), else a class
+    // name (the World of Warcraft class's first where two worlds share one), else a World of Warcraft class id; case-insensitive.  Unset: no such class
+    static MWClassId FindMWClassForCommand(std::string const& className)
+    {
+        MWClassId target;
+        bool const numeric = !className.empty() && std::all_of(className.begin(), className.end(), [](char c) { return c >= '0' && c <= '9'; });
+        for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+        {
+            MWClassInfo const* info = sMWClassMgr->GetClassInfo(cls);
+            if (info && StringEqualI(className, info->Token))
+                target = cls;
+        }
+        if (!target.IsSet() && numeric && className.size() <= 3)
+        {
+            uint32 const id = uint32(std::stoul(className));
+            for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+                if (cls.world == MW_WORLD_AZEROTH && cls.id == id)
+                    target = cls;
+        }
+        if (!target.IsSet())
+        {
+            for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+            {
+                MWClassInfo const* info = sMWClassMgr->GetClassInfo(cls);
+                if (!info || !StringEqualI(className, info->Name))
+                    continue;
+                if (!target.IsSet() || (target.world != MW_WORLD_AZEROTH && cls.world == MW_WORLD_AZEROTH))
+                    target = cls;
+            }
+        }
+        return target;
+    }
+
+    // MergedWorlds class system, stage 10 chunk 10.10 (MWDevNotes research 15a sections 2.3 and 9.1): .mwclass set <primary> <secondary|none> [player] sets
+    // an online character's Primary and Secondary in ONE switch of the class switch engine (a swap, or both new), as chunk 10.11's border will: a request
+    // flagged border (bothSlots, no cast, no cooldown), at the target's next update.  Either slot may also stay as it is (then it is an ordinary one-slot
+    // change, still flagged).  The engine decides the rest: the gate (a Ragnarok or City of Heroes Primary opens with this chunk; where it may be is
+    // chunk 10.11's, so this works in place, anywhere, for tests), the matrix, IsClassOffered, the handlers' CanSwitch; a Secondary entering beside a new
+    // Primary with a pre-rewrite profile waiting is refused.  The Secondary is required (none drops it), so a player name is never read as a class.
+    // Every refusal reaches the target's chat from the engine; this prints what it asked for and, when the target is not the GM's own character, the
+    // refusal.  The world thread (a command)
+    static bool HandleMWClassSetCommand(ChatHandler* handler, std::string primaryName, std::string secondaryName, Optional<PlayerIdentifier> playerTarget)
+    {
+        MWClassId const newPrimary = FindMWClassForCommand(primaryName);
+        bool const noSecondary = StringEqualI(secondaryName, "none");
+        MWClassId const newSecondary = noSecondary ? MWClassId() : FindMWClassForCommand(secondaryName);
+        if (!newPrimary.IsSet() || (!noSecondary && !newSecondary.IsSet()))
+        {
+            handler->SendErrorMessage("mwclass set: {} is not a class (a token such as RO_LORD_KNIGHT, EQ_BARD or WARRIOR, a name, or a World of Warcraft class id; the "
+                "Secondary may be none)", !newPrimary.IsSet() ? primaryName : secondaryName);
+            return false;
+        }
+
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        bool const isSelf = handler->GetSession() && handler->GetSession()->GetPlayer() == player;
+
+        MWActiveClass const& primary = player->GetPrimaryClass();
+        MWActiveClass const& secondary = player->GetSecondaryClass();
+        // A class's record key is its class id in every world (D75, D362); a class kept in its slot keeps its own
+        MWClassSwitchRequest request;
+        request.primary = newPrimary;
+        request.primaryKey = (primary.IsSet() && primary.cls == newPrimary) ? primary.key : uint32(newPrimary.id);
+        if (newSecondary.IsSet())
+        {
+            request.secondary = newSecondary;
+            request.secondaryKey = (secondary.IsSet() && secondary.cls == newSecondary) ? secondary.key : uint32(newSecondary.id);
+        }
+        request.bothSlots = true;
+        request.border = true;
+        handler->PSendSysMessage("mwclass set: {} ({}): Primary {} to {} ({}, {}; class byte {}), Secondary {} to {} (one switch)", player->GetName(),
+            player->GetGUID().GetCounter(), sMWClassMgr->GetClassName(primary.cls), sMWClassMgr->GetClassName(newPrimary), MWWorlds::GetWorldName(newPrimary.world),
+            uint32(newPrimary.id), uint32(sMWClassMgr->GetClassByte(newPrimary)), secondary.IsSet() ? sMWClassMgr->GetClassName(secondary.cls) : std::string("none"),
+            newSecondary.IsSet() ? sMWClassMgr->GetClassName(newSecondary) : std::string("none"));
+
+        std::string refusal;
+        if (!player->BeginClassSwitch(request, 0, &refusal))
+        {
+            if (isSelf)
+                handler->SetSentErrorMessage(true);
+            else
+                handler->SendErrorMessage("mwclass set: refused: {}", refusal);
+            return false;
+        }
+        handler->PSendSysMessage("mwclass set: {} changes at its next update", player->GetName());
         return true;
     }
 
@@ -4285,7 +4377,9 @@ public:
     // .character level does it for an online character (GiveLevel, InitTalentForLevel, PLAYER_XP 0, the same line to the player; above the hard-coded
     // maximum it is held to it).  The Secondary's through Player::SetClassRealLevel: the record takes the level with no experience in it and the same
     // seam as the experience pool follows (levels worked out again, the class set sent, the world handler told); a world module's own experience pool
-    // is not touched.  Nothing is written now: the next save writes it.  The world thread while no map updates (a command)
+    // is not touched.  Nothing is written now: the next save writes it.  Stage 10 chunk 10.10b: a Primary whose world owns its progress (a Ragnarok or
+    // City of Heroes class) is set by its own game, as its Secondary would be (Player::SetClassRealLevel: the handler's SetClassLevelByCore, whose report
+    // moves the record first and the character's own level after it, quietly), never by GiveLevel.  The world thread while no map updates (a command)
     static bool HandleMWClassLevelCommand(ChatHandler* handler, std::string slotName, int32 level, Optional<PlayerIdentifier> playerTarget)
     {
         Player* player = GetMWClassCommandPlayer(handler, playerTarget);
@@ -4297,6 +4391,21 @@ public:
             {
                 handler->SendErrorMessage("mwclass level primary: the level must be 1 or more");
                 return false;
+            }
+            MWActiveClass const& ownedPrimary = player->GetPrimaryClass();
+            if (ownedPrimary.IsSet() && sMWClassMgr->IsClassProgressOwnedByWorld(ownedPrimary.cls))
+            {
+                uint8 const oldOwnedLevel = player->GetClassRealLevel(MW_CLASS_SLOT_PRIMARY);
+                std::string refusal;
+                if (!player->SetClassRealLevel(MW_CLASS_SLOT_PRIMARY, uint8(std::min<int32>(level, 255)), &refusal))
+                {
+                    handler->SendErrorMessage("mwclass level primary: {} ({}): refused: {}", player->GetName(), player->GetGUID().GetCounter(), refusal);
+                    return false;
+                }
+                handler->PSendSysMessage("mwclass level: {} ({}): Primary {} level {} -> {} by its own game (the record first; real {}, effective {})", player->GetName(),
+                    player->GetGUID().GetCounter(), sMWClassMgr->GetClassName(ownedPrimary.cls), uint32(oldOwnedLevel), uint32(player->GetClassRealLevel(MW_CLASS_SLOT_PRIMARY)),
+                    uint32(player->GetClassRealLevel(MW_CLASS_SLOT_PRIMARY)), uint32(player->GetClassEffectiveLevel(MW_CLASS_SLOT_PRIMARY)));
+                return true;
             }
             if (level > DEFAULT_MAX_LEVEL)
                 level = DEFAULT_MAX_LEVEL;

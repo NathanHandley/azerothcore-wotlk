@@ -1019,6 +1019,10 @@ void AchievementMgr::UpdateAchievementCriteria(AchievementCriteriaTypes type, ui
                     break;
                 }
             case ACHIEVEMENT_CRITERIA_TYPE_REACH_LEVEL:
+                // MergedWorlds stage 10 chunk 10.10b: no level achievement (the Realm First ones included) from a level an owned Primary's own game
+                // gave; with a WoW or EverQuest Primary again, the next update of this criteria (a level change, the login's check) counts its level
+                if (!GetPlayer()->IsLevelStockProgress())
+                    continue;
                 if (AchievementCriteriaDataSet const* data = sAchievementMgr->GetCriteriaDataSet(achievementCriteria))
                     if (!data->Meets(GetPlayer(), unit))
                         continue;

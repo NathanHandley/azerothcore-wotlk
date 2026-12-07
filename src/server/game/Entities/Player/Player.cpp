@@ -2561,6 +2561,14 @@ void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward)
     if (IsWorldLevelClamped())
         return;
 
+    // MergedWorlds stage 10 chunk 10.10 (research 15 section 4.3): a Primary whose world owns its progress (a Ragnarok or City of Heroes class) gains its
+    // own game's experience only (its module reports it, Player::SetClassProgress); stock experience (a kill's, a quest's, exploration's) would level the
+    // character past its game character, so none is given or shown.  The OnPlayerGiveXP hooks run in the callers before this (KillRewarder, exploration,
+    // battlegrounds), so mod-everquest's Secondary experience pool still fills from a kill, and a Secondary still levels (GiveClassXP).  A quest pays
+    // money instead (RewardQuest, chunk 10.10b)
+    if (!IsLevelStockProgress())
+        return;
+
     uint8 level = GetLevel();
     sScriptMgr->OnPlayerBeforeGetLevelForXPGain(this, level);
 
@@ -2715,8 +2723,9 @@ void Player::GiveLevel(uint8 level)
     if (Pet* pet = GetPet())
         pet->SynchronizeLevelWithOwner();
 
+    // MergedWorlds stage 10 chunk 10.10b: no level reward mail for a level an owned Primary's own game gave (a GM's GiveLevel on it)
     MailLevelReward const* mailReward = sObjectMgr->GetMailLevelReward(level, getRaceMask());
-    if (mailReward && sScriptMgr->OnPlayerCanGiveMailRewardAtGiveLevel(this, level))
+    if (mailReward && IsLevelStockProgress() && sScriptMgr->OnPlayerCanGiveMailRewardAtGiveLevel(this, level))
     {
         //- TODO: Poor design of mail system
         CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();

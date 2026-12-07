@@ -120,8 +120,8 @@ void WorldSession::HandleMWClassBuildSetOpcode(WorldPacket& recvData)
 // MW.ClassSwitch.PlayerRequests (0 off, the default until the class selector ships; 1 the Secondary only; 2 the Primary too), and whatever its value a
 // character whose two roles and alignment are not all set is refused (the class matrix does not judge it, D42).  A pair for another place than the one
 // stood on is refused until chunk 10.11 builds the prepared pair.  Everything else is the class switch engine's, with the class change cast
-// (Player::BeginClassSwitch, as mod-everquest's .class change): the matrix, IsClassOffered, the handlers' CanSwitch, one change at a time; the engine
-// tells the player every refusal.  Until chunks 10.11 and 18.24 move them into the engine, this handler also refuses a new Primary or Secondary the
+// (Player::BeginClassSwitch, as mod-everquest's .class change): the matrix, IsClassOffered, the handlers' CanSwitch; since chunk 10.10 a request that
+// changes both slots at setting 2 is one switch (MWClassSwitchRequest::bothSlots); the engine tells the player every refusal.  Until chunks 10.11 and 18.24 move them into the engine, this handler also refuses a new Primary or Secondary the
 // place's class rule (mw_world_rule) does not allow, and a new Secondary of a world locked until its unlock (T211; review L3).  One request per session
 // per MW_CLASS_SWITCH_REQUEST_COOLDOWN_MS, the rest dropped unanswered (review L1).  No game master bypass.  PROCESS_THREADUNSAFE: the world thread
 // while no map updates, as the GM class commands
@@ -201,6 +201,10 @@ void WorldSession::HandleMWClassSwitchOpcode(WorldPacket& recvData)
         request.secondary = secondary;
         request.secondaryKey = (currentSecondary.IsSet() && currentSecondary.cls == secondary) ? currentSecondary.key : uint32(secondary.id);
     }
+    // Stage 10 chunk 10.10 (research 15a section 2.3, D375): at setting 2 a request that changes both slots (a swap included, or a new Primary with the
+    // Secondary dropped) is ONE switch of the engine, with the cast, rather than refused as "one change at a time"
+    bool const secondarySlotChanges = secondary.IsSet() ? (!currentSecondary.IsSet() || currentSecondary.cls != secondary) : currentSecondary.IsSet();
+    request.bothSlots = primaryChanges && secondarySlotChanges;
 
     LOG_INFO("server.mwclass", "WorldSession::HandleMWClassSwitchOpcode: player {} ({}) asked for Primary {} and Secondary {} at place ({}, {}); handed to the class switch engine with cast {}",
         player->GetName(), player->GetGUID().ToString(), sMWClassMgr->GetClassName(primary), secondary.IsSet() ? sMWClassMgr->GetClassName(secondary) : std::string("none"),
