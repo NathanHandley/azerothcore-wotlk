@@ -417,12 +417,21 @@ namespace
         return text;
     }
 
-    // One value: the first column of the first row, "-" for no row or NULL
+    // Queries of QueryValue that returned no result at all.  Every reading is an aggregate or a lookup of the character's own row, so no result
+    // means the query failed (a missing table, a typo): without this count a failed reading would read "-" before and after and compare equal
+    uint32 ReadFailures = 0;
+    std::string ReadFailureFirst;
+
+    // One value: the first column of the first row, "-" for NULL or an empty value (no result: counted in ReadFailures)
     std::string QueryValue(std::string const& sql)
     {
         QueryResult result = CharacterDatabase.Query(sql);
         if (!result)
+        {
+            if (ReadFailures++ == 0)
+                ReadFailureFirst = sql.substr(0, 200);
             return "-";
+        }
         Field* fields = result->Fetch();
         if (fields[0].IsNull())
             return "-";
@@ -1192,6 +1201,7 @@ public:
         std::filesystem::create_directories(MarkerDir(), ec);
         _file = std::fopen((MarkerDir() + Acore::StringFormat("run-{}.txt", _runId)).c_str(), "wb");
         _runStartMs = getMSTime();
+        _readFailures0 = ReadFailures;
         Build();
     }
 
@@ -2345,6 +2355,11 @@ private:
                 Verdict("restore", true, "every row of the character equal to the snapshot, again 2 s later; the marker removed");
             }
         }
+        if (ReadFailures != _readFailures0)
+            Verdict("readings", false, Acore::StringFormat("{} readings got no result (a failed query reads \"-\" and would compare equal); first: {}",
+                ReadFailures - _readFailures0, ReadFailureFirst));
+        else
+            Info("readings: every query returned a result");
         uint32 const ms = getMSTimeDiff(_runStartMs, getMSTime());
         std::string const summary = Acore::StringFormat("MWST {} SUMMARY pass {} fail {} time {}", _runId, _casesPass, _casesFail, FormatSeconds(ms));
         Emit(Acore::StringFormat("MWST {} CHECKS pass {} fail {}{}", _runId, _checksPass, _checksFail, _abortReason.empty() ? "" : "; aborted: " + _abortReason));
@@ -2518,11 +2533,11 @@ private:
         AddExpectMem("L1.rec", "rec", "1|4|1|0|1|5|8", "new-c3.out:88-90: set at once");
         AddGm(".mwclass alignment 3 {N}");
         AddWaitSwitch();
-        AddExpectMem("L2.rec", "rec", "1|4|3|0|1|255|0", "new-c3.out:91-93: the Secondary Bard closes and is dropped");
+        AddExpectMem("L2.rec", "rec", "1|4|3|0|1|255|0", "new-c3.out:91-96: the Secondary Bard closes and is dropped, its equipment mailed");
         AddSave("L2");
         AddExpectDb("L2.dbrec", "rec", "1|4|3|0|1|255|0", "new-c3.out:91-93");
         AddExpectDb("L2.classes", "classes", RigClasses0, "the records stay");
-        AddCheckMails("L2.mail", 1, 1, "the closed Bard's equipment, as new-c3.out:96");
+        AddCheckMails("L2.mail", 1, 1, "the closed Bard's worn item; the rig's c3 (new-c3.out:95-96, 102) mailed 7, its 6 put items with it (\"equipment and bags\")");
         AddCheckItems("L2.items");
         AddLogout("1");
         AddCaptureDb("L3");
@@ -2803,6 +2818,7 @@ private:
     bool _aborted = false;
     bool _finished = false;
     uint32 _runStartMs = 0;
+    uint32 _readFailures0 = 0;
     FILE* _file = nullptr;
     std::vector<std::string> _summary;
 };
