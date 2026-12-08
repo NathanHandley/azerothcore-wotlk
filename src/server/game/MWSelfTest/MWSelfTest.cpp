@@ -1,0 +1,3059 @@
+/*
+ * MergedWorlds class system: the selftest, phase 1.  See MWSelfTest.h, and scratch\lane\selftest\PLAN.md, DESIGN-CHECK.md and BUILD-NOTES.md.
+ */
+
+#include "MWSelfTest.h"
+#include "AccountMgr.h"
+#include "CharacterCache.h"
+#include "Chat.h"
+#include "Config.h"
+#include "DatabaseEnv.h"
+#include "Item.h"
+#include "Log.h"
+#include "MWClasses.h"
+#include "MWHandoff.h"
+#include "MWStandby.h"
+#include "MapWorlds.h"
+#include "ObjectAccessor.h"
+#include "ObjectGuid.h"
+#include "Opcodes.h"
+#include "Player.h"
+#include "QueryResult.h"
+#include "Realm.h"
+#include "StringFormat.h"
+#include "Timer.h"
+#include "World.h"
+#include "WorldPacket.h"
+#include "WorldSession.h"
+#include "WorldSessionMgr.h"
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstdio>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <future>
+#include <iterator>
+#include <map>
+#include <optional>
+#include <set>
+#include <shared_mutex>
+#include <sstream>
+#include <stdexcept>
+#include <utility>
+#if AC_PLATFORM == AC_PLATFORM_WINDOWS
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace
+{
+    // ---------------------------------------------------------------------------------------------------------------------------------------------
+    // The row set: every characters-database table that holds rows of the test character or of its account, with the rows' WHERE.  {G} the
+    // character's guid, {A} its account, {K} the guid plus its Ragnarok identity ids and City of Heroes hero ids (the module tables key their rows
+    // by one of these in their guid column: an identity's id is its character's guid for slot 1 and 2147483648 and up for the others, a hero's id
+    // 1073741824 and up, so no other character's rows match), {ITEMS} every item guid the character has anywhere, {MAILS} the ids of its mails,
+    // {PETS} its pets' ids.  The id sets are taken at the capture and again at a restore, and the two are joined (DESIGN-CHECK M7, M8).
+    // restore false: captured and compared at the end, never written (rows whose other half the server keeps in memory: an instance bind, a
+    // guild, a group, an arena team, an auction; the run requires them unchanged).  A table of the characters database that is neither here nor
+    // in GlobalTables refuses the run (M7: the scan fails, it does not warn).
+    struct TableSpec
+    {
+        char const* name;
+        char const* where;
+        bool restore;
+    };
+
+    TableSpec const RowSet[] =
+    {
+        // core, by the character's guid
+        { "characters",                                         "guid = {G}",                                       true  },
+        { "character_account_data",                             "guid = {G}",                                       true  },
+        { "character_achievement",                              "guid = {G}",                                       true  },
+        { "character_achievement_offline_updates",              "guid = {G}",                                       true  },
+        { "character_achievement_progress",                     "guid = {G}",                                       true  },
+        { "character_action",                                   "guid = {G}",                                       true  },
+        { "character_arena_stats",                              "guid = {G}",                                       true  },
+        { "character_aura",                                     "guid = {G}",                                       true  },
+        { "character_banned",                                   "guid = {G}",                                       true  },
+        { "character_battleground_random",                      "guid = {G}",                                       true  },
+        { "character_brew_of_the_month",                        "guid = {G}",                                       true  },
+        { "character_declinedname",                             "guid = {G}",                                       true  },
+        { "character_entry_point",                              "guid = {G}",                                       true  },
+        { "character_equipmentsets",                            "guid = {G}",                                       true  },
+        { "character_gifts",                                    "guid = {G}",                                       true  },
+        { "character_glyphs",                                   "guid = {G}",                                       true  },
+        { "character_homebind",                                 "guid = {G}",                                       true  },
+        { "character_inventory",                                "guid = {G}",                                       true  },
+        { "character_queststatus",                              "guid = {G}",                                       true  },
+        { "character_queststatus_daily",                        "guid = {G}",                                       true  },
+        { "character_queststatus_monthly",                      "guid = {G}",                                       true  },
+        { "character_queststatus_rewarded",                     "guid = {G}",                                       true  },
+        { "character_queststatus_seasonal",                     "guid = {G}",                                       true  },
+        { "character_queststatus_weekly",                       "guid = {G}",                                       true  },
+        { "character_reputation",                               "guid = {G}",                                       true  },
+        { "character_settings",                                 "guid = {G}",                                       true  },
+        { "character_skills",                                   "guid = {G}",                                       true  },
+        { "character_social",                                   "guid = {G}",                                       true  },
+        { "character_spell",                                    "guid = {G}",                                       true  },
+        { "character_spell_cooldown",                           "guid = {G}",                                       true  },
+        { "character_stats",                                    "guid = {G}",                                       true  },
+        { "character_talent",                                   "guid = {G}",                                       true  },
+        { "character_world_item",                               "guid = {G}",                                       true  },
+        { "corpse",                                             "guid = {G}",                                       true  },
+        { "mail_server_character",                              "guid = {G}",                                       true  },
+        { "lfg_data",                                           "guid = {G}",                                       true  },
+        { "battleground_deserters",                             "guid = {G}",                                       true  },
+        { "guild_member_withdraw",                              "guid = {G}",                                       true  },
+        { "recovery_item",                                      "Guid = {G}",                                       true  },
+        { "quest_tracker",                                      "character_guid = {G}",                             true  },
+        { "item_refund_instance",                               "player_guid = {G}",                                true  },
+        { "character_pet",                                      "owner = {G}",                                      true  },
+        { "character_pet_declinedname",                         "owner = {G}",                                      true  },
+        { "pet_aura",                                           "guid IN ({PETS})",                                 true  },
+        { "pet_spell",                                          "guid IN ({PETS})",                                 true  },
+        { "pet_spell_cooldown",                                 "guid IN ({PETS})",                                 true  },
+        { "item_instance",                                      "guid IN ({ITEMS}) OR owner_guid = {G}",            true  },
+        { "item_loot_storage",                                  "containerGUID IN ({ITEMS})",                       true  },
+        { "item_soulbound_trade_data",                          "itemGuid IN ({ITEMS})",                            true  },
+        // the transmogrification module (custom_*): by the item's owner or guid, the presets by owner, the appearances by account
+        { "custom_transmogrification",                          "GUID IN ({ITEMS}) OR Owner = {G}",                 true  },
+        { "custom_transmogrification_sets",                     "Owner = {G}",                                      true  },
+        { "custom_unlocked_appearances",                        "account_id = {A}",                                 true  },
+        { "mail",                                               "id IN ({MAILS}) OR receiver = {G}",                true  },
+        { "mail_items",                                         "mail_id IN ({MAILS}) OR receiver = {G}",           true  },
+        // core, MergedWorlds
+        { "mw_character",                                       "guid = {G}",                                       true  },
+        { "mw_character_class",                                 "guid = {G}",                                       true  },
+        { "mw_character_class_build",                           "guid = {G}",                                       true  },
+        { "mw_character_class_glyphs",                          "guid = {G}",                                       true  },
+        { "mw_character_class_pick",                            "guid = {G}",                                       true  },
+        { "mw_character_class_queststatus",                     "guid = {G}",                                       true  },
+        { "mw_character_class_queststatus_rewarded",            "guid = {G}",                                       true  },
+        { "mw_character_class_skill",                           "guid = {G}",                                       true  },
+        { "mw_character_class_spell",                           "guid = {G}",                                       true  },
+        { "mw_character_class_talent",                          "guid = {G}",                                       true  },
+        { "mw_character_combo_action",                          "guid = {G}",                                       true  },
+        { "mw_character_combo_aura",                            "guid = {G}",                                       true  },
+        { "mw_character_combo_equip_choice",                    "guid = {G}",                                       true  },
+        { "mw_character_combo_inventory",                       "guid = {G}",                                       true  },
+        { "mw_character_inventory",                             "guid = {G}",                                       true  },
+        { "mw_character_learned_spell",                         "guid = {G}",                                       true  },
+        { "mw_character_power",                                 "guid = {G}",                                       true  },
+        { "mw_character_world_set",                             "guid = {G}",                                       true  },
+        // the account's (every character of it shares them; the run refuses an account that holds another character)
+        { "account_bank",                                       "account = {A}",                                    true  },
+        { "account_bank_item",                                  "account = {A}",                                    true  },
+        { "account_data",                                       "accountId = {A}",                                  true  },
+        { "account_tutorial",                                   "accountId = {A}",                                  true  },
+        { "account_instance_times",                             "accountId = {A}",                                  true  },
+        { "mod_everquest_account_settings",                     "accountid = {A}",                                  true  },
+        { "mod_rowow_account_variable",                         "account = {A}",                                    true  },
+        // compared, never written
+        { "character_instance",                                 "guid = {G}",                                       false },
+        { "guild_member",                                       "guid = {G}",                                       false },
+        { "group_member",                                       "memberGuid = {G}",                                 false },
+        { "arena_team_member",                                  "guid = {G}",                                       false },
+        { "auctionhouse",                                       "itemowner = {G}",                                  false },
+        { "petition",                                           "ownerguid = {G}",                                  false },
+        { "petition_sign",                                      "playerguid = {G}",                                 false },
+        // small modules
+        { "mod_altexpboost_character_settings",                 "guid = {G}",                                       true  },
+        { "mod_exp_rate_tuner_character_settings",              "guid = {G}",                                       true  },
+        // mod-everquest (the legacy class profiles and the character's settings)
+        { "mod_everquest_character_adventurer_loss",            "guid IN ({K})",                                    true  },
+        { "mod_everquest_character_class_action",               "guid IN ({K})",                                    true  },
+        { "mod_everquest_character_class_aura",                 "guid IN ({K})",                                    true  },
+        { "mod_everquest_character_class_glyphs",               "guid IN ({K})",                                    true  },
+        { "mod_everquest_character_class_inventory",            "guid IN ({K})",                                    true  },
+        { "mod_everquest_character_class_queststatus",          "guid IN ({K})",                                    true  },
+        { "mod_everquest_character_class_queststatus_rewarded", "guid IN ({K})",                                    true  },
+        { "mod_everquest_character_class_skills",               "guid IN ({K})",                                    true  },
+        { "mod_everquest_character_class_spell",                "guid IN ({K})",                                    true  },
+        { "mod_everquest_character_class_talent",               "guid IN ({K})",                                    true  },
+        { "mod_everquest_character_death_talent_level",         "guid IN ({K})",                                    true  },
+        { "mod_everquest_character_item_enchant_memory",        "guid IN ({K})",                                    true  },
+        { "mod_everquest_character_light_source",               "guid IN ({K})",                                    true  },
+        { "mod_everquest_character_settings",                   "guid IN ({K})",                                    true  },
+        { "mod_everquest_characters",                           "guid IN ({K})",                                    true  },
+        { "mod_everquest_pet_death_talent_level",               "owner IN ({K})",                                   true  },
+        // mod-rowow (the character's identity slots and links by its guid; each identity's rows by the identity's id)
+        { "mod_rowow_class_identity",                           "guid IN ({K})",                                    true  },
+        { "mod_rowow_identity",                                 "guid IN ({K})",                                    true  },
+        { "mod_rowow_identity_action",                          "guid IN ({K})",                                    true  },
+        { "mod_rowow_identity_cart",                            "guid IN ({K})",                                    true  },
+        { "mod_rowow_identity_character",                       "guid IN ({K})",                                    true  },
+        { "mod_rowow_identity_equipment",                       "guid IN ({K})",                                    true  },
+        { "mod_rowow_identity_family",                          "guid IN ({K})",                                    true  },
+        { "mod_rowow_identity_job_history",                     "guid IN ({K})",                                    true  },
+        { "mod_rowow_identity_memo",                            "guid IN ({K})",                                    true  },
+        { "mod_rowow_identity_quest",                           "guid IN ({K})",                                    true  },
+        { "mod_rowow_identity_skill",                           "guid IN ({K})",                                    true  },
+        { "mod_rowow_identity_slot",                            "guid IN ({K})",                                    true  },
+        { "mod_rowow_identity_status",                          "guid IN ({K})",                                    true  },
+        { "mod_rowow_identity_stowed_item",                     "guid IN ({K})",                                    true  },
+        { "mod_rowow_identity_tether",                          "guid IN ({K})",                                    true  },
+        { "mod_rowow_identity_variable",                        "guid IN ({K})",                                    true  },
+        { "mod_rowow_world_identity",                           "guid IN ({K})",                                    true  },
+        { "mod_rowow_homunculus",                               "CharacterGUID IN ({K})",                           true  },
+        { "mod_rowow_mercenary",                                "CharacterGUID IN ({K})",                           true  },
+        { "mod_rowow_mercenary_owner",                          "CharacterGUID IN ({K})",                           true  },
+        { "mod_rowow_pet",                                      "OwnerGUID IN ({K})",                               true  },
+        // mod-cityofheroes (the character's row and hero links by its guid; each hero's rows by the hero id in their guid column)
+        { "mod_cityofheroes_character",                         "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_character_money",                   "guid = {G}",                                       true  },   // 78a: the character's pools
+        { "mod_cityofheroes_hero",                              "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_identity",                          "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_identity_action",                   "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_identity_badge",                    "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_identity_badge_stat",               "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_identity_boost",                    "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_identity_costume",                  "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_identity_form",                     "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_identity_incarnate",                "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_identity_pet",                      "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_identity_power",                    "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_identity_power_cust",               "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_identity_reward_choice",            "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_identity_slot",                     "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_identity_temp_power",               "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_mission_return",                    "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_story_arc",                         "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_story_clue",                        "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_story_contact",                     "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_story_issued",                      "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_story_souvenir",                    "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_story_task",                        "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_story_token",                       "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_taskforce_member",                  "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_taskforce_reward",                  "guid IN ({K})",                                    true  },
+    };
+
+    // Tables of the characters database that hold no row of one character (the realm's, a log, or rows the run never touches and the row set
+    // above requires unchanged through other tables)
+    char const* const GlobalTables[] =
+    {
+        "active_arena_season", "addons", "arena_team", "banned_addons", "bugreport", "calendar_events", "calendar_invites", "channels",
+        "channels_bans", "channels_rights", "character_inventory_slot_layout", "chat_filter", "creature_respawn", "game_event_condition_save",
+        "game_event_save", "gameobject_respawn", "gm_subsurvey", "gm_survey", "gm_ticket", "groups", "guild", "guild_bank_eventlog",
+        "guild_bank_item", "guild_bank_right", "guild_bank_tab", "guild_eventlog", "guild_rank", "instance", "instance_reset",
+        "instance_saved_go_state_data", "lag_reports", "log_arena_fights", "log_arena_memberstats", "log_encounter", "log_money",
+        "mail_server_template", "mail_server_template_conditions", "mail_server_template_items", "pool_quest_save", "profanity_name",
+        "pvpstats_battlegrounds", "pvpstats_players", "reserved_name", "spam_reports", "updates", "updates_include", "warden_action",
+        "world_state", "worldstates",
+        // MergedWorlds devops (MWDevops: the release's own rows)
+        "mw_handoff_spike", "mw_release_held", "mw_release_ids", "mw_release_owner",
+        // modules: the realm's
+        "mod_rowow_global_variable", "mod_rowow_map_layout", "mod_rowow_party", "mod_cityofheroes_taskforce",
+    };
+
+    // Where every item of the character may be, for the item set and for the place check (the place name; true: a place of acct.py's
+    // "twice" count: an item in two of these is a breach)
+    struct ItemPlaceQuery
+    {
+        char const* table;
+        char const* place;
+        char const* sql;
+        bool exclusive;
+    };
+
+    ItemPlaceQuery const ItemPlaces[] =
+    {
+        { "character_inventory",                     "inv",     "SELECT item FROM character_inventory WHERE guid = {G}",                                  true  },
+        { "character_world_item",                    "cwi",     "SELECT item FROM character_world_item WHERE guid = {G}",                                 true  },
+        { "mw_character_inventory",                  "mci",     "SELECT item FROM mw_character_inventory WHERE guid = {G}",                               true  },
+        { "mail_items",                              "mail",    "SELECT item_guid FROM mail_items WHERE mail_id IN ({MAILS}) OR receiver = {G}",          true  },
+        { "mw_character_combo_inventory",            "combo",   "SELECT item FROM mw_character_combo_inventory WHERE guid = {G}",                         false },
+        { "account_bank_item",                       "bank",    "SELECT item FROM account_bank_item WHERE account = {A}",                                 false },
+        { "mod_everquest_character_class_inventory", "eqinv",   "SELECT item FROM mod_everquest_character_class_inventory WHERE guid IN ({K})",           false },
+        { "mod_rowow_identity_stowed_item",          "stowed",  "SELECT item_guid FROM mod_rowow_identity_stowed_item WHERE guid IN ({K})",               false },
+        { "mod_rowow_identity_equipment",            "roequip", "SELECT item_guid FROM mod_rowow_identity_equipment WHERE guid IN ({K})",                 false },
+        { "character_gifts",                         "gift",    "SELECT item_guid FROM character_gifts WHERE guid = {G}",                                 false },
+    };
+
+    // The labelled readings of the character's rows that the cases compare.  The formats are the rig helpers' (s86\lib.sh rec, s103\lib103.sh
+    // recs, s17x\libc.sh rowsdig, s1010\lib1010.sh pc), so a value can be read against the rig's .out files; time-varying columns (totaltime,
+    // leveltime, logout_time, rest_bonus, health, the item's played time) are not read
+    std::pair<char const*, char const*> const DbLabels[] =
+    {
+        { "chr",        "SELECT CONCAT('class ', class, ' level ', level, ' xp ', xp, ' map ', map) FROM characters WHERE guid = {G}" },
+        { "money",      "SELECT money FROM characters WHERE guid = {G}" },
+        { "rec",        "SELECT CONCAT_WS('|', role, secondary_role, alignment, primary_world, primary_key, secondary_world, secondary_key) FROM mw_character WHERE guid = {G}" },
+        { "mwflags",    "SELECT CONCAT('flags ', flags, ' active_inventory ', active_inventory) FROM mw_character WHERE guid = {G}" },
+        { "classes",    "SELECT GROUP_CONCAT(CONCAT(world, ',', class_key, ' L', level) ORDER BY world, class_key SEPARATOR '; ') FROM mw_character_class WHERE guid = {G}" },
+        { "classrows",  "SELECT GROUP_CONCAT(CONCAT(world, ',', class_key, ' id ', class_id, ' L', level, ' xp ', xp, ' peak ', peak_level, ' flags ', flags) ORDER BY world, class_key SEPARATOR '; ') FROM mw_character_class WHERE guid = {G}" },
+        { "hold",       "SELECT GROUP_CONCAT(CONCAT(world, ',', class_key, ' hold ', talent_hold_level) ORDER BY world, class_key SEPARATOR '; ') FROM mw_character_class WHERE guid = {G}" },
+        { "builds",     "SELECT GROUP_CONCAT(CONCAT(world, ',', class_key, ' under ', under_world, ',', under_key, ' t', talent_version, ' g', glyph_version) ORDER BY world, class_key, under_world, under_key SEPARATOR '; ') FROM mw_character_class_build WHERE guid = {G}" },
+        { "ws",         "SELECT GROUP_CONCAT(CONCAT('(', world, ',', plane, ')=', primary_world, ',', primary_key, '/', secondary_world, ',', secondary_key) ORDER BY world, plane SEPARATOR ' ') FROM mw_character_world_set WHERE guid = {G}" },
+        { "talent",     "SELECT CONCAT(COUNT(*), '/', IFNULL(BIT_XOR(CRC32(CONCAT_WS(',', spell, specMask))), 0)) FROM character_talent WHERE guid = {G}" },
+        { "pick",       "SELECT CONCAT(COUNT(*), '/', IFNULL(BIT_XOR(CRC32(CONCAT_WS(',', world, class_key, under_world, under_key, spec, seq, kind, entry, p.rank, level_taken, level2_taken))), 0)) FROM mw_character_class_pick p WHERE guid = {G}" },
+        { "learned",    "SELECT CONCAT(COUNT(*), '/', IFNULL(BIT_XOR(CRC32(CONCAT_WS(',', spell, learned_at, source))), 0)) FROM mw_character_learned_spell WHERE guid = {G}" },
+        { "action",     "SELECT CONCAT(COUNT(*), '/', IFNULL(BIT_XOR(CRC32(CONCAT_WS(',', spec, button, action, type))), 0)) FROM character_action WHERE guid = {G}" },
+        { "skillvalue", "SELECT CONCAT(COUNT(*), '/', IFNULL(BIT_XOR(CRC32(CONCAT_WS(',', skill, value))), 0)) FROM character_skills WHERE guid = {G}" },
+        { "worn",       "SELECT CONCAT(COUNT(*), '/', IFNULL(BIT_XOR(CRC32(CONCAT_WS(',', slot, item))), 0)) FROM character_inventory WHERE guid = {G} AND bag = 0 AND slot < 19" },
+        { "spell",      "SELECT CONCAT(COUNT(*), '/', IFNULL(BIT_XOR(CRC32(CONCAT_WS(',', spell, specMask))), 0)) FROM character_spell WHERE guid = {G}" },
+        { "aura",       "SELECT CONCAT(COUNT(*), ':', IFNULL(GROUP_CONCAT(spell ORDER BY spell, effectMask), '-')) FROM character_aura WHERE guid = {G}" },
+        { "mail",       "SELECT COUNT(*) FROM mail WHERE receiver = {G}" },
+        { "mci",        "SELECT COUNT(*) FROM mw_character_inventory WHERE guid = {G}" },
+        { "classspell", "SELECT CONCAT(COUNT(*), '/', IFNULL(BIT_XOR(CRC32(CONCAT_WS(',', world, class_key, spell, specMask))), 0)) FROM mw_character_class_spell WHERE guid = {G}" },
+        { "classtalent","SELECT CONCAT(COUNT(*), '/', IFNULL(BIT_XOR(CRC32(CONCAT_WS(',', world, class_key, spell, specMask))), 0)) FROM mw_character_class_talent WHERE guid = {G}" },
+        { "classskill", "SELECT CONCAT(COUNT(*), '/', IFNULL(BIT_XOR(CRC32(CONCAT_WS(',', world, class_key, skill, value, max))), 0)) FROM mw_character_class_skill WHERE guid = {G}" },
+        { "power",      "SELECT GROUP_CONCAT(CONCAT(power, '=', value) ORDER BY power SEPARATOR ' ') FROM mw_character_power WHERE guid = {G}" },
+        { "items",      "SELECT CONCAT(COUNT(*), '/', IFNULL(BIT_XOR(CRC32(CONCAT_WS(',', guid, itemEntry, count))), 0)) FROM item_instance WHERE owner_guid = {G}" },
+        { "inv",        "SELECT CONCAT(COUNT(*), '/', IFNULL(BIT_XOR(CRC32(CONCAT_WS(',', bag, slot, item))), 0)) FROM character_inventory WHERE guid = {G}" },
+        { "cwi",        "SELECT CONCAT(COUNT(*), '/', IFNULL(BIT_XOR(CRC32(CONCAT_WS(',', world, kind, set_key, slot, item))), 0)) FROM character_world_item WHERE guid = {G}" },
+        { "mcirows",    "SELECT CONCAT(COUNT(*), '/', IFNULL(BIT_XOR(CRC32(CONCAT_WS(',', world, class_key, bag, slot, item))), 0)) FROM mw_character_inventory WHERE guid = {G}" },
+        { "combo",      "SELECT CONCAT(COUNT(*), '/', IFNULL(BIT_XOR(CRC32(CONCAT_WS(',', p_world, p_key, s_world, s_key, slot, item))), 0)) FROM mw_character_combo_inventory WHERE guid = {G}" },
+        { "choice",     "SELECT CONCAT(COUNT(*), '/', IFNULL(BIT_XOR(CRC32(CONCAT_WS(',', p_world, p_key, s_world, s_key, slot, choice))), 0)) FROM mw_character_combo_equip_choice WHERE guid = {G}" },
+    };
+
+    // Rig baselines (BUILD-NOTES.md lists each with its file).  The start state of the c1 shape (merge2\new-c1.out:11) and of fixture_post_merge2
+    // (s1010\t3a.out F0) is the same in these two readings
+    char const* const RigRec0 = "0|0|0|0|1|5|8";
+    char const* const RigClasses0 = "0,1 L30; 5,3 L30; 5,4 L10; 5,7 L45; 5,8 L30";
+    char const* const RigClassRows0 = "0,1 id 1 L30 xp 0 peak 30 flags 1; 5,3 id 3 L30 xp 0 peak 0 flags 1; 5,4 id 4 L10 xp 0 peak 0 flags 0; "
+        "5,7 id 7 L45 xp 0 peak 0 flags 3; 5,8 id 8 L30 xp 0 peak 30 flags 1";
+    uint32 const C4Entry = 110451;          // s92a\coord\c4.sh: the Norrath "Cloth Shirt*"
+
+    using State = std::vector<std::pair<std::string, std::string>>;
+
+    struct IdSets
+    {
+        std::set<uint64> K;
+        std::set<uint64> Items;
+        std::set<uint64> Mails;
+        std::set<uint64> Pets;
+
+        void Merge(IdSets const& other)
+        {
+            K.insert(other.K.begin(), other.K.end());
+            Items.insert(other.Items.begin(), other.Items.end());
+            Mails.insert(other.Mails.begin(), other.Mails.end());
+            Pets.insert(other.Pets.begin(), other.Pets.end());
+        }
+    };
+
+    struct ColumnInfo
+    {
+        std::string name;
+        std::string type;
+    };
+    using Schema = std::map<std::string, std::vector<ColumnInfo>>;
+
+    struct TableRows
+    {
+        std::string name;
+        bool restore = true;
+        std::vector<std::string> columns;
+        std::vector<std::string> types;         // information_schema DATA_TYPE, lower case
+        std::vector<std::string> rows;          // sorted
+    };
+
+    struct Snapshot
+    {
+        uint32 run = 0;
+        uint32 guid = 0;
+        uint32 account = 0;
+        std::string name;
+        int32 accountOnline = -1;               // auth account.online at the capture; -1: not read
+        std::string fingerprint;                // characters.creation_date at the capture (review S2): a re-created or re-imported character differs
+        IdSets ids;
+        std::vector<TableRows> tables;
+    };
+
+    std::string Lower(std::string text)
+    {
+        std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        return text;
+    }
+
+    std::string JoinIds(std::set<uint64> const& ids)
+    {
+        if (ids.empty())
+            return "NULL";                      // IN (NULL) matches nothing
+        std::string text;
+        for (uint64 id : ids)
+        {
+            if (!text.empty())
+                text += ',';
+            text += std::to_string(id);
+        }
+        return text;
+    }
+
+    std::set<uint64> ParseIds(std::string const& text)
+    {
+        std::set<uint64> ids;
+        std::stringstream in(text);
+        std::string token;
+        while (std::getline(in, token, ','))
+            if (!token.empty() && token != "NULL")
+                ids.insert(std::stoull(token));
+        return ids;
+    }
+
+    void ReplaceAll(std::string& text, std::string const& what, std::string const& with)
+    {
+        for (std::size_t pos = text.find(what); pos != std::string::npos; pos = text.find(what, pos + with.size()))
+            text.replace(pos, what.size(), with);
+    }
+
+    // Not Acore::StringFormat: the SQL keeps its own braces out of a format string
+    std::string Expand(std::string text, uint32 guid, uint32 account, IdSets const* ids)
+    {
+        ReplaceAll(text, "{G}", std::to_string(guid));
+        ReplaceAll(text, "{A}", std::to_string(account));
+        if (ids)
+        {
+            std::set<uint64> k = ids->K;
+            k.insert(guid);
+            ReplaceAll(text, "{K}", JoinIds(k));
+            ReplaceAll(text, "{ITEMS}", JoinIds(ids->Items));
+            ReplaceAll(text, "{MAILS}", JoinIds(ids->Mails));
+            ReplaceAll(text, "{PETS}", JoinIds(ids->Pets));
+        }
+        return text;
+    }
+
+    // Queries of QueryValue that returned no result at all.  Every reading is an aggregate or a lookup of the character's own row, so no result
+    // means the query failed (a missing table, a typo): without this count a failed reading would read "-" before and after and compare equal
+    uint32 ReadFailures = 0;
+    std::string ReadFailureFirst;
+
+    // One value: the first column of the first row, "-" for NULL or an empty value (no result: counted in ReadFailures)
+    std::string QueryValue(std::string const& sql)
+    {
+        QueryResult result = CharacterDatabase.Query(sql);
+        if (!result)
+        {
+            if (ReadFailures++ == 0)
+                ReadFailureFirst = sql.substr(0, 200);
+            return "-";
+        }
+        Field* fields = result->Fetch();
+        if (fields[0].IsNull())
+            return "-";
+        std::string value = fields[0].Get<std::string>();
+        return value.empty() ? "-" : value;
+    }
+
+    void QueryIdsInto(std::string const& sql, std::set<uint64>& into)
+    {
+        if (QueryResult result = CharacterDatabase.Query(sql))
+        {
+            do
+            {
+                Field* fields = result->Fetch();
+                if (!fields[0].IsNull())
+                    into.insert(fields[0].Get<uint64>());
+            } while (result->NextRow());
+        }
+    }
+
+    // The characters database's base tables and their columns, in column order.  Review M2: only truly generated columns are left out (MySQL
+    // EXTRA "VIRTUAL GENERATED" / "STORED GENERATED", MariaDB "VIRTUAL" / "PERSISTENT" / "STORED", or any generation expression): they cannot be
+    // written.  A column with an expression default (EXTRA "DEFAULT_GENERATED", as characters.creation_date DEFAULT CURRENT_TIMESTAMP) is an
+    // ordinary stored column and is captured, restored and compared like any other
+    bool IsGeneratedColumn(std::string const& extra, std::string const& expression)
+    {
+        if (!expression.empty())
+            return true;
+        if (extra.find("virtual generated") != std::string::npos || extra.find("stored generated") != std::string::npos)
+            return true;
+        return extra == "virtual" || extra == "persistent" || extra == "stored";
+    }
+
+    bool LoadSchema(Schema& schema, std::string& error)
+    {
+        schema.clear();
+        QueryResult result = CharacterDatabase.Query("SELECT c.TABLE_NAME, c.COLUMN_NAME, c.DATA_TYPE, c.EXTRA, c.GENERATION_EXPRESSION FROM information_schema.COLUMNS c "
+            "JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME "
+            "WHERE c.TABLE_SCHEMA = DATABASE() AND t.TABLE_TYPE = 'BASE TABLE' ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION");
+        if (!result)
+        {
+            error = "information_schema gave no column of the characters database";
+            return false;
+        }
+        do
+        {
+            Field* fields = result->Fetch();
+            std::string const extra = Lower(fields[3].IsNull() ? std::string() : fields[3].Get<std::string>());
+            std::string const expression = fields[4].IsNull() ? std::string() : fields[4].Get<std::string>();
+            if (IsGeneratedColumn(extra, expression))
+                continue;
+            schema[Lower(fields[0].Get<std::string>())].push_back({ fields[1].Get<std::string>(), Lower(fields[2].Get<std::string>()) });
+        } while (result->NextRow());
+        return true;
+    }
+
+    bool HasTable(Schema const& schema, char const* name)
+    {
+        return schema.count(name) != 0;
+    }
+
+    TableSpec const* FindSpec(std::string const& name)
+    {
+        for (TableSpec const& spec : RowSet)
+            if (name == spec.name)
+                return &spec;
+        return nullptr;
+    }
+
+    // The tables of the database that are neither in the row set nor global (M7: the run refuses them)
+    std::vector<std::string> UnknownTables(Schema const& schema)
+    {
+        std::set<std::string> known;
+        for (TableSpec const& spec : RowSet)
+            known.insert(spec.name);
+        for (char const* name : GlobalTables)
+            known.insert(name);
+        // One-off repair tables left in a database by hand (no server code reads or writes them): never a row of a running character
+        auto isRepairLeftover = [](std::string const& name)
+        {
+            return name.rfind("magefix2_", 0) == 0 || name.rfind("zzmagefix_", 0) == 0;
+        };
+        std::vector<std::string> unknown;
+        for (auto const& [name, columns] : schema)
+            if (!known.count(name) && !isRepairLeftover(name))
+                unknown.push_back(name);
+        return unknown;
+    }
+
+    void ComputeIds(Schema const& schema, uint32 guid, uint32 account, IdSets& ids)
+    {
+        ids = IdSets();
+        ids.K.insert(guid);
+        if (HasTable(schema, "mod_rowow_identity_slot"))
+            QueryIdsInto(Acore::StringFormat("SELECT identity FROM mod_rowow_identity_slot WHERE guid = {}", guid), ids.K);
+        if (HasTable(schema, "mod_rowow_class_identity"))
+            QueryIdsInto(Acore::StringFormat("SELECT identity FROM mod_rowow_class_identity WHERE guid = {}", guid), ids.K);
+        if (HasTable(schema, "mod_cityofheroes_hero"))
+            QueryIdsInto(Acore::StringFormat("SELECT hero_id FROM mod_cityofheroes_hero WHERE guid = {}", guid), ids.K);
+        QueryIdsInto(Acore::StringFormat("SELECT id FROM mail WHERE receiver = {}", guid), ids.Mails);
+        QueryIdsInto(Acore::StringFormat("SELECT id FROM character_pet WHERE owner = {}", guid), ids.Pets);
+        QueryIdsInto(Acore::StringFormat("SELECT guid FROM item_instance WHERE owner_guid = {}", guid), ids.Items);
+        for (ItemPlaceQuery const& place : ItemPlaces)
+            if (HasTable(schema, place.table))
+                QueryIdsInto(Expand(place.sql, guid, account, &ids), ids.Items);
+    }
+
+    // A row as SQL values, built by the server: strings and binaries as hex literals (exact bytes, any character set), floats through a double
+    // (MySQL prints a double in its shortest exact form, and a FLOAT widened to a double is exact, so the text identifies the stored value and
+    // re-inserts it bit for bit), everything else QUOTE()d.  The same text is the capture, the INSERT and the digest.  No expression gives SQL
+    // NULL, so CONCAT_WS drops no column
+    std::string ColumnExpression(ColumnInfo const& column)
+    {
+        std::string const c = "`" + column.name + "`";
+        static std::set<std::string> const hexTypes = { "char", "varchar", "tinytext", "text", "mediumtext", "longtext", "binary", "varbinary",
+            "tinyblob", "blob", "mediumblob", "longblob" };
+        if (hexTypes.count(column.type))
+            return "IF(" + c + " IS NULL, 'NULL', CONCAT('X''', HEX(" + c + "), ''''))";
+        if (column.type == "bit")
+            return "IF(" + c + " IS NULL, 'NULL', CONCAT('0x', HEX(" + c + ")))";
+        if (column.type == "float" || column.type == "double" || column.type == "real")
+            return "IF(" + c + " IS NULL, 'NULL', QUOTE(" + c + " + 0e0))";
+        return "QUOTE(" + c + ")";
+    }
+
+    // Review S1: a row is a comma list of the literals ColumnExpression builds, and nothing else: NULL, X'hex', 0xhex, or a QUOTE()d string
+    // ('...' with backslash escapes; QUOTE writes a quote as \').  A statement, a function call or a comment is refused, so a marker is never
+    // executed as SQL.  values: the literals, in column order
+    bool SplitLiteralRow(std::string const& row, std::vector<std::string>& values)
+    {
+        values.clear();
+        std::size_t const n = row.size();
+        std::size_t i = 0;
+        auto isHex = [](char c) { return std::isxdigit(static_cast<unsigned char>(c)) != 0; };
+        while (true)
+        {
+            std::size_t const start = i;
+            if (row.compare(i, 4, "NULL") == 0)
+                i += 4;
+            else if (i + 1 < n && row[i] == 'X' && row[i + 1] == '\'')
+            {
+                i += 2;
+                while (i < n && isHex(row[i]))
+                    ++i;
+                if (i >= n || row[i] != '\'')
+                    return false;
+                ++i;
+            }
+            else if (i + 1 < n && row[i] == '0' && row[i + 1] == 'x')
+            {
+                i += 2;
+                std::size_t const digits = i;
+                while (i < n && isHex(row[i]))
+                    ++i;
+                if (i == digits)
+                    return false;
+            }
+            else if (i < n && row[i] == '\'')
+            {
+                ++i;
+                while (i < n && row[i] != '\'')
+                {
+                    if (row[i] == '\\')
+                    {
+                        if (i + 1 >= n)
+                            return false;
+                        i += 2;
+                    }
+                    else
+                        ++i;
+                }
+                if (i >= n)
+                    return false;
+                ++i;
+            }
+            else
+                return false;
+            values.push_back(row.substr(start, i - start));
+            if (i == n)
+                return true;
+            if (row[i] != ',')
+                return false;
+            ++i;
+        }
+    }
+
+    bool CaptureTable(Schema const& schema, TableSpec const& spec, uint32 guid, uint32 account, IdSets const& ids, TableRows& out)
+    {
+        auto itr = schema.find(spec.name);
+        if (itr == schema.end())
+            return false;
+        out = TableRows();
+        out.name = spec.name;
+        out.restore = spec.restore;
+        std::string select;
+        for (ColumnInfo const& column : itr->second)
+        {
+            out.columns.push_back(column.name);
+            out.types.push_back(column.type);
+            if (!select.empty())
+                select += ", ";
+            select += ColumnExpression(column);
+        }
+        std::string const sql = "SELECT CONCAT_WS(',', " + select + ") FROM `" + out.name + "` WHERE " + Expand(spec.where, guid, account, &ids);
+        if (QueryResult result = CharacterDatabase.Query(sql))
+        {
+            do
+            {
+                out.rows.push_back((*result)[0].Get<std::string>());
+            } while (result->NextRow());
+        }
+        std::sort(out.rows.begin(), out.rows.end());
+        return true;
+    }
+
+    // Separate autocommit reads, not one consistent snapshot: every caller runs it after a barrier, with the character offline
+    void Capture(Schema const& schema, uint32 guid, uint32 account, IdSets const& ids, Snapshot& snap)
+    {
+        snap.tables.clear();
+        snap.guid = guid;
+        snap.account = account;
+        snap.ids = ids;
+        for (TableSpec const& spec : RowSet)
+        {
+            TableRows rows;
+            if (CaptureTable(schema, spec, guid, account, ids, rows))
+                snap.tables.push_back(std::move(rows));
+        }
+    }
+
+    // Every row of the capture again, from the live rows (the id sets taken anew): the list of tables whose rows differ, empty when none
+    std::string CompareWithLive(Schema const& schema, Snapshot const& snap)
+    {
+        IdSets live;
+        ComputeIds(schema, snap.guid, snap.account, live);
+        Snapshot now;
+        Capture(schema, snap.guid, snap.account, live, now);
+        std::map<std::string, TableRows const*> byName;
+        for (TableRows const& table : now.tables)
+            byName[table.name] = &table;
+        std::string differences;
+        uint32 tables = 0;
+        bool neverWritten = false;
+        for (TableRows const& table : snap.tables)
+        {
+            auto itr = byName.find(table.name);
+            if (itr == byName.end())
+            {
+                differences += Acore::StringFormat("{}{} gone", differences.empty() ? "" : "; ", table.name);
+                continue;
+            }
+            ++tables;
+            if (itr->second->rows == table.rows)
+                continue;
+            std::vector<std::string> onlyBefore, onlyNow;
+            std::set_difference(table.rows.begin(), table.rows.end(), itr->second->rows.begin(), itr->second->rows.end(), std::back_inserter(onlyBefore));
+            std::set_difference(itr->second->rows.begin(), itr->second->rows.end(), table.rows.begin(), table.rows.end(), std::back_inserter(onlyNow));
+            differences += Acore::StringFormat("{}{} ({} rows only in the capture, {} only now{})", differences.empty() ? "" : "; ", table.name,
+                onlyBefore.size(), onlyNow.size(), table.restore ? "" : "; a table the run never writes");
+            neverWritten = neverWritten || !table.restore;
+        }
+        if (differences.empty())
+            return std::string();
+        return Acore::StringFormat("{} (of {} tables){}", differences, tables, neverWritten ? ". A table the run never writes (guild, group, arena team, instance "
+            "bind, auction, petition) changed: no restore can settle that; compare it by hand, fix the rows, then delete the marker" : "");
+    }
+
+    // Review S1, S7: the snapshot's tables are exactly the row set's tables of the live schema, each with its own restore flag, the same columns
+    // and column types, and rows made only of literals
+    bool ValidateSnapshot(Schema const& schema, Snapshot const& snap, std::string& error)
+    {
+        std::set<std::string> seen;
+        std::vector<std::string> values;
+        for (TableRows const& table : snap.tables)
+        {
+            TableSpec const* spec = FindSpec(table.name);
+            if (!spec)
+            {
+                error = Acore::StringFormat("table {} of the snapshot is not in the row set", table.name);
+                return false;
+            }
+            if (spec->restore != table.restore)
+            {
+                error = Acore::StringFormat("table {} of the snapshot has another restore flag than the row set's", table.name);
+                return false;
+            }
+            if (!seen.insert(table.name).second)
+            {
+                error = Acore::StringFormat("table {} is twice in the snapshot", table.name);
+                return false;
+            }
+            auto itr = schema.find(table.name);
+            if (itr == schema.end())
+            {
+                error = Acore::StringFormat("table {} of the snapshot is gone", table.name);
+                return false;
+            }
+            if (itr->second.size() != table.columns.size() || table.types.size() != table.columns.size())
+            {
+                error = Acore::StringFormat("table {} has other columns than at the capture", table.name);
+                return false;
+            }
+            for (std::size_t i = 0; i < table.columns.size(); ++i)
+            {
+                if (itr->second[i].name != table.columns[i] || itr->second[i].type != table.types[i])
+                {
+                    error = Acore::StringFormat("table {} column {}: now `{}` {}, at the capture `{}` {}", table.name, i + 1, itr->second[i].name, itr->second[i].type,
+                        table.columns[i], table.types[i]);
+                    return false;
+                }
+            }
+            for (std::string const& row : table.rows)
+            {
+                if (!SplitLiteralRow(row, values) || values.size() != table.columns.size())
+                {
+                    error = Acore::StringFormat("table {}: a row of the snapshot is not a list of {} literals", table.name, table.columns.size());
+                    return false;
+                }
+            }
+        }
+        for (TableSpec const& spec : RowSet)
+        {
+            if (HasTable(schema, spec.name) && !seen.count(spec.name))
+            {
+                error = Acore::StringFormat("table {} exists now but is not in the snapshot (added since the capture): its rows could not be restored", spec.name);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Review S3: no id the restore would delete and write back may belong to another character now
+    std::string ForeignOwners(Schema const& schema, uint32 guid, IdSets const& ids)
+    {
+        std::string const g = std::to_string(guid);
+        std::string const items = JoinIds(ids.Items);
+        std::string const mails = JoinIds(ids.Mails);
+        std::string const pets = JoinIds(ids.Pets);
+        std::set<uint64> k = ids.K;
+        k.insert(guid);
+        std::string const keys = JoinIds(k);
+        std::pair<char const*, std::string> const checks[] =
+        {
+            { "item_instance",            "SELECT COUNT(*) FROM item_instance WHERE guid IN (" + items + ") AND owner_guid NOT IN (0, " + g + ")" },
+            { "character_inventory",      "SELECT COUNT(*) FROM character_inventory WHERE item IN (" + items + ") AND guid <> " + g },
+            { "mail",                     "SELECT COUNT(*) FROM mail WHERE id IN (" + mails + ") AND receiver <> " + g },
+            { "mail_items",               "SELECT COUNT(*) FROM mail_items WHERE (mail_id IN (" + mails + ") OR item_guid IN (" + items + ")) AND receiver <> " + g },
+            { "character_pet",            "SELECT COUNT(*) FROM character_pet WHERE id IN (" + pets + ") AND owner <> " + g },
+            { "mod_rowow_identity_slot",  "SELECT COUNT(*) FROM mod_rowow_identity_slot WHERE identity IN (" + keys + ") AND guid <> " + g },
+            { "mod_rowow_class_identity", "SELECT COUNT(*) FROM mod_rowow_class_identity WHERE identity IN (" + keys + ") AND guid <> " + g },
+            { "mod_cityofheroes_hero",    "SELECT COUNT(*) FROM mod_cityofheroes_hero WHERE hero_id IN (" + keys + ") AND guid <> " + g },
+        };
+        std::string found;
+        for (auto const& [table, sql] : checks)
+        {
+            if (!HasTable(schema, table))
+                continue;
+            std::string const count = QueryValue(sql);
+            if (count != "0")
+                found += Acore::StringFormat("{}{} {}", found.empty() ? "" : ", ", table, count == "-" ? std::string("(the check failed)") : count);
+        }
+        return found;
+    }
+
+    // Review S1: every row the restore would insert matches its table's WHERE for this character (the literals as a derived table), so a
+    // snapshot can only write rows the restore's own DELETE covers
+    bool RowsMatchWhere(Snapshot const& snap, IdSets const& ids, std::string& error)
+    {
+        std::vector<std::string> values;
+        for (TableRows const& table : snap.tables)
+        {
+            if (!table.restore || table.rows.empty())
+                continue;
+            TableSpec const* spec = FindSpec(table.name);
+            std::string const where = Expand(spec->where, snap.guid, snap.account, &ids);
+            uint64 matched = 0;
+            std::string selects;
+            uint32 chunkRows = 0;
+            auto flush = [&]() -> bool
+            {
+                if (selects.empty())
+                    return true;
+                std::string const count = QueryValue("SELECT COUNT(*) FROM (" + selects + ") AS mwst WHERE " + where);
+                selects.clear();
+                chunkRows = 0;
+                if (count == "-")
+                    return false;
+                matched += std::stoull(count);
+                return true;
+            };
+            for (std::string const& row : table.rows)
+            {
+                SplitLiteralRow(row, values);
+                std::string select = selects.empty() ? "SELECT " : " UNION ALL SELECT ";
+                for (std::size_t i = 0; i < values.size(); ++i)
+                    select += (i ? ", " : "") + values[i] + " AS `" + table.columns[i] + "`";
+                selects += select;
+                // at most 200 rows or 256 KB per derived table (a long UNION ALL can hit the parser's limits)
+                if ((++chunkRows >= 200 || selects.size() > 256 * 1024) && !flush())
+                    break;
+            }
+            if (!flush() || matched != table.rows.size())
+            {
+                error = Acore::StringFormat("table {}: {} of the snapshot's {} rows are this character's by the row set's WHERE: nothing restored", table.name, matched,
+                    table.rows.size());
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // The restore: one transaction, every DELETE first (the id sets of the capture joined with the live ones, so rows a case made go too), then
+    // the captured rows.  Only tables of the snapshot are touched.  error: why it cannot be built (then nothing is sent)
+    bool BuildRestore(Schema const& schema, Snapshot const& snap, CharacterDatabaseTransaction trans, std::string& error, uint32& statements)
+    {
+        statements = 0;
+        if (!ValidateSnapshot(schema, snap, error))
+            return false;
+        IdSets ids = snap.ids;
+        IdSets live;
+        ComputeIds(schema, snap.guid, snap.account, live);
+        ids.Merge(live);
+
+        std::string const foreign = ForeignOwners(schema, snap.guid, ids);
+        if (!foreign.empty())
+        {
+            error = "ids of the snapshot now belong to another character (" + foreign + "): nothing restored";
+            return false;
+        }
+        if (!RowsMatchWhere(snap, ids, error))
+            return false;
+
+        for (TableRows const& table : snap.tables)
+        {
+            if (!table.restore)
+                continue;
+            trans->Append(std::string("DELETE FROM `") + table.name + "` WHERE " + Expand(FindSpec(table.name)->where, snap.guid, snap.account, &ids));
+            ++statements;
+        }
+
+        for (TableRows const& table : snap.tables)
+        {
+            if (!table.restore || table.rows.empty())
+                continue;
+            std::string head = "INSERT INTO `" + table.name + "` (";
+            for (std::size_t i = 0; i < table.columns.size(); ++i)
+                head += (i ? ", `" : "`") + table.columns[i] + "`";
+            head += ") VALUES ";
+            std::string sql;
+            for (std::string const& row : table.rows)
+            {
+                if (sql.empty())
+                    sql = head;
+                else
+                    sql += ", ";
+                sql += "(" + row + ")";
+                if (sql.size() > 256 * 1024)
+                {
+                    trans->Append(sql);
+                    ++statements;
+                    sql.clear();
+                }
+            }
+            if (!sql.empty())
+            {
+                trans->Append(sql);
+                ++statements;
+            }
+        }
+        return true;
+    }
+
+    // FNV-1a 64 of the marker's bytes before its end line: a marker cut short, or changed by hand, does not read
+    uint64 MarkerHash(std::string_view data)
+    {
+        uint64 hash = 14695981039346656037ull;
+        for (unsigned char c : data)
+        {
+            hash ^= c;
+            hash *= 1099511628211ull;
+        }
+        return hash;
+    }
+
+    // The marker file: built whole, written and flushed to the disk under a temporary name, then renamed, so a marker that exists is complete
+    bool WriteSnapshotFile(Snapshot const& snap, std::string const& path, std::string& error)
+    {
+        std::string body = Acore::StringFormat("MWST-SNAPSHOT 2\nrun {}\nguid {}\nname {}\naccount {}\nonline {}\nfingerprint {}\n", snap.run, snap.guid, snap.name,
+            snap.account, snap.accountOnline, snap.fingerprint);
+        body += "ids K " + JoinIds(snap.ids.K) + "\n";
+        body += "ids ITEMS " + JoinIds(snap.ids.Items) + "\n";
+        body += "ids MAILS " + JoinIds(snap.ids.Mails) + "\n";
+        body += "ids PETS " + JoinIds(snap.ids.Pets) + "\n";
+        for (TableRows const& table : snap.tables)
+        {
+            body += Acore::StringFormat("table {} {} {}\n", table.name, table.restore ? 1 : 0, table.columns.size());
+            for (std::size_t i = 0; i < table.columns.size(); ++i)
+                body += "col " + table.columns[i] + " " + table.types[i] + "\n";
+            body += Acore::StringFormat("rows {}\n", table.rows.size());
+            for (std::string const& row : table.rows)
+                body += Acore::StringFormat("row {}\n", row.size()) + row + "\n";
+        }
+        body += Acore::StringFormat("end-snapshot {:016x}\n", MarkerHash(body));
+
+        std::string const temp = path + ".tmp";
+        FILE* file = std::fopen(temp.c_str(), "wb");
+        if (!file)
+        {
+            error = "cannot write " + temp;
+            return false;
+        }
+        bool ok = std::fwrite(body.data(), 1, body.size(), file) == body.size();
+        ok = ok && std::fflush(file) == 0;
+#if AC_PLATFORM == AC_PLATFORM_WINDOWS
+        ok = ok && _commit(_fileno(file)) == 0;
+#else
+        ok = ok && fsync(fileno(file)) == 0;
+#endif
+        ok = (std::fclose(file) == 0) && ok;
+        if (!ok)
+        {
+            error = "cannot write " + temp + " whole";
+            std::error_code ignored;
+            std::filesystem::remove(temp, ignored);
+            return false;
+        }
+        std::error_code ec;
+        std::filesystem::rename(temp, path, ec);
+        if (ec)
+        {
+            error = "cannot rename " + temp + ": " + ec.message();
+            return false;
+        }
+        return true;
+    }
+
+    // Review S1: strict.  The version, the hash of every byte, every line's shape; ValidateSnapshot and RowsMatchWhere check the content
+    bool ReadSnapshotFile(std::string const& path, Snapshot& snap, std::string& error)
+    {
+        auto bad = [&error, &path](std::string const& what) { error = Acore::StringFormat("{}: {}", path, what); return false; };
+        std::string data;
+        {
+            std::ifstream file(path, std::ios::binary);
+            if (!file)
+                return bad("cannot read it");
+            std::ostringstream all;
+            all << file.rdbuf();
+            data = all.str();
+        }
+        std::size_t const end = data.rfind("end-snapshot ");
+        if (end == std::string::npos || (end != 0 && data[end - 1] != '\n'))
+            return bad("no end-snapshot line (cut short?)");
+        std::string const tail = data.substr(end);
+        if (tail != Acore::StringFormat("end-snapshot {:016x}\n", MarkerHash(std::string_view(data.data(), end))))
+            return bad("its hash does not match its content (cut short or changed by hand): not applied");
+
+        snap = Snapshot();
+        std::istringstream in(data.substr(0, end));
+        std::string line;
+        if (!std::getline(in, line) || line != "MWST-SNAPSHOT 2")
+            return bad("not a selftest snapshot of this version");
+        TableRows* table = nullptr;
+        std::size_t expectRows = 0;
+        std::size_t expectColumns = 0;
+        auto tableDone = [&]() { return table == nullptr || (table->rows.size() == expectRows && table->columns.size() == expectColumns); };
+        while (std::getline(in, line))
+        {
+            std::size_t const space = line.find(' ');
+            std::string const key = line.substr(0, space);
+            std::string const rest = space == std::string::npos ? std::string() : line.substr(space + 1);
+            try
+            {
+                if (key == "run" && !table)
+                    snap.run = uint32(std::stoul(rest));
+                else if (key == "guid" && !table)
+                    snap.guid = uint32(std::stoul(rest));
+                else if (key == "name" && !table)
+                    snap.name = rest;
+                else if (key == "account" && !table)
+                    snap.account = uint32(std::stoul(rest));
+                else if (key == "online" && !table)
+                    snap.accountOnline = int32(std::stol(rest));
+                else if (key == "fingerprint" && !table)
+                    snap.fingerprint = rest;
+                else if (key == "ids" && !table)
+                {
+                    std::size_t const sp = rest.find(' ');
+                    std::string const set = rest.substr(0, sp);
+                    std::set<uint64> ids = ParseIds(sp == std::string::npos ? std::string() : rest.substr(sp + 1));
+                    if (set == "K")
+                        snap.ids.K = ids;
+                    else if (set == "ITEMS")
+                        snap.ids.Items = ids;
+                    else if (set == "MAILS")
+                        snap.ids.Mails = ids;
+                    else if (set == "PETS")
+                        snap.ids.Pets = ids;
+                    else
+                        return bad("unknown id set " + set);
+                }
+                else if (key == "table")
+                {
+                    if (!tableDone())
+                        return bad("a table's columns or rows are cut short");
+                    std::istringstream parts(rest);
+                    TableRows rows;
+                    int restore = -1;
+                    parts >> rows.name >> restore >> expectColumns;
+                    if (rows.name.empty() || (restore != 0 && restore != 1) || !parts)
+                        return bad("a table line does not read: " + line);
+                    rows.restore = restore == 1;
+                    snap.tables.push_back(std::move(rows));
+                    table = &snap.tables.back();
+                    expectRows = 0;
+                }
+                else if (key == "col" && table && table->rows.empty())
+                {
+                    std::size_t const sp = rest.find(' ');
+                    if (sp == std::string::npos)
+                        return bad("a column line has no type: " + line);
+                    table->columns.push_back(rest.substr(0, sp));
+                    table->types.push_back(rest.substr(sp + 1));
+                }
+                else if (key == "rows" && table)
+                    expectRows = std::stoul(rest);
+                else if (key == "row" && table)
+                {
+                    std::size_t const size = std::stoul(rest);
+                    std::string row(size, '\0');
+                    if (size && !in.read(&row[0], std::streamsize(size)))
+                        return bad("a row is cut short");
+                    if (in.get() != '\n')
+                        return bad("a row does not end its line");
+                    table->rows.push_back(std::move(row));
+                }
+                else
+                    return bad("unexpected line: " + line.substr(0, 80));
+            }
+            catch (std::exception const&)
+            {
+                return bad("a number does not read: " + line.substr(0, 80));
+            }
+        }
+        if (!tableDone())
+            return bad("a table's columns or rows are cut short");
+        if (!snap.guid || !snap.account || snap.name.empty())
+            return bad("no guid, name or account");
+        return true;
+    }
+
+    std::string FormatSeconds(uint32 ms)
+    {
+        return Acore::StringFormat("{}.{}", ms / 1000, (ms % 1000) / 100);
+    }
+
+    // The CliHandler's print callback: the command's output, line by line
+    void CollectCliOutput(void* arg, std::string_view text)
+    {
+        std::string& buffer = *static_cast<std::string*>(arg);
+        buffer.append(text.data(), text.size());
+    }
+
+    std::vector<std::string> SplitLines(std::string const& text)
+    {
+        std::vector<std::string> lines;
+        std::string line;
+        for (char c : text)
+        {
+            if (c == '\r')
+                continue;
+            if (c == '\n')
+            {
+                if (!line.empty())
+                    lines.push_back(line);
+                line.clear();
+            }
+            else
+                line += c;
+        }
+        if (!line.empty())
+            lines.push_back(line);
+        return lines;
+    }
+
+    // MW-DEVOPS (DESIGN-CHECK M5): standby, sunset, the rollover window and the handoff spike all move or keep sessions by rules a headless
+    // session breaks (MWRollover::Update treats every player whose session has no socket as lost and moves its account).  Rollover acts only in
+    // sunset or beside an outgoing process, so refusing those (and the handoff) keeps it from ever reaching the test account; no change there
+    std::string DevopsBlock()
+    {
+        if (sMWStandby->Deferring())
+            return "this process is in standby (MW.Standby)";
+        if (sMWStandby->Sunset() || sMWStandby->Outgoing())
+            return "this process is in sunset or is the outgoing process of a rollover window (MW.Rollover)";
+        if (sMWStandby->BesideOutgoing())
+            return "an outgoing process of a rollover window still has players (MW.Rollover)";
+        if (sMWHandoff->Enabled())
+            return "MW.Handoff.Enabled is on";
+        return std::string();
+    }
+
+    std::string Fingerprint(uint32 guid)
+    {
+        return QueryValue(Acore::StringFormat("SELECT CONCAT('creation_date ', creation_date) FROM characters WHERE guid = {}", guid));
+    }
+
+    std::string MarkerDir()
+    {
+        return sLog->GetLogsDir() + "mwselftest/";
+    }
+
+    std::string MarkerPath(uint32 guid)
+    {
+        return MarkerDir() + Acore::StringFormat("snapshot-{}.mwst", guid);       // not SQL: never source it
+    }
+}
+
+// =================================================================================================================================================
+// The runner: one run, a list of steps.  A step returns Done (the next one runs in the same update), Wait (it is called again at the next update,
+// until its time is up) or Fail.  Everything on the world thread
+// =================================================================================================================================================
+
+class MWSelfTestRunner
+{
+public:
+    enum class StepState : uint8 { Done, Wait, Fail };
+    enum class Kind : uint8 { Begin, CaseBegin, CaseRestore, Normal, Cleanup, CaseEnd, RunRestore, RunLate, RunEnd };
+
+    struct Step
+    {
+        std::string label;
+        std::function<StepState()> fn;
+        uint32 timeoutMs = 10000;
+        int32 caseIndex = -1;
+        Kind kind = Kind::Normal;
+    };
+
+    struct CaseDef
+    {
+        char const* name;
+        char const* about;
+        bool needsRigStart;                     // the start state must be the rig's (rec and classes of new-c1.out:11 / t3a.out F0)
+        void (MWSelfTestRunner::*build)();
+    };
+
+    static std::vector<CaseDef> const& Cases()
+    {
+        static std::vector<CaseDef> const cases =
+        {
+            { "relog",      "login, logout, login, logout: the rows and the class set, records, levels, spells, powers, items, world sets the same each time",
+                false, &MWSelfTestRunner::BuildRelog },
+            { "attr",       "c1's shape: attributes 1 4 1, 2 4 1 (the Warrior closes, Paladin), relog, 1 4 1 (merge2\\new-c1.out)",
+                true,  &MWSelfTestRunner::BuildAttr },
+            { "align",      "c3's shape: attributes 1 4 1, alignment 3 (the Bard closes), relog, alignment 1, secondary EQ_BARD (merge2\\new-c3.out)",
+                true,  &MWSelfTestRunner::BuildAlign },
+            { "t1010.fail", "t3a: a planted build row fails the switch's transaction; nothing changes; the row gone, the switch goes through; back (s1010\\t3a.out)",
+                true,  &MWSelfTestRunner::BuildFail },
+            { "c4",         "c4's server half: 110451 into the Bard's inventory, +2, -2, relog, Secondary none and back (s92a\\coord\\c4.out)",
+                true,  &MWSelfTestRunner::BuildC4 },
+        };
+        return cases;
+    }
+
+    MWSelfTestRunner(MWSelfTestMgr& /*mgr*/, uint32 runId, MWSelfTestMgr::Target const& target, std::vector<CaseDef const*> cases, bool restoreOnly)
+        : _runId(runId), _target(target), _cases(std::move(cases)), _restoreOnly(restoreOnly)
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(MarkerDir(), ec);
+        _file = std::fopen((MarkerDir() + Acore::StringFormat("run-{}.txt", _runId)).c_str(), "wb");
+        _runStartMs = getMSTime();
+        _readFailures0 = ReadFailures;
+        Build();
+    }
+
+    ~MWSelfTestRunner()
+    {
+        DropSession(false);
+        if (_file)
+            std::fclose(_file);
+    }
+
+    [[nodiscard]] bool Finished() const { return _finished; }
+    [[nodiscard]] std::vector<std::string> const& Summary() const { return _summary; }
+    [[nodiscard]] uint32 GetRunId() const { return _runId; }
+
+    void RequestAbort(std::string const& why)
+    {
+        if (_abortReason.empty())
+        {
+            _abortReason = why;
+            _abortPending = true;
+        }
+    }
+
+    void StatusLines(std::vector<std::string>& out) const
+    {
+        Step const& step = _steps[std::min(_stepIdx, _steps.size() - 1)];
+        out.push_back(Acore::StringFormat("mwclass selftest: run {} {}: {} s; case {} ({}), step {} of {}: {}{}", _runId, _restoreOnly ? "(restore only)" : "",
+            FormatSeconds(getMSTimeDiff(_runStartMs, getMSTime())), _caseName.empty() ? "-" : _caseName, step.caseIndex, _stepIdx + 1, _steps.size(), step.label,
+            _abortReason.empty() ? "" : "; aborting: " + _abortReason));
+        out.push_back(Acore::StringFormat("mwclass selftest: so far: cases pass {} fail {}; checks pass {} fail {}", _casesPass, _casesFail, _checksPass, _checksFail));
+    }
+
+    // World shutdown (S9): no save, the marker stays, `.mwclass selftest restore` applies it
+    void Shutdown()
+    {
+        Emit(Acore::StringFormat("MWST {} ABORT the world shuts down during the run; the character is logged out without a save{}", _runId,
+            _snapshotTaken ? "; the marker " + MarkerPath(_target.guid) + " stays: `.mwclass selftest restore` applies it" : ""));
+        DropSession(false);
+        _finished = true;
+    }
+
+    void Update(uint32 diff)
+    {
+        if (_finished)
+            return;
+
+        // Run-level guards, each update (M5, and phase 1: nobody else in the world)
+        if (_abortReason.empty())
+        {
+            std::string why = DevopsBlock();
+            if (why.empty() && World::IsStopped())
+                why = "the world is stopping";
+            if (why.empty() && sWorldSessionMgr->GetActiveAndQueuedSessionCount() != 0)
+                why = Acore::StringFormat("{} sessions are open (phase 1 runs with nobody else connected)", sWorldSessionMgr->GetActiveAndQueuedSessionCount());
+            if (why.empty())
+                why = OtherPlayerInWorld();
+            if (!why.empty())
+                RequestAbort(why);
+        }
+
+        // M3: KickPlayer on a headless session only marks it; nothing would ever reap it
+        if (_session && _session->IsKicked())
+        {
+            Emit(Acore::StringFormat("MWST {} {} INFO the session was kicked (KickPlayer: a load or a switch could not go on); logged out without a save", _runId,
+                _caseName.empty() ? "run" : _caseName));
+            DropSession(false);
+            RequestAbort("the session was kicked");
+        }
+
+        DriveSession(diff);
+
+        for (uint32 n = 0; n < 64 && !_finished; ++n)
+        {
+            if (_abortPending)
+                HandleAbort();
+            if (_stepIdx >= _steps.size())
+            {
+                _finished = true;
+                break;
+            }
+            Step& step = _steps[_stepIdx];
+            if (!_stepStarted)
+            {
+                _stepStarted = true;
+                _stepStartMs = getMSTime();
+                _failDetail.clear();
+            }
+            StepState state = step.fn();
+            if (state == StepState::Wait)
+            {
+                if (getMSTimeDiff(_stepStartMs, getMSTime()) <= step.timeoutMs)
+                    break;
+                state = StepState::Fail;
+                _failDetail = Acore::StringFormat("timed out after {} s{}", FormatSeconds(step.timeoutMs), _failDetail.empty() ? "" : " (" + _failDetail + ")");
+                _barrier.reset();
+                _commit.reset();
+            }
+            if (state == StepState::Done)
+            {
+                Advance();
+                continue;
+            }
+            OnStepFailed(step);
+        }
+    }
+
+private:
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+    // Output
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+    void Emit(std::string const& line)
+    {
+        LOG_INFO("server.mwselftest", "{}", line);
+        if (_file)
+        {
+            std::fputs(line.c_str(), _file);
+            std::fputc('\n', _file);
+            std::fflush(_file);
+        }
+    }
+
+    // A line for the run file only (the commands' output, the states read)
+    void Detail(std::string const& line)
+    {
+        LOG_DEBUG("server.mwselftest", "{}", line);
+        if (_file)
+        {
+            std::fputs(line.c_str(), _file);
+            std::fputc('\n', _file);
+            std::fflush(_file);
+        }
+    }
+
+    void Record(std::string const& check, bool pass, std::string const& detail)
+    {
+        ++(pass ? _checksPass : _checksFail);
+        if (!pass)
+            _caseFailed = true;
+        ++_caseChecks;
+        Emit(Acore::StringFormat("MWST {} {}/{} {} {}", _runId, _caseName.empty() ? "run" : _caseName, check, pass ? "PASS" : "FAIL", detail));
+    }
+
+    void Info(std::string const& text)
+    {
+        Emit(Acore::StringFormat("MWST {} {} INFO {}", _runId, _caseName.empty() ? "run" : _caseName, text));
+    }
+
+    void Verdict(std::string const& name, bool pass, std::string const& detail)
+    {
+        ++(pass ? _casesPass : _casesFail);
+        Emit(Acore::StringFormat("MWST {} {} {} {}", _runId, name, pass ? "PASS" : "FAIL", detail));
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+    // The step list
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+    void Add(std::string label, std::function<StepState()> fn, uint32 timeoutMs = 10000)
+    {
+        Step step;
+        step.label = std::move(label);
+        step.fn = std::move(fn);
+        step.timeoutMs = timeoutMs;
+        step.caseIndex = _buildCase;
+        step.kind = _buildKind;
+        _steps.push_back(std::move(step));
+    }
+
+    void Build()
+    {
+        _buildCase = -1;
+        _buildKind = Kind::Begin;
+        Add("begin.guards", [this] { return StepGuards(); });
+        Add("begin.schema", [this] { return StepSchema(); });
+        AddBarrier("begin");                        // review M3: every save already queued (a logout's) is in before anything is read
+        if (_restoreOnly)
+            Add("begin.load", [this] { return StepLoadMarker(); });
+        else
+        {
+            Add("begin.offline", [this] { return StepOffline(); }, 5000);
+            Add("begin.snapshot", [this] { return StepSnapshot(); });
+            Add("begin.state", [this] { return StepStartState(); });
+
+            for (std::size_t i = 0; i < _cases.size(); ++i)
+            {
+                _buildCase = int32(i);
+                _buildKind = Kind::CaseBegin;
+                Add("case.begin", [this, i] { return StepCaseBegin(i); });
+                if (i > 0)
+                {
+                    _buildKind = Kind::CaseRestore;
+                    AddRestore("case.restore");
+                }
+                _buildKind = Kind::Normal;
+                (this->*(_cases[i]->build))();
+                _buildKind = Kind::Cleanup;
+                Add("case.cleanup", [this] { return StepEnsureOffline(); }, 30000);
+                AddBarrier("case.cleanup");
+                _buildKind = Kind::CaseEnd;
+                Add("case.end", [this] { return StepCaseEnd(); });
+            }
+        }
+        _buildCase = -1;
+        _buildKind = Kind::RunRestore;
+        Add("restore.offline", [this] { return StepEnsureOffline(); }, 30000);
+        AddRestore("restore");
+        _buildKind = Kind::RunLate;
+        Add("late.wait", [this] { return getMSTimeDiff(_stepStartMs, getMSTime()) >= 2000 ? StepState::Done : StepState::Wait; }, 5000);
+        AddBarrier("late");
+        Add("late.verify", [this] { return StepLateVerify(); }, 30000);
+        _buildKind = Kind::RunEnd;
+        Add("end", [this] { return StepEnd(); });
+    }
+
+    void Advance()
+    {
+        Kind const finished = _steps[_stepIdx].kind;
+        ++_stepIdx;
+        _stepStarted = false;
+        if (_aborted && finished == Kind::CaseEnd)
+            JumpTo(Kind::RunRestore, -1, true);
+    }
+
+    // fromCurrent: _stepIdx itself may be the target (after Advance moved onto it)
+    void JumpTo(Kind kind, int32 caseIndex, bool fromCurrent = false)
+    {
+        for (std::size_t i = fromCurrent ? _stepIdx : _stepIdx + 1; i < _steps.size(); ++i)
+        {
+            if (_steps[i].kind == kind && (caseIndex < 0 || _steps[i].caseIndex == caseIndex))
+            {
+                _stepIdx = i;
+                _stepStarted = false;
+                _barrier.reset();
+                _commit.reset();
+                return;
+            }
+        }
+        _stepIdx = _steps.size() - 1;               // the end step
+        _stepStarted = false;
+    }
+
+    void HandleAbort()
+    {
+        _abortPending = false;
+        _aborted = true;
+        Step const& step = _steps[std::min(_stepIdx, _steps.size() - 1)];
+        switch (step.kind)
+        {
+            case Kind::CaseBegin:
+            case Kind::CaseRestore:
+            case Kind::Normal:
+                if (_caseName.empty() && step.caseIndex >= 0)
+                {
+                    _caseName = _cases[step.caseIndex]->name;
+                    _caseFailed = false;
+                    _caseChecks = 0;
+                    _caseStartMs = getMSTime();
+                }
+                Record("abort", false, _abortReason);
+                JumpTo(Kind::Cleanup, step.caseIndex);
+                break;
+            case Kind::Begin:
+                Verdict("begin", false, "aborted: " + _abortReason);
+                if (_snapshotTaken)
+                    JumpTo(Kind::RunRestore, -1);
+                else
+                    JumpTo(Kind::RunEnd, -1);
+                break;
+            default:                                // cleanup, the restore and the end go on
+                Info("abort asked (" + _abortReason + "); the restore goes on");
+                break;
+        }
+    }
+
+    void OnStepFailed(Step const& step)
+    {
+        std::string const detail = _failDetail.empty() ? std::string("failed") : _failDetail;
+        switch (step.kind)
+        {
+            case Kind::Begin:
+                Verdict("begin", false, step.label + ": " + detail);
+                if (_snapshotTaken)
+                    JumpTo(Kind::RunRestore, -1);
+                else
+                    JumpTo(Kind::RunEnd, -1);
+                break;
+            case Kind::CaseBegin:
+            case Kind::Normal:
+                Record(step.label, false, detail);
+                JumpTo(Kind::Cleanup, step.caseIndex);
+                break;
+            case Kind::CaseRestore:
+                // Review S6: no further case, but the run's own restore is still tried (the marker stays if that fails too)
+                Record(step.label, false, detail);
+                _aborted = true;
+                _abortReason = _abortReason.empty() ? "a case restore failed" : _abortReason;
+                StepCaseEnd();
+                JumpTo(Kind::RunRestore, -1);
+                break;
+            case Kind::Cleanup:
+                Record(step.label, false, detail);
+                _aborted = true;
+                _abortReason = _abortReason.empty() ? "a case could not be ended (" + detail + ")" : _abortReason;
+                JumpTo(Kind::CaseEnd, step.caseIndex);
+                break;
+            case Kind::RunRestore:
+            case Kind::RunLate:
+                _restoreFailed = true;
+                _restoreDetail = step.label + ": " + detail;
+                JumpTo(Kind::RunEnd, -1);
+                break;
+            default:
+                ++_stepIdx;
+                _stepStarted = false;
+                break;
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+    // The headless session (DESIGN-CHECK M1, M2, M3)
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+    bool EnsureSession(std::string& error)
+    {
+        if (_session)
+            return true;
+        std::string accountName;
+        if (!AccountMgr::GetName(_target.account, accountName))
+        {
+            error = Acore::StringFormat("account {} has no name in the auth database", _target.account);
+            return false;
+        }
+        // S6: the security of this realm's account_access row, as WorldSocket::HandleAuthSession takes it (mail expiry and the GM checks read it)
+        _security = AccountMgr::GetSecurity(_target.account, int32(realm.Id.Realm));
+        _session = new WorldSession(_target.account, std::move(accountName), 0, nullptr, AccountTypes(_security), EXPANSION_WRATH_OF_THE_LICH_KING, 0, LOCALE_enUS, 0,
+            false, true, 0);
+        _session->LoadPermissions();
+        _clientReadyPending = false;
+        return true;
+    }
+
+    void DropSession(bool save)
+    {
+        if (!_session)
+            return;
+        if (_session->GetPlayer())
+            _session->LogoutPlayer(save);
+        delete _session;
+        _session = nullptr;
+        _clientReadyPending = false;
+    }
+
+    Player* GetPlayer() const
+    {
+        return _session ? _session->GetPlayer() : nullptr;
+    }
+
+    // What a client and World::UpdateSessions do for a session, after the maps (M1: the real update, whose false, "no socket", is ignored;
+    // M2: the far and near teleport acknowledgements and the client-ready answer)
+    void DriveSession(uint32 diff)
+    {
+        if (!_session)
+            return;
+        WorldSessionFilter filter(_session);
+        _session->Update(diff, filter);
+
+        Player* player = _session->GetPlayer();
+        if (!player || _session->PlayerLoading())
+            return;
+        if (player->IsBeingTeleportedFar())
+        {
+            // As WorldSession::LogoutPlayer and the offline-session takeover (CharacterHandler.cpp) answer one; the client's CMSG_SET_ACTIVE_MOVER
+            // follows at the next update
+            _session->HandleMoveWorldportAck();
+            _clientReadyPending = true;
+            return;
+        }
+        if (player->IsInWorld() && player->IsBeingTeleportedNear() && player->m_mover)
+        {
+            if (Player* mover = player->m_mover->ToPlayer())
+            {
+                WorldPacket ack(MSG_MOVE_TELEPORT_ACK, 20);
+                ack << mover->GetPackGUID();
+                ack << uint32(0);               // flags
+                ack << uint32(0);               // time
+                _session->HandleMoveTeleportAck(ack);
+            }
+        }
+        if (_clientReadyPending && player->IsInWorld() && !player->IsBeingTeleported())
+        {
+            player->SetBorderClientReady();     // what CMSG_SET_ACTIVE_MOVER does (MovementHandler.cpp)
+            _clientReadyPending = false;
+        }
+    }
+
+    // Phase 1: nobody but the test character in the world, for the whole run
+    std::string OtherPlayerInWorld() const
+    {
+        Player* own = GetPlayer();
+        std::shared_lock<std::shared_mutex> lock(*HashMapHolder<Player>::GetLock());
+        for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
+            if (player && player != own)
+                return Acore::StringFormat("another player is in the world ({}, account {})", player->GetName(),
+                    player->GetSession() ? player->GetSession()->GetAccountId() : 0u);
+        return std::string();
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+    // Readings
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+    State DbState() const
+    {
+        State state;
+        for (auto const& [label, sql] : DbLabels)
+            state.emplace_back(label, QueryValue(Expand(sql, _target.guid, _target.account, nullptr)));
+        return state;
+    }
+
+    std::string DbValue(std::string const& wanted) const
+    {
+        for (auto const& [label, sql] : DbLabels)
+            if (wanted == label)
+                return QueryValue(Expand(sql, _target.guid, _target.account, nullptr));
+        return "?";
+    }
+
+    static std::string ClassText(MWActiveClass const& active)
+    {
+        if (!active.IsSet())
+            return "none";
+        return Acore::StringFormat("{},{} L{}/{}", uint32(active.cls.world), active.key, uint32(active.realLevel), uint32(active.level));
+    }
+
+    // The character in memory, in the database readings' formats where they have one (chr, rec, classes)
+    State MemState(Player* player) const
+    {
+        State state;
+        MWClassSet const& set = player->GetClassSet();
+        MWActiveClass const& primary = player->GetPrimaryClass();
+        MWActiveClass const& secondary = player->GetSecondaryClass();
+        state.emplace_back("chr", Acore::StringFormat("class {} level {} xp {} map {}", uint32(player->getClass()), uint32(player->GetLevel()),
+            player->GetUInt32Value(PLAYER_XP), player->GetMapId()));
+        state.emplace_back("money", std::to_string(player->GetMoney()));
+        state.emplace_back("rec", Acore::StringFormat("{}|{}|{}|{}|{}|{}|{}", uint32(set.role), uint32(set.secondaryRole), uint32(set.alignment),
+            uint32(primary.IsSet() ? primary.cls.world : MW_CLASS_WORLD_NONE), primary.IsSet() ? primary.key : 0u,
+            uint32(secondary.IsSet() ? secondary.cls.world : MW_CLASS_WORLD_NONE), secondary.IsSet() ? secondary.key : 0u));
+        std::vector<MWClassRecordRow> records = set.records;
+        std::sort(records.begin(), records.end(), [](MWClassRecordRow const& a, MWClassRecordRow const& b)
+            { return a.world != b.world ? a.world < b.world : a.key < b.key; });
+        std::string classes, recordText;
+        for (MWClassRecordRow const& row : records)
+        {
+            classes += Acore::StringFormat("{}{},{} L{}", classes.empty() ? "" : "; ", uint32(row.world), row.key, uint32(row.level));
+            recordText += Acore::StringFormat("{}{},{} id {} L{} xp {} flags {}", recordText.empty() ? "" : "; ", uint32(row.world), row.key, uint32(row.classId),
+                uint32(row.level), row.xp, row.flags);
+        }
+        state.emplace_back("classes", classes.empty() ? "-" : classes);
+        state.emplace_back("records", recordText.empty() ? "-" : recordText);
+        state.emplace_back("slots", Acore::StringFormat("P {} / S {} / B {}", ClassText(primary), ClassText(secondary), ClassText(set.slots[MW_CLASS_SLOT_BONUS])));
+        uint32 spells = 0;
+        uint64 spellXor = 0;
+        for (auto const& [spellId, spell] : player->GetSpellMap())
+        {
+            if (!spell || spell->State == PLAYERSPELL_REMOVED || !spell->Active)
+                continue;
+            ++spells;
+            spellXor ^= (uint64(spellId) * 2654435761ull) ^ (uint64(spell->specMask) << 40);
+        }
+        state.emplace_back("spells", Acore::StringFormat("{}/{}", spells, spellXor));
+        std::string powers;
+        for (uint8 power = 0; power < MW_STOCK_POWER_COUNT; ++power)
+            powers += Acore::StringFormat("{}{}={}", powers.empty() ? "" : " ", uint32(power), player->GetMaxPower(Powers(power)));
+        state.emplace_back("maxpowers", powers);
+        uint32 items = 0;
+        uint64 itemXor = 0;
+        player->ForEachCarriedItem(0x0F, [&items, &itemXor](Item* item, uint8 inventory)
+        {
+            ++items;
+            itemXor ^= (uint64(item->GetGUID().GetCounter()) * 2654435761ull) ^ (uint64(item->GetCount()) << 48) ^ (uint64(inventory) << 56);
+        });
+        state.emplace_back("carried", Acore::StringFormat("{}/{}", items, itemXor));
+        return state;
+    }
+
+    static std::string Value(State const& state, std::string const& label)
+    {
+        for (auto const& [l, v] : state)
+            if (l == label)
+                return v;
+        return "?";
+    }
+
+    // labels: those to compare (empty: every label the two share)
+    void CompareStates(std::string const& check, State const& a, State const& b, std::vector<std::string> const& labels, std::string const& source)
+    {
+        std::string differences;
+        uint32 compared = 0;
+        for (auto const& [label, valueA] : a)
+        {
+            if (!labels.empty() && std::find(labels.begin(), labels.end(), label) == labels.end())
+                continue;
+            std::string const valueB = Value(b, label);
+            if (valueB == "?")
+                continue;
+            ++compared;
+            if (valueA != valueB)
+                differences += Acore::StringFormat("{}{}: {} -> {}", differences.empty() ? "" : "; ", label, valueA, valueB);
+        }
+        if (differences.empty())
+            Record(check, true, Acore::StringFormat("{} readings equal{}", compared, source.empty() ? "" : " (" + source + ")"));
+        else
+            Record(check, false, differences + (source.empty() ? "" : " (" + source + ")"));
+    }
+
+    void DumpState(std::string const& key, State const& state)
+    {
+        std::string text;
+        for (auto const& [label, value] : state)
+            text += Acore::StringFormat(" {}={}", label, value);
+        Detail(Acore::StringFormat("MWST {} {} STATE {}:{}", _runId, _caseName.empty() ? "run" : _caseName, key, text));
+    }
+
+    // Every item of the character and its places (acct.py's reading: owned by item_instance.owner_guid, placed by the place tables)
+    struct ItemReading
+    {
+        std::set<uint64> owned;
+        std::map<uint64, std::vector<std::string>> places;
+    };
+
+    ItemReading ReadItems() const
+    {
+        ItemReading reading;
+        IdSets ids;
+        ComputeIds(_schema, _target.guid, _target.account, ids);
+        QueryIdsInto(Acore::StringFormat("SELECT guid FROM item_instance WHERE owner_guid = {}", _target.guid), reading.owned);
+        for (ItemPlaceQuery const& place : ItemPlaces)
+        {
+            if (!HasTable(_schema, place.table))
+                continue;
+            // a list, not a set: an item twice in one table counts twice
+            if (QueryResult result = CharacterDatabase.Query(Expand(place.sql, _target.guid, _target.account, &ids)))
+            {
+                do
+                {
+                    reading.places[(*result)[0].Get<uint64>()].push_back(place.place);
+                } while (result->NextRow());
+            }
+        }
+        return reading;
+    }
+
+    static bool IsExclusivePlace(std::string const& place)
+    {
+        for (ItemPlaceQuery const& query : ItemPlaces)
+            if (place == query.place)
+                return query.exclusive;
+        return false;
+    }
+
+    // No item of the start lost, none that had a place left with none, none in two places (acct.py's "twice")
+    void CheckItems(std::string const& check)
+    {
+        ItemReading const now = ReadItems();
+        uint32 lost = 0, unplaced = 0, twice = 0;
+        std::map<std::string, uint32> byPlace;
+        std::string examples;
+        for (uint64 item : _items0.owned)
+        {
+            if (!now.owned.count(item) && !now.places.count(item))
+            {
+                ++lost;
+                if (examples.size() < 200)
+                    examples += Acore::StringFormat(" lost {}", item);
+            }
+        }
+        for (auto const& [item, places] : _items0.places)
+        {
+            if (!now.places.count(item) && now.owned.count(item))
+            {
+                ++unplaced;
+                if (examples.size() < 200)
+                    examples += Acore::StringFormat(" unplaced {}", item);
+            }
+        }
+        uint32 nowhere = 0;
+        for (uint64 item : now.owned)
+            if (!now.places.count(item))
+                ++nowhere;
+        for (auto const& [item, places] : now.places)
+        {
+            uint32 exclusive = 0;
+            for (std::string const& place : places)
+            {
+                ++byPlace[place];
+                exclusive += IsExclusivePlace(place) ? 1 : 0;
+            }
+            if (exclusive > 1)
+            {
+                ++twice;
+                if (examples.size() < 200)
+                    examples += Acore::StringFormat(" twice {}", item);
+            }
+        }
+        std::string placeText;
+        for (auto const& [place, count] : byPlace)
+            placeText += Acore::StringFormat("{} {}, ", place, count);
+        Record(check, lost == 0 && unplaced == 0 && twice == 0, Acore::StringFormat("{} owned: {}nowhere {}; lost {}, unplaced {}, twice {}{}",
+            uint32(now.owned.size()), placeText, nowhere, lost, unplaced, twice, examples));
+    }
+
+    // The mails a case made: from the character to itself, stationery 61, checked 4, 3650 days (merge2\new-c1.out:94-95)
+    void CheckNewMails(std::string const& check, uint32 wantMails, uint32 wantItems, std::string const& note)
+    {
+        std::string const sql = Acore::StringFormat("SELECT m.id, m.sender, m.stationery, m.checked, CAST(ROUND((m.expire_time - m.deliver_time) / 86400) AS SIGNED), m.subject, "
+            "(SELECT COUNT(*) FROM mail_items mi WHERE mi.mail_id = m.id) FROM mail m WHERE m.receiver = {} AND m.id NOT IN ({}) ORDER BY m.id",
+            // not JoinIds: its "NULL" for no ids would make NOT IN (NULL) match nothing, so a new mail would never be seen (mail ids start at 1)
+            _target.guid, _mails0.empty() ? std::string("0") : JoinIds(_mails0));
+        uint32 count = 0, bad = 0;
+        uint64 items = 0;
+        std::string text;
+        if (QueryResult result = CharacterDatabase.Query(sql))
+        {
+            do
+            {
+                Field* f = result->Fetch();
+                ++count;
+                items += f[6].Get<uint64>();
+                bool const ok = f[1].Get<uint64>() == _target.guid && f[2].Get<uint32>() == 61 && f[3].Get<uint32>() == 4 && f[4].Get<int64>() == 3650;
+                bad += ok ? 0 : 1;
+                text += Acore::StringFormat("{}\"{}\" {} items (sender {}, stationery {}, checked {}, {} days){}", text.empty() ? "" : "; ", f[5].Get<std::string>(),
+                    f[6].Get<uint64>(), f[1].Get<uint64>(), f[2].Get<uint32>(), f[3].Get<uint32>(), f[4].Get<int64>(), ok ? "" : " BAD");
+            } while (result->NextRow());
+        }
+        Record(check, bad == 0 && count == wantMails && items == wantItems, Acore::StringFormat("{} new mails, {} items (want {}, {}; {}){}{}", count, items,
+            wantMails, wantItems, note, text.empty() ? "" : ": ", text));
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+    // Step builders
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+    void AddBarrier(std::string const& tag)
+    {
+        Add(tag + ".barrier", [this] { return StepBarrier(); }, 20000);
+    }
+
+    void AddRestore(std::string const& tag)
+    {
+        AddBarrier(tag);
+        Add(tag + ".commit", [this] { return StepRestoreCommit(); }, 60000);
+        Add(tag + ".verify", [this] { return StepRestoreVerify(); }, 30000);
+    }
+
+    void AddLogin(std::string const& tag)
+    {
+        Add("login" + tag, [this] { return StepLoginQuery(); }, 20000);
+        Add("login" + tag + ".wait", [this] { return StepLoginWait(); }, 30000);
+        Add("login" + tag + ".ready", [this] { return _clientReadyPending ? StepState::Wait : StepState::Done; }, 5000);
+        Add("login" + tag + ".settle", [this] { return StepLoginSettle(); }, 15000);
+    }
+
+    void AddLogout(std::string const& tag)
+    {
+        Add("logout" + tag, [this]
+        {
+            if (Player* player = GetPlayer())
+            {
+                (void)player;
+                _session->LogoutPlayer(true);
+            }
+            return StepState::Done;
+        });
+        AddBarrier("logout" + tag);
+    }
+
+    void AddSave(std::string const& tag)
+    {
+        Add("save" + tag, [this]
+        {
+            Player* player = GetPlayer();
+            if (!player)
+            {
+                _failDetail = "not in the world";
+                return StepState::Fail;
+            }
+            player->SaveToDB(false, false);         // S4: this character only, never .saveall
+            return StepState::Done;
+        });
+        AddBarrier("save" + tag);
+    }
+
+    // A console command, as `mw gm` types it ({N}: the character's name).  expectOk: an error message from it fails the step
+    void AddGm(std::string const& command, bool expectOk = true)
+    {
+        Add("gm " + command, [this, command, expectOk]
+        {
+            std::string text = command;
+            ReplaceAll(text, "{N}", _target.name);
+            std::vector<std::string> lines;
+            bool const ok = RunGm(text, lines);
+            if (!ok && expectOk)
+            {
+                _failDetail = Acore::StringFormat("refused: {}", lines.empty() ? std::string("no output") : lines.front());
+                return StepState::Fail;
+            }
+            return StepState::Done;
+        });
+    }
+
+    bool RunGm(std::string const& command, std::vector<std::string>& lines)
+    {
+        std::string output;
+        CliHandler handler(&output, &CollectCliOutput);
+        handler.ParseCommands(command);
+        bool const ok = !handler.HasSentErrorMessage();
+        lines = SplitLines(output);
+        Detail(Acore::StringFormat("MWST {} {} GM > {}{}", _runId, _caseName, command, ok ? "" : "   (error)"));
+        for (std::string const& line : lines)
+            Detail("    " + line);
+        return ok;
+    }
+
+    // The switch a command asked for has run on the map thread (and a change of roles or alignment landed with it)
+    void AddWaitSwitch()
+    {
+        Add("switch", [this]
+        {
+            Player* player = GetPlayer();
+            if (!player)
+            {
+                _failDetail = "not in the world";
+                return StepState::Fail;
+            }
+            return player->IsClassSwitchPending() || player->IsClassMatrixChangePending() ? StepState::Wait : StepState::Done;
+        }, 15000);
+    }
+
+    void AddCaptureDb(std::string const& key)
+    {
+        Add("read " + key, [this, key]
+        {
+            _states[key] = DbState();
+            DumpState(key, _states[key]);
+            return StepState::Done;
+        });
+    }
+
+    void AddCaptureMem(std::string const& key)
+    {
+        Add("memory " + key, [this, key]
+        {
+            Player* player = GetPlayer();
+            if (!player)
+            {
+                _failDetail = "not in the world";
+                return StepState::Fail;
+            }
+            _states[key] = MemState(player);
+            DumpState(key, _states[key]);
+            return StepState::Done;
+        });
+    }
+
+    void AddCompare(std::string const& check, std::string const& a, std::string const& b, std::vector<std::string> labels = {}, std::string source = {})
+    {
+        Add("compare " + check, [this, check, a, b, labels, source]
+        {
+            CompareStates(check, _states[a], _states[b], labels, source);
+            return StepState::Done;
+        });
+    }
+
+    void AddExpectDb(std::string const& check, std::string const& label, std::string const& want, std::string const& source)
+    {
+        Add("expect " + check, [this, check, label, want, source]
+        {
+            std::string const got = DbValue(label);
+            Record(check, got == want, got == want ? Acore::StringFormat("{} {} ({})", label, got, source)
+                : Acore::StringFormat("{} want {} got {} ({})", label, want, got, source));
+            return StepState::Done;
+        });
+    }
+
+    void AddExpectMem(std::string const& check, std::string const& label, std::string const& want, std::string const& source)
+    {
+        Add("expect " + check, [this, check, label, want, source]
+        {
+            Player* player = GetPlayer();
+            if (!player)
+            {
+                _failDetail = "not in the world";
+                return StepState::Fail;
+            }
+            std::string const got = Value(MemState(player), label);
+            Record(check, got == want, got == want ? Acore::StringFormat("{} {} in memory ({})", label, got, source)
+                : Acore::StringFormat("{} in memory want {} got {} ({})", label, want, got, source));
+            return StepState::Done;
+        });
+    }
+
+    void AddCheckItems(std::string const& check)
+    {
+        Add("items " + check, [this, check] { CheckItems(check); return StepState::Done; });
+    }
+
+    // wantMails/wantItems: the new mails and the items they carry, as the case expects them (the check fails on any other count)
+    void AddCheckMails(std::string const& check, uint32 wantMails, uint32 wantItems, std::string const& note)
+    {
+        Add("mails " + check, [this, check, wantMails, wantItems, note] { CheckNewMails(check, wantMails, wantItems, note); return StepState::Done; });
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+    // Run steps
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+    StepState StepGuards()
+    {
+        std::string why = DevopsBlock();
+        if (why.empty() && sWorldSessionMgr->GetActiveAndQueuedSessionCount() != 0)
+            why = Acore::StringFormat("{} sessions are open (phase 1 runs with nobody else connected)", sWorldSessionMgr->GetActiveAndQueuedSessionCount());
+        if (why.empty())
+            why = OtherPlayerInWorld();
+        if (why.empty() && sConfigMgr->GetOption<int32>("CharacterDatabase.WorkerThreads", 1, false) != 1)
+            why = "CharacterDatabase.WorkerThreads is not 1 (the commit barrier needs one worker)";
+        if (why.empty())
+        {
+            // M6: the allow list's name and account are the database's, or nothing runs
+            QueryResult result = CharacterDatabase.Query(Acore::StringFormat("SELECT name, account, online FROM characters WHERE guid = {}", _target.guid));
+            if (!result)
+                why = Acore::StringFormat("no character {}", _target.guid);
+            else
+            {
+                Field* f = result->Fetch();
+                if (f[0].Get<std::string>() != _target.name || f[1].Get<uint32>() != _target.account)
+                    why = Acore::StringFormat("character {} is {} on account {}, not {} on account {} as MW.SelfTest.Characters says", _target.guid,
+                        f[0].Get<std::string>(), f[1].Get<uint32>(), _target.name, _target.account);
+            }
+        }
+        if (why.empty())
+        {
+            // The account's own tables are in the row set: the account holds the test character alone
+            if (QueryResult others = CharacterDatabase.Query(Acore::StringFormat("SELECT guid, name FROM characters WHERE account = {} AND guid <> {}",
+                _target.account, _target.guid)))
+                why = Acore::StringFormat("account {} also holds character {} ({}): its shared rows would be restored under it", _target.account,
+                    (*others)[1].Get<std::string>(), (*others)[0].Get<uint32>());
+        }
+        if (why.empty() && !_restoreOnly)
+        {
+            // Review S2: a marker left by a run that did not end is never applied by a run (the rig may have re-imported a fixture since)
+            std::error_code ec;
+            if (std::filesystem::exists(MarkerPath(_target.guid), ec))
+                why = Acore::StringFormat("a run did not end: {} is on disk. `.mwclass selftest restore` applies it; if the characters database was "
+                    "re-imported since, delete the file instead", MarkerPath(_target.guid));
+        }
+        if (why.empty() && Player::IsAccountBankLogoutSavePending(_target.account))
+            return StepState::Wait;
+        if (!why.empty())
+        {
+            _failDetail = why;
+            return StepState::Fail;
+        }
+        Info(Acore::StringFormat("character {} ({}) on account {}; cases: {}", _target.name, _target.guid, _target.account, CaseNames()));
+        return StepState::Done;
+    }
+
+    std::string CaseNames() const
+    {
+        std::string names;
+        for (CaseDef const* def : _cases)
+            names += (names.empty() ? "" : ",") + std::string(def->name);
+        return names.empty() ? "-" : names;
+    }
+
+    StepState StepSchema()
+    {
+        std::string error;
+        if (!LoadSchema(_schema, error))
+        {
+            _failDetail = error;
+            return StepState::Fail;
+        }
+        // DESIGN-CHECK M7: rows whose other half the server holds in memory are never restored, so the character must have none
+        std::string held;
+        for (TableSpec const& spec : RowSet)
+        {
+            if (spec.restore || !HasTable(_schema, spec.name))
+                continue;
+            std::string const count = QueryValue(std::string("SELECT COUNT(*) FROM `") + spec.name + "` WHERE " + Expand(spec.where, _target.guid, _target.account, nullptr));
+            if (count != "0" && count != "-")
+                held += Acore::StringFormat("{}{} {}", held.empty() ? "" : ", ", spec.name, count);
+        }
+        if (!held.empty())
+        {
+            _failDetail = "the character has rows the run never restores (a guild, group, arena team, instance bind, auction or petition): " + held;
+            return StepState::Fail;
+        }
+        std::vector<std::string> unknown = UnknownTables(_schema);
+        if (!unknown.empty())
+        {
+            std::string names;
+            for (std::string const& name : unknown)
+                names += (names.empty() ? "" : ", ") + name;
+            _failDetail = Acore::StringFormat("{} tables of the characters database are neither in the row set nor global (MWSelfTest.cpp RowSet / GlobalTables): {}",
+                unknown.size(), names);
+            return StepState::Fail;
+        }
+        return StepState::Done;
+    }
+
+    // Review M3: after the barrier the character is offline in the rows (a logout's save sets characters.online = 0), so no save of it is
+    // left in flight when the capture reads
+    StepState StepOffline()
+    {
+        std::string const online = QueryValue(Acore::StringFormat("SELECT online FROM characters WHERE guid = {}", _target.guid));
+        if (online != "0")
+        {
+            _failDetail = Acore::StringFormat("characters.online is {} for {} (a session still has it, or its logout save is not in)", online, _target.name);
+            return StepState::Wait;
+        }
+        return StepState::Done;
+    }
+
+    StepState StepLoadMarker()
+    {
+        std::string const path = MarkerPath(_target.guid);
+        std::string error;
+        Snapshot snap;
+        if (!ReadSnapshotFile(path, snap, error))
+        {
+            _failDetail = error;
+            return StepState::Fail;
+        }
+        if (snap.guid != _target.guid || snap.account != _target.account || snap.name != _target.name)
+        {
+            _failDetail = Acore::StringFormat("{} is for {} ({}) on account {}, not the allow-listed character", path, snap.name, snap.guid, snap.account);
+            return StepState::Fail;
+        }
+        // Review S2: the character the marker was taken from, not one re-created or re-imported since
+        std::string const live = Fingerprint(_target.guid);
+        if (snap.fingerprint != live)
+        {
+            _failDetail = Acore::StringFormat("{} was taken from {} ({}), the character now has {}: a re-created or re-imported character; not applied "
+                "(delete the file if that is expected)", path, snap.name, snap.fingerprint, live);
+            return StepState::Fail;
+        }
+        std::string error2;
+        if (!ValidateSnapshot(_schema, snap, error2))
+        {
+            _failDetail = path + ": " + error2 + "; not applied";
+            return StepState::Fail;
+        }
+        _snapshot = std::make_unique<Snapshot>(std::move(snap));
+        _snapshotTaken = true;
+        Info(Acore::StringFormat("restoring the marker of run {} ({})", _snapshot->run, path));
+        return StepState::Done;
+    }
+
+    // S1: one capture per run, written and flushed before the first write
+    StepState StepSnapshot()
+    {
+        auto snap = std::make_unique<Snapshot>();
+        snap->run = _runId;
+        snap->name = _target.name;
+        snap->fingerprint = Fingerprint(_target.guid);
+        if (QueryResult online = LoginDatabase.Query(Acore::StringFormat("SELECT online FROM account WHERE id = {}", _target.account)))
+            snap->accountOnline = int32((*online)[0].Get<uint32>());
+        IdSets ids;
+        ComputeIds(_schema, _target.guid, _target.account, ids);
+        Capture(_schema, _target.guid, _target.account, ids, *snap);
+        std::string error;
+        if (!WriteSnapshotFile(*snap, MarkerPath(_target.guid), error))
+        {
+            _failDetail = error;
+            return StepState::Fail;
+        }
+        uint32 rows = 0;
+        for (TableRows const& table : snap->tables)
+            rows += uint32(table.rows.size());
+        _snapshot = std::move(snap);
+        _snapshotTaken = true;
+        Info(Acore::StringFormat("snapshot: {} rows of {} tables ({} items, {} mails, {} pets, ids {}) in {}", rows, _snapshot->tables.size(), _snapshot->ids.Items.size(),
+            _snapshot->ids.Mails.size(), _snapshot->ids.Pets.size(), JoinIds(_snapshot->ids.K), MarkerPath(_target.guid)));
+        return StepState::Done;
+    }
+
+    StepState StepStartState()
+    {
+        _states["D0"] = DbState();
+        DumpState("D0", _states["D0"]);
+        _items0 = ReadItems();
+        _mails0 = _snapshot->ids.Mails;
+        Info(Acore::StringFormat("start: chr {} | rec {} | classes {}", Value(_states["D0"], "chr"), Value(_states["D0"], "rec"), Value(_states["D0"], "classes")));
+        return StepState::Done;
+    }
+
+    StepState StepCaseBegin(std::size_t index)
+    {
+        CaseDef const& def = *_cases[index];
+        _caseName = def.name;
+        _caseFailed = false;
+        _caseChecks = 0;
+        _caseStartMs = getMSTime();
+        Info(def.about);
+        if (def.needsRigStart)
+        {
+            State const& d0 = _states["D0"];
+            std::string const rec = Value(d0, "rec");
+            std::string const classes = Value(d0, "classes");
+            if (rec != RigRec0 || classes != RigClasses0)
+            {
+                _failDetail = Acore::StringFormat("precondition: the start state is not the rig's (want rec {} classes {}; got rec {} classes {}; merge2\\new-c1.out:11, "
+                    "s1010\\t3a.out F0)", RigRec0, RigClasses0, rec, classes);
+                return StepState::Fail;
+            }
+        }
+        return StepState::Done;
+    }
+
+    StepState StepCaseEnd()
+    {
+        bool const pass = !_caseFailed;
+        Verdict(_caseName, pass, Acore::StringFormat("checks={} time={}s", _caseChecks, FormatSeconds(getMSTimeDiff(_caseStartMs, getMSTime()))));
+        _caseName.clear();
+        return StepState::Done;
+    }
+
+    // Review M4, S4: a login still loading is waited out (or, after 20 s, dropped with the session, which drops its pending callback); the
+    // character is logged out (an aborted case without a save: the restore follows) and the session is deleted, so nothing of it can write
+    // after this step and the next login starts on a new session
+    StepState StepEnsureOffline()
+    {
+        if (_session && _session->PlayerLoading() && getMSTimeDiff(_stepStartMs, getMSTime()) < 20000)
+        {
+            _failDetail = "a login is still loading";
+            return StepState::Wait;
+        }
+        if (_session && !_session->PlayerLoading() && GetPlayer())
+            _session->LogoutPlayer(!_aborted);
+        DropSession(false);
+        return StepState::Done;
+    }
+
+    // The commit barrier: an async transaction queued behind every earlier write (one worker thread), and the account bank's logout save in
+    StepState StepBarrier()
+    {
+        if (!_barrier)
+        {
+            // The bank's logout save first (queued by LogoutPlayer, pending until its callback ran), then DO 0 behind everything else
+            if (Player::IsAccountBankLogoutSavePending(_target.account))
+            {
+                _failDetail = "the account bank's logout save is still pending";
+                return StepState::Wait;
+            }
+            CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+            trans->Append("DO 0");                  // an empty transaction is never executed (ExecuteTransaction returns -1)
+            _barrier.emplace(CharacterDatabase.AsyncCommitTransaction(trans));
+            return StepState::Wait;
+        }
+        if (_barrier->m_future.valid())
+        {
+            if (_barrier->m_future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                return StepState::Wait;
+            if (!_barrier->m_future.get())
+            {
+                _barrier.reset();
+                _failDetail = "the barrier's transaction did not commit";
+                return StepState::Fail;
+            }
+        }
+        _barrier.reset();
+        return StepState::Done;
+    }
+
+    StepState StepRestoreCommit()
+    {
+        if (_session)
+        {
+            _failDetail = "the runner's session still exists (a character in the world or loading)";
+            return StepState::Fail;
+        }
+        if (!_snapshot)
+        {
+            _failDetail = "no snapshot";
+            return StepState::Fail;
+        }
+        if (!_commit)
+        {
+            CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+            std::string error;
+            uint32 statements = 0;
+            if (!BuildRestore(_schema, *_snapshot, trans, error, statements))
+            {
+                _failDetail = error;
+                return StepState::Fail;
+            }
+            _commit.emplace(CharacterDatabase.AsyncCommitTransaction(trans));   // M8: its result is read, never DirectCommitTransaction
+            return StepState::Wait;
+        }
+        if (_commit->m_future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return StepState::Wait;
+        bool const committed = _commit->m_future.get();
+        _commit.reset();
+        if (!committed)
+        {
+            _failDetail = "the restore's transaction did not commit (rolled back; the marker stays)";
+            return StepState::Fail;
+        }
+        return StepState::Done;
+    }
+
+    StepState StepRestoreVerify()
+    {
+        std::string const differences = CompareWithLive(_schema, *_snapshot);
+        if (!differences.empty())
+        {
+            _failDetail = "the rows differ from the snapshot: " + differences;
+            return StepState::Fail;
+        }
+        RefreshCharacterCache();
+        Detail(Acore::StringFormat("MWST {} {} restore: every row equal to the snapshot", _runId, _caseName.empty() ? "run" : _caseName));
+        return StepState::Done;
+    }
+
+    // S3: writes queued after the restore's barrier (a late callback) would show here
+    StepState StepLateVerify()
+    {
+        std::string const differences = CompareWithLive(_schema, *_snapshot);
+        if (!differences.empty())
+        {
+            _failDetail = "rows moved after the restore: " + differences;
+            return StepState::Fail;
+        }
+        return StepState::Done;
+    }
+
+    StepState StepEnd()
+    {
+        if (_session)
+        {
+            // Only reachable when no restore ran (a failure before the snapshot): restore.offline drops the session before every restore
+            Info("the session still existed at the end; logged out without a save");
+            DropSession(false);
+        }
+        std::string const path = MarkerPath(_target.guid);
+        if (_snapshotTaken && _snapshot)
+        {
+            if (_restoreFailed)
+                Verdict("restore", false, Acore::StringFormat("{}; the marker {} stays: `.mwclass selftest restore` applies it (a run refuses while it is there)",
+                    _restoreDetail.empty() ? std::string("a restore failed") : _restoreDetail, path));
+            else
+            {
+                RestoreAccountOnline(*_snapshot);
+                std::error_code ec;
+                std::filesystem::remove(path, ec);
+                Verdict("restore", true, "every row of the character equal to the snapshot, again 2 s later; the marker removed");
+            }
+        }
+        if (ReadFailures != _readFailures0)
+            Verdict("readings", false, Acore::StringFormat("{} readings got no result (a failed query reads \"-\" and would compare equal); first: {}",
+                ReadFailures - _readFailures0, ReadFailureFirst));
+        else
+            Info("readings: every query returned a result");
+        uint32 const ms = getMSTimeDiff(_runStartMs, getMSTime());
+        std::string const summary = Acore::StringFormat("MWST {} SUMMARY pass {} fail {} time {}", _runId, _casesPass, _casesFail, FormatSeconds(ms));
+        Emit(Acore::StringFormat("MWST {} CHECKS pass {} fail {}{}", _runId, _checksPass, _checksFail, _abortReason.empty() ? "" : "; aborted: " + _abortReason));
+        Emit(summary);
+        _summary = { summary };
+        _finished = true;
+        return StepState::Done;
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+    // Login and its settle
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+    StepState StepLoginQuery()
+    {
+        std::string error;
+        if (!EnsureSession(error))
+        {
+            _failDetail = error;
+            return StepState::Fail;
+        }
+        if (_session->GetPlayer() || _session->PlayerLoading())
+        {
+            _failDetail = "the session already has a character";
+            return StepState::Fail;
+        }
+        // What HandlePlayerLoginOpcode would have held the login for (the runner calls QueryPlayerLogin directly)
+        if (Player::IsAccountBankLogoutSavePending(_target.account))
+        {
+            _failDetail = "the account bank's logout save is pending";
+            return StepState::Wait;
+        }
+        std::string const other = OtherPlayerInWorld();
+        if (!other.empty())
+        {
+            _failDetail = other;
+            return StepState::Fail;
+        }
+        std::string const block = DevopsBlock();
+        if (!block.empty())
+        {
+            _failDetail = block;
+            return StepState::Fail;
+        }
+        QueryResult result = CharacterDatabase.Query(Acore::StringFormat("SELECT name, account FROM characters WHERE guid = {}", _target.guid));
+        if (!result || (*result)[0].Get<std::string>() != _target.name || (*result)[1].Get<uint32>() != _target.account)
+        {
+            _failDetail = "the character's name or account is no longer the allow list's";
+            return StepState::Fail;
+        }
+        _session->QueryPlayerLogin(ObjectGuid::Create<HighGuid::Player>(_target.guid));
+        return StepState::Done;
+    }
+
+    StepState StepLoginWait()
+    {
+        Player* player = GetPlayer();
+        if (!player || _session->PlayerLoading() || !player->IsInWorld())
+        {
+            _failDetail = "the login has not finished";
+            return StepState::Wait;
+        }
+        _clientReadyPending = true;                 // after every login, not only a border (M2): the arrival check waits for it
+        if (!_securityReported)
+        {
+            _securityReported = true;
+            Info(Acore::StringFormat("session security={} (account_access of realm {}), map {}", _security, realm.Id.Realm, player->GetMapId()));
+        }
+        return StepState::Done;
+    }
+
+    // Phase 1 has no border: the set fits the place it logs in on and no switch is left pending (else the arrival repair is at work)
+    StepState StepLoginSettle()
+    {
+        Player* player = GetPlayer();
+        if (!player || !player->IsInWorld())
+        {
+            _failDetail = "not in the world";
+            return StepState::Fail;
+        }
+        uint32 const mapId = player->GetMapId();
+        if (player->IsClassSwitchPending() || player->IsBeingTeleported() ||
+            !player->DoesClassSetFitPlace(MapWorlds::GetWorldOfMap(mapId), MapWorlds::GetPlaneOfMap(mapId)))
+        {
+            _failDetail = Acore::StringFormat("the class set does not fit map {} yet, or a switch or a teleport is pending", mapId);
+            return StepState::Wait;
+        }
+        return StepState::Done;
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+    // After a restore
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+    void RefreshCharacterCache()
+    {
+        // S5: what the restore changed under the cache (.character, .tele name and the mail list read it): the whole entry, re-read, and the
+        // mail count recounted (the character has no guild: the held-rows guard)
+        sCharacterCache->RefreshCacheEntry(_target.guid);
+    }
+
+    // S8: the login wrote account.online = 1 for a session that has no client; it goes back to what it was
+    void RestoreAccountOnline(Snapshot const& snap)
+    {
+        if (snap.accountOnline >= 0)
+            LoginDatabase.DirectExecute(Acore::StringFormat("UPDATE account SET online = {} WHERE id = {}", snap.accountOnline, snap.account));
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+    // The cases
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+
+    // Login and relog round trip
+    void BuildRelog()
+    {
+        // A warm-up login first: the first save after a restore drops rows the server never saves (Aura::CanBeSaved: the fixture holds one),
+        // as the rig's own readings always come after its login
+        AddLogin("0");
+        AddLogout("0");
+        AddCaptureDb("R0");
+        AddLogin("1");
+        AddCaptureMem("M1");
+        AddCompare("loaded", "R0", "M1", { "chr", "money", "rec", "classes" }, "the class set as loaded is the rows'");
+        AddLogout("1");
+        AddCaptureDb("R1");
+        AddCompare("roundtrip1", "R0", "R1");
+        AddLogin("2");
+        AddCaptureMem("M2");
+        AddCompare("memory", "M1", "M2");
+        AddLogout("2");
+        AddCaptureDb("R2");
+        AddCompare("roundtrip2", "R1", "R2");
+        AddCheckItems("items");
+    }
+
+    // c1's shape (merge2\new-c1.out): every expected value is that file's
+    void BuildAttr()
+    {
+        AddLogin("1");
+        AddGm(".mwclass attributes 1 4 1 {N}");
+        AddWaitSwitch();
+        AddExpectMem("A1.rec", "rec", "1|4|1|0|1|5|8", "new-c1.out:34-35, C1: set at once");
+        AddGm(".mwclass attributes 2 4 1 {N}");
+        AddWaitSwitch();
+        AddExpectMem("A2.rec", "rec", "2|4|1|5|3|5|8", "new-c1.out:50,85, C2: the Warrior closes, Paladin");
+        AddSave("A2");
+        AddExpectDb("A2.dbrec", "rec", "2|4|1|5|3|5|8", "new-c1.out:85");
+        AddExpectDb("A2.classes", "classes", RigClasses0, "new-c1.out:85");
+        AddCheckMails("A2.mail", 1, 4, "the closed Azeroth Warrior's equipment, as new-c1.out:94; the rig's c1 seed s86_setup also mailed a Norrath Warrior's 2 items (:95)");
+        AddCheckItems("A2.items");
+        AddLogout("1");
+        AddCaptureDb("A3");
+        AddLogin("2");
+        AddExpectMem("A3.rec", "rec", "2|4|1|5|3|5|8", "new-c1.out:85, kept by the relog");
+        AddCaptureMem("A3m");
+        AddCompare("A3.loaded", "A3", "A3m", { "chr", "money", "rec", "classes" }, "the relog loads what was saved");
+        AddGm(".mwclass attributes 1 4 1 {N}");
+        AddWaitSwitch();
+        AddExpectMem("A4.rec", "rec", "1|4|1|5|3|5|8", "new-c1.out:144-145, C4: set at once");
+        AddLogout("2");
+        AddExpectDb("A4.dbrec", "rec", "1|4|1|5|3|5|8", "new-c1.out:180");
+        AddExpectDb("A4.classes", "classes", RigClasses0, "new-c1.out:180");
+        AddCheckMails("A4.mail", 1, 4, "still only A2's mail: C4 is set at once, nothing closes");
+        AddCheckItems("A4.items");
+    }
+
+    // c3's D3 and D4 (merge2\new-c3.out:88-133)
+    void BuildAlign()
+    {
+        AddLogin("1");
+        AddGm(".mwclass attributes 1 4 1 {N}");
+        AddWaitSwitch();
+        AddExpectMem("L1.rec", "rec", "1|4|1|0|1|5|8", "new-c3.out:88-90: set at once");
+        AddGm(".mwclass alignment 3 {N}");
+        AddWaitSwitch();
+        AddExpectMem("L2.rec", "rec", "1|4|3|0|1|255|0", "new-c3.out:91-96: the Secondary Bard closes and is dropped, its equipment mailed");
+        AddSave("L2");
+        AddExpectDb("L2.dbrec", "rec", "1|4|3|0|1|255|0", "new-c3.out:91-93");
+        AddExpectDb("L2.classes", "classes", RigClasses0, "the records stay");
+        AddCheckMails("L2.mail", 1, 1, "the closed Bard's worn item; the rig's c3 (new-c3.out:95-96, 102) mailed 7, its 6 put items with it (\"equipment and bags\")");
+        AddCheckItems("L2.items");
+        AddLogout("1");
+        AddCaptureDb("L3");
+        AddLogin("2");
+        AddCaptureMem("L3m");
+        AddCompare("L3.loaded", "L3", "L3m", { "chr", "money", "rec", "classes" }, "new-c3.out d3r: the relog loads what was saved");
+        AddGm(".mwclass alignment 1 {N}");
+        AddWaitSwitch();
+        AddExpectMem("L4.rec", "rec", "1|4|1|0|1|255|0", "new-c3.out:130-132: set at once, no Secondary");
+        AddGm(".mwclass secondary EQ_BARD {N}");
+        AddWaitSwitch();
+        AddExpectMem("L5.rec", "rec", "1|4|1|0|1|5|8", "new-c3.out:133-135: the Bard taken back");
+        AddLogout("2");
+        AddExpectDb("L5.dbrec", "rec", "1|4|1|0|1|5|8", "new-c3.out:133-135");
+        AddExpectDb("L5.classes", "classes", RigClasses0, "the records stay");
+        AddCheckItems("L5.items");
+    }
+
+    // The readings t3a.sh takes (pc, recs, the class rows, rowsdig)
+    static std::vector<std::string> T3aLabels()
+    {
+        return { "chr", "rec", "classrows", "talent", "pick", "learned", "action", "skillvalue", "worn", "spell", "aura", "mail", "mci" };
+    }
+
+    // t3a (s1010\t3a.sh, s1010\t3a.out): the switch's transaction 2 meets a planted mw_character_class_build row and does not commit
+    void BuildFail()
+    {
+        // The warm-up login, as BuildRelog's
+        AddLogin("0");
+        AddLogout("0");
+        AddLogin("1");
+        AddBarrier("F0");
+        AddExpectDb("F0.chr", "chr", "class 1 level 30 xp 0 map 839", "t3a.out F0");
+        AddExpectDb("F0.classrows", "classrows", RigClassRows0, "t3a.out F0");
+        AddCaptureDb("F0");
+        Add("plant", [this]
+        {
+            // M6.4: the character's guid from the allow list, never a literal
+            CharacterDatabase.DirectExecute(Acore::StringFormat("INSERT INTO mw_character_class_build (guid, world, class_key, under_world, under_key, talent_version, "
+                "glyph_version) VALUES ({}, 0, 1, 5, 8, 1, 1)", _target.guid));
+            if (QueryValue(Acore::StringFormat("SELECT COUNT(*) FROM mw_character_class_build WHERE guid = {} AND world = 0 AND class_key = 1 AND under_world = 5 "
+                "AND under_key = 8", _target.guid)) != "1")
+            {
+                _failDetail = "the planted row is not there";
+                return StepState::Fail;
+            }
+            return StepState::Done;
+        });
+        AddGm(".mwclass set EQ_BARD WARRIOR {N}");
+        AddWaitSwitch();
+        AddExpectMem("F1.rec", "rec", "0|0|0|0|1|5|8", "t3a.out F1: the switch did not commit (1062 on mw_character_class_build)");
+        Add("unplant", [this]
+        {
+            CharacterDatabase.DirectExecute(Acore::StringFormat("DELETE FROM mw_character_class_build WHERE guid = {} AND world = 0 AND class_key = 1 AND "
+                "under_world = 5 AND under_key = 8", _target.guid));
+            return StepState::Done;
+        });
+        AddBarrier("F1");
+        AddCaptureDb("F1");
+        AddCompare("F1.all", "F0", "F1", {}, "every reading, wider than t3a");
+        AddCompare("F1.unchanged", "F0", "F1", T3aLabels(), "t3a.out F1: every row digest as at F0; its 'class digests: 2 differing lines' are the two header lines");
+        AddLogout("1");
+        AddLogin("2");
+        AddCaptureDb("F1r");
+        AddCompare("F1r.unchanged", "F0", "F1r", T3aLabels(), "t3a.out F1r");
+        AddCompare("F1r.all", "F0", "F1r", {}, "every reading, wider than t3a");
+        AddGm(".mwclass set EQ_BARD WARRIOR {N}");
+        AddWaitSwitch();
+        AddExpectMem("F2.rec", "rec", "0|0|0|5|8|0|1", "t3a.out F2: Bard and Warrior");
+        AddSave("F2");
+        AddExpectDb("F2.chr", "chr", "class 4 level 30 xp 0 map 839", "t3a.out F2");
+        AddExpectDb("F2.dbrec", "rec", "0|0|0|5|8|0|1", "t3a.out F2");
+        AddExpectDb("F2.classrows", "classrows", RigClassRows0, "t3a.out F2");
+        AddLogout("2");
+        AddLogin("3");
+        AddExpectMem("F2r.rec", "rec", "0|0|0|5|8|0|1", "t3a.out F2r");
+        AddGm(".mwclass set WARRIOR EQ_BARD {N}");
+        AddWaitSwitch();
+        AddExpectMem("F3.rec", "rec", "0|0|0|0|1|5|8", "t3a.out F3");
+        AddLogout("3");
+        AddExpectDb("F3.chr", "chr", "class 1 level 30 xp 0 map 839", "t3a.out F3");
+        AddExpectDb("F3.dbrec", "rec", "0|0|0|0|1|5|8", "t3a.out F3");
+        AddExpectDb("F3.classrows", "classrows", RigClassRows0, "t3a.out F3");
+        AddCheckItems("F3.items");
+    }
+
+    // The counts of one entry as .mwinv count prints them (s92a\coord\c4.out)
+    std::string CountText(Player* player, uint32 entry) const
+    {
+        uint32 perInventory[4] = {};
+        player->ForEachCarriedItem(0x0F, [&perInventory, entry](Item* item, uint8 inventory)
+        {
+            if (item->GetEntry() == entry && inventory < 4)
+                perInventory[inventory] += item->GetCount();
+        });
+        return Acore::StringFormat("GetItemCount {}; Shared {}, Primary's {}, Secondary's {}, Bonus's {}", player->GetItemCount(entry), perInventory[0],
+            perInventory[1], perInventory[2], perInventory[3]);
+    }
+
+    void AddExpectCount(std::string const& check, std::string const& want, std::string const& source)
+    {
+        Add("expect " + check, [this, check, want, source]
+        {
+            Player* player = GetPlayer();
+            if (!player)
+            {
+                _failDetail = "not in the world";
+                return StepState::Fail;
+            }
+            std::string const got = CountText(player, C4Entry);
+            Record(check, got == want, got == want ? Acore::StringFormat("{} ({})", got, source) : Acore::StringFormat("want {} got {} ({})", want, got, source));
+            return StepState::Done;
+        });
+    }
+
+    // The Bard's rows of the entry (s91\lib91.sh mrows, without the item guid)
+    void AddExpectBardRows(std::string const& check, std::string const& want, std::string const& source)
+    {
+        Add("expect " + check, [this, check, want, source]
+        {
+            std::string const got = QueryValue(Acore::StringFormat("SELECT GROUP_CONCAT(CONCAT(m.world, ',', m.class_key, ' bag ', m.bag, ' slot ', m.slot, ': ', "
+                "IFNULL(ii.itemEntry, 'NONE')) ORDER BY m.world, m.class_key, m.bag, m.slot SEPARATOR ' | ') FROM mw_character_inventory m LEFT JOIN item_instance ii "
+                "ON ii.guid = m.item WHERE m.guid = {} AND ii.itemEntry = {}", _target.guid, C4Entry));
+            Record(check, got == want, got == want ? Acore::StringFormat("{} ({})", got, source) : Acore::StringFormat("want {} got {} ({})", want, got, source));
+            return StepState::Done;
+        });
+    }
+
+    // c4's server half (s92a\coord\c4.sh): the client's GetItemCount stays on the rig
+    void BuildC4()
+    {
+        AddLogin("1");
+        Add("D0", [this]
+        {
+            Player* player = GetPlayer();
+            if (!player)
+            {
+                _failDetail = "not in the world";
+                return StepState::Fail;
+            }
+            uint32 perInventory[4] = {};
+            player->ForEachCarriedItem(0x0F, [&perInventory](Item* item, uint8 inventory)
+            {
+                if (item->GetEntry() == C4Entry && inventory < 4)
+                    perInventory[inventory] += item->GetCount();
+            });
+            uint32 const total = perInventory[0] + perInventory[1] + perInventory[2] + perInventory[3];
+            if (total > 1 || total != perInventory[0])
+            {
+                _failDetail = Acore::StringFormat("precondition: {} copies of {} (c4 needs at most one, in the Shared inventory): {}", total, C4Entry, CountText(player, C4Entry));
+                return StepState::Fail;
+            }
+            if (total == 0)
+            {
+                // fixture_post_s85c had one in the backpack (c4.out:10); this fixture has none, so one is added first (the restore takes it back)
+                if (!player->AddItem(C4Entry, 1))
+                {
+                    _failDetail = "the first copy could not be added";
+                    return StepState::Fail;
+                }
+                Info(Acore::StringFormat("no {} at the start: one added, as fixture_post_s85c has it (c4.out:10)", C4Entry));
+            }
+            Record("D0.count", CountText(player, C4Entry) == "GetItemCount 1; Shared 1, Primary's 0, Secondary's 0, Bonus's 0",
+                CountText(player, C4Entry) + " (c4.out:10)");
+            return StepState::Done;
+        });
+        Add("put", [this]
+        {
+            Player* player = GetPlayer();
+            if (!player)
+            {
+                _failDetail = "not in the world";
+                return StepState::Fail;
+            }
+            Item* item = player->GetItemByEntry(C4Entry);
+            if (!item)
+            {
+                _failDetail = "no copy to put";
+                return StepState::Fail;
+            }
+            std::vector<std::string> lines;
+            if (!RunGm(Acore::StringFormat(".mwinv put {} {} 2 {}", uint32(item->GetBagSlot()), uint32(item->GetSlot()), _target.name), lines))
+            {
+                _failDetail = lines.empty() ? std::string("refused") : lines.front();
+                return StepState::Fail;
+            }
+            return StepState::Done;
+        });
+        Add("add2", [this]
+        {
+            Player* player = GetPlayer();
+            if (!player)
+            {
+                _failDetail = "not in the world";
+                return StepState::Fail;
+            }
+            if (!player->AddItem(C4Entry, 2))           // what .additem 110451 2 stores
+            {
+                _failDetail = "AddItem refused";
+                return StepState::Fail;
+            }
+            return StepState::Done;
+        });
+        AddExpectCount("D1.count", "GetItemCount 3; Shared 2, Primary's 0, Secondary's 1, Bonus's 0", "c4.out:17");
+        AddSave("D1");
+        AddExpectBardRows("D1.mrows", "5,8 bag 0 slot 23: 110451", "c4.out:18");
+        Add("destroy2", [this]
+        {
+            Player* player = GetPlayer();
+            if (!player)
+            {
+                _failDetail = "not in the world";
+                return StepState::Fail;
+            }
+            player->DestroyItemCount(C4Entry, 2, true, false);           // what .additem 110451 -2 calls
+            return StepState::Done;
+        });
+        AddExpectCount("D2.count", "GetItemCount 1; Shared 0, Primary's 0, Secondary's 1, Bonus's 0", "c4.out:27");
+        AddSave("D2");
+        AddExpectBardRows("D2.mrows", "5,8 bag 0 slot 23: 110451", "c4.out:28");
+        AddLogout("1");
+        AddLogin("2");
+        AddExpectCount("D3.count", "GetItemCount 1; Shared 0, Primary's 0, Secondary's 1, Bonus's 0", "c4.out:38");
+        AddGm(".mwclass secondary none {N}");
+        AddWaitSwitch();
+        AddExpectCount("D3none.count", "GetItemCount 0; Shared 0, Primary's 0, Secondary's 0, Bonus's 0", "c4.out:43");
+        AddBarrier("D3none");
+        AddExpectBardRows("D3none.mrows", "5,8 bag 0 slot 23: 110451", "c4.out:44: the Bard's inventory is rows only");
+        AddGm(".mwclass secondary EQ_BARD {N}");
+        AddWaitSwitch();
+        AddExpectCount("D3back.count", "GetItemCount 1; Shared 0, Primary's 0, Secondary's 1, Bonus's 0", "c4.out:48");
+        AddLogout("2");
+        AddExpectBardRows("D3back.mrows", "5,8 bag 0 slot 23: 110451", "c4.out:49");
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+    uint32 _runId;
+    MWSelfTestMgr::Target _target;
+    std::vector<CaseDef const*> _cases;
+    bool _restoreOnly;
+
+    std::vector<Step> _steps;
+    std::size_t _stepIdx = 0;
+    bool _stepStarted = false;
+    uint32 _stepStartMs = 0;
+    std::string _failDetail;
+    int32 _buildCase = -1;
+    Kind _buildKind = Kind::Begin;
+
+    WorldSession* _session = nullptr;
+    uint32 _security = 0;
+    bool _securityReported = false;
+    bool _clientReadyPending = false;
+
+    Schema _schema;
+    std::unique_ptr<Snapshot> _snapshot;
+    bool _snapshotTaken = false;
+    bool _restoreFailed = false;
+    std::string _restoreDetail;
+    std::optional<TransactionCallback> _barrier;
+    std::optional<TransactionCallback> _commit;
+
+    std::map<std::string, State> _states;
+    ItemReading _items0;
+    std::set<uint64> _mails0;
+
+    std::string _caseName;
+    bool _caseFailed = false;
+    uint32 _caseChecks = 0;
+    uint32 _caseStartMs = 0;
+    uint32 _casesPass = 0;
+    uint32 _casesFail = 0;
+    uint32 _checksPass = 0;
+    uint32 _checksFail = 0;
+
+    std::string _abortReason;
+    bool _abortPending = false;
+    bool _aborted = false;
+    bool _finished = false;
+    uint32 _runStartMs = 0;
+    uint32 _readFailures0 = 0;
+    FILE* _file = nullptr;
+    std::vector<std::string> _summary;
+};
+
+// =================================================================================================================================================
+// The manager
+// =================================================================================================================================================
+
+MWSelfTestMgr::MWSelfTestMgr() = default;
+MWSelfTestMgr::~MWSelfTestMgr() = default;
+
+MWSelfTestMgr* MWSelfTestMgr::instance()
+{
+    static MWSelfTestMgr mgr;
+    return &mgr;
+}
+
+void MWSelfTestMgr::LoadConfig()
+{
+    _enabled = sConfigMgr->GetOption<bool>("MW.SelfTest.Enable", false, false);
+    _configError.clear();
+    _target = Target();
+    std::string const list = sConfigMgr->GetOption<std::string>("MW.SelfTest.Characters", "", false);
+    std::vector<std::string> triples;
+    std::string token;
+    for (char c : list)
+    {
+        if (c == ',' || c == ' ' || c == '\t' || c == ';')
+        {
+            if (!token.empty())
+                triples.push_back(token);
+            token.clear();
+        }
+        else
+            token += c;
+    }
+    if (!token.empty())
+        triples.push_back(token);
+
+    if (triples.size() != 1)
+        _configError = Acore::StringFormat("MW.SelfTest.Characters must name exactly one guid:name:account (phase 1); it names {}", triples.size());
+    else
+    {
+        std::string const& triple = triples.front();
+        std::size_t const a = triple.find(':');
+        std::size_t const b = a == std::string::npos ? std::string::npos : triple.find(':', a + 1);
+        try
+        {
+            if (a == std::string::npos || b == std::string::npos || triple.find(':', b + 1) != std::string::npos)
+                throw std::invalid_argument("shape");
+            _target.guid = uint32(std::stoul(triple.substr(0, a)));
+            _target.name = triple.substr(a + 1, b - a - 1);
+            _target.account = uint32(std::stoul(triple.substr(b + 1)));
+            if (!_target.guid || !_target.account || _target.name.empty())
+                throw std::invalid_argument("empty");
+        }
+        catch (std::exception const&)
+        {
+            _target = Target();
+            _configError = Acore::StringFormat("MW.SelfTest.Characters: \"{}\" is not guid:name:account", triple);
+        }
+    }
+
+    if (_enabled)
+        LOG_INFO("server.mwselftest", "MWSelfTest: enabled (console and SOAP only){}", _configError.empty()
+            ? Acore::StringFormat("; the character {} ({}) on account {}", _target.name, _target.guid, _target.account) : "; but " + _configError);
+}
+
+void MWSelfTestMgr::ListCases(std::vector<std::string>& out) const
+{
+    for (MWSelfTestRunner::CaseDef const& def : MWSelfTestRunner::Cases())
+        out.push_back(Acore::StringFormat("  {}: {}", def.name, def.about));
+    out.push_back("  all: every case above, in this order");
+}
+
+bool MWSelfTestMgr::StartRun(std::string const& what, std::vector<std::string>& out)
+{
+    if (!_enabled)
+    {
+        out.push_back("mwclass selftest: off (MW.SelfTest.Enable = 0 at startup)");
+        return false;
+    }
+    if (!_configError.empty())
+    {
+        out.push_back("mwclass selftest: " + _configError);
+        return false;
+    }
+    if (_runner)
+    {
+        out.push_back(Acore::StringFormat("mwclass selftest: run {} is still going (status, abort)", _runner->GetRunId()));
+        return false;
+    }
+    std::vector<MWSelfTestRunner::CaseDef const*> cases;
+    for (MWSelfTestRunner::CaseDef const& def : MWSelfTestRunner::Cases())
+        if (what == "all" || what == def.name)
+            cases.push_back(&def);
+    if (cases.empty())
+    {
+        out.push_back(Acore::StringFormat("mwclass selftest: no case {} (list)", what));
+        return false;
+    }
+    std::string const block = DevopsBlock();
+    if (!block.empty())
+    {
+        out.push_back("mwclass selftest: refused: " + block);
+        return false;
+    }
+    std::error_code ec;
+    if (std::filesystem::exists(MarkerPath(_target.guid), ec))
+    {
+        out.push_back("mwclass selftest: refused: a run did not end: " + MarkerPath(_target.guid) + " is on disk. `.mwclass selftest restore` applies it; "
+            "if the characters database was re-imported since, delete the file instead");
+        return false;
+    }
+    if (sWorldSessionMgr->GetActiveAndQueuedSessionCount() != 0)
+    {
+        out.push_back(Acore::StringFormat("mwclass selftest: refused: {} sessions are open (phase 1 runs with nobody else connected)",
+            sWorldSessionMgr->GetActiveAndQueuedSessionCount()));
+        return false;
+    }
+
+    uint32 const runId = std::max<uint32>(_nextRunId, uint32(std::time(nullptr)));
+    _nextRunId = runId + 1;
+    _heldAccount = _target.account;             // logins on the account are refused from here until the runner is gone
+    _runner = std::make_unique<MWSelfTestRunner>(*this, runId, _target, std::move(cases), false);
+    out.push_back(Acore::StringFormat("mwclass selftest: run {} started ({}): MWST {} lines in Server.log (server.mwselftest) and {}run-{}.txt", runId, what, runId,
+        MarkerDir(), runId));
+    return true;
+}
+
+bool MWSelfTestMgr::StartRestore(std::vector<std::string>& out)
+{
+    if (!_enabled || !_configError.empty())
+    {
+        out.push_back("mwclass selftest: " + (_enabled ? _configError : std::string("off (MW.SelfTest.Enable = 0 at startup)")));
+        return false;
+    }
+    if (_runner)
+    {
+        out.push_back(Acore::StringFormat("mwclass selftest: run {} is still going", _runner->GetRunId()));
+        return false;
+    }
+    std::error_code ec;
+    if (!std::filesystem::exists(MarkerPath(_target.guid), ec))
+    {
+        out.push_back("mwclass selftest: no marker " + MarkerPath(_target.guid) + ": nothing to restore");
+        return false;
+    }
+    std::string const block = DevopsBlock();
+    if (!block.empty())
+    {
+        out.push_back("mwclass selftest: refused: " + block);
+        return false;
+    }
+    if (sWorldSessionMgr->GetActiveAndQueuedSessionCount() != 0)
+    {
+        out.push_back(Acore::StringFormat("mwclass selftest: refused: {} sessions are open (phase 1 runs with nobody else connected)",
+            sWorldSessionMgr->GetActiveAndQueuedSessionCount()));
+        return false;
+    }
+    uint32 const runId = std::max<uint32>(_nextRunId, uint32(std::time(nullptr)));
+    _nextRunId = runId + 1;
+    _heldAccount = _target.account;
+    _runner = std::make_unique<MWSelfTestRunner>(*this, runId, _target, std::vector<MWSelfTestRunner::CaseDef const*>(), true);
+    out.push_back(Acore::StringFormat("mwclass selftest: run {}: restoring {}", runId, MarkerPath(_target.guid)));
+    return true;
+}
+
+void MWSelfTestMgr::Status(std::vector<std::string>& out) const
+{
+    if (!_enabled)
+    {
+        out.push_back("mwclass selftest: off (MW.SelfTest.Enable = 0 at startup)");
+        return;
+    }
+    if (!_configError.empty())
+        out.push_back("mwclass selftest: " + _configError);
+    if (_runner)
+        _runner->StatusLines(out);
+    else
+        out.push_back("mwclass selftest: idle");
+    for (std::string const& line : _lastSummary)
+        out.push_back("mwclass selftest: last: " + line);
+    std::error_code ec;
+    if (_target.guid && std::filesystem::exists(MarkerPath(_target.guid), ec))
+        out.push_back("mwclass selftest: a marker is on disk: " + MarkerPath(_target.guid) + (_runner ? "" : " (`.mwclass selftest restore` applies it; a run refuses while it is there)"));
+}
+
+bool MWSelfTestMgr::Abort(std::vector<std::string>& out)
+{
+    if (!_runner)
+    {
+        out.push_back("mwclass selftest: no run going");
+        return false;
+    }
+    _runner->RequestAbort("abort asked from the console");
+    out.push_back(Acore::StringFormat("mwclass selftest: run {}: aborting (the character is logged out without a save, then restored)", _runner->GetRunId()));
+    return true;
+}
+
+void MWSelfTestMgr::OnStartup()
+{
+    // Nothing is written here (a standby process must not write, and the rig may have restored a fixture since the crash): only an explicit
+    // `.mwclass selftest restore` applies a marker, and a run refuses while one is there
+    std::error_code ec;
+    if (_target.guid && std::filesystem::exists(MarkerPath(_target.guid), ec))
+        LOG_WARN("server.mwselftest", "MWSelfTest: a run did not end: {} is on disk; `.mwclass selftest restore` applies it, and every run refuses until then. "
+            "If the characters database was restored from a backup since, delete the file instead.", MarkerPath(_target.guid));
+}
+
+void MWSelfTestMgr::Update(uint32 diff)
+{
+    if (!_runner)
+        return;
+    _runner->Update(diff);
+    if (_runner->Finished())
+    {
+        _lastSummary = _runner->Summary();
+        _runner.reset();
+        _heldAccount = 0;
+    }
+}
+
+void MWSelfTestMgr::OnShutdown()
+{
+    if (!_runner)
+        return;
+    _runner->Shutdown();
+    _runner.reset();
+    _heldAccount = 0;
+}
+
+bool MWSelfTestMgr::RefusesLogin(uint32 accountId) const
+{
+    uint32 const held = _heldAccount.load();
+    return held != 0 && held == accountId;
+}
