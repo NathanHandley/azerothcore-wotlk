@@ -713,7 +713,8 @@ enum MWClassSpellLevelFlags : uint8
 {
     MW_CLASS_SPELL_LEVEL_AUTO           = 0x01,     // The class gets it by reaching the level, with nothing to use or buy (a module's own grant)
     MW_CLASS_SPELL_LEVEL_ITEM           = 0x02,     // An item teaches it (a class scroll)
-    MW_CLASS_SPELL_LEVEL_TRAINER        = 0x04,     // A trainer teaches it (no world registers these: W6)
+    MW_CLASS_SPELL_LEVEL_TRAINER        = 0x04,     // A trainer teaches it.  27-T1 (D1064): registered by the core from world-class (type 4) trainers' rows at their
+                                                    // ReqLevel (MWClassMgr::BuildClassOwnership); no module registers these, and Azeroth has none (W6)
     MW_CLASS_SPELL_LEVEL_CONDITIONAL    = 0x08,     // The module's own grant has a condition beyond the class (mod-everquest: a WoW class, 86947; some races only, 86911)
     MW_CLASS_SPELL_LEVEL_DISCIPLINE     = 0x10      // A discipline (mod-everquest's mod_everquest_discipline UseLevel)
 };
@@ -1120,8 +1121,16 @@ public:
     bool IsProfessionOrRidingSpell(uint32 spellId) const { return (GetCharacterWideSpellReasons(spellId) & MW_CHARACTER_WIDE_PROFESSION) != 0; }
 
     // Whether a class owns a spell or a skill line: its world handler's answer, and false for anything character-wide (character-wide wins;
-    // a handler's own answer stays available through GetWorldHandler) or for a class of a world with no handler
+    // a handler's own answer stays available through GetWorldHandler) or for a class of a world with no handler.  27-T1 (D1064): a spell a
+    // world-class (type 4) trainer of the class sells is owned by it as well, with or without a handler (IsTrainerOwnedSpell).  Every caller
+    // (GetOwnersAmong, GetSpellOwners, Player::IsSpellSkillValidFor, the gate's rule 2, the class switch, pets) sees it through here
     bool ClassOwnsSpell(MWClassId cls, uint32 spellId) const;
+    // 27-T1 (D1064): whether a world-class trainer of the class sells the spell (for a LEARN_SPELL wrapper row, the spells it teaches).  Built once by
+    // BuildClassOwnership from ObjectMgr::GetWorldClassTrainers() and frozen: a `.reload trainer` does not change it (restart after editing type-4
+    // rows).  Character-wide spells are never trainer-owned.  Any thread, no lock
+    bool IsTrainerOwnedSpell(MWClassId cls, uint32 spellId) const;
+    // 27-T1 (D1064): how many world-class trainers BuildClassOwnership found (for ObjectMgr::LoadTrainers' reload warning)
+    uint32 GetStartupWorldClassTrainerCount() const { return _worldClassTrainerCount; }
     bool ClassOwnsSkill(MWClassId cls, uint32 skillId) const;
     // Of the given classes (a character's active ones), those that own the spell or skill, in the given order; empty if none does
     std::vector<MWClassId> GetOwnersAmong(std::vector<MWClassId> const& classes, uint32 spellId) const;
@@ -1202,6 +1211,14 @@ private:
     std::unordered_map<uint32, uint32> _classSpellGateRefusals;                     // Spell with rows -> MWClassSpellGateRefusal bits (0: gated)
     MWClassSpellLevelTotals _classSpellLevelTotals;
     bool _classSpellLevelsBuilt = false;
+
+    // 27-T1 (D1064): world-class trainers' spells -> the classes whose trainers sell them; its own copy of spell ids (no pointer into ObjectMgr), built
+    // once by BuildClassOwnership (BuildWorldClassTrainerOwnership) and read lock free after.  Empty with no type-4 rows, the fast path of ClassOwnsSpell
+    std::unordered_map<uint32, std::vector<MWClassId>> _trainerSpellOwners;
+    uint32 _worldClassTrainerCount = 0;
+    void BuildWorldClassTrainerOwnership();
+    // 27-T1 (D1063's reach): after BuildClassSpellLevels, logs how many trainers of types 0-3 sell a gated spell (or teach one through a wrapper)
+    void LogTrainersSellingGatedSpells() const;
 };
 
 #define sMWClassMgr MWClassMgr::instance()

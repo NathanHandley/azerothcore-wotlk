@@ -1312,6 +1312,12 @@ bool Creature::CanResetTalents(Player* player) const
     if (!trainer)
         return false;
 
+    // MergedWorlds 27-T1 (D1071; corrects spec 27 section 3.1, which took this for a class-trainer-only test): a world-class trainer resets no
+    // WoW talents and sells no dual spec, even to a character with its class seated.  Every reset path comes here, directly (the gossip options,
+    // MSG_TALENT_WIPE_CONFIRM) or through the prepared menu (the dual-spec and pet-talent selects take only its items; review N6)
+    if (trainer->IsWorldClass())
+        return false;
+
     return player->GetLevel() >= 10 && trainer->IsTrainerValidForPlayer(player);
 }
 

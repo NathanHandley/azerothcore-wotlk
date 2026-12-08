@@ -22,6 +22,7 @@
 #include "ItemTemplate.h"
 #include "Log.h"
 #include "MWWorlds.h"
+#include "ObjectMgr.h"
 #include "Player.h"
 #include "SharedDefines.h"
 #include "SpellInfo.h"
@@ -464,6 +465,10 @@ void MWClassMgr::BuildClassOwnership()
             trainedText.empty() ? std::string("none") : trainedText);
     }
 
+    // 27-T1 (D1064): world-class trainers' spells, last, so the character-wide sets and every handler (Azeroth's included) are final, and
+    // ownership is complete when the flag below flips
+    BuildWorldClassTrainerOwnership();
+
     _ownershipBuilt = true;
 
     LOG_INFO("server.loading", ">> Built MergedWorlds class ownership in {} ms: {} character-wide spells, {} character-wide skill lines ({} registered by modules, "
@@ -543,8 +548,147 @@ bool MWClassMgr::ClassOwnsSpell(MWClassId cls, uint32 spellId) const
 {
     if (!cls.IsSet() || IsCharacterWideSpell(spellId))
         return false;
+    // 27-T1 (D1064): sold by a world-class trainer of the class.  Empty with no type-4 rows (the class switch calls this in tight loops)
+    if (!_trainerSpellOwners.empty() && IsTrainerOwnedSpell(cls, spellId))
+        return true;
     MWClassWorldHandler const* handler = _worldHandlers[cls.world];
     return handler != nullptr && handler->ClassOwnsSpell(cls.id, spellId);
+}
+
+bool MWClassMgr::IsTrainerOwnedSpell(MWClassId cls, uint32 spellId) const
+{
+    auto itr = _trainerSpellOwners.find(spellId);
+    if (itr == _trainerSpellOwners.end())
+        return false;
+    for (MWClassId const& owner : itr->second)
+        if (owner == cls)
+            return true;
+    return false;
+}
+
+// MergedWorlds 27-T1 (MWDevNotes research 27 section 3.1, D1064): a world-class (type 4) trainer's spells are owned by its class, each with a TRAINER
+// level row at the row's ReqLevel (the registry keeps 0 as 1; a module's row for the same class and spell joins, keeping the lower level and both
+// flags).  For a LEARN_SPELL wrapper row the spells it teaches are owned, not the wrapper.  A character-wide spell is sold but not owned (ClassOwnsSpell
+// says no for it anyway) and gets no row.  Run once from BuildClassOwnership, after ObjectMgr::LoadTrainers and before BuildClassSpellLevels closes
+// the registry; a later `.reload trainer` does not come here.  Always logs one line, so a server with no type-4 rows is log-comparable
+void MWClassMgr::BuildWorldClassTrainerOwnership()
+{
+    _trainerSpellOwners.clear();
+    _worldClassTrainerCount = 0;
+
+    // In a fixed order (by class, then trainer id), so the log lines compare between starts
+    std::map<uint32, std::vector<Trainer::Trainer const*>> trainersByClass;
+    for (auto const& [packed, trainers] : sObjectMgr->GetWorldClassTrainers())
+    {
+        std::vector<Trainer::Trainer const*>& sorted = trainersByClass[packed];
+        sorted = trainers;
+        std::sort(sorted.begin(), sorted.end(), [](Trainer::Trainer const* a, Trainer::Trainer const* b) { return a->GetTrainerId() < b->GetTrainerId(); });
+    }
+
+    std::set<uint32> ownerClasses;
+    std::set<std::tuple<uint8, uint16, uint32, uint32, uint32>> ownedRows;     // world, class, spell, ReqLevel, trainer
+    std::set<std::pair<uint32, uint32>> characterWideRows;                      // spell, trainer
+    std::vector<std::string> joinedRows;
+    for (auto const& [packed, trainers] : trainersByClass)
+    {
+        MWClassId const cls(uint8(packed >> 16), uint16(packed & 0xFFFF));
+        for (Trainer::Trainer const* trainer : trainers)
+        {
+            ++_worldClassTrainerCount;
+            for (Trainer::Spell const& trainerSpell : trainer->GetSpells())
+            {
+                // The trainer's own list (Trainer::GetWorldClassTaughtSpells), the one its sale check reads
+                std::vector<uint32> const* taughtSpells = trainer->GetWorldClassTaughtSpells(trainerSpell.SpellId);
+                if (!taughtSpells)
+                    continue;
+                for (uint32 spellId : *taughtSpells)
+                {
+                    if (IsCharacterWideSpell(spellId))
+                    {
+                        characterWideRows.emplace(spellId, trainer->GetTrainerId());
+                        continue;
+                    }
+                    std::vector<MWClassId>& owners = _trainerSpellOwners[spellId];
+                    if (std::find(owners.begin(), owners.end(), cls) == owners.end())
+                        owners.push_back(cls);
+                    ownerClasses.insert(packed);
+                    ownedRows.emplace(cls.world, cls.id, spellId, uint32(trainerSpell.ReqLevel), trainer->GetTrainerId());
+                    // S4: a row that joins a module's row for the class (an AUTO row: the lower level wins, and AUTO is read by the Secondary's "to
+                    // come" list and the client's auto bit), with both levels and the flags it joined.  Review N3: not a join with the class's own
+                    // TRAINER row (a second trainer of the class, or a spell two wrappers teach)
+                    uint8 oldFlags = 0;
+                    if (std::vector<MWClassSpellLevel> const* rows = GetClassSpellLevels(spellId))
+                        for (MWClassSpellLevel const& row : *rows)
+                            if (row.cls == cls)
+                                oldFlags = row.flags;
+                    if (uint8 const oldLevel = GetClassSpellLevel(cls, spellId); (oldFlags & ~MW_CLASS_SPELL_LEVEL_TRAINER) != 0)
+                    {
+                        joinedRows.push_back(Acore::StringFormat("{} {} {}: trainer {} @{} joined {} @{} -> @{}", uint32(cls.world), cls.id, spellId,
+                            trainer->GetTrainerId(), uint32(trainerSpell.ReqLevel), GetClassSpellLevelFlagsText(oldFlags), uint32(oldLevel),
+                            uint32(std::min(oldLevel, std::max<uint8>(trainerSpell.ReqLevel, 1)))));
+                    }
+                    RegisterClassSpellLevel(cls.world, cls.id, spellId, trainerSpell.ReqLevel, MW_CLASS_SPELL_LEVEL_TRAINER);
+                }
+            }
+        }
+    }
+
+    if (_worldClassTrainerCount == 0)
+    {
+        LOG_INFO("server.loading", ">> World-class trainers: none");
+        return;
+    }
+    std::string rowText;
+    for (auto const& [world, classId, spellId, reqLevel, trainerId] : ownedRows)
+        rowText += Acore::StringFormat("{}{} {} {}@{} by {}", rowText.empty() ? " " : ", ", uint32(world), classId, spellId, reqLevel, trainerId);
+    LOG_INFO("server.loading", ">> World-class trainers: {} trainers, {} spells owned by {} classes:{}", _worldClassTrainerCount, uint32(_trainerSpellOwners.size()),
+        uint32(ownerClasses.size()), rowText.empty() ? std::string(" none") : rowText);
+    if (!characterWideRows.empty())
+    {
+        std::string wideText;
+        for (auto const& [spellId, trainerId] : characterWideRows)
+            wideText += Acore::StringFormat(" {} (trainer {})", spellId, trainerId);
+        LOG_INFO("server.loading", ">> World-class trainers: {} character-wide spells sold but not owned (no level row):{}", uint32(characterWideRows.size()), wideText);
+    }
+    std::string joinText;
+    for (std::string const& joined : joinedRows)
+        joinText += (joinText.empty() ? " " : "; ") + joined;
+    LOG_INFO("server.loading", ">> World-class trainer rows joining a module's level row of their class: {}{}", uint32(joinedRows.size()),
+        joinText.empty() ? std::string("") : ":" + joinText);
+}
+
+void MWClassMgr::LogTrainersSellingGatedSpells() const
+{
+    // MergedWorlds 27-T1 (D1063's reach): every trainer now answers Known for a spell in the learned record, and the record only holds gated spells.
+    // So this counts the trainers that are not world-class (types 0-3; an unknown type 5+ counts too) selling a gated spell, by the row's spell
+    // or, for a LEARN_SPELL wrapper, a spell it teaches (SQL cannot see those).  Expected 0 until a stream decides otherwise
+    std::set<std::pair<uint32, uint32>> hits;   // trainer, spell (the row's)
+    for (auto const& [trainerId, trainer] : sObjectMgr->GetTrainers())
+    {
+        if (trainer.IsWorldClass())
+            continue;
+        for (Trainer::Spell const& trainerSpell : trainer.GetSpells())
+        {
+            bool gated = IsGatedSpell(trainerSpell.SpellId);
+            if (SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(trainerSpell.SpellId))
+                for (SpellEffectInfo const& effect : spellInfo->GetEffects())
+                    if (effect.IsEffect(SPELL_EFFECT_LEARN_SPELL) && effect.TriggerSpell && IsGatedSpell(effect.TriggerSpell))
+                        gated = true;
+            if (gated)
+                hits.emplace(trainerId, trainerSpell.SpellId);
+        }
+    }
+    std::set<uint32> trainers;
+    std::string hitText;
+    for (auto const& [trainerId, spellId] : hits)
+    {
+        trainers.insert(trainerId);
+        hitText += Acore::StringFormat(" {}:{}", trainerId, spellId);
+    }
+    if (hits.empty())
+        LOG_INFO("server.loading", ">> Trainers of types 0-3 selling a gated spell: 0");
+    else
+        LOG_INFO("server.loading", ">> Trainers of types 0-3 selling a gated spell: {} ({} rows, trainer:spell):{}", uint32(trainers.size()), uint32(hits.size()), hitText);
 }
 
 bool MWClassMgr::ClassOwnsSkill(MWClassId cls, uint32 skillId) const
@@ -817,6 +961,8 @@ void MWClassMgr::BuildClassSpellLevels()
             idText += Acore::StringFormat(" {}", spellId);
         LOG_INFO("server.loading", ">> Class spell levels not gated, {}: {} spells:{}", GetClassSpellGateRefusalText(reasonPair.first), uint32(reasonPair.second.size()), idText);
     }
+    // 27-T1 (D1063's reach), now that the gate is known
+    LogTrainersSellingGatedSpells();
     LOG_INFO("server.loading", " ");
 }
 

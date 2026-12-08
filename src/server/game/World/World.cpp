@@ -1102,7 +1102,8 @@ void World::SetInitialWorldSettings()
     LOG_INFO("server.loading", "Building MergedWorlds class ownership...");
     sMWClassMgr->BuildClassOwnership();
     // Stage 6 chunk 6.1: the class-spell registry (the level rows the modules registered from OnAfterConfigLoad), judged against the ownership just
-    // built; frozen from here on.  The trainers are already loaded (LoadTrainers, above), should a world ever register trainer rows
+    // built; frozen from here on.  The trainers are already loaded (LoadTrainers, above): BuildClassOwnership registered the world-class trainers'
+    // TRAINER rows (27-T1, D1064), and this also logs the trainers of types 0-3 selling a gated spell
     LOG_INFO("server.loading", "Building MergedWorlds class spell levels...");
     sMWClassMgr->BuildClassSpellLevels();
 
