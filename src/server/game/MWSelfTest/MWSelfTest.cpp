@@ -190,6 +190,7 @@ namespace
         { "mod_rowow_identity_family",                          "guid IN ({K})",                                    true  },
         { "mod_rowow_identity_job_history",                     "guid IN ({K})",                                    true  },
         { "mod_rowow_identity_memo",                            "guid IN ({K})",                                    true  },
+        { "mod_rowow_identity_placement",                       "guid = {G}",                                       true  },
         { "mod_rowow_identity_quest",                           "guid IN ({K})",                                    true  },
         { "mod_rowow_identity_skill",                           "guid IN ({K})",                                    true  },
         { "mod_rowow_identity_slot",                            "guid IN ({K})",                                    true  },
@@ -530,6 +531,8 @@ namespace
             QueryIdsInto(Acore::StringFormat("SELECT identity FROM mod_rowow_identity_slot WHERE guid = {}", guid), ids.K);
         if (HasTable(schema, "mod_rowow_class_identity"))
             QueryIdsInto(Acore::StringFormat("SELECT identity FROM mod_rowow_class_identity WHERE guid = {}", guid), ids.K);
+        if (HasTable(schema, "mod_rowow_identity_placement")) // R1: an identity a GM unlinked is kept only here
+            QueryIdsInto(Acore::StringFormat("SELECT identity FROM mod_rowow_identity_placement WHERE guid = {}", guid), ids.K);
         if (HasTable(schema, "mod_cityofheroes_hero"))
             QueryIdsInto(Acore::StringFormat("SELECT hero_id FROM mod_cityofheroes_hero WHERE guid = {}", guid), ids.K);
         QueryIdsInto(Acore::StringFormat("SELECT id FROM mail WHERE receiver = {}", guid), ids.Mails);
@@ -783,6 +786,7 @@ namespace
             { "character_pet",            "SELECT COUNT(*) FROM character_pet WHERE id IN (" + pets + ") AND owner <> " + g },
             { "mod_rowow_identity_slot",  "SELECT COUNT(*) FROM mod_rowow_identity_slot WHERE identity IN (" + keys + ") AND guid <> " + g },
             { "mod_rowow_class_identity", "SELECT COUNT(*) FROM mod_rowow_class_identity WHERE identity IN (" + keys + ") AND guid <> " + g },
+            { "mod_rowow_identity_placement", "SELECT COUNT(*) FROM mod_rowow_identity_placement WHERE identity IN (" + keys + ") AND guid <> " + g },
             { "mod_cityofheroes_hero",    "SELECT COUNT(*) FROM mod_cityofheroes_hero WHERE hero_id IN (" + keys + ") AND guid <> " + g },
         };
         std::string found;
