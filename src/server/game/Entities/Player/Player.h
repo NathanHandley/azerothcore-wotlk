@@ -1659,7 +1659,11 @@ public:
     [[nodiscard]] PetStable const* GetPetStable() const { return m_petStable.get(); }
 
     [[nodiscard]] Pet* GetPet() const;
-    Pet* SummonPet(uint32 entry, float x, float y, float z, float ang, PetType petType, Milliseconds duration = 0ms, uint32 healthPct = 0);
+    // MergedWorlds chunk 24-P1 (D990): createdBySpellId, the spell that summons the pet (0: not known, the stock behaviour), is set on a new pet
+    // and its owning class resolved before the old pet is removed and before the first save; also set on a known pet loaded from a row that has
+    // no spell (not for a spell with a duration)
+    Pet* SummonPet(uint32 entry, float x, float y, float z, float ang, PetType petType, Milliseconds duration = 0ms, uint32 healthPct = 0,
+        uint32 createdBySpellId = 0);
     void RemovePet(Pet* pet, PetSaveMode mode, bool returnreagent = false);
     bool CanPetResurrect();
     bool IsExistPet();

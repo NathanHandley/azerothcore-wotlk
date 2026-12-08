@@ -3468,7 +3468,8 @@ void Spell::EffectSummonPet(SpellEffIndex effIndex)
 
     float x, y, z;
     owner->GetClosePoint(x, y, z, owner->GetObjectSize());
-    Pet* pet = owner->SummonPet(petentry, x, y, z, owner->GetOrientation(), SUMMON_PET);
+    // MergedWorlds chunk 24-P1 (D990): the spell, so the pet has it and its owning class before anything is replaced or saved
+    Pet* pet = owner->SummonPet(petentry, x, y, z, owner->GetOrientation(), SUMMON_PET, 0ms, 0, m_spellInfo->Id);
     if (!pet)
         return;
 
