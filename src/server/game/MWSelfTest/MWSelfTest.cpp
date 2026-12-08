@@ -187,6 +187,8 @@ namespace
         { "mod_rowow_identity",                                 "guid IN ({K})",                                    true  },
         { "mod_rowow_identity_action",                          "guid IN ({K})",                                    true  },
         { "mod_rowow_identity_cart",                            "guid IN ({K})",                                    true  },
+        { "mod_rowow_identity_carried_migration",               "guid = {G}",                                       true  },
+        { "mod_rowow_identity_carried_pending",                 "identity IN ({K})",                                true  },
         { "mod_rowow_identity_character",                       "guid IN ({K})",                                    true  },
         { "mod_rowow_identity_equipment",                       "guid IN ({K})",                                    true  },
         { "mod_rowow_identity_family",                          "guid IN ({K})",                                    true  },
@@ -273,6 +275,7 @@ namespace
         { "account_bank_item",                       "bank",    "SELECT item FROM account_bank_item WHERE account = {A}",                                 false },
         { "mod_everquest_character_class_inventory", "eqinv",   "SELECT item FROM mod_everquest_character_class_inventory WHERE guid IN ({K})",           false },
         { "mod_rowow_identity_stowed_item",          "stowed",  "SELECT item_guid FROM mod_rowow_identity_stowed_item WHERE guid IN ({K})",               false },
+        { "mod_rowow_identity_carried_pending",      "pending", "SELECT item FROM mod_rowow_identity_carried_pending WHERE identity IN ({K})",           false },
         { "mod_rowow_identity_equipment",            "roequip", "SELECT item_guid FROM mod_rowow_identity_equipment WHERE guid IN ({K})",                 false },
         { "character_gifts",                         "gift",    "SELECT item_guid FROM character_gifts WHERE guid = {G}",                                 false },
     };
