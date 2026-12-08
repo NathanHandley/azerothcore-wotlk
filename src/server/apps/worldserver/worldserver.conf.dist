@@ -705,6 +705,7 @@ Logger.diff=3,Console Server
 Logger.mmaps=4,Server
 Logger.scripts.hotswap=4,Console Server
 Logger.server=4,Console Server
+Logger.server.mwselftest=4,Console Server
 Logger.sql.sql=2,Console Errors
 Logger.sql.updates=4,Console Server Errors
 Logger.sql=4,Console Server
@@ -5125,6 +5126,40 @@ MW.World.0.MaxLevel = 0
 MW.World.1.MaxLevel = 0
 MW.World.2.MaxLevel = 0
 MW.World.5.MaxLevel = 0
+
+#
+###################################################################################################
+
+###################################################################################################
+# MERGEDWORLDS CLASS SELFTEST (MWSelfTest/MWSelfTest.cpp, .mwclass selftest)
+#
+#    MW.SelfTest.Enable
+#        Description: The in-server class-system selftest (.mwclass selftest run|status|abort|restore,
+#                     console and SOAP only). With 0 nothing of it is registered but the command,
+#                     which refuses. A run logs the allow-listed character in on a socket-less
+#                     session, changes its classes, and restores every row of it at the end from a
+#                     snapshot file under the logs directory (mwselftest/). It refuses to start
+#                     while any session is open, in MW standby, sunset, a rollover window or with
+#                     MW.Handoff.Enabled, and needs CharacterDatabase.WorkerThreads = 1. Never on a
+#                     realm players use. Read at startup only (.reload config does not change it).
+#        Default:     0 - (Off)
+#                     1 - (On)
+
+MW.SelfTest.Enable = 0
+
+#
+#    MW.SelfTest.Characters
+#        Description: The one character a run may use, as guid:name:account (phase 1: exactly one).
+#                     The name and the account must be the characters table's or nothing runs, and
+#                     the account must hold no other character. While a run is active every
+#                     character-list operation (list, create, delete, rename, login) on that account
+#                     is refused, and the run aborts if any session opens. A run refuses while a
+#                     snapshot marker of an unfinished run is on disk (logs/mwselftest/); only
+#                     `.mwclass selftest restore` applies it. Read at startup only.
+#        Example:     "291:Rigcoh:30"
+#        Default:     "" - (None: every run is refused)
+
+MW.SelfTest.Characters = ""
 
 #
 ###################################################################################################
