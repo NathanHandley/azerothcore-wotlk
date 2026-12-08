@@ -156,10 +156,12 @@ public:
     [[nodiscard]] uint32 GetMWClassKey() const { return m_mwClassKey; }
     // Chunk 24-P1 (D990, C1): the owning class a pet made by spellId would take now, with no Pet needed (the DK exception reads a stable row
     // before Create; .mwpet list shows a row's answer without writing it).  The first seated class (Primary, Secondary, Bonus) whose handler owns
-    // the spell, else an active WoW Hunter for a HUNTER_PET, else none (world MW_CLASS_WORLD_NONE).  A no-op when world is already set
-    static void ResolveMWClassOwner(Player const* owner, uint32 spellId, PetType type, uint8& world, uint32& key);
-    // Stamps this pet with ResolveMWClassOwner's answer for its UNIT_CREATED_BY_SPELL (kept once set).  Chunk 24-P1: public, so Player::SummonPet
-    // stamps a fresh pet before its first save
+    // the spell, else an active WoW Hunter for a HUNTER_PET, else (chunk 24-P1b, TODO T312) the seated class a world module names for the pet
+    // (MWClassMgr::GetPetOwnerClass, by spellId and creatureEntry: an item's pet), else none (world MW_CLASS_WORLD_NONE).  A no-op when world is
+    // already set
+    static void ResolveMWClassOwner(Player const* owner, uint32 spellId, uint32 creatureEntry, PetType type, uint8& world, uint32& key);
+    // Stamps this pet with ResolveMWClassOwner's answer for its UNIT_CREATED_BY_SPELL and its entry (kept once set).  Chunk 24-P1: public, so
+    // Player::SummonPet stamps a fresh pet before its first save
     void _ResolveMWClassOwner(Player const* owner);
     // Chunk 24-P1 (D990, C3/C4/C6): the pet's owning class is seated now (a slot of the same world and key) and is not of Azeroth.  The part of
     // permanence by owning class that P1 adds; a WoW class's pet keeps the stock tests (the Azeroth guard)

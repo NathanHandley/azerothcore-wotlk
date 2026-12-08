@@ -695,6 +695,7 @@ namespace
         uint8 slot = 0;
         uint8 type = 0;
         uint32 createdBySpell = 0;
+        uint32 entry = 0;               // Chunk 24-P1b (TODO T312): the creature entry, for MWClassMgr::GetPetOwnerClass
         uint8 world = MW_CLASS_WORLD_NONE;
         uint32 key = 0;
         bool stamp = false;             // Live with no class yet; world and key are the one worked out now
@@ -728,8 +729,9 @@ namespace
 
     // Reads every pet of the character (after transaction 1, so the pet that was out is saved as current) and works out what transaction 2 does
     // with them.  A live pet with no class yet takes Pet::_ResolveMWClassOwner's answer for the OLD set (the first active class that owns the spell
-    // that made it; a tamed pet with none goes to an active WoW Hunter); one no class claims stays with the character.  Every live pet of a class the
-    // new set does not hold is parked (a leaving class's, and one left with the character before chunk 4.5 by a class it no longer holds, TODO T31);
+    // that made it; a tamed pet with none goes to an active WoW Hunter; else, chunk 24-P1b, the seated class a world module names for it); one no
+    // class claims stays with the character.  Every live pet of a class the new set does not hold is parked (a leaving class's, and one left with
+    // the character before chunk 4.5 by a class it no longer holds, TODO T31);
     // every parked pet of a class the new set holds comes back.  Places: one current pet (one that stays keeps slot 0, else the first returning
     // class's, in the order Primary, Secondary, Bonus; any other returning current pet goes out of slot, 100), one pet per stable slot (a returning
     // stabled pet whose slot is taken goes to a free one, else out of slot), and at most one hunter pet current or out of slot, as the stock save
@@ -754,12 +756,13 @@ namespace
                 pet.createdBySpell = fields[4].Get<uint32>();
                 pet.world = fields[5].Get<uint8>();
                 pet.key = fields[6].Get<uint32>();
+                pet.entry = fields[7].Get<uint32>();
                 pet.newSlot = pet.slot;
                 plan.pets.push_back(pet);
             } while (result->NextRow());
         }
 
-        // The same rule as Pet::ResolveMWClassOwner (chunk 24-P1's static; chunk P3 may call it here): keep the two in step
+        // The same rule as Pet::ResolveMWClassOwner (chunk 24-P1's static, with 24-P1b's third step; chunk P3 may call it here): keep the two in step
         MWClassSet const& classSet = player->GetClassSet();
         for (SwitchPet& pet : plan.pets)
         {
@@ -780,6 +783,21 @@ namespace
                 pet.world = MW_WORLD_AZEROTH;
                 pet.key = CLASS_HUNTER;
                 pet.stamp = true;
+            }
+            // Chunk 24-P1b (TODO T312): the rule's third step, a world module's answer for a class seated now (the slot gives the key)
+            if (!pet.stamp)
+            {
+                MWClassId const named = sMWClassMgr->GetPetOwnerClass(player, pet.createdBySpell, pet.entry);
+                for (MWActiveClass const& slot : classSet.slots)
+                {
+                    if (named.IsSet() && slot.IsSet() && slot.cls == named)
+                    {
+                        pet.world = slot.cls.world;
+                        pet.key = slot.key;
+                        pet.stamp = true;
+                        break;
+                    }
+                }
             }
             if (!pet.stamp)
                 LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): pet {} (spell {}) belongs to no class of the character and stays with it",
@@ -5239,6 +5257,7 @@ uint8 Player::_PrepareBorderDeparture(WorldLocation const& destination, uint32 o
     std::string const placeName = MWWorlds::GetWorldName(world);
     char const* refusal = nullptr;
     std::string text;
+    std::string seatText;   // TODO T315 (24-P1b): the refused candidate's reason, for the refusal's log line too
     MWBorderResolution resolution;
     if (ResolveBorderSet(world, plane, destination.GetMapId(), resolution) == MW_BORDER_STEP_NONE)
     {
@@ -5258,7 +5277,6 @@ uint8 Player::_PrepareBorderDeparture(WorldLocation const& destination, uint32 o
         refusal = "no class of the character can be the Primary there (step d)";
         text = Acore::StringFormat("None of your classes can be played in {} yet, so you cannot go there.", placeName);
         // Stage 10 chunk 10.12's fix batch (review N1): a candidate its world handler would not seat there says why instead
-        std::string seatText;
         if (resolution.seatRefused.IsSet() && !_CanSeatPrimaryOnMap(resolution.seatRefused, destination.GetMapId(), &seatText) && !seatText.empty())
             text = Acore::StringFormat("{} So you cannot go to {} yet.", seatText, placeName);
     }
@@ -5267,8 +5285,11 @@ uint8 Player::_PrepareBorderDeparture(WorldLocation const& destination, uint32 o
     // the world thread (Player::LeaveQueuesAfterBorder, marked where the crossing is decided below)
     if (refusal)
     {
-        LOG_INFO("server.mwclass", "Player::_PrepareBorderDeparture: player {} ({}) on map {} is not let to map {} (world {}, plane {}): {} ({})", GetName(), GetGUID().GetCounter(),
-            mapId, destination.GetMapId(), uint32(world), uint32(plane), refusal, m_mwTeleportReentry ? "at the delayed teleport's re-entry" : "at the teleport's first pass");
+        // TODO T315 (folded into 24-P1b): the line names the class its world handler would not seat there and why, as _MoveUnfitHome's does
+        LOG_INFO("server.mwclass", "Player::_PrepareBorderDeparture: player {} ({}) on map {} is not let to map {} (world {}, plane {}): {}{} ({})", GetName(),
+            GetGUID().GetCounter(), mapId, destination.GetMapId(), uint32(world), uint32(plane), refusal, resolution.seatRefused.IsSet() ?
+            Acore::StringFormat("; {} passed over: {}", GetSwitchClassText(resolution.seatRefused), seatText) : std::string(),
+            m_mwTeleportReentry ? "at the delayed teleport's re-entry" : "at the teleport's first pass");
         if (GetSession())
             ChatHandler(GetSession()).SendSysMessage(text);
         SendTransferAborted(destination.GetMapId(), TRANSFER_ABORT_MAP_NOT_ALLOWED);

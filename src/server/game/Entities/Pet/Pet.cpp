@@ -249,7 +249,7 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
     // writes the stamp, as the save path always did, and .mwpet list shows classresolved=now until then
     uint8 mwClassWorld = petInfo->MWWorld;
     uint32 mwClassKey = petInfo->MWClassKey;
-    ResolveMWClassOwner(owner, petInfo->CreatedBySpellId, petInfo->Type, mwClassWorld, mwClassKey);
+    ResolveMWClassOwner(owner, petInfo->CreatedBySpellId, petInfo->CreatureId, petInfo->Type, mwClassWorld, mwClassKey);
 
     // DK Pet exception: a Death Knight's ghoul comes back only while it is a permanent pet (Master of Ghouls).  MergedWorlds stage 5 (chunk 5.4):
     // for the Death Knight's own kind of pet only, a summoned undead (the pairing Pet::IsPermanentPetFor makes), so a Hunter's or a Warlock's pet
@@ -2565,8 +2565,11 @@ void Pet::FillPetInfo(PetStable::PetInfo* petInfo) const
 // MergedWorlds class system (DESIGN.md B.0 ruling 5): a pet that has no owning class yet takes the first of the owner's active classes
 // (Primary, Secondary, Bonus) that owns the spell that made it; a tamed pet with no such class goes to an active WoW Hunter.  Kept once set.
 // Chunk 24-P1 (D990, C1): the rule itself is the static ResolveMWClassOwner, which needs no Pet; it runs at the summon (Player::SummonPet, before
-// the old pet is replaced and the first save), at the load of a row with no stamp (LoadPetFromDB) and at every save
-void Pet::ResolveMWClassOwner(Player const* owner, uint32 spellId, PetType type, uint8& world, uint32& key)
+// the old pet is replaced and the first save), at the load of a row with no stamp (LoadPetFromDB) and at every save.  Chunk 24-P1b (TODO T312,
+// D980): a third step, after the Hunter, for a pet neither claims (an item's pet, such as Rage of Zomm 93710): the seated class a world module
+// names (MWClassMgr::GetPetOwnerClass, by spell and creature entry), stamped with that slot's world and record key.  With no handler overriding
+// MWClassWorldHandler::GetPetOwnerClass it answers none, and the rule is 24-P1's.  PlanSwitchPets (PlayerClassSwitch.cpp) keeps a copy
+void Pet::ResolveMWClassOwner(Player const* owner, uint32 spellId, uint32 creatureEntry, PetType type, uint8& world, uint32& key)
 {
     if (world != MW_CLASS_WORLD_NONE || owner == nullptr || !owner->GetClassSet().loaded)
         return;
@@ -2584,12 +2587,26 @@ void Pet::ResolveMWClassOwner(Player const* owner, uint32 spellId, PetType type,
     {
         world = MW_WORLD_AZEROTH;
         key = CLASS_HUNTER;
+        return;
+    }
+    // Chunk 24-P1b (TODO T312): a world module's answer, taken only for a class seated now (the dispatcher checks it; the slot gives the key)
+    MWClassId const named = sMWClassMgr->GetPetOwnerClass(owner, spellId, creatureEntry);
+    if (!named.IsSet())
+        return;
+    for (MWActiveClass const& slot : owner->GetClassSet().slots)
+    {
+        if (slot.IsSet() && slot.cls == named)
+        {
+            world = slot.cls.world;
+            key = slot.key;
+            return;
+        }
     }
 }
 
 void Pet::_ResolveMWClassOwner(Player const* owner)
 {
-    ResolveMWClassOwner(owner, GetUInt32Value(UNIT_CREATED_BY_SPELL), getPetType(), m_mwClassWorld, m_mwClassKey);
+    ResolveMWClassOwner(owner, GetUInt32Value(UNIT_CREATED_BY_SPELL), GetEntry(), getPetType(), m_mwClassWorld, m_mwClassKey);
 }
 
 // Chunk 24-P1 (D990, C3): a pet whose owning class is seated now and is of another world than Azeroth.  A stamped class that is not seated (a row

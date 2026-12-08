@@ -100,7 +100,7 @@ public:
         char const* resolved = "row";
         if (world == MW_CLASS_WORLD_NONE)
         {
-            Pet::ResolveMWClassOwner(player, info.CreatedBySpellId, info.Type, world, key);
+            Pet::ResolveMWClassOwner(player, info.CreatedBySpellId, info.CreatureId, info.Type, world, key);     // 24-P1b (T312): with the entry
             resolved = world == MW_CLASS_WORLD_NONE ? "none" : "now";
         }
         CreatureTemplate const* creatureTemplate = sObjectMgr->GetCreatureTemplate(info.CreatureId);

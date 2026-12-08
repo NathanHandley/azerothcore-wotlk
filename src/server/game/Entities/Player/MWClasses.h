@@ -907,6 +907,12 @@ public:
     // whose line holds the job of the identity in use; mod-cityofheroes: the made hero's archetype).  Not set: none.  Asked by nothing yet.  Its caller
     // (Player::ResolveBorderSet) is reached from the character's own packet handlers (GetLevelForMap): memory only, never the database
     virtual MWClassId GetFirstClassFor(Player const* /*player*/) const { return MWClassId(); }
+    // Chunk 24-P1b (TODO T312, spec 24 D980): the class of this world that owns a pet no seated class's ClassOwnsSpell claims (an item's pet:
+    // mod-everquest's Manifest Elements, Rage of Zomm 93710, for the Magician).  spellId: the pet's created-by spell (may be 0); creatureEntry: the
+    // pet's creature entry.  Not set: none.  Asked by MWClassMgr::GetPetOwnerClass, the third step of Pet::ResolveMWClassOwner's rule (and its copy
+    // in PlanSwitchPets), only of a world with a seated class; the core takes the answer only when that class is seated now.  Runs in a pet's saves
+    // and at its load on the map thread: memory only, never the database.  Default none
+    virtual MWClassId GetPetOwnerClass(Player const* /*player*/, uint32 /*spellId*/, uint32 /*creatureEntry*/) const { return MWClassId(); }
     // Stage 10 chunk 10.12 (MWDevNotes research 15b's read at ~356) and its fix batch (review M2, S1, S3): whether a class of this world can be put in a
     // slot for a character bound for mapId, as a LASTING fact of the place and the character (never a busy state: those are CanSwitch's).  Asked by the
     // border resolver (Player::ResolveBorderSet) for each Primary candidate of steps (a), (b) and (c), the ones that change the Primary, on the
@@ -1125,6 +1131,10 @@ public:
     // world-class (type 4) trainer of the class sells is owned by it as well, with or without a handler (IsTrainerOwnedSpell).  Every caller
     // (GetOwnersAmong, GetSpellOwners, Player::IsSpellSkillValidFor, the gate's rule 2, the class switch, pets) sees it through here
     bool ClassOwnsSpell(MWClassId cls, uint32 spellId) const;
+    // Chunk 24-P1b (TODO T312): the owning class a world module names for a pet no seated class's ClassOwnsSpell claims (MWClassWorldHandler::
+    // GetPetOwnerClass).  Asks the handler of each world that has a seated class, once per world, in slot order (Primary, Secondary, Bonus); the
+    // first answer that is set, of that handler's world and a class seated now wins, else none.  Memory only: the player's map thread
+    MWClassId GetPetOwnerClass(Player const* player, uint32 spellId, uint32 creatureEntry) const;
     // 27-T1 (D1064): whether a world-class trainer of the class sells the spell (for a LEARN_SPELL wrapper row, the spells it teaches).  Built once by
     // BuildClassOwnership from ObjectMgr::GetWorldClassTrainers() and frozen: a `.reload trainer` does not change it (restart after editing type-4
     // rows).  Character-wide spells are never trainer-owned.  Any thread, no lock

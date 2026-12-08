@@ -555,6 +555,43 @@ bool MWClassMgr::ClassOwnsSpell(MWClassId cls, uint32 spellId) const
     return handler != nullptr && handler->ClassOwnsSpell(cls.id, spellId);
 }
 
+// Chunk 24-P1b (TODO T312): Pet::ResolveMWClassOwner's third step.  Each world with a seated class is asked once, in slot order; an answer of another
+// world or of a class not seated now is passed over (the next world is asked).  With no handler overriding GetPetOwnerClass every answer is unset,
+// so this returns none
+MWClassId MWClassMgr::GetPetOwnerClass(Player const* player, uint32 spellId, uint32 creatureEntry) const
+{
+    if (player == nullptr || !player->GetClassSet().loaded)
+        return MWClassId();
+
+    MWClassSet const& classSet = player->GetClassSet();
+    auto seated = [&classSet](MWClassId cls)
+    {
+        for (MWActiveClass const& slot : classSet.slots)
+            if (slot.IsSet() && slot.cls == cls)
+                return true;
+        return false;
+    };
+
+    for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
+    {
+        MWActiveClass const& slot = classSet.slots[i];
+        if (!slot.IsSet())
+            continue;
+        uint8 const world = slot.cls.world;
+        bool asked = false;
+        for (uint8 j = 0; j < i; ++j)
+            if (classSet.slots[j].IsSet() && classSet.slots[j].cls.world == world)
+                asked = true;
+        MWClassWorldHandler const* handler = _worldHandlers[world];
+        if (asked || handler == nullptr)
+            continue;
+        MWClassId const cls = handler->GetPetOwnerClass(player, spellId, creatureEntry);
+        if (cls.IsSet() && cls.world == world && seated(cls))
+            return cls;
+    }
+    return MWClassId();
+}
+
 bool MWClassMgr::IsTrainerOwnedSpell(MWClassId cls, uint32 spellId) const
 {
     auto itr = _trainerSpellOwners.find(spellId);
