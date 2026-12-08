@@ -10017,14 +10017,31 @@ Pet* Player::GetPet() const
     return nullptr;
 }
 
-Pet* Player::SummonPet(uint32 entry, float x, float y, float z, float ang, PetType petType, Milliseconds duration /*= 0ms*/, uint32 healthPct /*= 0*/)
+Pet* Player::SummonPet(uint32 entry, float x, float y, float z, float ang, PetType petType, Milliseconds duration /*= 0ms*/, uint32 healthPct /*= 0*/,
+    uint32 createdBySpellId /*= 0*/)
 {
     PetStable& petStable = GetOrInitPetStable();
 
     Pet* pet = new Pet(this, petType);
 
+    // The pet of this entry the character already has is loaded from its row (the common path for a known pet)
     if (petType == SUMMON_PET && pet->LoadPetFromDB(this, entry, 0, false, healthPct))
     {
+        // MergedWorlds chunk 24-P1 (D990, design check S1): a row saved with no spell (a crash between a pre-P1 summon's first and second save)
+        // takes the summoning spell and its owning class now; the next save writes both.  The pet number field, the spell list and the pet auras
+        // were decided at the load without them, so such a pet is permanent by its class only from its next load.  Review SHOULD 1: never for a
+        // spell with a duration (its row would load as a temporary summon from then on, with no spells and no action bar, and the next save would
+        // empty its pet_spell rows), and only for a pet spell (SPELL_EFFECT_SUMMON_PET) on a SUMMON_PET
+        SpellInfo const* summonSpellInfo = createdBySpellId != 0 ? sSpellMgr->GetSpellInfo(createdBySpellId) : nullptr;
+        if (summonSpellInfo && summonSpellInfo->GetDuration() <= 0 && summonSpellInfo->HasEffect(SPELL_EFFECT_SUMMON_PET) &&
+            pet->getPetType() == SUMMON_PET && pet->GetUInt32Value(UNIT_CREATED_BY_SPELL) == 0)
+        {
+            pet->SetUInt32Value(UNIT_CREATED_BY_SPELL, createdBySpellId);
+            pet->_ResolveMWClassOwner(this);
+            if (IsClass(CLASS_WARLOCK, CLASS_CONTEXT_PET) || pet->IsOwnedBySeatedOtherWorldClass(this))
+                SetLastPetSpell(createdBySpellId);     // What Pet::AddToWorld would have recorded (C6)
+        }
+
         // Remove Demonic Sacrifice auras (known pet)
         Unit::AuraEffectList const& auraClassScripts = GetAuraEffectsByType(SPELL_AURA_OVERRIDE_CLASS_SCRIPTS);
         for (Unit::AuraEffectList::const_iterator itr = auraClassScripts.begin(); itr != auraClassScripts.end();)
@@ -10076,6 +10093,15 @@ Pet* Player::SummonPet(uint32 entry, float x, float y, float z, float ang, PetTy
         return nullptr;
     }
 
+    // MergedWorlds chunk 24-P1 (D990, spec 3.1, C2): the spell and the owning class before the old pet is removed, SetMinion, the pet number,
+    // AddToWorld (last pet spell), FillPetInfo and the first save, which before this all saw spell 0 and no class (the stamp came at the second
+    // save).  Spell::EffectSummonPet sets the same spell again after this returns
+    if (createdBySpellId != 0)
+    {
+        pet->SetUInt32Value(UNIT_CREATED_BY_SPELL, createdBySpellId);
+        pet->_ResolveMWClassOwner(this);
+    }
+
     if (petType == SUMMON_PET && petStable.CurrentPet)
         RemovePet(nullptr, PET_SAVE_NOT_IN_SLOT);
 
@@ -10096,7 +10122,8 @@ Pet* Player::SummonPet(uint32 entry, float x, float y, float z, float ang, PetTy
         }
         else
         {
-            pet->GetCharmInfo()->SetPetNumber(pet_number, false);
+            // MergedWorlds chunk 24-P1 (D990, C4): additive, also a pet owned by a seated non-Azeroth class, whatever its creature type
+            pet->GetCharmInfo()->SetPetNumber(pet_number, pet->IsOwnedBySeatedOtherWorldClass(this));
         }
 
         pet->SetUInt32Value(UNIT_FIELD_PETEXPERIENCE, 0);

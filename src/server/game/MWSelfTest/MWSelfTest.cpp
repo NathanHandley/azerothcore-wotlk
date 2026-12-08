@@ -318,6 +318,10 @@ namespace
     // (s1010\t3a.out F0) is the same in these two readings
     char const* const RigRec0 = "0|0|0|0|1|5|8";
     char const* const RigClasses0 = "0,1 L30; 5,3 L30; 5,4 L10; 5,7 L45; 5,8 L30";
+    // Lane RO R1 (mod-rowow, merge round 5): the relog in attr and in align places the character's Ragnarok
+    // identity (the Novice) on a record: (1,4015) in attr, (1,4008) in align (E:\MW\mw-dev4\scratch\lane\R1-REPORT.md).
+    char const* const RigClassesAttr = "0,1 L30; 1,4015 L1; 5,3 L30; 5,4 L10; 5,7 L45; 5,8 L30";
+    char const* const RigClassesAlign = "0,1 L30; 1,4008 L1; 5,3 L30; 5,4 L10; 5,7 L45; 5,8 L30";
     char const* const RigClassRows0 = "0,1 id 1 L30 xp 0 peak 30 flags 1; 5,3 id 3 L30 xp 0 peak 0 flags 1; 5,4 id 4 L10 xp 0 peak 0 flags 0; "
         "5,7 id 7 L45 xp 0 peak 0 flags 3; 5,8 id 8 L30 xp 0 peak 30 flags 1";
     uint32 const C4Entry = 110451;          // s92a\coord\c4.sh: the Norrath "Cloth Shirt*"
@@ -2521,13 +2525,14 @@ private:
         AddLogin("2");
         AddExpectMem("A3.rec", "rec", "2|4|1|5|3|5|8", "new-c1.out:85, kept by the relog");
         AddCaptureMem("A3m");
-        AddCompare("A3.loaded", "A3", "A3m", { "chr", "money", "rec", "classes" }, "the relog loads what was saved");
+        AddCompare("A3.loaded", "A3", "A3m", { "chr", "money", "rec" }, "the relog loads what was saved");
+        AddExpectMem("A3.classes", "classes", RigClassesAttr, "saved (A2.classes) + exactly R1's placement record 1,4015");
         AddGm(".mwclass attributes 1 4 1 {N}");
         AddWaitSwitch();
         AddExpectMem("A4.rec", "rec", "1|4|1|5|3|5|8", "new-c1.out:144-145, C4: set at once");
         AddLogout("2");
         AddExpectDb("A4.dbrec", "rec", "1|4|1|5|3|5|8", "new-c1.out:180");
-        AddExpectDb("A4.classes", "classes", RigClasses0, "new-c1.out:180");
+        AddExpectDb("A4.classes", "classes", RigClassesAttr, "new-c1.out:180 + R1's placement record (R1-REPORT.md)");
         AddCheckMails("A4.mail", 1, 4, "still only A2's mail: C4 is set at once, nothing closes");
         AddCheckItems("A4.items");
     }
@@ -2551,7 +2556,8 @@ private:
         AddCaptureDb("L3");
         AddLogin("2");
         AddCaptureMem("L3m");
-        AddCompare("L3.loaded", "L3", "L3m", { "chr", "money", "rec", "classes" }, "new-c3.out d3r: the relog loads what was saved");
+        AddCompare("L3.loaded", "L3", "L3m", { "chr", "money", "rec" }, "new-c3.out d3r: the relog loads what was saved");
+        AddExpectMem("L3.classes", "classes", RigClassesAlign, "saved (L2.classes) + exactly R1's placement record 1,4008");
         AddGm(".mwclass alignment 1 {N}");
         AddWaitSwitch();
         AddExpectMem("L4.rec", "rec", "1|4|1|0|1|255|0", "new-c3.out:130-132: set at once, no Secondary");
@@ -2560,7 +2566,7 @@ private:
         AddExpectMem("L5.rec", "rec", "1|4|1|0|1|5|8", "new-c3.out:133-135: the Bard taken back");
         AddLogout("2");
         AddExpectDb("L5.dbrec", "rec", "1|4|1|0|1|5|8", "new-c3.out:133-135");
-        AddExpectDb("L5.classes", "classes", RigClasses0, "the records stay");
+        AddExpectDb("L5.classes", "classes", RigClassesAlign, "the records stay, with R1's placement record");
         AddCheckItems("L5.items");
     }
 
