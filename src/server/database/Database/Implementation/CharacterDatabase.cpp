@@ -941,7 +941,7 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     // MergedWorlds class system (stage 4 chunk 4.5, DESIGN.md B.0 ruling 5): pets leave and return with the class that owns them.  A parked pet has
     // owner 0 and mw_owner the character, so every stock read by owner passes it by.  Rows are only ever updated, never deleted, by a switch
     // Every pet of the character, live or parked, as transaction 1 left them.  Binds: guid, guid
-    PrepareStatement(CHAR_SEL_MW_SWITCH_PETS, "SELECT id, owner, slot, PetType, CreatedBySpell, mw_world, mw_class_key FROM character_pet WHERE owner = ? OR (owner = 0 AND mw_owner = ?)", CONNECTION_SYNCH);
+    PrepareStatement(CHAR_SEL_MW_SWITCH_PETS, "SELECT id, owner, slot, PetType, CreatedBySpell, mw_world, mw_class_key, entry FROM character_pet WHERE owner = ? OR (owner = 0 AND mw_owner = ?)", CONNECTION_SYNCH);
     // A live pet with no class yet takes the one the switch worked out.  Binds: world, class_key, id, guid
     PrepareStatement(CHAR_UPD_MW_PET_STAMP, "UPDATE character_pet SET mw_world = ?, mw_class_key = ?, mw_owner = owner WHERE id = ? AND owner = ? AND mw_world = 255", CONNECTION_ASYNC);
     // A class's live pets are parked.  Binds: guid, world, class_key

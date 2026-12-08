@@ -1043,6 +1043,99 @@ struct MWClassEquipmentMailPlan
     }
 };
 
+// Chunk W2a (research 19 section 5 row W2, D588 step 2; the W2 contract, Lane RO's W3b-PLAN.md section 2 with addendum D1-D3; scratch\sW2 PLAN.md and
+// DESIGN-CHECK.md's "Final W2a header").  W2.7a: one row of mw_character_inventory: bagGuid 0 = bag 0 (slot 19-22 a bag place, 23-38 backpack), else
+// the bag's item guid and the place in it
+struct MWClassInventoryRow
+{
+    ObjectGuid::LowType itemGuid = 0;
+    ObjectGuid::LowType bagGuid = 0;
+    uint8 slot = 0;
+    uint32 itemEntry = 0;
+};
+
+// W2.4 (the adoption, D588 step 2): one item of a module's list, by guid with its home place
+struct MWClassInventoryAdoptItem
+{
+    ObjectGuid::LowType itemGuid = 0;   // item_instance guid; owner must be this character.  No Item*: the core loads every object (D1)
+    ObjectGuid::LowType bagGuid = 0;    // home: 0 = bag 0 with slot 19-22 (a bag place) or 23-38 (backpack); else the item guid of a bag OF THIS LIST
+    uint8 slot = 0;                     //   whose own home is a bag place, slot its place in that bag.  bagGuid 0 and slot 0: no home place
+};
+
+enum MWClassInventoryAdoptMode : uint8 { MW_ADOPT_MODE_NONE = 0, MW_ADOPT_MODE_LOADED = 1, MW_ADOPT_MODE_ROWS = 2 };
+// WAIT: try again at the next trigger (keep the flag).  UNSAVED: save, then Prepare again (at most twice).  ERROR: LOG_ERROR, nothing to retry
+enum MWClassInventoryAdoptRefusal : uint8 { MW_ADOPT_OK = 0, MW_ADOPT_WAIT = 1, MW_ADOPT_UNSAVED = 2, MW_ADOPT_ERROR = 3 };
+enum MWClassInventoryAdoptOutcome : uint8 { MW_ADOPT_HOME = 0, MW_ADOPT_MOVED = 1, MW_ADOPT_MAILED = 2 };
+
+struct MWClassInventoryAdoptPlaced
+{
+    ObjectGuid::LowType itemGuid = 0;
+    uint32 itemEntry = 0;
+    MWClassInventoryAdoptOutcome outcome = MW_ADOPT_HOME;
+    ObjectGuid::LowType bagGuid = 0;    // HOME, MOVED: its final place in mw_character_inventory's terms
+    uint8 slot = 0;
+    uint32 mailIndex = 0;               // MAILED: which of mailIds
+};
+
+// What Prepare decided.  Owns its loaded objects (LOADED) until Finish hands each to the inventory or a mail; destroyed or Clear()ed before that
+// (a refused Prepare, a failed commit, the caller dropping it), it deletes them and nothing in memory or the database changed.  Move-only
+struct MWClassInventoryAdoptPlan
+{
+    MWClassId cls;
+    uint32 key = 0;
+    uint8 inventory = MW_CARRIED_INVENTORY_COUNT;   // LOADED: 1-3
+    MWClassInventoryAdoptMode mode = MW_ADOPT_MODE_NONE;
+    MWClassInventoryAdoptRefusal refusal = MW_ADOPT_OK;
+    std::string className;
+    std::vector<MWClassInventoryAdoptPlaced> placed;    // one per list item, list order
+    std::vector<Item*> objects;                         // LOADED: one per list item, the plan's own (nullptr once handed over); ROWS: empty
+    std::vector<uint32> mailIds;                        // LOADED, no room: the mails (12 items each)
+    std::vector<std::string> subjects;
+    std::vector<std::string> bodies;
+    time_t deliverTime = 0;
+    time_t expireTime = 0;
+    uint32 preparedAtMS = 0;                            // getMSTime() at Prepare (the timing line)
+    bool appended = false;
+    bool finished = false;
+
+    MWClassInventoryAdoptPlan() = default;
+    MWClassInventoryAdoptPlan(MWClassInventoryAdoptPlan const&) = delete;
+    MWClassInventoryAdoptPlan& operator=(MWClassInventoryAdoptPlan const&) = delete;
+    MWClassInventoryAdoptPlan(MWClassInventoryAdoptPlan&& other) noexcept { *this = std::move(other); }
+    MWClassInventoryAdoptPlan& operator=(MWClassInventoryAdoptPlan&& other) noexcept
+    {
+        if (this != &other)
+        {
+            Clear();
+            cls = other.cls;
+            key = other.key;
+            inventory = other.inventory;
+            mode = other.mode;
+            refusal = other.refusal;
+            className = std::move(other.className);
+            placed = std::move(other.placed);
+            objects = std::move(other.objects);
+            other.objects.clear();
+            mailIds = std::move(other.mailIds);
+            subjects = std::move(other.subjects);
+            bodies = std::move(other.bodies);
+            deliverTime = other.deliverTime;
+            expireTime = other.expireTime;
+            preparedAtMS = other.preparedAtMS;
+            appended = other.appended;
+            finished = other.finished;
+        }
+        return *this;
+    }
+    ~MWClassInventoryAdoptPlan() { Clear(); }
+    void Clear()                                        // deletes every object not handed over (Finish nulls each it hands)
+    {
+        for (Item* object : objects)
+            delete object;
+        objects.clear();
+    }
+};
+
 // What a world's module decides when the client drags on its equipment (Player::RegisterWorldEquipment).  The core has checked only what it
 // owns (the item is the player's, is where the packet says, isn't a bag, looted or in a trade); the module checks the rest and moves the items
 // with the Player's world equipment calls.  Called on the map thread with the player's session.  Return EQUIP_ERR_OK after moving, or the
@@ -1785,6 +1878,40 @@ public:
     [[nodiscard]] bool IsCarriedInventoryLoaded(uint8 inventory) const { return inventory < MW_CARRIED_INVENTORY_COUNT && m_mwInventories[inventory].loaded; }
     // The class a loaded class inventory belongs to (false for Shared or an inventory that is not loaded)
     bool GetCarriedInventoryClass(uint8 inventory, uint8& world, uint32& key) const;
+    // Chunk W2a (research 19 section 5 row W2; the W2 contract W2.2, W2.3, W2.4, W2.7a; scratch\sW2 DESIGN-CHECK.md "Final W2a header").
+    // W2.2: the carried inventory (1-3) LOADED now for this class: m_mwInventories[i].loaded, world == cls.world, m_mwInventories[i].key ==
+    // GetClassInventoryKey's key (not the slot: an inventory can stay loaded under a class that left its slot).  MW_CARRIED_INVENTORY_COUNT when none.
+    // Memory only; the player's own thread
+    [[nodiscard]] uint8 GetCarriedInventoryOfClass(MWClassId cls) const;
+    // The key a class's carried inventory rows are written under: the key of the ONE record (cls.world, classId == cls.id), with no record the class id
+    // (D362); false (key 0) with two or more records of the class.  Memory only
+    bool GetClassInventoryKey(MWClassId cls, uint32& key) const;
+    // W2.3 (D666): a new item into carried inventory `inventory` (0 Shared, 1-3 a loaded class inventory), selected or held.  bagPlace -1: the
+    // inventory's own search, the whole count or nothing.  bagPlace 0-3: that empty, unreserved bag place; the item an INVTYPE_BAG, count 1 (selected:
+    // stored at the stock bag slot with its effects on, as the exchange puts them on; held: held by hand); a BoE bag binds.  Asks the world rule and
+    // MayCarriedBagPlaceHold; no module equip hook.  Refused, nothing created: EQUIP_ERR_* and *refusal.  Nothing mailed.  The player's own thread, in
+    // the world (not while loading or leaving)
+    InventoryResult StoreNewItemInCarriedInventory(uint8 inventory, uint32 itemEntry, uint32 count, int8 bagPlace, Item** stored = nullptr, std::string* refusal = nullptr);
+    // W2.4 (D588 step 2).  The adoption: three steps in ONE call stack on the player's own thread, with no update, packet or item change of this player
+    // between them.
+    // 1. Prepare: decides the mode and every item's place; changes nothing (but Item::LoadFromDB's own fix-ups).  False: plan.refusal and *refusal set,
+    //    one log line.  Blocking: a flush and reads.  W2a: always WAIT "the adoption is not built yet (W2b)"
+    bool PrepareAdoptClassInventoryItems(MWClassId cls, std::vector<MWClassInventoryAdoptItem> const& items, MWClassInventoryAdoptPlan& plan, std::string* refusal);
+    // 2. Into the CALLER's transaction, row lock (AppendCarriedRowLock) first: the rows of the placed items, the no-room mails (LOADED, mail_items by
+    //    value).  The caller then deletes its source rows IN THE SAME transaction and commits, waited for
+    void AppendAdoptClassInventoryItems(MWClassInventoryAdoptPlan& plan, CharacterDatabaseTransaction trans);
+    // 3. Only after that commit returned true: LOADED: every object to its planned place, the mails into memory, one chat line if something was mailed;
+    //    ROWS: the log line.  Commit false: the caller just drops the plan (its objects are deleted; nothing in memory changed)
+    void FinishAdoptClassInventoryItems(MWClassInventoryAdoptPlan& plan);
+    // The switch's row lock (CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK) for a caller's transaction
+    void AppendCarriedRowLock(CharacterDatabaseTransaction trans) const;
+    // W2.7a: a class inventory that is NOT loaded: after a flush, the strict read of its (cls.world, GetClassInventoryKey) rows.  False, nothing read,
+    // *refusal: entering or leaving the world or teleported (fix batch SW2, C-3's gate), loaded, a switch waiting or running, no key, a bad row, an item
+    // of it in memory.  The player's own thread, in the world
+    bool ReadUnloadedClassInventoryRows(MWClassId cls, std::vector<MWClassInventoryRow>& rows, std::string* refusal);
+    // Into the caller's transaction (row lock first): those rows deleted by item guid; the caller moves or deletes each item in the same transaction and
+    // commits, waited for.  Nothing in memory.  Out of the world (the same gate), loaded or no key: nothing appended
+    void AppendDeleteUnloadedClassInventoryRows(MWClassId cls, std::vector<ObjectGuid::LowType> const& itemGuids, CharacterDatabaseTransaction trans);
     // Stage 10 chunk 10.1 (MWDevNotes research 15 section 5.4, D369): whether class slot classSlot (0 Primary, 1 Secondary, 2 Bonus) has a carried class
     // inventory: it holds a class and that class's world handler does not say UsesClassInventory false.  The one test of the loaders and the invariant
     // (C3, C5), so a slot holding such a class is treated as an empty slot is.  True for every class of Azeroth and Norrath
@@ -1808,8 +1935,9 @@ public:
     // Chunk 9.2b (research 13 section 4.5, D311): a game module has its own set of items in the stock carried slots (mod-rowow's Ragnarok set).  While
     // true the four inventories are frozen: nothing overflows into an inventory that is not selected, nothing moves between inventories, the world rule
     // is not asked for the stock places, and the selection cannot change (chunk 9.3); the stock carried slots then behave exactly as before stage 9.
-    // Two tests, either of which freezes: a form is on (ScriptMgr::OnPlayerCanUseClassAbilities false), a registered module says its set is in
-    // (RegisterCarriedSlotsUser).  An item's world is never asked: chunk W1 (research 19, D581, T127) removed the stand-in that froze on any Midgard item
+    // Two tests, either of which freezes: a form is on (ScriptMgr::OnPlayerCanUseClassAbilities false) whose handler borrows the slots (chunk W2a, W2.1,
+    // D582: MWGameFormHandler::BorrowsCarriedSlots; no form world known, a module's own "cannot use abilities" state, borrows as before), a registered
+    // module says its set is in (RegisterCarriedSlotsUser).  An item's world is never asked: chunk W1 (research 19, D581, T127) removed the stand-in that froze on any Midgard item
     // in the stock carried slots, since the main bags hold every world's items.  which (optional): the test that fired, for the GM tools
     [[nodiscard]] bool AreCarriedSlotsBorrowed(char const** which = nullptr) const;
     // The registry of section 4.5: a module that puts its own set into the stock carried slots registers, at startup before any session exists (as
@@ -2737,6 +2865,12 @@ public:
 
     [[nodiscard]] uint32 GetMoney() const { return GetUInt32Value(PLAYER_FIELD_COINAGE); }
     bool ModifyMoney(int32 amount, bool sendError = true);
+    // Chunk W2a (W2.8, research 19 D585; W4, T252 a).  The own money while a form is on: adds amount to m_mwGameFormOwn.money.  False, nothing changed:
+    // no form on (use ModifyMoney), below 0, above MAX_MONEY_AMOUNT or the trial cap.  Memory only; the caller's SaveGoldToDB(trans) writes it.
+    // OnPlayerMoneyChanged not called; the gold criterion updated when it grows.  The player's own thread
+    bool ModifyGameFormOwnMoney(int32 amount);
+    // m_mwGameFormOwn.money while a form is on or in its put-back window (_ApplyGameFormOwnValues' predicate), else GetMoney().  Memory only
+    [[nodiscard]] uint32 GetCharacterOwnMoney() const;
     [[nodiscard]] bool HasEnoughMoney(uint32 amount) const { return (GetMoney() >= amount); }
     [[nodiscard]] bool HasEnoughMoney(int32 amount) const
     {
@@ -4156,6 +4290,10 @@ protected:
     // Chunk 9.2b (research 13 sections 5 and 6.1): may the selected inventory (the stock carried slots) take an item of that template: the Shared one
     // always, a class inventory by the world rule, and anything while the stock slots are borrowed (a module's set: the stock behaviour)
     [[nodiscard]] bool _MaySelectedInventoryHold(ItemTemplate const* proto) const;
+    // Chunk W2a (W2.6, D586): MWClassWorldHandler::MayCarriedBagPlaceHold / MayBagLeaveCarriedBagPlace of the BAG's world's handler for inventory
+    // `inventory` (no handler: allowed).  The caller tests AreCarriedSlotsBorrowed first and sends the reason line where it acts
+    [[nodiscard]] bool _MayCarriedBagPlaceHold(ItemTemplate const* bag, uint8 inventory, std::string* reason) const;
+    [[nodiscard]] bool _MayBagLeaveCarriedBagPlace(Item const* bag, uint8 inventory, std::string* reason) const;
     // The inventory a place belongs to: a stock backpack place, a stock bag place or a place in a stock bag is the selected inventory's, a holder or held
     // bag address its inventory's; false for every other place (the keyring, the currency places, the bank, equipment, a world container)
     [[nodiscard]] bool _GetCarriedInventoryOfPos(uint8 bag, uint8 slot, uint8& inventory) const;

@@ -35,6 +35,7 @@
 #include "GuildMgr.h"
 #include "LFGMgr.h"
 #include "Log.h"
+#include "MWClasses.h"
 #include "MWWorlds.h"
 #include "MapMgr.h"
 #include "Pet.h"
@@ -10055,6 +10056,7 @@ void ObjectMgr::LoadTrainers()
     // For reload case
     _trainers.clear();
     _classTrainers.clear();
+    _worldClassTrainers.clear();    // MergedWorlds 27-T1 (D1060): points into _trainers, so cleared with it
 
     std::unordered_map<int32, std::vector<Trainer::Spell>> spellsByTrainer;
     if (QueryResult trainerSpellsResult = WorldDatabase.Query("SELECT TrainerId, SpellId, MoneyCost, ReqSkillLine, ReqSkillRank, ReqAbility1, ReqAbility2, ReqAbility3, ReqLevel FROM trainer_spell"))
@@ -10131,18 +10133,44 @@ void ObjectMgr::LoadTrainers()
                 spellsByTrainer.erase(spellsItr);
             }
 
+            // MergedWorlds 27-T1 (D1060): a world-class trainer is checked before it is kept, since a bad one would be open to everyone
+            // (Requirement 0) or name no class.  World 0 (Azeroth) is refused: a WoW class trainer is type 0, and TRAINER level rows for Azeroth
+            // would gate WoW spells (W6).  Its spells were taken out above, so one error per trainer, not one orphan line per spell
+            if (trainerType == Trainer::Type::WorldClass)
+            {
+                uint8 const classWorld = uint8(requirement >> 16);
+                uint16 const classId = uint16(requirement & 0xFFFF);
+                char const* refusal = nullptr;
+                if (!requirement)
+                    refusal = "no class (Requirement 0)";
+                else if (requirement > 0xFFFFFF)
+                    refusal = "bits above the world (Requirement above 0xFFFFFF, not an MWClassId::Packed() value)";    // 27-T1, review N1
+                else if (classWorld == MW_CLASS_WORLD_NONE || classWorld == MW_WORLD_AZEROTH)
+                    refusal = "a world that cannot have world-class trainers (none or Azeroth)";
+                else if (!sMWClassMgr->GetClassInfo(classWorld, classId))
+                    refusal = "a class that is not in mw_class";
+                if (refusal)
+                {
+                    LOG_ERROR("sql.sql", "Table `trainer` has world-class trainer {} (Type 4) with {}: Requirement {} (world {}, class {}); dropped with its {} spells; "
+                        "a creature linked to it in `creature_default_trainer` shows an empty trainer to everyone", trainerId, refusal, requirement, uint32(classWorld), uint32(classId), uint32(spells.size()));
+                    continue;
+                }
+            }
+
             auto [it, isNew] = _trainers.emplace(std::piecewise_construct, std::forward_as_tuple(trainerId), std::forward_as_tuple(trainerId, trainerType, requirement, std::move(greeting), std::move(spells)));
             ASSERT(isNew);
             if (trainerType == Trainer::Type::Class)
             {
                 if (!requirement || requirement >= MAX_CLASSES)
-                    LOG_ERROR("sql.sql", "Table `trainer` has invalid class requirement for trainer {}, ignoring");
+                    LOG_ERROR("sql.sql", "Table `trainer` has invalid class requirement for trainer {}, ignoring", trainerId);
                 else
                 {
                     uint8 classId = static_cast<uint8>(requirement);
                     _classTrainers[classId].push_back(&it->second);
                 }
             }
+            else if (trainerType == Trainer::Type::WorldClass)
+                _worldClassTrainers[requirement].push_back(&it->second);    // MergedWorlds 27-T1 (D1060): never in _classTrainers
         } while (trainersResult->NextRow());
     }
 
@@ -10169,9 +10197,22 @@ void ObjectMgr::LoadTrainers()
             if (Trainer::Trainer* trainer = Acore::Containers::MapGetValuePtr(_trainers, trainerId))
                 trainer->AddGreetingLocale(locale, fields[2].Get<std::string>());
             else
-                LOG_ERROR("sql.sql", "Table `trainer_locale` references non-existing trainer (TrainerId: {}) for locale %s, ignoring",
-                    trainerId, localeName.c_str());
+                LOG_ERROR("sql.sql", "Table `trainer_locale` references non-existing trainer (TrainerId: {}) for locale {}, ignoring",
+                    trainerId, localeName);    // MergedWorlds 27-T1 (review N7): stock format fixed
         } while (trainerLocalesResult->NextRow());
+    }
+
+    // MergedWorlds 27-T1 (D1064): the ownership of world-class trainers' spells and their TRAINER level rows are built once at startup
+    // (MWClassMgr::BuildClassOwnership) and frozen.  A `.reload trainer` after that reloads the trainer lists only: the ownership and the level rows
+    // keep the startup set until a restart, so after editing type-4 rows, restart.  Said here when either set has type-4 rows
+    if (sMWClassMgr->IsClassOwnershipBuilt() && (!_worldClassTrainers.empty() || sMWClassMgr->GetStartupWorldClassTrainerCount() != 0))
+    {
+        uint32 worldClassTrainers = 0;
+        for (auto const& classTrainers : _worldClassTrainers)
+            worldClassTrainers += uint32(classTrainers.second.size());
+        LOG_WARN("server.loading", "Trainers reloaded with world-class (Type 4) trainers: {} now, {} at startup. Their spells' class ownership and TRAINER level rows "
+            "keep the startup set until a restart: a world-class trainer's spell outside it shows unavailable until then", worldClassTrainers,
+            sMWClassMgr->GetStartupWorldClassTrainerCount());
     }
 
     LOG_INFO("server.loading", ">> Loaded {} Trainers in {} ms", _trainers.size(), GetMSTimeDiffToNow(oldMSTime));
@@ -10193,7 +10234,7 @@ void ObjectMgr::LoadCreatureDefaultTrainers()
 
             if (!GetCreatureTemplate(creatureId))
             {
-                LOG_ERROR("sql.sql", "Table `creature_default_trainer` references non-existing creature template (CreatureId: %u), ignoring", creatureId);
+                LOG_ERROR("sql.sql", "Table `creature_default_trainer` references non-existing creature template (CreatureId: {}), ignoring", creatureId);    // 27-T1 (review N7)
                 continue;
             }
 

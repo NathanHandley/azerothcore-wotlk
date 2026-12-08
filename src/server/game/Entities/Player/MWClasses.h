@@ -20,6 +20,7 @@
 #define _MW_CLASSES_H
 
 #include "Define.h"
+#include "ObjectGuid.h"         // chunk W2a: ObjectGuid::LowType in the W2.6/W2.7 seams
 #include <map>
 #include <set>
 #include <shared_mutex>
@@ -28,6 +29,7 @@
 #include <unordered_set>
 #include <vector>
 
+class Item;
 class Player;
 class WorldPacket;
 struct ItemTemplate;
@@ -713,7 +715,8 @@ enum MWClassSpellLevelFlags : uint8
 {
     MW_CLASS_SPELL_LEVEL_AUTO           = 0x01,     // The class gets it by reaching the level, with nothing to use or buy (a module's own grant)
     MW_CLASS_SPELL_LEVEL_ITEM           = 0x02,     // An item teaches it (a class scroll)
-    MW_CLASS_SPELL_LEVEL_TRAINER        = 0x04,     // A trainer teaches it (no world registers these: W6)
+    MW_CLASS_SPELL_LEVEL_TRAINER        = 0x04,     // A trainer teaches it.  27-T1 (D1064): registered by the core from world-class (type 4) trainers' rows at their
+                                                    // ReqLevel (MWClassMgr::BuildClassOwnership); no module registers these, and Azeroth has none (W6)
     MW_CLASS_SPELL_LEVEL_CONDITIONAL    = 0x08,     // The module's own grant has a condition beyond the class (mod-everquest: a WoW class, 86947; some races only, 86911)
     MW_CLASS_SPELL_LEVEL_DISCIPLINE     = 0x10      // A discipline (mod-everquest's mod_everquest_discipline UseLevel)
 };
@@ -889,10 +892,13 @@ public:
     // False: a slot holding this class has no carried class inventory (stage 9), as an empty slot has none.  A Ragnarok class's items are its
     // game character's set (mod-rowow's swap) until research 19's chunk W3b gives each Ragnarok class its own bags as its class inventory (D580)
     virtual bool UsesClassInventory(uint16 /*classId*/) const { return true; }
-    // A change of roles or alignment closed this class (it went dormant), for a class with no class container to mail from (the dormant mail of
-    // stage 8 chunk 8.6 knows the containers only).  Since chunk 10.5 Player::_MailClosedClassEquipment calls it once the change is final, for every
-    // class the character holds a record of whose handler gives it no equipment group (GetEquipmentGroupMask 0) and no carried class inventory
-    // (UsesClassInventory false), that the roles or the alignment close and that is in no slot; again at every later change while it stays closed.
+    // A change of roles or alignment closed this class (it went dormant), for a class with no equipment group to mail from (the dormant mail of
+    // stage 8 chunk 8.6 knows the equipment containers and the carried class inventories only).  Since chunk 10.5 Player::_MailClosedClassEquipment
+    // calls it once the change is final, for every class the character holds a record of whose handler gives it no equipment group
+    // (GetEquipmentGroupMask 0), that the roles or the alignment close and that is in no slot; again at every later change while it stays closed.
+    // Since chunk W2a (W2.5, research 19 D589) whether or not the class has a carried class inventory (UsesClassInventory): the dormant mail's
+    // candidates (CHAR_SEL_MW_CLASS_INV_COUNTS) have tried to mail that inventory's rows when the class is handed here (a refused mail keeps
+    // them: do not assume the inventory is gone).
     // The module mails the class's things by the dormant mail (Player::PrepareClassModuleMail) by its own rules, or keeps them with a line in the log.
     // The thread that runs the player: its map thread (the end of the switch that landed the values, an in-game event), or the world thread while the
     // maps are not updating (a GM command that needed no switch); a module that must wait for a settled moment marks the class and mails later
@@ -906,6 +912,12 @@ public:
     // whose line holds the job of the identity in use; mod-cityofheroes: the made hero's archetype).  Not set: none.  Asked by nothing yet.  Its caller
     // (Player::ResolveBorderSet) is reached from the character's own packet handlers (GetLevelForMap): memory only, never the database
     virtual MWClassId GetFirstClassFor(Player const* /*player*/) const { return MWClassId(); }
+    // Chunk 24-P1b (TODO T312, spec 24 D980): the class of this world that owns a pet no seated class's ClassOwnsSpell claims (an item's pet:
+    // mod-everquest's Manifest Elements, Rage of Zomm 93710, for the Magician).  spellId: the pet's created-by spell (may be 0); creatureEntry: the
+    // pet's creature entry.  Not set: none.  Asked by MWClassMgr::GetPetOwnerClass, the third step of Pet::ResolveMWClassOwner's rule (and its copy
+    // in PlanSwitchPets), only of a world with a seated class; the core takes the answer only when that class is seated now.  Runs in a pet's saves
+    // and at its load on the map thread: memory only, never the database.  Default none
+    virtual MWClassId GetPetOwnerClass(Player const* /*player*/, uint32 /*spellId*/, uint32 /*creatureEntry*/) const { return MWClassId(); }
     // Stage 10 chunk 10.12 (MWDevNotes research 15b's read at ~356) and its fix batch (review M2, S1, S3): whether a class of this world can be put in a
     // slot for a character bound for mapId, as a LASTING fact of the place and the character (never a busy state: those are CanSwitch's).  Asked by the
     // border resolver (Player::ResolveBorderSet) for each Primary candidate of steps (a), (b) and (c), the ones that change the Primary, on the
@@ -914,6 +926,21 @@ public:
     // map when the class is not played by the identity in use (it cannot change in the Ragnarok world).  Memory only: the player's own thread, or the
     // thread that runs its teleport or its packets.  Default true
     virtual bool CanSeatClassOnMap(Player const* /*player*/, MWClassId /*cls*/, uint8 /*slot*/, uint32 /*mapId*/, std::string& /*reason*/) const { return true; }
+
+    // Chunk W2a (W2.6, research 19 D586).  Asked of the handler of the BAG's world (ItemTemplate::World), never of the inventory's; a world with no
+    // handler: allowed.  inventoryWorld: the inventory's class world, or MW_INVENTORY_WORLD_SHARED (254) for Shared.  Never asked while
+    // AreCarriedSlotsBorrowed, at a load, at character creation (out of the world), at the selection exchange or by the adoption.  Memory only; the
+    // player's thread.  reason: one line for the player, sent by the core at the action sites only (never from CanEquipItem)
+    // May this bag ENTER a bag place of that inventory?  Asked by CanEquipItem for a stock bag place (not_loading, in the world), SwapItem's arriving
+    // bag (whatever inventory is selected), MoveItemToCarriedInventory's held bag places (a refusing place is skipped: the bag goes by the item search),
+    // StoreNewItemInCarriedInventory (bagPlace >= 0)
+    virtual bool MayCarriedBagPlaceHold(Player const* /*player*/, ItemTemplate const* /*bag*/, uint8 /*inventory*/, uint8 /*inventoryWorld*/, std::string* /*reason*/) const { return true; }
+    // May this bag LEAVE its HELD bag place by MoveItemToCarriedInventory?  The stock item opcodes and a selected stock bag place stay the module's
+    // packet filter's; TakeCarriedItem is not asked
+    virtual bool MayBagLeaveCarriedBagPlace(Player const* /*player*/, Item const* /*bag*/, uint8 /*inventory*/, uint8 /*inventoryWorld*/, std::string* /*reason*/) const { return true; }
+    // Chunk W2a (W2.7).  The legacy import's worn-item check asks this when its SQL found the item in no core place: true and `where` when the module
+    // holds it.  A blocking read is allowed.  The player's map thread (the switch).  Default false
+    virtual bool IsItemHeldByModule(ObjectGuid::LowType /*characterGuid*/, ObjectGuid::LowType /*itemGuid*/, std::string& /*where*/) const { return false; }
 };
 
 // Stage 10 chunk 10.2 (MWDevNotes research 15 section 4.5, TODO T24): the character's own values while a game form shows another game's.  Taken
@@ -944,6 +971,10 @@ public:
     // The module's whole entry and whole leave, in the world (both halves of a form change)
     virtual void EnterGameFormNow(Player* player) = 0;
     virtual void LeaveGameFormNow(Player* player) = 0;
+    // Chunk W2a (W2.1, research 19 D582).  While this world's form is on, does it borrow the stock carried slots (the four inventories frozen: nothing
+    // overflows, nothing moves between inventories, the selection cannot change, the world rule is not asked for the stock places)?  Default true:
+    // every form today.  mod-rowow answers false from W3b (D665); mod-cityofheroes keeps true until W6/T130.  A constant: any thread
+    virtual bool BorrowsCarriedSlots() const { return true; }
 };
 
 class AC_GAME_API MWClassMgr
@@ -1072,6 +1103,8 @@ public:
     bool IsClassProgressOwnedByWorld(MWClassId cls) const;
     // The class gets a carried class inventory in a slot (MWClassWorldHandler::UsesClassInventory); true for a world with no handler (today's rule)
     bool DoesClassUseClassInventory(MWClassId cls) const;
+    // Chunk W2a (W2.7): MWClassWorldHandler::IsItemHeldByModule of every registered world handler in world order; the first true wins
+    bool IsItemHeldByModule(ObjectGuid::LowType characterGuid, ObjectGuid::LowType itemGuid, std::string& where) const;
     // Rows of mw_class_stage loaded (the startup line and GM .mwclass registry)
     uint32 GetClassStageRowCount() const { return _classStageRows; }
 
@@ -1120,8 +1153,20 @@ public:
     bool IsProfessionOrRidingSpell(uint32 spellId) const { return (GetCharacterWideSpellReasons(spellId) & MW_CHARACTER_WIDE_PROFESSION) != 0; }
 
     // Whether a class owns a spell or a skill line: its world handler's answer, and false for anything character-wide (character-wide wins;
-    // a handler's own answer stays available through GetWorldHandler) or for a class of a world with no handler
+    // a handler's own answer stays available through GetWorldHandler) or for a class of a world with no handler.  27-T1 (D1064): a spell a
+    // world-class (type 4) trainer of the class sells is owned by it as well, with or without a handler (IsTrainerOwnedSpell).  Every caller
+    // (GetOwnersAmong, GetSpellOwners, Player::IsSpellSkillValidFor, the gate's rule 2, the class switch, pets) sees it through here
     bool ClassOwnsSpell(MWClassId cls, uint32 spellId) const;
+    // Chunk 24-P1b (TODO T312): the owning class a world module names for a pet no seated class's ClassOwnsSpell claims (MWClassWorldHandler::
+    // GetPetOwnerClass).  Asks the handler of each world that has a seated class, once per world, in slot order (Primary, Secondary, Bonus); the
+    // first answer that is set, of that handler's world and a class seated now wins, else none.  Memory only: the player's map thread
+    MWClassId GetPetOwnerClass(Player const* player, uint32 spellId, uint32 creatureEntry) const;
+    // 27-T1 (D1064): whether a world-class trainer of the class sells the spell (for a LEARN_SPELL wrapper row, the spells it teaches).  Built once by
+    // BuildClassOwnership from ObjectMgr::GetWorldClassTrainers() and frozen: a `.reload trainer` does not change it (restart after editing type-4
+    // rows).  Character-wide spells are never trainer-owned.  Any thread, no lock
+    bool IsTrainerOwnedSpell(MWClassId cls, uint32 spellId) const;
+    // 27-T1 (D1064): how many world-class trainers BuildClassOwnership found (for ObjectMgr::LoadTrainers' reload warning)
+    uint32 GetStartupWorldClassTrainerCount() const { return _worldClassTrainerCount; }
     bool ClassOwnsSkill(MWClassId cls, uint32 skillId) const;
     // Of the given classes (a character's active ones), those that own the spell or skill, in the given order; empty if none does
     std::vector<MWClassId> GetOwnersAmong(std::vector<MWClassId> const& classes, uint32 spellId) const;
@@ -1202,6 +1247,14 @@ private:
     std::unordered_map<uint32, uint32> _classSpellGateRefusals;                     // Spell with rows -> MWClassSpellGateRefusal bits (0: gated)
     MWClassSpellLevelTotals _classSpellLevelTotals;
     bool _classSpellLevelsBuilt = false;
+
+    // 27-T1 (D1064): world-class trainers' spells -> the classes whose trainers sell them; its own copy of spell ids (no pointer into ObjectMgr), built
+    // once by BuildClassOwnership (BuildWorldClassTrainerOwnership) and read lock free after.  Empty with no type-4 rows, the fast path of ClassOwnsSpell
+    std::unordered_map<uint32, std::vector<MWClassId>> _trainerSpellOwners;
+    uint32 _worldClassTrainerCount = 0;
+    void BuildWorldClassTrainerOwnership();
+    // 27-T1 (D1063's reach): after BuildClassSpellLevels, logs how many trainers of types 0-3 sell a gated spell (or teach one through a wrapper)
+    void LogTrainersSellingGatedSpells() const;
 };
 
 #define sMWClassMgr MWClassMgr::instance()

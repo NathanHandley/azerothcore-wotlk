@@ -827,6 +827,45 @@ void Player::_ApplyGameFormOwnValues(PlayerSaveValues& values) const
         values.Powers[i] = m_mwGameFormOwn.powers[i];
 }
 
+// Chunk W2a (W2.8, research 19 D585; W4, TODO T252 a): the character's own money while a game form shows the form's money in the unit's field.  Memory
+// only: the caller's SaveGoldToDB(trans) writes it through _ApplyGameFormOwnValues, in the same transaction as what paid it.  Nothing is sent (the client
+// shows the form's money) and OnPlayerMoneyChanged is not called (that hook is the unit's money).  Refused in the put-back window too (form world NONE),
+// which is inside the module's own leave
+bool Player::ModifyGameFormOwnMoney(int32 amount)
+{
+    if (m_mwGameFormWorld == MW_CLASS_WORLD_NONE)
+        return false;
+    if (!amount)
+        return true;
+    uint32 const own = m_mwGameFormOwn.money;
+    if (amount < 0)
+    {
+        if (own < uint32(-int64(amount)))
+            return false;
+        m_mwGameFormOwn.money = own - uint32(-int64(amount));
+        return true;
+    }
+    uint64 const result = uint64(own) + uint64(amount);
+    if (result >= uint64(MAX_MONEY_AMOUNT))      // Fix batch N5: below the cap, as ModifyMoney keeps it
+        return false;
+    // The trial account cap, as ModifyMoney (0 disables it)
+    if (uint32 trialMoneyCap = sWorld->getIntConfig(CONFIG_TRIAL_MONEY_CAP))
+        if (GetSession() && GetSession()->IsTrialAccount() && result > uint64(trialMoneyCap))
+            return false;
+    m_mwGameFormOwn.money = uint32(result);
+    // The gold criterion reads GetCharacterOwnMoney (AchievementMgr), so the form's money never counts as gold
+    UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_HIGHEST_GOLD_VALUE_OWNED);
+    return true;
+}
+
+// W2.8: _ApplyGameFormOwnValues' predicate, so the gold criterion and the save always read the same money
+uint32 Player::GetCharacterOwnMoney() const
+{
+    if (m_mwGameFormWorld == MW_CLASS_WORLD_NONE && m_mwGameFormLevelPutBack == 0)
+        return GetMoney();
+    return m_mwGameFormOwn.money;
+}
+
 void Player::_UpdateGameFormHold()
 {
     // A put back level is cleared by the module's own SetLevel at once (_GetClassSetLevel); one still here at the next update was never put back

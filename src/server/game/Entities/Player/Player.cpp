@@ -15897,6 +15897,10 @@ bool Player::CanSeeVendor(Creature const* creature) const
     return true;
 }
 
+// MergedWorlds 27-T1: a validity reader too (Unit.cpp, the viewer's copy of UNIT_NPC_FLAGS), on the map thread owning both, reading the viewer's own
+// class set: a world-class trainer shows no trainer flag to a character without its class seated (D1071).  TODO (27-T1 S1, for T2 or T4): the flag is
+// not sent again after a class change (PlayerClassSwitch/PlayerClassSet refresh no visible creature), so it stays stale until the trainer leaves view
+// and comes back; gossip and the buy are judged by the server's own flags and are not affected.  The same holds for a WoW Secondary's class trainers
 bool Player::CanSeeTrainer(Creature const* creature) const
 {
     if (!creature->HasNpcFlag(UNIT_NPC_FLAG_TRAINER))

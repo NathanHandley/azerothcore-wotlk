@@ -1444,6 +1444,10 @@ public:
 
     Trainer::Trainer* GetTrainer(uint32 creatureId);
     std::vector<Trainer::Trainer const*> const& GetClassTrainers(uint8 classId) const { return _classTrainers.at(classId); }
+    // MergedWorlds 27-T1 (D1060, D1064): the world-class (type 4) trainers by MWClassId::Packed(), read by MWClassMgr::BuildClassOwnership at
+    // startup; and every trainer, for its count of types 0-3 selling a gated spell (D1063).  Written by LoadTrainers only
+    std::unordered_map<uint32, std::vector<Trainer::Trainer const*>> const& GetWorldClassTrainers() const { return _worldClassTrainers; }
+    std::unordered_map<uint32, Trainer::Trainer> const& GetTrainers() const { return _trainers; }
 
     [[nodiscard]] VendorItemData const* GetNpcVendorItemList(uint32 entry) const
     {
@@ -1705,6 +1709,7 @@ private:
     CacheVendorItemContainer _cacheVendorItemStore;
     std::unordered_map<uint32, Trainer::Trainer> _trainers;
     std::unordered_map<uint8, std::vector<Trainer::Trainer const*>> _classTrainers;
+    std::unordered_map<uint32, std::vector<Trainer::Trainer const*>> _worldClassTrainers;  // MergedWorlds 27-T1 (D1060): into _trainers, cleared with it
     std::unordered_map<uint32, uint32> _creatureDefaultTrainers;
 
     std::set<uint32> _difficultyEntries[MAX_DIFFICULTY - 1]; // already loaded difficulty 1 value in creatures, used in CheckCreatureTemplate

@@ -33,6 +33,43 @@ namespace Trainer
     Trainer::Trainer(uint32 trainerId, Type type, uint32 requirement, std::string greeting, std::vector<Spell> spells) : _trainerId(trainerId), _type(type), _requirement(requirement), _spells(std::move(spells))
     {
         _greeting[DEFAULT_LOCALE] = std::move(greeting);
+
+        // MergedWorlds 27-T1 (D1064): what each row of a world-class trainer teaches, once, so neither the ownership build nor a sale walks the
+        // spell's effects again.  A wrapper's spells with no SpellInfo are left out (ObjectMgr::LoadTrainers checked the row's own spell)
+        if (IsWorldClass())
+        {
+            for (Spell const& trainerSpell : _spells)
+            {
+                std::vector<uint32>& taughtSpells = _worldClassTaughtSpells[trainerSpell.SpellId];
+                SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(trainerSpell.SpellId);
+                if (spellInfo && spellInfo->HasEffect(SPELL_EFFECT_LEARN_SPELL))
+                {
+                    for (SpellEffectInfo const& effect : spellInfo->GetEffects())
+                        if (effect.IsEffect(SPELL_EFFECT_LEARN_SPELL) && effect.TriggerSpell && sSpellMgr->GetSpellInfo(effect.TriggerSpell))
+                            taughtSpells.push_back(effect.TriggerSpell);
+                }
+                else
+                    taughtSpells.push_back(trainerSpell.SpellId);
+            }
+        }
+    }
+
+    std::vector<uint32> const* Trainer::GetWorldClassTaughtSpells(uint32 spellId) const
+    {
+        auto itr = _worldClassTaughtSpells.find(spellId);
+        return itr != _worldClassTaughtSpells.end() ? &itr->second : nullptr;
+    }
+
+    bool Trainer::IsWorldClassSpellOwned(Spell const* trainerSpell) const
+    {
+        std::vector<uint32> const* taughtSpells = GetWorldClassTaughtSpells(trainerSpell->SpellId);
+        if (!taughtSpells || taughtSpells->empty())
+            return false;
+        MWClassId const cls(GetWorldClassWorld(), GetWorldClassId());
+        for (uint32 spellId : *taughtSpells)
+            if (!sMWClassMgr->IsCharacterWideSpell(spellId) && !sMWClassMgr->IsTrainerOwnedSpell(cls, spellId))
+                return false;
+        return true;
     }
 
     void Trainer::SendSpells(Creature* npc, Player* player, LocaleConstant locale) const
@@ -41,12 +78,14 @@ namespace Trainer
 
         WorldPackets::NPC::TrainerList trainerList;
         trainerList.TrainerGUID = npc->GetGUID();
-        trainerList.TrainerType = AsUnderlyingType(_type);
+        // MergedWorlds 27-T1 (D1060): a world-class trainer is a class trainer to the client, so the stock window is used
+        trainerList.TrainerType = IsWorldClass() ? AsUnderlyingType(Type::Class) : AsUnderlyingType(_type);
         trainerList.Greeting = GetGreeting(locale);
         trainerList.Spells.reserve(_spells.size());
         for (Spell const& trainerSpell : _spells)
         {
-            if (!player->IsSpellFitByClassAndRace(trainerSpell.SpellId))
+            // MergedWorlds 27-T1 (D1062): a world-class trainer's own class decides, not the WoW class and race masks
+            if (!IsWorldClass() && !player->IsSpellFitByClassAndRace(trainerSpell.SpellId))
                 continue;
 
             SpellInfo const* trainerSpellInfo = sSpellMgr->AssertSpellInfo(trainerSpell.SpellId);
@@ -167,17 +206,26 @@ namespace Trainer
 
     SpellState Trainer::GetDefaultSpellState(Player const* player, Spell const* trainerSpell) const
     {
-        if (player->HasSpell(trainerSpell->SpellId))
+        // MergedWorlds 27-T1 (D1063, D108): a spell in the learned record is held, even while it is locked or dormant (not in the spell map), so
+        // every trainer answers Known for it and never sells it twice
+        if (player->HasSpell(trainerSpell->SpellId) || player->HasLearnedClassSpell(trainerSpell->SpellId))
             return SpellState::Known;
 
-        // check race/class requirement
-        if (!player->IsSpellFitByClassAndRace(trainerSpell->SpellId))
+        // check race/class requirement.  MergedWorlds 27-T1 (D1062): not for a world-class trainer, whose own class decides
+        if (!IsWorldClass() && !player->IsSpellFitByClassAndRace(trainerSpell->SpellId))
+            return SpellState::Unavailable;
+
+        // MergedWorlds 27-T1 (D1064, review SHOULD-1): a world-class trainer sells only what its class owns since startup.  A row a `.reload trainer`
+        // added has no ownership or level row, so a buy would land dormant or unowned: Unavailable until a restart.  One hash lookup per spell
+        if (IsWorldClass() && !IsWorldClassSpellOwned(trainerSpell))
             return SpellState::Unavailable;
 
         // check skill requirement
         if (trainerSpell->ReqSkillLine && player->GetBaseSkillValue(trainerSpell->ReqSkillLine) < trainerSpell->ReqSkillRank)
             return SpellState::Unavailable;
 
+        // MergedWorlds 27-T1 (review N5): a prerequisite counts only while usable (HasSpell): one held but locked or dormant in the learned record
+        // does not.  Ranks are never gated, so the rank checks below are not affected; a row should not name a gated spell as ReqAbility
         for (int32 reqAbility : trainerSpell->ReqAbility)
             if (reqAbility && !player->HasSpell(reqAbility))
                 return SpellState::Unavailable;
@@ -185,8 +233,10 @@ namespace Trainer
         // check level requirement.  MergedWorlds stage 5 (chunk 5.2, D56): a class trainer of a class that is not the Primary judges by that
         // class's own real level (a WoW Secondary's record, Player::GetWowClassRealLevel); the Primary's trainer and every other trainer by the
         // character's level, as before.  What a Secondary above the Primary's level may use is stage 6's lock
+        // MergedWorlds 27-T1 (D1062): a world-class trainer by the gate level of the slot holding its class
         bool const otherClassTrainer = GetTrainerType() == Type::Class && GetTrainerRequirement() != 0 && !player->IsPrimaryWowClass(uint8(GetTrainerRequirement()));
-        uint8 const level = otherClassTrainer ? player->GetWowClassRealLevel(uint8(GetTrainerRequirement())) : player->GetLevel();
+        uint8 const level = IsWorldClass() ? GetWorldClassLevel(player) :
+            (otherClassTrainer ? player->GetWowClassRealLevel(uint8(GetTrainerRequirement())) : player->GetLevel());
         if (level < trainerSpell->ReqLevel)
             return SpellState::Unavailable;
 
@@ -199,7 +249,8 @@ namespace Trainer
                 continue;
 
             hasLearnSpellEffect = true;
-            if (!player->HasSpell(spellEffectInfo.TriggerSpell))
+            // MergedWorlds 27-T1 (D1063): a taught spell in the learned record is held as well
+            if (!player->HasSpell(spellEffectInfo.TriggerSpell) && !player->HasLearnedClassSpell(spellEffectInfo.TriggerSpell))
                 knowsAllLearnedSpells = false;
 
             if (uint32 previousRankSpellId = sSpellMgr->GetPrevSpellInChain(spellEffectInfo.TriggerSpell))
@@ -226,6 +277,11 @@ namespace Trainer
 
     bool Trainer::IsTrainerValidForPlayer(Player const* player) const
     {
+        // MergedWorlds 27-T1 (D1061, D1075): a world-class trainer only for a character with its class seated (the Primary, Secondary or Bonus).
+        // Ahead of the Requirement test below: a type-4 row never reaches here with Requirement 0 (ObjectMgr::LoadTrainers drops it)
+        if (IsWorldClass())
+            return player->HasActiveClass(GetWorldClassWorld(), GetWorldClassId());
+
         if (!GetTrainerRequirement())
             return true;
 
@@ -247,6 +303,20 @@ namespace Trainer
         }
 
         return true;
+    }
+
+    uint8 Trainer::GetWorldClassLevel(Player const* player) const
+    {
+        // MergedWorlds 27-T1 (D1062): the level the class plays at, as the spell gate judges it (Player::GetClassSpellGateLevel: peak and talent
+        // hold included, W1; the Secondary held by the Primary's, the Bonus at the Primary's).  So a spell shows Available exactly when the gate
+        // would unlock it on purchase.  Two slots never hold the same class today (no Bonus equal to the Secondary); the higher wins
+        MWClassId const cls(GetWorldClassWorld(), GetWorldClassId());
+        MWClassSet const& classSet = player->GetClassSet();
+        uint8 level = 0;
+        for (uint8 slot = 0; slot < MAX_MW_CLASS_SLOTS; ++slot)
+            if (classSet.slots[slot].IsSet() && classSet.slots[slot].cls == cls)
+                level = std::max(level, player->GetClassSpellGateLevel(slot));
+        return level;
     }
 
     void Trainer::SendTeachFailure(Creature const* npc, Player const* player, uint32 spellId, FailReason reason) const

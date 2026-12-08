@@ -1644,7 +1644,9 @@ void AchievementMgr::UpdateAchievementCriteria(AchievementCriteriaTypes type, ui
                 SetCriteriaProgress(achievementCriteria, 1, PROGRESS_ACCUMULATE);
                 break;
             case ACHIEVEMENT_CRITERIA_TYPE_HIGHEST_GOLD_VALUE_OWNED:
-                SetCriteriaProgress(achievementCriteria, GetPlayer()->GetMoney(), PROGRESS_HIGHEST);
+                // MergedWorlds chunk W2a (W2.8, research 19 D585): the character's own money; while a game form is on the unit's money is the form's (zeny,
+                // influence), which is no gold (Player::GetCharacterOwnMoney)
+                SetCriteriaProgress(achievementCriteria, GetPlayer()->GetCharacterOwnMoney(), PROGRESS_HIGHEST);
                 break;
             case ACHIEVEMENT_CRITERIA_TYPE_EARN_ACHIEVEMENT_POINTS:
                 {

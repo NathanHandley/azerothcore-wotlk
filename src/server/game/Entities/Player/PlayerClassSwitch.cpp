@@ -43,6 +43,7 @@
 #include "ObjectMgr.h"
 #include "Pet.h"
 #include "Player.h"
+#include "PlayerClassInventoryRows.h"
 #include "QueryHolder.h"
 #include "QueryResult.h"
 #include "ReputationMgr.h"
@@ -56,6 +57,12 @@
 #include "WorldSession.h"
 #include <algorithm>
 #include <set>
+
+// Chunk W2a: the carried inventory row helpers are in a named namespace (PlayerClassInventoryRows.h), shared with PlayerCarriedAdopt.cpp
+using MWClassInventoryRows::AppendSwitchRowLock;
+using MWClassInventoryRows::ClassInventoryRow;
+using MWClassInventoryRows::DescribeClassInventoryPlace;
+using MWClassInventoryRows::ReadClassInventoryRows;
 
 // MergedWorlds class switch engine (MWDevNotes\DESIGN.md section 5, appendix B.3 with B.0's rules).  A character's classes change in the world,
 // with no relog, on the live profile swap of PlayerStorage.cpp: the switch is asked for (BeginClassSwitch: checks, then the player's own
@@ -394,16 +401,11 @@ namespace
         } while (result->NextRow());
         return true;
     }
+}
 
-    // Stage 9 chunk 9.6 (research 13 section 7.3): one carried inventory row of a class in no slot, as the dormant mail reads it
-    struct ClassInventoryRow
-    {
-        uint32 bag = 0;         // 0, or the item guid of the bag it is in
-        uint8 slot = 0;         // bag 0: 19 to 22 a bag place, 23 to 38 a backpack place; else the place in the bag
-        uint32 item = 0;
-        uint32 entry = 0;
-    };
-
+// Chunk W2a (research 19 section 5 row W2): out of the anonymous namespace, bodies unchanged (the struct is in PlayerClassInventoryRows.h)
+namespace MWClassInventoryRows
+{
     std::string DescribeClassInventoryPlace(uint32 bag, uint8 slot)
     {
         if (bag)
@@ -507,7 +509,10 @@ namespace
         }
         return true;
     }
+}
 
+namespace
+{
     // Stage 8 chunk 8.6: one item a class left a switch with, added to that class's entry
     void AddClassDroppedItem(std::vector<MWClassDroppedItems>& list, uint8 world, uint32 key, uint32 item)
     {
@@ -525,14 +530,21 @@ namespace
         entry.items.push_back(item);
         list.push_back(entry);
     }
+}
 
+// Chunk W2a: out of the anonymous namespace, body unchanged (PlayerClassInventoryRows.h; Player::AppendCarriedRowLock, PlayerCarriedAdopt.cpp)
+namespace MWClassInventoryRows
+{
     void AppendSwitchRowLock(CharacterDatabaseTransaction trans, ObjectGuid::LowType lowGuid)
     {
         CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK);
         stmt->SetData(0, lowGuid);
         trans->Append(stmt);
     }
+}
 
+namespace
+{
     void AppendClassFlags(CharacterDatabaseTransaction trans, ObjectGuid::LowType lowGuid, uint8 world, uint32 key, uint32 flags)
     {
         CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CHARACTER_CLASS_FLAGS);
@@ -695,6 +707,7 @@ namespace
         uint8 slot = 0;
         uint8 type = 0;
         uint32 createdBySpell = 0;
+        uint32 entry = 0;               // Chunk 24-P1b (TODO T312): the creature entry, for MWClassMgr::GetPetOwnerClass
         uint8 world = MW_CLASS_WORLD_NONE;
         uint32 key = 0;
         bool stamp = false;             // Live with no class yet; world and key are the one worked out now
@@ -728,8 +741,9 @@ namespace
 
     // Reads every pet of the character (after transaction 1, so the pet that was out is saved as current) and works out what transaction 2 does
     // with them.  A live pet with no class yet takes Pet::_ResolveMWClassOwner's answer for the OLD set (the first active class that owns the spell
-    // that made it; a tamed pet with none goes to an active WoW Hunter); one no class claims stays with the character.  Every live pet of a class the
-    // new set does not hold is parked (a leaving class's, and one left with the character before chunk 4.5 by a class it no longer holds, TODO T31);
+    // that made it; a tamed pet with none goes to an active WoW Hunter; else, chunk 24-P1b, the seated class a world module names for it); one no
+    // class claims stays with the character.  Every live pet of a class the new set does not hold is parked (a leaving class's, and one left with
+    // the character before chunk 4.5 by a class it no longer holds, TODO T31);
     // every parked pet of a class the new set holds comes back.  Places: one current pet (one that stays keeps slot 0, else the first returning
     // class's, in the order Primary, Secondary, Bonus; any other returning current pet goes out of slot, 100), one pet per stable slot (a returning
     // stabled pet whose slot is taken goes to a free one, else out of slot), and at most one hunter pet current or out of slot, as the stock save
@@ -754,12 +768,13 @@ namespace
                 pet.createdBySpell = fields[4].Get<uint32>();
                 pet.world = fields[5].Get<uint8>();
                 pet.key = fields[6].Get<uint32>();
+                pet.entry = fields[7].Get<uint32>();
                 pet.newSlot = pet.slot;
                 plan.pets.push_back(pet);
             } while (result->NextRow());
         }
 
-        // The same rule as Pet::ResolveMWClassOwner (chunk 24-P1's static; chunk P3 may call it here): keep the two in step
+        // The same rule as Pet::ResolveMWClassOwner (chunk 24-P1's static, with 24-P1b's third step; chunk P3 may call it here): keep the two in step
         MWClassSet const& classSet = player->GetClassSet();
         for (SwitchPet& pet : plan.pets)
         {
@@ -780,6 +795,21 @@ namespace
                 pet.world = MW_WORLD_AZEROTH;
                 pet.key = CLASS_HUNTER;
                 pet.stamp = true;
+            }
+            // Chunk 24-P1b (TODO T312): the rule's third step, a world module's answer for a class seated now (the slot gives the key)
+            if (!pet.stamp)
+            {
+                MWClassId const named = sMWClassMgr->GetPetOwnerClass(player, pet.createdBySpell, pet.entry);
+                for (MWActiveClass const& slot : classSet.slots)
+                {
+                    if (named.IsSet() && slot.IsSet() && slot.cls == named)
+                    {
+                        pet.world = slot.cls.world;
+                        pet.key = slot.key;
+                        pet.stamp = true;
+                        break;
+                    }
+                }
             }
             if (!pet.stamp)
                 LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): pet {} (spell {}) belongs to no class of the character and stays with it",
@@ -1765,10 +1795,11 @@ void Player::_MailClosedClassEquipment(std::vector<MWClassDroppedItems> const& d
     LOG_INFO("server.mwclass", "Player::_MailClosedClassEquipment: player {} ({}) under {}: mailed: {}; not mailed: {}", GetName(), lowGuid, valuesText,
         mailedText.empty() ? std::string("none") : mailedText, keptText.empty() ? std::string("none") : keptText);
 
-    // MW-DEV stage 10 chunk 10.5 (MWDevNotes research 15 section 5.3, R8): a class with no class container (its world's handler gives it no equipment
-    // group and no carried class inventory: a Ragnarok class, whose things are its game character's) has no rows of the engine's and is never a candidate
-    // above.  Each such class the character holds a record of, that the values close by the roles or the alignment (the test above: never one the
-    // registry does not know, never one only its gender closes) and that is in no slot, is handed to its world's handler (OnClassClosed), which mails its
+    // MW-DEV stage 10 chunk 10.5 (MWDevNotes research 15 section 5.3, R8): a class with no equipment group (its world's handler gives it none: a
+    // Ragnarok class, whose worn things are its game character's) has no kind 1 rows of the engine's; since chunk W2a (W2.5, D589) whether or not it
+    // has a carried class inventory, whose rows the candidates above have already mailed.  Each such class the character holds a record of, that the
+    // values close by the roles or the alignment (the test above: never one the registry does not know, never one only its gender closes) and that is in
+    // no slot, is handed to its world's handler (OnClassClosed), which mails its
     // things by the same mail (PrepareClassModuleMail) by its own rules.  Asked again at every later change while it stays closed, as the engine's
     // candidates are.  A line only when a class was handed, so a character with none logs exactly what it logged before.  The City of Heroes classes have
     // no class container either: one of them closed and in no slot is handed too (its handler keeps the default OnClassClosed, which does nothing) and is
@@ -1778,7 +1809,10 @@ void Player::_MailClosedClassEquipment(std::vector<MWClassDroppedItems> const& d
     {
         MWClassId const cls(record.world, record.classId);
         MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(record.world);
-        if (!handler || handler->GetEquipmentGroupMask(cls.id) != 0 || handler->UsesClassInventory(cls.id))
+        // Chunk W2a (W2.5, research 19 D589): no equipment group is the one condition; a class with a carried class inventory is handed too (its rows
+        // were mailed by the candidates above, CHAR_SEL_MW_CLASS_INV_COUNTS).  Ragnarok and City of Heroes say UsesClassInventory false today, so the
+        // classes handed are the same until W3b
+        if (!handler || handler->GetEquipmentGroupMask(cls.id) != 0)
             continue;
         uint32 const closedReasons = GetClassClosedReasons(cls);
         if (!closedReasons || (closedReasons & MW_CLASS_CLOSED_UNKNOWN) || !(closedReasons & (MW_CLASS_CLOSED_ALIGNMENT | MW_CLASS_CLOSED_ROLE)))
@@ -3391,6 +3425,18 @@ void Player::_PerformClassSwitch()
                 NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF, primaryChanges);
                 return;
             }
+            // Chunk W2a (W2.7): an item the SQL found in no core place may be held by a module (mod-rowow from W3b: a pending or stowed row); then it is
+            // skipped.  Fix batch SW1: an expected state, not a data fault (as ownLive), so its line is INFO whatever the slot
+            bool heldByModule = false;
+            if (reason.empty())
+            {
+                std::string where;
+                if (sMWClassMgr->IsItemHeldByModule(lowGuid, row.item, where))
+                {
+                    reason = "is held by a module (" + where + ")";
+                    heldByModule = true;
+                }
+            }
             if (reason.empty())
             {
                 imported.items.push_back(row);
@@ -3398,7 +3444,7 @@ void Player::_PerformClassSwitch()
             }
 
             ++importSkippedItems;
-            if (ownLive || row.bag != 0 || (row.slot >= EQUIPMENT_SLOT_END && row.slot != LIGHT_SOURCE_SLOT))
+            if (ownLive || heldByModule || row.bag != 0 || (row.slot >= EQUIPMENT_SLOT_END && row.slot != LIGHT_SOURCE_SLOT))
                 LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): import of {}: item {} (entry {}, slot {}) is skipped: it {}; it stays where it is",
                     GetName(), lowGuid, import.source, row.item, itemEntry, uint32(row.slot), reason);
             else
@@ -5239,6 +5285,7 @@ uint8 Player::_PrepareBorderDeparture(WorldLocation const& destination, uint32 o
     std::string const placeName = MWWorlds::GetWorldName(world);
     char const* refusal = nullptr;
     std::string text;
+    std::string seatText;   // TODO T315 (24-P1b): the refused candidate's reason, for the refusal's log line too
     MWBorderResolution resolution;
     if (ResolveBorderSet(world, plane, destination.GetMapId(), resolution) == MW_BORDER_STEP_NONE)
     {
@@ -5258,7 +5305,6 @@ uint8 Player::_PrepareBorderDeparture(WorldLocation const& destination, uint32 o
         refusal = "no class of the character can be the Primary there (step d)";
         text = Acore::StringFormat("None of your classes can be played in {} yet, so you cannot go there.", placeName);
         // Stage 10 chunk 10.12's fix batch (review N1): a candidate its world handler would not seat there says why instead
-        std::string seatText;
         if (resolution.seatRefused.IsSet() && !_CanSeatPrimaryOnMap(resolution.seatRefused, destination.GetMapId(), &seatText) && !seatText.empty())
             text = Acore::StringFormat("{} So you cannot go to {} yet.", seatText, placeName);
     }
@@ -5267,8 +5313,11 @@ uint8 Player::_PrepareBorderDeparture(WorldLocation const& destination, uint32 o
     // the world thread (Player::LeaveQueuesAfterBorder, marked where the crossing is decided below)
     if (refusal)
     {
-        LOG_INFO("server.mwclass", "Player::_PrepareBorderDeparture: player {} ({}) on map {} is not let to map {} (world {}, plane {}): {} ({})", GetName(), GetGUID().GetCounter(),
-            mapId, destination.GetMapId(), uint32(world), uint32(plane), refusal, m_mwTeleportReentry ? "at the delayed teleport's re-entry" : "at the teleport's first pass");
+        // TODO T315 (folded into 24-P1b): the line names the class its world handler would not seat there and why, as _MoveUnfitHome's does
+        LOG_INFO("server.mwclass", "Player::_PrepareBorderDeparture: player {} ({}) on map {} is not let to map {} (world {}, plane {}): {}{} ({})", GetName(),
+            GetGUID().GetCounter(), mapId, destination.GetMapId(), uint32(world), uint32(plane), refusal, resolution.seatRefused.IsSet() ?
+            Acore::StringFormat("; {} passed over: {}", GetSwitchClassText(resolution.seatRefused), seatText) : std::string(),
+            m_mwTeleportReentry ? "at the delayed teleport's re-entry" : "at the teleport's first pass");
         if (GetSession())
             ChatHandler(GetSession()).SendSysMessage(text);
         SendTransferAborted(destination.GetMapId(), TRANSFER_ABORT_MAP_NOT_ALLOWED);
