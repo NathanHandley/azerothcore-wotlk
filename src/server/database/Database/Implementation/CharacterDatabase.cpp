@@ -1085,6 +1085,25 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_INS_MW_MAIL_ITEM_FROM_CLASS_INV, "INSERT INTO mail_items (mail_id, item_guid, receiver) SELECT ?, item, ? FROM mw_character_inventory "
         "WHERE guid = ? AND world = ? AND class_key = ? AND item = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_CLASS_INV_ITEM_OF_CLASS, "DELETE FROM mw_character_inventory WHERE guid = ? AND world = ? AND class_key = ? AND item = ?", CONNECTION_ASYNC);
+    // Chunk W2b (W2.4, Player::PrepareAdoptClassInventoryItems; scratch\sW2 PLAN.md section 3.1 step 4 as DESIGN-CHECK.md S3 amends it): the listed
+    // items in ONE integer-only read, not one read per item.  Bound: MW_ADOPT_ITEM_READ_BATCH item guids, the unused places 0 (no item has guid 0).  One
+    // row per item_instance row found (an item with no row is simply absent: "does not exist"): 0-10 the columns of Item::LoadFromDB, 11 guid,
+    // 12 itemEntry, 13 owner_guid, then where else it is, each null where it is not (all unsigned 64-bit): 14 the character whose slots or bags hold it
+    // (character_inventory), 15 whose world item rows hold it (character_world_item), 16 whose inbox holds it (mw_character_combo_inventory), 17 the
+    // receiver of a mail holding it, 18 the account bank, 19 the guild bank, 20 the auction, 21 the character a class's carried inventory holding it
+    // belongs to (mw_character_inventory): the places of CHAR_SEL_MW_IMPORT_ITEM_CHECK.  FORCE INDEX: primary key lookups only, never a scan
+    {
+        std::string inList;
+        for (uint32 i = 0; i < MW_ADOPT_ITEM_READ_BATCH; ++i)
+            inList += i ? ", ?" : "?";
+        PrepareStatement(CHAR_SEL_MW_ADOPT_ITEM, "SELECT ii.creatorGuid, ii.giftCreatorGuid, ii.count, ii.duration, ii.charges, ii.flags, ii.enchantments, ii.randomPropertyId, "
+            "ii.durability, ii.playedTime, ii.text, ii.guid, ii.itemEntry, ii.owner_guid, "
+            "CAST((SELECT MIN(guid) FROM character_inventory WHERE item = ii.guid) AS UNSIGNED), CAST((SELECT MIN(guid) FROM character_world_item WHERE item = ii.guid) AS UNSIGNED), "
+            "CAST((SELECT MIN(guid) FROM mw_character_combo_inventory WHERE item = ii.guid) AS UNSIGNED), CAST((SELECT MIN(receiver) FROM mail_items WHERE item_guid = ii.guid) AS UNSIGNED), "
+            "CAST((SELECT MIN(account) FROM account_bank_item WHERE item = ii.guid) AS UNSIGNED), CAST((SELECT MIN(guildid) FROM guild_bank_item WHERE item_guid = ii.guid) AS UNSIGNED), "
+            "CAST((SELECT MIN(id) FROM auctionhouse WHERE itemguid = ii.guid) AS UNSIGNED), CAST((SELECT MIN(guid) FROM mw_character_inventory WHERE item = ii.guid) AS UNSIGNED) "
+            "FROM item_instance ii FORCE INDEX (PRIMARY) WHERE ii.guid IN (" + inList + ")", CONNECTION_SYNCH);
+    }
 
     // MergedWorlds class system, stage 10 chunk 10.11 (research 15a section 3.1, research 15b section 2.3): the remembered class set of each place
     PrepareStatement(CHAR_SEL_MW_CHARACTER_WORLD_SETS, "SELECT world, plane, primary_world, primary_key, secondary_world, secondary_key FROM mw_character_world_set WHERE guid = ?", CONNECTION_ASYNC);

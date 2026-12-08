@@ -51,12 +51,15 @@
 #include "ScriptMgr.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "StringConvert.h"
 #include "Timer.h"
+#include "Tokenize.h"
 #include "Transport.h"
 #include "Warden.h"
 #include "WorldPacket.h"
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <fstream>
 #include <map>
 #include <set>
@@ -221,7 +224,9 @@ public:
             // Chunk W2a (research 19 section 5 row W2; design check M3): the W2 seams by hand, refused unless MW.SelfTest.Enable = 1 at startup (never on Live)
             { "store",          HandleMWInvStoreCommand,               rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "rows",           HandleMWInvRowsCommand,                rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
-            { "ownmoney",       HandleMWInvOwnMoneyCommand,            rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
+            { "ownmoney",       HandleMWInvOwnMoneyCommand,            rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            // Chunk W2b (W2.4): the adoption by hand, refused unless MW.SelfTest.Enable = 1 at startup
+            { "adopttest",      HandleMWInvAdoptTestCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
         // MergedWorlds power extension (MWDevNotes research 08): a character's power indexes 0..31 and its displayed power, for testing
         static ChatCommandTable mwPowerCommandTable =
@@ -2908,6 +2913,168 @@ public:
         handler->PSendSysMessage("mwinv ownmoney {}: {}: {} (form world {}); own money {} -> {}, the unit's money {} -> {}", amount, player->GetName(),
             done ? "done" : "refused (no form on, below 0, above the maximum or the trial cap)", uint32(player->GetGameFormWorld()), ownBefore,
             player->GetCharacterOwnMoney(), unitBefore, player->GetMoney());
+        return true;
+    }
+
+    // Chunk W2b (W2.4; design check M3): .mwinv adopttest <world> <classId> <spec>... [player]: the adoption by hand.  Each spec is one new item made
+    // for the list: <entry> (no home place), <entry>@<slot> (bag 0, slot 19-22 a bag place or 23-38 the backpack) or <entry>:<i>:<slot> (in list item i,
+    // a bag homed at 19-22, at that place in it).  The items are written to item_instance (owner the character, in no place: the shape of a module's
+    // source rows), then Prepare, a transaction (the row lock, Append) committed and waited for, and Finish.  On a refusal or a failed commit the plan is
+    // dropped and the new item_instance rows are deleted again.  A last word that does not start with a digit is the player's name
+    static bool HandleMWInvAdoptTestCommand(ChatHandler* handler, uint8 world, uint16 classId, Tail specText)
+    {
+        if (!IsMWInvW2Allowed(handler, "adopttest"))
+            return false;
+        std::vector<std::string_view> words = Acore::Tokenize(specText, ' ', false);
+        Optional<PlayerIdentifier> playerTarget;
+        if (!words.empty() && !std::isdigit(static_cast<unsigned char>(words.back().front())))
+        {
+            Player* named = ObjectAccessor::FindPlayerByName(std::string(words.back()), true);
+            if (named)
+                playerTarget.emplace(*named);
+            else
+            {
+                handler->SendErrorMessage(LANG_PLAYER_NOT_FOUND);
+                return false;
+            }
+            words.pop_back();
+        }
+        Player* player = GetMWInvW2Player(handler, playerTarget);
+        if (!player)
+            return false;
+        if (words.empty())
+        {
+            handler->SendErrorMessage("mwinv adopttest: no item spec (<entry>, <entry>@<slot> or <entry>:<i>:<slot>)");
+            return false;
+        }
+
+        struct Spec { uint32 entry = 0; int32 parent = -1; uint8 slot = 0; };
+        std::vector<Spec> specs;
+        for (std::string_view word : words)
+        {
+            Spec spec;
+            std::vector<std::string_view> parts = Acore::Tokenize(word, ':', true);
+            std::string_view entryPart = parts.empty() ? word : parts[0];
+            Optional<uint32> slotValue;
+            if (parts.size() == 1)
+            {
+                std::size_t const at = word.find('@');
+                if (at != std::string_view::npos)
+                {
+                    entryPart = word.substr(0, at);
+                    slotValue = Acore::StringTo<uint32>(word.substr(at + 1));
+                    if (!slotValue || *slotValue < INVENTORY_SLOT_BAG_START || *slotValue >= INVENTORY_SLOT_ITEM_END)
+                    {
+                        handler->SendErrorMessage("mwinv adopttest: '{}': the slot after @ must be 19 to 38", word);
+                        return false;
+                    }
+                }
+            }
+            else if (parts.size() == 3)
+            {
+                Optional<uint32> parent = Acore::StringTo<uint32>(parts[1]);
+                slotValue = Acore::StringTo<uint32>(parts[2]);
+                if (!parent || *parent >= specs.size() || !slotValue || *slotValue >= MAX_BAG_SIZE)
+                {
+                    handler->SendErrorMessage("mwinv adopttest: '{}': <entry>:<i>:<slot> needs an earlier list item i and a slot below {}", word, uint32(MAX_BAG_SIZE));
+                    return false;
+                }
+                spec.parent = int32(*parent);
+            }
+            else
+            {
+                handler->SendErrorMessage("mwinv adopttest: '{}' is not <entry>, <entry>@<slot> or <entry>:<i>:<slot>", word);
+                return false;
+            }
+            Optional<uint32> entry = Acore::StringTo<uint32>(entryPart);
+            if (!entry || !sObjectMgr->GetItemTemplate(*entry))
+            {
+                handler->SendErrorMessage("mwinv adopttest: '{}': no item template", word);
+                return false;
+            }
+            spec.entry = *entry;
+            spec.slot = uint8(slotValue.value_or(0));
+            specs.push_back(spec);
+        }
+
+        // The source rows: new items in item_instance, written and waited for, the objects deleted (Prepare loads its own)
+        std::vector<ObjectGuid::LowType> guids;
+        CharacterDatabaseTransaction makeTrans = CharacterDatabase.BeginTransaction();
+        for (Spec const& spec : specs)
+        {
+            Item* item = Item::CreateItem(spec.entry, 1, player);
+            if (!item)
+            {
+                handler->SendErrorMessage("mwinv adopttest: item {} cannot be created", spec.entry);
+                return false;
+            }
+            item->SaveToDB(makeTrans);
+            guids.push_back(item->GetGUID().GetCounter());
+            delete item;
+        }
+        if (!CharacterDatabase.AsyncCommitTransaction(makeTrans).m_future.get())
+        {
+            handler->SendErrorMessage("mwinv adopttest: the new items' rows could not be written");
+            return false;
+        }
+        auto dropRows = [&]()
+        {
+            CharacterDatabaseTransaction dropTrans = CharacterDatabase.BeginTransaction();
+            for (ObjectGuid::LowType guid : guids)
+            {
+                CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE);
+                stmt->SetData(0, guid);
+                dropTrans->Append(stmt);
+            }
+            bool const dropped = CharacterDatabase.AsyncCommitTransaction(dropTrans).m_future.get();
+            handler->PSendSysMessage("mwinv adopttest: the {} new item_instance rows {}", uint32(guids.size()), dropped ? "were deleted again" : "could NOT be deleted");
+        };
+
+        std::vector<MWClassInventoryAdoptItem> list;
+        std::string listText;
+        for (std::size_t i = 0; i < specs.size(); ++i)
+        {
+            MWClassInventoryAdoptItem item;
+            item.itemGuid = guids[i];
+            item.bagGuid = specs[i].parent >= 0 ? guids[specs[i].parent] : 0;
+            item.slot = specs[i].slot;
+            list.push_back(item);
+            listText += Acore::StringFormat(" {}(entry {}, home {}/{})", item.itemGuid, specs[i].entry, item.bagGuid, uint32(item.slot));
+        }
+        handler->PSendSysMessage("mwinv adopttest {} {}: {}: list:{}", uint32(world), uint32(classId), player->GetName(), listText);
+
+        static char const* const refusalNames[] = { "OK", "WAIT", "UNSAVED", "ERROR" };
+        static char const* const modeNames[] = { "NONE", "LOADED", "ROWS" };
+        static char const* const outcomeNames[] = { "HOME", "MOVED", "MAILED" };
+        MWClassId const cls(world, classId);
+        MWClassInventoryAdoptPlan plan;
+        std::string refusal;
+        if (!player->PrepareAdoptClassInventoryItems(cls, list, plan, &refusal))
+        {
+            handler->PSendSysMessage("mwinv adopttest: Prepare refused: {}: {}", refusalNames[std::min<uint32>(plan.refusal, 3)], refusal);
+            dropRows();
+            SendMWInvCheck(handler, player, "adopttest");
+            return true;
+        }
+        handler->PSendSysMessage("mwinv adopttest: Prepare OK: mode {}, key {}, inventory {}, {} mails", modeNames[std::min<uint32>(plan.mode, 2)], plan.key,
+            uint32(plan.inventory), uint32(plan.mailIds.size()));
+        for (MWClassInventoryAdoptPlaced const& placed : plan.placed)
+            handler->PSendSysMessage("  item {} (entry {}): {} bag {} slot {}{}", placed.itemGuid, placed.itemEntry, outcomeNames[std::min<uint32>(placed.outcome, 2)],
+                placed.bagGuid, uint32(placed.slot), placed.outcome == MW_ADOPT_MAILED ? Acore::StringFormat(" (mail {})", plan.mailIds[placed.mailIndex]) : std::string());
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        player->AppendCarriedRowLock(trans);
+        player->AppendAdoptClassInventoryItems(plan, trans);
+        if (!CharacterDatabase.AsyncCommitTransaction(trans).m_future.get())
+        {
+            handler->PSendSysMessage("mwinv adopttest: the commit failed: the plan is dropped, nothing in memory changed");
+            plan.Clear();
+            dropRows();
+            SendMWInvCheck(handler, player, "adopttest");
+            return true;
+        }
+        player->FinishAdoptClassInventoryItems(plan);
+        handler->PSendSysMessage("mwinv adopttest: committed and finished");
+        SendMWInvCheck(handler, player, "adopttest");
         return true;
     }
 
