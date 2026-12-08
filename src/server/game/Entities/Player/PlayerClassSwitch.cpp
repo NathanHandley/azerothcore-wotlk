@@ -759,6 +759,7 @@ namespace
             } while (result->NextRow());
         }
 
+        // The same rule as Pet::ResolveMWClassOwner (chunk 24-P1's static; chunk P3 may call it here): keep the two in step
         MWClassSet const& classSet = player->GetClassSet();
         for (SwitchPet& pet : plan.pets)
         {
