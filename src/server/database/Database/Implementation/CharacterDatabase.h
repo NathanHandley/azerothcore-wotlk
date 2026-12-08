@@ -20,6 +20,9 @@
 
 #include "MySQLConnection.h"
 
+// Chunk W2b: the guids CHAR_SEL_MW_ADOPT_ITEM binds (its IN list; unused places are bound 0, which no item has; a longer list is read in batches)
+#define MW_ADOPT_ITEM_READ_BATCH 100
+
 enum CharacterDatabaseStatements : uint32
 {
     /*  Naming standard for defines:
@@ -723,6 +726,8 @@ enum CharacterDatabaseStatements : uint32
     CHAR_SEL_MW_CLASS_INV_ITEMS_OF_CLASS,
     CHAR_INS_MW_MAIL_ITEM_FROM_CLASS_INV,
     CHAR_DEL_MW_CLASS_INV_ITEM_OF_CLASS,
+    // Chunk W2b (W2.4, the adoption; scratch\sW2 DESIGN-CHECK.md S3): the listed items, where each is, in ONE read of MW_ADOPT_ITEM_READ_BATCH guids
+    CHAR_SEL_MW_ADOPT_ITEM,
 
     // MergedWorlds class system, stage 10 chunk 10.11: the remembered class set of each place (mw_character_world_set)
     CHAR_SEL_MW_CHARACTER_WORLD_SETS,

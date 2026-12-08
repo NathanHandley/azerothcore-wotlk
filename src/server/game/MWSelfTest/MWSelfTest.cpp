@@ -11,6 +11,7 @@
 #include "DatabaseEnv.h"
 #include "Item.h"
 #include "Log.h"
+#include "Mail.h"
 #include "MWClasses.h"
 #include "MWHandoff.h"
 #include "MWStandby.h"
@@ -1205,7 +1206,7 @@ public:
             { "c4",         "c4's server half: 110451 into the Bard's inventory, +2, -2, relog, Secondary none and back (s92a\\coord\\c4.out)",
                 true,  &MWSelfTestRunner::BuildC4 },
             // Chunk W2a (scratch\\sW2 PLAN.md section 7.1: S0, S1, S11, S12; W2b adds S2-S10)
-            { "w2",         "W2a: the W2 seams read (S0), a new item into a named inventory (S1, W2.3), the rows of a class inventory not loaded (S11, W2.7a), own money out of a form (S12, W2.8)",
+            { "w2",         "W2a: the W2 seams read (S0), a new item into a named inventory (S1, W2.3), the rows of a class inventory not loaded (S11, W2.7a), own money out of a form (S12, W2.8); W2b: the adoption (S2-S10, W2.4)",
                 true,  &MWSelfTestRunner::BuildW2 },
         };
         return cases;
@@ -2883,6 +2884,199 @@ private:
         });
     }
 
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+    // Chunk W2b: the adoption's steps (PLAN.md section 7.1 S2-S10 with DESIGN-CHECK.md M5, M6, M7, S7, S8b; departures in HANDOFF-W2b.md section 2)
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+    struct W2bState
+    {
+        uint32 plainItem = 0;                               // S6: a Norrath item that does not stack (one place each)
+        std::vector<ObjectGuid::LowType> s2;                // S2's three rows on Norrath 7: bag at bag place 0, an item in it, an item at backpack place 0
+        std::map<ObjectGuid::LowType, uint8> adopted;       // every LOADED item placed (not mailed): its inventory, read again after the relog
+        uint8 s5BagPlace = MW_CARRIED_BAG_PLACES;
+        uint32 s6Mail = 0;
+        std::vector<ObjectGuid::LowType> s6Mailed;
+        std::vector<ObjectGuid::LowType> carry;             // from a step to its read after the save (S8, S8b)
+        ObjectGuid::LowType m4Bag = 0;                      // S9b: the pre-existing held bag marked CHANGED, its text, the item adopted into it
+        std::string m4Text;
+        ObjectGuid::LowType m4Item = 0;
+        uint8 m4Slot = 0;
+    };
+    W2bState _w2b;
+
+    // New items in item_instance, the character's, in no place (the shape of a module's source rows): written and waited for, the objects deleted
+    bool W2bMake(Player* player, std::vector<uint32> const& entries, std::vector<ObjectGuid::LowType>& guids)
+    {
+        guids.clear();
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        for (uint32 entry : entries)
+        {
+            Item* item = sObjectMgr->GetItemTemplate(entry) ? Item::CreateItem(entry, 1, player) : nullptr;
+            if (!item)
+                return false;
+            item->SaveToDB(trans);
+            guids.push_back(item->GetGUID().GetCounter());
+            delete item;
+        }
+        bool const done = CharacterDatabase.AsyncCommitTransaction(trans).m_future.get();
+        Detail(Acore::StringFormat("MWST {} {} W2b made {} source items: {}", _runId, _caseName, uint32(guids.size()), done ? JoinLow(guids) : std::string("the commit FAILED")));
+        return done;
+    }
+
+    // The item_instance rows of refused lists deleted again, read back (true: none is left)
+    bool W2bUnmake(std::vector<ObjectGuid::LowType> const& guids)
+    {
+        if (guids.empty())
+            return true;
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        trans->Append(Acore::StringFormat("DELETE FROM item_instance WHERE owner_guid = {} AND guid IN ({})", _target.guid, JoinLow(guids)));
+        CharacterDatabase.AsyncCommitTransaction(trans).m_future.get();
+        return QueryValue(Acore::StringFormat("SELECT COUNT(*) FROM item_instance WHERE guid IN ({})", JoinLow(guids))) == "0";
+    }
+
+    static std::string JoinLow(std::vector<ObjectGuid::LowType> const& guids)
+    {
+        std::string text;
+        for (ObjectGuid::LowType guid : guids)
+            text += (text.empty() ? "" : ", ") + std::to_string(guid);
+        return text.empty() ? std::string("0") : text;
+    }
+
+    // The database rows an adoption may write: the class inventory rows, the stock rows, the mails and their items (the character's)
+    std::string W2bDbDigest()
+    {
+        return QueryValue(Acore::StringFormat("SELECT CONCAT((SELECT COUNT(*) FROM mw_character_inventory WHERE guid = {0}), '/', (SELECT IFNULL(SUM(CRC32(CONCAT(item, '.', world, "
+            "'.', class_key, '.', bag, '.', slot))), 0) FROM mw_character_inventory WHERE guid = {0}), '/', (SELECT IFNULL(SUM(CRC32(CONCAT(item, '.', bag, '.', slot))), 0) "
+            "FROM character_inventory WHERE guid = {0}), '/', (SELECT COUNT(*) FROM mail WHERE receiver = {0}), '/', (SELECT COUNT(*) FROM mail_items WHERE receiver = {0}))",
+            _target.guid));
+    }
+
+    // Every carried item in memory (guid, inventory, place, count, state) and the mails in memory
+    static std::string W2bMemDigest(Player* player)
+    {
+        std::set<std::string> items;
+        player->ForEachCarriedItem(0x0F, [&](Item* item, uint8 inventory)
+        {
+            items.insert(Acore::StringFormat("{}:{}:{}:{}:{}:{}", item->GetGUID().GetCounter(), uint32(inventory), uint32(item->GetBagSlot()), uint32(item->GetSlot()),
+                item->GetCount(), uint32(item->GetState())));
+        });
+        std::string text = Acore::StringFormat("{} items, {} mails:", uint32(items.size()), player->GetMailSize());
+        for (std::string const& item : items)
+            text += " " + item;
+        return text;
+    }
+
+    static std::string W2bPlacedText(std::vector<MWClassInventoryAdoptPlaced> const& placed)
+    {
+        static char const* const names[] = { "HOME", "MOVED", "MAILED" };
+        std::string text;
+        for (MWClassInventoryAdoptPlaced const& p : placed)
+            text += Acore::StringFormat("{}{} {} {}/{}", text.empty() ? "" : "; ", p.itemGuid, names[std::min<uint32>(p.outcome, 2)], p.bagGuid, uint32(p.slot));
+        return text.empty() ? std::string("none") : text;
+    }
+
+    struct W2bRun
+    {
+        bool prepared = false;
+        bool committed = false;
+        MWClassInventoryAdoptRefusal refusal = MW_ADOPT_OK;
+        MWClassInventoryAdoptMode mode = MW_ADOPT_MODE_NONE;
+        std::string text;
+        std::vector<MWClassInventoryAdoptPlaced> placed;
+        std::vector<uint32> mailIds;
+    };
+
+    // One adoption in the caller's shape (PLAN.md section 3.4): Prepare; a transaction with the row lock first, Append, committed and waited for; Finish
+    // only on true, else the plan dropped.  beforeAppend runs between Prepare and the transaction (S7's plant)
+    W2bRun W2bAdopt(Player* player, MWClassId cls, std::vector<MWClassInventoryAdoptItem> const& list, std::function<void()> const& beforeAppend = nullptr)
+    {
+        static char const* const refusals[] = { "OK", "WAIT", "UNSAVED", "ERROR" };
+        static char const* const modes[] = { "NONE", "LOADED", "ROWS" };
+        W2bRun run;
+        MWClassInventoryAdoptPlan plan;
+        run.prepared = player->PrepareAdoptClassInventoryItems(cls, list, plan, &run.text);
+        run.refusal = plan.refusal;
+        run.mode = plan.mode;
+        run.placed = plan.placed;
+        run.mailIds = plan.mailIds;
+        if (run.prepared)
+        {
+            if (beforeAppend)
+                beforeAppend();
+            CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+            player->AppendCarriedRowLock(trans);
+            player->AppendAdoptClassInventoryItems(plan, trans);
+            run.committed = CharacterDatabase.AsyncCommitTransaction(trans).m_future.get();
+            if (run.committed)
+                player->FinishAdoptClassInventoryItems(plan);
+            else
+                plan.Clear();
+        }
+        Detail(Acore::StringFormat("MWST {} {} W2b adopt class ({}, {}) {} items: Prepare {} {} mode {}{}{}; commit {}; placed: {}; mails {}", _runId, _caseName,
+            uint32(cls.world), uint32(cls.id), uint32(list.size()), run.prepared ? "true" : "false", refusals[std::min<uint32>(run.refusal, 3)],
+            modes[std::min<uint32>(run.mode, 2)], run.text.empty() ? "" : ": ", run.text, run.prepared ? (run.committed ? "true" : "FALSE") : "-",
+            W2bPlacedText(run.placed), uint32(run.mailIds.size())));
+        return run;
+    }
+
+    static MWClassInventoryAdoptItem W2bItem(ObjectGuid::LowType guid, ObjectGuid::LowType bagGuid, uint8 slot)
+    {
+        MWClassInventoryAdoptItem item;
+        item.itemGuid = guid;
+        item.bagGuid = bagGuid;
+        item.slot = slot;
+        return item;
+    }
+
+    // The free places of a held inventory's holder (its backpack), as mw_character_inventory slots 23-38: no item, not reserved
+    static std::vector<uint8> W2bFreeBackpack(Player* player, uint8 inventory)
+    {
+        std::vector<uint8> free;
+        for (uint8 k = 0; k < MW_CARRIED_HOLDER_SIZE; ++k)
+        {
+            uint8 const slot = uint8(INVENTORY_SLOT_ITEM_START + k);
+            bool const occupied = player->GetSelectedCarriedInventory() == inventory ? player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot) != nullptr :
+                player->GetItemByPos(Player::GetCarriedHolderAddress(inventory), k) != nullptr;
+            if (!occupied && !player->IsCarriedPlaceReserved(inventory, 0, slot))
+                free.push_back(slot);
+        }
+        return free;
+    }
+
+    static std::string W2bBreaches(Player* player)
+    {
+        std::vector<std::string> breaches;
+        player->CheckCarriedInventoryInvariant(breaches);
+        std::string text;
+        for (std::string const& breach : breaches)
+            text += (text.empty() ? "" : "; ") + breach;
+        return text;
+    }
+
+    // The mw_character_inventory place of each item, "guid@bag:slot" (none: no row)
+    std::string W2bRows(std::vector<ObjectGuid::LowType> const& guids)
+    {
+        return QueryValue(Acore::StringFormat("SELECT GROUP_CONCAT(CONCAT(item, '@', world, ',', class_key, ':', bag, ':', slot) ORDER BY item SEPARATOR ' ') FROM "
+            "mw_character_inventory WHERE guid = {} AND item IN ({})", _target.guid, JoinLow(guids)));
+    }
+
+    // SelectCarriedInventory, waiting out its one-second rule
+    void AddW2bSelect(std::string const& label, uint8 inventory)
+    {
+        AddW2Step(label, [this, label, inventory](Player* player)
+        {
+            std::string refusal;
+            if (player->SelectCarriedInventory(inventory, &refusal))
+            {
+                Info(Acore::StringFormat("{}: inventory {} selected", label, uint32(inventory)));
+                return StepState::Done;
+            }
+            if (refusal.find("second") != std::string::npos)
+                return StepState::Wait;
+            _failDetail = Acore::StringFormat("SelectCarriedInventory({}) refused: {}", uint32(inventory), refusal);
+            return StepState::Fail;
+        });
+    }
+
     void BuildW2()
     {
         AddLogin("1");
@@ -3160,6 +3354,478 @@ private:
             bool const pass = !done && player->GetGameFormWorld() == MW_CLASS_WORLD_NONE && player->GetMoney() == money && player->GetCharacterOwnMoney() == own && own == money;
             Record("S12.ownmoney", pass, Acore::StringFormat("ModifyGameFormOwnMoney(100) with no form: {} (want refused); money {} -> {}, own {} -> {}", done ? "done" : "refused",
                 money, player->GetMoney(), own, player->GetCharacterOwnMoney()));
+            return StepState::Done;
+        });
+
+        // S2 [W2b]: ROWS on Norrath 7 (a record, in no slot): a bag at bag place 0, an item in it, an item at backpack place 0; nothing in memory changes
+        AddW2Step("S2.rows", [this](Player* player)
+        {
+            _w2b = W2bState();
+            _w2b.plainItem = W2PickEntry([](ItemTemplate const& p) { return p.World == MW_WORLD_NORRATH && W2PlainTemplate(p) && p.Stackable == 1 &&
+                p.InventoryType == INVTYPE_NON_EQUIP && p.Class != ITEM_CLASS_CONTAINER && p.Class != ITEM_CLASS_QUEST; });
+            Info(Acore::StringFormat("W2b entries: a Norrath item that does not stack {}", W2TemplateText(_w2b.plainItem)));
+            std::string const memBefore = W2bMemDigest(player);
+            if (!W2bMake(player, { _w2.norrathBag, _w2.norrathItem, _w2.norrathItem }, _w2b.s2))
+            {
+                _failDetail = "precondition: the source items cannot be written";
+                return StepState::Fail;
+            }
+            std::vector<ObjectGuid::LowType> const& g = _w2b.s2;
+            W2bRun const run = W2bAdopt(player, W2Norrath7(), { W2bItem(g[0], 0, 19), W2bItem(g[1], g[0], 0), W2bItem(g[2], 0, 23) });
+            std::vector<MWClassInventoryRow> rows;
+            std::string refusal;
+            bool const read = player->ReadUnloadedClassInventoryRows(W2Norrath7(), rows, &refusal);
+            std::set<std::string> got;
+            for (MWClassInventoryRow const& row : rows)
+                got.insert(Acore::StringFormat("{}@{}:{}", row.itemGuid, row.bagGuid, uint32(row.slot)));
+            std::set<std::string> const want = { Acore::StringFormat("{}@0:19", g[0]), Acore::StringFormat("{}@{}:0", g[1], g[0]), Acore::StringFormat("{}@0:23", g[2]) };
+            bool const memSame = W2bMemDigest(player) == memBefore;
+            Record("S2.rows", run.prepared && run.committed && run.mode == MW_ADOPT_MODE_ROWS && read && got == want && memSame, Acore::StringFormat("Prepare {} mode {} "
+                "commit {}; placed {}; Norrath 7 read {} ({}): {} rows (want the 3 planned); memory {}", run.prepared ? "OK" : run.text, uint32(run.mode),
+                run.committed ? "true" : "false", W2bPlacedText(run.placed), read ? "yes" : "no", refusal, uint32(rows.size()), memSame ? "unchanged" : "CHANGED"));
+            return StepState::Done;
+        });
+
+        // S3 [W2b]: ROWS refuses a taken home and a list item with no home (WAIT), nothing written; the source rows deleted again and read back
+        AddW2Step("S3.rowswait", [this](Player* player)
+        {
+            std::vector<ObjectGuid::LowType> made;
+            if (!W2bMake(player, { _w2.norrathItem, _w2.norrathItem }, made))
+            {
+                _failDetail = "precondition: the source items cannot be written";
+                return StepState::Fail;
+            }
+            std::string const dbBefore = W2bDbDigest();
+            std::string const memBefore = W2bMemDigest(player);
+            W2bRun const taken = W2bAdopt(player, W2Norrath7(), { W2bItem(made[0], 0, 23) });
+            W2bRun const noHome = W2bAdopt(player, W2Norrath7(), { W2bItem(made[1], 0, 0) });
+            bool const same = W2bDbDigest() == dbBefore && W2bMemDigest(player) == memBefore;
+            bool const unmade = W2bUnmake(made);
+            Record("S3.rowswait", !taken.prepared && taken.refusal == MW_ADOPT_WAIT && taken.text.rfind("places taken: ", 0) == 0 && !noHome.prepared &&
+                noHome.refusal == MW_ADOPT_WAIT && same && unmade, Acore::StringFormat("taken home: {} {}; no home: {} {}; database and memory {}; source rows {}",
+                uint32(taken.refusal), taken.text, uint32(noHome.refusal), noHome.text, same ? "unchanged" : "CHANGED", unmade ? "deleted again" : "NOT deleted"));
+            return StepState::Done;
+        });
+
+        // S4 [W2b]: LOADED into the Bard's HELD inventory: A at its free home (HOME), B homed at S1's item's place (MOVED to the first free place), C with no
+        // home (MOVED); every object UNCHANGED (design check M4) and the invariant holds
+        AddW2Step("S4.held", [this](Player* player)
+        {
+            std::vector<uint8> const free = W2bFreeBackpack(player, 2);
+            if (free.size() < 3)
+            {
+                _failDetail = Acore::StringFormat("precondition: the Bard's backpack has {} free places (want 3)", uint32(free.size()));
+                return StepState::Fail;
+            }
+            std::vector<ObjectGuid::LowType> g;
+            if (!W2bMake(player, { _w2.norrathItem, _w2.norrathItem, _w2.norrathItem }, g))
+            {
+                _failDetail = "precondition: the source items cannot be written";
+                return StepState::Fail;
+            }
+            uint8 const heldSlot = uint8(INVENTORY_SLOT_ITEM_START + _w2.heldItemSlot);
+            W2bRun const run = W2bAdopt(player, W2Bard(), { W2bItem(g[0], 0, free[1]), W2bItem(g[1], 0, heldSlot), W2bItem(g[2], 0, 0) });
+            std::string places;
+            bool placesOk = run.prepared && run.committed && run.mode == MW_ADOPT_MODE_LOADED && run.placed.size() == 3;
+            uint8 const wantSlot[3] = { free[1], free[0], free[2] };
+            MWClassInventoryAdoptOutcome const wantOutcome[3] = { MW_ADOPT_HOME, MW_ADOPT_MOVED, MW_ADOPT_MOVED };
+            for (uint8 i = 0; i < 3; ++i)
+            {
+                Item* item = nullptr;
+                uint8 const inventory = W2InventoryOf(player, g[i], &item);
+                bool const ok = placesOk && run.placed[i].outcome == wantOutcome[i] && run.placed[i].bagGuid == 0 && run.placed[i].slot == wantSlot[i] && inventory == 2 &&
+                    item && uint32(item->GetSlot()) + INVENTORY_SLOT_ITEM_START == wantSlot[i] && item->GetState() == ITEM_UNCHANGED;
+                placesOk = placesOk && ok;
+                places += Acore::StringFormat("{}{} in inventory {} at {} state {} (want slot {}){}", i ? "; " : "", g[i], uint32(inventory),
+                    item ? uint32(item->GetSlot()) + INVENTORY_SLOT_ITEM_START : 0u, item ? uint32(item->GetState()) : 255u, uint32(wantSlot[i]), ok ? "" : " BAD");
+                _w2b.adopted[g[i]] = 2;
+            }
+            std::string const breaches = W2bBreaches(player);
+            Record("S4.held", placesOk && breaches.empty(), Acore::StringFormat("Prepare {}; placed {}; {}; invariant {}", run.prepared ? "OK" : run.text,
+                W2bPlacedText(run.placed), places, breaches.empty() ? "holds" : breaches));
+            return StepState::Done;
+        });
+        AddSave("S4");
+        AddW2Step("S4.rows", [this](Player* player)
+        {
+            std::vector<MWClassInventoryRow> rows;
+            std::string refusal;
+            std::vector<std::string> bad;
+            for (auto const& [guid, inventory] : _w2b.adopted)
+            {
+                Item* item = nullptr;
+                W2InventoryOf(player, guid, &item);
+                std::string const want = item ? Acore::StringFormat("{}@5,8:0:{}", guid, uint32(item->GetSlot()) + INVENTORY_SLOT_ITEM_START) : std::string("?");
+                std::string const got = W2bRows({ guid });
+                if (got != want)
+                    bad.push_back(Acore::StringFormat("want {} got {}", want, got));
+            }
+            std::string text;
+            for (std::string const& b : bad)
+                text += (text.empty() ? "" : "; ") + b;
+            Record("S4.rows", bad.empty(), bad.empty() ? Acore::StringFormat("{} rows as placed, after the save", uint32(_w2b.adopted.size())) : text);
+            return StepState::Done;
+        });
+
+        // S5 [W2b]: LOADED into the SELECTED Bard: a bag at a free stock bag place (design check M1: its effects on, as the exchange puts them on), an item in
+        // it, an item with no home; then Shared selected again
+        AddW2bSelect("S5.select2", 2);
+        AddW2Step("S5.selected", [this](Player* player)
+        {
+            for (uint8 n = 0; n < MW_CARRIED_BAG_PLACES && _w2b.s5BagPlace == MW_CARRIED_BAG_PLACES; ++n)
+                if (!player->GetItemByPos(INVENTORY_SLOT_BAG_0, uint8(INVENTORY_SLOT_BAG_START + n)) && !player->IsCarriedPlaceReserved(2, 0, uint8(INVENTORY_SLOT_BAG_START + n)))
+                    _w2b.s5BagPlace = n;
+            if (_w2b.s5BagPlace == MW_CARRIED_BAG_PLACES)
+            {
+                _failDetail = "precondition: the selected Bard has no free bag place";
+                return StepState::Fail;
+            }
+            std::vector<ObjectGuid::LowType> g;
+            if (!W2bMake(player, { _w2.norrathBag, _w2.norrathItem, _w2.norrathItem }, g))
+            {
+                _failDetail = "precondition: the source items cannot be written";
+                return StepState::Fail;
+            }
+            uint8 const bagSlot = uint8(INVENTORY_SLOT_BAG_START + _w2b.s5BagPlace);
+            W2bRun const run = W2bAdopt(player, W2Bard(), { W2bItem(g[0], 0, bagSlot), W2bItem(g[1], g[0], 0), W2bItem(g[2], 0, 0) });
+            Item* bag = player->GetItemByPos(INVENTORY_SLOT_BAG_0, bagSlot);
+            Item* inBag = player->GetItemByPos(bagSlot, 0);
+            Item* third = nullptr;
+            uint8 const thirdInventory = W2InventoryOf(player, g[2], &third);
+            bool const bagOk = bag && bag->GetGUID().GetCounter() == g[0] && bag->ToBag() && bag->GetState() == ITEM_UNCHANGED;
+            bool const inBagOk = inBag && inBag->GetGUID().GetCounter() == g[1] && inBag->GetState() == ITEM_UNCHANGED;
+            bool const thirdOk = third && thirdInventory == 2 && run.placed.size() == 3 && run.placed[2].outcome == MW_ADOPT_MOVED && third->GetState() == ITEM_UNCHANGED;
+            std::string const breaches = W2bBreaches(player);
+            for (ObjectGuid::LowType guid : g)
+                _w2b.adopted[guid] = 2;
+            Record("S5.selected", run.prepared && run.committed && run.mode == MW_ADOPT_MODE_LOADED && bagOk && inBagOk && thirdOk && breaches.empty(),
+                Acore::StringFormat("Prepare {}; placed {}; bag at stock slot {}: {}; its place 0: {}; the item with no home in inventory {}{}; invariant {}",
+                    run.prepared ? "OK" : run.text, W2bPlacedText(run.placed), uint32(bagSlot), bagOk ? "the bag, UNCHANGED" : "BAD", inBagOk ? "the item" : "BAD",
+                    uint32(thirdInventory), thirdOk ? "" : " BAD", breaches.empty() ? "holds" : breaches));
+            return StepState::Done;
+        });
+        AddW2bSelect("S5.select0", MW_CARRIED_INVENTORY_SHARED);
+
+        // S7 [W2b] (PLAN.md S7, design check M6): a commit that fails (a row planted at the planned place between Prepare and the transaction: error 1062 in
+        // the server log, EXPECTED) drops the plan with nothing in memory changed; the plant deleted and read back in the same step; then the adoption again
+        AddW2Step("S7.commitfails", [this](Player* player)
+        {
+            std::vector<uint8> const free = W2bFreeBackpack(player, 2);
+            std::vector<ObjectGuid::LowType> g;
+            if (free.empty() || !W2bMake(player, { _w2.norrathItem }, g))
+            {
+                _failDetail = "precondition: no free Bard backpack place, or the source item cannot be written";
+                return StepState::Fail;
+            }
+            std::string const dbBefore = W2bDbDigest();
+            std::string const memBefore = W2bMemDigest(player);
+            ObjectGuid::LowType const plantGuid = sObjectMgr->GetGenerator<HighGuid::Item>().Generate();
+            std::string planted = "-";
+            W2bRun const failed = W2bAdopt(player, W2Bard(), { W2bItem(g[0], 0, free[0]) }, [&]
+            {
+                CharacterDatabase.DirectExecute(Acore::StringFormat("INSERT INTO mw_character_inventory (guid, world, class_key, bag, slot, item) VALUES ({}, 5, 8, 0, {}, {})",
+                    _target.guid, uint32(free[0]), plantGuid));
+                planted = QueryValue(Acore::StringFormat("SELECT COUNT(*) FROM mw_character_inventory WHERE item = {}", plantGuid));
+            });
+            bool const memSame = W2bMemDigest(player) == memBefore;
+            CharacterDatabase.DirectExecute(Acore::StringFormat("DELETE FROM mw_character_inventory WHERE guid = {} AND item = {}", _target.guid, plantGuid));
+            std::string const unplanted = QueryValue(Acore::StringFormat("SELECT COUNT(*) FROM mw_character_inventory WHERE item = {}", plantGuid));
+            bool const dbSame = W2bDbDigest() == dbBefore;
+            W2bRun const again = W2bAdopt(player, W2Bard(), { W2bItem(g[0], 0, free[0]) });
+            Item* item = nullptr;
+            uint8 const inventory = W2InventoryOf(player, g[0], &item);
+            _w2b.adopted[g[0]] = 2;
+            Record("S7.commitfails", failed.prepared && !failed.committed && planted == "1" && unplanted == "0" && memSame && dbSame && again.prepared && again.committed &&
+                inventory == 2 && item && item->GetState() == ITEM_UNCHANGED, Acore::StringFormat("first: Prepare {}, plant (row of item {} at 5,8 bag 0 slot {}) read back {} "
+                "(want 1), commit {} (want false); memory {}; plant deleted, read back {} (want 0); database {}; again: Prepare {}, commit {}; item {} in inventory {}",
+                failed.prepared ? "OK" : failed.text, plantGuid, uint32(free[0]), planted, failed.committed ? "true" : "false", memSame ? "unchanged" : "CHANGED", unplanted, dbSame ? "unchanged" : "CHANGED", again.prepared ? "OK" : again.text,
+                again.committed ? "true" : "false", g[0], uint32(inventory)));
+            return StepState::Done;
+        });
+
+        // S8 [W2b]: UNSAVED: a new place in the Bard not saved yet (W2.3 of an item that does not stack, so it cannot merge) makes memory and the rows
+        // differ; nothing changes; after the save, Prepare again is OK
+        AddW2Step("S8.unsaved", [this](Player* player)
+        {
+            Item* stored = nullptr;
+            std::string storeRefusal;
+            InventoryResult const result = _w2b.plainItem ? W2Store(player, 2, _w2b.plainItem, 1, -1, &stored, storeRefusal) : EQUIP_ERR_ITEM_NOT_FOUND;
+            std::vector<ObjectGuid::LowType> g;
+            if (result != EQUIP_ERR_OK || !stored || !W2bMake(player, { _w2.norrathItem }, g))
+            {
+                _failDetail = Acore::StringFormat("precondition: the unsaved store into the Bard: result {} ({}), or the source item cannot be written", uint32(result),
+                    storeRefusal);
+                return StepState::Fail;
+            }
+            _w2b.adopted[stored->GetGUID().GetCounter()] = 2;
+            _w2b.carry = g;
+            std::string const dbBefore = W2bDbDigest();
+            std::string const memBefore = W2bMemDigest(player);
+            W2bRun const run = W2bAdopt(player, W2Bard(), { W2bItem(g[0], 0, 0) });
+            bool const same = W2bDbDigest() == dbBefore && W2bMemDigest(player) == memBefore;
+            Record("S8.unsaved", !run.prepared && run.refusal == MW_ADOPT_UNSAVED && same, Acore::StringFormat("after a move not saved: refusal {} (want {} UNSAVED): {}; database "
+                "and memory {}", uint32(run.refusal), uint32(MW_ADOPT_UNSAVED), run.text, same ? "unchanged" : "CHANGED"));
+            return StepState::Done;
+        });
+        AddSave("S8");
+        AddW2Step("S8.saved", [this](Player* player)
+        {
+            W2bRun const run = W2bAdopt(player, W2Bard(), { W2bItem(_w2b.carry[0], 0, 0) });
+            uint8 const inventory = W2InventoryOf(player, _w2b.carry[0]);
+            _w2b.adopted[_w2b.carry[0]] = 2;
+            Record("S8.saved", run.prepared && run.committed && inventory == 2, Acore::StringFormat("after the save: Prepare {}, commit {}; item {} in inventory {}",
+                run.prepared ? "OK" : run.text, run.committed ? "true" : "false", _w2b.carry[0], uint32(inventory)));
+            _w2b.carry.clear();
+            return StepState::Done;
+        });
+
+        // S8b [W2b] (design check S8b): W2.3 merges into a stack (the item CHANGED in place, its row unchanged): not UNSAVED; the adoption, the save, the rows
+        AddW2Step("S8b.merge", [this](Player* player)
+        {
+            std::string const memBefore = W2bMemDigest(player);
+            Item* stored = nullptr;
+            std::string refusal;
+            InventoryResult const result = W2Store(player, 2, _w2.norrathItem, 1, -1, &stored, refusal);
+            ObjectGuid::LowType const storedGuid = stored ? stored->GetGUID().GetCounter() : 0;
+            bool const merged = result == EQUIP_ERR_OK && stored && memBefore.find(Acore::StringFormat(" {}:2:", storedGuid)) != std::string::npos && stored->GetCount() > 1 &&
+                stored->GetState() == ITEM_CHANGED;
+            std::vector<ObjectGuid::LowType> g;
+            if (!W2bMake(player, { _w2.norrathItem }, g))
+            {
+                _failDetail = "precondition: the source item cannot be written";
+                return StepState::Fail;
+            }
+            W2bRun const run = W2bAdopt(player, W2Bard(), { W2bItem(g[0], 0, 0) });
+            _w2b.adopted[g[0]] = 2;
+            _w2b.carry = { storedGuid, g[0] };
+            Record("S8b.merge", merged && run.prepared && run.committed, Acore::StringFormat("W2.3: result {} ({}), item {} count {} state {} ({}); the adoption: Prepare {}, "
+                "commit {}, placed {}", uint32(result), refusal, storedGuid, stored ? stored->GetCount() : 0, stored ? uint32(stored->GetState()) : 255u,
+                merged ? "merged into a stack it had, CHANGED" : "NOT a merge", run.prepared ? "OK" : run.text, run.committed ? "true" : "false", W2bPlacedText(run.placed)));
+            return StepState::Done;
+        });
+        AddSave("S8b");
+        AddW2Step("S8b.rows", [this](Player* player)
+        {
+            Item* stack = nullptr;
+            Item* adopted = nullptr;
+            W2InventoryOf(player, _w2b.carry[0], &stack);
+            W2InventoryOf(player, _w2b.carry[1], &adopted);
+            std::string const count = QueryValue(Acore::StringFormat("SELECT count FROM item_instance WHERE guid = {}", _w2b.carry[0]));
+            std::string const want = adopted ? Acore::StringFormat("{}@5,8:0:{}", _w2b.carry[1], uint32(adopted->GetSlot()) + INVENTORY_SLOT_ITEM_START) : std::string("?");
+            std::string const got = W2bRows({ _w2b.carry[1] });
+            Record("S8b.rows", stack && count == std::to_string(stack->GetCount()) && got == want, Acore::StringFormat("the stack's saved count {} (memory {}); the adopted "
+                "item's row {} (want {})", count, stack ? stack->GetCount() : 0, got, want));
+            _w2b.carry.clear();
+            return StepState::Done;
+        });
+
+        // S9 [W2b] (D2): two list items name one home: LOADED, the first HOME and the second MOVED; ROWS, WAIT "items N and M name one home"
+        AddW2Step("S9.onehome", [this](Player* player)
+        {
+            std::vector<uint8> const free = W2bFreeBackpack(player, 2);
+            std::vector<ObjectGuid::LowType> g, r;
+            if (free.size() < 2 || !W2bMake(player, { _w2.norrathItem, _w2.norrathItem }, g) || !W2bMake(player, { _w2.norrathItem, _w2.norrathItem }, r))
+            {
+                _failDetail = "precondition: fewer than 2 free Bard backpack places, or the source items cannot be written";
+                return StepState::Fail;
+            }
+            W2bRun const loaded = W2bAdopt(player, W2Bard(), { W2bItem(g[0], 0, free[1]), W2bItem(g[1], 0, free[1]) });
+            bool const loadedOk = loaded.prepared && loaded.committed && loaded.placed.size() == 2 && loaded.placed[0].outcome == MW_ADOPT_HOME &&
+                loaded.placed[0].slot == free[1] && loaded.placed[1].outcome == MW_ADOPT_MOVED && loaded.placed[1].slot == free[0];
+            _w2b.adopted[g[0]] = 2;
+            _w2b.adopted[g[1]] = 2;
+            std::string const dbBefore = W2bDbDigest();
+            W2bRun const rows = W2bAdopt(player, W2Norrath7(), { W2bItem(r[0], 0, 24), W2bItem(r[1], 0, 24) });
+            bool const rowsOk = !rows.prepared && rows.refusal == MW_ADOPT_WAIT && rows.text.find("name one home") != std::string::npos && W2bDbDigest() == dbBefore;
+            bool const unmade = W2bUnmake(r);
+            Record("S9.onehome", loadedOk && rowsOk && unmade, Acore::StringFormat("LOADED: placed {} (want HOME at {}, MOVED to {}); ROWS: refusal {}: {} (database {}); "
+                "source rows {}", W2bPlacedText(loaded.placed), uint32(free[1]), uint32(free[0]), uint32(rows.refusal), rows.text, rowsOk ? "unchanged" : "?",
+                unmade ? "deleted again" : "NOT deleted"));
+            return StepState::Done;
+        });
+
+        // S9b [W2b] (review W2b SHOULD 1, design check M4's prior-state branch): S1's held bag (the first bag the first-free search reaches) changed and not
+        // saved (its text, ITEM_CHANGED), then items with no home: the backpack's free places first, the last into that bag.  After Finish the bag is still
+        // CHANGED and queued (not reset to UNCHANGED); after the save its text and the item's row are in the database; after the relog (W2b.relog) both
+        AddW2Step("S9b.m4", [this](Player* player)
+        {
+            Bag* bag = nullptr;
+            uint8 bagPlace = MW_CARRIED_BAG_PLACES;
+            for (uint8 n = 0; n < MW_CARRIED_BAG_PLACES && !bag; ++n)
+            {
+                if (Bag* candidate = player->GetBagByPos(Player::GetCarriedBagAddress(2, n)))
+                {
+                    bag = candidate;
+                    bagPlace = n;
+                }
+            }
+            if (!bag || bag->GetGUID().GetCounter() != _w2.heldBag)
+            {
+                _failDetail = Acore::StringFormat("precondition: the Bard's first held bag is {} at bag place {} (want S1's bag {})", bag ? bag->GetGUID().GetCounter() : 0,
+                    uint32(bagPlace), _w2.heldBag);
+                return StepState::Fail;
+            }
+            uint8 freeInBag = MAX_BAG_SIZE;
+            for (uint32 j = 0; j < bag->GetBagSize() && freeInBag == MAX_BAG_SIZE; ++j)
+                if (!bag->GetItemByPos(uint8(j)) && !player->IsCarriedPlaceReserved(2, _w2.heldBag, uint8(j)))
+                    freeInBag = uint8(j);
+            std::size_t const backpackFree = W2bFreeBackpack(player, 2).size();
+            std::vector<uint32> entries(backpackFree + 1, _w2.norrathItem);
+            std::vector<ObjectGuid::LowType> g;
+            if (freeInBag == MAX_BAG_SIZE || !W2bMake(player, entries, g))
+            {
+                _failDetail = "precondition: S1's bag has no free place, or the source items cannot be written";
+                return StepState::Fail;
+            }
+            _w2b.m4Bag = _w2.heldBag;
+            _w2b.m4Text = Acore::StringFormat("W2b M4 run {}", _runId);
+            bag->SetText(_w2b.m4Text);
+            bag->SetState(ITEM_CHANGED, player);
+            bool const markedQueued = bag->GetState() == ITEM_CHANGED && bag->IsInUpdateQueue();
+            std::vector<MWClassInventoryAdoptItem> list;
+            for (ObjectGuid::LowType guid : g)
+                list.push_back(W2bItem(guid, 0, 0));
+            W2bRun const run = W2bAdopt(player, W2Bard(), list);
+            _w2b.m4Item = g.back();
+            _w2b.m4Slot = freeInBag;
+            for (ObjectGuid::LowType guid : g)
+                _w2b.adopted[guid] = 2;
+            bool const lastInBag = run.placed.size() == g.size() && run.placed.back().outcome == MW_ADOPT_MOVED && run.placed.back().bagGuid == _w2.heldBag &&
+                run.placed.back().slot == freeInBag;
+            Item* inBag = bag->GetItemByPos(freeInBag);
+            bool const stored = inBag && inBag->GetGUID().GetCounter() == _w2b.m4Item && inBag->GetState() == ITEM_UNCHANGED;
+            bool const bagQueued = bag->GetState() == ITEM_CHANGED && bag->IsInUpdateQueue();
+            Record("S9b.m4", markedQueued && run.prepared && run.committed && lastInBag && stored && bagQueued, Acore::StringFormat("bag {} at held bag place {} marked "
+                "CHANGED ({}); {} items with no home ({} backpack places free): Prepare {}, commit {}, placed {}; item {} in the bag at place {}: {}; the bag after "
+                "Finish: state {} queued {} (want {} queued: the prior CHANGED kept, design check M4)", _w2.heldBag, uint32(bagPlace), markedQueued ? "queued" : "NOT queued",
+                uint32(g.size()), uint32(backpackFree), run.prepared ? "OK" : run.text, run.committed ? "true" : "false", W2bPlacedText(run.placed), _w2b.m4Item,
+                uint32(freeInBag), stored ? "there, UNCHANGED" : "BAD", uint32(bag->GetState()), bag->IsInUpdateQueue() ? "yes" : "no", uint32(ITEM_CHANGED)));
+            return StepState::Done;
+        });
+        AddSave("S9b");
+        AddW2Step("S9b.rows", [this](Player* /*player*/)
+        {
+            std::string const text = QueryValue(Acore::StringFormat("SELECT text FROM item_instance WHERE guid = {}", _w2b.m4Bag));
+            std::string const got = W2bRows({ _w2b.m4Item });
+            std::string const want = Acore::StringFormat("{}@5,8:{}:{}", _w2b.m4Item, _w2b.m4Bag, uint32(_w2b.m4Slot));
+            Record("S9b.rows", text == _w2b.m4Text && got == want, Acore::StringFormat("after the save: the bag's text \"{}\" (want \"{}\"); the item's row {} (want {})",
+                text, _w2b.m4Text, got, want));
+            return StepState::Done;
+        });
+
+        // S6 [W2b] (moved after S9: a full Bard would make the earlier steps mail): the Bard filled by W2.3, then two items with no home: MAILED, one mail
+        // (from the character to itself, GM stationery, copied, 3650 days), its items in memory; item_instance's owner stays the character
+        AddW2Step("S6.fill", [this](Player* player)
+        {
+            if (!_w2b.plainItem)
+            {
+                _failDetail = "precondition: no Norrath item that does not stack";
+                return StepState::Fail;
+            }
+            uint32 filled = 0;
+            InventoryResult result = EQUIP_ERR_OK;
+            std::string refusal;
+            for (uint32 i = 0; i < 200 && result == EQUIP_ERR_OK; ++i)
+            {
+                Item* stored = nullptr;
+                refusal.clear();
+                result = player->StoreNewItemInCarriedInventory(2, _w2b.plainItem, 1, -1, &stored, &refusal);
+                filled += result == EQUIP_ERR_OK ? 1 : 0;
+            }
+            Info(Acore::StringFormat("S6: the Bard filled with {} items of {} (the last store: result {}, {})", filled, _w2b.plainItem, uint32(result), refusal));
+            if (filled == 0 || result == EQUIP_ERR_OK)
+            {
+                _failDetail = Acore::StringFormat("precondition: the Bard is not full (last store result {}: {})", uint32(result), refusal);
+                return StepState::Fail;
+            }
+            return StepState::Done;
+        });
+        AddSave("S6");                                      // the fill written: else Prepare's compare would refuse UNSAVED
+        AddW2Step("S6.mailed", [this](Player* player)
+        {
+            std::vector<ObjectGuid::LowType> g;
+            if (!W2bMake(player, { _w2.norrathItem, _w2.norrathItem }, g))
+            {
+                _failDetail = "precondition: the source items cannot be written";
+                return StepState::Fail;
+            }
+            W2bRun const run = W2bAdopt(player, W2Bard(), { W2bItem(g[0], 0, 0), W2bItem(g[1], 0, 0) });
+            bool const mailed = run.prepared && run.committed && run.mailIds.size() == 1 && run.placed.size() == 2 && run.placed[0].outcome == MW_ADOPT_MAILED &&
+                run.placed[1].outcome == MW_ADOPT_MAILED;
+            _w2b.s6Mail = run.mailIds.empty() ? 0 : run.mailIds[0];
+            _w2b.s6Mailed = g;
+            std::string const mailItems = QueryValue(Acore::StringFormat("SELECT GROUP_CONCAT(item_guid ORDER BY item_guid) FROM mail_items WHERE mail_id = {} AND receiver = {}",
+                _w2b.s6Mail, _target.guid));
+            std::string const owners = QueryValue(Acore::StringFormat("SELECT COUNT(*) FROM item_instance WHERE owner_guid = {} AND guid IN ({})", _target.guid, JoinLow(g)));
+            bool const inMemory = player->GetMail(_w2b.s6Mail) && player->GetMItem(g[0]) && player->GetMItem(g[1]);
+            Record("S6.mailed", mailed && mailItems == Acore::StringFormat("{},{}", std::min(g[0], g[1]), std::max(g[0], g[1])) && owners == "2" && inMemory, Acore::StringFormat("Prepare {}, commit {}, "
+                "placed {}, mail {}; mail_items {} (want {}); owner the character: {} of 2; mail and items in memory: {}", run.prepared ? "OK" : run.text,
+                run.committed ? "true" : "false", W2bPlacedText(run.placed), _w2b.s6Mail, mailItems, JoinLow(g), owners, inMemory ? "yes" : "NO"));
+            return StepState::Done;
+        });
+        AddCheckMails("S6.mails", 1, 2, "W2b S6: the adoption's no-room mail");
+
+        // S10 [W2b]: ERROR refusals, nothing written and nothing in memory changed: an item of another character (planted and deleted again in the same step,
+        // design check M7), an item of the character's stock rows, a guid listed twice, a guid that does not exist
+        AddW2Step("S10.errors", [this](Player* player)
+        {
+            std::string const other = QueryValue(Acore::StringFormat("SELECT MAX(guid) FROM characters WHERE guid <> {}", _target.guid));
+            uint64 const foreignOwner = other == "-" ? uint64(_target.guid) + 1000000 : std::stoull(other);
+            ObjectGuid::LowType const foreign = sObjectMgr->GetGenerator<HighGuid::Item>().Generate();
+            std::string enchantments;
+            for (uint32 i = 0; i < uint32(MAX_ENCHANTMENT_SLOT) * uint32(MAX_ENCHANTMENT_OFFSET); ++i)
+                enchantments += "0 ";
+            CharacterDatabase.DirectExecute(Acore::StringFormat("INSERT INTO item_instance (guid, itemEntry, owner_guid, creatorGuid, giftCreatorGuid, count, duration, charges, "
+                "flags, enchantments, randomPropertyId, durability, playedTime, text) VALUES ({}, {}, {}, 0, 0, 1, 0, '0 0 0 0 0 ', 0, '{}', 0, 0, 0, '')", foreign,
+                _w2.norrathItem, foreignOwner, enchantments));
+            std::string const planted = QueryValue(Acore::StringFormat("SELECT COUNT(*) FROM item_instance WHERE guid = {} AND owner_guid = {}", foreign, foreignOwner));
+            std::string const stockText = QueryValue(Acore::StringFormat("SELECT MIN(item) FROM character_inventory WHERE guid = {}", _target.guid));
+            ObjectGuid::LowType const stock = stockText == "-" ? 0 : ObjectGuid::LowType(std::stoull(stockText));
+            std::vector<ObjectGuid::LowType> twice;
+            bool const made = W2bMake(player, { _w2.norrathItem }, twice);
+            ObjectGuid::LowType const missing = sObjectMgr->GetGenerator<HighGuid::Item>().Generate();
+            std::string const dbBefore = W2bDbDigest();
+            std::string const memBefore = W2bMemDigest(player);
+            W2bRun const a = W2bAdopt(player, W2Bard(), { W2bItem(foreign, 0, 0) });
+            W2bRun const b = W2bAdopt(player, W2Bard(), { W2bItem(stock, 0, 0) });
+            W2bRun const c = W2bAdopt(player, W2Bard(), { W2bItem(made ? twice[0] : 0, 0, 0), W2bItem(made ? twice[0] : 0, 0, 0) });
+            W2bRun const d = W2bAdopt(player, W2Bard(), { W2bItem(missing, 0, 0) });
+            bool const same = W2bDbDigest() == dbBefore && W2bMemDigest(player) == memBefore;
+            CharacterDatabase.DirectExecute(Acore::StringFormat("DELETE FROM item_instance WHERE guid = {} AND owner_guid = {}", foreign, foreignOwner));
+            std::string const unplanted = QueryValue(Acore::StringFormat("SELECT COUNT(*) FROM item_instance WHERE guid = {}", foreign));
+            bool const unmade = W2bUnmake(twice);
+            auto isError = [](W2bRun const& run) { return !run.prepared && run.refusal == MW_ADOPT_ERROR; };
+            Record("S10.errors", planted == "1" && stock && made && isError(a) && isError(b) && isError(c) && isError(d) && same && unplanted == "0" && unmade,
+                Acore::StringFormat("another character's item {} (owner {}, planted {}): {}; stock item {}: {}; listed twice {}: {}; missing {}: {}; database and memory {}; "
+                "the plant read back {} (want 0), the source row {}", foreign, foreignOwner, planted, a.text, stock, b.text, made ? twice[0] : 0, c.text, missing, d.text,
+                same ? "unchanged" : "CHANGED", unplanted, unmade ? "deleted again" : "NOT deleted"));
+            return StepState::Done;
+        });
+
+        // The relog: every LOADED item placed is in its inventory again, the invariant holds, S6's mail and its items load
+        AddSave("W2b");
+        AddLogout("W2b");
+        AddLogin("W2br");
+        AddW2Step("W2b.relog", [this](Player* player)
+        {
+            std::string bad;
+            for (auto const& [guid, inventory] : _w2b.adopted)
+            {
+                uint8 const now = W2InventoryOf(player, guid);
+                if (now != inventory)
+                    bad += Acore::StringFormat(" {} in {} (want {})", guid, uint32(now), uint32(inventory));
+            }
+            Mail* mail = player->GetMail(_w2b.s6Mail);
+            bool const mailOk = mail && _w2b.s6Mailed.size() == 2 && player->GetMItem(_w2b.s6Mailed[0]) && player->GetMItem(_w2b.s6Mailed[1]) && mail->items.size() == 2;
+            Item* m4Bag = nullptr;
+            W2InventoryOf(player, _w2b.m4Bag, &m4Bag);
+            Item* m4Item = m4Bag && m4Bag->ToBag() ? m4Bag->ToBag()->GetItemByPos(_w2b.m4Slot) : nullptr;
+            bool const m4Ok = m4Bag && m4Bag->GetText() == _w2b.m4Text && m4Item && m4Item->GetGUID().GetCounter() == _w2b.m4Item;
+            std::string const breaches = W2bBreaches(player);
+            Record("W2b.relog", bad.empty() && mailOk && m4Ok && breaches.empty(), Acore::StringFormat("{} adopted items in their inventories{}; mail {}: {}; S9b: bag "
+                "{} text \"{}\", item {} at its place {}: {}; invariant {}", uint32(_w2b.adopted.size()), bad.empty() ? "" : ": BAD" + bad, _w2b.s6Mail,
+                mailOk ? "loaded with its 2 items" : "NOT loaded as sent", _w2b.m4Bag, m4Bag ? m4Bag->GetText() : std::string("-"), _w2b.m4Item, uint32(_w2b.m4Slot),
+                m4Ok ? "both kept" : "BAD", breaches.empty() ? "holds" : breaches));
             return StepState::Done;
         });
         AddLogout("2");
