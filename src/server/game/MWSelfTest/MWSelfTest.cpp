@@ -204,6 +204,7 @@ namespace
         { "mod_rowow_pet",                                      "OwnerGUID IN ({K})",                               true  },
         // mod-cityofheroes (the character's row and hero links by its guid; each hero's rows by the hero id in their guid column)
         { "mod_cityofheroes_character",                         "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_character_money",                   "guid = {G}",                                       true  },   // 78a: the character's pools
         { "mod_cityofheroes_hero",                              "guid IN ({K})",                                    true  },
         { "mod_cityofheroes_identity",                          "guid IN ({K})",                                    true  },
         { "mod_cityofheroes_identity_action",                   "guid IN ({K})",                                    true  },
