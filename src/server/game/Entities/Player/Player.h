@@ -2646,9 +2646,18 @@ public:
     // GetWorldSetRow: the remembered set of a place, nullptr when none.  The player's own thread (or the world thread while the maps are idle)
     [[nodiscard]] bool DoesClassSetFitPlace(uint8 world, uint8 plane) const;
     [[nodiscard]] static bool DoesClassPairFitPlace(MWClassId primary, MWClassId secondary, uint8 world, uint8 plane);
-    uint8 ResolveBorderSet(uint8 world, uint8 plane, MWBorderResolution& out, std::vector<MWClassId> const* skipped = nullptr) const;
+    // Stage 10 chunk 10.12's fix batch (review M2, S3): mapId is the destination map (the one stood on, for the arrival repair): a Primary candidate of
+    // steps (a), (b) and (c) its world handler would not seat there (CanSeatClassOnMap) is passed over, the first one kept in out.seatRefused
+    uint8 ResolveBorderSet(uint8 world, uint8 plane, uint32 mapId, MWBorderResolution& out, std::vector<MWClassId> const* skipped = nullptr) const;
     [[nodiscard]] bool IsSecondaryLockedFor(uint8 world) const;
     [[nodiscard]] MWWorldSetRow const* GetWorldSetRow(uint8 world, uint8 plane) const;
+    // Stage 10 chunk 10.12 (research 15a section 9.1 row 10.12, SHARED.md): false only while the character stands on a map whose place its set does not
+    // fit (after an arrival with no departure's switch: a login, a fallback arrival, a border crossed as it was) and the arrival repair has not seated a
+    // set yet.  Memory only, and one member test for a character whose set fits (the arrival repair's flag); true until the arrival's check is asked
+    // (SendInitialPacketsAfterAddToMap).  While false, no experience: Player::GiveXP, Player::GiveClassXP, and mod-everquest's OnPlayerGiveXP neither
+    // fills the Secondary's pool nor banks a capped anchor's.  (No form either, but BeginGameForm asks DoesClassSetFitPlace for the map itself, flag or
+    // not; the Ragnarok and City of Heroes rewards are given only in their forms.)  The player's own thread (or the world thread while the maps are idle)
+    [[nodiscard]] bool DoesClassSetFitHere() const;
     // The client set its player up after the last arrival (CMSG_SET_ACTIVE_MOVER, the end of its PostInitActivePlayer): the arrival repair's switch
     // waits for it, since a switch's spell list and action bars that reach a client still setting its player up make it drop, and tell the server to
     // delete, every button of a spell it does not know yet.  World thread (WorldSession::HandleSetActiveMoverOpcode, PROCESS_THREADUNSAFE: the maps idle)
@@ -4254,12 +4263,23 @@ protected:
     void _AppendWorldSetRow(CharacterDatabaseTransaction trans, MWWorldSetRow const& row, bool keepExisting = false) const;
     bool _CanSeatClassAt(MWClassId cls, uint8 slot, uint8 world, uint8 plane, MWClassId other) const;
     MWClassId _FillBorderSecondary(uint8 world, uint8 plane, MWClassId primary) const;
-    MWClassId _FindFirstBorderPrimary(uint8 world, uint8 plane, std::vector<MWClassId> const* skipped) const;
+    MWClassId _FindFirstBorderPrimary(uint8 world, uint8 plane, uint32 mapId, std::vector<MWClassId> const* skipped, MWClassId* seatRefused) const;
+    // Stage 10 chunk 10.12's fix batch: the world handler's CanSeatClassOnMap for a Primary candidate bound for mapId (reason: its text when given)
+    bool _CanSeatPrimaryOnMap(MWClassId cls, uint32 mapId, std::string* reason = nullptr) const;
     void _GetSwitchPlace(MWClassSwitchRequest const& request, uint8& world, uint8& plane) const;
     uint8 _PrepareBorderDeparture(WorldLocation const& destination, uint32 options, uint8 world, uint8 plane);
-    bool _BuildBorderRequest(uint8 world, uint8 plane, uint8 leftWorld, uint8 leftPlane, MWClassSwitchRequest& request, std::string& why);
-    void _CrossBorder(uint8 world, uint8 plane);
+    // Stage 10 chunk 10.12: nothingResolves (when given) is set when the answer is "no class can be the Primary there" and no read failed on the way (a
+    // lasting answer: the arrival repair's step (d)); seatRefused (when given): the first candidate a world handler would not seat on mapId.
+    // _MoveUnfitHome: step (d) at an arrival, the homebind or the race's start by the stock delayed teleport (Player::Update's end); its chat text is
+    // told when the move is taken (_OnUnfitHomeReentry, the arrival).  _StoreDelayedTeleport: the stock delayed path's store (the re-entry at
+    // Player::Update's end)
+    bool _BuildBorderRequest(uint8 world, uint8 plane, uint32 mapId, uint8 leftWorld, uint8 leftPlane, MWClassSwitchRequest& request, std::string& why,
+        bool* nothingResolves = nullptr, MWClassId* seatRefused = nullptr);
+    void _CrossBorder(uint8 world, uint8 plane, uint32 mapId);
     void _UpdateBorderArrival(uint32 diff);
+    void _MoveUnfitHome(uint8 world, uint8 plane, std::string const& why, MWClassId seatRefused);
+    void _OnUnfitHomeReentry(bool taken);
+    void _StoreDelayedTeleport(WorldLocation const& destination, uint32 options);
     void _SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues const& saveValues);
     void _PersistClassSetNow();
     void _RecomputeClassSet();
@@ -4784,6 +4804,15 @@ private:
     uint32 m_mwBorderFormLeaveMS = 0;
     WorldLocation m_mwEntryPointTaken;
     bool m_mwDebugRefuseReentry = false;
+    // Stage 10 chunk 10.12 and its fix batch (review S2): the arrival repair's step (d) since the set last fitted: none, its delayed teleport stored
+    // (to m_mwBorderHomeMap from m_mwBorderHomeFromMap, its text told when it is taken), or done (taken, or refused at the homebind and at the race's
+    // start: it waits, with one line); whether the race's start was tried.  Experience withheld while the set does not fit was logged (once a login)
+    uint8 m_mwBorderHome = 0;
+    bool m_mwBorderHomeRaceStart = false;
+    uint32 m_mwBorderHomeMap = 0;
+    uint32 m_mwBorderHomeFromMap = 0;
+    std::string m_mwBorderHomeText;
+    bool m_mwUnfitXpLogged = false;
     bool m_mwGameFormEnded = false;                 // ... a form ended since the login, at m_mwGameFormEndedAtMS (GameTime::GetGameTimeMS)
     uint64 m_mwGameFormEndedAtMS = 0;
     MWClassSwitchState m_mwClassSwitch;   // MergedWorlds class switch engine: the switch waiting on its cast (the player's map thread, or a command)

@@ -478,6 +478,9 @@ struct MWBorderResolution
     uint8 step = MW_BORDER_STEP_NONE;
     MWClassId primary;
     MWClassId secondary;                // Not set: no Secondary
+    // Stage 10 chunk 10.12's fix batch (review M2, S3): the first Primary candidate its world handler would not seat on the destination map
+    // (MWClassWorldHandler::CanSeatClassOnMap), passed over; not set: none was.  Asked again for its text when the answer is step (d)
+    MWClassId seatRefused;
 };
 
 // Stage 10 chunk 10.11: what the departure hook in Player::TeleportTo does with a far teleport across a border (Player::_PrepareBorderDeparture)
@@ -487,6 +490,14 @@ enum MWBorderDeparture : uint8
     MW_BORDER_DEPARTURE_DELAYED = 1,    // Put on the delayed path: the switch runs at the re-entry from Player::Update; TeleportTo returns true
     MW_BORDER_DEPARTURE_SWITCH  = 2,    // The re-entry: the switch runs after the form's leave, then the transfer goes on whatever it did
     MW_BORDER_DEPARTURE_UNFIT   = 3     // A teleport that cannot wait: it crosses with the set as it is (the arrival repair changes it there)
+};
+
+// Stage 10 chunk 10.12's fix batch (review S2): the arrival repair's step (d) move since the set last fitted (Player::_MoveUnfitHome)
+enum MWBorderHome : uint8
+{
+    MW_BORDER_HOME_NONE     = 0,    // Not moved (or the homebind was turned away: the race's start is next)
+    MW_BORDER_HOME_STORED   = 1,    // The delayed teleport is stored; Player::Update's re-entry says whether it was taken (_OnUnfitHomeReentry)
+    MW_BORDER_HOME_DONE     = 2     // Taken, or turned away at the race's start too: no other move until the set fits
 };
 
 struct MWClassSwitchState
@@ -895,6 +906,14 @@ public:
     // whose line holds the job of the identity in use; mod-cityofheroes: the made hero's archetype).  Not set: none.  Asked by nothing yet.  Its caller
     // (Player::ResolveBorderSet) is reached from the character's own packet handlers (GetLevelForMap): memory only, never the database
     virtual MWClassId GetFirstClassFor(Player const* /*player*/) const { return MWClassId(); }
+    // Stage 10 chunk 10.12 (MWDevNotes research 15b's read at ~356) and its fix batch (review M2, S1, S3): whether a class of this world can be put in a
+    // slot for a character bound for mapId, as a LASTING fact of the place and the character (never a busy state: those are CanSwitch's).  Asked by the
+    // border resolver (Player::ResolveBorderSet) for each Primary candidate of steps (a), (b) and (c), the ones that change the Primary, on the
+    // destination map: so the departure, the arrival repair and GetLevelForMap agree.  False passes the candidate over (the next step is tried); when
+    // none is left the answer is step (d).  reason: the player's text, told when that refusal leaves nothing to seat.  mod-rowow: false on a Ragnarok
+    // map when the class is not played by the identity in use (it cannot change in the Ragnarok world).  Memory only: the player's own thread, or the
+    // thread that runs its teleport or its packets.  Default true
+    virtual bool CanSeatClassOnMap(Player const* /*player*/, MWClassId /*cls*/, uint8 /*slot*/, uint32 /*mapId*/, std::string& /*reason*/) const { return true; }
 };
 
 // Stage 10 chunk 10.2 (MWDevNotes research 15 section 4.5, TODO T24): the character's own values while a game form shows another game's.  Taken

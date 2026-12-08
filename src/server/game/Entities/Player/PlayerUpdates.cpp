@@ -470,6 +470,10 @@ void Player::Update(uint32 p_time)
         m_mwTeleportReentry = true;
         bool const teleported = TeleportTo(teleportStore_dest, teleportStore_options);
         m_mwTeleportReentry = false;
+        // Stage 10 chunk 10.12's fix batch (review S2): the arrival repair's move home, taken or turned away (the far flag its store set is still on
+        // here, so TeleportTo's answer alone tells)
+        if (m_mwBorderHome == MW_BORDER_HOME_STORED && teleportStore_dest.GetMapId() == m_mwBorderHomeMap)
+            _OnUnfitHomeReentry(teleported);
         // Stage 10 chunk 10.11's fix batch (N4): a re-entry refused before the border (PlayerCannotEnter, a hook's refusal, the coordinates) left the far
         // flag its first pass set, so the saves would wait for the logout, the switches stay refused and the logout save the refused destination: it is
         // cleared while the character is still on this map.  An entry point TeleportToEntryPoint took goes back (review S6)

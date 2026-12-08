@@ -703,6 +703,15 @@ bool Player::BeginGameForm(uint8 world)
             GetGUID().GetCounter(), GetMapId(), uint32(world), sMWClassMgr->GetClassName(GetPrimaryClass().cls));
         return false;
     }
+    // Stage 10 chunk 10.12's fix batch (review S4): nor while the set does not fit the map stood on (a Primary of the world with a Secondary the place
+    // does not take: step S, until the arrival repair's switch puts the form on).  The map itself, not DoesClassSetFitHere's flag, so a form asked for
+    // before the arrival's check is set is judged the same
+    if (m_mwClassSet.loaded && !DoesClassSetFitPlace(MapWorlds::GetWorldOfMap(GetMapId()), MapWorlds::GetPlaneOfMap(GetMapId())))
+    {
+        LOG_INFO("server.mwclass", "Player::BeginGameForm: player {} ({}) on map {}: the form of world {} waits: the class set does not fit this place yet", GetName(),
+            GetGUID().GetCounter(), GetMapId(), uint32(world));
+        return false;
+    }
     char const* refusal = nullptr;
     if (m_mwGameFormWorld != MW_CLASS_WORLD_NONE)
         refusal = "another world's form is on";
@@ -784,10 +793,7 @@ bool Player::LeaveGameFormForTransfer(WorldLocation const& destination, uint32 o
         Spell const* spell = GetCurrentSpell(CurrentSpellTypes(i));
         if (spell && !spell->IsInterruptable())
         {
-            SetHasDelayedTeleport(true);
-            SetSemaphoreTeleportFar(GameTime::GetGameTime().count());
-            teleportStore_dest = destination;
-            teleportStore_options = options;
+            _StoreDelayedTeleport(destination, options);
             LOG_INFO("server.mwclass", "Player::LeaveGameFormForTransfer: player {} ({}) on map {}: spell {} asked for the transfer to map {}; it waits for the end of the update",
                 GetName(), GetGUID().GetCounter(), GetMapId(), spell->GetSpellInfo()->Id, destination.GetMapId());
             return false;
@@ -1095,6 +1101,9 @@ uint32 Player::GiveClassXP(uint8 slot, uint32 xp)
 {
     // The Primary's experience is the character's (Player::GiveXP); the Bonus has no record
     if (!m_mwClassSet.loaded || slot != MW_CLASS_SLOT_SECONDARY || xp == 0)
+        return 0;
+    // Stage 10 chunk 10.12: none while the set does not fit the place stood on, as Player::GiveXP (the caller's pool keeps what it holds)
+    if (!DoesClassSetFitHere())
         return 0;
     MWActiveClass const& active = m_mwClassSet.slots[slot];
     if (!active.IsSet())
@@ -1634,7 +1643,7 @@ uint8 Player::GetLevelForMap(uint32 mapId) const
         uint8 const world = MapWorlds::GetWorldOfMap(mapId);
         uint8 const plane = MapWorlds::GetPlaneOfMap(mapId);
         MWBorderResolution resolution;
-        if (!DoesClassSetFitPlace(world, plane) && ResolveBorderSet(world, plane, resolution) != MW_BORDER_STEP_NONE && resolution.primary != GetPrimaryClass().cls)
+        if (!DoesClassSetFitPlace(world, plane) && ResolveBorderSet(world, plane, mapId, resolution) != MW_BORDER_STEP_NONE && resolution.primary != GetPrimaryClass().cls)
         {
             uint8 level = GetNewClassStartLevel(resolution.primary);
             if (MWClassRecordRow const* row = GetClassRecord(resolution.primary.world, resolution.primary.id))
