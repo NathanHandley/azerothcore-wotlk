@@ -17,6 +17,7 @@
 
 #include "MWRollover.h"
 #include "MWStandby.h"
+#include "MWTimeOverride.h"
 #include "MWWorlds.h"
 #include "Player.h"
 #include "AccountMgr.h"
@@ -12755,7 +12756,7 @@ void Player::SendInitialPacketsBeforeAddToMap()
     data.AppendPackedTime(GameTime::GetGameTime().count());
     data << float(0.01666667f);                             // game speed
     data << uint32(0);                                      // added in 3.1.2
-    SendDirectMessage(&data);
+    SendDirectMessage(MWTimeOverrideApply(this, &data));    // MergedWorlds T334: a GM's .mwtime override, else this packet as built
 
     GetReputationMgr().SendForceReactions();                // SMSG_SET_FORCED_REACTIONS
 

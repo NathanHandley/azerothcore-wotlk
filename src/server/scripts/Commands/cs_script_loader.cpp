@@ -73,6 +73,7 @@ void AddSC_worldstate_commandscript();
 void AddSC_mwdevops_commandscript();       // MergedWorlds devops
 void AddSC_mwclass_selftest_commandscript(); // MergedWorlds class selftest
 void AddSC_mwpet_commandscript();          // MergedWorlds class pets (chunk 24-P1, D996)
+void AddSC_mwtime_commandscript();         // MergedWorlds .mwtime (T334)
 
 // The name of this function should match:
 // void Add${NameOfDirectory}Scripts()
@@ -133,6 +134,7 @@ void AddCommandsScripts()
     AddSC_mwdevops_commandscript();        // MergedWorlds devops
     AddSC_mwclass_selftest_commandscript(); // MergedWorlds class selftest
     AddSC_mwpet_commandscript();           // MergedWorlds class pets (chunk 24-P1, D996)
+    AddSC_mwtime_commandscript();          // MergedWorlds .mwtime (T334)
     AddSC_player_settings_commandscript();
     AddSC_worldstate_commandscript();
 }
