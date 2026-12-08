@@ -20,6 +20,7 @@
 #define _MW_CLASSES_H
 
 #include "Define.h"
+#include "ObjectGuid.h"         // chunk W2a: ObjectGuid::LowType in the W2.6/W2.7 seams
 #include <map>
 #include <set>
 #include <shared_mutex>
@@ -28,6 +29,7 @@
 #include <unordered_set>
 #include <vector>
 
+class Item;
 class Player;
 class WorldPacket;
 struct ItemTemplate;
@@ -890,10 +892,13 @@ public:
     // False: a slot holding this class has no carried class inventory (stage 9), as an empty slot has none.  A Ragnarok class's items are its
     // game character's set (mod-rowow's swap) until research 19's chunk W3b gives each Ragnarok class its own bags as its class inventory (D580)
     virtual bool UsesClassInventory(uint16 /*classId*/) const { return true; }
-    // A change of roles or alignment closed this class (it went dormant), for a class with no class container to mail from (the dormant mail of
-    // stage 8 chunk 8.6 knows the containers only).  Since chunk 10.5 Player::_MailClosedClassEquipment calls it once the change is final, for every
-    // class the character holds a record of whose handler gives it no equipment group (GetEquipmentGroupMask 0) and no carried class inventory
-    // (UsesClassInventory false), that the roles or the alignment close and that is in no slot; again at every later change while it stays closed.
+    // A change of roles or alignment closed this class (it went dormant), for a class with no equipment group to mail from (the dormant mail of
+    // stage 8 chunk 8.6 knows the equipment containers and the carried class inventories only).  Since chunk 10.5 Player::_MailClosedClassEquipment
+    // calls it once the change is final, for every class the character holds a record of whose handler gives it no equipment group
+    // (GetEquipmentGroupMask 0), that the roles or the alignment close and that is in no slot; again at every later change while it stays closed.
+    // Since chunk W2a (W2.5, research 19 D589) whether or not the class has a carried class inventory (UsesClassInventory): the dormant mail's
+    // candidates (CHAR_SEL_MW_CLASS_INV_COUNTS) have tried to mail that inventory's rows when the class is handed here (a refused mail keeps
+    // them: do not assume the inventory is gone).
     // The module mails the class's things by the dormant mail (Player::PrepareClassModuleMail) by its own rules, or keeps them with a line in the log.
     // The thread that runs the player: its map thread (the end of the switch that landed the values, an in-game event), or the world thread while the
     // maps are not updating (a GM command that needed no switch); a module that must wait for a settled moment marks the class and mails later
@@ -921,6 +926,21 @@ public:
     // map when the class is not played by the identity in use (it cannot change in the Ragnarok world).  Memory only: the player's own thread, or the
     // thread that runs its teleport or its packets.  Default true
     virtual bool CanSeatClassOnMap(Player const* /*player*/, MWClassId /*cls*/, uint8 /*slot*/, uint32 /*mapId*/, std::string& /*reason*/) const { return true; }
+
+    // Chunk W2a (W2.6, research 19 D586).  Asked of the handler of the BAG's world (ItemTemplate::World), never of the inventory's; a world with no
+    // handler: allowed.  inventoryWorld: the inventory's class world, or MW_INVENTORY_WORLD_SHARED (254) for Shared.  Never asked while
+    // AreCarriedSlotsBorrowed, at a load, at character creation (out of the world), at the selection exchange or by the adoption.  Memory only; the
+    // player's thread.  reason: one line for the player, sent by the core at the action sites only (never from CanEquipItem)
+    // May this bag ENTER a bag place of that inventory?  Asked by CanEquipItem for a stock bag place (not_loading, in the world), SwapItem's arriving
+    // bag (whatever inventory is selected), MoveItemToCarriedInventory's held bag places (a refusing place is skipped: the bag goes by the item search),
+    // StoreNewItemInCarriedInventory (bagPlace >= 0)
+    virtual bool MayCarriedBagPlaceHold(Player const* /*player*/, ItemTemplate const* /*bag*/, uint8 /*inventory*/, uint8 /*inventoryWorld*/, std::string* /*reason*/) const { return true; }
+    // May this bag LEAVE its HELD bag place by MoveItemToCarriedInventory?  The stock item opcodes and a selected stock bag place stay the module's
+    // packet filter's; TakeCarriedItem is not asked
+    virtual bool MayBagLeaveCarriedBagPlace(Player const* /*player*/, Item const* /*bag*/, uint8 /*inventory*/, uint8 /*inventoryWorld*/, std::string* /*reason*/) const { return true; }
+    // Chunk W2a (W2.7).  The legacy import's worn-item check asks this when its SQL found the item in no core place: true and `where` when the module
+    // holds it.  A blocking read is allowed.  The player's map thread (the switch).  Default false
+    virtual bool IsItemHeldByModule(ObjectGuid::LowType /*characterGuid*/, ObjectGuid::LowType /*itemGuid*/, std::string& /*where*/) const { return false; }
 };
 
 // Stage 10 chunk 10.2 (MWDevNotes research 15 section 4.5, TODO T24): the character's own values while a game form shows another game's.  Taken
@@ -951,6 +971,10 @@ public:
     // The module's whole entry and whole leave, in the world (both halves of a form change)
     virtual void EnterGameFormNow(Player* player) = 0;
     virtual void LeaveGameFormNow(Player* player) = 0;
+    // Chunk W2a (W2.1, research 19 D582).  While this world's form is on, does it borrow the stock carried slots (the four inventories frozen: nothing
+    // overflows, nothing moves between inventories, the selection cannot change, the world rule is not asked for the stock places)?  Default true:
+    // every form today.  mod-rowow answers false from W3b (D665); mod-cityofheroes keeps true until W6/T130.  A constant: any thread
+    virtual bool BorrowsCarriedSlots() const { return true; }
 };
 
 class AC_GAME_API MWClassMgr
@@ -1079,6 +1103,8 @@ public:
     bool IsClassProgressOwnedByWorld(MWClassId cls) const;
     // The class gets a carried class inventory in a slot (MWClassWorldHandler::UsesClassInventory); true for a world with no handler (today's rule)
     bool DoesClassUseClassInventory(MWClassId cls) const;
+    // Chunk W2a (W2.7): MWClassWorldHandler::IsItemHeldByModule of every registered world handler in world order; the first true wins
+    bool IsItemHeldByModule(ObjectGuid::LowType characterGuid, ObjectGuid::LowType itemGuid, std::string& where) const;
     // Rows of mw_class_stage loaded (the startup line and GM .mwclass registry)
     uint32 GetClassStageRowCount() const { return _classStageRows; }
 

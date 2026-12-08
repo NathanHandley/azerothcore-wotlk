@@ -38,6 +38,7 @@
 #include "M2Stores.h"
 #include "MWClasses.h"
 #include "MWPowers.h"
+#include "MWSelfTest.h"
 #include "MWWorlds.h"
 #include "Mail.h"
 #include "MapMgr.h"
@@ -216,7 +217,11 @@ public:
             { "trade",          HandleMWInvTradeCommand,               rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "nosave",         HandleMWInvNoSaveCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "select",         HandleMWInvSelectCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
-            { "packet",         HandleMWInvPacketCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
+            { "packet",         HandleMWInvPacketCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            // Chunk W2a (research 19 section 5 row W2; design check M3): the W2 seams by hand, refused unless MW.SelfTest.Enable = 1 at startup (never on Live)
+            { "store",          HandleMWInvStoreCommand,               rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "rows",           HandleMWInvRowsCommand,                rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "ownmoney",       HandleMWInvOwnMoneyCommand,            rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
         // MergedWorlds power extension (MWDevNotes research 08): a character's power indexes 0..31 and its displayed power, for testing
         static ChatCommandTable mwPowerCommandTable =
@@ -2222,6 +2227,8 @@ public:
     }
 
     // MergedWorlds class system
+    // TODO (Integrator, W2a review SW4): the older .mwclass/.mwinv subcommands that use this helper do not check the target's security
+    // (HasLowerSecurity); the W2 subcommands do (GetMWInvW2Player).  Adding it here changes them all
     static Player* GetMWClassCommandPlayer(ChatHandler* handler, Optional<PlayerIdentifier>& playerTarget)
     {
         if (!playerTarget)
@@ -2802,6 +2809,105 @@ public:
         else
             handler->PSendSysMessage("mwinv select {}: {}: refused: {}; inventory {} stays selected; stock slots:{}", uint32(inventory), player->GetName(), refusal,
                 uint32(player->GetSelectedCarriedInventory()), stock.empty() ? std::string(" none") : stock);
+        return true;
+    }
+
+    // Chunk W2a (design check M3): the W2 GM subcommands create items or money, or flush and read on the world thread; only on a server started with
+    // MW.SelfTest.Enable = 1 (read once at startup, code default 0, 0 in every Live conf)
+    static bool IsMWInvW2Allowed(ChatHandler* handler, char const* what)
+    {
+        if (sMWSelfTest->IsEnabled())
+            return true;
+        handler->SendErrorMessage("mwinv {}: off (MW.SelfTest.Enable = 0 at startup)", what);
+        return false;
+    }
+
+    // Fix batch SW4: the W2 subcommands' target, refused for a character of a higher-security account (HasLowerSecurity sends its own line)
+    static Player* GetMWInvW2Player(ChatHandler* handler, Optional<PlayerIdentifier>& playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player || handler->HasLowerSecurity(player, ObjectGuid::Empty))
+            return nullptr;
+        return player;
+    }
+
+    // Chunk W2a (W2.3, research 19 D666; design check S8): .mwinv store <inventory 0-3> <entry> [count] [bagPlace -1..3] [player]:
+    // Player::StoreNewItemInCarriedInventory, a new item into that inventory by its own search (bagPlace -1, the default) or into an empty bag place.
+    // Written at the next save.  The template's InventoryType, bonding and world are printed, and the item's bind state after the store.  The player is
+    // given by NAME (fix batch N2): a bare number after the entry is the count
+    static bool HandleMWInvStoreCommand(ChatHandler* handler, uint8 inventory, uint32 entry, Optional<uint32> count, Optional<int32> bagPlace, Optional<PlayerIdentifier> playerTarget)
+    {
+        if (!IsMWInvW2Allowed(handler, "store"))
+            return false;
+        Player* player = GetMWInvW2Player(handler, playerTarget);
+        if (!player)
+            return false;
+        int32 const place = bagPlace.value_or(-1);
+        if (place < -1 || place >= int32(MW_CARRIED_BAG_PLACES))
+        {
+            handler->SendErrorMessage("mwinv store: bag place {} is not -1 (the inventory's own search) or 0 to 3", place);
+            return false;
+        }
+        uint32 const amount = count.value_or(1);
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
+        std::string const templateText = proto ? Acore::StringFormat("InventoryType {}, bonding {}, world {}, ContainerSlots {}", uint32(proto->InventoryType),
+            uint32(proto->Bonding), uint32(proto->World), uint32(proto->ContainerSlots)) : std::string("no template");
+        Item* stored = nullptr;
+        std::string refusal;
+        InventoryResult result = player->StoreNewItemInCarriedInventory(inventory, entry, amount, int8(place), &stored, &refusal);
+        if (result == EQUIP_ERR_OK && stored)
+            handler->PSendSysMessage("mwinv store {} {} x{} bag place {}: {}: item {} (entry {}, {}) is now at bag {} slot {} (count {}, bound {}); written at the next save",
+                uint32(inventory), entry, amount, place, player->GetName(), stored->GetGUID().GetCounter(), entry, templateText, uint32(stored->GetBagSlot()),
+                uint32(stored->GetSlot()), stored->GetCount(), stored->IsSoulBound() ? 1 : 0);
+        else
+            handler->PSendSysMessage("mwinv store {} {} x{} bag place {}: {}: refused: {} ({}); entry {}: {}", uint32(inventory), entry, amount, place, player->GetName(),
+                GetMWEquipResultName(result), refusal, entry, templateText);
+        SendMWInvCheck(handler, player, "store");
+        return true;
+    }
+
+    // Chunk W2a (W2.7a): .mwinv rows <world> <classId> [player]: Player::ReadUnloadedClassInventoryRows, the rows of a class inventory that is not loaded
+    // (a flush, then the dormant mail's strict read).  Writes nothing but the flush
+    static bool HandleMWInvRowsCommand(ChatHandler* handler, uint8 world, uint16 classId, Optional<PlayerIdentifier> playerTarget)
+    {
+        if (!IsMWInvW2Allowed(handler, "rows"))
+            return false;
+        Player* player = GetMWInvW2Player(handler, playerTarget);
+        if (!player)
+            return false;
+        MWClassId const cls(world, classId);
+        uint32 key = 0;
+        bool const keyKnown = player->GetClassInventoryKey(cls, key);
+        uint8 const loadedIn = player->GetCarriedInventoryOfClass(cls);
+        std::vector<MWClassInventoryRow> rows;
+        std::string refusal;
+        if (!player->ReadUnloadedClassInventoryRows(cls, rows, &refusal))
+        {
+            handler->PSendSysMessage("mwinv rows {} {}: {}: key {}{}, loaded in inventory {}: refused: {}", uint32(world), uint32(classId), player->GetName(), key,
+                keyKnown ? "" : " (cannot be told)", uint32(loadedIn), refusal);
+            return true;
+        }
+        handler->PSendSysMessage("mwinv rows {} {}: {}: key {}: {} rows", uint32(world), uint32(classId), player->GetName(), key, uint32(rows.size()));
+        for (MWClassInventoryRow const& row : rows)
+            handler->PSendSysMessage("  item {} (entry {}) bag {} slot {}", row.itemGuid, row.itemEntry, row.bagGuid, uint32(row.slot));
+        return true;
+    }
+
+    // Chunk W2a (W2.8, research 19 D585): .mwinv ownmoney <amount> [player]: Player::ModifyGameFormOwnMoney, the own money while a game form is on (refused
+    // out of a form).  Memory only: .save writes it (characters.money is the own money while a form is on)
+    static bool HandleMWInvOwnMoneyCommand(ChatHandler* handler, int32 amount, Optional<PlayerIdentifier> playerTarget)
+    {
+        if (!IsMWInvW2Allowed(handler, "ownmoney"))
+            return false;
+        Player* player = GetMWInvW2Player(handler, playerTarget);
+        if (!player)
+            return false;
+        uint32 const ownBefore = player->GetCharacterOwnMoney();
+        uint32 const unitBefore = player->GetMoney();
+        bool const done = player->ModifyGameFormOwnMoney(amount);
+        handler->PSendSysMessage("mwinv ownmoney {}: {}: {} (form world {}); own money {} -> {}, the unit's money {} -> {}", amount, player->GetName(),
+            done ? "done" : "refused (no form on, below 0, above the maximum or the trial cap)", uint32(player->GetGameFormWorld()), ownBefore,
+            player->GetCharacterOwnMoney(), unitBefore, player->GetMoney());
         return true;
     }
 

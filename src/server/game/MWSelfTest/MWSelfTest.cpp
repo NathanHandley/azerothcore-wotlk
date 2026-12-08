@@ -4,6 +4,7 @@
 
 #include "MWSelfTest.h"
 #include "AccountMgr.h"
+#include "Bag.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "Config.h"
@@ -13,6 +14,7 @@
 #include "MWClasses.h"
 #include "MWHandoff.h"
 #include "MWStandby.h"
+#include "MWWorlds.h"
 #include "MapWorlds.h"
 #include "ObjectAccessor.h"
 #include "ObjectGuid.h"
@@ -1199,6 +1201,9 @@ public:
                 true,  &MWSelfTestRunner::BuildFail },
             { "c4",         "c4's server half: 110451 into the Bard's inventory, +2, -2, relog, Secondary none and back (s92a\\coord\\c4.out)",
                 true,  &MWSelfTestRunner::BuildC4 },
+            // Chunk W2a (scratch\\sW2 PLAN.md section 7.1: S0, S1, S11, S12; W2b adds S2-S10)
+            { "w2",         "W2a: the W2 seams read (S0), a new item into a named inventory (S1, W2.3), the rows of a class inventory not loaded (S11, W2.7a), own money out of a form (S12, W2.8)",
+                true,  &MWSelfTestRunner::BuildW2 },
         };
         return cases;
     }
@@ -2782,6 +2787,380 @@ private:
         AddExpectCount("D3back.count", "GetItemCount 1; Shared 0, Primary's 0, Secondary's 1, Bonus's 0", "c4.out:48");
         AddLogout("2");
         AddExpectBardRows("D3back.mrows", "5,8 bag 0 slot 23: 110451", "c4.out:49");
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+    // Chunk W2a: case w2 (scratch\sW2 PLAN.md section 7.1 steps S0, S1, S11, S12; DESIGN-CHECK.md S8).  The rig's start (fixture_post_merge2): Shared
+    // selected, Primary Azeroth Warrior (inventory 1), Secondary Norrath Bard (inventory 2), records of Norrath 3, 4 and 7 not seated, no class inventory
+    // rows.  Every item it makes is the character's, so the case restore takes it back (item_instance by owner, mw_character_inventory, character_inventory)
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+    struct W2State
+    {
+        uint32 norrathItem = 0;
+        uint32 norrathBag = 0;
+        uint32 azerothItem = 0;
+        uint8 bardBagPlace = MW_CARRIED_BAG_PLACES;         // the held bag place S1 used
+        uint8 sharedBagPlace = MW_CARRIED_BAG_PLACES;       // the stock bag place S1 used (design check M1's selected branch), COUNT: none was free
+        ObjectGuid::LowType heldItem = 0;
+        uint8 heldItemSlot = 0;                             // its place in the Bard's holder
+        ObjectGuid::LowType heldBag = 0;
+        ObjectGuid::LowType sharedItem = 0;
+        ObjectGuid::LowType sharedBag = 0;
+        std::vector<ObjectGuid::LowType> planted;           // S11: bag, two items in it, one backpack item
+    };
+    W2State _w2;
+
+    static MWClassId W2Warrior() { return MWClassId(MW_WORLD_AZEROTH, 1); }
+    static MWClassId W2Bard() { return MWClassId(MW_WORLD_NORRATH, 8); }
+    static MWClassId W2Norrath7() { return MWClassId(MW_WORLD_NORRATH, 7); }
+
+    // A template with nothing that could refuse a plain store (no limit, duration, quest, loot or lock)
+    static bool W2PlainTemplate(ItemTemplate const& proto)
+    {
+        return proto.MaxCount <= 0 && proto.ItemLimitCategory == 0 && proto.Duration == 0 && proto.StartQuest == 0 && proto.Bonding != BIND_QUEST_ITEM &&
+            !proto.HasFlag(ITEM_FLAG_HAS_LOOT) && proto.LockID == 0 && proto.Stackable != 0 && proto.ItemSet == 0;
+    }
+
+    // The lowest entry that passes (the same entry on every start of the same world database)
+    static uint32 W2PickEntry(std::function<bool(ItemTemplate const&)> const& test)
+    {
+        uint32 best = 0;
+        for (auto const& [entry, proto] : *sObjectMgr->GetItemTemplateStore())
+            if ((best == 0 || entry < best) && test(proto))
+                best = entry;
+        return best;
+    }
+
+    static std::string W2TemplateText(uint32 entry)
+    {
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
+        if (!proto)
+            return Acore::StringFormat("{} (no template)", entry);
+        return Acore::StringFormat("{} \"{}\" (world {}, class {}, InventoryType {}, ContainerSlots {}, bonding {})", entry, proto->Name1, uint32(proto->World),
+            proto->Class, proto->InventoryType, proto->ContainerSlots, proto->Bonding);
+    }
+
+    // The carried inventory (0-3) an item of the character is in, by guid; 255: none
+    static uint8 W2InventoryOf(Player* player, ObjectGuid::LowType itemGuid, Item** found = nullptr)
+    {
+        uint8 where = 255;
+        player->ForEachCarriedItem(0x0F, [&](Item* item, uint8 inventory)
+        {
+            if (item->GetGUID().GetCounter() == itemGuid)
+            {
+                where = inventory;
+                if (found)
+                    *found = item;
+            }
+        });
+        return where;
+    }
+
+    // One W2.3 call with its result in the run file
+    InventoryResult W2Store(Player* player, uint8 inventory, uint32 entry, uint32 count, int8 bagPlace, Item** stored, std::string& refusal)
+    {
+        refusal.clear();
+        InventoryResult const result = player->StoreNewItemInCarriedInventory(inventory, entry, count, bagPlace, stored, &refusal);
+        Detail(Acore::StringFormat("MWST {} {} W2.3 store inventory {} entry {} x{} bag place {}: result {}{}{}", _runId, _caseName, uint32(inventory), entry, count,
+            int32(bagPlace), uint32(result), refusal.empty() ? "" : ": ", refusal));
+        return result;
+    }
+
+    template<class F> void AddW2Step(std::string const& label, F&& body)
+    {
+        Add(label, [this, body]() mutable
+        {
+            Player* player = GetPlayer();
+            if (!player)
+            {
+                _failDetail = "not in the world";
+                return StepState::Fail;
+            }
+            return body(player);
+        });
+    }
+
+    void BuildW2()
+    {
+        AddLogin("1");
+        // S0 [W2a]: the readings, with nothing called that writes (W2.1, W2.2, the key, the form handlers' default)
+        AddW2Step("S0", [this](Player* player)
+        {
+            _w2 = W2State();
+            _w2.norrathItem = W2PickEntry([](ItemTemplate const& p) { return p.World == MW_WORLD_NORRATH && W2PlainTemplate(p) && p.InventoryType == INVTYPE_NON_EQUIP &&
+                p.Class != ITEM_CLASS_CONTAINER && p.Class != ITEM_CLASS_QUEST; });
+            _w2.norrathBag = W2PickEntry([](ItemTemplate const& p) { return p.World == MW_WORLD_NORRATH && W2PlainTemplate(p) && p.InventoryType == INVTYPE_BAG &&
+                p.Class == ITEM_CLASS_CONTAINER && p.ContainerSlots >= 2 && p.BagFamily == 0; });
+            _w2.azerothItem = W2PickEntry([](ItemTemplate const& p) { return p.World == MW_WORLD_AZEROTH && W2PlainTemplate(p) && p.InventoryType == INVTYPE_NON_EQUIP &&
+                p.Class != ITEM_CLASS_CONTAINER && p.Class != ITEM_CLASS_QUEST; });
+            Info(Acore::StringFormat("entries (design check S8): Norrath item {}; Norrath bag {}; Azeroth item {}", W2TemplateText(_w2.norrathItem),
+                W2TemplateText(_w2.norrathBag), W2TemplateText(_w2.azerothItem)));
+            if (!_w2.norrathItem || !_w2.norrathBag || !_w2.azerothItem)
+            {
+                _failDetail = "precondition: no template for one of the three entries";
+                return StepState::Fail;
+            }
+            uint32 keyW = 0, keyB = 0, key7 = 0;
+            bool const toldW = player->GetClassInventoryKey(W2Warrior(), keyW);
+            bool const toldB = player->GetClassInventoryKey(W2Bard(), keyB);
+            bool const told7 = player->GetClassInventoryKey(W2Norrath7(), key7);
+            std::string const got = Acore::StringFormat("inventory Warrior {} Bard {} Norrath7 {}; key Warrior {}{} Bard {}{} Norrath7 {}{}",
+                uint32(player->GetCarriedInventoryOfClass(W2Warrior())), uint32(player->GetCarriedInventoryOfClass(W2Bard())),
+                uint32(player->GetCarriedInventoryOfClass(W2Norrath7())), keyW, toldW ? "" : "?", keyB, toldB ? "" : "?", key7, told7 ? "" : "?");
+            std::string const want = "inventory Warrior 1 Bard 2 Norrath7 4; key Warrior 1 Bard 8 Norrath7 7";
+            Record("S0.classes", got == want, got == want ? got : Acore::StringFormat("want {} got {}", want, got));
+            char const* which = nullptr;
+            bool const borrowed = player->AreCarriedSlotsBorrowed(&which);
+            Record("S0.borrowed", !borrowed, Acore::StringFormat("AreCarriedSlotsBorrowed {} ({})", borrowed ? "yes" : "no", which ? which : "?"));
+            std::string forms;
+            bool allBorrow = true;
+            for (uint32 world = 0; world < 256; ++world)
+            {
+                if (MWGameFormHandler const* form = sMWClassMgr->GetGameFormHandler(uint8(world)))
+                {
+                    forms += Acore::StringFormat("{}world {} {} borrows {}", forms.empty() ? "" : "; ", world, form->GetName(), form->BorrowsCarriedSlots() ? "yes" : "no");
+                    allBorrow = allBorrow && form->BorrowsCarriedSlots();
+                }
+            }
+            Record("S0.forms", allBorrow, Acore::StringFormat("every registered game form handler keeps BorrowsCarriedSlots true (W2.1 default): {}", forms.empty() ? "none registered" : forms));
+            Record("S0.selected", player->GetSelectedCarriedInventory() == MW_CARRIED_INVENTORY_SHARED && player->GetGameFormWorld() == MW_CLASS_WORLD_NONE,
+                Acore::StringFormat("selected inventory {} (want 0, Shared), form world {} (want 255, none)", uint32(player->GetSelectedCarriedInventory()),
+                    uint32(player->GetGameFormWorld())));
+            return StepState::Done;
+        });
+
+        // S1 [W2a]: W2.3 into the Bard's held inventory, the world rule, a held bag place, a plain item at a bag place, Shared (and its stock bag place)
+        AddW2Step("S1a.held", [this](Player* player)
+        {
+            Item* stored = nullptr;
+            std::string refusal;
+            InventoryResult const result = W2Store(player, 2, _w2.norrathItem, 1, -1, &stored, refusal);
+            Item* found = nullptr;
+            uint8 const inventory = stored ? W2InventoryOf(player, stored->GetGUID().GetCounter(), &found) : 255;
+            bool const pass = result == EQUIP_ERR_OK && stored && inventory == 2 && !player->IsHeldCarriedBag(stored) && found != nullptr;
+            if (stored)
+            {
+                _w2.heldItem = stored->GetGUID().GetCounter();
+                _w2.heldItemSlot = stored->GetSlot();
+            }
+            Record("S1a.held", pass, Acore::StringFormat("result {} ({}); item {} in inventory {} (want 2, the Bard's holder) at holder place {}", uint32(result), refusal,
+                _w2.heldItem, uint32(inventory), uint32(_w2.heldItemSlot)));
+            return StepState::Done;
+        });
+        AddW2Step("S1b.worldrule", [this](Player* player)
+        {
+            uint32 const before = player->GetItemCount(_w2.azerothItem, true);
+            Item* stored = nullptr;
+            std::string refusal;
+            InventoryResult const result = W2Store(player, 2, _w2.azerothItem, 1, -1, &stored, refusal);
+            uint32 const after = player->GetItemCount(_w2.azerothItem, true);
+            bool const pass = result == EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG && !stored && refusal.rfind("the world rule: ", 0) == 0 && before == after;
+            Record("S1b.worldrule", pass, Acore::StringFormat("result {} (want {}): {}; count {} -> {} (nothing created)", uint32(result),
+                uint32(EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG), refusal, before, after));
+            return StepState::Done;
+        });
+        AddW2Step("S1c.heldbag", [this](Player* player)
+        {
+            for (uint8 n = 0; n < MW_CARRIED_BAG_PLACES && _w2.bardBagPlace == MW_CARRIED_BAG_PLACES; ++n)
+                if (!player->GetBagByPos(Player::GetCarriedBagAddress(2, n)) && !player->IsCarriedPlaceReserved(2, 0, uint8(INVENTORY_SLOT_BAG_START + n)))
+                    _w2.bardBagPlace = n;
+            if (_w2.bardBagPlace == MW_CARRIED_BAG_PLACES)
+            {
+                _failDetail = "precondition: the Bard's inventory has no free bag place";
+                return StepState::Fail;
+            }
+            Item* stored = nullptr;
+            std::string refusal;
+            InventoryResult const result = W2Store(player, 2, _w2.norrathBag, 1, int8(_w2.bardBagPlace), &stored, refusal);
+            uint8 inventory = 255, place = 255;
+            bool const held = stored && player->IsHeldCarriedBag(stored, &inventory, &place);
+            if (stored)
+                _w2.heldBag = stored->GetGUID().GetCounter();
+            Record("S1c.heldbag", result == EQUIP_ERR_OK && held && inventory == 2 && place == _w2.bardBagPlace,
+                Acore::StringFormat("result {} ({}); bag {} held: {} in inventory {} at bag place {} (want 2, {}); bound {}", uint32(result), refusal, _w2.heldBag,
+                    held ? "yes" : "no", uint32(inventory), uint32(place), uint32(_w2.bardBagPlace), stored && stored->IsSoulBound() ? 1 : 0));
+            return StepState::Done;
+        });
+        AddW2Step("S1d.notabag", [this](Player* player)
+        {
+            uint32 const before = player->GetItemCount(_w2.norrathItem, true);
+            Item* stored = nullptr;
+            std::string refusal;
+            uint8 const place = _w2.bardBagPlace == 0 ? 1 : 0;
+            InventoryResult const result = W2Store(player, 2, _w2.norrathItem, 1, int8(place), &stored, refusal);
+            uint32 const after = player->GetItemCount(_w2.norrathItem, true);
+            Record("S1d.notabag", result == EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT && refusal == "not a bag" && !stored && before == after,
+                Acore::StringFormat("result {} (want {}): {} (want \"not a bag\"); count {} -> {}", uint32(result), uint32(EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT), refusal,
+                    before, after));
+            return StepState::Done;
+        });
+        AddW2Step("S1e.shared", [this](Player* player)
+        {
+            Item* stored = nullptr;
+            std::string refusal;
+            InventoryResult const result = W2Store(player, 0, _w2.norrathItem, 1, -1, &stored, refusal);
+            uint8 const inventory = stored ? W2InventoryOf(player, stored->GetGUID().GetCounter()) : 255;
+            if (stored)
+                _w2.sharedItem = stored->GetGUID().GetCounter();
+            Record("S1e.shared", result == EQUIP_ERR_OK && inventory == 0, Acore::StringFormat("result {} ({}); item {} in inventory {} (want 0, Shared: the stock slots)",
+                uint32(result), refusal, _w2.sharedItem, uint32(inventory)));
+            return StepState::Done;
+        });
+        AddW2Step("S1f.sharedbag", [this](Player* player)
+        {
+            for (uint8 n = 0; n < MW_CARRIED_BAG_PLACES && _w2.sharedBagPlace == MW_CARRIED_BAG_PLACES; ++n)
+                if (!player->GetItemByPos(INVENTORY_SLOT_BAG_0, uint8(INVENTORY_SLOT_BAG_START + n)) &&
+                    !player->IsCarriedPlaceReserved(player->GetSelectedCarriedInventory(), 0, uint8(INVENTORY_SLOT_BAG_START + n)))   // Fix batch N8
+                    _w2.sharedBagPlace = n;
+            if (_w2.sharedBagPlace == MW_CARRIED_BAG_PLACES)
+            {
+                Info("no free stock bag place in the Shared inventory: W2.3's selected bag place (design check M1) is by reading only in this run");
+                return StepState::Done;
+            }
+            uint8 const slot = uint8(INVENTORY_SLOT_BAG_START + _w2.sharedBagPlace);
+            Item* stored = nullptr;
+            std::string refusal;
+            InventoryResult const result = W2Store(player, 0, _w2.norrathBag, 1, int8(_w2.sharedBagPlace), &stored, refusal);
+            if (stored)
+                _w2.sharedBag = stored->GetGUID().GetCounter();
+            bool const placed = stored && player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot) == stored && stored->ToBag();
+            Record("S1f.sharedbag", result == EQUIP_ERR_OK && placed, Acore::StringFormat("result {} ({}); bag {} at stock bag slot {}: {}; bound {}", uint32(result), refusal,
+                _w2.sharedBag, uint32(slot), placed ? "yes" : "no", stored && stored->IsSoulBound() ? 1 : 0));
+            return StepState::Done;
+        });
+        AddSave("S1");
+        AddW2Step("S1.rows", [this](Player* /*player*/)
+        {
+            std::string const got = QueryValue(Acore::StringFormat("SELECT GROUP_CONCAT(CONCAT(world, ',', class_key, ' bag ', bag, ' slot ', slot, ': ', item) ORDER BY slot "
+                "SEPARATOR ' | ') FROM mw_character_inventory WHERE guid = {} AND item IN ({}, {})", _target.guid, _w2.heldItem, _w2.heldBag));
+            std::string const want = Acore::StringFormat("5,8 bag 0 slot {}: {} | 5,8 bag 0 slot {}: {}", uint32(INVENTORY_SLOT_BAG_START + _w2.bardBagPlace), _w2.heldBag,
+                uint32(INVENTORY_SLOT_ITEM_START + _w2.heldItemSlot), _w2.heldItem);
+            Record("S1.mrows", got == want, got == want ? got : Acore::StringFormat("want {} got {}", want, got));
+            uint32 const sharedWant = _w2.sharedBag ? 2 : 1;
+            std::string const shared = QueryValue(Acore::StringFormat("SELECT COUNT(*) FROM character_inventory WHERE guid = {} AND item IN ({}, {})", _target.guid,
+                _w2.sharedItem, _w2.sharedBag ? _w2.sharedBag : _w2.sharedItem));
+            Record("S1.srows", shared == std::to_string(sharedWant), Acore::StringFormat("character_inventory rows of the Shared items: {} (want {})", shared, sharedWant));
+            return StepState::Done;
+        });
+        AddLogout("S1");
+        AddLogin("S1r");
+        AddW2Step("S1r", [this](Player* player)
+        {
+            Item* heldItem = nullptr;
+            uint8 const heldItemInventory = W2InventoryOf(player, _w2.heldItem, &heldItem);
+            Item* heldBag = nullptr;
+            W2InventoryOf(player, _w2.heldBag, &heldBag);
+            uint8 bagInventory = 255, bagPlace = 255;
+            bool const bagHeld = heldBag && player->IsHeldCarriedBag(heldBag, &bagInventory, &bagPlace);
+            uint8 const sharedInventory = W2InventoryOf(player, _w2.sharedItem);
+            bool sharedBagOk = true;
+            if (_w2.sharedBag)
+            {
+                Item* bag = player->GetItemByPos(INVENTORY_SLOT_BAG_0, uint8(INVENTORY_SLOT_BAG_START + _w2.sharedBagPlace));
+                sharedBagOk = bag && bag->GetGUID().GetCounter() == _w2.sharedBag;
+            }
+            bool const pass = heldItemInventory == 2 && heldItem && heldItem->GetSlot() == _w2.heldItemSlot && bagHeld && bagInventory == 2 &&
+                bagPlace == _w2.bardBagPlace && sharedInventory == 0 && sharedBagOk;
+            Record("S1r.places", pass, Acore::StringFormat("after the relog: item {} in inventory {} at holder place {} (want 2, {}); bag {} held {} in inventory {} at bag place {} "
+                "(want 2, {}); Shared item {} in inventory {}; Shared bag {}: {}", _w2.heldItem, uint32(heldItemInventory), heldItem ? uint32(heldItem->GetSlot()) : 255u,
+                uint32(_w2.heldItemSlot), _w2.heldBag, bagHeld ? "yes" : "no", uint32(bagInventory), uint32(bagPlace), uint32(_w2.bardBagPlace), _w2.sharedItem,
+                uint32(sharedInventory), _w2.sharedBag, sharedBagOk ? "in place" : "MISSING"));
+            return StepState::Done;
+        });
+
+        // S11 [W2a]: W2.7a on Norrath 7 (a record, in no slot): four rows planted by SQL (there is no pending source before W3b), read, refused for the
+        // loaded Bard, then the rows and their items deleted in one waited transaction (the caller's shape) and read back
+        AddW2Step("S11.plant", [this](Player* /*player*/)
+        {
+            std::string const before = QueryValue(Acore::StringFormat("SELECT COUNT(*) FROM mw_character_inventory WHERE guid = {} AND world = 5 AND class_key = 7", _target.guid));
+            if (before != "0")
+            {
+                _failDetail = Acore::StringFormat("precondition: Norrath 7 has {} carried inventory rows (want 0)", before);
+                return StepState::Fail;
+            }
+            _w2.planted.clear();
+            for (uint8 i = 0; i < 4; ++i)
+                _w2.planted.push_back(sObjectMgr->GetGenerator<HighGuid::Item>().Generate());       // never a literal: no clash with an item made later
+            std::string enchantments;
+            for (uint32 i = 0; i < uint32(MAX_ENCHANTMENT_SLOT) * uint32(MAX_ENCHANTMENT_OFFSET); ++i)
+                enchantments += "0 ";
+            std::string values;
+            for (uint8 i = 0; i < 4; ++i)
+                values += Acore::StringFormat("{}({}, {}, {}, 0, 0, 1, 0, '0 0 0 0 0 ', 0, '{}', 0, 0, 0, '')", i ? ", " : "", _w2.planted[i],
+                    i == 0 ? _w2.norrathBag : _w2.norrathItem, _target.guid, enchantments);
+            CharacterDatabase.DirectExecute("INSERT INTO item_instance (guid, itemEntry, owner_guid, creatorGuid, giftCreatorGuid, count, duration, charges, flags, "
+                "enchantments, randomPropertyId, durability, playedTime, text) VALUES " + values);
+            CharacterDatabase.DirectExecute(Acore::StringFormat("INSERT INTO mw_character_inventory (guid, world, class_key, bag, slot, item) VALUES ({0}, 5, 7, 0, 19, {1}), "
+                "({0}, 5, 7, {1}, 0, {2}), ({0}, 5, 7, {1}, 1, {3}), ({0}, 5, 7, 0, 23, {4})", _target.guid, _w2.planted[0], _w2.planted[1], _w2.planted[2], _w2.planted[3]));
+            std::string const ids = Acore::StringFormat("{}, {}, {}, {}", _w2.planted[0], _w2.planted[1], _w2.planted[2], _w2.planted[3]);
+            std::string const items = QueryValue(Acore::StringFormat("SELECT COUNT(*) FROM item_instance WHERE owner_guid = {} AND guid IN ({})", _target.guid, ids));
+            std::string const rows = QueryValue(Acore::StringFormat("SELECT COUNT(*) FROM mw_character_inventory WHERE guid = {} AND world = 5 AND class_key = 7", _target.guid));
+            if (items != "4" || rows != "4")
+            {
+                _failDetail = Acore::StringFormat("the plant reads back {} item_instance rows and {} carried inventory rows (want 4, 4)", items, rows);
+                return StepState::Fail;
+            }
+            Info(Acore::StringFormat("planted for Norrath 7: bag {} at bag place 0, items {} and {} in it, item {} at backpack place 0", _w2.planted[0], _w2.planted[1],
+                _w2.planted[2], _w2.planted[3]));
+            return StepState::Done;
+        });
+        AddW2Step("S11.read", [this](Player* player)
+        {
+            std::vector<MWClassInventoryRow> rows;
+            std::string refusal;
+            bool const read = player->ReadUnloadedClassInventoryRows(W2Norrath7(), rows, &refusal);
+            std::set<std::string> got;
+            for (MWClassInventoryRow const& row : rows)
+                got.insert(Acore::StringFormat("{}@{}:{}#{}", row.itemGuid, row.bagGuid, uint32(row.slot), row.itemEntry));
+            std::set<std::string> const want = { Acore::StringFormat("{}@0:19#{}", _w2.planted[0], _w2.norrathBag),
+                Acore::StringFormat("{}@{}:0#{}", _w2.planted[1], _w2.planted[0], _w2.norrathItem), Acore::StringFormat("{}@{}:1#{}", _w2.planted[2], _w2.planted[0], _w2.norrathItem),
+                Acore::StringFormat("{}@0:23#{}", _w2.planted[3], _w2.norrathItem) };
+            std::string text;
+            for (std::string const& row : got)
+                text += (text.empty() ? "" : " ") + row;
+            Record("S11.read", read && got == want, Acore::StringFormat("read {} ({}): {} rows: {}", read ? "yes" : "no", refusal, uint32(rows.size()), text));
+            return StepState::Done;
+        });
+        AddW2Step("S11.loaded", [this](Player* player)
+        {
+            std::vector<MWClassInventoryRow> rows;
+            std::string refusal;
+            bool const read = player->ReadUnloadedClassInventoryRows(W2Bard(), rows, &refusal);
+            Record("S11.loaded", !read && rows.empty() && refusal == "the class inventory is loaded (inventory 2)", Acore::StringFormat("the Bard: read {}: {}",
+                read ? "yes" : "no", refusal));
+            return StepState::Done;
+        });
+        AddW2Step("S11.delete", [this](Player* player)
+        {
+            std::string const ids = Acore::StringFormat("{}, {}, {}, {}", _w2.planted[0], _w2.planted[1], _w2.planted[2], _w2.planted[3]);
+            CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+            player->AppendCarriedRowLock(trans);
+            player->AppendDeleteUnloadedClassInventoryRows(W2Norrath7(), _w2.planted, trans);
+            trans->Append(Acore::StringFormat("DELETE FROM item_instance WHERE owner_guid = {} AND guid IN ({})", _target.guid, ids));
+            bool const committed = CharacterDatabase.AsyncCommitTransaction(trans).m_future.get();
+            std::string const items = QueryValue(Acore::StringFormat("SELECT COUNT(*) FROM item_instance WHERE guid IN ({})", ids));
+            std::string const rows = QueryValue(Acore::StringFormat("SELECT COUNT(*) FROM mw_character_inventory WHERE guid = {} AND world = 5 AND class_key = 7", _target.guid));
+            std::vector<MWClassInventoryRow> after;
+            std::string refusal;
+            bool const read = player->ReadUnloadedClassInventoryRows(W2Norrath7(), after, &refusal);
+            Record("S11.delete", committed && items == "0" && rows == "0" && read && after.empty(), Acore::StringFormat("commit {}; item_instance rows {} and carried inventory rows {} "
+                "(want 0, 0); read again: {} rows ({})", committed ? "true" : "false", items, rows, uint32(after.size()), read ? "read" : refusal));
+            return StepState::Done;
+        });
+
+        // S12 [W2a]: W2.8 with no form on: refused, nothing changed
+        AddW2Step("S12", [this](Player* player)
+        {
+            uint32 const money = player->GetMoney();
+            uint32 const own = player->GetCharacterOwnMoney();
+            bool const done = player->ModifyGameFormOwnMoney(100);
+            bool const pass = !done && player->GetGameFormWorld() == MW_CLASS_WORLD_NONE && player->GetMoney() == money && player->GetCharacterOwnMoney() == own && own == money;
+            Record("S12.ownmoney", pass, Acore::StringFormat("ModifyGameFormOwnMoney(100) with no form: {} (want refused); money {} -> {}, own {} -> {}", done ? "done" : "refused",
+                money, player->GetMoney(), own, player->GetCharacterOwnMoney()));
+            return StepState::Done;
+        });
+        AddLogout("2");
+        AddCheckItems("W2.items");
     }
 
     // ------------------------------------------------------------------------------------------------------------------------------------------

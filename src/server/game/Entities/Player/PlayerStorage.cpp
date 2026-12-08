@@ -2146,6 +2146,12 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
             // Chunk 9.3: nor a stock bag place of the selected class inventory that holds a row the loader left (a reserved place)
             if (eslot >= INVENTORY_SLOT_BAG_START && eslot < INVENTORY_SLOT_BAG_END && _IsSelectedStockPlaceReserved(INVENTORY_SLOT_BAG_0, eslot))
                 return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+            // Chunk W2a (W2.6, research 19 D586): the bag's world may keep it out of the selected inventory's bag places (MayCarriedBagPlaceHold).  Only
+            // in play (not_loading and in the world: never at character creation, fix batch SW5), never while the slots are borrowed; no line here
+            // (CanEquipItem is probed by autoequip and searches: design check S4 b)
+            if (eslot >= INVENTORY_SLOT_BAG_START && eslot < INVENTORY_SLOT_BAG_END && not_loading && IsInWorld() && !AreCarriedSlotsBorrowed() &&
+                !_MayCarriedBagPlaceHold(pProto, m_mwSelectedInventory, nullptr))
+                return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
 
             // Xinef: dont allow to equip items on disarmed slot
             if (!CanUseAttackType(GetAttackBySlot(eslot)))
@@ -4557,6 +4563,28 @@ void Player::SwapItem(uint16 src, uint16 dst)
             {
                 SendEquipError(EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT, pSrcItem, pDstItem);
                 SendCarriedWorldRuleRefusal(m_mwSelectedInventory);
+                return;
+            }
+        }
+    }
+
+    // Chunk W2a (W2.6, research 19 D586; design check S4 a): a bag arriving at a stock bag place asks its world's handler whatever inventory is selected
+    // (Shared's bag places are D586's main case); never while the slots are borrowed.  Refused with nothing changed and the handler's line
+    if (!AreCarriedSlotsBorrowed())
+    {
+        for (uint8 side = 0; side < 2; ++side)
+        {
+            uint8 const placeBag = side ? srcbag : dstbag;
+            uint8 const placeSlot = side ? srcslot : dstslot;
+            Item* arriving = side ? pDstItem : pSrcItem;
+            if (!arriving || placeBag != INVENTORY_SLOT_BAG_0 || placeSlot < INVENTORY_SLOT_BAG_START || placeSlot >= INVENTORY_SLOT_BAG_END || !arriving->ToBag())
+                continue;
+            std::string reason;
+            if (!_MayCarriedBagPlaceHold(arriving->GetTemplate(), m_mwSelectedInventory, &reason))
+            {
+                SendEquipError(EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT, pSrcItem, pDstItem);
+                if (!reason.empty())
+                    _SendCarriedChatLine(reason);
                 return;
             }
         }

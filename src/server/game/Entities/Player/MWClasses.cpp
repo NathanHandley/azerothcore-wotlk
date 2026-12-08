@@ -295,6 +295,22 @@ bool MWClassMgr::DoesClassUseClassInventory(MWClassId cls) const
     return handler == nullptr || handler->UsesClassInventory(cls.id);
 }
 
+// Chunk W2a (W2.7, research 19 section 5 row W2): the legacy import's worn-item check asks the modules for an item its SQL found in no core place.  The
+// handlers are registered at startup and never change (no lock); a handler's own read may block (the import's check already does)
+bool MWClassMgr::IsItemHeldByModule(ObjectGuid::LowType characterGuid, ObjectGuid::LowType itemGuid, std::string& where) const
+{
+    for (MWClassWorldHandler const* handler : _worldHandlers)
+    {
+        if (!handler)
+            continue;
+        where.clear();
+        if (handler->IsItemHeldByModule(characterGuid, itemGuid, where))
+            return true;
+    }
+    where.clear();
+    return false;
+}
+
 uint8 MWClassMgr::GetClassByte(MWClassId cls) const
 {
     MWClassInfo const* info = GetClassInfo(cls);
