@@ -1734,7 +1734,7 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
             // is read again, so the far branch below puts it away with the rest
             if (border && borderDeparture == MW_BORDER_DEPARTURE_SWITCH)
             {
-                _CrossBorder(destinationWorld, destinationPlane);
+                _CrossBorder(destinationWorld, destinationPlane, mapid);
                 pet = GetPet();
             }
 
@@ -2608,6 +2608,20 @@ void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward)
     // loop below would count from the play level and GiveLevel(play level + 1) would take the real level DOWN to it
     if (IsWorldLevelClamped())
         return;
+
+    // MergedWorlds stage 10 chunk 10.12 (research 15a section 9.1 row 10.12): none while the set does not fit the place stood on (an arrival the repair
+    // has not seated a set for yet): the level it would raise is a class's that cannot be played here.  One member test for a character whose set fits;
+    // logged once a login
+    if (!DoesClassSetFitHere())
+    {
+        if (!m_mwUnfitXpLogged)
+        {
+            m_mwUnfitXpLogged = true;
+            LOG_INFO("server.mwclass", "Player::GiveXP: player {} ({}) on map {}: no experience while its class set does not fit this place ({} xp not given; logged once a login)",
+                GetName(), GetGUID().GetCounter(), GetMapId(), xp);
+        }
+        return;
+    }
 
     // MergedWorlds stage 10 chunk 10.10 (research 15 section 4.3): a Primary whose world owns its progress (a Ragnarok or City of Heroes class) gains its
     // own game's experience only (its module reports it, Player::SetClassProgress); stock experience (a kill's, a quest's, exploration's) would level the

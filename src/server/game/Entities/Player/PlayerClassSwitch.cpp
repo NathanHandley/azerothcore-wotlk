@@ -5001,7 +5001,7 @@ MWClassId Player::_FillBorderSecondary(uint8 world, uint8 plane, MWClassId prima
 // world handlers' class (GetFirstClassFor, by world id: mod-rowow's linked or adopted job's class, mod-cityofheroes' made hero's), then the classes the
 // character holds a record of, the highest level first, then the list's order (mw_class.list_order, 0 after the others), each one only if it can be
 // seated.  Never the current Primary (it does not fit, or the border would not be asked)
-MWClassId Player::_FindFirstBorderPrimary(uint8 world, uint8 plane, std::vector<MWClassId> const* skipped) const
+MWClassId Player::_FindFirstBorderPrimary(uint8 world, uint8 plane, uint32 mapId, std::vector<MWClassId> const* skipped, MWClassId* seatRefused) const
 {
     MWClassId const current = GetPrimaryClass().cls;
     auto usable = [&](MWClassId cls)
@@ -5010,7 +5010,16 @@ MWClassId Player::_FindFirstBorderPrimary(uint8 world, uint8 plane, std::vector<
             return false;
         if (skipped && std::find(skipped->begin(), skipped->end(), cls) != skipped->end())
             return false;
-        return _CanSeatClassAt(cls, MW_CLASS_SLOT_PRIMARY, world, plane, MWClassId());
+        if (!_CanSeatClassAt(cls, MW_CLASS_SLOT_PRIMARY, world, plane, MWClassId()))
+            return false;
+        // Stage 10 chunk 10.12's fix batch (review M2, S3): the world handler's word on the destination map, last (the cheaper tests first)
+        if (!_CanSeatPrimaryOnMap(cls, mapId))
+        {
+            if (seatRefused && !seatRefused->IsSet())
+                *seatRefused = cls;
+            return false;
+        }
+        return true;
     };
 
     MWWorldRule rule;
@@ -5056,7 +5065,20 @@ MWClassId Player::_FindFirstBorderPrimary(uint8 world, uint8 plane, std::vector<
     return listed;
 }
 
-uint8 Player::ResolveBorderSet(uint8 world, uint8 plane, MWBorderResolution& out, std::vector<MWClassId> const* skipped) const
+// Stage 10 chunk 10.12's fix batch (review M2, S3).  Memory only (the handlers' answers are)
+bool Player::_CanSeatPrimaryOnMap(MWClassId cls, uint32 mapId, std::string* reason) const
+{
+    MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(cls.world);
+    if (!handler)
+        return true;
+    std::string text;
+    bool const seated = handler->CanSeatClassOnMap(this, cls, MW_CLASS_SLOT_PRIMARY, mapId, text);
+    if (reason)
+        *reason = text;
+    return seated;
+}
+
+uint8 Player::ResolveBorderSet(uint8 world, uint8 plane, uint32 mapId, MWBorderResolution& out, std::vector<MWClassId> const* skipped) const
 {
     out = MWBorderResolution();
     MWClassId const p = GetPrimaryClass().cls;
@@ -5069,6 +5091,16 @@ uint8 Player::ResolveBorderSet(uint8 world, uint8 plane, MWBorderResolution& out
         return step;
     };
     auto isSkipped = [skipped](MWClassId cls) { return skipped && std::find(skipped->begin(), skipped->end(), cls) != skipped->end(); };
+    // Stage 10 chunk 10.12's fix batch (review M2, S1, S3): a candidate that would become the Primary is asked of its world handler for the destination
+    // map last; a refusal passes it over (the first one kept).  Steps 0 and S keep the Primary and never ask
+    auto seatsOnMap = [this, mapId, &out](MWClassId cls)
+    {
+        if (_CanSeatPrimaryOnMap(cls, mapId))
+            return true;
+        if (!out.seatRefused.IsSet())
+            out.seatRefused = cls;
+        return false;
+    };
 
     // Step 0: the set fits (a character with no set loaded is never judged)
     if (!m_mwClassSet.loaded || DoesClassPairFitPlace(p, s, world, plane))
@@ -5077,13 +5109,13 @@ uint8 Player::ResolveBorderSet(uint8 world, uint8 plane, MWBorderResolution& out
     if (sMWClassMgr->CanClassBeInSlotAt(p, MW_CLASS_SLOT_PRIMARY, world, plane))
         return done(MW_BORDER_STEP_SECONDARY, p, _FillBorderSecondary(world, plane, p));
     // (a) The Secondary can be the Primary here: the old Primary is its Secondary if the place allows it (only an astral place can), else Fill
-    if (s.IsSet() && !isSkipped(s) && _CanSeatClassAt(s, MW_CLASS_SLOT_PRIMARY, world, plane, MWClassId()))
+    if (s.IsSet() && !isSkipped(s) && _CanSeatClassAt(s, MW_CLASS_SLOT_PRIMARY, world, plane, MWClassId()) && seatsOnMap(s))
         return done(MW_BORDER_STEP_SWAP, s, _CanSeatClassAt(p, MW_CLASS_SLOT_SECONDARY, world, plane, s) ? p : _FillBorderSecondary(world, plane, s));
     // (b) The remembered set of the place, else of the same world's other plane
     MWWorldSetRow const* row = GetWorldSetRow(world, plane);
     if (!row)
         row = GetWorldSetRow(world, plane == MAP_PLANE_PHYSICAL ? uint8(MAP_PLANE_ASTRAL) : uint8(MAP_PLANE_PHYSICAL));
-    if (row && !isSkipped(row->primary) && _CanSeatClassAt(row->primary, MW_CLASS_SLOT_PRIMARY, world, plane, MWClassId()))
+    if (row && !isSkipped(row->primary) && _CanSeatClassAt(row->primary, MW_CLASS_SLOT_PRIMARY, world, plane, MWClassId()) && seatsOnMap(row->primary))
     {
         MWClassId secondary;
         if (row->secondary.IsSet() && row->secondary != row->primary && _CanSeatClassAt(row->secondary, MW_CLASS_SLOT_SECONDARY, world, plane, row->primary))
@@ -5091,7 +5123,7 @@ uint8 Player::ResolveBorderSet(uint8 world, uint8 plane, MWBorderResolution& out
         return done(MW_BORDER_STEP_REMEMBERED, row->primary, secondary);
     }
     // (c) The first in the list; the Secondary is the old Primary when the place allows it (never on a physical place), else none
-    MWClassId const first = _FindFirstBorderPrimary(world, plane, skipped);
+    MWClassId const first = _FindFirstBorderPrimary(world, plane, mapId, skipped, &out.seatRefused);
     if (first.IsSet())
         return done(MW_BORDER_STEP_FIRST, first, _CanSeatClassAt(p, MW_CLASS_SLOT_SECONDARY, world, plane, first) ? p : MWClassId());
     // (d) Nothing can be the Primary here
@@ -5102,15 +5134,23 @@ uint8 Player::ResolveBorderSet(uint8 world, uint8 plane, MWBorderResolution& out
 // Primary candidate with one is passed over (the resolver asked again without it), a Secondary with one is left out (the slot stays empty, one chat
 // line), so the border is never refused for it and nothing is imported or marked.  Blocking reads (_IsClassImportWaiting) on the player's thread.
 // False: no switch to make (the set fits, or nothing can be seated); why says which
-bool Player::_BuildBorderRequest(uint8 world, uint8 plane, uint8 leftWorld, uint8 leftPlane, MWClassSwitchRequest& request, std::string& why)
+bool Player::_BuildBorderRequest(uint8 world, uint8 plane, uint32 mapId, uint8 leftWorld, uint8 leftPlane, MWClassSwitchRequest& request, std::string& why,
+    bool* nothingResolves, MWClassId* seatRefused)
 {
     MWActiveClass const& primary = GetPrimaryClass();
     MWActiveClass const& secondary = GetSecondaryClass();
     std::vector<MWClassId> skipped;
     MWBorderResolution resolution;
+    bool anyReadFailed = false;
+    if (nothingResolves)
+        *nothingResolves = false;
+    if (seatRefused)
+        *seatRefused = MWClassId();
     for (uint32 tries = 0; ; ++tries)
     {
-        uint8 const step = ResolveBorderSet(world, plane, resolution, &skipped);
+        uint8 const step = ResolveBorderSet(world, plane, mapId, resolution, &skipped);
+        if (seatRefused && !seatRefused->IsSet())
+            *seatRefused = resolution.seatRefused;
         if (step == MW_BORDER_STEP_FITS)
         {
             why = "the set fits";
@@ -5119,12 +5159,18 @@ bool Player::_BuildBorderRequest(uint8 world, uint8 plane, uint8 leftWorld, uint
         if (step == MW_BORDER_STEP_NONE || tries >= 32)
         {
             why = "no class can be the Primary there";
+            // Stage 10 chunk 10.12: lasting only when no candidate was passed over for a read that failed (that one may answer at the next try)
+            if (nothingResolves && step == MW_BORDER_STEP_NONE && !anyReadFailed)
+                *nothingResolves = true;
             return false;
         }
         if (resolution.primary == primary.cls || resolution.primary.world == MW_WORLD_AZEROTH)
             break;
         bool readFailed = false;
-        if (!_IsClassImportWaiting(resolution.primary, resolution.primary.id, readFailed))
+        bool const waiting = _IsClassImportWaiting(resolution.primary, resolution.primary.id, readFailed);
+        if (readFailed)
+            anyReadFailed = true;
+        if (!waiting)
             break;
         LOG_INFO("server.mwclass", "Player::_BuildBorderRequest: player {} ({}): {} is passed over as the Primary for ({}, {}) ({})", GetName(), GetGUID().GetCounter(),
             GetSwitchClassText(resolution.primary), uint32(world), uint32(plane), readFailed ? "its import could not be read" : "a pre-rewrite profile waits");
@@ -5193,7 +5239,7 @@ uint8 Player::_PrepareBorderDeparture(WorldLocation const& destination, uint32 o
     char const* refusal = nullptr;
     std::string text;
     MWBorderResolution resolution;
-    if (ResolveBorderSet(world, plane, resolution) == MW_BORDER_STEP_NONE)
+    if (ResolveBorderSet(world, plane, destination.GetMapId(), resolution) == MW_BORDER_STEP_NONE)
     {
         // Stage 10 chunk 10.11's fix batch (research 15a section 2.4 step 2a, review S6): refused only when the character can stay, its set fitting the
         // map it is on and that map no instance, battleground or arena; otherwise it crosses with its set as it is (a battleground's or dungeon's way
@@ -5210,6 +5256,10 @@ uint8 Player::_PrepareBorderDeparture(WorldLocation const& destination, uint32 o
         }
         refusal = "no class of the character can be the Primary there (step d)";
         text = Acore::StringFormat("None of your classes can be played in {} yet, so you cannot go there.", placeName);
+        // Stage 10 chunk 10.12's fix batch (review N1): a candidate its world handler would not seat there says why instead
+        std::string seatText;
+        if (resolution.seatRefused.IsSet() && !_CanSeatPrimaryOnMap(resolution.seatRefused, destination.GetMapId(), &seatText) && !seatText.empty())
+            text = Acore::StringFormat("{} So you cannot go to {} yet.", seatText, placeName);
     }
     // Stage 10 chunk 10.11's fix batch (research 15a sections 2.4 and 6.4, D384): a queue no longer refuses a border.  The invitation's own teleport (a
     // battleground's, an arena's, the dungeon finder's, in and out) is the usual border; a queue still held when another border is crossed is left on
@@ -5240,10 +5290,7 @@ uint8 Player::_PrepareBorderDeparture(WorldLocation const& destination, uint32 o
     }
 
     // Step 2b: the stock delayed path, so the switch runs at the end of Player::Update, outside any spell, command or Unit::Update
-    SetHasDelayedTeleport(true);
-    SetSemaphoreTeleportFar(GameTime::GetGameTime().count());
-    teleportStore_dest = destination;
-    teleportStore_options = options;
+    _StoreDelayedTeleport(destination, options);
     LOG_INFO("server.mwclass", "Player::_PrepareBorderDeparture: player {} ({}) on map {} (world {}, plane {}) to map {} (world {}, plane {}) is a border (step {}: Primary {}, Secondary {}); "
         "the switch waits for the end of the update", GetName(), GetGUID().GetCounter(), mapId, uint32(hereWorld), uint32(herePlane), destination.GetMapId(), uint32(world), uint32(plane),
         uint32(resolution.step), GetSwitchClassText(resolution.primary), GetSwitchClassText(resolution.secondary));
@@ -5251,7 +5298,7 @@ uint8 Player::_PrepareBorderDeparture(WorldLocation const& destination, uint32 o
 }
 
 // Research 15a section 2.4 step 5, at the re-entry (Player::Update's end, the old map's thread), after the form's leave.  Never refuses the transfer
-void Player::_CrossBorder(uint8 world, uint8 plane)
+void Player::_CrossBorder(uint8 world, uint8 plane, uint32 destinationMapId)
 {
     uint32 const startMS = getMSTime();
     uint32 const mapId = GetMapId();
@@ -5277,7 +5324,7 @@ void Player::_CrossBorder(uint8 world, uint8 plane)
         CombatStop();
         SetSemaphoreTeleportFar(0);
         std::string why;
-        if (!_BuildBorderRequest(world, plane, hereWorld, herePlane, request, why))
+        if (!_BuildBorderRequest(world, plane, destinationMapId, hereWorld, herePlane, request, why))
             outcome = why;
         else
         {
@@ -5339,6 +5386,9 @@ void Player::_UpdateBorderArrival(uint32 diff)
         }
         m_mwBorderRepaired = false;
         m_mwBorderArrivalCheck = false;
+        m_mwBorderHome = MW_BORDER_HOME_NONE;
+        m_mwBorderHomeRaceStart = false;
+        m_mwBorderHomeText.clear();
         m_mwBorderLeftWorld = MW_CLASS_WORLD_NONE;
         m_mwBorderWait.clear();
         m_mwBorderAttempts = 0;
@@ -5373,21 +5423,41 @@ void Player::_UpdateBorderArrival(uint32 diff)
         return;
     }
 
-    // Not now: looked at again in 5 seconds (memory tests, and the border's builder reads the database).  Each new reason is logged once and told to
-    // nobody: a test that fails here would only fail again in the engine
+    // Not now: looked at again in 5 seconds (memory tests only while the character cannot switch: dead, in combat ...).  Each new reason is logged once
+    // and told to nobody: a test that fails here would only fail again in the engine
     m_mwBorderRetryTimer = 5000;
     std::string reason;
     MWClassSwitchRequest request;
-    if (CanSwitchClassesNow(reason, true) && _BuildBorderRequest(world, plane, m_mwBorderLeftWorld, m_mwBorderLeftPlane, request, reason) &&
-        (!RequestChangesPrimary(request, GetPrimaryClass()) || _CanChangePrimaryClassNow(reason, true)))
+    // Stage 10 chunk 10.12's fix batch (review S5): a wait past the builder (its blocking reads, the registry's walk) is looked at again later each time,
+    // as the engine's tries below: 5 seconds, 30 seconds, 2 minutes, then every 10 minutes (counted from this arrival)
+    static constexpr uint32 MW_BORDER_REPAIR_BACKOFF_MS[] = { 5000, 30000, 120000, 600000 };
+    static constexpr uint8 MW_BORDER_REPAIR_BACKOFF_LAST = 3;
+    auto backOff = [this]()
     {
-        // The engine is asked: whether it refuses now or gives up in its switch, the next try waits longer each time (each try saves the character
-        // and waits on the database)
-        static constexpr uint32 MW_BORDER_REPAIR_BACKOFF_MS[] = { 5000, 30000, 120000, 600000 };
-        static constexpr uint8 MW_BORDER_REPAIR_BACKOFF_LAST = 3;
         m_mwBorderRetryTimer = MW_BORDER_REPAIR_BACKOFF_MS[std::min<uint8>(m_mwBorderAttempts, MW_BORDER_REPAIR_BACKOFF_LAST)];
         if (m_mwBorderAttempts < 255)
             ++m_mwBorderAttempts;
+    };
+    // Stage 10 chunk 10.12 (research 15a section 1.3 step (d), research 15b's read at ~356) and its fix batch (review M2): only with the character able
+    // to switch, a lasting "nothing can be seated here" (no candidate left, the world handlers' CanSeatClassOnMap refusals among them: the resolver passes
+    // those over) moves it to its homebind or its race's start
+    bool const canSwitch = CanSwitchClassesNow(reason, true);
+    bool nothingResolves = false;
+    MWClassId seatRefused;
+    bool const built = canSwitch && _BuildBorderRequest(world, plane, mapId, m_mwBorderLeftWorld, m_mwBorderLeftPlane, request, reason, &nothingResolves, &seatRefused);
+    if (canSwitch && !built && nothingResolves)
+    {
+        _MoveUnfitHome(world, plane, reason, seatRefused);
+        if (m_mwBorderHome == MW_BORDER_HOME_STORED)
+            return;
+        backOff();
+        return;
+    }
+    if (built && (!RequestChangesPrimary(request, GetPrimaryClass()) || _CanChangePrimaryClassNow(reason, true)))
+    {
+        // The engine is asked: whether it refuses now or gives up in its switch, the next try waits longer each time (each try saves the character
+        // and waits on the database)
+        backOff();
         std::string refusal;
         bool begun = false;
         {
@@ -5396,10 +5466,11 @@ void Player::_UpdateBorderArrival(uint32 diff)
         }
         if (begun)
         {
-            LOG_INFO("server.mwclass", "Player::_UpdateBorderArrival: player {} ({}) on map {} (world {}, plane {}): the set does not fit; the repair switches to Primary {}, Secondary {} ({}; "
-                "try {}, the next in {} s if the set still does not fit)", GetName(), GetGUID().GetCounter(), mapId, uint32(world), uint32(plane), GetSwitchClassText(request.primary),
-                GetSwitchClassText(request.secondary), m_mwBorderLeftWorld != MW_CLASS_WORLD_NONE ? Acore::StringFormat("the place left ({}, {}) remembered", uint32(m_mwBorderLeftWorld),
-                uint32(m_mwBorderLeftPlane)) : std::string("no place left known"), uint32(m_mwBorderAttempts), m_mwBorderRetryTimer / 1000);
+            LOG_INFO("server.mwclass", "Player::_UpdateBorderArrival: player {} ({}) on map {} (world {}, plane {}): the set does not fit; the repair switches to Primary {}, Secondary {} ({}{}; "
+                "{}; try {}, the next in {} s if the set still does not fit)", GetName(), GetGUID().GetCounter(), mapId, uint32(world), uint32(plane), GetSwitchClassText(request.primary),
+                GetSwitchClassText(request.secondary), reason, seatRefused.IsSet() ? Acore::StringFormat(", {} passed over: its world does not seat it on this map",
+                GetSwitchClassText(seatRefused)) : std::string(), m_mwBorderLeftWorld != MW_CLASS_WORLD_NONE ? Acore::StringFormat("the place left ({}, {}) remembered",
+                uint32(m_mwBorderLeftWorld), uint32(m_mwBorderLeftPlane)) : std::string("no place left known"), uint32(m_mwBorderAttempts), m_mwBorderRetryTimer / 1000);
             m_mwBorderRepaired = true;
             m_mwBorderLeaveQueues = true; // the level changes: a queue still held is left (LeaveQueuesAfterBorder)
             m_mwBorderWait.clear();
@@ -5407,12 +5478,118 @@ void Player::_UpdateBorderArrival(uint32 diff)
         }
         reason = Acore::StringFormat("the engine said no: {}", refusal);
     }
+    else if (canSwitch)
+        backOff();
     if (reason != m_mwBorderWait)
     {
         LOG_INFO("server.mwclass", "Player::_UpdateBorderArrival: player {} ({}) on map {} (world {}, plane {}): the set does not fit; the repair waits ({}; looked at again in {} s)",
             GetName(), GetGUID().GetCounter(), mapId, uint32(world), uint32(plane), reason, m_mwBorderRetryTimer / 1000);
         m_mwBorderWait = reason;
     }
+}
+
+// Stage 10 chunk 10.12 (research 15a section 1.3 step (d), 1.5) and its fix batch (review S2, N1): the arrival repair found nothing that can be seated
+// on the place stood on, a lasting answer.  The character goes to its homebind when its Primary may be the Primary there, else to its race's start
+// (LoadFromDB's last fallback); a homebind the re-entry refused is followed by the race's start, once.  By the stock delayed teleport (the end of this
+// Player::Update: the border hook there switches the set if it does not fit the destination either, or the character crosses as it is and the repair
+// looks again there).  The text is told when the re-entry takes the teleport (_OnUnfitHomeReentry).  A delayed teleport already stored is never
+// overwritten: the repair waits for it.  Once since the set last fitted: after that it waits, with one log line.  The player's own thread
+void Player::_MoveUnfitHome(uint8 world, uint8 plane, std::string const& why, MWClassId seatRefused)
+{
+    uint32 const mapId = GetMapId();
+    std::string wait;
+    if (HasDelayedTeleport())
+        wait = Acore::StringFormat("nothing can be seated here ({}); a teleport is already on its way", why);
+    else if (m_mwBorderHome == MW_BORDER_HOME_DONE)
+        wait = Acore::StringFormat("nothing can be seated here ({}) and the character was already moved, or both moves were turned away", why);
+    if (!wait.empty())
+    {
+        if (wait != m_mwBorderWait)
+        {
+            LOG_INFO("server.mwclass", "Player::_MoveUnfitHome: player {} ({}) on map {} (world {}, plane {}): {}; the repair waits", GetName(), GetGUID().GetCounter(), mapId,
+                uint32(world), uint32(plane), wait);
+            m_mwBorderWait = wait;
+        }
+        return;
+    }
+
+    std::string const placeName = MWWorlds::GetWorldName(world);
+    // Review N1: a class its world handler would not seat here says why (its text), else none of the classes can be played here
+    std::string cause = Acore::StringFormat("None of your classes can be played in {} yet, so", placeName);
+    std::string seatText;
+    if (seatRefused.IsSet() && !_CanSeatPrimaryOnMap(seatRefused, mapId, &seatText) && !seatText.empty())
+        cause = seatText + " So";
+
+    WorldLocation destination(m_homebindMapId, m_homebindX, m_homebindY, m_homebindZ, GetOrientation());
+    char const* where = "its homebind";
+    std::string text = Acore::StringFormat("{} you have been returned to your home.", cause);
+    MWClassId const primary = GetPrimaryClass().cls;
+    bool const homeTakesPrimary = sMWClassMgr->CanClassBeInSlotAt(primary, MW_CLASS_SLOT_PRIMARY, MapWorlds::GetWorldOfMap(m_homebindMapId),
+        MapWorlds::GetPlaneOfMap(m_homebindMapId));
+    if (m_mwBorderHomeRaceStart || !homeTakesPrimary)
+    {
+        PlayerInfo const* info = sObjectMgr->GetPlayerInfo(getRace(true), getClass());
+        if (info)
+        {
+            destination = WorldLocation(info->mapId, info->positionX, info->positionY, info->positionZ, info->orientation);
+            where = "its race's start";
+            text = Acore::StringFormat("{} you have been returned to where your journey began.", cause);
+        }
+        else
+            where = "its homebind (its race's start is not known)";
+        m_mwBorderHomeRaceStart = true;
+    }
+    m_mwBorderHome = MW_BORDER_HOME_STORED;
+    m_mwBorderHomeMap = destination.GetMapId();
+    m_mwBorderHomeFromMap = mapId;
+    m_mwBorderHomeText = text;
+    m_mwBorderWait.clear();
+    LOG_INFO("server.mwclass", "Player::_MoveUnfitHome: player {} ({}) on map {} (world {}, plane {}): the set does not fit and nothing can be seated here ({}{}): it goes to {}, "
+        "map {} (step d)", GetName(), GetGUID().GetCounter(), mapId, uint32(world), uint32(plane), why, seatRefused.IsSet() ? Acore::StringFormat("; {} passed over: {}",
+        GetSwitchClassText(seatRefused), seatText) : std::string(), where, destination.GetMapId());
+    _StoreDelayedTeleport(destination, 0);
+}
+
+// Stage 10 chunk 10.12's fix batch (review S2): Player::Update's re-entry of the teleport _MoveUnfitHome stored.  taken (TeleportTo went on): the text
+// now, and no second move until the set fits.  Turned away: the race's start next (the repair's next look), or, when that was the one turned away, the
+// repair waits.  The player's own thread
+void Player::_OnUnfitHomeReentry(bool taken)
+{
+    if (taken)
+    {
+        m_mwBorderHome = MW_BORDER_HOME_DONE;
+        LOG_INFO("server.mwclass", "Player::_OnUnfitHomeReentry: player {} ({}) on map {}: the move to map {} is under way", GetName(), GetGUID().GetCounter(), GetMapId(),
+            m_mwBorderHomeMap);
+        if (GetSession() && !m_mwBorderHomeText.empty())
+            ChatHandler(GetSession()).SendSysMessage(m_mwBorderHomeText);
+        m_mwBorderHomeText.clear();
+        return;
+    }
+    bool const raceStartLeft = !m_mwBorderHomeRaceStart;
+    m_mwBorderHome = raceStartLeft ? MW_BORDER_HOME_NONE : MW_BORDER_HOME_DONE;
+    m_mwBorderHomeRaceStart = true;
+    m_mwBorderHomeText.clear();
+    m_mwBorderRetryTimer = 5000;
+    LOG_INFO("server.mwclass", "Player::_OnUnfitHomeReentry: player {} ({}) on map {}: the move to map {} was turned away; {}", GetName(), GetGUID().GetCounter(), GetMapId(),
+        m_mwBorderHomeMap, raceStartLeft ? "its race's start is tried next" : "the repair waits");
+}
+
+// Stage 10 chunk 10.12's fix batch (review N5): the stock delayed path, as a teleport asked for inside Unit::Update (Player::Update's end re-enters
+// TeleportTo outside every spell, command and update step).  The player's own thread
+void Player::_StoreDelayedTeleport(WorldLocation const& destination, uint32 options)
+{
+    SetHasDelayedTeleport(true);
+    SetSemaphoreTeleportFar(GameTime::GetGameTime().count());
+    teleportStore_dest = destination;
+    teleportStore_options = options;
+}
+
+bool Player::DoesClassSetFitHere() const
+{
+    if (!m_mwBorderArrivalCheck || !m_mwClassSet.loaded)
+        return true;
+    uint32 const mapId = GetMapId();
+    return DoesClassSetFitPlace(MapWorlds::GetWorldOfMap(mapId), MapWorlds::GetPlaneOfMap(mapId));
 }
 
 // Stage 10 chunk 10.11's fix batch (N1, N5).  The player's own thread
