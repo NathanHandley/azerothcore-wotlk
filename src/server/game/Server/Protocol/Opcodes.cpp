@@ -1461,6 +1461,10 @@ void OpcodeTable::Initialize()
     /*0x54A*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_CLASS_LIST, STATUS_NEVER); // MergedWorlds class system (stage 10 chunk 10.7)
     /*0x54B*/ DEFINE_HANDLER(CMSG_MW_CLASS_SWITCH,                                                  STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWClassSwitchOpcode                ); // MergedWorlds class system (stage 10 chunk 10.7): the world thread, as the GM class commands (the handlers' CanSwitch may read the database)
     /*0x54C*/ DEFINE_HANDLER(CMSG_MW_INVENTORY_MOVE_ALL,                                            STATUS_LOGGEDIN,   PROCESS_INPLACE,        &WorldSession::HandleMWInventoryMoveAllOpcode           ); // MergedWorlds class system (T172): item moves, processed where the stock item opcodes are
+    /*0x578*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_EQ_AA_STATE, STATUS_NEVER); // MergedWorlds EverQuest AA (research 34, 34-A1)
+    /*0x579*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_EQ_AA_CATALOG, STATUS_NEVER); // MergedWorlds EverQuest AA (research 34, 34-A1)
+    /*0x57A*/ DEFINE_HANDLER(CMSG_MW_EQ_AA_REQUEST,                                                 STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWProgressionPacketOpcode          ); // MergedWorlds EverQuest AA (research 34 D1640): the world thread, as 0x544 (a buy learns spells and applies auras)
+    /*0x57B*/ DEFINE_HANDLER(CMSG_MW_EQ_AA_APPLY,                                                   STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWProgressionPacketOpcode          ); // MergedWorlds EverQuest AA (research 34 D1640)
 
 #undef DEFINE_HANDLER
 #undef DEFINE_SERVER_OPCODE_HANDLER

@@ -204,6 +204,7 @@ namespace
         { "mod_rowow_identity_tether",                          "guid IN ({K})",                                    true  },
         { "mod_rowow_identity_variable",                        "guid IN ({K})",                                    true  },
         { "mod_rowow_world_identity",                           "guid IN ({K})",                                    true  },
+        { "mod_rowow_world_identity_mode",                      "guid = {G}",                                       true  }, // merge round 8: 18.32 (mod-rowow 6480d8f), keyed by the character's guid
         { "mod_rowow_homunculus",                               "CharacterGUID IN ({K})",                           true  },
         { "mod_rowow_mercenary",                                "CharacterGUID IN ({K})",                           true  },
         { "mod_rowow_mercenary_owner",                          "CharacterGUID IN ({K})",                           true  },
@@ -3109,17 +3110,23 @@ private:
             char const* which = nullptr;
             bool const borrowed = player->AreCarriedSlotsBorrowed(&which);
             Record("S0.borrowed", !borrowed, Acore::StringFormat("AreCarriedSlotsBorrowed {} ({})", borrowed ? "yes" : "no", which ? which : "?"));
+            // Merge round 8 (Lane RO F-6): since W3b phase B (mod-rowow 654ebc2) the Ragnarok form (world 1, as WORLD_BANK_RAGNAROK) no longer borrows
+            // the carried slots (PlayerCarriedInventory.cpp, G2/W2a); every other form keeps the W2.1 default, true.  Each world's want and got is recorded
             std::string forms;
-            bool allBorrow = true;
+            bool allAsWanted = true;
             for (uint32 world = 0; world < 256; ++world)
             {
                 if (MWGameFormHandler const* form = sMWClassMgr->GetGameFormHandler(uint8(world)))
                 {
-                    forms += Acore::StringFormat("{}world {} {} borrows {}", forms.empty() ? "" : "; ", world, form->GetName(), form->BorrowsCarriedSlots() ? "yes" : "no");
-                    allBorrow = allBorrow && form->BorrowsCarriedSlots();
+                    bool const want = world != 1;
+                    bool const got = form->BorrowsCarriedSlots();
+                    forms += Acore::StringFormat("{}world {} {} borrows want {} got {}", forms.empty() ? "" : "; ", world, form->GetName(), want ? "yes" : "no",
+                        got ? "yes" : "no");
+                    allAsWanted = allAsWanted && got == want;
                 }
             }
-            Record("S0.forms", allBorrow, Acore::StringFormat("every registered game form handler keeps BorrowsCarriedSlots true (W2.1 default): {}", forms.empty() ? "none registered" : forms));
+            Record("S0.forms", allAsWanted, Acore::StringFormat("each game form handler's BorrowsCarriedSlots: false for the Ragnarok form (world 1, W3b), true for every other (W2.1 default): {}",
+                forms.empty() ? "none registered" : forms));
             Record("S0.selected", player->GetSelectedCarriedInventory() == MW_CARRIED_INVENTORY_SHARED && player->GetGameFormWorld() == MW_CLASS_WORLD_NONE,
                 Acore::StringFormat("selected inventory {} (want 0, Shared), form world {} (want 255, none)", uint32(player->GetSelectedCarriedInventory()),
                     uint32(player->GetGameFormWorld())));

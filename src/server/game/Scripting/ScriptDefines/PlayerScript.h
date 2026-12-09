@@ -275,6 +275,9 @@ enum PlayerHook
     PLAYERHOOK_ON_GET_DESTINATION_INSTANCE_ID, // MergedWorlds
     PLAYERHOOK_ON_CLASS_SET_CHANGED, // MergedWorlds class system
     PLAYERHOOK_ON_CLASS_SPELLS_CHANGED, // MergedWorlds class system (stage 6 chunk 6.2: E:\MW\SHARED.md sections 7 and 11)
+    PLAYERHOOK_ON_GIVE_XP_TO_PROGRESSION, // MergedWorlds (research 34, 34-A1; E:\MW\SHARED.md: EverQuest Alternate Advancement)
+    PLAYERHOOK_ON_BEFORE_LOAD_ACTIONS, // MergedWorlds (research 34, 34-A1)
+    PLAYERHOOK_ON_PROGRESSION_PACKET, // MergedWorlds (research 34, 34-A1)
     PLAYERHOOK_END
 };
 
@@ -1237,6 +1240,45 @@ public:
      * @param player Contains information about the Player
      */
     virtual void OnPlayerClassSpellsChanged(Player* /*player*/) { }
+
+    /**
+     * @brief MergedWorlds (MWDevNotes research 34 D1855, research 37 D1950; CORE-QUEUE 8a, 34-A1): experience a class at its top would have had.
+     *        Called by Player::GiveXP inside its "level >= maxLevel" branch only, just before it returns: after every guard (alive, no-XP flags,
+     *        loot recipient, world clamp, set fit, stock progress), after OnPlayerBeforeGetLevelForXPGain and the favored-zone factor.  Below the
+     *        top GiveXP is unchanged and this is not called.  The core sends no experience line here; the module that takes it sends its own.
+     *        The trial-account cap also lands in that branch, so the module tests its own class top.  The player's map thread (or the world
+     *        thread, as GiveXP's callers)
+     *
+     * @param player Contains information about the Player
+     * @param slot The class slot whose top it is, MWClassSlot (MWClasses.h): MW_CLASS_SLOT_PRIMARY (0) from GiveXP.  Research 37's
+     *        Player::AwardBodyExperience will also call it with MW_CLASS_SLOT_SECONDARY.  The core enum, not the AA packet's slot numbers
+     * @param xp The amount, after the favored-zone factor (rest bonus is never used at the top)
+     * @param victim The kill, or nullptr (exploration, a battleground; a quest only when the top is below the server's maximum level: at the
+     *        server's maximum RewardQuest pays money and never calls GiveXP)
+     */
+    virtual void OnPlayerGiveXPToProgression(Player* /*player*/, uint8 /*slot*/, uint32 /*xp*/, Unit* /*victim*/) { }
+
+    /**
+     * @brief MergedWorlds (research 34 D1624, 34-A1): just before Player::_LoadActions in the two loads that build a character's action bar: the
+     *        login (Player::LoadFromDB) and a class switch's reload.  A module that grants temporary spells grants them here, so their action
+     *        buttons survive the relog and the switch (_LoadActions drops a button whose spell is not known).  At the switch the class set is
+     *        already the new one.  Not called for a talent spec swap's action load (HandleLoadActionsSwitchSpec, Player::LoadActions): the
+     *        spells learned before stay learned through it
+     *
+     * @param player Contains information about the Player
+     */
+    virtual void OnPlayerBeforeLoadActions(Player* /*player*/) { }
+
+    /**
+     * @brief MergedWorlds (research 34 D1640, 34-A1): a progression message from the client, CMSG_MW_EQ_AA_REQUEST (0x57A) or CMSG_MW_EQ_AA_APPLY
+     *        (0x57B); packet.GetOpcode() tells which.  The core reads nothing of it and answers nothing: the module that owns the opcode reads it
+     *        (from the start), checks it, rate-limits it and answers.  The world thread with no map updating (PROCESS_THREADUNSAFE), so the
+     *        module may learn spells, apply auras and wait for its transactions
+     *
+     * @param player Contains information about the Player
+     * @param packet The message, read position at its first byte
+     */
+    virtual void OnPlayerProgressionPacket(Player* /*player*/, WorldPacket& /*packet*/) { }
 };
 
 #endif

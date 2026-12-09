@@ -3080,6 +3080,8 @@ public:
     // loading or in a class switch's reload: the login and the switch send it after the class set
     void SendClassBuilds(bool force = false);
     [[nodiscard]] uint32 resetTalentsCost() const;
+    // MergedWorlds (research 34 D1862): the talent reset schedule for a given last price and last reset time; resetTalentsCost() is this with the talent pair
+    [[nodiscard]] static uint32 GetResetCostFor(uint32 lastCost, time_t lastTime);
     bool IsMaxLevel() const;
     void InitTalentForLevel();
     void BuildPlayerTalentsInfoData(WorldPacket* data);

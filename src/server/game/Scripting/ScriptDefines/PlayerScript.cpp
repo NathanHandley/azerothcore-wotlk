@@ -1135,6 +1135,21 @@ void ScriptMgr::OnPlayerClassSpellsChanged(Player* player)
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CLASS_SPELLS_CHANGED, script->OnPlayerClassSpellsChanged(player));
 }
 
+void ScriptMgr::OnPlayerGiveXPToProgression(Player* player, uint8 slot, uint32 xp, Unit* victim)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_GIVE_XP_TO_PROGRESSION, script->OnPlayerGiveXPToProgression(player, slot, xp, victim));
+}
+
+void ScriptMgr::OnPlayerBeforeLoadActions(Player* player)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_BEFORE_LOAD_ACTIONS, script->OnPlayerBeforeLoadActions(player));
+}
+
+void ScriptMgr::OnPlayerProgressionPacket(Player* player, WorldPacket& packet)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_PROGRESSION_PACKET, script->OnPlayerProgressionPacket(player, packet));
+}
+
 PlayerScript::PlayerScript(char const* name, std::vector<uint16> enabledHooks)
     : ScriptObject(name, PLAYERHOOK_END)
 {

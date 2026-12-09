@@ -22,6 +22,7 @@
 #include "MapWorlds.h"
 #include "Opcodes.h"
 #include "Player.h"
+#include "ScriptMgr.h"
 #include "SpellMgr.h"
 #include "StringFormat.h"
 #include "Timer.h"
@@ -224,4 +225,16 @@ void WorldSession::HandleUnlearnSkillOpcode(WorldPacket& recvData)
         return;
 
     GetPlayer()->SetSkill(skillId, 0, 0, 0);
+}
+
+// MergedWorlds (MWDevNotes research 34 D1640, CORE-QUEUE 8a): CMSG_MW_EQ_AA_REQUEST and CMSG_MW_EQ_AA_APPLY.  The core reads nothing: the module that
+// owns the message (mod-everquest) takes it through OnPlayerProgressionPacket, checks and rate-limits it and answers.  PROCESS_THREADUNSAFE (the world
+// thread while no map updates), since a buy learns spells, applies auras and waits for its transaction.  What no module read is dropped
+void WorldSession::HandleMWProgressionPacketOpcode(WorldPacket& recvData)
+{
+    Player* player = GetPlayer();
+    if (player && player->IsInWorld())
+        sScriptMgr->OnPlayerProgressionPacket(player, recvData);
+
+    recvData.rfinish();
 }

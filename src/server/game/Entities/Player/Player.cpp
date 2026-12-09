@@ -2658,7 +2658,12 @@ void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward)
             maxLevel = std::min(maxLevel, trialLevelCap);
 
     if (level >= maxLevel)
+    {
+        // MergedWorlds (research 34 D1855, research 37 D1950; CORE-QUEUE 8a): the Primary at its top.  Stock drops the amount here; a module may
+        // turn it into progress of its own (EverQuest AA).  After every guard above; nothing below the top changes
+        sScriptMgr->OnPlayerGiveXPToProgression(this, MW_CLASS_SLOT_PRIMARY, xp, victim);
         return;
+    }
 
     if (HasPlayerFlag(PLAYER_FLAGS_PARTIAL_PLAY_TIME))
         xp = std::max(1u, xp / 2);
@@ -4179,29 +4184,36 @@ void Player::_SaveSpellCooldowns(CharacterDatabaseTransaction trans, bool logout
 
 uint32 Player::resetTalentsCost() const
 {
+    return GetResetCostFor(m_resetTalentsCost, m_resetTalentsTime);
+}
+
+// MergedWorlds (research 34 D1862, CORE-QUEUE 8a): the stock talent reset schedule for any pair of last price and last reset time, so a module's own
+// reset (EverQuest AA's at the guildmaster) charges by the same rule without a copy.  The body is stock resetTalentsCost's, unchanged
+/*static*/ uint32 Player::GetResetCostFor(uint32 lastCost, time_t lastTime)
+{
     // The first time reset costs 1 gold
-    if (m_resetTalentsCost < 1 * GOLD)
+    if (lastCost < 1 * GOLD)
         return 1 * GOLD;
     // then 5 gold
-    else if (m_resetTalentsCost < 5 * GOLD)
+    else if (lastCost < 5 * GOLD)
         return 5 * GOLD;
     // After that it increases in increments of 5 gold
-    else if (m_resetTalentsCost < 10 * GOLD)
+    else if (lastCost < 10 * GOLD)
         return 10 * GOLD;
     else
     {
-        uint64 months = (GameTime::GetGameTime().count() - m_resetTalentsTime) / MONTH;
+        uint64 months = (GameTime::GetGameTime().count() - lastTime) / MONTH;
         if (months > 0)
         {
             // This cost will be reduced by a rate of 5 gold per month
-            int32 new_cost = int32(m_resetTalentsCost - 5 * GOLD * months);
+            int32 new_cost = int32(lastCost - 5 * GOLD * months);
             // to a minimum of 10 gold.
             return (new_cost < 10 * GOLD ? 10 * GOLD : new_cost);
         }
         else
         {
             // After that it increases in increments of 5 gold
-            int32 new_cost = m_resetTalentsCost + 5 * GOLD;
+            int32 new_cost = lastCost + 5 * GOLD;
             // until it hits a cap of 50 gold.
             if (new_cost > 50 * GOLD)
                 new_cost = 50 * GOLD;

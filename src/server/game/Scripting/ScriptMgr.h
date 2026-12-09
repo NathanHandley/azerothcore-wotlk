@@ -512,6 +512,9 @@ public: /* PlayerScript */
     bool OnPlayerGetDestinationInstanceId(Player* player, uint32 mapId, Difficulty difficulty, uint32& instanceId); // MergedWorlds
     void OnPlayerClassSetChanged(Player* player); // MergedWorlds class system
     void OnPlayerClassSpellsChanged(Player* player); // MergedWorlds class system (stage 6 chunk 6.2)
+    void OnPlayerGiveXPToProgression(Player* player, uint8 slot, uint32 xp, Unit* victim); // MergedWorlds (research 34, 34-A1)
+    void OnPlayerBeforeLoadActions(Player* player); // MergedWorlds (research 34, 34-A1)
+    void OnPlayerProgressionPacket(Player* player, WorldPacket& packet); // MergedWorlds (research 34, 34-A1)
 
     // Anti cheat
     void AnticheatSetCanFlybyServer(Player* player, bool apply);

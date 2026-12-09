@@ -27,6 +27,7 @@
 #include "CommandScript.h"
 #include "Config.h"
 #include "DBCStores.h"
+#include "GameTime.h"
 #include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "GuildMgr.h"
@@ -226,7 +227,9 @@ public:
             { "rows",           HandleMWInvRowsCommand,                rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "ownmoney",       HandleMWInvOwnMoneyCommand,            rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             // Chunk W2b (W2.4): the adoption by hand, refused unless MW.SelfTest.Enable = 1 at startup
-            { "adopttest",      HandleMWInvAdoptTestCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
+            { "adopttest",      HandleMWInvAdoptTestCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            // CORE-QUEUE 8a (research 34 D1862): the talent reset schedule for a given pair, Player::GetResetCostFor
+            { "resetcost",      HandleMWInvResetCostCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
         // MergedWorlds power extension (MWDevNotes research 08): a character's power indexes 0..31 and its displayed power, for testing
         static ChatCommandTable mwPowerCommandTable =
@@ -2817,6 +2820,15 @@ public:
         return true;
     }
 
+    // CORE-QUEUE 8a (research 34 D1862): .mwinv resetcost <last cost in copper> <seconds since the last reset>: what Player::GetResetCostFor charges next
+    // (the talent reset schedule, which mod-everquest's AA reset reuses with its own pair)
+    static bool HandleMWInvResetCostCommand(ChatHandler* handler, uint32 lastCost, uint32 secondsAgo)
+    {
+        time_t const lastTime = GameTime::GetGameTime().count() - time_t(secondsAgo);
+        handler->PSendSysMessage("mwinv resetcost: last {} copper, {} s ago: next {} copper", lastCost, secondsAgo, Player::GetResetCostFor(lastCost, lastTime));
+        return true;
+    }
+
     // Chunk W2a (design check M3): the W2 GM subcommands create items or money, or flush and read on the world thread; only on a server started with
     // MW.SelfTest.Enable = 1 (read once at startup, code default 0, 0 in every Live conf)
     static bool IsMWInvW2Allowed(ChatHandler* handler, char const* what)
@@ -3103,13 +3115,14 @@ public:
             CMSG_AUTOEQUIP_ITEM_SLOT,   // chunk 9.2a: the by-guid equip (an item GetItemByGuid finds in a held inventory)
             CMSG_MW_INVENTORY_SELECT, CMSG_MW_INVENTORY_MOVE,       // chunk 9.3: the two requests the client's selector will send (chunk 9.5)
             CMSG_MW_INVENTORY_MOVE_ALL,     // T172: the bulk move (two in a second, a stale world byte)
+            CMSG_MW_EQ_AA_REQUEST, CMSG_MW_EQ_AA_APPLY,   // CORE-QUEUE 8a (research 34 D1640): the progression messages, as the AA screen will send them
             CMSG_ITEM_REFUND,       // chunk 9.8: a refund of an item the client will not refund (a banked one), the way a modified client would send it
             // Stage 10 chunk 10.11's fix batch: a battleground queue joined, its invitation answered and the battleground left, as the client's PvP
             // frame sends them (the border's queue proofs, D384), where its protected calls cannot be made from the test rig
             CMSG_BATTLEMASTER_JOIN, CMSG_BATTLEFIELD_PORT, CMSG_LEAVE_BATTLEFIELD };
         if (std::find(std::begin(allowed), std::end(allowed), opcode) == std::end(allowed))
         {
-            handler->SendErrorMessage("mwinv packet: opcode 0x{:X} is not one of the item opcodes that name a place, nor a battleground queue's", opcode);
+            handler->SendErrorMessage("mwinv packet: opcode 0x{:X} is not one of the item opcodes that name a place, a battleground queue's or a progression message", opcode);
             return false;
         }
         if (hex.size() % 2 != 0 || hex.size() > 512 || !player->GetSession() || !player->IsInWorld())
@@ -5545,9 +5558,39 @@ public:
     }
 };
 
+// CORE-QUEUE 8a (research 34 section 10, D1624, D1855): one INFO line per call of the three progression hooks, for the rig's proofs.  Registered only with
+// MW.SelfTest.Enable = 1 at startup (never on Live), so it costs nothing elsewhere
+class mw_progression_probe_playerscript : public PlayerScript
+{
+public:
+    mw_progression_probe_playerscript() : PlayerScript("mw_progression_probe_playerscript",
+        { PLAYERHOOK_ON_GIVE_XP_TO_PROGRESSION, PLAYERHOOK_ON_BEFORE_LOAD_ACTIONS, PLAYERHOOK_ON_PROGRESSION_PACKET }) { }
+
+    void OnPlayerGiveXPToProgression(Player* player, uint8 slot, uint32 xp, Unit* victim) override
+    {
+        LOG_INFO("server.mwclass", "MWPROBE GiveXPToProgression guid {} level {} slot {} xp {} victim {}", player->GetGUID().GetCounter(), uint32(player->GetLevel()),
+            uint32(slot), xp, victim ? victim->GetEntry() : 0);
+    }
+
+    void OnPlayerBeforeLoadActions(Player* player) override
+    {
+        LOG_INFO("server.mwclass", "MWPROBE BeforeLoadActions guid {} inworld {} primary {}:{}", player->GetGUID().GetCounter(), player->IsInWorld() ? 1 : 0,
+            uint32(player->GetPrimaryClass().cls.world), uint32(player->GetPrimaryClass().cls.id));
+    }
+
+    void OnPlayerProgressionPacket(Player* player, WorldPacket& packet) override
+    {
+        LOG_INFO("server.mwclass", "MWPROBE ProgressionPacket guid {} opcode 0x{:X} size {} rpos {}", player->GetGUID().GetCounter(), uint32(packet.GetOpcode()),
+            uint32(packet.size()), uint32(packet.rpos()));
+    }
+};
+
 void AddSC_debug_commandscript()
 {
     new debug_commandscript();
+
+    if (sConfigMgr->GetOption<bool>("MW.SelfTest.Enable", false, false))
+        new mw_progression_probe_playerscript();
 
     if (uint32 testWorld = sConfigMgr->GetOption<uint32>("MergedWorlds.WorldEquipment.TestWorld", 0, false))
     {
