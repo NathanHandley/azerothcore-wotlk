@@ -6536,6 +6536,8 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     // update items with duration and realtime
     UpdateItemDuration(time_diff, true);
 
+    // MergedWorlds (research 34 D1624, CORE-QUEUE 8a): a module grants its temporary spells here, so their buttons load
+    sScriptMgr->OnPlayerBeforeLoadActions(this);
     _LoadActions(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_ACTIONS));
 
     m_social = sSocialMgr->LoadFromDB(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_SOCIAL_LIST), GetGUID());
@@ -7265,6 +7267,8 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
     // An item in the bags gives its on-pickup aura when it is put there, which login does for every item and this never did
     CastAllObtainSpells();
 
+    // MergedWorlds (research 34 D1624, CORE-QUEUE 8a): as at the login, for the classes this switch seated
+    sScriptMgr->OnPlayerBeforeLoadActions(this);
     _LoadActions(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_ACTIONS));
 
     _LoadPetStable(fields[37].Get<uint8>(), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_PET_SLOTS));

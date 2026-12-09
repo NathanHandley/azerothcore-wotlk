@@ -26,6 +26,7 @@
 #include "StringConvert.h"
 #include "World.h"
 #include <fstream>
+#include <map>
 #include <sstream>
 
  // static data
@@ -83,6 +84,9 @@ struct DumpTable
 {
     char const* Name;
     DumpTableType Type;
+    // MergedWorlds (CORE-QUEUE 8a): a module's table, created by the module's own SQL.  Absent from the characters database, it is left out of
+    // dumps and loads (one INFO line at startup) instead of stopping the server
+    bool ModuleTable = false;
 };
 
 DumpTable const DumpTables[] =
@@ -130,6 +134,8 @@ DumpTable const DumpTables[] =
     { "mw_character_combo_inventory",   DTT_WORLD_ITEM   }, // MergedWorlds class system: parked worn items, remapped as character_world_item's; they come with item_instance (by owner)
     { "mw_character_combo_equip_choice", DTT_CHAR_TABLE  }, // MergedWorlds class system (stage 8 chunk 8.1): the equipment choice of each group, per pair
     { "mw_character_inventory",         DTT_INVENTORY    }, // MergedWorlds class system (stage 9 chunk 9.1): the classes' carried inventories; guid, bag and item remapped as character_inventory's, the items come with item_instance (by owner)
+    { "mod_everquest_character_aa",      DTT_CHAR_TABLE, true }, // MergedWorlds EverQuest AA (research 34 section 9.1, 34-A1): mod-everquest's, per class record
+    { "mod_everquest_character_aa_rank", DTT_CHAR_TABLE, true }, // MergedWorlds EverQuest AA (research 34 section 9.1, 34-A1): mod-everquest's, the ranks bought
     { "mail",                           DTT_MAIL         },
     { "mail_items",                     DTT_MAIL_ITEM    }, // must be after mail
     { "pet_aura",                       DTT_PET_TABLE    }, // must be after character_pet
@@ -180,6 +186,10 @@ struct TableStruct
 
     // for lookup
     std::unordered_map<std::string /*fieldName*/, int32 /*index*/> FieldIndices;
+
+    // MergedWorlds (CORE-QUEUE 8a): a module table (DumpTable::ModuleTable) not in the database.  Kept in CharacterTables so its index still pairs
+    // with DumpTables'; dumps write nothing of it and loads skip its lines
+    bool Absent = false;
 };
 
 std::vector<TableStruct> CharacterTables;
@@ -277,6 +287,18 @@ void PlayerDump::InitializeTables()
     {
         TableStruct t;
         t.TableName = dumpTable.Name;
+
+        // MergedWorlds (CORE-QUEUE 8a): a module table is looked up first, so a missing one is not a failed DESC (an SQL error) or the ASSERT below.
+        // Looked up once, at startup: the module's SQL comes with the database updater, which runs before this; SQL applied by hand to a running
+        // server is seen at the next start
+        if (dumpTable.ModuleTable && !CharacterDatabase.Query("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{}'", dumpTable.Name))
+        {
+            LOG_INFO("server.loading", ">> PlayerDump: module table `{}` is not in the characters database: player dumps leave it out", dumpTable.Name);
+            t.Absent = true;
+            t.WhereFieldName = "guid";
+            CharacterTables.emplace_back(std::move(t));
+            continue;
+        }
 
         QueryResult result = CharacterDatabase.Query("DESC {}", dumpTable.Name);
         // prepared statement is correct (checked at startup) so table must exist
@@ -666,6 +688,10 @@ void PlayerDumpWriter::PopulateGuids(ObjectGuid::LowType guid)
 
 bool PlayerDumpWriter::AppendTable(StringTransaction& trans, ObjectGuid::LowType guid, TableStruct const& tableStruct, DumpTable const& dumpTable)
 {
+    // MergedWorlds (CORE-QUEUE 8a): a module table this database lacks has nothing to dump
+    if (tableStruct.Absent)
+        return true;
+
     std::string whereStr;
     switch (dumpTable.Type)
     {
@@ -861,6 +887,8 @@ DumpReturn PlayerDumpReader::LoadDump(std::istream& input, uint32 account, std::
 
     // for logs
     std::size_t lineNumber = 0;
+    // MergedWorlds (CORE-QUEUE 8a): rows skipped per absent module table, one WARN each at the end
+    std::map<std::string, uint32> absentRows;
 
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
     while (std::getline(input, line))
@@ -903,6 +931,14 @@ DumpReturn PlayerDumpReader::LoadDump(std::istream& input, uint32 account, std::
         }
 
         TableStruct const& ts = CharacterTables[i];
+
+        // MergedWorlds (CORE-QUEUE 8a): rows of a module table this database lacks (a dump from a server with the module) are skipped
+        if (ts.Absent)
+        {
+            ++absentRows[tn];
+            continue;
+        }
+
         if (!ValidateFields(ts, line, lineNumber))
             return DUMP_FILE_BROKEN;
 
@@ -1012,6 +1048,10 @@ DumpReturn PlayerDumpReader::LoadDump(std::istream& input, uint32 account, std::
     }
 
     CharacterDatabase.CommitTransaction(trans);
+
+    for (auto const& [table, rows] : absentRows)
+        LOG_WARN("misc", "LoadPlayerDump: character {} loaded without its {} row(s) of `{}`: that module table is not in this database (its module's SQL has not run)",
+            guid, rows, table);
 
     // in case of name conflict player has to rename at login anyway
     sCharacterCache->AddCharacterCacheEntry(ObjectGuid(HighGuid::Player, guid), account, name, gender, race, playerClass, level);
