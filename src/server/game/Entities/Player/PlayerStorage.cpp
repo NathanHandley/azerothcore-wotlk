@@ -44,6 +44,7 @@
 #include "LootItemStorage.h"
 #include "MailMgr.h"
 #include "MapMgr.h"
+#include "MWAbilityLink.h"
 #include "MWWorlds.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -7418,9 +7419,26 @@ void Player::_LoadActions(PreparedQueryResult result)
             uint8 button = fields[0].Get<uint8>();
             uint32 action = fields[1].Get<uint32>();
             uint8 type = fields[2].Get<uint8>();
+            uint32 linkSpell = fields[3].Get<uint32>();     // MergedWorlds 29-E1: the Ability Link partner, 0 none
 
             if (ActionButton* ab = addActionButton(button, action, type))
+            {
                 ab->uState = ACTIONBUTTON_UNCHANGED;
+                // MergedWorlds 29-E1 (research 29 section 3.3): a link is kept while its partner spell exists, even when not known now (a class
+                // swapped out keeps its links; the partner never joins, design check M3).  A link on a button that holds no spell, or to a
+                // spell that no longer exists, is dropped and the row saved changed.  Written directly: the setter would mark every row changed
+                if (linkSpell)
+                {
+                    if (type == ACTION_BUTTON_SPELL && button < MWAbilityLink::MAX_LINK_BUTTON && sSpellMgr->GetSpellInfo(linkSpell))
+                        ab->linkSpell = linkSpell;
+                    else
+                    {
+                        LOG_INFO("server.mwlink", "Player::_LoadActions: {} ({}) button {} action {} type {}: link {} dropped (no spell button, or the partner does not exist)",
+                            GetName(), GetGUID().GetCounter(), button, action, type, linkSpell);
+                        ab->uState = ACTIONBUTTON_CHANGED;
+                    }
+                }
+            }
             else
             {
 
@@ -9389,6 +9407,7 @@ void Player::_SaveActions(CharacterDatabaseTransaction trans)
                 stmt->SetData(2, itr->first);
                 stmt->SetData(3, itr->second.GetAction());
                 stmt->SetData(4, uint8(itr->second.GetType()));
+                stmt->SetData(5, itr->second.linkSpell);        // MergedWorlds 29-E1: link_spell
                 trans->Append(stmt);
 
                 itr->second.uState = ACTIONBUTTON_UNCHANGED;
@@ -9398,9 +9417,10 @@ void Player::_SaveActions(CharacterDatabaseTransaction trans)
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_ACTION);
                 stmt->SetData(0, itr->second.GetAction());
                 stmt->SetData(1, uint8(itr->second.GetType()));
-                stmt->SetData(2, GetGUID().GetRawValue());
-                stmt->SetData(3, itr->first);
-                stmt->SetData(4, m_activeSpec);
+                stmt->SetData(2, itr->second.linkSpell);        // MergedWorlds 29-E1: link_spell (the WHERE moves to 3-5)
+                stmt->SetData(3, GetGUID().GetRawValue());
+                stmt->SetData(4, itr->first);
+                stmt->SetData(5, m_activeSpec);
                 trans->Append(stmt);
 
                 itr->second.uState = ACTIONBUTTON_UNCHANGED;

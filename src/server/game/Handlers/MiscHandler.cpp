@@ -35,6 +35,7 @@
 #include "Language.h"
 #include "Log.h"
 #include "LootMgr.h"
+#include "MWAbilityLink.h"
 #include "MapMgr.h"
 #include "MiscPackets.h"
 #include "Object.h"
@@ -981,6 +982,11 @@ void WorldSession::HandleSetActionButtonOpcode(WorldPacket& recv_data)
     uint8  type   = ACTION_BUTTON_TYPE(packetData);
 
     LOG_DEBUG("network.opcode", "BUTTON: {} ACTION: {} TYPE: {}", button, action, type);
+
+    // MergedWorlds 29-E1 (research 29 section 3.3, PLAN.md contract 2): a stock change that clears the button's Ability Link sends 0x563 again
+    ActionButton const* linkedButton = GetPlayer()->GetActionButton(button);
+    bool const hadLink = linkedButton && linkedButton->linkSpell != 0;
+
     if (!packetData)
     {
         LOG_DEBUG("network.opcode", "MISC: Remove action from button {}", button);
@@ -1009,6 +1015,13 @@ void WorldSession::HandleSetActionButtonOpcode(WorldPacket& recv_data)
                 return;
         }
         GetPlayer()->addActionButton(button, action, type);
+    }
+
+    if (hadLink)
+    {
+        ActionButton const* after = GetPlayer()->GetActionButton(button);
+        if (!after || after->linkSpell == 0)
+            MWAbilityLink::SendActionLinks(GetPlayer());
     }
 }
 
