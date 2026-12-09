@@ -72,6 +72,9 @@ void Player::Update(uint32 p_time)
     // Update cinematic camera (if needed)
     _cinematicMgr.UpdateCinematic(p_time);
 
+    // MergedWorlds (CORE-QUEUE 8c, D1821): the Progression summary, at most once a second when something changed
+    UpdateProgressionSummary(p_time);
+
     // used to implement delayed far teleports
     SetMustDelayTeleport(true);
     ProcessSpellQueue();

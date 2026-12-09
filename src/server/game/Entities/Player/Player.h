@@ -69,6 +69,7 @@ class Guild;
 class OutdoorPvP;
 class Pet;
 class PlayerMenu;
+struct MWProgressionSummary; // MergedWorlds (CORE-QUEUE 8c): MWProgression.h
 class PlayerSocial;
 class SpellCastTargets;
 class UpdateMask;
@@ -3079,6 +3080,20 @@ public:
     // Secondary slot, or one that was sent a builds message before in this session (so a client is told when the second class goes).  Never while
     // loading or in a class switch's reload: the login and the switch send it after the class set
     void SendClassBuilds(bool force = false);
+
+    // MergedWorlds Progression summary (research 35 section 4.2, D1821-D1822; CORE-QUEUE 8c, 35-C1 and O-179; MWProgression.h, PlayerProgression.cpp).
+    // The summary as it would be sent now: the core's rows and kinds 1-3, then PlayerScript::OnPlayerProgressionSummary.  The player's own thread
+    void BuildProgressionSummary(MWProgressionSummary& summary) const;
+    static void BuildProgressionSummaryBody(MWProgressionSummary const& summary, WorldPacket& data);
+    // A number the summary shows changed: SMSG_MW_PROGRESSION_SUMMARY goes at the next update a second after the last send.  Modules call it when
+    // a number they report changes; the core calls it for talents, glyphs, pet talents, levels and experience, and at a class set's send
+    void MarkProgressionSummaryDirty();
+    // Sends it now (a 0x57D answer: always, the same seq when nothing changed; otherwise only when the body changed).  Not while loading
+    void SendProgressionSummary(bool always);
+    void UpdateProgressionSummary(uint32 diff);
+    // CMSG_MW_PROGRESSION_REQUEST: what 0 = the summary now; one answer a second (D1822), the rest dropped
+    void HandleProgressionSummaryRequest(uint8 what);
+    [[nodiscard]] uint32 GetProgressionSummarySeq() const { return m_mwProgressionSeq; }
     [[nodiscard]] uint32 resetTalentsCost() const;
     // MergedWorlds (research 34 D1862): the talent reset schedule for a given last price and last reset time; resetTalentsCost() is this with the talent pair
     [[nodiscard]] static uint32 GetResetCostFor(uint32 lastCost, time_t lastTime);
@@ -4782,6 +4797,15 @@ protected:
     std::vector<MWPickList> m_mwPicks;
     std::vector<uint8> m_mwLastClassBuildsPacket;
     bool m_mwClassBuildsSent = false;
+    // CORE-QUEUE 8c (the player's own thread): the Progression summary's state (PlayerProgression.cpp)
+    std::vector<uint8> m_mwLastProgressionBody;     // the last sent body, after version and seq
+    uint32 m_mwProgressionSeq = 0;
+    uint32 m_mwProgressionWaitMs = 0;               // until the next send may go (Player::UpdateProgressionSummary)
+    uint32 m_mwProgressionLastRequestMs = 0;        // getMSTime of the last answered 0x57D
+    bool m_mwProgressionDirty = false;
+    bool m_mwProgressionSent = false;
+    bool m_mwProgressionRequestSeen = false;
+    bool m_mwProgressionRequestPending = false;     // a 0x57D not answered yet (review S2)
     // Stage 6 chunk 6.4b (the player's own thread): the held talents of the Primary's and the Secondary's live builds, as the last pass left them;
     // and when the last talent version flip began its database work (getMSTime; a flip waits MW_CLASS_BUILD_FLIP_MIN_MS after it, D164; not
     // saved, a relog clears it)

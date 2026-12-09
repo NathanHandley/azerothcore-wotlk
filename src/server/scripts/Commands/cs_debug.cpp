@@ -39,6 +39,7 @@
 #include "M2Stores.h"
 #include "MWClasses.h"
 #include "MWPowers.h"
+#include "MWProgression.h"
 #include "MWSelfTest.h"
 #include "MWWorlds.h"
 #include "Mail.h"
@@ -229,7 +230,9 @@ public:
             // Chunk W2b (W2.4): the adoption by hand, refused unless MW.SelfTest.Enable = 1 at startup
             { "adopttest",      HandleMWInvAdoptTestCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             // CORE-QUEUE 8a (research 34 D1862): the talent reset schedule for a given pair, Player::GetResetCostFor
-            { "resetcost",      HandleMWInvResetCostCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
+            { "resetcost",      HandleMWInvResetCostCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            // CORE-QUEUE 8c (research 35 D1821): the Progression summary as it would be sent now, and the last sent seq
+            { "progression",    HandleMWInvProgressionCommand,         rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes}
         };
         // MergedWorlds power extension (MWDevNotes research 08): a character's power indexes 0..31 and its displayed power, for testing
         static ChatCommandTable mwPowerCommandTable =
@@ -239,6 +242,11 @@ public:
             { "set",            HandleMWPowerSetCommand,               rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "display",        HandleMWPowerDisplayCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
+        // MergedWorlds debug tools (research 28 chunk 28.0): other streams add their debug subcommands here, not in new top-level tables
+        static ChatCommandTable mwDebugCommandTable =
+        {
+            { "worldreload",    HandleMWDebugWorldReloadCommand,       rbac::RBAC_PERM_COMMAND_DEBUG,          Console::No }
+        };
         static ChatCommandTable commandTable =
         {
             { "debug", debugCommandTable },
@@ -247,6 +255,7 @@ public:
             { "mwpower", mwPowerCommandTable },
             { "mwequip", mwEquipCommandTable },
             { "mwinv", mwInvCommandTable },
+            { "mwdebug", mwDebugCommandTable },
             { "wpgps", HandleWPGPSCommand, rbac::RBAC_PERM_COMMAND_DEBUG_COSMETIC, Console::No }
         };
         return commandTable;
@@ -2820,6 +2829,29 @@ public:
         return true;
     }
 
+    // CORE-QUEUE 8c (research 35 D1821): .mwinv progression [player]: the summary as Player::BuildProgressionSummary builds it now (modules' hook
+    // included; nothing is sent), one line per class, and the seq of the last SMSG_MW_PROGRESSION_SUMMARY sent
+    static bool HandleMWInvProgressionCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        MWProgressionSummary summary;
+        player->BuildProgressionSummary(summary);
+        handler->PSendSysMessage("mwinv progression: {}: last sent seq {}; metaFree {} metaFlags {}; {} classes", player->GetName(),
+            player->GetProgressionSummarySeq(), uint32(summary.metaFree), uint32(summary.metaFlags), uint32(summary.classes.size()));
+        for (MWProgressionClass const& row : summary.classes)
+        {
+            std::string systems;
+            for (MWProgressionSystem const& system : row.systems)
+                systems += Acore::StringFormat(" kind {} count {} flags {};", uint32(system.kind), uint32(system.count), uint32(system.flags));
+            handler->PSendSysMessage("  world {} key {} slot {} level {} played {} xp {}/{} job {}/{} jobLevel {} systems:{}", uint32(row.world), row.classKey,
+                uint32(row.slot), uint32(row.level), uint32(row.playedLevel), row.xp, row.xpForNext, row.jobXp, row.jobXpForNext, uint32(row.jobLevel),
+                systems.empty() ? std::string(" none") : systems);
+        }
+        return true;
+    }
+
     // CORE-QUEUE 8a (research 34 D1862): .mwinv resetcost <last cost in copper> <seconds since the last reset>: what Player::GetResetCostFor charges next
     // (the talent reset schedule, which mod-everquest's AA reset reuses with its own pair)
     static bool HandleMWInvResetCostCommand(ChatHandler* handler, uint32 lastCost, uint32 secondsAgo)
@@ -3116,6 +3148,7 @@ public:
             CMSG_MW_INVENTORY_SELECT, CMSG_MW_INVENTORY_MOVE,       // chunk 9.3: the two requests the client's selector will send (chunk 9.5)
             CMSG_MW_INVENTORY_MOVE_ALL,     // T172: the bulk move (two in a second, a stale world byte)
             CMSG_MW_EQ_AA_REQUEST, CMSG_MW_EQ_AA_APPLY,   // CORE-QUEUE 8a (research 34 D1640): the progression messages, as the AA screen will send them
+            CMSG_MW_PROGRESSION_REQUEST,                  // CORE-QUEUE 8c (research 35 D1822): the summary request, as the Progression screen will send it
             CMSG_ITEM_REFUND,       // chunk 9.8: a refund of an item the client will not refund (a banked one), the way a modified client would send it
             // Stage 10 chunk 10.11's fix batch: a battleground queue joined, its invitation answered and the battleground left, as the client's PvP
             // frame sends them (the border's queue proofs, D384), where its protected calls cannot be made from the test rig
@@ -5394,6 +5427,46 @@ public:
         return true;
     }
 
+    // Research 28 chunk 28.0: .mwdebug worldreload: a far teleport to the player's own spot on the same map (newInstance, so Player::TeleportTo takes
+    // the far branch: SMSG_TRANSFER_PENDING, SMSG_NEW_WORLD, the worldport ack). Lane Two times the client's same-map reload (28.1) with it.
+    static bool HandleMWDebugWorldReloadCommand(ChatHandler* handler)
+    {
+        Player* player = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+        if (!player || !player->IsInWorld() || !player->FindMap())
+        {
+            handler->SendErrorMessage("world reload: refused: not in the world");
+            return false;
+        }
+        char const* refusal = nullptr;
+        if (player->GetMap()->Instanceable())
+            refusal = "on an instanceable map";
+        else if (player->GetTransport())
+            refusal = "on a transport";
+        else if (player->GetVehicle())
+            refusal = "in a vehicle";
+        else if (player->IsInFlight())
+            refusal = "in a taxi flight";
+        else if (player->IsBeingTeleported())
+            refusal = "already being teleported";
+        if (refusal)
+        {
+            handler->SendErrorMessage("world reload: refused: {}", refusal);
+            return false;
+        }
+        uint32 const mapId = player->GetMapId();
+        float const x = player->GetPositionX();
+        float const y = player->GetPositionY();
+        float const z = player->GetPositionZ();
+        float const o = player->GetOrientation();
+        if (!player->TeleportTo(mapId, x, y, z, o, TELE_TO_GM_MODE, nullptr, true))
+        {
+            handler->SendErrorMessage("world reload: refused: the teleport failed");
+            return false;
+        }
+        handler->PSendSysMessage("world reload: map {} at {} {} {}", mapId, x, y, z);
+        return true;
+    }
+
     // MergedWorlds world equipment
     static void SendWorldEquipResult(ChatHandler* handler, char const* what, InventoryResult result)
     {
@@ -5564,7 +5637,7 @@ class mw_progression_probe_playerscript : public PlayerScript
 {
 public:
     mw_progression_probe_playerscript() : PlayerScript("mw_progression_probe_playerscript",
-        { PLAYERHOOK_ON_GIVE_XP_TO_PROGRESSION, PLAYERHOOK_ON_BEFORE_LOAD_ACTIONS, PLAYERHOOK_ON_PROGRESSION_PACKET }) { }
+        { PLAYERHOOK_ON_GIVE_XP_TO_PROGRESSION, PLAYERHOOK_ON_BEFORE_LOAD_ACTIONS, PLAYERHOOK_ON_PROGRESSION_PACKET, PLAYERHOOK_ON_PROGRESSION_SUMMARY }) { }
 
     void OnPlayerGiveXPToProgression(Player* player, uint8 slot, uint32 xp, Unit* victim) override
     {
@@ -5576,6 +5649,13 @@ public:
     {
         LOG_INFO("server.mwclass", "MWPROBE BeforeLoadActions guid {} inworld {} primary {}:{}", player->GetGUID().GetCounter(), player->IsInWorld() ? 1 : 0,
             uint32(player->GetPrimaryClass().cls.world), uint32(player->GetPrimaryClass().cls.id));
+    }
+
+    // CORE-QUEUE 8c: one line per summary build (at most once a second, a 0x57D answer, .mwinv progression)
+    void OnPlayerProgressionSummary(Player* player, MWProgressionSummary& summary) override
+    {
+        LOG_INFO("server.mwclass", "MWPROBE ProgressionSummary guid {} classes {} lastseq {}", player->GetGUID().GetCounter(), uint32(summary.classes.size()),
+            player->GetProgressionSummarySeq());
     }
 
     void OnPlayerProgressionPacket(Player* player, WorldPacket& packet) override

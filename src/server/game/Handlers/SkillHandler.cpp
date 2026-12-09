@@ -234,7 +234,17 @@ void WorldSession::HandleMWProgressionPacketOpcode(WorldPacket& recvData)
 {
     Player* player = GetPlayer();
     if (player && player->IsInWorld())
-        sScriptMgr->OnPlayerProgressionPacket(player, recvData);
+    {
+        // CORE-QUEUE 8c (research 35 D1822): the summary request is the core's own; the modules' hook sees only the AA messages
+        if (recvData.GetOpcode() == CMSG_MW_PROGRESSION_REQUEST)
+        {
+            uint8 what = 0;
+            recvData >> what;
+            player->HandleProgressionSummaryRequest(what);
+        }
+        else
+            sScriptMgr->OnPlayerProgressionPacket(player, recvData);
+    }
 
     recvData.rfinish();
 }

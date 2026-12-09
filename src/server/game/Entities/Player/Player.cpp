@@ -2700,6 +2700,7 @@ void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward)
     }
 
     SetUInt32Value(PLAYER_XP, newXP);
+    MarkProgressionSummaryDirty();  // CORE-QUEUE 8c (O-179): the Primary's experience row
 }
 
 // Update player to next level
@@ -10186,6 +10187,7 @@ Pet* Player::SummonPet(uint32 entry, float x, float y, float z, float ang, PetTy
 
 void Player::RemovePet(Pet* pet, PetSaveMode mode, bool returnreagent)
 {
+    MarkProgressionSummaryDirty();  // CORE-QUEUE 8c (review S1): the pet's talent badge goes with it
     if (!pet)
         pet = GetPet();
 
@@ -16033,6 +16035,7 @@ void Player::BuildPetTalentsInfoData(WorldPacket* data)
 
 void Player::SendTalentsInfoData(bool pet)
 {
+    MarkProgressionSummaryDirty();  // CORE-QUEUE 8c: talents and pet talents learned or reset
     WorldPacket data(SMSG_TALENTS_INFO, 50);
     data << uint8(pet ? 1 : 0);
     if (pet)
