@@ -5128,6 +5128,77 @@ MW.World.2.MaxLevel = 0
 MW.World.5.MaxLevel = 0
 
 #
+#    MW.AbilityLink.*
+#        Description: The Ability Link (research 29, 29-E1): a bar button's trigger spell carries a
+#                     partner spell of a class of another world; pressing it casts both in one joint
+#                     cast (the average of the two cast times) with the Identity Apparition beside
+#                     the player. Read at startup and at .reload config (no restart, no client
+#                     rebuild: the values the client draws ride in SMSG_MW_APPARITION). In game,
+#                     .mwlink tune lists the running values as lines for this file and sets one live
+#                     (lost at a restart or .reload config); .mwlink preview shows the apparition.
+#                     A value out of range is clamped, with an error line.
+#
+#        MW.AbilityLink.Enable                        0/1. 0: every press goes alone and no link
+#                                                     message is sent (old clients are unaffected
+#                                                     either way). Default: 1
+#        MW.AbilityLink.Cooldown                      ms, 0-600000: the link cooldown after a joint
+#                                                     cast went. Default: 10000
+#        MW.AbilityLink.MinFormTime                   ms, 0-30000: the apparition's shortest life from
+#                                                     the press. Default: 2000
+#        MW.AbilityLink.ApparitionEntry               creature entry, 160000-160099. Default: 160000
+#        MW.AbilityLink.Apparition.Mode               0 beside the player, 1 over the player (drawn by
+#                                                     the client). Default: 0
+#        MW.AbilityLink.Apparition.Distance           yards, 0-10 (beside). Default: 1.5
+#        MW.AbilityLink.Apparition.Angle              degrees from the player's facing, -180-180, + =
+#                                                     the player's left (beside). Default: 90
+#        MW.AbilityLink.Apparition.ScalePct           % of the player's scale, 50-150. Default: 100
+#        MW.AbilityLink.Apparition.OpacityPct         %, 0-100 (client). Default: 80
+#        MW.AbilityLink.Apparition.EntryKit           SpellVisualKit id played at the summon, 0 none.
+#                                                     Default: 0
+#        MW.AbilityLink.Apparition.ExitKit            SpellVisualKit id played at the leave, 0 none.
+#                                                     Default: 0
+#        MW.AbilityLink.Apparition.EntryKitDelayMs    ms after the summon the server plays EntryKit,
+#                                                     0-2000; 65535 = the server plays none and the
+#                                                     client plays it from SMSG_MW_APPARITION.
+#                                                     Default: 200
+#        MW.AbilityLink.Apparition.EntryFadeMs        ms, 0-5000 (client fade in). Default: 250
+#        MW.AbilityLink.Apparition.ExitFadeMs         ms, 0-5000 (client fade out; the server despawns
+#                                                     the apparition after it). Default: 400
+#        MW.AbilityLink.Apparition.Linger             ms after the end of the joint cast or the global
+#                                                     cooldown, 0-10000. Default: 0
+#        MW.AbilityLink.Apparition.FaceTarget         0/1: the apparition faces the target. Default: 1
+#        MW.AbilityLink.Apparition.MirrorWeapons      0/1: the apparition shows the player's weapons.
+#                                                     Default: 1
+#        MW.AbilityLink.Apparition.CastEmoteState     emote state held during the joint cast, 0 off
+#                                                     (the client's pre-cast replaces it). Default: 0
+#        MW.AbilityLink.Apparition.CastEmote          one-shot emote when the partner goes, 0 off.
+#                                                     Default: 0
+#        MW.AbilityLink.DebugChat                     0/1: one chat line to the player per press that
+#                                                     goes alone and per finish (turn it on in an env's
+#                                                     own conf for a proof). Default: 0
+
+MW.AbilityLink.Enable = 1
+MW.AbilityLink.Cooldown = 10000
+MW.AbilityLink.MinFormTime = 2000
+MW.AbilityLink.ApparitionEntry = 160000
+MW.AbilityLink.Apparition.Mode = 0
+MW.AbilityLink.Apparition.Distance = 1.5
+MW.AbilityLink.Apparition.Angle = 90
+MW.AbilityLink.Apparition.ScalePct = 100
+MW.AbilityLink.Apparition.OpacityPct = 80
+MW.AbilityLink.Apparition.EntryKit = 0
+MW.AbilityLink.Apparition.ExitKit = 0
+MW.AbilityLink.Apparition.EntryKitDelayMs = 200
+MW.AbilityLink.Apparition.EntryFadeMs = 250
+MW.AbilityLink.Apparition.ExitFadeMs = 400
+MW.AbilityLink.Apparition.Linger = 0
+MW.AbilityLink.Apparition.FaceTarget = 1
+MW.AbilityLink.Apparition.MirrorWeapons = 1
+MW.AbilityLink.Apparition.CastEmoteState = 0
+MW.AbilityLink.Apparition.CastEmote = 0
+MW.AbilityLink.DebugChat = 0
+
+#
 ###################################################################################################
 
 ###################################################################################################

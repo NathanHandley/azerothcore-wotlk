@@ -1,0 +1,145 @@
+/*
+ * MergedWorlds 29-E1 (research 29, the Ability Link; MWDevNotes\research\29-ability-link-spec.md, plan E:\MW\mw-dev\scratch\s29e1\PLAN.md):
+ * the first Ability Link pair end to end, server half.
+ *
+ *   - 29-L1 slice: an action button's partner spell (ActionButton::linkSpell, character_action.link_spell), 0x562 CMSG_MW_ACTION_LINK_SET,
+ *     0x563 SMSG_MW_ACTION_LINKS after every SMSG_ACTION_BUTTONS.
+ *   - 29-L2 slice: 0x561 CMSG_MW_LINK_CAST_INTENT, the press decision (spec 3.4 steps 1-7), the joint cast time (the average), the partner cast
+ *     as the player when the trigger goes off, the link cooldown, 0x564 SMSG_MW_ABILITY_LINK_STATE.
+ *   - 29-L3 slice: the Identity Apparition (creature 160000): summon, the plain mirror look (45204), placement, lifetime, entry and exit kits,
+ *     0x566 SMSG_MW_APPARITION, the world settings MW.AbilityLink.* (.reload config, .mwlink tune).
+ *
+ * Kept out of Player.h on purpose: the per-player state lives in Player::CustomData (key "MWAbilityLink"), nothing of it is saved but the link
+ * on the button.  The spell hooks, the player hooks and the .mwlink GM table are in scripts/Commands/cs_mwlink.cpp; the opcode handlers in
+ * Handlers/AbilityLinkHandler.cpp.  Logger: server.mwlink.
+ */
+
+#ifndef MW_ABILITY_LINK_H
+#define MW_ABILITY_LINK_H
+
+#include "Define.h"
+#include <string>
+#include <vector>
+
+class Player;
+class Spell;
+class SpellInfo;
+
+namespace MWAbilityLink
+{
+    // Ability Link buttons are the stock bar buttons 0-119 (spec section 5); 120-143 are never linked
+    constexpr uint8 MAX_LINK_BUTTON = 120;
+    constexpr uint8 LINK_SOURCE_MACRO = 0xFE;      // 0x561 source of a macro or CastLinkedSpellByName: refused in 29-E1
+    // SetLink's reason for a 0x562 refused by the rate limit: the handler drops it silently (DEBUG log only, no chat line, no 0x563)
+    constexpr char const* SET_REFUSED_TOO_FAST = "too fast (one link change per 100 ms)";
+
+    // 0x564 result codes (spec section 5)
+    enum Result : uint8
+    {
+        RESULT_LINKED           = 0,    // decided: joint cast
+        RESULT_LINK_COOLDOWN    = 1,
+        RESULT_PARTNER_COOLING  = 2,
+        RESULT_RANGE_OR_SIGHT   = 3,
+        RESULT_COSTS            = 4,
+        RESULT_KIND             = 5,
+        RESULT_MOVING           = 6,
+        RESULT_NOT_LINKABLE     = 7,    // the pair now, a locked partner, an instant now, the cast-time cheat; "not in 29-E1"
+        RESULT_PARTNER_REFUSED  = 8,    // waits for the dry CheckCast (29-L2)
+        RESULT_LINK_OFF         = 9,
+        RESULT_PARTNER_FAILED   = 10,   // the partner failed at the finish, or the trigger never finished (the expiry step)
+        RESULT_INTERRUPTED      = 11,
+        RESULT_WENT             = 12,
+        RESULT_NONE             = 0xFF
+    };
+
+    // 0x564 kinds and 0x566 kinds
+    enum StateKind : uint8 { STATE_LOGIN = 1, STATE_PRESS = 2, STATE_COOLDOWN_RESET = 3 };
+    enum ApparitionKind : uint8 { APPARITION_APPEAR = 1, APPARITION_LEAVE = 2, APPARITION_PARTNER_CAST = 3 };
+
+    // Spec 3.2's target kinds (MWLinkTargetKind, one function for every rule)
+    enum TargetKind : uint8
+    {
+        KIND_NONE   = 0,
+        KIND_ENEMY  = 1,
+        KIND_FRIEND = 2,
+        KIND_SELF   = 3,
+        KIND_PLACE  = 4,
+        KIND_AROUND = 5,
+        KIND_CONE   = 6
+    };
+
+    // The world settings (worldserver.conf MW.AbilityLink.<name>); read at startup and at .reload config, overridden live by .mwlink tune
+    enum Setting : uint8
+    {
+        SETTING_ENABLE = 0,
+        SETTING_COOLDOWN,
+        SETTING_MIN_FORM_TIME,
+        SETTING_APPARITION_ENTRY,
+        SETTING_MODE,
+        SETTING_DISTANCE,
+        SETTING_ANGLE,
+        SETTING_SCALE_PCT,
+        SETTING_OPACITY_PCT,
+        SETTING_ENTRY_KIT,
+        SETTING_EXIT_KIT,
+        SETTING_ENTRY_KIT_DELAY_MS,
+        SETTING_ENTRY_FADE_MS,
+        SETTING_EXIT_FADE_MS,
+        SETTING_LINGER,
+        SETTING_FACE_TARGET,
+        SETTING_MIRROR_WEAPONS,
+        SETTING_CAST_EMOTE_STATE,
+        SETTING_CAST_EMOTE,
+        SETTING_DEBUG_CHAT,
+        SETTING_COUNT
+    };
+
+    constexpr int32 ENTRY_KIT_DELAY_CLIENT = 65535;     // EntryKitDelayMs: the server sends no entry kit, 0x566 carries it for the client
+
+    // Settings
+    void LoadSettings(bool reload);
+    int32 GetInt(Setting setting);
+    float GetFloat(Setting setting);
+    bool IsEnabled();
+    // .mwlink tune: one "MW.AbilityLink.<name> = <value>" line per setting (the running values), and a live override.  Returns false with the
+    // reason in reply when the key or value is refused
+    std::vector<std::string> DescribeSettings();
+    bool TuneSetting(std::string const& key, std::string const& value, std::string& reply);
+
+    // Rules (spec 3.2, 3.3; the 29-E1 gate)
+    TargetKind GetTargetKind(SpellInfo const* spellInfo);
+    char const* TargetKindName(TargetKind kind);
+    char const* ResultName(uint8 result);
+    // The world of the first seated class (Primary, Secondary, Bonus) that owns the spell; MW_CLASS_WORLD_NONE for none
+    uint8 GetOwnerWorld(Player const* player, uint32 spellId);
+    bool IsExcludedSpell(SpellInfo const* spellInfo, std::string& why);
+    bool PassesE1Gate(SpellInfo const* trigger, SpellInfo const* partner, std::string& why);
+    // atPress: the partner must be castable now (HasActiveSpell, design check M3); otherwise known or learned-and-locked is enough (spec 3.2
+    // rule 1).  Returns false with a one-line reason
+    bool CheckPair(Player* player, uint32 trigger, uint32 partner, bool atPress, std::string& why);
+
+    // Bars (29-L1 slice).  SetLink runs 0x562's rules; fromClient adds the 100 ms rate limit.  The caller sends the chat line and 0x563
+    bool SetLink(Player* player, uint8 button, uint32 trigger, uint32 partner, bool fromClient, std::string& why);
+    void SendActionLinks(Player const* player);
+    void SendLinkState(Player* player, uint8 kind, uint8 result, uint8 castCount, uint32 trigger, uint32 partner, uint32 jointMs);
+
+    // The press (29-L2 slice).  StoreIntent is 0x561 (armed = .mwlink arm: any cast count, 30 s)
+    bool StoreIntent(Player* player, uint8 castCount, uint32 trigger, uint32 partner, uint8 button, bool armed, std::string& why);
+    void OnCalcCastTime(Spell* spell, int32& castTime);
+    void OnPrepare(Spell* spell);
+    void OnCancel(Spell* spell);
+    void OnCast(Spell* spell);
+    void ResetCooldown(Player* player);
+
+    // The apparition (29-L3 slice)
+    bool Preview(Player* player, uint32 ms, std::string& why);
+    // Logout, death, class switch, a map change: the apparition goes at once and the press state is cleared
+    void RemoveNow(Player* player, char const* reason);
+    void OnMapChanged(Player* player);
+    void OnLogin(Player* player);
+
+    // .mwlink info
+    std::vector<std::string> DescribePlayer(Player* player);
+}
+
+#endif

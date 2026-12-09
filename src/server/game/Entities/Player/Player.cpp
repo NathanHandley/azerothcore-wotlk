@@ -15,6 +15,7 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "MWAbilityLink.h"
 #include "MWRollover.h"
 #include "MWStandby.h"
 #include "MWTimeOverride.h"
@@ -6555,6 +6556,11 @@ void Player::SendActionButtons(uint32 state) const
 
     SendDirectMessage(&data);
     LOG_DEBUG("entities.player", "Action Buttons for {} spec {} Sent", GetGUID().ToString(), m_activeSpec);
+
+    // MergedWorlds 29-E1 (research 29 section 3.3): the client clears its links at each SMSG_ACTION_BUTTONS and takes them from 0x563 right
+    // after; state 2 (the clear before a spec swap) carries no buttons, so no links
+    if (state != 2)
+        MWAbilityLink::SendActionLinks(this);
 }
 
 bool Player::IsActionButtonDataValid(uint8 button, uint32 action, uint8 type)
@@ -6625,7 +6631,10 @@ void Player::removeActionButton(uint8 button)
     if (buttonItr->second.uState == ACTIONBUTTON_NEW)
         m_actionButtons.erase(buttonItr);                   // new and not saved
     else
+    {
         buttonItr->second.uState = ACTIONBUTTON_DELETED;    // saved, will deleted at next save
+        buttonItr->second.linkSpell = 0;                    // MergedWorlds 29-E1: removing the button removes its link (design check S2)
+    }
 
     LOG_DEBUG("entities.player", "Action Button {} Removed from Player {}", button, GetGUID().ToString());
 }

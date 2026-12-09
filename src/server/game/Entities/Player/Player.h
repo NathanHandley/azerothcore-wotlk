@@ -272,6 +272,9 @@ struct ActionButton
 
     uint32 packedData{0};
     ActionButtonUpdateState uState{ACTIONBUTTON_NEW};
+    // MergedWorlds 29-E1 (research 29 section 3.3, D1200): the Ability Link partner spell this button's trigger carries, 0 none.  Saved in
+    // character_action.link_spell; a new action on the button (or its removal) clears it
+    uint32 linkSpell{0};
 
     // helpers
     [[nodiscard]] ActionButtonType GetType() const { return ActionButtonType(ACTION_BUTTON_TYPE(packedData)); }
@@ -282,6 +285,17 @@ struct ActionButton
         if (newData != packedData || uState == ACTIONBUTTON_DELETED)
         {
             packedData = newData;
+            linkSpell = 0;  // MergedWorlds 29-E1: another action (or the button re-made after a removal) drops the link (spec 3.3, design check S2)
+            if (uState != ACTIONBUTTON_NEW)
+                uState = ACTIONBUTTON_CHANGED;
+        }
+    }
+    // MergedWorlds 29-E1: marks the row changed only when the link differs, so a load or an unchanged set never rewrites it
+    void SetLinkSpell(uint32 partner)
+    {
+        if (partner != linkSpell)
+        {
+            linkSpell = partner;
             if (uState != ACTIONBUTTON_NEW)
                 uState = ACTIONBUTTON_CHANGED;
         }
@@ -3306,6 +3320,10 @@ public:
     ActionButton* addActionButton(uint8 button, uint32 action, uint8 type);
     void removeActionButton(uint8 button);
     ActionButton const* GetActionButton(uint8 button);
+    // MergedWorlds 29-E1 (research 29 section 3.3): the Ability Link on a live button (MWAbilityLink.h).  Set returns false when the button is
+    // empty or deleted; it marks the row changed only when the link differs
+    bool SetActionButtonLink(uint8 button, uint32 partner);
+    [[nodiscard]] ActionButtonList const& GetActionButtons() const { return m_actionButtons; }
     void SendInitialActionButtons() const { SendActionButtons(1); }
     void SendActionButtons(uint32 state) const;
     bool IsActionButtonDataValid(uint8 button, uint32 action, uint8 type);

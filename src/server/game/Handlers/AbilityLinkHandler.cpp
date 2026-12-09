@@ -1,0 +1,71 @@
+/*
+ * MergedWorlds 29-E1 (research 29 section 5): the Ability Link's two client messages.  The rules are MWAbilityLink's (PlayerAbilityLink.cpp).
+ *
+ *   0x561 CMSG_MW_LINK_CAST_INTENT  u8 version (>= 1), u8 cast count, u32 trigger, u32 partner, u8 source (0-119 button; 0xFE macro, refused in
+ *                                   29-E1).  PROCESS_THREADSAFE: read on the map thread right before the CMSG_CAST_SPELL it goes with.
+ *   0x562 CMSG_MW_ACTION_LINK_SET   u8 version (>= 1), u8 button (0-119), u32 trigger (the button's spell), u32 partner (0 unlinks).
+ *                                   PROCESS_THREADUNSAFE, as CMSG_SET_ACTION_BUTTON.  A refusal gives one chat line; 0x563 follows either way.
+ *
+ * A later version may add bytes at the end: they are skipped.
+ */
+
+#include "Chat.h"
+#include "MWClasses.h"
+#include "Log.h"
+#include "MWAbilityLink.h"
+#include "Player.h"
+#include "WorldPacket.h"
+#include "WorldSession.h"
+
+void WorldSession::HandleMWLinkCastIntentOpcode(WorldPacket& recvData)
+{
+    uint8 version = 0;
+    uint8 castCount = 0;
+    uint32 trigger = 0;
+    uint32 partner = 0;
+    uint8 source = 0;
+    recvData >> version >> castCount >> trigger >> partner >> source;
+    recvData.rfinish();     // a later version's extra bytes
+
+    Player* player = GetPlayer();
+    if (!player || version == 0)
+        return;
+
+    std::string why;
+    if (!MWAbilityLink::StoreIntent(player, castCount, trigger, partner, source, false, why))
+        LOG_DEBUG("server.mwlink", "0x561 from {} ({}): intent cast count {} trigger {} partner {} source {} dropped: {}", player->GetName(),
+            player->GetGUID().GetCounter(), castCount, trigger, partner, source, why);
+}
+
+void WorldSession::HandleMWActionLinkSetOpcode(WorldPacket& recvData)
+{
+    uint8 version = 0;
+    uint8 button = 0;
+    uint32 trigger = 0;
+    uint32 partner = 0;
+    recvData >> version >> button >> trigger >> partner;
+    recvData.rfinish();
+
+    Player* player = GetPlayer();
+    if (!player || version == 0)
+        return;
+
+    std::string why;
+    bool const done = MWAbilityLink::SetLink(player, button, trigger, partner, true, why);
+    // Review S2: a rate-limited message is dropped quietly, so a client sending at line rate fills neither the log nor the chat
+    if (!done && why == MWAbilityLink::SET_REFUSED_TOO_FAST)
+    {
+        LOG_DEBUG("server.mwlink", "0x562 from {} ({}): button {} trigger {} partner {}: {}", player->GetName(), player->GetGUID().GetCounter(), button,
+            trigger, partner, why);
+        return;
+    }
+    LOG_INFO("server.mwlink", "0x562 from {} ({}): button {} trigger {} partner {}: {}", player->GetName(), player->GetGUID().GetCounter(), button,
+        trigger, partner, done ? "set" : why);
+    if (!done)
+        ChatHandler(this).SendSysMessage("Ability Link refused: " + why);
+
+    // Spec 3.3: the last good state back on a refusal; 29-E1 also confirms a success (PLAN-DRAFT question 7).  Not while a game form is on:
+    // its bar shows no links (review S1)
+    if (player->GetGameFormWorld() == MW_CLASS_WORLD_NONE)
+        MWAbilityLink::SendActionLinks(player);
+}
