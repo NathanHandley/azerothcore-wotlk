@@ -1150,6 +1150,11 @@ void ScriptMgr::OnPlayerProgressionPacket(Player* player, WorldPacket& packet)
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_PROGRESSION_PACKET, script->OnPlayerProgressionPacket(player, packet));
 }
 
+void ScriptMgr::OnPlayerProgressionSummary(Player* player, MWProgressionSummary& summary)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_PROGRESSION_SUMMARY, script->OnPlayerProgressionSummary(player, summary));
+}
+
 PlayerScript::PlayerScript(char const* name, std::vector<uint16> enabledHooks)
     : ScriptObject(name, PLAYERHOOK_END)
 {

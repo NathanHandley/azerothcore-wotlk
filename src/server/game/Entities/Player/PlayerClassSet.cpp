@@ -1138,6 +1138,7 @@ MWClassRecordRow& Player::_GetOrAddClassRecord(MWActiveClass const& slot)
 // PLAYER_NEXT_LEVEL_XP is for the character
 uint32 Player::GiveClassXP(uint8 slot, uint32 xp)
 {
+    MarkProgressionSummaryDirty();  // CORE-QUEUE 8c (O-179): the Secondary's experience row
     // The Primary's experience is the character's (Player::GiveXP); the Bonus has no record
     if (!m_mwClassSet.loaded || slot != MW_CLASS_SLOT_SECONDARY || xp == 0)
         return 0;
@@ -1357,6 +1358,7 @@ static void AppendClassProgressRow(CharacterDatabaseTransaction trans, ObjectGui
 // mod-rowow's Ragnarok class handler (the fill and OnClassActivated with their transactions; the identity's level and experience changes without)
 bool Player::SetClassProgress(MWClassId cls, uint8 level, uint32 xp, CharacterDatabaseTransaction trans)
 {
+    MarkProgressionSummaryDirty();  // CORE-QUEUE 8c (O-179): a refused call changes nothing, and an unchanged summary is not sent
     auto refuse = [this, cls, level, xp](char const* why)
     {
         LOG_ERROR("entities.player", "Player::SetClassProgress: player {} ({}): class ({}, {}) level {} xp {} refused, nothing changed: {}", GetName(), GetGUID().GetCounter(),
@@ -2008,6 +2010,9 @@ bool Player::_SetPlayLevel(uint8 level)
 // A later field goes after all the slots, never inside one.  The client reads the fields of the versions it knows and leaves the rest unread
 void Player::SendClassSet()
 {
+    // CORE-QUEUE 8c (D1821): the summary follows the class set, at the login and a class switch's end (the next update sends it: a module's data
+    // settles first)
+    MarkProgressionSummaryDirty();
     if (!m_mwClassSet.loaded || !GetSession())
         return;
 
@@ -2962,6 +2967,9 @@ void Player::BuildClassBuildsPacket(WorldPacket& data) const
 
 void Player::SendClassBuilds(bool force)
 {
+    // CORE-QUEUE 8c: every talent, glyph, flip and level change that may move a build's numbers comes here, sent or not: the Progression summary
+    // follows (before the early returns below, so a character with one WoW class is covered too)
+    MarkProgressionSummaryDirty();
     if (!m_mwClassSet.loaded || !GetSession())
         return;
     // The login and the class switch send it themselves (force) after the class set

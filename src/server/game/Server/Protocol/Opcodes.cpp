@@ -1465,6 +1465,8 @@ void OpcodeTable::Initialize()
     /*0x579*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_EQ_AA_CATALOG, STATUS_NEVER); // MergedWorlds EverQuest AA (research 34, 34-A1)
     /*0x57A*/ DEFINE_HANDLER(CMSG_MW_EQ_AA_REQUEST,                                                 STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWProgressionPacketOpcode          ); // MergedWorlds EverQuest AA (research 34 D1640): the world thread, as 0x544 (a buy learns spells and applies auras)
     /*0x57B*/ DEFINE_HANDLER(CMSG_MW_EQ_AA_APPLY,                                                   STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWProgressionPacketOpcode          ); // MergedWorlds EverQuest AA (research 34 D1640)
+    /*0x57C*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_PROGRESSION_SUMMARY, STATUS_NEVER); // MergedWorlds Progression screen (research 35, 35-C1)
+    /*0x57D*/ DEFINE_HANDLER(CMSG_MW_PROGRESSION_REQUEST,                                           STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWProgressionPacketOpcode          ); // MergedWorlds Progression screen (research 35 D1822): through 34-A1's handler, answered by the core
 
 #undef DEFINE_HANDLER
 #undef DEFINE_SERVER_OPCODE_HANDLER
