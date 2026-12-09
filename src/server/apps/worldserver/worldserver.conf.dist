@@ -2043,8 +2043,10 @@ CharactersPerRealm = 10
 #        Description: Limit number of heroic class characters per account on this realm.
 #        Range:       1-10
 #        Default:     1
+#        MergedWorlds: 10, no limit beyond CharactersPerRealm (Nathan O-282: a Death Knight is created
+#                     like any other class)
 
-HeroicCharactersPerRealm = 1
+HeroicCharactersPerRealm = 10
 
 #
 #    CharacterCreating.MinLevelForHeroicCharacter
@@ -2053,8 +2055,9 @@ HeroicCharactersPerRealm = 1
 #        Default:     55 - (Enabled, Requires at least another level 55 character)
 #                     0  - (Disabled)
 #                     1  - (Enabled, Requires at least another level 1 character)
+#        MergedWorlds: 0 (Nathan O-282: a Death Knight is created like any other class)
 
-CharacterCreating.MinLevelForHeroicCharacter = 55
+CharacterCreating.MinLevelForHeroicCharacter = 0
 
 #
 #    StartPlayerLevel
