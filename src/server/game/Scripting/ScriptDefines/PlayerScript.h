@@ -39,6 +39,7 @@ namespace WorldPackets::NPC
 }
 
 struct WhoListWorldInfo; // MergedWorlds, WhoListCacheMgr.h
+struct MWProgressionSummary; // MergedWorlds (CORE-QUEUE 8c), MWProgression.h
 
 // MergedWorlds: the values of a character's row that a game identity form (mod-rowow's RO form) changes while it's on
 struct PlayerSaveValues
@@ -278,6 +279,7 @@ enum PlayerHook
     PLAYERHOOK_ON_GIVE_XP_TO_PROGRESSION, // MergedWorlds (research 34, 34-A1; E:\MW\SHARED.md: EverQuest Alternate Advancement)
     PLAYERHOOK_ON_BEFORE_LOAD_ACTIONS, // MergedWorlds (research 34, 34-A1)
     PLAYERHOOK_ON_PROGRESSION_PACKET, // MergedWorlds (research 34, 34-A1)
+    PLAYERHOOK_ON_PROGRESSION_SUMMARY, // MergedWorlds (research 35 D1821, CORE-QUEUE 8c)
     PLAYERHOOK_END
 };
 
@@ -1279,6 +1281,20 @@ public:
      * @param packet The message, read position at its first byte
      */
     virtual void OnPlayerProgressionPacket(Player* /*player*/, WorldPacket& /*packet*/) { }
+
+    /**
+     * @brief MergedWorlds (research 35 D1821, CORE-QUEUE 8c; MWProgression.h): the Progression summary is being built, after the core's rows (the seated
+     *        classes in slot order, the WoW slots' kinds 1-3, the pet's kind 2, experience of stock-curve classes).  Add your world's system to your
+     *        class's row (summary.FindClass(world, key)->GetOrAddSystem(kind)), fill a world-owned class's xp and xpForNext (and Ragnarok's job
+     *        fields), or append a row (a dormant record: slot MW_PROGRESSION_SLOT_DORMANT, read-only).  A row's slot is the WIRE numbering (1-4).
+     *        Call Player::MarkProgressionSummaryDirty when a number you add changes, never from inside this hook (a mark made here is cleared).
+     *        The player's own thread (the world thread for the GM's .mwinv progression, which builds without sending); called at most once a second,
+     *        and for a 0x57D answer
+     *
+     * @param player Contains information about the Player
+     * @param summary The summary to add to
+     */
+    virtual void OnPlayerProgressionSummary(Player* /*player*/, MWProgressionSummary& /*summary*/) { }
 };
 
 #endif

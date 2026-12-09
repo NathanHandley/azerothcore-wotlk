@@ -989,7 +989,7 @@ public:                                                 // opcodes handlers
     void HandleMWInventoryMoveOpcode(WorldPacket& recvPacket);    // MergedWorlds class system (stage 9 chunk 9.3): CMSG_MW_INVENTORY_MOVE
     void HandleMWInventoryMoveAllOpcode(WorldPacket& recvPacket); // MergedWorlds class system (T172): CMSG_MW_INVENTORY_MOVE_ALL
     void HandleMWClassSwitchOpcode(WorldPacket& recvPacket);      // MergedWorlds class system (stage 10 chunk 10.7): CMSG_MW_CLASS_SWITCH
-    void HandleMWProgressionPacketOpcode(WorldPacket& recvPacket); // MergedWorlds (research 34 D1640, 34-A1): CMSG_MW_EQ_AA_REQUEST, CMSG_MW_EQ_AA_APPLY
+    void HandleMWProgressionPacketOpcode(WorldPacket& recvPacket); // MergedWorlds (research 34 D1640, 34-A1; research 35 D1822, 8c): CMSG_MW_EQ_AA_REQUEST, CMSG_MW_EQ_AA_APPLY, CMSG_MW_PROGRESSION_REQUEST
     // MergedWorlds class system (stage 10 chunk 10.7): SMSG_MW_CLASS_LIST to this session, with the place given (MW_CLASS_LIST_PLACE_NONE at the
     // character list).  After every SMSG_CHAR_ENUM (its own message, never appended to the list) and by Player::SendClassList in the world
     void SendClassList(uint8 placeWorld, uint8 placePlane);

@@ -77,6 +77,7 @@ class Unit;
 class Vehicle;
 class WorldObject;
 class WorldPacket;
+struct MWProgressionSummary; // MergedWorlds (CORE-QUEUE 8c), MWProgression.h
 class WorldSocket;
 class CharacterCreateInfo;
 class SpellScriptLoader;
@@ -515,6 +516,7 @@ public: /* PlayerScript */
     void OnPlayerGiveXPToProgression(Player* player, uint8 slot, uint32 xp, Unit* victim); // MergedWorlds (research 34, 34-A1)
     void OnPlayerBeforeLoadActions(Player* player); // MergedWorlds (research 34, 34-A1)
     void OnPlayerProgressionPacket(Player* player, WorldPacket& packet); // MergedWorlds (research 34, 34-A1)
+    void OnPlayerProgressionSummary(Player* player, MWProgressionSummary& summary); // MergedWorlds (research 35, CORE-QUEUE 8c)
 
     // Anti cheat
     void AnticheatSetCanFlybyServer(Player* player, bool apply);
