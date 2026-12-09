@@ -4604,6 +4604,8 @@ void Player::_PerformClassSwitch()
             guild->BroadcastWorker(sendInvalidate, this);
         }
     }
+    // 31-B22: a lent change at the switch's tail (after FinishProfileSwap, SendClassSet, SendClassBuilds; the success path only)
+    _NotifyClassLentChanges(request.border ? "a border" : "a class switch", false);
     sScriptMgr->OnPlayerClassSetChanged(this);
     if (request.border)
     {

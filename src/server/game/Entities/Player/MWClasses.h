@@ -525,6 +525,7 @@ struct MWClassSet
     uint32 activeWowClassMask = 0;      // Bit (class - 1) of each active WoW class (a stand-in byte never counts)
     uint32 activePowerMask = 0;         // The active classes' power_mask bits
     uint32 activeWorldMask = 0;         // Bit world of each active class's world
+    uint8 lentSlotMask = 0;             // 31-B22: bit slot of each lent slot (only MW_CLASS_SLOT_SECONDARY can be one; Player::IsClassLent)
 
     std::vector<MWClassRecordRow> records;
 
@@ -941,6 +942,23 @@ public:
     // Chunk W2a (W2.7).  The legacy import's worn-item check asks this when its SQL found the item in no core place: true and `where` when the module
     // holds it.  A blocking read is allowed.  The player's map thread (the switch).  Default false
     virtual bool IsItemHeldByModule(ObjectGuid::LowType /*characterGuid*/, ObjectGuid::LowType /*itemGuid*/, std::string& /*where*/) const { return false; }
+    // Research 31 Revision 2a (D2010, chunk 31-B22): two classes of one world share one identity.  True: a Secondary of this class beside a Primary
+    // of THIS world is lent to the Primary's identity (its abilities act beside the Primary's, by the module's rules).  Never asked for a pair of two
+    // worlds.  A constant per class: any thread.  Default OwnsClassProgress (mod-rowow, mod-cityofheroes: classes that are their game's own
+    // characters); Azeroth and Norrath answer false (both classes of a WoW or EverQuest pair are active natively).  "Lent" is a fact of the two slots
+    // and the game, not a promise that the lent abilities are granted now (a module may lend nothing for a while); a world that owns its progress
+    // and does not lend yet overrides this to false
+    virtual bool LendsSecondaryClass(uint16 classId) const { return OwnsClassProgress(classId); }
+    // 31-B22: a slot of this world's class started (lent true) or stopped (false) being lent.  Called only when the slot's lent CLASS changes: X to Y
+    // is (X, false) then (Y, true); a Primary change that keeps the lent Secondary calls nothing.  The thread that runs the player: at the end of a
+    // class switch that went through (from Player::Update, or a border departure's _CrossBorder after the form was left), after OnClassActivated,
+    // OnClassSwitchEnded, FinishProfileSwap, SendClassSet and SendClassBuilds, right before OnPlayerClassSetChanged; or of a class set setter outside
+    // the login load, right before OnPlayerClassSetChanged (a setter brings no OnClassActivated / OnClassDeactivated).  From a switch never while a
+    // game form is on (no class switch finishes in one; a setter can run in one).  Never during the login load (stored silently: read
+    // Player::IsClassLent at your own login point), never inside a profile-swap reload, never from a form change or EnterGameFormNow, never between
+    // OnClassDeactivated and a switch's save or reload, never for a refused, called-off or failed switch, never at logout.  Memory only: no
+    // database, no class switch, no class set setter, no packet
+    virtual void OnClassLentChanged(Player* /*player*/, uint8 /*slot*/, MWClassId /*cls*/, bool /*lent*/) { }
 };
 
 // Stage 10 chunk 10.2 (MWDevNotes research 15 section 4.5, TODO T24): the character's own values while a game form shows another game's.  Taken
