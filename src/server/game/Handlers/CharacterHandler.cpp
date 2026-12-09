@@ -916,9 +916,10 @@ void WorldSession::HandlePlayerLoginOpcode(WorldPacket& recvData)
                 return;
             }
 
-            // MergedWorlds 8c1 (T391, review): a logout-without-save mark goes with the player to the reconnecting session
+            // MergedWorlds 8c1 (T466): a logout-without-save mark means "this logout, now"; a reconnect drops it (it stays on the old
+            // session, which ends without a player), so the player saves normally from here on
             if (sess->IsLogoutWithoutSave())
-                SetLogoutWithoutSave();
+                LOG_INFO("server.mwlogin", "nosavelogout mark dropped: reconnect of {} ({})", p->GetName(), p->GetGUID().GetCounter());
             sess->SetPlayer(nullptr);
             SetPlayer(p);
             p->SetSession(this);
