@@ -50,6 +50,8 @@ void WorldSession::HandleMoveWorldportAckOpcode(WorldPacket& /*recvData*/)
 
 void WorldSession::HandleMoveWorldportAck()
 {
+    uint32 const mwAckStartMS = getMSTime(); // MergedWorlds 28.0: the server.mwtransfer line below
+
     // ignore unexpected far teleports
     if (!GetPlayer()->IsBeingTeleportedFar())
         return;
@@ -87,6 +89,10 @@ void WorldSession::HandleMoveWorldportAck()
     }
 
     // relocate the player to the teleport destination
+    // MergedWorlds 28.0: whether CreateMap makes the map now. An instanceable map's base (MapInstanced) exists from start-up, so for it count its
+    // instances: a new instance is the only thing CreateMap can add (nothing destroys one between here and there).
+    Map* const mwBaseMap = sMapMgr->FindBaseMap(loc.GetMapId());
+    size_t const mwInstancesBefore = (mwBaseMap && mwBaseMap->Instanceable()) ? static_cast<MapInstanced*>(mwBaseMap)->GetInstancedMaps().size() : 0;
     Map* newMap = sMapMgr->CreateMap(loc.GetMapId(), GetPlayer());
     // the CanEnter checks are done in TeleporTo but conditions may change
     // while the player is in transit, for example the map may get full
@@ -96,6 +102,10 @@ void WorldSession::HandleMoveWorldportAck()
         GetPlayer()->TeleportTo(GetPlayer()->m_homebindMapId, GetPlayer()->m_homebindX, GetPlayer()->m_homebindY, GetPlayer()->m_homebindZ, GetPlayer()->GetOrientation());
         return;
     }
+
+    // MergedWorlds 28.0: a map made now loaded its grids inside CreateMap (an instance loads all of them, Map::OnCreateMap): all count as cold
+    bool const mwMapCreated = !mwBaseMap || (mwBaseMap->Instanceable() && static_cast<MapInstanced*>(mwBaseMap)->GetInstancedMaps().size() > mwInstancesBefore);
+    uint32 const mwGridsBefore = mwMapCreated ? 0 : newMap->GetLoadedGridsCount();
 
     float z = loc.GetPositionZ() + GetPlayer()->GetHoverHeight();
     GetPlayer()->Relocate(loc.GetPositionX(), loc.GetPositionY(), z, loc.GetOrientation());
@@ -214,6 +224,11 @@ void WorldSession::HandleMoveWorldportAck()
     newMap->LoadGrid(GetPlayer()->GetPositionX(), GetPlayer()->GetPositionY());
 
     GetPlayer()->SendInitialPacketsAfterAddToMap();
+
+    // MergedWorlds 28.0 (research 28): the server's part of a far teleport's arrival, for timing the client's same-map reload
+    LOG_INFO("server.mwtransfer", "worldport ack: player {} ({}) map {} instance {} (map created now {}): added in {} ms, {} grids loaded cold, same map {}",
+        GetPlayer()->GetName(), GetPlayer()->GetGUID().GetCounter(), newMap->GetId(), newMap->GetInstanceId(), mwMapCreated ? 1 : 0,
+        getMSTimeDiff(mwAckStartMS, getMSTime()), newMap->GetLoadedGridsCount() - mwGridsBefore, oldMap == newMap ? 1 : 0);
 
     // flight fast teleport case
     if (GetPlayer()->IsInFlight())

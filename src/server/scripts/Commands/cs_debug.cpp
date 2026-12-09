@@ -242,6 +242,11 @@ public:
             { "set",            HandleMWPowerSetCommand,               rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "display",        HandleMWPowerDisplayCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
+        // MergedWorlds debug tools (research 28 chunk 28.0): other streams add their debug subcommands here, not in new top-level tables
+        static ChatCommandTable mwDebugCommandTable =
+        {
+            { "worldreload",    HandleMWDebugWorldReloadCommand,       rbac::RBAC_PERM_COMMAND_DEBUG,          Console::No }
+        };
         static ChatCommandTable commandTable =
         {
             { "debug", debugCommandTable },
@@ -250,6 +255,7 @@ public:
             { "mwpower", mwPowerCommandTable },
             { "mwequip", mwEquipCommandTable },
             { "mwinv", mwInvCommandTable },
+            { "mwdebug", mwDebugCommandTable },
             { "wpgps", HandleWPGPSCommand, rbac::RBAC_PERM_COMMAND_DEBUG_COSMETIC, Console::No }
         };
         return commandTable;
@@ -5418,6 +5424,46 @@ public:
             player->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_POWER_TYPE | GROUP_UPDATE_FLAG_CUR_POWER | GROUP_UPDATE_FLAG_MAX_POWER);
         handler->PSendSysMessage("mwpower {}: displayed power {} ({} / {})", player->GetName(), uint32(player->getPowerType()),
             player->GetPower(player->getPowerType()), player->GetMaxPower(player->getPowerType()));
+        return true;
+    }
+
+    // Research 28 chunk 28.0: .mwdebug worldreload: a far teleport to the player's own spot on the same map (newInstance, so Player::TeleportTo takes
+    // the far branch: SMSG_TRANSFER_PENDING, SMSG_NEW_WORLD, the worldport ack). Lane Two times the client's same-map reload (28.1) with it.
+    static bool HandleMWDebugWorldReloadCommand(ChatHandler* handler)
+    {
+        Player* player = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+        if (!player || !player->IsInWorld() || !player->FindMap())
+        {
+            handler->SendErrorMessage("world reload: refused: not in the world");
+            return false;
+        }
+        char const* refusal = nullptr;
+        if (player->GetMap()->Instanceable())
+            refusal = "on an instanceable map";
+        else if (player->GetTransport())
+            refusal = "on a transport";
+        else if (player->GetVehicle())
+            refusal = "in a vehicle";
+        else if (player->IsInFlight())
+            refusal = "in a taxi flight";
+        else if (player->IsBeingTeleported())
+            refusal = "already being teleported";
+        if (refusal)
+        {
+            handler->SendErrorMessage("world reload: refused: {}", refusal);
+            return false;
+        }
+        uint32 const mapId = player->GetMapId();
+        float const x = player->GetPositionX();
+        float const y = player->GetPositionY();
+        float const z = player->GetPositionZ();
+        float const o = player->GetOrientation();
+        if (!player->TeleportTo(mapId, x, y, z, o, TELE_TO_GM_MODE, nullptr, true))
+        {
+            handler->SendErrorMessage("world reload: refused: the teleport failed");
+            return false;
+        }
+        handler->PSendSysMessage("world reload: map {} at {} {} {}", mapId, x, y, z);
         return true;
     }
 
