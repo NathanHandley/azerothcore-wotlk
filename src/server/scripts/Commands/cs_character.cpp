@@ -17,6 +17,7 @@
 
 #include "AccountMgr.h"
 #include "AchievementMgr.h"
+#include "CalendarMgr.h"
 #include "Chat.h"
 #include "CommandScript.h"
 #include "DBCStores.h"
@@ -27,9 +28,11 @@
 #include "PlayerDump.h"
 #include "RBAC.h"
 #include "ReputationMgr.h"
+#include "ScriptMgr.h"
 #include "Timer.h"
 #include "World.h"
 #include "WorldSession.h"
+#include "WorldSessionMgr.h"
 
 using namespace Acore::ChatCommands;
 
@@ -767,10 +770,38 @@ public:
     static bool HandleCharacterEraseCommand(ChatHandler* handler, PlayerIdentifier player)
     {
         uint32 accountId;
-        if (Player* target = player.GetConnectedPlayer())
+        // MergedWorlds 8h0: a character still loading in can't be logged out yet (its load would read the rows before the delete, then its saves put
+        // them back): refuse, as WorldSessionMgr::KickSession does, and let the GM try again
+        if (WorldSession* loading = sWorldSessionMgr->FindSession(sCharacterCache->GetCharacterAccountIdByGuid(player.GetGUID())))
         {
-            accountId = target->GetSession()->GetAccountId();
-            target->GetSession()->KickPlayer("HandleCharacterEraseCommand GM Command deleting character");
+            if (loading->PlayerLoading())
+            {
+                handler->SendErrorMessage("That character's account is still loading a character in: try again in a moment.", false);
+                return false;
+            }
+        }
+
+        // MergedWorlds 8h0: FindConnectedPlayer, not the identifier's player: that one is only a Player IN the world, so a character on a loading screen
+        // (a far teleport) took the offline branch and its later logout wrote rows back
+        if (Player* target = ObjectAccessor::FindConnectedPlayer(player.GetGUID()))
+        {
+            // MergedWorlds 8h0: never the character the command came from: logging it out below would free the Player the chat handler still uses
+            if (handler->GetSession() && handler->GetSession()->GetPlayer() == target)
+            {
+                handler->SendErrorMessage("You cannot erase the character you are logged in on: log another character in, or use the console.", false);
+                return false;
+            }
+
+            WorldSession* session = target->GetSession();
+            accountId = session->GetAccountId();
+            session->KickPlayer("HandleCharacterEraseCommand GM Command deleting character");
+            // MergedWorlds 8h0: log the character out NOW, as AccountMgr::DeleteAccount does, so every write of the logout (the pet's save, SaveToDB with
+            // the modules' save hooks, the logout hooks) is queued BEFORE DeleteFromDB below. A kick alone left the logout to the session's next update,
+            // after the delete, and those writes put rows back (character_aura, module and MW class rows). It saves (true), so account-level state the
+            // character changed since the last save is kept; its own rows go with the delete. `target` is freed by the logout: not used after this line.
+            // Ordering of the async writes relies on the character database's single async worker (CharacterDatabase.WorkerThreads = 1, the .dist
+            // default), like the core; DeleteFromDB's synchronous reads (its pet ids) are not ordered by it, the same as AccountMgr::DeleteAccount.
+            session->LogoutPlayer(true);
         }
         else
         {
@@ -780,6 +811,10 @@ public:
         std::string accountName;
         AccountMgr::GetName(accountId, accountName);
 
+        // MergedWorlds 8h0: the same hooks as the character screen's delete (CharacterHandler.cpp HandleCharDeleteOpcode): the modules clean their own
+        // tables in OnPlayerDelete (Player::DeleteFromDB fires only OnPlayerDeleteFromDB), and the calendar drops the character's events and invites
+        sScriptMgr->OnPlayerDelete(player.GetGUID(), accountId);
+        sCalendarMgr->RemoveAllPlayerEventsAndInvites(player.GetGUID());
         Player::DeleteFromDB(player.GetGUID().GetCounter(), accountId, true, true);
         handler->PSendSysMessage(LANG_CHARACTER_DELETED, player.GetName(), player.GetGUID().ToString(), accountName, accountId);
 
