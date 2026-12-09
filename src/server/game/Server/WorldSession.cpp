@@ -136,6 +136,7 @@ WorldSession::WorldSession(uint32 id, std::string&& name, uint32 accountFlags, s
     m_playerLogout(false),
     m_playerRecentlyLogout(false),
     m_playerSave(false),
+    _logoutWithoutSave(false),
     m_sessionDbcLocale(sWorld->GetAvailableDbcLocale(locale)),
     m_sessionDbLocaleIndex(locale),
     m_latency(0),
@@ -705,6 +706,15 @@ void WorldSession::LogoutPlayer(bool save, bool redirecting)
     // finish pending transfers before starting the logout
     while (_player && _player->IsBeingTeleportedFar())
         HandleMoveWorldportAck();
+
+    // MergedWorlds 8c1 (T391): a session marked SetLogoutWithoutSave logs its player out without the save, once
+    if (_logoutWithoutSave)
+    {
+        if (_player && save)
+            LOG_INFO("server.mwlogin", "Logout of {} ({}) without the save (SetLogoutWithoutSave)", _player->GetName(), _player->GetGUID().GetCounter());
+        save = false;
+        _logoutWithoutSave = false;
+    }
 
     m_playerLogout = true;
     m_playerSave = save;
