@@ -562,6 +562,8 @@ void Player::_LoadClassSet(PreparedQueryResult characterResult, std::vector<MWCl
         classSet.lastSentRealLevels[i] = classSet.slots[i].realLevel;
         classSet.lastSentLevels[i] = classSet.slots[i].level;
     }
+    // 31-B22: the login load takes the lent state silently (modules read IsClassLent at their own login point)
+    _NotifyClassLentChanges("the login", true);
 }
 
 // The Primary's own level: the character's.  In a game identity form (RO, CoH: the character cannot use its class abilities,
@@ -621,6 +623,14 @@ void Player::_RecomputeClassSet()
         if (slot.cls.world < 32)
             classSet.activeWorldMask |= 1u << slot.cls.world;
     }
+
+    // 31-B22 (research 31 Revision 2a, D2010): the Secondary is lent when it is of the Primary's world and that world's handler lends it.  The two
+    // slots only: no place, form or pending switch
+    classSet.lentSlotMask = 0;
+    if (primary.IsSet() && secondary.IsSet() && primary.cls.world == secondary.cls.world)
+        if (MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(secondary.cls.world))
+            if (handler->LendsSecondaryClass(secondary.cls.id))
+                classSet.lentSlotMask |= 1u << MW_CLASS_SLOT_SECONDARY;
 
     _RecomputeClassLevels();
     _UpdateActivePowers();
@@ -1544,7 +1554,48 @@ void Player::_OnClassSetChanged()
         ProcessClassSpellsChange();
     }
 
+    // 31-B22: a setter outside the login load announces a lent change (silent only while the login loads, never inside a profile-swap reload)
+    _NotifyClassLentChanges("a class set change", !IsInWorld() && GetSession() && GetSession()->PlayerLoading() && !IsProfileSwapReloading());
     sScriptMgr->OnPlayerClassSetChanged(this);
+}
+
+// 31-B22 (research 31 Revision 2a): OnClassLentChanged only on a change of a slot's lent class; X to Y is (X, false) then (Y, true)
+void Player::_NotifyClassLentChanges(char const* why, bool loginLoad)
+{
+    for (uint8 slot = 0; slot < MAX_MW_CLASS_SLOTS; ++slot)
+    {
+        MWClassId const wanted = IsClassLent(slot) ? m_mwClassSet.slots[slot].cls : MWClassId();
+        MWClassId const old = m_mwLentAnnounced[slot];
+        if (wanted == old)
+            continue;
+        if (loginLoad)
+        {
+            m_mwLentAnnounced[slot] = wanted;
+            LOG_DEBUG("server.mwclass", "Player::_NotifyClassLentChanges: player {} ({}): slot {} lent class {}/{} taken silently ({})", GetName(),
+                GetGUID().GetCounter(), uint32(slot), uint32(wanted.world), uint32(wanted.id), why);
+            continue;
+        }
+        if (IsProfileSwapReloading())
+        {
+            LOG_ERROR("server.mwclass", "Player::_NotifyClassLentChanges: player {} ({}): asked inside a profile-swap reload ({}); left to the switch's end",
+                GetName(), GetGUID().GetCounter(), why);
+            return;
+        }
+        m_mwLentAnnounced[slot] = wanted;
+        auto announce = [this, slot, why](MWClassId cls, bool lent)
+        {
+            MWClassInfo const* info = sMWClassMgr->GetClassInfo(cls);
+            LOG_INFO("server.mwclass", "Player::_NotifyClassLentChanges: player {} ({}): {} {} ({}) {} ({})", GetName(), GetGUID().GetCounter(),
+                slot == MW_CLASS_SLOT_SECONDARY ? "Secondary" : (slot == MW_CLASS_SLOT_PRIMARY ? "Primary" : "Bonus"), info ? info->Token : std::to_string(cls.id),
+                MWWorlds::GetWorldName(cls.world), lent ? "lent" : "no longer lent", why);
+            if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(cls.world))
+                handler->OnClassLentChanged(this, slot, cls, lent);
+        };
+        if (old.IsSet())
+            announce(old, false);
+        if (wanted.IsSet())
+            announce(wanted, true);
+    }
 }
 
 void Player::SetPrimaryClass(uint8 world, uint32 key, uint16 classId)
