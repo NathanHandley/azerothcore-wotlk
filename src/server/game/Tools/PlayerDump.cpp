@@ -1050,7 +1050,7 @@ DumpReturn PlayerDumpReader::LoadDump(std::istream& input, uint32 account, std::
     CharacterDatabase.CommitTransaction(trans);
 
     for (auto const& [table, rows] : absentRows)
-        LOG_WARN("misc", "LoadPlayerDump: character {} loaded without its {} row(s) of `{}`: that module table is not in this database (its module's SQL has not run)",
+        LOG_WARN("server.pdump", "LoadPlayerDump: character {} loaded without its {} row(s) of `{}`: that module table is not in this database (its module's SQL has not run)",
             guid, rows, table);
 
     // in case of name conflict player has to rename at login anyway
