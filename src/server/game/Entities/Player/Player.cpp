@@ -1252,10 +1252,8 @@ bool Player::BuildEnumData(PreparedQueryResult result, WorldPacket* data)
     float enumZ = fields[15].Get<float>();
     if (!sMapStore.LookupEntry(enumMap))
     {
-        PlayerInfo const* startInfo = sObjectMgr->GetPlayerInfo(plrRace, plrClass);
-        if (!startInfo)
-            startInfo = sObjectMgr->GetPlayerInfo(plrRace, CLASS_WARRIOR);
-        if (startInfo)
+        // never null here: BuildEnumData returned false above for a race and class without a start place
+        if (PlayerInfo const* startInfo = sObjectMgr->GetPlayerInfo(plrRace, plrClass))
         {
             LOG_INFO("server.mwlogin", "Character list: {} ({}) stands on map {}, which this server's Map.dbc lacks: listed at its start place (map {} zone {}); "
                 "its login moves it to its homebind", fields[1].Get<std::string>(), guidLow, enumMap, startInfo->mapId, startInfo->areaId);

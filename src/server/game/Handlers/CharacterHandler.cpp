@@ -916,6 +916,9 @@ void WorldSession::HandlePlayerLoginOpcode(WorldPacket& recvData)
                 return;
             }
 
+            // MergedWorlds 8c1 (T391, review): a logout-without-save mark goes with the player to the reconnecting session
+            if (sess->IsLogoutWithoutSave())
+                SetLogoutWithoutSave();
             sess->SetPlayer(nullptr);
             SetPlayer(p);
             p->SetSession(this);

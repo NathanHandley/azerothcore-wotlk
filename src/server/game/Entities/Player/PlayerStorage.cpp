@@ -9288,6 +9288,14 @@ void Player::SaveToDB(CharacterDatabaseTransaction trans, bool create, bool logo
         return;
     }
 
+    // MergedWorlds 8c1 (T391, review): a session marked SetLogoutWithoutSave writes nothing until its logout either (autosave, .save, a
+    // module's save), so a deferred logout (a kick) cannot write back the state the mark keeps out
+    if (!create && GetSession() && GetSession()->IsLogoutWithoutSave())
+    {
+        LOG_INFO("server.mwlogin", "Player::SaveToDB: {} ({}) not saved: its session is marked to log out without the save", GetName(), GetGUID().GetCounter());
+        return;
+    }
+
     // MergedWorlds stage 9 chunk 9.1: a GM test's stand-in for a server crash (.mwinv nosave): the database keeps what the last save wrote
     if (m_mwSaveSuppressedForTest)
     {
