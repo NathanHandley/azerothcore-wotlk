@@ -554,6 +554,10 @@ public:
     }
 
     void LogoutPlayer(bool save, bool redirecting = false);
+    // MergedWorlds 8c1 (T391): the next LogoutPlayer of this session does not save the player, whoever calls it (the deferred logout in
+    // Update, the destructor, a kick); used once, then cleared.  For a module's failure path that must not write the player back.
+    void SetLogoutWithoutSave() { _logoutWithoutSave = true; }
+    bool IsLogoutWithoutSave() const { return _logoutWithoutSave; }
     void KickPlayer(bool setKicked = true) { return this->KickPlayer("Unknown reason", setKicked); }
     void KickPlayer(std::string const& reason, bool setKicked = true);
 
@@ -1359,6 +1363,7 @@ private:
     bool m_playerLogout;                                // code processed in LogoutPlayer
     bool m_playerRecentlyLogout;
     bool m_playerSave;
+    bool _logoutWithoutSave;                            // MergedWorlds 8c1: SetLogoutWithoutSave
     LocaleConstant m_sessionDbcLocale;
     LocaleConstant m_sessionDbLocaleIndex;
     std::atomic<uint32> m_latency;

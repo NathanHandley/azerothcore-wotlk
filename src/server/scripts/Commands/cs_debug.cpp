@@ -245,7 +245,9 @@ public:
         // MergedWorlds debug tools (research 28 chunk 28.0): other streams add their debug subcommands here, not in new top-level tables
         static ChatCommandTable mwDebugCommandTable =
         {
-            { "worldreload",    HandleMWDebugWorldReloadCommand,       rbac::RBAC_PERM_COMMAND_DEBUG,          Console::No }
+            { "worldreload",    HandleMWDebugWorldReloadCommand,       rbac::RBAC_PERM_COMMAND_DEBUG,          Console::No },
+            // 8c1 (T391): the next logout of your own session does not save you (WorldSession::SetLogoutWithoutSave), to test that path
+            { "nosavelogout",   HandleMWDebugNoSaveLogoutCommand,      rbac::RBAC_PERM_COMMAND_DEBUG,          Console::No }
         };
         static ChatCommandTable commandTable =
         {
@@ -5424,6 +5426,20 @@ public:
             player->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_POWER_TYPE | GROUP_UPDATE_FLAG_CUR_POWER | GROUP_UPDATE_FLAG_MAX_POWER);
         handler->PSendSysMessage("mwpower {}: displayed power {} ({} / {})", player->GetName(), uint32(player->getPowerType()),
             player->GetPower(player->getPowerType()), player->GetMaxPower(player->getPowerType()));
+        return true;
+    }
+
+    // 8c1 (T391): .mwdebug nosavelogout: marks your own session so its next logout skips the save (SetLogoutWithoutSave)
+    static bool HandleMWDebugNoSaveLogoutCommand(ChatHandler* handler)
+    {
+        WorldSession* session = handler->GetSession();
+        if (!session || !session->GetPlayer())
+        {
+            handler->SendErrorMessage("nosavelogout: no player");
+            return false;
+        }
+        session->SetLogoutWithoutSave();
+        handler->SendSysMessage("nosavelogout: your next logout will not save you");
         return true;
     }
 
