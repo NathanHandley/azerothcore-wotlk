@@ -1243,6 +1243,30 @@ bool Player::BuildEnumData(PreparedQueryResult result, WorldPacket* data)
     uint16 atLoginFlags = fields[18].Get<uint16>();
     uint32 zone = (atLoginFlags & AT_LOGIN_FIRST) != 0 ? 0 : fields[11].Get<uint16>(); // if first login do not show the zone
 
+    // MergedWorlds LC-5 (T434): a character on a map missing from this server's Map.dbc (a map a later convert no longer makes) crashes the client
+    // at Enter World, which preloads the listed map before CMSG_PLAYER_LOGIN.  List it at its race and class start place instead; the login's own
+    // check (Player::LoadFromDB, an invalid map) then moves it to its homebind.  Nothing is written here.
+    uint32 enumMap = fields[12].Get<uint16>();
+    float enumX = fields[13].Get<float>();
+    float enumY = fields[14].Get<float>();
+    float enumZ = fields[15].Get<float>();
+    if (!sMapStore.LookupEntry(enumMap))
+    {
+        PlayerInfo const* startInfo = sObjectMgr->GetPlayerInfo(plrRace, plrClass);
+        if (!startInfo)
+            startInfo = sObjectMgr->GetPlayerInfo(plrRace, CLASS_WARRIOR);
+        if (startInfo)
+        {
+            LOG_INFO("server.mwlogin", "Character list: {} ({}) stands on map {}, which this server's Map.dbc lacks: listed at its start place (map {} zone {}); "
+                "its login moves it to its homebind", fields[1].Get<std::string>(), guidLow, enumMap, startInfo->mapId, startInfo->areaId);
+            enumMap = startInfo->mapId;
+            zone = startInfo->areaId;
+            enumX = startInfo->positionX;
+            enumY = startInfo->positionY;
+            enumZ = startInfo->positionZ;
+        }
+    }
+
     *data << uint8(skin);
     *data << uint8(face);
     *data << uint8(hairStyle);
@@ -1251,11 +1275,11 @@ bool Player::BuildEnumData(PreparedQueryResult result, WorldPacket* data)
 
     *data << uint8(fields[10].Get<uint8>());                   // level
     *data << uint32(zone);                                   // zone
-    *data << uint32(fields[12].Get<uint16>());                 // map
+    *data << uint32(enumMap);                                // map (LC-5: the start map for a map this server lacks)
 
-    *data << fields[13].Get<float>();                          // x
-    *data << fields[14].Get<float>();                          // y
-    *data << fields[15].Get<float>();                          // z
+    *data << enumX;                                          // x
+    *data << enumY;                                          // y
+    *data << enumZ;                                          // z
 
     *data << uint32(fields[16].Get<uint32>());                 // guild id
 
