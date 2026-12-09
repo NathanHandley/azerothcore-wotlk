@@ -1225,6 +1225,17 @@ void MWAbilityLink::OnCancel(Spell* spell)
     if (!st || st->castingPartner || !st->activeValid || st->activeSpell != spell || spell->GetSpellInfo()->Id != st->activeTrigger ||
         spell->m_cast_count != st->activeCastCount)
         return;
+    // Lane Two rig 2026-12-09: stock Spell::update cancels a cast whose unit target is gone (despawned, or out of the world); that is the
+    // trigger failing for its target, code 10 like the expiry step, not an interrupt
+    if (!spell->m_targets.GetUnitTargetGUID().IsEmpty())
+    {
+        Unit* target = spell->m_targets.GetUnitTarget();
+        if (!target || !target->IsInWorld() || !target->IsAlive())
+        {
+            FinishActive(player, st, RESULT_PARTNER_FAILED, "the trigger did not finish (its target died or was lost)");
+            return;
+        }
+    }
     // Spec 3.5: an interrupt stops both, nothing of the partner is paid, the link cooldown does not start
     FinishActive(player, st, RESULT_INTERRUPTED, "the joint cast was interrupted");
 }
