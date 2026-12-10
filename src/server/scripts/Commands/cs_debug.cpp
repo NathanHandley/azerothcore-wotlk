@@ -5430,7 +5430,9 @@ public:
     }
 
     // 8c1 (T391): .mwdebug nosavelogout: marks your own session so its next logout skips the save (SetLogoutWithoutSave)
-    static bool HandleMWDebugNoSaveLogoutCommand(ChatHandler* handler)
+    // 8c2 (T533): ".mwdebug nosavelogout kick" also kicks the session at once, from inside its own packet handling, so a rig can queue packets behind
+    // the kick in the same client frame (a self .kick is refused) and see them dropped
+    static bool HandleMWDebugNoSaveLogoutCommand(ChatHandler* handler, Optional<std::string_view> mode)
     {
         WorldSession* session = handler->GetSession();
         if (!session || !session->GetPlayer())
@@ -5438,8 +5440,16 @@ public:
             handler->SendErrorMessage("nosavelogout: no player");
             return false;
         }
+        bool const kick = mode && *mode == "kick";
+        if (mode && !kick)
+        {
+            handler->SendErrorMessage("nosavelogout: the only option is \"kick\"");
+            return false;
+        }
         session->SetLogoutWithoutSave();
         handler->SendSysMessage("nosavelogout: your next logout will not save you");
+        if (kick)
+            session->KickPlayer("mwdebug nosavelogout kick");
         return true;
     }
 

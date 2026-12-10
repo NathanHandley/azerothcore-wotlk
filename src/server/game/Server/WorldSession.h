@@ -573,6 +573,9 @@ public:
     int16 GetMWPetCommandCast() const { return _mwPetCommandCast; }
     void SetMWPetCommandCast(int16 cast) { _mwPetCommandCast = cast; }
     void KickPlayer(bool setKicked = true) { return this->KickPlayer("Unknown reason", setKicked); }
+    // MergedWorlds CORE-QUEUE 8c2 (Lane CoH's finding): a string literal converts to bool before std::string, so KickPlayer("reason") picked the
+    // overload above and logged "Unknown reason"; this one takes it
+    void KickPlayer(char const* reason, bool setKicked = true) { return this->KickPlayer(std::string(reason), setKicked); }
     void KickPlayer(std::string const& reason, bool setKicked = true);
 
     // Returns true if all contained hyperlinks are valid
