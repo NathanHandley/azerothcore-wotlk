@@ -203,6 +203,7 @@ void Player::_LoadWorldPositions(PreparedQueryResult result)
         row.z = fields[6].Get<float>();
         row.o = fields[7].Get<float>();
         row.zone = fields[8].Get<uint16>();
+        row.updatedAt = fields[9].Get<uint32>();
         m_mwWorldPositions.push_back(row);
     } while (result->NextRow());
 }
@@ -221,6 +222,17 @@ uint8 Player::GetWorldPositionSub(uint8 world) const
     return handler ? handler->GetWorldPositionSub(this) : 0;
 }
 
+MWWorldPositionRow const* Player::GetNewestWorldPositionRow(std::initializer_list<uint8> worlds) const
+{
+    // The newest of the worlds' rows, every sub included (a tie: the first found, world order then load order)
+    MWWorldPositionRow const* newest = nullptr;
+    for (MWWorldPositionRow const& row : m_mwWorldPositions)
+        for (uint8 world : worlds)
+            if (row.world == world && (!newest || row.updatedAt > newest->updatedAt))
+                newest = &row;
+    return newest;
+}
+
 void Player::WriteWorldPosition(uint8 world, uint8 sub, WorldLocation const& loc, uint16 zone, CharacterDatabaseTransaction trans)
 {
     // 17a D451: the data (physical) id and the plane; the true id is mapId + plane * MAP_ASTRAL_ID_OFFSET
@@ -236,6 +248,7 @@ void Player::WriteWorldPosition(uint8 world, uint8 sub, WorldLocation const& loc
     row.z = loc.GetPositionZ();
     row.o = loc.GetOrientation();
     row.zone = zone;
+    row.updatedAt = uint32(GameTime::GetGameTime().count());
 
     MWWorldPositionRow* kept = nullptr;
     for (MWWorldPositionRow& existing : m_mwWorldPositions)
@@ -260,7 +273,7 @@ void Player::WriteWorldPosition(uint8 world, uint8 sub, WorldLocation const& loc
     stmt->SetData(7, row.z);
     stmt->SetData(8, row.o);
     stmt->SetData(9, row.zone);
-    stmt->SetData(10, uint32(GameTime::GetGameTime().count()));
+    stmt->SetData(10, row.updatedAt);
     if (trans)
         trans->Append(stmt);
     else
