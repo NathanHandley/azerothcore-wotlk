@@ -51,6 +51,7 @@
 #include <type_traits>
 #include <unordered_set>
 #include <vector>
+#include <initializer_list>
 
 struct CreatureTemplate;
 struct Mail;
@@ -2868,6 +2869,9 @@ public:
     // or its own async statement without one); WriteLastWorld the same for the column.  Written by every save for the place stood on and at a
     // world change for the world left (a battleground or arena writes its entry point, under the entry point's world).  The player's own thread
     [[nodiscard]] MWWorldPositionRow const* GetWorldPositionRow(uint8 world, uint8 sub) const;
+    // The newest row (updatedAt) of any of the worlds, any sub; nullptr when none.  Lane Two 18.19b1: Azeroth and Norrath share one place (O-291), so
+    // a login into either takes GetNewestWorldPositionRow({0, 5}); Primal Earth's Neutral takes GetNewestWorldPositionRow({2}) (both sides)
+    [[nodiscard]] MWWorldPositionRow const* GetNewestWorldPositionRow(std::initializer_list<uint8> worlds) const;
     [[nodiscard]] uint8 GetWorldPositionSub(uint8 world) const;
     void WriteWorldPosition(uint8 world, uint8 sub, WorldLocation const& loc, uint16 zone, CharacterDatabaseTransaction trans = nullptr);
     void WriteLastWorld(uint8 world, CharacterDatabaseTransaction trans = nullptr);

@@ -504,6 +504,7 @@ struct MWWorldPositionRow
     float z = 0.0f;
     float o = 0.0f;
     uint16 zone = 0;
+    uint32 updatedAt = 0;   // Unix time of its last write (Lane Two 18.19b1: the newer of world 0's and world 5's rows, O-291; Primal Earth's two sides)
 };
 
 #define MW_IDENTITY_WORLDS              16      // Worlds an identity can have (MapWorlds' MAX_MAP_WORLDS)
