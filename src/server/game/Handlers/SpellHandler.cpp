@@ -18,6 +18,7 @@
 #include "DBCStores.h"
 #include "GameObjectAI.h"
 #include "Log.h"
+#include "MWAbilityLink.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "Player.h"
@@ -811,6 +812,18 @@ void WorldSession::HandleMirrorImageDataRequest(WorldPacket& recvData)
     Unit* unit = ObjectAccessor::GetUnit(*_player, guid);
     if (!unit)
         return;
+
+    // MergedWorlds 29-E2c (research 29 spec D1226; s29e1b PLAN.md 2.1, review R2): an Ability Link apparition wears its partner world's look and
+    // has no clone aura, so it is answered here, for every client in view (world thread, maps idle: PROCESS_THREADUNSAFE)
+    if (Creature const* creature = unit->ToCreature())
+    {
+        WorldPacket apparitionData;
+        if (MWAbilityLink::BuildApparitionMirrorData(creature, apparitionData))
+        {
+            SendPacket(&apparitionData);
+            return;
+        }
+    }
 
     if (!unit->HasCloneCasterAura())
         return;

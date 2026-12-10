@@ -6,8 +6,12 @@
  *     0x563 SMSG_MW_ACTION_LINKS after every SMSG_ACTION_BUTTONS.
  *   - 29-L2 slice: 0x561 CMSG_MW_LINK_CAST_INTENT, the press decision (spec 3.4 steps 1-7), the joint cast time (the average), the partner cast
  *     as the player when the trigger goes off, the link cooldown, 0x564 SMSG_MW_ABILITY_LINK_STATE.
- *   - 29-L3 slice: the Identity Apparition (creature 160000): summon, the plain mirror look (45204), placement, lifetime, entry and exit kits,
- *     0x566 SMSG_MW_APPARITION, the world settings MW.AbilityLink.* (.reload config, .mwlink tune).
+ *   - 29-L3 slice: the Identity Apparition (creature 160000): summon, placement, lifetime, entry and exit kits, 0x566 SMSG_MW_APPARITION, the
+ *     world settings MW.AbilityLink.* (.reload config, .mwlink tune).
+ *   - 29-E2c (s29e1b PLAN.md 2.1-2.3): the apparition wears the partner world's identity (no clone aura 45204: the display and
+ *     UNIT_FLAG2_MIRROR_IMAGE are field writes, MWClassWorldHandler::ApparitionDisplay or the WoW native look), is dressed before it is added to
+ *     the map, faces the target from its create and follows only after the partner's cast, answers CMSG_GET_MIRRORIMAGE_DATA itself
+ *     (BuildApparitionMirrorData), and stays Apparition.ReleaseHoldMs after the partner's cast for its release animation.
  *
  * Kept out of Player.h on purpose: the per-player state lives in Player::CustomData (key "MWAbilityLink"), nothing of it is saved but the link
  * on the button.  The spell hooks, the player hooks and the .mwlink GM table are in scripts/Commands/cs_mwlink.cpp; the opcode handlers in
@@ -21,17 +25,20 @@
 #include <string>
 #include <vector>
 
+class Creature;
 class Player;
 class Spell;
 class SpellInfo;
+class WorldPacket;
 
 namespace MWAbilityLink
 {
     // Ability Link buttons are the stock bar buttons 0-119 (spec section 5); 120-143 are never linked
     constexpr uint8 MAX_LINK_BUTTON = 120;
     constexpr uint8 LINK_SOURCE_MACRO = 0xFE;      // 0x561 source of a macro or CastLinkedSpellByName: refused in 29-E1
-    // SetLink's reason for a 0x562 refused by the rate limit: the handler drops it silently (DEBUG log only, no chat line, no 0x563)
-    constexpr char const* SET_REFUSED_TOO_FAST = "too fast (one link change per 100 ms)";
+    // SetLink's reason for a 0x562 refused by the token bucket (29-E2b: 8 sets, then one per 125 ms): DEBUG log only, no chat line, and no 0x563 at
+    // once; SetLink marks one 0x563 owed, sent with the next handled set's echo or from the player's update once a token is back
+    constexpr char const* SET_REFUSED_TOO_FAST = "too fast (8 link changes, then one per 125 ms)";
 
     // 0x564 result codes (spec section 5)
     enum Result : uint8
@@ -86,6 +93,7 @@ namespace MWAbilityLink
         SETTING_ENTRY_FADE_MS,
         SETTING_EXIT_FADE_MS,
         SETTING_LINGER,
+        SETTING_RELEASE_HOLD_MS,                        // 29-E2c: keep SETTINGS[] (PlayerAbilityLink.cpp) in this order
         SETTING_FACE_TARGET,
         SETTING_MIRROR_WEAPONS,
         SETTING_CAST_EMOTE_STATE,
@@ -118,7 +126,8 @@ namespace MWAbilityLink
     // rule 1).  Returns false with a one-line reason
     bool CheckPair(Player* player, uint32 trigger, uint32 partner, bool atPress, std::string& why);
 
-    // Bars (29-L1 slice).  SetLink runs 0x562's rules; fromClient adds the 100 ms rate limit.  The caller sends the chat line and 0x563
+    // Bars (29-L1 slice).  SetLink runs 0x562's rules; fromClient adds the token bucket (29-E2b).  The caller sends the chat line and 0x563.
+    // SendActionLinks pays an echo owed for a set refused for rate
     bool SetLink(Player* player, uint8 button, uint32 trigger, uint32 partner, bool fromClient, std::string& why);
     void SendActionLinks(Player const* player);
     void SendLinkState(Player* player, uint8 kind, uint8 result, uint8 castCount, uint32 trigger, uint32 partner, uint32 jointMs);
@@ -137,6 +146,10 @@ namespace MWAbilityLink
     void RemoveNow(Player* player, char const* reason);
     void OnMapChanged(Player* player);
     void OnLogin(Player* player);
+    // 29-E2c, CMSG_GET_MIRRORIMAGE_DATA (WorldSession::HandleMirrorImageDataRequest, world thread, maps idle): true with the whole
+    // SMSG_MIRRORIMAGE_DATA in data when creature is a live apparition (an entry of the 160000-160099 band whose summoner's state names its guid):
+    // the partner world's look (MWClassWorldHandler::BuildApparitionMirrorData) or the WoW look.  False: not an apparition, the stock code goes on
+    bool BuildApparitionMirrorData(Creature const* creature, WorldPacket& data);
 
     // .mwlink info
     std::vector<std::string> DescribePlayer(Player* player);

@@ -342,6 +342,25 @@ Item* Player::GetClassContainerItem(uint8 classSlot, uint8 group) const
     return container ? container->GetItemByPos(group) : nullptr;
 }
 
+// 29-E2c (spec D1226): the stock slot holds the item of the class that is the group's choice; every other active class keeps its own in its container
+Item* Player::GetClassLookItem(uint8 classSlot, uint8 group) const
+{
+    if (group >= MW_EQUIP_GROUP_COUNT)
+        return nullptr;
+    if (group == EQUIPMENT_SLOT_HEAD && HasPlayerFlag(PLAYER_FLAGS_HIDE_HELM))
+        return nullptr;
+    if (group == EQUIPMENT_SLOT_BACK && HasPlayerFlag(PLAYER_FLAGS_HIDE_CLOAK))
+        return nullptr;
+    bool const stockGroup = group < EQUIPMENT_SLOT_END;
+    if (classSlot == 0xFF || !m_mwClassSet.loaded)
+        return stockGroup ? GetItemByPos(INVENTORY_SLOT_BAG_0, group) : GetClassContainerItemInEffect(group);
+    if (classSlot >= MAX_MW_CLASS_SLOTS || !m_mwClassSet.slots[classSlot].IsSet())
+        return nullptr;
+    if (stockGroup && GetEquipmentChoice(group) == uint8(classSlot + 1))
+        return GetItemByPos(INVENTORY_SLOT_BAG_0, group);
+    return GetClassContainerItem(classSlot, group);
+}
+
 Bag* Player::_GetOrCreateClassContainer(uint8 classSlot)
 {
     if (classSlot >= MAX_MW_CLASS_SLOTS)
