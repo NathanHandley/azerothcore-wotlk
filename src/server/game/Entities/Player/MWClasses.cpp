@@ -17,6 +17,7 @@
  */
 
 #include "MWClasses.h"
+#include "MWCreateBlock.h"
 #include "Config.h"
 #include "DBCEnums.h"
 #include "DBCStores.h"
@@ -557,7 +558,8 @@ bool MWClassMgr::IsWorldSecondaryLocked(uint8 world)
 //   cstring name (at most 127 bytes), cstring token, uint8 genderMask, uint32 roleMask, uint8 alignmentMask, uint32 powerMask, uint8 maxLevel (the
 //   class's, else its world's), uint8 classByte (the stand-in; 0: it cannot be a Primary), uint8 flags (MWClassListClassFlags), uint16 listOrder,
 //   uint8 stageCount, then per stage: uint16 stageId, uint16 stageIdFemale, cstring name;
-//   uint16 ruleCount, then per Bonus rule: uint8 primaryWorld, uint16 primaryClass, uint8 secondaryWorld, uint8 bonusWorld, uint16 bonusClass.
+//   uint16 ruleCount, then per Bonus rule: uint8 primaryWorld, uint16 primaryClass, uint8 secondaryWorld, uint8 bonusWorld, uint16 bonusClass;
+//   uint32 serverFeatures (research 18 chunk 18.4a: MWServerFeatures, MWCreateBlock.h).
 // A later version adds fields only at the end of the message (never inside a block): a client reads what it knows and leaves the rest
 bool MWClassMgr::BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8 placePlane) const
 {
@@ -688,5 +690,8 @@ bool MWClassMgr::BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8
         data << uint8(rule.Bonus.world);
         data << uint16(rule.Bonus.id);
     }
+    // Research 18 chunk 18.4a (plan A.4): uint32 serverFeatures (MWServerFeatures), after the Bonus rules.  The first of 18.4a / 18.15a / 18.19 to
+    // merge adds the field; the others OR their bit here.  A client without it reads nothing more; a client facing an older server reads 0
+    data << uint32(MW_SERVER_FEATURE_CREATE_BLOCK);
     return true;
 }

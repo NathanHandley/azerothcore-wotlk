@@ -29,6 +29,7 @@
 #include "Log.h"
 #include "MapMgr.h"
 #include "MapWorlds.h"
+#include "MWWorlds.h"
 #include "MWClasses.h"
 #include "Player.h"
 #include "WorldSession.h"
@@ -326,4 +327,119 @@ void Player::_WriteWorldDeparture(uint8 destinationWorld)
     if (_GetStoredPlace(loc, world, zone) && world != destinationWorld)
         WriteWorldPosition(world, GetWorldPositionSub(world), loc, zone);
     WriteLastWorld(destinationWorld);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------
+// 18.4a: the class set, the records and the identities of a character created with the core create block (MWDevNotes research\18-4-PLAN-Rev1.md B.3)
+// ---------------------------------------------------------------------------------------------------------------------------------------------------
+
+void Player::InitClassSetAtCreate(MWCreateBlock const& block)
+{
+    MWClassSet& classSet = m_mwClassSet;
+    classSet.role = block.role;
+    classSet.secondaryRole = block.secondaryRole;
+    classSet.alignment = block.alignment;
+
+    // The pair (slots 1 and 2); the key of a WoW or EverQuest class is its id
+    for (uint8 slot : { MW_CLASS_SLOT_PRIMARY, MW_CLASS_SLOT_SECONDARY })
+    {
+        MWCreateClass const* chosen = block.GetSlotClass(slot == MW_CLASS_SLOT_PRIMARY ? MW_CREATE_SLOT_PRIMARY : MW_CREATE_SLOT_SECONDARY);
+        MWActiveClass& active = classSet.slots[slot];
+        active = MWActiveClass();
+        if (!chosen)
+            continue;
+        active.cls = MWClassId(chosen->world, chosen->classId);
+        active.key = chosen->classId;
+        active.info = sMWClassMgr->GetClassInfo(active.cls);
+    }
+
+    // The set is this character's own from its first save: no legacy bootstrap at the first login (a row exists), the first login's own steps
+    // (the learned-spell take-over, the equipment changeover: flags 0x8 and 0x10 unset) run as for any character
+    classSet.flags |= MW_CHARACTER_FLAG_SET_AT_CREATE;
+    classSet.loaded = true;
+    classSet.rowLoaded = true;
+    classSet.dirty = true;
+
+    // The records: the Primary at the character's start level, the Secondary at its start level (GetNewClassStartLevel); a held class (slot 3:
+    // worlds 1 and 2, seated by the border at its world) at level 1, written by the save's progress path (progressMarked), peak level 1
+    classSet.records.clear();
+    for (MWCreateClass const& chosen : block.classes)
+    {
+        MWClassId const cls(chosen.world, chosen.classId);
+        MWClassRecordRow row;
+        row.world = chosen.world;
+        row.key = chosen.classId;
+        row.classId = chosen.classId;
+        row.xp = 0;
+        row.flags = MW_CHARACTER_CLASS_FLAG_NATIVE;
+        if (chosen.slot == MW_CREATE_SLOT_PRIMARY)
+            row.level = GetLevel();
+        else if (chosen.slot == MW_CREATE_SLOT_SECONDARY)
+            row.level = GetNewClassStartLevel(cls);
+        else
+        {
+            row.level = 1;
+            row.progressMarked = true;
+        }
+        row.peakLevel = row.level;      // W1: every record starts with its own level as its peak (the Secondary's upsert writes peak_level as held)
+        classSet.records.push_back(row);
+    }
+
+    // An EverQuest Primary: the class byte is its stand-in (CheckMWCreateBlock made sure the race has a start for it); the kit stays world 0's WoW
+    // class's (the Secondary, active), which Player::Create gave
+    MWActiveClass const& primary = classSet.slots[MW_CLASS_SLOT_PRIMARY];
+    if (primary.IsSet() && primary.cls.world != MW_WORLD_AZEROTH)
+    {
+        if (uint8 const standin = sMWClassMgr->GetClassByte(primary.cls))
+            SetByteValue(UNIT_FIELD_BYTES_0, 1, standin);   // The class byte (Unit::getClass), as the switch engine sets it (PlayerStorage.cpp ~:7160)
+        m_mwClassByteIsStandIn = true;
+    }
+
+    // The identities (18.3): every set-up world, its gender, made at creation
+    for (MWCreateIdentity const& identity : block.identities)
+        SetIdentity(identity.world, identity.gender, MW_IDENTITY_FLAG_CREATED | MW_IDENTITY_FLAG_SET_UP);
+
+    LOG_INFO("server.mwcreate", "Player::InitClassSetAtCreate: {}: Primary ({}, {}), Secondary ({}, {}), roles {} {}, alignment {}, {} class records, {} identities",
+        GetName(), uint32(primary.cls.world), primary.cls.id, uint32(classSet.slots[MW_CLASS_SLOT_SECONDARY].cls.world),
+        classSet.slots[MW_CLASS_SLOT_SECONDARY].cls.id, uint32(classSet.role), uint32(classSet.secondaryRole), uint32(classSet.alignment),
+        classSet.records.size(), block.identities.size());
+}
+
+void Player::AppendCreateClassFlags(CharacterDatabaseTransaction trans) const
+{
+    // The pair's records are written by _SaveClassSet's upserts, which carry no flags: their NATIVE mark follows them in the same transaction (the
+    // held records' progress statement carries it already)
+    for (uint8 slot : { MW_CLASS_SLOT_PRIMARY, MW_CLASS_SLOT_SECONDARY })
+    {
+        MWActiveClass const& active = m_mwClassSet.slots[slot];
+        if (!active.IsSet())
+            continue;
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CHARACTER_CLASS_FLAGS);
+        stmt->SetData(0, uint32(MW_CHARACTER_CLASS_FLAG_NATIVE));
+        stmt->SetData(1, GetGUID().GetCounter());
+        stmt->SetData(2, active.cls.world);
+        stmt->SetData(3, active.key);
+        trans->Append(stmt);
+    }
+}
+
+void Player::ActivateClassesMadeAtCreate()
+{
+    // The first login of a character whose set was made at creation (MW_CHARACTER_FLAG_SET_AT_CREATE): each seated class of a world other than
+    // Azeroth gets its world handler's first activation, as a switch gives it (mod-everquest's Norrath start, 18.5).  Azeroth's class had its start
+    // from Player::Create (the stock kit), so it is not activated again (no second outfit)
+    if (!m_mwClassSet.loaded || (m_mwClassSet.flags & MW_CHARACTER_FLAG_SET_AT_CREATE) == 0)
+        return;
+    for (uint8 slot : { MW_CLASS_SLOT_PRIMARY, MW_CLASS_SLOT_SECONDARY })
+    {
+        MWActiveClass const& active = m_mwClassSet.slots[slot];
+        if (!active.IsSet() || active.cls.world == MW_WORLD_AZEROTH)
+            continue;
+        if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(active.cls.world))
+        {
+            handler->OnClassActivated(this, slot, active.cls, true);
+            LOG_INFO("server.mwcreate", "Player::ActivateClassesMadeAtCreate: {} ({}): slot {} class ({}, {}) activated at the first login", GetName(),
+                GetGUID().GetCounter(), uint32(slot), uint32(active.cls.world), active.cls.id);
+        }
+    }
 }
