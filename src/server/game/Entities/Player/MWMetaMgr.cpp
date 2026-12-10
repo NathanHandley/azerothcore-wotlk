@@ -234,8 +234,8 @@ void MWMetaGrid::LoadFromDB()
                 errors.push_back(Acore::StringFormat("edge ({}, {}): node {} does not exist", a, b, itrA == nodes.end() ? a : b));
                 continue;
             }
-            itrA->second.neighbours.push_back(b);
-            itrB->second.neighbours.push_back(a);
+            itrA->second.neighbors.push_back(b);
+            itrB->second.neighbors.push_back(a);
         } while (result->NextRow());
     }
 
@@ -292,7 +292,7 @@ void MWMetaGrid::LoadFromDB()
 
     for (auto& [id, node] : nodes)
     {
-        std::sort(node.neighbours.begin(), node.neighbours.end());
+        std::sort(node.neighbors.begin(), node.neighbors.end());
         if (node.IsStart())
             starts.push_back(id);
     }
@@ -359,7 +359,7 @@ void MWMetaGrid::Validate()
             uint16 const id = queue.front();
             queue.pop_front();
             if (MWMetaNode const* node = GetNode(id))
-                for (uint16 next : node->neighbours)
+                for (uint16 next : node->neighbors)
                     if (seen.insert(next).second)
                         queue.push_back(next);
         }

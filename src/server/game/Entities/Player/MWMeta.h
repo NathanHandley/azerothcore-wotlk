@@ -32,7 +32,10 @@
 #define MW_META_H
 
 #include "Define.h"
+#include <map>
+#include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 // Spec 6.1 (1-19) and research 36 Revision 1 (20-31).  An id is never reused: 16 (ExperiencePct) was retired by D1890, 24 by research 36 R1
@@ -120,7 +123,7 @@ struct MWMetaNode
     std::string name;
     std::string flavor;
     std::vector<MWMetaEffect> effects;      // in idx order
-    std::vector<uint16> neighbours;         // sorted
+    std::vector<uint16> neighbors;         // sorted
 
     bool IsStart() const { return kind == MW_META_NODE_KIND_START; }
 };
@@ -138,6 +141,88 @@ struct MWMetaGroup
     uint16 id = 0;
     uint8 maxHeld = MW_META_GROUP_DEFAULT_MAX_HELD;
     bool hasRow = false;                    // false: named by a node only, so the default limit
+};
+
+// ====================================================================== the character's state (30-M2a; spec 4, 7.1)
+
+uint8 constexpr MW_META_COMBO_WORLD_NONE = 255;
+uint8 constexpr MW_META_SPEC_COUNT = 2;
+
+// A class combination (D1756): the Primary's and the Secondary's class records as an unordered pair, the lower (world, key) first; no Secondary:
+// b = (255, 0).  The Bonus is never part of it
+struct MWMetaCombo
+{
+    uint8 aWorld = MW_META_COMBO_WORLD_NONE;
+    uint32 aKey = 0;
+    uint8 bWorld = MW_META_COMBO_WORLD_NONE;
+    uint32 bKey = 0;
+
+    bool IsSet() const { return aWorld != MW_META_COMBO_WORLD_NONE; }
+    bool HasSecond() const { return bWorld != MW_META_COMBO_WORLD_NONE; }
+    static MWMetaCombo Make(uint8 world1, uint32 key1, uint8 world2, uint32 key2)
+    {
+        MWMetaCombo combo;
+        if (world1 == MW_META_COMBO_WORLD_NONE)
+            std::swap(world1, world2), std::swap(key1, key2);
+        if (world1 == MW_META_COMBO_WORLD_NONE)
+            return combo;
+        if (world2 != MW_META_COMBO_WORLD_NONE && std::make_tuple(world2, key2) < std::make_tuple(world1, key1))
+            std::swap(world1, world2), std::swap(key1, key2);
+        combo.aWorld = world1;
+        combo.aKey = key1;
+        combo.bWorld = world2;
+        combo.bKey = world2 == MW_META_COMBO_WORLD_NONE ? 0 : key2;
+        return combo;
+    }
+    bool operator<(MWMetaCombo const& other) const
+    {
+        return std::tie(aWorld, aKey, bWorld, bKey) < std::tie(other.aWorld, other.aKey, other.bWorld, other.bKey);
+    }
+    bool operator==(MWMetaCombo const& other) const
+    {
+        return aWorld == other.aWorld && aKey == other.aKey && bWorld == other.bWorld && bKey == other.bKey;
+    }
+    bool operator!=(MWMetaCombo const& other) const { return !(*this == other); }
+};
+
+struct MWMetaHeldNode
+{
+    uint16 seq = 0;         // order bought in its layout
+    uint32 takenAt = 0;
+};
+
+// One copy of the grid (mw_character_meta_combo plus its two layouts in mw_character_meta_node).  Start nodes are never held: a layout grows
+// from the start nodes of the character's roles, worked out from the grid each time
+struct MWMetaCopy
+{
+    uint16 earned = 0;                                      // levelling points, high-water mark (M2a-2)
+    uint8 activeSpec = 1;                                   // 1 or 2
+    uint32 switchedAt = 0;
+    std::map<uint16, MWMetaHeldNode> held[MW_META_SPEC_COUNT];
+    bool hasRow = false;                                    // a mw_character_meta_combo row exists
+    bool rowDirty = false;
+    bool layoutDirty[MW_META_SPEC_COUNT] = { false, false };
+};
+
+struct MWMetaState
+{
+    bool loaded = false;
+    bool hasRow = false;                                    // a mw_character_meta row exists
+    bool dirty = false;                                     // the mw_character_meta row
+    bool wipeAllNodes = false;                              // a role change: every node row goes first, in the next save
+    MWMetaCombo seenCombo;
+    uint8 seenRole = 0;
+    uint8 seenSecondaryRole = 0;
+    uint16 astralEarned = 0;
+    uint16 testPoints = 0;
+    uint32 gridVersion = 0;
+    uint32 stateSeq = 0;
+    uint32 lastApplyAt = 0;
+    uint32 flags = 0;
+    uint32 refundedThisLogin = 0;                           // nodes a grid change refunded at this login (state flag 4)
+    std::map<MWMetaCombo, MWMetaCopy> copies;
+    std::set<uint16> sourcesDone;                           // mw_character_meta_source (M13 pays them)
+    std::vector<std::string> pendingLines;                  // chat lines found while loading, sent once in the world
 };
 
 #endif

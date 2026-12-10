@@ -1113,6 +1113,22 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_REP_MW_CHARACTER_WORLD_SET, "REPLACE INTO mw_character_world_set (guid, world, plane, primary_world, primary_key, secondary_world, secondary_key, updated_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_CHARACTER_WORLD_SETS, "DELETE FROM mw_character_world_set WHERE guid = ?", CONNECTION_ASYNC);
+
+    // MergedWorlds Meta Progression (research 30 R2 section 7.1, chunk 30-M2a)
+    PrepareStatement(CHAR_SEL_MW_META, "SELECT seen_a_world, seen_a_key, seen_b_world, seen_b_key, seen_role, seen_secondary_role, astral_earned, test_points, grid_version, "
+        "state_seq, last_apply_at, flags FROM mw_character_meta WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_MW_META_COMBOS, "SELECT a_world, a_key, b_world, b_key, earned, active_spec, switched_at FROM mw_character_meta_combo WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_MW_META_NODES, "SELECT a_world, a_key, b_world, b_key, spec, node, seq, taken_at FROM mw_character_meta_node WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_MW_META_SOURCES, "SELECT source FROM mw_character_meta_source WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_REP_MW_META, "REPLACE INTO mw_character_meta (guid, seen_a_world, seen_a_key, seen_b_world, seen_b_key, seen_role, seen_secondary_role, astral_earned, "
+        "test_points, grid_version, state_seq, last_apply_at, flags) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_REP_MW_META_COMBO, "REPLACE INTO mw_character_meta_combo (guid, a_world, a_key, b_world, b_key, earned, active_spec, switched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_META_LAYOUT, "DELETE FROM mw_character_meta_node WHERE guid = ? AND a_world = ? AND a_key = ? AND b_world = ? AND b_key = ? AND spec = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_META_NODE, "INSERT INTO mw_character_meta_node (guid, a_world, a_key, b_world, b_key, spec, node, seq, taken_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_META_NODES, "DELETE FROM mw_character_meta_node WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_META, "DELETE FROM mw_character_meta WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_META_COMBOS, "DELETE FROM mw_character_meta_combo WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_META_SOURCES, "DELETE FROM mw_character_meta_source WHERE guid = ?", CONNECTION_ASYNC);
     // Stage 10 chunk 10.11's fix batch (N9): a row written only where the place has none (an existing row is never overwritten)
     PrepareStatement(CHAR_INS_MW_CHARACTER_WORLD_SET_KEEP, "INSERT IGNORE INTO mw_character_world_set (guid, world, plane, primary_world, primary_key, secondary_world, secondary_key, updated_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);

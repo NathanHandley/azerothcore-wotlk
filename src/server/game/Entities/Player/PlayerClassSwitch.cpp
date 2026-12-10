@@ -4606,6 +4606,8 @@ void Player::_PerformClassSwitch()
     }
     // 31-B22: a lent change at the switch's tail (after FinishProfileSwap, SendClassSet, SendClassBuilds; the success path only)
     _NotifyClassLentChanges(request.border ? "a border" : "a class switch", false);
+    // 30-M2a: the live copy follows the new pair; a role the switch landed resets (the state was kept through the reload)
+    OnMetaLiveLayoutMaybeChanged(request.border ? "a border" : "a class switch", false);
     sScriptMgr->OnPlayerClassSetChanged(this);
     if (request.border)
     {

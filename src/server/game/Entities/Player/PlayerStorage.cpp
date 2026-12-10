@@ -6406,6 +6406,9 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
         loginPrimary);
     // Stage 10 chunk 10.11: the remembered class set of each place, with the set (memory only after this; written by a border and the save)
     _LoadClassWorldSets(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_WORLD_SETS));
+    // 30-M2a: Meta Progression, once the class set and the roles are in place (memory; a change found here is announced once in the world)
+    _LoadMetaState(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_META), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_META_COMBOS),
+        holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_META_NODES), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_META_SOURCES));
 
     // Stage 5 (chunk 5.1, D52): the runes follow the class set (HasRunes: the Death Knight is an active WoW class), so they are set up once it is
     // loaded (stock and stage 4 did it just above, by the class byte).  Nothing between the two places reads runes.  A module's setter in
@@ -9348,6 +9351,7 @@ void Player::SaveToDB(CharacterDatabaseTransaction trans, bool create, bool logo
     GetSession()->SaveTutorialsData(trans);                 // changed only while character in game
     _SaveGlyphs(trans);
     _SaveSecondaryGlyphPage(trans);                         // MergedWorlds stage 6 chunk 6.4c: a WoW Secondary's Secondary glyph page, when it changed
+    _SaveMetaState(trans);                                  // MergedWorlds 30-M2a: Meta Progression's dirty rows
     _SaveInstanceTimeRestrictions(trans);
     _SavePlayerSettings(trans);
 

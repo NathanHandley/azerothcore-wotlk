@@ -302,6 +302,20 @@ bool LoginQueryHolder::Initialize()
     stmt->SetData(0, rawGUID);
     res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_WORLD_SETS, stmt);
 
+    // 30-M2a: Meta Progression (Player::_LoadMetaState)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_META);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_META, stmt);
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_META_COMBOS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_META_COMBOS, stmt);
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_META_NODES);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_META_NODES, stmt);
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_META_SOURCES);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_META_SOURCES, stmt);
+
     return res;
 }
 

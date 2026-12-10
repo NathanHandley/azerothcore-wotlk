@@ -1558,6 +1558,9 @@ void Player::_OnClassSetChanged()
 
     // 31-B22: a setter outside the login load announces a lent change (silent only while the login loads, never inside a profile-swap reload)
     _NotifyClassLentChanges("a class set change", !IsInWorld() && GetSession() && GetSession()->PlayerLoading() && !IsProfileSwapReloading());
+    // 30-M2a: a role or a pair changed by a setter or a matrix change (nothing before the login loaded the Meta state; never inside a reload)
+    if (!IsProfileSwapReloading())
+        OnMetaLiveLayoutMaybeChanged("a class set change", !IsInWorld());
     sScriptMgr->OnPlayerClassSetChanged(this);
 }
 
