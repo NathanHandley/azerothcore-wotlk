@@ -40,6 +40,8 @@ struct SummonPropertiesEntry;
 //     guardian the sender owns (IsOwnedBy); the core never fans a command out to module guardians when a module answers it;
 //   - owner death keeps one whose row has MW_MODULE_GUARDIAN_KEEP_ON_OWNER_DEATH (Unit::RemoveAllControlled, beside the Lightwell rule);
 //   - the class switch keeps one whose row has MW_MODULE_GUARDIAN_KEEP_THROUGH_SWITCH (the switch judge); any other ends, as before;
+//   - one whose row has MW_MODULE_GUARDIAN_NO_OWNER_COMBAT never brings its owner into combat through Unit::AtTargetAttacked (either direction;
+//     its own combat, threat and PET_IN_COMBAT as stock); while a charmer holds it, stock rules apply (8k C1c);
 //   - a talent spec swap keeps every module guardian (Unit::RemoveAllControlled(false, true) from Player::ActivateSpec);
 //   - logout and every map change remove them all (stock).
 
@@ -48,7 +50,8 @@ enum MWModuleGuardianFlags : uint32
     MW_MODULE_GUARDIAN_KEEP_ON_OWNER_DEATH  = 0x1, // Unit::RemoveAllControlled(onDeath) skips it
     MW_MODULE_GUARDIAN_KEEP_THROUGH_SWITCH  = 0x2, // the class switch judge keeps it
     MW_MODULE_GUARDIAN_LISTED               = 0x4, // reserved for C2 (research 24-P3's class pet list); C1 ignores it
-    MW_MODULE_GUARDIAN_ALL_FLAGS            = 0x7
+    MW_MODULE_GUARDIAN_NO_OWNER_COMBAT      = 0x8, // Unit::AtTargetAttacked never engages its owner (8k C1c)
+    MW_MODULE_GUARDIAN_ALL_FLAGS            = 0xF
 };
 
 // PlayerScript::OnPlayerBeforePetCommand's flag for the two sites whose packet carries none.  The packets' own ActiveStates are 0x00, 0x01,
@@ -97,6 +100,10 @@ namespace MWModuleGuardians
     uint8 GetWorld(Unit const* unit);
     // The row's MWModuleGuardianFlags, 0 when unit is not a module guardian
     uint32 GetFlags(Unit const* unit);
+    // Unit::AtTargetAttacked's gate (8k C1c): unit is a module guardian whose row has MW_MODULE_GUARDIAN_NO_OWNER_COMBAT, with an owner and
+    // no charmer (so GetCharmerOrOwner() is its owner).  Hot path: a non-summon returns at once; else one lock-free lookup in the frozen
+    // registry (a small std::map, no lock, no map or ObjectAccessor lookup)
+    bool KeepsOwnerOutOfCombat(Unit const* unit);
     // Every module guardian of world in owner's controlled units, alive or dead, in the world, charmed by no one and not already unsummoned
     // (marked for despawn).  The set is copied first, so fn may unsummon
     void ForEachOwned(Player* owner, uint8 world, std::function<void(Guardian*)> const& fn);
