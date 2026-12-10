@@ -6075,6 +6075,11 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
 
     InitPrimaryProfessions();                               // to max set before any spell loaded
 
+    // MergedWorlds research 18 chunks 18.3 and 18.14: the identities and the last position in each world, before the position below (chunk 18.19
+    // replaces the position with a world's own here) and before the class set (the class gate reads each world's gender)
+    _LoadIdentities(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_IDENTITIES));
+    _LoadWorldPositions(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_WORLD_POSITIONS));
+
     // init saved position, and fix it later if problematic
     int32 transLowGUID = fields[35].Get<int32>();
     Relocate(fields[17].Get<float>(), fields[18].Get<float>(), fields[19].Get<float>(), fields[21].Get<float>());
@@ -6406,6 +6411,8 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
         loginPrimary);
     // Stage 10 chunk 10.11: the remembered class set of each place, with the set (memory only after this; written by a border and the save)
     _LoadClassWorldSets(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_WORLD_SETS));
+    // Research 18 chunk 18.3: a character with no identity rows (made after the backfill and before chunk 18.4) gets the backfill's, written at once
+    _FillMissingIdentities(classRecords);
     // 30-M2a: Meta Progression, once the class set and the roles are in place (memory; a change found here is announced once in the world)
     _LoadMetaState(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_META), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_META_COMBOS),
         holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_META_NODES), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_META_SOURCES));
@@ -9352,6 +9359,8 @@ void Player::SaveToDB(CharacterDatabaseTransaction trans, bool create, bool logo
     _SaveGlyphs(trans);
     _SaveSecondaryGlyphPage(trans);                         // MergedWorlds stage 6 chunk 6.4c: a WoW Secondary's Secondary glyph page, when it changed
     _SaveMetaState(trans);                                  // MergedWorlds 30-M2a: Meta Progression's dirty rows
+    _SaveIdentities(trans);                                 // MergedWorlds research 18 chunk 18.3: the dirty identity rows, world 0's gender in step
+    _SaveWorldPlace(trans);                                 // MergedWorlds research 18 chunk 18.14: the place stood on's last position and the last world
     _SaveInstanceTimeRestrictions(trans);
     _SavePlayerSettings(trans);
 

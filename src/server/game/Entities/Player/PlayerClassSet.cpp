@@ -1662,7 +1662,7 @@ bool Player::HasClassMatrixAttributes() const
 
 uint32 Player::GetClassClosedReasons(MWClassId cls) const
 {
-    return sMWClassMgr->GetClassClosedReasons(cls, GetNativeGender(), m_mwClassSet.alignment, m_mwClassSet.role, m_mwClassSet.secondaryRole);
+    return sMWClassMgr->GetClassClosedReasons(cls, GetIdentityGender(cls.world), m_mwClassSet.alignment, m_mwClassSet.role, m_mwClassSet.secondaryRole);
 }
 
 // Stage 2c: the values a class switch is judged by.  A switch that lands new roles and alignment (a change of them, Player::ChangeClassMatrixAttributes)
@@ -1678,7 +1678,7 @@ uint32 Player::GetClassClosedReasons(MWClassId cls, MWClassSwitchRequest const& 
 {
     if (!request.landsMatrixValues)
         return GetClassClosedReasons(cls);
-    return sMWClassMgr->GetClassClosedReasons(cls, GetNativeGender(), request.alignment, request.role, request.secondaryRole);
+    return sMWClassMgr->GetClassClosedReasons(cls, GetIdentityGender(cls.world), request.alignment, request.role, request.secondaryRole);
 }
 
 // Stage 2c (D44): dormancy is worked out, never stored, so nothing can drift: the record's class put to the matrix with the character's values now
@@ -2493,19 +2493,27 @@ void Player::_SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues 
             AppendClassProgressRow(trans, lowGuid, row);
     }
 
-    // Stage 10 chunk 10.11 (research 15a section 3.1, research 15b section 2.3): the remembered set of the place stood on follows the set there, once
-    // the place has one (a border wrote it): a memory comparison, a row only when it differs.  Never while the set does not fit the place, never during
-    // a transfer (the map is still the old one's until the arrival)
-    if (!classSet.worldSets.empty() && IsInWorld() && !IsBeingTeleported())
+    // Stage 10 chunk 10.11 (research 15a section 3.1, research 15b section 2.3): the remembered set of the place stood on follows the set there: a
+    // memory comparison, a row only when it differs.  Never while the set does not fit the place, never during a transfer (the map is still the old
+    // one's until the arrival).  Research 18 chunk 18.14 (L3: the class pair of a world is this row): a place with no row gets one (15a 3.1 "Written
+    // (2)": an absent row differs), so a world entered without a border's switch remembers its pair too; on a battleground or arena map only a row
+    // the place already has follows (a visit there never makes one)
+    Map const* placeMap = FindMap();
+    if (IsInWorld() && !IsBeingTeleported() && primary.IsSet() && placeMap)
     {
         uint32 const mapId = GetMapId();
         uint8 const world = MapWorlds::GetWorldOfMap(mapId);
         uint8 const plane = MapWorlds::GetPlaneOfMap(mapId);
         MWClassId const secondaryClass = secondary.IsSet() ? secondary.cls : MWClassId();
         MWWorldSetRow const* placeRow = GetWorldSetRow(world, plane);
-        if (placeRow && (placeRow->primary != primary.cls || placeRow->secondary != secondaryClass) && DoesClassSetFitPlace(world, plane))
+        bool const write = placeRow ? (placeRow->primary != primary.cls || placeRow->secondary != secondaryClass) : !placeMap->IsBattlegroundOrArena();
+        if (write && DoesClassSetFitPlace(world, plane))
         {
-            MWWorldSetRow updated = *placeRow;
+            MWWorldSetRow updated;
+            if (placeRow)
+                updated = *placeRow;
+            updated.world = world;
+            updated.plane = plane;
             updated.primary = primary.cls;
             updated.primaryKey = primary.key;
             updated.secondary = secondaryClass;

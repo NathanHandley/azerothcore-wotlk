@@ -1371,6 +1371,8 @@ enum PlayerLoginQueryIndex
     PLAYER_LOGIN_QUERY_LOAD_MW_META_COMBOS               = 58,      // 30-M2a: one row per class combination copy (mw_character_meta_combo)
     PLAYER_LOGIN_QUERY_LOAD_MW_META_NODES                = 59,      // 30-M2a: held nodes per copy and spec (mw_character_meta_node)
     PLAYER_LOGIN_QUERY_LOAD_MW_META_SOURCES              = 60,      // 30-M2a (paid by 30-M13): astral sources done (mw_character_meta_source)
+    PLAYER_LOGIN_QUERY_LOAD_MW_IDENTITIES                = 61,      // Research 18 chunk 18.3: the identity of each world (mw_character_identity)
+    PLAYER_LOGIN_QUERY_LOAD_MW_WORLD_POSITIONS           = 62,      // Research 18 chunk 18.14: the last position in each world (mw_character_world_position)
     MAX_PLAYER_LOGIN_QUERY
 };
 
@@ -2832,6 +2834,27 @@ public:
     uint8 ResolveBorderSet(uint8 world, uint8 plane, uint32 mapId, MWBorderResolution& out, std::vector<MWClassId> const* skipped = nullptr) const;
     [[nodiscard]] bool IsSecondaryLockedFor(uint8 world) const;
     [[nodiscard]] MWWorldSetRow const* GetWorldSetRow(uint8 world, uint8 plane) const;
+
+    // MergedWorlds research 18 chunk 18.3 (R.6, as cut by R3.2; D620): the identity of each world, its gender and flags (MWIdentityFlags,
+    // mw_character_identity), loaded at login before the position (PlayerIdentity.cpp).  GetIdentityGender never fails: world 0, or a world with no
+    // row, answers the native gender (memory only).  IsIdentitySetUp: the row's MW_IDENTITY_FLAG_SET_UP; with no row only world 0 is set up.
+    // SetIdentity: memory, written by the next save (creation 18.4, the gender reset 18.20).  World 0's row follows the native gender at every save.
+    // The player's own thread
+    [[nodiscard]] uint8 GetIdentityGender(uint8 world) const;
+    [[nodiscard]] bool IsIdentitySetUp(uint8 world) const;
+    [[nodiscard]] bool HasIdentityRow(uint8 world) const;
+    [[nodiscard]] uint32 GetIdentityFlags(uint8 world) const;
+    void SetIdentity(uint8 world, uint8 gender, uint32 flags);
+
+    // MergedWorlds research 18 chunk 18.14 (R.7.2 D554/D555, R2.6 D604): the last position in each world (mw_character_world_position) and the
+    // last world played (mw_character.last_world).  GetWorldPositionRow: nullptr when none (start at the world's start).  GetWorldPositionSub: the
+    // world handler's sub-key (Primal Earth's side), 0 without one.  WriteWorldPosition: THE writer of a world's row (memory + REPLACE into trans,
+    // or its own async statement without one); WriteLastWorld the same for the column.  Written by every save for the place stood on and at a
+    // world change for the world left (a battleground or arena writes its entry point, under the entry point's world).  The player's own thread
+    [[nodiscard]] MWWorldPositionRow const* GetWorldPositionRow(uint8 world, uint8 sub) const;
+    [[nodiscard]] uint8 GetWorldPositionSub(uint8 world) const;
+    void WriteWorldPosition(uint8 world, uint8 sub, WorldLocation const& loc, uint16 zone, CharacterDatabaseTransaction trans = nullptr);
+    void WriteLastWorld(uint8 world, CharacterDatabaseTransaction trans = nullptr);
     // Stage 10 chunk 10.12 (research 15a section 9.1 row 10.12, SHARED.md): false only while the character stands on a map whose place its set does not
     // fit (after an arrival with no departure's switch: a login, a fallback arrival, a border crossed as it was) and the arrival repair has not seated a
     // set yet.  Memory only, and one member test for a character whose set fits (the arrival repair's flag); true until the arrival's check is asked
@@ -4478,6 +4501,17 @@ protected:
     void _AddMetaLine(std::string const& line);
     void _SetWorldSetRow(MWWorldSetRow const& row);
     void _AppendWorldSetRow(CharacterDatabaseTransaction trans, MWWorldSetRow const& row, bool keepExisting = false) const;
+    // Research 18 chunks 18.3 and 18.14 (PlayerIdentity.cpp).  _LoadIdentities / _LoadWorldPositions: the login's rows.  _FillMissingIdentities: a
+    // character with no world 0 row (made after the backfill SQL and before chunk 18.4) gets the backfill's rows, written at once.  _SaveIdentities:
+    // the dirty rows and world 0's gender.  _GetStoredPlace: the place a save or a departure stores (a battleground's or arena's entry point instead of
+    // the place itself; false: none).  _SaveWorldPlace: the save's position and last world.  _WriteWorldDeparture: TeleportTo's, for the world left
+    void _LoadIdentities(PreparedQueryResult result);
+    void _LoadWorldPositions(PreparedQueryResult result);
+    void _FillMissingIdentities(std::vector<MWClassRecordRow> const& classRecords);
+    void _SaveIdentities(CharacterDatabaseTransaction trans);
+    bool _GetStoredPlace(WorldLocation& loc, uint8& world, uint16& zone) const;
+    void _SaveWorldPlace(CharacterDatabaseTransaction trans);
+    void _WriteWorldDeparture(uint8 destinationWorld);
     bool _CanSeatClassAt(MWClassId cls, uint8 slot, uint8 world, uint8 plane, MWClassId other) const;
     MWClassId _FillBorderSecondary(uint8 world, uint8 plane, MWClassId primary) const;
     MWClassId _FindFirstBorderPrimary(uint8 world, uint8 plane, uint32 mapId, std::vector<MWClassId> const* skipped, MWClassId* seatRefused) const;
@@ -4994,6 +5028,9 @@ private:
     bool _profileSwapReloading = false;   // MergedWorlds live profile swap: the spellbook is sent whole afterwards, so nothing is sent per spell
     bool _profileSwapSaveBlocked = false; // MergedWorlds live profile swap: the database is ahead of this object, which must not be written over it
     MWClassSet m_mwClassSet;              // MergedWorlds class system
+    MWIdentityRow m_mwIdentities[MW_IDENTITY_WORLDS];   // MergedWorlds research 18 chunk 18.3: indexed by world
+    std::vector<MWWorldPositionRow> m_mwWorldPositions; // MergedWorlds research 18 chunk 18.14
+    uint8 m_mwLastWorld = MW_LAST_WORLD_UNKNOWN;        // MergedWorlds research 18 chunk 18.14: mw_character.last_world as last written this session
     std::unique_ptr<MWMetaState> m_mwMeta; // MergedWorlds Meta Progression (30-M2a), created at login
     MWClassId m_mwLentAnnounced[MAX_MW_CLASS_SLOTS];  // 31-B22: the lent class last announced per slot (unset: none)
     uint16 m_mwClassListPlace = 0xFFFF;   // Stage 10 chunk 10.7: (world << 8 | plane) of the class list last sent in the world, 0xFFFF none (SendClassList)

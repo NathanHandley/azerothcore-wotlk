@@ -465,6 +465,42 @@ struct MWWorldSetRow
     uint32 secondaryKey = 0;
 };
 
+// Research 18 chunk 18.3 (R.6, as cut by R3.2; D620: no names): mw_character_identity.flags, one row per character and world
+enum MWIdentityFlags : uint32
+{
+    MW_IDENTITY_FLAG_CREATED                    = 0x00000001,   // Written by the character's creation (chunk 18.4)
+    MW_IDENTITY_FLAG_BACKFILLED                 = 0x00000002,   // Written by the backfill (the pending SQL, or the login fill-in)
+    MW_IDENTITY_FLAG_SET_UP                     = 0x00000004    // The world is set up (D742): its identity was made at creation or by "Set up <game>"
+};
+
+// Research 18 chunk 18.3: one world's identity in memory (Player::m_mwIdentities, indexed by world).  The player's own thread
+struct MWIdentityRow
+{
+    bool present = false;               // A row exists (in the database, or to be written by the next save)
+    bool dirty = false;                 // To be written by the next save
+    uint8 gender = 0;
+    uint32 flags = 0;                   // MWIdentityFlags
+};
+
+// Research 18 chunk 18.14 (R.7.2 D554, R2.6 D604): one mw_character_world_position row, the last position in a world.  sub is 0, except in a
+// world whose handler answers GetWorldPositionSub (Primal Earth: the side, 0 Hero, 1 Villain).  mapId is the DATA (physical) map id and plane the
+// map's plane (MapPlane): the true map id is mapId + plane * MAP_ASTRAL_ID_OFFSET (17a D451).  zone is the area table zone, for the list (18.15)
+struct MWWorldPositionRow
+{
+    uint8 world = 0;
+    uint8 sub = 0;
+    uint16 mapId = 0;
+    uint8 plane = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float o = 0.0f;
+    uint16 zone = 0;
+};
+
+#define MW_IDENTITY_WORLDS              16      // Worlds an identity can have (MapWorlds' MAX_MAP_WORLDS)
+#define MW_LAST_WORLD_UNKNOWN           0xFF    // mw_character.last_world before its first write: the world of characters.map
+
 // Stage 10 chunk 10.11 (research 15b section 2.1): the step of the one resolver (Player::ResolveBorderSet) that gave the set for a place
 enum MWBorderStep : uint8
 {
@@ -983,6 +1019,11 @@ public:
     // and the handler's display in UNIT_FIELD_DISPLAYID but may not be in the world yet (before AddToMap).  False there: the core shows the whole
     // WoW look (display and bytes) instead.  False at a later request: the core sends the WoW bytes with the creature's display (a LOG_DEBUG line).
     virtual bool BuildApparitionMirrorData(Player* /*player*/, Creature const* /*apparition*/, uint8 /*classSlot*/, WorldPacket& /*data*/) const { return false; }
+
+    // Research 18 chunk 18.14 (R2.6 D604): the sub-key of this world's last position (mw_character_world_position.sub) for the character now.
+    // Default 0 (one position per world).  Primal Earth's handler answers the side (0 Hero, 1 Villain; chunk 18.25).  Memory only, any thread
+    // that runs the player
+    virtual uint8 GetWorldPositionSub(Player const* /*player*/) const { return 0; }
 };
 
 // Stage 10 chunk 10.2 (MWDevNotes research 15 section 4.5, TODO T24): the character's own values while a game form shows another game's.  Taken
