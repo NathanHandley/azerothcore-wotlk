@@ -1161,6 +1161,16 @@ bool ScriptMgr::OnPlayerBeforePetCommand(Player* player, Unit* pet, uint8 flag, 
         script->OnPlayerBeforePetCommand(player, pet, flag, actionOrSpell, target, dest));
 }
 
+bool ScriptMgr::CanCreateCharacterWithSections(WorldSession* session, CharacterCreateInfo const& info, std::string& reason)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_CREATE_CHARACTER_WITH_SECTIONS, !script->CanCreateCharacterWithSections(session, info, reason));
+}
+
+void ScriptMgr::OnPlayerCreateSave(Player* player, CharacterDatabaseTransaction trans)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CREATE_SAVE, script->OnPlayerCreateSave(player, trans));
+}
+
 PlayerScript::PlayerScript(char const* name, std::vector<uint16> enabledHooks)
     : ScriptObject(name, PLAYERHOOK_END)
 {
