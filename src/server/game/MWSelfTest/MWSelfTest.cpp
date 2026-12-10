@@ -151,6 +151,8 @@ namespace
         { "mw_character_meta_combo",                            "guid = {G}",                                       true  },
         { "mw_character_meta_node",                             "guid = {G}",                                       true  },
         { "mw_character_meta_source",                           "guid = {G}",                                       true  },
+        { "mw_character_identity",                              "guid = {G}",                                       true  },
+        { "mw_character_world_position",                        "guid = {G}",                                       true  },
         // the account's (every character of it shares them; the run refuses an account that holds another character)
         { "account_bank",                                       "account = {A}",                                    true  },
         { "account_bank_item",                                  "account = {A}",                                    true  },

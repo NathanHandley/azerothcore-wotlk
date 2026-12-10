@@ -132,6 +132,8 @@ DumpTable const DumpTables[] =
     { "mw_character_meta_combo",        DTT_CHAR_TABLE   }, // MergedWorlds Meta Progression (30-M2a): one row per class combination copy
     { "mw_character_meta_node",         DTT_CHAR_TABLE   }, // MergedWorlds Meta Progression (30-M2a): held nodes per copy and spec
     { "mw_character_meta_source",       DTT_CHAR_TABLE   }, // MergedWorlds Meta Progression (30-M2a, 30-M13): astral sources done
+    { "mw_character_identity",          DTT_CHAR_TABLE   }, // MergedWorlds research 18 chunk 18.3: the identity of each world (gender, flags)
+    { "mw_character_world_position",    DTT_CHAR_TABLE   }, // MergedWorlds research 18 chunk 18.14: the last position in each world
     { "mw_character_class_build",       DTT_CHAR_TABLE   }, // MergedWorlds class system (stage 6 chunk 6.4a): talent and glyph version toggles
     { "mw_character_class_pick",        DTT_CHAR_TABLE   }, // MergedWorlds class system (stage 6 chunk 6.4a): the pick order of each talent build
     { "mw_character_learned_spell",     DTT_CHAR_TABLE   }, // MergedWorlds class system (stage 6 chunk 6.1): the gated spells learned at all

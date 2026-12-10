@@ -316,6 +316,14 @@ bool LoginQueryHolder::Initialize()
     stmt->SetData(0, rawGUID);
     res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_META_SOURCES, stmt);
 
+    // Research 18 chunks 18.3 and 18.14: the identities and the last position in each world (Player::_LoadIdentities, _LoadWorldPositions)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CHARACTER_IDENTITIES);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_IDENTITIES, stmt);
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CHARACTER_WORLD_POSITIONS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_WORLD_POSITIONS, stmt);
+
     return res;
 }
 

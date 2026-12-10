@@ -11294,9 +11294,11 @@ void Unit::AtTargetAttacked(Unit* target, bool canInitialAggro)
     }
 
     target->EngageWithTarget(this);
-    if (Unit* targetOwner = target->GetCharmerOrOwner())
+    // MergedWorlds (MW-DEV CORE-QUEUE 8k C1c): a module guardian whose row has NO_OWNER_COMBAT never brings its owner into combat, in either
+    // direction (its own engage above stays; a charmed one as stock).  A non-summon pays one IsSummon() test
+    if (Unit* targetOwner = target->GetCharmerOrOwner(); targetOwner && !MWModuleGuardians::KeepsOwnerOutOfCombat(target))
         targetOwner->EngageWithTarget(this);
-    if (Unit* myOwner = GetCharmerOrOwner())
+    if (Unit* myOwner = GetCharmerOrOwner(); myOwner && !MWModuleGuardians::KeepsOwnerOutOfCombat(this))
         target->EngageWithTarget(myOwner);
 
     // Patch 3.0.8: All player spells which cause a creature to become aggressive

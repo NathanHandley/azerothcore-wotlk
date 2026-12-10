@@ -207,6 +207,14 @@ uint32 MWModuleGuardians::GetFlags(Unit const* unit)
     return row ? row->flags : 0;
 }
 
+bool MWModuleGuardians::KeepsOwnerOutOfCombat(Unit const* unit)
+{
+    if (!unit || !unit->IsSummon())   // every non-summon (players, ordinary creatures) leaves here, before any lookup
+        return false;
+    GuardianRow const* row = FindRow(unit);
+    return row && (row->flags & MW_MODULE_GUARDIAN_NO_OWNER_COMBAT) && !unit->GetCharmerGUID() && unit->GetOwnerGUID();
+}
+
 void MWModuleGuardians::ForEachOwned(Player* owner, uint8 world, std::function<void(Guardian*)> const& fn)
 {
     if (!owner || !_frozen || _rows.empty())

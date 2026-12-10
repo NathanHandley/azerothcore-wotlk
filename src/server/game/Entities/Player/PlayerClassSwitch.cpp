@@ -1439,7 +1439,6 @@ bool Player::_CanChangePrimaryClassNow(std::string& reason, bool border) const
 MWClassId Player::FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, MWClassId keptSecondary)
 {
     MWActiveClass const& primary = GetPrimaryClass();
-    uint8 const gender = GetNativeGender();
     uint32 const placeMapId = GetMapId();
     uint8 const placeWorld = MapWorlds::GetWorldOfMap(placeMapId);
     uint8 const placePlane = MapWorlds::GetPlaneOfMap(placeMapId);
@@ -1461,7 +1460,7 @@ MWClassId Player::FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRol
             // A class's record key is its class id (D75, D362)
             if ((GetClassRecord(cls.world, cls.id) != nullptr) != held)
                 continue;
-            if (sMWClassMgr->GetClassClosedReasons(cls, gender, alignment, primaryRole, secondaryRole) != 0)
+            if (sMWClassMgr->GetClassClosedReasons(cls, GetIdentityGender(cls.world), alignment, primaryRole, secondaryRole) != 0)   // Research 18 chunk 18.3: the class's world's gender
                 continue;
             std::string reason;
             if (!_CheckPrimaryClassCandidate(cls, reason))
@@ -1541,9 +1540,10 @@ bool Player::ChangeClassMatrixAttributes(uint8 primaryRole, uint8 secondaryRole,
     bool const inForce = primaryRole != MW_ROLE_UNSET && secondaryRole != MW_ROLE_UNSET && alignment != MW_ALIGNMENT_UNSET;
     MWActiveClass const& primary = GetPrimaryClass();
     MWActiveClass const& secondary = GetSecondaryClass();
-    uint8 const gender = GetNativeGender();
-    uint32 const primaryReasons = inForce ? sMWClassMgr->GetClassClosedReasons(primary.cls, gender, alignment, primaryRole, secondaryRole) : 0;
-    uint32 const secondaryReasons = (inForce && secondary.IsSet()) ? sMWClassMgr->GetClassClosedReasons(secondary.cls, gender, alignment, primaryRole, secondaryRole) : 0;
+    // Research 18 chunk 18.3 (R.6.2): each class is judged by its own world's gender
+    uint32 const primaryReasons = inForce ? sMWClassMgr->GetClassClosedReasons(primary.cls, GetIdentityGender(primary.cls.world), alignment, primaryRole, secondaryRole) : 0;
+    uint32 const secondaryReasons = (inForce && secondary.IsSet()) ? sMWClassMgr->GetClassClosedReasons(secondary.cls, GetIdentityGender(secondary.cls.world), alignment, primaryRole,
+        secondaryRole) : 0;
 
     if (primaryReasons == 0 && secondaryReasons == 0)
     {

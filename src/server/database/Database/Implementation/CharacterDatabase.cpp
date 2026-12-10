@@ -1132,6 +1132,17 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     // Stage 10 chunk 10.11's fix batch (N9): a row written only where the place has none (an existing row is never overwritten)
     PrepareStatement(CHAR_INS_MW_CHARACTER_WORLD_SET_KEEP, "INSERT IGNORE INTO mw_character_world_set (guid, world, plane, primary_world, primary_key, secondary_world, secondary_key, updated_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+
+    // MergedWorlds research 18 chunk 18.3 (R.6, as cut by R3.2): the identity of each world, its gender and flags (MWIdentityFlags)
+    PrepareStatement(CHAR_SEL_MW_CHARACTER_IDENTITIES, "SELECT world, gender, flags FROM mw_character_identity WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_REP_MW_CHARACTER_IDENTITY, "REPLACE INTO mw_character_identity (guid, world, gender, flags) VALUES (?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CHARACTER_IDENTITIES, "DELETE FROM mw_character_identity WHERE guid = ?", CONNECTION_ASYNC);
+    // MergedWorlds research 18 chunk 18.14 (R.7.2 D554/D555, R2.6 D604): the last position in each world (sub: Primal Earth's side) and the last world played
+    PrepareStatement(CHAR_SEL_MW_CHARACTER_WORLD_POSITIONS, "SELECT world, sub, map, plane, position_x, position_y, position_z, orientation, zone FROM mw_character_world_position WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_REP_MW_CHARACTER_WORLD_POSITION, "REPLACE INTO mw_character_world_position (guid, world, sub, map, plane, position_x, position_y, position_z, orientation, zone, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_CHARACTER_WORLD_POSITIONS, "DELETE FROM mw_character_world_position WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_UPD_MW_CHARACTER_LAST_WORLD, "UPDATE mw_character SET last_world = ? WHERE guid = ?", CONNECTION_ASYNC);
 }
 
 CharacterDatabaseConnection::CharacterDatabaseConnection(MySQLConnectionInfo& connInfo) : MySQLConnection(connInfo)

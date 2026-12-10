@@ -749,6 +749,16 @@ enum CharacterDatabaseStatements : uint32
     CHAR_DEL_MW_META_COMBOS,
     CHAR_DEL_MW_META_SOURCES,
 
+    // MergedWorlds research 18 chunk 18.3: the identity of each world (mw_character_identity)
+    CHAR_SEL_MW_CHARACTER_IDENTITIES,
+    CHAR_REP_MW_CHARACTER_IDENTITY,
+    CHAR_DEL_MW_CHARACTER_IDENTITIES,
+    // MergedWorlds research 18 chunk 18.14: the last position in each world (mw_character_world_position) and the last world played (mw_character.last_world)
+    CHAR_SEL_MW_CHARACTER_WORLD_POSITIONS,
+    CHAR_REP_MW_CHARACTER_WORLD_POSITION,
+    CHAR_DEL_MW_CHARACTER_WORLD_POSITIONS,
+    CHAR_UPD_MW_CHARACTER_LAST_WORLD,
+
     MAX_CHARACTERDATABASE_STATEMENTS
 };
 
