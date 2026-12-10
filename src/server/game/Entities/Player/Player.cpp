@@ -1770,6 +1770,12 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
             if (IsWorldLevelClamped() && MapWorlds::GetWorldOfMap(mapid) != m_mwClassSet.worldClampWorld)
                 LiftWorldLevelClamp(true);
 
+            // MergedWorlds research 18 chunk 18.14 (D554, D555): a transfer to a map of another world stores the world left's last position and the
+            // last world.  After the border's switch and the form's leave (the class pair is the remembered set, which the border and the save keep;
+            // nothing of it is written here), still on the old map.  Async, no wait; skipped for a session marked to log out without the save (8c1)
+            if (destinationWorld != MapWorlds::GetWorldOfMap(GetMapId()))
+                _WriteWorldDeparture(destinationWorld);
+
             SetSelection(ObjectGuid::Empty);
 
             CombatStop();
@@ -4905,6 +4911,14 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_WORLD_SETS);
                 stmt->SetData(0, lowGuid);
                 trans->Append(stmt);
+
+                // MergedWorlds research 18 chunks 18.3 and 18.14: the identities and the last position in each world
+                for (CharacterDatabaseStatements identityStatement : { CHAR_DEL_MW_CHARACTER_IDENTITIES, CHAR_DEL_MW_CHARACTER_WORLD_POSITIONS })
+                {
+                    stmt = CharacterDatabase.GetPreparedStatement(identityStatement);
+                    stmt->SetData(0, lowGuid);
+                    trans->Append(stmt);
+                }
 
                 // MergedWorlds 30-M2a: Meta Progression (state, copies, held nodes, astral sources done)
                 for (CharacterDatabaseStatements metaStatement : { CHAR_DEL_MW_META, CHAR_DEL_MW_META_COMBOS, CHAR_DEL_MW_META_NODES, CHAR_DEL_MW_META_SOURCES })
