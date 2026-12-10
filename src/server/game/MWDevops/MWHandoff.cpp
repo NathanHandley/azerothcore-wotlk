@@ -49,6 +49,9 @@ namespace
 
     constexpr uint32 POLL_MS = 10;
     constexpr uint32 TIMEOUT_MS = 15000;
+    // The CMSG_CHAR_ENUM announce body, "MWE1" in the house order of MWW1/MWW2 (Lane Two's 18.15).  18.15a adds MW_ENUM_ANNOUNCE_MAGIC
+    // in a shared header; this becomes that constant when it lands
+    constexpr uint32 MW_ENUM_ANNOUNCE = 0x4D574531;
 }
 
 MWHandoffMgr* MWHandoffMgr::instance()
@@ -81,11 +84,14 @@ void MWHandoffMgr::Initialize()
         // One row per session being handed over.  t_* are wall clock milliseconds, for the spike's measurements
         CharacterDatabase.DirectExecute("CREATE TABLE IF NOT EXISTS mw_handoff_spike ("
             "account INT UNSIGNED NOT NULL PRIMARY KEY, guid INT UNSIGNED NOT NULL DEFAULT 0, redirect_key INT UNSIGNED NOT NULL DEFAULT 0, "
-            "state TINYINT UNSIGNED NOT NULL DEFAULT 0, data_version INT UNSIGNED NOT NULL DEFAULT 0, "
+            "state TINYINT UNSIGNED NOT NULL DEFAULT 0, data_version INT UNSIGNED NOT NULL DEFAULT 0, enum_announced TINYINT UNSIGNED NOT NULL DEFAULT 0, "
             "map INT UNSIGNED NOT NULL DEFAULT 0, x FLOAT NOT NULL DEFAULT 0, y FLOAT NOT NULL DEFAULT 0, z FLOAT NOT NULL DEFAULT 0, o FLOAT NOT NULL DEFAULT 0, "
             "t_begin BIGINT NOT NULL DEFAULT 0, t_connected BIGINT NOT NULL DEFAULT 0, t_suspend_sent BIGINT NOT NULL DEFAULT 0, "
             "t_suspend_ack BIGINT NOT NULL DEFAULT 0, t_drained BIGINT NOT NULL DEFAULT 0, t_resume BIGINT NOT NULL DEFAULT 0, "
             "t_session BIGINT NOT NULL DEFAULT 0, t_worldport_ack BIGINT NOT NULL DEFAULT 0, t_in_world BIGINT NOT NULL DEFAULT 0) ENGINE=InnoDB");
+        // Columns added after the table first shipped.  CREATE TABLE IF NOT EXISTS leaves an older table as it is
+        if (!CharacterDatabase.Query("SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mw_handoff_spike' AND COLUMN_NAME = 'enum_announced'"))
+            CharacterDatabase.DirectExecute("ALTER TABLE mw_handoff_spike ADD COLUMN enum_announced TINYINT UNSIGNED NOT NULL DEFAULT 0 AFTER data_version");
         LOG_INFO("server.loading", ">> MWHandoff: world handoff spike is ENABLED (MW.Handoff.Enabled = 1)");
     }
     _initialized = true;
@@ -263,7 +269,7 @@ void MWHandoffMgr::UpdateIncoming(Incoming& in, uint32 nowMS, bool& done)
 
     if (in.Phase == IN_NEW)
     {
-        QueryResult result = CharacterDatabase.Query("SELECT guid, data_version, state FROM mw_handoff_spike WHERE account = {}", in.AccountId);
+        QueryResult result = CharacterDatabase.Query("SELECT guid, data_version, state, enum_announced FROM mw_handoff_spike WHERE account = {}", in.AccountId);
         if (!result || (*result)[2].Get<uint8>() != 0)
         {
             LOG_ERROR("server.worldserver", "MWHandoff: account {} continued a session with no open handoff record, closing", in.AccountId);
@@ -273,6 +279,7 @@ void MWHandoffMgr::UpdateIncoming(Incoming& in, uint32 nowMS, bool& done)
         }
         in.Guid = (*result)[0].Get<uint32>();
         uint32 clientDataVersion = (*result)[1].Get<uint32>();
+        in.EnumAnnounced = (*result)[3].Get<uint8>() != 0;
 
         // The client's data version and content flags travel only in CMSG_AUTH_SESSION, which this process never sees for this session.
         // The hook is where the modules check them and record the content the client has
@@ -330,9 +337,13 @@ void MWHandoffMgr::OnContinuedSessionReady(WorldSession* session)
 
     if (!in.Guid)
     {
-        // At the character list: the list again, which also tells this process which characters the session may log in
-        WorldPacket empty(CMSG_CHAR_ENUM, 0);
-        session->HandleCharEnumOpcode(empty);
+        // At the character list: the list again, which also tells this process which characters the session may log in.  A client that
+        // announced it reads the MW character-list block ('MWE1' in the CMSG_CHAR_ENUM body, SHARED section 11) gets the same announce
+        // here, so it keeps the new list; any other client gets the stock empty request and the legacy list
+        WorldPacket enumRequest(CMSG_CHAR_ENUM, in.EnumAnnounced ? 4 : 0);
+        if (in.EnumAnnounced)
+            enumRequest << uint32(MW_ENUM_ANNOUNCE);
+        session->HandleCharEnumOpcode(enumRequest);
         CharacterDatabase.DirectExecute("UPDATE mw_handoff_spike SET state = 3 WHERE account = {}", in.AccountId);
         _continued.erase(itr);
         return;

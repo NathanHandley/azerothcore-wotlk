@@ -55,6 +55,7 @@ public:
         uint32 TotalTime = 0;
         // filled from the record
         uint32 Guid = 0;
+        bool EnumAnnounced = false;                     // the client announced it reads the MW character-list block (Lane Two's 18.15)
         uint32 Map = 0;
         float X = 0.f, Y = 0.f, Z = 0.f, O = 0.f;
         uint8 Phase = 0;
