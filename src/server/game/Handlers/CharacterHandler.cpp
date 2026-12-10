@@ -17,6 +17,7 @@
 
 #include "MWRollover.h"
 #include "MWStandby.h"
+#include "MWWorlds.h"
 #include "AccountMgr.h"
 #include "AreaDefines.h"
 #include "RBAC.h"
@@ -403,6 +404,109 @@ static void ReadModDataFromPacket(WorldPacket& recvData, std::vector<uint8>& mod
     recvData.read(modDataOut.data(), remainingSize);
 }
 
+// MergedWorlds research 18 chunk 18.4a (MWDevNotes research\18-4-PLAN-Rev1.md B.2): the core's rules for the create block's sections 1, 4 and 5,
+// against the class registry, in the creation's callback before Player::Create.  A class whose module is off (not offered) is dropped with its world's
+// section 4 entry (D515: that world is not set up), unless it was to be the Primary.  False: refused, error says which rule
+static bool CheckMWCreateBlock(MWCreateBlock& block, uint8 race, uint8 packetGender, std::string& error)
+{
+    if (block.role == MW_ROLE_UNSET || block.role >= MAX_MW_ROLES || block.secondaryRole == MW_ROLE_UNSET || block.secondaryRole >= MAX_MW_ROLES
+        || block.role == block.secondaryRole)
+    {
+        error = Acore::StringFormat("roles {} and {} (two set roles that differ)", uint32(block.role), uint32(block.secondaryRole));
+        return false;
+    }
+    if (block.alignment == MW_ALIGNMENT_UNSET || block.alignment >= MAX_MW_ALIGNMENTS)
+    {
+        error = Acore::StringFormat("alignment {} (a set alignment)", uint32(block.alignment));
+        return false;
+    }
+
+    // Not offered (its module off, its world closed): dropped with its world's identity, logged; never the Primary
+    for (auto itr = block.classes.begin(); itr != block.classes.end();)
+    {
+        MWClassId const cls(itr->world, itr->classId);
+        if (!sMWClassMgr->GetClassInfo(cls))
+        {
+            error = Acore::StringFormat("class ({}, {}) is not in the registry", uint32(itr->world), itr->classId);
+            return false;
+        }
+        if (!sMWClassMgr->IsClassOffered(cls))
+        {
+            if (itr->slot == MW_CREATE_SLOT_PRIMARY)
+            {
+                error = Acore::StringFormat("the Primary ({}, {}) is not offered: {}", uint32(itr->world), itr->classId, sMWClassMgr->GetClassNotOfferedReason(cls));
+                return false;
+            }
+            LOG_INFO("server.mwcreate", "Character creation: class ({}, {}) is not offered ({}); world {} is not set up, its entries are ignored",
+                uint32(itr->world), itr->classId, sMWClassMgr->GetClassNotOfferedReason(cls), uint32(itr->world));
+            uint8 const world = itr->world;
+            block.identities.erase(std::remove_if(block.identities.begin(), block.identities.end(), [world](MWCreateIdentity const& id) { return id.world == world; }),
+                block.identities.end());
+            itr = block.classes.erase(itr);
+            continue;
+        }
+        ++itr;
+    }
+
+    // Azeroth is always set up; Norrath whenever one of its classes is offered (D742: screens 2 and 3 always)
+    MWCreateIdentity const* azeroth = block.GetIdentity(MW_WORLD_AZEROTH);
+    if (!azeroth || azeroth->gender != packetGender)
+    {
+        error = azeroth ? Acore::StringFormat("world 0's gender {} differs from the packet's {}", uint32(azeroth->gender), uint32(packetGender))
+                        : std::string("world 0 is not set up");
+        return false;
+    }
+    bool norrathOffered = false;
+    for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+        if (cls.world == MW_WORLD_NORRATH && sMWClassMgr->IsClassOffered(cls))
+            norrathOffered = true;
+    if (norrathOffered && !block.GetIdentity(MW_WORLD_NORRATH))
+    {
+        error = "world 5 is offered but not set up";
+        return false;
+    }
+
+    // Each class is open to its own world's gender, the alignment and the roles
+    for (MWCreateClass const& entry : block.classes)
+    {
+        MWClassId const cls(entry.world, entry.classId);
+        MWCreateIdentity const* identity = block.GetIdentity(entry.world);
+        uint32 const reasons = sMWClassMgr->GetClassClosedReasons(cls, identity ? identity->gender : packetGender, block.alignment, block.role, block.secondaryRole);
+        if (reasons != 0)
+        {
+            error = Acore::StringFormat("class ({}, {}) is closed: {}", uint32(entry.world), entry.classId, MWClassMgr::GetClassClosedReasonText(reasons));
+            return false;
+        }
+    }
+
+    // The pair fits the Primary's world (physical plane); an EverQuest Primary's stand-in byte has a start for the race (a login loads that pair)
+    MWCreateClass const* primary = block.GetSlotClass(MW_CREATE_SLOT_PRIMARY);
+    MWCreateClass const* secondary = block.GetSlotClass(MW_CREATE_SLOT_SECONDARY);
+    if (!primary)
+    {
+        error = "no Primary";
+        return false;
+    }
+    MWClassId const primaryCls(primary->world, primary->classId);
+    MWClassId const secondaryCls = secondary ? MWClassId(secondary->world, secondary->classId) : MWClassId();
+    if (!Player::DoesClassPairFitPlace(primaryCls, secondaryCls, primary->world, MAP_PLANE_PHYSICAL))
+    {
+        error = Acore::StringFormat("the pair ({}, {}) + ({}, {}) does not fit world {}", uint32(primaryCls.world), primaryCls.id, uint32(secondaryCls.world),
+            secondaryCls.id, uint32(primary->world));
+        return false;
+    }
+    if (primary->world != MW_WORLD_AZEROTH)
+    {
+        uint8 const standin = sMWClassMgr->GetClassByte(primaryCls);
+        if (!standin || !sObjectMgr->GetPlayerInfo(race, standin))
+        {
+            error = Acore::StringFormat("the Primary ({}, {})'s class byte {} has no start for race {}", uint32(primaryCls.world), primaryCls.id, uint32(standin), uint32(race));
+            return false;
+        }
+    }
+    return true;
+}
+
 void WorldSession::HandleCharCreateOpcode(WorldPacket& recvData)
 {
     std::shared_ptr<CharacterCreateInfo> createInfo = std::make_shared<CharacterCreateInfo>();
@@ -417,6 +521,32 @@ void WorldSession::HandleCharCreateOpcode(WorldPacket& recvData)
              >> createInfo->HairColor
              >> createInfo->FacialHair
              >> createInfo->OutfitId;
+
+    // MergedWorlds research 18 chunk 18.4a (plan A.3): the core create block, read before the module bytes (ReadModDataFromPacket's 64-byte cap) and
+    // before the stock checks below.  The packet's class byte must be world 0's class (a WoW class id is its byte), so every stock check (the DBC
+    // class, the expansion, the disabled mask, the heroic and level limits) judges the real WoW class.  No block: today's creation, byte for byte
+    {
+        std::string blockError;
+        MWCreateBlock& block = createInfo->MWCreate;
+        bool ok = block.Read(recvData, blockError);
+        if (ok && block.present)
+            ok = block.CheckShape(blockError);
+        if (ok && block.present)
+        {
+            MWCreateClass const* wow = block.GetClass(MW_WORLD_AZEROTH);
+            if (!wow || wow->classId != createInfo->Class)
+            {
+                blockError = Acore::StringFormat("the packet's class byte {} is not world 0's class {}", uint32(createInfo->Class), wow ? uint32(wow->classId) : 0u);
+                ok = false;
+            }
+        }
+        if (!ok)
+        {
+            LOG_INFO("server.mwcreate", "Character creation not made (account {}): create block: {}", GetAccountId(), blockError);
+            SendCharCreate(CHAR_CREATE_FAILED);
+            return;
+        }
+    }
     ReadModDataFromPacket(recvData, createInfo->ModData);
 
     if (!HasPermission(rbac::RBAC_PERM_SKIP_CHECK_CHARACTER_CREATION_TEAMMASK))
@@ -689,6 +819,24 @@ void WorldSession::HandleCharCreateOpcode(WorldPacket& recvData)
                 return;
             }
 
+            // MergedWorlds research 18 chunk 18.4a (plan B.2): the create block's core rules, then the modules' (all or nothing)
+            if (createInfo->MWCreate.present)
+            {
+                std::string reason;
+                if (!CheckMWCreateBlock(createInfo->MWCreate, createInfo->Race, createInfo->Gender, reason))
+                {
+                    LOG_INFO("server.mwcreate", "Character creation not made (account {}, name {}): {}", GetAccountId(), createInfo->Name, reason);
+                    SendCharCreate(CHAR_CREATE_ERROR);
+                    return;
+                }
+                if (!sScriptMgr->CanCreateCharacterWithSections(this, *createInfo, reason))
+                {
+                    LOG_INFO("server.mwcreate", "Character creation stopped by a module (account {}, name {}): {}", GetAccountId(), createInfo->Name, reason);
+                    SendCharCreate(CHAR_CREATE_ERROR);
+                    return;
+                }
+            }
+
             std::shared_ptr<Player> newChar(new Player(this), [](Player* ptr)
             {
                 // Only when player is created correctly do clean
@@ -717,6 +865,12 @@ void WorldSession::HandleCharCreateOpcode(WorldPacket& recvData)
 
             // Player created, save it now
             newChar->SaveToDB(characterTransaction, true, false);
+            // MergedWorlds research 18 chunk 18.4a (plan B.3): the modules' rows of a creation with the create block, in the same transaction
+            if (createInfo->MWCreate.present)
+            {
+                newChar->AppendCreateClassFlags(characterTransaction);
+                sScriptMgr->OnPlayerCreateSave(newChar.get(), characterTransaction);
+            }
             createInfo->CharCount++;
 
             LoginDatabasePreparedStatement* stmt = LoginDatabase.GetPreparedStatement(LOGIN_REP_REALM_CHARACTERS);
@@ -1372,6 +1526,9 @@ void WorldSession::HandlePlayerLoginFromDB(LoginQueryHolder const& holder)
     if (pCurrChar->HasAtLoginFlag(AT_LOGIN_FIRST))
     {
         pCurrChar->RemoveAtLoginFlag(AT_LOGIN_FIRST);
+        // MergedWorlds research 18 chunk 18.4a (plan B.3): a set made at creation: each seated class not of Azeroth gets its first activation,
+        // before the modules' first-login hook (mod-everquest skips its own class start for such a set, 18.5)
+        pCurrChar->ActivateClassesMadeAtCreate();
         sScriptMgr->OnPlayerFirstLogin(pCurrChar);
     }
 

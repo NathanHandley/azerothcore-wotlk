@@ -132,7 +132,12 @@ enum MWCharacterFlags : uint32
     // worn item an owner (its group's choice rows of the current pair were written), placed the worn items no active class may wear (the bags, the
     // mail when they are full) and emptied the inbox (mw_character_combo_inventory) into the class sets.  Written in ONE transaction with those
     // rows (Player::_LoadClassEquipment), so a changeover that did not commit leaves the character as it was and is tried again at its next login
-    MW_CHARACTER_FLAG_EQUIPMENT_PER_CLASS       = 0x00000010
+    MW_CHARACTER_FLAG_EQUIPMENT_PER_CLASS       = 0x00000010,
+    // 0x20 is reserved for the astral access bit (E:\MW\SHARED.md, research 17a's row)
+    // Research 18 chunk 18.4a: the set was made at creation from the core create block (Player::InitClassSetAtCreate): no legacy bootstrap ran; a
+    // module skips its own first-login class start (mod-everquest's SetInitialEQClassesForPlayer, 18.5).  At the first login the core activates each
+    // seated class of a world other than Azeroth (Player::ActivateClassesMadeAtCreate)
+    MW_CHARACTER_FLAG_SET_AT_CREATE             = 0x00000040
 };
 
 // mw_character_class.flags (DESIGN.md appendix B.0's import marks).  The class switch engine (stage 3a-2) marks the Primary and the Secondary

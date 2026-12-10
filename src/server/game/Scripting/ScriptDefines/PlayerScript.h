@@ -41,6 +41,8 @@ namespace WorldPackets::NPC
 struct WhoListWorldInfo; // MergedWorlds, WhoListCacheMgr.h
 struct MWProgressionSummary; // MergedWorlds (CORE-QUEUE 8c), MWProgression.h
 struct Position; // MergedWorlds (MW-DEV CORE-QUEUE 8k C1), OnPlayerBeforePetCommand
+class CharacterCreateInfo; // MergedWorlds research 18 chunk 18.4a, CanCreateCharacterWithSections
+class WorldSession;
 
 // MergedWorlds: the values of a character's row that a game identity form (mod-rowow's RO form) changes while it's on
 struct PlayerSaveValues
@@ -282,6 +284,8 @@ enum PlayerHook
     PLAYERHOOK_ON_PROGRESSION_PACKET, // MergedWorlds (research 34, 34-A1)
     PLAYERHOOK_ON_PROGRESSION_SUMMARY, // MergedWorlds (research 35 D1821, CORE-QUEUE 8c)
     PLAYERHOOK_ON_BEFORE_PET_COMMAND, // MergedWorlds (MW-DEV CORE-QUEUE 8k C1; E:\MW\SHARED.md section 11: module guardians)
+    PLAYERHOOK_CAN_CREATE_CHARACTER_WITH_SECTIONS, // MergedWorlds research 18 chunk 18.4a (E:\MW\SHARED.md: Character create block)
+    PLAYERHOOK_ON_CREATE_SAVE,                     // MergedWorlds research 18 chunk 18.4a
     PLAYERHOOK_END
 };
 
@@ -1321,6 +1325,23 @@ public:
      */
     [[nodiscard]] virtual bool OnPlayerBeforePetCommand(Player* /*player*/, Unit* /*pet*/, uint8 /*flag*/, uint32 /*actionOrSpell*/, ObjectGuid /*target*/,
         Position const* /*dest*/) { return false; }
+
+    /**
+     * @brief MergedWorlds research 18 chunk 18.4a (MWDevNotes research\18-4-PLAN-Rev1.md B.2): a creation that carries the core create block,
+     *        after the core's own checks of sections 1, 4 and 5 passed, before Player::Create.  All or nothing: one false refuses the creation
+     *        (CHAR_CREATE_ERROR; the core logs one INFO line with reason).  A module that is off returns true (and logs its own sections as ignored).
+     *        Called on the world thread (the session's query callback); read only startup-loaded data, take no lock.  Sections: info.GetMWCreate()
+     *        (GetSection(id), GetClass(world), GetIdentity(world)); a not-offered world's entries are already dropped
+     * @return false to refuse, with reason set
+     */
+    [[nodiscard]] virtual bool CanCreateCharacterWithSections(WorldSession* /*session*/, CharacterCreateInfo const& /*info*/, std::string& /*reason*/) { return true; }
+
+    /**
+     * @brief MergedWorlds research 18 chunk 18.4a (plan B.3): right after the new character's SaveToDB, before the creation's transaction commits,
+     *        only for a creation with the core create block.  Rows appended to trans commit (or fail) with the character.  The world thread.
+     *        player->GetMWCreateBlock() holds the block
+     */
+    virtual void OnPlayerCreateSave(Player* /*player*/, CharacterDatabaseTransaction /*trans*/) { }
 };
 
 #endif
