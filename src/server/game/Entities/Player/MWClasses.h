@@ -29,6 +29,7 @@
 #include <unordered_set>
 #include <vector>
 
+class Creature;
 class Item;
 class Player;
 class WorldPacket;
@@ -959,6 +960,29 @@ public:
     // OnClassDeactivated and a switch's save or reload, never for a refused, called-off or failed switch, never at logout.  Memory only: no
     // database, no class switch, no class set setter, no packet
     virtual void OnClassLentChanged(Player* /*player*/, uint8 /*slot*/, MWClassId /*cls*/, bool /*lent*/) { }
+
+    // 29-E2c (research 29 spec D1226, s29e1b PLAN.md 2.1, agreed with Lane CoH and reviewed by Lane Core R1, 2026-12-09): the Ability Link's
+    // apparition wears the look of the world that owns the linked partner spell.  The core asks these two only of that world's handler, never of
+    // Azeroth's (the core writes the WoW look itself: the character's native display and race, its bytes and the class's items).  classSlot: the
+    // slot (MWClassSlot) of this world's class that owns the partner spell, or 0xFF when no seated class owns it (use the worn items).  Both are
+    // read-only and stateless: they must work while the player shows another world (any form, illusion or transform), so they read the character's
+    // own identity, never what it shows now.  Memory only, never the database: ApparitionDisplay runs on the player's map thread (at the summon,
+    // before the creature is added to the map, and at a re-dress); BuildApparitionMirrorData runs there (the push at the summon) and on the world
+    // thread while no map updates (CMSG_GET_MIRRORIMAGE_DATA, PROCESS_THREADUNSAFE, from any client in view).  The functions take Player* (not
+    // const) only because the module's helpers do; they must not change the player.
+    //
+    // ApparitionDisplay: true with the creature display id and its scale (1.0 = the model's own size; the core multiplies it by
+    // MW.AbilityLink.Apparition.ScalePct) when this world has a character model for the character's identity.  False: the core shows the WoW look
+    // (and then never asks BuildApparitionMirrorData).
+    virtual bool ApparitionDisplay(Player* /*player*/, uint8 /*classSlot*/, uint32& /*displayIdOut*/, float& /*scaleOut*/) const { return false; }
+    // BuildApparitionMirrorData: asked only when ApparitionDisplay said true for this apparition.  data arrives as an empty SMSG_MIRRORIMAGE_DATA
+    // (the handler may Initialize it again); true when it holds the whole body for apparition: its guid, its display (UNIT_FIELD_DISPLAYID: the
+    // client drops data whose display differs), race, gender, class, skin, face, hair, hair color, facial hair, guild and the 11 item displays (head,
+    // shoulders, body, chest, waist, legs, feet, wrists, hands, back, tabard).  The items of the class are Player::GetClassLookItem(classSlot, group).
+    // Asked first at the dress, right after ApparitionDisplay, on the map thread, with a scratch packet (review S3): the creature then has its guid
+    // and the handler's display in UNIT_FIELD_DISPLAYID but may not be in the world yet (before AddToMap).  False there: the core shows the whole
+    // WoW look (display and bytes) instead.  False at a later request: the core sends the WoW bytes with the creature's display (a LOG_DEBUG line).
+    virtual bool BuildApparitionMirrorData(Player* /*player*/, Creature const* /*apparition*/, uint8 /*classSlot*/, WorldPacket& /*data*/) const { return false; }
 };
 
 // Stage 10 chunk 10.2 (MWDevNotes research 15 section 4.5, TODO T24): the character's own values while a game form shows another game's.  Taken
