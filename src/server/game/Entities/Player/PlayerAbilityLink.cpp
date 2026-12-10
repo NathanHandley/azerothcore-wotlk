@@ -7,6 +7,14 @@
  * action-button opcode, so the per-player state in Player::CustomData needs no lock.  The settings are atomics (map threads read them at every
  * press while the world thread writes them).
  *
+ * 29-E2b: 0x562 goes through a token bucket (8 sets, then one per 125 ms) kept in the same CustomData state; a set refused for rate is not dropped
+ * silently any more: it owes the client one coalesced 0x563 (see LinkState::echoOwed).
+ *
+ * 29-E2c (s29e1b PLAN.md 2.1-2.3, Lane Core review R1-R4): the apparition wears the look of the world that owns the partner, dressed by field
+ * writes before AddToMap (a private copy of Map::SummonCreature, SummonApparition below), so the create block every client gets already carries
+ * the final display, mirror flag and scale.  It answers CMSG_GET_MIRRORIMAGE_DATA itself (BuildApparitionMirrorData) and stays ReleaseHoldMs
+ * after the partner's cast.
+ *
  * The apparition is never held as a pointer: its guid is looked up on the player's map each time.  Its summon is TEMPSUMMON_TIMED_DESPAWN with
  * a backstop of the life left + ExitFadeMs + 5000 ms (TempSummon's own timer, refreshed whenever the life moves), so a missed removal hook
  * cannot leak it.  Every lambda checks a token or serial before acting, so a stale one does nothing.
@@ -15,16 +23,22 @@
 #include "MWAbilityLink.h"
 #include "Chat.h"
 #include "Config.h"
+#include "CellImpl.h"
 #include "Creature.h"
+#include "DBCStores.h"
 #include "GameTime.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "Log.h"
 #include "MWClasses.h"
+#include "MWWorlds.h"
+#include "Map.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
+#include "ScriptMgr.h"
 #include "Spell.h"
-#include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StringFormat.h"
@@ -44,11 +58,16 @@ namespace
 
     constexpr uint32 INTENT_FRESH_MS = 1000;        // spec 3.4 step 2: an intent is taken only by a cast within 1 s
     constexpr uint32 ARM_FRESH_MS = 30000;          // .mwlink arm: the rig presses through Lua some seconds after the command
-    constexpr uint32 SET_RATE_MS = 100;             // 0x562: one per 100 ms (global per player in 29-E1, PLAN.md departures)
+    // 29-E2b (s29e1b PLAN.md 2.4.4, Lane Core review R5): 0x562's token bucket, per player.  A burst of SET_BUCKET_TOKENS sets goes through (a
+    // drag that swaps two linked buttons, "Put on the bar" right after another set), then one per SET_REFILL_MS
+    constexpr uint32 SET_BUCKET_TOKENS = 8;
+    constexpr uint32 SET_REFILL_MS = 125;
     constexpr uint32 EXPIRY_GRACE_MS = 500;         // PLAN.md S1: the final 0x564 when a joint cast is not completed by joint + 500 ms
     constexpr uint32 EXPIRY_RECHECK_MS = 250;       // ... re-checked while the trigger is still casting (pushback)
     constexpr uint32 BACKSTOP_EXTRA_MS = 5000;      // PLAN.md: the summon's backstop is the life + 5000 ms
-    constexpr uint32 APPARITION_CLONE_SPELL = 45204; // Mirror Image's "Clone Me!": SPELL_AURA_CLONE_CASTER, the plain mirror look
+    constexpr uint8 LOOK_WORN_ITEMS = 0xFF;         // 29-E2c: no seated class owns the shown spell: the look's items are the worn ones
+    constexpr uint32 APPARITION_ENTRY_FIRST = 160000; // the apparition entry band (MW.AbilityLink.ApparitionEntry's range)
+    constexpr uint32 APPARITION_ENTRY_LAST = 160099;
     constexpr uint32 APPARITION_FACTION = 35;       // friendly to all
 
     // ------------------------------------------------------------------ settings
@@ -69,11 +88,11 @@ namespace
         { "Enable",                         1,      0,      1,       false, -1,    "0 off (every press goes alone, no 0x563/0x564/0x566), 1 on" },
         { "Cooldown",                       10000,  0,      600000,  false, -1,    "ms, the link cooldown after a joint cast went" },
         { "MinFormTime",                    2000,   0,      30000,   false, -1,    "ms, the apparition's shortest life from the press" },
-        { "ApparitionEntry",                160000, 160000, 160099,  false, -1,    "creature entry (band 160000-160099)" },
+        { "ApparitionEntry",                APPARITION_ENTRY_FIRST, APPARITION_ENTRY_FIRST, APPARITION_ENTRY_LAST, false, -1, "creature entry (band 160000-160099)" },
         { "Apparition.Mode",                0,      0,      1,       false, -1,    "0 beside the player, 1 over the player (the client draws it)" },
         { "Apparition.Distance",            1.5,    0,      10,      true,  -1,    "yards from the player (beside)" },
         { "Apparition.Angle",               90,     -180,   180,     true,  -1,    "degrees from the player's facing, + = the player's left (beside)" },
-        { "Apparition.ScalePct",            100,    50,     150,     false, -1,    "% of the player's scale (server, seen by all)" },
+        { "Apparition.ScalePct",            100,    50,     150,     false, -1,    "% of the look's own scale (server, seen by all)" },
         { "Apparition.OpacityPct",          80,     0,      100,     false, -1,    "% (client, from 0x566)" },
         { "Apparition.EntryKit",            0,      0,      1000000, false, -1,    "SpellVisualKit id played at the summon, 0 none" },
         { "Apparition.ExitKit",             0,      0,      1000000, false, -1,    "SpellVisualKit id played at the leave, 0 none" },
@@ -81,8 +100,9 @@ namespace
         { "Apparition.EntryFadeMs",         250,    0,      5000,    false, -1,    "ms (client fade in, from 0x566)" },
         { "Apparition.ExitFadeMs",          400,    0,      5000,    false, -1,    "ms (client fade out; the server despawns after it)" },
         { "Apparition.Linger",              0,      0,      10000,   false, -1,    "ms after max(joint cast end, GCD end)" },
+        { "Apparition.ReleaseHoldMs",       4500,   0,      5000,    false, -1,    "ms the apparition stays after the partner's cast (the client leaves on its own watch first; a stock client sees it until about hold + ExitFadeMs)" },
         { "Apparition.FaceTarget",          1,      0,      1,       false, -1,    "0/1: the apparition faces the target" },
-        { "Apparition.MirrorWeapons",       1,      0,      1,       false, -1,    "0/1: the apparition shows the player's weapons" },
+        { "Apparition.MirrorWeapons",       1,      0,      1,       false, -1,    "0/1: the apparition shows the weapons of the class whose look it wears" },
         { "Apparition.CastEmoteState",      0,      0,      1000,    false, -1,    "emote state held during the joint cast, 0 off (Lane Two's client draws the pre-cast)" },
         { "Apparition.CastEmote",           0,      0,      1000,    false, -1,    "one-shot emote when the partner goes, 0 off" },
         { "DebugChat",                      0,      0,      1,       false, -1,    "0/1: one chat line per press that goes alone, and per finish" },
@@ -156,7 +176,12 @@ namespace
         uint64 cooldownUntilMs = 0;
         uint32 cooldownTotalMs = 0;
 
-        uint64 lastSetMs = 0;                       // 0x562 rate limit
+        // 0x562's token bucket (29-E2b).  A set refused for rate owes the client one 0x563 (echoOwed): it goes out with the next handled set's echo,
+        // or from the player's update (m_Events) once a token is back, or with the form-end resend while a game form is on.  Every 0x563 pays it
+        uint32 setTokens = SET_BUCKET_TOKENS;
+        uint64 setRefillMs = 0;                     // the time the tokens were last counted up to (whole SET_REFILL_MS steps)
+        bool echoOwed = false;
+        bool echoEventPending = false;              // one m_Events lambda at most
         uint8 lastResult = MWAbilityLink::RESULT_NONE;
         uint32 lastTrigger = 0;
         uint32 lastPartner = 0;
@@ -170,6 +195,15 @@ namespace
         uint32 apparitionShown = 0;
         uint32 apparitionTrigger = 0;
         uint32 apparitionJointMs = 0;
+        // 29-E2c: the look it wears: the world and class slot that own the shown spell, and whether that world's handler gave the display
+        uint8 apparitionWorld = MW_CLASS_WORLD_NONE;
+        uint8 apparitionClassSlot = LOOK_WORN_ITEMS;
+        bool apparitionLookFromHandler = false;
+        uint32 apparitionDisplay = 0;
+        uint32 apparitionDressSerial = 0;           // bumped at each dress: the delayed re-dress push's key (review S2)
+        // Review N10: the apparition that left (kind 2 sent, despawned ExitFadeMs later) is still answered for its fade.  If a new one is summoned
+        // within those 400 ms, the leaving one is answered with the new look; its display differs, so the client drops it (harmless)
+        ObjectGuid leavingGuid;
         bool leavePending = false;
         uint32 leaveToken = 0;
         uint64 leaveAtMs = 0;
@@ -359,6 +393,7 @@ namespace
         }
         LOG_INFO(LOG_NAME, "Apparition {} of {} ({}) leaves: {}{}", guid.ToString(), player->GetName(), player->GetGUID().GetCounter(), reason,
             creature ? "" : " (not found on the map)");
+        st->leavingGuid = creature ? guid : ObjectGuid::Empty;
         st->apparitionGuid.Clear();
         ++st->apparitionGeneration;
         st->leavePending = false;
@@ -412,33 +447,245 @@ namespace
         }
     }
 
-    void SetupApparition(Player* player, TempSummon* summon)
+    // 29-E2c (PLAN.md 2.1, Q7): the world and class slot whose look the apparition wears: the first seated class (Primary, Secondary, Bonus) that
+    // owns the shown spell, the same walk as MWAbilityLink::GetOwnerWorld; a preview (shownSpell 0) shows the Primary's.  None: no world, and the
+    // worn items
+    void GetLookOwner(Player const* player, uint32 shownSpell, uint8& world, uint8& classSlot)
     {
-        // Not targetable, never in combat (the template has the same flags; set again in case the row was edited)
+        world = MW_CLASS_WORLD_NONE;
+        classSlot = LOOK_WORN_ITEMS;
+        MWActiveClass const* slots[MAX_MW_CLASS_SLOTS] = { &player->GetPrimaryClass(), &player->GetSecondaryClass(), &player->GetBonusClass() };
+        for (uint8 slot = 0; slot < MAX_MW_CLASS_SLOTS; ++slot)
+        {
+            MWActiveClass const* active = slots[slot];
+            if (!active->IsSet())
+                continue;
+            if (shownSpell ? sMWClassMgr->ClassOwnsSpell(active->cls, shownSpell) : slot == MW_CLASS_SLOT_PRIMARY)
+            {
+                world = active->cls.world;
+                classSlot = slot;
+                return;
+            }
+        }
+    }
+
+    // Review M1: the character's own WoW model, from ChrRaces for its REAL race and native gender, as Player::InitDisplayIds derives it.  Never
+    // the live UNIT_FIELD_NATIVEDISPLAYID: mod-cityofheroes (the hero body, also out of a form) and mod-cfbg (a fake race's morph) write it.
+    // The live field only when ChrRaces has no model
+    uint32 GetWoWLookDisplay(Player const* player)
+    {
+        ChrRacesEntry const* race = sChrRacesStore.LookupEntry(player->getRace(true));
+        uint32 const display = race ? (player->GetNativeGender() == GENDER_FEMALE ? race->model_f : race->model_m) : 0;
+        return display ? display : player->GetNativeDisplayId();
+    }
+
+    // 29-E2c: the look as plain field writes, safe before AddToMap (PLAN.md 2.1, 2.2 S1; no clone aura 45204 any more).  The partner world's
+    // handler gives the display (MWClassWorldHandler::ApparitionDisplay, never asked for Azeroth, review R1); otherwise the character's own WoW
+    // model (GetWoWLookDisplay).  The scale is the look's, times ScalePct.
+    // Review S3: the look is decided once, here, on the map thread: the handler's look is taken only when it ALSO builds the mirror data now
+    // (asked once with a scratch packet, the creature already holding its guid and the handler's display); otherwise the whole WoW look, display
+    // and bytes, never a mix.
+    // Review N4: field writes, not Creature::SetDisplayId, on purpose: no gender byte from the model info (the client takes the gender from the
+    // mirror data), no OnDisplayIdChange (mod-everquest's works on players only), and the scale is set right after
+    void DressApparition(Player* player, Creature* creature, LinkState* st, uint8 world, uint8 classSlot)
+    {
+        uint32 display = 0;
+        float scale = 1.0f;
+        bool fromHandler = false;
+        if (world != MW_CLASS_WORLD_NONE && world != MW_WORLD_AZEROTH)
+        {
+            if (MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(world))
+            {
+                if (handler->ApparitionDisplay(player, classSlot, display, scale))
+                {
+                    if (display && sCreatureDisplayInfoStore.LookupEntry(display) && scale > 0.0f)
+                    {
+                        creature->SetUInt32Value(UNIT_FIELD_DISPLAYID, display);
+                        WorldPacket probe(SMSG_MIRRORIMAGE_DATA, 68);
+                        if (handler->BuildApparitionMirrorData(player, creature, classSlot, probe))
+                            fromHandler = true;
+                        else
+                            LOG_DEBUG(LOG_NAME, "Apparition {} of {}: world {} ({}) gave display {} but no mirror data: the whole WoW look instead",
+                                creature->GetGUID().ToString(), player->GetName(), uint32(world), handler->GetName(), display);
+                    }
+                    else
+                        LOG_DEBUG(LOG_NAME, "Apparition of {}: world {} ({}) gave display {} scale {}, not a usable display: the WoW look instead",
+                            player->GetName(), uint32(world), handler->GetName(), display, scale);
+                }
+            }
+        }
+        if (!fromHandler)
+        {
+            display = GetWoWLookDisplay(player);
+            scale = 1.0f;
+        }
+
+        creature->SetUInt32Value(UNIT_FIELD_DISPLAYID, display);
+        creature->SetNativeDisplayId(display);
+        creature->SetUnitFlag2(UNIT_FLAG2_MIRROR_IMAGE);     // every client asks for SMSG_MIRRORIMAGE_DATA (BuildApparitionMirrorData answers)
+        creature->SetObjectScale(scale * float(MWAbilityLink::GetInt(MWAbilityLink::SETTING_SCALE_PCT)) / 100.0f);
+
+        // The weapons: the class's own (spec D1226), as virtual items
+        for (uint8 slot = 0; slot < 3; ++slot)
+        {
+            uint32 entry = 0;
+            if (MWAbilityLink::GetInt(MWAbilityLink::SETTING_MIRROR_WEAPONS))
+                if (Item const* item = player->GetClassLookItem(classSlot, uint8(EQUIPMENT_SLOT_MAINHAND + slot)))
+                    entry = item->GetEntry();
+            creature->SetVirtualItem(slot, entry);
+        }
+
+        st->apparitionWorld = world;
+        st->apparitionClassSlot = classSlot;
+        st->apparitionLookFromHandler = fromHandler;
+        st->apparitionDisplay = display;
+        ++st->apparitionDressSerial;
+    }
+
+    // Not targetable, never in combat (the template has the same flags; set again in case the row was edited), then the look.  Field and flag
+    // writes only: it runs before AddToMap (nothing here sends a packet, moves, or needs the map)
+    void SetupApparition(Player* player, TempSummon* summon, LinkState* st, uint8 world, uint8 classSlot)
+    {
         summon->SetReactState(REACT_PASSIVE);
         summon->SetFaction(APPARITION_FACTION);
         summon->SetImmuneToAll(true);
         summon->SetUnitFlag(UnitFlags(UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_PACIFIED));
+        summon->SetUInt32Value(UNIT_NPC_EMOTESTATE, uint32(MWAbilityLink::GetInt(MWAbilityLink::SETTING_CAST_EMOTE_STATE)));
+        DressApparition(player, summon, st, world, classSlot);
+    }
 
-        // The plain mirror look: the clone aura first, because it sets the display and with it the scale back to 1 (design check S3b).
-        // Unit::AddAura tests spell immunity; the template sets no CreatureImmunitiesId (design check S3a)
-        if (Aura* aura = player->AddAura(APPARITION_CLONE_SPELL, summon))
+    // Review R3 (PLAN.md 2.2 S1): Map::SummonCreature (Object.cpp:2248-2357, which points back here) with WorldObject::SummonCreature's type (Object.cpp:2455-2467), copied
+    // so the apparition is dressed BEFORE AddToMap.  AddToMap sends the create to every client in view at once (Map.cpp:351,
+    // TempSummon::UpdateObjectVisibilityOnCreate), so whatever is set after it reaches them as a second update and a model swap (PLAN.md 1.3
+    // step 3).  The copy keeps only the branch the apparition takes (no SummonPropertiesEntry: UNIT_MASK_SUMMON, no vehicle, no spell); every
+    // mirrored statement names its source line.  Re-check it when Map::SummonCreature changes
+    TempSummon* SummonApparition(Player* player, LinkState* st, uint32 entry, Position const& pos, uint32 duration, uint8 world, uint8 classSlot)
+    {
+        Map* map = player->GetMap();
+        // Object.cpp:2299-2301: phase = summoner->GetPhaseMask()
+        uint32 const phase = player->GetPhaseMask();
+        // Object.cpp:2306-2307: case UNIT_MASK_SUMMON: new TempSummon(properties, summoner->GetGUID()); properties is null (Object.cpp:2459)
+        TempSummon* summon = new TempSummon(nullptr, player->GetGUID());
+        // Object.cpp:2325: EnsureGridLoaded(Cell(x, y)), private to Map; Map::LoadGrid(x, y) is its public wrapper (Map.cpp:217-220)
+        map->LoadGrid(pos.GetPositionX(), pos.GetPositionY());
+        // Object.cpp:2326-2330: Create(GenerateLowGuid<HighGuid::Unit>(), map, phase, entry, vehId 0, x, y, z, o), delete on failure.  The
+        // orientation is the create position's (it already faces the target, S2)
+        if (!summon->Create(map->GenerateLowGuid<HighGuid::Unit>(), map, phase, entry, 0, pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ(),
+            pos.GetOrientation()))
         {
-            if (aura->GetMaxDuration() > 0)
+            delete summon;
+            return nullptr;
+        }
+        // Object.cpp:2332: UNIT_CREATED_BY_SPELL = spellId (0: WorldObject::SummonCreature passes none, Object.cpp:2459)
+        summon->SetUInt32Value(UNIT_CREATED_BY_SPELL, 0);
+        // Object.cpp:2334
+        summon->SetHomePosition(pos);
+        // Object.cpp:2336
+        summon->InitStats(duration);
+        // Object.cpp:2338 (visibleBySummonerOnly false, WorldObject::SummonCreature's default)
+        summon->SetVisibleBySummonerOnly(false);
+        // Object.cpp:2461: WorldObject::SummonCreature sets the type after the add; a plain field, set before it here
+        summon->SetTempSummonType(TEMPSUMMON_TIMED_DESPAWN);
+
+        // Not in the stock code: the dress, before the add (order InitStats -> SetupApparition -> AddToMap -> InitSummon, review R3)
+        SetupApparition(player, summon, st, world, classSlot);
+
+        // Object.cpp:2340-2342: the transport test, with the player as the summoner
+        bool const summonerHasTransport = player->GetTransport() != nullptr;
+        bool const summonerIsVehicle = player->IsVehicle();
+        bool const checkTransport = summon->GetOwnerGUID().IsPlayer() || (summonerHasTransport && !summonerIsVehicle);
+        // Object.cpp:2343-2347
+        if (!map->AddToMap(summon->ToCreature(), checkTransport))
+        {
+            delete summon;
+            return nullptr;
+        }
+        // Object.cpp:2349
+        summon->InitSummon();
+        // Object.cpp:2351-2354: MoveInLineOfSight for nearby players and creatures
+        Acore::AIRelocationNotifier notifier(*summon, true);
+        Cell::VisitObjects(summon, notifier, map->GetVisibilityRange());
+        return summon;
+    }
+
+    // 29-E2c: SMSG_MIRRORIMAGE_DATA for a live apparition.  The partner world's handler builds it when it gave the display; otherwise the WoW look
+    // (the stock handler's layout, SpellHandler.cpp, with the character's native race and gender and the class's own items)
+    void BuildMirrorData(Player* player, Creature const* apparition, LinkState const* st, WorldPacket& data)
+    {
+        data.Initialize(SMSG_MIRRORIMAGE_DATA, 68);
+        if (st->apparitionLookFromHandler && st->apparitionWorld != MW_CLASS_WORLD_NONE)
+        {
+            if (MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(st->apparitionWorld))
             {
-                aura->SetMaxDuration(-1);
-                aura->SetDuration(-1);
+                if (handler->BuildApparitionMirrorData(player, apparition, st->apparitionClassSlot, data))
+                    return;
+                // A false may leave part of a body: start again
+                data.Initialize(SMSG_MIRRORIMAGE_DATA, 68);
+                LOG_DEBUG(LOG_NAME, "Apparition {} of {}: world {} ({}) gave mirror data at the dress but not now: the WoW bytes with its display {}",
+                    apparition->GetGUID().ToString(), player->GetName(), uint32(st->apparitionWorld), handler->GetName(), apparition->GetDisplayId());
             }
         }
-        else
-            LOG_WARN(LOG_NAME, "Apparition {} of {}: the mirror aura {} did not apply; it shows its template display", summon->GetGUID().ToString(),
-                player->GetName(), APPARITION_CLONE_SPELL);
 
-        summon->SetObjectScale(player->GetObjectScale() * float(MWAbilityLink::GetInt(MWAbilityLink::SETTING_SCALE_PCT)) / 100.0f);
+        data << apparition->GetGUID();
+        data << uint32(apparition->GetDisplayId());                // the field the client compares (it drops data for another display)
+        data << uint8(player->getRace(true));                      // the character's own race, not a form's
+        data << uint8(player->GetNativeGender());
+        data << uint8(player->getClass());
+        data << uint8(player->GetByteValue(PLAYER_BYTES, 0));      // skin
+        data << uint8(player->GetByteValue(PLAYER_BYTES, 1));      // face
+        data << uint8(player->GetByteValue(PLAYER_BYTES, 2));      // hair
+        data << uint8(player->GetByteValue(PLAYER_BYTES, 3));      // hair color
+        data << uint8(player->GetByteValue(PLAYER_BYTES_2, 0));    // facial hair
+        data << uint32(player->GetGuildId());
 
-        if (MWAbilityLink::GetInt(MWAbilityLink::SETTING_MIRROR_WEAPONS))
-            for (uint32 slot = 0; slot < 3; ++slot)
-                summon->SetVirtualItem(slot, player->GetUInt32Value(PLAYER_VISIBLE_ITEM_1_ENTRYID + (EQUIPMENT_SLOT_MAINHAND + slot) * 2));
+        // The stock handler's 11 slots, in its order; the items the class shows (hide-helm and hide-cloak inside GetClassLookItem)
+        static uint8 const itemSlots[] =
+        {
+            EQUIPMENT_SLOT_HEAD, EQUIPMENT_SLOT_SHOULDERS, EQUIPMENT_SLOT_BODY, EQUIPMENT_SLOT_CHEST, EQUIPMENT_SLOT_WAIST, EQUIPMENT_SLOT_LEGS,
+            EQUIPMENT_SLOT_FEET, EQUIPMENT_SLOT_WRISTS, EQUIPMENT_SLOT_HANDS, EQUIPMENT_SLOT_BACK, EQUIPMENT_SLOT_TABARD
+        };
+        for (uint8 slot : itemSlots)
+        {
+            uint32 displayInfoId = 0;
+            if (Item const* item = player->GetClassLookItem(st->apparitionClassSlot, slot))
+            {
+                displayInfoId = item->GetTemplate()->DisplayInfoID;
+                sScriptMgr->OnGlobalMirrorImageDisplayItem(item, displayInfoId);
+            }
+            data << uint32(displayInfoId);
+        }
+    }
+
+    // S3: the data once to the set right after the create (a client whose model is not loaded yet drops it and asks itself: only a head start)
+    void PushMirrorData(Player* player, Creature* creature, LinkState const* st)
+    {
+        WorldPacket data;
+        BuildMirrorData(player, creature, st, data);
+        creature->SendMessageToSet(&data, false);
+    }
+
+    // Review S2: after a re-dress of a creature already in the world, the new UNIT_FIELD_DISPLAYID reaches the clients only with the map's
+    // SendObjectUpdates at the end of this Map::Update (sessions, players' m_Events, creatures, then the send); data sent before it names a display
+    // the client does not show yet, and is dropped.  So the push waits for the player's update to run twice: the first fire re-arms, the second
+    // runs in the next Map::Update, after that send.  Keyed on the guid and the dress serial: a newer dress or another apparition cancels it
+    void PushMirrorDataLater(Player* player, LinkState const* st, ObjectGuid guid, bool rearm)
+    {
+        uint32 const serial = st->apparitionDressSerial;
+        player->m_Events.AddEventAtOffset([player, guid, serial, rearm]()
+        {
+            if (!player->IsInWorld() || !player->FindMap())
+                return;
+            LinkState const* state = FindState(player);
+            if (!state || state->apparitionGuid != guid || state->apparitionDressSerial != serial)
+                return;
+            if (rearm)
+            {
+                PushMirrorDataLater(player, state, guid, false);
+                return;
+            }
+            if (Creature* creature = ObjectAccessor::GetCreature(*player, guid))
+                PushMirrorData(player, creature, state);
+        }, Milliseconds(1));
     }
 
     void PlaceApparition(Player* player, Creature* creature)
@@ -451,7 +698,10 @@ namespace
                 MWAbilityLink::GetFloat(MWAbilityLink::SETTING_ANGLE) * float(M_PI) / 180.0f);
     }
 
-    // Summons the apparition, or re-uses the one still up (no second entry kit), and sends 0x566 kind 1.  lifeMs: the projected life, for the backstop
+    // Summons the apparition, or re-uses the one still up (no second entry kit), and sends 0x566 kind 1.  lifeMs: the projected life, for the backstop.
+    // 29-E2c S2: for a press (shownSpell set) it faces the target and does not follow yet: the follow starts only when the press ends without a
+    // release (FinishActive, or OnCast before kind 3); after kind 3 it stands still until it leaves (rig defect D1).  A preview keeps 29-E1's
+    // order (follow, then face)
     Creature* SummonOrReuse(Player* player, LinkState* st, uint32 shownSpell, uint32 trigger, uint32 jointMs, uint32 shownMs, uint64 lifeMs, Unit* target)
     {
         uint32 const entry = uint32(MWAbilityLink::GetInt(MWAbilityLink::SETTING_APPARITION_ENTRY));
@@ -463,31 +713,52 @@ namespace
         if (!player->IsInWorld() || !player->FindMap())
             return nullptr;
 
+        uint8 world = MW_CLASS_WORLD_NONE;
+        uint8 classSlot = LOOK_WORN_ITEMS;
+        GetLookOwner(player, shownSpell, world, classSlot);
+        bool const faceTarget = target && target != player && MWAbilityLink::GetInt(MWAbilityLink::SETTING_FACE_TARGET);
+
         uint32 const backstop = uint32(std::min<uint64>(lifeMs, 600000)) + uint32(MWAbilityLink::GetInt(MWAbilityLink::SETTING_EXIT_FADE_MS)) +
             BACKSTOP_EXTRA_MS;
         Creature* creature = FindApparition(player, st);
         bool fresh = false;
+        bool redressed = false;
         if (!creature)
         {
             uint8 const mode = uint8(MWAbilityLink::GetInt(MWAbilityLink::SETTING_MODE));
             Position pos = mode == 1 ? player->GetPosition() : player->GetNearPosition(MWAbilityLink::GetFloat(MWAbilityLink::SETTING_DISTANCE),
                 MWAbilityLink::GetFloat(MWAbilityLink::SETTING_ANGLE) * float(M_PI) / 180.0f);
-            pos.SetOrientation(player->GetOrientation());
-            TempSummon* summon = player->SummonCreature(entry, pos, TEMPSUMMON_TIMED_DESPAWN, backstop);
+            // S2: the create position already faces the target (no facing spline after the add)
+            pos.SetOrientation(faceTarget ? pos.GetAngle(target) : player->GetOrientation());
+            TempSummon* summon = SummonApparition(player, st, entry, pos, backstop, world, classSlot);
             if (!summon)
             {
-                LOG_ERROR(LOG_NAME, "Apparition entry {} for {} ({}): SummonCreature failed", entry, player->GetName(), player->GetGUID().GetCounter());
+                LOG_ERROR(LOG_NAME, "Apparition entry {} for {} ({}): the summon failed", entry, player->GetName(), player->GetGUID().GetCounter());
                 return nullptr;
             }
-            SetupApparition(player, summon);
             creature = summon;
             fresh = true;
             st->apparitionGuid = summon->GetGUID();
             st->leavePending = false;
             ++st->leaveToken;
+            PushMirrorData(player, creature, st);
         }
-        else if (TempSummon* summon = creature->ToTempSummon())
-            summon->SetTimer(backstop);
+        else
+        {
+            if (TempSummon* summon = creature->ToTempSummon())
+                summon->SetTimer(backstop);
+            // Review R4: a re-used apparition's leave starts over; the caller schedules the new one (the pending lambda's token no longer matches)
+            st->leavePending = false;
+            st->leaveAtMs = 0;
+            ++st->leaveToken;
+            // PLAN.md 2.1: re-dressed when the shown world or class slot changed
+            if (world != st->apparitionWorld || classSlot != st->apparitionClassSlot)
+            {
+                DressApparition(player, creature, st, world, classSlot);
+                PushMirrorDataLater(player, st, creature->GetGUID(), true);
+                redressed = true;
+            }
+        }
 
         ++st->apparitionGeneration;
         st->apparitionPressMs = NowMs();
@@ -496,10 +767,22 @@ namespace
         st->apparitionTrigger = trigger;
         st->apparitionJointMs = jointMs;
 
-        PlaceApparition(player, creature);
-        creature->SetUInt32Value(UNIT_NPC_EMOTESTATE, uint32(MWAbilityLink::GetInt(MWAbilityLink::SETTING_CAST_EMOTE_STATE)));
-        if (target && target != player && MWAbilityLink::GetInt(MWAbilityLink::SETTING_FACE_TARGET))
-            creature->SetFacingToObject(target);
+        if (!shownSpell)
+        {
+            // A preview: 29-E1's order
+            PlaceApparition(player, creature);
+            if (faceTarget)
+                creature->SetFacingToObject(target);
+        }
+        else if (!fresh)
+        {
+            // A re-used apparition stops its follow of the last press and turns to the target (it stands still: SetFacingToObject sends a facing only then)
+            creature->GetMotionMaster()->Clear();
+            if (faceTarget)
+                creature->SetFacingToObject(target);
+        }
+        if (!fresh)
+            creature->SetUInt32Value(UNIT_NPC_EMOTESTATE, uint32(MWAbilityLink::GetInt(MWAbilityLink::SETTING_CAST_EMOTE_STATE)));
 
         // 0x566 kind 1 may reach a client before the creature's create block (it goes out with the map's visibility pass); the client holds it by guid
         SendApparition(player, st, MWAbilityLink::APPARITION_APPEAR, creature->GetGUID(), shownSpell, trigger, jointMs, shownMs);
@@ -528,9 +811,10 @@ namespace
             }
         }
 
-        LOG_INFO(LOG_NAME, "Apparition {} of {} ({}) {}: shown {} trigger {} joint {} ms, mode {}, scale {}%, backstop {} ms", creature->GetGUID().ToString(),
-            player->GetName(), player->GetGUID().GetCounter(), fresh ? "summoned" : "re-used", shownSpell, trigger, jointMs, uint32(st->apparitionMode),
-            MWAbilityLink::GetInt(MWAbilityLink::SETTING_SCALE_PCT), backstop);
+        LOG_INFO(LOG_NAME, "Apparition {} of {} ({}) {}: shown {} trigger {} joint {} ms, mode {}, scale {}%, backstop {} ms; look world {} slot {} display {} ({})",
+            creature->GetGUID().ToString(), player->GetName(), player->GetGUID().GetCounter(), fresh ? "summoned" : (redressed ? "re-used, re-dressed" : "re-used"),
+            shownSpell, trigger, jointMs, uint32(st->apparitionMode), MWAbilityLink::GetInt(MWAbilityLink::SETTING_SCALE_PCT), backstop,
+            uint32(st->apparitionWorld), uint32(st->apparitionClassSlot), st->apparitionDisplay, st->apparitionLookFromHandler ? "its world's" : "the WoW look");
         return creature;
     }
 
@@ -557,7 +841,11 @@ namespace
             MWAbilityLink::ResultName(code), why));
 
         if (Creature* creature = FindApparition(player, st))
+        {
             creature->SetUInt32Value(UNIT_NPC_EMOTESTATE, 0);
+            // 29-E2c S2: the press ended without the partner's cast (interrupted or failed): the player may move again, so the follow starts now
+            PlaceApparition(player, creature);
+        }
         ScheduleLeave(player, st, std::max<uint64>(st->activePressMs + uint64(MWAbilityLink::GetInt(MWAbilityLink::SETTING_MIN_FORM_TIME)), NowMs()));
     }
 
@@ -972,6 +1260,56 @@ bool MWAbilityLink::CheckPair(Player* player, uint32 trigger, uint32 partner, bo
 
 // ====================================================================== bars
 
+namespace
+{
+    // Adds the tokens of the whole SET_REFILL_MS steps since setRefillMs; a remainder carries over to the next count
+    void RefillSetTokens(LinkState* st, uint64 now)
+    {
+        if (st->setTokens >= SET_BUCKET_TOKENS || now < st->setRefillMs)
+        {
+            st->setTokens = std::min(st->setTokens, SET_BUCKET_TOKENS);
+            st->setRefillMs = now;
+            return;
+        }
+        uint64 const steps = (now - st->setRefillMs) / SET_REFILL_MS;
+        st->setTokens = uint32(std::min<uint64>(SET_BUCKET_TOKENS, st->setTokens + steps));
+        if (st->setTokens >= SET_BUCKET_TOKENS)
+            st->setRefillMs = now;
+        else
+            st->setRefillMs += steps * SET_REFILL_MS;
+    }
+
+    // The owed echo from the player's update, once a token is back.  Not while a game form is on (its bar holds no links, review S1): the debt stays
+    // and the form-end resend (SendActionButtons -> SendActionLinks) pays it
+    void EchoOwedTick(Player* player)
+    {
+        LinkState* st = FindState(player);
+        if (!st)
+            return;
+        st->echoEventPending = false;               // review N1: first, so a later refusal can always schedule again
+        if (!player->IsInWorld() || !st->echoOwed)
+            return;
+        if (player->GetGameFormWorld() != MW_CLASS_WORLD_NONE)
+        {
+            LOG_DEBUG(LOG_NAME, "0x563 owed to {} ({}): a game form is on, it rides the form-end resend", player->GetName(), player->GetGUID().GetCounter());
+            return;
+        }
+        LOG_DEBUG(LOG_NAME, "0x563 owed to {} ({}): sent from the update (a token is back)", player->GetName(), player->GetGUID().GetCounter());
+        MWAbilityLink::SendActionLinks(player);
+    }
+
+    // A set refused for rate: one echo is owed; the update sends it when the next token is back, unless a handled set's echo pays it first
+    void OweEcho(Player* player, LinkState* st, uint64 now)
+    {
+        st->echoOwed = true;
+        if (st->echoEventPending)
+            return;
+        st->echoEventPending = true;
+        uint64 const delay = st->setRefillMs + SET_REFILL_MS > now ? st->setRefillMs + SET_REFILL_MS - now : 1;
+        player->m_Events.AddEventAtOffset([player]() { EchoOwedTick(player); }, Milliseconds(delay));
+    }
+}
+
 bool MWAbilityLink::SetLink(Player* player, uint8 button, uint32 trigger, uint32 partner, bool fromClient, std::string& why)
 {
     if (!IsEnabled())
@@ -983,12 +1321,14 @@ bool MWAbilityLink::SetLink(Player* player, uint8 button, uint32 trigger, uint32
     uint64 const now = NowMs();
     if (fromClient)
     {
-        if (st->lastSetMs && now - st->lastSetMs < SET_RATE_MS)
+        RefillSetTokens(st, now);
+        if (!st->setTokens)
         {
+            OweEcho(player, st, now);
             why = SET_REFUSED_TOO_FAST;
             return false;
         }
-        st->lastSetMs = now;
+        --st->setTokens;
     }
     if (button >= MAX_LINK_BUTTON)
     {
@@ -1022,6 +1362,10 @@ void MWAbilityLink::SendActionLinks(Player const* player)
 {
     if (!player || !IsEnabled())
         return;
+
+    // 29-E2b: this 0x563 carries the whole state, so it pays an echo owed for a set refused for rate
+    if (LinkState* st = FindState(player))
+        st->echoOwed = false;
 
     std::vector<std::pair<uint8, uint32>> links;
     for (auto const& [button, actionButton] : player->GetActionButtons())
@@ -1299,10 +1643,14 @@ void MWAbilityLink::OnCast(Spell* spell)
 
     Creature* apparition = FindApparition(player, st);
     uint8 code = RESULT_PARTNER_FAILED;
+    bool releaseSent = false;       // 0x566 kind 3: the clients play the release animation from here
     if (ok)
     {
         if (apparition)
+        {
             SendApparition(player, st, APPARITION_PARTNER_CAST, apparition->GetGUID(), partner, trigger, jointMs, 0);
+            releaseSent = true;
+        }
 
         st->castingPartner = true;
         SpellCastResult const castResult = player->CastSpell(target, partner,
@@ -1341,24 +1689,40 @@ void MWAbilityLink::OnCast(Spell* spell)
     if (code != RESULT_WENT)
         DebugChat(player, Acore::StringFormat("{} went alone at the finish, code {}: {}", SpellLabel(trigger), uint32(code), why));
 
-    // The apparition casts with the player, then stays until max(press + MinFormTime, max(now, GCD end) + Linger)
+    // The apparition casts with the player, then stays until max(press + MinFormTime, max(now, GCD end) + Linger, now + ReleaseHoldMs)
     apparition = FindApparition(player, st);
     if (apparition)
     {
         apparition->SetUInt32Value(UNIT_NPC_EMOTESTATE, 0);
         if (code == RESULT_WENT)
-        {
-            if (target && GetInt(SETTING_FACE_TARGET))
-                apparition->SetFacingToObject(target);
             if (uint32 emote = uint32(GetInt(SETTING_CAST_EMOTE)))
                 apparition->HandleEmoteCommand(emote);
+        if (releaseSent)
+        {
+            // 29-E2c rig defect D1 (deploy13 RESULTS.md): once kind 3 is out the apparition neither moves nor turns until it leaves, so the clients
+            // play the release (cast kit anim 53) in place.  A follow or a facing spline here made it run (anim 5) and shuffle (anim 11) instead,
+            // and the client's watch left after 300 ms without 53.  It already faces the target from its create (S2) or its re-use; any motion
+            // still running is stopped.  Nothing else moves it during the hold: no follow was started (S2), the owner's movement reaches it only
+            // through a follow, the leave and the push lambdas move nothing, and a re-dress happens only in a new press's SummonOrReuse, whose own
+            // placement then applies
+            apparition->GetMotionMaster()->Clear();
+            apparition->StopMoving();
         }
+        else
+            // No release (the partner was refused before kind 3): the press is over, the player may move: follow
+            PlaceApparition(player, apparition);
     }
     uint64 const now = NowMs();
     uint64 const gcdEnd = press + spell->GetSpellInfo()->StartRecoveryTime;
     uint64 leaveAt = std::max<uint64>(press + uint64(GetInt(SETTING_MIN_FORM_TIME)), std::max(now, gcdEnd) + uint64(GetInt(SETTING_LINGER)));
     if (code != RESULT_WENT)
         leaveAt = std::max<uint64>(press + uint64(GetInt(SETTING_MIN_FORM_TIME)), now);
+    // 29-E2c (PLAN.md 2.3, review R4): after kind 3 the server keeps the apparition ReleaseHoldMs (0-5000) for its release animation; Lane Two's
+    // client leaves on its own watch before that, and kind 2 and the despawn go out at the end of the hold.  Keyed on kind 3 having gone, not on
+    // code 12: a partner refused by CastSpell after kind 3 (code 10) still had its release played.  Logout, death, a class switch and a map change
+    // still remove it at once (RemoveNow)
+    if (releaseSent)
+        leaveAt = std::max<uint64>(leaveAt, now + uint64(GetInt(SETTING_RELEASE_HOLD_MS)));
     ScheduleLeave(player, st, leaveAt);
 }
 
@@ -1441,6 +1805,7 @@ void MWAbilityLink::RemoveNow(Player* player, char const* reason)
     LOG_INFO(LOG_NAME, "Apparition {} of {} ({}) removed at once: {}{}", guid.ToString(), player->GetName(), player->GetGUID().GetCounter(), reason,
         creature ? "" : " (not found on the map; its backstop removes it)");
     st->apparitionGuid.Clear();
+    st->leavingGuid.Clear();
     ++st->apparitionGeneration;
     st->leavePending = false;
     ++st->leaveToken;
@@ -1459,6 +1824,7 @@ void MWAbilityLink::OnMapChanged(Player* player)
         LOG_INFO(LOG_NAME, "Apparition {} of {} ({}) forgotten at a map change", st->apparitionGuid.ToString(), player->GetName(),
             player->GetGUID().GetCounter());
     st->apparitionGuid.Clear();
+    st->leavingGuid.Clear();
     ++st->apparitionGeneration;
     st->leavePending = false;
     ++st->leaveToken;
@@ -1468,6 +1834,26 @@ void MWAbilityLink::OnLogin(Player* player)
 {
     // 0x564 kind 1 after the bars and their 0x563 (result 0 carries nothing at a login)
     SendLinkState(player, STATE_LOGIN, 0, 0, 0, 0, 0);
+}
+
+// Review R2: no guid -> owner index.  The entry band first (cheap), then the summoner, confirmed by the summoner's own state naming this guid
+bool MWAbilityLink::BuildApparitionMirrorData(Creature const* creature, WorldPacket& data)
+{
+    if (!creature || creature->GetEntry() < APPARITION_ENTRY_FIRST || creature->GetEntry() > APPARITION_ENTRY_LAST)
+        return false;
+    TempSummon const* summon = creature->ToTempSummon();
+    if (!summon)
+        return false;
+    Player* owner = ObjectAccessor::FindPlayer(summon->GetSummonerGUID());
+    // Review N2: creature low guids are per map, so an orphan left on the owner's old map (OnMapChanged forgets it; its backstop removes it) could
+    // share its guid with the owner's new apparition: only one on the owner's map is answered
+    if (!owner || owner->FindMap() != creature->FindMap())
+        return false;
+    LinkState const* st = FindState(owner);
+    if (!st || (st->apparitionGuid != creature->GetGUID() && st->leavingGuid != creature->GetGUID()))
+        return false;
+    BuildMirrorData(owner, creature, st, data);
+    return true;
 }
 
 // ====================================================================== .mwlink info
@@ -1522,8 +1908,42 @@ std::vector<std::string> MWAbilityLink::DescribePlayer(Player* player)
         lines.push_back(Acore::StringFormat("  joint cast: {} + {}, joint {} ms, {} ms since the press, code {}", st->activeTrigger, st->activePartner,
             st->activeJointMs, now - std::min(now, st->activePressMs), uint32(st->activeResult)));
     if (!st->apparitionGuid.IsEmpty())
+    {
         lines.push_back(Acore::StringFormat("  apparition {} (mode {}), leaves in {} ms", st->apparitionGuid.ToString(), uint32(st->apparitionMode),
             st->leavePending && st->leaveAtMs > now ? st->leaveAtMs - now : 0));
+        // 29-E2c, the rig's identity rows (P-I1..P-I4): the look, and the SMSG_MIRRORIMAGE_DATA every client gets, field by field
+        lines.push_back(Acore::StringFormat("  look: world {} class slot {} display {} (race model {}, native {}, shown now {}) from {}",
+            uint32(st->apparitionWorld), uint32(st->apparitionClassSlot), st->apparitionDisplay, GetWoWLookDisplay(player), player->GetNativeDisplayId(),
+            player->GetDisplayId(), st->apparitionLookFromHandler ? "its world's handler" : "the WoW look"));
+        if (Creature* creature = FindApparition(player, st))
+        {
+            WorldPacket data;
+            BuildMirrorData(player, creature, st, data);
+            if (data.size() == 68)
+            {
+                uint64 guid = 0;
+                uint32 display = 0;
+                uint32 guild = 0;
+                uint8 bytes[8] = { };
+                data >> guid >> display;
+                for (uint8& b : bytes)
+                    data >> b;
+                data >> guild;
+                std::string items;
+                for (uint8 i = 0; i < 11; ++i)
+                {
+                    uint32 item = 0;
+                    data >> item;
+                    items += Acore::StringFormat("{}{}", i ? " " : "", item);
+                }
+                lines.push_back(Acore::StringFormat("  mirror: display {} race {} gender {} class {} skin {} face {} hair {} haircolor {} facial {}; items {}",
+                    display, uint32(bytes[0]), uint32(bytes[1]), uint32(bytes[2]), uint32(bytes[3]), uint32(bytes[4]), uint32(bytes[5]), uint32(bytes[6]),
+                    uint32(bytes[7]), items));
+            }
+            else
+                lines.push_back(Acore::StringFormat("  mirror: {} bytes (not the 68 of the stock layout)", data.size()));
+        }
+    }
     else
         lines.push_back("  no apparition up");
     return lines;
