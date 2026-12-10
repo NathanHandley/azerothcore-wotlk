@@ -7774,8 +7774,10 @@ void Unit::RemoveAllMinionsByEntry(uint32 entry)
     {
         Unit* unit = *itr;
         ++itr;
+        // MergedWorlds (MW-DEV CORE-QUEUE 8k C1, K8S2-PROOF K-2): a stock same-entry eviction never ends a module guardian (its module ends it)
         if (unit->GetEntry() == entry && unit->IsCreature()
-                && unit->ToCreature()->IsSummon()) // minion, actually
+                && unit->ToCreature()->IsSummon() // minion, actually
+                && !MWModuleGuardians::IsModuleGuardian(unit))
             unit->ToTempSummon()->UnSummon();
         // i think this is safe because i have never heard that a despawned minion will trigger a same minion
     }
