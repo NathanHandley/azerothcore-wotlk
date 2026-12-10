@@ -217,11 +217,10 @@ bool MWModuleGuardians::TakeFrame(Player* owner, Guardian* guardian)
     if (!IsOwnedBy(guardian, owner) || !guardian->IsAlive() || !guardian->HasUnitTypeMask(UNIT_MASK_CONTROLLABLE_GUARDIAN) || owner->GetCharmGUID())
         return false;
 
+    // Already the holder: the bar is sent again (a class pet's removal ends with an empty SMSG_PET_SPELLS after the stock hand-over has sent the
+    // guardian's bar, Player::RemovePet), so a module refreshes it with this call
     ObjectGuid const holderGuid = owner->GetMinionGUID();
-    if (holderGuid == guardian->GetGUID())
-        return true;
-
-    if (holderGuid)
+    if (holderGuid && holderGuid != guardian->GetGUID())
     {
         // Only from a module guardian of the same world: never from a class pet, a charm or another module's guardian
         Unit* holder = ObjectAccessor::GetUnit(*owner, holderGuid);

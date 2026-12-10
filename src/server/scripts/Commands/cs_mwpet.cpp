@@ -107,6 +107,62 @@ namespace
                 player->CharmSpellInitialize();
     }
 
+    // The orders as stock HandlePetActionHelper gives them, CharmInfo flags included: an unscripted entry runs PetAI (PetAI::Permissible takes a
+    // controllable guardian of a player), which attacks while passive only when IsCommandAttack and returns by the command state
+    void TestFollow(Guardian* guardian, Player* player)
+    {
+        guardian->AttackStop();
+        guardian->InterruptNonMeleeSpells(false);
+        guardian->ClearInPetCombat();
+        guardian->GetMotionMaster()->MoveFollow(player, PET_FOLLOW_DIST, guardian->GetFollowAngle());
+        if (CharmInfo* charmInfo = guardian->GetCharmInfo())
+        {
+            charmInfo->SetCommandState(COMMAND_FOLLOW);
+            charmInfo->SetIsCommandAttack(false);
+            charmInfo->SetIsAtStay(false);
+            charmInfo->SetIsReturning(true);
+            charmInfo->SetIsCommandFollow(true);
+            charmInfo->SetIsFollowing(false);
+            charmInfo->RemoveStayPosition();
+            charmInfo->SetForcedSpell(0);
+            charmInfo->SetForcedTargetGUID();
+        }
+    }
+
+    void TestStay(Guardian* guardian)
+    {
+        guardian->StopMovingOnCurrentPos();
+        guardian->GetMotionMaster()->Clear(false);
+        guardian->GetMotionMaster()->MoveIdle();
+        if (CharmInfo* charmInfo = guardian->GetCharmInfo())
+        {
+            charmInfo->SetCommandState(COMMAND_STAY);
+            charmInfo->SetIsCommandAttack(false);
+            charmInfo->SetIsCommandFollow(false);
+            charmInfo->SetIsFollowing(false);
+            charmInfo->SetIsReturning(false);
+            charmInfo->SetIsAtStay(true);
+            charmInfo->SaveStayPosition(false);
+            charmInfo->SetForcedSpell(0);
+            charmInfo->SetForcedTargetGUID();
+        }
+    }
+
+    void TestAttack(Guardian* guardian, Unit* victim)
+    {
+        CharmInfo* charmInfo = guardian->GetCharmInfo();
+        if (!charmInfo || !guardian->IsAIEnabled || !guardian->AI())
+            return;
+        guardian->ClearUnitState(UNIT_STATE_FOLLOW);
+        guardian->AttackStop();
+        charmInfo->SetIsCommandAttack(true);
+        charmInfo->SetIsAtStay(false);
+        charmInfo->SetIsFollowing(false);
+        charmInfo->SetIsCommandFollow(false);
+        charmInfo->SetIsReturning(false);
+        guardian->AI()->AttackStart(victim);
+    }
+
     std::vector<Guardian*> GetTestGuardians(Player* player)
     {
         std::vector<Guardian*> guardians;
@@ -158,20 +214,12 @@ public:
                     case COMMAND_FOLLOW:
                         for (Guardian* guardian : guardians)
                             if (guardian->IsAlive())
-                            {
-                                guardian->AttackStop();
-                                guardian->GetMotionMaster()->MoveFollow(player, PET_FOLLOW_DIST, guardian->GetFollowAngle());
-                            }
+                                TestFollow(guardian, player);
                         break;
                     case COMMAND_STAY:
                         for (Guardian* guardian : guardians)
                             if (guardian->IsAlive())
-                            {
-                                guardian->AttackStop();
-                                guardian->GetMotionMaster()->Clear(false);
-                                guardian->GetMotionMaster()->MoveIdle();
-                                guardian->StopMoving();
-                            }
+                                TestStay(guardian);
                         break;
                     case COMMAND_ATTACK:
                     {
@@ -182,8 +230,8 @@ public:
                             break;
                         }
                         for (Guardian* guardian : guardians)
-                            if (guardian->IsAlive() && guardian->IsAIEnabled && guardian->AI())
-                                guardian->AI()->AttackStart(victim);
+                            if (guardian->IsAlive())
+                                TestAttack(guardian, victim);
                         break;
                     }
                     case COMMAND_ABANDON:
@@ -209,9 +257,12 @@ public:
                 // P3: a refused ordinary spell frees its button at once; P6: a ground spell accepted without a real cast ends the pending cast
                 MWModuleGuardians::EndPetCast(player, pet, actionOrSpell, castSpell ? SPELL_CAST_OK : SPELL_FAILED_BAD_TARGETS);
                 break;
-            case MW_PET_COMMAND_STOP_ATTACK:
+            case MW_PET_COMMAND_STOP_ATTACK:    // as stock HandlePetStopAttack
                 for (Guardian* guardian : guardians)
+                {
                     guardian->AttackStop();
+                    guardian->ClearInPetCombat();
+                }
                 break;
             default:    // the autocast toggle: logged only, as both consumers
                 break;

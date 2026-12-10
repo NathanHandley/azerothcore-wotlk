@@ -94,7 +94,7 @@ namespace MWModuleGuardians
     void ForEachOwned(Player* owner, uint8 world, std::function<void(Guardian*)> const& fn);
     // Moves the pet frame and bar to guardian: a module guardian owned by owner (IsOwnedBy) and alive; the owner has no charm; the frame is empty
     // or held by a module guardian of the same world.  Never takes the frame from a class pet, a charm or another world's guardian.  True when
-    // guardian holds the frame after the call (it may have held it already)
+    // guardian holds the frame after the call; the bar (Player::CharmSpellInitialize) is sent then, also when it held the frame already
     bool TakeFrame(Player* owner, Guardian* guardian);
     // True while the hook runs for CMSG_PET_CAST_SPELL (a pet spell with AttributesEx4 0x20, the one that can bring a ground destination)
     bool IsPetCastInFlight(Player const* owner);
