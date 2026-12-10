@@ -5154,7 +5154,7 @@ MW.World.5.MaxLevel = 0
 #        MW.AbilityLink.Apparition.Distance           yards, 0-10 (beside). Default: 1.5
 #        MW.AbilityLink.Apparition.Angle              degrees from the player's facing, -180-180, + =
 #                                                     the player's left (beside). Default: 90
-#        MW.AbilityLink.Apparition.ScalePct           % of the player's scale, 50-150. Default: 100
+#        MW.AbilityLink.Apparition.ScalePct           % of the look's own scale, 50-150. Default: 100
 #        MW.AbilityLink.Apparition.OpacityPct         %, 0-100 (client). Default: 80
 #        MW.AbilityLink.Apparition.EntryKit           SpellVisualKit id played at the summon, 0 none.
 #                                                     Default: 0
@@ -5169,9 +5169,21 @@ MW.World.5.MaxLevel = 0
 #                                                     the apparition after it). Default: 400
 #        MW.AbilityLink.Apparition.Linger             ms after the end of the joint cast or the global
 #                                                     cooldown, 0-10000. Default: 0
+#        MW.AbilityLink.Apparition.ReleaseHoldMs      ms, 0-5000: after the partner's cast the server
+#                                                     keeps the apparition this long for its release
+#                                                     animation, then sends the leave and despawns it
+#                                                     after ExitFadeMs. The MergedWorlds client fades it
+#                                                     out on its own as the animation ends (at most
+#                                                     its own cap, 4000 ms, after the cast), so this
+#                                                     is the backstop: keep it above that cap. A stock
+#                                                     client sees the copy stand, opaque, until about
+#                                                     4.9 s after the cast (hold + ExitFadeMs, then
+#                                                     the despawn). Logout, death,
+#                                                     a class switch and a map change still remove it
+#                                                     at once. Default: 4500
 #        MW.AbilityLink.Apparition.FaceTarget         0/1: the apparition faces the target. Default: 1
-#        MW.AbilityLink.Apparition.MirrorWeapons      0/1: the apparition shows the player's weapons.
-#                                                     Default: 1
+#        MW.AbilityLink.Apparition.MirrorWeapons      0/1: the apparition shows the weapons of the class
+#                                                     whose look it wears. Default: 1
 #        MW.AbilityLink.Apparition.CastEmoteState     emote state held during the joint cast, 0 off
 #                                                     (the client's pre-cast replaces it). Default: 0
 #        MW.AbilityLink.Apparition.CastEmote          one-shot emote when the partner goes, 0 off.
@@ -5195,6 +5207,7 @@ MW.AbilityLink.Apparition.EntryKitDelayMs = 200
 MW.AbilityLink.Apparition.EntryFadeMs = 250
 MW.AbilityLink.Apparition.ExitFadeMs = 400
 MW.AbilityLink.Apparition.Linger = 0
+MW.AbilityLink.Apparition.ReleaseHoldMs = 4500
 MW.AbilityLink.Apparition.FaceTarget = 1
 MW.AbilityLink.Apparition.MirrorWeapons = 1
 MW.AbilityLink.Apparition.CastEmoteState = 0
@@ -5294,6 +5307,24 @@ MW.SelfTest.Enable = 0
 #        Default:     "" - (None: every run is refused)
 
 MW.SelfTest.Characters = ""
+
+#
+###################################################################################################
+
+###################################################################################################
+# MERGEDWORLDS MODULE GUARDIANS (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h, .mwpet guardian)
+#
+#    MW.ModuleGuardian.TestConsumer
+#        Description: Rig only, never on a realm players use. 1 registers the core's code-only test
+#                     rows 6998 (kept on owner death) and 6999 (kept through a class switch) for test
+#                     world 254, a bad-shape copy of 6999 that the startup check drops (proof P1), and
+#                     a PlayerScript that answers the pet-command hook for them; .mwpet guardian
+#                     summon|frame|list|clear works only then. With 0 nothing of it is registered and
+#                     .mwpet guardian refuses. Read at startup only (.reload config does not change it).
+#        Default:     0 - (Off)
+#                     1 - (On, rig only)
+
+MW.ModuleGuardian.TestConsumer = 0
 
 #
 ###################################################################################################

@@ -517,6 +517,7 @@ public: /* PlayerScript */
     void OnPlayerBeforeLoadActions(Player* player); // MergedWorlds (research 34, 34-A1)
     void OnPlayerProgressionPacket(Player* player, WorldPacket& packet); // MergedWorlds (research 34, 34-A1)
     void OnPlayerProgressionSummary(Player* player, MWProgressionSummary& summary); // MergedWorlds (research 35, CORE-QUEUE 8c)
+    bool OnPlayerBeforePetCommand(Player* player, Unit* pet, uint8 flag, uint32 actionOrSpell, ObjectGuid target, Position const* dest); // MergedWorlds (MW-DEV CORE-QUEUE 8k C1)
 
     // Anti cheat
     void AnticheatSetCanFlybyServer(Player* player, bool apply);

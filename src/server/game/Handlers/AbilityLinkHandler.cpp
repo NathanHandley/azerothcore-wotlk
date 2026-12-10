@@ -5,6 +5,9 @@
  *                                   29-E1).  PROCESS_THREADSAFE: read on the map thread right before the CMSG_CAST_SPELL it goes with.
  *   0x562 CMSG_MW_ACTION_LINK_SET   u8 version (>= 1), u8 button (0-119), u32 trigger (the button's spell), u32 partner (0 unlinks).
  *                                   PROCESS_THREADUNSAFE, as CMSG_SET_ACTION_BUTTON.  A refusal gives one chat line; 0x563 follows either way.
+ *                                   29-E2b: a token bucket (8 sets, then one per 125 ms).  A set refused for rate gives no chat line and no 0x563
+ *                                   at once: one coalesced 0x563 is owed (the next handled set's echo, or the player's update once a token is back;
+ *                                   while a game form is on, the form-end resend).
  *
  * A later version may add bytes at the end: they are skipped.
  */
@@ -52,7 +55,8 @@ void WorldSession::HandleMWActionLinkSetOpcode(WorldPacket& recvData)
 
     std::string why;
     bool const done = MWAbilityLink::SetLink(player, button, trigger, partner, true, why);
-    // Review S2: a rate-limited message is dropped quietly, so a client sending at line rate fills neither the log nor the chat
+    // Review S2: a rate-limited message gets no chat line and no INFO log, so a client sending at line rate fills neither.  29-E2b (review R5): it is
+    // no longer lost for the client: SetLink marked one 0x563 owed, which the next echo below or the player's update sends
     if (!done && why == MWAbilityLink::SET_REFUSED_TOO_FAST)
     {
         LOG_DEBUG("server.mwlink", "0x562 from {} ({}): button {} trigger {} partner {}: {}", player->GetName(), player->GetGUID().GetCounter(), button,
@@ -64,8 +68,8 @@ void WorldSession::HandleMWActionLinkSetOpcode(WorldPacket& recvData)
     if (!done)
         ChatHandler(this).SendSysMessage("Ability Link refused: " + why);
 
-    // Spec 3.3: the last good state back on a refusal; 29-E1 also confirms a success (PLAN-DRAFT question 7).  Not while a game form is on:
-    // its bar shows no links (review S1)
+    // Spec 3.3: the last good state back on a refusal; 29-E1 also confirms a success (PLAN-DRAFT question 7).  It also pays an echo owed for an
+    // earlier set refused for rate (29-E2b).  Not while a game form is on: its bar shows no links (review S1)
     if (player->GetGameFormWorld() == MW_CLASS_WORLD_NONE)
         MWAbilityLink::SendActionLinks(player);
 }

@@ -4,7 +4,23 @@
  *   .mwpet list [player]    the pet that is out and every pet in the character's pet stable (current, stabled, out of slot), one line each with
  *                           its continuation, key=value so the rig can read it; name= is last on its line (a pet name can have spaces)
  *
- * Read-only.  From chat it runs in the world session update (CMSG_MESSAGECHAT is PROCESS_THREADUNSAFE), from the console in ProcessCliCommands
+ * MergedWorlds module guardians (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h), the rig-only test consumer, in-game only, only with
+ * MW.ModuleGuardian.TestConsumer = 1 at startup (else nothing of it is registered and the commands refuse):
+ *
+ *   .mwpet guardian summon <entry> [count] [death|switch]   count (1-10, default 1) guardians of a creature entry on the code-only test row 6998
+ *                           (death, the default: kept on owner death) or 6999 (switch: kept through a class switch), test world 254, passive,
+ *                           with the test bar (Attack, Follow, Stay; Firebolt 3110; the first ground spell with AttributesEx4 0x20; the three
+ *                           reactions)
+ *   .mwpet guardian frame <n>                  the pet frame and bar to the n-th guardian of .mwpet guardian list (MWModuleGuardians::TakeFrame)
+ *   .mwpet guardian list                       the frame holder and every test guardian, one line each, key=value
+ *   .mwpet guardian clear                      unsummons every test guardian
+ *
+ * The test PlayerScript answers OnPlayerBeforePetCommand for world 254 only: one "MWGUARDIAN hook" INFO line (server.mwpet) per call, then
+ * Attack, Follow, Stay, Dismiss and Stop Attack go to every test guardian, a reaction sets the bar's shown stance (the react state stays
+ * passive), a pet spell from CMSG_PET_ACTION is refused (EndPetCast, SPELL_FAILED_BAD_TARGETS) and one from CMSG_PET_CAST_SPELL is ended
+ * with EndPetCast(SPELL_CAST_OK); the autocast toggle is only logged.  These write (they summon and command), unlike .mwpet list.
+ *
+ * .mwpet list is read-only.  From chat it runs in the world session update (CMSG_MESSAGECHAT is PROCESS_THREADUNSAFE), from the console in ProcessCliCommands
  * after the maps have updated, so it may read a player on another map as long as it writes nothing: a row's owning class is resolved into locals
  * (Pet::ResolveMWClassOwner), never onto the pet, and nothing is saved.  Pets parked by a class switch (owner 0, mw_owner) are not listed: they
  * need a database read (mw db covers them; chunk P3 may add them).  .mwpet focus is chunk P3's: it writes, so it needs a HasLowerSecurity test
@@ -12,15 +28,248 @@
  * "Table `command` is missing help text" for it, as for the other MergedWorlds commands
  */
 
+#include "CharmInfo.h"
 #include "Chat.h"
 #include "CommandScript.h"
+#include "Config.h"
+#include "CreatureAI.h"
 #include "Language.h"
+#include "Log.h"
 #include "MWClasses.h"
+#include "MWModuleGuardians.h"
+#include "MotionMaster.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Pet.h"
 #include "Player.h"
+#include "PlayerScript.h"
 #include "RBAC.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "TemporarySummon.h"
+#include "WorldScript.h"
+#include <algorithm>
 #include <iterator>
+#include <vector>
+
+// MergedWorlds module guardians' rig-only test consumer (MW-DEV CORE-QUEUE 8k C1)
+namespace
+{
+    // Code-only summon-properties rows (E:\MW\SHARED.md section 5: 6998-6999 are the core's test rows, never in a DBC or a database): category
+    // ally, faction 0, type pet, slot 0, flags 512.  The bad one is 6999 made category pet, which the row check drops (proof P1)
+    SummonPropertiesEntry const MWTestGuardianDeathRow  = { 6998, uint32(SUMMON_CATEGORY_ALLY), 0, uint32(SUMMON_TYPE_PET), 0, 512 };
+    SummonPropertiesEntry const MWTestGuardianSwitchRow = { 6999, uint32(SUMMON_CATEGORY_ALLY), 0, uint32(SUMMON_TYPE_PET), 0, 512 };
+    SummonPropertiesEntry const MWTestGuardianBadRow    = { 6999, uint32(SUMMON_CATEGORY_PET),  0, uint32(SUMMON_TYPE_PET), 0, 512 };
+
+    constexpr uint32 MW_TEST_GUARDIAN_UNIT_SPELL = 3110;   // Firebolt (Rank 1): an ordinary pet spell, sent as CMSG_PET_ACTION
+    constexpr uint32 MW_TEST_GUARDIAN_MAX_COUNT = 10;
+
+    bool MWTestGuardiansOn = false;                         // MW.ModuleGuardian.TestConsumer at startup
+
+    // The first spell (lowest id) a pet bar sends as CMSG_PET_CAST_SPELL with a ground destination: AttributesEx4 0x20, an explicit destination,
+    // not passive, no reagent.  0 when none (proof P5 then moves to CoH-H1's Goto).  Found once, at the first summon
+    uint32 GetTestGroundSpell()
+    {
+        static uint32 const spellId = []()
+        {
+            for (uint32 id = 1; id < sSpellMgr->GetSpellInfoStoreSize(); ++id)
+            {
+                SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(id);
+                if (!spellInfo || spellInfo->IsPassive() || !spellInfo->HasAttribute(SPELL_ATTR4_ALLOW_CLIENT_TARGETING) ||
+                    !(spellInfo->GetExplicitTargetMask() & TARGET_FLAG_DEST_LOCATION) || spellInfo->Reagent[0] > 0)
+                    continue;
+                return id;
+            }
+            return 0u;
+        }();
+        return spellId;
+    }
+
+    void FillTestBar(Guardian* guardian)
+    {
+        CharmInfo* charmInfo = guardian->GetCharmInfo();
+        if (!charmInfo)
+            return;
+        charmInfo->InitPetActionBar();
+        if (sSpellMgr->GetSpellInfo(MW_TEST_GUARDIAN_UNIT_SPELL))
+            charmInfo->SetActionBar(ACTION_BAR_INDEX_PET_SPELL_START, MW_TEST_GUARDIAN_UNIT_SPELL, ACT_DISABLED);
+        if (uint32 groundSpell = GetTestGroundSpell())
+            charmInfo->SetActionBar(ACTION_BAR_INDEX_PET_SPELL_START + 1, groundSpell, ACT_DISABLED);
+    }
+
+    // The bar again when a test guardian holds the frame (the summon sent the creature's own bar before FillTestBar)
+    void ResendTestBar(Player* player)
+    {
+        if (player->GetCharmGUID())
+            return;
+        if (Unit* holder = ObjectAccessor::GetUnit(*player, player->GetMinionGUID()))
+            if (MWModuleGuardians::GetWorld(holder) == MW_MODULE_GUARDIAN_TEST_WORLD)
+                player->CharmSpellInitialize();
+    }
+
+    // The orders as stock HandlePetActionHelper gives them, CharmInfo flags included: an unscripted entry runs PetAI (PetAI::Permissible takes a
+    // controllable guardian of a player), which attacks while passive only when IsCommandAttack and returns by the command state
+    void TestFollow(Guardian* guardian, Player* player)
+    {
+        guardian->AttackStop();
+        guardian->InterruptNonMeleeSpells(false);
+        guardian->ClearInPetCombat();
+        guardian->GetMotionMaster()->MoveFollow(player, PET_FOLLOW_DIST, guardian->GetFollowAngle());
+        if (CharmInfo* charmInfo = guardian->GetCharmInfo())
+        {
+            charmInfo->SetCommandState(COMMAND_FOLLOW);
+            charmInfo->SetIsCommandAttack(false);
+            charmInfo->SetIsAtStay(false);
+            charmInfo->SetIsReturning(true);
+            charmInfo->SetIsCommandFollow(true);
+            charmInfo->SetIsFollowing(false);
+            charmInfo->RemoveStayPosition();
+            charmInfo->SetForcedSpell(0);
+            charmInfo->SetForcedTargetGUID();
+        }
+    }
+
+    void TestStay(Guardian* guardian)
+    {
+        guardian->StopMovingOnCurrentPos();
+        guardian->GetMotionMaster()->Clear(false);
+        guardian->GetMotionMaster()->MoveIdle();
+        if (CharmInfo* charmInfo = guardian->GetCharmInfo())
+        {
+            charmInfo->SetCommandState(COMMAND_STAY);
+            charmInfo->SetIsCommandAttack(false);
+            charmInfo->SetIsCommandFollow(false);
+            charmInfo->SetIsFollowing(false);
+            charmInfo->SetIsReturning(false);
+            charmInfo->SetIsAtStay(true);
+            charmInfo->SaveStayPosition(false);
+            charmInfo->SetForcedSpell(0);
+            charmInfo->SetForcedTargetGUID();
+        }
+    }
+
+    void TestAttack(Guardian* guardian, Unit* victim)
+    {
+        CharmInfo* charmInfo = guardian->GetCharmInfo();
+        if (!charmInfo || !guardian->IsAIEnabled || !guardian->AI())
+            return;
+        guardian->ClearUnitState(UNIT_STATE_FOLLOW);
+        guardian->AttackStop();
+        charmInfo->SetIsCommandAttack(true);
+        charmInfo->SetIsAtStay(false);
+        charmInfo->SetIsFollowing(false);
+        charmInfo->SetIsCommandFollow(false);
+        charmInfo->SetIsReturning(false);
+        guardian->AI()->AttackStart(victim);
+    }
+
+    std::vector<Guardian*> GetTestGuardians(Player* player)
+    {
+        std::vector<Guardian*> guardians;
+        MWModuleGuardians::ForEachOwned(player, MW_MODULE_GUARDIAN_TEST_WORLD, [&guardians](Guardian* guardian) { guardians.push_back(guardian); });
+        return guardians;
+    }
+}
+
+// Registers the test rows from OnAfterConfigLoad as a module does.  It calls on a reload too, on purpose: .reload config then shows the
+// registry ignoring a late call (DEBUG for the same row, proof P1 / review R4)
+class mw_guardian_test_worldscript : public WorldScript
+{
+public:
+    mw_guardian_test_worldscript() : WorldScript("mw_guardian_test_worldscript", { WORLDHOOK_ON_AFTER_CONFIG_LOAD }) { }
+
+    void OnAfterConfigLoad(bool /*reload*/) override
+    {
+        MWModuleGuardians::RegisterTestEntry(&MWTestGuardianBadRow, MW_MODULE_GUARDIAN_TEST_WORLD, MW_MODULE_GUARDIAN_KEEP_THROUGH_SWITCH);
+        MWModuleGuardians::RegisterTestEntry(&MWTestGuardianDeathRow, MW_MODULE_GUARDIAN_TEST_WORLD, MW_MODULE_GUARDIAN_KEEP_ON_OWNER_DEATH);
+        MWModuleGuardians::RegisterTestEntry(&MWTestGuardianSwitchRow, MW_MODULE_GUARDIAN_TEST_WORLD, MW_MODULE_GUARDIAN_KEEP_THROUGH_SWITCH);
+    }
+};
+
+// The test module's answer to the pet-command hook, for world 254's guardians only
+class mw_guardian_test_playerscript : public PlayerScript
+{
+public:
+    mw_guardian_test_playerscript() : PlayerScript("mw_guardian_test_playerscript", { PLAYERHOOK_ON_BEFORE_PET_COMMAND }) { }
+
+    bool OnPlayerBeforePetCommand(Player* player, Unit* pet, uint8 flag, uint32 actionOrSpell, ObjectGuid target, Position const* dest) override
+    {
+        if (MWModuleGuardians::GetWorld(pet) != MW_MODULE_GUARDIAN_TEST_WORLD)
+            return false;
+
+        bool const castSpell = MWModuleGuardians::IsPetCastInFlight(player);
+        char const* site = flag == MW_PET_COMMAND_STOP_ATTACK ? "stopattack" :
+            (flag == MW_PET_COMMAND_AUTOCAST_ON || flag == MW_PET_COMMAND_AUTOCAST_OFF) ? "autocast" : castSpell ? "castspell" : "action";
+        LOG_INFO("server.mwpet", "MWGUARDIAN hook player {} ({}) pet {} (entry {}, row {}) site {} flag 0x{:02X} action {} target {} dest {}", player->GetName(),
+            player->GetGUID().GetCounter(), pet->GetGUID().GetCounter(), pet->GetEntry(), pet->ToTempSummon()->m_Properties->Id, site, uint32(flag),
+            actionOrSpell, target ? target.ToString() : std::string("-"),
+            dest ? Acore::StringFormat("{:.2f} {:.2f} {:.2f}", dest->GetPositionX(), dest->GetPositionY(), dest->GetPositionZ()) : std::string("-"));
+
+        std::vector<Guardian*> const guardians = GetTestGuardians(player);
+        switch (flag)
+        {
+            case ACT_COMMAND:
+                switch (actionOrSpell)
+                {
+                    case COMMAND_FOLLOW:
+                        for (Guardian* guardian : guardians)
+                            if (guardian->IsAlive())
+                                TestFollow(guardian, player);
+                        break;
+                    case COMMAND_STAY:
+                        for (Guardian* guardian : guardians)
+                            if (guardian->IsAlive())
+                                TestStay(guardian);
+                        break;
+                    case COMMAND_ATTACK:
+                    {
+                        Unit* victim = target ? ObjectAccessor::GetUnit(*player, target) : nullptr;
+                        if (!victim || !player->IsValidAttackTarget(victim))
+                        {
+                            LOG_INFO("server.mwpet", "MWGUARDIAN attack refused: no valid target");
+                            break;
+                        }
+                        for (Guardian* guardian : guardians)
+                            if (guardian->IsAlive())
+                                TestAttack(guardian, victim);
+                        break;
+                    }
+                    case COMMAND_ABANDON:
+                        for (Guardian* guardian : guardians)
+                            guardian->UnSummon();
+                        break;
+                    default:
+                        break;
+                }
+                break;
+            case ACT_REACTION:
+                if (actionOrSpell <= REACT_AGGRESSIVE)
+                {
+                    for (Guardian* guardian : guardians)
+                        if (CharmInfo* charmInfo = guardian->GetCharmInfo())
+                            charmInfo->SetShownReactState(ReactStates(actionOrSpell));
+                    ResendTestBar(player);
+                }
+                break;
+            case ACT_ENABLED:
+            case ACT_DISABLED:
+            case ACT_PASSIVE:
+                // P3: a refused ordinary spell frees its button at once; P6: a ground spell accepted without a real cast ends the pending cast
+                MWModuleGuardians::EndPetCast(player, pet, actionOrSpell, castSpell ? SPELL_CAST_OK : SPELL_FAILED_BAD_TARGETS);
+                break;
+            case MW_PET_COMMAND_STOP_ATTACK:    // as stock HandlePetStopAttack
+                for (Guardian* guardian : guardians)
+                {
+                    guardian->AttackStop();
+                    guardian->ClearInPetCombat();
+                }
+                break;
+            default:    // the autocast toggle: logged only, as both consumers
+                break;
+        }
+        return true;
+    }
+};
 
 using namespace Acore::ChatCommands;
 
@@ -31,9 +280,18 @@ public:
 
     ChatCommandTable GetCommands() const override
     {
+        // MW-DEV CORE-QUEUE 8k C1: the module guardians' rig-only test consumer (MW.ModuleGuardian.TestConsumer)
+        static ChatCommandTable mwPetGuardianCommandTable =
+        {
+            { "summon",         HandleMWPetGuardianSummonCommand,      rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::No},
+            { "frame",          HandleMWPetGuardianFrameCommand,       rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::No},
+            { "list",           HandleMWPetGuardianListCommand,        rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::No},
+            { "clear",          HandleMWPetGuardianClearCommand,       rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::No}
+        };
         static ChatCommandTable mwPetCommandTable =
         {
-            { "list",           HandleMWPetListCommand,                rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes}
+            { "list",           HandleMWPetListCommand,                rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            { "guardian",       mwPetGuardianCommandTable }
         };
         static ChatCommandTable commandTable =
         {
@@ -182,9 +440,134 @@ public:
         handler->PSendSysMessage("mwpet {}: {} pet(s) listed", player->GetName(), listed);
         return true;
     }
+
+    // MW-DEV CORE-QUEUE 8k C1: the module guardians' test consumer.  The commands run in the world session update (chat is THREADUNSAFE)
+    static bool CheckTestGuardians(ChatHandler* handler)
+    {
+        if (MWTestGuardiansOn)
+            return true;
+        handler->SendErrorMessage("mwpet guardian: off (MW.ModuleGuardian.TestConsumer = 0 at startup)");
+        return false;
+    }
+
+    static bool HandleMWPetGuardianSummonCommand(ChatHandler* handler, uint32 entry, Optional<uint32> count, Optional<std::string> row)
+    {
+        if (!CheckTestGuardians(handler))
+            return false;
+
+        Player* player = handler->GetSession()->GetPlayer();
+        if (!sObjectMgr->GetCreatureTemplate(entry))
+        {
+            handler->SendErrorMessage("mwpet guardian: no creature template {}", entry);
+            return false;
+        }
+
+        SummonPropertiesEntry const* properties = &MWTestGuardianDeathRow;
+        if (row && *row == "switch")
+            properties = &MWTestGuardianSwitchRow;
+        else if (row && *row != "death")
+        {
+            handler->SendErrorMessage("mwpet guardian: row is death (6998) or switch (6999)");
+            return false;
+        }
+
+        uint32 const wanted = std::min(std::max(count.value_or(1), 1u), MW_TEST_GUARDIAN_MAX_COUNT);
+        uint32 summoned = 0;
+        for (uint32 i = 0; i < wanted; ++i)
+        {
+            Position const pos = player->GetNearPosition(3.0f, float(2 * M_PI) * i / wanted);
+            TempSummon* summon = player->SummonCreature(entry, pos, TEMPSUMMON_CORPSE_DESPAWN, 0, 0, properties);
+            if (!summon)
+                break;
+            if (!summon->IsGuardian() || !MWModuleGuardians::IsOwnedBy(summon, player))
+            {
+                handler->PSendSysMessage("mwpet guardian: summon {} is not a module guardian of {}: unsummoned", summon->GetGUID().GetCounter(), player->GetName());
+                summon->UnSummon();
+                break;
+            }
+            Guardian* guardian = static_cast<Guardian*>(summon);
+            guardian->SetReactState(REACT_PASSIVE);
+            FillTestBar(guardian);
+            guardian->GetMotionMaster()->MoveFollow(player, PET_FOLLOW_DIST, guardian->GetFollowAngle());
+            ++summoned;
+        }
+        ResendTestBar(player);
+
+        handler->PSendSysMessage("mwpet guardian: {} of {} guardian(s) of entry {} summoned on row {} (unit spell {}, ground spell {})", summoned, wanted, entry,
+            properties->Id, MW_TEST_GUARDIAN_UNIT_SPELL, GetTestGroundSpell());
+        return summoned > 0;
+    }
+
+    static bool HandleMWPetGuardianFrameCommand(ChatHandler* handler, uint32 index)
+    {
+        if (!CheckTestGuardians(handler))
+            return false;
+
+        Player* player = handler->GetSession()->GetPlayer();
+        std::vector<Guardian*> const guardians = GetTestGuardians(player);
+        if (index < 1 || index > guardians.size())
+        {
+            handler->SendErrorMessage("mwpet guardian: n is 1-{} (.mwpet guardian list)", guardians.size());
+            return false;
+        }
+
+        Guardian* guardian = guardians[index - 1];
+        bool const taken = MWModuleGuardians::TakeFrame(player, guardian);
+        handler->PSendSysMessage("mwpet guardian: frame to n={} guid={}: {}", index, guardian->GetGUID().GetCounter(), taken ? "taken" : "refused");
+        return taken;
+    }
+
+    static bool HandleMWPetGuardianListCommand(ChatHandler* handler)
+    {
+        if (!CheckTestGuardians(handler))
+            return false;
+
+        Player* player = handler->GetSession()->GetPlayer();
+        ObjectGuid const frameGuid = player->GetMinionGUID();
+        Unit* holder = frameGuid ? ObjectAccessor::GetUnit(*player, frameGuid) : nullptr;
+        char const* holderKind = !frameGuid ? "none" : !holder ? "unknown" : holder->IsPet() ? "classpet" :
+            MWModuleGuardians::IsModuleGuardian(holder) ? "moduleguardian" : "other";
+        handler->PSendSysMessage("mwpet guardian {} ({}): frame={} holder={} charm={} petslot={} getpet={}", player->GetName(), player->GetGUID().GetCounter(),
+            frameGuid.GetCounter(), holderKind, player->GetCharmGUID().GetCounter(), player->GetPetGUID().GetCounter(), player->GetPet() ? "yes" : "no");
+
+        std::vector<Guardian*> const guardians = GetTestGuardians(player);
+        for (uint32 i = 0; i < guardians.size(); ++i)
+        {
+            Guardian* guardian = guardians[i];
+            CharmInfo const* charmInfo = guardian->GetCharmInfo();
+            handler->PSendSysMessage("  n={} guid={} entry={} row={} flags=0x{:X} alive={} react={} shown={} frame={}", i + 1, guardian->GetGUID().GetCounter(),
+                guardian->GetEntry(), guardian->m_Properties->Id, MWModuleGuardians::GetFlags(guardian), guardian->IsAlive() ? 1 : 0,
+                uint32(guardian->GetReactState()), charmInfo && charmInfo->HasShownReactState() ? int32(charmInfo->GetShownReactState()) : -1,
+                guardian->GetGUID() == frameGuid ? "yes" : "no");
+        }
+        handler->PSendSysMessage("mwpet guardian {}: {} guardian(s)", player->GetName(), guardians.size());
+        return true;
+    }
+
+    static bool HandleMWPetGuardianClearCommand(ChatHandler* handler)
+    {
+        if (!CheckTestGuardians(handler))
+            return false;
+
+        Player* player = handler->GetSession()->GetPlayer();
+        std::vector<Guardian*> const guardians = GetTestGuardians(player);
+        for (Guardian* guardian : guardians)
+            guardian->UnSummon();
+        handler->PSendSysMessage("mwpet guardian {}: {} guardian(s) unsummoned", player->GetName(), guardians.size());
+        return true;
+    }
 };
 
 void AddSC_mwpet_commandscript()
 {
     new mwpet_commandscript();
+
+    // MW-DEV CORE-QUEUE 8k C1: the module guardians' test consumer, rig only (read once at startup, code default 0)
+    MWTestGuardiansOn = sConfigMgr->GetOption<bool>("MW.ModuleGuardian.TestConsumer", false, false);
+    if (MWTestGuardiansOn)
+    {
+        new mw_guardian_test_worldscript();
+        new mw_guardian_test_playerscript();
+        LOG_WARN("server.loading", "MergedWorlds module guardians: the rig-only test consumer is on (MW.ModuleGuardian.TestConsumer = 1)");
+    }
 }

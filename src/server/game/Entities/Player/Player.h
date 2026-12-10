@@ -2086,6 +2086,14 @@ public:
     [[nodiscard]] uint8 GetEquipmentChoice(uint8 group) const;
     [[nodiscard]] bool IsEquipmentChoiceStored(uint8 group) const;
     [[nodiscard]] Item* GetClassContainerItem(uint8 classSlot, uint8 group) const;
+    // 29-E2c (research 29 spec D1226): the item the class in classSlot SHOWS at a group, worn or not: the stock slot's item when that class is the
+    // group's choice, else its class container's item, else null.  classSlot 0xFF (or no class set loaded): what the character wears now (the
+    // stock slot; for groups 19 and 20 the container item in effect).  Null for the head under PLAYER_FLAGS_HIDE_HELM and for the back under
+    // PLAYER_FLAGS_HIDE_CLOAK, and for an empty slot.  Memory only; any thread that may read the player's items (its map thread, or the world
+    // thread while no map updates).  The Ability Link apparition's items (core and mod-everquest).  A group whose choice is MW_EQUIP_CHOICE_NONE
+    // (a worn item no seated class owns, e.g. a Ragnarok item, _DeriveMissingEquipChoices) shows the class's container item or nothing for a class
+    // slot, never that worn item
+    [[nodiscard]] Item* GetClassLookItem(uint8 classSlot, uint8 group) const;
     // Stage 8 chunk 8.5b (research 12 sections 6.3 and 6.4; E:\MW\SHARED.md section 10): the item of group 19 (Face) or 20 (Arms) whose stats and equip
     // spells are applied right now, from its class's container (the chosen class's unbroken item there), or null; null for any other group.  The one
     // record of what is applied: a module's loop over the worn items (focus effects, the orphaned aura sweep, armor tests) adds these two.  The
