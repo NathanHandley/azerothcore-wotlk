@@ -1,0 +1,115 @@
+/*
+ * Author: Nathan Handley (nathanhandley@protonmail.com)
+ * Copyright (c) 2026 Nathan Handley + Automation
+ *
+ * This program is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by the
+ * Free Software Foundation; either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for
+ * more details.
+ *
+ * You should have received a copy of the GNU General Public License along
+ * with this program. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+/*
+ * MergedWorlds Meta Progression, chunk M1-core (research 30 R2 sections 7.2, 10.4; plan E:\MW\mw-dev\scratch\s30m\PLAN.md Part A): the grid in
+ * memory, its shape validator, each world's top level (D1769) and the MW.Meta.* settings.
+ *
+ * The grid (six world tables: mw_meta_grid, _node, _edge, _node_effect, _cap, _group) is read once at startup, after the worlds (sMWClassMgr), and
+ * never changed after, so map threads read it without a lock.  .mwmeta check reads the tables again into a grid of its own and reports; it never
+ * replaces the running one (a restart does).
+ *
+ * The validator checks shape only (content-free, T501/T505): the grid row, start nodes (kind 0) with a real role and no other node with a role,
+ * edges between existing nodes with a < b, one node per cell, registered stat ids, known effect flags, every node reachable from some start, caps
+ * and groups well formed.  It knows no region, ring, start count or keystone rule (those are the content-dependent M1-rules).  A grid with an
+ * error turns Meta Progression off (IsEnabled false), never the server.  An empty grid is "no grid": Meta stays off, logged at INFO.
+ *
+ * Settings: atomics read anywhere, written at startup, by .reload config and by .mwmeta tune.  Logger: server.mwmeta.
+ */
+
+#ifndef MW_META_MGR_H
+#define MW_META_MGR_H
+
+#include "MWMeta.h"
+#include <map>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+class MWMetaGrid
+{
+public:
+    bool present = false;                   // a mw_meta_grid row or at least one node
+    uint32 version = 0;
+    std::string name;
+    std::unordered_map<uint16, MWMetaNode> nodes;
+    std::vector<uint16> starts;             // sorted node ids of kind 0
+    uint32 edgeCount = 0;
+    uint32 effectCount = 0;
+    std::map<uint8, MWMetaCap> caps;
+    std::map<uint16, MWMetaGroup> groups;   // every group in mw_meta_group or named by a node
+
+    std::vector<std::string> errors;        // the validator's; empty = valid
+    std::vector<std::string> notes;         // INFO lines (groups without a row, roles without a start)
+
+    bool IsValid() const { return present && errors.empty(); }
+    MWMetaNode const* GetNode(uint16 id) const;
+    std::string Summary() const;            // one line: version, counts, starts by role, valid or the error count
+
+    void LoadFromDB();                      // reads the six tables (world database, synchronous)
+    void Validate();
+};
+
+class MWMetaMgr
+{
+public:
+    static MWMetaMgr* instance();
+
+    enum Setting : uint8
+    {
+        SETTING_ENABLE = 0,
+        SETTING_PVP_SCALE,
+        SETTING_TEST_GRANTS,
+        SETTING_POINTS_PER_CLASS,
+        SETTING_SPEC_SWITCH_MS,
+        SETTING_SPEC_SWITCH_SPELL,
+        SETTING_APPLY_INTERVAL_MS,
+        SETTING_ASTRAL_KILL_CAP,
+        SETTING_ASTRAL_QUEST_CAP,
+        SETTING_COUNT
+    };
+
+    // Startup (World::SetInitialWorldSettings, after sMWClassMgr->LoadFromDB): the grid, validated, and the top-levels line
+    void LoadFromDB();
+    MWMetaGrid const& GetGrid() const { return _grid; }
+
+    // On when MW.Meta.Enable is 1 and the loaded grid is present and valid
+    bool IsEnabled() const;
+    bool IsGridValid() const { return _grid.IsValid(); }
+
+    // A world's top level (D1769): MW.Meta.TopLevel.<world> when set, else the world's play max level, else its max level, else the server's
+    uint8 GetTopLevel(uint8 world) const;
+    bool IsTopLevelSet(uint8 world) const;
+    std::string DescribeTopLevels() const;
+
+    // Settings (OnAfterConfigLoad: startup and .reload config)
+    void LoadSettings(bool reload);
+    int32 GetInt(Setting setting) const;
+    float GetFloat(Setting setting) const;
+    std::vector<std::string> DescribeSettings() const;
+    bool TuneSetting(std::string const& key, std::string const& value, std::string& reply);
+
+private:
+    MWMetaMgr() = default;
+
+    MWMetaGrid _grid;
+};
+
+#define sMWMetaMgr MWMetaMgr::instance()
+
+#endif

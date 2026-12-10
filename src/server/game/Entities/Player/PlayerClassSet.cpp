@@ -1106,8 +1106,10 @@ uint8 Player::GetNewClassStartLevel(MWClassId cls)
     // Stage 10 chunk 10.1: such a class starts where its game starts (a Novice, a level 1 hero), never at the server's start level
     if (sMWClassMgr->IsClassProgressOwnedByWorld(cls))
         return 1;
-    bool const deathKnight = cls.world == MW_WORLD_AZEROTH && cls.id == CLASS_DEATH_KNIGHT;
-    uint32 startLevel = deathKnight ? sWorld->getIntConfig(CONFIG_START_HEROIC_PLAYER_LEVEL) : sWorld->getIntConfig(CONFIG_START_PLAYER_LEVEL);
+    // MergedWorlds 8d (O-144, TODO T319): a Death Knight only ever starts at level 1, a hard rule (StartHeroicPlayerLevel is not read)
+    if (cls.world == MW_WORLD_AZEROTH && cls.id == CLASS_DEATH_KNIGHT)
+        return 1;
+    uint32 startLevel = sWorld->getIntConfig(CONFIG_START_PLAYER_LEVEL);
     return uint8(std::clamp<uint32>(startLevel, 1, STRONG_MAX_LEVEL));
 }
 
@@ -1556,6 +1558,9 @@ void Player::_OnClassSetChanged()
 
     // 31-B22: a setter outside the login load announces a lent change (silent only while the login loads, never inside a profile-swap reload)
     _NotifyClassLentChanges("a class set change", !IsInWorld() && GetSession() && GetSession()->PlayerLoading() && !IsProfileSwapReloading());
+    // 30-M2a: a role or a pair changed by a setter or a matrix change (nothing before the login loaded the Meta state; never inside a reload)
+    if (!IsProfileSwapReloading())
+        OnMetaLiveLayoutMaybeChanged("a class set change", !IsInWorld());
     sScriptMgr->OnPlayerClassSetChanged(this);
 }
 

@@ -16,6 +16,7 @@
  */
 
 #include "MWAbilityLink.h"
+#include "MWMeta.h"
 #include "MWRollover.h"
 #include "MWStandby.h"
 #include "MWTimeOverride.h"
@@ -613,9 +614,11 @@ bool Player::Create(ObjectGuid::LowType guidlow, CharacterCreateInfo* createInfo
     SetUInt32Value(PLAYER_FIELD_YESTERDAY_CONTRIBUTION, 0);
 
     // set starting level
+    // MergedWorlds 8d (O-144, TODO T319): a Death Knight only ever starts at level 1, a hard rule (StartHeroicPlayerLevel is not read); its start
+    // place is its race's (O-152: the playercreateinfo rows the converter writes), never Acherus
     uint32 start_level = !IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_INIT)
                          ? sWorld->getIntConfig(CONFIG_START_PLAYER_LEVEL)
-                         : sWorld->getIntConfig(CONFIG_START_HEROIC_PLAYER_LEVEL);
+                         : 1;
 
     if (GetSession()->HasPermission(rbac::RBAC_PERM_USE_START_GM_LEVEL))
     {
@@ -628,9 +631,8 @@ bool Player::Create(ObjectGuid::LowType guidlow, CharacterCreateInfo* createInfo
 
     InitRunes();
 
-    SetUInt32Value(PLAYER_FIELD_COINAGE, !IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_INIT)
-                                         ? sWorld->getIntConfig(CONFIG_START_PLAYER_MONEY)
-                                         : sWorld->getIntConfig(CONFIG_START_HEROIC_PLAYER_MONEY));
+    // MergedWorlds 8d (O-144): a Death Knight starts like every class, with the normal start money
+    SetUInt32Value(PLAYER_FIELD_COINAGE, sWorld->getIntConfig(CONFIG_START_PLAYER_MONEY));
     SetHonorPoints(sWorld->getIntConfig(CONFIG_START_HONOR_POINTS));
     SetArenaPoints(sWorld->getIntConfig(CONFIG_START_ARENA_POINTS));
 
@@ -4903,6 +4905,14 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_WORLD_SETS);
                 stmt->SetData(0, lowGuid);
                 trans->Append(stmt);
+
+                // MergedWorlds 30-M2a: Meta Progression (state, copies, held nodes, astral sources done)
+                for (CharacterDatabaseStatements metaStatement : { CHAR_DEL_MW_META, CHAR_DEL_MW_META_COMBOS, CHAR_DEL_MW_META_NODES, CHAR_DEL_MW_META_SOURCES })
+                {
+                    stmt = CharacterDatabase.GetPreparedStatement(metaStatement);
+                    stmt->SetData(0, lowGuid);
+                    trans->Append(stmt);
+                }
 
                 // MergedWorlds class system: the parked rows of classes and class combinations (the parked worn items go with
                 // CHAR_DEL_ITEM_INSTANCE_BY_OWNER)
@@ -12787,6 +12797,8 @@ void Player::SendInitialPacketsBeforeAddToMap()
     SendClassBuilds(true);
     // Stage 6 chunk 6.2: the learned class spells' states (SMSG_MW_CLASS_SPELLS), after the class set and before the spell list
     SendClassSpells(true);
+    // 30-M2a: Meta Progression lines found while loading (a role change made offline, a grid refund), once in the world
+    SendMetaPendingLines();
 
     SendInitialSpells();
     SendUnlearnSpells();
