@@ -2043,8 +2043,10 @@ CharactersPerRealm = 10
 #        Description: Limit number of heroic class characters per account on this realm.
 #        Range:       1-10
 #        Default:     1
+#        MergedWorlds: 10, no limit beyond CharactersPerRealm (Nathan O-282: a Death Knight is created
+#                     like any other class)
 
-HeroicCharactersPerRealm = 1
+HeroicCharactersPerRealm = 10
 
 #
 #    CharacterCreating.MinLevelForHeroicCharacter
@@ -2053,8 +2055,9 @@ HeroicCharactersPerRealm = 1
 #        Default:     55 - (Enabled, Requires at least another level 55 character)
 #                     0  - (Disabled)
 #                     1  - (Enabled, Requires at least another level 1 character)
+#        MergedWorlds: 0 (Nathan O-282: a Death Knight is created like any other class)
 
-CharacterCreating.MinLevelForHeroicCharacter = 55
+CharacterCreating.MinLevelForHeroicCharacter = 0
 
 #
 #    StartPlayerLevel
@@ -5197,6 +5200,66 @@ MW.AbilityLink.Apparition.MirrorWeapons = 1
 MW.AbilityLink.Apparition.CastEmoteState = 0
 MW.AbilityLink.Apparition.CastEmote = 0
 MW.AbilityLink.DebugChat = 0
+
+#
+###################################################################################################
+
+###################################################################################################
+# MERGEDWORLDS META PROGRESSION (research 30 Revision 2; MWMetaMgr.cpp, .mwmeta)
+#
+#    The grid is world data (mw_meta_grid, mw_meta_node, mw_meta_edge, mw_meta_node_effect,
+#    mw_meta_cap, mw_meta_group), read at startup.  With no grid Meta Progression stays off;
+#    a grid with an error turns it off (one error line each), never the server.  .mwmeta tune
+#    lists and sets these live; .reload config reads them again (the grid needs a restart).
+#
+#    MW.Meta.Enable
+#        Description: 0 off, 1 on (only while a valid grid is loaded).
+#        Default:     1
+#
+#    MW.Meta.PvPScale
+#        Description: Multiplier of every Meta total on a battleground or arena map (D1894).
+#        Default:     1.0
+#
+#    MW.Meta.TestGrants
+#        Description: 0/1. 1 allows .mwmeta grant and revoke (test realms only, D1770).
+#        Default:     0
+#
+#    MW.Meta.PointsPerClass
+#        Description: Meta Points each of the two classes gives at its world's top level (1-250).
+#        Default:     50
+#
+#    MW.Meta.TopLevel.<world>
+#        Description: A world's top level for Meta progress (D1769), e.g. MW.Meta.TopLevel.5 = 60.
+#                     0 or unset: derived (the world's play max level, else its max level, else
+#                     MaxPlayerLevel).  .mwmeta grid prints the levels in use.
+#        Default:     0
+#
+#    MW.Meta.SpecSwitchMs
+#        Description: The Meta spec switch channel, in ms (0-60000).
+#        Default:     5000
+#
+#    MW.Meta.SpecSwitchSpell
+#        Description: Spell cast for the Meta spec switch; 0 none (a timer of SpecSwitchMs).
+#        Default:     0
+#
+#    MW.Meta.ApplyIntervalMs
+#        Description: Shortest time between two applies of one player, in ms (0-60000).
+#        Default:     2000
+#
+#    MW.Meta.AstralKillCap
+#    MW.Meta.AstralQuestCap
+#        Description: Meta Points at most from astral first kills, and from astral quests (0-255).
+#        Default:     20, 20
+
+MW.Meta.Enable = 1
+MW.Meta.PvPScale = 1.0
+MW.Meta.TestGrants = 0
+MW.Meta.PointsPerClass = 50
+MW.Meta.SpecSwitchMs = 5000
+MW.Meta.SpecSwitchSpell = 0
+MW.Meta.ApplyIntervalMs = 2000
+MW.Meta.AstralKillCap = 20
+MW.Meta.AstralQuestCap = 20
 
 #
 ###################################################################################################

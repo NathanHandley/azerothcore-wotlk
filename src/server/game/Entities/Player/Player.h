@@ -2494,6 +2494,13 @@ public:
     [[nodiscard]] MWActiveClass const& GetPrimaryClass() const { return m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY]; }
     [[nodiscard]] MWActiveClass const& GetSecondaryClass() const { return m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY]; }
     [[nodiscard]] MWActiveClass const& GetBonusClass() const { return m_mwClassSet.slots[MW_CLASS_SLOT_BONUS]; }
+    // Research 31 Revision 2a (31-B22): the slot holds a class of the Primary's world that its handler lends to the Primary's identity
+    // (MWClassWorldHandler::LendsSecondaryClass).  Only the Secondary can be lent.  Depends on the two slots only (no place, no form, no pending
+    // switch); reads the new pair from the moment a switch puts it in memory (step 7).  31-B0's IsClassAtWork is false for any Secondary of the
+    // Primary's world, so for every lent slot.  The player's own state: its thread, or any thread that may read the class set
+    [[nodiscard]] bool IsClassLent(uint8 slot) const { return slot < MAX_MW_CLASS_SLOTS && (m_mwClassSet.lentSlotMask & (1u << slot)) != 0; }
+    // 31-B22: the lent Secondary's class, or unset
+    [[nodiscard]] MWClassId GetLentClass() const { return IsClassLent(MW_CLASS_SLOT_SECONDARY) ? m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY].cls : MWClassId(); }
     [[nodiscard]] bool HasActiveClass(uint8 world, uint16 classId) const;
     [[nodiscard]] bool HasActiveWowClass(uint8 wowClass) const { return wowClass > 0 && wowClass <= 32 && (m_mwClassSet.activeWowClassMask & (1u << (wowClass - 1))) != 0; }
     [[nodiscard]] uint32 GetActiveWowClassMask() const { return m_mwClassSet.activeWowClassMask; }
@@ -4490,6 +4497,9 @@ protected:
     // Stage 6 chunk 6.2 (W1): a record's peak_level raised to the highest of its peak and the levels given
     void _RaiseClassPeakLevel(uint8 world, uint32 key, uint8 level);
     void _OnClassSetChanged();
+    // 31-B22: compares each slot's lent class with the one last announced; on a difference calls OnClassLentChanged (old false, then new true) and
+    // logs it.  loginLoad: store it silently (the login load).  Inside a profile-swap reload: an ERROR line, nothing stored (the switch's tail announces)
+    void _NotifyClassLentChanges(char const* why, bool loginLoad);
     uint8 _GetClassSetLevel();
     // Stage 10 chunk 10.2: a save's values are the game form's own values while a form is on, or its own level is being put back (the two saves,
     // after the modules' hook); and Player::Update's net for the hold (a transfer that did not happen) and for a put back level left over
@@ -4951,6 +4961,7 @@ private:
     bool _profileSwapReloading = false;   // MergedWorlds live profile swap: the spellbook is sent whole afterwards, so nothing is sent per spell
     bool _profileSwapSaveBlocked = false; // MergedWorlds live profile swap: the database is ahead of this object, which must not be written over it
     MWClassSet m_mwClassSet;              // MergedWorlds class system
+    MWClassId m_mwLentAnnounced[MAX_MW_CLASS_SLOTS];  // 31-B22: the lent class last announced per slot (unset: none)
     uint16 m_mwClassListPlace = 0xFFFF;   // Stage 10 chunk 10.7: (world << 8 | plane) of the class list last sent in the world, 0xFFFF none (SendClassList)
     bool m_mwWorldClampCheck = false;     // Stage 3b-2: work the world clamp out at the next update (RequestWorldLevelClampCheck)
     bool m_mwClassByteIsStandIn = false;  // Stage 5b (chunk 5b.1): the class byte stands in for a Primary of another world (IsClassByteStandIn)

@@ -64,6 +64,7 @@
 #include "LootMgr.h"
 #include "M2Stores.h"
 #include "MWClasses.h"
+#include "MWMetaMgr.h"
 #include "MWPowers.h"
 #include "MWWorlds.h"
 #include "MailMgr.h"
@@ -440,6 +441,11 @@ void World::SetInitialWorldSettings()
     // rules from OnAfterConfigLoad, which ran before this; the players' class sets read both from the first login
     LOG_INFO("server.loading", "Loading MergedWorlds classes...");
     sMWClassMgr->LoadFromDB();
+
+    // MergedWorlds Meta Progression (research 30, 30-M1): the grid, read once and never changed after; it needs the worlds above for each world's
+    // top level.  An empty grid leaves the feature off; a broken one turns it off with an error per fault, never the server
+    LOG_INFO("server.loading", "Loading MergedWorlds Meta Progression grid...");
+    sMWMetaMgr->LoadFromDB();
 
     // Load cinematic cameras
     LoadM2Cameras(_dataPath);

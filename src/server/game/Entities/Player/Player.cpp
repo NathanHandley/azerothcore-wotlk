@@ -613,9 +613,11 @@ bool Player::Create(ObjectGuid::LowType guidlow, CharacterCreateInfo* createInfo
     SetUInt32Value(PLAYER_FIELD_YESTERDAY_CONTRIBUTION, 0);
 
     // set starting level
+    // MergedWorlds 8d (O-144, TODO T319): a Death Knight only ever starts at level 1, a hard rule (StartHeroicPlayerLevel is not read); its start
+    // place is its race's (O-152: the playercreateinfo rows the converter writes), never Acherus
     uint32 start_level = !IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_INIT)
                          ? sWorld->getIntConfig(CONFIG_START_PLAYER_LEVEL)
-                         : sWorld->getIntConfig(CONFIG_START_HEROIC_PLAYER_LEVEL);
+                         : 1;
 
     if (GetSession()->HasPermission(rbac::RBAC_PERM_USE_START_GM_LEVEL))
     {
@@ -628,9 +630,8 @@ bool Player::Create(ObjectGuid::LowType guidlow, CharacterCreateInfo* createInfo
 
     InitRunes();
 
-    SetUInt32Value(PLAYER_FIELD_COINAGE, !IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_INIT)
-                                         ? sWorld->getIntConfig(CONFIG_START_PLAYER_MONEY)
-                                         : sWorld->getIntConfig(CONFIG_START_HEROIC_PLAYER_MONEY));
+    // MergedWorlds 8d (O-144): a Death Knight starts like every class, with the normal start money
+    SetUInt32Value(PLAYER_FIELD_COINAGE, sWorld->getIntConfig(CONFIG_START_PLAYER_MONEY));
     SetHonorPoints(sWorld->getIntConfig(CONFIG_START_HONOR_POINTS));
     SetArenaPoints(sWorld->getIntConfig(CONFIG_START_ARENA_POINTS));
 
@@ -1243,6 +1244,28 @@ bool Player::BuildEnumData(PreparedQueryResult result, WorldPacket* data)
     uint16 atLoginFlags = fields[18].Get<uint16>();
     uint32 zone = (atLoginFlags & AT_LOGIN_FIRST) != 0 ? 0 : fields[11].Get<uint16>(); // if first login do not show the zone
 
+    // MergedWorlds LC-5 (T434): a character on a map missing from this server's Map.dbc (a map a later convert no longer makes) crashes the client
+    // at Enter World, which preloads the listed map before CMSG_PLAYER_LOGIN.  List it at its race and class start place instead; the login's own
+    // check (Player::LoadFromDB, an invalid map) then moves it to its homebind.  Nothing is written here.
+    uint32 enumMap = fields[12].Get<uint16>();
+    float enumX = fields[13].Get<float>();
+    float enumY = fields[14].Get<float>();
+    float enumZ = fields[15].Get<float>();
+    if (!sMapStore.LookupEntry(enumMap))
+    {
+        // never null here: BuildEnumData returned false above for a race and class without a start place
+        if (PlayerInfo const* startInfo = sObjectMgr->GetPlayerInfo(plrRace, plrClass))
+        {
+            LOG_INFO("server.mwlogin", "Character list: {} ({}) stands on map {}, which this server's Map.dbc lacks: listed at its start place (map {} zone {}); "
+                "its login moves it to its homebind", fields[1].Get<std::string>(), guidLow, enumMap, startInfo->mapId, startInfo->areaId);
+            enumMap = startInfo->mapId;
+            zone = startInfo->areaId;
+            enumX = startInfo->positionX;
+            enumY = startInfo->positionY;
+            enumZ = startInfo->positionZ;
+        }
+    }
+
     *data << uint8(skin);
     *data << uint8(face);
     *data << uint8(hairStyle);
@@ -1251,11 +1274,11 @@ bool Player::BuildEnumData(PreparedQueryResult result, WorldPacket* data)
 
     *data << uint8(fields[10].Get<uint8>());                   // level
     *data << uint32(zone);                                   // zone
-    *data << uint32(fields[12].Get<uint16>());                 // map
+    *data << uint32(enumMap);                                // map (LC-5: the start map for a map this server lacks)
 
-    *data << fields[13].Get<float>();                          // x
-    *data << fields[14].Get<float>();                          // y
-    *data << fields[15].Get<float>();                          // z
+    *data << enumX;                                          // x
+    *data << enumY;                                          // y
+    *data << enumZ;                                          // z
 
     *data << uint32(fields[16].Get<uint32>());                 // guild id
 
