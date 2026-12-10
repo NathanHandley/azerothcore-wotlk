@@ -1309,12 +1309,14 @@ public:
      *        leave the client's cooldown to run).  The player's map thread, or the world thread while every map is idle
      *
      * @param player The owner who sent the command
-     * @param pet The unit the client named (the pet frame's holder); called once, never once per controlled unit
+     * @param pet The unit the client named (normally the pet frame's holder; any module guardian the player owns passes, e.g. from a module's
+     *        own window); called once, never once per controlled unit
      * @param flag The packet's ActiveStates (ACT_COMMAND, ACT_REACTION, ACT_ENABLED, ACT_DISABLED, ACT_PASSIVE), or MW_PET_COMMAND_STOP_ATTACK,
-     *        MW_PET_COMMAND_AUTOCAST_ON, MW_PET_COMMAND_AUTOCAST_OFF
+     *        MW_PET_COMMAND_AUTOCAST_ON, MW_PET_COMMAND_AUTOCAST_OFF (only from their own sites, never from CMSG_PET_ACTION)
      * @param actionOrSpell COMMAND_* for ACT_COMMAND, REACT_* for ACT_REACTION, else the spell (0 for MW_PET_COMMAND_STOP_ATTACK)
      * @param target The unit target, may be empty; not checked by the core
-     * @param dest The ground destination of a pet spell from CMSG_PET_CAST_SPELL (AttributesEx4 0x20), else nullptr; not checked by the core
+     * @param dest The ground destination of a pet spell from CMSG_PET_CAST_SPELL (AttributesEx4 0x20), else nullptr; not checked by the core.
+     *        Valid only during the call: copy it, never keep the pointer
      * @return true when handled
      */
     [[nodiscard]] virtual bool OnPlayerBeforePetCommand(Player* /*player*/, Unit* /*pet*/, uint8 /*flag*/, uint32 /*actionOrSpell*/, ObjectGuid /*target*/,

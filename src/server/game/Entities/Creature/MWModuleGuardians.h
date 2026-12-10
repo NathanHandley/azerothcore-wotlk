@@ -52,9 +52,11 @@ enum MWModuleGuardianFlags : uint32
 };
 
 // PlayerScript::OnPlayerBeforePetCommand's flag for the two sites whose packet carries none.  The packets' own ActiveStates are 0x00, 0x01,
-// 0x06, 0x07, 0x81 and 0xC1, so these never meet one
+// 0x06, 0x07, 0x81 and 0xC1, and HandlePetAction offers the hook only ACT_COMMAND, ACT_REACTION, ACT_ENABLED, ACT_DISABLED and ACT_PASSIVE,
+// so these never meet one
 enum MWPetCommandFlag : uint8
 {
+    // The core passes these only from their own sites, never from CMSG_PET_ACTION (whose other bytes go to stock)
     MW_PET_COMMAND_STOP_ATTACK  = 0x10, // CMSG_PET_STOP_ATTACK; actionOrSpell 0, target empty
     MW_PET_COMMAND_AUTOCAST_ON  = 0x11, // CMSG_PET_SPELL_AUTOCAST, actionOrSpell = the spell; target empty
     MW_PET_COMMAND_AUTOCAST_OFF = 0x12,
@@ -75,24 +77,30 @@ namespace MWModuleGuardians
     // when it repeats the registered (id, world, flags), ERROR when it differs from it or names an id that was never registered
     void Register(uint32 summonPropertiesId, uint8 world, uint32 flags);
     // The rig-only test consumer's code-only rows (never in a DBC or a database): the same rules as Register, and the row check of Freeze made
-    // here on the struct, which must outlive the server.  Only behind MW.ModuleGuardian.TestConsumer
+    // here on the struct, which must outlive the server.  For the rig consumer only (cs_mwpet.cpp, behind MW.ModuleGuardian.TestConsumer); never
+    // from module code
     void RegisterTestEntry(SummonPropertiesEntry const* entry, uint8 world, uint32 flags);
     // World::SetInitialWorldSettings, beside BuildClassOwnership, after the summon-properties store (the DBC and summonproperties_dbc) is loaded:
     // each registered id must be in the store and be category ally or wild, type pet, slot 0, flags & 512; a row that fails is dropped with an
     // ERROR naming it.  Read without a lock from any thread after
     void Freeze();
 
-    // A summon (IsSummon) whose m_Properties id is registered.  False for everything until Freeze
+    // A summon (IsSummon) whose m_Properties is the registered, checked row itself (the store's entry or the test row; the same id on another
+    // struct does not count).  False for everything until Freeze
     bool IsModuleGuardian(Unit const* unit);
+    // True when member is a module guardian and holder is not: the stock same-entry fan-outs (HandlePetAction, HandlePetSpellAutocastOpcode,
+    // HandlePetSetAction) skip it, so a stock holder's command never reaches a module guardian
+    bool IsOutOfStockFanOut(Unit const* member, Unit const* holder);
     // The hook gate: a module guardian whose owner is owner, charmed by no one, in the world
     bool IsOwnedBy(Unit const* unit, Player const* owner);
     // The registering module's world, MW_MODULE_GUARDIAN_NO_WORLD when unit is not a module guardian
     uint8 GetWorld(Unit const* unit);
     // The row's MWModuleGuardianFlags, 0 when unit is not a module guardian
     uint32 GetFlags(Unit const* unit);
-    // Every module guardian of world in owner's controlled units, alive or dead, in the world.  The set is copied first, so fn may unsummon
+    // Every module guardian of world in owner's controlled units, alive or dead, in the world, charmed by no one and not already unsummoned
+    // (marked for despawn).  The set is copied first, so fn may unsummon
     void ForEachOwned(Player* owner, uint8 world, std::function<void(Guardian*)> const& fn);
-    // Moves the pet frame and bar to guardian: a module guardian owned by owner (IsOwnedBy) and alive; the owner has no charm; the frame is empty
+    // Moves the pet frame and bar to guardian: a module guardian owned by owner (IsOwnedBy), alive, not already unsummoned; no owner charm; frame empty
     // or held by a module guardian of the same world.  Never takes the frame from a class pet, a charm or another world's guardian.  True when
     // guardian holds the frame after the call; the bar (Player::CharmSpellInitialize) is sent then, also when it held the frame already
     bool TakeFrame(Player* owner, Guardian* guardian);
@@ -101,7 +109,8 @@ namespace MWModuleGuardians
     // Ends a pet spell the hook handled without a real cast.  From CMSG_PET_ACTION: a failure sends SMSG_PET_CAST_FAILED and clears the
     // button's cooldown (the client started it); SPELL_CAST_OK sends nothing (the client's cooldown runs).  From CMSG_PET_CAST_SPELL: a failure
     // sends SMSG_PET_CAST_FAILED with the packet's cast count and clears the cooldown; SPELL_CAST_OK sends SPELL_FAILED_DONT_REPORT with the cast
-    // count and clears the cooldown, so the client's pending cast ends (proof P6).  Outside the hook: nothing is sent, an ERROR is logged
+    // count and clears the cooldown, so the client's pending cast ends (proof P6).  Outside those two sites' hook call (the stop-attack and
+    // autocast sites included): nothing is sent, an ERROR is logged.  Validate the spell id first: an unknown one only clears the cooldown
     void EndPetCast(Player* owner, Unit* pet, uint32 spellId, SpellCastResult result);
 
     // The pet-command sites' stash guard: sets the session's stash for the hook call and puts back what was there when it goes

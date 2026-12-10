@@ -43,7 +43,8 @@ namespace
     {
         uint8 world = MW_MODULE_GUARDIAN_NO_WORLD;
         uint32 flags = 0;
-        SummonPropertiesEntry const* testEntry = nullptr; // a code-only row of the test consumer, checked when it was registered
+        SummonPropertiesEntry const* entry = nullptr;     // the checked row: the store's (set by Freeze) or the test consumer's code-only one
+        bool test = false;                                // a code-only row of the test consumer, checked when it was registered
     };
 
     // Written on the world thread before Freeze only; read without a lock after
@@ -99,8 +100,14 @@ namespace
         SummonPropertiesEntry const* properties = unit->ToTempSummon()->m_Properties;
         if (!properties)
             return nullptr;
+        // The checked row itself (the store's entry, or the test consumer's), not only its id: a copy with the same id never passes
         auto itr = _rows.find(properties->Id);
-        return itr != _rows.end() ? &itr->second : nullptr;
+        return itr != _rows.end() && itr->second.entry == properties ? &itr->second : nullptr;
+    }
+
+    bool IsDespawning(Unit const* unit)
+    {
+        return unit->ToTempSummon()->GetSummonType() == TEMPSUMMON_DESPAWNED;
     }
 }
 
@@ -131,7 +138,8 @@ void MWModuleGuardians::RegisterTestEntry(SummonPropertiesEntry const* entry, ui
     GuardianRow& row = _rows[entry->Id];
     row.world = world;
     row.flags = flags;
-    row.testEntry = entry;
+    row.entry = entry;
+    row.test = true;
 }
 
 void MWModuleGuardians::Freeze()
@@ -142,12 +150,12 @@ void MWModuleGuardians::Freeze()
     for (auto itr = _rows.begin(); itr != _rows.end();)
     {
         uint32 const id = itr->first;
-        GuardianRow const& row = itr->second;
+        GuardianRow& row = itr->second;
         SummonPropertiesEntry const* stored = sSummonPropertiesStore.LookupEntry(id);
-        if (row.testEntry)
+        if (row.test)
         {
             if (stored)
-                LOG_ERROR("server.loading", "MWModuleGuardians: test row {} is also in the summon-properties store; a summon with the stored row counts as a test guardian too",
+                LOG_ERROR("server.loading", "MWModuleGuardians: test row {} is also in the summon-properties store; a summon with the stored row is not a module guardian",
                     id);
             LOG_INFO("server.loading", "MWModuleGuardians: test row {} (code-only) is a module guardian row of world {} (flags 0x{:X})", id, uint32(row.world),
                 row.flags);
@@ -163,6 +171,7 @@ void MWModuleGuardians::Freeze()
             continue;
         }
 
+        row.entry = stored;
         LOG_INFO("server.loading", "MWModuleGuardians: summon properties {} is a module guardian row of world {} (flags 0x{:X})", id, uint32(row.world), row.flags);
         ++itr;
     }
@@ -174,6 +183,11 @@ void MWModuleGuardians::Freeze()
 bool MWModuleGuardians::IsModuleGuardian(Unit const* unit)
 {
     return FindRow(unit) != nullptr;
+}
+
+bool MWModuleGuardians::IsOutOfStockFanOut(Unit const* member, Unit const* holder)
+{
+    return FindRow(member) && !FindRow(holder);
 }
 
 bool MWModuleGuardians::IsOwnedBy(Unit const* unit, Player const* owner)
@@ -201,10 +215,10 @@ void MWModuleGuardians::ForEachOwned(Player* owner, uint8 world, std::function<v
     std::vector<Guardian*> guardians;
     for (Unit* unit : owner->m_Controlled)
     {
-        if (!unit->IsGuardian() || !unit->IsInWorld() || unit->GetOwnerGUID() != owner->GetGUID())
+        if (!unit->IsGuardian() || !unit->IsInWorld() || unit->GetOwnerGUID() != owner->GetGUID() || unit->GetCharmerGUID())
             continue;
         GuardianRow const* row = FindRow(unit);
-        if (row && row->world == world)
+        if (row && row->world == world && !IsDespawning(unit))
             guardians.push_back(static_cast<Guardian*>(unit));
     }
 
@@ -214,7 +228,8 @@ void MWModuleGuardians::ForEachOwned(Player* owner, uint8 world, std::function<v
 
 bool MWModuleGuardians::TakeFrame(Player* owner, Guardian* guardian)
 {
-    if (!IsOwnedBy(guardian, owner) || !guardian->IsAlive() || !guardian->HasUnitTypeMask(UNIT_MASK_CONTROLLABLE_GUARDIAN) || owner->GetCharmGUID())
+    if (!IsOwnedBy(guardian, owner) || !guardian->IsAlive() || IsDespawning(guardian) || !guardian->HasUnitTypeMask(UNIT_MASK_CONTROLLABLE_GUARDIAN) ||
+        owner->GetCharmGUID())
         return false;
 
     // Already the holder: the bar is sent again (a class pet's removal ends with an empty SMSG_PET_SPELLS after the stock hand-over has sent the
@@ -246,7 +261,7 @@ void MWModuleGuardians::EndPetCast(Player* owner, Unit* pet, uint32 spellId, Spe
     int16 const cast = owner->GetSession() ? owner->GetSession()->GetMWPetCommandCast() : MW_PET_COMMAND_CAST_NONE;
     if (cast == MW_PET_COMMAND_CAST_NONE)
     {
-        LOG_ERROR("server.mwpet", "MWModuleGuardians::EndPetCast: player {} ({}): spell {} of {} ended outside OnPlayerBeforePetCommand: nothing sent", owner->GetName(),
+        LOG_ERROR("server.mwpet", "MWModuleGuardians::EndPetCast: player {} ({}): spell {} of {} ended outside a pet-spell site's hook call: nothing sent", owner->GetName(),
             owner->GetGUID().GetCounter(), spellId, pet->GetGUID().ToString());
         return;
     }
@@ -265,8 +280,8 @@ void MWModuleGuardians::EndPetCast(Player* owner, Unit* pet, uint32 spellId, Spe
         Spell::WriteCastResultInfo(data, owner, spellInfo, castSpell ? uint8(cast) : uint8(0), sent, SPELL_CUSTOM_ERROR_NONE);
         owner->SendDirectMessage(&data);
     }
-    else
-        LOG_ERROR("server.mwpet", "MWModuleGuardians::EndPetCast: player {} ({}): unknown spell {}: only its cooldown is cleared", owner->GetName(),
+    else    // a client's spell id the module did not validate: DEBUG, so a crafted id makes no ERROR line per packet
+        LOG_DEBUG("server.mwpet", "MWModuleGuardians::EndPetCast: player {} ({}): unknown spell {}: only its cooldown is cleared", owner->GetName(),
             owner->GetGUID().GetCounter(), spellId);
 
     owner->SendClearCooldown(spellId, pet);

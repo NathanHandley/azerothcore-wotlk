@@ -10892,8 +10892,10 @@ void Player::CharmSpellInitialize()
 
     if (!charm->IsPlayer())
     {
-        // MergedWorlds (MW-DEV CORE-QUEUE 8k C1): a module's shown stance (CharmInfo::SetShownReactState) instead of the react state
-        ReactStates const shownReactState = charmInfo->HasShownReactState() ? charmInfo->GetShownReactState() : charm->ToCreature()->GetReactState();
+        // MergedWorlds (MW-DEV CORE-QUEUE 8k C1): a module's shown stance (CharmInfo::SetShownReactState) instead of the react state, for its owner
+        // only (another player charming the guardian sees the real one)
+        ReactStates const shownReactState = charmInfo->HasShownReactState() && !charm->GetCharmerGUID() ? charmInfo->GetShownReactState() :
+            charm->ToCreature()->GetReactState();
         data << uint8(shownReactState) << uint8(charmInfo->GetCommandState()) << uint16(0);
     }
     else

@@ -79,8 +79,10 @@ void WorldSession::HandlePetAction(WorldPacket& recvData)
     }
 
     // MergedWorlds (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h): a module guardian the player owns is its module's to command, first and once
-    // (the module fans the command out itself).  Not handled by any module: the stock path below, unchanged
-    if (MWModuleGuardians::IsOwnedBy(pet, _player))
+    // (the module fans the command out itself).  Only the packet's real action types reach the hook (never the MWPetCommandFlag values); any
+    // other byte, or no module handling it: the stock path below, unchanged
+    if ((flag == ACT_COMMAND || flag == ACT_REACTION || flag == ACT_ENABLED || flag == ACT_DISABLED || flag == ACT_PASSIVE) &&
+        MWModuleGuardians::IsOwnedBy(pet, _player))
     {
         MWModuleGuardians::PetCommandScope scope(this, MW_PET_COMMAND_CAST_ACTION);
         if (sScriptMgr->OnPlayerBeforePetCommand(_player, pet, flag, spellId, guid2, nullptr))
@@ -119,6 +121,9 @@ void WorldSession::HandlePetAction(WorldPacket& recvData)
         std::vector<Unit*> controlled;
         for (Unit::ControlSet::iterator itr = GetPlayer()->m_Controlled.begin(); itr != GetPlayer()->m_Controlled.end(); ++itr)
         {
+            // MergedWorlds (MW-DEV CORE-QUEUE 8k C1): a stock holder's fan-out never reaches a module guardian
+            if (MWModuleGuardians::IsOutOfStockFanOut(*itr, pet))
+                continue;
             // xinef: allow to dissmis dead pets
             if ((*itr)->GetEntry() == pet->GetEntry() && ((*itr)->IsAlive() || (flag == ACT_COMMAND && spellId == COMMAND_ABANDON)))
                 controlled.push_back(*itr);
@@ -769,6 +774,8 @@ void WorldSession::HandlePetSetAction(WorldPacket& recvData)
         Unit* pet = *itr;
         if (checkPet->GetEntry() == petguid.GetEntry() && pet->GetEntry() != petguid.GetEntry())
             continue;
+        if (MWModuleGuardians::IsOutOfStockFanOut(pet, checkPet))     // MergedWorlds (MW-DEV CORE-QUEUE 8k C1)
+            continue;
 
         CharmInfo* charmInfo = pet->GetCharmInfo();
         if (!charmInfo)
@@ -823,7 +830,7 @@ void WorldSession::HandlePetSetAction(WorldPacket& recvData)
                         {
                             for (auto iterator = GetPlayer()->m_Controlled.begin(); iterator != GetPlayer()->m_Controlled.end(); ++iterator)
                             {
-                                if ((*iterator)->GetEntry() == pet->GetEntry())
+                                if ((*iterator)->GetEntry() == pet->GetEntry() && !MWModuleGuardians::IsOutOfStockFanOut(*iterator, checkPet))
                                 {
                                     (*iterator)->GetCharmInfo()->ToggleCreatureAutocast(spellInfo, true);
                                 }
@@ -841,7 +848,7 @@ void WorldSession::HandlePetSetAction(WorldPacket& recvData)
                         {
                             for (auto iterator = GetPlayer()->m_Controlled.begin(); iterator != GetPlayer()->m_Controlled.end(); ++iterator)
                             {
-                                if ((*iterator)->GetEntry() == pet->GetEntry())
+                                if ((*iterator)->GetEntry() == pet->GetEntry() && !MWModuleGuardians::IsOutOfStockFanOut(*iterator, checkPet))
                                 {
                                     (*iterator)->GetCharmInfo()->ToggleCreatureAutocast(spellInfo, false);
                                 }
@@ -1010,6 +1017,8 @@ void WorldSession::HandlePetSpellAutocastOpcode(WorldPackets::Pet::PetSpellAutoc
     {
         if (checkPet->GetEntry() == packet.PetGUID.GetEntry() && pet->GetEntry() != packet.PetGUID.GetEntry())
             continue;
+        if (MWModuleGuardians::IsOutOfStockFanOut(pet, checkPet))     // MergedWorlds (MW-DEV CORE-QUEUE 8k C1)
+            continue;
 
         // do not add not learned spells/ passive spells
         if (!pet->HasSpell(packet.SpellID) || !spellInfo->IsAutocastable())
@@ -1047,23 +1056,35 @@ void WorldSession::HandlePetCastSpellOpcode(WorldPacket& recvPacket)
 
     // MergedWorlds (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h): a module guardian the player owns, first (before the stock test below, which a
     // player whose only controlled units are module guardians fails).  The targets are read as stock reads them, for the unit target and the
-    // ground destination; reading them changes nothing.  HandleClientCastFlags runs only when a module handled the cast (its trajectory part may
-    // carry a movement packet), so a cast no module handles reaches the stock path below with nothing done: it rejects it there, as before
+    // ground destination; a packet whose targets cannot be read is not offered.  HandleClientCastFlags runs only when a module handled the cast
+    // (its trajectory part may carry a movement packet).  Not handled or unreadable: the read position goes back to where it was, so the stock
+    // path below sees the packet exactly as it arrived and rejects it, as before
     if (Unit* mwPet = ObjectAccessor::GetUnit(*_player, guid); mwPet && MWModuleGuardians::IsOwnedBy(mwPet, _player))
     {
+        std::size_t const mwReadPos = recvPacket.rpos();
         SpellCastTargets mwTargets;
-        mwTargets.Read(recvPacket, mwPet);
-        bool handled;
+        bool mwReadable = true;
+        try
+        {
+            mwTargets.Read(recvPacket, mwPet);
+        }
+        catch (ByteBufferException const&)
+        {
+            mwReadable = false;
+        }
+        bool mwHandled = false;
+        if (mwReadable)
         {
             MWModuleGuardians::PetCommandScope scope(this, int16(castCount));
-            handled = sScriptMgr->OnPlayerBeforePetCommand(_player, mwPet, ACT_ENABLED, spellId, mwTargets.GetUnitTargetGUID(),
+            mwHandled = sScriptMgr->OnPlayerBeforePetCommand(_player, mwPet, ACT_ENABLED, spellId, mwTargets.GetUnitTargetGUID(),
                 mwTargets.HasDst() ? mwTargets.GetDstPos() : nullptr);
         }
-        if (handled)
+        if (mwHandled)
         {
             HandleClientCastFlags(recvPacket, castFlags, mwTargets);
             return;
         }
+        recvPacket.rpos(mwReadPos);
     }
 
     // This opcode is also sent from charmed and possessed units (players and creatures)
