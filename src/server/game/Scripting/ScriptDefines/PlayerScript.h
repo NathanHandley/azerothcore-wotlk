@@ -40,6 +40,7 @@ namespace WorldPackets::NPC
 
 struct WhoListWorldInfo; // MergedWorlds, WhoListCacheMgr.h
 struct MWProgressionSummary; // MergedWorlds (CORE-QUEUE 8c), MWProgression.h
+struct Position; // MergedWorlds (MW-DEV CORE-QUEUE 8k C1), OnPlayerBeforePetCommand
 
 // MergedWorlds: the values of a character's row that a game identity form (mod-rowow's RO form) changes while it's on
 struct PlayerSaveValues
@@ -280,6 +281,7 @@ enum PlayerHook
     PLAYERHOOK_ON_BEFORE_LOAD_ACTIONS, // MergedWorlds (research 34, 34-A1)
     PLAYERHOOK_ON_PROGRESSION_PACKET, // MergedWorlds (research 34, 34-A1)
     PLAYERHOOK_ON_PROGRESSION_SUMMARY, // MergedWorlds (research 35 D1821, CORE-QUEUE 8c)
+    PLAYERHOOK_ON_BEFORE_PET_COMMAND, // MergedWorlds (MW-DEV CORE-QUEUE 8k C1; E:\MW\SHARED.md section 11: module guardians)
     PLAYERHOOK_END
 };
 
@@ -1295,6 +1297,30 @@ public:
      * @param summary The summary to add to
      */
     virtual void OnPlayerProgressionSummary(Player* /*player*/, MWProgressionSummary& /*summary*/) { }
+
+    /**
+     * @brief MergedWorlds (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h): a command from the stock pet frame or bar to a module guardian the player
+     *        owns, called first from HandlePetAction, HandlePetCastSpellOpcode, HandlePetStopAttack and HandlePetSpellAutocastOpcode, and only when
+     *        the unit the client named is a module guardian of the player (MWModuleGuardians::IsOwnedBy); any other unit takes the stock path and
+     *        never comes here.  Answer only for your own world (MWModuleGuardians::GetWorld(pet)); the first script that returns true ends the
+     *        call.  Handled: the core does nothing more, and never fans the command out to other guardians (do it with
+     *        MWModuleGuardians::ForEachOwned).  Not handled by any script: the stock path runs as if the hook were not there.  A handled pet spell
+     *        must be ended: a real cast with the guardian as caster, or MWModuleGuardians::EndPetCast (from CMSG_PET_ACTION, SPELL_CAST_OK may also
+     *        leave the client's cooldown to run).  The player's map thread, or the world thread while every map is idle
+     *
+     * @param player The owner who sent the command
+     * @param pet The unit the client named (normally the pet frame's holder; any module guardian the player owns passes, e.g. from a module's
+     *        own window); called once, never once per controlled unit
+     * @param flag The packet's ActiveStates (ACT_COMMAND, ACT_REACTION, ACT_ENABLED, ACT_DISABLED, ACT_PASSIVE), or MW_PET_COMMAND_STOP_ATTACK,
+     *        MW_PET_COMMAND_AUTOCAST_ON, MW_PET_COMMAND_AUTOCAST_OFF (only from their own sites, never from CMSG_PET_ACTION)
+     * @param actionOrSpell COMMAND_* for ACT_COMMAND, REACT_* for ACT_REACTION, else the spell (0 for MW_PET_COMMAND_STOP_ATTACK)
+     * @param target The unit target, may be empty; not checked by the core
+     * @param dest The ground destination of a pet spell from CMSG_PET_CAST_SPELL (AttributesEx4 0x20), else nullptr; not checked by the core.
+     *        Valid only during the call: copy it, never keep the pointer
+     * @return true when handled
+     */
+    [[nodiscard]] virtual bool OnPlayerBeforePetCommand(Player* /*player*/, Unit* /*pet*/, uint8 /*flag*/, uint32 /*actionOrSpell*/, ObjectGuid /*target*/,
+        Position const* /*dest*/) { return false; }
 };
 
 #endif

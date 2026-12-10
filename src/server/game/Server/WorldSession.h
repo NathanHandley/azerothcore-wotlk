@@ -558,6 +558,10 @@ public:
     // Update, the destructor, a kick); used once, then cleared.  For a module's failure path that must not write the player back.
     void SetLogoutWithoutSave() { _logoutWithoutSave = true; }
     bool IsLogoutWithoutSave() const { return _logoutWithoutSave; }
+    // MergedWorlds (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h): while PlayerScript::OnPlayerBeforePetCommand runs from a pet-command site, which
+    // site and the pet cast's cast count, for MWModuleGuardians::EndPetCast.  Set only by MWModuleGuardians::PetCommandScope
+    int16 GetMWPetCommandCast() const { return _mwPetCommandCast; }
+    void SetMWPetCommandCast(int16 cast) { _mwPetCommandCast = cast; }
     void KickPlayer(bool setKicked = true) { return this->KickPlayer("Unknown reason", setKicked); }
     void KickPlayer(std::string const& reason, bool setKicked = true);
 
@@ -1383,6 +1387,9 @@ private:
     // MW_CLASS_SWITCH_REQUEST_COOLDOWN_MS to it are dropped unanswered (HandleMWClassSwitchOpcode)
     uint32 _mwClassSwitchRequestTime = 0;
     bool _mwClassSwitchRequested = false;
+    // MergedWorlds (MW-DEV CORE-QUEUE 8k C1): MW_PET_COMMAND_CAST_NONE (-2) outside the hook, MW_PET_COMMAND_CAST_ACTION (-1) in it from
+    // CMSG_PET_ACTION, else CMSG_PET_CAST_SPELL's cast count
+    int16 _mwPetCommandCast = -2;
     // Packets cooldown
     time_t _calendarEventCreationCooldown;
 

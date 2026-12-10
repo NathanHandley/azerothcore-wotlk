@@ -10891,7 +10891,13 @@ void Player::CharmSpellInitialize()
     data << uint32(0);
 
     if (!charm->IsPlayer())
-        data << uint8(charm->ToCreature()->GetReactState()) << uint8(charmInfo->GetCommandState()) << uint16(0);
+    {
+        // MergedWorlds (MW-DEV CORE-QUEUE 8k C1): a module's shown stance (CharmInfo::SetShownReactState) instead of the react state, for its owner
+        // only (another player charming the guardian sees the real one)
+        ReactStates const shownReactState = charmInfo->HasShownReactState() && !charm->GetCharmerGUID() ? charmInfo->GetShownReactState() :
+            charm->ToCreature()->GetReactState();
+        data << uint8(shownReactState) << uint8(charmInfo->GetCommandState()) << uint16(0);
+    }
     else
         data << uint32(0);
 
@@ -16790,7 +16796,7 @@ void Player::ActivateSpec(uint8 spec)
     // xinef: remove other summoned units and clear reactives
     ClearAllReactives();
     UnsummonAllTotems();
-    RemoveAllControlled();
+    RemoveAllControlled(false, true);   // MergedWorlds (MW-DEV CORE-QUEUE 8k C1): a talent spec swap keeps every module guardian (MWModuleGuardians.h)
 
     // xinef: let client clear his current Actions
     SendActionButtons(2);

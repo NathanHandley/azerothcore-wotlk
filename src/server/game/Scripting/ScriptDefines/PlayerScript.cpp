@@ -1155,6 +1155,12 @@ void ScriptMgr::OnPlayerProgressionSummary(Player* player, MWProgressionSummary&
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_PROGRESSION_SUMMARY, script->OnPlayerProgressionSummary(player, summary));
 }
 
+bool ScriptMgr::OnPlayerBeforePetCommand(Player* player, Unit* pet, uint8 flag, uint32 actionOrSpell, ObjectGuid target, Position const* dest)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS_WITH_DEFAULT_FALSE(PlayerScript, PLAYERHOOK_ON_BEFORE_PET_COMMAND,
+        script->OnPlayerBeforePetCommand(player, pet, flag, actionOrSpell, target, dest));
+}
+
 PlayerScript::PlayerScript(char const* name, std::vector<uint16> enabledHooks)
     : ScriptObject(name, PLAYERHOOK_END)
 {

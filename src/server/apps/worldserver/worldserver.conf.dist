@@ -5297,3 +5297,21 @@ MW.SelfTest.Characters = ""
 
 #
 ###################################################################################################
+
+###################################################################################################
+# MERGEDWORLDS MODULE GUARDIANS (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h, .mwpet guardian)
+#
+#    MW.ModuleGuardian.TestConsumer
+#        Description: Rig only, never on a realm players use. 1 registers the core's code-only test
+#                     rows 6998 (kept on owner death) and 6999 (kept through a class switch) for test
+#                     world 254, a bad-shape copy of 6999 that the startup check drops (proof P1), and
+#                     a PlayerScript that answers the pet-command hook for them; .mwpet guardian
+#                     summon|frame|list|clear works only then. With 0 nothing of it is registered and
+#                     .mwpet guardian refuses. Read at startup only (.reload config does not change it).
+#        Default:     0 - (Off)
+#                     1 - (On, rig only)
+
+MW.ModuleGuardian.TestConsumer = 0
+
+#
+###################################################################################################
