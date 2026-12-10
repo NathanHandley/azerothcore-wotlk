@@ -36,6 +36,7 @@
 #include "Log.h"
 #include "LootMgr.h"
 #include "MWAbilityLink.h"
+#include "MWModuleGuardians.h"
 #include "MapMgr.h"
 #include "MiscPackets.h"
 #include "Object.h"
@@ -1663,6 +1664,10 @@ void WorldSession::HandleRequestPetInfo(WorldPackets::Pet::RequestPetInfo& /*pac
         else
             _player->CharmSpellInitialize();
     }
+    // MergedWorlds (MW-DEV CORE-QUEUE 8k C1b, 21a-REVIEW MUST-1): a module guardian holding the pet frame gets its bar again after a UI reload
+    // (CharmSpellInitialize builds for the frame holder, with the module's shown stance).  Every other unit (Feral Spirit, other guardians) as stock
+    else if (Unit* minion = ObjectAccessor::GetUnit(*_player, _player->GetMinionGUID()); minion && MWModuleGuardians::IsOwnedBy(minion, _player))
+        _player->CharmSpellInitialize();
 }
 
 void WorldSession::HandleSetTaxiBenchmarkOpcode(WorldPacket& recv_data)
