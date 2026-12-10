@@ -44,6 +44,7 @@
 #include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "Log.h"
+#include "MWModuleGuardians.h"
 #include "MapMgr.h"
 #include "MoveSpline.h"
 #include "MoveSplineInit.h"
@@ -7995,7 +7996,7 @@ Unit* Unit::GetFirstControlled() const
     return unit;
 }
 
-void Unit::RemoveAllControlled(bool onDeath /*= false*/)
+void Unit::RemoveAllControlled(bool onDeath /*= false*/, bool keepModuleGuardians /*= false*/)
 {
     // possessed pet and vehicle
     if (IsPlayer())
@@ -8018,6 +8019,16 @@ void Unit::RemoveAllControlled(bool onDeath /*= false*/)
                 if (TempSummon* ts = target->ToTempSummon())
                     if (ts->m_Properties && ts->m_Properties->Type == SUMMON_TYPE_LIGHTWELL)
                         continue;
+
+            // MergedWorlds (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h): a player's module guardian whose row keeps it on its owner's death
+            // stays (its module rules it: Ragnarok's homunculus), and a talent spec swap keeps every module guardian
+            if ((onDeath || keepModuleGuardians) && IsPlayer())
+            {
+                if (keepModuleGuardians && MWModuleGuardians::IsModuleGuardian(target))
+                    continue;
+                if (onDeath && (MWModuleGuardians::GetFlags(target) & MW_MODULE_GUARDIAN_KEEP_ON_OWNER_DEATH))
+                    continue;
+            }
 
             if (!(onDeath && !IsPlayer() && target->IsGuardian()))
                 target->ToTempSummon()->UnSummon();

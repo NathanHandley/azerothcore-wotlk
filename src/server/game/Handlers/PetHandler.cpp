@@ -22,12 +22,14 @@
 #include "GameTime.h"
 #include "Group.h"
 #include "Log.h"
+#include "MWModuleGuardians.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "Pet.h"
 #include "PetPackets.h"
 #include "Player.h"
+#include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -74,6 +76,15 @@ void WorldSession::HandlePetAction(WorldPacket& recvData)
     {
         LOG_ERROR("network.opcode", "HandlePetAction: Pet ({}) doesn't exist for player {}", guid1.ToString(), GetPlayer()->GetName());
         return;
+    }
+
+    // MergedWorlds (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h): a module guardian the player owns is its module's to command, first and once
+    // (the module fans the command out itself).  Not handled by any module: the stock path below, unchanged
+    if (MWModuleGuardians::IsOwnedBy(pet, _player))
+    {
+        MWModuleGuardians::PetCommandScope scope(this, MW_PET_COMMAND_CAST_ACTION);
+        if (sScriptMgr->OnPlayerBeforePetCommand(_player, pet, flag, spellId, guid2, nullptr))
+            return;
     }
 
     if (pet != GetPlayer()->GetFirstControlled())
@@ -133,6 +144,11 @@ void WorldSession::HandlePetStopAttack(WorldPackets::Pet::PetStopAttack& packet)
         LOG_ERROR("network.opcode", "HandlePetStopAttack: Pet {} does not exist", packet.PetGUID.ToString());
         return;
     }
+
+    // MergedWorlds (MW-DEV CORE-QUEUE 8k C1): a module guardian the player owns, first.  Not handled: the stock path below, unchanged
+    if (MWModuleGuardians::IsOwnedBy(pet, _player) &&
+        sScriptMgr->OnPlayerBeforePetCommand(_player, pet, MW_PET_COMMAND_STOP_ATTACK, 0, ObjectGuid::Empty, nullptr))
+        return;
 
     if (pet != GetPlayer()->GetPet() && pet != GetPlayer()->GetCharm())
     {
@@ -971,6 +987,11 @@ void WorldSession::HandlePetSpellAutocastOpcode(WorldPackets::Pet::PetSpellAutoc
         return;
     }
 
+    // MergedWorlds (MW-DEV CORE-QUEUE 8k C1): a module guardian the player owns, first.  Not handled: the stock path below, unchanged
+    if (MWModuleGuardians::IsOwnedBy(checkPet, _player) && sScriptMgr->OnPlayerBeforePetCommand(_player, checkPet,
+        packet.AutocastEnabled ? MW_PET_COMMAND_AUTOCAST_ON : MW_PET_COMMAND_AUTOCAST_OFF, packet.SpellID, ObjectGuid::Empty, nullptr))
+        return;
+
     if (checkPet != _player->GetGuardianPet() && checkPet != _player->GetCharm())
     {
         LOG_ERROR("entities.pet", "WorldSession::HandlePetSpellAutocastOpcode: {} isn't pet of player {} ({}).",
@@ -1023,6 +1044,27 @@ void WorldSession::HandlePetCastSpellOpcode(WorldPacket& recvPacket)
     recvPacket >> guid >> castCount >> spellId >> castFlags;
 
     LOG_DEBUG("network", "WORLD: CMSG_PET_CAST_SPELL, guid: {}, castCount: {}, spellId {}, castFlags {}", guid.ToString(), castCount, spellId, castFlags);
+
+    // MergedWorlds (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h): a module guardian the player owns, first (before the stock test below, which a
+    // player whose only controlled units are module guardians fails).  The targets are read as stock reads them, for the unit target and the
+    // ground destination; reading them changes nothing.  HandleClientCastFlags runs only when a module handled the cast (its trajectory part may
+    // carry a movement packet), so a cast no module handles reaches the stock path below with nothing done: it rejects it there, as before
+    if (Unit* mwPet = ObjectAccessor::GetUnit(*_player, guid); mwPet && MWModuleGuardians::IsOwnedBy(mwPet, _player))
+    {
+        SpellCastTargets mwTargets;
+        mwTargets.Read(recvPacket, mwPet);
+        bool handled;
+        {
+            MWModuleGuardians::PetCommandScope scope(this, int16(castCount));
+            handled = sScriptMgr->OnPlayerBeforePetCommand(_player, mwPet, ACT_ENABLED, spellId, mwTargets.GetUnitTargetGUID(),
+                mwTargets.HasDst() ? mwTargets.GetDstPos() : nullptr);
+        }
+        if (handled)
+        {
+            HandleClientCastFlags(recvPacket, castFlags, mwTargets);
+            return;
+        }
+    }
 
     // This opcode is also sent from charmed and possessed units (players and creatures)
     if (!_player->GetGuardianPet() && !_player->GetCharm())

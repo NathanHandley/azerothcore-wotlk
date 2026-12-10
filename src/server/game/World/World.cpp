@@ -65,6 +65,7 @@
 #include "M2Stores.h"
 #include "MWClasses.h"
 #include "MWMetaMgr.h"
+#include "MWModuleGuardians.h"
 #include "MWPowers.h"
 #include "MWWorlds.h"
 #include "MailMgr.h"
@@ -1112,6 +1113,10 @@ void World::SetInitialWorldSettings()
     // TRAINER rows (27-T1, D1064), and this also logs the trainers of types 0-3 selling a gated spell
     LOG_INFO("server.loading", "Building MergedWorlds class spell levels...");
     sMWClassMgr->BuildClassSpellLevels();
+    // MergedWorlds (MW-DEV CORE-QUEUE 8k C1): the module guardians' summon-properties rows the modules registered from OnAfterConfigLoad, checked
+    // against the summon-properties store (SummonProperties.dbc and summonproperties_dbc, loaded with the DBC stores); frozen from here on
+    LOG_INFO("server.loading", "Checking MergedWorlds module guardians...");
+    MWModuleGuardians::Freeze();
 
     sScriptMgr->OnBeforeWorldInitialized();
 

@@ -1359,7 +1359,9 @@ public:
 
     void RemoveCharmedBy(Unit* charmer);
     void RemoveCharmAuras();
-    void RemoveAllControlled(bool onDeath = false);
+    // MergedWorlds (MW-DEV CORE-QUEUE 8k C1): keepModuleGuardians keeps every module guardian (MWModuleGuardians.h; Player::ActivateSpec's talent
+    // spec swap); with onDeath, a module guardian whose row keeps it on its owner's death stays too
+    void RemoveAllControlled(bool onDeath = false, bool keepModuleGuardians = false);
     void DeleteCharmInfo();
 
     /*********************************************************/

@@ -38,6 +38,7 @@
 #include "Map.h"
 #include "MapWorlds.h"
 #include "MWClasses.h"
+#include "MWModuleGuardians.h"
 #include "MWWorlds.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -3481,10 +3482,19 @@ void Player::_PerformClassSwitch()
                 return;
             if (!judgedSummons.insert(summon->GetGUID()).second)
                 return;
+            // MergedWorlds (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h): a module guardian whose row keeps it through a switch stays; its module
+            // ends it in OnClassDeactivated / OnPrimaryClassChanging (above) when the class that commands it leaves, and one its module already
+            // unsummoned there is not judged.  Any other module guardian has spell 0 (a module summon sets no UNIT_CREATED_BY_SPELL): it ends, as before
+            uint8 const guardianWorld = MWModuleGuardians::GetWorld(summon);
+            bool const moduleGuardian = guardianWorld != MW_MODULE_GUARDIAN_NO_WORLD;
+            if (moduleGuardian && summon->ToTempSummon()->GetSummonType() == TEMPSUMMON_DESPAWNED)
+                return;
             uint32 spellId = summon->GetUInt32Value(UNIT_CREATED_BY_SPELL);
-            bool stays = SummonStaysThroughSwitch(spellId, leaving, newClasses);
-            LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): summon {} (entry {}, spell {}) {} the switch to {}", GetName(), lowGuid,
-                summon->GetGUID().GetCounter(), summon->GetEntry(), spellId, stays ? "stays through" : "ends with", toName);
+            bool stays = (moduleGuardian && (MWModuleGuardians::GetFlags(summon) & MW_MODULE_GUARDIAN_KEEP_THROUGH_SWITCH)) ||
+                SummonStaysThroughSwitch(spellId, leaving, newClasses);
+            LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): summon {} (entry {}, spell {}) {} the switch to {}{}", GetName(), lowGuid,
+                summon->GetGUID().GetCounter(), summon->GetEntry(), spellId, stays ? "stays through" : "ends with", toName,
+                moduleGuardian ? Acore::StringFormat(" (module guardian of world {})", uint32(guardianWorld)) : std::string());
             if (stays)
                 keptSummons.insert(summon->GetGUID());
         };
