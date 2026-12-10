@@ -55,9 +55,11 @@ CREATE TABLE IF NOT EXISTS `mw_meta_group` (
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='MergedWorlds Meta Progression: exclusive group limits';
 
-DELETE FROM `command` WHERE `name` IN ('mwmeta', 'mwmeta check', 'mwmeta grid', 'mwmeta tune');
+DELETE FROM `command` WHERE `name` IN ('mwmeta', 'mwmeta check', 'mwmeta grid', 'mwmeta tune', 'mwmeta state', 'mwmeta layout');
 INSERT INTO `command` (`name`, `security`, `help`) VALUES
-('mwmeta', 2, 'Syntax: .mwmeta check|grid|tune\r\n\r\nMeta Progression (research 30): the grid and its settings.'),
+('mwmeta', 2, 'Syntax: .mwmeta check|grid|tune|state|layout\r\n\r\nMeta Progression (research 30): the grid, its settings and a character''s state.'),
 ('mwmeta check', 2, 'Syntax: .mwmeta check\r\n\r\nReads the grid tables again, validates them and reports: the summary, every error, the notes, and per stat the sum over every node beside its cap. The running grid is not replaced; a restart loads the tables.'),
-('mwmeta grid', 2, 'Syntax: .mwmeta grid [node]\r\n\r\nWhether Meta Progression is on, the running grid''s summary, its start nodes and each world''s top level; with a node id, that node''s fields, effects, neighbours and group.'),
-('mwmeta tune', 2, 'Syntax: .mwmeta tune [key [value]]\r\n\r\nLists the running MW.Meta.* values as conf lines, or sets one live (lost at a restart or .reload config), e.g. .mwmeta tune TopLevel.5 60.');
+('mwmeta grid', 2, 'Syntax: .mwmeta grid [node]\r\n\r\nWhether Meta Progression is on, the running grid''s summary, its start nodes and each world''s top level; with a node id, that node''s fields, effects, neighbors and group.'),
+('mwmeta tune', 2, 'Syntax: .mwmeta tune [key [value]]\r\n\r\nLists the running MW.Meta.* values as conf lines, or sets one live (lost at a restart or .reload config), e.g. .mwmeta tune TopLevel.5 60.'),
+('mwmeta state', 2, 'Syntax: .mwmeta state\r\n\r\nThe selected player''s (or your) Meta state: roles, the live class pair and its start nodes, and every copy with its earned points and two layouts.'),
+('mwmeta layout', 2, 'Syntax: .mwmeta layout [spec]\r\n\r\nThe live class pair''s held nodes in spec 1 or 2 (default the active one).');

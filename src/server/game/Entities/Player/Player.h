@@ -404,6 +404,9 @@ enum DuelState
     DUEL_STATE_COMPLETED
 };
 
+struct MWMetaState;     // MergedWorlds Meta Progression (30-M2a; MWMeta.h)
+struct MWMetaCombo;
+
 struct DuelInfo
 {
     DuelInfo(Player* opponent, Player* initiator, bool isMounted) : Opponent(opponent), Initiator(initiator), IsMounted(isMounted) {}
@@ -1364,6 +1367,10 @@ enum PlayerLoginQueryIndex
     PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SKILLS_BEST         = 54,      // Stage 6 chunk 6.5b (D221): the greatest parked value of each skill line
     PLAYER_LOGIN_QUERY_LOAD_MW_CARRIED_ITEMS             = 55,      // Stage 9 chunk 9.1: the classes' carried inventories (mw_character_inventory), with the item columns
     PLAYER_LOGIN_QUERY_LOAD_MW_WORLD_SETS                = 56,      // Stage 10 chunk 10.11: the remembered class set of each place (mw_character_world_set)
+    PLAYER_LOGIN_QUERY_LOAD_MW_META                      = 57,      // 30-M2a: Meta Progression state (mw_character_meta)
+    PLAYER_LOGIN_QUERY_LOAD_MW_META_COMBOS               = 58,      // 30-M2a: one row per class combination copy (mw_character_meta_combo)
+    PLAYER_LOGIN_QUERY_LOAD_MW_META_NODES                = 59,      // 30-M2a: held nodes per copy and spec (mw_character_meta_node)
+    PLAYER_LOGIN_QUERY_LOAD_MW_META_SOURCES              = 60,      // 30-M2a (paid by 30-M13): astral sources done (mw_character_meta_source)
     MAX_PLAYER_LOGIN_QUERY
 };
 
@@ -2669,6 +2676,18 @@ public:
     // MWClassMgr::GetClassClosedReasons with its native gender, alignment and two roles (MWClassClosedReason bits, 0 open), whether or not they
     // are set.  With a switch request (stage 2c): the values that switch is judged by, the ones it lands (a change of roles or alignment), else
     // the character's
+    // MergedWorlds Meta Progression (research 30 R2 section 4, chunk 30-M2a; PlayerMeta.cpp).  The state is loaded at login and kept through a class
+    // switch reload (never read again there).  GetMetaLiveCombo: the Primary's and the Secondary's records as the unordered pair (unset: no Primary).
+    // GetMetaLiveStarts: every start node (kind 0) of the grid whose role is one of the character's two roles; none while the roles are unset
+    // (T505: any number of start nodes per role).  OnMetaLiveLayoutMaybeChanged: at the end of the login load, of a class set change and of a class
+    // switch; a role change empties every layout of every copy, a new pair is announced.  It changes nothing while Meta Progression is off
+    MWMetaState* GetMetaState() const { return m_mwMeta.get(); }
+    [[nodiscard]] MWMetaCombo GetMetaLiveCombo() const;
+    void GetMetaLiveStarts(std::vector<uint16>& starts) const;
+    [[nodiscard]] uint32 GetMetaSpent(MWMetaCombo const& combo, uint8 spec) const;
+    void OnMetaLiveLayoutMaybeChanged(char const* why, bool silent);
+    void SendMetaPendingLines();
+    [[nodiscard]] std::string GetMetaComboText(MWMetaCombo const& combo) const;
     [[nodiscard]] bool HasClassMatrixAttributes() const;
     [[nodiscard]] uint32 GetClassClosedReasons(MWClassId cls) const;
     [[nodiscard]] bool IsClassOpen(MWClassId cls) const { return GetClassClosedReasons(cls) == 0; }
@@ -4443,6 +4462,12 @@ protected:
     // first part in Player::TeleportTo (MWBorderDeparture).  _BuildBorderRequest: the border request for a place (the pass over a waiting import; blocking
     // reads).  _CrossBorder: the departure's switch (the re-entry of the delayed teleport, Player::Update's end).  _UpdateBorderArrival: the arrival repair
     void _LoadClassWorldSets(PreparedQueryResult result);
+    // MergedWorlds Meta Progression (30-M2a): the four tables at login (only when absent from memory: a switch reload keeps the state), the grid-version
+    // refund, and the dirty rows into the character's save
+    void _LoadMetaState(PreparedQueryResult meta, PreparedQueryResult combos, PreparedQueryResult nodes, PreparedQueryResult sources);
+    void _SaveMetaState(CharacterDatabaseTransaction trans);
+    void _RefundMetaForGridChange();
+    void _AddMetaLine(std::string const& line);
     void _SetWorldSetRow(MWWorldSetRow const& row);
     void _AppendWorldSetRow(CharacterDatabaseTransaction trans, MWWorldSetRow const& row, bool keepExisting = false) const;
     bool _CanSeatClassAt(MWClassId cls, uint8 slot, uint8 world, uint8 plane, MWClassId other) const;
@@ -4961,6 +4986,7 @@ private:
     bool _profileSwapReloading = false;   // MergedWorlds live profile swap: the spellbook is sent whole afterwards, so nothing is sent per spell
     bool _profileSwapSaveBlocked = false; // MergedWorlds live profile swap: the database is ahead of this object, which must not be written over it
     MWClassSet m_mwClassSet;              // MergedWorlds class system
+    std::unique_ptr<MWMetaState> m_mwMeta; // MergedWorlds Meta Progression (30-M2a), created at login
     MWClassId m_mwLentAnnounced[MAX_MW_CLASS_SLOTS];  // 31-B22: the lent class last announced per slot (unset: none)
     uint16 m_mwClassListPlace = 0xFFFF;   // Stage 10 chunk 10.7: (world << 8 | plane) of the class list last sent in the world, 0xFFFF none (SendClassList)
     bool m_mwWorldClampCheck = false;     // Stage 3b-2: work the world clamp out at the next update (RequestWorldLevelClampCheck)

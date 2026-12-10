@@ -16,6 +16,7 @@
  */
 
 #include "MWAbilityLink.h"
+#include "MWMeta.h"
 #include "MWRollover.h"
 #include "MWStandby.h"
 #include "MWTimeOverride.h"
@@ -4904,6 +4905,14 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_WORLD_SETS);
                 stmt->SetData(0, lowGuid);
                 trans->Append(stmt);
+
+                // MergedWorlds 30-M2a: Meta Progression (state, copies, held nodes, astral sources done)
+                for (CharacterDatabaseStatements metaStatement : { CHAR_DEL_MW_META, CHAR_DEL_MW_META_COMBOS, CHAR_DEL_MW_META_NODES, CHAR_DEL_MW_META_SOURCES })
+                {
+                    stmt = CharacterDatabase.GetPreparedStatement(metaStatement);
+                    stmt->SetData(0, lowGuid);
+                    trans->Append(stmt);
+                }
 
                 // MergedWorlds class system: the parked rows of classes and class combinations (the parked worn items go with
                 // CHAR_DEL_ITEM_INSTANCE_BY_OWNER)
@@ -12788,6 +12797,8 @@ void Player::SendInitialPacketsBeforeAddToMap()
     SendClassBuilds(true);
     // Stage 6 chunk 6.2: the learned class spells' states (SMSG_MW_CLASS_SPELLS), after the class set and before the spell list
     SendClassSpells(true);
+    // 30-M2a: Meta Progression lines found while loading (a role change made offline, a grid refund), once in the world
+    SendMetaPendingLines();
 
     SendInitialSpells();
     SendUnlearnSpells();
