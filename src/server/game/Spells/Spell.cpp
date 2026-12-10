@@ -7800,7 +7800,10 @@ SpellCastResult Spell::CheckItems(uint32* param1, uint32* param2)
                 if (player->GetFreeInventorySpace(nullptr) == 0)
                 {
                     player->SendEquipError(EQUIP_ERR_INVENTORY_FULL, nullptr, nullptr, m_spellInfo->Effects[i].ItemType);
-                    return SPELL_FAILED_DONT_REPORT;
+                    // MergedWorlds (MW-DEV CORE-QUEUE GCD-refusal core site, T711): custom error id 0 (m_customError stays NONE) clears the client's
+                    // ~1.5 s start recovery lockout, which DONT_REPORT leaves, and shows no client text, so "Inventory is full" stays the only message
+                    // (as mod-everquest's EQ-GCD-refusal).  Never add SPELL_FAILED_CUSTOM_ERROR_0 to GlobalStrings.lua
+                    return SPELL_FAILED_CUSTOM_ERROR;
                 }
                 break;
             }
