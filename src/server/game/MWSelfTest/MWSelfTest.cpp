@@ -3206,21 +3206,25 @@ private:
                 && MapWorlds::GetMapOfPlane(MAP_EASTERN_KINGDOMS, MAP_PLANE_ASTRAL) == AstralTwinMap && MapWorlds::GetWorldOfMap(AstralTwinMap) == MapWorlds::GetWorldOfMap(MAP_EASTERN_KINGDOMS)
                 && !MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(AstralTwinMap), MAP_PLANE_ASTRAL);
             Record("astral.data.ids", idsOk, "data id 0, plane 1, twin of 0 is 10000, same world, plane closed");
-            // Review nit 7: the first physical map that has a regular MapDifficulty row (continents have none), so the check cannot pass on two nullptrs
-            uint32 diffMap = 0;
-            for (uint32 i = 0; i < MAP_ASTRAL_ID_OFFSET && i < sMapStore.GetNumRows(); ++i)
+            // Review nit 7: a physical map that HAS a regular MapDifficulty row, so the check cannot pass on two nullptrs. Map 0 has one in
+            // 3.3.5's MapDifficulty.dbc (row 1) and is the twin actually made (10000); else the first physical map with a row. a1/r1: map 0 was
+            // found but 0 doubled as "none found", so both lookups were skipped; found is its own flag now
+            bool diffFound = GetMapDifficultyData(MAP_EASTERN_KINGDOMS, REGULAR_DIFFICULTY) != nullptr;
+            uint32 diffMap = MAP_EASTERN_KINGDOMS;
+            for (uint32 i = 0; !diffFound && i < MAP_ASTRAL_ID_OFFSET && i < sMapStore.GetNumRows(); ++i)
             {
                 if (sMapStore.LookupEntry(i) && GetMapDifficultyData(i, REGULAR_DIFFICULTY))
                 {
                     diffMap = i;
-                    break;
+                    diffFound = true;
                 }
             }
-            MapDifficulty const* physicalDiff = diffMap ? GetMapDifficultyData(diffMap, REGULAR_DIFFICULTY) : nullptr;
-            MapDifficulty const* twinDiff = diffMap ? GetMapDifficultyData(diffMap + MAP_ASTRAL_ID_OFFSET, REGULAR_DIFFICULTY) : nullptr;
+            uint32 const diffTwin = MapWorlds::GetMapOfPlane(diffMap, MAP_PLANE_ASTRAL);
+            MapDifficulty const* physicalDiff = diffFound ? GetMapDifficultyData(diffMap, REGULAR_DIFFICULTY) : nullptr;
+            MapDifficulty const* twinDiff = diffFound ? GetMapDifficultyData(diffTwin, REGULAR_DIFFICULTY) : nullptr;
             bool const diffOk = physicalDiff && twinDiff == physicalDiff;
-            Record("astral.data.difficulty", diffOk, Acore::StringFormat("map {} and its twin {}: the same regular difficulty row ({})", diffMap,
-                diffMap + MAP_ASTRAL_ID_OFFSET, physicalDiff ? "found" : "no map has one"));
+            Record("astral.data.difficulty", diffOk, Acore::StringFormat("map {} and its twin {}: the same regular difficulty row ({})", diffMap, diffTwin,
+                !physicalDiff ? "no physical map has one" : !twinDiff ? "the twin has none" : twinDiff == physicalDiff ? "found, shared" : "the twin's differs"));
             return StepState::Done;
         });
 
