@@ -175,7 +175,9 @@ DumpTable const DumpTables[] =
     { "mod_rowow_homunculus",                 DTT_CHAR_TABLE, true, "CharacterGUID" },
     { "mod_rowow_mercenary",                  DTT_CHAR_TABLE, true, "CharacterGUID" },
     { "mod_rowow_mercenary_owner",            DTT_CHAR_TABLE, true, "CharacterGUID" },
-    { "mod_rowow_pet",                        DTT_CHAR_TABLE, true, "OwnerGUID", nullptr, { { "PetID", GUID_TYPE_MODULE_ID, "rowow_pet" } } }, // the egg's enchant: OnPlayerDumpLoaded
+    // OwnerGUID is the IDENTITY that last tamed, saved or hatched the pet (Lane RO), not the character guid: keyed by the dumped identity set.  Known gap:
+    // an unhatched egg traded in from another character has its pet under that character's identity and is not carried (the egg is emptied on load)
+    { "mod_rowow_pet",                        DTT_MODULE_ID_TABLE, true, "OwnerGUID", "rowow_identity", { { "PetID", GUID_TYPE_MODULE_ID, "rowow_pet" } } }, // the egg's enchant: OnPlayerDumpLoaded
     // MergedWorlds (O-295): mod-rowow's tables keyed by an identity id.  Their items are the character's (owner_guid): they come with item_instance
     { "mod_rowow_identity",                   DTT_MODULE_ID_TABLE, true, nullptr,    "rowow_identity" },
     { "mod_rowow_identity_action",            DTT_MODULE_ID_TABLE, true, nullptr,    "rowow_identity" },
