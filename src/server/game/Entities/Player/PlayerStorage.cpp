@@ -2245,13 +2245,18 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
             // the new one replaces (swap) covers nothing any more.  No covering handler: this one test
             if (eslot < EQUIPMENT_SLOT_END && sMWClassMgr->HasCoveredGroups())
             {
+                // A conflict met at a login's load is a migration error (play never leaves one); at a class switch's reload it is a normal event
+                bool const atLogin = !not_loading && GetSession() && GetSession()->PlayerLoading() && !IsProfileSwapReloading();
                 if (_GetActiveCoveredGroups(eslot) & (1u << eslot))
                 {
                     uint16 coveredClassId = 0;
                     if (uint8 const choice = GetEquipmentChoice(eslot); choice != MW_EQUIP_CHOICE_NONE && choice <= MAX_MW_CLASS_SLOTS
                         && m_mwClassSet.slots[choice - 1].cls.world == pProto->World)
                         coveredClassId = m_mwClassSet.slots[choice - 1].cls.id;
-                    if (!not_loading)
+                    if (atLogin)
+                        LOG_ERROR("server.mwclass", "Player::CanEquipItem: player {} ({}): migration error: item {} (entry {}) in stock slot {} is under a worn item that covers that group; it is held for placement",
+                            GetName(), GetGUID().GetCounter(), pItem->GetGUID().GetCounter(), pItem->GetEntry(), uint32(eslot));
+                    else if (!not_loading)
                         LOG_INFO("server.mwclass", "Player::CanEquipItem: player {} ({}): item {} (entry {}) is refused at a load in stock slot {}: another worn item covers that group",
                             GetName(), GetGUID().GetCounter(), pItem->GetGUID().GetCounter(), pItem->GetEntry(), uint32(eslot));
                     return GetEquipRefusalResult(pProto->World, coveredClassId, MW_EQUIP_REFUSED_COVERED, std::string(), EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT);
@@ -2265,7 +2270,19 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
                         Item* coveredItem = (covers & (1u << g)) ? m_items[g] : nullptr;
                         if (!coveredItem || coveredItem == pItem)
                             continue;
-                        if (!not_loading || CanUnequipItem(uint16(INVENTORY_SLOT_BAG_0) << 8 | g, false) != EQUIP_ERR_OK)
+                        if (!not_loading)
+                        {
+                            if (atLogin)
+                                LOG_ERROR("server.mwclass", "Player::CanEquipItem: player {} ({}): migration error: item {} (entry {}) in stock slot {} covers group {}, which item {} (entry {}) is worn in; it is held for placement",
+                                    GetName(), GetGUID().GetCounter(), pItem->GetGUID().GetCounter(), pItem->GetEntry(), uint32(eslot), uint32(g),
+                                    coveredItem->GetGUID().GetCounter(), coveredItem->GetEntry());
+                            else
+                                LOG_INFO("server.mwclass", "Player::CanEquipItem: player {} ({}): item {} (entry {}) is refused at a load in stock slot {}: it covers group {}, which item {} (entry {}) is worn in",
+                                    GetName(), GetGUID().GetCounter(), pItem->GetGUID().GetCounter(), pItem->GetEntry(), uint32(eslot), uint32(g),
+                                    coveredItem->GetGUID().GetCounter(), coveredItem->GetEntry());
+                            return swap ? EQUIP_ERR_ITEMS_CANT_BE_SWAPPED : EQUIP_ERR_INVENTORY_FULL;
+                        }
+                        if (CanUnequipItem(uint16(INVENTORY_SLOT_BAG_0) << 8 | g, false) != EQUIP_ERR_OK)
                             return swap ? EQUIP_ERR_ITEMS_CANT_BE_SWAPPED : EQUIP_ERR_INVENTORY_FULL;
                         if (!_CanStockItemGoHome(g))
                             noHome[noHomeCount++] = coveredItem;
