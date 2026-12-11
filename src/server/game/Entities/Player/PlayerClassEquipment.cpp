@@ -231,6 +231,9 @@ namespace
     }
 }
 
+// R8a proof r1 (T2c): the reason _CanPutClassItemIn gives when OnPlayerCanEquipItem refused; the module sent its own line, so the senders print no second one
+static char const* const MW_CLASS_REFUSED_BY_MODULE = "a module refused it (see the chat)";
+
 /*static*/ uint32 Player::GetEquipGroupMaskOfItem(ItemTemplate const* proto)
 {
     if (!proto)
@@ -1740,6 +1743,8 @@ void Player::BuildClassEquipmentInfo(std::vector<std::string>& lines) const
     for (uint8 g = MW_EQUIP_GROUP_NO_STOCK_FIRST; g < MW_EQUIP_GROUP_NO_STOCK_FIRST + MW_EQUIP_GROUP_NO_STOCK_COUNT; ++g)
     {
         Item const* item = GetClassContainerItemInEffect(g);
+        if (g == MW_EQUIP_GROUP_AMMO && !item)
+            continue;                                       // R8a proof r1: Ammunition only when in effect, so the line reads as trunk's where no world opts in
         inEffect += Acore::StringFormat("{}{} {}", inEffect.empty() ? "" : ", ", GetEquipGroupName(g), item ? Acore::StringFormat("{} {}", item->GetEntry(), item->GetGUID().GetCounter()) : std::string("none"));
     }
     lines.push_back(Acore::StringFormat("  in effect from the class containers: {}; effects {}", inEffect, m_mwClassItemEffectsHeld ? "HELD off" : "not held"));
@@ -1952,14 +1957,6 @@ InventoryResult Player::_CanPutClassItemIn(uint8 classSlot, uint8 group, Item* i
             _KeepClassRefusalText(result, handlerText, proto->World);
         return result;
     }
-    // R8a-1 (W3's slot contract): dest is the class container place, bag 87 + class slot (never INVENTORY_SLOT_BAG_0, 255), slot the group
-    uint16 dest = uint16(((WORLD_CONTAINER_ADDRESS_CLASS_EQUIPMENT + classSlot) << 8) | group);
-    if (!sScriptMgr->OnPlayerCanEquipItem(const_cast<Player*>(this), group, dest, item, true, true))
-    {
-        SetReason(reason, "a module refused it (see the chat)");
-        // R8a-2 (W2 site d): the item's world is asked for the code; the hook sent its own line.  The module may remap it (GetEquipRefusalResult)
-        return GetEquipRefusalResult(proto->World, m_mwClassSet.slots[classSlot].cls.id, MW_EQUIP_REFUSED_EQUIP_HOOK, std::string(), EQUIP_ERR_CANT_DO_RIGHT_NOW);
-    }
     if (item->m_lootGenerated)
         return EQUIP_ERR_ALREADY_LOOTED;
     if (item->IsBindedNotWith(this))
@@ -1985,6 +1982,16 @@ InventoryResult Player::_CanPutClassItemIn(uint8 classSlot, uint8 group, Item* i
     }
     if (IsNonMeleeSpellCast(false))
         return EQUIP_ERR_CANT_DO_RIGHT_NOW;
+    // R8a proof r1 (T4): the module hook comes after every stock refusal above (combat, stun, looted, bind, cast), as W3 put it after them on the
+    // stock path, so a stock refusal is never hidden behind a module's line (like WoW)
+    // R8a-1 (W3's slot contract): dest is the class container place, bag 87 + class slot (never INVENTORY_SLOT_BAG_0, 255), slot the group
+    uint16 dest = uint16(((WORLD_CONTAINER_ADDRESS_CLASS_EQUIPMENT + classSlot) << 8) | group);
+    if (!sScriptMgr->OnPlayerCanEquipItem(const_cast<Player*>(this), group, dest, item, true, true))
+    {
+        SetReason(reason, MW_CLASS_REFUSED_BY_MODULE);
+        // R8a-2 (W2 site d): the item's world is asked for the code; the hook sent its own line.  The module may remap it (GetEquipRefusalResult)
+        return GetEquipRefusalResult(proto->World, m_mwClassSet.slots[classSlot].cls.id, MW_EQUIP_REFUSED_EQUIP_HOOK, std::string(), EQUIP_ERR_CANT_DO_RIGHT_NOW);
+    }
     return EQUIP_ERR_OK;
 }
 
@@ -2753,7 +2760,7 @@ bool Player::PlaceUnnamedEquipItem(Item* item, uint8 namedSlot, uint8& group, ui
         SendEquipError(result, item, nullptr);
         if (byHandler)
             ChatHandler(GetSession()).PSendSysMessage("{}", handlerText);
-        else if (!reason.empty())
+        else if (!reason.empty() && reason != MW_CLASS_REFUSED_BY_MODULE)   // R8a proof r1 (T2c): the module sent its own line; one line only
             ChatHandler(GetSession()).PSendSysMessage("You cannot put that into a class's slot now: {}.", reason);
         LOG_INFO("server.mwclass", "Player::PlaceUnnamedEquipItem: player {} ({}): {} for the {} class's container at group {} not placed (equip result {}): {}", GetName(),
             GetGUID().GetCounter(), DescribeItem(item), GetClassSlotName(n1), uint32(target), uint32(result), reason.empty() ? std::string("-") : reason);
@@ -3449,7 +3456,7 @@ bool Player::_PlaceUnnamedNoStockItem(Item* item, uint8 group)
         SendEquipError(result, item, nullptr);
         if (byHandler)
             ChatHandler(GetSession()).PSendSysMessage("{}", handlerText);
-        else if (!reason.empty())
+        else if (!reason.empty() && reason != MW_CLASS_REFUSED_BY_MODULE)   // R8a proof r1 (T2c): the module sent its own line; one line only
             ChatHandler(GetSession()).PSendSysMessage("You cannot put that into a class's slot now: {}.", reason);
         LOG_INFO("server.mwclass", "Player::PlaceUnnamedEquipItem: player {} ({}): {} for the {} class's {} place not placed (equip result {}): {}", GetName(), GetGUID().GetCounter(),
             DescribeItem(item), GetClassSlotName(target), GetEquipGroupName(group), uint32(result), reason.empty() ? std::string("-") : reason);
