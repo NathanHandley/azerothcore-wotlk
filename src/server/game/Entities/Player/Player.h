@@ -2373,6 +2373,7 @@ public:
     void RemoveItemDurations(Item* item);
     void SendItemDurations();
     void LoadCorpse(PreparedQueryResult result);
+    bool _ReleaseClosedPlaneCorpse(uint32 corpseMapId); // MergedWorlds (MW-DEV A1a, astral): a corpse on a closed astral plane, PlayerStorage.cpp
     void LoadPet();
 
     bool AddItem(uint32 itemId, uint32 count);

@@ -20,6 +20,7 @@
 
 #include "Common.h"
 #include "G3D/Vector3.h"
+#include "MapWorlds.h"
 
 class ByteBuffer;
 
@@ -281,6 +282,13 @@ public:
     [[nodiscard]] uint32 GetMapId() const
     {
         return m_mapId;
+    }
+
+    // MergedWorlds (MW-DEV A1a, astral; research 17a D448): the map whose data this place reads (an astral twin's physical map; a physical map
+    // itself).  GetMapId() stays the true id
+    [[nodiscard]] uint32 GetDataMapId() const
+    {
+        return MapWorlds::GetDataMapId(m_mapId);
     }
 
     void GetWorldLocation(uint32& mapId, float& x, float& y) const

@@ -415,6 +415,9 @@ int main(int argc, char** argv)
 
     sScriptMgr->OnStartup();
     sMWStandby->Mark("modules: OnStartup");         // MergedWorlds devops: what a takeover spends its time on
+    // MergedWorlds (MW-DEV A1a, astral; research 17c 11.1, thread rule T6): mw_world_map from the map worlds the modules registered (world
+    // thread, after OnStartup); writes only when its rows differ, logs nothing
+    MapWorlds::SyncWorldMapTable();
 
     // Launch CliRunnable thread
     std::shared_ptr<std::thread> cliThread;

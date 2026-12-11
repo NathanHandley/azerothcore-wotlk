@@ -11344,3 +11344,89 @@ uint32 ObjectMgr::GetQuestMoneyReward(uint8 level, uint32 questMoneyDifficulty) 
 
     return 0;
 }
+
+// MergedWorlds (MW-DEV A1a, astral; research 17b 7.1, plan Rev 1 items 4 and 11): the physical-only marks.  After the creature and game object
+// loaders, on the world thread (startup).  No line is logged when the table is missing (the update not applied) or empty, so a trunk startup log
+// is unchanged; a row naming no loaded spawn is logged (an error in the data)
+void ObjectMgr::LoadSpawnAstralExclusions()
+{
+    if (!WorldDatabase.Query("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mw_spawn_astral_exclude'"))
+        return;
+
+    QueryResult result = WorldDatabase.Query("SELECT `type`, `guid` FROM `mw_spawn_astral_exclude`");
+    if (!result)
+        return;
+
+    uint32 oldMSTime = getMSTime();
+    _astralExcludedCount[SPAWN_TYPE_CREATURE] = 0;
+    _astralExcludedCount[SPAWN_TYPE_GAMEOBJECT] = 0;
+    do
+    {
+        Field* fields = result->Fetch();
+        uint8 type = fields[0].Get<uint8>();
+        ObjectGuid::LowType spawnId = fields[1].Get<uint32>();
+
+        SpawnData* data = nullptr;
+        if (type == SPAWN_TYPE_CREATURE)
+        {
+            auto itr = _creatureDataStore.find(spawnId);
+            if (itr != _creatureDataStore.end())
+                data = &itr->second;
+        }
+        else if (type == SPAWN_TYPE_GAMEOBJECT)
+        {
+            auto itr = _gameObjectDataStore.find(spawnId);
+            if (itr != _gameObjectDataStore.end())
+                data = &itr->second;
+        }
+        if (!data)
+        {
+            LOG_ERROR("sql.sql", "Table `mw_spawn_astral_exclude` names {} {}, which is not loaded: skipped.", type == SPAWN_TYPE_GAMEOBJECT ? "game object" : (type == SPAWN_TYPE_CREATURE ? "creature" : "an unknown type of spawn"), spawnId);
+            continue;
+        }
+        if (MapWorlds::IsAstralMap(data->mapid))
+        {
+            LOG_ERROR("sql.sql", "Table `mw_spawn_astral_exclude` names spawn {} (type {}), which is on astral map {}: an astral row is never shared, skipped.", spawnId, type, data->mapid);
+            continue;
+        }
+        data->astralExcluded = true;
+        ++_astralExcludedCount[type];
+    } while (result->NextRow());
+
+    LOG_INFO("server.loading", ">> Loaded {} physical-only creature and {} physical-only game object spawns (MergedWorlds planes) in {} ms",
+        _astralExcludedCount[SPAWN_TYPE_CREATURE], _astralExcludedCount[SPAWN_TYPE_GAMEOBJECT], GetMSTimeDiffToNow(oldMSTime));
+}
+
+// MergedWorlds (MW-DEV A1a, astral; research 17b 7.2): a spawn made physical-only (or shared again).  GM commands, world thread
+void ObjectMgr::SetSpawnAstralExcluded(SpawnObjectType type, ObjectGuid::LowType spawnId, bool excluded, std::string const& comment)
+{
+    SpawnData* data = nullptr;
+    if (type == SPAWN_TYPE_CREATURE)
+    {
+        auto itr = _creatureDataStore.find(spawnId);
+        if (itr != _creatureDataStore.end())
+            data = &itr->second;
+    }
+    else
+    {
+        auto itr = _gameObjectDataStore.find(spawnId);
+        if (itr != _gameObjectDataStore.end())
+            data = &itr->second;
+    }
+    if (data)
+        data->astralExcluded = excluded;
+
+    if (excluded)
+    {
+        std::string escaped = comment;
+        WorldDatabase.EscapeString(escaped);
+        WorldDatabase.Execute("REPLACE INTO `mw_spawn_astral_exclude` (`type`, `guid`, `astral_guid`, `comment`) VALUES ({}, {}, 0, '{}')", uint32(type), spawnId, escaped);
+    }
+    else
+        WorldDatabase.Execute("DELETE FROM `mw_spawn_astral_exclude` WHERE `type` = {} AND `guid` = {}", uint32(type), spawnId);
+}
+
+uint32 ObjectMgr::GetAstralExcludedCount(SpawnObjectType type) const
+{
+    return type < SPAWN_TYPE_MAX ? _astralExcludedCount[type] : 0;
+}

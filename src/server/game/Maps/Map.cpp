@@ -67,11 +67,12 @@ Map::~Map()
 }
 
 Map::Map(uint32 id, uint32 InstanceId, uint8 SpawnMode, Map* _parent) :
-    _mapGridManager(this), i_mapEntry(sMapStore.LookupEntry(id)), _mapCollisionData(*this, _parent), _eqZoneMap(sEQZoneMapMgr->GetZoneMap(id)),
+    _mapGridManager(this), i_mapEntry(sMapStore.LookupEntry(id)), _mapCollisionData(*this, _parent), _eqZoneMap(sEQZoneMapMgr->GetZoneMap(MapWorlds::GetDataMapId(id))),
     i_spawnMode(SpawnMode), i_InstanceId(InstanceId), m_unloadTimer(0),
     m_VisibleDistance(DEFAULT_VISIBILITY_DISTANCE), _instanceResetPeriod(0),
-    _transportsUpdateIter(_transports.end()), i_scriptLock(false), _defaultLight(GetDefaultMapLight(id))
+    _transportsUpdateIter(_transports.end()), i_scriptLock(false), _defaultLight(GetDefaultMapLight(MapWorlds::GetDataMapId(id)))
 {
+    // MergedWorlds (MW-DEV A1a, astral): the zone map and the default light above are data, read by the data id (a twin's physical map's)
     m_parentMap = (_parent ? _parent : this);
 
     _zonePlayerCountMap.clear();
@@ -2549,7 +2550,7 @@ void Map::SaveCreatureRespawnTime(ObjectGuid::LowType spawnId, time_t& respawnTi
     stmt->SetData(0, spawnId);
     stmt->SetData(1, uint32(respawnTime));
     stmt->SetData(2, GetId());
-    stmt->SetData(3, GetInstanceId());
+    stmt->SetData(3, GetRespawnInstanceId()); // MergedWorlds (MW-DEV A1a, astral): 0x7FFFFFFF on a twin continent
     CharacterDatabase.Execute(stmt);
 }
 
@@ -2565,7 +2566,7 @@ void Map::RemoveCreatureRespawnTime(ObjectGuid::LowType spawnId)
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CREATURE_RESPAWN);
     stmt->SetData(0, spawnId);
     stmt->SetData(1, GetId());
-    stmt->SetData(2, GetInstanceId());
+    stmt->SetData(2, GetRespawnInstanceId()); // MergedWorlds (MW-DEV A1a, astral)
     CharacterDatabase.Execute(stmt);
 }
 
@@ -2601,7 +2602,7 @@ void Map::SaveGORespawnTime(ObjectGuid::LowType spawnId, time_t& respawnTime)
     stmt->SetData(0, spawnId);
     stmt->SetData(1, uint32(respawnTime));
     stmt->SetData(2, GetId());
-    stmt->SetData(3, GetInstanceId());
+    stmt->SetData(3, GetRespawnInstanceId()); // MergedWorlds (MW-DEV A1a, astral): 0x7FFFFFFF on a twin continent
     CharacterDatabase.Execute(stmt);
 }
 
@@ -2617,7 +2618,7 @@ void Map::RemoveGORespawnTime(ObjectGuid::LowType spawnId)
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_GO_RESPAWN);
     stmt->SetData(0, spawnId);
     stmt->SetData(1, GetId());
-    stmt->SetData(2, GetInstanceId());
+    stmt->SetData(2, GetRespawnInstanceId()); // MergedWorlds (MW-DEV A1a, astral)
     CharacterDatabase.Execute(stmt);
 }
 
@@ -2625,7 +2626,7 @@ void Map::LoadRespawnTimes()
 {
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_CREATURE_RESPAWNS);
     stmt->SetData(0, GetId());
-    stmt->SetData(1, GetInstanceId());
+    stmt->SetData(1, GetRespawnInstanceId()); // MergedWorlds (MW-DEV A1a, astral)
     if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
     {
         do
@@ -2641,7 +2642,7 @@ void Map::LoadRespawnTimes()
 
     stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_GO_RESPAWNS);
     stmt->SetData(0, GetId());
-    stmt->SetData(1, GetInstanceId());
+    stmt->SetData(1, GetRespawnInstanceId()); // MergedWorlds (MW-DEV A1a, astral)
     if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
     {
         do
@@ -2662,7 +2663,7 @@ void Map::DeleteRespawnTimes()
     _goRespawnTimes.clear();
     _respawnQueue.clear();
 
-    DeleteRespawnTimesInDB(GetId(), GetInstanceId());
+    DeleteRespawnTimesInDB(GetId(), GetRespawnInstanceId()); // MergedWorlds (MW-DEV A1a, astral)
 }
 
 void Map::DeleteRespawnTimesInDB(uint16 mapId, uint32 instanceId)

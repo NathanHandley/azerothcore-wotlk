@@ -1423,8 +1423,26 @@ void Creature::SaveToDB()
     SaveToDB(mapId, data->spawnMask, GetPhaseMask());
 }
 
+bool Creature::IsSharedSpawn() const
+{
+    Map const* map = FindMap();
+    if (!m_spawnId || !map || !map->IsAstral())
+        return false;
+    CreatureData const* data = sObjectMgr->GetCreatureData(m_spawnId);
+    return data && !MapWorlds::IsAstralMap(data->mapid);
+}
+
 void Creature::SaveToDB(uint32 mapid, uint8 spawnMask, uint32 phaseMask)
 {
+    // MergedWorlds (MW-DEV A1a, astral; research 17b 7.2 guards): a shared spawn on a twin is never saved: that would move the physical row to
+    // the astral map.  No path, present or future, writes a physical row from a twin (detaching a copy is A11e)
+    if (IsSharedSpawn())
+    {
+        LOG_ERROR("server.mwastral", "Creature::SaveToDB: refused for spawn {} ({}) on astral map {}: its row is physical map {}'s, shared with the twin",
+            m_spawnId, GetEntry(), GetMapId(), MapWorlds::GetDataMapId(GetMapId()));
+        return;
+    }
+
     // update in loaded data
     if (!m_spawnId)
         m_spawnId = sObjectMgr->GenerateCreatureSpawnId();
@@ -1707,6 +1725,13 @@ bool Creature::isVendorWithIconSpeak() const
 
 bool Creature::LoadCreatureFromDB(ObjectGuid::LowType spawnId, Map* map, bool addToMap, bool allowDuplicate /*= false*/)
 {
+    // MergedWorlds (MW-DEV A1a, astral; research 17b 7.1): on an astral twin, a physical row marked physical-only is not loaded.  The one test
+    // for every spawn path (grid, pools, game events, respawns, commands)
+    if (map->IsAstral())
+        if (CreatureData const* astralData = sObjectMgr->GetCreatureData(spawnId))
+            if (astralData->astralExcluded && !MapWorlds::IsAstralMap(astralData->mapid))
+                return false;
+
     if (!allowDuplicate)
     {
         // If an alive instance of this spawnId is already found, skip creation
@@ -1874,6 +1899,14 @@ void Creature::DeleteFromDB()
         return;
     }
 
+    // MergedWorlds (MW-DEV A1a, astral; research 17b 7.2 guards): a shared spawn is never deleted from a twin (.npc delete writes the exclusion)
+    if (IsSharedSpawn())
+    {
+        LOG_ERROR("server.mwastral", "Creature::DeleteFromDB: refused for spawn {} ({}) on astral map {}: its row is physical map {}'s, shared with the twin",
+            m_spawnId, GetEntry(), GetMapId(), MapWorlds::GetDataMapId(GetMapId()));
+        return;
+    }
+
     GetMap()->RemoveCreatureRespawnTime(m_spawnId);
     sObjectMgr->DeleteCreatureData(m_spawnId);
 
@@ -1898,6 +1931,9 @@ void Creature::DeleteFromDB()
     stmt = WorldDatabase.GetPreparedStatement(WORLD_DEL_GAME_EVENT_MODEL_EQUIP);
     stmt->SetData(0, m_spawnId);
     trans->Append(stmt);
+
+    // MergedWorlds (MW-DEV A1a, astral; 17b coordinator note 2): spawn ids are reused (MAX(guid) + 1), so a deleted row's exclusion goes too
+    trans->Append("DELETE FROM `mw_spawn_astral_exclude` WHERE `type` = 0 AND `guid` = {}", m_spawnId);
 
     WorldDatabase.CommitTransaction(trans);
 }

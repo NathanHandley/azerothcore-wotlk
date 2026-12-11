@@ -6629,7 +6629,7 @@ void Spell::EffectBind(SpellEffIndex effIndex)
     data << float(homeLoc.GetPositionX());
     data << float(homeLoc.GetPositionY());
     data << float(homeLoc.GetPositionZ());
-    data << uint32(homeLoc.GetMapId());
+    data << uint32(homeLoc.GetDataMapId()); // MergedWorlds (MW-DEV A1a, astral; plan Rev 1 item 5): the bind point is a data id
     data << uint32(areaId);
     player->SendDirectMessage(&data);
 

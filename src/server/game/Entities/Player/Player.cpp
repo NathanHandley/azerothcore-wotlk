@@ -1513,6 +1513,16 @@ void Player::SendTeleportAckPacket()
 
 bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientation, uint32 options /*= 0*/, Unit* target /*= nullptr*/, bool newInstance /*= false*/)
 {
+    // MergedWorlds (MW-DEV A1a, astral; plan A1a item 11, Rev 1 item 6): the temporary guard until A1b's resolver.  No client has the twins' map
+    // rows yet (Lane Two's A2), so a teleport to an astral twin (id >= 10000) is refused for every session but MWSelfTest's headless one (no
+    // socket: nothing reaches a client).  The abort names the map the player is on, never the twin id.  A1b replaces this with ResolveTravelMap
+    if (MapWorlds::IsAstralMap(mapid) && !GetSession()->IsHeadless())
+    {
+        LOG_INFO("server.mwastral", "Player::TeleportTo: player {} ({}) refused astral map {} (planes are closed until A1b)", GetName(), GetGUID().GetCounter(), mapid);
+        SendTransferAborted(GetMapId(), TRANSFER_ABORT_MAP_NOT_ALLOWED);
+        return false;
+    }
+
     if (!MapMgr::IsValidMapCoord(mapid, x, y, z, orientation))
     {
         LOG_ERROR("entities.player", "TeleportTo: invalid map ({}) or invalid coordinates (X: {}, Y: {}, Z: {}, O: {}) given when teleporting player ({}, name: {}, map: {}, X: {}, Y: {}, Z: {}, O: {}).",
@@ -12798,7 +12808,7 @@ void Player::SendInitialPacketsBeforeAddToMap()
     // Homebind
     WorldPacket data(SMSG_BINDPOINTUPDATE, 5 * 4);
     data << m_homebindX << m_homebindY << m_homebindZ;
-    data << (uint32) m_homebindMapId;
+    data << (uint32) MapWorlds::GetDataMapId(m_homebindMapId); // MergedWorlds (MW-DEV A1a, astral; plan Rev 1 item 5): the bind point is a data id
     data << (uint32) m_homebindAreaId;
     SendDirectMessage(&data);
 

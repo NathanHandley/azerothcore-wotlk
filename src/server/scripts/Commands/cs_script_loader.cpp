@@ -77,6 +77,7 @@ void AddSC_mwtime_commandscript();         // MergedWorlds .mwtime (T334)
 void AddSC_mwlink_commandscript();         // MergedWorlds .mwlink and the Ability Link scripts (29-E1)
 void AddSC_mwb_commandscript();            // MergedWorlds .mwb atwork (31-B22)
 void AddSC_mwmeta_commandscript();         // MergedWorlds .mwmeta, Meta Progression (research 30, 30-M1)
+void AddSC_mwastral_commandscript();       // MergedWorlds .mwastral, astral worlds (MW-DEV A1a)
 
 // The name of this function should match:
 // void Add${NameOfDirectory}Scripts()
@@ -141,6 +142,7 @@ void AddCommandsScripts()
     AddSC_mwlink_commandscript();          // MergedWorlds .mwlink and the Ability Link scripts (29-E1)
     AddSC_mwb_commandscript();             // MergedWorlds .mwb atwork (31-B22)
     AddSC_mwmeta_commandscript();          // MergedWorlds .mwmeta, Meta Progression (research 30, 30-M1)
+    AddSC_mwastral_commandscript();        // MergedWorlds .mwastral, astral worlds (MW-DEV A1a)
     AddSC_player_settings_commandscript();
     AddSC_worldstate_commandscript();
 }

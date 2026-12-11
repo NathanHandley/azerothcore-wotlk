@@ -2573,7 +2573,7 @@ public:
         if (handler->GetSession())
         {
             Player* player = handler->GetSession()->GetPlayer();
-            if (player->GetMapId() == creData->mapid)
+            if (player->GetMapId() == creData->mapid || player->GetDataMapId() == creData->mapid) // MergedWorlds (MW-DEV A1a, astral): a twin's shared spawn
                 map = player->GetMap();
         }
         if (!map)
@@ -2629,7 +2629,7 @@ public:
         if (handler->GetSession())
         {
             Player* player = handler->GetSession()->GetPlayer();
-            if (player->GetMapId() == goData->mapid)
+            if (player->GetMapId() == goData->mapid || player->GetDataMapId() == goData->mapid) // MergedWorlds (MW-DEV A1a, astral): a twin's shared spawn
                 map = player->GetMap();
         }
         if (!map)

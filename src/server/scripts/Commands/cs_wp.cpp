@@ -165,6 +165,14 @@ public:
             return false;
         }
 
+        // MergedWorlds (MW-DEV A1a, astral; research 17b 5 row 7): a spawn shared with a physical map is not edited from its astral twin
+        if (target->IsSharedSpawn())
+        {
+            handler->SendErrorMessage("Creature spawn {} is shared with physical map {}: it cannot be edited on the astral plane (edit it on the physical map).",
+                target->GetSpawnId(), MapWorlds::GetDataMapId(target->GetMapId()));
+            return false;
+        }
+
         pathid = atoi(path_number);
 
         if (!pathid)
@@ -239,6 +247,14 @@ public:
         }
 
         uint32 guildLow = target->GetSpawnId();
+
+        // MergedWorlds (MW-DEV A1a, astral; research 17b 5 row 7): a spawn shared with a physical map is not edited from its astral twin
+        if (target->IsSharedSpawn())
+        {
+            handler->SendErrorMessage("Creature spawn {} is shared with physical map {}: it cannot be edited on the astral plane (edit it on the physical map).",
+                guildLow, MapWorlds::GetDataMapId(target->GetMapId()));
+            return false;
+        }
 
         if (target->GetCreatureAddon())
         {
