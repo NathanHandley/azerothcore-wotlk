@@ -416,7 +416,10 @@ bool WorldSession::Update(uint32 diff, PacketFilter& updater)
 
     constexpr uint32 MAX_PROCESSED_PACKETS_IN_SAME_WORLDSESSION_UPDATE = 150;
 
-    while (m_Socket && _recvQueue.next(packet, updater))
+    // MergedWorlds CORE-QUEUE 8c2 (TODO T533): once a session marked to log out without the save (8c1) is kicked, no further packet of it is
+    // handled: a bag move or a chat line queued behind the kick would otherwise still write rows the skipped save was meant to keep out.  The rest
+    // are dropped below.  Stock kicks (no mark) are unchanged
+    while (m_Socket && !(IsKicked() && IsLogoutWithoutSave()) && _recvQueue.next(packet, updater))
     {
         OpcodeClient opcode = static_cast<OpcodeClient>(packet->GetOpcode());
         ClientOpcodeHandler const* opHandle = opcodeTable[opcode];
@@ -577,6 +580,20 @@ bool WorldSession::Update(uint32 diff, PacketFilter& updater)
     }
 
     _recvQueue.readd(requeuePackets.begin(), requeuePackets.end());
+
+    // MergedWorlds CORE-QUEUE 8c2: the packets left behind such a kick go now, unhandled (the session would delete them with itself anyway)
+    if (IsKicked() && IsLogoutWithoutSave())
+    {
+        uint32 dropped = 0;
+        WorldPacket* leftover = nullptr;
+        while (_recvQueue.next(leftover))
+        {
+            delete leftover;
+            ++dropped;
+        }
+        if (dropped)
+            LOG_INFO("server.mwlogin", "nosavelogout: {} queued packets of {} dropped after the kick", dropped, GetPlayerInfo());
+    }
 
     METRIC_VALUE("processed_packets", processedPackets);
     METRIC_VALUE("addon_messages", _addonMessageReceiveCount.load());

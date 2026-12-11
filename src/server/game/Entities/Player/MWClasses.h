@@ -133,7 +133,12 @@ enum MWCharacterFlags : uint32
     // worn item an owner (its group's choice rows of the current pair were written), placed the worn items no active class may wear (the bags, the
     // mail when they are full) and emptied the inbox (mw_character_combo_inventory) into the class sets.  Written in ONE transaction with those
     // rows (Player::_LoadClassEquipment), so a changeover that did not commit leaves the character as it was and is tried again at its next login
-    MW_CHARACTER_FLAG_EQUIPMENT_PER_CLASS       = 0x00000010
+    MW_CHARACTER_FLAG_EQUIPMENT_PER_CLASS       = 0x00000010,
+    // 0x20 is reserved for the astral access bit (E:\MW\SHARED.md, research 17a's row)
+    // Research 18 chunk 18.4a: the set was made at creation from the core create block (Player::InitClassSetAtCreate): no legacy bootstrap ran; a
+    // module skips its own first-login class start (mod-everquest's SetInitialEQClassesForPlayer, 18.5).  At the first login the core activates each
+    // seated class of a world other than Azeroth (Player::ActivateClassesMadeAtCreate)
+    MW_CHARACTER_FLAG_SET_AT_CREATE             = 0x00000040
 };
 
 // mw_character_class.flags (DESIGN.md appendix B.0's import marks).  The class switch engine (stage 3a-2) marks the Primary and the Secondary
@@ -245,14 +250,7 @@ struct MWWorldRule
 // Stage 10 chunk 10.7 (research 15 section 6.2 a, 15a section 9.1, 15b section 6.1): SMSG_MW_CLASS_LIST, the class registry as the client sees it
 // (MWClassMgr::BuildClassListPacket has the layout).  Version 1 is the first that ships
 #define MW_CLASS_LIST_PACKET_VERSION    1
-// The trailing uint32 serverFeatures of SMSG_MW_CLASS_LIST (Lane Core's 18.4 Rev 1): whichever of 18.4a and 18.15a merges first adds the field,
-// the others OR in their bit (MWClassMgr::BuildClassListPacket, one place)
-enum MWClassListServerFeatures : uint32
-{
-    MW_CLASS_LIST_FEATURE_CREATE_BLOCK      = 0x1,  // 18.4: the create block
-    MW_CLASS_LIST_FEATURE_FRAMED_ENUM       = 0x2,  // 18.15: the framed character list (MWCharEnum.h)
-    MW_CLASS_LIST_FEATURE_LOGIN_IDENTITY    = 0x4   // 18.19: login by identity
-};
+// The character list's serverFeatures bits: MWServerFeatures in MWCreateBlock.h (merge round 16 kept the one enum)
 #define MW_CLASS_LIST_PLACE_NONE        0xFF    // The place byte of a list sent with no character in the world (the character list)
 #define MW_CLASS_SWITCH_REQUEST_COOLDOWN_MS 1000 // CMSG_MW_CLASS_SWITCH: one request handled per session in this time (review L1)
 #define MW_CLASS_LIST_SHORT_STRING_MAX_BYTES 63 // A token, world or stage name in the list, without its terminator (the client's buffer is 64; longer drops the list)

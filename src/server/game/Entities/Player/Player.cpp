@@ -528,6 +528,7 @@ bool Player::Create(ObjectGuid::LowType guidlow, CharacterCreateInfo* createInfo
     // The core doesn't use outfitId in player creating, and mod-everquest reads it from OnPlayerCreate
     m_createOutfitId = createInfo->OutfitId;
     m_createModData = createInfo->ModData;
+    m_mwCreateBlock = createInfo->MWCreate;     // MergedWorlds research 18 chunk 18.4a
 
     /// @todo: need more checks against packet modifications
     // should check that skin, face, hair* are valid via DBC per race/class
@@ -797,6 +798,11 @@ bool Player::Create(ObjectGuid::LowType guidlow, CharacterCreateInfo* createInfo
     SetFullHealth();
 
     CheckAllAchievementCriteria();
+
+    // MergedWorlds research 18 chunk 18.4a (plan B.3): a creation with the core create block makes its class set, records and identities here, after
+    // the stock setup (the kit is world 0's WoW class's), so the creation's SaveToDB writes them
+    if (m_mwCreateBlock.present)
+        InitClassSetAtCreate(m_mwCreateBlock);
 
     return true;
 }

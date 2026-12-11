@@ -31,6 +31,7 @@
 #include "InstanceSaveMgr.h"
 #include "Item.h"
 #include "MWClasses.h"
+#include "MWCreateBlock.h"
 #include "MWLoginIdentityState.h"
 #include "MapReference.h"
 #include "ObjectMgr.h"
@@ -1607,6 +1608,14 @@ public:
     bool Create(ObjectGuid::LowType guidlow, CharacterCreateInfo* createInfo);
     uint8 GetCreateOutfitId() const { return m_createOutfitId; }
     std::vector<uint8> const& GetCreateModData() const { return m_createModData; }
+    // MergedWorlds research 18 chunk 18.4a (MWDevNotes research\18-4-PLAN-Rev1.md B): the core create block of this character's creation (present
+    // false otherwise); valid only while it is being created (Player::Create to the creation's commit).  InitClassSetAtCreate: the class set, the
+    // records and the identities from it (Player::Create's end).  AppendCreateClassFlags: the records' NATIVE flag into the creation's transaction,
+    // after SaveToDB.  ActivateClassesMadeAtCreate: the first login's OnClassActivated of each seated class not of Azeroth (MW_CHARACTER_FLAG_SET_AT_CREATE)
+    MWCreateBlock const& GetMWCreateBlock() const { return m_mwCreateBlock; }
+    void InitClassSetAtCreate(MWCreateBlock const& block);
+    void AppendCreateClassFlags(CharacterDatabaseTransaction trans) const;
+    void ActivateClassesMadeAtCreate();
 
     void Update(uint32 time) override;
 
@@ -2857,7 +2866,8 @@ public:
     // mw_character_identity), loaded at login before the position (PlayerIdentity.cpp).  GetIdentityGender never fails: world 0, or a world with no
     // row, answers the native gender (memory only).  IsIdentitySetUp: the row's MW_IDENTITY_FLAG_SET_UP; with no row only world 0 is set up.
     // SetIdentity: memory, written by the next save (creation 18.4, the gender reset 18.20).  World 0's row follows the native gender at every save.
-    // The player's own thread
+    // Written on the thread that owns the player (its map thread, or the world thread at login); the getters read on that thread, which includes
+    // another player on the same map reading it (mod-rowow partner skills, viewers)
     [[nodiscard]] uint8 GetIdentityGender(uint8 world) const;
     [[nodiscard]] bool IsIdentitySetUp(uint8 world) const;
     [[nodiscard]] bool HasIdentityRow(uint8 world) const;
@@ -4352,6 +4362,7 @@ protected:
     uint32 m_ingametime;
     uint8 m_createOutfitId = 0;
     std::vector<uint8> m_createModData;
+    MWCreateBlock m_mwCreateBlock;          // MergedWorlds research 18 chunk 18.4a
 
     /*********************************************************/
     /***                   LOAD SYSTEM                     ***/

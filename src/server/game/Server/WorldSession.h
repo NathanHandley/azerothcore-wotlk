@@ -30,6 +30,7 @@
 #include "DatabaseEnv.h"
 #include "Duration.h"
 #include "GossipDef.h"
+#include "MWCreateBlock.h"
 #include "Packet.h"
 #include "QueryHolder.h"
 #include "SharedDefines.h"
@@ -395,6 +396,14 @@ public:
         : Name(std::move(name)), Race(race), Class(playerClass), Gender(gender), Skin(skin), Face(face),
         HairStyle(hairStyle), HairColor(hairColor), FacialHair(facialHair) { }
 
+    // MergedWorlds research 18 chunk 18.4a: the core create block (MWCreateBlock.h), parsed by HandleCharCreateOpcode; present false without one
+    MWCreateBlock const& GetMWCreate() const { return MWCreate; }
+    uint8 GetRace() const { return Race; }
+    uint8 GetClass() const { return Class; }
+    uint8 GetGender() const { return Gender; }
+    std::string const& GetName() const { return Name; }
+    std::vector<uint8> const& GetModData() const { return ModData; }   // The bytes after the create block (mod-everquest's 9)
+
 protected:
     /// User specified variables
     std::string Name;
@@ -408,6 +417,7 @@ protected:
     uint8 FacialHair = 0;
     uint8 OutfitId = 0;
     std::vector<uint8> ModData; // Anything the client sent after the standard fields, for modules
+    MWCreateBlock MWCreate;     // MergedWorlds research 18 chunk 18.4a
 
     /// Server side data
     uint8 CharCount = 0;
@@ -588,6 +598,9 @@ public:
     int16 GetMWPetCommandCast() const { return _mwPetCommandCast; }
     void SetMWPetCommandCast(int16 cast) { _mwPetCommandCast = cast; }
     void KickPlayer(bool setKicked = true) { return this->KickPlayer("Unknown reason", setKicked); }
+    // MergedWorlds CORE-QUEUE 8c2 (Lane CoH's finding): a string literal converts to bool before std::string, so KickPlayer("reason") picked the
+    // overload above and logged "Unknown reason"; this one takes it
+    void KickPlayer(char const* reason, bool setKicked = true) { return this->KickPlayer(std::string(reason), setKicked); }
     void KickPlayer(std::string const& reason, bool setKicked = true);
 
     // Returns true if all contained hyperlinks are valid
