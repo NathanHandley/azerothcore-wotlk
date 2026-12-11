@@ -1182,15 +1182,20 @@ void ScriptMgr::OnPlayerCreateSave(Player* player, CharacterDatabaseTransaction 
 }
 
 bool ScriptMgr::OnPlayerDumpAllocateModuleId(std::string const& kind, std::string const& table, std::string const& column, uint32 oldId, uint32 oldCharGuid,
-    uint32 newCharGuid, uint32& newId)
+    uint32 newCharGuid, bool inDumpSet, uint32& newId)
 {
     CALL_ENABLED_BOOLEAN_HOOKS_WITH_DEFAULT_FALSE(PlayerScript, PLAYERHOOK_ON_DUMP_ALLOCATE_MODULE_ID,
-        script->OnPlayerDumpAllocateModuleId(kind, table, column, oldId, oldCharGuid, newCharGuid, newId));
+        script->OnPlayerDumpAllocateModuleId(kind, table, column, oldId, oldCharGuid, newCharGuid, inDumpSet, newId));
 }
 
 void ScriptMgr::OnPlayerDumpLoaded(uint32 newCharGuid, PlayerDumpIdMaps const& maps, CharacterDatabaseTransaction trans)
 {
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_DUMP_LOADED, script->OnPlayerDumpLoaded(newCharGuid, maps, trans));
+}
+
+void ScriptMgr::OnPlayerDumpCollectModuleIds(std::string const& kind, uint32 charGuid, PlayerDumpIdSets const& collected, std::set<uint32>& ids)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_DUMP_COLLECT_MODULE_IDS, script->OnPlayerDumpCollectModuleIds(kind, charGuid, collected, ids));
 }
 
 PlayerScript::PlayerScript(char const* name, std::vector<uint16> enabledHooks)

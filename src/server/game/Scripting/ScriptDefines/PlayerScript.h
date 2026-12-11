@@ -23,6 +23,7 @@
 #include "DBCStructure.h"
 #include "DatabaseEnvFwd.h"
 #include <map>
+#include <set>
 #include <unordered_map>
 #include <vector>
 
@@ -45,6 +46,7 @@ struct MWProgressionSummary; // MergedWorlds (CORE-QUEUE 8c), MWProgression.h
 struct Position; // MergedWorlds (MW-DEV CORE-QUEUE 8k C1), OnPlayerBeforePetCommand
 class CharacterCreateInfo; // MergedWorlds research 18 chunk 18.4a, CanCreateCharacterWithSections
 struct PlayerDumpIdMaps; // MergedWorlds (O-295), PlayerDump.h, OnPlayerDumpLoaded
+struct PlayerDumpIdSets; // MergedWorlds (O-295 Rev 3), PlayerDump.h, OnPlayerDumpCollectModuleIds
 class WorldSession;
 class MWEnumQueryHolder; // MergedWorlds (MW-DEV 18.15a), Handlers/MWCharEnum.h
 // MergedWorlds (MW-DEV 18.15a): the looks of a framed character list, guid low -> world -> the look bytes (opaque to the core; at most 65535)
@@ -296,6 +298,7 @@ enum PlayerHook
     PLAYERHOOK_ON_CHAR_ENUM_LOOKS, // MergedWorlds (MW-DEV 18.15a: the framed character list, phase 2)
     PLAYERHOOK_ON_DUMP_ALLOCATE_MODULE_ID,         // MergedWorlds (O-295; E:\MW\SHARED.md: Player dump module ids)
     PLAYERHOOK_ON_DUMP_LOADED,                     // MergedWorlds (O-295)
+    PLAYERHOOK_ON_DUMP_COLLECT_MODULE_IDS,         // MergedWorlds (O-295 Rev 3)
     PLAYERHOOK_END
 };
 
@@ -1379,11 +1382,15 @@ public:
      * @param oldId The id in the dump
      * @param oldCharGuid The dumped character's guid
      * @param newCharGuid The loaded character's guid
+     * @param inDumpSet (Rev 3) true when the dump carries oldId as one of the character's own ids of kind: it is a ModuleIdSources value in the
+     *        dump's rows, or the key of one of the dump's DTT_MODULE_ID_TABLE rows of kind (PlayerDumpIdMaps::DumpModuleIds).  false: a foreign id,
+     *        named by a carried row but not the character's (mod-rowow: the seller's identity owning a traded egg's pet); a module may adopt it,
+     *        e.g. answer newCharGuid, and every foreign id it adopts so maps to that one new id (the map is still per (kind, oldId))
      * @param newId The new id (not 0)
      * @return true when newId is set
      */
     [[nodiscard]] virtual bool OnPlayerDumpAllocateModuleId(std::string const& /*kind*/, std::string const& /*table*/, std::string const& /*column*/, uint32 /*oldId*/,
-        uint32 /*oldCharGuid*/, uint32 /*newCharGuid*/, uint32& /*newId*/) { return false; }
+        uint32 /*oldCharGuid*/, uint32 /*newCharGuid*/, bool /*inDumpSet*/, uint32& /*newId*/) { return false; }
 
     /**
      * @brief MergedWorlds (O-295): a .pdump load has put every row of the dump into trans, before the commit.  Rows a module appends to trans commit
@@ -1395,6 +1402,21 @@ public:
      * @param trans The load's transaction
      */
     virtual void OnPlayerDumpLoaded(uint32 /*newCharGuid*/, PlayerDumpIdMaps const& /*maps*/, CharacterDatabaseTransaction /*trans*/) { }
+
+    /**
+     * @brief MergedWorlds (O-295 Rev 3): a .pdump write asks for the ids of one module id kind its sources cannot find (ModuleIdSources in
+     *        PlayerDump.cpp).  The dump writes the DTT_MODULE_ID_TABLE rows whose key is in the kind's set: the sources' ids plus every id added here
+     *        (0 is dropped).  Asked once per kind per dump, in ModuleIdKinds order, after the sources pass: collected then holds every earlier kind
+     *        complete (mod-rowow: "rowow_identity" before "rowow_pet") and this kind's source ids.  Add only ids of your own kinds; a kind with no
+     *        answer and no source has no rows.  The thread that runs the .pdump write command; read with synchronous CharacterDatabase queries
+     *        (mod-rowow's "rowow_pet": the PetIDs of the character's eggs, traded ones included, and its hatched pets)
+     *
+     * @param kind The id space DumpTables names (mod-rowow: "rowow_identity", "rowow_pet")
+     * @param charGuid The dumped character's guid
+     * @param collected The ids collected so far: CharGuid, Items, Pets, Mails, ModuleIds (GetModuleIds(kind), Contains(kind, id))
+     * @param ids Add this kind's ids here (starts empty; shared by every script)
+     */
+    virtual void OnPlayerDumpCollectModuleIds(std::string const& /*kind*/, uint32 /*charGuid*/, PlayerDumpIdSets const& /*collected*/, std::set<uint32>& /*ids*/) { }
 };
 
 #endif

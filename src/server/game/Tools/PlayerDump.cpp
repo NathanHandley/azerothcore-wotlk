@@ -26,7 +26,10 @@
 #include "ScriptMgr.h"
 #include "StringConvert.h"
 #include "World.h"
+#include <algorithm>
+#include <cstring>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <sstream>
 
@@ -103,7 +106,8 @@ struct DumpTable
     // MergedWorlds (O-295): the WHERE column, when not the type's own: DTT_CHAR_TABLE's character guid column (remapped as GUID_TYPE_CHAR),
     // DTT_MODULE_ID_TABLE's module id column (default `guid` for both)
     char const* KeyColumn = nullptr;
-    // MergedWorlds (O-295): DTT_MODULE_ID_TABLE: the module id kind of KeyColumn; its rows are those of the kind's ids (ModuleIdSources)
+    // MergedWorlds (O-295): DTT_MODULE_ID_TABLE: the module id kind of KeyColumn; its rows are those of the kind's collected ids (ModuleIdSources,
+    // then PlayerScript::OnPlayerDumpCollectModuleIds); the kind must be in ModuleIdKinds
     char const* KeyModuleIdKind = nullptr;
     // MergedWorlds (O-295): more dependent columns (MarkDependentColumn)
     std::vector<DumpColumn> Columns = {};
@@ -175,9 +179,10 @@ DumpTable const DumpTables[] =
     { "mod_rowow_homunculus",                 DTT_CHAR_TABLE, true, "CharacterGUID" },
     { "mod_rowow_mercenary",                  DTT_CHAR_TABLE, true, "CharacterGUID" },
     { "mod_rowow_mercenary_owner",            DTT_CHAR_TABLE, true, "CharacterGUID" },
-    // OwnerGUID is the IDENTITY that last tamed, saved or hatched the pet (Lane RO), not the character guid: keyed by the dumped identity set.  Known gap:
-    // an unhatched egg traded in from another character has its pet under that character's identity and is not carried (the egg is emptied on load)
-    { "mod_rowow_pet",                        DTT_MODULE_ID_TABLE, true, "OwnerGUID", "rowow_identity", { { "PetID", GUID_TYPE_MODULE_ID, "rowow_pet" } } }, // the egg's enchant: OnPlayerDumpLoaded
+    // Selected by PetID (kind "rowow_pet", whose ids only mod-rowow's collector gives: the pets of the character's eggs and its hatched pets).
+    // OwnerGUID is the IDENTITY that last tamed, saved or hatched the pet (Lane RO): an egg traded in still names the seller's identity, which the
+    // load finds outside the dump's identity set (inDumpSet false) and mod-rowow adopts (T817).  The egg's enchant: OnPlayerDumpLoaded
+    { "mod_rowow_pet",                        DTT_MODULE_ID_TABLE, true, "PetID",    "rowow_pet",      { { "OwnerGUID", GUID_TYPE_MODULE_ID, "rowow_identity" } } },
     // MergedWorlds (O-295): mod-rowow's tables keyed by an identity id.  Their items are the character's (owner_guid): they come with item_instance
     { "mod_rowow_identity",                   DTT_MODULE_ID_TABLE, true, nullptr,    "rowow_identity" },
     { "mod_rowow_identity_action",            DTT_MODULE_ID_TABLE, true, nullptr,    "rowow_identity" },
@@ -204,8 +209,17 @@ DumpTable const DumpTables[] =
 
 uint32 const DUMP_TABLE_COUNT = std::extent<decltype(DumpTables)>::value;
 
+// MergedWorlds (O-295 Rev 3): every module id kind, in the order a dump collects them: PlayerScript::OnPlayerDumpCollectModuleIds is asked once per
+// kind in this order, after the ModuleIdSources pass, and sees the sets of the kinds before it complete (mod-rowow's pets come from its identities)
+char const* const ModuleIdKinds[] =
+{
+    "rowow_identity",
+    "rowow_pet"
+};
+
 // MergedWorlds (O-295): where a dump finds a character's module ids of a kind, for the DTT_MODULE_ID_TABLE rows of that kind: the values of Column
-// in the rows of Table (a DumpTables table) whose PlayerGuid column is the character's guid.  0 is never an id.  A source in an absent table gives none
+// in the rows of Table (a DumpTables table) whose PlayerGuid column is the character's guid.  0 is never an id.  A source in an absent table gives none.
+// A load reads the same sources from the dump's rows to tell the character's own ids from foreign ones (PlayerDumpIdMaps::DumpModuleIds)
 struct ModuleIdSource
 {
     char const* Kind;
@@ -542,6 +556,22 @@ void PlayerDump::InitializeTables()
         ASSERT(FindColumnByName(*itr, source.PlayerGuid) != itr->TableFields.end());
     }
 
+    // MergedWorlds (O-295 Rev 3): every module id kind named anywhere is collected (ModuleIdKinds)
+    auto isKnownModuleIdKind = [](char const* kind) -> bool
+    {
+        return kind && std::any_of(std::begin(ModuleIdKinds), std::end(ModuleIdKinds), [kind](char const* known) { return !strcmp(known, kind); });
+    };
+    for (ModuleIdSource const& source : ModuleIdSources)
+        ASSERT(isKnownModuleIdKind(source.Kind));
+    for (DumpTable const& dumpTable : DumpTables)
+    {
+        if (dumpTable.Type == DTT_MODULE_ID_TABLE)
+            ASSERT(isKnownModuleIdKind(dumpTable.KeyModuleIdKind));
+        for (DumpColumn const& column : dumpTable.Columns)
+            if (column.Type == GUID_TYPE_MODULE_ID)
+                ASSERT(isKnownModuleIdKind(column.ModuleIdKind));
+    }
+
     LOG_INFO("server.loading", ">> Initialized Tables For PlayerDump in {} ms.", GetMSTimeDiffToNow(oldMSTime));
     LOG_INFO("server.loading", " ");
 }
@@ -826,8 +856,23 @@ void PlayerDumpWriter::PopulateGuids(ObjectGuid::LowType guid)
         do
         {
             if (uint32 moduleId = (*result)[0].Get<uint32>())
-                _moduleIds[source.Kind].insert(moduleId);
+                _collected.ModuleIds[source.Kind].insert(moduleId);
         } while (result->NextRow());
+    }
+
+    // MergedWorlds (O-295 Rev 3): the modules add ids the sources cannot name (mod-rowow: the pets of the character's eggs, traded ones too), kind
+    // by kind in ModuleIdKinds order, each seeing the sets before it
+    _collected.CharGuid = guid;
+    _collected.Items = _items;
+    _collected.Pets = _pets;
+    _collected.Mails = _mails;
+    for (char const* kind : ModuleIdKinds)
+    {
+        std::set<uint32> ids;
+        sScriptMgr->OnPlayerDumpCollectModuleIds(kind, guid, _collected, ids);
+        ids.erase(0);
+        if (!ids.empty())
+            _collected.ModuleIds[kind].insert(ids.begin(), ids.end());
     }
 }
 
@@ -874,9 +919,9 @@ bool PlayerDumpWriter::AppendTable(StringTransaction& trans, ObjectGuid::LowType
         break;
     case DTT_MODULE_ID_TABLE:
     {
-        // MergedWorlds (O-295): by the character's ids of the table's kind
-        auto itr = _moduleIds.find(dumpTable.KeyModuleIdKind);
-        if (itr == _moduleIds.end() || itr->second.empty())
+        // MergedWorlds (O-295): by the character's collected ids of the table's kind
+        auto itr = _collected.ModuleIds.find(dumpTable.KeyModuleIdKind);
+        if (itr == _collected.ModuleIds.end() || itr->second.empty())
             return true;
 
         whereStr = GenerateWhereStr(tableStruct.WhereFieldName, itr->second);
@@ -977,6 +1022,51 @@ inline void FixNULLfields(std::string& line)
     }
 }
 
+// MergedWorlds (O-295 Rev 3): the module ids a dump carries as its character's own, per kind: the values of the ModuleIdSources columns in the
+// dump's rows of the source tables (character rows, so all the character's), plus the key column of every DTT_MODULE_ID_TABLE row of the kind (rows the
+// dump selected by its collected set, which also brings in a collector's ids).  0 is never in.  Rows this cannot read (notes, unknown or absent
+// tables, a broken line) are skipped here: the load loop reports them
+inline void CollectDumpModuleIds(std::vector<std::string>& lines, std::map<std::string, std::set<uint32>>& dumpModuleIds)
+{
+    auto addId = [&dumpModuleIds](char const* kind, std::string const& value)
+    {
+        if (Optional<uint32> id = Acore::StringTo<uint32>(value))
+            if (*id)
+                dumpModuleIds[kind].insert(*id);
+    };
+
+    for (std::string& line : lines)
+    {
+        std::size_t nw_pos = line.find_first_not_of(" \t\n\r\7");
+        if (nw_pos == std::string::npos)
+            continue;
+
+        static std::string const SkippedLine = "IMPORTANT NOTE:";
+        if (line.substr(nw_pos, SkippedLine.size()) == SkippedLine)
+            continue;
+
+        std::string tn = GetTableName(line);
+        if (tn.empty())
+            continue;
+
+        uint32 i;
+        for (i = 0; i < DUMP_TABLE_COUNT; ++i)
+            if (tn == DumpTables[i].Name)
+                break;
+
+        if (i == DUMP_TABLE_COUNT || CharacterTables[i].Absent)
+            continue;
+
+        TableStruct const& ts = CharacterTables[i];
+        for (ModuleIdSource const& source : ModuleIdSources)
+            if (StringsEqualCaseInsensitive(ts.TableName, source.Table))
+                addId(source.Kind, GetColumn(ts, line, source.Column));
+
+        if (DumpTables[i].Type == DTT_MODULE_ID_TABLE)
+            addId(DumpTables[i].KeyModuleIdKind, GetColumn(ts, line, ts.WhereFieldName));
+    }
+}
+
 DumpReturn PlayerDumpReader::LoadDump(std::istream& input, uint32 account, std::string name, ObjectGuid::LowType guid)
 {
     uint32 charcount = AccountMgr::GetCharactersCount(account);
@@ -1050,10 +1140,22 @@ DumpReturn PlayerDumpReader::LoadDump(std::istream& input, uint32 account, std::
     // MergedWorlds (O-295): the characters row (the dump's first) gives the old character guid, which a module id allocator is told
     bool oldCharGuidRead = false;
 
-    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    // MergedWorlds (O-295 Rev 3): the whole dump is read first, so the module ids it carries as the character's own are known before the first
+    // row is remapped (a mod_rowow_pet row's owner comes before the identity rows)
+    std::vector<std::string> lines;
     while (std::getline(input, line))
+        lines.push_back(std::move(line));
+
+    if (input.fail() && !input.eof())
+        return DUMP_FILE_BROKEN;
+
+    CollectDumpModuleIds(lines, idMaps.DumpModuleIds);
+
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    for (std::string& dumpLine : lines)
     {
         ++lineNumber;
+        line = std::move(dumpLine);
 
         // skip empty strings
         std::size_t nw_pos = line.find_first_not_of(" \t\n\r\7");
@@ -1174,13 +1276,15 @@ DumpReturn PlayerDumpReader::LoadDump(std::istream& input, uint32 account, std::
                     return DUMP_FILE_BROKEN;
                 }
 
-                // One new id per (kind, old id) in the whole load: the allocator is asked once for each
+                // One new id per (kind, old id) in the whole load: the allocator is asked once for each (an adopted foreign id keeps its answer)
                 auto key = std::make_pair(field.ModuleIdKind, *oldId);
                 auto itr = idMaps.ModuleIds.find(key);
                 if (itr == idMaps.ModuleIds.end())
                 {
                     uint32 newId = 0;
-                    if (!sScriptMgr->OnPlayerDumpAllocateModuleId(field.ModuleIdKind, ts.TableName, field.FieldName, *oldId, idMaps.OldCharGuid, guid, newId) || !newId)
+                    bool const inDumpSet = idMaps.IsInDumpSet(field.ModuleIdKind, *oldId);
+                    if (!sScriptMgr->OnPlayerDumpAllocateModuleId(field.ModuleIdKind, ts.TableName, field.FieldName, *oldId, idMaps.OldCharGuid, guid, inDumpSet,
+                        newId) || !newId)
                     {
                         // No module answers (the table's module is not loaded): the old id would collide with the dumped character's own rows
                         LOG_ERROR("server.pdump", "LoadPlayerDump: (line {}) no module gave a new id of kind `{}` for `{}`.`{}` {}: is the module that owns the table loaded?",
@@ -1241,9 +1345,6 @@ DumpReturn PlayerDumpReader::LoadDump(std::istream& input, uint32 account, std::
 
         trans->Append(line.c_str());
     }
-
-    if (input.fail() && !input.eof())
-        return DUMP_FILE_BROKEN;
 
     // Imported items and the character take guids from the generators' next values without going through their overflow check
     if (uint64(itemLowGuidOffset) + items.size() >= ObjectGuid::GetMaxCounter(HighGuid::Item) - 1)

@@ -37,6 +37,7 @@
 #include "Weather.h"
 #include "World.h"
 #include <atomic>
+#include <set>
 
 // Add support old api modules
 #include "AllScriptsObjects.h"
@@ -79,6 +80,7 @@ class WorldObject;
 class WorldPacket;
 struct MWProgressionSummary; // MergedWorlds (CORE-QUEUE 8c), MWProgression.h
 struct PlayerDumpIdMaps; // MergedWorlds (O-295), PlayerDump.h
+struct PlayerDumpIdSets; // MergedWorlds (O-295 Rev 3), PlayerDump.h
 class WorldSocket;
 class CharacterCreateInfo;
 class SpellScriptLoader;
@@ -524,8 +526,9 @@ public: /* PlayerScript */
     bool CanCreateCharacterWithSections(WorldSession* session, CharacterCreateInfo const& info, std::string& reason); // MergedWorlds research 18 chunk 18.4a
     void OnPlayerCreateSave(Player* player, CharacterDatabaseTransaction trans);                                      // MergedWorlds research 18 chunk 18.4a
     bool OnPlayerDumpAllocateModuleId(std::string const& kind, std::string const& table, std::string const& column, uint32 oldId, uint32 oldCharGuid,
-        uint32 newCharGuid, uint32& newId);                                                                            // MergedWorlds (O-295)
+        uint32 newCharGuid, bool inDumpSet, uint32& newId);                                                            // MergedWorlds (O-295; inDumpSet Rev 3)
     void OnPlayerDumpLoaded(uint32 newCharGuid, PlayerDumpIdMaps const& maps, CharacterDatabaseTransaction trans);    // MergedWorlds (O-295)
+    void OnPlayerDumpCollectModuleIds(std::string const& kind, uint32 charGuid, PlayerDumpIdSets const& collected, std::set<uint32>& ids); // MergedWorlds (O-295 Rev 3)
 
     // Anti cheat
     void AnticheatSetCanFlybyServer(Player* player, bool apply);
