@@ -32,6 +32,7 @@
 #include "Item.h"
 #include "MWClasses.h"
 #include "MWCreateBlock.h"
+#include "MWLoginIdentityState.h"
 #include "MapReference.h"
 #include "ObjectMgr.h"
 #include "Optional.h"
@@ -2927,6 +2928,18 @@ public:
     [[nodiscard]] uint8 GetWorldPositionSub(uint8 world) const;
     void WriteWorldPosition(uint8 world, uint8 sub, WorldLocation const& loc, uint16 zone, CharacterDatabaseTransaction trans = nullptr);
     void WriteLastWorld(uint8 world, CharacterDatabaseTransaction trans = nullptr);
+    // MW-DEV 18.19b (PlayerLoginIdentity.cpp, MWLoginIdentityState.h): login by world identity.  SetMWLoginWorld: the LoginQueryHolder's world,
+    // before LoadFromDB (MW_LOGIN_IDENTITY_PLAIN: a plain login).  GetMWLoginIdentityWorld: the identity this login entered as (a plain
+    // Azeroth/Norrath sibling login's too, O-291), MW_LOGIN_IDENTITY_PLAIN for none, and again once the login was refused, sent back to S*, or
+    // left the world entered before its seat (18.19 review S5).  The player's own thread
+    void SetMWLoginWorld(uint8 world) { m_mwLoginIdentity.requestedWorld = world; }
+    [[nodiscard]] uint8 GetMWLoginIdentityWorld() const { return m_mwLoginIdentity.world; }
+    // MW-DEV 18.19b2 (PLAN Rev 1 S8): the login ward, from the arrival of an identity login whose set does not fit yet to its seat (or the cap's
+    // return).  18.19 review S6/S7: only the client's own commands are refused, at their opcode handlers (cast, use item, attack swing, pet action
+    // and pet cast); server, module and GM casts never are.  RefuseWhileLoginWarded: true while warded, and tells the player why (at most every two
+    // seconds).  The player's own thread
+    [[nodiscard]] bool IsLoginWarded() const { return m_mwLoginWard; }
+    bool RefuseWhileLoginWarded() { return m_mwLoginWard && _TellLoginWardRefusal(); }
     // Stage 10 chunk 10.12 (research 15a section 9.1 row 10.12, SHARED.md): false only while the character stands on a map whose place its set does not
     // fit (after an arrival with no departure's switch: a login, a fallback arrival, a border crossed as it was) and the arrival repair has not seated a
     // set yet.  Memory only, and one member test for a character whose set fits (the arrival repair's flag); true until the arrival's check is asked
@@ -4609,6 +4622,30 @@ protected:
     bool _GetStoredPlace(WorldLocation& loc, uint8& world, uint16& zone) const;
     void _SaveWorldPlace(CharacterDatabaseTransaction trans);
     void _WriteWorldDeparture(uint8 destinationWorld);
+    // MW-DEV 18.19b (PlayerLoginIdentity.cpp).  _ApplyLoginIdentity: LoadFromDB's position override, after _LoadEntryPointData (it replaces the
+    // locals the stock fix-ups read; true: the character was moved).  _FindLoginIdentityRow: the stored spot of an identity login (O-291: Azeroth
+    // and Norrath share one).  _CheckLoginIdentityMap: the final-map check after SetMap.  _OnLoginIdentityLoaded: after OnPlayerLoadFromDB.
+    // _SaveLoginIdentityPlace: the first save's S* row and S's pair.  _UpdateLoginIdentity: Player::Update, while m_mwLoginIdentityTick
+    bool _ApplyLoginIdentity(uint16 atLoginFlags, uint32& mapId, uint32& instanceId, int32& transLowGUID, std::string& taxiNodes);
+    [[nodiscard]] MWWorldPositionRow const* _FindLoginIdentityRow(uint8 world) const;
+    void _CheckLoginIdentityMap();
+    void _OnLoginIdentityLoaded();
+    void _SaveLoginIdentityPlace(CharacterDatabaseTransaction trans);
+    void _UpdateLoginIdentity(uint32 diff);
+    void _FailLoginIdentity(char const* tag, std::string const& reason);
+    // MW-DEV 18.19b2.  _OnLoginIdentityArrival: SendInitialPacketsAfterAddToMap (the ward goes on).  _LoginIdentityTakesUnfitHome: the arrival
+    // repair's step (d) during an identity login goes back to S*, not home (true: taken).  _SendLoginIdentityBack: the cap, step (d), the fix-ups
+    // (storeNow: the return is stored in the same call, review S4b; else at the next update).  _StoreLoginIdentityReturn: the return's delayed
+    // teleport.  _EndLoginIdentityDead: dead before the seat, no return (review N9).  _SetLoginWard: on (or re-asserted) / off.
+    // _SettleLoginIdentity: the seat (ward off, OnPlayerLoginIdentitySeated and its corrective teleport)
+    void _OnLoginIdentityArrival();
+    bool _LoginIdentityTakesUnfitHome(std::string const& why);
+    void _SendLoginIdentityBack(char const* tag, std::string const& reason, std::string const& detail, bool storeNow);
+    void _StoreLoginIdentityReturn();
+    void _EndLoginIdentityDead();
+    bool _TellLoginWardRefusal();
+    void _SetLoginWard(bool on);
+    void _SettleLoginIdentity();
     bool _CanSeatClassAt(MWClassId cls, uint8 slot, uint8 world, uint8 plane, MWClassId other) const;
     MWClassId _FillBorderSecondary(uint8 world, uint8 plane, MWClassId primary) const;
     MWClassId _FindFirstBorderPrimary(uint8 world, uint8 plane, uint32 mapId, std::vector<MWClassId> const* skipped, MWClassId* seatRefused) const;
@@ -5142,6 +5179,9 @@ private:
     MWIdentityRow m_mwIdentities[MW_IDENTITY_WORLDS];   // MergedWorlds research 18 chunk 18.3: indexed by world
     std::vector<MWWorldPositionRow> m_mwWorldPositions; // MergedWorlds research 18 chunk 18.14
     uint8 m_mwLastWorld = MW_LAST_WORLD_UNKNOWN;        // MergedWorlds research 18 chunk 18.14: mw_character.last_world as last written this session
+    MWLoginIdentityState m_mwLoginIdentity;             // MW-DEV 18.19b: the login by world identity (MWLoginIdentityState.h)
+    bool m_mwLoginIdentityTick = false;                 // ... Player::Update runs _UpdateLoginIdentity (one member test a tick)
+    bool m_mwLoginWard = false;                         // ... 18.19b2: the login ward is on (IsLoginWarded, RefuseWhileLoginWarded)
     std::unique_ptr<MWMetaState> m_mwMeta; // MergedWorlds Meta Progression (30-M2a), created at login
     MWClassId m_mwLentAnnounced[MAX_MW_CLASS_SLOTS];  // 31-B22: the lent class last announced per slot (unset: none)
     uint16 m_mwClassListPlace = 0xFFFF;   // Stage 10 chunk 10.7: (world << 8 | plane) of the class list last sent in the world, 0xFFFF none (SendClassList)

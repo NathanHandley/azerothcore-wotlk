@@ -6297,6 +6297,10 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     _LoadInstanceTimeRestrictions(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INSTANCE_LOCK_TIMES));
     _LoadEntryPointData(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_ENTRY_POINT));
 
+    // MW-DEV 18.19b1: a login by world identity replaces the position here (PlayerLoginIdentity.cpp): S* is read from the entry point and the
+    // flight loaded above, and the locals below become the identity world's spot
+    _ApplyLoginIdentity(fields[38].Get<uint16>(), mapId, instanceId, transLowGUID, taxi_nodes);
+
     GetSession()->SetPlayer(this);
     MapEntry const* mapEntry = sMapStore.LookupEntry(mapId);
 
@@ -6500,6 +6504,7 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     }
 
     SetMap(map);
+    _CheckLoginIdentityMap();                               // MW-DEV 18.19b1: a stock fix-up that left the identity world sends it back to S*
     StoreRaidMapDifficulty();
 
     UpdatePositionData();
@@ -6615,6 +6620,7 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
         if (_GetPrimaryOwnProgress(ownLevel, ownXP) && ownLevel != GetLevel())
             _RecomputeClassLevels();
     }
+    _OnLoginIdentityLoaded();                               // MW-DEV 18.19b1: S's sub and pair, for the first save
 
     // make sure the unit is considered out of combat for proper loading
     ClearInCombat();
@@ -9558,6 +9564,7 @@ void Player::SaveToDB(CharacterDatabaseTransaction trans, bool create, bool logo
     _SaveSecondaryGlyphPage(trans);                         // MergedWorlds stage 6 chunk 6.4c: a WoW Secondary's Secondary glyph page, when it changed
     _SaveMetaState(trans);                                  // MergedWorlds 30-M2a: Meta Progression's dirty rows
     _SaveIdentities(trans);                                 // MergedWorlds research 18 chunk 18.3: the dirty identity rows, world 0's gender in step
+    _SaveLoginIdentityPlace(trans);                         // MW-DEV 18.19b1: an identity login's first save, S*'s row and S's pair (before the place stood on's, review S8)
     _SaveWorldPlace(trans);                                 // MergedWorlds research 18 chunk 18.14: the place stood on's last position and the last world
     _SaveInstanceTimeRestrictions(trans);
     _SavePlayerSettings(trans);

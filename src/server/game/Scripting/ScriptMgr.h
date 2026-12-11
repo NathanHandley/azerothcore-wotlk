@@ -347,6 +347,8 @@ public: /* PlayerScript */
     void OnPlayerCharEnum(std::vector<ObjectGuid> const& guids, WorldPacket& data);
     void OnPlayerCharEnumLooksQuery(MWEnumQueryHolder& holder);     // MergedWorlds (MW-DEV 18.15a)
     void OnPlayerCharEnumLooks(MWEnumQueryHolder const& holder, std::vector<ObjectGuid> const& guids, MWEnumLooks& looks);
+    void OnPlayerLoginIdentityLeft(Player* player, uint8 savedWorld, WorldLocation const& savedSpot, uint8 newWorld);   // MergedWorlds (MW-DEV 18.19b2)
+    void OnPlayerLoginIdentitySeated(Player* player, uint8 world, WorldLocation& spot);                                 // MergedWorlds (MW-DEV 18.19b2)
     void OnPlayerCharCustomize(ObjectGuid guid, uint8 oldGender, uint8 newGender);
     void OnPlayerSave(Player* player);
     void OnPlayerDelete(ObjectGuid guid, uint32 accountId);

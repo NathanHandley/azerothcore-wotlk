@@ -49,6 +49,7 @@ struct PlayerDumpIdMaps; // MergedWorlds (O-295), PlayerDump.h, OnPlayerDumpLoad
 struct PlayerDumpIdSets; // MergedWorlds (O-295 Rev 3), PlayerDump.h, OnPlayerDumpCollectModuleIds
 class WorldSession;
 class MWEnumQueryHolder; // MergedWorlds (MW-DEV 18.15a), Handlers/MWCharEnum.h
+class WorldLocation; // MergedWorlds (MW-DEV 18.19b2), OnPlayerLoginIdentityLeft / OnPlayerLoginIdentitySeated
 // MergedWorlds (MW-DEV 18.15a): the looks of a framed character list, guid low -> world -> the look bytes (opaque to the core; at most 65535)
 using MWEnumLooks = std::unordered_map<uint32, std::map<uint8, std::vector<uint8>>>;
 
@@ -305,6 +306,8 @@ enum PlayerHook
     PLAYERHOOK_ON_DUMP_LOADED,                     // MergedWorlds (O-295)
     PLAYERHOOK_ON_DUMP_COLLECT_MODULE_IDS,         // MergedWorlds (O-295 Rev 3)
     PLAYERHOOK_CAN_HOLD_OFFHAND_WEAPON, // MergedWorlds (MW-DEV R8a-4, W5: an off hand weapon without Dual Wield)
+    PLAYERHOOK_ON_LOGIN_IDENTITY_LEFT, // MergedWorlds (MW-DEV 18.19b2: login by world identity, the saved world left)
+    PLAYERHOOK_ON_LOGIN_IDENTITY_SEATED, // MergedWorlds (MW-DEV 18.19b2: login by world identity, seated)
     PLAYERHOOK_END
 };
 
@@ -452,6 +455,18 @@ public:
     // bytes, or one for a world the character has no listed identity of, is dropped.  OnPlayerCharEnum still runs for the same list (its bytes
     // ride in the block's legacy field)
     virtual void OnPlayerCharEnumLooks(MWEnumQueryHolder const& /*holder*/, std::vector<ObjectGuid> const& /*guids*/, MWEnumLooks& /*looks*/) { }
+
+    // MergedWorlds (MW-DEV 18.19b2, research 18 chunk 18.19, PLAN s1815 Rev 1 S7/S10; E:\MW\SHARED.md section 11): login by world identity.
+    // OnPlayerLoginIdentityLeft: once per login that moves the character to another world (not a plain login, not the saved world's
+    // Azeroth/Norrath sibling), in Player::LoadFromDB right after OnPlayerLoadFromDB (the module's own data is loaded; the character is not in a
+    // map yet, its class set is still the saved world's).  savedSpot is S*, where a plain login would have entered (a battleground's entry point,
+    // a flight's last node, else the saved position); set the module's return / last position from it, as OnPlayerBeforeTeleport does.  World thread
+    virtual void OnPlayerLoginIdentityLeft(Player* /*player*/, uint8 /*savedWorld*/, WorldLocation const& /*savedSpot*/, uint8 /*newWorld*/) { }
+    // OnPlayerLoginIdentitySeated: once, when the identity login is settled (the set fits the place entered and the login ward is off), in the
+    // world, on the player's map thread.  spot holds the current position; a module may change it to the seated character's own spot in that
+    // world.  A valid spot of the same world more than 5 yards away (or on another map of it) is taken by a teleport (the corrective teleport,
+    // D558).  Never called when the login was sent back to the saved spot
+    virtual void OnPlayerLoginIdentitySeated(Player* /*player*/, uint8 /*world*/, WorldLocation& /*spot*/) { }
 
     // Called once a paid appearance change has been committed, before the client hears of it, with the gender before and after.  The character isn't in the world.
     virtual void OnPlayerCharCustomize(ObjectGuid /*guid*/, uint8 /*oldGender*/, uint8 /*newGender*/) { }

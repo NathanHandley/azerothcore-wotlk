@@ -32,6 +32,7 @@
 class Creature;
 class Item;
 class Player;
+class WorldLocation;
 class WorldPacket;
 struct ItemTemplate;
 enum InventoryResult : uint8;           // Item.h (R8a-2: MWClassWorldHandler::GetEquipRefusalResult)
@@ -1024,6 +1025,17 @@ public:
     // Called on the world thread (the character list callback; from 18.19 the login request and LoadFromDB's re-check): a module that keeps a
     // per-account answer reads it under its own lock.  NoAnswer: the core decides (see MWWorldPlayed)
     virtual MWWorldPlayed IsWorldPlayedBy(uint32 /*accountId*/) const { return MWWorldPlayed::NoAnswer; }
+    // MW-DEV 18.19b1 (research 18 chunk 18.19, PLAN "Lane RO's 18.6 Q-T1", decided (b)): the world start of this world for a character's FIRST
+    // entry by identity login (no mw_character_world_position row for the world, or a stored row the override turned away).  Asked only through
+    // MWWorldStart::Resolve, never directly.  Called from Player::LoadFromDB's position override BEFORE any module per-character data loads (no
+    // OnPlayerLoadFromDB yet, no class set, no CustomData), and possibly for a character that is offline and has no Player at all (the
+    // MSG_MW_LOGIN_IDENTITY answer asks it for reason 7): answer from the guid and static or configuration data only, never from a Player lookup or a module's
+    // per-character state.  sub is the position sub-key (mw_character_world_position.sub: Primal Earth's side, else 0).  True with loc set (map
+    // id, x, y, z, orientation) when the world has a start for the character.  The core validates the answer (the map is one of this world:
+    // MapWorlds::GetWorldOfMap(map) == world; a known, non-instanced map; MapMgr::IsValidMapCoord); false or a refused answer falls back to the
+    // core's starts (the homebind; the race's start; the first start point of the world; else no place, reason 7).  The world thread.  Default
+    // false: mod-rowow answers Midgard (world 1) beside 18.19r
+    virtual bool GetWorldStartPosition(ObjectGuid /*guid*/, uint8 /*sub*/, WorldLocation& /*loc*/) const { return false; }
     // Stage 10 chunk 10.10, asked since chunk 10.11 (MWDevNotes research 15a section 1.3 step (c), D378): the class of this world the character
     // already has a claim to here, for its first time on this world's maps (mod-rowow: the class a linked identity plays, else the first listed class
     // whose line holds the job of the identity in use; mod-cityofheroes: the made hero's archetype).  Not set: none.  Asked by nothing yet.  Its caller
