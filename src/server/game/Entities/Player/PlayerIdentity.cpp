@@ -305,7 +305,14 @@ bool Player::_GetStoredPlace(WorldLocation& loc, uint8& world, uint16& zone) con
             return false;
         loc = m_entryPointData.joinPos;
         world = MapWorlds::GetWorldOfMap(loc.GetMapId());
-        zone = uint16(sMapMgr->GetZoneId(PHASEMASK_NORMAL, loc));
+        // Lane Two 18.19 review M1: no sMapMgr->GetZoneId here.  This runs in the autosave inside Player::Update (a map thread), and GetZoneId would
+        // CreateBaseMap, inserting into MapMgr::i_maps while the world thread may walk it.  The entry point is where the character stood when it
+        // joined, so the zone is the one the world's stored row already has (its last save before the join) when that row is on the same map;
+        // else 0 (unknown: the character list shows the map's name)
+        zone = 0;
+        if (MWWorldPositionRow const* row = GetWorldPositionRow(world, GetWorldPositionSub(world)))
+            if (uint32(row->mapId) + uint32(row->plane) * MAP_ASTRAL_ID_OFFSET == loc.GetMapId())
+                zone = row->zone;
         return true;
     }
     loc = WorldLocation(GetMapId(), GetPositionX(), GetPositionY(), GetPositionZ(), GetOrientation());
