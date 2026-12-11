@@ -280,8 +280,11 @@ uint32 Player::GetClassEquipmentGroupMask(uint8 classSlot) const
     return (handler ? handler->GetEquipmentGroupMask(cls.cls.id) : MW_EQUIP_GROUP_STOCK_MASK) & ((1u << MW_EQUIP_GROUP_COUNT) - 1);
 }
 
-InventoryResult Player::CanClassWearItem(uint8 classSlot, ItemTemplate const* proto, bool atLoad, uint8 group, std::string* reason) const
+InventoryResult Player::CanClassWearItem(uint8 classSlot, ItemTemplate const* proto, bool atLoad, uint8 group, std::string* reason, bool* handlerCode,
+    std::string* handlerText) const
 {
+    if (handlerCode)
+        *handlerCode = false;
     if (!proto)
         return EQUIP_ERR_ITEM_NOT_FOUND;
     if (classSlot >= MAX_MW_CLASS_SLOTS || !m_mwClassSet.slots[classSlot].IsSet())
@@ -313,7 +316,19 @@ InventoryResult Player::CanClassWearItem(uint8 classSlot, ItemTemplate const* pr
             if (reason)
                 *reason = Acore::StringFormat("the {} class {} may not wear it ({})", GetClassSlotName(classSlot), sMWClassMgr->GetClassName(cls.cls),
                     handlerReason.empty() ? std::string("its world's rule") : handlerReason);
-            return EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
+            // R8a-2 (W2, T809): the world picks the code (default the stock one).  Only a code of its own is marked, for PS's owner test and the
+            // senders to pass through with the raw text; every other refusal of this judge stays as on trunk
+            bool changed = false;
+            InventoryResult const result = GetEquipRefusalResult(cls.cls.world, cls.cls.id, MW_EQUIP_REFUSED_CLASS_RULE, handlerReason,
+                EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM, &changed);
+            if (changed)
+            {
+                if (handlerCode)
+                    *handlerCode = true;
+                if (handlerText)
+                    *handlerText = handlerReason;
+            }
+            return result;
         }
     }
     if (!atLoad && proto->RequiredLevel > GetClassEffectiveLevel(classSlot))
@@ -324,6 +339,47 @@ InventoryResult Player::CanClassWearItem(uint8 classSlot, ItemTemplate const* pr
         return EQUIP_ERR_CANT_EQUIP_LEVEL_I;
     }
     return EQUIP_ERR_OK;
+}
+
+// MW-DEV R8a-2 (W2, T809, Lane RO need A4): refusal codes and texts through the world handler.  MWClassWorldHandler::GetEquipRefusalResult picks the
+// code; the clamp below keeps the core's tests sound (about 25 callers test != EQUIP_ERR_OK, and CanEquipItem's owner test and both rule 3s test
+// == EQUIP_ERR_CANT_EQUIP_LEVEL_I).  A class-rule code of the handler's own is passed through by CanEquipItem's owner test, and its raw text is the
+// chat line wherever the core sends that code: rule 3 of PlaceUnnamedEquipItem / _PlaceUnnamedNoStockItem print it in place of their own line; the
+// other senders (the stock swap and auto-equip, the drag onto a class place) through SendEquipError and the kept text.  With no handler answering, the
+// code is the stock one, nothing is marked or kept, and every message is trunk's
+InventoryResult Player::GetEquipRefusalResult(uint8 world, uint16 classId, MWEquipRefusalSource source, std::string const& reason, InventoryResult stockResult,
+    bool* changed) const
+{
+    InventoryResult result = stockResult;
+    if (MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(world))
+        result = handler->GetEquipRefusalResult(classId, source, reason, stockResult);
+    if (result == EQUIP_ERR_OK || result == EQUIP_ERR_CANT_EQUIP_LEVEL_I)
+        result = stockResult;
+    if (changed)
+        *changed = result != stockResult;
+    return result;
+}
+
+void Player::_KeepClassRefusalText(InventoryResult code, std::string const& text) const
+{
+    m_mwClassRefusalCode = code;
+    m_mwClassRefusalText = text;
+}
+
+void Player::_ClearClassRefusalText() const
+{
+    m_mwClassRefusalCode = EQUIP_ERR_OK;
+    m_mwClassRefusalText.clear();
+}
+
+// The kept text when code is the kept code (never with no module: nothing is kept then); always clears it
+bool Player::_TakeClassRefusalText(InventoryResult code, std::string& text)
+{
+    bool const match = m_mwClassRefusalCode != EQUIP_ERR_OK && code == m_mwClassRefusalCode && !m_mwClassRefusalText.empty();
+    if (match)
+        text = m_mwClassRefusalText;
+    _ClearClassRefusalText();
+    return match;
 }
 
 uint8 Player::GetEquipmentChoice(uint8 group) const
@@ -1767,6 +1823,7 @@ InventoryResult Player::_CanTakeClassItemOut(Item* item) const
 // only an item that becomes active
 InventoryResult Player::_CanPutClassItemIn(uint8 classSlot, uint8 group, Item* item, std::string* reason) const
 {
+    _ClearClassRefusalText();                               // R8a-2 (W2): only this attempt's class refusal is kept for the sender
     if (InventoryResult result = _CanPutInWorldEquipment(item); result != EQUIP_ERR_OK)
         return result;
     ItemTemplate const* proto = item->GetTemplate();
@@ -1794,14 +1851,22 @@ InventoryResult Player::_CanPutClassItemIn(uint8 classSlot, uint8 group, Item* i
         SetReason(reason, Acore::StringFormat("the item does not go in the {} slot", GetEquipGroupName(group)));
         return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
     }
-    if (InventoryResult result = CanClassWearItem(classSlot, proto, false, group, reason); result != EQUIP_ERR_OK)
+    // R8a-2 (W2): a code of the world's own is kept with its raw text for the sender (HandleClientClassEquipmentSwap, PlaceUnnamed's place failure)
+    bool handlerCode = false;
+    std::string handlerText;
+    if (InventoryResult result = CanClassWearItem(classSlot, proto, false, group, reason, &handlerCode, &handlerText); result != EQUIP_ERR_OK)
+    {
+        if (handlerCode)
+            _KeepClassRefusalText(result, handlerText);
         return result;
+    }
     // R8a-1 (W3's slot contract): dest is the class container place, bag 87 + class slot (never bag 0), slot the group
     uint16 dest = uint16(((WORLD_CONTAINER_ADDRESS_CLASS_EQUIPMENT + classSlot) << 8) | group);
     if (!sScriptMgr->OnPlayerCanEquipItem(const_cast<Player*>(this), group, dest, item, true, true))
     {
         SetReason(reason, "a module refused it (see the chat)");
-        return EQUIP_ERR_CANT_DO_RIGHT_NOW;
+        // R8a-2 (W2 site d): the item's world picks the code (default CANT_DO_RIGHT_NOW); the hook sent its own line
+        return GetEquipRefusalResult(proto->World, m_mwClassSet.slots[classSlot].cls.id, MW_EQUIP_REFUSED_EQUIP_HOOK, std::string(), EQUIP_ERR_CANT_DO_RIGHT_NOW);
     }
     if (item->m_lootGenerated)
         return EQUIP_ERR_ALREADY_LOOTED;
@@ -2338,12 +2403,16 @@ bool Player::PlaceUnnamedEquipItem(Item* item, uint8 namedSlot, uint8& group, ui
     int8 first = -1;
     InventoryResult levelRefusal = EQUIP_ERR_OK;
     std::string levelReason;
+    InventoryResult handlerRefusal = EQUIP_ERR_OK;          // R8a-2 (W2): the first class-rule refusal whose code is the world's own, and its raw text
+    std::string handlerReason;
     for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS && first < 0; ++n)
     {
         for (uint8 g : fitting)
         {
             std::string why;
-            InventoryResult result = CanClassWearItem(n, proto, false, g, &why);
+            bool handlerCode = false;
+            std::string handlerText;
+            InventoryResult result = CanClassWearItem(n, proto, false, g, &why, &handlerCode, &handlerText);
             if (result == EQUIP_ERR_OK)
             {
                 first = int8(n);
@@ -2354,15 +2423,24 @@ bool Player::PlaceUnnamedEquipItem(Item* item, uint8 namedSlot, uint8& group, ui
                 levelRefusal = result;
                 levelReason = why;
             }
+            if (handlerCode && handlerRefusal == EQUIP_ERR_OK)
+            {
+                handlerRefusal = result;
+                handlerReason = handlerText;
+            }
         }
     }
 
-    // Rule 3: no candidate
+    // Rule 3: no candidate.  R8a-2 (W2): a level refusal answers first, as on trunk; else a code of the world's own is sent with its raw text as the
+    // only chat line (the core's own line when the text is empty); else trunk's
     if (first < 0)
     {
-        InventoryResult const result = levelRefusal != EQUIP_ERR_OK ? levelRefusal : EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
+        bool const byHandler = levelRefusal == EQUIP_ERR_OK && handlerRefusal != EQUIP_ERR_OK;
+        InventoryResult const result = levelRefusal != EQUIP_ERR_OK ? levelRefusal : byHandler ? handlerRefusal : EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
+        _ClearClassRefusalText();                           // this line is the one printed (no leftover of a probe)
         SendEquipError(result, item, nullptr);
         ChatHandler(GetSession()).PSendSysMessage("{}", levelRefusal != EQUIP_ERR_OK ? Acore::StringFormat("You cannot wear that yet: {}.", levelReason)
+            : byHandler && !handlerReason.empty() ? handlerReason
             : Acore::StringFormat("You have no {} class that can wear that.", MWWorlds::GetWorldName(proto->World)));
         LOG_INFO("server.mwclass", "Player::PlaceUnnamedEquipItem: player {} ({}): {} not placed (equip result {}): no active class may wear it in a fitting group", GetName(),
             GetGUID().GetCounter(), DescribeItem(item), uint32(result));
@@ -2413,8 +2491,13 @@ bool Player::PlaceUnnamedEquipItem(Item* item, uint8 namedSlot, uint8& group, ui
     InventoryResult result = WearClassEquipmentItem(n1, target, item, &reason);
     if (result != EQUIP_ERR_OK)
     {
+        // R8a-2 (W2): a class-rule code of the world's own (kept by _CanPutClassItemIn) sends its raw text in place of the core's line
+        std::string handlerText;
+        bool const byHandler = _TakeClassRefusalText(result, handlerText);
         SendEquipError(result, item, nullptr);
-        if (!reason.empty())
+        if (byHandler)
+            ChatHandler(GetSession()).PSendSysMessage("{}", handlerText);
+        else if (!reason.empty())
             ChatHandler(GetSession()).PSendSysMessage("You cannot put that into a class's slot now: {}.", reason);
         LOG_INFO("server.mwclass", "Player::PlaceUnnamedEquipItem: player {} ({}): {} for the {} class's container at group {} not placed (equip result {}): {}", GetName(),
             GetGUID().GetCounter(), DescribeItem(item), GetClassSlotName(n1), uint32(target), uint32(result), reason.empty() ? std::string("-") : reason);
@@ -2916,10 +2999,14 @@ bool Player::_PlaceUnnamedNoStockItem(Item* item, uint8 group)
     int8 first = -1;
     InventoryResult levelRefusal = EQUIP_ERR_OK;
     std::string levelReason;
+    InventoryResult handlerRefusal = EQUIP_ERR_OK;          // R8a-2 (W2): as in PlaceUnnamedEquipItem's rule 3
+    std::string handlerReason;
     for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS; ++n)
     {
         std::string why;
-        InventoryResult result = CanClassWearItem(n, proto, false, group, &why);
+        bool handlerCode = false;
+        std::string handlerText;
+        InventoryResult result = CanClassWearItem(n, proto, false, group, &why, &handlerCode, &handlerText);
         if (result == EQUIP_ERR_OK)
         {
             if (first < 0)
@@ -2932,12 +3019,20 @@ bool Player::_PlaceUnnamedNoStockItem(Item* item, uint8 group)
             levelRefusal = result;
             levelReason = why;
         }
+        else if (handlerCode && handlerRefusal == EQUIP_ERR_OK)
+        {
+            handlerRefusal = result;
+            handlerReason = handlerText;
+        }
     }
     if (first < 0)
     {
-        InventoryResult const result = levelRefusal != EQUIP_ERR_OK ? levelRefusal : EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
+        bool const byHandler = levelRefusal == EQUIP_ERR_OK && handlerRefusal != EQUIP_ERR_OK;
+        InventoryResult const result = levelRefusal != EQUIP_ERR_OK ? levelRefusal : byHandler ? handlerRefusal : EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
+        _ClearClassRefusalText();                           // this line is the one printed (no leftover of a probe)
         SendEquipError(result, item, nullptr);
         ChatHandler(GetSession()).PSendSysMessage("{}", levelRefusal != EQUIP_ERR_OK ? Acore::StringFormat("You cannot wear that yet: {}.", levelReason)
+            : byHandler && !handlerReason.empty() ? handlerReason
             : Acore::StringFormat("You have no {} class that can wear that.", MWWorlds::GetWorldName(proto->World)));
         LOG_INFO("server.mwclass", "Player::PlaceUnnamedEquipItem: player {} ({}): {} not placed (equip result {}): no active class may wear it at group {} ({})", GetName(),
             GetGUID().GetCounter(), DescribeItem(item), uint32(result), uint32(group), GetEquipGroupName(group));
@@ -2951,8 +3046,13 @@ bool Player::_PlaceUnnamedNoStockItem(Item* item, uint8 group)
     InventoryResult result = WearClassEquipmentItem(target, group, item, &reason);
     if (result != EQUIP_ERR_OK)
     {
+        // R8a-2 (W2): a class-rule code of the world's own (kept by _CanPutClassItemIn) sends its raw text in place of the core's line
+        std::string handlerText;
+        bool const byHandler = _TakeClassRefusalText(result, handlerText);
         SendEquipError(result, item, nullptr);
-        if (!reason.empty())
+        if (byHandler)
+            ChatHandler(GetSession()).PSendSysMessage("{}", handlerText);
+        else if (!reason.empty())
             ChatHandler(GetSession()).PSendSysMessage("You cannot put that into a class's slot now: {}.", reason);
         LOG_INFO("server.mwclass", "Player::PlaceUnnamedEquipItem: player {} ({}): {} for the {} class's {} place not placed (equip result {}): {}", GetName(), GetGUID().GetCounter(),
             DescribeItem(item), GetClassSlotName(target), GetEquipGroupName(group), uint32(result), reason.empty() ? std::string("-") : reason);

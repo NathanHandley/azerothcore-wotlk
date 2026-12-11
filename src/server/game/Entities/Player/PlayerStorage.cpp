@@ -2077,6 +2077,7 @@ InventoryResult Player::CanEquipNewItem(uint8 slot, uint16& dest, uint32 item, b
 InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool swap, bool not_loading) const
 {
     dest = 0;
+    _ClearClassRefusalText();                               // R8a-2 (W2): only this attempt's class refusal is kept for the sender
     if (pItem)
     {
         LOG_DEBUG("entities.player.items", "STORAGE: CanEquipItem slot = {}, item = {}, count = {}", slot, pItem->GetEntry(), pItem->GetCount());
@@ -2143,7 +2144,16 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
             // slot) now answer before the module; one call per attempt as before
             uint16 hookDest = uint16((INVENTORY_SLOT_BAG_0 << 8) | eslot);
             if (!sScriptMgr->OnPlayerCanEquipItem(const_cast<Player*>(this), eslot, hookDest, pItem, swap, not_loading))
-                return EQUIP_ERR_CANT_DO_RIGHT_NOW;
+            {
+                // R8a-2 (W2 site c): the item's world picks the code (default CANT_DO_RIGHT_NOW), told the class the slot's choice names when it is of
+                // that world (else 0); the hook sent its own line
+                uint16 hookClassId = 0;
+                if (eslot < EQUIPMENT_SLOT_END)
+                    if (uint8 const choice = GetEquipmentChoice(eslot); choice != MW_EQUIP_CHOICE_NONE && choice <= MAX_MW_CLASS_SLOTS
+                        && m_mwClassSet.slots[choice - 1].cls.world == pProto->World)
+                        hookClassId = m_mwClassSet.slots[choice - 1].cls.id;
+                return GetEquipRefusalResult(pProto->World, hookClassId, MW_EQUIP_REFUSED_EQUIP_HOOK, std::string(), EQUIP_ERR_CANT_DO_RIGHT_NOW);
+            }
 
             // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 section 5.2, D305): a stock bag place is the selected inventory's,
             // and a class inventory's bag place takes only a bag of its class's world (the Shared inventory's any; anything while the slots are borrowed)
@@ -2177,15 +2187,46 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
             {
                 bool const atLoad = !not_loading || _equipLevelCheckSuspended;
                 uint8 const choice = GetEquipmentChoice(eslot);
-                InventoryResult ownerResult = choice == MW_EQUIP_CHOICE_NONE ? EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM : CanClassWearItem(uint8(choice - 1), pProto, atLoad, eslot);
+                // R8a-2 (W2b, T809): the first class-rule refusal whose code is the world's own (CanClassWearItem's handlerCode), of the chosen class or
+                // of the search below, and its raw text.  Only that code passes; every other refusal becomes YOU_CAN_NEVER_USE as on trunk
+                InventoryResult handlerRefusal = EQUIP_ERR_OK;
+                std::string handlerReason;
+                bool handlerCode = false;
+                std::string handlerText;
+                InventoryResult ownerResult = choice == MW_EQUIP_CHOICE_NONE ? EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM
+                    : CanClassWearItem(uint8(choice - 1), pProto, atLoad, eslot, nullptr, &handlerCode, &handlerText);
+                if (handlerCode)
+                {
+                    handlerRefusal = ownerResult;
+                    handlerReason = handlerText;
+                }
                 if (ownerResult != EQUIP_ERR_OK && (choice == MW_EQUIP_CHOICE_NONE || !GetItemByPos(INVENTORY_SLOT_BAG_0, eslot)))
                     for (uint8 classSlot = 0; classSlot < MAX_MW_CLASS_SLOTS && ownerResult != EQUIP_ERR_OK; ++classSlot)
+                    {
                         // Not a class that already holds an item for this group in its container: it would have two for one place (E2), and the
                         // next switch's park would fail on it (the same test as Player::_OnStockSlotEquipped; at a load the containers are empty)
-                        if (CanClassWearItem(classSlot, pProto, atLoad, eslot) == EQUIP_ERR_OK && !GetClassContainerItem(classSlot, eslot))
+                        InventoryResult const classResult = CanClassWearItem(classSlot, pProto, atLoad, eslot, nullptr, &handlerCode, &handlerText);
+                        if (classResult == EQUIP_ERR_OK && !GetClassContainerItem(classSlot, eslot))
                             ownerResult = EQUIP_ERR_OK;
+                        else if (handlerCode && handlerRefusal == EQUIP_ERR_OK)
+                        {
+                            handlerRefusal = classResult;
+                            handlerReason = handlerText;
+                        }
+                    }
                 if (ownerResult != EQUIP_ERR_OK)
-                    return ownerResult == EQUIP_ERR_CANT_EQUIP_LEVEL_I ? ownerResult : EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
+                {
+                    if (ownerResult == EQUIP_ERR_CANT_EQUIP_LEVEL_I)
+                        return ownerResult;
+                    if (handlerRefusal != EQUIP_ERR_OK)
+                    {
+                        // Kept for the sender (SendEquipError prints it; never on a load, which sends nothing to a player in the world)
+                        if (not_loading)
+                            _KeepClassRefusalText(handlerRefusal, handlerReason);
+                        return handlerRefusal;
+                    }
+                    return EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
+                }
             }
 
             if (!swap && GetItemByPos(INVENTORY_SLOT_BAG_0, eslot))
@@ -2303,7 +2344,20 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
 InventoryResult Player::CanUnequipItem(uint16 pos, bool swap) const
 {
     if (!sScriptMgr->OnPlayerCanUnequipItem(const_cast<Player*>(this), pos, swap))
-        return EQUIP_ERR_CANT_DO_RIGHT_NOW;
+    {
+        // R8a-2 (W2 site e): the world of the item at pos picks the code (default CANT_DO_RIGHT_NOW), told the class the slot's choice names when it is
+        // of that world (else 0); the hook sent its own line
+        Item* hookItem = GetItemByPos(pos);
+        ItemTemplate const* hookProto = hookItem ? hookItem->GetTemplate() : nullptr;
+        if (!hookProto)
+            return EQUIP_ERR_CANT_DO_RIGHT_NOW;
+        uint16 hookClassId = 0;
+        if ((pos >> 8) == INVENTORY_SLOT_BAG_0 && (pos & 255) < EQUIPMENT_SLOT_END)
+            if (uint8 const choice = GetEquipmentChoice(uint8(pos & 255)); choice != MW_EQUIP_CHOICE_NONE && choice <= MAX_MW_CLASS_SLOTS
+                && m_mwClassSet.slots[choice - 1].cls.world == hookProto->World)
+                hookClassId = m_mwClassSet.slots[choice - 1].cls.id;
+        return GetEquipRefusalResult(hookProto->World, hookClassId, MW_EQUIP_REFUSED_UNEQUIP_HOOK, std::string(), EQUIP_ERR_CANT_DO_RIGHT_NOW);
+    }
 
     // Applied only to equipped items and bank bags
     if (!IsEquipmentPos(pos) && !IsBagPos(pos))
@@ -5041,6 +5095,13 @@ void Player::SendEquipError(InventoryResult msg, Item* pItem, Item* pItem2, uint
         }
     }
     SendDirectMessage(&data);
+    // MW-DEV R8a-2 (W2f, T809): a class-rule refusal whose code is its world's own (GetEquipRefusalResult) carries the world's raw text, kept where the
+    // code was chosen (CanEquipItem's owner test, _CanPutClassItemIn): this send of that code prints it as the chat line, with the call the class rules'
+    // lines use (code 83 shows no red line, so the text is all the player sees).  The stock swap and auto-equip (SwapItem, ItemHandler), the drag onto a
+    // class place and the choice change send it here.  Every send clears it; with no module nothing is kept, and nothing is printed
+    std::string classRefusalText;
+    if (_TakeClassRefusalText(msg, classRefusalText))
+        ChatHandler(GetSession()).PSendSysMessage("{}", classRefusalText);
 }
 
 void Player::SendBuyError(BuyResult msg, Creature* creature, uint32 item, uint32 param)

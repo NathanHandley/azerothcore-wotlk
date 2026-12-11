@@ -34,6 +34,16 @@ class Item;
 class Player;
 class WorldPacket;
 struct ItemTemplate;
+enum InventoryResult : uint8;           // Item.h (R8a-2: MWClassWorldHandler::GetEquipRefusalResult)
+
+// MW-DEV R8a-2 (W2, T809): which test refused an equip, for MWClassWorldHandler::GetEquipRefusalResult
+enum MWEquipRefusalSource : uint8
+{
+    MW_EQUIP_REFUSED_CLASS_RULE     = 0,    // the world's ClassMayWearItem said no (Player::CanClassWearItem)
+    MW_EQUIP_REFUSED_EQUIP_HOOK     = 1,    // OnPlayerCanEquipItem said no (Player::CanEquipItem, Player::_CanPutClassItemIn)
+    MW_EQUIP_REFUSED_UNEQUIP_HOOK   = 2,    // OnPlayerCanUnequipItem said no (Player::CanUnequipItem)
+    MW_EQUIP_REFUSED_COVERED        = 3,    // a covered group (W7; not asked yet)
+};
 
 // MergedWorlds class system (MW-DEV, E:\MW\SHARED.md section 11; design MWDevNotes\DESIGN.md sections 3 and 4).  Every character has a Primary
 // class (required), a Secondary class (optional) and a Bonus class (derived from the two by rules the owning modules register), each a class of
@@ -939,6 +949,17 @@ public:
     virtual bool ClassMayWearItem(Player const* player, uint16 classId, ItemTemplate const* proto, std::string* reason, bool /*atLoad*/) const
     {
         return ClassMayWearItem(player, classId, proto, reason);
+    }
+    // MW-DEV R8a-2 (W2, T809, Lane RO need A4): the code the core sends for a refusal of this world's, in place of the core's own (stockResult, which the
+    // default returns: byte-identical).  source says which test refused: CLASS_RULE (ClassMayWearItem said no; reason is its raw text), EQUIP_HOOK
+    // (OnPlayerCanEquipItem, stock CANT_DO_RIGHT_NOW), UNEQUIP_HOOK (OnPlayerCanUnequipItem, stock CANT_DO_RIGHT_NOW), COVERED (W7).  classId is the
+    // class judged (0 when none is).  Only picks a code: no side effects (CanEquipItem is probed).  The core clamps it: EQUIP_ERR_OK or
+    // EQUIP_ERR_CANT_EQUIP_LEVEL_I fall back to stockResult.  For a CLASS_RULE answer that differs from stockResult the core prints reason itself, as
+    // the only chat line, wherever it sends the code (Player::SendEquipError, PlaceUnnamedEquipItem's rule 3); code 83 (Item.h "no output",
+    // ROWOW_EQUIP_ERR_SILENT) shows no red line, so the text is all the player sees.  A hook refusal prints nothing here: the hook sends its own line
+    virtual InventoryResult GetEquipRefusalResult(uint16 /*classId*/, MWEquipRefusalSource /*source*/, std::string const& /*reason*/, InventoryResult stockResult) const
+    {
+        return stockResult;
     }
 
     // Stage 10 chunk 10.1 (MWDevNotes research 15 sections 2.5, 4.2, 5.4): what a world whose classes are another game's own characters (Ragnarok,
