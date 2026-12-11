@@ -805,7 +805,11 @@ void InstanceSaveMgr::_ResetOrWarnAll(uint32 mapid, Difficulty difficulty, bool 
     }
 
     // now loop all existing maps to warn / reset
-    Map const* map = sMapMgr->CreateBaseMap(mapid);
+    // MergedWorlds (MW-DEV A1b r1 fix): a twin raid's base map is not created to walk it (its event fires while the plane is closed too);
+    // none yet means no instance of it to warn or reset.  The reset time above is kept either way
+    Map const* map = MapWorlds::IsAstralMap(mapid) ? sMapMgr->FindBaseMap(mapid) : sMapMgr->CreateBaseMap(mapid);
+    if (!map)
+        return;
     MapInstanced::InstancedMaps& instMaps = ((MapInstanced*)map)->GetInstancedMaps();
     MapInstanced::InstancedMaps::iterator mitr;
     uint32 timeLeft;
