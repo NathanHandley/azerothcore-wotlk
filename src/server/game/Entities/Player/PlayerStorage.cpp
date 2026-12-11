@@ -3086,7 +3086,11 @@ InventoryResult Player::CanUseItem(Item* pItem, bool not_loading) const
             if (res != EQUIP_ERR_OK)
                 return res;
 
-            if (pItem->GetSkill() != 0)
+            // MergedWorlds (MW-DEV R8a-7, T872): an item judged by class (its world has a class rule, IsItemJudgedByClass) was judged by that
+            // rule in CanUseItem(proto) above, so the stock class/subclass proficiency (weapon skill, armor class) is not asked again: an RO dagger
+            // (2/15) for a Swordman with no WoW Daggers skill.  A WoW item (world Azeroth) keeps the stock test: Azeroth has a handler too, so it is
+            // also judged by class, but its rule (MWAzerothClassHandler::ClassMayWearItem) leaves the character's proficiency to this test
+            if (pItem->GetSkill() != 0 && (pProto->World == MW_WORLD_AZEROTH || !IsItemJudgedByClass(pProto)))
             {
                 bool allowEquip = false;
                 uint32 itemSkill = pItem->GetSkill();
