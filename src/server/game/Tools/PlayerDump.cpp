@@ -23,6 +23,7 @@
 #include "Log.h"
 #include "ObjectMgr.h"
 #include "Player.h"
+#include "ScriptMgr.h"
 #include "StringConvert.h"
 #include "World.h"
 #include <fstream>
@@ -43,7 +44,11 @@ enum GuidType : uint8
     GUID_TYPE_EQUIPMENT_SET,
 
     // special types
-    GUID_TYPE_NULL // set to null
+    GUID_TYPE_NULL, // set to null
+
+    // MergedWorlds (O-295)
+    GUID_TYPE_ZERO,     // set to 0: an id of a NOT NULL column that points outside the dump (mod-rowow's family ids)
+    GUID_TYPE_MODULE_ID // a module's own id: a new one per (kind, old id) from PlayerScript::OnPlayerDumpAllocateModuleId; 0 stays 0
 };
 
 // for RAII
@@ -80,6 +85,14 @@ BaseTable const BaseTables[] =
     { "character_equipmentsets", "setguid", "guid",       GUID_TYPE_EQUIPMENT_SET }
 };
 
+// MergedWorlds (O-295): a dependent column beyond those of the table's type
+struct DumpColumn
+{
+    char const* Name;
+    GuidType Type;
+    char const* ModuleIdKind = nullptr; // GUID_TYPE_MODULE_ID: the id space; the same kind shares one old -> new map in every table and column
+};
+
 struct DumpTable
 {
     char const* Name;
@@ -87,6 +100,13 @@ struct DumpTable
     // MergedWorlds (CORE-QUEUE 8a): a module's table, created by the module's own SQL.  Absent from the characters database, it is left out of
     // dumps and loads (one INFO line at startup) instead of stopping the server
     bool ModuleTable = false;
+    // MergedWorlds (O-295): the WHERE column, when not the type's own: DTT_CHAR_TABLE's character guid column (remapped as GUID_TYPE_CHAR),
+    // DTT_MODULE_ID_TABLE's module id column (default `guid` for both)
+    char const* KeyColumn = nullptr;
+    // MergedWorlds (O-295): DTT_MODULE_ID_TABLE: the module id kind of KeyColumn; its rows are those of the kind's ids (ModuleIdSources)
+    char const* KeyModuleIdKind = nullptr;
+    // MergedWorlds (O-295): more dependent columns (MarkDependentColumn)
+    std::vector<DumpColumn> Columns = {};
 };
 
 DumpTable const DumpTables[] =
@@ -142,6 +162,35 @@ DumpTable const DumpTables[] =
     { "mw_character_inventory",         DTT_INVENTORY    }, // MergedWorlds class system (stage 9 chunk 9.1): the classes' carried inventories; guid, bag and item remapped as character_inventory's, the items come with item_instance (by owner)
     { "mod_everquest_character_aa",      DTT_CHAR_TABLE, true }, // MergedWorlds EverQuest AA (research 34 section 9.1, 34-A1): mod-everquest's, per class record
     { "mod_everquest_character_aa_rank", DTT_CHAR_TABLE, true }, // MergedWorlds EverQuest AA (research 34 section 9.1, 34-A1): mod-everquest's, the ranks bought
+    // MergedWorlds (O-295): mod-rowow's character tables.  First those keyed by the character guid; an identity column is a module id of kind
+    // "rowow_identity" (slot 1's identity id is the character guid, the others mod-rowow's own); mod_rowow_world_identity.identity is a world code
+    { "mod_rowow_identity_character",         DTT_CHAR_TABLE, true },
+    { "mod_rowow_identity_job_history",       DTT_CHAR_TABLE, true },
+    { "mod_rowow_identity_slot",              DTT_CHAR_TABLE, true, nullptr, nullptr, { { "identity", GUID_TYPE_MODULE_ID, "rowow_identity" } } },
+    { "mod_rowow_class_identity",             DTT_CHAR_TABLE, true, nullptr, nullptr, { { "identity", GUID_TYPE_MODULE_ID, "rowow_identity" } } },
+    { "mod_rowow_world_identity",             DTT_CHAR_TABLE, true },
+    { "mod_rowow_world_identity_mode",        DTT_CHAR_TABLE, true },
+    { "mod_rowow_identity_carried_migration", DTT_CHAR_TABLE, true, nullptr, nullptr, { { "identity", GUID_TYPE_MODULE_ID, "rowow_identity" } } },
+    { "mod_rowow_identity_placement",         DTT_CHAR_TABLE, true, nullptr, nullptr, { { "identity", GUID_TYPE_MODULE_ID, "rowow_identity" } } },
+    { "mod_rowow_homunculus",                 DTT_CHAR_TABLE, true, "CharacterGUID" },
+    { "mod_rowow_mercenary",                  DTT_CHAR_TABLE, true, "CharacterGUID" },
+    { "mod_rowow_mercenary_owner",            DTT_CHAR_TABLE, true, "CharacterGUID" },
+    { "mod_rowow_pet",                        DTT_CHAR_TABLE, true, "OwnerGUID", nullptr, { { "PetID", GUID_TYPE_MODULE_ID, "rowow_pet" } } }, // the egg's enchant: OnPlayerDumpLoaded
+    // MergedWorlds (O-295): mod-rowow's tables keyed by an identity id.  Their items are the character's (owner_guid): they come with item_instance
+    { "mod_rowow_identity",                   DTT_MODULE_ID_TABLE, true, nullptr,    "rowow_identity" },
+    { "mod_rowow_identity_action",            DTT_MODULE_ID_TABLE, true, nullptr,    "rowow_identity" },
+    { "mod_rowow_identity_cart",              DTT_MODULE_ID_TABLE, true, nullptr,    "rowow_identity" },
+    { "mod_rowow_identity_equipment",         DTT_MODULE_ID_TABLE, true, nullptr,    "rowow_identity", { { "item_guid", GUID_TYPE_ITEM } } },
+    { "mod_rowow_identity_family",            DTT_MODULE_ID_TABLE, true, nullptr,    "rowow_identity",
+        { { "partner_id", GUID_TYPE_ZERO }, { "father_id", GUID_TYPE_ZERO }, { "mother_id", GUID_TYPE_ZERO }, { "child_id", GUID_TYPE_ZERO } } },
+    { "mod_rowow_identity_memo",              DTT_MODULE_ID_TABLE, true, nullptr,    "rowow_identity" },
+    { "mod_rowow_identity_quest",             DTT_MODULE_ID_TABLE, true, nullptr,    "rowow_identity" },
+    { "mod_rowow_identity_skill",             DTT_MODULE_ID_TABLE, true, nullptr,    "rowow_identity" },
+    { "mod_rowow_identity_status",            DTT_MODULE_ID_TABLE, true, nullptr,    "rowow_identity" },
+    { "mod_rowow_identity_tether",            DTT_MODULE_ID_TABLE, true, nullptr,    "rowow_identity" },
+    { "mod_rowow_identity_variable",          DTT_MODULE_ID_TABLE, true, nullptr,    "rowow_identity" },
+    { "mod_rowow_identity_stowed_item",       DTT_MODULE_ID_TABLE, true, nullptr,    "rowow_identity", { { "item_guid", GUID_TYPE_ITEM } } },
+    { "mod_rowow_identity_carried_pending",   DTT_MODULE_ID_TABLE, true, "identity", "rowow_identity", { { "item", GUID_TYPE_ITEM } } },
     { "mail",                           DTT_MAIL         },
     { "mail_items",                     DTT_MAIL_ITEM    }, // must be after mail
     { "pet_aura",                       DTT_PET_TABLE    }, // must be after character_pet
@@ -152,6 +201,25 @@ DumpTable const DumpTables[] =
 };
 
 uint32 const DUMP_TABLE_COUNT = std::extent<decltype(DumpTables)>::value;
+
+// MergedWorlds (O-295): where a dump finds a character's module ids of a kind, for the DTT_MODULE_ID_TABLE rows of that kind: the values of Column
+// in the rows of Table (a DumpTables table) whose PlayerGuid column is the character's guid.  0 is never an id.  A source in an absent table gives none
+struct ModuleIdSource
+{
+    char const* Kind;
+    char const* Table;
+    char const* Column;
+    char const* PlayerGuid;
+};
+
+ModuleIdSource const ModuleIdSources[] =
+{
+    { "rowow_identity", "characters",                   "guid",     "guid" }, // slot 1's identity is the character guid
+    { "rowow_identity", "mod_rowow_identity_slot",      "identity", "guid" },
+    { "rowow_identity", "mod_rowow_class_identity",     "identity", "guid" },
+    { "rowow_identity", "mod_rowow_identity_placement", "identity", "guid" },
+    { "rowow_identity", "mod_rowow_identity_carried_migration", "identity", "guid" } // a cut marker can name an identity no other source does
+};
 
 // helper class to dump sql queries to a printable string
 class StringTransaction
@@ -182,6 +250,7 @@ struct TableField
 
     GuidType FieldGuidType = GUID_TYPE_ACCOUNT;
     bool IsDependentField = false;
+    std::string ModuleIdKind; // MergedWorlds (O-295): GUID_TYPE_MODULE_ID's kind
 };
 
 struct TableStruct
@@ -230,8 +299,16 @@ inline int32 GetColumnIndexByName(TableStruct const& tableStruct, std::string co
     return itr->second;
 }
 
-inline void MarkDependentColumn(TableStruct& tableStruct, std::string const& columnName, GuidType dependentType)
+inline void MarkDependentColumn(TableStruct& tableStruct, std::string const& columnName, GuidType dependentType, char const* moduleIdKind = nullptr)
 {
+    // MergedWorlds (O-295): a module id needs its kind
+    if (dependentType == GUID_TYPE_MODULE_ID && (!moduleIdKind || !*moduleIdKind))
+    {
+        LOG_FATAL("server.loading", "Column `{}` in table `{}` marked as a module id without a kind, please check DumpTables", columnName, tableStruct.TableName);
+        ABORT();
+        return;
+    }
+
     auto itr = FindColumnByName(tableStruct, columnName);
     if (itr == tableStruct.TableFields.end())
     {
@@ -251,6 +328,8 @@ inline void MarkDependentColumn(TableStruct& tableStruct, std::string const& col
 
     itr->IsDependentField = true;
     itr->FieldGuidType = dependentType;
+    if (dependentType == GUID_TYPE_MODULE_ID)
+        itr->ModuleIdKind = moduleIdKind;
 }
 
 inline void MarkWhereField(TableStruct& tableStruct, std::string const& whereField)
@@ -338,10 +417,14 @@ void PlayerDump::InitializeTables()
             MarkDependentColumn(t, "deleteDate", GUID_TYPE_NULL);
             break;
         case DTT_CHAR_TABLE:
-            MarkWhereField(t, "guid");
+        {
+            // MergedWorlds (O-295): a module table may name its character guid column
+            char const* keyColumn = dumpTable.KeyColumn ? dumpTable.KeyColumn : "guid";
+            MarkWhereField(t, keyColumn);
 
-            MarkDependentColumn(t, "guid", GUID_TYPE_CHAR);
+            MarkDependentColumn(t, keyColumn, GUID_TYPE_CHAR);
             break;
+        }
         case DTT_EQSET_TABLE:
             MarkWhereField(t, "guid");
 
@@ -404,11 +487,24 @@ void PlayerDump::InitializeTables()
 
             MarkDependentColumn(t, "guid", GUID_TYPE_PET);
             break;
+        case DTT_MODULE_ID_TABLE:
+        {
+            // MergedWorlds (O-295): keyed by a module's own id (MarkDependentColumn aborts without its kind)
+            char const* keyColumn = dumpTable.KeyColumn ? dumpTable.KeyColumn : "guid";
+            MarkWhereField(t, keyColumn);
+
+            MarkDependentColumn(t, keyColumn, GUID_TYPE_MODULE_ID, dumpTable.KeyModuleIdKind);
+            break;
+        }
         default:
             LOG_FATAL("server.loading", "Wrong dump table type {}, probably added a new table type without updating code", uint32(dumpTable.Type));
             ABORT();
             return;
         }
+
+        // MergedWorlds (O-295): the table's own dependent columns
+        for (DumpColumn const& column : dumpTable.Columns)
+            MarkDependentColumn(t, column.Name, column.Type, column.ModuleIdKind);
 
         CharacterTables.emplace_back(std::move(t));
     }
@@ -427,6 +523,22 @@ void PlayerDump::InitializeTables()
         AssertBaseTable(baseTable);
 
     ASSERT(CharacterTables.size() == DUMP_TABLE_COUNT);
+
+    // MergedWorlds (O-295): a module id source is a dumped table; its columns are checked when the table is in the database
+    for (ModuleIdSource const& source : ModuleIdSources)
+    {
+        auto itr = std::find_if(CharacterTables.begin(), CharacterTables.end(), [&source](TableStruct const& tableStruct) -> bool
+        {
+            return StringsEqualCaseInsensitive(tableStruct.TableName, source.Table);
+        });
+
+        ASSERT(itr != CharacterTables.end());
+        if (itr->Absent)
+            continue;
+
+        ASSERT(FindColumnByName(*itr, source.Column) != itr->TableFields.end());
+        ASSERT(FindColumnByName(*itr, source.PlayerGuid) != itr->TableFields.end());
+    }
 
     LOG_INFO("server.loading", ">> Initialized Tables For PlayerDump in {} ms.", GetMSTimeDiffToNow(oldMSTime));
     LOG_INFO("server.loading", " ");
@@ -592,11 +704,14 @@ inline void AppendTableDump(StringTransaction& trans, TableStruct const& tableSt
 
         for (uint32 i = 0; i < fieldSize;)
         {
+            // MergedWorlds (O-295): only a NULL is written as NULL.  Stock wrote every empty string so, and a NOT NULL text column holding ''
+            // (mod-rowow's names, reasons and enchantment texts) then failed the load's INSERT
+            bool const isNull = fields[i].IsNull();
             std::string cString = fields[i].Get<std::string>();
             ++i;
 
             // null pointer -> we have null
-            if (cString.empty())
+            if (isNull)
                 ss << "'NULL'";
             else
             {
@@ -654,7 +769,7 @@ void PlayerDumpWriter::PopulateGuids(ObjectGuid::LowType guid)
         case GUID_TYPE_EQUIPMENT_SET:
             break;
         default:
-            return;
+            continue; // MergedWorlds (O-295): not return, so the module id sources below still run
         }
 
         std::string whereStr = GenerateWhereStr(baseTable.PlayerGuid, guid);
@@ -688,6 +803,28 @@ void PlayerDumpWriter::PopulateGuids(ObjectGuid::LowType guid)
             default:
                 break;
             }
+        } while (result->NextRow());
+    }
+
+    // MergedWorlds (O-295): the character's module ids, for the DTT_MODULE_ID_TABLE rows
+    for (ModuleIdSource const& source : ModuleIdSources)
+    {
+        auto itr = std::find_if(CharacterTables.begin(), CharacterTables.end(), [&source](TableStruct const& tableStruct) -> bool
+        {
+            return StringsEqualCaseInsensitive(tableStruct.TableName, source.Table);
+        });
+
+        if (itr == CharacterTables.end() || itr->Absent)
+            continue;
+
+        QueryResult result = CharacterDatabase.Query("SELECT `{}` FROM `{}` WHERE {}", source.Column, source.Table, GenerateWhereStr(source.PlayerGuid, guid));
+        if (!result)
+            continue;
+
+        do
+        {
+            if (uint32 moduleId = (*result)[0].Get<uint32>())
+                _moduleIds[source.Kind].insert(moduleId);
         } while (result->NextRow());
     }
 }
@@ -733,6 +870,16 @@ bool PlayerDumpWriter::AppendTable(StringTransaction& trans, ObjectGuid::LowType
 
         whereStr = GenerateWhereStr(tableStruct.WhereFieldName, _itemSets);
         break;
+    case DTT_MODULE_ID_TABLE:
+    {
+        // MergedWorlds (O-295): by the character's ids of the table's kind
+        auto itr = _moduleIds.find(dumpTable.KeyModuleIdKind);
+        if (itr == _moduleIds.end() || itr->second.empty())
+            return true;
+
+        whereStr = GenerateWhereStr(tableStruct.WhereFieldName, itr->second);
+        break;
+    }
     default:
         // not set case, get single guid string
         whereStr = GenerateWhereStr(tableStruct.WhereFieldName, guid);
@@ -870,13 +1017,16 @@ DumpReturn PlayerDumpReader::LoadDump(std::istream& input, uint32 account, std::
     newguid = std::to_string(guid);
     chraccount = std::to_string(account);
 
-    std::map<ObjectGuid::LowType, ObjectGuid::LowType> items;
+    // MergedWorlds (O-295): the maps OnPlayerDumpLoaded is given
+    PlayerDumpIdMaps idMaps;
+
+    std::map<ObjectGuid::LowType, ObjectGuid::LowType>& items = idMaps.Items;
     ObjectGuid::LowType itemLowGuidOffset = sObjectMgr->GetGenerator<HighGuid::Item>().GetNextAfterMaxUsed();
 
     std::map<ObjectGuid::LowType, ObjectGuid::LowType> mails;
     ObjectGuid::LowType mailLowGuidOffset = sObjectMgr->_mailId;
 
-    std::map<ObjectGuid::LowType, ObjectGuid::LowType> petIds;
+    std::map<ObjectGuid::LowType, ObjectGuid::LowType>& petIds = idMaps.Pets;
     // MergedWorlds (chunk 4.5): _hiPetNumber is the last number given out (ObjectMgr::GeneratePetNumber pre-increments), so the first free one is
     // the next; stock started at it and a load after any pet was made in the session failed on a duplicate pet id
     ObjectGuid::LowType petLowGuidOffset = sObjectMgr->_hiPetNumber + 1;
@@ -895,6 +1045,8 @@ DumpReturn PlayerDumpReader::LoadDump(std::istream& input, uint32 account, std::
     std::size_t lineNumber = 0;
     // MergedWorlds (CORE-QUEUE 8a): rows skipped per absent module table, one WARN each at the end
     std::map<std::string, uint32> absentRows;
+    // MergedWorlds (O-295): the characters row (the dump's first) gives the old character guid, which a module id allocator is told
+    bool oldCharGuidRead = false;
 
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
     while (std::getline(input, line))
@@ -951,6 +1103,17 @@ DumpReturn PlayerDumpReader::LoadDump(std::istream& input, uint32 account, std::
         // MergedWorlds class system (chunk 4.5): a pet parked with a class (owner 0) stays parked, under the new character (mw_owner)
         bool const parkedPet = type == DTT_PET && tn == "character_pet" && GetColumn(ts, line, "owner") == "0";
 
+        // MergedWorlds (O-295): the old character guid, before the remap below
+        if (type == DTT_CHARACTER)
+        {
+            Optional<ObjectGuid::LowType> oldCharGuid = Acore::StringTo<ObjectGuid::LowType>(GetColumn(ts, line, "guid"));
+            if (!oldCharGuid)
+                return DUMP_FILE_BROKEN;
+
+            idMaps.OldCharGuid = *oldCharGuid;
+            oldCharGuidRead = true;
+        }
+
         // per field guid offsetting
         for (TableField const& field : ts.TableFields)
         {
@@ -987,6 +1150,46 @@ DumpReturn PlayerDumpReader::LoadDump(std::istream& input, uint32 account, std::
             {
                 static std::string const NullString("NULL");
                 if (!ChangeColumn(ts, line, field.FieldName, NullString))
+                    return DUMP_FILE_BROKEN;
+                break;
+            }
+            case GUID_TYPE_ZERO: // MergedWorlds (O-295)
+                if (!ChangeColumn(ts, line, field.FieldName, "0"))
+                    return DUMP_FILE_BROKEN;
+                break;
+            case GUID_TYPE_MODULE_ID: // MergedWorlds (O-295)
+            {
+                Optional<uint32> oldId = Acore::StringTo<uint32>(GetColumn(ts, line, field.FieldName));
+                if (!oldId)
+                    return DUMP_FILE_BROKEN;
+
+                if (!*oldId)
+                    break;                                  // none, stays 0
+
+                if (!oldCharGuidRead)
+                {
+                    LOG_ERROR("server.pdump", "LoadPlayerDump: (line {}) module id in `{}`.`{}` before the characters row", lineNumber, ts.TableName, field.FieldName);
+                    return DUMP_FILE_BROKEN;
+                }
+
+                // One new id per (kind, old id) in the whole load: the allocator is asked once for each
+                auto key = std::make_pair(field.ModuleIdKind, *oldId);
+                auto itr = idMaps.ModuleIds.find(key);
+                if (itr == idMaps.ModuleIds.end())
+                {
+                    uint32 newId = 0;
+                    if (!sScriptMgr->OnPlayerDumpAllocateModuleId(field.ModuleIdKind, ts.TableName, field.FieldName, *oldId, idMaps.OldCharGuid, guid, newId) || !newId)
+                    {
+                        // No module answers (the table's module is not loaded): the old id would collide with the dumped character's own rows
+                        LOG_ERROR("server.pdump", "LoadPlayerDump: (line {}) no module gave a new id of kind `{}` for `{}`.`{}` {}: is the module that owns the table loaded?",
+                            lineNumber, field.ModuleIdKind, ts.TableName, field.FieldName, *oldId);
+                        return DUMP_FILE_BROKEN;
+                    }
+
+                    itr = idMaps.ModuleIds.emplace(std::move(key), newId).first;
+                }
+
+                if (!ChangeColumn(ts, line, field.FieldName, std::to_string(itr->second)))
                     return DUMP_FILE_BROKEN;
                 break;
             }
@@ -1052,6 +1255,9 @@ DumpReturn PlayerDumpReader::LoadDump(std::istream& input, uint32 account, std::
         LOG_ERROR("misc", "PlayerDump: importing a character with next guid {} would overflow the player guid space", guid);
         return DUMP_GUID_OVERFLOW;
     }
+
+    // MergedWorlds (O-295): a module's last changes (mod-rowow's pet egg enchant), in the load's transaction after every row
+    sScriptMgr->OnPlayerDumpLoaded(guid, idMaps, trans);
 
     CharacterDatabase.CommitTransaction(trans);
 

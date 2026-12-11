@@ -78,6 +78,7 @@ class Vehicle;
 class WorldObject;
 class WorldPacket;
 struct MWProgressionSummary; // MergedWorlds (CORE-QUEUE 8c), MWProgression.h
+struct PlayerDumpIdMaps; // MergedWorlds (O-295), PlayerDump.h
 class WorldSocket;
 class CharacterCreateInfo;
 class SpellScriptLoader;
@@ -522,6 +523,9 @@ public: /* PlayerScript */
     bool OnPlayerBeforePetCommand(Player* player, Unit* pet, uint8 flag, uint32 actionOrSpell, ObjectGuid target, Position const* dest); // MergedWorlds (MW-DEV CORE-QUEUE 8k C1)
     bool CanCreateCharacterWithSections(WorldSession* session, CharacterCreateInfo const& info, std::string& reason); // MergedWorlds research 18 chunk 18.4a
     void OnPlayerCreateSave(Player* player, CharacterDatabaseTransaction trans);                                      // MergedWorlds research 18 chunk 18.4a
+    bool OnPlayerDumpAllocateModuleId(std::string const& kind, std::string const& table, std::string const& column, uint32 oldId, uint32 oldCharGuid,
+        uint32 newCharGuid, uint32& newId);                                                                            // MergedWorlds (O-295)
+    void OnPlayerDumpLoaded(uint32 newCharGuid, PlayerDumpIdMaps const& maps, CharacterDatabaseTransaction trans);    // MergedWorlds (O-295)
 
     // Anti cheat
     void AnticheatSetCanFlybyServer(Player* player, bool apply);

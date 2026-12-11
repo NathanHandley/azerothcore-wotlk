@@ -19,7 +19,10 @@
 #define _PLAYER_DUMP_H
 
 #include "ObjectGuid.h"
+#include <map>
 #include <set>
+#include <string>
+#include <utility>
 
 enum DumpTableType
 {
@@ -49,7 +52,9 @@ enum DumpTableType
     DTT_ITEM_GIFT,      // <- item guids                    // character_gifts
 
     DTT_PET,            //    -> pet guids collection       // character_pet
-    DTT_PET_TABLE       // <- pet guids                     // pet_aura, pet_spell, pet_spell_cooldown
+    DTT_PET_TABLE,      // <- pet guids                     // pet_aura, pet_spell, pet_spell_cooldown
+
+    DTT_MODULE_ID_TABLE // <- module ids of one kind        // MergedWorlds (O-295): a module's rows keyed by its own ids (mod-rowow's identity tables)
 };
 
 enum DumpReturn
@@ -65,6 +70,23 @@ enum DumpReturn
 struct DumpTable;
 struct TableStruct;
 class StringTransaction;
+
+// MergedWorlds (O-295): the old -> new ids of one .pdump load, given to PlayerScript::OnPlayerDumpLoaded.  A module id is keyed by its kind (the
+// id space DumpTables names for the column, e.g. one for mod-rowow's identities and one for its pets) and the old id
+struct PlayerDumpIdMaps
+{
+    ObjectGuid::LowType OldCharGuid = 0;
+    std::map<ObjectGuid::LowType, ObjectGuid::LowType> Items;
+    std::map<ObjectGuid::LowType, ObjectGuid::LowType> Pets;
+    std::map<std::pair<std::string, uint32>, uint32> ModuleIds;
+
+    // The new id of a module id, 0 when the load had none of it
+    uint32 GetNewModuleId(std::string const& kind, uint32 oldId) const
+    {
+        auto itr = ModuleIds.find(std::make_pair(kind, oldId));
+        return itr != ModuleIds.end() ? itr->second : 0;
+    }
+};
 
 class PlayerDump
 {
@@ -93,6 +115,9 @@ private:
     std::set<ObjectGuid::LowType> _items;
 
     std::set<uint64> _itemSets;
+
+    // MergedWorlds (O-295): per module id kind, the ids whose rows a DTT_MODULE_ID_TABLE dumps (ModuleIdSources)
+    std::map<std::string, std::set<uint32>> _moduleIds;
 };
 
 class PlayerDumpReader : public PlayerDump

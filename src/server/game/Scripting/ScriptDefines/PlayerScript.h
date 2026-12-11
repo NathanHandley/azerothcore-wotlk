@@ -44,6 +44,7 @@ struct WhoListWorldInfo; // MergedWorlds, WhoListCacheMgr.h
 struct MWProgressionSummary; // MergedWorlds (CORE-QUEUE 8c), MWProgression.h
 struct Position; // MergedWorlds (MW-DEV CORE-QUEUE 8k C1), OnPlayerBeforePetCommand
 class CharacterCreateInfo; // MergedWorlds research 18 chunk 18.4a, CanCreateCharacterWithSections
+struct PlayerDumpIdMaps; // MergedWorlds (O-295), PlayerDump.h, OnPlayerDumpLoaded
 class WorldSession;
 class MWEnumQueryHolder; // MergedWorlds (MW-DEV 18.15a), Handlers/MWCharEnum.h
 // MergedWorlds (MW-DEV 18.15a): the looks of a framed character list, guid low -> world -> the look bytes (opaque to the core; at most 65535)
@@ -293,6 +294,8 @@ enum PlayerHook
     PLAYERHOOK_ON_CREATE_SAVE,                     // MergedWorlds research 18 chunk 18.4a
     PLAYERHOOK_ON_CHAR_ENUM_LOOKS_QUERY, // MergedWorlds (MW-DEV 18.15a: the framed character list, phase 1)
     PLAYERHOOK_ON_CHAR_ENUM_LOOKS, // MergedWorlds (MW-DEV 18.15a: the framed character list, phase 2)
+    PLAYERHOOK_ON_DUMP_ALLOCATE_MODULE_ID,         // MergedWorlds (O-295; E:\MW\SHARED.md: Player dump module ids)
+    PLAYERHOOK_ON_DUMP_LOADED,                     // MergedWorlds (O-295)
     PLAYERHOOK_END
 };
 
@@ -1359,6 +1362,39 @@ public:
      *        player->GetMWCreateBlock() holds the block
      */
     virtual void OnPlayerCreateSave(Player* /*player*/, CharacterDatabaseTransaction /*trans*/) { }
+
+    /**
+     * @brief MergedWorlds (O-295): a .pdump load needs a new id for a module id column (GUID_TYPE_MODULE_ID in PlayerDump.cpp's DumpTables).  Asked
+     *        once per (kind, oldId) in a load: every table and column of that kind then takes the same new id (oldId 0 is never asked: it stays 0).
+     *        Answer only for your own kinds, from your own counter (never a MAX() query); the id is spent even if the load then fails.  The first
+     *        script that returns true answers.  When none does, the load fails (DUMP_FILE_BROKEN, one server.pdump ERROR line).  The thread that
+     *        runs the .pdump load command; nothing of the load is committed yet
+     *        Contract: the guid key columns of character-keyed tables already take newCharGuid as a character guid, so a kind whose ids
+     *        include the character guid itself (mod-rowow's "rowow_identity", slot 1) must answer newCharGuid when oldId == oldCharGuid.
+     *        Check the kind first: another kind's id ("rowow_pet") can equal the character guid by chance and must get its own new id
+     *
+     * @param kind The id space DumpTables names (mod-rowow: "rowow_identity", "rowow_pet")
+     * @param table The table being loaded, for logs
+     * @param column The column being remapped, for logs
+     * @param oldId The id in the dump
+     * @param oldCharGuid The dumped character's guid
+     * @param newCharGuid The loaded character's guid
+     * @param newId The new id (not 0)
+     * @return true when newId is set
+     */
+    [[nodiscard]] virtual bool OnPlayerDumpAllocateModuleId(std::string const& /*kind*/, std::string const& /*table*/, std::string const& /*column*/, uint32 /*oldId*/,
+        uint32 /*oldCharGuid*/, uint32 /*newCharGuid*/, uint32& /*newId*/) { return false; }
+
+    /**
+     * @brief MergedWorlds (O-295): a .pdump load has put every row of the dump into trans, before the commit.  Rows a module appends to trans commit
+     *        (or fail) with the character.  Fix what the core cannot read: maps.Items, maps.Pets and maps.GetNewModuleId(kind, oldId) give the new
+     *        ids (mod-rowow: its pet egg's enchantment, by the egg's new item guid).  Called for every load, also one with none of your tables
+     *
+     * @param newCharGuid The loaded character's guid
+     * @param maps The load's old -> new ids, and maps.OldCharGuid
+     * @param trans The load's transaction
+     */
+    virtual void OnPlayerDumpLoaded(uint32 /*newCharGuid*/, PlayerDumpIdMaps const& /*maps*/, CharacterDatabaseTransaction /*trans*/) { }
 };
 
 #endif
