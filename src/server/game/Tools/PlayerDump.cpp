@@ -1028,9 +1028,17 @@ inline void FixNULLfields(std::string& line)
 // tables, a broken line) are skipped here: the load loop reports them
 inline void CollectDumpModuleIds(std::vector<std::string>& lines, std::map<std::string, std::set<uint32>>& dumpModuleIds)
 {
-    auto addId = [&dumpModuleIds](char const* kind, std::string const& value)
+    // The column by its database spelling (GetColumn's index is case sensitive; DumpTables and ModuleIdSources names were matched without case)
+    auto addId = [&dumpModuleIds](char const* kind, TableStruct const& ts, std::string& line, std::string const& column)
     {
-        if (Optional<uint32> id = Acore::StringTo<uint32>(value))
+        auto fieldItr = std::find_if(ts.TableFields.begin(), ts.TableFields.end(), [&column](TableField const& tableField) -> bool
+        {
+            return StringsEqualCaseInsensitive(tableField.FieldName, column);
+        });
+        if (fieldItr == ts.TableFields.end())
+            return;
+
+        if (Optional<uint32> id = Acore::StringTo<uint32>(GetColumn(ts, line, fieldItr->FieldName)))
             if (*id)
                 dumpModuleIds[kind].insert(*id);
     };
@@ -1060,10 +1068,10 @@ inline void CollectDumpModuleIds(std::vector<std::string>& lines, std::map<std::
         TableStruct const& ts = CharacterTables[i];
         for (ModuleIdSource const& source : ModuleIdSources)
             if (StringsEqualCaseInsensitive(ts.TableName, source.Table))
-                addId(source.Kind, GetColumn(ts, line, source.Column));
+                addId(source.Kind, ts, line, source.Column);
 
         if (DumpTables[i].Type == DTT_MODULE_ID_TABLE)
-            addId(DumpTables[i].KeyModuleIdKind, GetColumn(ts, line, ts.WhereFieldName));
+            addId(DumpTables[i].KeyModuleIdKind, ts, line, ts.WhereFieldName);
     }
 }
 
