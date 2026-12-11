@@ -13911,6 +13911,9 @@ void Player::AddItemDurations(Item* item)
 
 void Player::AutoUnequipOffhandIfNeed(bool force /*= false*/)
 {
+    // MergedWorlds (MW-DEV R8a-6, W7): first the items a worn item covers (a covering item put on, a choice change, a login), whatever the off hand holds
+    _AutoUnequipCoveredIfNeed();
+
     Item* offItem = GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
     if (!offItem)
     {
@@ -13919,7 +13922,8 @@ void Player::AutoUnequipOffhandIfNeed(bool force /*= false*/)
     }
 
     // unequip offhand weapon if player doesn't have dual wield anymore
-    if (!CanDualWield() && (offItem->GetTemplate()->InventoryType == INVTYPE_WEAPONOFFHAND || offItem->GetTemplate()->InventoryType == INVTYPE_WEAPON))
+    // MergedWorlds (MW-DEV R8a-4, W5): or a module allows this weapon in the off hand (the type test first, so a shield never asks)
+    if ((offItem->GetTemplate()->InventoryType == INVTYPE_WEAPONOFFHAND || offItem->GetTemplate()->InventoryType == INVTYPE_WEAPON) && !CanHoldOffHandWeapon(offItem->GetTemplate()))
         force = true;
 
     // unequip offhand weapon if player main hand weapon is a polearm or staff or fishing pole
@@ -13948,7 +13952,7 @@ void Player::AutoUnequipOffhandIfNeed(bool force /*= false*/)
     // MergedWorlds equipment per class (stage 8 chunk 8.3, research 12 section 4.6 as changed by the coordinator, D241): with no room in the bags an
     // off hand item that has a class goes back to that class's container and the off hand's choice becomes none, in place of the mail.  Otherwise
     // (no class owns it, or no place there) the mail as before
-    else if (_SendOffhandHome(offItem))
+    else if (_SendStockItemHome(EQUIPMENT_SLOT_OFFHAND))
     {
         UpdateTitansGrip();
         return;

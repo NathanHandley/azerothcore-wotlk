@@ -304,6 +304,7 @@ enum PlayerHook
     PLAYERHOOK_ON_DUMP_ALLOCATE_MODULE_ID,         // MergedWorlds (O-295; E:\MW\SHARED.md: Player dump module ids)
     PLAYERHOOK_ON_DUMP_LOADED,                     // MergedWorlds (O-295)
     PLAYERHOOK_ON_DUMP_COLLECT_MODULE_IDS,         // MergedWorlds (O-295 Rev 3)
+    PLAYERHOOK_CAN_HOLD_OFFHAND_WEAPON, // MergedWorlds (MW-DEV R8a-4, W5: an off hand weapon without Dual Wield)
     PLAYERHOOK_END
 };
 
@@ -714,6 +715,12 @@ public:
     [[nodiscard]] virtual bool OnPlayerCanEquipItem(Player* /*player*/, uint8 /*slot*/, uint16& /*dest*/, Item* /*pItem*/, bool /*swap*/, bool /*not_loading*/) { return true; }
 
     [[nodiscard]] virtual bool OnPlayerCanUnequipItem(Player* /*player*/, uint16 /*pos*/, bool /*swap*/) { return true; }
+
+    // MergedWorlds (MW-DEV R8a-4, W5): may the player hold this one-hand or off-hand weapon (INVTYPE_WEAPON, INVTYPE_WEAPONOFFHAND) in the off
+    // hand without Dual Wield? Asked only when CanDualWield() is false (Player::CanHoldOffHandWeapon); any script returning true allows.
+    // Contract: answer from the player's class set (m_mwClassSet) and the proto only, never module state filled later at login. LoadFromDB loads
+    // the class set before _LoadInventory, and _LoadInventory judges the off hand through CanEquipItem before any module login state exists.
+    [[nodiscard]] virtual bool OnPlayerCanHoldOffHandWeapon(Player* /*player*/, ItemTemplate const* /*proto*/) { return false; }
 
     [[nodiscard]] virtual bool OnPlayerCanUseItem(Player* /*player*/, ItemTemplate const* /*proto*/, InventoryResult& /*result*/) { return true; }
 

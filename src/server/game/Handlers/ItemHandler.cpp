@@ -1183,6 +1183,30 @@ void WorldSession::HandleSetAmmoOpcode(WorldPacket& recvData)
             return;
         }
 
+        // MW-DEV R8a-5 (W6, T824): an opted-in world's ammunition (Player::IsClassAmmunition) is equipment group 21's and never PLAYER_AMMO_ID's.
+        // The first such stack in the carried bags (the backpack, then the four bags) goes where a right-click puts it (Player::PlaceUnnamedEquipItem:
+        // the Ammunition place of the class the class rules pick, or refused with the error and the chat line).  With no world opting in, this
+        // is never taken and the stock SetAmmo below runs, as on trunk
+        if (Player::IsClassAmmunition(sObjectMgr->GetItemTemplate(item)))
+        {
+            Item* stack = nullptr;
+            for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END && !stack; ++slot)
+                if (Item* candidate = _player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                    if (candidate->GetEntry() == item)
+                        stack = candidate;
+            for (uint8 bag = INVENTORY_SLOT_BAG_START; bag < INVENTORY_SLOT_BAG_END && !stack; ++bag)
+                if (Bag* container = _player->GetBagByPos(bag))
+                    for (uint32 slot = 0; slot < container->GetBagSize() && !stack; ++slot)
+                        if (Item* candidate = container->GetItemByPos(uint8(slot)))
+                            if (candidate->GetEntry() == item)
+                                stack = candidate;
+            uint8 group = NULL_SLOT;
+            uint8 newChoice = MW_EQUIP_CHOICE_KEEP;
+            if (!stack || !_player->PlaceUnnamedEquipItem(stack, NULL_SLOT, group, newChoice))
+                _player->SendEquipError(stack ? EQUIP_ERR_ITEM_CANT_BE_EQUIPPED : EQUIP_ERR_ITEM_NOT_FOUND, stack, nullptr);
+            return;
+        }
+
         _player->SetAmmo(item);
     }
     else

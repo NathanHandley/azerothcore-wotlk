@@ -205,7 +205,9 @@ public:
             { "move",           HandleMWEquipMoveCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "check",          HandleMWEquipCheckCommand,             rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             // Stage 8 chunk 8.5b: a class's item loses (or, with a negative number, regains) durability through the stock path, to break one and see it mended
-            { "damage",         HandleMWEquipDamageCommand,            rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
+            { "damage",         HandleMWEquipDamageCommand,            rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            // MW-DEV R8a-5 (W6, A3): Player::ConsumeClassContainerItemInEffect by hand; refused unless MW.SelfTest.Enable = 1 at startup (never on Live)
+            { "consume",        HandleMWEquipConsumeCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
         // MergedWorlds four carried inventories (stage 9 chunk 9.1, MWDevNotes research 13 section 10.2): a character's inventories, the invariants C1 to C6,
         // and the test tools (put: chunk 9.1's one way an item reaches a class inventory; nosave: a stand-in for a server crash; packet: a client packet
@@ -2410,7 +2412,8 @@ public:
         {
             for (uint8 g = 0; g < MW_EQUIP_GROUP_COUNT && group == NULL_SLOT; ++g)
             {
-                // Stage 8 chunk 8.5b: Face (19) and Arms (20) take their own inventory type; they have no stock slot to ask FindEquipSlot about
+                // Stage 8 chunk 8.5b: Face (19) and Arms (20) take their own inventory type, R8a-5 Ammunition (21) an opted-in INVTYPE_AMMO; they have
+                // no stock slot to ask FindEquipSlot about
                 bool const fits = g < EQUIPMENT_SLOT_END ? player->FindEquipSlot(item->GetTemplate(), g, true) == g
                     : (Player::GetEquipGroupMaskOfItem(item->GetTemplate()) & (1u << g)) != 0;
                 if ((player->GetClassEquipmentGroupMask(classSlot) & (1u << g)) == 0 || !fits)
@@ -2479,7 +2482,7 @@ public:
             return false;
         if (classNumber < 1 || classNumber > MAX_MW_CLASS_SLOTS || group >= MW_EQUIP_GROUP_COUNT)
         {
-            handler->SendErrorMessage("mwequip damage: the class is 1 (Primary), 2 (Secondary) or 3 (Bonus) and the group 0 to 20");
+            handler->SendErrorMessage("mwequip damage: the class is 1 (Primary), 2 (Secondary) or 3 (Bonus) and the group 0 to {}", uint32(MW_EQUIP_GROUP_COUNT - 1));
             return false;
         }
         uint8 const classSlot = uint8(classNumber - 1);
@@ -2498,6 +2501,46 @@ public:
         std::vector<std::string> breaches;
         player->CheckClassEquipmentInvariant(breaches);
         handler->PSendSysMessage("mwequip damage: check: {} breaches", uint32(breaches.size()));
+        for (std::string const& breach : breaches)
+            handler->PSendSysMessage("  BREACH: {}", breach);
+        return true;
+    }
+
+    // MW-DEV R8a-5 (W6, Lane RO need A3): .mwequip consume <group> <count> [player]: Player::ConsumeClassContainerItemInEffect, as a module's shot takes
+    // its ammunition: up to count from the stack in effect at a group with no stock slot (19 to 21), destroyed at 0, no refill.  Test servers only
+    // (MW.SelfTest.Enable = 1 at startup): it destroys items
+    static bool HandleMWEquipConsumeCommand(ChatHandler* handler, uint8 group, uint32 count, Optional<PlayerIdentifier> playerTarget)
+    {
+        if (!sMWSelfTest->IsEnabled())
+        {
+            handler->SendErrorMessage("mwequip consume: off (MW.SelfTest.Enable = 0 at startup)");
+            return false;
+        }
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        if (group < MW_EQUIP_GROUP_NO_STOCK_FIRST || group >= MW_EQUIP_GROUP_COUNT || count == 0)
+        {
+            handler->SendErrorMessage("mwequip consume: the group is {} to {} (a group with no stock slot) and the count at least 1", uint32(MW_EQUIP_GROUP_NO_STOCK_FIRST),
+                uint32(MW_EQUIP_GROUP_COUNT - 1));
+            return false;
+        }
+        Item* item = player->GetClassContainerItemInEffect(group);
+        if (!item)
+        {
+            handler->PSendSysMessage("mwequip consume {} {}: {}: nothing is in effect at that group; 0 taken", uint32(group), count, player->GetName());
+            return true;
+        }
+        uint32 const entry = item->GetEntry();
+        ObjectGuid::LowType const itemGuid = item->GetGUID().GetCounter();
+        uint32 const before = item->GetCount();
+        uint32 const taken = player->ConsumeClassContainerItemInEffect(group, count);
+        Item* after = player->GetClassContainerItemInEffect(group);
+        handler->PSendSysMessage("mwequip consume {} {}: {}: item {} (entry {}): {} taken of {}; {}", uint32(group), count, player->GetName(), itemGuid, entry, taken, before,
+            after && after->GetGUID().GetCounter() == itemGuid ? Acore::StringFormat("{} left, in effect", after->GetCount()) : std::string("used up and destroyed"));
+        std::vector<std::string> breaches;
+        player->CheckClassEquipmentInvariant(breaches);
+        handler->PSendSysMessage("mwequip consume: check: {} breaches", uint32(breaches.size()));
         for (std::string const& breach : breaches)
             handler->PSendSysMessage("  BREACH: {}", breach);
         return true;

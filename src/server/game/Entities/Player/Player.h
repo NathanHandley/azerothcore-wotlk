@@ -906,15 +906,21 @@ enum WorldContainerBlock : uint8
 // MergedWorlds equipment per class (stage 8): a GROUP is one wearable position.  Groups 0-18 are the stock equipment slots' numbers (so the
 // group's active item is the item in that stock slot); 19 EverQuest Face (inventory type 29) and 20 EverQuest Arms (31) have no stock slot (chunk
 // 8.5b): their item lives in its class's container always and is IN EFFECT there while its class is the chosen one (Player::GetClassContainerItemInEffect).
-// A group's CHOICE says which class slot's item is the active one: 0 none, 1 Primary, 2 Secondary, 3 Bonus.  Groups 19 and 20 are also the numbers of
-// bag slots 19 and 20: never use one as a stock slot (m_items, a BAG_0 position, CanEquipItem)
-#define MW_EQUIP_GROUP_COUNT                21
+// A group's CHOICE says which class slot's item is the active one: 0 none, 1 Primary, 2 Secondary, 3 Bonus.  Groups 19, 20 and 21 are also the
+// numbers of bag slots 19 to 21: never use one as a stock slot (m_items, a BAG_0 position, CanEquipItem).  MW-DEV R8a-5 (W6, T824): group 21
+// Ammunition has no stock slot either.  It takes the stock INVTYPE_AMMO (24) only for an item whose world's handler opts in
+// (MWClassWorldHandler::HasAmmunitionGroup, default false: Player::IsClassAmmunition); every other ammunition (a WoW hunter's arrows) has no group and
+// stays PLAYER_AMMO_ID's, as on trunk.  MW_EQUIP_GROUP_COUNT (22) is defined in MWClasses.h (MWClassSet::equipChoice is sized by it)
 #define MW_EQUIP_GROUP_STOCK_MASK           0x0007FFFFu     // groups 0-18
 #define MW_EQUIP_GROUP_FACE                 19              // chunk 8.5b: INVTYPE_EQ_FACE
 #define MW_EQUIP_GROUP_ARMS                 20              // chunk 8.5b: INVTYPE_EQ_ARMS
+#define MW_EQUIP_GROUP_AMMO                 21              // R8a-5: INVTYPE_AMMO of an opted-in world only
 #define MW_EQUIP_GROUP_NO_STOCK_FIRST       MW_EQUIP_GROUP_FACE
-#define MW_EQUIP_GROUP_NO_STOCK_COUNT       2
-#define MW_EQUIP_GROUP_NO_STOCK_MASK        ((1u << MW_EQUIP_GROUP_FACE) | (1u << MW_EQUIP_GROUP_ARMS))
+#define MW_EQUIP_GROUP_NO_STOCK_COUNT       3
+#define MW_EQUIP_GROUP_NO_STOCK_MASK        ((1u << MW_EQUIP_GROUP_FACE) | (1u << MW_EQUIP_GROUP_ARMS) | (1u << MW_EQUIP_GROUP_AMMO))
+static_assert(MW_EQUIP_GROUP_COUNT <= WORLD_CONTAINER_SIZE, "a class container holds one place per equipment group");
+static_assert(MW_EQUIP_GROUP_NO_STOCK_FIRST + MW_EQUIP_GROUP_NO_STOCK_COUNT == MW_EQUIP_GROUP_COUNT, "the groups with no stock slot are the last ones");
+static_assert(MW_EQUIP_GROUP_NO_STOCK_FIRST == EQUIPMENT_SLOT_END, "the groups with no stock slot follow the stock slots");
 #define MW_EQUIP_CHOICE_NONE                0
 #define MW_EQUIP_CHOICE_KEEP                0xFF            // Stage 8 chunk 8.3: Player::PlaceUnnamedEquipItem leaves the choice as it is
 #define MW_EQUIPMENT_PACKET_VERSION         1               // SMSG_MW_EQUIPMENT (Player::SendClassEquipment)
@@ -957,7 +963,7 @@ struct MWClassEquipmentMailItem
 {
     uint32 item = 0;        // item_instance guid
     uint32 entry = 0;
-    uint8 group = 0;        // the class's place (0 to 20); an inventory item: its place's slot (as before; source says where it was)
+    uint8 group = 0;        // the class's place (0 to MW_EQUIP_GROUP_COUNT - 1); an inventory item: its place's slot (as before; source says where it was)
     MWClassMailItemSource source;   // stage 9 chunk 9.7: where it was (the set or the carried inventory, the bag, the place)
 };
 
@@ -1822,6 +1828,9 @@ public:
     void SetVirtualItemSlot(uint8 i, Item* item);
     void SetSheath(SheathState sheathed) override;             // overwrite Unit version
     uint8 FindEquipSlot(ItemTemplate const* proto, uint32 slot, bool swap) const;
+    // MergedWorlds (MW-DEV R8a-4, W5): may this one-hand or off-hand weapon go in the off hand? Dual Wield, or a module through
+    // OnPlayerCanHoldOffHandWeapon (see its contract). With no module answering it equals CanDualWield().
+    [[nodiscard]] bool CanHoldOffHandWeapon(ItemTemplate const* proto) const;
     uint32 GetItemCount(uint32 item, bool inBankAlso = false, Item* skipItem = nullptr) const;
     uint32 GetItemCountWithLimitCategory(uint32 limitCategory, Item* skipItem = nullptr) const;
     [[nodiscard]] Item* GetItemByGuid(ObjectGuid guid) const;
@@ -2084,17 +2093,45 @@ public:
     // only rows (character_world_item kind 1).  The choice is per group and per pair (mw_character_combo_equip_choice).  Every function here runs
     // on the player's map thread (or the world thread for a command while the maps do not update); the world handlers' answers are lookups over
     // data fixed at startup.
-    // The groups an item fits (bit g): its inventory type's stock slots; 0 for anything that is not class equipment (bags, ammunition, a light)
+    // The groups an item fits (bit g): its inventory type's stock slots; 0 for anything that is not class equipment (bags, a light, ammunition of a
+    // world that does not opt in).  MW-DEV R8a-5 (W6): INVTYPE_AMMO gives group 21 only when IsClassAmmunition
     [[nodiscard]] static uint32 GetEquipGroupMaskOfItem(ItemTemplate const* proto);
+    // MW-DEV R8a-5 (W6, T824): the item is ammunition (INVTYPE_AMMO) of a world whose class world handler opts in (MWClassWorldHandler::
+    // HasAmmunitionGroup): it is group 21's (a class container place, in effect while its class is the chosen one) and never PLAYER_AMMO_ID's
+    // (CanUseAmmo refuses it; CMSG_SET_AMMO places it by the class rules).  False for every other item, so a WoW hunter's ammunition is as on trunk
+    [[nodiscard]] static bool IsClassAmmunition(ItemTemplate const* proto);
     // Whether the class set is loaded and the item is judged by its class (its world has a class world handler: Azeroth and Norrath today; an
     // item of any other world, Ragnarok's or City of Heroes', is judged as before stage 8)
     [[nodiscard]] bool IsItemJudgedByClass(ItemTemplate const* proto) const;
     // The judge (research 12 section 4.1): the class in classSlot is filled and of the item's world, has the group (when one is given, else any
     // group the item fits), its world's handler allows it (MWClassWorldHandler::ClassMayWearItem), and unless atLoad the item's required level
     // is at most that class's effective level.  EQUIP_ERR_OK or the refusal; reason (optional) says why in words
-    [[nodiscard]] InventoryResult CanClassWearItem(uint8 classSlot, ItemTemplate const* proto, bool atLoad, uint8 group = 0xFF, std::string* reason = nullptr) const;
+    // R8a-2 (W2, T809): handlerCode (optional) is set true only when the refusal's code is the world handler's own (GetEquipRefusalResult answered a code
+    // other than the stock one; never with no module), and handlerText (optional) then holds ClassMayWearItem's raw text, for the senders to print
+    [[nodiscard]] InventoryResult CanClassWearItem(uint8 classSlot, ItemTemplate const* proto, bool atLoad, uint8 group = 0xFF, std::string* reason = nullptr,
+        bool* handlerCode = nullptr, std::string* handlerText = nullptr) const;
+    // R8a-2 (W2): the code to send for a refusal of world's (MWClassWorldHandler::GetEquipRefusalResult), clamped: no handler, EQUIP_ERR_OK or
+    // EQUIP_ERR_CANT_EQUIP_LEVEL_I give stockResult, and so does EQUIP_ERR_CANT_DO_RIGHT_NOW on either side (a stockResult of CANT_DO_RIGHT_NOW is never
+    // remapped, and the handler can never produce it: SpellEffects' item conversion treats it as success).  changed (optional) is set to whether the
+    // answer differs from stockResult
+    [[nodiscard]] InventoryResult GetEquipRefusalResult(uint8 world, uint16 classId, MWEquipRefusalSource source, std::string const& reason, InventoryResult stockResult,
+        bool* changed = nullptr) const;
+    // R8a-2 review: drop the kept class refusal text (m_mwClassRefusalText), for a caller that asks CanEquipItem and does not send its answer (SpellEffects)
+    void ClearClassRefusalText() const { _ClearClassRefusalText(); }
+    // R8a-2: true when the last GetEquipRefusalResult remapped a hook refusal (stock CANT_DO_RIGHT_NOW) to another code; cleared with the kept text.  Read before ClearClassRefusalText
+    [[nodiscard]] bool WasEquipHookRefusalRemapped() const { return m_mwEquipHookRemapped; }
     // The groups the class in a slot has (its world handler's GetEquipmentGroupMask); 0 for an empty slot
     [[nodiscard]] uint32 GetClassEquipmentGroupMask(uint8 classSlot) const;
+    // MW-DEV R8a-5 review: a class's groups as its world handler gives them (no handler: the stock groups), every read of a handler's group mask
+    // goes through here.  Cut to MW_EQUIP_GROUP_COUNT, and group 21 (Ammunition) only for a handler whose HasAmmunitionGroup is true: a world that
+    // does not opt in never has group 21, even when its mask is built from MW_EQUIP_GROUP_NO_STOCK_MASK (mod-everquest's)
+    [[nodiscard]] static uint32 GetHandlerEquipmentGroupMask(MWClassWorldHandler const* handler, uint16 classId);
+    // MW-DEV R8a-6 (W7, A1): the stock groups (bit g, 0-18) the item covers while worn in a stock slot: its world handler's GetCoveredGroupMask, masked to
+    // MW_EQUIP_GROUP_STOCK_MASK and without the item's own groups (GetEquipGroupMaskOfItem).  0 with no covering handler (MWClassMgr::HasCoveredGroups)
+    [[nodiscard]] static uint32 GetCoveredGroupMaskOfItem(ItemTemplate const* proto);
+    // R8a-6 (W7): the groups the worn stock items cover now (the ACTIVE items only, whichever class owns them; Q3), leaving out the item in stock slot
+    // exceptSlot (NULL_SLOT: none).  0 with no covering handler.  Sent as SMSG_MW_EQUIPMENT's covered-groups mask
+    [[nodiscard]] uint32 _GetActiveCoveredGroups(uint8 exceptSlot = NULL_SLOT) const;
     // A group's choice (MW_EQUIP_CHOICE_NONE, or class slot + 1) and whether it was read from or written to the table (else derived)
     [[nodiscard]] uint8 GetEquipmentChoice(uint8 group) const;
     [[nodiscard]] bool IsEquipmentChoiceStored(uint8 group) const;
@@ -2107,11 +2144,16 @@ public:
     // (a worn item no seated class owns, e.g. a Ragnarok item, _DeriveMissingEquipChoices) shows the class's container item or nothing for a class
     // slot, never that worn item
     [[nodiscard]] Item* GetClassLookItem(uint8 classSlot, uint8 group) const;
-    // Stage 8 chunk 8.5b (research 12 sections 6.3 and 6.4; E:\MW\SHARED.md section 10): the item of group 19 (Face) or 20 (Arms) whose stats and equip
+    // Stage 8 chunk 8.5b (research 12 sections 6.3 and 6.4; E:\MW\SHARED.md section 10): the item of group 19 (Face), 20 (Arms) or 21 (Ammunition, R8a-5) whose stats and equip
     // spells are applied right now, from its class's container (the chosen class's unbroken item there), or null; null for any other group.  The one
     // record of what is applied: a module's loop over the worn items (focus effects, the orphaned aura sweep, armor tests) adds these two.  The
     // player's own thread
     [[nodiscard]] Item* GetClassContainerItemInEffect(uint8 group) const;
+    // MW-DEV R8a-5 (W6, A3): takes up to count from the stack in effect at a group with no stock slot (21 Ammunition: a shot) and returns how many
+    // were taken (0 with none in effect, or count 0).  A stack brought to 0 is destroyed (DestroyItem: its effects come off and OnPlayerUnequip
+    // fires, its rows go at the next save) and what is in effect is brought up to date; a smaller stack is saved at the next save.  No refill.
+    // DestroyItem skips its quest recount for an item in a class container (no quest count ever saw it).  The player's own thread
+    uint32 ConsumeClassContainerItemInEffect(uint8 group, uint32 count);
     // GetItemByGuid, and failing that an item in effect in a class container.  Only for the spell and aura code (a cast item: an equip spell's aura
     // names its item).  GetItemByGuid itself never finds an item in a class container, so no handler that finds an item by guid (sell, mail, auction,
     // socket, refund, repair, the equipment manager) can take one away with its stats applied
@@ -2647,7 +2689,7 @@ public:
     // read failed.  The player's thread.  Stage 9 chunk 9.6 (research 13 section 7.2): also every class in no class slot that has carried inventory rows
     // (mw_character_inventory), after the equipment's, each class once
     bool QueryStoredClassEquipment(std::vector<std::pair<uint8, uint32>>& classes, uint32& inboxRows);
-    // Stage 8 chunk 8.7: an ACTIVE class's item out of its class container (class slot 0 to 2, group 0 to 20), for a caller that mails it: its effects
+    // Stage 8 chunk 8.7: an ACTIVE class's item out of its class container (class slot 0 to 2, group 0 to 21), for a caller that mails it: its effects
     // taken off when it was in effect (a Face or Arms item), out of the world and the save queue, its kind 1 row and any inventory row deleted in the
     // caller's transaction (as RemoveWorldEquipmentSetItem does for a world's set), the in-effect record brought to what is wanted now, the group's
     // choice unchanged.  The caller owns the item; null when the place is empty.  The player's thread
@@ -4464,13 +4506,25 @@ protected:
     void _SendClassEquipChatLine(std::string const& text);
     // Stage 8 chunk 8.3 (PlayerClassEquipment.cpp)
     InventoryResult _CanUseClassEquipmentHand(std::string* reason) const;
-    InventoryResult _CanTakeClassItemOut(Item* item) const;
+    // R8a-3 (W4): askModules false for the core's forced moves (no OnPlayerCanUnequipItem); swap is passed to that hook
+    InventoryResult _CanTakeClassItemOut(Item* item, bool askModules = true, bool swap = true) const;
     InventoryResult _CanPutClassItemIn(uint8 classSlot, uint8 group, Item* item, std::string* reason) const;
+    // R8a-2 (W2): keep, clear and take the class refusal text (m_mwClassRefusalCode)
+    void _KeepClassRefusalText(InventoryResult code, std::string const& text, uint8 world) const;
+    void _ClearClassRefusalText() const;
+    [[nodiscard]] bool _TakeClassRefusalText(InventoryResult code, std::string& text);
     void _RequeueItemLast(Item* item);
     void _OnClassItemLeftStock(Item* item);
     void _SetEquipChoiceNow(uint8 group, uint8 choice);
-    bool _CanOffhandGoHome(Item* offItem) const;
-    bool _SendOffhandHome(Item* offItem);
+    // MW-DEV R8a-6 (W7): the off hand's _CanOffhandGoHome / _SendOffhandHome for any stock slot 0-18 (a covered item goes home as the off hand does)
+    bool _CanStockItemGoHome(uint8 slot) const;
+    bool _SendStockItemHome(uint8 slot);
+    // R8a-6 (W7): takes every worn stock item whose group another worn stock item covers off (invariant C1): the bags (its choice stays), else its
+    // class's container with the group's choice none (_SendStockItemHome), else the mail.  Forced (no OnPlayerCanUnequipItem).  Called first in
+    // AutoUnequipOffhandIfNeed and by SetEquipmentChoice; at a login (UpdateZone) a move is logged as a migration error
+    void _AutoUnequipCoveredIfNeed();
+    // R8a-6 (W7): resends SMSG_MW_EQUIPMENT when the covered-groups mask differs from the last one sent (m_mwSentCoveredGroups); in the world only
+    void _SendCoveredGroupsIfChanged();
     uint32 _GetClassContainerItemCount(uint32 entry, Item* skipItem) const;
     uint32 _GetClassContainerItemCountWithLimitCategory(uint32 limitCategory, Item* skipItem) const;
     // Stage 8 chunk 8.5b (research 12 section 6.3): the apply path of groups 19 and 20.  _ApplyClassContainerItemMods is the ONE function that applies or
@@ -4490,6 +4544,10 @@ protected:
     InventoryResult _CanClassItemComeIntoEffect(uint8 group, Item* item) const;
     InventoryResult _SetNoStockGroupChoice(uint8 group, uint8 choice, std::string* reason);
     bool _PlaceUnnamedNoStockItem(Item* item, uint8 group);
+    // MW-DEV R8a-5 (W6, Rev 1 item 8): a drop of item (from the carried bags or another class's place) onto stack, the item at a class's place:
+    // true when it is a top-up (same entry, stackable), with result set: merged up to the stack's maximum, or CANT_CARRY_MORE_OF_THIS when full.
+    // False (nothing done) for any other pair: the caller's swap runs
+    bool _TopUpClassContainerStack(Item* stack, Item* item, uint8 classSlot, uint8 group, InventoryResult& result, std::string* reason);
     void _LoadAccountBank(PreparedQueryResult settingsResult, PreparedQueryResult itemsResult, uint32 timeDiff);
     bool _CreateAccountBankVaults();
     // MergedWorlds world equipment (PlayerWorldEquipment.cpp)
@@ -4822,6 +4880,17 @@ protected:
     };
     std::vector<MWHeldEquipItem> m_mwHeldEquipItems;
     std::vector<std::string> m_mwEquipChatLines;            // Stage 8 chunk 8.1: told at the first update in the world (_UpdateClassSwitch)
+    // R8a-2 (W2, T809): the last class-rule refusal whose code is a world handler's own (GetEquipRefusalResult), with ClassMayWearItem's raw text, kept
+    // where the code leaves the judge with no text of its own (CanEquipItem's owner test, _CanPutClassItemIn) and printed by SendEquipError when it sends
+    // that code (whichever item the error names: a choice change names the worn item, not the refused one).  Cleared at each CanEquipItem and
+    // _CanPutClassItemIn and at every SendEquipError, so it lives from the refusal to the next send at most.  Review fixes: also cleared after each
+    // client packet (WorldSession::Update) and after each ask that never sends (the outfit's CanEquipNewItem, SpellEffects' CanEquipItem, the dropped
+    // SetEquipmentChoice results of PlaceUnnamedEquipItem / _PlaceUnnamedNoStockItem), so no stale text reaches a later send of the same code.  Empty
+    // text is kept as the generic "You have no {world} class that can wear that." line.  The player's own thread only
+    mutable InventoryResult m_mwClassRefusalCode = EQUIP_ERR_OK;
+    mutable bool m_mwEquipHookRemapped = false;             // R8a-2: a hook refusal was remapped away from CANT_DO_RIGHT_NOW (see WasEquipHookRefusalRemapped)
+    mutable std::string m_mwClassRefusalText;
+    uint32 m_mwSentCoveredGroups = 0;                       // MW-DEV R8a-6 (W7): the covered-groups mask SendClassEquipment last sent
     // Stage 8 chunk 8.5b: the item of group 19 / 20 whose effects are applied now (written only by _ApplyClassContainerItemMods), and whether the
     // effects of every such item are held off: from the object's creation until the login's _ApplyAllItemMods, by the walkers that take every worn
     // item's effects off (until they put them back), and through a class switch's reload (from _UnloadClassEquipment to the end of _LoadProfileSwapItems)
