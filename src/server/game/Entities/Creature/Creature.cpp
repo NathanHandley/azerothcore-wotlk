@@ -1932,10 +1932,12 @@ void Creature::DeleteFromDB()
     stmt->SetData(0, m_spawnId);
     trans->Append(stmt);
 
-    // MergedWorlds (MW-DEV A1a, astral; 17b coordinator note 2): spawn ids are reused (MAX(guid) + 1), so a deleted row's exclusion goes too
-    trans->Append("DELETE FROM `mw_spawn_astral_exclude` WHERE `type` = 0 AND `guid` = {}", m_spawnId);
-
     WorldDatabase.CommitTransaction(trans);
+
+    // MergedWorlds (MW-DEV A1a, astral; 17b coordinator note 2): spawn ids are reused (MAX(guid) + 1), so a deleted row's exclusion goes too.
+    // Its own statement, outside the transaction (as GameObject::DeleteFromDB): a world database without the table (the update not applied)
+    // fails this one statement and never rolls back the spawn's delete
+    WorldDatabase.Execute("DELETE FROM `mw_spawn_astral_exclude` WHERE `type` = 0 AND `guid` = {}", m_spawnId);
 }
 
 bool Creature::IsInvisibleDueToDespawn() const

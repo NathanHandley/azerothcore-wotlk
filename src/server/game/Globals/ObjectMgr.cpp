@@ -6649,7 +6649,8 @@ void ObjectMgr::LoadInstanceTemplate()
             if (!sMapStore.LookupEntry(twinId) || _instanceTemplateStore.count(uint16(twinId)))
                 continue;
             InstanceTemplate twinTemplate = physicalTemplate;
-            twinTemplate.Parent = MapWorlds::GetMapOfPlane(physicalTemplate.Parent, MAP_PLANE_ASTRAL);
+            // Parent 0 means "no parent" (MapMgr's parent walk ends on 0), so it stays 0 on the twin
+            twinTemplate.Parent = physicalTemplate.Parent ? MapWorlds::GetMapOfPlane(physicalTemplate.Parent, MAP_PLANE_ASTRAL) : 0;
             twins.emplace_back(uint16(twinId), twinTemplate);
         }
         for (auto const& [twinId, twinTemplate] : twins)

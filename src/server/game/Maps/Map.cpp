@@ -102,7 +102,7 @@ void Map::InitVisibilityDistance()
     //init visibility for continents
     m_VisibleDistance = World::GetMaxVisibleDistanceOnContinents();
 
-    switch (GetId())
+    switch (GetDataId()) // MergedWorlds (MW-DEV A1a, astral; D448): map constants use the data id
     {
         case MAP_EBON_HOLD: // Scarlet Enclave (DK starting zone)
             m_VisibleDistance = 125.0f;
@@ -1388,7 +1388,7 @@ LiquidData const Map::GetLiquidData(uint32 phaseMask, float x, float y, float z,
         if (vmapData.liquidInfo->level > vmapData.floorZ && G3D::fuzzyGe(z, vmapData.floorZ - GROUND_HEIGHT_TOLERANCE))
         {
             // hardcoded in client like this
-            if (GetId() == MAP_OUTLAND && vmapData.liquidInfo->type == 2)
+            if (GetDataId() == MAP_OUTLAND && vmapData.liquidInfo->type == 2) // MergedWorlds (MW-DEV A1a, astral): data id
                 vmapData.liquidInfo->type = 15;
 
             uint32 liquidFlagType = 0;
@@ -1444,7 +1444,7 @@ LiquidData const Map::GetLiquidData(uint32 phaseMask, float x, float y, float z,
             {
                 // hardcoded in client like this
                 uint32 liquidEntry = map_data.Entry;
-                if (GetId() == MAP_OUTLAND && liquidEntry == 2)
+                if (GetDataId() == MAP_OUTLAND && liquidEntry == 2) // MergedWorlds (MW-DEV A1a, astral): data id
                     liquidEntry = 15;
 
                 liquidData = map_data;
@@ -1538,7 +1538,7 @@ void Map::GetFullTerrainStatusForPosition(uint32 phaseMask, float x, float y, fl
     if (wmoData && wmoData->liquidInfo && wmoData->liquidInfo->level > wmoData->floorZ)
     {
         uint32 liquidType = wmoData->liquidInfo->type;
-        if (GetId() == MAP_OUTLAND && liquidType == 2) // gotta love blizzard hacks
+        if (GetDataId() == MAP_OUTLAND && liquidType == 2) // gotta love blizzard hacks (MergedWorlds MW-DEV A1a, astral: data id)
             liquidType = 15;
 
         uint32 liquidFlagType = 0;
@@ -1587,7 +1587,7 @@ void Map::GetFullTerrainStatusForPosition(uint32 phaseMask, float x, float y, fl
         if (gridLiquidData.Status != LIQUID_MAP_NO_WATER && (!wmoData || gridLiquidData.Level > wmoData->floorZ))
         {
             uint32 liquidEntry = gridLiquidData.Entry;
-            if (GetId() == MAP_OUTLAND && liquidEntry == 2)
+            if (GetDataId() == MAP_OUTLAND && liquidEntry == 2) // MergedWorlds (MW-DEV A1a, astral): data id
                 liquidEntry = 15;
 
             data.liquidInfo = gridLiquidData;
@@ -2019,7 +2019,7 @@ void InstanceMap::InitVisibilityDistance()
     m_VisibleDistance = World::GetMaxVisibleDistanceInInstances();
 
     // pussywizard: this CAN NOT exceed MAX_VISIBILITY_DISTANCE
-    switch (GetId())
+    switch (GetDataId()) // MergedWorlds (MW-DEV A1a, astral; D448): map constants use the data id
     {
         case 429: // Dire Maul
         case 550: // The Eye
@@ -2077,7 +2077,7 @@ Map::EnterState InstanceMap::CannotEnter(Player* player, bool loginCheck)
     }
 
     // cannot enter while an encounter is in progress on raids
-    bool checkProgress = (IsRaid() || GetId() == 668 /*HoR*/);
+    bool checkProgress = (IsRaid() || GetDataId() == 668 /*HoR*/); // MergedWorlds (MW-DEV A1a, astral): data id
     if (checkProgress && GetInstanceScript() && GetInstanceScript()->IsEncounterInProgress())
     {
         player->SendTransferAborted(GetId(), TRANSFER_ABORT_ZONE_IN_COMBAT);
@@ -2706,7 +2706,8 @@ bool Map::SpawnGroupSpawn(uint32 groupId, bool ignoreRespawn /*= false*/, bool f
         return false;
     }
 
-    if (groupData->mapId != SPAWNGROUP_MAP_UNSET && groupData->mapId != GetId())
+    // MergedWorlds (MW-DEV A1a, astral): a twin toggles its physical map's groups (their spawns load on it minus the physical-only ones)
+    if (groupData->mapId != SPAWNGROUP_MAP_UNSET && groupData->mapId != GetId() && groupData->mapId != GetDataId())
     {
         LOG_ERROR("maps", "Tried to spawn group {} on map {}, but group has map {}. Blocked.",
             groupId, GetId(), groupData->mapId);
@@ -2790,7 +2791,8 @@ bool Map::SpawnGroupDespawn(uint32 groupId, bool deleteRespawnTimes /*= false*/)
         return false;
     }
 
-    if (groupData->mapId != SPAWNGROUP_MAP_UNSET && groupData->mapId != GetId())
+    // MergedWorlds (MW-DEV A1a, astral): a twin toggles its physical map's groups
+    if (groupData->mapId != SPAWNGROUP_MAP_UNSET && groupData->mapId != GetId() && groupData->mapId != GetDataId())
     {
         LOG_ERROR("maps", "Tried to despawn group {} on map {}, but group has map {}. Blocked.",
             groupId, GetId(), groupData->mapId);
@@ -3023,16 +3025,18 @@ void Map::ProcessGameObjectRespawn(ObjectGuid::LowType spawnId)
 
 void Map::UpdateEncounterState(EncounterCreditType type, uint32 creditEntry, Unit* source)
 {
-    Difficulty difficulty_fixed = (IsSharedDifficultyMap(GetId()) ? Difficulty(GetDifficulty() % 2) : GetDifficulty());
+    // MergedWorlds (MW-DEV A1a, astral; D448): the shared-difficulty test, the map constants and the encounter lists are data: the data id
+    uint32 const dataId = GetDataId();
+    Difficulty difficulty_fixed = (IsSharedDifficultyMap(dataId) ? Difficulty(GetDifficulty() % 2) : GetDifficulty());
     DungeonEncounterList const* encounters;
     // 631 : ICC - 724 : Ruby Sanctum --- For heroic difficulties, for some reason, we don't have an encounter list, so we get the encounter list from normal diff. We shouldn't change difficulty_fixed variable.
-    if ((GetId() == 631 || GetId() == 724) && IsHeroic())
+    if ((dataId == 631 || dataId == 724) && IsHeroic())
     {
-        encounters = sObjectMgr->GetDungeonEncounterList(GetId(), !Is25ManRaid() ? RAID_DIFFICULTY_10MAN_NORMAL : RAID_DIFFICULTY_25MAN_NORMAL);
+        encounters = sObjectMgr->GetDungeonEncounterList(dataId, !Is25ManRaid() ? RAID_DIFFICULTY_10MAN_NORMAL : RAID_DIFFICULTY_25MAN_NORMAL);
     }
     else
     {
-        encounters = sObjectMgr->GetDungeonEncounterList(GetId(), difficulty_fixed);
+        encounters = sObjectMgr->GetDungeonEncounterList(dataId, difficulty_fixed);
     }
 
     if (!encounters)

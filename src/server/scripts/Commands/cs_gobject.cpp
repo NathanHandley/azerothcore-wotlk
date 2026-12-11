@@ -398,6 +398,8 @@ public:
             ObjectGuid::LowType sharedSpawnId = object->GetSpawnId();
             uint32 physicalMapId = MapWorlds::GetDataMapId(object->GetMapId());
             sObjectMgr->SetSpawnAstralExcluded(SPAWN_TYPE_GAMEOBJECT, sharedSpawnId, true, "deleted on the astral plane by .gobject delete");
+            // The twin's own respawn row (guid, twin map, 2147483647), if any: no startup cleanup removes it (review nit 5)
+            object->GetMap()->RemoveGORespawnTime(sharedSpawnId);
             object->SetRespawnTime(0);
             object->Delete();
             handler->PSendSysMessage("Spawn {} is shared with physical map {}: it is now physical only (removed from the astral plane, the physical row kept).",

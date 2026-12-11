@@ -77,9 +77,9 @@ NpcFlagText const npcFlagTexts[NPCFLAG_COUNT] =
     { UNIT_NPC_FLAG_VENDOR_REAGENT,     LANG_NPCINFO_VENDOR_REAGENT     }
 };
 
-// MergedWorlds (MW-DEV A1a, astral; research 17b 7.2 and 8.4): the editing commands refuse a spawn shared by a physical map and the astral
-// twin the GM stands on (its one row is the physical map's; the automatic detach is A11e).  True when refused, with one line.  From the console
-// (no map) nothing is refused
+// MergedWorlds (MW-DEV A1a, astral; research 17b 7.2 and 8.4): the editing commands refuse, from an astral twin, a spawn whose row is a
+// physical map's (shared with the twin, or physical only): its one row is the physical map's (the automatic detach is A11e).  True when
+// refused, with one line naming the spawn's kind.  From the console (no map) nothing is refused
 static bool MWRefuseSharedCreature(ChatHandler* handler, ObjectGuid::LowType spawnId)
 {
     Player* gm = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
@@ -88,7 +88,10 @@ static bool MWRefuseSharedCreature(ChatHandler* handler, ObjectGuid::LowType spa
     CreatureData const* data = sObjectMgr->GetCreatureData(spawnId);
     if (!data || MapWorlds::IsAstralMap(data->mapid))
         return false;
-    handler->SendErrorMessage("Creature spawn {} is shared with physical map {}: it cannot be edited on the astral plane (edit it on the physical map).", spawnId, data->mapid);
+    if (data->astralExcluded)
+        handler->SendErrorMessage("Creature spawn {} is physical only (physical map {}): it cannot be edited from the astral plane (edit it on the physical map).", spawnId, data->mapid);
+    else
+        handler->SendErrorMessage("Creature spawn {} is shared with physical map {}: it cannot be edited on the astral plane (edit it on the physical map).", spawnId, data->mapid);
     return true;
 }
 
@@ -257,6 +260,14 @@ public:
                 {
                     creature->SaveToDB(trans->GetGOInfo()->moTransport.mapID, 1 << map->GetSpawnMode(), chr->GetPhaseMaskForSpawn());
                     sObjectMgr->AddCreatureToGrid(guid, &data);
+
+                    // MergedWorlds (MW-DEV A1a, astral; review S5): as the plain add below, a passenger on a physical map's transport is
+                    // physical only (its exclusion row) unless added with "both"
+                    if (!MapWorlds::IsAstralMap(trans->GetGOInfo()->moTransport.mapID))
+                    {
+                        sObjectMgr->SetSpawnAstralExcluded(SPAWN_TYPE_CREATURE, guid, !both, "added by .npc add (transport)");
+                        handler->PSendSysMessage(both ? "Spawn {} is shared with the astral plane." : "Spawn {} is physical only (not on the astral plane).", guid);
+                    }
                 }
                 return true;
             }
@@ -488,6 +499,8 @@ public:
             ObjectGuid::LowType spawnId = creature->GetSpawnId();
             creature->CombatStop();
             sObjectMgr->SetSpawnAstralExcluded(SPAWN_TYPE_CREATURE, spawnId, true, "deleted on the astral plane by .npc delete");
+            // The twin's own respawn row (guid, twin map, 2147483647), if any: no startup cleanup removes it (review nit 5)
+            creature->GetMap()->RemoveCreatureRespawnTime(spawnId);
             creature->AddObjectToRemoveList();
             handler->PSendSysMessage("Spawn {} is shared with physical map {}: it is now physical only (removed from the astral plane, the physical row kept).",
                 spawnId, MapWorlds::GetDataMapId(creature->GetMapId()));

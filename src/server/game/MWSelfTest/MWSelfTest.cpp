@@ -1223,7 +1223,7 @@ public:
             { "w2",         "W2a: the W2 seams read (S0), a new item into a named inventory (S1, W2.3), the rows of a class inventory not loaded (S11, W2.7a), own money out of a form (S12, W2.8); W2b: the adoption (S2-S10, W2.4)",
                 true,  &MWSelfTestRunner::BuildW2 },
             // MW-DEV A1a (astral; scratch\lane\a1 PLAN.md section 4): headless only (no client has the twins' rows before Lane Two's A2)
-            { "astral.spawn", "A1a: twin rows and data ids (10000 = Elwynn's twin), the headless character onto 10000 at Goldshire, the shared spawns loaded, SaveToDB/DeleteFromDB of a shared spawn refused with the physical row unchanged, a physical-only mark refusing its load, the respawn key, back to 0",
+            { "astral.spawn", "A1a: twin rows and data ids (10000 = Elwynn's twin), the headless character onto 10000 at Goldshire, the shared spawns loaded; on a scratch spawn of the case's own (memory only, no real spawn written): SaveToDB/DeleteFromDB refused on the twin (memory unchanged, no row), a physical-only mark refusing its load and its row, cleared and loading again, the respawn key's two creature_respawn rows; back to 0; the scratch rows gone on every path. The GM command paths (.npc add/delete/move/set model/info on 0 and 10000) are a1a-cases.sh's",
                 false, &MWSelfTestRunner::BuildAstralSpawn },
         };
         return cases;
@@ -3094,23 +3094,57 @@ private:
         });
     }
 
-    // MW-DEV A1a (astral; PLAN.md section 4, A1a): the spawn safety on Elwynn's twin (map 10000), headless.  Every write it makes is undone
-    // in the case (the exclusion row by the writer's own delete); the twin Map lives until the server stops (frround's trap)
+    // MW-DEV A1a (astral; PLAN.md section 4, A1a): the spawn safety on Elwynn's twin (map 10000), headless.  Review M1: no real world spawn is
+    // saved, deleted or marked.  The guards, the exclusion writer and the respawn key are exercised on a scratch spawn the case makes in memory
+    // only (a new spawn id, a copy of a shared Goldshire creature's data on map 0, in no grid cell, so no map loads it on its own).  The pass
+    // path writes no creature row; every row it does write (the scratch guid's exclusion and respawn rows) and any row a regressed guard would
+    // write are removed by astral.cleanup, a Cleanup step that every failure and abort path of the case also runs.  The twin Map lives until
+    // the server stops (frround's trap)
     struct AstralState
     {
-        uint32 sharedSpawn = 0;
-        std::string rowBefore;
+        uint32 sharedSpawn = 0;                 // a shared creature the twin loaded: its entry and place are copied, nothing of it is written
+        uint32 scratchSpawn = 0;                // the case's own spawn id (0 until made); astral.cleanup removes everything keyed by it
+        bool cleanupQueued = false;
     };
     AstralState _astral;
+    std::optional<TransactionCallback> _worldBarrier;   // a world database barrier (StepBarrier orders the characters database only)
 
     static constexpr uint32 AstralTwinMap = MAP_EASTERN_KINGDOMS + MAP_ASTRAL_ID_OFFSET;
+    static constexpr uint32 AstralCleanupWaitMs = 10000;
 
-    std::string AstralCreatureRow(uint32 spawnId)
+    // Every world statement queued before it has run (the world pool has one async worker: WorldDatabase.WorkerThreads = 1)
+    StepState StepWorldBarrier()
     {
-        std::string row;
-        if (QueryResult result = WorldDatabase.Query("SELECT CONCAT_WS(',', `map`, `position_x`, `position_y`, `position_z`, `orientation`, `equipment_id`, `spawntimesecs`) FROM `creature` WHERE `guid` = {}", spawnId))
-            row = result->Fetch()[0].Get<std::string>();
-        return row;
+        if (!_worldBarrier)
+        {
+            WorldDatabaseTransaction trans = WorldDatabase.BeginTransaction();
+            trans->Append("DO 0");              // an empty transaction is never executed
+            _worldBarrier.emplace(WorldDatabase.AsyncCommitTransaction(trans));
+            return StepState::Wait;
+        }
+        if (_worldBarrier->m_future.valid())
+        {
+            if (_worldBarrier->m_future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                return StepState::Wait;
+            if (!_worldBarrier->m_future.get())
+            {
+                _worldBarrier.reset();
+                _failDetail = "the world barrier's transaction did not commit";
+                return StepState::Fail;
+            }
+        }
+        _worldBarrier.reset();
+        return StepState::Done;
+    }
+
+    void AddWorldBarrier(std::string const& tag)
+    {
+        Add(tag + ".wbarrier", [this] { return StepWorldBarrier(); }, 20000);
+    }
+
+    std::string AstralScratchRows(char const* table, char const* where)
+    {
+        return QueryWorldCount(Acore::StringFormat("SELECT COUNT(*) FROM `{}` WHERE {} = {}", table, where, _astral.scratchSpawn));
     }
 
     void AddAstralTravel(std::string const& tag, uint32 mapId)
@@ -3138,11 +3172,31 @@ private:
         }, 30000);
     }
 
+    // The scratch spawn loaded on the twin as a copy no map holds (LoadFromDB: not added to the map); nullptr when the load is refused
+    Creature* AstralLoadScratchCopy(Map* map)
+    {
+        Creature* copy = new Creature();
+        if (!copy->LoadFromDB(_astral.scratchSpawn, map, true))
+        {
+            delete copy;
+            return nullptr;
+        }
+        return copy;
+    }
+
+    static void AstralDropCopy(Creature* copy)
+    {
+        copy->CleanupsBeforeDelete();
+        delete copy;
+    }
+
     void BuildAstralSpawn()
     {
         // D1: the twin rows and the data id (no Map needed)
         Add("astral.data", [this]
         {
+            _astral = AstralState();
+            _worldBarrier.reset();
             MapEntry const* twin = sMapStore.LookupEntry(AstralTwinMap);
             MapEntry const* physical = sMapStore.LookupEntry(MAP_EASTERN_KINGDOMS);
             bool const rowOk = twin && physical && twin->MapID == AstralTwinMap && twin->map_type == physical->map_type
@@ -3152,15 +3206,28 @@ private:
                 && MapWorlds::GetMapOfPlane(MAP_EASTERN_KINGDOMS, MAP_PLANE_ASTRAL) == AstralTwinMap && MapWorlds::GetWorldOfMap(AstralTwinMap) == MapWorlds::GetWorldOfMap(MAP_EASTERN_KINGDOMS)
                 && !MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(AstralTwinMap), MAP_PLANE_ASTRAL);
             Record("astral.data.ids", idsOk, "data id 0, plane 1, twin of 0 is 10000, same world, plane closed");
-            bool const diffOk = GetMapDifficultyData(AstralTwinMap, REGULAR_DIFFICULTY) == GetMapDifficultyData(MAP_EASTERN_KINGDOMS, REGULAR_DIFFICULTY);
-            Record("astral.data.difficulty", diffOk, "the twin's difficulty is its physical map's");
+            // Review nit 7: the first physical map that has a regular MapDifficulty row (continents have none), so the check cannot pass on two nullptrs
+            uint32 diffMap = 0;
+            for (uint32 i = 0; i < MAP_ASTRAL_ID_OFFSET && i < sMapStore.GetNumRows(); ++i)
+            {
+                if (sMapStore.LookupEntry(i) && GetMapDifficultyData(i, REGULAR_DIFFICULTY))
+                {
+                    diffMap = i;
+                    break;
+                }
+            }
+            MapDifficulty const* physicalDiff = diffMap ? GetMapDifficultyData(diffMap, REGULAR_DIFFICULTY) : nullptr;
+            MapDifficulty const* twinDiff = diffMap ? GetMapDifficultyData(diffMap + MAP_ASTRAL_ID_OFFSET, REGULAR_DIFFICULTY) : nullptr;
+            bool const diffOk = physicalDiff && twinDiff == physicalDiff;
+            Record("astral.data.difficulty", diffOk, Acore::StringFormat("map {} and its twin {}: the same regular difficulty row ({})", diffMap,
+                diffMap + MAP_ASTRAL_ID_OFFSET, physicalDiff ? "found" : "no map has one"));
             return StepState::Done;
         });
 
         AddLogin("1");
         AddAstralTravel("go", AstralTwinMap);
 
-        // S1: the twin loaded the physical spawns around Goldshire; one shared creature is picked
+        // S1: the twin loaded the physical spawns around Goldshire; one shared creature is picked (read only: its data is copied below)
         Add("astral.shared", [this]
         {
             Player* player = GetPlayer();
@@ -3170,7 +3237,6 @@ private:
                 _failDetail = "not on the twin";
                 return StepState::Fail;
             }
-            _astral = AstralState();
             uint32 shared = 0;
             for (auto const& [spawnId, creature] : map->GetCreatureBySpawnIdStore())
             {
@@ -3189,44 +3255,110 @@ private:
             return _astral.sharedSpawn ? StepState::Done : StepState::Fail;
         });
 
-        // S2: the guards: SaveToDB and DeleteFromDB of the shared creature on the twin are refused and the physical row is unchanged
+        // S2 (review M1): the scratch spawn, in memory only: a new spawn id (never a row of the world database), shared (not physical-only), in
+        // no grid cell.  Its id is kept before anything else, so astral.cleanup removes it on every path
+        Add("astral.scratch", [this]
+        {
+            CreatureData const* source = sObjectMgr->GetCreatureData(_astral.sharedSpawn);
+            if (!source)
+            {
+                _failDetail = "the picked spawn has no data";
+                return StepState::Fail;
+            }
+            ObjectGuid::LowType const scratch = sObjectMgr->GenerateCreatureSpawnId();
+            std::string const rowsBefore = QueryWorldCount(Acore::StringFormat("SELECT COUNT(*) FROM `creature` WHERE `guid` = {}", scratch));
+            if (sObjectMgr->GetCreatureData(scratch) || rowsBefore != "0")
+            {
+                _failDetail = Acore::StringFormat("the new spawn id {} is in use ({} rows); nothing written", scratch, rowsBefore);
+                return StepState::Fail;
+            }
+            _astral.scratchSpawn = scratch;
+            CreatureData& data = sObjectMgr->NewOrExistCreatureData(scratch);
+            data.spawnId = scratch;
+            data.id = source->id;
+            data.mapid = MAP_EASTERN_KINGDOMS;
+            data.phaseMask = source->phaseMask;
+            data.spawnMask = 1;
+            data.posX = source->posX;
+            data.posY = source->posY;
+            data.posZ = source->posZ;
+            data.orientation = source->orientation;
+            data.equipmentId = 0;
+            data.spawntimesecs = 300;
+            data.wander_distance = 0.0f;
+            data.currentwaypoint = 0;
+            data.curhealth = source->curhealth;
+            data.curmana = source->curmana;
+            data.movementType = IDLE_MOTION_TYPE;
+            data.npcflag = source->npcflag;
+            data.unit_flags = source->unit_flags;
+            data.dynamicflags = source->dynamicflags;
+            data.ScriptId = source->ScriptId;
+            data.astralExcluded = false;        // NewOrExistCreatureData marks a new id physical-only; the scratch spawn is shared
+            Info(Acore::StringFormat("scratch spawn {} (entry {}, a copy of spawn {}, map 0, memory only)", scratch, data.id, _astral.sharedSpawn));
+            return StepState::Done;
+        });
+
+        // S3: the guards: SaveToDB and DeleteFromDB of the scratch spawn's twin copy are refused (memory unchanged, no creature row written)
         Add("astral.guard", [this]
         {
             Player* player = GetPlayer();
             Map* map = player ? player->GetMap() : nullptr;
-            if (!map)
+            if (!map || !map->IsAstral())
             {
-                _failDetail = "not in the world";
+                _failDetail = "not on the twin";
                 return StepState::Fail;
             }
-            auto bounds = map->GetCreatureBySpawnIdStore().equal_range(_astral.sharedSpawn);
-            if (bounds.first == bounds.second)
+            Creature* copy = AstralLoadScratchCopy(map);
+            if (!copy)
             {
-                _failDetail = "the picked creature is gone";
+                _failDetail = Acore::StringFormat("the scratch spawn {} did not load on the twin", _astral.scratchSpawn);
                 return StepState::Fail;
             }
-            Creature* creature = bounds.first->second;
-            _astral.rowBefore = AstralCreatureRow(_astral.sharedSpawn);
-            CreatureData const* data = sObjectMgr->GetCreatureData(_astral.sharedSpawn);
-            uint16 const mapBefore = data ? data->mapid : 0;
-            creature->SaveToDB();
-            creature->DeleteFromDB();
-            data = sObjectMgr->GetCreatureData(_astral.sharedSpawn);
-            bool const memOk = data && data->mapid == mapBefore && data->mapid == MAP_EASTERN_KINGDOMS;
+            bool const shared = copy->IsSharedSpawn();
+            copy->SaveToDB();
+            copy->DeleteFromDB();
+            AstralDropCopy(copy);
+            Record("astral.guard.shared", shared, shared ? "the twin copy is a shared spawn" : "the twin copy is not seen as shared");
+            CreatureData const* data = sObjectMgr->GetCreatureData(_astral.scratchSpawn);
+            bool const memOk = data && data->mapid == MAP_EASTERN_KINGDOMS;
             Record("astral.guard.memory", memOk, memOk ? "spawn data still on map 0" : "spawn data moved or deleted");
             return StepState::Done;
         });
-        AddBarrier("astral.guard");
+        AddWorldBarrier("astral.guard");
         Add("astral.guard.row", [this]
         {
-            std::string const after = AstralCreatureRow(_astral.sharedSpawn);
-            bool const ok = !_astral.rowBefore.empty() && after == _astral.rowBefore;
-            Record("astral.guard.row", ok, ok ? "creature row unchanged: " + after : Acore::StringFormat("before '{}' after '{}'", _astral.rowBefore, after));
+            std::string const rows = AstralScratchRows("creature", "`guid`");
+            Record("astral.guard.row", rows == "0", Acore::StringFormat("{} creature rows for the scratch spawn (want 0: SaveToDB wrote nothing)", rows));
             return StepState::Done;
         });
 
-        // S3: a physical-only mark refuses the spawn's load on the twin (the one test of the three load functions); the mark and its row undone
+        // S4: a physical-only mark (the writer's row and the flag) refuses the load on the twin; cleared, the spawn loads again.  Scratch spawn only
         Add("astral.exclude", [this]
+        {
+            Player* player = GetPlayer();
+            Map* map = player ? player->GetMap() : nullptr;
+            if (!map || !sObjectMgr->GetCreatureData(_astral.scratchSpawn))
+            {
+                _failDetail = "not in the world, or the scratch spawn's data is gone";
+                return StepState::Fail;
+            }
+            sObjectMgr->SetSpawnAstralExcluded(SPAWN_TYPE_CREATURE, _astral.scratchSpawn, true, "MWSelfTest astral.spawn scratch");
+            Creature* copy = AstralLoadScratchCopy(map);
+            bool const loaded = copy != nullptr;
+            if (copy)
+                AstralDropCopy(copy);
+            Record("astral.exclude.load", !loaded, loaded ? "a physical-only spawn loaded on the twin" : "a physical-only spawn is refused on the twin");
+            return StepState::Done;
+        });
+        AddWorldBarrier("astral.exclude");
+        Add("astral.exclude.row", [this]
+        {
+            std::string const rows = QueryWorldCount(Acore::StringFormat("SELECT COUNT(*) FROM `mw_spawn_astral_exclude` WHERE `type` = 0 AND `guid` = {}", _astral.scratchSpawn));
+            Record("astral.exclude.row", rows == "1", Acore::StringFormat("{} exclusion rows for the scratch spawn (want 1)", rows));
+            return StepState::Done;
+        });
+        Add("astral.exclude.clear", [this]
         {
             Player* player = GetPlayer();
             Map* map = player ? player->GetMap() : nullptr;
@@ -3235,32 +3367,62 @@ private:
                 _failDetail = "not in the world";
                 return StepState::Fail;
             }
-            sObjectMgr->SetSpawnAstralExcluded(SPAWN_TYPE_CREATURE, _astral.sharedSpawn, true, "MWSelfTest astral.spawn");
-            Creature* copy = new Creature();
-            bool const loaded = copy->LoadFromDB(_astral.sharedSpawn, map, true);
-            if (loaded)
-            {
-                copy->CleanupsBeforeDelete();
-            }
-            delete copy;
-            sObjectMgr->SetSpawnAstralExcluded(SPAWN_TYPE_CREATURE, _astral.sharedSpawn, false);
-            CreatureData const* data = sObjectMgr->GetCreatureData(_astral.sharedSpawn);
-            Record("astral.exclude.load", !loaded, loaded ? "a physical-only spawn loaded on the twin" : "a physical-only spawn is refused on the twin");
-            Record("astral.exclude.cleared", data && !data->astralExcluded, "the mark undone");
+            sObjectMgr->SetSpawnAstralExcluded(SPAWN_TYPE_CREATURE, _astral.scratchSpawn, false);
+            CreatureData const* data = sObjectMgr->GetCreatureData(_astral.scratchSpawn);
+            Record("astral.exclude.cleared", data && !data->astralExcluded, "the mark undone in memory");
+            Creature* copy = AstralLoadScratchCopy(map);
+            bool const loaded = copy != nullptr;
+            if (copy)
+                AstralDropCopy(copy);
+            Record("astral.exclude.reload", loaded, loaded ? "shared again, the spawn loads on the twin" : "the cleared spawn is still refused");
             return StepState::Done;
         });
-        // The writer's REPLACE and DELETE are asynchronous world statements: wait (up to the step's timeout) until no row is left
-        Add("astral.exclude.row", [this]
+        AddWorldBarrier("astral.exclude.clear");
+        Add("astral.exclude.row.gone", [this]
         {
-            std::string const rows = QueryWorldCount(Acore::StringFormat("SELECT COUNT(*) FROM `mw_spawn_astral_exclude` WHERE `type` = 0 AND `guid` = {}", _astral.sharedSpawn));
-            if (rows != "0")
-            {
-                _failDetail = Acore::StringFormat("{} exclusion rows left for spawn {} (want 0)", rows, _astral.sharedSpawn);
-                return StepState::Wait;
-            }
-            Record("astral.exclude.row", true, Acore::StringFormat("no exclusion row left for spawn {}", _astral.sharedSpawn));
+            std::string const rows = QueryWorldCount(Acore::StringFormat("SELECT COUNT(*) FROM `mw_spawn_astral_exclude` WHERE `type` = 0 AND `guid` = {}", _astral.scratchSpawn));
+            Record("astral.exclude.row.gone", rows == "0", Acore::StringFormat("{} exclusion rows for the scratch spawn (want 0)", rows));
             return StepState::Done;
-        }, 15000);
+        });
+
+        // S5 (review S4): the respawn key in the database: one guid's respawn time saved on map 0 and on its twin gives two rows, (0, 0) and
+        // (10000, 2147483647); removed on both, none.  Scratch spawn only (its respawn is an hour away: nothing respawns it meanwhile)
+        Add("astral.respawn", [this]
+        {
+            Player* player = GetPlayer();
+            Map* twin = player ? player->GetMap() : nullptr;
+            Map* physical = sMapMgr->FindBaseNonInstanceMap(MAP_EASTERN_KINGDOMS);
+            if (!twin || !twin->IsAstral() || !physical)
+            {
+                _failDetail = "not on the twin, or map 0 is not up";
+                return StepState::Fail;
+            }
+            time_t physicalTime = std::time(nullptr) + 3600;
+            time_t twinTime = physicalTime;
+            physical->SaveCreatureRespawnTime(_astral.scratchSpawn, physicalTime);
+            twin->SaveCreatureRespawnTime(_astral.scratchSpawn, twinTime);
+            return StepState::Done;
+        });
+        AddBarrier("astral.respawn");
+        Add("astral.respawn.rows", [this]
+        {
+            std::string const rows = QueryValue(Acore::StringFormat("SELECT IFNULL(GROUP_CONCAT(CONCAT(`mapId`, ':', `instanceId`) ORDER BY `mapId` SEPARATOR ','), '') "
+                "FROM `creature_respawn` WHERE `guid` = {}", _astral.scratchSpawn));
+            Record("astral.respawn.rows", rows == "0:0,10000:2147483647", Acore::StringFormat("creature_respawn rows (map:instanceId) '{}' (want 0:0,10000:2147483647)", rows));
+            Player* player = GetPlayer();
+            if (Map* twin = player ? player->GetMap() : nullptr)
+                twin->RemoveCreatureRespawnTime(_astral.scratchSpawn);
+            if (Map* physical = sMapMgr->FindBaseNonInstanceMap(MAP_EASTERN_KINGDOMS))
+                physical->RemoveCreatureRespawnTime(_astral.scratchSpawn);
+            return StepState::Done;
+        });
+        AddBarrier("astral.respawn.clear");
+        Add("astral.respawn.cleared", [this]
+        {
+            std::string const rows = QueryValue(Acore::StringFormat("SELECT COUNT(*) FROM `creature_respawn` WHERE `guid` = {}", _astral.scratchSpawn));
+            Record("astral.respawn.cleared", rows == "0", Acore::StringFormat("{} creature_respawn rows left (want 0: each map removed its own key)", rows));
+            return StepState::Done;
+        });
 
         AddAstralTravel("back", MAP_EASTERN_KINGDOMS);
         AddLogout("1");
@@ -3270,6 +3432,40 @@ private:
             Record("astral.saved.map", map == "0", Acore::StringFormat("characters.map {} (want 0: never left saved on a twin)", map));
             return StepState::Done;
         });
+
+        // Cleanup (review M1): the scratch spawn on every path, failures and aborts included (a failed or aborted step of this case jumps to the
+        // first Cleanup step).  Needs no player.  Its deletes are queued behind any write a regressed guard queued, then read back until gone; it
+        // never fails (a Cleanup step that fails would skip the case's logout): a row left is a FAIL check naming it
+        _buildKind = Kind::Cleanup;
+        Add("astral.cleanup", [this]
+        {
+            if (!_astral.scratchSpawn)
+                return StepState::Done;
+            ObjectGuid::LowType const scratch = _astral.scratchSpawn;
+            if (!_astral.cleanupQueued)
+            {
+                _astral.cleanupQueued = true;
+                if (Map* physical = sMapMgr->FindBaseNonInstanceMap(MAP_EASTERN_KINGDOMS))
+                    physical->RemoveCreatureRespawnTime(scratch);
+                if (Map* twin = sMapMgr->FindBaseNonInstanceMap(AstralTwinMap))
+                    twin->RemoveCreatureRespawnTime(scratch);
+                if (sObjectMgr->GetCreatureData(scratch))
+                    sObjectMgr->DeleteCreatureData(scratch);
+                WorldDatabase.Execute("DELETE FROM `creature` WHERE `guid` = {}", scratch);
+                WorldDatabase.Execute("DELETE FROM `mw_spawn_astral_exclude` WHERE `type` = 0 AND `guid` = {}", scratch);
+                CharacterDatabase.Execute("DELETE FROM `creature_respawn` WHERE `guid` = {}", scratch);
+            }
+            std::string const creatureRows = AstralScratchRows("creature", "`guid`");
+            std::string const excludeRows = QueryWorldCount(Acore::StringFormat("SELECT COUNT(*) FROM `mw_spawn_astral_exclude` WHERE `type` = 0 AND `guid` = {}", scratch));
+            std::string const respawnRows = QueryValue(Acore::StringFormat("SELECT COUNT(*) FROM `creature_respawn` WHERE `guid` = {}", scratch));
+            bool const gone = creatureRows == "0" && excludeRows == "0" && respawnRows == "0" && !sObjectMgr->GetCreatureData(scratch);
+            if (!gone && getMSTimeDiff(_stepStartMs, getMSTime()) < AstralCleanupWaitMs)
+                return StepState::Wait;
+            Record("astral.cleanup.gone", gone, Acore::StringFormat("scratch spawn {}: creature rows {}, exclusion rows {}, creature_respawn rows {}, data {} (want 0, 0, 0, none)",
+                scratch, creatureRows, excludeRows, respawnRows, sObjectMgr->GetCreatureData(scratch) ? "left" : "none"));
+            _astral.scratchSpawn = 0;
+            return StepState::Done;
+        }, AstralCleanupWaitMs + 20000);
     }
 
     std::string QueryWorldCount(std::string const& sql)

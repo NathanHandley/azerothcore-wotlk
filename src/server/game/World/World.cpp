@@ -1130,9 +1130,10 @@ void World::SetInitialWorldSettings()
         {
             MapEntry const* mapEntry = sMapStore.LookupEntry(i);
 
-            // MergedWorlds (MW-DEV A1a, astral): no astral twin Map at startup (they are made when first entered)
+            // MergedWorlds (MW-DEV A1a, astral): no astral twin Map at startup (they are made when first entered).  continue, not break: a
+            // future id band above the astral one is still walked
             if (MapWorlds::IsAstralMap(i))
-                break;
+                continue;
 
             if (mapEntry && !mapEntry->Instanceable())
             {

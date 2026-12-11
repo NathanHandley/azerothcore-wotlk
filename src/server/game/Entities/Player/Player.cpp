@@ -1514,8 +1514,10 @@ void Player::SendTeleportAckPacket()
 bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientation, uint32 options /*= 0*/, Unit* target /*= nullptr*/, bool newInstance /*= false*/)
 {
     // MergedWorlds (MW-DEV A1a, astral; plan A1a item 11, Rev 1 item 6): the temporary guard until A1b's resolver.  No client has the twins' map
-    // rows yet (Lane Two's A2), so a teleport to an astral twin (id >= 10000) is refused for every session but MWSelfTest's headless one (no
-    // socket: nothing reaches a client).  The abort names the map the player is on, never the twin id.  A1b replaces this with ResolveTravelMap
+    // rows yet (Lane Two's A2), so a teleport to an astral twin (id >= 10000) is refused for every session that has a socket.  The test is
+    // IsHeadless() (any socketless session, not a mark of MWSelfTest's own): today only MWSelfTest makes socketless sessions (MWHandoff's has a
+    // socket), and nothing reaches a client from one.  The abort names the map the player is on, never the twin id.  A1b replaces this with
+    // ResolveTravelMap
     if (MapWorlds::IsAstralMap(mapid) && !GetSession()->IsHeadless())
     {
         LOG_INFO("server.mwastral", "Player::TeleportTo: player {} ({}) refused astral map {} (planes are closed until A1b)", GetName(), GetGUID().GetCounter(), mapid);
@@ -2454,7 +2456,8 @@ void Player::SetInWater(bool apply)
 
 bool Player::IsInAreaTriggerRadius(AreaTrigger const* trigger, float delta) const
 {
-    if (!trigger || GetMapId() != trigger->map)
+    // MergedWorlds (MW-DEV A1a, astral; plan A1a item 4): AreaTrigger.dbc names physical maps, so a twin's triggers are its physical map's
+    if (!trigger || GetDataMapId() != trigger->map)
         return false;
 
     if (trigger->radius > 0)
@@ -11592,7 +11595,9 @@ bool Player::ActivateTaxiPathTo(std::vector<uint32> const& nodes, Creature* npc 
         m_taxi.ClearTaxiDestinations();
         ModifyMoney(-(int32)totalcost);
         UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_GOLD_SPENT_FOR_TRAVELLING, totalcost);
-        TeleportTo(lastPathNode->map_id, lastPathNode->x, lastPathNode->y, lastPathNode->z, GetOrientation());
+        // MergedWorlds (MW-DEV A1a, astral; plan A1a item 4): the node's map is a physical id; a flight taken on a twin lands on the twin of
+        // the destination's map (the true id; the identity on a physical map)
+        TeleportTo(MapWorlds::GetMapOfPlane(lastPathNode->map_id, MapWorlds::GetPlaneOfMap(GetMapId())), lastPathNode->x, lastPathNode->y, lastPathNode->z, GetOrientation());
         return false;
     }
     else
@@ -11668,7 +11673,8 @@ void Player::ContinueTaxiFlight()
         TaxiPathNodeEntry const* prevNode = nodeList[i - 1];
 
         // skip nodes at another map
-        if (node->mapid != GetMapId())
+        // MergedWorlds (MW-DEV A1a, astral; plan A1a item 4): TaxiPathNode.dbc names physical maps: a twin's nodes are its physical map's
+        if (node->mapid != GetDataMapId())
             continue;
 
         distPrev = distNext;
