@@ -748,6 +748,7 @@ enum CharacterDatabaseStatements : uint32
     CHAR_DEL_MW_META,
     CHAR_DEL_MW_META_COMBOS,
     CHAR_DEL_MW_META_SOURCES,
+    CHAR_UPD_MW_CHARACTER_CLASS_PEAK,                   // 30-M2a-2 (D10): the Meta write raises a record's stored peak_level
 
     // MergedWorlds research 18 chunk 18.3: the identity of each world (mw_character_identity)
     CHAR_SEL_MW_CHARACTER_IDENTITIES,

@@ -1047,6 +1047,13 @@ public:
     // Default 0 (one position per world).  Primal Earth's handler answers the side (0 Hero, 1 Villain; chunk 18.25).  Memory only, any thread
     // that runs the player
     virtual uint8 GetWorldPositionSub(Player const* /*player*/) const { return 0; }
+
+    // 30-M2a-2 (research 30 section 5.2, D1752; reserved in SHARED.md's Meta row): a class record's progress for Meta Points, num / den in [0, 1].
+    // num above den is read as den; den 0 is "no answer", 0 points (a module not ready to answer).  The default (MWMetaMgr::GetDefaultMetaProgress,
+    // body in MWMetaMgr.cpp): min(max(peak_level, level), top) / top, top = MWMetaMgr::GetTopLevel(row.world).  Never AA, never an effective or
+    // clamped level (D1891).  Memory only, no database: the player's map thread, or the world thread while the maps are idle (the GM commands).
+    // mod-rowow overrides it in 30-M5 (two runs of 1-99 for a line that can be reborn); mod-everquest and mod-cityofheroes keep the default
+    virtual void GetMetaProgress(Player const* player, MWClassRecordRow const& row, uint16& num, uint16& den) const;
 };
 
 // Stage 10 chunk 10.2 (MWDevNotes research 15 section 4.5, TODO T24): the character's own values while a game form shows another game's.  Taken

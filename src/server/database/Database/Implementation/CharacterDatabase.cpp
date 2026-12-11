@@ -1122,13 +1122,18 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_SEL_MW_META_SOURCES, "SELECT source FROM mw_character_meta_source WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_REP_MW_META, "REPLACE INTO mw_character_meta (guid, seen_a_world, seen_a_key, seen_b_world, seen_b_key, seen_role, seen_secondary_role, astral_earned, "
         "test_points, grid_version, state_seq, last_apply_at, flags) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_REP_MW_META_COMBO, "REPLACE INTO mw_character_meta_combo (guid, a_world, a_key, b_world, b_key, earned, active_spec, switched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    // 30-M2a-2 (D2): earned is a high-water mark in SQL too (as peak_level): a stale or reordered write never lowers it.  The name stays REP.
+    // VALUES(col) on purpose (deprecated since MySQL 8.0.20, still valid): the house pattern, and MariaDB has no row alias form
+    PrepareStatement(CHAR_REP_MW_META_COMBO, "INSERT INTO mw_character_meta_combo (guid, a_world, a_key, b_world, b_key, earned, active_spec, switched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON DUPLICATE KEY UPDATE earned = GREATEST(earned, VALUES(earned)), active_spec = VALUES(active_spec), switched_at = VALUES(switched_at)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_META_LAYOUT, "DELETE FROM mw_character_meta_node WHERE guid = ? AND a_world = ? AND a_key = ? AND b_world = ? AND b_key = ? AND spec = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_META_NODE, "INSERT INTO mw_character_meta_node (guid, a_world, a_key, b_world, b_key, spec, node, seq, taken_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_META_NODES, "DELETE FROM mw_character_meta_node WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_META, "DELETE FROM mw_character_meta WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_META_COMBOS, "DELETE FROM mw_character_meta_combo WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_META_SOURCES, "DELETE FROM mw_character_meta_source WHERE guid = ?", CONNECTION_ASYNC);
+    // 30-M2a-2 (D10): the immediate Meta write raises the live pair's stored peak_level (never lowers it; no row yet: nothing, the next save makes it)
+    PrepareStatement(CHAR_UPD_MW_CHARACTER_CLASS_PEAK, "UPDATE mw_character_class SET peak_level = GREATEST(peak_level, ?) WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
     // Stage 10 chunk 10.11's fix batch (N9): a row written only where the place has none (an existing row is never overwritten)
     PrepareStatement(CHAR_INS_MW_CHARACTER_WORLD_SET_KEEP, "INSERT IGNORE INTO mw_character_world_set (guid, world, plane, primary_world, primary_key, secondary_world, secondary_key, updated_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);

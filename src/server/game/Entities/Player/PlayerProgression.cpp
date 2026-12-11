@@ -6,6 +6,8 @@
 
 #include "Log.h"
 #include "MWClasses.h"
+#include "MWMeta.h"
+#include "MWMetaMgr.h"
 #include "MWProgression.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
@@ -125,9 +127,20 @@ void Player::BuildProgressionSummary(MWProgressionSummary& summary) const
         }
     }
 
-    // Meta (research 30): not built yet (30-M2), so not ready
+    // Meta (research 30, 30-M2a-2 D17): the live copy's free points while Meta Progression is on and the roles are set (0 when a revoke left them
+    // below 0, at most 0xFFFE); else not ready (0xFFFF: Meta off, no or a broken grid, roles unset, no Meta state)
     summary.metaFree = MW_PROGRESSION_META_NOT_READY;
     summary.metaFlags = 0;
+    if (m_mwMeta && m_mwMeta->loaded && sMWMetaMgr->IsEnabled() && HasClassMatrixAttributes())
+    {
+        MWMetaCombo const live = GetMetaLiveCombo();
+        if (live.IsSet())
+        {
+            MWMetaPoints points;
+            GetMetaPoints(live, points);
+            summary.metaFree = uint16(std::clamp<int32>(points.free, 0, 0xFFFE));
+        }
+    }
 
     sScriptMgr->OnPlayerProgressionSummary(const_cast<Player*>(this), summary);
 }

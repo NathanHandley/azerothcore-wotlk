@@ -1207,13 +1207,15 @@ uint32 Player::GiveClassXP(uint8 slot, uint32 xp)
 
 // The seam of a Secondary's own level (or experience) change, once its record holds the new values: GiveClassXP's since stage 3b-1, shared with the GM
 // setter since stage 6 chunk 6.1 (D107) so both run exactly the same steps.  oldLevel is the record's level before the change
-void Player::_OnClassRealLevelChanged(uint8 slot, uint8 oldLevel)
+void Player::_OnClassRealLevelChanged(uint8 slot, uint8 oldLevel, bool raisePeak)
 {
     MWActiveClass const& active = m_mwClassSet.slots[slot];
     MWClassRecordRow const* row = GetClassRecord(active.cls.world, active.key);
     uint8 const level = row ? row->level : oldLevel;
-    // Stage 6 chunk 6.2 (W1): the class's highest own level, also when this change goes down
-    _RaiseClassPeakLevel(active.cls.world, active.key, std::max(level, oldLevel));
+    // Stage 6 chunk 6.2 (W1): the class's highest own level, also when this change goes down.  Not for UndoClassProgress's rerun (30-M2a-2, R-M1):
+    // there oldLevel is the level whose commit failed, which the class never had
+    if (raisePeak)
+        _RaiseClassPeakLevel(active.cls.world, active.key, std::max(level, oldLevel));
 
     _RecomputeClassLevels();
     // Stage 5 (chunk 5.2, D58): a WoW Secondary's level can be the one its base mana is read at (GetClassBaseMana), so the pool follows it now as a
@@ -1328,7 +1330,8 @@ bool Player::SetHeldClassLevel(MWClassId cls, uint32 key, uint8 level, std::stri
     }
     uint8 const oldLevel = row->level;
     uint32 const oldXP = row->xp;
-    row->peakLevel = std::max({ row->peakLevel, oldLevel, level });
+    // 30-M2a-2 (R-S3): through the one peak writer, which marks the Meta Points flag when it raises
+    _RaiseClassPeakLevel(cls.world, key, std::max(oldLevel, level));
     row->level = level;
     row->xp = 0;
     LOG_INFO("server.mwclass", "Player::SetHeldClassLevel: player {} ({}) held class ({}, {}) level {} -> {}, xp {} -> 0, peak level {}", GetName(), lowGuid,
@@ -1416,7 +1419,11 @@ bool Player::SetClassProgress(MWClassId cls, uint8 level, uint32 xp, CharacterDa
         primaryRow.classId = cls.id;
         primaryRow.level = level;
         primaryRow.xp = xp;
-        primaryRow.peakLevel = std::max({ primaryRow.peakLevel, oldPrimaryLevel, level });
+        // 30-M2a-2 (R-S3): through the one peak writer, which marks the Meta Points flag when it raises; and marked when the level moved without
+        // raising the peak (a transcendent base level moves progress below the peak, spec 5.4), never for experience alone (R-S1)
+        _RaiseClassPeakLevel(primaryRow.world, primaryRow.key, std::max(oldPrimaryLevel, level));
+        if (oldPrimaryLevel != level)
+            MarkMetaPointsDirty(true);
         primaryRow.progressMarked = true;
         if (trans)
             AppendClassProgressRow(trans, GetGUID().GetCounter(), primaryRow);
@@ -1478,8 +1485,12 @@ bool Player::SetClassProgress(MWClassId cls, uint8 level, uint32 xp, CharacterDa
     row->classId = cls.id;
     row->level = level;
     row->xp = xp;
-    // W1: the highest own level it has had, also when this report goes down (a rebirth)
-    row->peakLevel = std::max({ row->peakLevel, oldLevel, level });
+    // W1: the highest own level it has had, also when this report goes down (a rebirth).  30-M2a-2 (R-S3): through the one peak writer, which marks
+    // the Meta Points flag when it raises; and marked when the level moved or the record is new without raising the peak (a transcendent base
+    // level, spec 5.4), never for experience alone (R-S1)
+    _RaiseClassPeakLevel(cls.world, cls.id, std::max(oldLevel, level));
+    if (added || oldLevel != level)
+        MarkMetaPointsDirty(true);
     // Written by the character's next save (in the same transaction as the module's own row), and now into the given transaction
     row->progressMarked = true;
     if (trans)
@@ -1947,10 +1958,19 @@ bool Player::UndoClassProgress(MWClassId cls)
     LOG_INFO("server.mwclass", "Player::UndoClassProgress: player {} ({}): class ({}, {}) record level {} xp {} undone ({}): its module's commit failed", GetName(),
         GetGUID().GetCounter(), uint32(cls.world), cls.id, uint32(movedLevel), movedXP, m_mwClassProgressUndoAdded ? std::string("the record removed") :
         Acore::StringFormat("back to level {} xp {}", uint32(m_mwClassProgressUndoRow.level), m_mwClassProgressUndoRow.xp));
-    // The Secondary ran its level seam with the moved level: again with the level it has back
+    // The Secondary ran its level seam with the moved level: again with the level it has back.  30-M2a-2 (R-M1, a W1 fix): the rerun raises no
+    // peak (its oldLevel is the moved level, which never committed); the restore above already put the kept peak back.  The peak is checked after
+    // the rerun, never set: a peak is only ever raised (W1), so a difference is logged, not lowered
     MWActiveClass const& secondary = m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY];
     if (!m_mwClassProgressUndoAdded && secondary.IsSet() && secondary.cls == cls && movedLevel != m_mwClassProgressUndoRow.level)
-        _OnClassRealLevelChanged(MW_CLASS_SLOT_SECONDARY, movedLevel);
+    {
+        _OnClassRealLevelChanged(MW_CLASS_SLOT_SECONDARY, movedLevel, false);
+        if (MWClassRecordRow const* row = GetClassRecord(cls.world, cls.id))
+            if (row->peakLevel != m_mwClassProgressUndoRow.peakLevel)
+                LOG_ERROR("entities.player", "Player::UndoClassProgress: player {} ({}): class ({}, {}) peak level {} after the undo, kept {}: something in the "
+                    "level seam's rerun raised it", GetName(), GetGUID().GetCounter(), uint32(cls.world), cls.id, uint32(row->peakLevel),
+                    uint32(m_mwClassProgressUndoRow.peakLevel));
+    }
     return true;
 }
 
@@ -4512,7 +4532,11 @@ void Player::_RaiseClassPeakLevel(uint8 world, uint32 key, uint8 level)
 {
     for (MWClassRecordRow& row : m_mwClassSet.records)
         if (row.world == world && row.key == key && row.peakLevel < level)
+        {
             row.peakLevel = level;
+            // 30-M2a-2 (D6): a peak that rose may move Meta Points; worked out at the next update (announced)
+            MarkMetaPointsDirty(true);
+        }
 }
 
 void Player::ProcessClassSpellsChange()

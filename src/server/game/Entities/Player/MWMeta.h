@@ -195,13 +195,17 @@ struct MWMetaHeldNode
 // from the start nodes of the character's roles, worked out from the grid each time
 struct MWMetaCopy
 {
-    uint16 earned = 0;                                      // levelling points, high-water mark (M2a-2)
+    uint16 earned = 0;                                      // leveling points, high-water mark (30-M2a-2: only ever raised, here and in SQL)
     uint8 activeSpec = 1;                                   // 1 or 2
     uint32 switchedAt = 0;
     std::map<uint16, MWMetaHeldNode> held[MW_META_SPEC_COUNT];
     bool hasRow = false;                                    // a mw_character_meta_combo row exists
     bool rowDirty = false;
     bool layoutDirty[MW_META_SPEC_COUNT] = { false, false };
+    // 30-M2a-2, memory only: the two halves (a, b) of the last compute of this copy while live.  halvesKnown false: not computed since the login
+    // or since it became live, so that first compute is silent (R-S1); later rises are announced and lastHalf names the class that rose
+    uint16 lastHalf[2] = { 0, 0 };
+    bool halvesKnown = false;
 };
 
 struct MWMetaState
@@ -223,6 +227,35 @@ struct MWMetaState
     std::map<MWMetaCombo, MWMetaCopy> copies;
     std::set<uint16> sourcesDone;                           // mw_character_meta_source (M13 pays them)
     std::vector<std::string> pendingLines;                  // chat lines found while loading, sent once in the world
+    // 30-M2a-2 (Player::MarkMetaPointsDirty, Player::_UpdateMetaPoints), memory only.  pointsDirty: a peak or a reported level of a class may have
+    // moved, so the live copy's points are worked out at the next update; pointsAnnounce: a rise found then gets its chat line.  writePending: the
+    // dirty Meta rows go out in an immediate Meta-only transaction at the next update; peakWritePending: that write also raises the stored
+    // peak_level of the live pair's records even when no Meta row is dirty (.mwmeta peak).  They survive a class switch's reload (the state is kept)
+    bool pointsDirty = false;
+    bool pointsAnnounce = false;
+    bool writePending = false;
+    bool peakWritePending = false;
+};
+
+// 30-M2a-2 (spec 4.2, 5.1-5.3): a copy's points as worked out now (Player::GetMetaPoints).  Index 0 is the combo's a record, 1 its b record (none:
+// num 0, den 0, half 0).  No side effects: the stored earned is never raised by the read
+struct MWMetaPoints
+{
+    uint16 num[2] = { 0, 0 };                               // the class's progress (GetMetaProgress): num / den, den 0 = no answer
+    uint16 den[2] = { 0, 0 };
+    uint8 level[2] = { 0, 0 };                              // the record's max(peak_level, level), for the text; 0 no record
+    bool hasRecord[2] = { false, false };
+    uint16 half[2] = { 0, 0 };                              // floor(PointsPerClass x min(num, den) / den), 0 when den is 0
+    uint16 computed = 0;                                    // half[0] + half[1]
+    uint16 levelMax = 0;                                    // PointsPerClass x (2 with a second record, else 1)
+    uint16 storedEarned = 0;                                // the copy's earned as held now (0: no copy yet)
+    uint16 earned = 0;                                      // max(storedEarned, computed)
+    uint16 astral = 0;
+    uint16 test = 0;                                        // test_points as held
+    bool testCounted = false;                               // MW.Meta.TestGrants is 1
+    uint32 total = 0;                                       // earned + astral (+ test while counted)
+    uint32 spent = 0;                                       // the copy's active spec
+    int32 free = 0;                                         // total - spent (below 0 after a revoke or with TestGrants off: spec 4.2, 30-M4)
 };
 
 #endif

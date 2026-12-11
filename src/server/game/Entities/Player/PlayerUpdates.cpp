@@ -15,6 +15,7 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "MWMeta.h"
 #include "MWRollover.h"
 #include "MWStandby.h"
 #include "AchievementMgr.h"
@@ -353,6 +354,11 @@ void Player::Update(uint32 p_time)
     // MergedWorlds class system, stage 6 chunk 6.2: a level, record or skill change that reached no other safe point (a level set by another path, a
     // skill line lost with a learned spell on it) has the learned spells' states worked out here
     ProcessClassSpellsChange();
+
+    // MergedWorlds Meta Progression, 30-M2a-2: Meta Points a peak or level change marked, worked out once the levels above have settled (a module's
+    // failed commit has undone its report by now), and the Meta rows written at once; before the autosave below, so a save in this update has them
+    if (m_mwMeta && (m_mwMeta->pointsDirty || m_mwMeta->writePending || m_mwMeta->peakWritePending))
+        _UpdateMetaPoints();
 
     if (IsAlive())
     {
