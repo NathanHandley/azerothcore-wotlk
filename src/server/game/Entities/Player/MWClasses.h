@@ -76,6 +76,10 @@ enum MWEquipRefusalSource : uint8
 #define MW_CLASS_NAME_MAX_BYTES     127     // The client drops a class set packet with a longer name
 #define MW_CLASS_SPELLS_PACKET_VERSION 1    // SMSG_MW_CLASS_SPELLS' first byte (stage 6 chunk 6.2; Player::BuildClassSpellsPacket has the layout)
 #define MW_STOCK_POWER_COUNT        7       // MAX_STOCK_POWERS (SharedDefines.h; checked in PlayerClassSet.cpp): the power1..7 columns' powers
+// Stage 8 (equipment per class): the number of equipment groups (Player.h has the groups: 0-18 the stock slots, 19 Face, 20 Arms; MW-DEV R8a-5
+// (W6, T824): 21 Ammunition).  Defined here because MWClassSet::equipChoice is sized by it; every group mask is a uint32
+#define MW_EQUIP_GROUP_COUNT        22
+static_assert(MW_EQUIP_GROUP_COUNT <= 32, "an equipment group mask is a uint32");
 
 enum MWClassSlot : uint8
 {
@@ -606,18 +610,19 @@ struct MWClassSet
     // switch engine only, after its transaction committed (the player's map thread)
     uint32 parkedPowerMask = 0;
     uint32 parkedPowers[MW_STOCK_POWER_COUNT] = { };
-    // Stage 8 chunk 8.1 (MWDevNotes research 12 sections 3.4 and 3.5): equipment per class.  For each group (MW_EQUIP_GROUP_COUNT, Player.h) of
+    // Stage 8 chunk 8.1 (MWDevNotes research 12 sections 3.4 and 3.5): equipment per class.  For each group (MW_EQUIP_GROUP_COUNT, above) of
     // the current pair, which class slot's item is the active one (0 none, 1 Primary, 2 Secondary, 3 Bonus); equipChoiceStoredMask has bit g when
     // group g's choice was read from mw_character_combo_equip_choice or written there (else it is derived and is written at the next save, with
     // equipChoiceDirty).  Loaded before the inventory at a login, set by the class switch engine once its transaction 2 committed (it writes the
     // new pair's rows there), written in the character's save with the items (Player::_SaveInventory).  The player's map thread only
-    uint8 equipChoice[21] = { };
+    uint8 equipChoice[MW_EQUIP_GROUP_COUNT] = { };     // MW-DEV R8a-5 (W6): sized by the count, never a literal (static_assert below)
     uint32 equipChoiceStoredMask = 0;
     bool equipChoiceDirty = false;
     // Stage 10 chunk 10.11 (mw_character_world_set): the remembered set of each place.  Loaded at login (Player::_LoadClassWorldSets), written by a
     // border's switch after its transaction 2 committed and by the save of the place stood on (Player::_SaveClassSet).  The player's own thread
     std::vector<MWWorldSetRow> worldSets;
 };
+static_assert(sizeof(MWClassSet::equipChoice) == MW_EQUIP_GROUP_COUNT, "MWClassSet::equipChoice holds one choice per equipment group");
 
 // MergedWorlds class system, stage 6 chunk 6.4a (MWDevNotes research 11a, D112 to D133): talent builds.  A build is one complete set of a WoW class's
 // talents (every spec).  Its key is the class and "under": the Primary it belongs under, or 255, 0 for the class's OWN build (its Primary version).
@@ -940,6 +945,11 @@ public:
     // Arms, 19 and 20, come with chunk 8.5) and every item allowed, the world's own permission test staying where it is (mod-everquest's
     // OnPlayerCanEquipItem).  Pure lookups over data fixed at startup and the player's own state: the player's map thread
     virtual uint32 GetEquipmentGroupMask(uint16 /*classId*/) const { return 0x0007FFFFu; }
+    // MW-DEV R8a-5 (W6, T824): true makes this world's ammunition (the stock INVTYPE_AMMO, 24) equipment group 21's (Ammunition: a class container
+    // place, in effect while its class is the chosen one, used up through Player::ConsumeClassContainerItemInEffect), and never PLAYER_AMMO_ID's:
+    // Player::CanUseAmmo refuses it and CMSG_SET_AMMO places it by the class rules.  A class takes it only if its GetEquipmentGroupMask has bit 21.
+    // Default false: the world's ammunition has no group and stays the stock ammunition (Azeroth's and Norrath's must keep it).  Fixed at startup
+    virtual bool HasAmmunitionGroup() const { return false; }
     virtual bool ClassMayWearItem(Player const* /*player*/, uint16 /*classId*/, ItemTemplate const* /*proto*/, std::string* /*reason*/) const { return true; }
     // MW-DEV R8a-1 (W1, Lane RO need 1): the form the core asks.  atLoad is CanClassWearItem's: true when the item is already worn (a load, a switch's
     // park and unpark, the in-effect machinery) or the question is a probe (which class could wear it), false for a new equip in play.  At atLoad a

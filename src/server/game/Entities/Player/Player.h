@@ -906,15 +906,21 @@ enum WorldContainerBlock : uint8
 // MergedWorlds equipment per class (stage 8): a GROUP is one wearable position.  Groups 0-18 are the stock equipment slots' numbers (so the
 // group's active item is the item in that stock slot); 19 EverQuest Face (inventory type 29) and 20 EverQuest Arms (31) have no stock slot (chunk
 // 8.5b): their item lives in its class's container always and is IN EFFECT there while its class is the chosen one (Player::GetClassContainerItemInEffect).
-// A group's CHOICE says which class slot's item is the active one: 0 none, 1 Primary, 2 Secondary, 3 Bonus.  Groups 19 and 20 are also the numbers of
-// bag slots 19 and 20: never use one as a stock slot (m_items, a BAG_0 position, CanEquipItem)
-#define MW_EQUIP_GROUP_COUNT                21
+// A group's CHOICE says which class slot's item is the active one: 0 none, 1 Primary, 2 Secondary, 3 Bonus.  Groups 19, 20 and 21 are also the
+// numbers of bag slots 19 to 21: never use one as a stock slot (m_items, a BAG_0 position, CanEquipItem).  MW-DEV R8a-5 (W6, T824): group 21
+// Ammunition has no stock slot either.  It takes the stock INVTYPE_AMMO (24) only for an item whose world's handler opts in
+// (MWClassWorldHandler::HasAmmunitionGroup, default false: Player::IsClassAmmunition); every other ammunition (a WoW hunter's arrows) has no group and
+// stays PLAYER_AMMO_ID's, as on trunk.  MW_EQUIP_GROUP_COUNT (22) is defined in MWClasses.h (MWClassSet::equipChoice is sized by it)
 #define MW_EQUIP_GROUP_STOCK_MASK           0x0007FFFFu     // groups 0-18
 #define MW_EQUIP_GROUP_FACE                 19              // chunk 8.5b: INVTYPE_EQ_FACE
 #define MW_EQUIP_GROUP_ARMS                 20              // chunk 8.5b: INVTYPE_EQ_ARMS
+#define MW_EQUIP_GROUP_AMMO                 21              // R8a-5: INVTYPE_AMMO of an opted-in world only
 #define MW_EQUIP_GROUP_NO_STOCK_FIRST       MW_EQUIP_GROUP_FACE
-#define MW_EQUIP_GROUP_NO_STOCK_COUNT       2
-#define MW_EQUIP_GROUP_NO_STOCK_MASK        ((1u << MW_EQUIP_GROUP_FACE) | (1u << MW_EQUIP_GROUP_ARMS))
+#define MW_EQUIP_GROUP_NO_STOCK_COUNT       3
+#define MW_EQUIP_GROUP_NO_STOCK_MASK        ((1u << MW_EQUIP_GROUP_FACE) | (1u << MW_EQUIP_GROUP_ARMS) | (1u << MW_EQUIP_GROUP_AMMO))
+static_assert(MW_EQUIP_GROUP_COUNT <= WORLD_CONTAINER_SIZE, "a class container holds one place per equipment group");
+static_assert(MW_EQUIP_GROUP_NO_STOCK_FIRST + MW_EQUIP_GROUP_NO_STOCK_COUNT == MW_EQUIP_GROUP_COUNT, "the groups with no stock slot are the last ones");
+static_assert(MW_EQUIP_GROUP_NO_STOCK_FIRST == EQUIPMENT_SLOT_END, "the groups with no stock slot follow the stock slots");
 #define MW_EQUIP_CHOICE_NONE                0
 #define MW_EQUIP_CHOICE_KEEP                0xFF            // Stage 8 chunk 8.3: Player::PlaceUnnamedEquipItem leaves the choice as it is
 #define MW_EQUIPMENT_PACKET_VERSION         1               // SMSG_MW_EQUIPMENT (Player::SendClassEquipment)
@@ -957,7 +963,7 @@ struct MWClassEquipmentMailItem
 {
     uint32 item = 0;        // item_instance guid
     uint32 entry = 0;
-    uint8 group = 0;        // the class's place (0 to 20); an inventory item: its place's slot (as before; source says where it was)
+    uint8 group = 0;        // the class's place (0 to MW_EQUIP_GROUP_COUNT - 1); an inventory item: its place's slot (as before; source says where it was)
     MWClassMailItemSource source;   // stage 9 chunk 9.7: where it was (the set or the carried inventory, the bag, the place)
 };
 
@@ -2087,8 +2093,13 @@ public:
     // only rows (character_world_item kind 1).  The choice is per group and per pair (mw_character_combo_equip_choice).  Every function here runs
     // on the player's map thread (or the world thread for a command while the maps do not update); the world handlers' answers are lookups over
     // data fixed at startup.
-    // The groups an item fits (bit g): its inventory type's stock slots; 0 for anything that is not class equipment (bags, ammunition, a light)
+    // The groups an item fits (bit g): its inventory type's stock slots; 0 for anything that is not class equipment (bags, a light, ammunition of a
+    // world that does not opt in).  MW-DEV R8a-5 (W6): INVTYPE_AMMO gives group 21 only when IsClassAmmunition
     [[nodiscard]] static uint32 GetEquipGroupMaskOfItem(ItemTemplate const* proto);
+    // MW-DEV R8a-5 (W6, T824): the item is ammunition (INVTYPE_AMMO) of a world whose class world handler opts in (MWClassWorldHandler::
+    // HasAmmunitionGroup): it is group 21's (a class container place, in effect while its class is the chosen one) and never PLAYER_AMMO_ID's
+    // (CanUseAmmo refuses it; CMSG_SET_AMMO places it by the class rules).  False for every other item, so a WoW hunter's ammunition is as on trunk
+    [[nodiscard]] static bool IsClassAmmunition(ItemTemplate const* proto);
     // Whether the class set is loaded and the item is judged by its class (its world has a class world handler: Azeroth and Norrath today; an
     // item of any other world, Ragnarok's or City of Heroes', is judged as before stage 8)
     [[nodiscard]] bool IsItemJudgedByClass(ItemTemplate const* proto) const;
@@ -2123,11 +2134,16 @@ public:
     // (a worn item no seated class owns, e.g. a Ragnarok item, _DeriveMissingEquipChoices) shows the class's container item or nothing for a class
     // slot, never that worn item
     [[nodiscard]] Item* GetClassLookItem(uint8 classSlot, uint8 group) const;
-    // Stage 8 chunk 8.5b (research 12 sections 6.3 and 6.4; E:\MW\SHARED.md section 10): the item of group 19 (Face) or 20 (Arms) whose stats and equip
+    // Stage 8 chunk 8.5b (research 12 sections 6.3 and 6.4; E:\MW\SHARED.md section 10): the item of group 19 (Face), 20 (Arms) or 21 (Ammunition, R8a-5) whose stats and equip
     // spells are applied right now, from its class's container (the chosen class's unbroken item there), or null; null for any other group.  The one
     // record of what is applied: a module's loop over the worn items (focus effects, the orphaned aura sweep, armor tests) adds these two.  The
     // player's own thread
     [[nodiscard]] Item* GetClassContainerItemInEffect(uint8 group) const;
+    // MW-DEV R8a-5 (W6, A3): takes up to count from the stack in effect at a group with no stock slot (21 Ammunition: a shot) and returns how many
+    // were taken (0 with none in effect, or count 0).  A stack brought to 0 is destroyed (DestroyItem: its effects come off and OnPlayerUnequip
+    // fires, its rows go at the next save) and what is in effect is brought up to date; a smaller stack is saved at the next save.  No refill.
+    // The quest counts are not touched (no count sees a class container).  The player's own thread
+    uint32 ConsumeClassContainerItemInEffect(uint8 group, uint32 count);
     // GetItemByGuid, and failing that an item in effect in a class container.  Only for the spell and aura code (a cast item: an equip spell's aura
     // names its item).  GetItemByGuid itself never finds an item in a class container, so no handler that finds an item by guid (sell, mail, auction,
     // socket, refund, repair, the equipment manager) can take one away with its stats applied
@@ -2663,7 +2679,7 @@ public:
     // read failed.  The player's thread.  Stage 9 chunk 9.6 (research 13 section 7.2): also every class in no class slot that has carried inventory rows
     // (mw_character_inventory), after the equipment's, each class once
     bool QueryStoredClassEquipment(std::vector<std::pair<uint8, uint32>>& classes, uint32& inboxRows);
-    // Stage 8 chunk 8.7: an ACTIVE class's item out of its class container (class slot 0 to 2, group 0 to 20), for a caller that mails it: its effects
+    // Stage 8 chunk 8.7: an ACTIVE class's item out of its class container (class slot 0 to 2, group 0 to 21), for a caller that mails it: its effects
     // taken off when it was in effect (a Face or Arms item), out of the world and the save queue, its kind 1 row and any inventory row deleted in the
     // caller's transaction (as RemoveWorldEquipmentSetItem does for a world's set), the in-effect record brought to what is wanted now, the group's
     // choice unchanged.  The caller owns the item; null when the place is empty.  The player's thread
@@ -4511,6 +4527,10 @@ protected:
     InventoryResult _CanClassItemComeIntoEffect(uint8 group, Item* item) const;
     InventoryResult _SetNoStockGroupChoice(uint8 group, uint8 choice, std::string* reason);
     bool _PlaceUnnamedNoStockItem(Item* item, uint8 group);
+    // MW-DEV R8a-5 (W6, Rev 1 item 8): a drop of item (from the carried bags or another class's place) onto stack, the item at a class's place:
+    // true when it is a top-up (same entry, stackable), with result set: merged up to the stack's maximum, or CANT_CARRY_MORE_OF_THIS when full.
+    // False (nothing done) for any other pair: the caller's swap runs
+    bool _TopUpClassContainerStack(Item* stack, Item* item, uint8 classSlot, uint8 group, InventoryResult& result, std::string* reason);
     void _LoadAccountBank(PreparedQueryResult settingsResult, PreparedQueryResult itemsResult, uint32 timeDiff);
     bool _CreateAccountBankVaults();
     // MergedWorlds world equipment (PlayerWorldEquipment.cpp)

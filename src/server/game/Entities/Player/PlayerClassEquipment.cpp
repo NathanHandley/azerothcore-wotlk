@@ -80,15 +80,18 @@
 #include "WorldPacket.h"
 #include "WorldSession.h"
 #include <algorithm>
+#include <iterator>
 #include <set>
 
 namespace
 {
-    char const* const EquipGroupNames[MW_EQUIP_GROUP_COUNT] =
+    // MW-DEV R8a-5 (W6): unsized, so a group added without its name fails the assert below instead of reading a null name
+    char const* const EquipGroupNames[] =
     {
         "head", "neck", "shoulders", "shirt", "chest", "waist", "legs", "feet", "wrists", "hands", "finger 1", "finger 2", "trinket 1", "trinket 2",
-        "back", "main hand", "off hand", "ranged", "tabard", "face", "arms"
+        "back", "main hand", "off hand", "ranged", "tabard", "face", "arms", "ammunition"
     };
+    static_assert(std::size(EquipGroupNames) == MW_EQUIP_GROUP_COUNT, "one name per equipment group");
 
     char const* GetEquipGroupName(uint8 group)
     {
@@ -261,8 +264,18 @@ namespace
         case INVTYPE_TABARD:            return 1u << EQUIPMENT_SLOT_TABARD;
         case INVTYPE_EQ_FACE:           return 1u << MW_EQUIP_GROUP_FACE;  // chunk 8.5b: no stock slot (research 12 section 6.2)
         case INVTYPE_EQ_ARMS:           return 1u << MW_EQUIP_GROUP_ARMS;
-        default:                        return 0;   // bags, quivers, ammunition, anything not worn: no group (research 12 section 4.1)
+        // MW-DEV R8a-5 (W6, T824): only the ammunition of a world that opts in; every other (a WoW hunter's) has no group, as on trunk
+        case INVTYPE_AMMO:              return IsClassAmmunition(proto) ? (1u << MW_EQUIP_GROUP_AMMO) : 0u;
+        default:                        return 0;   // bags, quivers, anything not worn: no group (research 12 section 4.1)
     }
+}
+
+/*static*/ bool Player::IsClassAmmunition(ItemTemplate const* proto)
+{
+    if (!proto || proto->InventoryType != INVTYPE_AMMO)
+        return false;
+    MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(proto->World);
+    return handler && handler->HasAmmunitionGroup();
 }
 
 bool Player::IsItemJudgedByClass(ItemTemplate const* proto) const
@@ -1872,7 +1885,8 @@ InventoryResult Player::_CanPutClassItemIn(uint8 classSlot, uint8 group, Item* i
         return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
     }
     // What the stock slot of the group would take (the item's type; an off hand weapon only with dual wield, a two-hander there only with Titan's Grip).
-    // Stage 8 chunk 8.5b: a group with no stock slot takes its own inventory type only (19 Face: 29; 20 Arms: 31)
+    // Stage 8 chunk 8.5b: a group with no stock slot takes its own inventory type only (19 Face: 29; 20 Arms: 31; R8a-5: 21 Ammunition: 24 of an
+    // opted-in world)
     if (group >= EQUIPMENT_SLOT_END ? (GetEquipGroupMaskOfItem(proto) & (1u << group)) == 0 : FindEquipSlot(proto, group, true) != group)
     {
         SetReason(reason, Acore::StringFormat("the item does not go in the {} slot", GetEquipGroupName(group)));
@@ -2162,6 +2176,11 @@ InventoryResult Player::WearClassEquipmentItem(uint8 classSlot, uint8 group, Ite
         return EQUIP_ERR_OK;
     }
 
+    // MW-DEV R8a-5 (W6, Rev 1 item 8): the Ammunition top-up, as WoW stacking.  The same stackable entry dropped on the place merges into the stack
+    // there up to its maximum (what does not fit stays in the bags); a different entry is the swap below (the old stack to the bags)
+    if (InventoryResult result = EQUIP_ERR_OK; worn && group == MW_EQUIP_GROUP_AMMO && _TopUpClassContainerStack(worn, item, classSlot, group, result, reason))
+        return result;
+
     // From the carried bags; the item already in the place (if any) goes where this one was, by the bags' own rules (a quiver takes only ammunition)
     ItemPosCountVec dest;
     if (worn)
@@ -2283,6 +2302,9 @@ InventoryResult Player::MoveClassEquipmentItem(uint8 fromClassSlot, uint8 fromGr
     if (InventoryResult result = _CanPutClassItemIn(toClassSlot, toGroup, item, reason); result != EQUIP_ERR_OK)
         return result;
     Item* other = GetClassContainerItem(toClassSlot, toGroup);
+    // MW-DEV R8a-5 (W6, Rev 1 item 8): the same stackable entry onto an Ammunition place tops it up (WearClassEquipmentItem has the rule)
+    if (InventoryResult result = EQUIP_ERR_OK; other && toGroup == MW_EQUIP_GROUP_AMMO && _TopUpClassContainerStack(other, item, toClassSlot, toGroup, result, reason))
+        return result;
     if (other)
     {
         if (InventoryResult result = _CanTakeClassItemOut(other); result != EQUIP_ERR_OK)
@@ -2316,6 +2338,54 @@ InventoryResult Player::MoveClassEquipmentItem(uint8 fromClassSlot, uint8 fromGr
     return EQUIP_ERR_OK;
 }
 
+// MW-DEV R8a-5 (W6, Rev 1 item 8): the top-up, as WoW stacking.  The caller has judged the drop (_CanPutClassItemIn; a source in a class container
+// also _CanTakeClassItemOut).  Only counts change: the stack keeps its place, and if it is in effect it stays in effect (an item's effects do not
+// depend on its count).  The source loses what moved; used up, it is destroyed at its place (DestroyItem: a class container source's effects come
+// off there, and what is in effect is brought up to date)
+bool Player::_TopUpClassContainerStack(Item* stack, Item* item, uint8 classSlot, uint8 group, InventoryResult& result, std::string* reason)
+{
+    if (!stack || !item || stack == item || stack->GetEntry() != item->GetEntry() || stack->GetMaxStackCount() <= 1)
+        return false;
+    uint32 const max = stack->GetMaxStackCount();
+    uint32 const room = stack->GetCount() < max ? max - stack->GetCount() : 0;
+    if (room == 0)
+    {
+        SetReason(reason, "the stack there is full");
+        result = EQUIP_ERR_CANT_CARRY_MORE_OF_THIS;
+        return true;
+    }
+    uint8 const srcBag = item->GetBagSlot();
+    uint8 const srcSlot = item->GetSlot();
+    bool const fromBags = IsCarriedBagPos(srcBag, srcSlot);
+    uint32 const had = item->GetCount();
+    uint32 const moved = std::min(room, had);
+    std::string const what = DescribeItem(item);
+    stack->SetCount(stack->GetCount() + moved);
+    if (IsInWorld())
+        stack->SendUpdateToPlayer(this);
+    stack->SetState(ITEM_CHANGED, this);
+    if (moved == had)
+    {
+        DestroyItem(srcBag, srcSlot, true);                 // the quest recount (a bag source) and, for a class container source, its effects off
+        if (!fromBags)
+            _UpdateClassContainerItemsInEffect(true);
+    }
+    else
+    {
+        if (fromBags)
+            ItemRemovedQuestCheck(item->GetEntry(), moved);
+        item->SetCount(had - moved);
+        if (IsInWorld())
+            item->SendUpdateToPlayer(this);
+        item->SetState(ITEM_CHANGED, this);
+    }
+    LOG_INFO("server.mwclass", "Player::_TopUpClassContainerStack: player {} ({}): {} (bag {}, slot {}) onto {} at the {} class's group {} ({}): {} of {} moved, the stack now {} of {}{}",
+        GetName(), GetGUID().GetCounter(), what, uint32(srcBag), uint32(srcSlot), DescribeItem(stack), GetClassSlotName(classSlot), uint32(group), GetEquipGroupName(group),
+        moved, had, stack->GetCount(), max, moved == had ? "; the source is used up" : "");
+    result = EQUIP_ERR_OK;
+    return true;
+}
+
 // CMSG_SWAP_ITEM with a class container on either side
 void Player::HandleClientClassEquipmentSwap(uint8 srcBag, uint8 srcSlot, uint8 dstBag, uint8 dstSlot)
 {
@@ -2331,22 +2401,34 @@ void Player::HandleClientClassEquipmentSwap(uint8 srcBag, uint8 srcSlot, uint8 d
     bool const otherWorldContainer = (IsWorldContainerAddress(srcBag) && !srcClass) || (IsWorldContainerAddress(dstBag) && !dstClass);
     std::string reason;
     InventoryResult result = EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+    uint32 const srcCount = srcItem ? srcItem->GetCount() : 0;     // R8a-5 (W6): a partial top-up leaves the source smaller in its place
+    // R8a-5: the answer to a partial top-up.  The client holds the dragged item locked until an answer names it; 83 shows no red line
+    InventoryResult const silentAnswer = InventoryResult(83);
 
     if (!srcItem)
         result = EQUIP_ERR_ITEM_NOT_FOUND;
     else if (otherWorldContainer)
         result = EQUIP_ERR_ITEMS_CANT_BE_SWAPPED;           // a class's place and a world's equipment (Ragnarok's) never meet
     else if (srcClass && dstClass)
+    {
         result = MoveClassEquipmentItem(srcClassSlot, srcSlot, dstClassSlot, dstSlot, &reason);
+        if (result == EQUIP_ERR_OK && GetItemByPos(srcBag, srcSlot) == srcItem && srcItem->GetCount() != srcCount)
+        {
+            result = silentAnswer;
+            reason = "a partial top-up (the rest stays)";
+        }
+    }
     else if (dstClass)
     {
         result = WearClassEquipmentItem(dstClassSlot, dstSlot, srcItem, &reason);
         // Nothing moved (the chosen class's own active item dropped on its own place: chunk 8.4a's client does not send it, but its choices may
-        // be a message behind): the client holds the item locked until an answer names it, and only a refusal does (result 0 is not read)
+        // be a message behind): the client holds the item locked until an answer names it, and only a refusal does (result 0 is not read).
+        // R8a-5 (W6): a partial top-up (the source smaller, still in its place) is answered silently
         if (result == EQUIP_ERR_OK && GetItemByPos(srcBag, srcSlot) == srcItem)
         {
-            result = EQUIP_ERR_CANT_DO_RIGHT_NOW;
-            reason = "it is already the active item there";
+            bool const toppedUp = srcItem->GetCount() != srcCount;
+            result = toppedUp ? silentAnswer : EQUIP_ERR_CANT_DO_RIGHT_NOW;
+            reason = toppedUp ? "a partial top-up (the rest stays)" : "it is already the active item there";
         }
     }
     else if (dstBag == INVENTORY_SLOT_BAG_0 && dstSlot < EQUIPMENT_SLOT_END)
@@ -2397,9 +2479,15 @@ bool Player::PlaceUnnamedEquipItem(Item* item, uint8 namedSlot, uint8& group, ui
     if (!IsCarriedBagPos(item->GetBagSlot(), item->GetSlot()) || GetItemByPos(item->GetBagSlot(), item->GetSlot()) != item)
         return false;                                       // from the bank, another stock slot: the stock rules as before
     // Stage 8 chunk 8.5b: a Face or Arms item fits no stock slot, so a right-click or a drop on any stock slot names no place for it: its group's place of
-    // the class the rules below pick (always done here: group 19 or 20 must never reach the stock equip, whose slot of that number is a bag slot)
+    // the class the rules below pick (always done here: group 19, 20 or 21 must never reach the stock equip, whose slot of that number is a bag slot).
+    // R8a-5 (W6): the lowest no-stock group the item fits (each such type fits one; Ammunition, 21, is the opted-in INVTYPE_AMMO)
     if (uint32 const noStock = GetEquipGroupMaskOfItem(proto) & MW_EQUIP_GROUP_NO_STOCK_MASK)
-        return _PlaceUnnamedNoStockItem(item, (noStock & (1u << MW_EQUIP_GROUP_FACE)) ? uint8(MW_EQUIP_GROUP_FACE) : uint8(MW_EQUIP_GROUP_ARMS));
+    {
+        uint8 noStockGroup = MW_EQUIP_GROUP_NO_STOCK_FIRST;
+        while ((noStock & (1u << noStockGroup)) == 0)
+            ++noStockGroup;
+        return _PlaceUnnamedNoStockItem(item, noStockGroup);
+    }
     if (namedSlot != NULL_SLOT && namedSlot >= EQUIPMENT_SLOT_END)
         return false;
 
@@ -2687,7 +2775,7 @@ void Player::CheckClassEquipmentInvariant(std::vector<std::string>& breaches) co
         see(worn, Acore::StringFormat("stock slot {}", uint32(g)));
         // Stage 8 chunk 8.5b (the coordinator's point 2): no item of type 29 or 31 in a stock slot
         if ((GetEquipGroupMaskOfItem(worn->GetTemplate()) & MW_EQUIP_GROUP_NO_STOCK_MASK) != 0)
-            breaches.push_back(Acore::StringFormat("stock slot {} holds {}, a Face or Arms item (inventory type {}), which has no stock slot", uint32(g), DescribeItem(worn),
+            breaches.push_back(Acore::StringFormat("stock slot {} holds {}, a Face, Arms or class Ammunition item (inventory type {}), which has no stock slot", uint32(g), DescribeItem(worn),
                 uint32(worn->GetTemplate()->InventoryType)));
         if (choice == MW_EQUIP_CHOICE_NONE)
         {
@@ -2717,7 +2805,7 @@ void Player::CheckClassEquipmentInvariant(std::vector<std::string>& breaches) co
 }
 
 // Research 12 section 7.2, SMSG_MW_EQUIPMENT (0x545), little endian: uint8 version (1); for the Primary, the Secondary and the Bonus: uint8 world (255 for
-// an empty slot), uint16 class id, uint8 Lua container id (125 to 127; 0 for an empty slot), uint32 group mask; then uint8 group count (21) and one
+// an empty slot), uint16 class id, uint8 Lua container id (125 to 127; 0 for an empty slot), uint32 group mask; then uint8 group count (22) and one
 // uint8 choice per group (0 none, 1 Primary, 2 Secondary, 3 Bonus).  New fields only at the end.  Sent after the class set (Player::SendClassSet: the
 // login and every class switch) and whenever a choice changes in the world
 void Player::SendClassEquipment()
@@ -2788,16 +2876,51 @@ namespace
     }
 
     // The stock slot _ApplyItemBonuses is given for an item of a group with no stock slot: an armor slot of the same body part (it reaches only the
-    // hooks OnPlayerCustomScalingStatValueBefore and OnPlayerApplyItemModsBefore, which no module of this tree implements, and picks no weapon path)
+    // hooks OnPlayerCustomScalingStatValueBefore and OnPlayerApplyItemModsBefore, which no module of this tree implements, and picks no weapon path).
+    // R8a-5 (W6): Ammunition (21) stands in as the shirt, never the ranged slot (that would take _ApplyWeaponDamage's weapon path)
     uint8 GetNoStockGroupStandInSlot(uint8 group)
     {
-        return group == MW_EQUIP_GROUP_ARMS ? uint8(EQUIPMENT_SLOT_SHOULDERS) : uint8(EQUIPMENT_SLOT_HEAD);
+        switch (group)
+        {
+            case MW_EQUIP_GROUP_ARMS:   return uint8(EQUIPMENT_SLOT_SHOULDERS);
+            case MW_EQUIP_GROUP_AMMO:   return uint8(EQUIPMENT_SLOT_BODY);
+            default:                    return uint8(EQUIPMENT_SLOT_HEAD);      // Face
+        }
     }
 }
 
 Item* Player::GetClassContainerItemInEffect(uint8 group) const
 {
     return IsNoStockGroup(group) ? m_mwClassItemInEffect[group - MW_EQUIP_GROUP_NO_STOCK_FIRST] : nullptr;
+}
+
+// MW-DEV R8a-5 (W6, Lane RO need A3): a shot from the Ammunition place (or any stack in effect at a no-stock group).  The last one destroys the stack
+// by DestroyItem at its container address: _OnClassContainerItemLeaving takes its effects off once and fires OnPlayerUnequip, and the item's rows
+// (item_instance, character_world_item) go at the next save as for any destroyed item.  Not DestroyItemCount: no count sees a class container
+uint32 Player::ConsumeClassContainerItemInEffect(uint8 group, uint32 count)
+{
+    Item* item = GetClassContainerItemInEffect(group);
+    if (!item || count == 0)
+        return 0;
+    uint32 const had = item->GetCount();
+    uint32 const taken = std::min(count, had);
+    if (taken == had)
+    {
+        uint8 const bag = item->GetBagSlot();
+        uint8 const slot = item->GetSlot();
+        LOG_INFO("server.mwclass", "Player::ConsumeClassContainerItemInEffect: player {} ({}): {} at group {} ({}): {} of {} taken; the stack is used up and destroyed",
+            GetName(), GetGUID().GetCounter(), DescribeItem(item), uint32(group), GetEquipGroupName(group), taken, had);
+        DestroyItem(bag, slot, true);
+        _UpdateClassContainerItemsInEffect(true);
+        return taken;
+    }
+    item->SetCount(had - taken);
+    if (IsInWorld())
+        item->SendUpdateToPlayer(this);
+    item->SetState(ITEM_CHANGED, this);
+    LOG_DEBUG("server.mwclass", "Player::ConsumeClassContainerItemInEffect: player {} ({}): {} at group {} ({}): {} taken, {} left", GetName(), GetGUID().GetCounter(),
+        DescribeItem(item), uint32(group), GetEquipGroupName(group), taken, had - taken);
+    return taken;
 }
 
 Item* Player::GetItemInEffectByGuid(ObjectGuid guid) const

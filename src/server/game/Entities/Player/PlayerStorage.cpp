@@ -3289,6 +3289,11 @@ InventoryResult Player::CanUseAmmo(uint32 item) const
         if (pProto->InventoryType != INVTYPE_AMMO)
             return EQUIP_ERR_ONLY_AMMO_CAN_GO_HERE;
 
+        // MW-DEV R8a-5 (W6, T824): an opted-in world's ammunition is equipment group 21's, never PLAYER_AMMO_ID's (SetAmmo, the start gear,
+        // scripts).  CMSG_SET_AMMO places it by the class rules before it gets here (WorldSession::HandleSetAmmoOpcode)
+        if (IsClassAmmunition(pProto))
+            return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+
         InventoryResult res = CanUseItem(pProto);
         if (res != EQUIP_ERR_OK)
             return res;
@@ -6117,7 +6122,16 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
 
     SetUInt64Value(PLAYER_FIELD_KNOWN_CURRENCIES, fields[52].Get<uint64>());
 
-    SetUInt32Value(PLAYER_AMMO_ID, fields[68].Get<uint32>());
+    // MW-DEV R8a-5 (W6): PLAYER_AMMO_ID never holds an opted-in world's ammunition (Player::IsClassAmmunition); a saved one (from before its world
+    // opted in) is cleared here, and the next save writes 0.  With no world opting in this is the stock line
+    uint32 savedAmmoId = fields[68].Get<uint32>();
+    if (savedAmmoId && IsClassAmmunition(sObjectMgr->GetItemTemplate(savedAmmoId)))
+    {
+        LOG_INFO("server.mwclass", "Player::LoadFromDB: player {} ({}): the saved ammunition {} is an opted-in world's (equipment group 21): PLAYER_AMMO_ID cleared",
+            GetName(), GetGUID().GetCounter(), savedAmmoId);
+        savedAmmoId = 0;
+    }
+    SetUInt32Value(PLAYER_AMMO_ID, savedAmmoId);
 
     // set which actionbars the client has active - DO NOT REMOVE EVER AGAIN (can be changed though, if it does change fieldwise)
     SetByteValue(PLAYER_FIELD_BYTES, 2, fields[70].Get<uint8>());
