@@ -60,6 +60,10 @@ struct PlayerSaveValues
     bool IsInventorySaved = true; // False for the money alone (Player::SaveGoldToDB outside SaveInventoryAndGoldToDB)
 };
 
+// MergedWorlds (T799): the ownXP OnPlayerGetOwnLevel passes in; a script that answers and leaves it so gives no own experience (the core keeps the
+// Primary record's, and a new record starts at 0)
+constexpr uint32 MW_OWN_XP_UNKNOWN = 0xFFFFFFFF;
+
 enum PlayerHook
 {
     PLAYERHOOK_ON_PLAYER_JUST_DIED,
@@ -293,6 +297,7 @@ enum PlayerHook
     PLAYERHOOK_ON_CREATE_SAVE,                     // MergedWorlds research 18 chunk 18.4a
     PLAYERHOOK_ON_CHAR_ENUM_LOOKS_QUERY, // MergedWorlds (MW-DEV 18.15a: the framed character list, phase 1)
     PLAYERHOOK_ON_CHAR_ENUM_LOOKS, // MergedWorlds (MW-DEV 18.15a: the framed character list, phase 2)
+    PLAYERHOOK_ON_GET_OWN_LEVEL, // MergedWorlds (T799; E:\MW\SHARED.md: a borrowed unit level)
     PLAYERHOOK_END
 };
 
@@ -1184,6 +1189,23 @@ public:
      * @return False while the character's own class abilities are put away (a game identity form plays by its own game's rules)
      */
     [[nodiscard]] virtual bool OnPlayerCanUseClassAbilities(Player* /*player*/) { return true; }
+
+    /**
+     * @brief MergedWorlds (T799): the unit's level is borrowed (a tether such as an EverQuest mentorship moved it); these are the player's own level
+     * and experience.
+     *
+     * The core asks it wherever the Primary's own progress is worked out from the unit's (Player::_GetPrimaryOwnProgress: the slots' real levels at
+     * every class level recompute, which every Unit::SetLevel runs, once more right after OnPlayerLoadFromDB, the Primary record's level and
+     * experience at every character save, and a new Primary record's).  Often, on the player's own thread: answer from memory.  The play level stays
+     * the unit's.  The first script that returns true answers; an answer of level 0 is ignored.  A script that answers sets both: ownXP comes in as
+     * MW_OWN_XP_UNKNOWN (0xFFFFFFFF), and one left so keeps the record's experience (a new record starts at 0)
+     *
+     * @param player Contains information about the Player
+     * @param ownLevel The player's own level, set by the script that answers
+     * @param ownXP The player's own experience into ownLevel, set by the script that answers
+     * @return True while the unit's level is borrowed and ownLevel and ownXP hold the own level and experience
+     */
+    [[nodiscard]] virtual bool OnPlayerGetOwnLevel(Player const* /*player*/, uint8& /*ownLevel*/, uint32& /*ownXP*/) { return false; }
 
     /**
      * @brief MergedWorlds: called before a dead player is released to a ghost by itself (the release timer running out, a logout while dead).

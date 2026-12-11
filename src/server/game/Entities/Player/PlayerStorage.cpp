@@ -6423,6 +6423,16 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     InitRunes();
 
     sScriptMgr->OnPlayerLoadFromDB(this);
+    // T799: the slots' real levels again, now that a module that lent the unit a level (a tether a crash left on: characters.level holds the borrowed
+    // level) has its state loaded and answers OnPlayerGetOwnLevel.  No peak is raised here; the next UpdateClassSetLevels starts from the own level.
+    // Only when a module answers with a level that is not the unit's, so without one nothing runs here (as trunk)
+    if (m_mwClassSet.loaded)
+    {
+        uint8 ownLevel = GetLevel();
+        uint32 ownXP = 0;
+        if (_GetPrimaryOwnProgress(ownLevel, ownXP) && ownLevel != GetLevel())
+            _RecomputeClassLevels();
+    }
 
     // make sure the unit is considered out of combat for proper loading
     ClearInCombat();

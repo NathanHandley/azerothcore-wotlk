@@ -507,6 +507,7 @@ public: /* PlayerScript */
     bool OnPlayerCanBuybackItem(Player* player, Item* item); // MergedWorlds
     bool OnPlayerCanRegenerate(Player* player); // MergedWorlds
     bool OnPlayerCanUseClassAbilities(Player* player); // MergedWorlds
+    bool OnPlayerGetOwnLevel(Player const* player, uint8& ownLevel, uint32& ownXP); // MergedWorlds (T799)
     bool OnPlayerCanAutoRelease(Player* player); // MergedWorlds
     void OnPlayerCreatureInteractionReach(Player* player, Creature const* creature, bool& isInReach); // MergedWorlds
     bool OnPlayerBeforeAutoAttack(Player* player, Unit* victim, float& extraRange, bool& hasOffhandAttack); // MergedWorlds
