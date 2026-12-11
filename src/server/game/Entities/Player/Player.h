@@ -4574,6 +4574,8 @@ protected:
     void _PersistClassSetNow();
     void _RecomputeClassSet();
     bool _RecomputeClassLevels();
+    // T799: the own level and experience when a module says the unit's level is borrowed (OnPlayerGetOwnLevel); false (both untouched) otherwise
+    bool _GetPrimaryOwnProgress(uint8& ownLevel, uint32& ownXP) const;
     MWClassRecordRow& _GetOrAddClassRecord(MWActiveClass const& slot);
     // Stage 6 chunk 6.1: the seam a Secondary's own level change runs (GiveClassXP and SetClassRealLevel), after the record took the new level.
     // raisePeak false (30-M2a-2, R-M1): UndoClassProgress's rerun, whose oldLevel is the level that never committed, so the peak is not raised to it
