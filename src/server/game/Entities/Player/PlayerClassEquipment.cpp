@@ -289,8 +289,15 @@ uint32 Player::GetClassEquipmentGroupMask(uint8 classSlot) const
     if (classSlot >= MAX_MW_CLASS_SLOTS || !m_mwClassSet.slots[classSlot].IsSet())
         return 0;
     MWActiveClass const& cls = m_mwClassSet.slots[classSlot];
-    MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(cls.cls.world);
-    return (handler ? handler->GetEquipmentGroupMask(cls.cls.id) : MW_EQUIP_GROUP_STOCK_MASK) & ((1u << MW_EQUIP_GROUP_COUNT) - 1);
+    return GetHandlerEquipmentGroupMask(sMWClassMgr->GetWorldHandler(cls.cls.world), cls.cls.id);
+}
+
+/*static*/ uint32 Player::GetHandlerEquipmentGroupMask(MWClassWorldHandler const* handler, uint16 classId)
+{
+    uint32 mask = (handler ? handler->GetEquipmentGroupMask(classId) : MW_EQUIP_GROUP_STOCK_MASK) & ((1u << MW_EQUIP_GROUP_COUNT) - 1);
+    if (!handler || !handler->HasAmmunitionGroup())
+        mask &= ~(1u << MW_EQUIP_GROUP_AMMO);           // R8a-5 review: no opt-in, no group 21 (so no choice, row or SMSG_MW_EQUIPMENT bit for it)
+    return mask;
 }
 
 InventoryResult Player::CanClassWearItem(uint8 classSlot, ItemTemplate const* proto, bool atLoad, uint8 group, std::string* reason, bool* handlerCode,
@@ -1270,7 +1277,7 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
             if (!candidate.first.IsSet() || candidate.first.world != proto->World)
                 continue;
             MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(candidate.first.world);
-            uint32 const groups = handler ? handler->GetEquipmentGroupMask(candidate.first.id) : MW_EQUIP_GROUP_STOCK_MASK;
+            uint32 const groups = GetHandlerEquipmentGroupMask(handler, candidate.first.id);
             if ((groups & (1u << g)) == 0)
                 continue;
             if (handler && !handler->ClassMayWearItem(this, candidate.first.id, proto, nullptr, true))
@@ -2213,6 +2220,23 @@ InventoryResult Player::WearClassEquipmentItem(uint8 classSlot, uint8 group, Ite
     return EQUIP_ERR_OK;
 }
 
+namespace
+{
+    // MW-DEV R8a-5 review: the stock merge's refusals for an Ammunition top-up of target by source (Player::SwapItem's merge: the item being
+    // looted, Item::CanBeMergedPartlyWith's maker rule; a stack offered in the trade window stays put, as PlayerWorldEquipment's moves).  OK: they
+    // may merge.  ITEM_CANT_STACK: no merge (a different maker; the caller's swap runs, as stock).  Any other code refuses the drop
+    InventoryResult CheckClassStackMerge(Player const* player, Item const* target, Item const* source)
+    {
+        if (target->GetGuidValue(ITEM_FIELD_CREATOR) != source->GetGuidValue(ITEM_FIELD_CREATOR))
+            return EQUIP_ERR_ITEM_CANT_STACK;
+        if (target->IsInTrade() || source->IsInTrade() || player->GetLootGUID() == target->GetGUID() || player->GetLootGUID() == source->GetGUID())
+            return EQUIP_ERR_CANT_DO_RIGHT_NOW;
+        if (target->m_lootGenerated || source->m_lootGenerated)
+            return EQUIP_ERR_ALREADY_LOOTED;
+        return EQUIP_ERR_OK;
+    }
+}
+
 // Section 5.2, take off
 InventoryResult Player::TakeOffClassEquipmentItem(uint8 classSlot, uint8 group, uint8 bag, uint8 bagSlot, std::string* reason)
 {
@@ -2231,7 +2255,15 @@ InventoryResult Player::TakeOffClassEquipmentItem(uint8 classSlot, uint8 group, 
     if (bag != NULL_BAG && bagSlot != NULL_SLOT)
         if (Item* other = GetItemByPos(bag, bagSlot))
         {
+            InventoryResult mergeResult = EQUIP_ERR_ITEM_CANT_STACK;
             if (group == MW_EQUIP_GROUP_AMMO && other->GetEntry() == item->GetEntry() && other->GetMaxStackCount() > 1 && IsCarriedBagPos(bag, bagSlot))
+                mergeResult = CheckClassStackMerge(this, other, item);
+            if (mergeResult != EQUIP_ERR_OK && mergeResult != EQUIP_ERR_ITEM_CANT_STACK)
+            {
+                SetReason(reason, "the stack is in use (looted or in a trade)");
+                return mergeResult;
+            }
+            if (mergeResult == EQUIP_ERR_OK)
             {
                 uint32 const max = other->GetMaxStackCount();
                 uint32 const room = other->GetCount() < max ? max - other->GetCount() : 0;
@@ -2252,7 +2284,7 @@ InventoryResult Player::TakeOffClassEquipmentItem(uint8 classSlot, uint8 group, 
                 ItemAddedQuestCheck(other->GetEntry(), moved);
                 if (moved == had)
                 {
-                    DestroyItem(item->GetBagSlot(), item->GetSlot(), true);     // its effects come off (_OnClassContainerItemLeaving)
+                    DestroyItem(item->GetBagSlot(), item->GetSlot(), true);     // its effects come off (_OnClassContainerItemLeaving); no quest recount there
                     _UpdateClassContainerItemsInEffect(true);
                 }
                 else
@@ -2385,6 +2417,14 @@ bool Player::_TopUpClassContainerStack(Item* stack, Item* item, uint8 classSlot,
 {
     if (!stack || !item || stack == item || stack->GetEntry() != item->GetEntry() || stack->GetMaxStackCount() <= 1)
         return false;
+    if (InventoryResult const mergeResult = CheckClassStackMerge(this, stack, item); mergeResult != EQUIP_ERR_OK)
+    {
+        if (mergeResult == EQUIP_ERR_ITEM_CANT_STACK)
+            return false;                                   // a different maker: no merge, the caller's swap
+        SetReason(reason, "the stack is in use (looted or in a trade)");
+        result = mergeResult;
+        return true;
+    }
     uint32 const max = stack->GetMaxStackCount();
     uint32 const room = stack->GetCount() < max ? max - stack->GetCount() : 0;
     if (room == 0)
@@ -2405,7 +2445,7 @@ bool Player::_TopUpClassContainerStack(Item* stack, Item* item, uint8 classSlot,
     stack->SetState(ITEM_CHANGED, this);
     if (moved == had)
     {
-        DestroyItem(srcBag, srcSlot, true);                 // the quest recount (a bag source) and, for a class container source, its effects off
+        DestroyItem(srcBag, srcSlot, true);                 // the quest recount (a bag source only: DestroyItem skips it at a class container) or its effects off
         if (!fromBags)
             _UpdateClassContainerItemsInEffect(true);
     }
@@ -2453,6 +2493,7 @@ void Player::HandleClientClassEquipmentSwap(uint8 srcBag, uint8 srcSlot, uint8 d
         result = MoveClassEquipmentItem(srcClassSlot, srcSlot, dstClassSlot, dstSlot, &reason);
         if (result == EQUIP_ERR_OK && GetItemByPos(srcBag, srcSlot) == srcItem && srcItem->GetCount() != srcCount)
         {
+            _ClearClassRefusalText();                       // R8a-5 review: no kept text ever prints with the silent answer
             result = silentAnswer;
             reason = "a partial top-up (the rest stays)";
         }
@@ -2466,6 +2507,8 @@ void Player::HandleClientClassEquipmentSwap(uint8 srcBag, uint8 srcSlot, uint8 d
         if (result == EQUIP_ERR_OK && GetItemByPos(srcBag, srcSlot) == srcItem)
         {
             bool const toppedUp = srcItem->GetCount() != srcCount;
+            if (toppedUp)
+                _ClearClassRefusalText();                   // R8a-5 review: no kept text ever prints with the silent answer
             result = toppedUp ? silentAnswer : EQUIP_ERR_CANT_DO_RIGHT_NOW;
             reason = toppedUp ? "a partial top-up (the rest stays)" : "it is already the active item there";
         }
@@ -2484,6 +2527,7 @@ void Player::HandleClientClassEquipmentSwap(uint8 srcBag, uint8 srcSlot, uint8 d
         result = TakeOffClassEquipmentItem(srcClassSlot, srcSlot, dstBag, dstSlot, &reason);
         if (result == EQUIP_ERR_OK && GetItemByPos(srcBag, srcSlot) == srcItem && srcItem->GetCount() != srcCount)
         {
+            _ClearClassRefusalText();                       // R8a-5 review: no kept text ever prints with the silent answer
             result = silentAnswer;
             reason = "a partial top-up of the bag stack (the rest stays in the place)";
         }
@@ -3251,6 +3295,7 @@ bool Player::_PlaceUnnamedNoStockItem(Item* item, uint8 group)
     // the client's lock on it, as HandleClientClassEquipmentSwap does
     if (result == EQUIP_ERR_OK && GetItemByPos(srcBag, srcSlot) == item)
     {
+        _ClearClassRefusalText();                           // R8a-5 review: no kept text ever prints with the silent answer
         SendEquipError(InventoryResult(83), item, nullptr);
         LOG_INFO("server.mwclass", "Player::PlaceUnnamedEquipItem: player {} ({}): {} topped up the {} class's {} place; the rest stays in the bags", GetName(),
             GetGUID().GetCounter(), DescribeItem(item), GetClassSlotName(target), GetEquipGroupName(group));

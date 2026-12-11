@@ -2122,6 +2122,10 @@ public:
     [[nodiscard]] bool WasEquipHookRefusalRemapped() const { return m_mwEquipHookRemapped; }
     // The groups the class in a slot has (its world handler's GetEquipmentGroupMask); 0 for an empty slot
     [[nodiscard]] uint32 GetClassEquipmentGroupMask(uint8 classSlot) const;
+    // MW-DEV R8a-5 review: a class's groups as its world handler gives them (no handler: the stock groups), every read of a handler's group mask
+    // goes through here.  Cut to MW_EQUIP_GROUP_COUNT, and group 21 (Ammunition) only for a handler whose HasAmmunitionGroup is true: a world that
+    // does not opt in never has group 21, even when its mask is built from MW_EQUIP_GROUP_NO_STOCK_MASK (mod-everquest's)
+    [[nodiscard]] static uint32 GetHandlerEquipmentGroupMask(MWClassWorldHandler const* handler, uint16 classId);
     // A group's choice (MW_EQUIP_CHOICE_NONE, or class slot + 1) and whether it was read from or written to the table (else derived)
     [[nodiscard]] uint8 GetEquipmentChoice(uint8 group) const;
     [[nodiscard]] bool IsEquipmentChoiceStored(uint8 group) const;
@@ -2142,7 +2146,7 @@ public:
     // MW-DEV R8a-5 (W6, A3): takes up to count from the stack in effect at a group with no stock slot (21 Ammunition: a shot) and returns how many
     // were taken (0 with none in effect, or count 0).  A stack brought to 0 is destroyed (DestroyItem: its effects come off and OnPlayerUnequip
     // fires, its rows go at the next save) and what is in effect is brought up to date; a smaller stack is saved at the next save.  No refill.
-    // DestroyItem's quest recount runs at 0 (no count sees a class container, so it changes nothing).  The player's own thread
+    // DestroyItem skips its quest recount for an item in a class container (no quest count ever saw it).  The player's own thread
     uint32 ConsumeClassContainerItemInEffect(uint8 group, uint32 count);
     // GetItemByGuid, and failing that an item in effect in a class container.  Only for the spell and aura code (a cast item: an equip spell's aura
     // names its item).  GetItemByGuid itself never finds an item in a class container, so no handler that finds an item by guid (sell, mail, auction,

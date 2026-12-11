@@ -1813,7 +1813,7 @@ void Player::_MailClosedClassEquipment(std::vector<MWClassDroppedItems> const& d
         // Chunk W2a (W2.5, research 19 D589): no equipment group is the one condition; a class with a carried class inventory is handed too (its rows
         // were mailed by the candidates above, CHAR_SEL_MW_CLASS_INV_COUNTS).  Ragnarok and City of Heroes say UsesClassInventory false today, so the
         // classes handed are the same until W3b
-        if (!handler || handler->GetEquipmentGroupMask(cls.id) != 0)
+        if (!handler || GetHandlerEquipmentGroupMask(handler, cls.id) != 0)     // R8a-5 review: the one read of a handler's groups
             continue;
         uint32 const closedReasons = GetClassClosedReasons(cls);
         if (!closedReasons || (closedReasons & MW_CLASS_CLOSED_UNKNOWN) || !(closedReasons & (MW_CLASS_CLOSED_ALIGNMENT | MW_CLASS_CLOSED_ROLE)))
@@ -3166,7 +3166,7 @@ void Player::_PerformClassSwitch()
                 continue;
             newSlotClass[cls.slot] = &cls;
             MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(cls.cls.world);
-            groupMaskOf[cls.slot] = (handler ? handler->GetEquipmentGroupMask(cls.cls.id) : MW_EQUIP_GROUP_STOCK_MASK) & ((1u << MW_EQUIP_GROUP_COUNT) - 1);
+            groupMaskOf[cls.slot] = GetHandlerEquipmentGroupMask(handler, cls.cls.id);   // R8a-5 review: group 21 only for an opted-in world
             newEquipGroups |= groupMaskOf[cls.slot];
         }
         // Whether the class in new slot n has an item for group g

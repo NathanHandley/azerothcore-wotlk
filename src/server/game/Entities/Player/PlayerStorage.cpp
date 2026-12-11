@@ -3918,7 +3918,10 @@ void Player::DestroyItem(uint8 bag, uint8 slot, bool update)
 
         ApplyItemObtainSpells(pItem, false);
 
-        ItemRemovedQuestCheck(pItem->GetEntry(), pItem->GetCount());
+        // MW-DEV R8a-5 review: an item at a world container address (a class's place: an Ammunition stack used up or emptied by a top-up; also a
+        // timer or script destroying one there) was never in a quest count (GetItemCount does not see world containers), so its destroy changes none
+        if (!IsWorldContainerAddress(bag))
+            ItemRemovedQuestCheck(pItem->GetEntry(), pItem->GetCount());
 
         sScriptMgr->OnItemRemove(this, pItem);
 
