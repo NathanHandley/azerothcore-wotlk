@@ -41,6 +41,9 @@
 #include <unordered_map>
 #include <vector>
 
+class Player;
+struct MWClassRecordRow;
+
 class MWMetaGrid
 {
 public:
@@ -96,6 +99,13 @@ public:
     uint8 GetTopLevel(uint8 world) const;
     bool IsTopLevelSet(uint8 world) const;
     std::string DescribeTopLevels() const;
+
+    // 30-M2a-2 (spec 5.2, 5.3): a class record's default progress (MWClassWorldHandler::GetMetaProgress's body, and the answer when its world has no
+    // handler): min(max(peak_level, level), top) / top with top = GetTopLevel(row.world); top 0: den 0.  GetMetaProgressFor asks the record's world
+    // handler (the default when none).  HalfOf: floor(PointsPerClass x min(num, den) / den), 0 when den is 0 (32-bit, never above PointsPerClass)
+    void GetDefaultMetaProgress(MWClassRecordRow const& row, uint16& num, uint16& den) const;
+    void GetMetaProgressFor(Player const* player, MWClassRecordRow const& row, uint16& num, uint16& den) const;
+    uint16 HalfOf(uint16 num, uint16 den) const;
 
     // Settings (OnAfterConfigLoad: startup and .reload config)
     void LoadSettings(bool reload);

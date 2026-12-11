@@ -37,6 +37,7 @@
 #include "World.h"
 #include <map>
 #include <memory>
+#include <unordered_map>
 #include <utility>
 
 class Creature;
@@ -306,6 +307,16 @@ private:
     ObjectGuid _guid;
 };
 
+// MW-DEV 18.15a (research 18 chunk 18.15; the code is Handlers\MWCharEnum.h/.cpp): one character of the last framed character list, kept by the
+// session for 18.19's request (memory only): the saved world and, per LISTED world, its reason (0: loginable).  A world not in the map is not
+// listed.  The saved world is always listed (reason 3 when its module is off)
+class MWEnumQueryHolder;
+struct MWEnumCharacterCache
+{
+    uint8 SavedWorld = 0;
+    std::map<uint8, uint8> ReasonByWorld;
+};
+
 constexpr Seconds PLAY_TIME_LIMIT_APPROACHING_PARTIAL = Hours(2) + Minutes(30);
 constexpr Seconds PLAY_TIME_LIMIT_PARTIAL             = Hours(3);
 constexpr Seconds PLAY_TIME_LIMIT_APPROACHING_FULL    = Hours(4) + Minutes(30);
@@ -573,6 +584,9 @@ public:
     int16 GetMWPetCommandCast() const { return _mwPetCommandCast; }
     void SetMWPetCommandCast(int16 cast) { _mwPetCommandCast = cast; }
     void KickPlayer(bool setKicked = true) { return this->KickPlayer("Unknown reason", setKicked); }
+    // MergedWorlds CORE-QUEUE 8c2 (Lane CoH's finding): a string literal converts to bool before std::string, so KickPlayer("reason") picked the
+    // overload above and logged "Unknown reason"; this one takes it
+    void KickPlayer(char const* reason, bool setKicked = true) { return this->KickPlayer(std::string(reason), setKicked); }
     void KickPlayer(std::string const& reason, bool setKicked = true);
 
     // Returns true if all contained hyperlinks are valid
@@ -728,7 +742,16 @@ public:                                                 // opcodes handlers
     // MergedWorlds devops: world handoff (MWDevops/MWHandoff.cpp)
     void MWHandoffEnterWorld(ObjectGuid playerGuid);
     std::shared_ptr<WorldSocket> const& MWGetSocket() const { return m_Socket; }
-    void HandleCharEnum(PreparedQueryResult result);
+    // MW-DEV 18.15a: mwHolder set for an announced session's list (the framed block), null for the legacy list
+    void HandleCharEnum(PreparedQueryResult result, MWEnumQueryHolder const* mwHolder = nullptr);
+    // MW-DEV 18.15a: the session announced the framed list (CMSG_CHAR_ENUM's body was MW_ENUM_ANNOUNCE_MAGIC, MWCharEnum.h); never cleared
+    bool MWEnumAnnounced() const { return _mwEnumAnnounced; }
+    // MW-DEV 18.15a: a character of the last framed list (null: not in it, or the last list was legacy).  For 18.19's request
+    MWEnumCharacterCache const* GetMWEnumCharacter(ObjectGuid::LowType guidLow) const
+    {
+        auto itr = _mwEnumIdentities.find(guidLow);
+        return itr != _mwEnumIdentities.end() ? &itr->second : nullptr;
+    }
     void HandlePlayerLoginFromDB(LoginQueryHolder const& holder);
     // MergedWorlds account bank: a login waits while another character of the account is still in the world or being saved
     void QueryPlayerLogin(ObjectGuid playerGuid);
@@ -1346,6 +1369,10 @@ private:
     // this stores the GUIDs of the characters who can login
     // characters who failed on Player::BuildEnumData shouldn't login
     GuidSet _legitCharacters;
+
+    // MW-DEV 18.15a: the framed character list (Handlers\MWCharEnum.h)
+    bool _mwEnumAnnounced = false;
+    std::unordered_map<ObjectGuid::LowType, MWEnumCharacterCache> _mwEnumIdentities;   // Cleared by every list, refilled by a framed one
 
     ObjectGuid::LowType m_GUIDLow;                     // set logined or recently logout player (while m_playerRecentlyLogout set)
     Player* _player;

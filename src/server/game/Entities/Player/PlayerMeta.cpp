@@ -21,6 +21,12 @@
  * state.  The copies of the grid (one per class combination), their two layouts, the live layout's derivation, the role reset and the grid-version
  * refund; loaded at login, saved with the character.
  *
+ * Part 2 (30-M2a-2, research 30 sections 4.2 and 5.1-5.6; plan E:\MW\mw-dev2\scratch\s30m2a2\PLAN.md with Lane Core's review): Meta Points.  A
+ * copy's computed points are floor(PointsPerClass x num / den) for each of its two class records (MWClassWorldHandler::GetMetaProgress); its earned
+ * points are a high-water mark, only ever raised (here, and in SQL by GREATEST).  A peak or level change only marks a flag (MarkMetaPointsDirty);
+ * Player::Update works the live copy out (_UpdateMetaPoints) and writes the Meta rows at once in their own async transaction, refused exactly when
+ * SaveToDB is (a swapped profile never taken on, the 8c1 logout without the save, .mwinv nosave).  The save re-checks the live copy silently.
+ *
  * Content-free (T501/T505): a layout grows from every start node (kind 0) whose role is one of the character's roles, however many the grid has;
  * nothing here knows how many there are, where they are, or any other kind.
  *
@@ -39,6 +45,7 @@
 #include "Player.h"
 #include "StringFormat.h"
 #include "WorldSession.h"
+#include <algorithm>
 #include <deque>
 
 namespace
@@ -171,9 +178,20 @@ void Player::SendMetaPendingLines()
 
 void Player::_LoadMetaState(PreparedQueryResult meta, PreparedQueryResult combos, PreparedQueryResult nodes, PreparedQueryResult sources)
 {
-    // A class switch reload keeps the state in memory (D1759): it never reads the rows again
+    // The state is loaded once per login.  A class switch does not come here (its reload is ReloadProfileFromDB, which keeps m_mwMeta in memory,
+    // D1759); this guard only keeps a loaded state if LoadFromDB ever runs again on the same object.  30-M2a-2: DEBUG, with what is kept
     if (m_mwMeta && m_mwMeta->loaded)
+    {
+        MWMetaState const& kept = *m_mwMeta;
+        uint32 halvesKnown = 0;
+        for (auto const& [combo, copy] : kept.copies)
+            if (copy.halvesKnown)
+                ++halvesKnown;
+        LOG_DEBUG(LOG_NAME, "Player::_LoadMetaState: player {} ({}): the Meta state kept through a reload: points dirty {}, announce {}, "
+            "write pending {}, peak write pending {}; {} copies, {} with halves known; test {}", GetName(), GetGUID().GetCounter(), kept.pointsDirty ? "yes" : "no",
+            kept.pointsAnnounce ? "yes" : "no", kept.writePending ? "yes" : "no", kept.peakWritePending ? "yes" : "no", kept.copies.size(), halvesKnown, kept.testPoints);
         return;
+    }
     m_mwMeta = std::make_unique<MWMetaState>();
     MWMetaState& state = *m_mwMeta;
 
@@ -240,6 +258,8 @@ void Player::_LoadMetaState(PreparedQueryResult meta, PreparedQueryResult combos
         while (sources->NextRow());
     }
     state.loaded = true;
+    // 30-M2a-2 (spec 5.4): the live copy is worked out at the first update in the world, silently (a first compute never announces: halvesKnown)
+    state.pointsDirty = true;
 
     LOG_DEBUG(LOG_NAME, "Player::_LoadMetaState: player {} ({}): row {}, {} copies, {} held node rows, {} astral sources done", GetName(), GetGUID().GetCounter(),
         state.hasRow ? "yes" : "no", state.copies.size(), nodeRows, state.sourcesDone.size());
@@ -321,7 +341,11 @@ void Player::OnMetaLiveLayoutMaybeChanged(char const* why, bool silent)
         state.seenRole = role;
         state.seenSecondaryRole = secondaryRole;
         state.dirty = true;
+        MarkProgressionSummaryDirty();      // 30-M2a-2 (R-S8): metaFree follows the roles (unset: not ready)
     }
+
+    // 30-M2a-2 (D6): the live copy's points are worked out at the next update (silently: announce is never asked here)
+    state.pointsDirty = true;
 
     // The live copy (D1757): a new pair is announced; a copy made live for the first time gets its row
     MWMetaCombo const combo = GetMetaLiveCombo();
@@ -331,11 +355,14 @@ void Player::OnMetaLiveLayoutMaybeChanged(char const* why, bool silent)
         state.seenCombo = combo;
         state.dirty = true;
         ++state.stateSeq;
+        MarkProgressionSummaryDirty();      // 30-M2a-2 (R-S8): metaFree is the live copy's
         if (combo.IsSet())
         {
             MWMetaCopy& copy = state.copies[combo];
             if (!copy.hasRow)
                 copy.rowDirty = true;
+            // 30-M2a-2 (R-S1): its first compute as the live copy is silent
+            copy.halvesKnown = false;
             uint32 const spent = GetMetaSpent(combo, copy.activeSpec);
             LOG_INFO(LOG_NAME, "Player::OnMetaLiveLayoutMaybeChanged: player {} ({}): live copy now {} ({} {} {} {}), spec {}, {} spent ({})", GetName(),
                 GetGUID().GetCounter(), GetMetaComboText(combo), combo.aWorld, combo.aKey, combo.bWorld, combo.bKey, copy.activeSpec, spent, why);
@@ -351,6 +378,17 @@ void Player::_SaveMetaState(CharacterDatabaseTransaction trans)
         return;
     MWMetaState& state = *m_mwMeta;
     ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+
+    // 30-M2a-2 (spec 5.4, "the save path re-checks", D11): the live copy worked out again, so a rise a level change marked but no update has worked
+    // out yet is saved with the rest (a logout, the class switch's own save, and RewardQuest's full save right after a quest's level-up, whose line
+    // is then sent from here).  pointsDirty stays: the next update still runs (after a class switch, for the new live copy) and finds nothing more.
+    // Never while loading or inside a class switch's reload; nothing while Meta is off
+    if (sMWMetaMgr->IsEnabled() && !IsProfileSwapReloading() && !(GetSession() && GetSession()->PlayerLoading()))
+    {
+        bool const announce = state.pointsAnnounce;
+        if (_RecomputeMetaPoints(announce, "the save's re-check") && announce)
+            state.pointsAnnounce = false;
+    }
 
     if (state.dirty)
     {
@@ -421,4 +459,310 @@ void Player::_SaveMetaState(CharacterDatabaseTransaction trans)
             copy.layoutDirty[spec] = false;
         }
     }
+}
+
+// ====================================================================== Meta Points (30-M2a-2)
+
+void Player::MarkMetaPointsDirty(bool announce)
+{
+    if (!m_mwMeta || !m_mwMeta->loaded)
+        return;
+    m_mwMeta->pointsDirty = true;
+    if (announce)
+        m_mwMeta->pointsAnnounce = true;
+}
+
+void Player::GetMetaPoints(MWMetaCombo const& combo, MWMetaPoints& points) const
+{
+    points = MWMetaPoints();
+    if (!combo.IsSet())
+        return;
+    uint8 const worlds[2] = { combo.aWorld, combo.bWorld };
+    uint32 const keys[2] = { combo.aKey, combo.bKey };
+    for (uint8 i = 0; i < 2; ++i)
+    {
+        if (worlds[i] == MW_META_COMBO_WORLD_NONE)
+            continue;
+        MWClassRecordRow const* row = GetClassRecord(worlds[i], keys[i]);
+        if (!row)
+        {
+            LOG_DEBUG(LOG_NAME, "Player::GetMetaPoints: player {} ({}): no record of class ({}, {}) of the pair: its half is 0", GetName(), GetGUID().GetCounter(),
+                worlds[i], keys[i]);
+            continue;
+        }
+        points.hasRecord[i] = true;
+        points.level[i] = std::max(row->peakLevel, row->level);
+        sMWMetaMgr->GetMetaProgressFor(this, *row, points.num[i], points.den[i]);
+        points.half[i] = sMWMetaMgr->HalfOf(points.num[i], points.den[i]);
+    }
+    points.computed = uint16(points.half[0] + points.half[1]);
+    uint32 const perClass = uint32(std::max(sMWMetaMgr->GetInt(MWMetaMgr::SETTING_POINTS_PER_CLASS), 0));
+    points.levelMax = uint16(perClass * (combo.HasSecond() ? 2 : 1));
+    uint8 spec = 1;
+    if (m_mwMeta)
+    {
+        auto itr = m_mwMeta->copies.find(combo);
+        if (itr != m_mwMeta->copies.end())
+        {
+            points.storedEarned = itr->second.earned;
+            spec = itr->second.activeSpec;
+        }
+        points.astral = m_mwMeta->astralEarned;
+        points.test = m_mwMeta->testPoints;
+    }
+    points.earned = std::max(points.storedEarned, points.computed);
+    points.testCounted = sMWMetaMgr->GetInt(MWMetaMgr::SETTING_TEST_GRANTS) != 0;
+    points.total = uint32(points.earned) + points.astral + (points.testCounted ? points.test : 0);
+    points.spent = GetMetaSpent(combo, spec);
+    points.free = int32(points.total) - int32(points.spent);
+}
+
+bool Player::_IsMetaPointsWaiting() const
+{
+    return !IsInWorld() || !GetSession() || GetSession()->PlayerLoading() || IsProfileSwapReloading();
+}
+
+bool Player::_RecomputeMetaPoints(bool announce, char const* why)
+{
+    if (!m_mwMeta || !m_mwMeta->loaded)
+        return false;
+    MWMetaState& state = *m_mwMeta;
+    MWMetaCombo const combo = GetMetaLiveCombo();
+    if (!combo.IsSet())
+        return false;
+
+    MWMetaPoints points;
+    GetMetaPoints(combo, points);
+    MWMetaCopy& copy = state.copies[combo];
+    bool const known = copy.halvesKnown;
+    uint16 const oldHalf[2] = { copy.lastHalf[0], copy.lastHalf[1] };
+    copy.lastHalf[0] = points.half[0];
+    copy.lastHalf[1] = points.half[1];
+    copy.halvesKnown = true;
+
+    if (points.computed <= copy.earned)
+    {
+        // The copy's first compute (the login, a new live pair) at INFO, so a log shows when it ran; the rest at DEBUG
+        if (!known)
+            LOG_INFO(LOG_NAME, "Player::_RecomputeMetaPoints: player {} ({}): {} ({} {} {} {}) ({}): first compute: halves {} + {} = {}, earned {} kept", GetName(),
+                GetGUID().GetCounter(), GetMetaComboText(combo), combo.aWorld, combo.aKey, combo.bWorld, combo.bKey, why, points.half[0], points.half[1],
+                points.computed, copy.earned);
+        else
+            LOG_DEBUG(LOG_NAME, "Player::_RecomputeMetaPoints: player {} ({}): {} ({}): halves {} {}, computed {}, earned {} kept", GetName(), GetGUID().GetCounter(),
+                GetMetaComboText(combo), why, points.half[0], points.half[1], points.computed, copy.earned);
+        return false;
+    }
+
+    uint16 const oldEarned = copy.earned;
+    copy.earned = points.computed;
+    copy.rowDirty = true;
+    state.writePending = true;
+    MarkProgressionSummaryDirty();
+    bool const line = announce && known && IsInWorld();
+    LOG_INFO(LOG_NAME, "Player::_RecomputeMetaPoints: player {} ({}): {} ({} {} {} {}) ({}): halves {} ({}/{}) + {} ({}/{}) = {}: earned {} -> {}; {}", GetName(),
+        GetGUID().GetCounter(), GetMetaComboText(combo), combo.aWorld, combo.aKey, combo.bWorld, combo.bKey, why, points.half[0], points.num[0], points.den[0],
+        points.half[1], points.num[1], points.den[1], points.computed, oldEarned, copy.earned,
+        line ? "announced" : (known ? "silent (not asked to announce)" : "silent (the copy's first compute since the login or since it became live)"));
+    if (!line)
+        return true;
+
+    // "You earned 1 Meta Point (Bard reached level 42): 76 of 100."  The classes whose half rose since the last compute, at max(peak, level)
+    uint8 const worlds[2] = { combo.aWorld, combo.bWorld };
+    uint32 const keys[2] = { combo.aKey, combo.bKey };
+    std::string reached;
+    for (uint8 i = 0; i < 2; ++i)
+        if (points.hasRecord[i] && points.half[i] > oldHalf[i])
+            reached += Acore::StringFormat("{}{} reached level {}", reached.empty() ? "" : ", ", RecordText(this, worlds[i], keys[i]), points.level[i]);
+    uint32 const gained = uint32(copy.earned - oldEarned);
+    _AddMetaLine(Acore::StringFormat("You earned {} Meta Point{}{}: {} of {}.", gained, gained == 1 ? "" : "s",
+        reached.empty() ? std::string() : " (" + reached + ")", copy.earned, points.levelMax));
+    return true;
+}
+
+void Player::_UpdateMetaPoints()
+{
+    MWMetaState& state = *m_mwMeta;
+    // Off is off (part 1): nothing is worked out or written; metaFree goes back to "not ready"
+    if (!state.loaded || !sMWMetaMgr->IsEnabled())
+    {
+        state.pointsDirty = false;
+        state.pointsAnnounce = false;
+        state.writePending = false;
+        state.peakWritePending = false;
+        MarkProgressionSummaryDirty();
+        return;
+    }
+    // Loading, a class switch's reload, out of the world: the flags wait for the next update
+    if (_IsMetaPointsWaiting())
+        return;
+    if (state.pointsDirty)
+    {
+        bool const announce = state.pointsAnnounce;
+        state.pointsDirty = false;
+        state.pointsAnnounce = false;
+        _RecomputeMetaPoints(announce, announce ? "a level change" : "the login, a class set change or a class switch");
+    }
+    if (state.writePending || state.peakWritePending)
+        _WriteMetaNow("the update");
+}
+
+char const* Player::GetMetaWriteBlock() const
+{
+    // The three refusals of SaveToDB (PlayerStorage.cpp), in its order
+    if (_profileSwapSaveBlocked)
+        return "the database holds a swapped profile this character never took on";
+    if (GetSession() && GetSession()->IsLogoutWithoutSave())
+        return "its session is marked to log out without the save";
+    if (m_mwSaveSuppressedForTest)
+        return ".mwinv nosave stands in for a server crash";
+    return nullptr;
+}
+
+bool Player::_HasMetaDirtyRows() const
+{
+    if (!m_mwMeta)
+        return false;
+    MWMetaState const& state = *m_mwMeta;
+    if (state.dirty || state.wipeAllNodes)
+        return true;
+    for (auto const& [combo, copy] : state.copies)
+        if (copy.rowDirty || copy.layoutDirty[0] || copy.layoutDirty[1])
+            return true;
+    return false;
+}
+
+// The immediate write (D9, D10): every dirty Meta row (as the save writes them: _SaveMetaState) and the live pair's stored peak_level raised to
+// memory's, in one async transaction of its own, not waited for (the single characters worker keeps it in order with the saves; the SQL keeps earned
+// and peak_level by GREATEST).  Refused when SaveToDB would be: the rows stay dirty (the save is refused too), and nothing is appended, since
+// _SaveMetaState clears the flags of what it appends
+void Player::_WriteMetaNow(char const* why)
+{
+    MWMetaState& state = *m_mwMeta;
+    bool const peaks = state.peakWritePending;
+    state.writePending = false;
+    state.peakWritePending = false;
+    if (char const* block = GetMetaWriteBlock())
+    {
+        LOG_INFO(LOG_NAME, "Player::_WriteMetaNow: player {} ({}): Meta rows not written ({}); kept dirty in memory ({})", GetName(), GetGUID().GetCounter(), block, why);
+        return;
+    }
+    if (!peaks && !_HasMetaDirtyRows())
+        return;
+
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    _SaveMetaState(trans);
+    MWMetaCombo const combo = GetMetaLiveCombo();
+    std::string peakText;
+    uint8 const worlds[2] = { combo.aWorld, combo.bWorld };
+    uint32 const keys[2] = { combo.aKey, combo.bKey };
+    for (uint8 i = 0; i < 2 && combo.IsSet(); ++i)
+    {
+        if (worlds[i] == MW_META_COMBO_WORLD_NONE)
+            continue;
+        MWClassRecordRow const* row = GetClassRecord(worlds[i], keys[i]);
+        if (!row)
+            continue;
+        uint8 const peak = std::max(row->peakLevel, row->level);
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CHARACTER_CLASS_PEAK);
+        stmt->SetData(0, peak);
+        stmt->SetData(1, lowGuid);
+        stmt->SetData(2, worlds[i]);
+        stmt->SetData(3, keys[i]);
+        trans->Append(stmt);
+        peakText += Acore::StringFormat("{}({}, {}) {}", peakText.empty() ? "" : ", ", worlds[i], keys[i], peak);
+    }
+    CharacterDatabase.CommitTransaction(trans);
+    auto itr = state.copies.find(combo);
+    LOG_INFO(LOG_NAME, "Player::_WriteMetaNow: player {} ({}): Meta rows written ({}): live {} earned {}, test {}; peak_level at least {}", GetName(), lowGuid, why,
+        GetMetaComboText(combo), itr != state.copies.end() ? itr->second.earned : 0, state.testPoints, peakText.empty() ? std::string("-") : peakText);
+}
+
+void Player::AddMetaTestPoints(int32 delta, uint16& oldPoints, uint16& newPoints)
+{
+    oldPoints = newPoints = 0;
+    if (!m_mwMeta || !m_mwMeta->loaded)
+        return;
+    MWMetaState& state = *m_mwMeta;
+    oldPoints = state.testPoints;
+    newPoints = uint16(std::clamp<int32>(int32(oldPoints) + delta, 0, 65535));
+    if (newPoints == oldPoints)
+        return;
+    state.testPoints = newPoints;
+    state.dirty = true;
+    state.writePending = true;
+    MarkProgressionSummaryDirty();
+}
+
+bool Player::RaiseClassPeakForMetaTest(uint8 slot, uint8 level, uint8& oldPeak, std::string& refusal)
+{
+    oldPeak = 0;
+    if (!m_mwClassSet.loaded || slot >= MAX_MW_CLASS_SLOTS || !m_mwClassSet.slots[slot].IsSet())
+    {
+        refusal = "no class in that slot";
+        return false;
+    }
+    MWActiveClass const& active = m_mwClassSet.slots[slot];
+    MWClassRecordRow const* row = GetClassRecord(active.cls.world, active.key);
+    if (!row)
+    {
+        refusal = "the class has no record yet";
+        return false;
+    }
+    oldPeak = row->peakLevel;
+    uint8 const maxLevel = GetClassMaxLevel(active.cls);
+    if (level > maxLevel)
+    {
+        refusal = Acore::StringFormat("the level must be at most {} (the class's max level)", uint32(maxLevel));
+        return false;
+    }
+    if (level < oldPeak)
+    {
+        refusal = Acore::StringFormat("{}'s peak level is {}; the peak only rises.", sMWClassMgr->GetClassName(active.cls), uint32(oldPeak));
+        return false;
+    }
+    if (level == oldPeak)
+        return true;
+    // Through the one peak writer, so the points flag is marked (announced)
+    _RaiseClassPeakLevel(active.cls.world, active.key, level);
+    LOG_INFO(LOG_NAME, "Player::RaiseClassPeakForMetaTest: player {} ({}): class ({}, {}) peak level {} -> {} (.mwmeta peak)", GetName(), GetGUID().GetCounter(),
+        active.cls.world, active.key, uint32(oldPeak), uint32(level));
+    // The W1 spell gate reads the peak: the learned spells' states follow it now
+    MarkClassSpellsChanged();
+    ProcessClassSpellsChange();
+    if (IsInWorld())
+        SendClassSet();
+    if (m_mwMeta && m_mwMeta->loaded)
+    {
+        m_mwMeta->writePending = true;
+        m_mwMeta->peakWritePending = true;
+    }
+    return true;
+}
+
+bool Player::RecomputeMetaPointsNow(bool announce, uint16& oldEarned, uint16& newEarned)
+{
+    oldEarned = newEarned = 0;
+    if (!m_mwMeta || !m_mwMeta->loaded)
+        return false;
+    MWMetaState& state = *m_mwMeta;
+    MWMetaCombo const combo = GetMetaLiveCombo();
+    auto itr = state.copies.find(combo);
+    if (itr != state.copies.end())
+        oldEarned = newEarned = itr->second.earned;
+    // Loading, reloading or out of the world: the next update works it out (R-S9)
+    if (_IsMetaPointsWaiting())
+    {
+        state.pointsDirty = true;
+        return false;
+    }
+    // Silent unless the GM asks (review N2), or a level change was waiting to be announced (its line is not lost)
+    bool const pending = state.pointsAnnounce;
+    state.pointsDirty = false;
+    state.pointsAnnounce = false;
+    _RecomputeMetaPoints(announce || pending, pending ? "a GM recompute, a level change pending" : "a GM recompute");
+    itr = state.copies.find(combo);
+    if (itr != state.copies.end())
+        newEarned = itr->second.earned;
+    return true;
 }

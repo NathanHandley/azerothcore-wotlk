@@ -8,15 +8,25 @@
  *   .mwmeta tune [key [value]]    lists the running MW.Meta.* values as conf lines, or sets one live and prints the conf line to keep
  *   .mwmeta state                 (30-M2a) the selected player's (or your) Meta state: roles, live copy and its start nodes, every copy and layout
  *   .mwmeta layout [spec]         (30-M2a) the live copy's held nodes in a spec (default its active one)
+ *   .mwmeta grant <points> [note] (30-M2a-2, spec 5.6) test_points up (every copy counts them while MW.Meta.TestGrants is 1); only while it is 1
+ *   .mwmeta revoke <points>       (30-M2a-2) test_points down, never below 0; only while MW.Meta.TestGrants is 1
+ *   .mwmeta peak <primary|secondary> <level>   (30-M2a-2, a proof tool added to spec 8.5) raises a class's peak_level (never lowers it, at most the
+ *                                 class's max level), so the W1 spell gate and Meta Points follow; only while MW.Meta.TestGrants is 1
+ *   .mwmeta recompute [announce]  (30-M2a-2) works the live copy's points out now; replies to the GM only, unless announce (then a rise is told
+ *                                 to the player too)
  *
- * The rest of the player half (learn, spec switch, grant...) comes with M2a part 2 and M2b.  Reads only the immutable grid and the setting atomics, so the
- * console may run it at any time.
+ * The rest of the player half (learn, spec switch...) comes with M2b.  check, grid and tune read only the immutable grid and the setting atomics, so the
+ * console may run them at any time; the player commands run on the world thread while the maps are idle (part 1's rule).
  */
 
 #include "Chat.h"
 #include "CommandScript.h"
+#include "Log.h"
+#include "MWClasses.h"
 #include "MWMetaMgr.h"
+#include "ObjectAccessor.h"
 #include "Player.h"
+#include "WorldSession.h"
 #include "ScriptMgr.h"
 #include "StringFormat.h"
 #include <map>
@@ -37,6 +47,10 @@ public:
             { "tune",       HandleTuneCommand,      SEC_GAMEMASTER, Console::Yes },
             { "state",      HandleStateCommand,     SEC_GAMEMASTER, Console::No },
             { "layout",     HandleLayoutCommand,    SEC_GAMEMASTER, Console::No },
+            { "grant",      HandleGrantCommand,     SEC_GAMEMASTER, Console::No },
+            { "revoke",     HandleRevokeCommand,    SEC_GAMEMASTER, Console::No },
+            { "peak",       HandlePeakCommand,      SEC_GAMEMASTER, Console::No },
+            { "recompute",  HandleRecomputeCommand, SEC_GAMEMASTER, Console::No },
         };
         static ChatCommandTable commandTable =
         {
@@ -175,10 +189,171 @@ public:
         handler->SendSysMessage(Acore::StringFormat("mwmeta state {}: row {}, grid_version {} (loaded grid v{}), state_seq {}, astral {}, test {}, sources done {}, refunded this login {}, {} copies",
             player->GetName(), state->hasRow ? "yes" : "no", state->gridVersion, sMWMetaMgr->GetGrid().version, state->stateSeq, state->astralEarned, state->testPoints,
             state->sourcesDone.size(), state->refundedThisLogin, state->copies.size()));
+        // 30-M2a-2: the live copy's points as worked out now (read only: the stored earned is raised by the update or .mwmeta recompute)
+        if (live.IsSet())
+        {
+            MWMetaPoints points;
+            player->GetMetaPoints(live, points);
+            std::string halves;
+            for (uint8 i = 0; i < 2; ++i)
+            {
+                uint8 const world = i == 0 ? live.aWorld : live.bWorld;
+                uint32 const key = i == 0 ? live.aKey : live.bKey;
+                if (world == MW_META_COMBO_WORLD_NONE)
+                    continue;
+                MWClassRecordRow const* row = player->GetClassRecord(world, key);
+                halves += Acore::StringFormat("{}{} ({} {}) {} half {} ({}/{})", halves.empty() ? "" : ", ", RecordName(player, world, key), world, key,
+                    row ? Acore::StringFormat("level {} peak {}", row->level, row->peakLevel) : std::string("no record"), points.half[i], points.num[i], points.den[i]);
+            }
+            handler->SendSysMessage(Acore::StringFormat("mwmeta state {} points: live {}: {}; computed {} of {}, earned {}; astral {}; test {} ({}); total {}, spent {}, free {}; "
+                "points dirty {}, write pending {}{}", player->GetName(), player->GetMetaComboText(live), halves, points.computed, points.levelMax, points.storedEarned,
+                points.astral, points.test, points.testCounted ? "counted" : "not counted: MW.Meta.TestGrants 0", points.total, points.spent, points.free,
+                state->pointsDirty ? "yes" : "no", state->writePending ? "yes" : "no", state->peakWritePending ? " (with the peaks)" : ""));
+        }
         for (auto const& [combo, copy] : state->copies)
-            handler->SendSysMessage(Acore::StringFormat("mwmeta state copy {} ({} {} {} {}){}: row {}, earned {}, spec {}, spent {} / {}, spec 1 [{}], spec 2 [{}]",
-                player->GetMetaComboText(combo), combo.aWorld, combo.aKey, combo.bWorld, combo.bKey, combo == live ? " LIVE" : "", copy.hasRow ? "yes" : "no", copy.earned,
-                copy.activeSpec, player->GetMetaSpent(combo, 1), player->GetMetaSpent(combo, 2), HeldText(copy.held[0]), HeldText(copy.held[1])));
+        {
+            MWMetaPoints points;
+            player->GetMetaPoints(combo, points);
+            // halves known (memory only, never saved): a state rebuilt from the rows has none, so it tells a kept state from a reloaded one
+            handler->SendSysMessage(Acore::StringFormat("mwmeta state copy {} ({} {} {} {}){}: row {}, earned {}, computed {}, halves known {} ({} {}), spec {}, spent {} / {}, "
+                "spec 1 [{}], spec 2 [{}]", player->GetMetaComboText(combo), combo.aWorld, combo.aKey, combo.bWorld, combo.bKey, combo == live ? " LIVE" : "",
+                copy.hasRow ? "yes" : "no", copy.earned, points.computed, copy.halvesKnown ? "yes" : "no", copy.lastHalf[0], copy.lastHalf[1], copy.activeSpec,
+                player->GetMetaSpent(combo, 1), player->GetMetaSpent(combo, 2), HeldText(copy.held[0]), HeldText(copy.held[1])));
+        }
+        return true;
+    }
+
+    static std::string RecordName(Player const* player, uint8 world, uint32 key)
+    {
+        uint16 classId = uint16(key);
+        if (MWClassRecordRow const* row = player->GetClassRecord(world, key))
+            classId = row->classId;
+        if (MWClassInfo const* info = sMWClassMgr->GetClassInfo(MWClassId(world, classId)))
+            return info->Name;
+        return "?";
+    }
+
+    // 30-M2a-2: the player a points command acts on (the selected one or yourself) with its Meta state loaded, or nullptr after the reply
+    static Player* GetMetaPlayer(ChatHandler* handler, char const* what)
+    {
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (!player)
+        {
+            Fail(handler, Acore::StringFormat("mwmeta {}: select a player", what));
+            return nullptr;
+        }
+        MWMetaState const* state = player->GetMetaState();
+        if (!state || !state->loaded)
+        {
+            Fail(handler, Acore::StringFormat("mwmeta {} {}: no Meta state loaded", what, player->GetName()));
+            return nullptr;
+        }
+        return player;
+    }
+
+    static std::string WriteText(Player const* player)
+    {
+        if (char const* block = player->GetMetaWriteBlock())
+            return Acore::StringFormat("not written: {}", block);
+        return "written at the next update";
+    }
+
+    // Spec 5.6: grants and revokes only while MW.Meta.TestGrants is 1, with its exact refusal (checked first, N8); then Meta on
+    static bool ChangeTestPoints(ChatHandler* handler, char const* what, int32 delta, std::string const& note)
+    {
+        if (sMWMetaMgr->GetInt(MWMetaMgr::SETTING_TEST_GRANTS) == 0)
+            return Fail(handler, "Meta Point grants are for test realms only.");
+        if (!sMWMetaMgr->IsEnabled())
+            return Fail(handler, Acore::StringFormat("mwmeta {}: Meta Progression is off; nothing changed", what));
+        Player* player = GetMetaPlayer(handler, what);
+        if (!player)
+            return false;
+        uint16 oldPoints = 0;
+        uint16 newPoints = 0;
+        player->AddMetaTestPoints(delta, oldPoints, newPoints);
+        MWMetaPoints points;
+        player->GetMetaPoints(player->GetMetaLiveCombo(), points);
+        LOG_INFO("server.mwmeta", ".mwmeta {}: {} ({}) test points {} -> {} by {}{}", what, player->GetName(), player->GetGUID().GetCounter(), oldPoints, newPoints,
+            handler->GetSession() ? handler->GetSession()->GetPlayerName() : std::string("the console"), note.empty() ? std::string() : " (note: " + note + ")");
+        handler->SendSysMessage(Acore::StringFormat("mwmeta {} {}: test points {} -> {} (every copy counts them while MW.Meta.TestGrants is 1); live total {}, free {}; {}",
+            what, player->GetName(), oldPoints, newPoints, points.total, points.free, newPoints == oldPoints ? std::string("nothing to write") : WriteText(player)));
+        return true;
+    }
+
+    static bool HandleGrantCommand(ChatHandler* handler, uint32 amount, Tail note)
+    {
+        if (amount < 1 || amount > 1000)
+            return Fail(handler, "mwmeta grant: points must be 1-1000");
+        return ChangeTestPoints(handler, "grant", int32(amount), std::string(note));
+    }
+
+    static bool HandleRevokeCommand(ChatHandler* handler, uint32 amount)
+    {
+        if (amount < 1 || amount > 1000)
+            return Fail(handler, "mwmeta revoke: points must be 1-1000");
+        return ChangeTestPoints(handler, "revoke", -int32(amount), std::string());
+    }
+
+    static bool HandlePeakCommand(ChatHandler* handler, std::string slotName, uint32 level)
+    {
+        uint8 slot = MAX_MW_CLASS_SLOTS;
+        if (slotName == "primary")
+            slot = MW_CLASS_SLOT_PRIMARY;
+        else if (slotName == "secondary")
+            slot = MW_CLASS_SLOT_SECONDARY;
+        else
+            return Fail(handler, "mwmeta peak: primary or secondary");
+        if (level < 1 || level > 255)
+            return Fail(handler, "mwmeta peak: the level must be 1-255");
+        if (sMWMetaMgr->GetInt(MWMetaMgr::SETTING_TEST_GRANTS) == 0)
+            return Fail(handler, "mwmeta peak: for test realms only (MW.Meta.TestGrants 1): the peak never comes down");
+        if (!sMWMetaMgr->IsEnabled())
+            return Fail(handler, "mwmeta peak: Meta Progression is off; nothing changed");
+        Player* player = GetMetaPlayer(handler, "peak");
+        if (!player)
+            return false;
+        MWActiveClass const& active = player->GetClassSet().slots[slot];
+        uint8 oldPeak = 0;
+        std::string refusal;
+        if (!player->RaiseClassPeakForMetaTest(slot, uint8(level), oldPeak, refusal))
+            return Fail(handler, "mwmeta peak: " + refusal);
+        std::string const className = active.IsSet() ? sMWClassMgr->GetClassName(active.cls) : std::string("?");
+        if (oldPeak == level)
+        {
+            handler->SendSysMessage(Acore::StringFormat("mwmeta peak {}: {}'s peak level is already {}; nothing changed", player->GetName(), className, uint32(oldPeak)));
+            return true;
+        }
+        handler->SendSysMessage(Acore::StringFormat("mwmeta peak {}: {} ({} {}) peak level {} -> {}; Meta Points follow at the next update; the peak is {}",
+            player->GetName(), className, active.cls.world, active.key, uint32(oldPeak), level, WriteText(player)));
+        return true;
+    }
+
+    static bool HandleRecomputeCommand(ChatHandler* handler, Optional<std::string> announceWord)
+    {
+        bool const announce = announceWord.has_value();
+        if (announce && *announceWord != "announce")
+            return Fail(handler, "mwmeta recompute: the only option is 'announce' (the player is told of a rise too)");
+        if (!sMWMetaMgr->IsEnabled())
+            return Fail(handler, "mwmeta recompute: Meta Progression is off; nothing changed");
+        Player* player = GetMetaPlayer(handler, "recompute");
+        if (!player)
+            return false;
+        MWMetaCombo const live = player->GetMetaLiveCombo();
+        if (!live.IsSet())
+            return Fail(handler, Acore::StringFormat("mwmeta recompute {}: no live class pair", player->GetName()));
+        uint16 oldEarned = 0;
+        uint16 newEarned = 0;
+        if (!player->RecomputeMetaPointsNow(announce, oldEarned, newEarned))
+        {
+            handler->SendSysMessage(Acore::StringFormat("mwmeta recompute {}: loading, in a class switch's reload or out of the world: worked out at the next update",
+                player->GetName()));
+            return true;
+        }
+        MWMetaPoints points;
+        player->GetMetaPoints(live, points);
+        handler->SendSysMessage(Acore::StringFormat("mwmeta recompute {}: {}: computed {}, earned {} -> {}; {}{}", player->GetName(), player->GetMetaComboText(live),
+            points.computed, oldEarned, newEarned, newEarned == oldEarned ? std::string("nothing to write") : WriteText(player),
+            newEarned != oldEarned ? (announce ? "; the player was told" : "; the player was not told (add announce)") : ""));
         return true;
     }
 
@@ -223,6 +398,11 @@ public:
         std::string reply;
         if (!sMWMetaMgr->TuneSetting(*key, *value, reply))
             return Fail(handler, "Not changed: " + reply);
+        // 30-M2a-2 (review N14): metaFree in every online player's Progression summary follows a running value (Enable, TestGrants, the points);
+        // only a flag each (the world thread, maps idle).  Their earned follows at their next level change or a .mwmeta recompute
+        for (auto const& [guid, online] : ObjectAccessor::GetPlayers())
+            if (online)
+                online->MarkProgressionSummaryDirty();
         handler->SendSysMessage("Set " + reply + ". It is lost at a restart or .reload config; to keep it, put this line in the env's worldserver.conf:");
         handler->SendSysMessage(reply);
         return true;

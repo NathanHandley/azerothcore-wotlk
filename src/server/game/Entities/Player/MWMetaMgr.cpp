@@ -501,6 +501,39 @@ std::string MWMetaMgr::DescribeTopLevels() const
     return line.empty() ? std::string("no worlds") : line;
 }
 
+// ====================================================================== a class's progress (30-M2a-2)
+
+void MWMetaMgr::GetDefaultMetaProgress(MWClassRecordRow const& row, uint16& num, uint16& den) const
+{
+    uint8 const top = GetTopLevel(row.world);
+    den = top;
+    num = top ? uint16(std::min<uint8>(std::max(row.peakLevel, row.level), top)) : 0;
+}
+
+void MWMetaMgr::GetMetaProgressFor(Player const* player, MWClassRecordRow const& row, uint16& num, uint16& den) const
+{
+    num = 0;
+    den = 0;
+    if (MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(row.world))
+        handler->GetMetaProgress(player, row, num, den);
+    else
+        GetDefaultMetaProgress(row, num, den);
+}
+
+uint16 MWMetaMgr::HalfOf(uint16 num, uint16 den) const
+{
+    if (den == 0)
+        return 0;
+    uint32 const perClass = uint32(std::max(GetInt(SETTING_POINTS_PER_CLASS), 0));
+    return uint16(perClass * std::min(num, den) / den);
+}
+
+// The handler's default (MWClasses.h): defined here beside the rule it answers with
+void MWClassWorldHandler::GetMetaProgress(Player const* /*player*/, MWClassRecordRow const& row, uint16& num, uint16& den) const
+{
+    sMWMetaMgr->GetDefaultMetaProgress(row, num, den);
+}
+
 // ====================================================================== settings
 
 void MWMetaMgr::LoadSettings(bool reload)

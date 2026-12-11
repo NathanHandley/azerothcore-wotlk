@@ -247,7 +247,10 @@ public:
         {
             { "worldreload",    HandleMWDebugWorldReloadCommand,       rbac::RBAC_PERM_COMMAND_DEBUG,          Console::No },
             // 8c1 (T391): the next logout of your own session does not save you (WorldSession::SetLogoutWithoutSave), to test that path
-            { "nosavelogout",   HandleMWDebugNoSaveLogoutCommand,      rbac::RBAC_PERM_COMMAND_DEBUG,          Console::No }
+            { "nosavelogout",   HandleMWDebugNoSaveLogoutCommand,      rbac::RBAC_PERM_COMMAND_DEBUG,          Console::No },
+            // 30-M2a-2 (R-M1): a module's failed commit of a class report, by hand (SetClassProgress with a transaction never committed, then
+            // UndoClassProgress), on a Secondary whose world owns its progress; refused unless MW.SelfTest.Enable = 1 at startup (never on Live)
+            { "progressfail",   HandleMWDebugProgressFailCommand,      rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
         static ChatCommandTable commandTable =
         {
@@ -5430,7 +5433,9 @@ public:
     }
 
     // 8c1 (T391): .mwdebug nosavelogout: marks your own session so its next logout skips the save (SetLogoutWithoutSave)
-    static bool HandleMWDebugNoSaveLogoutCommand(ChatHandler* handler)
+    // 8c2 (T533): ".mwdebug nosavelogout kick" also kicks the session at once, from inside its own packet handling, so a rig can queue packets behind
+    // the kick in the same client frame (a self .kick is refused) and see them dropped
+    static bool HandleMWDebugNoSaveLogoutCommand(ChatHandler* handler, Optional<std::string_view> mode)
     {
         WorldSession* session = handler->GetSession();
         if (!session || !session->GetPlayer())
@@ -5438,8 +5443,81 @@ public:
             handler->SendErrorMessage("nosavelogout: no player");
             return false;
         }
+        bool const kick = mode && *mode == "kick";
+        if (mode && !kick)
+        {
+            handler->SendErrorMessage("nosavelogout: the only option is \"kick\"");
+            return false;
+        }
         session->SetLogoutWithoutSave();
         handler->SendSysMessage("nosavelogout: your next logout will not save you");
+        if (kick)
+            session->KickPlayer("mwdebug nosavelogout kick");
+        return true;
+    }
+
+    // 30-M2a-2 (R-M1, Lane Core's answer 5): .mwdebug progressfail <level> [player]: the path a module takes when its commit fails (mod-cityofheroes'
+    // link and new hero, mod-rowow's fill and activation), driven by hand.  The Secondary must be a class whose world owns its progress (Ragnarok, City
+    // of Heroes): SetClassProgress takes the report into a transaction of its own, which is never committed (dropped, as a failed commit leaves
+    // nothing), then UndoClassProgress puts the record back.  Replies the record's level and peak before, while moved and after the undo: the peak
+    // after must be the peak before (the W1 fix: the undo's rerun of the level seam raises no peak).  The level must be above the record's peak and
+    // level (else the reply is PASS with or without the fix; refused); level 0 is always refused, after the gate (a probe that moves nothing).  From
+    // the console or SOAP the player must be named.  No database write at all.  Lands before the W1 fix, so the fix's parent shows FAIL
+    static bool HandleMWDebugProgressFailCommand(ChatHandler* handler, uint8 level, Optional<PlayerIdentifier> playerTarget)
+    {
+        if (!sMWSelfTest->IsEnabled())
+        {
+            handler->SendErrorMessage("progressfail: off (MW.SelfTest.Enable = 0 at startup)");
+            return false;
+        }
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        MWActiveClass const& secondary = player->GetClassSet().slots[MW_CLASS_SLOT_SECONDARY];
+        if (!secondary.IsSet() || !sMWClassMgr->IsClassProgressOwnedByWorld(secondary.cls))
+        {
+            handler->SendErrorMessage("progressfail: {}'s Secondary must be a class whose world owns its progress (Ragnarok, City of Heroes)", player->GetName());
+            return false;
+        }
+        // A module never reports while its game form is on (mod-rowow's rules): nor does this hook, so no class set or spell state flickers in a form
+        if (player->GetGameFormWorld() != MW_CLASS_WORLD_NONE)
+        {
+            handler->SendErrorMessage("progressfail: {} is in a game form; leave it first", player->GetName());
+            return false;
+        }
+        MWClassRecordRow const* row = player->GetClassRecord(secondary.cls.world, secondary.key);
+        if (!row)
+        {
+            handler->SendErrorMessage("progressfail: {}'s Secondary has no record yet", player->GetName());
+            return false;
+        }
+        uint8 const levelBefore = row->level;
+        uint8 const peakBefore = row->peakLevel;
+        // Only a level above the peak exercises the undo's peak path (W1): at or below it the reply would say PASS with or without the fix
+        if (level <= peakBefore || level <= levelBefore)
+        {
+            handler->SendErrorMessage("progressfail: the level must be above the peak {} and the level {} to exercise the undo's peak path (W1)",
+                uint32(peakBefore), uint32(levelBefore));
+            return false;
+        }
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        if (!player->SetClassProgress(secondary.cls, level, row->xp, trans))
+        {
+            handler->SendErrorMessage("progressfail: SetClassProgress refused the report (the server log says why)");
+            return false;
+        }
+        row = player->GetClassRecord(secondary.cls.world, secondary.key);
+        uint8 const levelMoved = row ? row->level : 0;
+        uint8 const peakMoved = row ? row->peakLevel : 0;
+        trans = CharacterDatabaseTransaction(nullptr);     // the commit that never happens
+        bool const undone = player->UndoClassProgress(secondary.cls);
+        row = player->GetClassRecord(secondary.cls.world, secondary.key);
+        uint8 const levelAfter = row ? row->level : 0;
+        uint8 const peakAfter = row ? row->peakLevel : 0;
+        handler->PSendSysMessage("progressfail {}: Secondary {} ({}, {}): level {} -> {} -> {}, peak {} -> {} -> {} ({}); undo {}: {}", player->GetName(),
+            sMWClassMgr->GetClassName(secondary.cls), uint32(secondary.cls.world), secondary.key, uint32(levelBefore), uint32(levelMoved), uint32(levelAfter),
+            uint32(peakBefore), uint32(peakMoved), uint32(peakAfter), "before, moved, after the undo", undone ? "done" : "refused",
+            peakAfter == peakBefore && levelAfter == levelBefore ? "PASS (the record is as it was)" : "FAIL (the record is not as it was)");
         return true;
     }
 
