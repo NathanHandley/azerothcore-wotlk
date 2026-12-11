@@ -20,6 +20,7 @@
 #include "DatabaseEnv.h"
 #include "DBCStores.h"
 #include "Log.h"
+#include "QueryResult.h"
 #include <map>
 #include <algorithm>
 #include <mutex>
