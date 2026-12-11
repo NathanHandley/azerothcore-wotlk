@@ -481,11 +481,14 @@ void Player::Update(uint32 p_time)
         WorldLocation const entryPointTaken = m_mwEntryPointTaken;
         m_mwEntryPointTaken = WorldLocation();
         m_mwTeleportReentry = true;
+        // MW-DEV A1b (plan Rev 1 nit 16): the stored destination as it was; TeleportTo resolves the map (a store made without the first pass, a
+        // _StoreDelayedTeleport with no TELE_TO_EXACT_MAP, is resolved here once) and its far branch writes teleportStore_dest again
+        WorldLocation const storedDestination = teleportStore_dest;
         bool const teleported = TeleportTo(teleportStore_dest, teleportStore_options);
         m_mwTeleportReentry = false;
         // Stage 10 chunk 10.12's fix batch (review S2): the arrival repair's move home, taken or turned away (the far flag its store set is still on
         // here, so TeleportTo's answer alone tells)
-        if (m_mwBorderHome == MW_BORDER_HOME_STORED && teleportStore_dest.GetMapId() == m_mwBorderHomeMap)
+        if (m_mwBorderHome == MW_BORDER_HOME_STORED && storedDestination.GetMapId() == m_mwBorderHomeMap)
             _OnUnfitHomeReentry(teleported);
         // Stage 10 chunk 10.11's fix batch (N4): a re-entry refused before the border (PlayerCannotEnter, a hook's refusal, the coordinates) left the far
         // flag its first pass set, so the saves would wait for the logout, the switches stay refused and the logout save the refused destination: it is
@@ -498,7 +501,7 @@ void Player::Update(uint32 p_time)
             if (entryPointTaken.GetMapId() != MAPID_INVALID && m_entryPointData.joinPos.GetMapId() == MAPID_INVALID)
                 m_entryPointData.joinPos = entryPointTaken;
             LOG_INFO("server.mwclass", "Player::Update: player {} ({}) on map {}: the delayed teleport to map {} was refused at its re-entry; {}{}", GetName(),
-                GetGUID().GetCounter(), GetMapId(), teleportStore_dest.GetMapId(), farFlag ? "its far flag cleared" : "no far flag was set",
+                GetGUID().GetCounter(), GetMapId(), storedDestination.GetMapId(), farFlag ? "its far flag cleared" : "no far flag was set",
                 entryPointTaken.GetMapId() != MAPID_INVALID ? Acore::StringFormat(", the entry point on map {} put back", entryPointTaken.GetMapId()) : std::string());
         }
     }

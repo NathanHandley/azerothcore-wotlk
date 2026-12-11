@@ -1288,7 +1288,11 @@ enum TeleportToOptions
     TELE_TO_NOT_LEAVE_TAXI      = 0x80,
     // MergedWorlds stage 10 chunk 10.11: a teleport that can neither wait for the border's switch nor be refused (a map's unload sending its players
     // home): at a border it crosses with the set as it is, and the arrival repair changes it there (Player::_PrepareBorderDeparture)
-    TELE_TO_MW_BORDER_NOW       = 0x100
+    TELE_TO_MW_BORDER_NOW       = 0x100,
+    // MergedWorlds (MW-DEV A1b, astral; plan A1b item 1, T898): "this map id": Player::ResolveTravelMap does not put a physical id on the
+    // traveller's plane.  Server-side only, never on the wire.  An astral id is still folded to its physical map when the traveller may not stand
+    // on it (plane closed, or no access)
+    TELE_TO_EXACT_MAP           = 0x200
 };
 
 /// Type of environmental damages
@@ -1606,6 +1610,21 @@ public:
         return TeleportTo(loc.GetMapId(), loc.GetPositionX(), loc.GetPositionY(), loc.GetPositionZ(), loc.GetOrientation(), options, target);
     }
     bool TeleportToEntryPoint();
+
+    // MergedWorlds (MW-DEV A1b, astral; plan A1b items 3 and 4, Rev 1 items 1, 2 and 9; E:\MW\SHARED.md section 12).  The map a teleport to mapid
+    // goes to: an astral id stays when this character may stand on it (CanEnterAstralMap), else it folds to its physical map; a physical id with
+    // TELE_TO_EXACT_MAP, a battleground or arena, or asked from a physical map stays; a physical id asked from an astral map goes to its twin when
+    // the character may stand there.  When the id changes TELE_TO_EXACT_MAP is ORed into options, so a stored (delayed) teleport is not resolved
+    // again.  Pure: reads this player, the session's security, MapWorlds (the open mask, the registry's shared lock) and sMapStore; creates no
+    // map.  The player's map thread or the world thread (thread rule T3).  Logs one server.mwastral line when it changes the id
+    [[nodiscard]] uint32 ResolveTravelMap(uint32 mapid, uint32& options) const;
+    // The astral access bit (mw_character.flags 0x20, MW_CHARACTER_FLAG_ASTRAL_ACCESS), or account security GAMEMASTER and up (T874 Q-I5).
+    // Before the class set loads it reads the flags the login read first (m_mwLoginCharacterFlags)
+    [[nodiscard]] bool HasAstralAccess() const;
+    // An astral map's world has its astral plane open and this character has access.  False for a physical id
+    [[nodiscard]] bool CanEnterAstralMap(uint32 mapid) const;
+    // .mwastral access: sets or clears the access bit (written at once in the world).  The world thread
+    void SetAstralAccess(bool on);
 
     void SetSummonPoint(uint32 mapid, float x, float y, float z, uint32 delay = 0, bool asSpectator = false);
     [[nodiscard]] bool IsSummonAsSpectator() const;
@@ -5242,6 +5261,8 @@ private:
     uint8 m_mwBorderHome = 0;
     bool m_mwBorderHomeRaceStart = false;
     uint32 m_mwBorderHomeMap = 0;
+    // MergedWorlds (MW-DEV A1b, astral; plan A1b item 7): mw_character.flags as the login read them before the class set loads (HasAstralAccess)
+    uint32 m_mwLoginCharacterFlags = 0;
     uint32 m_mwBorderHomeFromMap = 0;
     std::string m_mwBorderHomeText;
     bool m_mwUnfitXpLogged = false;

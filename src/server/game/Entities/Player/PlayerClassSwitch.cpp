@@ -5608,6 +5608,13 @@ void Player::_MoveUnfitHome(uint8 world, uint8 plane, std::string const& why, MW
             where = "its homebind (its race's start is not known)";
         m_mwBorderHomeRaceStart = true;
     }
+    // MW-DEV A1b (plan A1b item 6, Rev 1 nit 16): the home (a physical id) is resolved once here, as a hearth keeps the plane, and stored with
+    // TELE_TO_EXACT_MAP, so the re-entry does not change it and its compare with m_mwBorderHomeMap holds
+    uint32 homeOptions = TELE_TO_EXACT_MAP;
+    {
+        uint32 resolveOptions = 0;
+        destination.m_mapId = ResolveTravelMap(destination.GetMapId(), resolveOptions);
+    }
     m_mwBorderHome = MW_BORDER_HOME_STORED;
     m_mwBorderHomeMap = destination.GetMapId();
     m_mwBorderHomeFromMap = mapId;
@@ -5616,7 +5623,7 @@ void Player::_MoveUnfitHome(uint8 world, uint8 plane, std::string const& why, MW
     LOG_INFO("server.mwclass", "Player::_MoveUnfitHome: player {} ({}) on map {} (world {}, plane {}): the set does not fit and nothing can be seated here ({}{}): it goes to {}, "
         "map {} (step d)", GetName(), GetGUID().GetCounter(), mapId, uint32(world), uint32(plane), why, seatRefused.IsSet() ? Acore::StringFormat("; {} passed over: {}",
         GetSwitchClassText(seatRefused), seatText) : std::string(), where, destination.GetMapId());
-    _StoreDelayedTeleport(destination, 0);
+    _StoreDelayedTeleport(destination, homeOptions);
 }
 
 // Stage 10 chunk 10.12's fix batch (review S2): Player::Update's re-entry of the teleport _MoveUnfitHome stored.  taken (TeleportTo went on): the text

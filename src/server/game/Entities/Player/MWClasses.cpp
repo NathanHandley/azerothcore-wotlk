@@ -256,6 +256,9 @@ void MWClassMgr::LoadFromDB()
         classesWithStages += classPair.second.Stages.empty() ? 0 : 1;
     LOG_INFO("server.loading", ">> Loaded {} MergedWorlds class stages (mw_class_stage): the lines of {} classes", _classStageRows, classesWithStages);
     LOG_INFO("server.loading", ">> Loaded {} MergedWorlds class rules (mw_world_rule and derived) for {} worlds", _worldRules.size(), _worlds.size());
+    // MW-DEV A1b (astral; plan A1b item 2, T874 Q-I1): each world's astral switch (mw_world_astral); silent when no plane is open
+    MapWorlds::LoadAstralOpen();
+
     LOG_INFO("server.loading", ">> Loaded {} MergedWorlds worlds and {} classes in {} ms", _worlds.size(), _classes.size(), GetMSTimeDiffToNow(oldMSTime));
     LOG_INFO("server.loading", " ");
 }

@@ -26,6 +26,7 @@
 #include "Map.h"
 #include "MapInstanced.h"
 #include "MapMgr.h"
+#include "MapWorlds.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "ScriptMgr.h"
@@ -34,6 +35,7 @@
 #include "Transport.h"
 #include "World.h"
 #include "WorldSessionMgr.h"
+#include <set>
 
 uint16 InstanceSaveMgr::ResetTimeDelay[] = {3600, 900, 300, 60, 0};
 PlayerBindStorage InstanceSaveMgr::playerBindStorage;
@@ -341,40 +343,79 @@ void InstanceSaveMgr::LoadResetTimes()
         if (!mapDiff->resetTime)
             continue;
 
-        // the reset_delay must be at least one day
-        uint32 period = uint32(((mapDiff->resetTime * sWorld->getRate(RATE_INSTANCE_RESET_TIME)) / DAY) * DAY);
-        if (period < DAY)
-            period = DAY;
+        _ScheduleGlobalReset(mapid, difficulty, mapDiff->resetTime, now, today, diff, true);
+    }
+}
 
-        time_t t = GetResetTimeFor(mapid, difficulty);
-        if (!t)
-        {
-            // initialize the reset time
-            t = today + period + diff;
-            SetResetTimeFor(mapid, difficulty, t);
+// MergedWorlds (MW-DEV A1b, astral): LoadResetTimes' per-pair body, unchanged, shared with ScheduleAstralResets
+void InstanceSaveMgr::_ScheduleGlobalReset(uint32 mapid, Difficulty difficulty, uint32 resetTime, time_t now, time_t today, uint32 diff, bool startup)
+{
+    // the reset_delay must be at least one day
+    uint32 period = uint32(((resetTime * sWorld->getRate(RATE_INSTANCE_RESET_TIME)) / DAY) * DAY);
+    if (period < DAY)
+        period = DAY;
+
+    time_t t = GetResetTimeFor(mapid, difficulty);
+    if (!t)
+    {
+        // initialize the reset time
+        t = today + period + diff;
+        SetResetTimeFor(mapid, difficulty, t);
+        if (startup)
             CharacterDatabase.DirectExecute("INSERT INTO instance_reset VALUES ('{}', '{}', '{}')", mapid, difficulty, (uint32)t);
-        }
+        else
+            CharacterDatabase.Execute("INSERT INTO instance_reset VALUES ('{}', '{}', '{}')", mapid, difficulty, (uint32)t);
+    }
 
-        if (t < now)
-        {
-            // assume that expired instances have already been cleaned
-            // calculate the next reset time
-            t = (t / DAY) * DAY;
-            t += ((today - t) / period + 1) * period + diff;
-            SetResetTimeFor(mapid, difficulty, t);
+    if (t < now)
+    {
+        // assume that expired instances have already been cleaned
+        // calculate the next reset time
+        t = (t / DAY) * DAY;
+        t += ((today - t) / period + 1) * period + diff;
+        SetResetTimeFor(mapid, difficulty, t);
+        if (startup)
             CharacterDatabase.DirectExecute("UPDATE instance_reset SET resettime = '{}' WHERE mapid = '{}' AND difficulty = '{}'", (uint32)t, mapid, difficulty);
-        }
+        else
+            CharacterDatabase.Execute("UPDATE instance_reset SET resettime = '{}' WHERE mapid = '{}' AND difficulty = '{}'", (uint32)t, mapid, difficulty);
+    }
 
-        // An extended lock runs one period past the reset, as _ResetOrWarnAll sets it after a runtime reset
-        SetExtendedResetTimeFor(mapid, difficulty, t + period);
+    // An extended lock runs one period past the reset, as _ResetOrWarnAll sets it after a runtime reset
+    SetExtendedResetTimeFor(mapid, difficulty, t + period);
 
-        // schedule the global reset/warning
-        uint8 type;
-        for (type = 1; type < 5; ++type)
-            if (now + ResetTimeDelay[type - 1] < t)
-                break;
+    // schedule the global reset/warning
+    uint8 type;
+    for (type = 1; type < 5; ++type)
+        if (now + ResetTimeDelay[type - 1] < t)
+            break;
 
-        ScheduleReset(t - ResetTimeDelay[type - 1], InstResetEvent(type, mapid, difficulty));
+    ScheduleReset(t - ResetTimeDelay[type - 1], InstResetEvent(type, mapid, difficulty));
+}
+
+// MergedWorlds (MW-DEV A1b, astral; plan Rev 1 item 7).  A twin's instance_reset row (written the first time, or read by LoadResetTimes on a
+// later start) carries the twin id; GetMapDifficultyData answers a twin with its physical map's row (A1a).  Each twin pair is scheduled once:
+// one with a reset time already known (from instance_reset, or an earlier call) only has its event queued if it never was, which the
+// static set below records
+void InstanceSaveMgr::ScheduleAstralResets(uint8 world)
+{
+    time_t now = GameTime::GetGameTime().count();
+    time_t today = (now / DAY) * DAY;
+    uint32 diff = sWorld->getIntConfig(CONFIG_INSTANCE_RESET_TIME_HOUR) * HOUR;
+    static std::set<uint32> scheduled;      // twin pairs whose event was queued (the world thread only)
+
+    for (MapDifficultyMap::const_iterator itr = sMapDifficultyMap.begin(); itr != sMapDifficultyMap.end(); ++itr)
+    {
+        uint32 mapid = PAIR32_LOPART(itr->first);
+        Difficulty difficulty = Difficulty(PAIR32_HIPART(itr->first));
+        if (!itr->second.resetTime || MapWorlds::IsAstralMap(mapid))
+            continue;
+        uint8 const mapWorld = MapWorlds::GetWorldOfMap(mapid);
+        if ((world != MAX_MAP_WORLDS && mapWorld != world) || !MapWorlds::IsPlaneOpen(mapWorld, MAP_PLANE_ASTRAL))
+            continue;
+        uint32 const twinId = MapWorlds::GetMapOfPlane(mapid, MAP_PLANE_ASTRAL);
+        if (!sMapStore.LookupEntry(twinId) || !scheduled.insert(MAKE_PAIR32(twinId, difficulty)).second)
+            continue;
+        _ScheduleGlobalReset(twinId, difficulty, itr->second.resetTime, now, today, diff, false);
     }
 }
 

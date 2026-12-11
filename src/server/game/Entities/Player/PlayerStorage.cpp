@@ -6060,7 +6060,7 @@ bool Player::LoadPositionFromDB(uint32& mapid, float& x, float& y, float& z, flo
 void Player::SetHomebind(WorldLocation const& loc, uint32 areaId)
 {
     loc.GetPosition(m_homebindX, m_homebindY, m_homebindZ);
-    m_homebindMapId = loc.GetMapId();
+    m_homebindMapId = loc.GetDataMapId();   // MergedWorlds (MW-DEV A1b, astral; plan A1b item 5, 17a D451): a homebind is a data id
     m_homebindAreaId = areaId;
 
     // update sql homebind
@@ -6272,13 +6272,16 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     uint32 mapId = fields[20].Get<uint16>();
     uint32 instanceId = fields[63].Get<uint32>();
 
-    // MergedWorlds (MW-DEV A1a, astral; plan Rev 1 item 12, A1b item 7's fold): a character saved on an astral twin (characters.map >= 10000)
-    // whose world's astral plane is closed loads on the physical map (its data id), same place, no instance; before the login identity below,
-    // so its S* is folded too.  A1b adds the access test; the plane test is MapWorlds::IsPlaneOpen's (closed for every world until A1b)
-    if (MapWorlds::IsAstralMap(mapId) && !MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(mapId), MAP_PLANE_ASTRAL))
+    // MergedWorlds (MW-DEV A1a, astral; plan Rev 1 item 12, A1b item 7): a character saved on an astral twin (characters.map >= 10000) whose
+    // world's astral plane is closed, or that has no astral access, loads on the physical map (its data id), same place, no instance; before the
+    // login identity below, so its S* is folded too.  The class set loads later (_LoadClassSet), so the access bit is read here from the same
+    // mw_character result (field 7, flags; no row: no bit) and kept for HasAstralAccess until then; the session's security counts too
+    if (PreparedQueryResult mwCharacter = holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER))
+        m_mwLoginCharacterFlags = mwCharacter->Fetch()[7].Get<uint32>();
+    if (MapWorlds::IsAstralMap(mapId) && !CanEnterAstralMap(mapId))
     {
-        LOG_INFO("server.mwastral", "Player::LoadFromDB: player {} ({}) was saved on astral map {}, whose plane is closed: loads on map {}", GetName(), GetGUID().GetCounter(),
-            mapId, MapWorlds::GetDataMapId(mapId));
+        LOG_INFO("server.mwastral", "Player::LoadFromDB: player {} ({}) was saved on astral map {}, {}: loads on map {}", GetName(), GetGUID().GetCounter(), mapId,
+            MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(mapId), MAP_PLANE_ASTRAL) ? "and has no astral access" : "whose plane is closed", MapWorlds::GetDataMapId(mapId));
         mapId = MapWorlds::GetDataMapId(mapId);
         instanceId = 0;
     }
@@ -7834,7 +7837,8 @@ void Player::_LoadGlyphAuras()
 // thread (the world thread: login is not map-threaded)
 bool Player::_ReleaseClosedPlaneCorpse(uint32 corpseMapId)
 {
-    if (!MapWorlds::IsAstralMap(corpseMapId) || MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(corpseMapId), MAP_PLANE_ASTRAL))
+    // MW-DEV A1b: also when the character has no astral access (the login put it on the physical map); the class set is loaded here
+    if (!MapWorlds::IsAstralMap(corpseMapId) || CanEnterAstralMap(corpseMapId))
         return false;
 
     bool released = false;
@@ -7847,7 +7851,7 @@ bool Player::_ReleaseClosedPlaneCorpse(uint32 corpseMapId)
         CharacterDatabase.Execute(stmt);
     }
     _corpseLocation.WorldRelocate();
-    LOG_INFO("server.mwastral", "Player::LoadCorpse: player {} ({}) had a corpse on astral map {}, whose plane is closed: released", GetName(), GetGUID().GetCounter(),
+    LOG_INFO("server.mwastral", "Player::LoadCorpse: player {} ({}) had a corpse on astral map {}, closed to it: released", GetName(), GetGUID().GetCounter(),
         corpseMapId);
     return true;
 }

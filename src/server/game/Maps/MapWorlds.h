@@ -82,9 +82,18 @@ namespace MapWorlds
     inline bool IsAstralMap(uint32 mapID) { return GetPlaneOfMap(mapID) == MAP_PLANE_ASTRAL; }
 
     // Whether a world's plane is open to play (research 17 section 2.8; research 15b coordinator's note 6: the class list names only open planes).
-    // The stub until research 17's chunks give a world its astral switch (mw_world.astral_open, reserved): every world's physical plane is open,
-    // no astral plane is.  Any thread
-    inline bool IsPlaneOpen(uint8 /*world*/, uint8 plane) { return plane == MAP_PLANE_PHYSICAL; }
+    // MergedWorlds (MW-DEV A1b, astral; plan A1b item 2, T874 Q-I1): every world's physical plane is open; its astral plane is open when its
+    // bit of the astral open mask is set (mw_world_astral.astral_open, default closed).  A relaxed atomic load: any thread (thread rule T2)
+    bool IsPlaneOpen(uint8 world, uint8 plane);
+
+    // MergedWorlds (MW-DEV A1b, astral): the astral open mask (bit = world).  Set in memory only; the world thread only (startup, .mwastral open,
+    // the selftest's cleanup).  The row is the caller's (.mwastral open writes mw_world_astral)
+    void SetAstralOpen(uint8 world, bool open);
+    uint16 GetAstralOpenMask();
+
+    // MergedWorlds (MW-DEV A1b, astral): reads mw_world_astral into the mask (world thread, startup: MWClassMgr::LoadFromDB).  A missing table (the
+    // update not applied) or no open row: every plane closed, and nothing is logged.  One INFO line names the open worlds when there are any
+    void LoadAstralOpen();
 
     // MergedWorlds (MW-DEV A1a, astral; research 17c 11.1): rewrites the world database's mw_world_map (the world of every physical map that is
     // not Azeroth's, for tools and the database site; the core never reads it back) from this registry, only when its rows differ.  Called once
