@@ -1,8 +1,9 @@
 /*
  * MergedWorlds (MW-DEV A1a, astral; research 17a 10.3, 17b 8.4, CORE-QUEUE 6a plan A1a item 10): the read-only .mwastral commands.
  *
- *   .mwastral info [map]                     a map id's data id, plane, world and whether its plane is open; the live astral twin Maps; the
- *                                            physical-only spawns loaded at startup (mw_spawn_astral_exclude)
+ *   .mwastral info [map]                     the real-client guard line (until A2); a map id's data id, plane, world and whether its plane
+ *                                            is open; the live astral twin Maps; the physical-only spawns loaded at startup
+ *                                            (mw_spawn_astral_exclude)
  *   .mwastral load <physical map> <x> <y>    creates the astral twin of a physical continent (if it is not up) and loads the grid at x y on
  *                                            it; reports the creatures and game objects it loaded against the physical map's spawn rows there
  *   .mwastral spawn creature|gameobject <guid>   whether a spawn is shared, physical only or astral only
@@ -11,16 +12,18 @@
  * MW-DEV A1b (plan A1b item 8; Lane Two point 3: open + access, no GM bypass):
  *   .mwastral go astral|physical             you, to the twin of your continent or back to its physical map, same place (TELE_TO_EXACT_MAP |
  *                                            TELE_TO_GM_MODE); refused while the plane is closed or you have no astral access, on a transport,
- *                                            and on an instanced map
+ *                                            and on an instanced map.  Review M2, UNTIL A2: a client session never has astral access
+ *                                            (MWAstralClientGuard), so only a headless (self-test) character goes astral
  *   .mwastral open <world> 0|1               a world's astral plane (mw_world_astral and MapWorlds' mask at once); closing is refused while a
  *                                            character is on, or on its way to, an astral map of that world; opening schedules its twins' resets
  *   .mwastral access <name> on|off           a character's astral access bit (mw_character.flags 0x20), online or offline
  *
  * Chat and console commands run on the world thread while the map threads are idle, which is where a twin Map may be created and the open
- * mask written (thread rules T2, T4).  The help texts are `command` rows (pending_db_world rev_1797110000000000000.sql and
- * rev_1797110100000000000.sql, re-runnable).
+ * mask written (thread rules T2, T4).  The help texts are `command` rows (pending_db_world rev_1797110000000000000.sql,
+ * rev_1797110100000000000.sql and the fix batch's rev_1797110100000000001.sql, re-runnable).
  */
 
+#include "CharacterCache.h"
 #include "Chat.h"
 #include "CommandScript.h"
 #include "DatabaseEnv.h"
@@ -37,6 +40,7 @@
 #include "StringFormat.h"
 #include "WorldSession.h"
 #include "WorldSessionMgr.h"
+#include <shared_mutex>
 #include <unordered_set>
 
 using namespace Acore::ChatCommands;
@@ -82,6 +86,8 @@ public:
 
     static bool HandleInfo(ChatHandler* handler, Optional<uint32> mapArg)
     {
+        // MW-DEV A1b fix batch (UNTIL A2): first, in every form (errors included), so a rig reads the guard back
+        handler->PSendSysMessage("real-client guard: {} (MW.Astral.RealClientGuard)", MWAstralClientGuard() ? "on" : "off");
         uint32 mapId = 0;
         if (mapArg)
             mapId = *mapArg;
@@ -264,27 +270,20 @@ public:
         return true;
     }
 
-    // The characters on an astral map of world, or on their way to one (a far teleport under way or stored); "" when none (Rev 1 nit 17).  Two
-    // scans: every astral Map of the world that holds players (a session the manager does not hold, the selftest's headless one, is seen here),
-    // and every managed session's player in far transit to such a map (out of every map meanwhile)
+    // The characters on an astral map of world, or on their way to one (a far teleport under way or stored); "" when none (Rev 1 nit 17).
+    // Review S1: one scan of ObjectAccessor's player registry under its lock, which holds every logged-in player from its login on (in a map or
+    // out of every map in far transit; the self-test's headless one, which the session manager does not hold, included): a player counts when
+    // its map is a twin of the world (in any state, leaving it included) or it is far-teleporting to one.  The world thread, maps idle
     static std::string PlayersOnAstralWorld(uint8 world)
     {
         auto onWorldTwin = [world](uint32 mapId) { return MapWorlds::IsAstralMap(mapId) && MapWorlds::GetWorldOfMap(mapId) == world; };
         std::string names;
-        sMapMgr->DoForAllMaps([&names, &onWorldTwin](Map* map)
+        std::shared_lock<std::shared_mutex> lock(*HashMapHolder<Player>::GetLock());
+        for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
         {
-            if (!onWorldTwin(map->GetId()) || !map->HavePlayers())
-                return;
-            for (auto const& ref : map->GetPlayers())
-                if (Player* player = ref.GetSource())
-                    names += (names.empty() ? "" : ", ") + player->GetName();
-        });
-        for (auto const& [accountId, session] : sWorldSessionMgr->GetAllSessions())
-        {
-            Player* player = session ? session->GetPlayer() : nullptr;
             if (!player)
                 continue;
-            bool const on = (!player->IsInWorld() && onWorldTwin(player->GetMapId()))
+            bool const on = onWorldTwin(player->GetMapId())
                 || (player->IsBeingTeleportedFar() && onWorldTwin(player->GetTeleportDest().GetMapId())); // a stored far teleport sets the far flag too
             if (on)
                 names += (names.empty() ? "" : ", ") + player->GetName();
@@ -347,15 +346,26 @@ public:
         }
         else
         {
+            // Review S3: a login under way may already have read mw_character; its next class set save would write the old flags back.  Refused
+            // while the account is loading a character in (as .character erase), and the UPDATE is synchronous, so a login that starts after this
+            // command reads the new flags
+            if (WorldSession* loading = sWorldSessionMgr->FindSession(sCharacterCache->GetCharacterAccountIdByGuid(target.GetGUID())))
+            {
+                if (loading->PlayerLoading())
+                {
+                    handler->SendErrorMessage("mwastral access: {}'s account is still loading a character in; try again in a moment.", target.GetName());
+                    return false;
+                }
+            }
             if (!CharacterDatabase.Query("SELECT 1 FROM `mw_character` WHERE `guid` = {}", target.GetGUID().GetCounter()))
             {
                 handler->SendErrorMessage("mwastral access: {} has no mw_character row (never logged in with the class system).", target.GetName());
                 return false;
             }
             if (on)
-                CharacterDatabase.Execute("UPDATE `mw_character` SET `flags` = `flags` | {} WHERE `guid` = {}", uint32(MW_CHARACTER_FLAG_ASTRAL_ACCESS), target.GetGUID().GetCounter());
+                CharacterDatabase.DirectExecute("UPDATE `mw_character` SET `flags` = `flags` | {} WHERE `guid` = {}", uint32(MW_CHARACTER_FLAG_ASTRAL_ACCESS), target.GetGUID().GetCounter());
             else
-                CharacterDatabase.Execute("UPDATE `mw_character` SET `flags` = `flags` & ~{} WHERE `guid` = {}", uint32(MW_CHARACTER_FLAG_ASTRAL_ACCESS), target.GetGUID().GetCounter());
+                CharacterDatabase.DirectExecute("UPDATE `mw_character` SET `flags` = `flags` & ~{} WHERE `guid` = {}", uint32(MW_CHARACTER_FLAG_ASTRAL_ACCESS), target.GetGUID().GetCounter());
         }
         LOG_INFO("server.mwastral", ".mwastral access: {} ({}) {}", target.GetName(), target.GetGUID().GetCounter(), on ? "on" : "off");
         handler->PSendSysMessage("Astral access of {} is {}{}.", target.GetName(), on ? "on" : "off", connected ? "" : " (offline: from its next login)");

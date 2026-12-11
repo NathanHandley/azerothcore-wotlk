@@ -1619,12 +1619,16 @@ public:
     // map.  The player's map thread or the world thread (thread rule T3).  Logs one server.mwastral line when it changes the id
     [[nodiscard]] uint32 ResolveTravelMap(uint32 mapid, uint32& options) const;
     // The astral access bit (mw_character.flags 0x20, MW_CHARACTER_FLAG_ASTRAL_ACCESS), or account security GAMEMASTER and up (T874 Q-I5).
-    // Before the class set loads it reads the flags the login read first (m_mwLoginCharacterFlags)
+    // Before the class set loads it reads the flags the login read first (m_mwLoginCharacterFlags).  Review M2, UNTIL A2: always false for a
+    // guarded (client) session (IsAstralClientGuarded)
     [[nodiscard]] bool HasAstralAccess() const;
     // An astral map's world has its astral plane open and this character has access.  False for a physical id
     [[nodiscard]] bool CanEnterAstralMap(uint32 mapid) const;
     // .mwastral access: sets or clears the access bit (written at once in the world).  The world thread
     void SetAstralAccess(bool on);
+    // MW-DEV A1b review M2 (UNTIL A2): the real-client guard applies to this player: MWAstralClientGuard() (MapWorlds.h, the one switch) and no
+    // session or a session with a socket (WorldSession::IsHeadless false).  Any thread
+    [[nodiscard]] bool IsAstralClientGuarded() const;
 
     void SetSummonPoint(uint32 mapid, float x, float y, float z, uint32 delay = 0, bool asSpectator = false);
     [[nodiscard]] bool IsSummonAsSpectator() const;

@@ -3246,6 +3246,9 @@ private:
             uint32 const folded = player->ResolveTravelMap(AstralTwinMap, options);
             Record("astral.travel.closed.fold", !MapWorlds::IsPlaneOpen(0, MAP_PLANE_ASTRAL) && folded == MAP_EASTERN_KINGDOMS,
                 Acore::StringFormat("plane {}: {} resolves to {} (want closed, 0)", MapWorlds::IsPlaneOpen(0, MAP_PLANE_ASTRAL) ? "open" : "closed", AstralTwinMap, folded));
+            // Review M2 (UNTIL A2): the client guard is on and does not apply to this headless character (an open plane reaches no client)
+            Record("astral.travel.guard", !player->IsAstralClientGuarded(), Acore::StringFormat("MW.Astral.RealClientGuard {}; this "
+                "headless character {}", MWAstralClientGuard() ? "on" : "OFF", player->IsAstralClientGuarded() ? "is guarded" : "is not guarded"));
             _astral.planeOpened = true;
             std::vector<std::string> lines;
             bool const opened = RunGm(".mwastral open 0 1", lines);

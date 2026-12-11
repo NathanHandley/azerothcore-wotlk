@@ -95,6 +95,20 @@ namespace MapWorlds
     // update not applied) or no open row: every plane closed, and nothing is logged.  One INFO line names the open worlds when there are any
     void LoadAstralOpen();
 
+    // MergedWorlds (MW-DEV A1b review M2, Lane Core; UNTIL A2): reads MW.Astral.RealClientGuard (default 1) into the switch MWAstralClientGuard
+    // returns.  World::LoadConfigSettings (startup and .reload config), the world thread
+    void LoadAstralClientGuard();
+}
+
+// MergedWorlds (MW-DEV A1b review M2; UNTIL A2 - Lane Two's A2 gives clients the twins' Map.dbc rows, then removes this switch and every caller,
+// or leaves the key at 0).  The ONE switch of the real-client guard: while true, a session with a socket (not headless) never travels to, logs in
+// on, or is sent in a packet an astral map id (>= MAP_ASTRAL_ID_OFFSET): Player::HasAstralAccess answers false for it, Player::TeleportTo and
+// Player::LoadFromDB fold what is left, and the character list, raid info, calendar lockouts and corpse query fold or skip twin ids.  The cached
+// MW.Astral.RealClientGuard (default 1).  A relaxed atomic load: any thread
+bool MWAstralClientGuard();
+
+namespace MapWorlds
+{
     // MergedWorlds (MW-DEV A1a, astral; research 17c 11.1): rewrites the world database's mw_world_map (the world of every physical map that is
     // not Azeroth's, for tools and the database site; the core never reads it back) from this registry, only when its rows differ.  Called once
     // on the world thread after the modules' OnStartup registered their maps.  Logs nothing when there is nothing to write

@@ -17,6 +17,7 @@
  */
 
 #include "MapWorlds.h"
+#include "Config.h"
 #include "DatabaseEnv.h"
 #include "DBCStores.h"
 #include "Log.h"
@@ -47,6 +48,23 @@ namespace
     // from any thread with a relaxed load (a reader that sees the old value for one update is harmless: the resolver and the saves read it per call)
     std::atomic<uint16> AstralOpenMask{ 0 };
     static_assert(MAX_MAP_WORLDS <= 16, "the astral open mask holds one bit per world");
+
+    // MW-DEV A1b review M2 (UNTIL A2): MW.Astral.RealClientGuard, cached at config load (World::LoadConfigSettings); on until it is read
+    std::atomic<bool> AstralClientGuard{ true };
+}
+
+bool MWAstralClientGuard()
+{
+    return AstralClientGuard.load(std::memory_order_relaxed);
+}
+
+void MapWorlds::LoadAstralClientGuard()
+{
+    bool const on = sConfigMgr->GetOption<bool>("MW.Astral.RealClientGuard", true);
+    bool const was = AstralClientGuard.exchange(on, std::memory_order_relaxed);
+    if (!on || was != on)
+        LOG_INFO("server.loading", "MW.Astral.RealClientGuard = {}: {}", on ? 1 : 0, on ? "a client session never gets an astral map id (until A2)"
+            : "OFF: client sessions may travel to astral twins (a lane env proving A2 only)");
 }
 
 bool MapWorlds::IsPlaneOpen(uint8 world, uint8 plane)

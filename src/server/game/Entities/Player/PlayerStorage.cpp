@@ -6281,7 +6281,8 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     if (MapWorlds::IsAstralMap(mapId) && !CanEnterAstralMap(mapId))
     {
         LOG_INFO("server.mwastral", "Player::LoadFromDB: player {} ({}) was saved on astral map {}, {}: loads on map {}", GetName(), GetGUID().GetCounter(), mapId,
-            MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(mapId), MAP_PLANE_ASTRAL) ? "and has no astral access" : "whose plane is closed", MapWorlds::GetDataMapId(mapId));
+            !MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(mapId), MAP_PLANE_ASTRAL) ? "whose plane is closed"
+            : IsAstralClientGuarded() ? "with a client session (client guard until A2)" : "and has no astral access", MapWorlds::GetDataMapId(mapId));
         mapId = MapWorlds::GetDataMapId(mapId);
         instanceId = 0;
     }
@@ -6314,6 +6315,15 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
 
     _LoadInstanceTimeRestrictions(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INSTANCE_LOCK_TIMES));
     _LoadEntryPointData(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_ENTRY_POINT));
+    // MW-DEV A1b review M1: a battleground entry point on an astral twin (SetEntryPoint stores true ids) folds by the same rule as the saved map
+    // above (plane open and access; a client session never, until A2), before the battleground branch below and the login identity (S*) read it,
+    // so no login lands on, or makes the Map of, a twin closed to the character
+    if (uint32 const entryMap = m_entryPointData.joinPos.GetMapId(); MapWorlds::IsAstralMap(entryMap) && !CanEnterAstralMap(entryMap))
+    {
+        LOG_INFO("server.mwastral", "Player::LoadFromDB: player {} ({}) has its battleground entry point on astral map {}, closed to it: map {}", GetName(),
+            GetGUID().GetCounter(), entryMap, MapWorlds::GetDataMapId(entryMap));
+        m_entryPointData.joinPos.m_mapId = MapWorlds::GetDataMapId(entryMap);
+    }
 
     // MW-DEV 18.19b1: a login by world identity replaces the position here (PlayerLoginIdentity.cpp): S* is read from the entry point and the
     // flight loaded above, and the locals below become the identity world's spot
@@ -6482,6 +6492,29 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
             Relocate(at->target_X, at->target_Y, at->target_Z, at->target_Orientation);
         else
             RelocateToHomebind();
+    }
+
+    // MW-DEV A1b review M2, UNTIL A2 (MWAstralClientGuard): the login backstop.  Whatever set mapId last (a fix-up, a transport, the login
+    // identity), a client session is never placed on an astral id: the data map, same place, no instance (an instanced one: the homebind)
+    if (mapId >= MAP_ASTRAL_ID_OFFSET && IsAstralClientGuarded())
+    {
+        uint32 const guardedMap = mapId;
+        if (m_transport)
+        {
+            m_transport->RemovePassenger(this);
+            m_transport = nullptr;
+            m_movementInfo.transport.Reset();
+            m_movementInfo.RemoveMovementFlag(MOVEMENTFLAG_ONTRANSPORT);
+        }
+        map = nullptr;
+        instanceId = 0;
+        MapEntry const* dataEntry = MapWorlds::IsAstralMap(mapId) ? sMapStore.LookupEntry(MapWorlds::GetDataMapId(mapId)) : nullptr;
+        if (dataEntry && !dataEntry->Instanceable())
+            mapId = MapWorlds::GetDataMapId(mapId);
+        else
+            RelocateToHomebind();
+        LOG_INFO("server.mwastral", "Player::LoadFromDB: client guard (until A2): player {} ({}) was to log in on map {}: map {}", GetName(), GetGUID().GetCounter(),
+            guardedMap, mapId);
     }
 
     // NOW player must have valid map
@@ -8972,7 +9005,8 @@ void Player::SendRaidInfo()
             {
                 InstanceSave* save = itr->second.save;
                 time_t resetTime = itr->second.extended ? save->GetExtendedResetTime() : save->GetResetTime();
-                data << uint32(save->GetMapId());           // map id
+                // MW-DEV A1b review M2, UNTIL A2: a twin raid bind is shown to a client session on its data map
+                data << uint32(IsAstralClientGuarded() ? MapWorlds::GetDataMapId(save->GetMapId()) : save->GetMapId()); // map id
                 data << uint32(save->GetDifficulty());      // difficulty
                 data << ObjectGuid::Create<HighGuid::Instance>(save->GetInstanceId()); // instance id
                 data << uint8(1);                           // expired = 0
@@ -9438,7 +9472,7 @@ bool Player::_LoadHomeBind(PreparedQueryResult result)
     {
         Field* fields = result->Fetch();
 
-        m_homebindMapId = fields[0].Get<uint16>();
+        m_homebindMapId = MapWorlds::GetDataMapId(fields[0].Get<uint16>());   // MW-DEV A1b review N2: a homebind is a data id (SetHomebind)
         m_homebindAreaId = fields[1].Get<uint16>();
         m_homebindX = fields[2].Get<float>();
         m_homebindY = fields[3].Get<float>();

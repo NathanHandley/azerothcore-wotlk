@@ -1258,6 +1258,10 @@ bool Player::BuildEnumData(PreparedQueryResult result, WorldPacket* data)
     float enumX = fields[13].Get<float>();
     float enumY = fields[14].Get<float>();
     float enumZ = fields[15].Get<float>();
+    // MW-DEV A1b (Lane Two's A2 design check), UNTIL A2: a character saved on an astral twin is listed on its data (physical) map, as its login
+    // folds it (same place; the zone is the stored one), so a client without the twins' rows does not preload a map it lacks
+    if (enumMap >= MAP_ASTRAL_ID_OFFSET && MWAstralClientGuard() && MapWorlds::IsAstralMap(enumMap))
+        enumMap = MapWorlds::GetDataMapId(enumMap);
     if (!sMapStore.LookupEntry(enumMap))
     {
         // never null here: BuildEnumData returned false above for a race and class without a start place
@@ -1517,6 +1521,25 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
     // the delayed store and the border all see the map the character goes to.  Replaces A1a's temporary guard: an astral id the character may
     // not stand on (a closed plane, no access) folds here to its physical map, so no id >= 10000 reaches a client while every plane is closed
     mapid = ResolveTravelMap(mapid, options);
+
+    // MW-DEV A1b review M2, UNTIL A2 (MWAstralClientGuard, the one switch): the backstop behind HasAstralAccess's guard.  A client session's final
+    // map is never an astral id, whatever path asked for it (EXACT included: .appear, .go xyz, .mwastral go, summons, recall): folded to its data
+    // id, or refused (the abort names a physical map) when no data map exists.  The resolver already folds every astral id for such a session,
+    // so this logs only when it changes something itself
+    if (mapid >= MAP_ASTRAL_ID_OFFSET && IsAstralClientGuarded())
+    {
+        uint32 const dataId = MapWorlds::GetDataMapId(mapid);
+        if (!MapWorlds::IsAstralMap(mapid) || !sMapStore.LookupEntry(dataId))
+        {
+            LOG_INFO("server.mwastral", "Player::TeleportTo: client guard (until A2): player {} ({}) refused map {} (no physical map to fold to)", GetName(),
+                GetGUID().GetCounter(), mapid);
+            SendTransferAborted(MapWorlds::GetDataMapId(GetMapId()), TRANSFER_ABORT_MAP_NOT_ALLOWED);
+            return false;
+        }
+        LOG_INFO("server.mwastral", "Player::TeleportTo: client guard (until A2): player {} ({}) map {} -> {}", GetName(), GetGUID().GetCounter(), mapid, dataId);
+        mapid = dataId;
+        options |= TELE_TO_EXACT_MAP;
+    }
 
     if (!MapMgr::IsValidMapCoord(mapid, x, y, z, orientation))
     {
@@ -1855,10 +1878,19 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
 // reads only this player, its session and MapWorlds (atomic mask, registry shared lock); creates nothing
 bool Player::HasAstralAccess() const
 {
+    // MW-DEV A1b review M2, UNTIL A2 (Lane Two's A2 gives clients the twins' rows): a client session never has access, so the resolver, every
+    // login fold and .mwastral go treat it as without access.  Headless (MWSelfTest) sessions are not guarded
+    if (IsAstralClientGuarded())
+        return false;
     uint32 const flags = m_mwClassSet.loaded ? m_mwClassSet.flags : m_mwLoginCharacterFlags;
     if (flags & MW_CHARACTER_FLAG_ASTRAL_ACCESS)
         return true;
     return GetSession() && GetSession()->GetSecurity() >= SEC_GAMEMASTER;
+}
+
+bool Player::IsAstralClientGuarded() const
+{
+    return MWAstralClientGuard() && (!GetSession() || !GetSession()->IsHeadless());
 }
 
 bool Player::CanEnterAstralMap(uint32 mapid) const
@@ -1893,10 +1925,10 @@ uint32 Player::ResolveTravelMap(uint32 mapid, uint32& options) const
     {
         if (CanEnterAstralMap(mapid))
             return mapid;
+        // Review N1: folded even when the data id has no row (IsValidMapCoord then refuses it): never fails open
         resolved = MapWorlds::GetDataMapId(mapid);
-        why = !MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(mapid), MAP_PLANE_ASTRAL) ? "its plane is closed" : "no astral access";
-        if (!sMapStore.LookupEntry(resolved))
-            return mapid;
+        why = !MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(mapid), MAP_PLANE_ASTRAL) ? "its plane is closed"
+            : IsAstralClientGuarded() ? "client guard until A2" : "no astral access";
     }
     else
     {
