@@ -2097,9 +2097,13 @@ public:
     [[nodiscard]] InventoryResult CanClassWearItem(uint8 classSlot, ItemTemplate const* proto, bool atLoad, uint8 group = 0xFF, std::string* reason = nullptr,
         bool* handlerCode = nullptr, std::string* handlerText = nullptr) const;
     // R8a-2 (W2): the code to send for a refusal of world's (MWClassWorldHandler::GetEquipRefusalResult), clamped: no handler, EQUIP_ERR_OK or
-    // EQUIP_ERR_CANT_EQUIP_LEVEL_I give stockResult.  changed (optional) is set to whether the answer differs from stockResult
+    // EQUIP_ERR_CANT_EQUIP_LEVEL_I give stockResult, and so does EQUIP_ERR_CANT_DO_RIGHT_NOW on either side (a stockResult of CANT_DO_RIGHT_NOW is never
+    // remapped, and the handler can never produce it: SpellEffects' item conversion treats it as success).  changed (optional) is set to whether the
+    // answer differs from stockResult
     [[nodiscard]] InventoryResult GetEquipRefusalResult(uint8 world, uint16 classId, MWEquipRefusalSource source, std::string const& reason, InventoryResult stockResult,
         bool* changed = nullptr) const;
+    // R8a-2 review: drop the kept class refusal text (m_mwClassRefusalText), for a caller that asks CanEquipItem and does not send its answer (SpellEffects)
+    void ClearClassRefusalText() const { _ClearClassRefusalText(); }
     // The groups the class in a slot has (its world handler's GetEquipmentGroupMask); 0 for an empty slot
     [[nodiscard]] uint32 GetClassEquipmentGroupMask(uint8 classSlot) const;
     // A group's choice (MW_EQUIP_CHOICE_NONE, or class slot + 1) and whether it was read from or written to the table (else derived)
@@ -4474,7 +4478,7 @@ protected:
     InventoryResult _CanTakeClassItemOut(Item* item) const;
     InventoryResult _CanPutClassItemIn(uint8 classSlot, uint8 group, Item* item, std::string* reason) const;
     // R8a-2 (W2): keep, clear and take the class refusal text (m_mwClassRefusalCode)
-    void _KeepClassRefusalText(InventoryResult code, std::string const& text) const;
+    void _KeepClassRefusalText(InventoryResult code, std::string const& text, uint8 world) const;
     void _ClearClassRefusalText() const;
     [[nodiscard]] bool _TakeClassRefusalText(InventoryResult code, std::string& text);
     void _RequeueItemLast(Item* item);
@@ -4834,7 +4838,10 @@ protected:
     // R8a-2 (W2, T809): the last class-rule refusal whose code is a world handler's own (GetEquipRefusalResult), with ClassMayWearItem's raw text, kept
     // where the code leaves the judge with no text of its own (CanEquipItem's owner test, _CanPutClassItemIn) and printed by SendEquipError when it sends
     // that code (whichever item the error names: a choice change names the worn item, not the refused one).  Cleared at each CanEquipItem and
-    // _CanPutClassItemIn and at every SendEquipError, so it lives from the refusal to the next send at most
+    // _CanPutClassItemIn and at every SendEquipError, so it lives from the refusal to the next send at most.  Review fixes: also cleared after each
+    // client packet (WorldSession::Update) and after each ask that never sends (the outfit's CanEquipNewItem, SpellEffects' CanEquipItem, the dropped
+    // SetEquipmentChoice results of PlaceUnnamedEquipItem / _PlaceUnnamedNoStockItem), so no stale text reaches a later send of the same code.  Empty
+    // text is kept as the generic "You have no {world} class that can wear that." line.  The player's own thread only
     mutable InventoryResult m_mwClassRefusalCode = EQUIP_ERR_OK;
     mutable std::string m_mwClassRefusalText;
     // Stage 8 chunk 8.5b: the item of group 19 / 20 whose effects are applied now (written only by _ApplyClassContainerItemMods), and whether the

@@ -954,9 +954,15 @@ public:
     // default returns: byte-identical).  source says which test refused: CLASS_RULE (ClassMayWearItem said no; reason is its raw text), EQUIP_HOOK
     // (OnPlayerCanEquipItem, stock CANT_DO_RIGHT_NOW), UNEQUIP_HOOK (OnPlayerCanUnequipItem, stock CANT_DO_RIGHT_NOW), COVERED (W7).  classId is the
     // class judged (0 when none is).  Only picks a code: no side effects (CanEquipItem is probed).  The core clamps it: EQUIP_ERR_OK or
-    // EQUIP_ERR_CANT_EQUIP_LEVEL_I fall back to stockResult.  For a CLASS_RULE answer that differs from stockResult the core prints reason itself, as
-    // the only chat line, wherever it sends the code (Player::SendEquipError, PlaceUnnamedEquipItem's rule 3); code 83 (Item.h "no output",
-    // ROWOW_EQUIP_ERR_SILENT) shows no red line, so the text is all the player sees.  A hook refusal prints nothing here: the hook sends its own line
+    // EQUIP_ERR_CANT_EQUIP_LEVEL_I fall back to stockResult.  CONTRACT (EQUIP_ERR_CANT_DO_RIGHT_NOW): a handler must never produce
+    // EQUIP_ERR_CANT_DO_RIGHT_NOW and must never remap it away.  Spell::EffectSummonChangeItem (SpellEffects.cpp) destroys the old item, then asks
+    // CanEquipItem and treats only EQUIP_ERR_OK or EQUIP_ERR_CANT_DO_RIGHT_NOW as success (equipping the new item); any other code loses it.  The core
+    // enforces it (Player::GetEquipRefusalResult): an answer of CANT_DO_RIGHT_NOW, or any answer when stockResult is CANT_DO_RIGHT_NOW, gives
+    // stockResult, so the hook sources (EQUIP_HOOK, UNEQUIP_HOOK, stock CANT_DO_RIGHT_NOW) always send the stock code.  For a CLASS_RULE answer that
+    // differs from stockResult the core prints reason itself, as the only chat line, wherever it sends the code (Player::SendEquipError,
+    // PlaceUnnamedEquipItem's rule 3); an empty reason prints the core's generic "You have no {world} class that can wear that." line.  Code 83
+    // (Item.h "no output", ROWOW_EQUIP_ERR_SILENT) shows no red line, so the text is all the player sees.  A hook refusal prints nothing here: the
+    // hook sends its own line
     virtual InventoryResult GetEquipRefusalResult(uint16 /*classId*/, MWEquipRefusalSource /*source*/, std::string const& /*reason*/, InventoryResult stockResult) const
     {
         return stockResult;

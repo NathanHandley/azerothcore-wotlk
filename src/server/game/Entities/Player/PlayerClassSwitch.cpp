@@ -4785,7 +4785,9 @@ void Player::ApplyWowClassStart(MWClassId cls, uint8 slot, bool firstTime)
             while (left > 0)
             {
                 uint16 dest;
-                if (CanEquipNewItem(NULL_SLOT, dest, itemId, false) != EQUIP_ERR_OK)
+                InventoryResult const equipResult = CanEquipNewItem(NULL_SLOT, dest, itemId, false);
+                _ClearClassRefusalText();               // R8a-2 review: the answer is not sent, so no kept class refusal text outlives it
+                if (equipResult != EQUIP_ERR_OK)
                     return;
                 EquipNewItem(dest, itemId, true);
                 AutoUnequipOffhandIfNeed();

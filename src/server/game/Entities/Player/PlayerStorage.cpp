@@ -2139,14 +2139,14 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
                 return EQUIP_ERR_ITEM_CANT_BE_EQUIPPED;
 
             // MW-DEV R8a-1 (W3, Lane RO need 3): the module hook runs here, after FindEquipSlot, so it gets the resolved slot (0-18 a stock slot, 19-22 a
-            // bag holder) and dest as it will be (bag 0); before, it ran first and a right-click or auto-equip gave it NULL_SLOT.  A local copy of dest: the
-            // hook cannot change the answer's address.  The stock checks above (looted, bind, unique, stun, combat, weapon timer, casting, scaling level, no
-            // slot) now answer before the module; one call per attempt as before
+            // bag holder) and dest as it will be (high byte INVENTORY_SLOT_BAG_0, 255; a class place's is 87-89); before, it ran first and a right-click or
+            // auto-equip gave it NULL_SLOT.  A local copy of dest: the hook cannot change the answer's address.  The stock checks above (looted, bind,
+            // unique, stun, combat, weapon timer, casting, scaling level, no slot) now answer before the module; one call per attempt as before
             uint16 hookDest = uint16((INVENTORY_SLOT_BAG_0 << 8) | eslot);
             if (!sScriptMgr->OnPlayerCanEquipItem(const_cast<Player*>(this), eslot, hookDest, pItem, swap, not_loading))
             {
-                // R8a-2 (W2 site c): the item's world picks the code (default CANT_DO_RIGHT_NOW), told the class the slot's choice names when it is of
-                // that world (else 0); the hook sent its own line
+                // R8a-2 (W2 site c): the item's world is asked for the code, told the class the slot's choice names when it is of that world (else 0);
+                // the hook sent its own line.  The clamp keeps CANT_DO_RIGHT_NOW (SpellEffects' contract, GetEquipRefusalResult)
                 uint16 hookClassId = 0;
                 if (eslot < EQUIPMENT_SLOT_END)
                     if (uint8 const choice = GetEquipmentChoice(eslot); choice != MW_EQUIP_CHOICE_NONE && choice <= MAX_MW_CLASS_SLOTS
@@ -2222,7 +2222,7 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
                     {
                         // Kept for the sender (SendEquipError prints it; never on a load, which sends nothing to a player in the world)
                         if (not_loading)
-                            _KeepClassRefusalText(handlerRefusal, handlerReason);
+                            _KeepClassRefusalText(handlerRefusal, handlerReason, pProto->World);
                         return handlerRefusal;
                     }
                     return EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
@@ -2345,8 +2345,8 @@ InventoryResult Player::CanUnequipItem(uint16 pos, bool swap) const
 {
     if (!sScriptMgr->OnPlayerCanUnequipItem(const_cast<Player*>(this), pos, swap))
     {
-        // R8a-2 (W2 site e): the world of the item at pos picks the code (default CANT_DO_RIGHT_NOW), told the class the slot's choice names when it is
-        // of that world (else 0); the hook sent its own line
+        // R8a-2 (W2 site e): the world of the item at pos is asked for the code, told the class the slot's choice names when it is of that world
+        // (else 0); the hook sent its own line.  The clamp keeps CANT_DO_RIGHT_NOW (GetEquipRefusalResult)
         Item* hookItem = GetItemByPos(pos);
         ItemTemplate const* hookProto = hookItem ? hookItem->GetTemplate() : nullptr;
         if (!hookProto)

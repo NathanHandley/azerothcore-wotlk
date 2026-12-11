@@ -2410,6 +2410,7 @@ void Spell::EffectSummonChangeItem(SpellEffIndex effIndex)
         player->DestroyItem(m_CastItem->GetBagSlot(), m_CastItem->GetSlot(), true);
 
         uint8 msg = player->CanEquipItem(m_CastItem->GetSlot(), dest, pNewItem, true);
+        player->ClearClassRefusalText();    // MergedWorlds R8a-2 review: the answer is not sent, so no kept class refusal text outlives it
 
         if (msg == EQUIP_ERR_OK || msg == EQUIP_ERR_CANT_DO_RIGHT_NOW)
         {
