@@ -748,6 +748,7 @@ enum CharacterDatabaseStatements : uint32
     CHAR_DEL_MW_META,
     CHAR_DEL_MW_META_COMBOS,
     CHAR_DEL_MW_META_SOURCES,
+    CHAR_UPD_MW_CHARACTER_CLASS_PEAK,                   // 30-M2a-2 (D10): the Meta write raises a record's stored peak_level
 
     // MergedWorlds research 18 chunk 18.3: the identity of each world (mw_character_identity)
     CHAR_SEL_MW_CHARACTER_IDENTITIES,
@@ -758,6 +759,13 @@ enum CharacterDatabaseStatements : uint32
     CHAR_REP_MW_CHARACTER_WORLD_POSITION,
     CHAR_DEL_MW_CHARACTER_WORLD_POSITIONS,
     CHAR_UPD_MW_CHARACTER_LAST_WORLD,
+
+    // MW-DEV 18.15a (research 18 chunk 18.15, PLAN Rev 1 C2/C6): the framed character list block, all by account (MWEnumQueryHolder)
+    CHAR_SEL_MW_ENUM_CHARACTER,
+    CHAR_SEL_MW_ENUM_IDENTITY,
+    CHAR_SEL_MW_ENUM_WORLD_POSITION,
+    CHAR_SEL_MW_ENUM_WORLD_SET,
+    CHAR_SEL_MW_ENUM_CLASS,
 
     MAX_CHARACTERDATABASE_STATEMENTS
 };

@@ -38,6 +38,7 @@
 #include "InstanceSaveMgr.h"
 #include "Language.h"
 #include "Log.h"
+#include "MWCharEnum.h"
 #include "MapWorlds.h"
 #include "MapMgr.h"
 #include "Metric.h"
@@ -328,7 +329,7 @@ bool LoginQueryHolder::Initialize()
     return res;
 }
 
-void WorldSession::HandleCharEnum(PreparedQueryResult result)
+void WorldSession::HandleCharEnum(PreparedQueryResult result, MWEnumQueryHolder const* mwHolder)
 {
     WorldPacket data(SMSG_CHAR_ENUM, 100);                  // we guess size
 
@@ -355,7 +356,15 @@ void WorldSession::HandleCharEnum(PreparedQueryResult result)
 
     data.put<uint8>(0, num);
 
-    sScriptMgr->OnPlayerCharEnum(enumGuids, data);
+    // MW-DEV 18.15a (MWCharEnum.h): an announced session's list carries the framed block (the modules' legacy bytes inside it); any other is today's
+    _mwEnumIdentities.clear();
+    if (mwHolder)
+        MWCharEnum::AppendBlock(*mwHolder, enumGuids, data, _mwEnumIdentities);
+    else
+    {
+        sScriptMgr->OnPlayerCharEnum(enumGuids, data);
+        LOG_DEBUG("server.mwclass", "enum: legacy {} chars {} bytes, account {}", uint32(num), data.size(), GetAccountId());
+    }
 
     SendPacket(&data);
 
@@ -373,8 +382,14 @@ void WorldSession::SendClassList(uint8 placeWorld, uint8 placePlane)
     SendPacket(&data);
 }
 
-void WorldSession::HandleCharEnumOpcode(WorldPacket& /*recvData*/)
+void WorldSession::HandleCharEnumOpcode(WorldPacket& recvData)
 {
+    // MW-DEV 18.15a (MWCharEnum.h): the announce, never cleared in a session; an announced session gets the framed list
+    if (MWCharEnum::ReadAnnounce(recvData))
+        _mwEnumAnnounced = true;
+    if (_mwEnumAnnounced && MWCharEnum::QueueFramedList(this))
+        return;
+
     CharacterDatabasePreparedStatement* stmt = nullptr;
 
     /// get all the data necessary for loading all characters (along with their pets) on the account
@@ -387,7 +402,7 @@ void WorldSession::HandleCharEnumOpcode(WorldPacket& /*recvData*/)
     stmt->SetData(0, PET_SAVE_AS_CURRENT);
     stmt->SetData(1, GetAccountId());
 
-    _queryProcessor.AddCallback(CharacterDatabase.AsyncQuery(stmt).WithPreparedCallback(std::bind(&WorldSession::HandleCharEnum, this, std::placeholders::_1)));
+    _queryProcessor.AddCallback(CharacterDatabase.AsyncQuery(stmt).WithPreparedCallback([this](PreparedQueryResult result) { HandleCharEnum(std::move(result)); }));
 }
 
 // Modules can have the client add data to the end of these packets.  It's unchecked, so anything oversized is dropped

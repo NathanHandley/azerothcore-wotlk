@@ -249,6 +249,7 @@ struct MWWorldRule
 // Stage 10 chunk 10.7 (research 15 section 6.2 a, 15a section 9.1, 15b section 6.1): SMSG_MW_CLASS_LIST, the class registry as the client sees it
 // (MWClassMgr::BuildClassListPacket has the layout).  Version 1 is the first that ships
 #define MW_CLASS_LIST_PACKET_VERSION    1
+// The character list's serverFeatures bits: MWServerFeatures in MWCreateBlock.h (merge round 16 kept the one enum)
 #define MW_CLASS_LIST_PLACE_NONE        0xFF    // The place byte of a list sent with no character in the world (the character list)
 #define MW_CLASS_SWITCH_REQUEST_COOLDOWN_MS 1000 // CMSG_MW_CLASS_SWITCH: one request handled per session in this time (review L1)
 #define MW_CLASS_LIST_SHORT_STRING_MAX_BYTES 63 // A token, world or stage name in the list, without its terminator (the client's buffer is 64; longer drops the list)
@@ -848,6 +849,16 @@ struct MWClassSpellLevelTotals
     std::map<uint32, uint32> refusedByReason;   // MWClassSpellGateRefusal bit -> spells with rows refused by it (a spell can count under several)
 };
 
+// MW-DEV 18.15a (research 18 chunk 18.15, PLAN Rev 1 M3 with Lane Core's L5 and the tri-state agreement): a world handler's answer to "does
+// this account play my world".  NoAnswer (the default) leaves it to the core: MWClassMgr::IsWorldPlayedBy maps it, and a world with no
+// handler, to played for Azeroth (0) and Norrath (5) and to not played for every other world, so any merge order of a module's answer is safe
+enum class MWWorldPlayed : uint8
+{
+    NoAnswer,
+    Played,
+    NotPlayed
+};
+
 // MergedWorlds: a world's class rules (DESIGN.md appendix B.2).  One per world, registered with MWClassMgr::RegisterWorldHandler at startup
 // (OnAfterConfigLoad) and never replaced.  ClassOwnsSpell and ClassOwnsSkill are pure lookups over data the handler builds once at startup and
 // never changes after, so any thread may call them with no lock.  The core registers Azeroth's (MWClassOwnership.cpp); a world module
@@ -951,6 +962,11 @@ public:
     // Azeroth and Norrath, which stay open in the core (Norrath since stage 5b.2: mod-everquest's handler keeps this default and is not edited by the
     // class system's stream).  mod-rowow and mod-cityofheroes say true.  A constant answer: any thread
     virtual bool CanBePrimary() const { return false; }
+    // MW-DEV 18.15a (PLAN Rev 1 M3, the tri-state): whether the account plays this world (mod-rowow: its Ragnarok content flag; mod-everquest:
+    // its Enabled setting; mod-cityofheroes: enabled, until 18.30c's play bit).  Asked only through MWClassMgr::IsWorldPlayedBy, never directly.
+    // Called on the world thread (the character list callback; from 18.19 the login request and LoadFromDB's re-check): a module that keeps a
+    // per-account answer reads it under its own lock.  NoAnswer: the core decides (see MWWorldPlayed)
+    virtual MWWorldPlayed IsWorldPlayedBy(uint32 /*accountId*/) const { return MWWorldPlayed::NoAnswer; }
     // Stage 10 chunk 10.10, asked since chunk 10.11 (MWDevNotes research 15a section 1.3 step (c), D378): the class of this world the character
     // already has a claim to here, for its first time on this world's maps (mod-rowow: the class a linked identity plays, else the first listed class
     // whose line holds the job of the identity in use; mod-cityofheroes: the made hero's archetype).  Not set: none.  Asked by nothing yet.  Its caller
@@ -1030,6 +1046,13 @@ public:
     // Default 0 (one position per world).  Primal Earth's handler answers the side (0 Hero, 1 Villain; chunk 18.25).  Memory only, any thread
     // that runs the player
     virtual uint8 GetWorldPositionSub(Player const* /*player*/) const { return 0; }
+
+    // 30-M2a-2 (research 30 section 5.2, D1752; reserved in SHARED.md's Meta row): a class record's progress for Meta Points, num / den in [0, 1].
+    // num above den is read as den; den 0 is "no answer", 0 points (a module not ready to answer).  The default (MWMetaMgr::GetDefaultMetaProgress,
+    // body in MWMetaMgr.cpp): min(max(peak_level, level), top) / top, top = MWMetaMgr::GetTopLevel(row.world).  Never AA, never an effective or
+    // clamped level (D1891).  Memory only, no database: the player's map thread, or the world thread while the maps are idle (the GM commands).
+    // mod-rowow overrides it in 30-M5 (two runs of 1-99 for a line that can be reborn); mod-everquest and mod-cityofheroes keep the default
+    virtual void GetMetaProgress(Player const* player, MWClassRecordRow const& row, uint16& num, uint16& den) const;
 };
 
 // Stage 10 chunk 10.2 (MWDevNotes research 15 section 4.5, TODO T24): the character's own values while a game form shows another game's.  Taken
@@ -1142,6 +1165,11 @@ public:
     // Stage 10 chunk 10.7 (research 15b section 1): a world and plane's class rule.  False, and nothing written, for a world with no mw_world row (its
     // module is off: no rule binds anyone there) or a plane past MAX_MAP_PLANES.  Rows loaded at startup with the registry: any thread, no lock
     bool GetWorldRule(uint8 world, uint8 plane, MWWorldRule& rule) const;
+    // MW-DEV 18.15a (PLAN Rev 1 M3, the tri-state): the one dispatcher for "does this account play the world".  The world's handler answers
+    // (MWClassWorldHandler::IsWorldPlayedBy); NoAnswer or no handler: Azeroth (0) and Norrath (5) played, every other world not.  Asked by
+    // the framed character list (idFlags bit 4, reason 3) and, from 18.19, the login request and its re-check.  Any thread the handlers allow
+    // (the world thread today)
+    bool IsWorldPlayedBy(uint8 world, uint32 accountId) const;
     // Whether the place's rule lets the class sit in the slot (MW_CLASS_SLOT_PRIMARY or MW_CLASS_SLOT_SECONDARY; the Bonus is never judged by it).
     // A place with no rule binds nobody: true.  Asked by nothing but GM output until chunk 10.11 (the matrix, IsClassOffered and the handlers'
     // CanSwitch are separate tests and are not asked here)

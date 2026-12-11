@@ -408,6 +408,7 @@ enum DuelState
 
 struct MWMetaState;     // MergedWorlds Meta Progression (30-M2a; MWMeta.h)
 struct MWMetaCombo;
+struct MWMetaPoints;    // 30-M2a-2
 
 struct DuelInfo
 {
@@ -2708,6 +2709,21 @@ public:
     void OnMetaLiveLayoutMaybeChanged(char const* why, bool silent);
     void SendMetaPendingLines();
     [[nodiscard]] std::string GetMetaComboText(MWMetaCombo const& combo) const;
+    // 30-M2a-2 (spec 4.2, 5.1-5.6; PlayerMeta.cpp): Meta Points.  MarkMetaPointsDirty: a class's peak or reported level may have moved (every raise of
+    // _RaiseClassPeakLevel, a level change reported by SetClassProgress, the live copy maybe changed, the login); only a flag, worked out by
+    // _UpdateMetaPoints at the next update (never at once: a module's failed commit has undone its report by then).  announce: a rise found then
+    // gets its chat line (only for a copy already worked out since the login or since it became live).  GetMetaPoints: any copy's points as worked
+    // out now (no side effects).  GetMetaWriteBlock: why a Meta write is refused now (the save's three refusals), nullptr when it is not.  The GM
+    // tools (.mwmeta grant, revoke, peak, recompute): AddMetaTestPoints changes test_points (clamped 0-65535); RaiseClassPeakForMetaTest raises the
+    // Primary's or the Secondary's peak_level (never lowers it; capped at the class's max level) and refreshes the spell gate;
+    // RecomputeMetaPointsNow works out the live copy at once (a rise is announced only with announce, or when a level change was waiting to be), or
+    // marks it for the next update while the character is loading, reloading or out of the world (then false).  The player's own thread, or the world thread while the maps are idle
+    void MarkMetaPointsDirty(bool announce);
+    void GetMetaPoints(MWMetaCombo const& combo, MWMetaPoints& points) const;
+    [[nodiscard]] char const* GetMetaWriteBlock() const;
+    void AddMetaTestPoints(int32 delta, uint16& oldPoints, uint16& newPoints);
+    bool RaiseClassPeakForMetaTest(uint8 slot, uint8 level, uint8& oldPeak, std::string& refusal);
+    bool RecomputeMetaPointsNow(bool announce, uint16& oldEarned, uint16& newEarned);
     [[nodiscard]] bool HasClassMatrixAttributes() const;
     [[nodiscard]] uint32 GetClassClosedReasons(MWClassId cls) const;
     [[nodiscard]] bool IsClassOpen(MWClassId cls) const { return GetClassClosedReasons(cls) == 0; }
@@ -4514,6 +4530,14 @@ protected:
     void _SaveMetaState(CharacterDatabaseTransaction trans);
     void _RefundMetaForGridChange();
     void _AddMetaLine(std::string const& line);
+    // 30-M2a-2: the deferred flag's consumer (Player::Update, after the class switch, the world clamp and the owned Primary's level settled; before
+    // the autosave); the live copy worked out (earned raised when computed passes it; true when it rose); whether the character is in a state the
+    // work waits through (loading, a class switch's reload, out of the world); the immediate Meta-only write (async, the save's refusals honored)
+    void _UpdateMetaPoints();
+    bool _RecomputeMetaPoints(bool announce, char const* why);
+    [[nodiscard]] bool _IsMetaPointsWaiting() const;
+    [[nodiscard]] bool _HasMetaDirtyRows() const;
+    void _WriteMetaNow(char const* why);
     void _SetWorldSetRow(MWWorldSetRow const& row);
     void _AppendWorldSetRow(CharacterDatabaseTransaction trans, MWWorldSetRow const& row, bool keepExisting = false) const;
     // Research 18 chunks 18.3 and 18.14 (PlayerIdentity.cpp).  _LoadIdentities / _LoadWorldPositions: the login's rows.  _FillMissingIdentities: a
@@ -4551,8 +4575,9 @@ protected:
     void _RecomputeClassSet();
     bool _RecomputeClassLevels();
     MWClassRecordRow& _GetOrAddClassRecord(MWActiveClass const& slot);
-    // Stage 6 chunk 6.1: the seam a Secondary's own level change runs (GiveClassXP and SetClassRealLevel), after the record took the new level
-    void _OnClassRealLevelChanged(uint8 slot, uint8 oldLevel);
+    // Stage 6 chunk 6.1: the seam a Secondary's own level change runs (GiveClassXP and SetClassRealLevel), after the record took the new level.
+    // raisePeak false (30-M2a-2, R-M1): UndoClassProgress's rerun, whose oldLevel is the level that never committed, so the peak is not raised to it
+    void _OnClassRealLevelChanged(uint8 slot, uint8 oldLevel, bool raisePeak = true);
     // Stage 10 chunk 10.1: SetClassRealLevel and SetHeldClassLevel for a class whose world owns its progress (its handler's SetClassLevelByCore)
     bool _SetOwnedClassLevelByCore(MWClassId cls, uint8 level, std::string* refusal);
     // Stage 6 chunk 6.1: a class's own level for the gate (the highest of the level given, the record's peak_level and its talent hold level)

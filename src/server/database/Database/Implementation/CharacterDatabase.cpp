@@ -1122,13 +1122,18 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_SEL_MW_META_SOURCES, "SELECT source FROM mw_character_meta_source WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_REP_MW_META, "REPLACE INTO mw_character_meta (guid, seen_a_world, seen_a_key, seen_b_world, seen_b_key, seen_role, seen_secondary_role, astral_earned, "
         "test_points, grid_version, state_seq, last_apply_at, flags) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_REP_MW_META_COMBO, "REPLACE INTO mw_character_meta_combo (guid, a_world, a_key, b_world, b_key, earned, active_spec, switched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    // 30-M2a-2 (D2): earned is a high-water mark in SQL too (as peak_level): a stale or reordered write never lowers it.  The name stays REP.
+    // VALUES(col) on purpose (deprecated since MySQL 8.0.20, still valid): the house pattern, and MariaDB has no row alias form
+    PrepareStatement(CHAR_REP_MW_META_COMBO, "INSERT INTO mw_character_meta_combo (guid, a_world, a_key, b_world, b_key, earned, active_spec, switched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON DUPLICATE KEY UPDATE earned = GREATEST(earned, VALUES(earned)), active_spec = VALUES(active_spec), switched_at = VALUES(switched_at)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_META_LAYOUT, "DELETE FROM mw_character_meta_node WHERE guid = ? AND a_world = ? AND a_key = ? AND b_world = ? AND b_key = ? AND spec = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_META_NODE, "INSERT INTO mw_character_meta_node (guid, a_world, a_key, b_world, b_key, spec, node, seq, taken_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_META_NODES, "DELETE FROM mw_character_meta_node WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_META, "DELETE FROM mw_character_meta WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_META_COMBOS, "DELETE FROM mw_character_meta_combo WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_META_SOURCES, "DELETE FROM mw_character_meta_source WHERE guid = ?", CONNECTION_ASYNC);
+    // 30-M2a-2 (D10): the immediate Meta write raises the live pair's stored peak_level (never lowers it; no row yet: nothing, the next save makes it)
+    PrepareStatement(CHAR_UPD_MW_CHARACTER_CLASS_PEAK, "UPDATE mw_character_class SET peak_level = GREATEST(peak_level, ?) WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
     // Stage 10 chunk 10.11's fix batch (N9): a row written only where the place has none (an existing row is never overwritten)
     PrepareStatement(CHAR_INS_MW_CHARACTER_WORLD_SET_KEEP, "INSERT IGNORE INTO mw_character_world_set (guid, world, plane, primary_world, primary_key, secondary_world, secondary_key, updated_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
@@ -1143,6 +1148,23 @@ void CharacterDatabaseConnection::DoPrepareStatements()
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_CHARACTER_WORLD_POSITIONS, "DELETE FROM mw_character_world_position WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_UPD_MW_CHARACTER_LAST_WORLD, "UPDATE mw_character SET last_world = ? WHERE guid = ?", CONNECTION_ASYNC);
+
+    // MW-DEV 18.15a (research 18 chunk 18.15, PLAN Rev 1 C2/C6; Handlers\MWCharEnum.cpp): the framed character list, every statement by account
+    // and for the same characters as CHAR_SEL_ENUM (deleteInfos_Name IS NULL).  CHARACTER: the inputs of the map a plain login enters (characters.map,
+    // a battleground's entry point, the transport, the flight, the homebind), last_world, the live pair, the ghost flag and the at-login services
+    PrepareStatement(CHAR_SEL_MW_ENUM_CHARACTER, "SELECT c.guid, c.map, c.zone, c.level, c.gender, c.playerFlags, c.at_login, c.transguid, c.taxi_path, "
+        "m.primary_world, m.primary_key, m.secondary_world, m.secondary_key, m.last_world, ep.joinMapId, hb.mapId "
+        "FROM characters AS c LEFT JOIN mw_character AS m ON m.guid = c.guid LEFT JOIN character_entry_point AS ep ON ep.guid = c.guid "
+        "LEFT JOIN character_homebind AS hb ON hb.guid = c.guid WHERE c.account = ? AND c.deleteInfos_Name IS NULL", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_MW_ENUM_IDENTITY, "SELECT c.guid, i.world, i.gender, i.flags "
+        "FROM mw_character_identity AS i JOIN characters AS c ON c.guid = i.guid WHERE c.account = ? AND c.deleteInfos_Name IS NULL", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_MW_ENUM_WORLD_POSITION, "SELECT c.guid, p.world, p.sub, p.map, p.plane, p.zone, p.updated_at "
+        "FROM mw_character_world_position AS p JOIN characters AS c ON c.guid = p.guid WHERE c.account = ? AND c.deleteInfos_Name IS NULL "
+        "ORDER BY p.guid, p.world, p.updated_at, p.sub", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_MW_ENUM_WORLD_SET, "SELECT c.guid, s.world, s.plane, s.primary_world, s.primary_key, s.secondary_world, s.secondary_key "
+        "FROM mw_character_world_set AS s JOIN characters AS c ON c.guid = s.guid WHERE c.account = ? AND c.deleteInfos_Name IS NULL", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_MW_ENUM_CLASS, "SELECT c.guid, k.world, k.class_key, k.class_id, k.level "
+        "FROM mw_character_class AS k JOIN characters AS c ON c.guid = k.guid WHERE c.account = ? AND c.deleteInfos_Name IS NULL", CONNECTION_ASYNC);
 }
 
 CharacterDatabaseConnection::CharacterDatabaseConnection(MySQLConnectionInfo& connInfo) : MySQLConnection(connInfo)
