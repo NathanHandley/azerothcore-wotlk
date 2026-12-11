@@ -22,6 +22,8 @@
 #include "SharedDefines.h"
 #include "DBCStructure.h"
 #include "DatabaseEnvFwd.h"
+#include <map>
+#include <unordered_map>
 #include <vector>
 
 // TODO to remove
@@ -41,6 +43,9 @@ namespace WorldPackets::NPC
 struct WhoListWorldInfo; // MergedWorlds, WhoListCacheMgr.h
 struct MWProgressionSummary; // MergedWorlds (CORE-QUEUE 8c), MWProgression.h
 struct Position; // MergedWorlds (MW-DEV CORE-QUEUE 8k C1), OnPlayerBeforePetCommand
+class MWEnumQueryHolder; // MergedWorlds (MW-DEV 18.15a), Handlers/MWCharEnum.h
+// MergedWorlds (MW-DEV 18.15a): the looks of a framed character list, guid low -> world -> the look bytes (opaque to the core; at most 65535)
+using MWEnumLooks = std::unordered_map<uint32, std::map<uint8, std::vector<uint8>>>;
 
 // MergedWorlds: the values of a character's row that a game identity form (mod-rowow's RO form) changes while it's on
 struct PlayerSaveValues
@@ -282,6 +287,8 @@ enum PlayerHook
     PLAYERHOOK_ON_PROGRESSION_PACKET, // MergedWorlds (research 34, 34-A1)
     PLAYERHOOK_ON_PROGRESSION_SUMMARY, // MergedWorlds (research 35 D1821, CORE-QUEUE 8c)
     PLAYERHOOK_ON_BEFORE_PET_COMMAND, // MergedWorlds (MW-DEV CORE-QUEUE 8k C1; E:\MW\SHARED.md section 11: module guardians)
+    PLAYERHOOK_ON_CHAR_ENUM_LOOKS_QUERY, // MergedWorlds (MW-DEV 18.15a: the framed character list, phase 1)
+    PLAYERHOOK_ON_CHAR_ENUM_LOOKS, // MergedWorlds (MW-DEV 18.15a: the framed character list, phase 2)
     PLAYERHOOK_END
 };
 
@@ -419,6 +426,16 @@ public:
 
     // Called with a finished character list packet and the characters in it, so a module can add to the end of the packet
     virtual void OnPlayerCharEnum(std::vector<ObjectGuid> const& /*guids*/, WorldPacket& /*data*/) { }
+
+    // MergedWorlds (MW-DEV 18.15a, research 18 chunk 18.15; E:\MW\SHARED.md section 11): the framed character list, sent only to a client that
+    // announced it (CMSG_CHAR_ENUM body MW_ENUM_ANNOUNCE_MAGIC).  Phase 1, before the reads run: add this module's prepared statements (by
+    // holder.GetAccountId(), joined to characters.account) with holder.AddModuleQuery(yourWorld, tag, stmt).  World thread
+    virtual void OnPlayerCharEnumLooksQuery(MWEnumQueryHolder& /*holder*/) { }
+    // Phase 2, on the world thread once the reads are back: read them with holder.GetModuleResult(yourWorld, tag) and write looks[guidLow][yourWorld]
+    // for the characters of guids (never another world's entry).  The core frames each look (u16 length) and never reads it; a look over 65535
+    // bytes, or one for a world the character has no listed identity of, is dropped.  OnPlayerCharEnum still runs for the same list (its bytes
+    // ride in the block's legacy field)
+    virtual void OnPlayerCharEnumLooks(MWEnumQueryHolder const& /*holder*/, std::vector<ObjectGuid> const& /*guids*/, MWEnumLooks& /*looks*/) { }
 
     // Called once a paid appearance change has been committed, before the client hears of it, with the gender before and after.  The character isn't in the world.
     virtual void OnPlayerCharCustomize(ObjectGuid /*guid*/, uint8 /*oldGender*/, uint8 /*newGender*/) { }

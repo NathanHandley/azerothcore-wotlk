@@ -244,6 +244,14 @@ struct MWWorldRule
 // Stage 10 chunk 10.7 (research 15 section 6.2 a, 15a section 9.1, 15b section 6.1): SMSG_MW_CLASS_LIST, the class registry as the client sees it
 // (MWClassMgr::BuildClassListPacket has the layout).  Version 1 is the first that ships
 #define MW_CLASS_LIST_PACKET_VERSION    1
+// The trailing uint32 serverFeatures of SMSG_MW_CLASS_LIST (Lane Core's 18.4 Rev 1): whichever of 18.4a and 18.15a merges first adds the field,
+// the others OR in their bit (MWClassMgr::BuildClassListPacket, one place)
+enum MWClassListServerFeatures : uint32
+{
+    MW_CLASS_LIST_FEATURE_CREATE_BLOCK      = 0x1,  // 18.4: the create block
+    MW_CLASS_LIST_FEATURE_FRAMED_ENUM       = 0x2,  // 18.15: the framed character list (MWCharEnum.h)
+    MW_CLASS_LIST_FEATURE_LOGIN_IDENTITY    = 0x4   // 18.19: login by identity
+};
 #define MW_CLASS_LIST_PLACE_NONE        0xFF    // The place byte of a list sent with no character in the world (the character list)
 #define MW_CLASS_SWITCH_REQUEST_COOLDOWN_MS 1000 // CMSG_MW_CLASS_SWITCH: one request handled per session in this time (review L1)
 #define MW_CLASS_LIST_SHORT_STRING_MAX_BYTES 63 // A token, world or stage name in the list, without its terminator (the client's buffer is 64; longer drops the list)
@@ -842,6 +850,16 @@ struct MWClassSpellLevelTotals
     std::map<uint32, uint32> refusedByReason;   // MWClassSpellGateRefusal bit -> spells with rows refused by it (a spell can count under several)
 };
 
+// MW-DEV 18.15a (research 18 chunk 18.15, PLAN Rev 1 M3 with Lane Core's L5 and the tri-state agreement): a world handler's answer to "does
+// this account play my world".  NoAnswer (the default) leaves it to the core: MWClassMgr::IsWorldPlayedBy maps it, and a world with no
+// handler, to played for Azeroth (0) and Norrath (5) and to not played for every other world, so any merge order of a module's answer is safe
+enum class MWWorldPlayed : uint8
+{
+    NoAnswer,
+    Played,
+    NotPlayed
+};
+
 // MergedWorlds: a world's class rules (DESIGN.md appendix B.2).  One per world, registered with MWClassMgr::RegisterWorldHandler at startup
 // (OnAfterConfigLoad) and never replaced.  ClassOwnsSpell and ClassOwnsSkill are pure lookups over data the handler builds once at startup and
 // never changes after, so any thread may call them with no lock.  The core registers Azeroth's (MWClassOwnership.cpp); a world module
@@ -945,6 +963,11 @@ public:
     // Azeroth and Norrath, which stay open in the core (Norrath since stage 5b.2: mod-everquest's handler keeps this default and is not edited by the
     // class system's stream).  mod-rowow and mod-cityofheroes say true.  A constant answer: any thread
     virtual bool CanBePrimary() const { return false; }
+    // MW-DEV 18.15a (PLAN Rev 1 M3, the tri-state): whether the account plays this world (mod-rowow: its Ragnarok content flag; mod-everquest:
+    // its Enabled setting; mod-cityofheroes: enabled, until 18.30c's play bit).  Asked only through MWClassMgr::IsWorldPlayedBy, never directly.
+    // Called on the world thread (the character list callback; from 18.19 the login request and LoadFromDB's re-check): a module that keeps a
+    // per-account answer reads it under its own lock.  NoAnswer: the core decides (see MWWorldPlayed)
+    virtual MWWorldPlayed IsWorldPlayedBy(uint32 /*accountId*/) const { return MWWorldPlayed::NoAnswer; }
     // Stage 10 chunk 10.10, asked since chunk 10.11 (MWDevNotes research 15a section 1.3 step (c), D378): the class of this world the character
     // already has a claim to here, for its first time on this world's maps (mod-rowow: the class a linked identity plays, else the first listed class
     // whose line holds the job of the identity in use; mod-cityofheroes: the made hero's archetype).  Not set: none.  Asked by nothing yet.  Its caller
@@ -1136,6 +1159,11 @@ public:
     // Stage 10 chunk 10.7 (research 15b section 1): a world and plane's class rule.  False, and nothing written, for a world with no mw_world row (its
     // module is off: no rule binds anyone there) or a plane past MAX_MAP_PLANES.  Rows loaded at startup with the registry: any thread, no lock
     bool GetWorldRule(uint8 world, uint8 plane, MWWorldRule& rule) const;
+    // MW-DEV 18.15a (PLAN Rev 1 M3, the tri-state): the one dispatcher for "does this account play the world".  The world's handler answers
+    // (MWClassWorldHandler::IsWorldPlayedBy); NoAnswer or no handler: Azeroth (0) and Norrath (5) played, every other world not.  Asked by
+    // the framed character list (idFlags bit 4, reason 3) and, from 18.19, the login request and its re-check.  Any thread the handlers allow
+    // (the world thread today)
+    bool IsWorldPlayedBy(uint8 world, uint32 accountId) const;
     // Whether the place's rule lets the class sit in the slot (MW_CLASS_SLOT_PRIMARY or MW_CLASS_SLOT_SECONDARY; the Bonus is never judged by it).
     // A place with no rule binds nobody: true.  Asked by nothing but GM output until chunk 10.11 (the matrix, IsClassOffered and the handlers'
     // CanSwitch are separate tests and are not asked here)

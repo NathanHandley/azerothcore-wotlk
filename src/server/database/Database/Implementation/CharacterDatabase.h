@@ -759,6 +759,13 @@ enum CharacterDatabaseStatements : uint32
     CHAR_DEL_MW_CHARACTER_WORLD_POSITIONS,
     CHAR_UPD_MW_CHARACTER_LAST_WORLD,
 
+    // MW-DEV 18.15a (research 18 chunk 18.15, PLAN Rev 1 C2/C6): the framed character list block, all by account (MWEnumQueryHolder)
+    CHAR_SEL_MW_ENUM_CHARACTER,
+    CHAR_SEL_MW_ENUM_IDENTITY,
+    CHAR_SEL_MW_ENUM_WORLD_POSITION,
+    CHAR_SEL_MW_ENUM_WORLD_SET,
+    CHAR_SEL_MW_ENUM_CLASS,
+
     MAX_CHARACTERDATABASE_STATEMENTS
 };
 

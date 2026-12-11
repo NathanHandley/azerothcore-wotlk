@@ -527,6 +527,16 @@ bool MWClassMgr::GetWorldRule(uint8 world, uint8 plane, MWWorldRule& rule) const
     return true;
 }
 
+bool MWClassMgr::IsWorldPlayedBy(uint8 world, uint32 accountId) const
+{
+    MWWorldPlayed answer = MWWorldPlayed::NoAnswer;
+    if (MWClassWorldHandler const* handler = GetWorldHandler(world))
+        answer = handler->IsWorldPlayedBy(accountId);
+    if (answer == MWWorldPlayed::NoAnswer)
+        return world == MW_WORLD_AZEROTH || world == MW_WORLD_NORRATH;
+    return answer == MWWorldPlayed::Played;
+}
+
 bool MWClassMgr::CanClassBeInSlotAt(MWClassId cls, uint8 slot, uint8 world, uint8 plane) const
 {
     if (!cls.IsSet() || cls.world >= 32)
@@ -558,6 +568,7 @@ bool MWClassMgr::IsWorldSecondaryLocked(uint8 world)
 //   class's, else its world's), uint8 classByte (the stand-in; 0: it cannot be a Primary), uint8 flags (MWClassListClassFlags), uint16 listOrder,
 //   uint8 stageCount, then per stage: uint16 stageId, uint16 stageIdFemale, cstring name;
 //   uint16 ruleCount, then per Bonus rule: uint8 primaryWorld, uint16 primaryClass, uint8 secondaryWorld, uint8 bonusWorld, uint16 bonusClass.
+//   uint32 serverFeatures (MWClassListServerFeatures; since MW-DEV 18.15a / 18.4a, Lane Core 18.4 Rev 1).
 // A later version adds fields only at the end of the message (never inside a block): a client reads what it knows and leaves the rest
 bool MWClassMgr::BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8 placePlane) const
 {
@@ -688,5 +699,11 @@ bool MWClassMgr::BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8
         data << uint8(rule.Bonus.world);
         data << uint16(rule.Bonus.id);
     }
+
+    // serverFeatures (Lane Core's 18.4 Rev 1; MWClassListServerFeatures): what this server's character screens support.  ONE place: added by
+    // MW-DEV 18.15a (framed character list); 18.4a ORs in its create block bit, 18.19a its login by identity bit
+    uint32 serverFeatures = 0;
+    serverFeatures |= MW_CLASS_LIST_FEATURE_FRAMED_ENUM;
+    data << uint32(serverFeatures);
     return true;
 }

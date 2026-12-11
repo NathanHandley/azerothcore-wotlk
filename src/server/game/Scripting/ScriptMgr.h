@@ -342,6 +342,8 @@ public: /* PlayerScript */
     void OnPlayerCreate(Player* player);
     void OnPlayerCharFactionOrRaceChange(ObjectGuid guid, bool factionChange, std::vector<uint8> const& modData);
     void OnPlayerCharEnum(std::vector<ObjectGuid> const& guids, WorldPacket& data);
+    void OnPlayerCharEnumLooksQuery(MWEnumQueryHolder& holder);     // MergedWorlds (MW-DEV 18.15a)
+    void OnPlayerCharEnumLooks(MWEnumQueryHolder const& holder, std::vector<ObjectGuid> const& guids, MWEnumLooks& looks);
     void OnPlayerCharCustomize(ObjectGuid guid, uint8 oldGender, uint8 newGender);
     void OnPlayerSave(Player* player);
     void OnPlayerDelete(ObjectGuid guid, uint32 accountId);
