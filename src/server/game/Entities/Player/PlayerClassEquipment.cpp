@@ -308,7 +308,7 @@ InventoryResult Player::CanClassWearItem(uint8 classSlot, ItemTemplate const* pr
     if (MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(cls.cls.world))
     {
         std::string handlerReason;
-        if (!handler->ClassMayWearItem(this, cls.cls.id, proto, &handlerReason))
+        if (!handler->ClassMayWearItem(this, cls.cls.id, proto, &handlerReason, atLoad))
         {
             if (reason)
                 *reason = Acore::StringFormat("the {} class {} may not wear it ({})", GetClassSlotName(classSlot), sMWClassMgr->GetClassName(cls.cls),
@@ -1187,7 +1187,7 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
         InboxTarget target;
         // Stage 8 chunk 8.2: only a class that may wear the item (its world's rule) is its target.  There was a second pass, "else the first class of
         // the world", for the time a world gave no answer; with both worlds answering it only filed the item under a class that may not wear it, for
-        // the next load to move it again.  With no such class the item goes to the bags (below)
+        // the next load to move it again.  With no such class the item goes to the bags (below).  R8a-1: the inbox is a load (atLoad true)
         for (std::pair<MWClassId, uint32> const& candidate : candidates)
         {
             if (!candidate.first.IsSet() || candidate.first.world != proto->World)
@@ -1196,7 +1196,7 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
             uint32 const groups = handler ? handler->GetEquipmentGroupMask(candidate.first.id) : MW_EQUIP_GROUP_STOCK_MASK;
             if ((groups & (1u << g)) == 0)
                 continue;
-            if (handler && !handler->ClassMayWearItem(this, candidate.first.id, proto, nullptr))
+            if (handler && !handler->ClassMayWearItem(this, candidate.first.id, proto, nullptr, true))
                 continue;
             target.has = true;
             target.world = candidate.first.world;
@@ -1796,7 +1796,8 @@ InventoryResult Player::_CanPutClassItemIn(uint8 classSlot, uint8 group, Item* i
     }
     if (InventoryResult result = CanClassWearItem(classSlot, proto, false, group, reason); result != EQUIP_ERR_OK)
         return result;
-    uint16 dest = 0;
+    // R8a-1 (W3's slot contract): dest is the class container place, bag 87 + class slot (never bag 0), slot the group
+    uint16 dest = uint16(((WORLD_CONTAINER_ADDRESS_CLASS_EQUIPMENT + classSlot) << 8) | group);
     if (!sScriptMgr->OnPlayerCanEquipItem(const_cast<Player*>(this), group, dest, item, true, true))
     {
         SetReason(reason, "a module refused it (see the chat)");

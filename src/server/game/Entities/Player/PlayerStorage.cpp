@@ -2083,9 +2083,6 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
         ItemTemplate const* pProto = pItem->GetTemplate();
         if (pProto)
         {
-            if (!sScriptMgr->OnPlayerCanEquipItem(const_cast<Player*>(this), slot, dest, pItem, swap, not_loading))
-                return EQUIP_ERR_CANT_DO_RIGHT_NOW;
-
             // item used
             if (pItem->m_lootGenerated)
                 return EQUIP_ERR_ALREADY_LOOTED;
@@ -2139,6 +2136,14 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
             uint8 eslot = FindEquipSlot(pProto, slot, swap);
             if (eslot == NULL_SLOT)
                 return EQUIP_ERR_ITEM_CANT_BE_EQUIPPED;
+
+            // MW-DEV R8a-1 (W3, Lane RO need 3): the module hook runs here, after FindEquipSlot, so it gets the resolved slot (0-18 a stock slot, 19-22 a
+            // bag holder) and dest as it will be (bag 0); before, it ran first and a right-click or auto-equip gave it NULL_SLOT.  A local copy of dest: the
+            // hook cannot change the answer's address.  The stock checks above (looted, bind, unique, stun, combat, weapon timer, casting, scaling level, no
+            // slot) now answer before the module; one call per attempt as before
+            uint16 hookDest = uint16((INVENTORY_SLOT_BAG_0 << 8) | eslot);
+            if (!sScriptMgr->OnPlayerCanEquipItem(const_cast<Player*>(this), eslot, hookDest, pItem, swap, not_loading))
+                return EQUIP_ERR_CANT_DO_RIGHT_NOW;
 
             // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 section 5.2, D305): a stock bag place is the selected inventory's,
             // and a class inventory's bag place takes only a bag of its class's world (the Shared inventory's any; anything while the slots are borrowed)

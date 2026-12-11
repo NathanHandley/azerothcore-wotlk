@@ -121,7 +121,8 @@ namespace
         // item's AllowableClass names it (a mask naming every playable class passes), a relic is of its own kind, and, for an item with a
         // proficiency line, the class can have that line (MWClassMgr::CanClassHaveSkill: it owns it, or no WoW class owns it, as Cloth).  Whether
         // the CHARACTER has the line, the required skill, spell, reputation and race stay the character's tests (Player::CanUseItem).  Startup data
-        // only: any thread
+        // only: any thread.  R8a-1: the 5-argument form (atLoad) is the base's, which asks this one (no level test here to skip)
+        using MWClassWorldHandler::ClassMayWearItem;
         bool ClassMayWearItem(Player const* /*player*/, uint16 classId, ItemTemplate const* proto, std::string* reason) const override
         {
             if (!proto || classId == 0 || classId > 32)

@@ -931,6 +931,15 @@ public:
     // OnPlayerCanEquipItem).  Pure lookups over data fixed at startup and the player's own state: the player's map thread
     virtual uint32 GetEquipmentGroupMask(uint16 /*classId*/) const { return 0x0007FFFFu; }
     virtual bool ClassMayWearItem(Player const* /*player*/, uint16 /*classId*/, ItemTemplate const* /*proto*/, std::string* /*reason*/) const { return true; }
+    // MW-DEV R8a-1 (W1, Lane RO need 1): the form the core asks.  atLoad is CanClassWearItem's: true when the item is already worn (a load, a switch's
+    // park and unpark, the in-effect machinery) or the question is a probe (which class could wear it), false for a new equip in play.  At atLoad a
+    // handler skips its level test (as the core does for RequiredLevel).  The default asks the
+    // 4-argument form, so a handler that overrides only that one answers as before; one that overrides only this one adds
+    // `using MWClassWorldHandler::ClassMayWearItem;` (or overrides both) so the other is not hidden
+    virtual bool ClassMayWearItem(Player const* player, uint16 classId, ItemTemplate const* proto, std::string* reason, bool /*atLoad*/) const
+    {
+        return ClassMayWearItem(player, classId, proto, reason);
+    }
 
     // Stage 10 chunk 10.1 (MWDevNotes research 15 sections 2.5, 4.2, 5.4): what a world whose classes are another game's own characters (Ragnarok,
     // City of Heroes) answers differently.  The defaults are today's behaviour, so the Azeroth and Norrath handlers need no change.  Pure lookups
