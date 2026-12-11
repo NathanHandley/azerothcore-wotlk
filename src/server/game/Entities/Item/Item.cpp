@@ -1093,7 +1093,8 @@ uint8 Item::GetGemCountWithLimitCategory(uint32 limitCategory) const
 bool Item::IsLimitedToAnotherMapOrZone(uint32 cur_mapId, uint32 cur_zoneId) const
 {
     ItemTemplate const* proto = GetTemplate();
-    return proto && ((proto->Map && proto->Map != cur_mapId) || (proto->Area && proto->Area != cur_zoneId));
+    // MergedWorlds (MW-DEV A1a, astral)): an item limited to a physical map is usable on its twin
+    return proto && ((proto->Map && proto->Map != cur_mapId && proto->Map != MapWorlds::GetDataMapId(cur_mapId)) || (proto->Area && proto->Area != cur_zoneId));
 }
 
 void Item::SendUpdateSockets()

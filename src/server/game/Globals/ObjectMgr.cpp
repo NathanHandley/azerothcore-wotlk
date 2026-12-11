@@ -6636,6 +6636,27 @@ void ObjectMgr::LoadInstanceTemplate()
         ++count;
     } while (result->NextRow());
 
+    // MergedWorlds (MW-DEV A1a, astral); research 17a 3.3, plan A1a item 4): each astral twin of a templated map has its physical map's template ("astral row
+    // wins, else data row"), its parent map put on the astral plane.  Filled here at load, so the lookup stays a plain find on every thread.
+    // Not counted, silent
+    {
+        std::vector<std::pair<uint16, InstanceTemplate>> twins;
+        for (auto const& [physicalId, physicalTemplate] : _instanceTemplateStore)
+        {
+            if (physicalId >= MAP_ASTRAL_ID_OFFSET)
+                continue;
+            uint32 twinId = MapWorlds::GetMapOfPlane(physicalId, MAP_PLANE_ASTRAL);
+            if (!sMapStore.LookupEntry(twinId) || _instanceTemplateStore.count(uint16(twinId)))
+                continue;
+            InstanceTemplate twinTemplate = physicalTemplate;
+            // Parent 0 means "no parent" (MapMgr's parent walk ends on 0), so it stays 0 on the twin
+            twinTemplate.Parent = physicalTemplate.Parent ? MapWorlds::GetMapOfPlane(physicalTemplate.Parent, MAP_PLANE_ASTRAL) : 0;
+            twins.emplace_back(uint16(twinId), twinTemplate);
+        }
+        for (auto const& [twinId, twinTemplate] : twins)
+            _instanceTemplateStore[twinId] = twinTemplate;
+    }
+
     LOG_INFO("server.loading", ">> Loaded {} Instance Templates in {} ms", count, GetMSTimeDiffToNow(oldMSTime));
     LOG_INFO("server.loading", " ");
 }
@@ -7188,6 +7209,7 @@ uint32 ObjectMgr::GetNearestTaxiNode(WorldLocation const& loc, uint32 teamId)
 
 uint32 ObjectMgr::GetNearestTaxiNode(float x, float y, float z, uint32 mapid, uint32 teamId)
 {
+    mapid = MapWorlds::GetDataMapId(mapid); // MergedWorlds (MW-DEV A1a, astral): taxi nodes are data (TaxiNodes.dbc names physical maps)
     bool found = false;
     float dist = 10000;
     uint32 id = 0;
@@ -7571,6 +7593,9 @@ void ObjectMgr::LoadAccessRequirements()
  */
 AreaTriggerTeleport const* ObjectMgr::GetGoBackTrigger(uint32 Map) const
 {
+    // MergedWorlds (MW-DEV A1a, astral); research 17a 3.3): area triggers are client data on physical maps, so a twin's go-back trigger is its physical map's
+    // (its target a physical id: the traveller keeps the plane through A1b's resolver, or 18.19 puts it on S*'s plane)
+    Map = MapWorlds::GetDataMapId(Map);
     bool useParentDbValue = false;
     uint32 parentId = 0;
     MapEntry const* mapEntry = sMapStore.LookupEntry(Map);
@@ -7614,6 +7639,9 @@ AreaTriggerTeleport const* ObjectMgr::GetMapEntranceTrigger(uint32 Map) const
             return &itr->second;
         }
     }
+    // MergedWorlds (MW-DEV A1a, astral); research 17a 3.3): a twin with no trigger of its own has its physical map's ("astral row wins, else data row")
+    if (MapWorlds::IsAstralMap(Map))
+        return GetMapEntranceTrigger(MapWorlds::GetDataMapId(Map));
     return nullptr;
 }
 
@@ -11343,4 +11371,90 @@ uint32 ObjectMgr::GetQuestMoneyReward(uint8 level, uint32 questMoneyDifficulty) 
     }
 
     return 0;
+}
+
+// MergedWorlds (MW-DEV A1a, astral; research 17b 7.1, plan Rev 1 items 4 and 11): the physical-only marks.  After the creature and game object
+// loaders, on the world thread (startup).  No line is logged when the table is missing (the update not applied) or empty, so a trunk startup log
+// is unchanged; a row naming no loaded spawn is logged (an error in the data)
+void ObjectMgr::LoadSpawnAstralExclusions()
+{
+    if (!WorldDatabase.Query("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mw_spawn_astral_exclude'"))
+        return;
+
+    QueryResult result = WorldDatabase.Query("SELECT `type`, `guid` FROM `mw_spawn_astral_exclude`");
+    if (!result)
+        return;
+
+    uint32 oldMSTime = getMSTime();
+    _astralExcludedCount[SPAWN_TYPE_CREATURE] = 0;
+    _astralExcludedCount[SPAWN_TYPE_GAMEOBJECT] = 0;
+    do
+    {
+        Field* fields = result->Fetch();
+        uint8 type = fields[0].Get<uint8>();
+        ObjectGuid::LowType spawnId = fields[1].Get<uint32>();
+
+        SpawnData* data = nullptr;
+        if (type == SPAWN_TYPE_CREATURE)
+        {
+            auto itr = _creatureDataStore.find(spawnId);
+            if (itr != _creatureDataStore.end())
+                data = &itr->second;
+        }
+        else if (type == SPAWN_TYPE_GAMEOBJECT)
+        {
+            auto itr = _gameObjectDataStore.find(spawnId);
+            if (itr != _gameObjectDataStore.end())
+                data = &itr->second;
+        }
+        if (!data)
+        {
+            LOG_ERROR("sql.sql", "Table `mw_spawn_astral_exclude` names {} {}, which is not loaded: skipped.", type == SPAWN_TYPE_GAMEOBJECT ? "game object" : (type == SPAWN_TYPE_CREATURE ? "creature" : "an unknown type of spawn"), spawnId);
+            continue;
+        }
+        if (MapWorlds::IsAstralMap(data->mapid))
+        {
+            LOG_ERROR("sql.sql", "Table `mw_spawn_astral_exclude` names spawn {} (type {}), which is on astral map {}: an astral row is never shared, skipped.", spawnId, type, data->mapid);
+            continue;
+        }
+        data->astralExcluded = true;
+        ++_astralExcludedCount[type];
+    } while (result->NextRow());
+
+    LOG_INFO("server.loading", ">> Loaded {} physical-only creature and {} physical-only game object spawns (MergedWorlds planes) in {} ms",
+        _astralExcludedCount[SPAWN_TYPE_CREATURE], _astralExcludedCount[SPAWN_TYPE_GAMEOBJECT], GetMSTimeDiffToNow(oldMSTime));
+}
+
+// MergedWorlds (MW-DEV A1a, astral; research 17b 7.2): a spawn made physical-only (or shared again).  GM commands, world thread
+void ObjectMgr::SetSpawnAstralExcluded(SpawnObjectType type, ObjectGuid::LowType spawnId, bool excluded, std::string const& comment)
+{
+    SpawnData* data = nullptr;
+    if (type == SPAWN_TYPE_CREATURE)
+    {
+        auto itr = _creatureDataStore.find(spawnId);
+        if (itr != _creatureDataStore.end())
+            data = &itr->second;
+    }
+    else
+    {
+        auto itr = _gameObjectDataStore.find(spawnId);
+        if (itr != _gameObjectDataStore.end())
+            data = &itr->second;
+    }
+    if (data)
+        data->astralExcluded = excluded;
+
+    if (excluded)
+    {
+        std::string escaped = comment;
+        WorldDatabase.EscapeString(escaped);
+        WorldDatabase.Execute("REPLACE INTO `mw_spawn_astral_exclude` (`type`, `guid`, `astral_guid`, `comment`) VALUES ({}, {}, 0, '{}')", uint32(type), spawnId, escaped);
+    }
+    else
+        WorldDatabase.Execute("DELETE FROM `mw_spawn_astral_exclude` WHERE `type` = {} AND `guid` = {}", uint32(type), spawnId);
+}
+
+uint32 ObjectMgr::GetAstralExcludedCount(SpawnObjectType type) const
+{
+    return type < SPAWN_TYPE_MAX ? _astralExcludedCount[type] : 0;
 }

@@ -924,7 +924,9 @@ static_assert(MW_EQUIP_GROUP_NO_STOCK_FIRST + MW_EQUIP_GROUP_NO_STOCK_COUNT == M
 static_assert(MW_EQUIP_GROUP_NO_STOCK_FIRST == EQUIPMENT_SLOT_END, "the groups with no stock slot follow the stock slots");
 #define MW_EQUIP_CHOICE_NONE                0
 #define MW_EQUIP_CHOICE_KEEP                0xFF            // Stage 8 chunk 8.3: Player::PlaceUnnamedEquipItem leaves the choice as it is
-#define MW_EQUIPMENT_PACKET_VERSION         1               // SMSG_MW_EQUIPMENT (Player::SendClassEquipment)
+#define MW_EQUIPMENT_PACKET_VERSION         2               // SMSG_MW_EQUIPMENT (Player::SendClassEquipment); 2 (MW-DEV T883): each covered group's coverer slot
+// MW-DEV T883: per stock group (0-18), the stock slot of the worn item that covers it (Player::_GetActiveCoverers), NULL_SLOT for an uncovered group
+typedef std::array<uint8, EQUIPMENT_SLOT_END> MWCovererSlots;
 #define MW_CLASS_EQUIPMENT_LUA_CONTAINER    125             // the client's Lua container id of the Primary's container; + class slot
 #define MW_HELD_EQUIP_NO_OWNER              1   // A load found an item in a stock slot that no active class may wear there (ask 8, research 12 section 5.4 b)
 #define MW_HELD_EQUIP_REFUSED               2   // Its class may wear it but the stock rules refused it there (the hands, uniqueness, a type that no longer fits)
@@ -2131,8 +2133,12 @@ public:
     // MW_EQUIP_GROUP_STOCK_MASK and without the item's own groups (GetEquipGroupMaskOfItem).  0 with no covering handler (MWClassMgr::HasCoveredGroups)
     [[nodiscard]] static uint32 GetCoveredGroupMaskOfItem(ItemTemplate const* proto);
     // R8a-6 (W7): the groups the worn stock items cover now (the ACTIVE items only, whichever class owns them; Q3), leaving out the item in stock slot
-    // exceptSlot (NULL_SLOT: none).  0 with no covering handler.  Sent as SMSG_MW_EQUIPMENT's covered-groups mask
+    // exceptSlot (NULL_SLOT: none).  0 with no covering handler.  Sent as SMSG_MW_EQUIPMENT's covered-groups mask.  _GetActiveCoverers' mask
     [[nodiscard]] uint32 _GetActiveCoveredGroups(uint8 exceptSlot = NULL_SLOT) const;
+    // MW-DEV T883: the same mask from the same loop, and for each covered group g coverers[g] = the stock slot of the item covering it (when two
+    // worn items cover one group, the LOWEST slot: the slots are walked in ascending order and the first one wins); NULL_SLOT for every group not in
+    // the mask, so a set bit always has a slot.  exceptSlot as above.  Sent as SMSG_MW_EQUIPMENT version 2's coverer slots
+    uint32 _GetActiveCoverers(MWCovererSlots& coverers, uint8 exceptSlot = NULL_SLOT) const;
     // A group's choice (MW_EQUIP_CHOICE_NONE, or class slot + 1) and whether it was read from or written to the table (else derived)
     [[nodiscard]] uint8 GetEquipmentChoice(uint8 group) const;
     [[nodiscard]] bool IsEquipmentChoiceStored(uint8 group) const;
@@ -2177,8 +2183,11 @@ public:
     // save, where both items' rows and the choice rows go in its one transaction.  EQUIP_ERR_OK, or the refusal with nothing changed
     InventoryResult SetEquipmentChoice(uint8 group, uint8 choice, std::string* reason = nullptr);
     // Block 2's handler (section 5.2).  Wear: an item from the carried bags (or a stock slot) into class slot classSlot's container at group (a swap
-    // when the place holds an item: it goes where the worn one came from); answered as a stock equip when the class is the chosen one there
-    InventoryResult WearClassEquipmentItem(uint8 classSlot, uint8 group, Item* item, std::string* reason = nullptr);
+    // when the place holds an item: it goes where the worn one came from); answered as a stock equip when the class is the chosen one there.
+    // MW-DEV T883 (Lane RO): stockErrorSent, when given, is set false at entry and true only where the stock path has already sent the client its
+    // own error, i.e. the stock swap (SwapItem) refused it: the reason "the stock swap refused it (its own error was sent)", result
+    // EQUIP_ERR_CANT_DO_RIGHT_NOW.  Every other refusal (CanEquipItem's included: it sends nothing) leaves it false, so the caller still sends one
+    InventoryResult WearClassEquipmentItem(uint8 classSlot, uint8 group, Item* item, std::string* reason = nullptr, bool* stockErrorSent = nullptr);
     // Take off: a container item to the carried bags (one place, a bag, or anywhere: bag NULL_BAG)
     InventoryResult TakeOffClassEquipmentItem(uint8 classSlot, uint8 group, uint8 bag = NULL_BAG, uint8 bagSlot = NULL_SLOT, std::string* reason = nullptr);
     // Move: a container item to another class's container or another group (a swap when the place holds an item)
@@ -2195,7 +2204,8 @@ public:
     void EndUnnamedEquipChoice(uint8 group, uint8 oldChoice, uint8 newChoice, Item* item);
     // Point 2 of chunk 8.3: every breach of the model's invariant in memory (one line each; none when it holds)
     void CheckClassEquipmentInvariant(std::vector<std::string>& breaches) const;
-    // SMSG_MW_EQUIPMENT (0x545): the class slots' containers and group masks, and the choices
+    // SMSG_MW_EQUIPMENT (0x545): the class slots' containers and group masks, the choices, the covered-groups mask and (version 2) each covered
+    // group's coverer slot.  Layout at the definition (PlayerClassEquipment.cpp)
     void SendClassEquipment();
     // EQWOW light source slot: whether an item may go in it, which only the module knows
     typedef bool (*LightSourceItemCheck)(uint32 itemEntry);
@@ -2373,6 +2383,7 @@ public:
     void RemoveItemDurations(Item* item);
     void SendItemDurations();
     void LoadCorpse(PreparedQueryResult result);
+    bool _ReleaseClosedPlaneCorpse(uint32 corpseMapId); // MergedWorlds (MW-DEV A1a, astral): a corpse on a closed astral plane, PlayerStorage.cpp
     void LoadPet();
 
     bool AddItem(uint32 itemId, uint32 count);
@@ -4536,7 +4547,8 @@ protected:
     // class's container with the group's choice none (_SendStockItemHome), else the mail.  Forced (no OnPlayerCanUnequipItem).  Called first in
     // AutoUnequipOffhandIfNeed and by SetEquipmentChoice; at a login (UpdateZone) a move is logged as a migration error
     void _AutoUnequipCoveredIfNeed();
-    // R8a-6 (W7): resends SMSG_MW_EQUIPMENT when the covered-groups mask differs from the last one sent (m_mwSentCoveredGroups); in the world only
+    // R8a-6 (W7): resends SMSG_MW_EQUIPMENT when the covered-groups mask differs from the last one sent (m_mwSentCoveredGroups), or (MW-DEV T883)
+    // the mask is the same but a covered group's coverer slot differs (m_mwSentCoverers); in the world only
     void _SendCoveredGroupsIfChanged();
     uint32 _GetClassContainerItemCount(uint32 entry, Item* skipItem) const;
     uint32 _GetClassContainerItemCountWithLimitCategory(uint32 limitCategory, Item* skipItem) const;
@@ -4928,6 +4940,7 @@ protected:
     mutable bool m_mwEquipHookRemapped = false;             // R8a-2: a hook refusal was remapped away from CANT_DO_RIGHT_NOW (see WasEquipHookRefusalRemapped)
     mutable std::string m_mwClassRefusalText;
     uint32 m_mwSentCoveredGroups = 0;                       // MW-DEV R8a-6 (W7): the covered-groups mask SendClassEquipment last sent
+    MWCovererSlots m_mwSentCoverers = { };                  // MW-DEV T883: the coverer slots it last sent (only the mask's bits are meaningful)
     // Stage 8 chunk 8.5b: the item of group 19 / 20 whose effects are applied now (written only by _ApplyClassContainerItemMods), and whether the
     // effects of every such item are held off: from the object's creation until the login's _ApplyAllItemMods, by the walkers that take every worn
     // item's effects off (until they put them back), and through a class switch's reload (from _UnloadClassEquipment to the end of _LoadProfileSwapItems)

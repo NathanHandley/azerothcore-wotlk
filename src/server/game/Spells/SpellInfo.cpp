@@ -1605,6 +1605,7 @@ SpellCastResult SpellInfo::CheckShapeshift(uint32 form) const
 
 SpellCastResult SpellInfo::CheckLocation(uint32 map_id, uint32 zone_id, uint32 area_id, Player* player /*= nullptr*/, bool strict /*= true*/) const
 {
+    map_id = MapWorlds::GetDataMapId(map_id); // MergedWorlds (MW-DEV A1a, astral); research 17a 3.3): spell location rules are data, by the physical map
     // normal case
     if (AreaGroupId > 0)
     {

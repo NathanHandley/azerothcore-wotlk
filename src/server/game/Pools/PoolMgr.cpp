@@ -1303,6 +1303,14 @@ std::unique_ptr<SpawnedPoolData> PoolMgr::InitPoolsForMap(Map* map)
     if (map->Instanceable() && !map->GetInstanceId())
         return spawnedPoolData;
 
+    // MergedWorlds (MW-DEV A1a, astral; research 17a 3.3, 17b 7.4): an astral twin rolls its physical map's pools as its own (per-map state; the
+    // pool spawn path loads on this map, and refuses physical-only members), then any pool of its own id.  A game event starting or stopping a
+    // pool while the twin is up reaches the physical map only (DoForAllMapsWithMapId): the event fan-out is deferred (plan Rev 1 item 8)
+    if (map->IsAstral())
+        if (std::vector<uint32> const* poolIds = Acore::Containers::MapGetValuePtr(mAutoSpawnPoolsPerMap, map->GetDataId()))
+            for (uint32 poolId : *poolIds)
+                SpawnPool(*spawnedPoolData, poolId);
+
     if (std::vector<uint32> const* poolIds = Acore::Containers::MapGetValuePtr(mAutoSpawnPoolsPerMap, map->GetId()))
     {
         for (uint32 poolId : *poolIds)
@@ -1312,7 +1320,7 @@ std::unique_ptr<SpawnedPoolData> PoolMgr::InitPoolsForMap(Map* map)
     for (uint32 poolId : mActiveEventPools)
     {
         PoolTemplateData const* poolTemplate = GetPoolTemplate(poolId);
-        if (poolTemplate && poolTemplate->MapId == int32(map->GetId()))
+        if (poolTemplate && (poolTemplate->MapId == int32(map->GetId()) || (map->IsAstral() && poolTemplate->MapId == int32(map->GetDataId()))))
             SpawnPool(*spawnedPoolData, poolId);
     }
 

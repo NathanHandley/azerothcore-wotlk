@@ -654,6 +654,8 @@ void World::SetInitialWorldSettings()
 
     LOG_INFO("server.loading", "Loading Gameobject Data...");
     sObjectMgr->LoadGameobjects();
+    // MergedWorlds (MW-DEV A1a, astral): the physical-only spawn marks; no heading line (silent when there are none: the startup log is unchanged)
+    sObjectMgr->LoadSpawnAstralExclusions();
 
     LOG_INFO("server.loading", "Loading Spawn Group Data...");
     sObjectMgr->LoadSpawnGroups();                                 // must be after LoadCreatures() and LoadGameobjects()
@@ -1127,6 +1129,11 @@ void World::SetInitialWorldSettings()
         for (uint32 i = 0; i < sMapStore.GetNumRows(); ++i)
         {
             MapEntry const* mapEntry = sMapStore.LookupEntry(i);
+
+            // MergedWorlds (MW-DEV A1a, astral): no astral twin Map at startup (they are made when first entered).  continue, not break: a
+            // future id band above the astral one is still walked
+            if (MapWorlds::IsAstralMap(i))
+                continue;
 
             if (mapEntry && !mapEntry->Instanceable())
             {

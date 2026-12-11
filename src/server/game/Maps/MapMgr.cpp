@@ -81,6 +81,9 @@ Map* MapMgr::CreateBaseMap(uint32 id)
         if (!map) // pussywizard: check again after acquiring mutex
         {
             sMWStandby->NoteMapCreated(id);         // MergedWorlds devops: a standby process creates no map
+            // MergedWorlds (MW-DEV A1a, astral; thread rule T4): an astral twin (id >= 10000, an ordinary base map, D449) is created on the world
+            // thread only: the worldport ack, a load at startup, a GM or console command (.mwastral load).  Never from a map thread (a
+            // MapMgr::GetZoneId/GetAreaId/GetHeight with a twin id there would create it)
             MapEntry const* entry = sMapStore.LookupEntry(id);
             ASSERT(entry);
 

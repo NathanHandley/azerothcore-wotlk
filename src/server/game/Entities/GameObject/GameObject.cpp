@@ -1131,8 +1131,25 @@ void GameObject::SaveToDB(bool saveAddon /*= false*/)
     SaveToDB(GetMapId(), data->spawnMask, data->phaseMask, saveAddon);
 }
 
+bool GameObject::IsSharedSpawn() const
+{
+    Map const* map = FindMap();
+    if (!m_spawnId || !map || !map->IsAstral())
+        return false;
+    GameObjectData const* data = sObjectMgr->GetGameObjectData(m_spawnId);
+    return data && !MapWorlds::IsAstralMap(data->mapid);
+}
+
 void GameObject::SaveToDB(uint32 mapid, uint8 spawnMask, uint32 phaseMask, bool saveAddon /*= false*/)
 {
+    // MergedWorlds (MW-DEV A1a, astral; research 17b 7.2 guards): a shared spawn on a twin is never saved (it would move the physical row)
+    if (IsSharedSpawn())
+    {
+        LOG_ERROR("server.mwastral", "GameObject::SaveToDB: refused for spawn {} ({}) on astral map {}: its row is physical map {}'s, shared with the twin",
+            m_spawnId, GetEntry(), GetMapId(), MapWorlds::GetDataMapId(GetMapId()));
+        return;
+    }
+
     GameObjectTemplate const* goI = GetGOInfo();
 
     if (!goI)
@@ -1208,6 +1225,10 @@ bool GameObject::LoadGameObjectFromDB(ObjectGuid::LowType spawnId, Map* map, boo
         return false;
     }
 
+    // MergedWorlds (MW-DEV A1a, astral; research 17b 7.1): on an astral twin, a physical row marked physical-only is not loaded
+    if (map->IsAstral() && data->astralExcluded && !MapWorlds::IsAstralMap(data->mapid))
+        return false;
+
     uint32 entry = data->id;
     //uint32 map_id = data->mapid;                          // already used before call
     uint32 phaseMask = data->phaseMask;
@@ -1269,6 +1290,14 @@ bool GameObject::LoadGameObjectFromDB(ObjectGuid::LowType spawnId, Map* map, boo
 
 void GameObject::DeleteFromDB()
 {
+    // MergedWorlds (MW-DEV A1a, astral; research 17b 7.2 guards): a shared spawn is never deleted from a twin (.gobject delete writes the exclusion)
+    if (IsSharedSpawn())
+    {
+        LOG_ERROR("server.mwastral", "GameObject::DeleteFromDB: refused for spawn {} ({}) on astral map {}: its row is physical map {}'s, shared with the twin",
+            m_spawnId, GetEntry(), GetMapId(), MapWorlds::GetDataMapId(GetMapId()));
+        return;
+    }
+
     GetMap()->RemoveGORespawnTime(m_spawnId);
     sObjectMgr->DeleteGOData(m_spawnId);
 
@@ -1279,6 +1308,9 @@ void GameObject::DeleteFromDB()
     stmt = WorldDatabase.GetPreparedStatement(WORLD_DEL_EVENT_GAMEOBJECT);
     stmt->SetData(0, m_spawnId);
     WorldDatabase.Execute(stmt);
+
+    // MergedWorlds (MW-DEV A1a, astral; 17b coordinator note 2): spawn ids are reused, so a deleted row's exclusion goes too
+    WorldDatabase.Execute("DELETE FROM `mw_spawn_astral_exclude` WHERE `type` = 1 AND `guid` = {}", m_spawnId);
 }
 
 /*********************************************************/

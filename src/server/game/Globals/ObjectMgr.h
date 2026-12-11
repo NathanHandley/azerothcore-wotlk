@@ -885,6 +885,9 @@ public:
     [[nodiscard]] DungeonProgressionRequirements const* GetAccessRequirement(uint32 mapid, Difficulty difficulty) const
     {
         DungeonProgressionRequirementsContainer::const_iterator itr = _accessRequirementStore.find(mapid);
+        // MergedWorlds (MW-DEV A1a, astral); research 17a 3.3): a twin with no row of its own has its physical map's requirements
+        if (itr == _accessRequirementStore.end() && MapWorlds::IsAstralMap(mapid))
+            itr = _accessRequirementStore.find(MapWorlds::GetDataMapId(mapid));
         if (itr != _accessRequirementStore.end())
         {
             std::unordered_map<uint8, DungeonProgressionRequirements*> difficultiesProgressionRequirements = itr->second;
@@ -1059,6 +1062,14 @@ public:
     void LoadCreatureMovementOverrides();
     void LoadGameObjectLocales();
     void LoadGameobjects();
+    // MergedWorlds (MW-DEV A1a, astral; research 17b 7.1, 17c 11.1): mw_spawn_astral_exclude into SpawnData::astralExcluded, after the spawn
+    // loaders.  Silent when the table is missing or empty
+    void LoadSpawnAstralExclusions();
+    // MergedWorlds (MW-DEV A1a, astral): writes (or deletes) a spawn's mw_spawn_astral_exclude row and sets its flag in memory.  type: 0
+    // creature, 1 game object (SpawnObjectType).  World thread (GM commands)
+    void SetSpawnAstralExcluded(SpawnObjectType type, ObjectGuid::LowType spawnId, bool excluded, std::string const& comment = "");
+    // MergedWorlds (MW-DEV A1a, astral): rows of mw_spawn_astral_exclude loaded at startup, per type (for .mwastral info)
+    uint32 GetAstralExcludedCount(SpawnObjectType type) const;
     void LoadItemTemplates();
     void LoadItemLocales();
     void LoadItemSetNames();
@@ -1242,7 +1253,18 @@ public:
 
     [[nodiscard]] CreatureSparringContainer const& GetSparringData() const { return _creatureSparringStore; }
 
-    CreatureData& NewOrExistCreatureData(ObjectGuid::LowType spawnId) { return _creatureDataStore[spawnId]; }
+    // MergedWorlds (MW-DEV A1a, astral; research 17b 7.2): every spawn data made after startup comes through here or NewGOData (the startup
+    // loaders write the stores directly); a spawn id that did not exist is physical-only in memory (astralExcluded), so a twin never loads a
+    // copy of a spawn made on its physical map.  Astral rows ignore the flag; `.npc add ... both` clears it
+    CreatureData& NewOrExistCreatureData(ObjectGuid::LowType spawnId)
+    {
+        auto itr = _creatureDataStore.find(spawnId);
+        if (itr != _creatureDataStore.end())
+            return itr->second;
+        CreatureData& data = _creatureDataStore[spawnId];
+        data.astralExcluded = true;
+        return data;
+    }
     /**
      * @brief Loads a single creature spawn entry from the database into the data store cache.
      *
@@ -1357,7 +1379,16 @@ public:
     }
     [[nodiscard]] QuestGreeting const* GetQuestGreeting(TypeID type, uint32 id) const;
 
-    GameObjectData& NewGOData(ObjectGuid::LowType guid) { return _gameObjectDataStore[guid]; }
+    // MergedWorlds (MW-DEV A1a, astral): as NewOrExistCreatureData, a new spawn id is physical-only in memory
+    GameObjectData& NewGOData(ObjectGuid::LowType guid)
+    {
+        auto itr = _gameObjectDataStore.find(guid);
+        if (itr != _gameObjectDataStore.end())
+            return itr->second;
+        GameObjectData& data = _gameObjectDataStore[guid];
+        data.astralExcluded = true;
+        return data;
+    }
     /**
      * @brief Loads a single gameobject spawn entry from the database into the data store cache.
      *
@@ -1681,6 +1712,7 @@ private:
     LinkedRespawnContainer _linkedRespawnStore;
     CreatureLocaleContainer _creatureLocaleStore;
     GameObjectDataContainer _gameObjectDataStore;
+    uint32 _astralExcludedCount[SPAWN_TYPE_MAX] = { 0, 0 }; // MergedWorlds (MW-DEV A1a, astral): mw_spawn_astral_exclude rows applied at startup
     SpawnGroupDataContainer _spawnGroupDataStore;
     SpawnGroupLinkContainer _spawnGroupMapStore;
     GameObjectLocaleContainer _gameObjectLocaleStore;

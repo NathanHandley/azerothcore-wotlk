@@ -226,7 +226,9 @@ void WorldSession::HandleMoveSplineDoneOpcode(WorldPacket& recvData)
             TaxiNodesEntry const* curDestNode = sTaxiNodesStore.LookupEntry(curDest);
 
             // far teleport case
-            if (curDestNode && curDestNode->map_id != GetPlayer()->GetMapId() && GetPlayer()->GetMotionMaster()->GetCurrentMovementGeneratorType() == FLIGHT_MOTION_TYPE)
+            // MergedWorlds (MW-DEV A1a, astral; plan A1a item 4): TaxiNodes.dbc names physical maps, so the compare is on the data id (on a twin
+            // the raw compare is always true and threw the player to the physical map at the first spline end)
+            if (curDestNode && curDestNode->map_id != GetPlayer()->GetDataMapId() && GetPlayer()->GetMotionMaster()->GetCurrentMovementGeneratorType() == FLIGHT_MOTION_TYPE)
             {
                 if (FlightPathMovementGenerator* flight = dynamic_cast<FlightPathMovementGenerator*>(GetPlayer()->GetMotionMaster()->top()))
                 {
@@ -235,7 +237,9 @@ void WorldSession::HandleMoveSplineDoneOpcode(WorldPacket& recvData)
                     TaxiPathNodeEntry const* node = flight->GetPath()[flight->GetCurrentNode()];
                     flight->SkipCurrentNode();
 
-                    GetPlayer()->TeleportTo(curDestNode->map_id, node->x, node->y, node->z, GetPlayer()->GetOrientation(), TELE_TO_NOT_LEAVE_TAXI);
+                    // MergedWorlds (MW-DEV A1a, astral): a flight on a twin crosses to the twin of the next map (the true id; identity when physical)
+                    GetPlayer()->TeleportTo(MapWorlds::GetMapOfPlane(curDestNode->map_id, MapWorlds::GetPlaneOfMap(GetPlayer()->GetMapId())), node->x, node->y, node->z,
+                        GetPlayer()->GetOrientation(), TELE_TO_NOT_LEAVE_TAXI);
                 }
             }
 

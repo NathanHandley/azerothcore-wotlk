@@ -3086,7 +3086,11 @@ InventoryResult Player::CanUseItem(Item* pItem, bool not_loading) const
             if (res != EQUIP_ERR_OK)
                 return res;
 
-            if (pItem->GetSkill() != 0)
+            // MergedWorlds (MW-DEV R8a-7, T872): an item judged by class (its world has a class rule, IsItemJudgedByClass) was judged by that
+            // rule in CanUseItem(proto) above, so the stock class/subclass proficiency (weapon skill, armor class) is not asked again: an RO dagger
+            // (2/15) for a Swordman with no WoW Daggers skill.  A WoW item (world Azeroth) keeps the stock test: Azeroth has a handler too, so it is
+            // also judged by class, but its rule (MWAzerothClassHandler::ClassMayWearItem) leaves the character's proficiency to this test
+            if (pItem->GetSkill() != 0 && (pProto->World == MW_WORLD_AZEROTH || !IsItemJudgedByClass(pProto)))
             {
                 bool allowEquip = false;
                 uint32 itemSkill = pItem->GetSkill();
@@ -6268,6 +6272,17 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     uint32 mapId = fields[20].Get<uint16>();
     uint32 instanceId = fields[63].Get<uint32>();
 
+    // MergedWorlds (MW-DEV A1a, astral; plan Rev 1 item 12, A1b item 7's fold): a character saved on an astral twin (characters.map >= 10000)
+    // whose world's astral plane is closed loads on the physical map (its data id), same place, no instance; before the login identity below,
+    // so its S* is folded too.  A1b adds the access test; the plane test is MapWorlds::IsPlaneOpen's (closed for every world until A1b)
+    if (MapWorlds::IsAstralMap(mapId) && !MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(mapId), MAP_PLANE_ASTRAL))
+    {
+        LOG_INFO("server.mwastral", "Player::LoadFromDB: player {} ({}) was saved on astral map {}, whose plane is closed: loads on map {}", GetName(), GetGUID().GetCounter(),
+            mapId, MapWorlds::GetDataMapId(mapId));
+        mapId = MapWorlds::GetDataMapId(mapId);
+        instanceId = 0;
+    }
+
     uint32 dungeonDiff = fields[43].Get<uint8>() & 0x0F;
     if (dungeonDiff >= MAX_DUNGEON_DIFFICULTY)
         dungeonDiff = DUNGEON_DIFFICULTY_NORMAL;
@@ -7814,13 +7829,47 @@ void Player::_LoadGlyphAuras()
     _ApplyGlyphsInEffect(wanted, false, true);
 }
 
+// MergedWorlds (MW-DEV A1a, astral; plan Rev 1 item 13): a corpse row on an astral twin whose world's plane is closed is turned to bones on the
+// live twin Map if one holds it, else its row is deleted; true when it was released.  A physical corpse: false, nothing done.  The login's own
+// thread (the world thread: login is not map-threaded)
+bool Player::_ReleaseClosedPlaneCorpse(uint32 corpseMapId)
+{
+    if (!MapWorlds::IsAstralMap(corpseMapId) || MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(corpseMapId), MAP_PLANE_ASTRAL))
+        return false;
+
+    bool released = false;
+    if (Map* twin = sMapMgr->FindBaseNonInstanceMap(corpseMapId))
+        released = twin->ConvertCorpseToBones(GetGUID()) != nullptr;
+    if (!released)
+    {
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CORPSE);
+        stmt->SetData(0, GetGUID().GetCounter());
+        CharacterDatabase.Execute(stmt);
+    }
+    _corpseLocation.WorldRelocate();
+    LOG_INFO("server.mwastral", "Player::LoadCorpse: player {} ({}) had a corpse on astral map {}, whose plane is closed: released", GetName(), GetGUID().GetCounter(),
+        corpseMapId);
+    return true;
+}
+
 void Player::LoadCorpse(PreparedQueryResult result)
 {
+    // MergedWorlds (MW-DEV A1a, astral): a living character's corpse row on a closed astral plane is released too (SpawnCorpseBones below looks
+    // on the character's own map only)
+    if (result && (IsAlive() || HasAtLoginFlag(AT_LOGIN_RESURRECT)))
+        _ReleaseClosedPlaneCorpse(result->Fetch()[0].Get<uint16>());
+
     if (IsAlive() || HasAtLoginFlag(AT_LOGIN_RESURRECT))
         SpawnCorpseBones(false);
 
     if (!IsAlive())
     {
+        // MergedWorlds (MW-DEV A1a, astral; plan Rev 1 item 13): a corpse left on an astral twin whose plane is closed cannot be reached (the
+        // login put the character on the physical map), and its location would name the twin to the client: the corpse is released and the
+        // character comes back as stock does with no corpse
+        if (result && !HasAtLoginFlag(AT_LOGIN_RESURRECT) && _ReleaseClosedPlaneCorpse(result->Fetch()[0].Get<uint16>()))
+            result = nullptr;
+
         if (result && !HasAtLoginFlag(AT_LOGIN_RESURRECT))
         {
             Field* fields = result->Fetch();

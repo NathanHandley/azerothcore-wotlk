@@ -318,12 +318,28 @@ uint32 Player::GetClassEquipmentGroupMask(uint8 classSlot) const
 // R8a-6 (W7): the ACTIVE items only (the stock slots), as the hands' rules judge only the stock slots (Q3: a class container is never judged)
 uint32 Player::_GetActiveCoveredGroups(uint8 exceptSlot) const
 {
+    MWCovererSlots coverers;
+    return _GetActiveCoverers(coverers, exceptSlot);
+}
+
+// MW-DEV T883: the one loop of the covered groups.  Ascending slots, first writer wins: two items covering one group name the lower slot.  A covered
+// group is a stock group (GetCoveredGroupMaskOfItem masks to MW_EQUIP_GROUP_STOCK_MASK), so g < EQUIPMENT_SLOT_END
+uint32 Player::_GetActiveCoverers(MWCovererSlots& coverers, uint8 exceptSlot) const
+{
+    coverers.fill(uint8(NULL_SLOT));
     if (!sMWClassMgr->HasCoveredGroups())
         return 0;
     uint32 covered = 0;
     for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
-        if (slot != exceptSlot && m_items[slot])
-            covered |= GetCoveredGroupMaskOfItem(m_items[slot]->GetTemplate());
+    {
+        if (slot == exceptSlot || !m_items[slot])
+            continue;
+        uint32 const mine = GetCoveredGroupMaskOfItem(m_items[slot]->GetTemplate()) & MW_EQUIP_GROUP_STOCK_MASK;
+        for (uint8 g = 0; g < EQUIPMENT_SLOT_END; ++g)
+            if ((mine & (1u << g)) != 0 && (covered & (1u << g)) == 0)
+                coverers[g] = slot;
+        covered |= mine;
+    }
     return covered;
 }
 
@@ -2149,8 +2165,12 @@ InventoryResult Player::SetEquipmentChoice(uint8 group, uint8 choice, std::strin
 }
 
 // Section 5.2, wear
-InventoryResult Player::WearClassEquipmentItem(uint8 classSlot, uint8 group, Item* item, std::string* reason)
+InventoryResult Player::WearClassEquipmentItem(uint8 classSlot, uint8 group, Item* item, std::string* reason, bool* stockErrorSent)
 {
+    // MW-DEV T883 (Lane RO): true only where the stock path already sent the client its own error (the SwapItem refusal below).  CanEquipItem
+    // sends nothing (its kept text waits for the caller's SendEquipError), so its refusal leaves it false
+    if (stockErrorSent)
+        *stockErrorSent = false;
     if (InventoryResult result = _CanUseClassEquipmentHand(reason); result != EQUIP_ERR_OK)
         return result;
     if (!item || item->GetOwnerGUID() != GetGUID())
@@ -2188,6 +2208,11 @@ InventoryResult Player::WearClassEquipmentItem(uint8 classSlot, uint8 group, Ite
         SwapItem(item->GetPos(), uint16(INVENTORY_SLOT_BAG_0) << 8 | group);
         if (m_items[group] != item)
         {
+            // SwapItem sends its error on every refusal a bag or stock source into stock slot 0-18 can meet; its silent returns (no source item,
+            // a stack merge/fill) are not met here: the item was found above, and the merge needs CanEquipItem without swap to pass, which an
+            // occupied named stock slot refuses
+            if (stockErrorSent)
+                *stockErrorSent = true;
             SetReason(reason, "the stock swap refused it (its own error was sent)");
             return EQUIP_ERR_CANT_DO_RIGHT_NOW;
         }
@@ -2906,12 +2931,20 @@ void Player::_AutoUnequipCoveredIfNeed()
 }
 
 // R8a-6 (W7): Lane UI draws the covered cells from SMSG_MW_EQUIPMENT's covered-groups mask, so a change of it is sent (an equip or take-off of a covering
-// item: EquipItem, RemoveItem, DestroyItem; a choice change and the login send the whole message anyway)
+// item: EquipItem, RemoveItem, DestroyItem; a choice change and the login send the whole message anyway).  MW-DEV T883: version 2 also names each
+// covered group's coverer slot, so a change of a coverer slot under the same mask is sent too (a covering item swapped for another covering item in
+// another slot).  Only the mask's bits are compared (an uncovered group's entry means nothing)
 void Player::_SendCoveredGroupsIfChanged()
 {
     if (!sMWClassMgr->HasCoveredGroups() || !IsInWorld() || !m_mwClassSet.loaded || IsProfileSwapReloading())
         return;
-    if (_GetActiveCoveredGroups() != m_mwSentCoveredGroups)
+    MWCovererSlots coverers;
+    uint32 const covered = _GetActiveCoverers(coverers);
+    bool changed = covered != m_mwSentCoveredGroups;
+    for (uint8 g = 0; g < EQUIPMENT_SLOT_END && !changed; ++g)
+        if ((covered & (1u << g)) != 0 && coverers[g] != m_mwSentCoverers[g])
+            changed = true;
+    if (changed)
         SendClassEquipment();
 }
 
@@ -3037,17 +3070,19 @@ void Player::CheckClassEquipmentInvariant(std::vector<std::string>& breaches) co
     }
 }
 
-// Research 12 section 7.2, SMSG_MW_EQUIPMENT (0x545), little endian: uint8 version (1); for the Primary, the Secondary and the Bonus: uint8 world (255 for
-// an empty slot), uint16 class id, uint8 Lua container id (125 to 127; 0 for an empty slot), uint32 group mask; then uint8 group count (22) and one
-// uint8 choice per group (0 none, 1 Primary, 2 Secondary, 3 Bonus).  New fields only at the end.  Sent after the class set (Player::SendClassSet: the
-// login and every class switch) and whenever a choice changes in the world.  MW-DEV R8a-6 (W7): then uint32 covered groups (bit g: stock group g is
-// covered by a worn item, _GetActiveCoveredGroups; 0 with no covering handler), resent when it changes (_SendCoveredGroupsIfChanged).  The version
-// stays 1: a client that reads less ignores the tail
+// Research 12 section 7.2, SMSG_MW_EQUIPMENT (0x545), little endian: uint8 version (MW_EQUIPMENT_PACKET_VERSION, 2); for the Primary, the Secondary and
+// the Bonus: uint8 world (255 for an empty slot), uint16 class id, uint8 Lua container id (125 to 127; 0 for an empty slot), uint32 group mask; then
+// uint8 group count (22) and one uint8 choice per group (0 none, 1 Primary, 2 Secondary, 3 Bonus).  New fields only at the end.  Sent after the class
+// set (Player::SendClassSet: the login and every class switch) and whenever a choice changes in the world.  MW-DEV R8a-6 (W7): then uint32 covered
+// groups (bit g: stock group g is covered by a worn item, _GetActiveCoverers; 0 with no covering handler).  MW-DEV T883, version 2: then for each set
+// bit of that mask, in ascending group order, uint8 the stock equipment slot (0-18) of the worn item covering that group (two items covering one
+// group: the lowest slot).  Size 52 + popcount(covered) bytes (52 to 71).  Resent when the mask or a coverer slot changes
+// (_SendCoveredGroupsIfChanged).  Version 1 ended at the mask (52 bytes)
 void Player::SendClassEquipment()
 {
     if (!m_mwClassSet.loaded || !GetSession())
         return;
-    WorldPacket data(SMSG_MW_EQUIPMENT, 1 + MAX_MW_CLASS_SLOTS * 8 + 1 + MW_EQUIP_GROUP_COUNT + 4);
+    WorldPacket data(SMSG_MW_EQUIPMENT, 1 + MAX_MW_CLASS_SLOTS * 8 + 1 + MW_EQUIP_GROUP_COUNT + 4 + EQUIPMENT_SLOT_END);
     data << uint8(MW_EQUIPMENT_PACKET_VERSION);
     std::string classes;
     for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS; ++n)
@@ -3070,11 +3105,19 @@ void Player::SendClassEquipment()
         data << uint8(m_mwClassSet.equipChoice[g]);
         choices += char('0' + std::min<uint8>(m_mwClassSet.equipChoice[g], 9));
     }
-    m_mwSentCoveredGroups = _GetActiveCoveredGroups();      // MW-DEV R8a-6 (W7)
+    m_mwSentCoveredGroups = _GetActiveCoverers(m_mwSentCoverers);   // MW-DEV R8a-6 (W7); T883: the mask and its coverer slots from one loop
     data << uint32(m_mwSentCoveredGroups);
+    std::string coverers;                                   // T883: "group:slot" per covered group, as sent
+    for (uint8 g = 0; g < EQUIPMENT_SLOT_END; ++g)
+    {
+        if ((m_mwSentCoveredGroups & (1u << g)) == 0)
+            continue;
+        data << uint8(m_mwSentCoverers[g]);
+        coverers += Acore::StringFormat("{}{}:{}", coverers.empty() ? "" : ",", uint32(g), uint32(m_mwSentCoverers[g]));
+    }
     SendDirectMessage(&data);
-    LOG_INFO("server.mwclass", "Player::SendClassEquipment: player {} ({}): SMSG_MW_EQUIPMENT version {}, {} bytes: classes{}; choices {}; covered 0x{:X}", GetName(), GetGUID().GetCounter(),
-        uint32(MW_EQUIPMENT_PACKET_VERSION), uint32(data.size()), classes, choices, m_mwSentCoveredGroups);
+    LOG_INFO("server.mwclass", "Player::SendClassEquipment: player {} ({}): SMSG_MW_EQUIPMENT version {}, {} bytes: classes{}; choices {}; covered 0x{:X}; coverers {}", GetName(),
+        GetGUID().GetCounter(), uint32(MW_EQUIPMENT_PACKET_VERSION), uint32(data.size()), classes, choices, m_mwSentCoveredGroups, coverers.empty() ? std::string("-") : coverers);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------
