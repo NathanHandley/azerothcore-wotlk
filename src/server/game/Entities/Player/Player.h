@@ -2104,6 +2104,8 @@ public:
         bool* changed = nullptr) const;
     // R8a-2 review: drop the kept class refusal text (m_mwClassRefusalText), for a caller that asks CanEquipItem and does not send its answer (SpellEffects)
     void ClearClassRefusalText() const { _ClearClassRefusalText(); }
+    // R8a-2: true when the last GetEquipRefusalResult remapped a hook refusal (stock CANT_DO_RIGHT_NOW) to another code; cleared with the kept text.  Read before ClearClassRefusalText
+    [[nodiscard]] bool WasEquipHookRefusalRemapped() const { return m_mwEquipHookRemapped; }
     // The groups the class in a slot has (its world handler's GetEquipmentGroupMask); 0 for an empty slot
     [[nodiscard]] uint32 GetClassEquipmentGroupMask(uint8 classSlot) const;
     // A group's choice (MW_EQUIP_CHOICE_NONE, or class slot + 1) and whether it was read from or written to the table (else derived)
@@ -4843,6 +4845,7 @@ protected:
     // SetEquipmentChoice results of PlaceUnnamedEquipItem / _PlaceUnnamedNoStockItem), so no stale text reaches a later send of the same code.  Empty
     // text is kept as the generic "You have no {world} class that can wear that." line.  The player's own thread only
     mutable InventoryResult m_mwClassRefusalCode = EQUIP_ERR_OK;
+    mutable bool m_mwEquipHookRemapped = false;             // R8a-2: a hook refusal was remapped away from CANT_DO_RIGHT_NOW (see WasEquipHookRefusalRemapped)
     mutable std::string m_mwClassRefusalText;
     // Stage 8 chunk 8.5b: the item of group 19 / 20 whose effects are applied now (written only by _ApplyClassContainerItemMods), and whether the
     // effects of every such item are held off: from the object's creation until the login's _ApplyAllItemMods, by the walkers that take every worn

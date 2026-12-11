@@ -346,17 +346,21 @@ InventoryResult Player::CanClassWearItem(uint8 classSlot, ItemTemplate const* pr
 // == EQUIP_ERR_CANT_EQUIP_LEVEL_I).  A class-rule code of the handler's own is passed through by CanEquipItem's owner test, and its raw text is the
 // chat line wherever the core sends that code: rule 3 of PlaceUnnamedEquipItem / _PlaceUnnamedNoStockItem print it in place of their own line; the
 // other senders (the stock swap and auto-equip, the drag onto a class place) through SendEquipError and the kept text.  With no handler answering, the
-// code is the stock one, nothing is marked or kept, and every message is trunk's.  Review fix: EQUIP_ERR_CANT_DO_RIGHT_NOW is never remapped either
-// way (stockResult of it stays, a handler's answer of it falls back to stockResult): Spell::EffectSummonChangeItem destroys the old item and treats
-// only OK or CANT_DO_RIGHT_NOW from CanEquipItem as success, so the hook sources (stock CANT_DO_RIGHT_NOW) always send the stock code
+// code is the stock one, nothing is marked or kept, and every message is trunk's.  Clamp: OK or CANT_EQUIP_LEVEL_I give stockResult; an answer of
+// CANT_DO_RIGHT_NOW for a class-rule source (stockResult is not CANT_DO_RIGHT_NOW) gives stockResult.  A hook source (stockResult CANT_DO_RIGHT_NOW)
+// may be remapped (e.g. to the silent code 83); that is recorded in m_mwEquipHookRemapped, because Spell::EffectSummonChangeItem destroys the old item
+// and treats only OK or CANT_DO_RIGHT_NOW from CanEquipItem as success: it reads WasEquipHookRefusalRemapped() and keeps the stock meaning
 InventoryResult Player::GetEquipRefusalResult(uint8 world, uint16 classId, MWEquipRefusalSource source, std::string const& reason, InventoryResult stockResult,
     bool* changed) const
 {
     InventoryResult result = stockResult;
     if (MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(world))
         result = handler->GetEquipRefusalResult(classId, source, reason, stockResult);
-    if (result == EQUIP_ERR_OK || result == EQUIP_ERR_CANT_EQUIP_LEVEL_I || result == EQUIP_ERR_CANT_DO_RIGHT_NOW || stockResult == EQUIP_ERR_CANT_DO_RIGHT_NOW)
+    if (result == EQUIP_ERR_OK || result == EQUIP_ERR_CANT_EQUIP_LEVEL_I ||
+        (result == EQUIP_ERR_CANT_DO_RIGHT_NOW && stockResult != EQUIP_ERR_CANT_DO_RIGHT_NOW))
         result = stockResult;
+    if (stockResult == EQUIP_ERR_CANT_DO_RIGHT_NOW && result != stockResult)
+        m_mwEquipHookRemapped = true;
     if (changed)
         *changed = result != stockResult;
     return result;
@@ -373,6 +377,7 @@ void Player::_ClearClassRefusalText() const
 {
     m_mwClassRefusalCode = EQUIP_ERR_OK;
     m_mwClassRefusalText.clear();
+    m_mwEquipHookRemapped = false;
 }
 
 // The kept text when code is the kept code (never with no module: nothing is kept then); always clears it
@@ -1868,7 +1873,7 @@ InventoryResult Player::_CanPutClassItemIn(uint8 classSlot, uint8 group, Item* i
     if (!sScriptMgr->OnPlayerCanEquipItem(const_cast<Player*>(this), group, dest, item, true, true))
     {
         SetReason(reason, "a module refused it (see the chat)");
-        // R8a-2 (W2 site d): the item's world is asked for the code; the hook sent its own line.  The clamp keeps CANT_DO_RIGHT_NOW (GetEquipRefusalResult)
+        // R8a-2 (W2 site d): the item's world is asked for the code; the hook sent its own line.  The module may remap it (GetEquipRefusalResult)
         return GetEquipRefusalResult(proto->World, m_mwClassSet.slots[classSlot].cls.id, MW_EQUIP_REFUSED_EQUIP_HOOK, std::string(), EQUIP_ERR_CANT_DO_RIGHT_NOW);
     }
     if (item->m_lootGenerated)
