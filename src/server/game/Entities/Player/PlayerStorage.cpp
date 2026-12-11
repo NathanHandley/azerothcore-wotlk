@@ -132,6 +132,13 @@ void Player::SetSheath(SheathState sheathed)
     Unit::SetSheath(sheathed);                              // this must visualize Sheath changing for other players...
 }
 
+// MergedWorlds (MW-DEV R8a-4, W5): Dual Wield, or a module allows this weapon in the off hand (OnPlayerCanHoldOffHandWeapon; the module answers
+// from the class set and the proto only, as _LoadInventory asks during LoadFromDB). No module: CanDualWield(), as on trunk.
+bool Player::CanHoldOffHandWeapon(ItemTemplate const* proto) const
+{
+    return CanDualWield() || (proto && sScriptMgr->OnPlayerCanHoldOffHandWeapon(const_cast<Player*>(this), proto));
+}
+
 uint8 Player::FindEquipSlot(ItemTemplate const* proto, uint32 slot, bool swap) const
 {
     uint8 slots[4];
@@ -189,7 +196,8 @@ uint8 Player::FindEquipSlot(ItemTemplate const* proto, uint32 slot, bool swap) c
 
             // suggest offhand slot only if know dual wielding
             // (this will be replace mainhand weapon at auto equip instead unwonted "you don't known dual wielding" ...
-            if (CanDualWield())
+            // MergedWorlds (MW-DEV R8a-4, W5): or a module allows it in the off hand
+            if (CanHoldOffHandWeapon(proto))
                 slots[1] = EQUIPMENT_SLOT_OFFHAND;
             break;
         }
@@ -263,17 +271,30 @@ uint8 Player::FindEquipSlot(ItemTemplate const* proto, uint32 slot, bool swap) c
     }
     else
     {
+        // MergedWorlds (MW-DEV R8a-6 review, W7): a covered stock slot is never picked, as the empty off hand under a two-hander is not (a ring goes to the
+        // finger that is not covered).  0 with no covering handler: both loops as stock
+        uint32 const covered = sMWClassMgr->HasCoveredGroups() ? _GetActiveCoveredGroups() : 0;
+
         // search free slot at first
         for (uint8 i = 0; i < 4; ++i)
             if (slots[i] != NULL_SLOT && !GetItemByPos(INVENTORY_SLOT_BAG_0, slots[i]))
                 // in case 2hand equipped weapon (without titan grip) offhand slot empty but not free
                 if (slots[i] != EQUIPMENT_SLOT_OFFHAND || !IsTwoHandUsed())
-                    return slots[i];
+                    if (slots[i] >= EQUIPMENT_SLOT_END || (covered & (1u << slots[i])) == 0)
+                        return slots[i];
 
         // if not found free and can swap return first appropriate from used
         for (uint8 i = 0; i < 4; ++i)
             if (slots[i] != NULL_SLOT && swap)
-                return slots[i];
+                if (slots[i] >= EQUIPMENT_SLOT_END || (covered & (1u << slots[i])) == 0)
+                    return slots[i];
+
+        // R8a-6 review: only covered slots fit (a necklace under a helm that covers the neck): the first one, as stock's swap search names the off hand
+        // under a two-hander, so CanEquipItem answers with the covered refusal (MW_EQUIP_REFUSED_COVERED) rather than a bare ITEM_CANT_BE_EQUIPPED
+        if (covered && swap)
+            for (uint8 i = 0; i < 4; ++i)
+                if (slots[i] != NULL_SLOT)
+                    return slots[i];
     }
 
     // no free position
@@ -2077,15 +2098,13 @@ InventoryResult Player::CanEquipNewItem(uint8 slot, uint16& dest, uint32 item, b
 InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool swap, bool not_loading) const
 {
     dest = 0;
+    _ClearClassRefusalText();                               // R8a-2 (W2): only this attempt's class refusal is kept for the sender
     if (pItem)
     {
         LOG_DEBUG("entities.player.items", "STORAGE: CanEquipItem slot = {}, item = {}, count = {}", slot, pItem->GetEntry(), pItem->GetCount());
         ItemTemplate const* pProto = pItem->GetTemplate();
         if (pProto)
         {
-            if (!sScriptMgr->OnPlayerCanEquipItem(const_cast<Player*>(this), slot, dest, pItem, swap, not_loading))
-                return EQUIP_ERR_CANT_DO_RIGHT_NOW;
-
             // item used
             if (pItem->m_lootGenerated)
                 return EQUIP_ERR_ALREADY_LOOTED;
@@ -2140,6 +2159,23 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
             if (eslot == NULL_SLOT)
                 return EQUIP_ERR_ITEM_CANT_BE_EQUIPPED;
 
+            // MW-DEV R8a-1 (W3, Lane RO need 3): the module hook runs here, after FindEquipSlot, so it gets the resolved slot (0-18 a stock slot, 19-22 a
+            // bag holder) and dest as it will be (high byte INVENTORY_SLOT_BAG_0, 255; a class place's is 87-89); before, it ran first and a right-click or
+            // auto-equip gave it NULL_SLOT.  A local copy of dest: the hook cannot change the answer's address.  The stock checks above (looted, bind,
+            // unique, stun, combat, weapon timer, casting, scaling level, no slot) now answer before the module; one call per attempt as before
+            uint16 hookDest = uint16((INVENTORY_SLOT_BAG_0 << 8) | eslot);
+            if (!sScriptMgr->OnPlayerCanEquipItem(const_cast<Player*>(this), eslot, hookDest, pItem, swap, not_loading))
+            {
+                // R8a-2 (W2 site c): the item's world is asked for the code, told the class the slot's choice names when it is of that world (else 0);
+                // the hook sent its own line.  The clamp keeps CANT_DO_RIGHT_NOW (SpellEffects' contract, GetEquipRefusalResult)
+                uint16 hookClassId = 0;
+                if (eslot < EQUIPMENT_SLOT_END)
+                    if (uint8 const choice = GetEquipmentChoice(eslot); choice != MW_EQUIP_CHOICE_NONE && choice <= MAX_MW_CLASS_SLOTS
+                        && m_mwClassSet.slots[choice - 1].cls.world == pProto->World)
+                        hookClassId = m_mwClassSet.slots[choice - 1].cls.id;
+                return GetEquipRefusalResult(pProto->World, hookClassId, MW_EQUIP_REFUSED_EQUIP_HOOK, std::string(), EQUIP_ERR_CANT_DO_RIGHT_NOW);
+            }
+
             // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 section 5.2, D305): a stock bag place is the selected inventory's,
             // and a class inventory's bag place takes only a bag of its class's world (the Shared inventory's any; anything while the slots are borrowed)
             if (eslot >= INVENTORY_SLOT_BAG_START && eslot < INVENTORY_SLOT_BAG_END && !_MaySelectedInventoryHold(pProto))
@@ -2172,15 +2208,114 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
             {
                 bool const atLoad = !not_loading || _equipLevelCheckSuspended;
                 uint8 const choice = GetEquipmentChoice(eslot);
-                InventoryResult ownerResult = choice == MW_EQUIP_CHOICE_NONE ? EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM : CanClassWearItem(uint8(choice - 1), pProto, atLoad, eslot);
+                // R8a-2 (W2b, T809): the first class-rule refusal whose code is the world's own (CanClassWearItem's handlerCode), of the chosen class or
+                // of the search below, and its raw text.  Only that code passes; every other refusal becomes YOU_CAN_NEVER_USE as on trunk
+                InventoryResult handlerRefusal = EQUIP_ERR_OK;
+                std::string handlerReason;
+                bool handlerCode = false;
+                std::string handlerText;
+                InventoryResult ownerResult = choice == MW_EQUIP_CHOICE_NONE ? EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM
+                    : CanClassWearItem(uint8(choice - 1), pProto, atLoad, eslot, nullptr, &handlerCode, &handlerText);
+                if (handlerCode)
+                {
+                    handlerRefusal = ownerResult;
+                    handlerReason = handlerText;
+                }
                 if (ownerResult != EQUIP_ERR_OK && (choice == MW_EQUIP_CHOICE_NONE || !GetItemByPos(INVENTORY_SLOT_BAG_0, eslot)))
                     for (uint8 classSlot = 0; classSlot < MAX_MW_CLASS_SLOTS && ownerResult != EQUIP_ERR_OK; ++classSlot)
+                    {
                         // Not a class that already holds an item for this group in its container: it would have two for one place (E2), and the
                         // next switch's park would fail on it (the same test as Player::_OnStockSlotEquipped; at a load the containers are empty)
-                        if (CanClassWearItem(classSlot, pProto, atLoad, eslot) == EQUIP_ERR_OK && !GetClassContainerItem(classSlot, eslot))
+                        InventoryResult const classResult = CanClassWearItem(classSlot, pProto, atLoad, eslot, nullptr, &handlerCode, &handlerText);
+                        if (classResult == EQUIP_ERR_OK && !GetClassContainerItem(classSlot, eslot))
                             ownerResult = EQUIP_ERR_OK;
+                        else if (handlerCode && handlerRefusal == EQUIP_ERR_OK)
+                        {
+                            handlerRefusal = classResult;
+                            handlerReason = handlerText;
+                        }
+                    }
                 if (ownerResult != EQUIP_ERR_OK)
-                    return ownerResult == EQUIP_ERR_CANT_EQUIP_LEVEL_I ? ownerResult : EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
+                {
+                    if (ownerResult == EQUIP_ERR_CANT_EQUIP_LEVEL_I)
+                        return ownerResult;
+                    if (handlerRefusal != EQUIP_ERR_OK)
+                    {
+                        // Kept for the sender (SendEquipError prints it; never on a load, which sends nothing to a player in the world)
+                        if (not_loading)
+                            _KeepClassRefusalText(handlerRefusal, handlerReason, pProto->World);
+                        return handlerRefusal;
+                    }
+                    return EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
+                }
+            }
+
+            // MergedWorlds (MW-DEV R8a-6, W7, A1): covered groups (MWClassWorldHandler::GetCoveredGroupMask), invariant C1: no worn stock item in a group
+            // another worn stock item covers, whichever class owns either, any item of any world (only the ACTIVE items are judged: Q3).  The two-hander's
+            // precedent: (i) a covered slot takes nothing, as the off hand under a two-hander (also at a load: the item is held and placed, as such an
+            // off hand is); (ii) a covering item needs every item it covers to come off (CanUnequipItem) and to have a place (its class's container, or
+            // the bags for those with none: Player::_AutoUnequipCoveredIfNeed puts them there), refused at a load as the two-hander is.  The worn item
+            // the new one replaces (swap) covers nothing any more.  No covering handler: this one test
+            if (eslot < EQUIPMENT_SLOT_END && sMWClassMgr->HasCoveredGroups())
+            {
+                // A conflict met at a login's load is a migration error (play never leaves one); at a class switch's reload it is a normal event
+                bool const atLogin = !not_loading && GetSession() && GetSession()->PlayerLoading() && !IsProfileSwapReloading();
+                // R8a-6 review: what _LoadInventory does with the refused item (an item no class judges goes to the item error mail, as on stock)
+                char const* loginFate = IsItemJudgedByClass(pProto) ? "it is held for placement (_LoadClassEquipment)" : "no class judges it, so it goes to the item error mail";
+                if (_GetActiveCoveredGroups(eslot) & (1u << eslot))
+                {
+                    uint16 coveredClassId = 0;
+                    if (uint8 const choice = GetEquipmentChoice(eslot); choice != MW_EQUIP_CHOICE_NONE && choice <= MAX_MW_CLASS_SLOTS
+                        && m_mwClassSet.slots[choice - 1].cls.world == pProto->World)
+                        coveredClassId = m_mwClassSet.slots[choice - 1].cls.id;
+                    if (atLogin)
+                        LOG_ERROR("server.mwclass", "Player::CanEquipItem: player {} ({}): migration error: item {} (entry {}) in stock slot {} is under a worn item that covers that group; {}",
+                            GetName(), GetGUID().GetCounter(), pItem->GetGUID().GetCounter(), pItem->GetEntry(), uint32(eslot), loginFate);
+                    else if (!not_loading)
+                        LOG_INFO("server.mwclass", "Player::CanEquipItem: player {} ({}): item {} (entry {}) is refused at a load in stock slot {}: another worn item covers that group",
+                            GetName(), GetGUID().GetCounter(), pItem->GetGUID().GetCounter(), pItem->GetEntry(), uint32(eslot));
+                    return GetEquipRefusalResult(pProto->World, coveredClassId, MW_EQUIP_REFUSED_COVERED, std::string(), EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT);
+                }
+                if (uint32 const covers = GetCoveredGroupMaskOfItem(pProto))
+                {
+                    Item* noHome[EQUIPMENT_SLOT_END + 1];               // R8a-6 review: + 1, the two-hander's off hand below
+                    int noHomeCount = 0;
+                    for (uint8 g = EQUIPMENT_SLOT_START; g < EQUIPMENT_SLOT_END; ++g)
+                    {
+                        Item* coveredItem = (covers & (1u << g)) ? m_items[g] : nullptr;
+                        if (!coveredItem || coveredItem == pItem)
+                            continue;
+                        if (!not_loading)
+                        {
+                            if (atLogin)
+                                LOG_ERROR("server.mwclass", "Player::CanEquipItem: player {} ({}): migration error: item {} (entry {}) in stock slot {} covers group {}, which item {} (entry {}) is worn in; {}",
+                                    GetName(), GetGUID().GetCounter(), pItem->GetGUID().GetCounter(), pItem->GetEntry(), uint32(eslot), uint32(g),
+                                    coveredItem->GetGUID().GetCounter(), coveredItem->GetEntry(), loginFate);
+                            else
+                                LOG_INFO("server.mwclass", "Player::CanEquipItem: player {} ({}): item {} (entry {}) is refused at a load in stock slot {}: it covers group {}, which item {} (entry {}) is worn in",
+                                    GetName(), GetGUID().GetCounter(), pItem->GetGUID().GetCounter(), pItem->GetEntry(), uint32(eslot), uint32(g),
+                                    coveredItem->GetGUID().GetCounter(), coveredItem->GetEntry());
+                            return swap ? EQUIP_ERR_ITEMS_CANT_BE_SWAPPED : EQUIP_ERR_INVENTORY_FULL;
+                        }
+                        if (CanUnequipItem(uint16(INVENTORY_SLOT_BAG_0) << 8 | g, false) != EQUIP_ERR_OK)
+                            return swap ? EQUIP_ERR_ITEMS_CANT_BE_SWAPPED : EQUIP_ERR_INVENTORY_FULL;
+                        if (!_CanStockItemGoHome(g))
+                            noHome[noHomeCount++] = coveredItem;
+                    }
+                    // R8a-6 review: a two-hander in the main hand that also covers groups takes the off hand off too (the two-hander's check below, which
+                    // books its own place): with a covered item that needs the bags as well, both are booked together here, so one free place is not
+                    // counted twice.  The conditions are the two-hander check's own
+                    if (noHomeCount > 0 && eslot == EQUIPMENT_SLOT_MAINHAND && pProto->InventoryType == INVTYPE_2HWEAPON && (!CanTitanGrip() ||
+                        pProto->SubClass == ITEM_SUBCLASS_WEAPON_POLEARM || pProto->SubClass == ITEM_SUBCLASS_WEAPON_STAFF || pProto->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE))
+                        if (Item* offItem = m_items[EQUIPMENT_SLOT_OFFHAND]; offItem && offItem != pItem && (covers & (1u << EQUIPMENT_SLOT_OFFHAND)) == 0
+                            && !_CanStockItemGoHome(EQUIPMENT_SLOT_OFFHAND))
+                            noHome[noHomeCount++] = offItem;
+                    // Several at once: CanStoreItems books the places together (one CanStoreItem each would count one free place for all of them)
+                    ItemPosCountVec coveredDest;
+                    if ((noHomeCount == 1 && CanStoreItem(NULL_BAG, NULL_SLOT, coveredDest, noHome[0], false) != EQUIP_ERR_OK) ||
+                        (noHomeCount > 1 && CanStoreItems(noHome, noHomeCount, nullptr) != EQUIP_ERR_OK))
+                        return swap ? EQUIP_ERR_ITEMS_CANT_BE_SWAPPED : EQUIP_ERR_INVENTORY_FULL;
+                }
             }
 
             if (!swap && GetItemByPos(INVENTORY_SLOT_BAG_0, eslot))
@@ -2242,7 +2377,8 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
 
                 else if (type == INVTYPE_WEAPON || type == INVTYPE_WEAPONOFFHAND)
                 {
-                    if (!CanDualWield())
+                    // MergedWorlds (MW-DEV R8a-4, W5): Dual Wield or a module (also at load: _LoadInventory asks here)
+                    if (!CanHoldOffHandWeapon(pProto))
                         return EQUIP_ERR_CANT_DUAL_WIELD;
                 }
                 else if (type == INVTYPE_2HWEAPON)
@@ -2283,7 +2419,7 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
                     ItemPosCountVec off_dest;
                     if (offItem && (!not_loading ||
                                     CanUnequipItem(uint16(INVENTORY_SLOT_BAG_0) << 8 | EQUIPMENT_SLOT_OFFHAND, false) != EQUIP_ERR_OK ||
-                                    (!_CanOffhandGoHome(offItem) && CanStoreItem(NULL_BAG, NULL_SLOT, off_dest, offItem, false) != EQUIP_ERR_OK)))
+                                    (!_CanStockItemGoHome(EQUIPMENT_SLOT_OFFHAND) && CanStoreItem(NULL_BAG, NULL_SLOT, off_dest, offItem, false) != EQUIP_ERR_OK)))
                         return swap ? EQUIP_ERR_ITEMS_CANT_BE_SWAPPED : EQUIP_ERR_INVENTORY_FULL;
                 }
             }
@@ -2298,7 +2434,20 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
 InventoryResult Player::CanUnequipItem(uint16 pos, bool swap) const
 {
     if (!sScriptMgr->OnPlayerCanUnequipItem(const_cast<Player*>(this), pos, swap))
-        return EQUIP_ERR_CANT_DO_RIGHT_NOW;
+    {
+        // R8a-2 (W2 site e): the world of the item at pos is asked for the code, told the class the slot's choice names when it is of that world
+        // (else 0); the hook sent its own line.  The clamp keeps CANT_DO_RIGHT_NOW (GetEquipRefusalResult)
+        Item* hookItem = GetItemByPos(pos);
+        ItemTemplate const* hookProto = hookItem ? hookItem->GetTemplate() : nullptr;
+        if (!hookProto)
+            return EQUIP_ERR_CANT_DO_RIGHT_NOW;
+        uint16 hookClassId = 0;
+        if ((pos >> 8) == INVENTORY_SLOT_BAG_0 && (pos & 255) < EQUIPMENT_SLOT_END)
+            if (uint8 const choice = GetEquipmentChoice(uint8(pos & 255)); choice != MW_EQUIP_CHOICE_NONE && choice <= MAX_MW_CLASS_SLOTS
+                && m_mwClassSet.slots[choice - 1].cls.world == hookProto->World)
+                hookClassId = m_mwClassSet.slots[choice - 1].cls.id;
+        return GetEquipRefusalResult(hookProto->World, hookClassId, MW_EQUIP_REFUSED_UNEQUIP_HOOK, std::string(), EQUIP_ERR_CANT_DO_RIGHT_NOW);
+    }
 
     // Applied only to equipped items and bank bags
     if (!IsEquipmentPos(pos) && !IsBagPos(pos))
@@ -3221,6 +3370,11 @@ InventoryResult Player::CanUseAmmo(uint32 item) const
         if (pProto->InventoryType != INVTYPE_AMMO)
             return EQUIP_ERR_ONLY_AMMO_CAN_GO_HERE;
 
+        // MW-DEV R8a-5 (W6, T824): an opted-in world's ammunition is equipment group 21's, never PLAYER_AMMO_ID's (SetAmmo, the start gear,
+        // scripts).  CMSG_SET_AMMO places it by the class rules before it gets here (WorldSession::HandleSetAmmoOpcode)
+        if (IsClassAmmunition(pProto))
+            return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+
         InventoryResult res = CanUseItem(pProto);
         if (res != EQUIP_ERR_OK)
             return res;
@@ -3582,6 +3736,10 @@ Item* Player::EquipItem(uint16 pos, Item* pItem, bool update)
             default:
                 break;
         }
+
+        // MergedWorlds (MW-DEV R8a-6, W7): a covering item put on changes SMSG_MW_EQUIPMENT's covered-groups mask
+        if (bag == INVENTORY_SLOT_BAG_0 && slot < EQUIPMENT_SLOT_END)
+            _SendCoveredGroupsIfChanged();
     }
     else
     {
@@ -3752,7 +3910,10 @@ void Player::RemoveItem(uint8 bag, uint8 slot, bool update)
             SetGuidValue(GetInventorySlotUpdateField(slot), ObjectGuid::Empty);
 
             if (slot < EQUIPMENT_SLOT_END)
+            {
                 SetVisibleItemSlot(slot, nullptr);
+                _SendCoveredGroupsIfChanged();              // MergedWorlds (MW-DEV R8a-6, W7): a covering item taken off
+            }
         }
         else if (Bag* pBag = GetBagByPos(bag))
             pBag->RemoveItem(slot, update);
@@ -3845,7 +4006,10 @@ void Player::DestroyItem(uint8 bag, uint8 slot, bool update)
 
         ApplyItemObtainSpells(pItem, false);
 
-        ItemRemovedQuestCheck(pItem->GetEntry(), pItem->GetCount());
+        // MW-DEV R8a-5 review: an item at a world container address (a class's place: an Ammunition stack used up or emptied by a top-up; also a
+        // timer or script destroying one there) was never in a quest count (GetItemCount does not see world containers), so its destroy changes none
+        if (!IsWorldContainerAddress(bag))
+            ItemRemovedQuestCheck(pItem->GetEntry(), pItem->GetCount());
 
         sScriptMgr->OnItemRemove(this, pItem);
 
@@ -3888,6 +4052,8 @@ void Player::DestroyItem(uint8 bag, uint8 slot, bool update)
             }
 
             m_items[slot] = nullptr;
+            if (slot < EQUIPMENT_SLOT_END)
+                _SendCoveredGroupsIfChanged();              // MergedWorlds (MW-DEV R8a-6, W7): a covering item destroyed
         }
         else if (Bag* pBag = GetBagByPos(bag))
             pBag->RemoveItem(slot, update);
@@ -5036,6 +5202,13 @@ void Player::SendEquipError(InventoryResult msg, Item* pItem, Item* pItem2, uint
         }
     }
     SendDirectMessage(&data);
+    // MW-DEV R8a-2 (W2f, T809): a class-rule refusal whose code is its world's own (GetEquipRefusalResult) carries the world's raw text, kept where the
+    // code was chosen (CanEquipItem's owner test, _CanPutClassItemIn): this send of that code prints it as the chat line, with the call the class rules'
+    // lines use (code 83 shows no red line, so the text is all the player sees).  The stock swap and auto-equip (SwapItem, ItemHandler), the drag onto a
+    // class place and the choice change send it here.  Every send clears it; with no module nothing is kept, and nothing is printed
+    std::string classRefusalText;
+    if (_TakeClassRefusalText(msg, classRefusalText))
+        ChatHandler(GetSession()).PSendSysMessage("{}", classRefusalText);
 }
 
 void Player::SendBuyError(BuyResult msg, Creature* creature, uint32 item, uint32 param)
@@ -6042,7 +6215,16 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
 
     SetUInt64Value(PLAYER_FIELD_KNOWN_CURRENCIES, fields[52].Get<uint64>());
 
-    SetUInt32Value(PLAYER_AMMO_ID, fields[68].Get<uint32>());
+    // MW-DEV R8a-5 (W6): PLAYER_AMMO_ID never holds an opted-in world's ammunition (Player::IsClassAmmunition); a saved one (from before its world
+    // opted in) is cleared here, and the next save writes 0.  With no world opting in this is the stock line
+    uint32 savedAmmoId = fields[68].Get<uint32>();
+    if (savedAmmoId && IsClassAmmunition(sObjectMgr->GetItemTemplate(savedAmmoId)))
+    {
+        LOG_INFO("server.mwclass", "Player::LoadFromDB: player {} ({}): the saved ammunition {} is an opted-in world's (equipment group 21): PLAYER_AMMO_ID cleared",
+            GetName(), GetGUID().GetCounter(), savedAmmoId);
+        savedAmmoId = 0;
+    }
+    SetUInt32Value(PLAYER_AMMO_ID, savedAmmoId);
 
     // set which actionbars the client has active - DO NOT REMOVE EVER AGAIN (can be changed though, if it does change fieldwise)
     SetByteValue(PLAYER_FIELD_BYTES, 2, fields[70].Get<uint8>());
@@ -6114,6 +6296,10 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
 
     _LoadInstanceTimeRestrictions(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INSTANCE_LOCK_TIMES));
     _LoadEntryPointData(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_ENTRY_POINT));
+
+    // MW-DEV 18.19b1: a login by world identity replaces the position here (PlayerLoginIdentity.cpp): S* is read from the entry point and the
+    // flight loaded above, and the locals below become the identity world's spot
+    _ApplyLoginIdentity(fields[38].Get<uint16>(), mapId, instanceId, transLowGUID, taxi_nodes);
 
     GetSession()->SetPlayer(this);
     MapEntry const* mapEntry = sMapStore.LookupEntry(mapId);
@@ -6318,6 +6504,7 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     }
 
     SetMap(map);
+    _CheckLoginIdentityMap();                               // MW-DEV 18.19b1: a stock fix-up that left the identity world sends it back to S*
     StoreRaidMapDifficulty();
 
     UpdatePositionData();
@@ -6433,6 +6620,7 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
         if (_GetPrimaryOwnProgress(ownLevel, ownXP) && ownLevel != GetLevel())
             _RecomputeClassLevels();
     }
+    _OnLoginIdentityLoaded();                               // MW-DEV 18.19b1: S's sub and pair, for the first save
 
     // make sure the unit is considered out of combat for proper loading
     ClearInCombat();
@@ -7337,6 +7525,12 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
 void Player::FinishProfileSwap()
 {
     _profileSwapReloading = false;
+
+    // MergedWorlds (MW-DEV R8a-6 review, W7): the backstop of invariant C1 after the reload's placement (_LoadClassEquipment), which no UpdateZone
+    // follows as at a login.  Only now: _CanStockItemGoHome answers false while the reload flag is up.  Its mask resend only if changed (the class
+    // set the caller sends next carries it anyway).  Nothing with no covering handler
+    if (sMWClassMgr->HasCoveredGroups())
+        _AutoUnequipCoveredIfNeed();
 
     // A mount saved with the profile, which _LoadAuras leaves for after loading
     if (GetMountBlockId())
@@ -9370,6 +9564,7 @@ void Player::SaveToDB(CharacterDatabaseTransaction trans, bool create, bool logo
     _SaveSecondaryGlyphPage(trans);                         // MergedWorlds stage 6 chunk 6.4c: a WoW Secondary's Secondary glyph page, when it changed
     _SaveMetaState(trans);                                  // MergedWorlds 30-M2a: Meta Progression's dirty rows
     _SaveIdentities(trans);                                 // MergedWorlds research 18 chunk 18.3: the dirty identity rows, world 0's gender in step
+    _SaveLoginIdentityPlace(trans);                         // MW-DEV 18.19b1: an identity login's first save, S*'s row and S's pair (before the place stood on's, review S8)
     _SaveWorldPlace(trans);                                 // MergedWorlds research 18 chunk 18.14: the place stood on's last position and the last world
     _SaveInstanceTimeRestrictions(trans);
     _SavePlayerSettings(trans);

@@ -39,6 +39,7 @@
 #include "Language.h"
 #include "Log.h"
 #include "MWCharEnum.h"
+#include "MWLoginIdentity.h"
 #include "MapWorlds.h"
 #include "MapMgr.h"
 #include "Metric.h"
@@ -384,6 +385,8 @@ void WorldSession::SendClassList(uint8 placeWorld, uint8 placePlane)
 
 void WorldSession::HandleCharEnumOpcode(WorldPacket& recvData)
 {
+    DropMWLoginIdentity("a new character list");    // MW-DEV 18.19a (MWLoginIdentity.h)
+
     // MW-DEV 18.15a (MWCharEnum.h): the announce, never cleared in a session; an announced session gets the framed list
     if (MWCharEnum::ReadAnnounce(recvData))
         _mwEnumAnnounced = true;
@@ -928,6 +931,8 @@ void WorldSession::HandleCharDeleteOpcode(WorldPacket& recvData)
     ObjectGuid guid;
     recvData >> guid;
 
+    DropMWLoginIdentity("a character delete");      // MW-DEV 18.19a (MWLoginIdentity.h)
+
     // Initiating
     uint32 initAccountId = GetAccountId();
 
@@ -1034,6 +1039,9 @@ void WorldSession::HandlePlayerLoginOpcode(WorldPacket& recvData)
         return;
     }
 
+    // MW-DEV 18.19a (MWLoginIdentity.h): an accepted request for this character goes with this login; any other is dropped
+    TakeMWLoginIdentityForLogin(playerGuid);
+
     // pussywizard:
     if (WorldSession* sess = sWorldSessionMgr->FindOfflineSessionForCharacterGUID(playerGuid.GetCounter()))
     {
@@ -1116,6 +1124,7 @@ void WorldSession::HandlePlayerLoginOpcode(WorldPacket& recvData)
             p->SetSession(this);
             delete p->PlayerTalkClass;
             p->PlayerTalkClass = new PlayerMenu(p->GetSession());
+            DropMWLoginIdentityLogin("reconnect: the character resumes where it is");   // MW-DEV 18.19a
             HandlePlayerLoginToCharInWorld(p);
             return;
         }
@@ -1192,6 +1201,7 @@ void WorldSession::QueryPlayerLogin(ObjectGuid playerGuid)
     std::shared_ptr<LoginQueryHolder> holder = std::make_shared<LoginQueryHolder>(GetAccountId(), playerGuid);
     if (!holder->Initialize())
         return;
+    holder->SetMWLoginWorld(TakeMWLoginWorld(playerGuid));     // MW-DEV 18.19a: a login by identity (MWLoginIdentity.h)
 
     m_playerLoading = true;
     AddQueryHolderCallback(CharacterDatabase.DelayQueryHolder(holder)).AfterComplete([this](SQLQueryHolderBase const& holder)
@@ -1206,6 +1216,13 @@ void WorldSession::HandlePlayerLoginFromDB(LoginQueryHolder const& holder)
     ObjectGuid playerGuid = holder.GetGuid();
 
     Player* pCurrChar = new Player(this);
+    // MW-DEV 18.19a/b1: a login by identity hands its world to the Player; LoadFromDB's position override takes it (PlayerLoginIdentity.cpp)
+    if (holder.GetMWLoginWorld() != MW_LOGIN_IDENTITY_NO_WORLD)
+    {
+        LOG_INFO("server.mwlogin", "login identity: account {} character {}: loads as world {}", GetAccountId(), playerGuid.GetCounter(),
+            uint32(holder.GetMWLoginWorld()));
+        pCurrChar->SetMWLoginWorld(holder.GetMWLoginWorld());
+    }
     // for send server info and strings (config)
     ChatHandler chH = ChatHandler(pCurrChar->GetSession());
 

@@ -1467,6 +1467,7 @@ void OpcodeTable::Initialize()
     /*0x564*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_ABILITY_LINK_STATE, STATUS_NEVER); // MergedWorlds Ability Link (29-E1)
     /*0x565*/ DEFINE_HANDLER(CMSG_MW_APPARITION_SETTINGS,                                           STATUS_NEVER,      PROCESS_INPLACE,        &WorldSession::Handle_NULL                              ); // MergedWorlds Ability Link: declared, not handled until 29-L3 full / 29-L10
     /*0x566*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_APPARITION, STATUS_NEVER); // MergedWorlds Ability Link (29-E1)
+    /*0x570*/ DEFINE_HANDLER(MSG_MW_LOGIN_IDENTITY,                                                 STATUS_AUTHED,     PROCESS_THREADUNSAFE,   &WorldSession::HandleMWLoginIdentityOpcode              ); // MW-DEV 18.19a: at the character list, the world thread (as CMSG_PLAYER_LOGIN); answered both ways on the same number
     /*0x578*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_EQ_AA_STATE, STATUS_NEVER); // MergedWorlds EverQuest AA (research 34, 34-A1)
     /*0x579*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_EQ_AA_CATALOG, STATUS_NEVER); // MergedWorlds EverQuest AA (research 34, 34-A1)
     /*0x57A*/ DEFINE_HANDLER(CMSG_MW_EQ_AA_REQUEST,                                                 STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWProgressionPacketOpcode          ); // MergedWorlds EverQuest AA (research 34 D1640): the world thread, as 0x544 (a buy learns spells and applies auras)

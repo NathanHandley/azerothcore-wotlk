@@ -121,7 +121,8 @@ namespace
         // item's AllowableClass names it (a mask naming every playable class passes), a relic is of its own kind, and, for an item with a
         // proficiency line, the class can have that line (MWClassMgr::CanClassHaveSkill: it owns it, or no WoW class owns it, as Cloth).  Whether
         // the CHARACTER has the line, the required skill, spell, reputation and race stay the character's tests (Player::CanUseItem).  Startup data
-        // only: any thread
+        // only: any thread.  R8a-1: the 5-argument form (atLoad) is the base's, which asks this one (no level test here to skip)
+        using MWClassWorldHandler::ClassMayWearItem;
         bool ClassMayWearItem(Player const* /*player*/, uint16 classId, ItemTemplate const* proto, std::string* reason) const override
         {
             if (!proto || classId == 0 || classId > 32)
@@ -281,6 +282,11 @@ void MWClassMgr::RegisterWorldHandler(uint8 world, MWClassWorldHandler* handler)
         LOG_ERROR("server.loading", "MWClassMgr: world {} already has a class handler ({}); replaced by {}", uint32(world), _worldHandlers[world]->GetName(),
             handler ? handler->GetName() : "none");
     _worldHandlers[world] = handler;
+    // MW-DEV R8a-6 (W7): over every handler, so a replaced or removed (null) one leaves no stale answer
+    _coveredGroups = false;
+    for (MWClassWorldHandler const* registered : _worldHandlers)
+        if (registered && registered->CoversGroups())
+            _coveredGroups = true;
 }
 
 void MWClassMgr::RegisterCharacterWideSkill(uint32 skillId)
@@ -515,6 +521,16 @@ void MWClassMgr::BuildClassOwnership()
                 "class inventory, {} with a line; game form handler {}", uint32(world), MWWorlds::GetWorldName(world), counts[1], counts[0], counts[2],
                 _worldHandlers[world] ? _worldHandlers[world]->GetName() : "none (no class of this world is offered)", counts[3], counts[4], counts[5],
                 _gameFormHandlers[world] ? _gameFormHandlers[world]->GetName() : "none");
+    }
+    // MW-DEV R8a-6 review (W7): CoversGroups is read once, at registration (RegisterWorldHandler); this line names the handlers that said true.
+    // Printed only when some handler covers, so a trunk startup log stays line-for-line as before (fastrig compares it).
+    if (_coveredGroups)
+    {
+        std::string coverers;
+        for (uint32 world = 0; world < 256; ++world)
+            if (_worldHandlers[world] && _worldHandlers[world]->CoversGroups())
+                coverers += Acore::StringFormat("{}{} (world {})", coverers.empty() ? "" : ", ", _worldHandlers[world]->GetName(), world);
+        LOG_INFO("server.loading", ">> MergedWorlds covered equipment groups (W7): {}", coverers);
     }
     LOG_INFO("server.loading", " ");
 }

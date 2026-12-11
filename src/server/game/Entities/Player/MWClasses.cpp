@@ -705,6 +705,7 @@ bool MWClassMgr::BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8
     // field reads nothing more; a client facing an older server reads 0
     uint32 serverFeatures = MW_SERVER_FEATURE_CREATE_BLOCK;
     serverFeatures |= MW_SERVER_FEATURE_FRAMED_ENUM;
+    serverFeatures |= MW_SERVER_FEATURE_LOGIN_IDENTITY;        // MW-DEV 18.19a: MSG_MW_LOGIN_IDENTITY (Handlers\MWLoginIdentity.h)
     data << uint32(serverFeatures);
     return true;
 }

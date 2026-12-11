@@ -23,6 +23,7 @@
 #include "DBCStructure.h"
 #include "DatabaseEnvFwd.h"
 #include <map>
+#include <set>
 #include <unordered_map>
 #include <vector>
 
@@ -44,8 +45,11 @@ struct WhoListWorldInfo; // MergedWorlds, WhoListCacheMgr.h
 struct MWProgressionSummary; // MergedWorlds (CORE-QUEUE 8c), MWProgression.h
 struct Position; // MergedWorlds (MW-DEV CORE-QUEUE 8k C1), OnPlayerBeforePetCommand
 class CharacterCreateInfo; // MergedWorlds research 18 chunk 18.4a, CanCreateCharacterWithSections
+struct PlayerDumpIdMaps; // MergedWorlds (O-295), PlayerDump.h, OnPlayerDumpLoaded
+struct PlayerDumpIdSets; // MergedWorlds (O-295 Rev 3), PlayerDump.h, OnPlayerDumpCollectModuleIds
 class WorldSession;
 class MWEnumQueryHolder; // MergedWorlds (MW-DEV 18.15a), Handlers/MWCharEnum.h
+class WorldLocation; // MergedWorlds (MW-DEV 18.19b2), OnPlayerLoginIdentityLeft / OnPlayerLoginIdentitySeated
 // MergedWorlds (MW-DEV 18.15a): the looks of a framed character list, guid low -> world -> the look bytes (opaque to the core; at most 65535)
 using MWEnumLooks = std::unordered_map<uint32, std::map<uint8, std::vector<uint8>>>;
 
@@ -298,6 +302,12 @@ enum PlayerHook
     PLAYERHOOK_ON_CHAR_ENUM_LOOKS_QUERY, // MergedWorlds (MW-DEV 18.15a: the framed character list, phase 1)
     PLAYERHOOK_ON_CHAR_ENUM_LOOKS, // MergedWorlds (MW-DEV 18.15a: the framed character list, phase 2)
     PLAYERHOOK_ON_GET_OWN_LEVEL, // MergedWorlds (T799; E:\MW\SHARED.md: a borrowed unit level)
+    PLAYERHOOK_ON_DUMP_ALLOCATE_MODULE_ID,         // MergedWorlds (O-295; E:\MW\SHARED.md: Player dump module ids)
+    PLAYERHOOK_ON_DUMP_LOADED,                     // MergedWorlds (O-295)
+    PLAYERHOOK_ON_DUMP_COLLECT_MODULE_IDS,         // MergedWorlds (O-295 Rev 3)
+    PLAYERHOOK_CAN_HOLD_OFFHAND_WEAPON, // MergedWorlds (MW-DEV R8a-4, W5: an off hand weapon without Dual Wield)
+    PLAYERHOOK_ON_LOGIN_IDENTITY_LEFT, // MergedWorlds (MW-DEV 18.19b2: login by world identity, the saved world left)
+    PLAYERHOOK_ON_LOGIN_IDENTITY_SEATED, // MergedWorlds (MW-DEV 18.19b2: login by world identity, seated)
     PLAYERHOOK_END
 };
 
@@ -445,6 +455,18 @@ public:
     // bytes, or one for a world the character has no listed identity of, is dropped.  OnPlayerCharEnum still runs for the same list (its bytes
     // ride in the block's legacy field)
     virtual void OnPlayerCharEnumLooks(MWEnumQueryHolder const& /*holder*/, std::vector<ObjectGuid> const& /*guids*/, MWEnumLooks& /*looks*/) { }
+
+    // MergedWorlds (MW-DEV 18.19b2, research 18 chunk 18.19, PLAN s1815 Rev 1 S7/S10; E:\MW\SHARED.md section 11): login by world identity.
+    // OnPlayerLoginIdentityLeft: once per login that moves the character to another world (not a plain login, not the saved world's
+    // Azeroth/Norrath sibling), in Player::LoadFromDB right after OnPlayerLoadFromDB (the module's own data is loaded; the character is not in a
+    // map yet, its class set is still the saved world's).  savedSpot is S*, where a plain login would have entered (a battleground's entry point,
+    // a flight's last node, else the saved position); set the module's return / last position from it, as OnPlayerBeforeTeleport does.  World thread
+    virtual void OnPlayerLoginIdentityLeft(Player* /*player*/, uint8 /*savedWorld*/, WorldLocation const& /*savedSpot*/, uint8 /*newWorld*/) { }
+    // OnPlayerLoginIdentitySeated: once, when the identity login is settled (the set fits the place entered and the login ward is off), in the
+    // world, on the player's map thread.  spot holds the current position; a module may change it to the seated character's own spot in that
+    // world.  A valid spot of the same world more than 5 yards away (or on another map of it) is taken by a teleport (the corrective teleport,
+    // D558).  Never called when the login was sent back to the saved spot
+    virtual void OnPlayerLoginIdentitySeated(Player* /*player*/, uint8 /*world*/, WorldLocation& /*spot*/) { }
 
     // Called once a paid appearance change has been committed, before the client hears of it, with the gender before and after.  The character isn't in the world.
     virtual void OnPlayerCharCustomize(ObjectGuid /*guid*/, uint8 /*oldGender*/, uint8 /*newGender*/) { }
@@ -708,6 +730,12 @@ public:
     [[nodiscard]] virtual bool OnPlayerCanEquipItem(Player* /*player*/, uint8 /*slot*/, uint16& /*dest*/, Item* /*pItem*/, bool /*swap*/, bool /*not_loading*/) { return true; }
 
     [[nodiscard]] virtual bool OnPlayerCanUnequipItem(Player* /*player*/, uint16 /*pos*/, bool /*swap*/) { return true; }
+
+    // MergedWorlds (MW-DEV R8a-4, W5): may the player hold this one-hand or off-hand weapon (INVTYPE_WEAPON, INVTYPE_WEAPONOFFHAND) in the off
+    // hand without Dual Wield? Asked only when CanDualWield() is false (Player::CanHoldOffHandWeapon); any script returning true allows.
+    // Contract: answer from the player's class set (m_mwClassSet) and the proto only, never module state filled later at login. LoadFromDB loads
+    // the class set before _LoadInventory, and _LoadInventory judges the off hand through CanEquipItem before any module login state exists.
+    [[nodiscard]] virtual bool OnPlayerCanHoldOffHandWeapon(Player* /*player*/, ItemTemplate const* /*proto*/) { return false; }
 
     [[nodiscard]] virtual bool OnPlayerCanUseItem(Player* /*player*/, ItemTemplate const* /*proto*/, InventoryResult& /*result*/) { return true; }
 
@@ -1381,6 +1409,58 @@ public:
      *        player->GetMWCreateBlock() holds the block
      */
     virtual void OnPlayerCreateSave(Player* /*player*/, CharacterDatabaseTransaction /*trans*/) { }
+
+    /**
+     * @brief MergedWorlds (O-295): a .pdump load needs a new id for a module id column (GUID_TYPE_MODULE_ID in PlayerDump.cpp's DumpTables).  Asked
+     *        once per (kind, oldId) in a load: every table and column of that kind then takes the same new id (oldId 0 is never asked: it stays 0).
+     *        Answer only for your own kinds, from your own counter (never a MAX() query); the id is spent even if the load then fails.  The first
+     *        script that returns true answers.  When none does, the load fails (DUMP_FILE_BROKEN, one server.pdump ERROR line).  The thread that
+     *        runs the .pdump load command; nothing of the load is committed yet
+     *        Contract: the guid key columns of character-keyed tables already take newCharGuid as a character guid, so a kind whose ids
+     *        include the character guid itself (mod-rowow's "rowow_identity", slot 1) must answer newCharGuid when oldId == oldCharGuid.
+     *        Check the kind first: another kind's id ("rowow_pet") can equal the character guid by chance and must get its own new id
+     *
+     * @param kind The id space DumpTables names (mod-rowow: "rowow_identity", "rowow_pet")
+     * @param table The table being loaded, for logs
+     * @param column The column being remapped, for logs
+     * @param oldId The id in the dump
+     * @param oldCharGuid The dumped character's guid
+     * @param newCharGuid The loaded character's guid
+     * @param inDumpSet (Rev 3) true when the dump carries oldId as one of the character's own ids of kind: it is a ModuleIdSources value in the
+     *        dump's rows, or the key of one of the dump's DTT_MODULE_ID_TABLE rows of kind (PlayerDumpIdMaps::DumpModuleIds).  false: a foreign id,
+     *        named by a carried row but not the character's (mod-rowow: the seller's identity owning a traded egg's pet); a module may adopt it,
+     *        e.g. answer newCharGuid, and every foreign id it adopts so maps to that one new id (the map is still per (kind, oldId))
+     * @param newId The new id (not 0)
+     * @return true when newId is set
+     */
+    [[nodiscard]] virtual bool OnPlayerDumpAllocateModuleId(std::string const& /*kind*/, std::string const& /*table*/, std::string const& /*column*/, uint32 /*oldId*/,
+        uint32 /*oldCharGuid*/, uint32 /*newCharGuid*/, bool /*inDumpSet*/, uint32& /*newId*/) { return false; }
+
+    /**
+     * @brief MergedWorlds (O-295): a .pdump load has put every row of the dump into trans, before the commit.  Rows a module appends to trans commit
+     *        (or fail) with the character.  Fix what the core cannot read: maps.Items, maps.Pets and maps.GetNewModuleId(kind, oldId) give the new
+     *        ids (mod-rowow: its pet egg's enchantment, by the egg's new item guid).  Called for every load, also one with none of your tables
+     *
+     * @param newCharGuid The loaded character's guid
+     * @param maps The load's old -> new ids, and maps.OldCharGuid
+     * @param trans The load's transaction
+     */
+    virtual void OnPlayerDumpLoaded(uint32 /*newCharGuid*/, PlayerDumpIdMaps const& /*maps*/, CharacterDatabaseTransaction /*trans*/) { }
+
+    /**
+     * @brief MergedWorlds (O-295 Rev 3): a .pdump write asks for the ids of one module id kind its sources cannot find (ModuleIdSources in
+     *        PlayerDump.cpp).  The dump writes the DTT_MODULE_ID_TABLE rows whose key is in the kind's set: the sources' ids plus every id added here
+     *        (0 is dropped).  Asked once per kind per dump, in ModuleIdKinds order, after the sources pass: collected then holds every earlier kind
+     *        complete (mod-rowow: "rowow_identity" before "rowow_pet") and this kind's source ids.  Add only ids of your own kinds; a kind with no
+     *        answer and no source has no rows.  The thread that runs the .pdump write command; read with synchronous CharacterDatabase queries
+     *        (mod-rowow's "rowow_pet": the PetIDs of the character's eggs, traded ones included, and its hatched pets)
+     *
+     * @param kind The id space DumpTables names (mod-rowow: "rowow_identity", "rowow_pet")
+     * @param charGuid The dumped character's guid
+     * @param collected The ids collected so far: CharGuid, Items, Pets, Mails, ModuleIds (GetModuleIds(kind), Contains(kind, id))
+     * @param ids Add this kind's ids here (starts empty; shared by every script)
+     */
+    virtual void OnPlayerDumpCollectModuleIds(std::string const& /*kind*/, uint32 /*charGuid*/, PlayerDumpIdSets const& /*collected*/, std::set<uint32>& /*ids*/) { }
 };
 
 #endif

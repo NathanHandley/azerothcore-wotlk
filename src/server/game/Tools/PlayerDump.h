@@ -19,7 +19,10 @@
 #define _PLAYER_DUMP_H
 
 #include "ObjectGuid.h"
+#include <map>
 #include <set>
+#include <string>
+#include <utility>
 
 enum DumpTableType
 {
@@ -49,7 +52,9 @@ enum DumpTableType
     DTT_ITEM_GIFT,      // <- item guids                    // character_gifts
 
     DTT_PET,            //    -> pet guids collection       // character_pet
-    DTT_PET_TABLE       // <- pet guids                     // pet_aura, pet_spell, pet_spell_cooldown
+    DTT_PET_TABLE,      // <- pet guids                     // pet_aura, pet_spell, pet_spell_cooldown
+
+    DTT_MODULE_ID_TABLE // <- module ids of one kind        // MergedWorlds (O-295): a module's rows keyed by its own ids (mod-rowow's identity tables)
 };
 
 enum DumpReturn
@@ -65,6 +70,59 @@ enum DumpReturn
 struct DumpTable;
 struct TableStruct;
 class StringTransaction;
+
+// MergedWorlds (O-295): the old -> new ids of one .pdump load, given to PlayerScript::OnPlayerDumpLoaded.  A module id is keyed by its kind (the
+// id space DumpTables names for the column, e.g. one for mod-rowow's identities and one for its pets) and the old id
+struct PlayerDumpIdMaps
+{
+    ObjectGuid::LowType OldCharGuid = 0;
+    std::map<ObjectGuid::LowType, ObjectGuid::LowType> Items;
+    std::map<ObjectGuid::LowType, ObjectGuid::LowType> Pets;
+    std::map<std::pair<std::string, uint32>, uint32> ModuleIds;
+
+    // MergedWorlds (O-295 Rev 3): per kind, the module ids the dump itself carries as the character's own (the ids the dump collected that rows
+    // show; PlayerDumpReader::LoadDump reads them before any row is loaded).  An id of a kind outside its set is foreign (inDumpSet false)
+    std::map<std::string, std::set<uint32>> DumpModuleIds;
+
+    // The new id of a module id, 0 when the load had none of it.  Several old ids can share one new id (a module adopts foreign ids)
+    uint32 GetNewModuleId(std::string const& kind, uint32 oldId) const
+    {
+        auto itr = ModuleIds.find(std::make_pair(kind, oldId));
+        return itr != ModuleIds.end() ? itr->second : 0;
+    }
+
+    // Whether the dump carries oldId as one of the character's own ids of kind
+    bool IsInDumpSet(std::string const& kind, uint32 oldId) const
+    {
+        auto itr = DumpModuleIds.find(kind);
+        return itr != DumpModuleIds.end() && itr->second.count(oldId) != 0;
+    }
+};
+
+// MergedWorlds (O-295 Rev 3): the ids a .pdump write has collected so far for one character, given to PlayerScript::OnPlayerDumpCollectModuleIds.
+// Items, Pets and Mails are stock's sets (item_instance by owner_guid, character_pet, mail by receiver); ModuleIds is per module id kind, the ids
+// whose DTT_MODULE_ID_TABLE rows the dump writes (ModuleIdSources, then the collectors, kind by kind in ModuleIdKinds order)
+struct PlayerDumpIdSets
+{
+    ObjectGuid::LowType CharGuid = 0;
+    std::set<ObjectGuid::LowType> Items;
+    std::set<ObjectGuid::LowType> Pets;
+    std::set<ObjectGuid::LowType> Mails;
+    std::map<std::string, std::set<uint32>> ModuleIds;
+
+    // The collected ids of a kind (empty when none)
+    std::set<uint32> const& GetModuleIds(std::string const& kind) const
+    {
+        static std::set<uint32> const None;
+        auto itr = ModuleIds.find(kind);
+        return itr != ModuleIds.end() ? itr->second : None;
+    }
+
+    bool Contains(std::string const& kind, uint32 id) const
+    {
+        return GetModuleIds(kind).count(id) != 0;
+    }
+};
 
 class PlayerDump
 {
@@ -93,6 +151,10 @@ private:
     std::set<ObjectGuid::LowType> _items;
 
     std::set<uint64> _itemSets;
+
+    // MergedWorlds (O-295): per module id kind, the ids whose rows a DTT_MODULE_ID_TABLE dumps (ModuleIdSources, then
+    // PlayerScript::OnPlayerDumpCollectModuleIds); the stock sets are copied in for the collectors
+    PlayerDumpIdSets _collected;
 };
 
 class PlayerDumpReader : public PlayerDump

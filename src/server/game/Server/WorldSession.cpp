@@ -566,6 +566,12 @@ bool WorldSession::Update(uint32 diff, PacketFilter& updater)
             }
         }
 
+        // MW-DEV R8a-2 review: the class refusal text a handler kept for its own SendEquipError (Player::m_mwClassRefusalText) never outlives the
+        // packet, so a later unrelated send of the same code cannot print it.  Here, after the try/catch, it covers every handler and the ones that
+        // threw; this is the thread handling this player's packets.  Text kept outside a packet is cleared at its own sites.  No module: nothing is kept
+        if (_player)
+            _player->_ClearClassRefusalText();
+
         if (deletePacket)
             delete packet;
 

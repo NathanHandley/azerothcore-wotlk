@@ -7566,9 +7566,11 @@ SpellCastResult Spell::CheckItems(uint32* param1, uint32* param2)
     {
         uint32 itemid = m_CastItem->GetEntry();
         // MergedWorlds stage 8 chunk 8.5b: a Face or Arms item in effect in a class container is worn, though HasItemCount does not count it (no count
-        // sees a class container: quests, reagents and DestroyItemCount must not take it from there)
-        bool const inEffectInClassContainer = player->GetClassContainerItemInEffect(MW_EQUIP_GROUP_FACE) == m_CastItem
-            || player->GetClassContainerItemInEffect(MW_EQUIP_GROUP_ARMS) == m_CastItem;
+        // sees a class container: quests, reagents and DestroyItemCount must not take it from there).  MW-DEV R8a-5 (W6): every group with no stock
+        // slot (19 Face, 20 Arms, 21 Ammunition)
+        bool inEffectInClassContainer = false;
+        for (uint8 group = MW_EQUIP_GROUP_NO_STOCK_FIRST; group < MW_EQUIP_GROUP_NO_STOCK_FIRST + MW_EQUIP_GROUP_NO_STOCK_COUNT && !inEffectInClassContainer; ++group)
+            inEffectInClassContainer = player->GetClassContainerItemInEffect(group) == m_CastItem;
         if (!inEffectInClassContainer && !player->HasItemCount(itemid))
             return SPELL_FAILED_ITEM_NOT_READY;
 

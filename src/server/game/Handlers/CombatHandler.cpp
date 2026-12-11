@@ -34,6 +34,13 @@ void WorldSession::HandleAttackSwingOpcode(WorldPacket& recvData)
 
     Unit* pEnemy = ObjectAccessor::GetUnit(*_player, guid);
 
+    // MW-DEV 18.19b2 (PLAN Rev 1 S8; review S7): a login by world identity not seated yet: the player's own attack waits (one member test)
+    if (_player->RefuseWhileLoginWarded())
+    {
+        _player->SendMeleeAttackStop(pEnemy);
+        return;
+    }
+
     if (!pEnemy)
     {
         // stop attack state at client

@@ -272,6 +272,16 @@ void ScriptMgr::OnPlayerCharEnumLooks(MWEnumQueryHolder const& holder, std::vect
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CHAR_ENUM_LOOKS, script->OnPlayerCharEnumLooks(holder, guids, looks));
 }
 
+void ScriptMgr::OnPlayerLoginIdentityLeft(Player* player, uint8 savedWorld, WorldLocation const& savedSpot, uint8 newWorld)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_LOGIN_IDENTITY_LEFT, script->OnPlayerLoginIdentityLeft(player, savedWorld, savedSpot, newWorld));
+}
+
+void ScriptMgr::OnPlayerLoginIdentitySeated(Player* player, uint8 world, WorldLocation& spot)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_LOGIN_IDENTITY_SEATED, script->OnPlayerLoginIdentitySeated(player, world, spot));
+}
+
 void ScriptMgr::OnPlayerCharCustomize(ObjectGuid guid, uint8 oldGender, uint8 newGender)
 {
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CHAR_CUSTOMIZE, script->OnPlayerCharCustomize(guid, oldGender, newGender));
@@ -747,6 +757,12 @@ bool ScriptMgr::OnPlayerCanUnequipItem(Player* player, uint16 pos, bool swap)
     CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_UNEQUIP_ITEM, !script->OnPlayerCanUnequipItem(player, pos, swap));
 }
 
+// MergedWorlds (MW-DEV R8a-4, W5): no script, false (stock: only Dual Wield allows); any script returning true allows
+bool ScriptMgr::OnPlayerCanHoldOffHandWeapon(Player* player, ItemTemplate const* proto)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS_WITH_DEFAULT_FALSE(PlayerScript, PLAYERHOOK_CAN_HOLD_OFFHAND_WEAPON, script->OnPlayerCanHoldOffHandWeapon(player, proto));
+}
+
 bool ScriptMgr::OnPlayerCanUseItem(Player* player, ItemTemplate const* proto, InventoryResult& result)
 {
     CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_USE_ITEM, !script->OnPlayerCanUseItem(player, proto, result));
@@ -1185,6 +1201,23 @@ bool ScriptMgr::CanCreateCharacterWithSections(WorldSession* session, CharacterC
 void ScriptMgr::OnPlayerCreateSave(Player* player, CharacterDatabaseTransaction trans)
 {
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CREATE_SAVE, script->OnPlayerCreateSave(player, trans));
+}
+
+bool ScriptMgr::OnPlayerDumpAllocateModuleId(std::string const& kind, std::string const& table, std::string const& column, uint32 oldId, uint32 oldCharGuid,
+    uint32 newCharGuid, bool inDumpSet, uint32& newId)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS_WITH_DEFAULT_FALSE(PlayerScript, PLAYERHOOK_ON_DUMP_ALLOCATE_MODULE_ID,
+        script->OnPlayerDumpAllocateModuleId(kind, table, column, oldId, oldCharGuid, newCharGuid, inDumpSet, newId));
+}
+
+void ScriptMgr::OnPlayerDumpLoaded(uint32 newCharGuid, PlayerDumpIdMaps const& maps, CharacterDatabaseTransaction trans)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_DUMP_LOADED, script->OnPlayerDumpLoaded(newCharGuid, maps, trans));
+}
+
+void ScriptMgr::OnPlayerDumpCollectModuleIds(std::string const& kind, uint32 charGuid, PlayerDumpIdSets const& collected, std::set<uint32>& ids)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_DUMP_COLLECT_MODULE_IDS, script->OnPlayerDumpCollectModuleIds(kind, charGuid, collected, ids));
 }
 
 PlayerScript::PlayerScript(char const* name, std::vector<uint16> enabledHooks)

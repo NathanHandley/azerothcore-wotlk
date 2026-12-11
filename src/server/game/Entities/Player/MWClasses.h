@@ -32,8 +32,19 @@
 class Creature;
 class Item;
 class Player;
+class WorldLocation;
 class WorldPacket;
 struct ItemTemplate;
+enum InventoryResult : uint8;           // Item.h (R8a-2: MWClassWorldHandler::GetEquipRefusalResult)
+
+// MW-DEV R8a-2 (W2, T809): which test refused an equip, for MWClassWorldHandler::GetEquipRefusalResult
+enum MWEquipRefusalSource : uint8
+{
+    MW_EQUIP_REFUSED_CLASS_RULE     = 0,    // the world's ClassMayWearItem said no (Player::CanClassWearItem)
+    MW_EQUIP_REFUSED_EQUIP_HOOK     = 1,    // OnPlayerCanEquipItem said no (Player::CanEquipItem, Player::_CanPutClassItemIn)
+    MW_EQUIP_REFUSED_UNEQUIP_HOOK   = 2,    // OnPlayerCanUnequipItem said no (Player::CanUnequipItem)
+    MW_EQUIP_REFUSED_COVERED        = 3,    // MW-DEV R8a-6 (W7): the stock slot's group is covered by another worn item (Player::CanEquipItem)
+};
 
 // MergedWorlds class system (MW-DEV, E:\MW\SHARED.md section 11; design MWDevNotes\DESIGN.md sections 3 and 4).  Every character has a Primary
 // class (required), a Secondary class (optional) and a Bonus class (derived from the two by rules the owning modules register), each a class of
@@ -66,6 +77,10 @@ struct ItemTemplate;
 #define MW_CLASS_NAME_MAX_BYTES     127     // The client drops a class set packet with a longer name
 #define MW_CLASS_SPELLS_PACKET_VERSION 1    // SMSG_MW_CLASS_SPELLS' first byte (stage 6 chunk 6.2; Player::BuildClassSpellsPacket has the layout)
 #define MW_STOCK_POWER_COUNT        7       // MAX_STOCK_POWERS (SharedDefines.h; checked in PlayerClassSet.cpp): the power1..7 columns' powers
+// Stage 8 (equipment per class): the number of equipment groups (Player.h has the groups: 0-18 the stock slots, 19 Face, 20 Arms; MW-DEV R8a-5
+// (W6, T824): 21 Ammunition).  Defined here because MWClassSet::equipChoice is sized by it; every group mask is a uint32
+#define MW_EQUIP_GROUP_COUNT        22
+static_assert(MW_EQUIP_GROUP_COUNT <= 32, "an equipment group mask is a uint32");
 
 enum MWClassSlot : uint8
 {
@@ -596,18 +611,19 @@ struct MWClassSet
     // switch engine only, after its transaction committed (the player's map thread)
     uint32 parkedPowerMask = 0;
     uint32 parkedPowers[MW_STOCK_POWER_COUNT] = { };
-    // Stage 8 chunk 8.1 (MWDevNotes research 12 sections 3.4 and 3.5): equipment per class.  For each group (MW_EQUIP_GROUP_COUNT, Player.h) of
+    // Stage 8 chunk 8.1 (MWDevNotes research 12 sections 3.4 and 3.5): equipment per class.  For each group (MW_EQUIP_GROUP_COUNT, above) of
     // the current pair, which class slot's item is the active one (0 none, 1 Primary, 2 Secondary, 3 Bonus); equipChoiceStoredMask has bit g when
     // group g's choice was read from mw_character_combo_equip_choice or written there (else it is derived and is written at the next save, with
     // equipChoiceDirty).  Loaded before the inventory at a login, set by the class switch engine once its transaction 2 committed (it writes the
     // new pair's rows there), written in the character's save with the items (Player::_SaveInventory).  The player's map thread only
-    uint8 equipChoice[21] = { };
+    uint8 equipChoice[MW_EQUIP_GROUP_COUNT] = { };     // MW-DEV R8a-5 (W6): sized by the count, never a literal (static_assert below)
     uint32 equipChoiceStoredMask = 0;
     bool equipChoiceDirty = false;
     // Stage 10 chunk 10.11 (mw_character_world_set): the remembered set of each place.  Loaded at login (Player::_LoadClassWorldSets), written by a
     // border's switch after its transaction 2 committed and by the save of the place stood on (Player::_SaveClassSet).  The player's own thread
     std::vector<MWWorldSetRow> worldSets;
 };
+static_assert(sizeof(MWClassSet::equipChoice) == MW_EQUIP_GROUP_COUNT, "MWClassSet::equipChoice holds one choice per equipment group");
 
 // MergedWorlds class system, stage 6 chunk 6.4a (MWDevNotes research 11a, D112 to D133): talent builds.  A build is one complete set of a WoW class's
 // talents (every spec).  Its key is the class and "under": the Primary it belongs under, or 255, 0 for the class's OWN build (its Primary version).
@@ -930,7 +946,49 @@ public:
     // Arms, 19 and 20, come with chunk 8.5) and every item allowed, the world's own permission test staying where it is (mod-everquest's
     // OnPlayerCanEquipItem).  Pure lookups over data fixed at startup and the player's own state: the player's map thread
     virtual uint32 GetEquipmentGroupMask(uint16 /*classId*/) const { return 0x0007FFFFu; }
+    // MW-DEV R8a-5 (W6, T824): true makes this world's ammunition (the stock INVTYPE_AMMO, 24) equipment group 21's (Ammunition: a class container
+    // place, in effect while its class is the chosen one, used up through Player::ConsumeClassContainerItemInEffect), and never PLAYER_AMMO_ID's:
+    // Player::CanUseAmmo refuses it and CMSG_SET_AMMO places it by the class rules.  A class takes it only if its GetEquipmentGroupMask has bit 21.
+    // Default false: the world's ammunition has no group and stays the stock ammunition (Azeroth's and Norrath's must keep it).  Fixed at startup
+    virtual bool HasAmmunitionGroup() const { return false; }
     virtual bool ClassMayWearItem(Player const* /*player*/, uint16 /*classId*/, ItemTemplate const* /*proto*/, std::string* /*reason*/) const { return true; }
+    // MW-DEV R8a-1 (W1, Lane RO need 1): the form the core asks.  atLoad is CanClassWearItem's: true when the item is already worn (a load, a switch's
+    // park and unpark, the in-effect machinery) or the question is a probe (which class could wear it), false for a new equip in play.  At atLoad a
+    // handler skips its level test (as the core does for RequiredLevel).  The default asks the
+    // 4-argument form, so a handler that overrides only that one answers as before; one that overrides only this one adds
+    // `using MWClassWorldHandler::ClassMayWearItem;` (or overrides both) so the other is not hidden
+    virtual bool ClassMayWearItem(Player const* player, uint16 classId, ItemTemplate const* proto, std::string* reason, bool /*atLoad*/) const
+    {
+        return ClassMayWearItem(player, classId, proto, reason);
+    }
+    // MW-DEV R8a-2 (W2, T809, Lane RO need A4): the code the core sends for a refusal of this world's, in place of the core's own (stockResult, which the
+    // default returns: byte-identical).  source says which test refused: CLASS_RULE (ClassMayWearItem said no; reason is its raw text), EQUIP_HOOK
+    // (OnPlayerCanEquipItem, stock CANT_DO_RIGHT_NOW), UNEQUIP_HOOK (OnPlayerCanUnequipItem, stock CANT_DO_RIGHT_NOW), COVERED (W7).  classId is the
+    // class judged (0 when none is).  Only picks a code: no side effects (CanEquipItem is probed).  The core clamps it: EQUIP_ERR_OK or
+    // EQUIP_ERR_CANT_EQUIP_LEVEL_I fall back to stockResult.  CONTRACT (EQUIP_ERR_CANT_DO_RIGHT_NOW): a class-rule refusal may not be
+    // answered with CANT_DO_RIGHT_NOW (the core falls back to stockResult).  A hook refusal (EQUIP_HOOK, UNEQUIP_HOOK, stock CANT_DO_RIGHT_NOW) may be
+    // remapped, e.g. to a silent code.  The core keeps the stock meaning where a caller depends on it: Spell::EffectSummonChangeItem (SpellEffects.cpp)
+    // destroys the old item, then asks CanEquipItem and treats only EQUIP_ERR_OK or CANT_DO_RIGHT_NOW as success (equip to MAINHAND anyway); it reads
+    // Player::WasEquipHookRefusalRemapped() and treats a remapped hook refusal as CANT_DO_RIGHT_NOW.  For a CLASS_RULE answer that
+    // differs from stockResult the core prints reason itself, as the only chat line, wherever it sends the code (Player::SendEquipError,
+    // PlaceUnnamedEquipItem's rule 3); an empty reason prints the core's generic "You have no {world} class that can wear that." line.  Code 83
+    // (Item.h "no output", ROWOW_EQUIP_ERR_SILENT) shows no red line, so the text is all the player sees.  A hook refusal prints nothing here: the
+    // hook sends its own line
+    virtual InventoryResult GetEquipRefusalResult(uint16 /*classId*/, MWEquipRefusalSource /*source*/, std::string const& /*reason*/, InventoryResult stockResult) const
+    {
+        return stockResult;
+    }
+    // MergedWorlds (MW-DEV R8a-6, W7, A1): covered equipment groups, on the two-hander's precedent.  GetCoveredGroupMask: the stock groups (bit g, 0 to 18)
+    // an item of this world covers while it is worn in a stock slot (a full face helm in Head covering Neck, say), asked of the ITEM's world whatever
+    // class owns it.  No item may be worn in a stock slot whose group another worn item covers (invariant C1, whichever class owns either): CanEquipItem
+    // refuses one (MW_EQUIP_REFUSED_COVERED, stock EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT), and equipping a covering item takes the covered ones off (the
+    // bags, else their class's container with the group's choice none, else the mail), as a two-hander takes off the off hand.  Only the ACTIVE items
+    // (the stock slots) are judged; a class container is not.  The core masks the answer to groups 0-18 and removes the item's own groups
+    // (Player::GetCoveredGroupMaskOfItem).  A pure lookup over the template and data fixed at startup; any thread.  Default 0: nothing is covered.
+    // CoversGroups: true when this handler's GetCoveredGroupMask may answer anything but 0.  Read once, by MWClassMgr::RegisterWorldHandler (so it
+    // must already answer when the handler is registered); while no registered handler says true the core asks no covered-group question at all
+    virtual uint32 GetCoveredGroupMask(ItemTemplate const* /*proto*/) const { return 0; }
+    virtual bool CoversGroups() const { return false; }
 
     // Stage 10 chunk 10.1 (MWDevNotes research 15 sections 2.5, 4.2, 5.4): what a world whose classes are another game's own characters (Ragnarok,
     // City of Heroes) answers differently.  The defaults are today's behaviour, so the Azeroth and Norrath handlers need no change.  Pure lookups
@@ -967,6 +1025,17 @@ public:
     // Called on the world thread (the character list callback; from 18.19 the login request and LoadFromDB's re-check): a module that keeps a
     // per-account answer reads it under its own lock.  NoAnswer: the core decides (see MWWorldPlayed)
     virtual MWWorldPlayed IsWorldPlayedBy(uint32 /*accountId*/) const { return MWWorldPlayed::NoAnswer; }
+    // MW-DEV 18.19b1 (research 18 chunk 18.19, PLAN "Lane RO's 18.6 Q-T1", decided (b)): the world start of this world for a character's FIRST
+    // entry by identity login (no mw_character_world_position row for the world, or a stored row the override turned away).  Asked only through
+    // MWWorldStart::Resolve, never directly.  Called from Player::LoadFromDB's position override BEFORE any module per-character data loads (no
+    // OnPlayerLoadFromDB yet, no class set, no CustomData), and possibly for a character that is offline and has no Player at all (the
+    // MSG_MW_LOGIN_IDENTITY answer asks it for reason 7): answer from the guid and static or configuration data only, never from a Player lookup or a module's
+    // per-character state.  sub is the position sub-key (mw_character_world_position.sub: Primal Earth's side, else 0).  True with loc set (map
+    // id, x, y, z, orientation) when the world has a start for the character.  The core validates the answer (the map is one of this world:
+    // MapWorlds::GetWorldOfMap(map) == world; a known, non-instanced map; MapMgr::IsValidMapCoord); false or a refused answer falls back to the
+    // core's starts (the homebind; the race's start; the first start point of the world; else no place, reason 7).  The world thread.  Default
+    // false: mod-rowow answers Midgard (world 1) beside 18.19r
+    virtual bool GetWorldStartPosition(ObjectGuid /*guid*/, uint8 /*sub*/, WorldLocation& /*loc*/) const { return false; }
     // Stage 10 chunk 10.10, asked since chunk 10.11 (MWDevNotes research 15a section 1.3 step (c), D378): the class of this world the character
     // already has a claim to here, for its first time on this world's maps (mod-rowow: the class a linked identity plays, else the first listed class
     // whose line holds the job of the identity in use; mod-cityofheroes: the made hero's archetype).  Not set: none.  Asked by nothing yet.  Its caller
@@ -1233,6 +1302,9 @@ public:
     // below reads data that never changes after the build, so any thread may call it with no lock
     void RegisterWorldHandler(uint8 world, MWClassWorldHandler* handler);
     MWClassWorldHandler* GetWorldHandler(uint8 world) const { return _worldHandlers[world]; }   // Non-const for the engine's OnClassActivated / OnClassDeactivated
+    // MW-DEV R8a-6 (W7): some registered world handler says CoversGroups (recomputed at each registration, frozen at startup: any thread, no lock).
+    // False (every trunk handler): the covered-group code costs this one test
+    bool HasCoveredGroups() const { return _coveredGroups; }
     // Stage 10 chunk 10.1: a world's game form handler (mod-rowow's and mod-cityofheroes' since chunk 10.2), under the same startup rule as the
     // class handlers (refused after BuildClassOwnership)
     void RegisterGameFormHandler(uint8 world, MWGameFormHandler* handler);
@@ -1349,6 +1421,7 @@ private:
     // Ownership: written at startup only (registration, then BuildClassOwnership), read lock free after
     MWClassWorldHandler* _worldHandlers[256] = { };
     MWGameFormHandler* _gameFormHandlers[256] = { };    // Stage 10 chunk 10.1: the same rule
+    bool _coveredGroups = false;                        // MW-DEV R8a-6 (W7): HasCoveredGroups, the same rule
     std::set<uint32> _registeredCharacterWideSkills;
     std::set<uint32> _registeredCharacterWideSpells;
     std::unordered_map<uint32, uint32> _characterWideSpellReasons;      // Spell -> MWCharacterWideReason bits

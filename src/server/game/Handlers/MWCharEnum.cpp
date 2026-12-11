@@ -385,7 +385,7 @@ void MWCharEnum::AppendBlock(MWEnumQueryHolder const& holder, std::vector<Object
     std::size_t const blockLenPos = data.wpos();
     data << uint32(0);
     data << uint8(MW_ENUM_BLOCK_VERSION);
-    data << uint8(0);                                   // features: MW_ENUM_FEATURE_LOGIN_IDENTITY comes with 18.19a
+    data << uint8(MW_ENUM_FEATURE_LOGIN_IDENTITY);      // features: MSG_MW_LOGIN_IDENTITY is answered (MW-DEV 18.19a, MWLoginIdentity.h)
     data << uint8(guids.size());
     data << uint32(legacy.size());
     if (!legacy.empty())
@@ -671,6 +671,8 @@ void MWCharEnum::AppendBlock(MWEnumQueryHolder const& holder, std::vector<Object
             if (lookLen)
                 data.append(entry.Look->data(), lookLen);
             cached.ReasonByWorld[entry.World] = entry.Reason;
+            if (entry.IdFlags & MW_ENUM_ID_HAS_POSITION)
+                cached.SpotWorldMask |= uint16(1u << entry.World);     // 0x570's reason 7 asks the world start only without a spot (18.19 review S3c)
             ++identityTotal;
 
             LOG_DEBUG("server.mwclass", "enum: account {} character {} world {}: idFlags 0x{:02X} reason {} gender {} map {} zone {} pair {}:{}/{}:{} level {} look {} (saved {}, last {})",

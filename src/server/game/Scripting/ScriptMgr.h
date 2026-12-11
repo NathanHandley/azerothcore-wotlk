@@ -37,6 +37,7 @@
 #include "Weather.h"
 #include "World.h"
 #include <atomic>
+#include <set>
 
 // Add support old api modules
 #include "AllScriptsObjects.h"
@@ -78,6 +79,8 @@ class Vehicle;
 class WorldObject;
 class WorldPacket;
 struct MWProgressionSummary; // MergedWorlds (CORE-QUEUE 8c), MWProgression.h
+struct PlayerDumpIdMaps; // MergedWorlds (O-295), PlayerDump.h
+struct PlayerDumpIdSets; // MergedWorlds (O-295 Rev 3), PlayerDump.h
 class WorldSocket;
 class CharacterCreateInfo;
 class SpellScriptLoader;
@@ -344,6 +347,8 @@ public: /* PlayerScript */
     void OnPlayerCharEnum(std::vector<ObjectGuid> const& guids, WorldPacket& data);
     void OnPlayerCharEnumLooksQuery(MWEnumQueryHolder& holder);     // MergedWorlds (MW-DEV 18.15a)
     void OnPlayerCharEnumLooks(MWEnumQueryHolder const& holder, std::vector<ObjectGuid> const& guids, MWEnumLooks& looks);
+    void OnPlayerLoginIdentityLeft(Player* player, uint8 savedWorld, WorldLocation const& savedSpot, uint8 newWorld);   // MergedWorlds (MW-DEV 18.19b2)
+    void OnPlayerLoginIdentitySeated(Player* player, uint8 world, WorldLocation& spot);                                 // MergedWorlds (MW-DEV 18.19b2)
     void OnPlayerCharCustomize(ObjectGuid guid, uint8 oldGender, uint8 newGender);
     void OnPlayerSave(Player* player);
     void OnPlayerDelete(ObjectGuid guid, uint32 accountId);
@@ -439,6 +444,7 @@ public: /* PlayerScript */
     void OnPlayerApplyAmmoBonuses(Player* player, ItemTemplate const* proto, float& currentAmmoDPS);
     bool OnPlayerCanEquipItem(Player* player, uint8 slot, uint16& dest, Item* pItem, bool swap, bool not_loading);
     bool OnPlayerCanUnequipItem(Player* player, uint16 pos, bool swap);
+    bool OnPlayerCanHoldOffHandWeapon(Player* player, ItemTemplate const* proto); // MergedWorlds (MW-DEV R8a-4, W5)
     bool OnPlayerCanUseItem(Player* player, ItemTemplate const* proto, InventoryResult& result);
     bool OnPlayerCanSaveEquipNewItem(Player* player, Item* item, uint16 pos, bool update);
     bool OnPlayerCanApplyEnchantment(Player* player, Item* item, EnchantmentSlot slot, bool apply, bool apply_dur, bool ignore_condition);
@@ -523,6 +529,10 @@ public: /* PlayerScript */
     bool OnPlayerBeforePetCommand(Player* player, Unit* pet, uint8 flag, uint32 actionOrSpell, ObjectGuid target, Position const* dest); // MergedWorlds (MW-DEV CORE-QUEUE 8k C1)
     bool CanCreateCharacterWithSections(WorldSession* session, CharacterCreateInfo const& info, std::string& reason); // MergedWorlds research 18 chunk 18.4a
     void OnPlayerCreateSave(Player* player, CharacterDatabaseTransaction trans);                                      // MergedWorlds research 18 chunk 18.4a
+    bool OnPlayerDumpAllocateModuleId(std::string const& kind, std::string const& table, std::string const& column, uint32 oldId, uint32 oldCharGuid,
+        uint32 newCharGuid, bool inDumpSet, uint32& newId);                                                            // MergedWorlds (O-295; inDumpSet Rev 3)
+    void OnPlayerDumpLoaded(uint32 newCharGuid, PlayerDumpIdMaps const& maps, CharacterDatabaseTransaction trans);    // MergedWorlds (O-295)
+    void OnPlayerDumpCollectModuleIds(std::string const& kind, uint32 charGuid, PlayerDumpIdSets const& collected, std::set<uint32>& ids); // MergedWorlds (O-295 Rev 3)
 
     // Anti cheat
     void AnticheatSetCanFlybyServer(Player* player, bool apply);

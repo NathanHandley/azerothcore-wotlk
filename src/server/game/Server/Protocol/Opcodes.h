@@ -1366,13 +1366,14 @@ enum Opcodes : uint16
     SMSG_MW_ABILITY_LINK_STATE                      = 0x564, // MergedWorlds Ability Link (29-E1): 30 bytes, MWAbilityLink::SendLinkState
     CMSG_MW_APPARITION_SETTINGS                     = 0x565, // MergedWorlds Ability Link: declared only, not handled until 29-L3 full / 29-L10
     SMSG_MW_APPARITION                              = 0x566, // MergedWorlds Ability Link (29-E1): 53 bytes to the owner's set, MWAbilityLink::SendApparition
+    MSG_MW_LOGIN_IDENTITY                           = 0x570, // MW-DEV 18.19a (research 18 chunk 18.19; Handlers\MWLoginIdentity.h): both ways; client u8 version 1, u64 guid, u8 world; server the same + u8 result
     SMSG_MW_EQ_AA_STATE                             = 0x578, // MergedWorlds EverQuest AA (research 34 section 10.1, 34-A1): built and sent by mod-everquest
     SMSG_MW_EQ_AA_CATALOG                           = 0x579, // MergedWorlds EverQuest AA (research 34 section 10.2): built and sent by mod-everquest
     CMSG_MW_EQ_AA_REQUEST                           = 0x57A, // MergedWorlds EverQuest AA (research 34 section 10.3): read by mod-everquest (OnPlayerProgressionPacket)
     CMSG_MW_EQ_AA_APPLY                             = 0x57B, // MergedWorlds EverQuest AA (research 34 section 10.3): read by mod-everquest (OnPlayerProgressionPacket)
     SMSG_MW_PROGRESSION_SUMMARY                     = 0x57C, // MergedWorlds Progression screen (research 35 section 4.2, 35-C1): Player::SendProgressionSummary
     CMSG_MW_PROGRESSION_REQUEST                     = 0x57D, // MergedWorlds Progression screen (research 35 D1822): uint8 what (0 the summary now); answered by the core
-    NUM_MSG_TYPES                                   = 0x580     // MergedWorlds: 0x54D-0x54F and 0x570-0x577 reserved for MW-DEV, 0x57C-0x57F for research 35 (E:\MW\SHARED.md section 3)
+    NUM_MSG_TYPES                                   = 0x580     // MergedWorlds: 0x54D-0x54F and 0x571-0x577 reserved for MW-DEV (0x570 MW-DEV 18.19), 0x57C-0x57F for research 35 (E:\MW\SHARED.md section 3)
 };
 
 enum OpcodeMisc : uint16
