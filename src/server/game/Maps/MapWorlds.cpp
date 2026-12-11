@@ -17,7 +17,11 @@
  */
 
 #include "MapWorlds.h"
+#include "DatabaseEnv.h"
+#include "DBCStores.h"
 #include "Log.h"
+#include "QueryResult.h"
+#include <map>
 #include <algorithm>
 #include <mutex>
 #include <shared_mutex>
@@ -79,6 +83,7 @@ void MapWorlds::ClearWorld(uint8 world)
 
 uint8 MapWorlds::GetWorldOfMap(uint32 mapID)
 {
+    mapID = GetDataMapId(mapID); // MergedWorlds (MW-DEV A1a, astral): a twin is its physical map's world
     std::shared_lock<std::shared_mutex> lock(RegistryMutex);
     auto mapIter = WorldsByMapID.find(mapID);
     if (mapIter != WorldsByMapID.end())
@@ -87,4 +92,37 @@ uint8 MapWorlds::GetWorldOfMap(uint32 mapID)
         if (mapID >= rangeIter->FirstMapID && mapID <= rangeIter->LastMapID)
             return rangeIter->World;
     return MAP_WORLD_AZEROTH;
+}
+
+// MergedWorlds (MW-DEV A1a, astral; research 17c 11.1, Rev 1 item 4): mw_world_map from the registry.  World thread, once, after OnStartup.
+// Silent: a missing table (the update not applied) or rows that already match write and log nothing, so a startup log is unchanged
+void MapWorlds::SyncWorldMapTable()
+{
+    if (!WorldDatabase.Query("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mw_world_map'"))
+        return;
+
+    std::map<uint32, uint8> wanted;
+    for (uint32 mapID = 0; mapID < sMapStore.GetNumRows() && mapID < MAP_ASTRAL_ID_OFFSET; ++mapID)
+        if (sMapStore.LookupEntry(mapID))
+            if (uint8 world = GetWorldOfMap(mapID))
+                wanted[mapID] = world;
+
+    std::map<uint32, uint8> stored;
+    if (QueryResult result = WorldDatabase.Query("SELECT `map`, `world` FROM `mw_world_map`"))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            stored[fields[0].Get<uint32>()] = fields[1].Get<uint8>();
+        } while (result->NextRow());
+    }
+
+    if (stored == wanted)
+        return;
+
+    WorldDatabaseTransaction trans = WorldDatabase.BeginTransaction();
+    trans->Append("DELETE FROM `mw_world_map`");
+    for (auto const& [mapID, world] : wanted)
+        trans->Append("INSERT INTO `mw_world_map` (`map`, `world`) VALUES ({}, {})", mapID, world);
+    WorldDatabase.CommitTransaction(trans);
 }

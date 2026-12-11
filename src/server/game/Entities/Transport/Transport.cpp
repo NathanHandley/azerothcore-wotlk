@@ -806,6 +806,10 @@ bool StaticTransport::LoadGameObjectFromDB(ObjectGuid::LowType spawnId, Map* map
         return false;
     }
 
+    // MergedWorlds (MW-DEV A1a, astral; research 17b 7.1): on an astral twin, a physical row marked physical-only is not loaded
+    if (map->IsAstral() && data->astralExcluded && !MapWorlds::IsAstralMap(data->mapid))
+        return false;
+
     uint32 entry = data->id;
     //uint32 map_id = data->mapid;                          // already used before call
     uint32 phaseMask = data->phaseMask;

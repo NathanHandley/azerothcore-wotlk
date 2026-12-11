@@ -32,7 +32,7 @@
 #include <G3D/Vector3.h>
 
 MapCollisionData::MapCollisionData(Map const& map, Map const* parentMap) :
-    _map(map), _staticVMapData(map.GetId())
+    _map(map), _staticVMapData(map.GetDataId()) // MergedWorlds (MW-DEV A1a, astral): a twin reads its physical map's files (its own tree and nav mesh)
 {
     if (parentMap)
     {
@@ -43,12 +43,12 @@ MapCollisionData::MapCollisionData(Map const& map, Map const* parentMap) :
     else
     {
         // If we are a base map create a new static tree and mmap nav mesh
-        std::string const mapFileName = VMAP::VMapMgr2::getMapFileName(map.GetId());
-        std::shared_ptr<VMAP::StaticMapTree> newTree = std::make_shared<VMAP::StaticMapTree>(map.GetId(), (sWorld->GetDataPath() + "vmaps"));
+        std::string const mapFileName = VMAP::VMapMgr2::getMapFileName(map.GetDataId());
+        std::shared_ptr<VMAP::StaticMapTree> newTree = std::make_shared<VMAP::StaticMapTree>(map.GetDataId(), (sWorld->GetDataPath() + "vmaps"));
         if (newTree->InitMap(mapFileName))
             _staticVMapData._staticTree = newTree;
 
-        _mmapData._navMesh = MMAP::MMapMgr::LoadNavMesh(map.GetId());
+        _mmapData._navMesh = MMAP::MMapMgr::LoadNavMesh(map.GetDataId());
     }
 }
 
@@ -131,7 +131,7 @@ int MapCollisionData::LoadMMapTile(uint32 tileX, uint32 tileY)
     if (!DisableMgr::IsPathfindingEnabled(&_map) || !_mmapData._navMesh)
         return MMAP::MMAP_LOAD_RESULT_IGNORED;
 
-    return MMAP::MMapMgr::LoadTile(_mmapData._navMesh.get(), _map.GetId(), tileX, tileY);
+    return MMAP::MMapMgr::LoadTile(_mmapData._navMesh.get(), _map.GetDataId(), tileX, tileY); // MergedWorlds (MW-DEV A1a, astral): data id
 }
 
 bool StaticVMapCollisionData::isInLineOfSight(float x1, float y1, float z1, float x2, float y2, float z2, VMAP::ModelIgnoreFlags ignoreFlags) const

@@ -40,6 +40,8 @@
 // answer an astral twin's world.  An astral map is its physical map's id + MAP_ASTRAL_ID_OFFSET (ids 10000 to 19999 are reserved for them); no
 // such map exists until A1, so every map answers physical today
 #define MAP_ASTRAL_ID_OFFSET        10000
+// MergedWorlds (MW-DEV A1a, astral; research 17a D453): the instanceId of an astral continent's respawn rows (Map::GetRespawnInstanceId)
+#define MAP_ASTRAL_RESPAWN_INSTANCE_ID  0x7FFFFFFF
 
 enum MapPlane : uint8
 {
@@ -59,7 +61,8 @@ namespace MapWorlds
     // Takes back every map and range the world registered (a module reloading its map list)
     void ClearWorld(uint8 world);
 
-    // The world a map belongs to, MAP_WORLD_AZEROTH when no module registered it
+    // The world a map belongs to, MAP_WORLD_AZEROTH when no module registered it.  An astral twin is its physical map's world (MW-DEV A1a:
+    // the registry holds physical ids only)
     uint8 GetWorldOfMap(uint32 mapID);
 
     inline bool IsMapOfWorld(uint32 mapID, uint8 world) { return GetWorldOfMap(mapID) == world; }
@@ -67,10 +70,26 @@ namespace MapWorlds
     // The plane of a map id (MapPlane): pure arithmetic, no lock, any thread
     inline uint8 GetPlaneOfMap(uint32 mapID) { return (mapID >= MAP_ASTRAL_ID_OFFSET && mapID < 2 * MAP_ASTRAL_ID_OFFSET) ? MAP_PLANE_ASTRAL : MAP_PLANE_PHYSICAL; }
 
+    // MergedWorlds (MW-DEV A1a, astral): the data id of a map id (research 17a D446/D448): the physical map whose files, Map.dbc row and
+    // database rows an astral twin reads; a physical id is its own data id.  Every lookup of data by map id (a file name, a table row, a map
+    // range test, a map constant) uses this; state keyed by map id stays on the true id.  Pure arithmetic, no lock, any thread
+    inline uint32 GetDataMapId(uint32 mapID) { return GetPlaneOfMap(mapID) == MAP_PLANE_ASTRAL ? mapID - MAP_ASTRAL_ID_OFFSET : mapID; }
+
+    // MergedWorlds (MW-DEV A1a, astral): the map id of a map on a plane (the twin of a physical map, or a twin's physical map).  Pure
+    // arithmetic, any thread
+    inline uint32 GetMapOfPlane(uint32 mapID, uint8 plane) { return GetDataMapId(mapID) + (plane == MAP_PLANE_ASTRAL ? MAP_ASTRAL_ID_OFFSET : 0); }
+
+    inline bool IsAstralMap(uint32 mapID) { return GetPlaneOfMap(mapID) == MAP_PLANE_ASTRAL; }
+
     // Whether a world's plane is open to play (research 17 section 2.8; research 15b coordinator's note 6: the class list names only open planes).
     // The stub until research 17's chunks give a world its astral switch (mw_world.astral_open, reserved): every world's physical plane is open,
     // no astral plane is.  Any thread
     inline bool IsPlaneOpen(uint8 /*world*/, uint8 plane) { return plane == MAP_PLANE_PHYSICAL; }
+
+    // MergedWorlds (MW-DEV A1a, astral; research 17c 11.1): rewrites the world database's mw_world_map (the world of every physical map that is
+    // not Azeroth's, for tools and the database site; the core never reads it back) from this registry, only when its rows differ.  Called once
+    // on the world thread after the modules' OnStartup registered their maps.  Logs nothing when there is nothing to write
+    void SyncWorldMapTable();
 }
 
 #endif

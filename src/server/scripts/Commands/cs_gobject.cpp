@@ -37,6 +37,17 @@ using namespace Acore::ChatCommands;
 using GameObjectSpawnId = Variant<Hyperlink<gameobject>, ObjectGuid::LowType>;
 using GameObjectEntry = Variant<Hyperlink<gameobject_entry>, uint32>;
 
+// MergedWorlds (MW-DEV A1a, astral; research 17b 7.2 and 8.4): the editing commands refuse a game object spawn shared by a physical map and
+// the astral twin it stands on (its one row is the physical map's; the automatic detach is A11e).  True when refused, with one line
+static bool MWRefuseSharedGameObject(ChatHandler* handler, GameObject const* object)
+{
+    if (!object || !object->IsSharedSpawn())
+        return false;
+    handler->SendErrorMessage("Game object spawn {} is shared with physical map {}: it cannot be edited on the astral plane (edit it on the physical map).",
+        object->GetSpawnId(), MapWorlds::GetDataMapId(object->GetMapId()));
+    return true;
+}
+
 class gobject_commandscript : public CommandScript
 {
 public:
@@ -90,7 +101,7 @@ public:
     }
 
     //spawn go
-    static bool HandleGameObjectAddCommand(ChatHandler* handler, GameObjectEntry objectId, Optional<int32> spawnTimeSecs)
+    static bool HandleGameObjectAddCommand(ChatHandler* handler, GameObjectEntry objectId, Optional<int32> spawnTimeSecs, Optional<EXACT_SEQUENCE("both")> both)
     {
         if (!objectId)
             return false;
@@ -150,6 +161,14 @@ public:
         sObjectMgr->AddGameobjectToGrid(guidLow, sObjectMgr->GetGameObjectData(guidLow));
 
         handler->PSendSysMessage(LANG_GAMEOBJECT_ADD, uint32(objectId), objectInfo->name, guidLow, player->GetPositionX(), player->GetPositionY(), player->GetPositionZ());
+
+        // MergedWorlds (MW-DEV A1a, astral; research 17b 7.2, plan Q-I3): added on a physical map, physical-only (its exclusion row) unless
+        // "both"; on a twin the row is the twin's own
+        if (!map->IsAstral())
+        {
+            sObjectMgr->SetSpawnAstralExcluded(SPAWN_TYPE_GAMEOBJECT, guidLow, !both, "added by .gobject add");
+            handler->PSendSysMessage(both ? "Spawn {} is shared with the astral plane." : "Spawn {} is physical only (not on the astral plane).", guidLow);
+        }
         return true;
     }
 
@@ -372,6 +391,22 @@ public:
             owner->RemoveGameObject(object, false);
         }
 
+        // MergedWorlds (MW-DEV A1a, astral; research 17b 7.2): a shared spawn deleted on a twin becomes physical-only (its exclusion row) and
+        // leaves the twin; the physical row is untouched
+        if (object->IsSharedSpawn())
+        {
+            ObjectGuid::LowType sharedSpawnId = object->GetSpawnId();
+            uint32 physicalMapId = MapWorlds::GetDataMapId(object->GetMapId());
+            sObjectMgr->SetSpawnAstralExcluded(SPAWN_TYPE_GAMEOBJECT, sharedSpawnId, true, "deleted on the astral plane by .gobject delete");
+            // The twin's own respawn row (guid, twin map, 2147483647), if any: no startup cleanup removes it (review nit 5)
+            object->GetMap()->RemoveGORespawnTime(sharedSpawnId);
+            object->SetRespawnTime(0);
+            object->Delete();
+            handler->PSendSysMessage("Spawn {} is shared with physical map {}: it is now physical only (removed from the astral plane, the physical row kept).",
+                sharedSpawnId, physicalMapId);
+            return true;
+        }
+
         object->SetRespawnTime(0);                                 // not save respawn time
         object->Delete();
         object->DeleteFromDB();
@@ -393,6 +428,9 @@ public:
             handler->SendErrorMessage(LANG_COMMAND_OBJNOTFOUND, uint32(guidLow));
             return false;
         }
+
+        if (MWRefuseSharedGameObject(handler, object)) // MergedWorlds (MW-DEV A1a, astral)
+            return false;
 
         if (!oz)
             oz = handler->GetSession()->GetPlayer()->GetOrientation();
@@ -431,6 +469,9 @@ public:
             handler->SendErrorMessage(LANG_COMMAND_OBJNOTFOUND, uint32(guidLow));
             return false;
         }
+
+        if (MWRefuseSharedGameObject(handler, object)) // MergedWorlds (MW-DEV A1a, astral)
+            return false;
 
         Position pos;
         if (xyz)
@@ -486,6 +527,9 @@ public:
             handler->SendErrorMessage(LANG_COMMAND_OBJNOTFOUND, uint32(guidLow));
             return false;
         }
+
+        if (MWRefuseSharedGameObject(handler, object)) // MergedWorlds (MW-DEV A1a, astral)
+            return false;
 
         if (!phaseMask)
         {
@@ -640,6 +684,16 @@ public:
         }
 
         handler->PSendSysMessage(LANG_GOINFO_NAME, name);
+
+        // MergedWorlds (MW-DEV A1a, astral; research 17b 7.2): the spawn's planes; not shown for the default (shared, seen off a twin)
+        if (GameObjectData const* planeData = spawnId ? sObjectMgr->GetGameObjectData(spawnId) : nullptr)
+        {
+            Player* viewer = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+            bool onTwin = viewer && viewer->FindMap() && viewer->FindMap()->IsAstral();
+            if (onTwin || planeData->astralExcluded || MapWorlds::IsAstralMap(planeData->mapid))
+                handler->PSendSysMessage("Planes: {} (spawn row on map {})", MapWorlds::IsAstralMap(planeData->mapid) ? "astral only" :
+                    (planeData->astralExcluded ? "physical only" : "shared"), planeData->mapid);
+        }
 
         return true;
     }

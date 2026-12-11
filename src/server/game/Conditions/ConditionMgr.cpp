@@ -263,7 +263,7 @@ bool Condition::Meets(ConditionSourceInfo& sourceInfo)
         break;
     }
     case CONDITION_MAPID:
-        condMeets = object->GetMapId() == ConditionValue1;
+        condMeets = object->GetMapId() == ConditionValue1 || object->GetDataMapId() == ConditionValue1; // MergedWorlds (MW-DEV A1a, astral): a twin meets its physical map's conditions (A11d adds a plane condition)
         break;
     case CONDITION_AREAID:
         condMeets = object->GetAreaId() == ConditionValue1;

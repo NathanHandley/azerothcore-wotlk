@@ -274,9 +274,10 @@ void InstanceSaveMgr::LoadInstances()
     // Delete instance with no binds
     CharacterDatabase.DirectExecute("DELETE i.* FROM instance AS i LEFT JOIN character_instance AS ci ON i.id = ci.instance WHERE ci.guid IS NULL");
 
-    // Delete creature_respawn, gameobject_respawn and creature_instance for non-existent instance
-    CharacterDatabase.DirectExecute("DELETE FROM creature_respawn WHERE instanceId > 0 AND instanceId NOT IN (SELECT id FROM instance)");
-    CharacterDatabase.DirectExecute("DELETE FROM gameobject_respawn WHERE instanceId > 0 AND instanceId NOT IN (SELECT id FROM instance)");
+    // Delete creature_respawn, gameobject_respawn and creature_instance for non-existent instance.  MergedWorlds (MW-DEV A1a, astral; research 17a
+    // D453): an astral continent's rows carry instanceId 2147483647 (MAP_ASTRAL_RESPAWN_INSTANCE_ID, Map::GetRespawnInstanceId) and are kept
+    CharacterDatabase.DirectExecute("DELETE FROM creature_respawn WHERE instanceId > 0 AND instanceId <> 2147483647 AND instanceId NOT IN (SELECT id FROM instance)");
+    CharacterDatabase.DirectExecute("DELETE FROM gameobject_respawn WHERE instanceId > 0 AND instanceId <> 2147483647 AND instanceId NOT IN (SELECT id FROM instance)");
     CharacterDatabase.DirectExecute("DELETE tmp.* FROM character_instance AS tmp LEFT JOIN instance ON tmp.instance = instance.id WHERE tmp.instance > 0 AND instance.id IS NULL");
 
     // Clean invalid references to instance

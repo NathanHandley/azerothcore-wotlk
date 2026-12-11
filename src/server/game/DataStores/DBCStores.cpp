@@ -22,11 +22,14 @@
 #include "Errors.h"
 #include "LFGMgr.h"
 #include "Log.h"
+#include "MapWorlds.h"
 #include "SharedDefines.h"
 #include "SpellMgr.h"
 #include "TransportMgr.h"
 #include "World.h"
 #include <map>
+#include <deque>
+#include <string>
 
 typedef std::tuple<int16, int8, int32> WMOAreaTableKey;
 typedef std::map<WMOAreaTableKey, WMOAreaTableEntry const*> WMOAreaInfoByTripple;
@@ -470,6 +473,34 @@ void LoadDBCStores(std::string const& dataPath)
         sEmotesTextSoundMap[key] = emoteTextSound;
     }
 
+    // MergedWorlds (MW-DEV A1a, astral; research 17a D447, plan A1a item 2, thread rule T1): the astral twin of every Map.dbc row below 10000,
+    // at id + 10000, made here at load (single thread, before any Map; SetEntry reallocates the index, so never again later).  A heap copy of the
+    // physical row: MapID shifted, entrance_map shifted when it names a map, each non-empty name + " (Astral)" (server side only: the client's
+    // own twin rows are Lane Two's A2).  A row already at the twin id (a map_dbc override) wins.  By index, highest first, so the store grows
+    // once and no iterator is held across SetEntry.  Silent
+    {
+        static std::deque<std::string> astralMapNames; // own the twins' name strings for the life of the process
+        uint32 const physicalRows = sMapStore.GetNumRows() < MAP_ASTRAL_ID_OFFSET ? sMapStore.GetNumRows() : MAP_ASTRAL_ID_OFFSET;
+        for (uint32 mapId = physicalRows; mapId-- > 0;)
+        {
+            MapEntry const* physical = sMapStore.LookupEntry(mapId);
+            if (!physical || sMapStore.LookupEntry(mapId + MAP_ASTRAL_ID_OFFSET))
+                continue;
+            MapEntry* twin = new MapEntry(*physical);
+            twin->MapID = mapId + MAP_ASTRAL_ID_OFFSET;
+            if (twin->entrance_map >= 0)
+                twin->entrance_map += MAP_ASTRAL_ID_OFFSET;
+            for (uint8 i = 0; i < 16; ++i)
+            {
+                if (!physical->name[i] || !*physical->name[i])
+                    continue;
+                astralMapNames.emplace_back(std::string(physical->name[i]) + " (Astral)");
+                twin->name[i] = astralMapNames.back().c_str();
+            }
+            sMapStore.SetEntry(twin->MapID, twin);
+        }
+    }
+
     // fill data
     for (MapDifficultyEntry const* entry : sMapDifficultyStore)
         sMapDifficultyMap[MAKE_PAIR32(entry->MapId, entry->Difficulty)] = MapDifficulty(entry->resetTime, entry->maxPlayers, entry->areaTriggerText[0] != '\0');
@@ -823,7 +854,17 @@ void Map2ZoneCoordinates(float& x, float& y, uint32 zone)
 MapDifficulty const* GetMapDifficultyData(uint32 mapId, Difficulty difficulty)
 {
     MapDifficultyMap::const_iterator itr = sMapDifficultyMap.find(MAKE_PAIR32(mapId, difficulty));
-    return itr != sMapDifficultyMap.end() ? &itr->second : nullptr;
+    if (itr != sMapDifficultyMap.end())
+        return &itr->second;
+    // MergedWorlds (MW-DEV A1a, astral; research 17a D447): a twin with no row of its own has its physical map's difficulties (a physical id:
+    // the stock single lookup)
+    if (MapWorlds::IsAstralMap(mapId))
+    {
+        itr = sMapDifficultyMap.find(MAKE_PAIR32(MapWorlds::GetDataMapId(mapId), difficulty));
+        if (itr != sMapDifficultyMap.end())
+            return &itr->second;
+    }
+    return nullptr;
 }
 
 MapDifficulty const* GetDownscaledMapDifficultyData(uint32 mapId, Difficulty& difficulty)

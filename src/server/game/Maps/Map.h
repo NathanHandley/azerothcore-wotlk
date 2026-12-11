@@ -31,6 +31,7 @@
 #include "MapCollisionData.h"
 #include "MapGridManager.h"
 #include "MapRefMgr.h"
+#include "MapWorlds.h"
 #include "ObjectDefines.h"
 #include "ObjectGuid.h"
 #include "PathGenerator.h"
@@ -235,6 +236,13 @@ public:
 
     [[nodiscard]] uint32 GetId() const { return i_mapEntry->MapID; }
 
+    // MergedWorlds (MW-DEV A1a, astral; research 17a D446/D448, E:\MW\SHARED.md section 12): GetId() is the true id (an astral twin's own,
+    // physical + 10000); GetDataId() is the map whose files, Map.dbc data and database rows it reads.  IsAstral: the map is a twin.  GetWorldId:
+    // the world of the map, read from MapWorlds each call (no cache until the registry has a generation counter: plan Q-I4)
+    [[nodiscard]] uint32 GetDataId() const { return MapWorlds::GetDataMapId(GetId()); }
+    [[nodiscard]] bool IsAstral() const { return MapWorlds::IsAstralMap(GetId()); }
+    [[nodiscard]] uint8 GetWorldId() const { return MapWorlds::GetWorldOfMap(GetId()); }
+
     [[nodiscard]] Map const* GetParent() const { return m_parentMap; }
 
     // pussywizard:
@@ -270,6 +278,10 @@ public:
     virtual void RemoveAllPlayers();
 
     [[nodiscard]] uint32 GetInstanceId() const { return i_InstanceId; }
+    // MergedWorlds (MW-DEV A1a, astral; research 17a D453, 17b 7.3): the instanceId of this map's creature_respawn / gameobject_respawn rows.
+    // A shared spawn has one guid on a continent and its twin, and those tables are keyed (guid, instanceId): a non-instanceable twin keys its
+    // rows MAP_ASTRAL_RESPAWN_INSTANCE_ID, every other map its instance id (stock)
+    [[nodiscard]] uint32 GetRespawnInstanceId() const { return (IsAstral() && !Instanceable()) ? MAP_ASTRAL_RESPAWN_INSTANCE_ID : GetInstanceId(); }
     [[nodiscard]] uint8 GetSpawnMode() const { return (i_spawnMode); }
 
     enum EnterState
