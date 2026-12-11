@@ -27,8 +27,10 @@
 #include "GameObject.h"
 #include "Creature.h"
 #include "InstanceSaveMgr.h"
+#include "Log.h"
 #include "MapMgr.h"
 #include "MapWorlds.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "QueryResult.h"
@@ -262,17 +264,27 @@ public:
         return true;
     }
 
-    // The characters on an astral map of world, or on their way to one (a far teleport under way or stored); "" when none (Rev 1 nit 17)
+    // The characters on an astral map of world, or on their way to one (a far teleport under way or stored); "" when none (Rev 1 nit 17).  Two
+    // scans: every astral Map of the world that holds players (a session the manager does not hold, the selftest's headless one, is seen here),
+    // and every managed session's player in far transit to such a map (out of every map meanwhile)
     static std::string PlayersOnAstralWorld(uint8 world)
     {
         auto onWorldTwin = [world](uint32 mapId) { return MapWorlds::IsAstralMap(mapId) && MapWorlds::GetWorldOfMap(mapId) == world; };
         std::string names;
+        sMapMgr->DoForAllMaps([&names, &onWorldTwin](Map* map)
+        {
+            if (!onWorldTwin(map->GetId()) || !map->HavePlayers())
+                return;
+            for (auto const& ref : map->GetPlayers())
+                if (Player* player = ref.GetSource())
+                    names += (names.empty() ? "" : ", ") + player->GetName();
+        });
         for (auto const& [accountId, session] : sWorldSessionMgr->GetAllSessions())
         {
             Player* player = session ? session->GetPlayer() : nullptr;
             if (!player)
                 continue;
-            bool const on = onWorldTwin(player->GetMapId())
+            bool const on = (!player->IsInWorld() && onWorldTwin(player->GetMapId()))
                 || (player->IsBeingTeleportedFar() && onWorldTwin(player->GetTeleportDest().GetMapId())); // a stored far teleport sets the far flag too
             if (on)
                 names += (names.empty() ? "" : ", ") + player->GetName();
@@ -319,7 +331,12 @@ public:
     static bool HandleAccess(ChatHandler* handler, PlayerIdentifier target, Variant<EXACT_SEQUENCE("on"), EXACT_SEQUENCE("off")> switchArg)
     {
         bool const on = switchArg.index() == 0;
-        if (Player* player = target.GetConnectedPlayer())
+        // PlayerIdentifier finds in-world players only: a character logged in but out of every map (a far teleport) is found by its guid, so its
+        // in-memory flags change (an UPDATE alone would be written over by its next class set save)
+        Player* connected = target.GetConnectedPlayer();
+        if (!connected)
+            connected = ObjectAccessor::FindConnectedPlayer(target.GetGUID());
+        if (Player* player = connected)
         {
             if (!player->GetClassSet().loaded)
             {
@@ -341,7 +358,7 @@ public:
                 CharacterDatabase.Execute("UPDATE `mw_character` SET `flags` = `flags` & ~{} WHERE `guid` = {}", uint32(MW_CHARACTER_FLAG_ASTRAL_ACCESS), target.GetGUID().GetCounter());
         }
         LOG_INFO("server.mwastral", ".mwastral access: {} ({}) {}", target.GetName(), target.GetGUID().GetCounter(), on ? "on" : "off");
-        handler->PSendSysMessage("Astral access of {} is {}{}.", target.GetName(), on ? "on" : "off", target.GetConnectedPlayer() ? "" : " (offline: from its next login)");
+        handler->PSendSysMessage("Astral access of {} is {}{}.", target.GetName(), on ? "on" : "off", connected ? "" : " (offline: from its next login)");
         return true;
     }
 };
