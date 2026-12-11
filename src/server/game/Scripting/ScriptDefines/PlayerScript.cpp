@@ -747,6 +747,12 @@ bool ScriptMgr::OnPlayerCanUnequipItem(Player* player, uint16 pos, bool swap)
     CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_UNEQUIP_ITEM, !script->OnPlayerCanUnequipItem(player, pos, swap));
 }
 
+// MergedWorlds (MW-DEV R8a-4, W5): no script, false (stock: only Dual Wield allows); any script returning true allows
+bool ScriptMgr::OnPlayerCanHoldOffHandWeapon(Player* player, ItemTemplate const* proto)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS_WITH_DEFAULT_FALSE(PlayerScript, PLAYERHOOK_CAN_HOLD_OFFHAND_WEAPON, script->OnPlayerCanHoldOffHandWeapon(player, proto));
+}
+
 bool ScriptMgr::OnPlayerCanUseItem(Player* player, ItemTemplate const* proto, InventoryResult& result)
 {
     CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_USE_ITEM, !script->OnPlayerCanUseItem(player, proto, result));

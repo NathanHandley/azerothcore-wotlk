@@ -13919,7 +13919,8 @@ void Player::AutoUnequipOffhandIfNeed(bool force /*= false*/)
     }
 
     // unequip offhand weapon if player doesn't have dual wield anymore
-    if (!CanDualWield() && (offItem->GetTemplate()->InventoryType == INVTYPE_WEAPONOFFHAND || offItem->GetTemplate()->InventoryType == INVTYPE_WEAPON))
+    // MergedWorlds (MW-DEV R8a-4, W5): or a module allows this weapon in the off hand (the type test first, so a shield never asks)
+    if ((offItem->GetTemplate()->InventoryType == INVTYPE_WEAPONOFFHAND || offItem->GetTemplate()->InventoryType == INVTYPE_WEAPON) && !CanHoldOffHandWeapon(offItem->GetTemplate()))
         force = true;
 
     // unequip offhand weapon if player main hand weapon is a polearm or staff or fishing pole

@@ -439,6 +439,7 @@ public: /* PlayerScript */
     void OnPlayerApplyAmmoBonuses(Player* player, ItemTemplate const* proto, float& currentAmmoDPS);
     bool OnPlayerCanEquipItem(Player* player, uint8 slot, uint16& dest, Item* pItem, bool swap, bool not_loading);
     bool OnPlayerCanUnequipItem(Player* player, uint16 pos, bool swap);
+    bool OnPlayerCanHoldOffHandWeapon(Player* player, ItemTemplate const* proto); // MergedWorlds (MW-DEV R8a-4, W5)
     bool OnPlayerCanUseItem(Player* player, ItemTemplate const* proto, InventoryResult& result);
     bool OnPlayerCanSaveEquipNewItem(Player* player, Item* item, uint16 pos, bool update);
     bool OnPlayerCanApplyEnchantment(Player* player, Item* item, EnchantmentSlot slot, bool apply, bool apply_dur, bool ignore_condition);

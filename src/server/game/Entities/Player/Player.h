@@ -1822,6 +1822,9 @@ public:
     void SetVirtualItemSlot(uint8 i, Item* item);
     void SetSheath(SheathState sheathed) override;             // overwrite Unit version
     uint8 FindEquipSlot(ItemTemplate const* proto, uint32 slot, bool swap) const;
+    // MergedWorlds (MW-DEV R8a-4, W5): may this one-hand or off-hand weapon go in the off hand? Dual Wield, or a module through
+    // OnPlayerCanHoldOffHandWeapon (see its contract). With no module answering it equals CanDualWield().
+    [[nodiscard]] bool CanHoldOffHandWeapon(ItemTemplate const* proto) const;
     uint32 GetItemCount(uint32 item, bool inBankAlso = false, Item* skipItem = nullptr) const;
     uint32 GetItemCountWithLimitCategory(uint32 limitCategory, Item* skipItem = nullptr) const;
     [[nodiscard]] Item* GetItemByGuid(ObjectGuid guid) const;

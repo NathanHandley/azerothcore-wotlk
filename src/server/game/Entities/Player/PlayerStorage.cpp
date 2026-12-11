@@ -132,6 +132,13 @@ void Player::SetSheath(SheathState sheathed)
     Unit::SetSheath(sheathed);                              // this must visualize Sheath changing for other players...
 }
 
+// MergedWorlds (MW-DEV R8a-4, W5): Dual Wield, or a module allows this weapon in the off hand (OnPlayerCanHoldOffHandWeapon; the module answers
+// from the class set and the proto only, as _LoadInventory asks during LoadFromDB). No module: CanDualWield(), as on trunk.
+bool Player::CanHoldOffHandWeapon(ItemTemplate const* proto) const
+{
+    return CanDualWield() || (proto && sScriptMgr->OnPlayerCanHoldOffHandWeapon(const_cast<Player*>(this), proto));
+}
+
 uint8 Player::FindEquipSlot(ItemTemplate const* proto, uint32 slot, bool swap) const
 {
     uint8 slots[4];
@@ -189,7 +196,8 @@ uint8 Player::FindEquipSlot(ItemTemplate const* proto, uint32 slot, bool swap) c
 
             // suggest offhand slot only if know dual wielding
             // (this will be replace mainhand weapon at auto equip instead unwonted "you don't known dual wielding" ...
-            if (CanDualWield())
+            // MergedWorlds (MW-DEV R8a-4, W5): or a module allows it in the off hand
+            if (CanHoldOffHandWeapon(proto))
                 slots[1] = EQUIPMENT_SLOT_OFFHAND;
             break;
         }
@@ -2288,7 +2296,8 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
 
                 else if (type == INVTYPE_WEAPON || type == INVTYPE_WEAPONOFFHAND)
                 {
-                    if (!CanDualWield())
+                    // MergedWorlds (MW-DEV R8a-4, W5): Dual Wield or a module (also at load: _LoadInventory asks here)
+                    if (!CanHoldOffHandWeapon(pProto))
                         return EQUIP_ERR_CANT_DUAL_WIELD;
                 }
                 else if (type == INVTYPE_2HWEAPON)
