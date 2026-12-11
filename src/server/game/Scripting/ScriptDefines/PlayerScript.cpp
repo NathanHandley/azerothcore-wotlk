@@ -272,6 +272,16 @@ void ScriptMgr::OnPlayerCharEnumLooks(MWEnumQueryHolder const& holder, std::vect
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CHAR_ENUM_LOOKS, script->OnPlayerCharEnumLooks(holder, guids, looks));
 }
 
+void ScriptMgr::OnPlayerLoginIdentityLeft(Player* player, uint8 savedWorld, WorldLocation const& savedSpot, uint8 newWorld)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_LOGIN_IDENTITY_LEFT, script->OnPlayerLoginIdentityLeft(player, savedWorld, savedSpot, newWorld));
+}
+
+void ScriptMgr::OnPlayerLoginIdentitySeated(Player* player, uint8 world, WorldLocation& spot)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_LOGIN_IDENTITY_SEATED, script->OnPlayerLoginIdentitySeated(player, world, spot));
+}
+
 void ScriptMgr::OnPlayerCharCustomize(ObjectGuid guid, uint8 oldGender, uint8 newGender)
 {
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CHAR_CUSTOMIZE, script->OnPlayerCharCustomize(guid, oldGender, newGender));

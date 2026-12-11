@@ -300,10 +300,14 @@ public:
     ObjectGuid GetGuid() const { return _guid; }
     uint32 GetAccountId() const { return _accountId; }
     bool Initialize();
+    // MW-DEV 18.19a: the world this login enters by identity (MSG_MW_LOGIN_IDENTITY, Handlers\MWLoginIdentity.h); 0xFF: a plain login
+    uint8 GetMWLoginWorld() const { return _mwLoginWorld; }
+    void SetMWLoginWorld(uint8 world) { _mwLoginWorld = world; }
 
 private:
     uint32 _accountId;
     ObjectGuid _guid;
+    uint8 _mwLoginWorld = 0xFF;
 };
 
 // MW-DEV 18.15a (research 18 chunk 18.15; the code is Handlers\MWCharEnum.h/.cpp): one character of the last framed character list, kept by the
@@ -314,6 +318,16 @@ struct MWEnumCharacterCache
 {
     uint8 SavedWorld = 0;
     std::map<uint8, uint8> ReasonByWorld;
+    uint16 SpotWorldMask = 0;       // MW-DEV 18.19 review S3c: bit w set when world w's entry has a stored spot (MW_ENUM_ID_HAS_POSITION)
+};
+
+// MW-DEV 18.19a (research 18 chunk 18.19, PLAN Rev 1 S14; the code is Handlers\MWLoginIdentity.h/.cpp): a login by identity the session
+// accepted (MSG_MW_LOGIN_IDENTITY answered 0).  One per session; world 0xFF (MW_LOGIN_IDENTITY_NO_WORLD): none
+struct MWLoginIdentityStash
+{
+    ObjectGuid Guid;
+    uint8 World = 0xFF;
+    uint32 IssuedMS = 0;
 };
 
 constexpr Seconds PLAY_TIME_LIMIT_APPROACHING_PARTIAL = Hours(2) + Minutes(30);
@@ -739,6 +753,14 @@ public:                                                 // opcodes handlers
         auto itr = _mwEnumIdentities.find(guidLow);
         return itr != _mwEnumIdentities.end() ? &itr->second : nullptr;
     }
+    // MW-DEV 18.19a (Handlers\MWLoginIdentity.cpp, PLAN Rev 1 S14): the accepted request is dropped by a new list, a delete, a login of
+    // another character, the reconnect path and expiry (10 s, review S2); a login of its character moves it into the login's own state
+    // (_mwLoginIdentityLogin), which the delayed path keeps and QueryPlayerLogin hands to the LoginQueryHolder, so no later request touches it
+    void DropMWLoginIdentity(char const* why);
+    void TakeMWLoginIdentityForLogin(ObjectGuid playerGuid);
+    void DropMWLoginIdentityLogin(char const* why);
+    // The world the login of playerGuid enters by identity, taken out of the login's state (MW_LOGIN_IDENTITY_NO_WORLD: a plain login)
+    uint8 TakeMWLoginWorld(ObjectGuid playerGuid);
     void HandlePlayerLoginFromDB(LoginQueryHolder const& holder);
     // MergedWorlds account bank: a login waits while another character of the account is still in the world or being saved
     void QueryPlayerLogin(ObjectGuid playerGuid);
@@ -1020,6 +1042,7 @@ public:                                                 // opcodes handlers
     void HandleMWProgressionPacketOpcode(WorldPacket& recvPacket); // MergedWorlds (research 34 D1640, 34-A1; research 35 D1822, 8c): CMSG_MW_EQ_AA_REQUEST, CMSG_MW_EQ_AA_APPLY, CMSG_MW_PROGRESSION_REQUEST
     void HandleMWLinkCastIntentOpcode(WorldPacket& recvPacket);   // MergedWorlds Ability Link (research 29, 29-E1): CMSG_MW_LINK_CAST_INTENT
     void HandleMWActionLinkSetOpcode(WorldPacket& recvPacket);    // MergedWorlds Ability Link (research 29, 29-E1): CMSG_MW_ACTION_LINK_SET
+    void HandleMWLoginIdentityOpcode(WorldPacket& recvPacket);    // MW-DEV 18.19a (Handlers\MWLoginIdentity.cpp): MSG_MW_LOGIN_IDENTITY
     // MergedWorlds class system (stage 10 chunk 10.7): SMSG_MW_CLASS_LIST to this session, with the place given (MW_CLASS_LIST_PLACE_NONE at the
     // character list).  After every SMSG_CHAR_ENUM (its own message, never appended to the list) and by Player::SendClassList in the world
     void SendClassList(uint8 placeWorld, uint8 placePlane);
@@ -1360,6 +1383,9 @@ private:
     // MW-DEV 18.15a: the framed character list (Handlers\MWCharEnum.h)
     bool _mwEnumAnnounced = false;
     std::unordered_map<ObjectGuid::LowType, MWEnumCharacterCache> _mwEnumIdentities;   // Cleared by every list, refilled by a framed one
+    // MW-DEV 18.19a: the accepted request, and the login it was moved into (the session's world thread only)
+    MWLoginIdentityStash _mwLoginIdentity;
+    MWLoginIdentityStash _mwLoginIdentityLogin;
 
     ObjectGuid::LowType m_GUIDLow;                     // set logined or recently logout player (while m_playerRecentlyLogout set)
     Player* _player;

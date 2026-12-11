@@ -169,6 +169,7 @@ public:
             case CMSG_CHAR_RACE_CHANGE:
             case CMSG_SET_PLAYER_DECLINED_NAMES:
             case CMSG_PLAYER_LOGIN:
+            case MSG_MW_LOGIN_IDENTITY:     // MW-DEV 18.19a
                 return true;
             default:
                 return false;

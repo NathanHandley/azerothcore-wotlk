@@ -144,6 +144,15 @@ void WorldSession::HandleUseItemOpcode(WorldPacket& recvPacket)
         return;
     }
 
+    // MW-DEV 18.19b2 (PLAN Rev 1 S8; review S7): a login by world identity not seated yet: the player's own item use waits, before the queue and the
+    // bind on use (one member test).  The item is released at the client
+    if (pUser->RefuseWhileLoginWarded())
+    {
+        pUser->SendEquipError(EQUIP_ERR_NONE, pItem, nullptr);
+        recvPacket.rfinish();
+        return;
+    }
+
     // fail if we are cancelling pending request
     if (!_player->SpellQueue.empty())
     {
@@ -468,6 +477,15 @@ void WorldSession::HandleCastSpellOpcode(WorldPacket& recvPacket)
     {
         LOG_ERROR("network.opcode", "WORLD: unknown spell id {}", spellId);
         recvPacket.rfinish(); // prevent spam at ignore packet
+        return;
+    }
+
+    // MW-DEV 18.19b2 (PLAN Rev 1 S8; review S7): a login by world identity not seated yet: the player's own cast (or its charm's) waits, before the
+    // queue (one member test).  Server, module and GM casts are never refused: they do not come through this opcode
+    if (_player->RefuseWhileLoginWarded())
+    {
+        Spell::SendCastResult(_player, spellInfo, castCount, SPELL_FAILED_DONT_REPORT);
+        recvPacket.rfinish();
         return;
     }
 

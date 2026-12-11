@@ -12863,6 +12863,9 @@ void Player::SendInitialPacketsAfterAddToMap()
     m_mwBorderAttempts = 0;
     if (m_mwBorderStartMS == 0)
         m_mwBorderTold.clear();
+    // MW-DEV 18.19b2: a login by world identity whose set does not fit the place yet takes the login ward here (PlayerLoginIdentity.cpp)
+    if (m_mwLoginIdentityTick)
+        _OnLoginIdentityArrival();
     // D384 (research 15a section 6.4): the bracket the queue chose (by GetLevelForMap, the level of the set the border seats) against the level seated
     if (Battleground* bg = GetBattleground(); bg && bg->GetMapId() == GetMapId())
         LOG_INFO("server.mwclass", "Player::SendInitialPacketsAfterAddToMap: player {} ({}) arrived in battleground {} (type {}, map {}) at level {}, Primary {}: its bracket is {} to {} ({})",

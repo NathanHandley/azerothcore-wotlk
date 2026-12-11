@@ -341,6 +341,10 @@ void Player::Update(uint32 p_time)
     // half way through it (PlayerClassSwitch.cpp)
     _UpdateClassSwitch();
 
+    // MW-DEV 18.19b: a login by world identity, until it is seated or sent back (PlayerLoginIdentity.cpp)
+    if (m_mwLoginIdentityTick)
+        _UpdateLoginIdentity(p_time);
+
     // MergedWorlds class system, stage 3b-2: the world clamp of the Primary is worked out here, only when something asked (an arrival, a level
     // change, a form's start or end, a class switch, a config reload): GetWorldOfMap takes a lock, so never every tick
     if (m_mwWorldClampCheck)

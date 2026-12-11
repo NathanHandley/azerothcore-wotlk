@@ -5560,6 +5560,9 @@ void Player::_UpdateBorderArrival(uint32 diff)
 // overwritten: the repair waits for it.  Once since the set last fitted: after that it waits, with one log line.  The player's own thread
 void Player::_MoveUnfitHome(uint8 world, uint8 plane, std::string const& why, MWClassId seatRefused)
 {
+    // MW-DEV 18.19b2 (PLAN Rev 1 S8): during a login by world identity, step (d) sends the character back to where it logged out (S*), not home
+    if (m_mwLoginIdentityTick && _LoginIdentityTakesUnfitHome(why))
+        return;
     uint32 const mapId = GetMapId();
     std::string wait;
     if (HasDelayedTeleport())

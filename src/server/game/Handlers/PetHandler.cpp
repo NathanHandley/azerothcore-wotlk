@@ -78,6 +78,12 @@ void WorldSession::HandlePetAction(WorldPacket& recvData)
         return;
     }
 
+    // MW-DEV 18.19b2 (PLAN Rev 1 S8; review S6): a login by world identity not seated yet: the pet's (or charm's, or module guardian's) attack and
+    // casts wait, so its fight cannot hold the seat (one member test).  Follow, stay, dismiss and the stances still work
+    if ((flag == ACT_COMMAND && spellId == COMMAND_ATTACK) || ((flag == ACT_ENABLED || flag == ACT_DISABLED || flag == ACT_PASSIVE) && spellId))
+        if (_player->RefuseWhileLoginWarded())
+            return;
+
     // MergedWorlds (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h): a module guardian the player owns is its module's to command, first and once
     // (the module fans the command out itself).  Only the packet's real action types reach the hook (never the MWPetCommandFlag values); any
     // other byte, or no module handling it: the stock path below, unchanged
@@ -1053,6 +1059,13 @@ void WorldSession::HandlePetCastSpellOpcode(WorldPacket& recvPacket)
     recvPacket >> guid >> castCount >> spellId >> castFlags;
 
     LOG_DEBUG("network", "WORLD: CMSG_PET_CAST_SPELL, guid: {}, castCount: {}, spellId {}, castFlags {}", guid.ToString(), castCount, spellId, castFlags);
+
+    // MW-DEV 18.19b2 (PLAN Rev 1 S8; review S6): a login by world identity not seated yet: the pet's casts wait (one member test)
+    if (_player->RefuseWhileLoginWarded())
+    {
+        recvPacket.rfinish();
+        return;
+    }
 
     // MergedWorlds (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h): a module guardian the player owns, first (before the stock test below, which a
     // player whose only controlled units are module guardians fails).  The targets are read as stock reads them, for the unit target and the

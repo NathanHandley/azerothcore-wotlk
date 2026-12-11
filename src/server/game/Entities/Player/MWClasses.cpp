@@ -704,6 +704,7 @@ bool MWClassMgr::BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8
     // MW-DEV 18.15a (framed character list); 18.4a ORs in its create block bit, 18.19a its login by identity bit
     uint32 serverFeatures = 0;
     serverFeatures |= MW_CLASS_LIST_FEATURE_FRAMED_ENUM;
+    serverFeatures |= MW_CLASS_LIST_FEATURE_LOGIN_IDENTITY;    // MW-DEV 18.19a: MSG_MW_LOGIN_IDENTITY (Handlers\MWLoginIdentity.h)
     data << uint32(serverFeatures);
     return true;
 }
