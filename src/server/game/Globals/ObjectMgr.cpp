@@ -6636,6 +6636,26 @@ void ObjectMgr::LoadInstanceTemplate()
         ++count;
     } while (result->NextRow());
 
+    // MergedWorlds (MW-DEV A1a, astral); research 17a 3.3, plan A1a item 4): each astral twin of a templated map has its physical map's template ("astral row
+    // wins, else data row"), its parent map put on the astral plane.  Filled here at load, so the lookup stays a plain find on every thread.
+    // Not counted, silent
+    {
+        std::vector<std::pair<uint16, InstanceTemplate>> twins;
+        for (auto const& [physicalId, physicalTemplate] : _instanceTemplateStore)
+        {
+            if (physicalId >= MAP_ASTRAL_ID_OFFSET)
+                continue;
+            uint32 twinId = MapWorlds::GetMapOfPlane(physicalId, MAP_PLANE_ASTRAL);
+            if (!sMapStore.LookupEntry(twinId) || _instanceTemplateStore.count(uint16(twinId)))
+                continue;
+            InstanceTemplate twinTemplate = physicalTemplate;
+            twinTemplate.Parent = MapWorlds::GetMapOfPlane(physicalTemplate.Parent, MAP_PLANE_ASTRAL);
+            twins.emplace_back(uint16(twinId), twinTemplate);
+        }
+        for (auto const& [twinId, twinTemplate] : twins)
+            _instanceTemplateStore[twinId] = twinTemplate;
+    }
+
     LOG_INFO("server.loading", ">> Loaded {} Instance Templates in {} ms", count, GetMSTimeDiffToNow(oldMSTime));
     LOG_INFO("server.loading", " ");
 }
@@ -7188,6 +7208,7 @@ uint32 ObjectMgr::GetNearestTaxiNode(WorldLocation const& loc, uint32 teamId)
 
 uint32 ObjectMgr::GetNearestTaxiNode(float x, float y, float z, uint32 mapid, uint32 teamId)
 {
+    mapid = MapWorlds::GetDataMapId(mapid); // MergedWorlds (MW-DEV A1a, astral): taxi nodes are data (TaxiNodes.dbc names physical maps)
     bool found = false;
     float dist = 10000;
     uint32 id = 0;
@@ -7571,6 +7592,9 @@ void ObjectMgr::LoadAccessRequirements()
  */
 AreaTriggerTeleport const* ObjectMgr::GetGoBackTrigger(uint32 Map) const
 {
+    // MergedWorlds (MW-DEV A1a, astral); research 17a 3.3): area triggers are client data on physical maps, so a twin's go-back trigger is its physical map's
+    // (its target a physical id: the traveller keeps the plane through A1b's resolver, or 18.19 puts it on S*'s plane)
+    Map = MapWorlds::GetDataMapId(Map);
     bool useParentDbValue = false;
     uint32 parentId = 0;
     MapEntry const* mapEntry = sMapStore.LookupEntry(Map);
@@ -7614,6 +7638,9 @@ AreaTriggerTeleport const* ObjectMgr::GetMapEntranceTrigger(uint32 Map) const
             return &itr->second;
         }
     }
+    // MergedWorlds (MW-DEV A1a, astral); research 17a 3.3): a twin with no trigger of its own has its physical map's ("astral row wins, else data row")
+    if (MapWorlds::IsAstralMap(Map))
+        return GetMapEntranceTrigger(MapWorlds::GetDataMapId(Map));
     return nullptr;
 }
 

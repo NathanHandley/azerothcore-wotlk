@@ -885,6 +885,9 @@ public:
     [[nodiscard]] DungeonProgressionRequirements const* GetAccessRequirement(uint32 mapid, Difficulty difficulty) const
     {
         DungeonProgressionRequirementsContainer::const_iterator itr = _accessRequirementStore.find(mapid);
+        // MergedWorlds (MW-DEV A1a, astral); research 17a 3.3): a twin with no row of its own has its physical map's requirements
+        if (itr == _accessRequirementStore.end() && MapWorlds::IsAstralMap(mapid))
+            itr = _accessRequirementStore.find(MapWorlds::GetDataMapId(mapid));
         if (itr != _accessRequirementStore.end())
         {
             std::unordered_map<uint8, DungeonProgressionRequirements*> difficultiesProgressionRequirements = itr->second;

@@ -342,6 +342,10 @@ bool DisableMgr::IsDisabledFor(DisableType type, uint32 entry, Unit const* unit,
         return false;
 
     DisableTypeMap::iterator itr = m_DisableMap[type].find(entry);
+    // MergedWorlds (MW-DEV A1a, astral); research 17a 3.3): a twin with no disable row of its own has its physical map's (map, LFG map and vmap types)
+    if (itr == m_DisableMap[type].end() && MapWorlds::IsAstralMap(entry)
+        && (type == DISABLE_TYPE_MAP || type == DISABLE_TYPE_LFG_MAP || type == DISABLE_TYPE_VMAP))
+        itr = m_DisableMap[type].find(MapWorlds::GetDataMapId(entry));
     if (itr == m_DisableMap[type].end())    // not disabled
         return false;
 
@@ -358,7 +362,7 @@ bool DisableMgr::IsDisabledFor(DisableType type, uint32 entry, Unit const* unit,
                         if (spellFlags & SPELL_DISABLE_MAP)
                         {
                             std::set<uint32> const& mapIds = itr->second.params[0];
-                            if (mapIds.find(unit->GetMapId()) != mapIds.end())
+                            if (mapIds.find(unit->GetMapId()) != mapIds.end() || mapIds.find(unit->GetDataMapId()) != mapIds.end()) // MergedWorlds (MW-DEV A1a, astral): and on its twin
                                 return true;                                        // Spell is disabled on current map
 
                             if (!(spellFlags & SPELL_DISABLE_AREA))
@@ -449,7 +453,7 @@ bool DisableMgr::IsPathfindingEnabled(Map const* map)
 
     // Still not an ideal solution but removes the extra awful forbiddenMaps hack
     // int32 f[] = {616 /*EoE*/, 649 /*ToC25*/, 650 /*ToC5*/, -1};
-    switch (map->GetId())
+    switch (map->GetDataId()) // MergedWorlds (MW-DEV A1a, astral): a twin is its physical map
     {
     case 616: // EoE
     case 649: // ToC25
