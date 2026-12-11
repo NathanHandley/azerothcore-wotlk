@@ -271,17 +271,30 @@ uint8 Player::FindEquipSlot(ItemTemplate const* proto, uint32 slot, bool swap) c
     }
     else
     {
+        // MergedWorlds (MW-DEV R8a-6 review, W7): a covered stock slot is never picked, as the empty off hand under a two-hander is not (a ring goes to the
+        // finger that is not covered).  0 with no covering handler: both loops as stock
+        uint32 const covered = sMWClassMgr->HasCoveredGroups() ? _GetActiveCoveredGroups() : 0;
+
         // search free slot at first
         for (uint8 i = 0; i < 4; ++i)
             if (slots[i] != NULL_SLOT && !GetItemByPos(INVENTORY_SLOT_BAG_0, slots[i]))
                 // in case 2hand equipped weapon (without titan grip) offhand slot empty but not free
                 if (slots[i] != EQUIPMENT_SLOT_OFFHAND || !IsTwoHandUsed())
-                    return slots[i];
+                    if (slots[i] >= EQUIPMENT_SLOT_END || (covered & (1u << slots[i])) == 0)
+                        return slots[i];
 
         // if not found free and can swap return first appropriate from used
         for (uint8 i = 0; i < 4; ++i)
             if (slots[i] != NULL_SLOT && swap)
-                return slots[i];
+                if (slots[i] >= EQUIPMENT_SLOT_END || (covered & (1u << slots[i])) == 0)
+                    return slots[i];
+
+        // R8a-6 review: only covered slots fit (a necklace under a helm that covers the neck): the first one, as stock's swap search names the off hand
+        // under a two-hander, so CanEquipItem answers with the covered refusal (MW_EQUIP_REFUSED_COVERED) rather than a bare ITEM_CANT_BE_EQUIPPED
+        if (covered && swap)
+            for (uint8 i = 0; i < 4; ++i)
+                if (slots[i] != NULL_SLOT)
+                    return slots[i];
     }
 
     // no free position
@@ -2247,6 +2260,8 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
             {
                 // A conflict met at a login's load is a migration error (play never leaves one); at a class switch's reload it is a normal event
                 bool const atLogin = !not_loading && GetSession() && GetSession()->PlayerLoading() && !IsProfileSwapReloading();
+                // R8a-6 review: what _LoadInventory does with the refused item (an item no class judges goes to the item error mail, as on stock)
+                char const* loginFate = IsItemJudgedByClass(pProto) ? "it is held for placement (_LoadClassEquipment)" : "no class judges it, so it goes to the item error mail";
                 if (_GetActiveCoveredGroups(eslot) & (1u << eslot))
                 {
                     uint16 coveredClassId = 0;
@@ -2254,8 +2269,8 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
                         && m_mwClassSet.slots[choice - 1].cls.world == pProto->World)
                         coveredClassId = m_mwClassSet.slots[choice - 1].cls.id;
                     if (atLogin)
-                        LOG_ERROR("server.mwclass", "Player::CanEquipItem: player {} ({}): migration error: item {} (entry {}) in stock slot {} is under a worn item that covers that group; it is held for placement",
-                            GetName(), GetGUID().GetCounter(), pItem->GetGUID().GetCounter(), pItem->GetEntry(), uint32(eslot));
+                        LOG_ERROR("server.mwclass", "Player::CanEquipItem: player {} ({}): migration error: item {} (entry {}) in stock slot {} is under a worn item that covers that group; {}",
+                            GetName(), GetGUID().GetCounter(), pItem->GetGUID().GetCounter(), pItem->GetEntry(), uint32(eslot), loginFate);
                     else if (!not_loading)
                         LOG_INFO("server.mwclass", "Player::CanEquipItem: player {} ({}): item {} (entry {}) is refused at a load in stock slot {}: another worn item covers that group",
                             GetName(), GetGUID().GetCounter(), pItem->GetGUID().GetCounter(), pItem->GetEntry(), uint32(eslot));
@@ -2263,7 +2278,7 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
                 }
                 if (uint32 const covers = GetCoveredGroupMaskOfItem(pProto))
                 {
-                    Item* noHome[EQUIPMENT_SLOT_END];
+                    Item* noHome[EQUIPMENT_SLOT_END + 1];               // R8a-6 review: + 1, the two-hander's off hand below
                     int noHomeCount = 0;
                     for (uint8 g = EQUIPMENT_SLOT_START; g < EQUIPMENT_SLOT_END; ++g)
                     {
@@ -2273,9 +2288,9 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
                         if (!not_loading)
                         {
                             if (atLogin)
-                                LOG_ERROR("server.mwclass", "Player::CanEquipItem: player {} ({}): migration error: item {} (entry {}) in stock slot {} covers group {}, which item {} (entry {}) is worn in; it is held for placement",
+                                LOG_ERROR("server.mwclass", "Player::CanEquipItem: player {} ({}): migration error: item {} (entry {}) in stock slot {} covers group {}, which item {} (entry {}) is worn in; {}",
                                     GetName(), GetGUID().GetCounter(), pItem->GetGUID().GetCounter(), pItem->GetEntry(), uint32(eslot), uint32(g),
-                                    coveredItem->GetGUID().GetCounter(), coveredItem->GetEntry());
+                                    coveredItem->GetGUID().GetCounter(), coveredItem->GetEntry(), loginFate);
                             else
                                 LOG_INFO("server.mwclass", "Player::CanEquipItem: player {} ({}): item {} (entry {}) is refused at a load in stock slot {}: it covers group {}, which item {} (entry {}) is worn in",
                                     GetName(), GetGUID().GetCounter(), pItem->GetGUID().GetCounter(), pItem->GetEntry(), uint32(eslot), uint32(g),
@@ -2287,6 +2302,14 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
                         if (!_CanStockItemGoHome(g))
                             noHome[noHomeCount++] = coveredItem;
                     }
+                    // R8a-6 review: a two-hander in the main hand that also covers groups takes the off hand off too (the two-hander's check below, which
+                    // books its own place): with a covered item that needs the bags as well, both are booked together here, so one free place is not
+                    // counted twice.  The conditions are the two-hander check's own
+                    if (noHomeCount > 0 && eslot == EQUIPMENT_SLOT_MAINHAND && pProto->InventoryType == INVTYPE_2HWEAPON && (!CanTitanGrip() ||
+                        pProto->SubClass == ITEM_SUBCLASS_WEAPON_POLEARM || pProto->SubClass == ITEM_SUBCLASS_WEAPON_STAFF || pProto->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE))
+                        if (Item* offItem = m_items[EQUIPMENT_SLOT_OFFHAND]; offItem && offItem != pItem && (covers & (1u << EQUIPMENT_SLOT_OFFHAND)) == 0
+                            && !_CanStockItemGoHome(EQUIPMENT_SLOT_OFFHAND))
+                            noHome[noHomeCount++] = offItem;
                     // Several at once: CanStoreItems books the places together (one CanStoreItem each would count one free place for all of them)
                     ItemPosCountVec coveredDest;
                     if ((noHomeCount == 1 && CanStoreItem(NULL_BAG, NULL_SLOT, coveredDest, noHome[0], false) != EQUIP_ERR_OK) ||
@@ -7486,6 +7509,12 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
 void Player::FinishProfileSwap()
 {
     _profileSwapReloading = false;
+
+    // MergedWorlds (MW-DEV R8a-6 review, W7): the backstop of invariant C1 after the reload's placement (_LoadClassEquipment), which no UpdateZone
+    // follows as at a login.  Only now: _CanStockItemGoHome answers false while the reload flag is up.  Its mask resend only if changed (the class
+    // set the caller sends next carries it anyway).  Nothing with no covering handler
+    if (sMWClassMgr->HasCoveredGroups())
+        _AutoUnequipCoveredIfNeed();
 
     // A mount saved with the profile, which _LoadAuras leaves for after loading
     if (GetMountBlockId())

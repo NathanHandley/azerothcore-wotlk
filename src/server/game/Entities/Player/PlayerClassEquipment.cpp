@@ -1000,6 +1000,22 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
     {
         if (g >= EQUIPMENT_SLOT_END || stockTaken[g])
             return false;
+        // MW-DEV R8a-6 review (W7, C1): CanEquipItem sees only the items worn now (m_items), not the ones already planned into stock above.  So a slot a
+        // planned item covers is refused, and so is a covering item whose covered slots hold a planned item (the first planned keeps its place)
+        if (sMWClassMgr->HasCoveredGroups())
+        {
+            uint32 plannedCovered = 0;
+            uint32 plannedSlots = 0;
+            for (EquipPlacement const& planned : placements)
+            {
+                if (planned.to != EQUIP_TO_STOCK || planned.toGroup >= EQUIPMENT_SLOT_END)
+                    continue;
+                plannedCovered |= GetCoveredGroupMaskOfItem(planned.item->GetTemplate());
+                plannedSlots |= 1u << planned.toGroup;
+            }
+            if ((plannedCovered & (1u << g)) != 0 || (GetCoveredGroupMaskOfItem(item->GetTemplate()) & plannedSlots) != 0)
+                return false;
+        }
         uint8 const oldChoice = m_mwClassSet.equipChoice[g];
         m_mwClassSet.equipChoice[g] = uint8(n + 1);
         uint16 dest = 0;
@@ -1782,6 +1798,10 @@ bool Player::DistributeEquipInboxNow(std::string& outcome)
     uint64 const rows = inbox->GetRowCount();
     _LoadClassEquipment(PreparedQueryResult(nullptr), inbox, false, 0, nullptr);
     _UpdateClassContainerItemsInEffect(true);           // Stage 8 chunk 8.5b: an item placed at Face or Arms where its class is chosen
+    // MW-DEV R8a-6 review (W7): the backstop of C1 (the placement already refuses a planned conflict) and the covered-groups mask resent if it changed
+    // (_AutoUnequipCoveredIfNeed ends with _SendCoveredGroupsIfChanged).  Nothing with no covering handler
+    if (sMWClassMgr->HasCoveredGroups())
+        _AutoUnequipCoveredIfNeed();
     outcome = Acore::StringFormat("{} inbox rows distributed (the server log, server.mwclass, has each item's place)", rows);
     return true;
 }
@@ -2612,8 +2632,11 @@ bool Player::PlaceUnnamedEquipItem(Item* item, uint8 namedSlot, uint8& group, ui
     // The fitting groups: the stock slots FindEquipSlot allows for the item (dual wield, Titan's Grip, a relic's class), only the named one when a
     // slot is named; an empty one first
     std::vector<uint8> fitting;
+    // MW-DEV R8a-6 review (W7): never a covered group (FindEquipSlot names any slot it is asked for); a named covered slot leaves none, and the stock
+    // path refuses it (CanEquipItem, MW_EQUIP_REFUSED_COVERED).  0 with no covering handler
+    uint32 const covered = _GetActiveCoveredGroups();
     for (uint8 g = 0; g < EQUIPMENT_SLOT_END; ++g)
-        if ((namedSlot == NULL_SLOT || g == namedSlot) && FindEquipSlot(proto, g, true) == g)
+        if ((namedSlot == NULL_SLOT || g == namedSlot) && (covered & (1u << g)) == 0 && FindEquipSlot(proto, g, true) == g)
             fitting.push_back(g);
     // A stock slot is free when empty, but the off hand is not free under a two-hander (as FindEquipSlot's own search has it)
     auto isFreeStock = [this](uint8 g) { return m_items[g] == nullptr && (g != EQUIPMENT_SLOT_OFFHAND || !IsTwoHandUsed()); };
@@ -2838,9 +2861,19 @@ void Player::_AutoUnequipCoveredIfNeed()
                 LOG_ERROR("server.mwclass", "Player::_AutoUnequipCoveredIfNeed: player {} ({}): migration error: {} in stock slot {} ({}) logged in under a worn item that covers that group (covered mask 0x{:X}); it is taken off",
                     GetName(), GetGUID().GetCounter(), DescribeItem(item), uint32(slot), GetEquipGroupName(slot), covered);
 
-            // The bags first, as the off hand: the item stays where the player finds it, and its group's choice stays
+            // The bags first, as the off hand: the item stays where the player finds it, and its group's choice stays.  R8a-6 review: an item with a
+            // home (pass 1) leaves the bag place CanEquipItem booked for the off hand a two-hander takes off next (AutoUnequipOffhandIfNeed, after this)
+            // when that off hand has no home: it takes the bags only when both fit, else it goes home
+            bool bagsFit = true;
+            if (pass == 1 && IsTwoHandUsed() && item != m_items[EQUIPMENT_SLOT_OFFHAND])
+                if (Item* offItem = m_items[EQUIPMENT_SLOT_OFFHAND]; offItem && (_GetActiveCoveredGroups(EQUIPMENT_SLOT_OFFHAND) & (1u << EQUIPMENT_SLOT_OFFHAND)) == 0
+                    && !_CanStockItemGoHome(EQUIPMENT_SLOT_OFFHAND))
+                {
+                    Item* both[2] = { item, offItem };
+                    bagsFit = CanStoreItems(both, 2, nullptr) == EQUIP_ERR_OK;
+                }
             ItemPosCountVec dest;
-            if (CanStoreItem(NULL_BAG, NULL_SLOT, dest, item, false) == EQUIP_ERR_OK)
+            if (bagsFit && CanStoreItem(NULL_BAG, NULL_SLOT, dest, item, false) == EQUIP_ERR_OK)
             {
                 RemoveItem(INVENTORY_SLOT_BAG_0, slot, true);
                 StoreItem(dest, item, true);

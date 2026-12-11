@@ -522,6 +522,14 @@ void MWClassMgr::BuildClassOwnership()
                 _worldHandlers[world] ? _worldHandlers[world]->GetName() : "none (no class of this world is offered)", counts[3], counts[4], counts[5],
                 _gameFormHandlers[world] ? _gameFormHandlers[world]->GetName() : "none");
     }
+    // MW-DEV R8a-6 review (W7): CoversGroups is read once, at registration (RegisterWorldHandler); this line names the handlers that said true
+    {
+        std::string coverers;
+        for (uint32 world = 0; world < 256; ++world)
+            if (_worldHandlers[world] && _worldHandlers[world]->CoversGroups())
+                coverers += Acore::StringFormat("{}{} (world {})", coverers.empty() ? "" : ", ", _worldHandlers[world]->GetName(), world);
+        LOG_INFO("server.loading", ">> MergedWorlds covered equipment groups (W7): {}", _coveredGroups ? coverers : std::string("none (no handler covers a group)"));
+    }
     LOG_INFO("server.loading", " ");
 }
 
