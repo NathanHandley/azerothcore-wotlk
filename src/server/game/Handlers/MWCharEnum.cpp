@@ -583,7 +583,8 @@ void MWCharEnum::AppendBlock(MWEnumQueryHolder const& holder, std::vector<Object
             Place const& place = MWCharEnum::SharesPlace(world) ? sharedPlace : placeOf(world);
             if (place.HasSpot)
             {
-                entry.MapId = place.MapId;
+                // MW-DEV A1b fix batch, UNTIL A2 (MWAstralClientGuard): a twin id is listed as its data map, as the login folds it
+                entry.MapId = MWAstralClientGuard() && MapWorlds::IsAstralMap(place.MapId) ? MapWorlds::GetDataMapId(place.MapId) : place.MapId;
                 entry.ZoneId = place.ZoneId;
                 entry.IdFlags |= MW_ENUM_ID_HAS_POSITION;
             }

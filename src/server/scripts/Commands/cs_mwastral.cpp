@@ -347,8 +347,8 @@ public:
         else
         {
             // Review S3: a login under way may already have read mw_character; its next class set save would write the old flags back.  Refused
-            // while the account is loading a character in (as .character erase), and the UPDATE is synchronous, so a login that starts after this
-            // command reads the new flags
+            // while the account is loading a character in (as .character erase); the UPDATE stays queued (async), behind a just-logged-out
+            // character's queued save and ahead of the holder of a login that starts after it (one character database worker, as .character erase)
             if (WorldSession* loading = sWorldSessionMgr->FindSession(sCharacterCache->GetCharacterAccountIdByGuid(target.GetGUID())))
             {
                 if (loading->PlayerLoading())
@@ -363,9 +363,9 @@ public:
                 return false;
             }
             if (on)
-                CharacterDatabase.DirectExecute("UPDATE `mw_character` SET `flags` = `flags` | {} WHERE `guid` = {}", uint32(MW_CHARACTER_FLAG_ASTRAL_ACCESS), target.GetGUID().GetCounter());
+                CharacterDatabase.Execute("UPDATE `mw_character` SET `flags` = `flags` | {} WHERE `guid` = {}", uint32(MW_CHARACTER_FLAG_ASTRAL_ACCESS), target.GetGUID().GetCounter());
             else
-                CharacterDatabase.DirectExecute("UPDATE `mw_character` SET `flags` = `flags` & ~{} WHERE `guid` = {}", uint32(MW_CHARACTER_FLAG_ASTRAL_ACCESS), target.GetGUID().GetCounter());
+                CharacterDatabase.Execute("UPDATE `mw_character` SET `flags` = `flags` & ~{} WHERE `guid` = {}", uint32(MW_CHARACTER_FLAG_ASTRAL_ACCESS), target.GetGUID().GetCounter());
         }
         LOG_INFO("server.mwastral", ".mwastral access: {} ({}) {}", target.GetName(), target.GetGUID().GetCounter(), on ? "on" : "off");
         handler->PSendSysMessage("Astral access of {} is {}{}.", target.GetName(), on ? "on" : "off", connected ? "" : " (offline: from its next login)");
