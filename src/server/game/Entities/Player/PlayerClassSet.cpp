@@ -1026,8 +1026,14 @@ void Player::_UpdateActivePowers()
 bool Player::_RecomputeClassLevels()
 {
     MWClassSet& classSet = m_mwClassSet;
-    uint8 primaryLevel = _GetClassSetLevel();
-    uint8 const primaryPlay = classSet.worldClampLevel != 0 ? std::min(classSet.worldClampLevel, primaryLevel) : primaryLevel;
+    // T799: the play level comes from the unit's level as before (_GetClassSetLevel: forms and the clamp keep their own level); the real level is
+    // the own level a module gives while the unit's level is borrowed (an EverQuest apprentice's or mentor's mentorship level), so the Primary's
+    // peak (UpdateClassSetLevels), its spell gate, its "own reached" checks and Meta Points never see a borrowed level
+    uint8 const unitLevel = _GetClassSetLevel();
+    uint8 primaryLevel = unitLevel;
+    uint32 ownXP = 0;
+    _GetPrimaryOwnProgress(primaryLevel, ownXP);
+    uint8 const primaryPlay = classSet.worldClampLevel != 0 ? std::min(classSet.worldClampLevel, unitLevel) : unitLevel;
     bool changed = false;
     for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)
     {
@@ -1054,6 +1060,22 @@ bool Player::_RecomputeClassLevels()
         slot.level = level;
     }
     return changed;
+}
+
+// T799: a level a module lends the unit (a tether: an EverQuest mentorship moves the apprentice up and the mentor down) is not the Primary's own
+// (W1: the peak is the highest OWN level), nor is the unit's experience (it is the borrowed level's).  The module answers OnPlayerGetOwnLevel with
+// the own level and experience while it holds the unit at a borrowed level.  True when it answered (a level of 0 is no answer): ownLevel is then
+// the own level and ownXP the own experience, or MW_OWN_XP_UNKNOWN when the script gave none (the callers then keep the record's experience, or
+// start a new record at 0).  False leaves both untouched, so a caller that fills them with the unit's values first keeps trunk behaviour
+bool Player::_GetPrimaryOwnProgress(uint8& ownLevel, uint32& ownXP) const
+{
+    uint8 answeredLevel = 0;
+    uint32 answeredXP = MW_OWN_XP_UNKNOWN;
+    if (!sScriptMgr->OnPlayerGetOwnLevel(this, answeredLevel, answeredXP) || answeredLevel == 0)
+        return false;
+    ownLevel = answeredLevel;
+    ownXP = answeredXP;
+    return true;
 }
 
 uint8 Player::GetClassRealLevel(uint8 slot) const
@@ -1134,8 +1156,13 @@ MWClassRecordRow& Player::_GetOrAddClassRecord(MWActiveClass const& slot)
     bool isPrimary = &slot == &m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY];
     if (isPrimary || !m_mwClassSet.rowLoaded)
     {
-        row.level = _GetClassSetLevel();
-        row.xp = GetUInt32Value(PLAYER_XP);
+        // T799: never a borrowed level or its experience: the own ones a module gives (OnPlayerGetOwnLevel), else the unit's as before
+        uint8 ownLevel = _GetClassSetLevel();
+        uint32 ownXP = GetUInt32Value(PLAYER_XP);
+        if (_GetPrimaryOwnProgress(ownLevel, ownXP) && ownXP == MW_OWN_XP_UNKNOWN)
+            ownXP = 0;
+        row.level = ownLevel;
+        row.xp = ownXP;
     }
     else
     {
@@ -2383,6 +2410,9 @@ void Player::_AppendClassSetPersist(CharacterDatabaseTransaction trans)
 
         if (slot == &primary || !classSet.rowLoaded)
         {
+            // T799: this copies characters.level and xp.  During a tether a crash left on (an EverQuest mentorship), those are the borrowed level's,
+            // so the new record holds a borrowed level until the next character save, which writes the own level and experience over it
+            // (_SaveClassSet asks OnPlayerGetOwnLevel).  The window is one crash before a save
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CHARACTER_CLASS_FROM_CHARACTER);
             stmt->SetData(0, slot->cls.world);
             stmt->SetData(1, slot->key);
@@ -2462,10 +2492,25 @@ void Player::_SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues 
             // moves the unit or a form's own values with it), never the unit's: a level the unit got some other way (a GM's .levelup or .character
             // level) must not overwrite its game character's.  What heals the unit is the core (chunk 10.10b): after every load (a login, a switch's
             // reload) the first settled update brings the character's own level and experience back to this record (_UpdateOwnedPrimaryLevel)
+            // T799: nor a level a module lends the unit (an EverQuest mentorship): the record keeps the own level, so the peak below never takes a
+            // borrowed one, and takes the own experience the module gives (the unit's is the borrowed level's), or keeps the record's when the
+            // module gave none (MW_OWN_XP_UNKNOWN).  characters.level and characters.xp still save the unit's (the module's login restore puts a
+            // tether's level back from them)
             if (!sMWClassMgr->IsClassProgressOwnedByWorld(slot->cls))
             {
-                row.level = saveValues.Level;
-                row.xp = saveValues.XP;
+                uint8 ownLevel = saveValues.Level;
+                uint32 ownXP = saveValues.XP;
+                if (!_GetPrimaryOwnProgress(ownLevel, ownXP))
+                {
+                    row.level = saveValues.Level;
+                    row.xp = saveValues.XP;
+                }
+                else
+                {
+                    row.level = ownLevel;
+                    if (ownXP != MW_OWN_XP_UNKNOWN)
+                        row.xp = ownXP;
+                }
             }
             row.talentHoldLevel = classSet.talentHoldLevel;
         }

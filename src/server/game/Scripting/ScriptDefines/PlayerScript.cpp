@@ -1105,6 +1105,12 @@ bool ScriptMgr::OnPlayerCanUseClassAbilities(Player* player)
     CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_USE_CLASS_ABILITIES, !script->OnPlayerCanUseClassAbilities(player));
 }
 
+// MergedWorlds (T799): the first script that answers gives the own level and experience
+bool ScriptMgr::OnPlayerGetOwnLevel(Player const* player, uint8& ownLevel, uint32& ownXP)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS_WITH_DEFAULT_FALSE(PlayerScript, PLAYERHOOK_ON_GET_OWN_LEVEL, script->OnPlayerGetOwnLevel(player, ownLevel, ownXP));
+}
+
 bool ScriptMgr::OnPlayerCanAutoRelease(Player* player)
 {
     CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_AUTO_RELEASE, !script->OnPlayerCanAutoRelease(player));
