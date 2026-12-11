@@ -1806,8 +1806,12 @@ InventoryResult Player::_CanUseClassEquipmentHand(std::string* reason) const
 }
 
 // An item leaving a class container (the take-off half of research 12 section 4.4's rules, for a place that is not chosen): not looted, not in a
-// trade, and no armor change in combat or a running arena
-InventoryResult Player::_CanTakeClassItemOut(Item* item) const
+// trade, and no armor change in combat or a running arena.  R8a-3 (W4, Lane RO need A5): an item IN EFFECT (a group with no stock slot: 19 Face, 20 Arms,
+// later 21) is also put to OnPlayerCanUnequipItem, as a stock take-off is (Player::CanUnequipItem), unless askModules is false: the core's own forced
+// moves (the no-stock choice change, _SetNoStockGroupChoice) skip it.  pos is the item's real container address, (87 + class slot) << 8 | group
+// (Lane RO Q1), never INVENTORY_SLOT_BAG_0 << 8 | group (the bag holders 19-22).  The ask comes after the core's own tests, so a module's chat line
+// never doubles a core refusal; with no module overriding the hook the result is unchanged
+InventoryResult Player::_CanTakeClassItemOut(Item* item, bool askModules, bool swap) const
 {
     if (InventoryResult result = _CanTakeFromWorldEquipment(item); result != EQUIP_ERR_OK)
         return result;
@@ -1821,6 +1825,21 @@ InventoryResult Player::_CanTakeClassItemOut(Item* item) const
         if (Battleground* bg = GetBattleground())
             if (bg->isArena() && bg->GetStatus() == STATUS_IN_PROGRESS)
                 return EQUIP_ERR_NOT_DURING_ARENA_MATCH;
+    }
+    if (askModules && GetClassContainerItemInEffectAt(item->GetBagSlot(), item->GetSlot()) == item
+        && !sScriptMgr->OnPlayerCanUnequipItem(const_cast<Player*>(this), item->GetPos(), swap))
+    {
+        // As W2 site e (Player::CanUnequipItem): the item's world is asked for the code, told the container's class when it is of that world (else 0);
+        // the hook sent its own line, so no text is kept.  The clamp keeps CANT_DO_RIGHT_NOW (GetEquipRefusalResult)
+        if (!proto)
+            return EQUIP_ERR_CANT_DO_RIGHT_NOW;
+        uint16 hookClassId = 0;
+        uint8 block = 0;
+        uint8 index = 0;
+        if (GetWorldContainerOfAddress(item->GetBagSlot(), block, index) && block == WORLD_CONTAINER_CLASS_EQUIPMENT && index >= 1 && index <= MAX_MW_CLASS_SLOTS
+            && m_mwClassSet.slots[index - 1].cls.world == proto->World)
+            hookClassId = m_mwClassSet.slots[index - 1].cls.id;
+        return GetEquipRefusalResult(proto->World, hookClassId, MW_EQUIP_REFUSED_UNEQUIP_HOOK, std::string(), EQUIP_ERR_CANT_DO_RIGHT_NOW);
     }
     return EQUIP_ERR_OK;
 }
@@ -2192,7 +2211,7 @@ InventoryResult Player::TakeOffClassEquipmentItem(uint8 classSlot, uint8 group, 
     if (bag != NULL_BAG && bagSlot != NULL_SLOT)
         if (Item* other = GetItemByPos(bag, bagSlot))
             return WearClassEquipmentItem(classSlot, group, other, reason);
-    if (InventoryResult result = _CanTakeClassItemOut(item); result != EQUIP_ERR_OK)
+    if (InventoryResult result = _CanTakeClassItemOut(item, true, false); result != EQUIP_ERR_OK)    // R8a-3 (W4): asks the unequip hook (no swap)
         return result;
     ItemPosCountVec dest;
     if (InventoryResult result = _CanStoreInCarriedBags(bag, bagSlot, dest, item, false); result != EQUIP_ERR_OK)
@@ -2976,7 +2995,7 @@ InventoryResult Player::_SetNoStockGroupChoice(uint8 group, uint8 choice, std::s
     // The take-off: the item in effect (loot, a trade).  The put-on: the incoming class's judge with its level, the module hook, binding, the item's use
     // rules, stun, casting (_CanPutClassItemIn), and unique-equipped and the limit categories with the outgoing item left out
     if (outgoing)
-        if (InventoryResult result = _CanTakeClassItemOut(outgoing); result != EQUIP_ERR_OK)
+        if (InventoryResult result = _CanTakeClassItemOut(outgoing, false); result != EQUIP_ERR_OK)     // R8a-3 (W4): forced, no unequip hook
             return result;
     if (incoming)
     {

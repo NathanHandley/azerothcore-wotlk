@@ -4477,7 +4477,8 @@ protected:
     void _SendClassEquipChatLine(std::string const& text);
     // Stage 8 chunk 8.3 (PlayerClassEquipment.cpp)
     InventoryResult _CanUseClassEquipmentHand(std::string* reason) const;
-    InventoryResult _CanTakeClassItemOut(Item* item) const;
+    // R8a-3 (W4): askModules false for the core's forced moves (no OnPlayerCanUnequipItem); swap is passed to that hook
+    InventoryResult _CanTakeClassItemOut(Item* item, bool askModules = true, bool swap = true) const;
     InventoryResult _CanPutClassItemIn(uint8 classSlot, uint8 group, Item* item, std::string* reason) const;
     // R8a-2 (W2): keep, clear and take the class refusal text (m_mwClassRefusalCode)
     void _KeepClassRefusalText(InventoryResult code, std::string const& text, uint8 world) const;
