@@ -173,6 +173,8 @@ namespace
         { "mod_altexpboost_character_settings",                 "guid = {G}",                                       true  },
         { "mod_exp_rate_tuner_character_settings",              "guid = {G}",                                       true  },
         // mod-everquest (the legacy class profiles and the character's settings)
+        { "mod_everquest_character_aa",                         "guid IN ({K})",                                    true  },
+        { "mod_everquest_character_aa_rank",                    "guid IN ({K})",                                    true  },
         { "mod_everquest_character_adventurer_loss",            "guid IN ({K})",                                    true  },
         { "mod_everquest_character_class_action",               "guid IN ({K})",                                    true  },
         { "mod_everquest_character_class_aura",                 "guid IN ({K})",                                    true  },
