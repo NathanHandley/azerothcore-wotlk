@@ -2142,7 +2142,7 @@ public:
     // MW-DEV R8a-5 (W6, A3): takes up to count from the stack in effect at a group with no stock slot (21 Ammunition: a shot) and returns how many
     // were taken (0 with none in effect, or count 0).  A stack brought to 0 is destroyed (DestroyItem: its effects come off and OnPlayerUnequip
     // fires, its rows go at the next save) and what is in effect is brought up to date; a smaller stack is saved at the next save.  No refill.
-    // The quest counts are not touched (no count sees a class container).  The player's own thread
+    // DestroyItem's quest recount runs at 0 (no count sees a class container, so it changes nothing).  The player's own thread
     uint32 ConsumeClassContainerItemInEffect(uint8 group, uint32 count);
     // GetItemByGuid, and failing that an item in effect in a class container.  Only for the spell and aura code (a cast item: an equip spell's aura
     // names its item).  GetItemByGuid itself never finds an item in a class container, so no handler that finds an item by guid (sell, mail, auction,

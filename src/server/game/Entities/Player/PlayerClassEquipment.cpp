@@ -2226,10 +2226,49 @@ InventoryResult Player::TakeOffClassEquipmentItem(uint8 classSlot, uint8 group, 
         SetReason(reason, Acore::StringFormat("the {} class has no item at group {}", GetClassSlotName(classSlot), uint32(group)));
         return EQUIP_ERR_ITEM_NOT_FOUND;
     }
-    // A drop on a bag place that holds an item is the swap: that item is put into the class's place
+    // A drop on a bag place that holds an item is the swap: that item is put into the class's place.  R8a-5 (W6, Rev 1 item 8): an Ammunition stack
+    // dropped on a bag stack of the same entry merges into it up to its maximum, as WoW stacking (the rest stays in the place, in effect)
     if (bag != NULL_BAG && bagSlot != NULL_SLOT)
         if (Item* other = GetItemByPos(bag, bagSlot))
+        {
+            if (group == MW_EQUIP_GROUP_AMMO && other->GetEntry() == item->GetEntry() && other->GetMaxStackCount() > 1 && IsCarriedBagPos(bag, bagSlot))
+            {
+                uint32 const max = other->GetMaxStackCount();
+                uint32 const room = other->GetCount() < max ? max - other->GetCount() : 0;
+                if (room == 0)
+                {
+                    SetReason(reason, "the stack there is full");
+                    return EQUIP_ERR_CANT_CARRY_MORE_OF_THIS;
+                }
+                if (InventoryResult result = _CanTakeClassItemOut(item, true, false); result != EQUIP_ERR_OK)
+                    return result;
+                uint32 const had = item->GetCount();
+                uint32 const moved = std::min(room, had);
+                std::string const what = DescribeItem(item);
+                other->SetCount(other->GetCount() + moved);
+                if (IsInWorld())
+                    other->SendUpdateToPlayer(this);
+                other->SetState(ITEM_CHANGED, this);
+                ItemAddedQuestCheck(other->GetEntry(), moved);
+                if (moved == had)
+                {
+                    DestroyItem(item->GetBagSlot(), item->GetSlot(), true);     // its effects come off (_OnClassContainerItemLeaving)
+                    _UpdateClassContainerItemsInEffect(true);
+                }
+                else
+                {
+                    item->SetCount(had - moved);
+                    if (IsInWorld())
+                        item->SendUpdateToPlayer(this);
+                    item->SetState(ITEM_CHANGED, this);
+                }
+                LOG_INFO("server.mwclass", "Player::TakeOffClassEquipmentItem: player {} ({}): {} from the {} class's group {} ({}) onto {} (bag {}, slot {}): {} of {} moved{}",
+                    GetName(), GetGUID().GetCounter(), what, GetClassSlotName(classSlot), uint32(group), GetEquipGroupName(group), DescribeItem(other), uint32(bag),
+                    uint32(bagSlot), moved, had, moved == had ? "; the place is empty" : "");
+                return EQUIP_ERR_OK;
+            }
             return WearClassEquipmentItem(classSlot, group, other, reason);
+        }
     if (InventoryResult result = _CanTakeClassItemOut(item, true, false); result != EQUIP_ERR_OK)    // R8a-3 (W4): asks the unequip hook (no swap)
         return result;
     ItemPosCountVec dest;
@@ -2441,7 +2480,14 @@ void Player::HandleClientClassEquipmentSwap(uint8 srcBag, uint8 srcSlot, uint8 d
             reason = "a class's item goes to the stock slot of its own group only";
     }
     else if (IsCarriedBagPos(dstBag, dstSlot) && (dstBag == INVENTORY_SLOT_BAG_0 || (GetBagByPos(dstBag) && dstSlot < GetBagByPos(dstBag)->GetBagSize())))
+    {
         result = TakeOffClassEquipmentItem(srcClassSlot, srcSlot, dstBag, dstSlot, &reason);
+        if (result == EQUIP_ERR_OK && GetItemByPos(srcBag, srcSlot) == srcItem && srcItem->GetCount() != srcCount)
+        {
+            result = silentAnswer;
+            reason = "a partial top-up of the bag stack (the rest stays in the place)";
+        }
+    }
 
     if (result != EQUIP_ERR_OK)
     {
@@ -3198,7 +3244,18 @@ bool Player::_PlaceUnnamedNoStockItem(Item* item, uint8 group)
     bool const makeChosen = chosenCandidate < 0 && (current == MW_EQUIP_CHOICE_NONE || current > MAX_MW_CLASS_SLOTS || !GetClassContainerItem(uint8(current - 1), group));
     std::string const name = proto->Name1;
     std::string reason;
+    uint8 const srcBag = item->GetBagSlot();
+    uint8 const srcSlot = item->GetSlot();
     InventoryResult result = WearClassEquipmentItem(target, group, item, &reason);
+    // R8a-5 (W6): a partial top-up of an Ammunition stack leaves the item, smaller, in its bag place: the silent answer (83, no red line) releases
+    // the client's lock on it, as HandleClientClassEquipmentSwap does
+    if (result == EQUIP_ERR_OK && GetItemByPos(srcBag, srcSlot) == item)
+    {
+        SendEquipError(InventoryResult(83), item, nullptr);
+        LOG_INFO("server.mwclass", "Player::PlaceUnnamedEquipItem: player {} ({}): {} topped up the {} class's {} place; the rest stays in the bags", GetName(),
+            GetGUID().GetCounter(), DescribeItem(item), GetClassSlotName(target), GetEquipGroupName(group));
+        return true;
+    }
     if (result != EQUIP_ERR_OK)
     {
         // R8a-2 (W2): a class-rule code of the world's own (kept by _CanPutClassItemIn) sends its raw text in place of the core's line
