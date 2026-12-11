@@ -282,6 +282,11 @@ void MWClassMgr::RegisterWorldHandler(uint8 world, MWClassWorldHandler* handler)
         LOG_ERROR("server.loading", "MWClassMgr: world {} already has a class handler ({}); replaced by {}", uint32(world), _worldHandlers[world]->GetName(),
             handler ? handler->GetName() : "none");
     _worldHandlers[world] = handler;
+    // MW-DEV R8a-6 (W7): over every handler, so a replaced or removed (null) one leaves no stale answer
+    _coveredGroups = false;
+    for (MWClassWorldHandler const* registered : _worldHandlers)
+        if (registered && registered->CoversGroups())
+            _coveredGroups = true;
 }
 
 void MWClassMgr::RegisterCharacterWideSkill(uint32 skillId)

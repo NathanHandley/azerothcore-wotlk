@@ -2126,6 +2126,12 @@ public:
     // goes through here.  Cut to MW_EQUIP_GROUP_COUNT, and group 21 (Ammunition) only for a handler whose HasAmmunitionGroup is true: a world that
     // does not opt in never has group 21, even when its mask is built from MW_EQUIP_GROUP_NO_STOCK_MASK (mod-everquest's)
     [[nodiscard]] static uint32 GetHandlerEquipmentGroupMask(MWClassWorldHandler const* handler, uint16 classId);
+    // MW-DEV R8a-6 (W7, A1): the stock groups (bit g, 0-18) the item covers while worn in a stock slot: its world handler's GetCoveredGroupMask, masked to
+    // MW_EQUIP_GROUP_STOCK_MASK and without the item's own groups (GetEquipGroupMaskOfItem).  0 with no covering handler (MWClassMgr::HasCoveredGroups)
+    [[nodiscard]] static uint32 GetCoveredGroupMaskOfItem(ItemTemplate const* proto);
+    // R8a-6 (W7): the groups the worn stock items cover now (the ACTIVE items only, whichever class owns them; Q3), leaving out the item in stock slot
+    // exceptSlot (NULL_SLOT: none).  0 with no covering handler.  Sent as SMSG_MW_EQUIPMENT's covered-groups mask
+    [[nodiscard]] uint32 _GetActiveCoveredGroups(uint8 exceptSlot = NULL_SLOT) const;
     // A group's choice (MW_EQUIP_CHOICE_NONE, or class slot + 1) and whether it was read from or written to the table (else derived)
     [[nodiscard]] uint8 GetEquipmentChoice(uint8 group) const;
     [[nodiscard]] bool IsEquipmentChoiceStored(uint8 group) const;
@@ -4510,8 +4516,15 @@ protected:
     void _RequeueItemLast(Item* item);
     void _OnClassItemLeftStock(Item* item);
     void _SetEquipChoiceNow(uint8 group, uint8 choice);
-    bool _CanOffhandGoHome(Item* offItem) const;
-    bool _SendOffhandHome(Item* offItem);
+    // MW-DEV R8a-6 (W7): the off hand's _CanOffhandGoHome / _SendOffhandHome for any stock slot 0-18 (a covered item goes home as the off hand does)
+    bool _CanStockItemGoHome(uint8 slot) const;
+    bool _SendStockItemHome(uint8 slot);
+    // R8a-6 (W7): takes every worn stock item whose group another worn stock item covers off (invariant C1): the bags (its choice stays), else its
+    // class's container with the group's choice none (_SendStockItemHome), else the mail.  Forced (no OnPlayerCanUnequipItem).  Called first in
+    // AutoUnequipOffhandIfNeed and by SetEquipmentChoice; at a login (UpdateZone) a move is logged as a migration error
+    void _AutoUnequipCoveredIfNeed();
+    // R8a-6 (W7): resends SMSG_MW_EQUIPMENT when the covered-groups mask differs from the last one sent (m_mwSentCoveredGroups); in the world only
+    void _SendCoveredGroupsIfChanged();
     uint32 _GetClassContainerItemCount(uint32 entry, Item* skipItem) const;
     uint32 _GetClassContainerItemCountWithLimitCategory(uint32 limitCategory, Item* skipItem) const;
     // Stage 8 chunk 8.5b (research 12 section 6.3): the apply path of groups 19 and 20.  _ApplyClassContainerItemMods is the ONE function that applies or
@@ -4875,6 +4888,7 @@ protected:
     mutable InventoryResult m_mwClassRefusalCode = EQUIP_ERR_OK;
     mutable bool m_mwEquipHookRemapped = false;             // R8a-2: a hook refusal was remapped away from CANT_DO_RIGHT_NOW (see WasEquipHookRefusalRemapped)
     mutable std::string m_mwClassRefusalText;
+    uint32 m_mwSentCoveredGroups = 0;                       // MW-DEV R8a-6 (W7): the covered-groups mask SendClassEquipment last sent
     // Stage 8 chunk 8.5b: the item of group 19 / 20 whose effects are applied now (written only by _ApplyClassContainerItemMods), and whether the
     // effects of every such item are held off: from the object's creation until the login's _ApplyAllItemMods, by the walkers that take every worn
     // item's effects off (until they put them back), and through a class switch's reload (from _UnloadClassEquipment to the end of _LoadProfileSwapItems)

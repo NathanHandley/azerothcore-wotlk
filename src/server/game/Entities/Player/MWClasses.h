@@ -42,7 +42,7 @@ enum MWEquipRefusalSource : uint8
     MW_EQUIP_REFUSED_CLASS_RULE     = 0,    // the world's ClassMayWearItem said no (Player::CanClassWearItem)
     MW_EQUIP_REFUSED_EQUIP_HOOK     = 1,    // OnPlayerCanEquipItem said no (Player::CanEquipItem, Player::_CanPutClassItemIn)
     MW_EQUIP_REFUSED_UNEQUIP_HOOK   = 2,    // OnPlayerCanUnequipItem said no (Player::CanUnequipItem)
-    MW_EQUIP_REFUSED_COVERED        = 3,    // a covered group (W7; not asked yet)
+    MW_EQUIP_REFUSED_COVERED        = 3,    // MW-DEV R8a-6 (W7): the stock slot's group is covered by another worn item (Player::CanEquipItem)
 };
 
 // MergedWorlds class system (MW-DEV, E:\MW\SHARED.md section 11; design MWDevNotes\DESIGN.md sections 3 and 4).  Every character has a Primary
@@ -977,6 +977,17 @@ public:
     {
         return stockResult;
     }
+    // MergedWorlds (MW-DEV R8a-6, W7, A1): covered equipment groups, on the two-hander's precedent.  GetCoveredGroupMask: the stock groups (bit g, 0 to 18)
+    // an item of this world covers while it is worn in a stock slot (a full face helm in Head covering Neck, say), asked of the ITEM's world whatever
+    // class owns it.  No item may be worn in a stock slot whose group another worn item covers (invariant C1, whichever class owns either): CanEquipItem
+    // refuses one (MW_EQUIP_REFUSED_COVERED, stock EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT), and equipping a covering item takes the covered ones off (the
+    // bags, else their class's container with the group's choice none, else the mail), as a two-hander takes off the off hand.  Only the ACTIVE items
+    // (the stock slots) are judged; a class container is not.  The core masks the answer to groups 0-18 and removes the item's own groups
+    // (Player::GetCoveredGroupMaskOfItem).  A pure lookup over the template and data fixed at startup; any thread.  Default 0: nothing is covered.
+    // CoversGroups: true when this handler's GetCoveredGroupMask may answer anything but 0.  Read once, by MWClassMgr::RegisterWorldHandler (so it
+    // must already answer when the handler is registered); while no registered handler says true the core asks no covered-group question at all
+    virtual uint32 GetCoveredGroupMask(ItemTemplate const* /*proto*/) const { return 0; }
+    virtual bool CoversGroups() const { return false; }
 
     // Stage 10 chunk 10.1 (MWDevNotes research 15 sections 2.5, 4.2, 5.4): what a world whose classes are another game's own characters (Ragnarok,
     // City of Heroes) answers differently.  The defaults are today's behaviour, so the Azeroth and Norrath handlers need no change.  Pure lookups
@@ -1279,6 +1290,9 @@ public:
     // below reads data that never changes after the build, so any thread may call it with no lock
     void RegisterWorldHandler(uint8 world, MWClassWorldHandler* handler);
     MWClassWorldHandler* GetWorldHandler(uint8 world) const { return _worldHandlers[world]; }   // Non-const for the engine's OnClassActivated / OnClassDeactivated
+    // MW-DEV R8a-6 (W7): some registered world handler says CoversGroups (recomputed at each registration, frozen at startup: any thread, no lock).
+    // False (every trunk handler): the covered-group code costs this one test
+    bool HasCoveredGroups() const { return _coveredGroups; }
     // Stage 10 chunk 10.1: a world's game form handler (mod-rowow's and mod-cityofheroes' since chunk 10.2), under the same startup rule as the
     // class handlers (refused after BuildClassOwnership)
     void RegisterGameFormHandler(uint8 world, MWGameFormHandler* handler);
@@ -1395,6 +1409,7 @@ private:
     // Ownership: written at startup only (registration, then BuildClassOwnership), read lock free after
     MWClassWorldHandler* _worldHandlers[256] = { };
     MWGameFormHandler* _gameFormHandlers[256] = { };    // Stage 10 chunk 10.1: the same rule
+    bool _coveredGroups = false;                        // MW-DEV R8a-6 (W7): HasCoveredGroups, the same rule
     std::set<uint32> _registeredCharacterWideSkills;
     std::set<uint32> _registeredCharacterWideSpells;
     std::unordered_map<uint32, uint32> _characterWideSpellReasons;      // Spell -> MWCharacterWideReason bits

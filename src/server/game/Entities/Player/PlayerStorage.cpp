@@ -2237,6 +2237,47 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
                 }
             }
 
+            // MergedWorlds (MW-DEV R8a-6, W7, A1): covered groups (MWClassWorldHandler::GetCoveredGroupMask), invariant C1: no worn stock item in a group
+            // another worn stock item covers, whichever class owns either, any item of any world (only the ACTIVE items are judged: Q3).  The two-hander's
+            // precedent: (i) a covered slot takes nothing, as the off hand under a two-hander (also at a load: the item is held and placed, as such an
+            // off hand is); (ii) a covering item needs every item it covers to come off (CanUnequipItem) and to have a place (its class's container, or
+            // the bags for those with none: Player::_AutoUnequipCoveredIfNeed puts them there), refused at a load as the two-hander is.  The worn item
+            // the new one replaces (swap) covers nothing any more.  No covering handler: this one test
+            if (eslot < EQUIPMENT_SLOT_END && sMWClassMgr->HasCoveredGroups())
+            {
+                if (_GetActiveCoveredGroups(eslot) & (1u << eslot))
+                {
+                    uint16 coveredClassId = 0;
+                    if (uint8 const choice = GetEquipmentChoice(eslot); choice != MW_EQUIP_CHOICE_NONE && choice <= MAX_MW_CLASS_SLOTS
+                        && m_mwClassSet.slots[choice - 1].cls.world == pProto->World)
+                        coveredClassId = m_mwClassSet.slots[choice - 1].cls.id;
+                    if (!not_loading)
+                        LOG_INFO("server.mwclass", "Player::CanEquipItem: player {} ({}): item {} (entry {}) is refused at a load in stock slot {}: another worn item covers that group",
+                            GetName(), GetGUID().GetCounter(), pItem->GetGUID().GetCounter(), pItem->GetEntry(), uint32(eslot));
+                    return GetEquipRefusalResult(pProto->World, coveredClassId, MW_EQUIP_REFUSED_COVERED, std::string(), EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT);
+                }
+                if (uint32 const covers = GetCoveredGroupMaskOfItem(pProto))
+                {
+                    Item* noHome[EQUIPMENT_SLOT_END];
+                    int noHomeCount = 0;
+                    for (uint8 g = EQUIPMENT_SLOT_START; g < EQUIPMENT_SLOT_END; ++g)
+                    {
+                        Item* coveredItem = (covers & (1u << g)) ? m_items[g] : nullptr;
+                        if (!coveredItem || coveredItem == pItem)
+                            continue;
+                        if (!not_loading || CanUnequipItem(uint16(INVENTORY_SLOT_BAG_0) << 8 | g, false) != EQUIP_ERR_OK)
+                            return swap ? EQUIP_ERR_ITEMS_CANT_BE_SWAPPED : EQUIP_ERR_INVENTORY_FULL;
+                        if (!_CanStockItemGoHome(g))
+                            noHome[noHomeCount++] = coveredItem;
+                    }
+                    // Several at once: CanStoreItems books the places together (one CanStoreItem each would count one free place for all of them)
+                    ItemPosCountVec coveredDest;
+                    if ((noHomeCount == 1 && CanStoreItem(NULL_BAG, NULL_SLOT, coveredDest, noHome[0], false) != EQUIP_ERR_OK) ||
+                        (noHomeCount > 1 && CanStoreItems(noHome, noHomeCount, nullptr) != EQUIP_ERR_OK))
+                        return swap ? EQUIP_ERR_ITEMS_CANT_BE_SWAPPED : EQUIP_ERR_INVENTORY_FULL;
+                }
+            }
+
             if (!swap && GetItemByPos(INVENTORY_SLOT_BAG_0, eslot))
                 return EQUIP_ERR_NO_EQUIPMENT_SLOT_AVAILABLE;
 
@@ -2338,7 +2379,7 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
                     ItemPosCountVec off_dest;
                     if (offItem && (!not_loading ||
                                     CanUnequipItem(uint16(INVENTORY_SLOT_BAG_0) << 8 | EQUIPMENT_SLOT_OFFHAND, false) != EQUIP_ERR_OK ||
-                                    (!_CanOffhandGoHome(offItem) && CanStoreItem(NULL_BAG, NULL_SLOT, off_dest, offItem, false) != EQUIP_ERR_OK)))
+                                    (!_CanStockItemGoHome(EQUIPMENT_SLOT_OFFHAND) && CanStoreItem(NULL_BAG, NULL_SLOT, off_dest, offItem, false) != EQUIP_ERR_OK)))
                         return swap ? EQUIP_ERR_ITEMS_CANT_BE_SWAPPED : EQUIP_ERR_INVENTORY_FULL;
                 }
             }
@@ -3655,6 +3696,10 @@ Item* Player::EquipItem(uint16 pos, Item* pItem, bool update)
             default:
                 break;
         }
+
+        // MergedWorlds (MW-DEV R8a-6, W7): a covering item put on changes SMSG_MW_EQUIPMENT's covered-groups mask
+        if (bag == INVENTORY_SLOT_BAG_0 && slot < EQUIPMENT_SLOT_END)
+            _SendCoveredGroupsIfChanged();
     }
     else
     {
@@ -3825,7 +3870,10 @@ void Player::RemoveItem(uint8 bag, uint8 slot, bool update)
             SetGuidValue(GetInventorySlotUpdateField(slot), ObjectGuid::Empty);
 
             if (slot < EQUIPMENT_SLOT_END)
+            {
                 SetVisibleItemSlot(slot, nullptr);
+                _SendCoveredGroupsIfChanged();              // MergedWorlds (MW-DEV R8a-6, W7): a covering item taken off
+            }
         }
         else if (Bag* pBag = GetBagByPos(bag))
             pBag->RemoveItem(slot, update);
@@ -3964,6 +4012,8 @@ void Player::DestroyItem(uint8 bag, uint8 slot, bool update)
             }
 
             m_items[slot] = nullptr;
+            if (slot < EQUIPMENT_SLOT_END)
+                _SendCoveredGroupsIfChanged();              // MergedWorlds (MW-DEV R8a-6, W7): a covering item destroyed
         }
         else if (Bag* pBag = GetBagByPos(bag))
             pBag->RemoveItem(slot, update);

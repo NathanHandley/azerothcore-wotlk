@@ -13911,6 +13911,9 @@ void Player::AddItemDurations(Item* item)
 
 void Player::AutoUnequipOffhandIfNeed(bool force /*= false*/)
 {
+    // MergedWorlds (MW-DEV R8a-6, W7): first the items a worn item covers (a covering item put on, a choice change, a login), whatever the off hand holds
+    _AutoUnequipCoveredIfNeed();
+
     Item* offItem = GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
     if (!offItem)
     {
@@ -13949,7 +13952,7 @@ void Player::AutoUnequipOffhandIfNeed(bool force /*= false*/)
     // MergedWorlds equipment per class (stage 8 chunk 8.3, research 12 section 4.6 as changed by the coordinator, D241): with no room in the bags an
     // off hand item that has a class goes back to that class's container and the off hand's choice becomes none, in place of the mail.  Otherwise
     // (no class owns it, or no place there) the mail as before
-    else if (_SendOffhandHome(offItem))
+    else if (_SendStockItemHome(EQUIPMENT_SLOT_OFFHAND))
     {
         UpdateTitansGrip();
         return;

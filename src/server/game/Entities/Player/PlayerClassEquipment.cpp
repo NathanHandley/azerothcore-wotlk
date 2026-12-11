@@ -300,6 +300,30 @@ uint32 Player::GetClassEquipmentGroupMask(uint8 classSlot) const
     return mask;
 }
 
+// MergedWorlds (MW-DEV R8a-6, W7, A1): covered groups.  The item's world is asked, whatever class owns the item; only stock groups can be covered, and
+// never one of the item's own (a ring fits both fingers, so it can cover neither)
+/*static*/ uint32 Player::GetCoveredGroupMaskOfItem(ItemTemplate const* proto)
+{
+    if (!proto || !sMWClassMgr->HasCoveredGroups())
+        return 0;
+    MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(proto->World);
+    if (!handler)
+        return 0;
+    return handler->GetCoveredGroupMask(proto) & MW_EQUIP_GROUP_STOCK_MASK & ~GetEquipGroupMaskOfItem(proto);
+}
+
+// R8a-6 (W7): the ACTIVE items only (the stock slots), as the hands' rules judge only the stock slots (Q3: a class container is never judged)
+uint32 Player::_GetActiveCoveredGroups(uint8 exceptSlot) const
+{
+    if (!sMWClassMgr->HasCoveredGroups())
+        return 0;
+    uint32 covered = 0;
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        if (slot != exceptSlot && m_items[slot])
+            covered |= GetCoveredGroupMaskOfItem(m_items[slot]->GetTemplate());
+    return covered;
+}
+
 InventoryResult Player::CanClassWearItem(uint8 classSlot, ItemTemplate const* proto, bool atLoad, uint8 group, std::string* reason, bool* handlerCode,
     std::string* handlerText) const
 {
@@ -2080,10 +2104,14 @@ InventoryResult Player::SetEquipmentChoice(uint8 group, uint8 choice, std::strin
     _RequeueItemLast(outgoing);
     _RequeueItemLast(incoming);
     // 5. The hands (section 4.6): a two-hander made active sends the active off hand item to its own class's container (AutoUnequipOffhandIfNeed)
+    // MW-DEV R8a-6 (W7): and a covering item made active takes the items it covers off, whatever its group (AutoUnequipOffhandIfNeed does it first)
     if (incoming && group == EQUIPMENT_SLOT_MAINHAND)
         AutoUnequipOffhandIfNeed();
     else
+    {
+        _AutoUnequipCoveredIfNeed();
         UpdateTitansGrip();
+    }
     RemoveItemDependentAurasAndCasts((Item*)nullptr);
 
     LOG_INFO("server.mwclass", "Player::SetEquipmentChoice: player {} ({}): group {} ({}) choice {} -> {}; {} to the {} class's container; {} worn",
@@ -2747,35 +2775,104 @@ void Player::EndUnnamedEquipChoice(uint8 group, uint8 oldChoice, uint8 newChoice
     SendClassEquipment();
 }
 
-// Section 4.6: the off hand item has a home when its group's chosen class is a class slot with a container whose off hand place is free
-bool Player::_CanOffhandGoHome(Item* offItem) const
+// Section 4.6: the off hand item has a home when its group's chosen class is a class slot with a container whose off hand place is free.  MW-DEV R8a-6
+// (W7): for any stock slot (a covered item goes home the same way); the off hand's callers pass EQUIPMENT_SLOT_OFFHAND
+bool Player::_CanStockItemGoHome(uint8 slot) const
 {
-    if (!offItem || !IsInWorld() || !m_mwClassSet.loaded || (m_mwClassSet.flags & MW_CHARACTER_FLAG_EQUIPMENT_PER_CLASS) == 0 || IsProfileSwapReloading())
+    if (slot >= EQUIPMENT_SLOT_END || !IsInWorld() || !m_mwClassSet.loaded || (m_mwClassSet.flags & MW_CHARACTER_FLAG_EQUIPMENT_PER_CLASS) == 0 || IsProfileSwapReloading())
         return false;
-    if (m_items[EQUIPMENT_SLOT_OFFHAND] != offItem || !IsItemJudgedByClass(offItem->GetTemplate()))
+    Item* item = m_items[slot];
+    if (!item || !IsItemJudgedByClass(item->GetTemplate()))
         return false;
-    uint8 const choice = m_mwClassSet.equipChoice[EQUIPMENT_SLOT_OFFHAND];
+    uint8 const choice = m_mwClassSet.equipChoice[slot];
     if (choice == MW_EQUIP_CHOICE_NONE || choice > MAX_MW_CLASS_SLOTS || !m_mwClassSet.slots[choice - 1].IsSet())
         return false;
-    return _GetWorldContainer(WORLD_CONTAINER_CLASS_EQUIPMENT, choice) && !GetClassContainerItem(uint8(choice - 1), EQUIPMENT_SLOT_OFFHAND);
+    return _GetWorldContainer(WORLD_CONTAINER_CLASS_EQUIPMENT, choice) && !GetClassContainerItem(uint8(choice - 1), slot);
 }
 
-bool Player::_SendOffhandHome(Item* offItem)
+bool Player::_SendStockItemHome(uint8 slot)
 {
-    if (!_CanOffhandGoHome(offItem))
+    if (!_CanStockItemGoHome(slot))
         return false;
-    uint8 const owner = uint8(m_mwClassSet.equipChoice[EQUIPMENT_SLOT_OFFHAND] - 1);
-    RemoveItem(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND, true);
-    _OnClassItemLeftStock(offItem);
-    _StoreInClassContainer(owner, EQUIPMENT_SLOT_OFFHAND, offItem, true);
-    _RequeueItemLast(offItem);
-    _SetEquipChoiceNow(EQUIPMENT_SLOT_OFFHAND, MW_EQUIP_CHOICE_NONE);
-    LOG_INFO("server.mwclass", "Player::AutoUnequipOffhandIfNeed: player {} ({}): {} from the off hand to the {} class's container; the off hand's choice is now 0",
-        GetName(), GetGUID().GetCounter(), DescribeItem(offItem), GetClassSlotName(owner));
-    if (ItemTemplate const* proto = offItem->GetTemplate())
-        ChatHandler(GetSession()).PSendSysMessage("{} went back to your {}'s off hand slot.", proto->Name1, sMWClassMgr->GetClassName(m_mwClassSet.slots[owner].cls));
+    Item* item = m_items[slot];
+    uint8 const owner = uint8(m_mwClassSet.equipChoice[slot] - 1);
+    RemoveItem(INVENTORY_SLOT_BAG_0, slot, true);
+    _OnClassItemLeftStock(item);
+    _StoreInClassContainer(owner, slot, item, true);
+    _RequeueItemLast(item);
+    _SetEquipChoiceNow(slot, MW_EQUIP_CHOICE_NONE);
+    if (slot == EQUIPMENT_SLOT_OFFHAND)
+        LOG_INFO("server.mwclass", "Player::AutoUnequipOffhandIfNeed: player {} ({}): {} from the off hand to the {} class's container; the off hand's choice is now 0",
+            GetName(), GetGUID().GetCounter(), DescribeItem(item), GetClassSlotName(owner));
+    else
+        LOG_INFO("server.mwclass", "Player::_AutoUnequipCoveredIfNeed: player {} ({}): {} from stock slot {} ({}) to the {} class's container; the group's choice is now 0",
+            GetName(), GetGUID().GetCounter(), DescribeItem(item), uint32(slot), GetEquipGroupName(slot), GetClassSlotName(owner));
+    if (ItemTemplate const* proto = item->GetTemplate())
+        ChatHandler(GetSession()).PSendSysMessage("{} went back to your {}'s {} slot.", proto->Name1, sMWClassMgr->GetClassName(m_mwClassSet.slots[owner].cls),
+            GetEquipGroupName(slot));
     SendClassEquipment();
     return true;
+}
+
+// MW-DEV R8a-6 (W7, A1): invariant C1, kept as the two-hander keeps the off hand free (AutoUnequipOffhandIfNeed).  The coverage is worked out again after
+// each move (a moved item may have covered another).  Two items covering each other (only a load can bring that) lose the lower slot's.  The items with
+// no home go first, so the bag room CanEquipItem found for them is still there; one with a home takes the bags only when they still have room
+void Player::_AutoUnequipCoveredIfNeed()
+{
+    if (!sMWClassMgr->HasCoveredGroups())
+        return;
+    bool const atLogin = GetSession() && GetSession()->PlayerLoading() && !IsProfileSwapReloading();   // a switch's reload sets PlayerLoading too
+    for (uint8 pass = 0; pass < 2; ++pass)
+    {
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        {
+            Item* item = m_items[slot];
+            if (!item)
+                continue;
+            uint32 const covered = _GetActiveCoveredGroups(slot);
+            if ((covered & (1u << slot)) == 0)
+                continue;
+            if ((pass == 0) == _CanStockItemGoHome(slot))
+                continue;
+            if (atLogin)
+                LOG_ERROR("server.mwclass", "Player::_AutoUnequipCoveredIfNeed: player {} ({}): migration error: {} in stock slot {} ({}) logged in under a worn item that covers that group (covered mask 0x{:X}); it is taken off",
+                    GetName(), GetGUID().GetCounter(), DescribeItem(item), uint32(slot), GetEquipGroupName(slot), covered);
+
+            // The bags first, as the off hand: the item stays where the player finds it, and its group's choice stays
+            ItemPosCountVec dest;
+            if (CanStoreItem(NULL_BAG, NULL_SLOT, dest, item, false) == EQUIP_ERR_OK)
+            {
+                RemoveItem(INVENTORY_SLOT_BAG_0, slot, true);
+                StoreItem(dest, item, true);
+                LOG_INFO("server.mwclass", "Player::_AutoUnequipCoveredIfNeed: player {} ({}): {} from covered stock slot {} ({}) to the bags",
+                    GetName(), GetGUID().GetCounter(), DescribeItem(item), uint32(slot), GetEquipGroupName(slot));
+                continue;
+            }
+            if (_SendStockItemHome(slot))
+                continue;
+            // The mail last, as the off hand's (Player::AutoUnequipOffhandIfNeed)
+            LOG_INFO("server.mwclass", "Player::_AutoUnequipCoveredIfNeed: player {} ({}): {} from covered stock slot {} ({}) by mail: no room in the bags and no home",
+                GetName(), GetGUID().GetCounter(), DescribeItem(item), uint32(slot), GetEquipGroupName(slot));
+            MoveItemFromInventory(INVENTORY_SLOT_BAG_0, slot, true);
+            CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+            item->DeleteFromInventoryDB(trans);
+            item->SaveToDB(trans);
+            std::string subject = GetSession()->GetAcoreString(LANG_NOT_EQUIPPED_ITEM);
+            MailDraft(subject, "There were problems with equipping one or several items").AddItem(item).SendMailTo(trans, this, MailSender(this, MAIL_STATIONERY_GM), MAIL_CHECK_MASK_COPIED);
+            CharacterDatabase.CommitTransaction(trans);
+        }
+    }
+    _SendCoveredGroupsIfChanged();
+}
+
+// R8a-6 (W7): Lane UI draws the covered cells from SMSG_MW_EQUIPMENT's covered-groups mask, so a change of it is sent (an equip or take-off of a covering
+// item: EquipItem, RemoveItem, DestroyItem; a choice change and the login send the whole message anyway)
+void Player::_SendCoveredGroupsIfChanged()
+{
+    if (!sMWClassMgr->HasCoveredGroups() || !IsInWorld() || !m_mwClassSet.loaded || IsProfileSwapReloading())
+        return;
+    if (_GetActiveCoveredGroups() != m_mwSentCoveredGroups)
+        SendClassEquipment();
 }
 
 // Section 4.7: the unique count's view of the class containers (CanTakeMoreSimilarItems only)
@@ -2803,6 +2900,12 @@ void Player::CheckClassEquipmentInvariant(std::vector<std::string>& breaches) co
 {
     if (!m_mwClassSet.loaded || !m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY].IsSet())
         return;
+    // MW-DEV R8a-6 (W7): C1, no worn stock item in a group another worn stock item covers
+    if (sMWClassMgr->HasCoveredGroups())
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+            if (m_items[slot] && (_GetActiveCoveredGroups(slot) & (1u << slot)) != 0)
+                breaches.push_back(Acore::StringFormat("{} is worn in stock slot {} ({}), a group another worn item covers (C1)", DescribeItem(m_items[slot]),
+                    uint32(slot), GetEquipGroupName(slot)));
     std::set<ObjectGuid::LowType> seen;
     auto see = [&](Item const* item, std::string const& where)
     {
@@ -2897,12 +3000,14 @@ void Player::CheckClassEquipmentInvariant(std::vector<std::string>& breaches) co
 // Research 12 section 7.2, SMSG_MW_EQUIPMENT (0x545), little endian: uint8 version (1); for the Primary, the Secondary and the Bonus: uint8 world (255 for
 // an empty slot), uint16 class id, uint8 Lua container id (125 to 127; 0 for an empty slot), uint32 group mask; then uint8 group count (22) and one
 // uint8 choice per group (0 none, 1 Primary, 2 Secondary, 3 Bonus).  New fields only at the end.  Sent after the class set (Player::SendClassSet: the
-// login and every class switch) and whenever a choice changes in the world
+// login and every class switch) and whenever a choice changes in the world.  MW-DEV R8a-6 (W7): then uint32 covered groups (bit g: stock group g is
+// covered by a worn item, _GetActiveCoveredGroups; 0 with no covering handler), resent when it changes (_SendCoveredGroupsIfChanged).  The version
+// stays 1: a client that reads less ignores the tail
 void Player::SendClassEquipment()
 {
     if (!m_mwClassSet.loaded || !GetSession())
         return;
-    WorldPacket data(SMSG_MW_EQUIPMENT, 1 + MAX_MW_CLASS_SLOTS * 8 + 1 + MW_EQUIP_GROUP_COUNT);
+    WorldPacket data(SMSG_MW_EQUIPMENT, 1 + MAX_MW_CLASS_SLOTS * 8 + 1 + MW_EQUIP_GROUP_COUNT + 4);
     data << uint8(MW_EQUIPMENT_PACKET_VERSION);
     std::string classes;
     for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS; ++n)
@@ -2925,9 +3030,11 @@ void Player::SendClassEquipment()
         data << uint8(m_mwClassSet.equipChoice[g]);
         choices += char('0' + std::min<uint8>(m_mwClassSet.equipChoice[g], 9));
     }
+    m_mwSentCoveredGroups = _GetActiveCoveredGroups();      // MW-DEV R8a-6 (W7)
+    data << uint32(m_mwSentCoveredGroups);
     SendDirectMessage(&data);
-    LOG_INFO("server.mwclass", "Player::SendClassEquipment: player {} ({}): SMSG_MW_EQUIPMENT version {}, {} bytes: classes{}; choices {}", GetName(), GetGUID().GetCounter(),
-        uint32(MW_EQUIPMENT_PACKET_VERSION), uint32(data.size()), classes, choices);
+    LOG_INFO("server.mwclass", "Player::SendClassEquipment: player {} ({}): SMSG_MW_EQUIPMENT version {}, {} bytes: classes{}; choices {}; covered 0x{:X}", GetName(), GetGUID().GetCounter(),
+        uint32(MW_EQUIPMENT_PACKET_VERSION), uint32(data.size()), classes, choices, m_mwSentCoveredGroups);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------
