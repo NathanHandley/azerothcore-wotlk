@@ -1151,9 +1151,10 @@ void CharacterDatabaseConnection::DoPrepareStatements()
 
     // MW-DEV 18.15a (research 18 chunk 18.15, PLAN Rev 1 C2/C6; Handlers\MWCharEnum.cpp): the framed character list, every statement by account
     // and for the same characters as CHAR_SEL_ENUM (deleteInfos_Name IS NULL).  CHARACTER: the inputs of the map a plain login enters (characters.map,
-    // a battleground's entry point, the transport, the flight, the homebind), last_world, the live pair, the ghost flag and the at-login services
+    // a battleground's entry point, the transport, the flight, the homebind), last_world, the live pair, the ghost flag and the at-login services.
+    // T903: the homebind's coordinates too, for MSG_MW_LOGIN_IDENTITY's reason 7 (the login's own homebind, MWWorldStart::OfflineLoginHints)
     PrepareStatement(CHAR_SEL_MW_ENUM_CHARACTER, "SELECT c.guid, c.map, c.zone, c.level, c.gender, c.playerFlags, c.at_login, c.transguid, c.taxi_path, "
-        "m.primary_world, m.primary_key, m.secondary_world, m.secondary_key, m.last_world, ep.joinMapId, hb.mapId "
+        "m.primary_world, m.primary_key, m.secondary_world, m.secondary_key, m.last_world, ep.joinMapId, hb.mapId, hb.posX, hb.posY, hb.posZ "
         "FROM characters AS c LEFT JOIN mw_character AS m ON m.guid = c.guid LEFT JOIN character_entry_point AS ep ON ep.guid = c.guid "
         "LEFT JOIN character_homebind AS hb ON hb.guid = c.guid WHERE c.account = ? AND c.deleteInfos_Name IS NULL", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_MW_ENUM_IDENTITY, "SELECT c.guid, i.world, i.gender, i.flags "

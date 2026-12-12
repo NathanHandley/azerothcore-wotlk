@@ -60,6 +60,7 @@ struct MWLoginIdentityState
     // Where a return to S* goes (18.19 review S3): S* itself, or for S* inside a dungeon or raid its go-back trigger (else the homebind), as the
     // login does for a stored row.  S* stays the row written
     WorldLocation returnSpot;
+    bool returnExact = false;                           // MW-DEV A1b: returnSpot is S* (or its go-back trigger), travelled to by its true id; not the homebind
     // The first save writes S*'s position row and S's pair (PLAN I5, M2b), from what was captured after OnPlayerLoadFromDB (the class set and
     // the modules' data are loaded there; the repair has not switched yet)
     bool savedSpotWrite = false;

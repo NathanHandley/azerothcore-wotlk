@@ -880,12 +880,12 @@ public:
 
                 transport->AddPassenger(_player, false);
 
-                if (_player->TeleportTo(transport->GetMapId(), worldX, worldY, worldZ + 0.25f, worldO, TELE_TO_NOT_LEAVE_TRANSPORT | TELE_TO_GM_MODE, targetPlayer))
+                if (_player->TeleportTo(transport->GetMapId(), worldX, worldY, worldZ + 0.25f, worldO, TELE_TO_NOT_LEAVE_TRANSPORT | TELE_TO_GM_MODE | TELE_TO_EXACT_MAP, targetPlayer))
                     _player->SetPhaseMask(targetPlayer->GetPhaseMask() | 1, false);
             }
             else
             {
-                if (_player->TeleportTo(targetPlayer->GetMapId(), targetPlayer->GetPositionX(), targetPlayer->GetPositionY(), targetPlayer->GetPositionZ() + 0.25f, _player->GetOrientation(), TELE_TO_GM_MODE, targetPlayer))
+                if (_player->TeleportTo(targetPlayer->GetMapId(), targetPlayer->GetPositionX(), targetPlayer->GetPositionY(), targetPlayer->GetPositionZ() + 0.25f, _player->GetOrientation(), TELE_TO_GM_MODE | TELE_TO_EXACT_MAP, targetPlayer))
                     _player->SetPhaseMask(targetPlayer->GetPhaseMask() | 1, false);
             }
         }
@@ -921,7 +921,7 @@ public:
                 _player->SaveRecallPosition();
             }
 
-            _player->TeleportTo(map, x, y, z, _player->GetOrientation());
+            _player->TeleportTo(map, x, y, z, _player->GetOrientation(), TELE_TO_EXACT_MAP); // MW-DEV A1b: the offline target's true map
         }
 
         return true;
@@ -1038,7 +1038,7 @@ public:
             // before GM
             float x, y, z;
             handler->GetSession()->GetPlayer()->GetClosePoint(x, y, z, targetPlayer->GetObjectSize());
-            targetPlayer->TeleportTo(handler->GetSession()->GetPlayer()->GetMapId(), x, y, z, targetPlayer->GetOrientation(), 0, handler->GetSession()->GetPlayer());
+            targetPlayer->TeleportTo(handler->GetSession()->GetPlayer()->GetMapId(), x, y, z, targetPlayer->GetOrientation(), TELE_TO_EXACT_MAP, handler->GetSession()->GetPlayer());
         }
         else
         {
@@ -1163,7 +1163,7 @@ public:
             // before GM
             float x, y, z;
             handler->GetSession()->GetPlayer()->GetClosePoint(x, y, z, player->GetObjectSize());
-            player->TeleportTo(handler->GetSession()->GetPlayer()->GetMapId(), x, y, z, player->GetOrientation(), 0, handler->GetSession()->GetPlayer());
+            player->TeleportTo(handler->GetSession()->GetPlayer()->GetMapId(), x, y, z, player->GetOrientation(), TELE_TO_EXACT_MAP, handler->GetSession()->GetPlayer());
         }
 
         return true;
@@ -1378,7 +1378,8 @@ public:
             targetPlayer->CleanupAfterTaxiFlight();
         }
 
-        targetPlayer->TeleportTo(targetPlayer->m_recallMap, targetPlayer->m_recallX, targetPlayer->m_recallY, targetPlayer->m_recallZ, targetPlayer->m_recallO);
+        targetPlayer->TeleportTo(targetPlayer->m_recallMap, targetPlayer->m_recallX, targetPlayer->m_recallY, targetPlayer->m_recallZ, targetPlayer->m_recallO,
+            TELE_TO_EXACT_MAP); // MW-DEV A1b (plan A1b item 5): the recall place is a true id
         return true;
     }
 

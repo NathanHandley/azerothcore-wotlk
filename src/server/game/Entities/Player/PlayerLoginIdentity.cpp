@@ -29,7 +29,8 @@
 //     refusal is a plain login with one chat line.
 //   - W's spot: the stored row (_FindLoginIdentityRow), checked in order (PLAN 2.5): the plane folded to the physical map while closed; a known map
 //     of the row's world; valid coordinates; a battleground or arena map turned away, a dungeon or raid map replaced by its go-back trigger.  Else
-//     the world start (MWWorldStart::Resolve; Azeroth's for the Azeroth/Norrath place).  No start: a plain login with one chat line (reason 7).
+//     the login start (MWWorldStart::ResolveLoginStart, T903: the Azeroth/Norrath place's homebind, O-291, else the world start, Azeroth's for
+//     that place; the same rule MSG_MW_LOGIN_IDENTITY's reason 7 asks).  No start: a plain login with one chat line (reason 7).
 //   - The locals the stock fix-ups read are replaced (map, instance 0, no transport, no flight), and the arrival repair's left place is S's.
 // After SetMap (_CheckLoginIdentityMap): a stock fix-up that sent the character out of the world entered sends it back to S* at its first update.
 // After OnPlayerLoadFromDB (_OnLoginIdentityLoaded): S's sub and pair are captured; the first save (_SaveLoginIdentityPlace) writes S*'s row and
@@ -188,7 +189,8 @@ bool Player::_ApplyLoginIdentity(uint16 atLoginFlags, uint32& mapId, uint32& ins
         // 2: a plane that is not open (A1/A7) folds to the data (physical) map, same coordinates.  Folded first, so a closed plane's map id is
         // never judged by item 1
         uint32 trueMapId = uint32(row->mapId) + uint32(row->plane) * MAP_ASTRAL_ID_OFFSET;
-        if (row->plane != MAP_PLANE_PHYSICAL && !MapWorlds::IsPlaneOpen(row->world, row->plane))
+        // MW-DEV A1b (plan A1b item 7): or one this character has no astral access to (the flags the login read, HasAstralAccess)
+        if (row->plane != MAP_PLANE_PHYSICAL && (!MapWorlds::IsPlaneOpen(row->world, row->plane) || !HasAstralAccess()))
             trueMapId = row->mapId;
         spot.WorldRelocate(trueMapId, row->x, row->y, row->z, row->o);
         MapEntry const* rowEntry = sMapStore.LookupEntry(trueMapId);
@@ -206,8 +208,9 @@ bool Player::_ApplyLoginIdentity(uint16 atLoginFlags, uint32& mapId, uint32& ins
         {
             AreaTriggerTeleport const* at = sObjectMgr->GetGoBackTrigger(trueMapId);
             WorldLocation outside;
-            if (at)
-                outside.WorldRelocate(at->target_mapId, at->target_X, at->target_Y, at->target_Z, at->target_Orientation);
+            if (at)     // MW-DEV A1b: the trigger's (physical) map on the row's plane
+                outside.WorldRelocate(MapWorlds::GetMapOfPlane(at->target_mapId, MapWorlds::GetPlaneOfMap(trueMapId)), at->target_X, at->target_Y, at->target_Z,
+                    at->target_Orientation);
             if (at && MWWorldStart::IsValidStart(row->world, outside))
             {
                 spot = outside;
@@ -227,36 +230,22 @@ bool Player::_ApplyLoginIdentity(uint16 atLoginFlags, uint32& mapId, uint32& ins
             LOG_INFO("server.mwlogin", "login identity: player {} ({}) world {}: the stored spot is turned away ({}); the world start", GetName(),
                 GetGUID().GetCounter(), uint32(world), turnedAway);
     }
-    // Lead ruling on 18.19 review N1 (O-291): Azeroth and Norrath are one place, so a homebind on a map of either is a valid start of it
-    if (!haveSpot && MWCharEnum::SharesPlace(world))
-    {
-        uint8 const homebindWorld = MapWorlds::GetWorldOfMap(homebind.GetMapId());
-        if (MWCharEnum::SharesPlace(homebindWorld) && MWWorldStart::IsValidStart(homebindWorld, homebind))
-        {
-            spot = homebind;
-            haveSpot = true;
-            placeWorld = homebindWorld;
-            source = MWWorldStart::GetSourceName(MW_WORLD_START_HOMEBIND);
-        }
-    }
+    // No spot: the login start (MWWorldStart::ResolveLoginStart: the one place's homebind, O-291, else the world start), the rule
+    // MSG_MW_LOGIN_IDENTITY's reason 7 asks too (T903)
     if (!haveSpot)
     {
-        // Azeroth's and Norrath's one place otherwise starts at Azeroth's start (O-291, no EverQuest start hook needed).  The sub is 0: Primal
-        // Earth's side needs the class set, which loads after the map pick (the seated hook can correct the spot)
-        uint8 const startWorld = MWCharEnum::SharesPlace(world) ? MWCharEnum::SHARED_PLACE_WORLDS[0] : world;
         MWWorldStartHints hints;
         hints.hasHomebind = true;
         hints.homebind = homebind;
         hints.race = getRace(true);
         hints.playerClass = getClass();
         uint8 startSource = MW_WORLD_START_NONE;
-        if (!MWWorldStart::Resolve(GetGUID(), startWorld, 0, spot, hints, &startSource))
+        if (!MWWorldStart::ResolveLoginStart(GetGUID(), world, hints, spot, placeWorld, startSource))
         {
             _FailLoginIdentity("start", LoginIdentityRefusalText(MW_LOGIN_IDENTITY_NO_PLACE));
             return false;
         }
         haveSpot = true;
-        placeWorld = startWorld;
         source = MWWorldStart::GetSourceName(startSource);
         state.source = source;
     }
@@ -273,14 +262,20 @@ bool Player::_ApplyLoginIdentity(uint16 atLoginFlags, uint32& mapId, uint32& ins
     state.savedZone = sMapStore.LookupEntry(savedSpot.GetMapId()) ? uint16(sMapMgr->GetZoneId(PHASEMASK_NORMAL, savedSpot)) : 0;
     // 18.19 review S3: a return to S* never opens or binds an instance.  S* inside a dungeon or raid returns to its go-back trigger (outside, a
     // valid non-instanced spot), else the homebind, as the login does for a stored row.  S* stays the row written
+    // MW-DEV A1b (plan A1b item 5): S* and its go-back trigger are true ids (the trigger's map put on S*'s plane), travelled to with
+    // TELE_TO_EXACT_MAP; the homebind fallback (a data id) without, so the resolver keeps the plane as for a hearth
     state.returnSpot = savedSpot;
+    state.returnExact = true;
     if (MapEntry const* savedSpotEntry = sMapStore.LookupEntry(savedSpot.GetMapId()); savedSpotEntry && savedSpotEntry->Instanceable())
     {
         WorldLocation outside;
         AreaTriggerTeleport const* at = sObjectMgr->GetGoBackTrigger(savedSpot.GetMapId());
         if (at)
-            outside.WorldRelocate(at->target_mapId, at->target_X, at->target_Y, at->target_Z, at->target_Orientation);
-        state.returnSpot = at && MWWorldStart::IsValidStart(MapWorlds::GetWorldOfMap(outside.GetMapId()), outside) ? outside : homebind;
+            outside.WorldRelocate(MapWorlds::GetMapOfPlane(at->target_mapId, MapWorlds::GetPlaneOfMap(savedSpot.GetMapId())), at->target_X, at->target_Y,
+                at->target_Z, at->target_Orientation);
+        bool const outsideValid = at && MWWorldStart::IsValidStart(MapWorlds::GetWorldOfMap(outside.GetMapId()), outside);
+        state.returnSpot = outsideValid ? outside : homebind;
+        state.returnExact = outsideValid;
     }
 
     state.placeWorld = placeWorld;
@@ -612,7 +607,7 @@ void Player::_StoreLoginIdentityReturn()
         LOG_INFO("server.mwlogin", "login identity: player {} ({}) goes back to S* (map {}) at map {} {:.1f} {:.1f} {:.1f}", GetName(), GetGUID().GetCounter(),
             state.savedSpot.GetMapId(), state.returnSpot.GetMapId(), state.returnSpot.GetPositionX(), state.returnSpot.GetPositionY(),
             state.returnSpot.GetPositionZ());
-        _StoreDelayedTeleport(state.returnSpot, 0);
+        _StoreDelayedTeleport(state.returnSpot, state.returnExact ? TELE_TO_EXACT_MAP : 0);
     }
     state.returnStored = true;
 }

@@ -5131,6 +5131,17 @@ MW.World.2.MaxLevel = 0
 MW.World.5.MaxLevel = 0
 
 #
+#    MW.Astral.RealClientGuard
+#        Description: Until A2 (Lane Two gives clients the astral twins' Map.dbc rows): a session with
+#                     a client socket never travels to or logs in on an astral map id (10000 and
+#                     up), whatever plane is open or access it has; the id folds to its physical
+#                     map. Headless (self-test) sessions are not guarded. 0 only on a lane env
+#                     proving A2. Read at startup and at .reload config.
+#        Default:     1 - (guard on)
+
+MW.Astral.RealClientGuard = 1
+
+#
 #    MW.AbilityLink.*
 #        Description: The Ability Link (research 29, 29-E1): a bar button's trigger spell carries a
 #                     partner spell of a class of another world; pressing it casts both in one joint

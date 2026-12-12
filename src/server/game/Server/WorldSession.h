@@ -320,6 +320,11 @@ struct MWEnumCharacterCache
     uint8 SavedWorld = 0;
     std::map<uint8, uint8> ReasonByWorld;
     uint16 SpotWorldMask = 0;       // MW-DEV 18.19 review S3c: bit w set when world w's entry has a stored spot (MW_ENUM_ID_HAS_POSITION)
+    bool HasHomebind = false;       // T903: the character_homebind row as listed (0x570's reason 7 takes it as Player::_LoadHomeBind does)
+    uint32 HomebindMap = 0;
+    float HomebindX = 0.0f;
+    float HomebindY = 0.0f;
+    float HomebindZ = 0.0f;
 };
 
 // MW-DEV 18.19a (research 18 chunk 18.19, PLAN Rev 1 S14; the code is Handlers\MWLoginIdentity.h/.cpp): a login by identity the session

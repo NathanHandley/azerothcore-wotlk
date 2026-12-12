@@ -294,6 +294,8 @@ void Player::WriteLastWorld(uint8 world, CharacterDatabaseTransaction trans)
         CharacterDatabase.Execute(stmt);
 }
 
+// MW-DEV A1b (plan A1b item 6): loc is the TRUE map id (an astral twin's id on a twin); WriteWorldPosition splits it into data id + plane, and a
+// reader travels to mapId + plane * MAP_ASTRAL_ID_OFFSET with TELE_TO_EXACT_MAP (or folds it when the plane is closed to the character)
 bool Player::_GetStoredPlace(WorldLocation& loc, uint8& world, uint16& zone) const
 {
     // Lane Two L5: on a battleground or arena map the place stored is the entry point (where the character goes back to), under ITS world; the

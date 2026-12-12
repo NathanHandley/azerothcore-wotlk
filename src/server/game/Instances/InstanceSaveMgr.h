@@ -156,6 +156,10 @@ public:
 
     void LoadInstances();
     void LoadResetTimes();
+    // MergedWorlds (MW-DEV A1b, astral; plan Rev 1 item 7): the global reset times of the astral twins (physical id + 10000) of every raid and heroic
+    // map of world (MAX_MAP_WORLDS: every world) whose astral plane is open, as LoadResetTimes does for the physical maps; a twin already scheduled
+    // is left as it is (idempotent).  The world thread: startup after the modules' OnStartup registered their maps, and .mwastral open.  Logs nothing
+    void ScheduleAstralResets(uint8 world);
     void LoadInstanceSaves();
     void LoadCharacterBinds();
 
@@ -221,6 +225,9 @@ protected:
     static BoundInstancesMap emptyBoundInstancesMap;
 
 private:
+    // One map and difficulty's global reset: its time initialized or moved past now (instance_reset written), its extended time, its event
+    // queued.  startup: DirectExecute (LoadResetTimes), else async
+    void _ScheduleGlobalReset(uint32 mapid, Difficulty difficulty, uint32 resetTime, time_t now, time_t today, uint32 diff, bool startup);
     void _ResetOrWarnAll(uint32 mapid, Difficulty difficulty, bool warn, time_t resetTime);
     void _ResetSave(InstanceSaveHashMap::iterator& itr);
     bool lock_instLists{false};

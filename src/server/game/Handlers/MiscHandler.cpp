@@ -841,10 +841,17 @@ void WorldSession::HandleAreaTriggerOpcode(WorldPacket& recv_data)
     if (!at)
         return;
 
+    // MergedWorlds (MW-DEV A1b, astral; plan Rev 1 item 1): the trigger's map is resolved once, here, so a trigger touched on an astral twin leads
+    // to the twin of its target (when the character may stand there) for the map test, the enter check, the corpse compare and the teleport,
+    // which then goes EXACT.  On a physical map with no astral target, the target unchanged
+    uint32 triggerOptions = TELE_TO_NOT_LEAVE_TRANSPORT;
+    uint32 const targetMapId = player->ResolveTravelMap(at->target_mapId, triggerOptions);
+    triggerOptions |= TELE_TO_EXACT_MAP;
+
     bool teleported = false;
-    if (player->GetMapId() != at->target_mapId)
+    if (player->GetMapId() != targetMapId)
     {
-       if (Map::EnterState denyReason = sMapMgr->PlayerCannotEnter(at->target_mapId, player, false))
+       if (Map::EnterState denyReason = sMapMgr->PlayerCannotEnter(targetMapId, player, false))
         {
             bool reviveAtTrigger = false; // should we revive the player if he is trying to enter the correct instance?
             switch (denyReason)
@@ -864,7 +871,7 @@ void WorldSession::HandleAreaTriggerOpcode(WorldPacket& recv_data)
             {
                 if (!player->IsAlive() && player->HasCorpse())
                 {
-                    if (player->GetCorpseLocation().GetMapId() == at->target_mapId)
+                    if (player->GetCorpseLocation().GetMapId() == targetMapId)
                     {
                         player->ResurrectPlayer(0.5f);
                         player->SpawnCorpseBones();
@@ -881,7 +888,7 @@ void WorldSession::HandleAreaTriggerOpcode(WorldPacket& recv_data)
     }
 
     if (!teleported)
-        player->TeleportTo(at->target_mapId, at->target_X, at->target_Y, at->target_Z, at->target_Orientation, TELE_TO_NOT_LEAVE_TRANSPORT);
+        player->TeleportTo(targetMapId, at->target_X, at->target_Y, at->target_Z, at->target_Orientation, triggerOptions);
 }
 
 void WorldSession::HandleUpdateAccountData(WorldPacket& recv_data)

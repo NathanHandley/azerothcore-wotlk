@@ -208,6 +208,8 @@ void World::LoadConfigSettings(bool reload)
     sMWClassMgr->LoadWorldPlayMaxLevels();
     // Stage 10 chunk 10.7: whether players may ask for a class change (MW.ClassSwitch.PlayerRequests) and its cast
     sMWClassMgr->LoadClassSwitchSettings();
+    // MW-DEV A1b review M2 (UNTIL A2): the real-client astral guard's switch (MW.Astral.RealClientGuard)
+    MapWorlds::LoadAstralClientGuard();
     if (reload)
     {
         WorldSessionMgr::SessionMap const& clampSessions = sWorldSessionMgr->GetAllSessions();

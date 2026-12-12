@@ -165,6 +165,9 @@ namespace
         uint32 EntryPointMap = 0;
         bool HasHomebind = false;
         uint32 HomebindMap = 0;
+        float HomebindX = 0.0f;
+        float HomebindY = 0.0f;
+        float HomebindZ = 0.0f;
     };
 
     struct IdentityRow
@@ -304,6 +307,12 @@ void MWCharEnum::AppendBlock(MWEnumQueryHolder const& holder, std::vector<Object
             row.EntryPointMap = row.HasEntryPoint ? fields[14].Get<uint32>() : 0;
             row.HasHomebind = !fields[15].IsNull();
             row.HomebindMap = row.HasHomebind ? fields[15].Get<uint16>() : 0;
+            if (row.HasHomebind)
+            {
+                row.HomebindX = fields[16].Get<float>();
+                row.HomebindY = fields[17].Get<float>();
+                row.HomebindZ = fields[18].Get<float>();
+            }
         } while (result->NextRow());
     }
 
@@ -583,7 +592,8 @@ void MWCharEnum::AppendBlock(MWEnumQueryHolder const& holder, std::vector<Object
             Place const& place = MWCharEnum::SharesPlace(world) ? sharedPlace : placeOf(world);
             if (place.HasSpot)
             {
-                entry.MapId = place.MapId;
+                // MW-DEV A1b fix batch, UNTIL A2 (MWAstralClientGuard): a twin id is listed as its data map, as the login folds it
+                entry.MapId = MWAstralClientGuard() && MapWorlds::IsAstralMap(place.MapId) ? MapWorlds::GetDataMapId(place.MapId) : place.MapId;
                 entry.ZoneId = place.ZoneId;
                 entry.IdFlags |= MW_ENUM_ID_HAS_POSITION;
             }
@@ -645,6 +655,11 @@ void MWCharEnum::AppendBlock(MWEnumQueryHolder const& holder, std::vector<Object
 
         MWEnumCharacterCache& cached = cache[guidLow];
         cached.SavedWorld = savedWorld;
+        cached.HasHomebind = charRow.HasHomebind;
+        cached.HomebindMap = charRow.HomebindMap;
+        cached.HomebindX = charRow.HomebindX;
+        cached.HomebindY = charRow.HomebindY;
+        cached.HomebindZ = charRow.HomebindZ;
 
         data << uint16(recordBytes);
         data << uint32(guidLow);
