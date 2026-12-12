@@ -620,6 +620,81 @@ namespace
     }
 }
 
+namespace
+{
+    // One clock per victim, shared by all attacking creatures. New hits refresh the
+    // expiry but never postpone the next pulse. Carry sub-point damage across ticks.
+    struct EmberBurn final : DataMap::Base
+    {
+        ObjectGuid source;
+        uint32 stacks = 0;
+        uint32 remaining = 0;
+        uint32 tick = 3000;
+        uint32 fraction = 0;
+    };
+
+    constexpr uint64 EmberNumerator(uint32 maximum, uint32 stacks, uint32 fraction)
+    {
+        return uint64(maximum) * stacks + fraction;
+    }
+    static_assert(EmberNumerator(400, 1, 0) / 400 == 1 && EmberNumerator(10000, 3, 0) / 400 == 75);
+    static_assert(EmberNumerator(100, 1, 300) / 400 == 1);
+
+    void Ignite(Unit* attacker, Unit* victim)
+    {
+        if (!attacker || !attacker->IsCreature() || attacker == victim || !victim->IsInWorld() ||
+            !(victim->IsPlayer() || (victim->IsPet() && victim->GetOwnerGUID().IsPlayer())) ||
+            MWAstralVeils::ForMap(victim->GetMapId()) != MWAstralVeils::Ember)
+            return;
+
+        EmberBurn* burn = victim->CustomData.GetDefault<EmberBurn>("MW.EmberBurn");
+        burn->source = attacker->GetGUID();
+        burn->remaining = 9000;
+        if (burn->stacks != UINT32_MAX)
+            ++burn->stacks;
+    }
+
+    void UpdateEmberBurn(Unit* victim, uint32 diff)
+    {
+        if (!victim->IsPlayer() && !victim->IsPet())
+            return;
+        auto* burn = victim->CustomData.Get<EmberBurn>("MW.EmberBurn");
+        if (!burn)
+            return;
+        if (!victim->IsAlive() || MWAstralVeils::ForMap(victim->GetMapId()) != MWAstralVeils::Ember)
+        {
+            victim->CustomData.Erase("MW.EmberBurn");
+            return;
+        }
+        while (diff && burn)
+        {
+            uint32 step = std::min(diff, std::min(burn->tick, burn->remaining));
+            burn->tick -= step;
+            burn->remaining -= step;
+            diff -= step;
+            if (!burn->tick)
+            {
+                burn->tick = 3000;
+                uint64 total = EmberNumerator(victim->GetMaxHealth(), burn->stacks, burn->fraction);
+                burn->fraction = uint32(total % 400);
+                uint32 damage = uint32(std::min<uint64>(total / 400, INT32_MAX));
+                if (damage && !victim->IsImmunedToDamageOrSchool(SPELL_SCHOOL_MASK_FIRE))
+                {
+                    Unit* source = ObjectAccessor::GetUnit(*victim, burn->source);
+                    Unit::DealDamage(source ? source : victim, victim, damage, nullptr, DOT, SPELL_SCHOOL_MASK_FIRE, nullptr, false);
+                    // Damage callbacks can transfer the victim and release the state.
+                    burn = victim->CustomData.Get<EmberBurn>("MW.EmberBurn");
+                }
+            }
+            if (burn && (!burn->remaining || !victim->IsAlive()))
+            {
+                victim->CustomData.Erase("MW.EmberBurn");
+                return;
+            }
+        }
+    }
+}
+
 void Unit::Update(uint32 p_time)
 {
     sScriptMgr->OnUnitUpdate(this, p_time);
@@ -633,7 +708,12 @@ void Unit::Update(uint32 p_time)
         return;
 
     if (GetMap()->IsAstral())
+    {
+        UpdateEmberBurn(this, p_time);
+        if (!IsInWorld())
+            return;
         UpdateLightveil(this, p_time);
+    }
 
     if (GetMap()->IsAstral())
         UpdateSpores(this, p_time);
@@ -1803,6 +1883,8 @@ void Unit::DealSpellDamage(SpellNonMeleeDamage* damageInfo, bool durabilityLoss,
     // Call default DealDamage
     CleanDamage cleanDamage(damageInfo->cleanDamage, damageInfo->absorb, BASE_ATTACK, MELEE_HIT_NORMAL);
     uint32 dealt = Unit::DealDamage(this, victim, damageInfo->damage, &cleanDamage, SPELL_DIRECT_DAMAGE, SpellSchoolMask(damageInfo->schoolMask), spellProto, durabilityLoss, false, spell);
+    if (dealt && victim->IsAlive())
+        Ignite(this, victim);
     if (dealt && !victim->m_spellImmune[IMMUNITY_EFFECT].count(SPELL_EFFECT_KNOCK_BACK) && damageInfo->schoolMask == SPELL_SCHOOL_MASK_NORMAL && (damageInfo->HitInfo & SPELL_HIT_TYPE_CRIT))
         TerraveilImpact(this, victim);
 }
@@ -2210,6 +2292,7 @@ void Unit::DealMeleeDamage(CalcDamageInfo* damageInfo, bool durabilityLoss)
         }
     }
 
+    bool landed = false;
     bool physicalHit = false;
     for (uint8 i = 0; i < MAX_ITEM_PROTO_DAMAGES; ++i)
     {
@@ -2221,8 +2304,11 @@ void Unit::DealMeleeDamage(CalcDamageInfo* damageInfo, bool durabilityLoss)
         // Call default DealDamage
         CleanDamage cleanDamage(damageInfo->cleanDamage, damageInfo->damages[i].absorb, damageInfo->attackType, damageInfo->hitOutCome);
         uint32 dealt = Unit::DealDamage(this, victim, damageInfo->damages[i].damage, &cleanDamage, DIRECT_DAMAGE, SpellSchoolMask(damageInfo->damages[i].damageSchoolMask), nullptr, durabilityLoss);
+        landed |= dealt != 0;
         physicalHit |= dealt && damageInfo->damages[i].damageSchoolMask == SPELL_SCHOOL_MASK_NORMAL;
     }
+    if (landed && victim->IsAlive())
+        Ignite(this, victim);
     if (physicalHit && (damageInfo->HitInfo & HITINFO_CRITICALHIT) && !victim->m_spellImmune[IMMUNITY_EFFECT].count(SPELL_EFFECT_KNOCK_BACK))
         TerraveilImpact(this, victim);
 
@@ -12396,7 +12482,10 @@ void Unit::AddToWorld()
 void Unit::RemoveFromWorld()
 {
     if (IsInWorld() && GetMap()->IsAstral())
+    {
         CustomData.Erase("MW.Lightveil");
+        CustomData.Erase("MW.EmberBurn");
+    }
     if (IsInWorld() && GetMap()->IsAstral())
         CustomData.Erase("MW.SporeClock");
     // cleanup
