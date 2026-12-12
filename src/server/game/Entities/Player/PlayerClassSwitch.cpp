@@ -4853,6 +4853,7 @@ void Player::ApplyWowClassStart(MWClassId cls, uint8 slot, bool firstTime)
                 leftOver.emplace_back(entry.first, left);
         }
         std::vector<std::pair<uint32, uint32>> toMail;
+        std::vector<uint32> storedAmmo;                 // T1015: the ammunition this start put in the bags, in the order it was stored
         for (std::pair<uint32, uint32> const& entry : leftOver)
         {
             uint32 left = entry.second;
@@ -4867,6 +4868,9 @@ void Player::ApplyWowClassStart(MWClassId cls, uint8 slot, bool firstTime)
                 {
                     stored += left;
                     left = 0;
+                    if (ItemTemplate const* storedProto = sObjectMgr->GetItemTemplate(entry.first))
+                        if (storedProto->InventoryType == INVTYPE_AMMO)
+                            storedAmmo.push_back(entry.first);
                 }
             }
             // MW-DEV T919: one mailed item per maximum stack (Item::CreateItem cuts a larger count to one stack, and the rest was lost)
@@ -4907,6 +4911,34 @@ void Player::ApplyWowClassStart(MWClassId cls, uint8 slot, bool firstTime)
             }
             CharacterDatabase.CommitTransaction(trans);
         }
+
+        // MW-DEV T919 (T1015, the Integrator's option b): the start selects its ammunition, as stock Player::Create's second pass does (Player.cpp:
+        // 788-791: each start item that CanUseAmmo accepts is set in turn, so the last one stored wins), but only when none is selected: an existing
+        // PLAYER_AMMO_ID is never replaced.  Only from what this start put in the bags (not the container, not the mail), Primary or Secondary
+        // alike.  CanUseAmmo is asked first so a refusal is a debug line, not SetAmmo's equip error packet.  Here the class is seated and the
+        // reload done (_PerformClassSwitch step 8), so SetAmmo's field write and _ApplyAmmoBonuses (ranged damage) work on the new stats
+        uint32 ammoToSelect = 0;
+        if (!storedAmmo.empty() && GetUInt32Value(PLAYER_AMMO_ID) == 0)
+        {
+            for (uint32 ammoId : storedAmmo)
+            {
+                InventoryResult const ammoResult = CanUseAmmo(ammoId);
+                if (ammoResult == EQUIP_ERR_OK)
+                    ammoToSelect = ammoId;
+                else
+                    LOG_DEBUG("server.mwclass", "Player::ApplyWowClassStart: player {} ({}): start ammunition {} not selected (CanUseAmmo {})", GetName(),
+                        GetGUID().GetCounter(), ammoId, uint32(ammoResult));
+            }
+            if (ammoToSelect)
+            {
+                SetAmmo(ammoToSelect);
+                LOG_INFO("server.mwclass", "Player::ApplyWowClassStart: player {} ({}): start ammunition {} selected as its {} (PLAYER_AMMO_ID now {})", GetName(),
+                    GetGUID().GetCounter(), ammoToSelect, slotName, GetUInt32Value(PLAYER_AMMO_ID));
+            }
+        }
+        else if (!storedAmmo.empty())
+            LOG_DEBUG("server.mwclass", "Player::ApplyWowClassStart: player {} ({}): ammunition {} already selected; the start's is not", GetName(),
+                GetGUID().GetCounter(), GetUInt32Value(PLAYER_AMMO_ID));
 
         // The spells a character of the class is created with cast on it (a Warrior's Battle Stance)
         for (uint32 spellId : info->castSpells)
