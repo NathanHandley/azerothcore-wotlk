@@ -1172,6 +1172,18 @@ void ScriptMgr::OnPlayerGiveXPToProgression(Player* player, uint8 slot, uint32 x
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_GIVE_XP_TO_PROGRESSION, script->OnPlayerGiveXPToProgression(player, slot, xp, victim));
 }
 
+// MergedWorlds (research 37, 37-E2): true unless a script vetoes
+bool ScriptMgr::OnPlayerCanEarnClassShare(Player* player, uint8 slot, MWXPAward const& award)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_EARN_CLASS_SHARE, !script->OnPlayerCanEarnClassShare(player, slot, award));
+}
+
+// MergedWorlds (research 37, 37-E2, O-315 T957/T958): false unless a script says a seated class can use the experience
+bool ScriptMgr::OnPlayerCanUseExperienceAtMax(Player const* player)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS_WITH_DEFAULT_FALSE(PlayerScript, PLAYERHOOK_CAN_USE_EXPERIENCE_AT_MAX, script->OnPlayerCanUseExperienceAtMax(player));
+}
+
 void ScriptMgr::OnPlayerBeforeLoadActions(Player* player)
 {
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_BEFORE_LOAD_ACTIONS, script->OnPlayerBeforeLoadActions(player));

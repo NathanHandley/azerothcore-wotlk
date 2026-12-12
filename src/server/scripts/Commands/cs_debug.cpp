@@ -3382,7 +3382,7 @@ public:
         return true;
     }
 
-    // `.mwclass xp simulate <world> <bodyLevel> <amount> [classWorld classLevel]`: KE and the Secondary's credit as 37-E2 will work it out (the same
+    // `.mwclass xp simulate <world> <bodyLevel> <amount> [classWorld classLevel]`: KE and the Secondary's credit as 37-E2 works it out (the same
     // MWExperience::ComputeShare), with the current MW.Experience.* keys.  A class world other than 0 (WoW) and 5 (EverQuest) is read as one that owns
     // its progress (base and job, no cap here: the module caps).  Gives nothing
     static bool HandleMWClassXpSimulateCommand(ChatHandler* handler, uint32 world, uint32 bodyLevel, uint32 amount, Optional<uint32> classWorld,
@@ -3404,8 +3404,9 @@ public:
         MWXPConfig const& config = sMWExperience->GetConfig();
         double const bodyBaseline = MWExperience::ReadRow(*tables, uint8(world), uint8(bodyLevel), false);
         handler->PSendSysMessage("mwclass xp simulate: world {} ({}) body level {} amount {}: B_W {:.2f}, KE {:.4f}; SecondaryShare {}%, MaxLevelsPerAward {}, "
-            "Convert {} (nothing is given; 37-E1 awards no share)", world, MWWorlds::GetWorldName(uint8(world)), bodyLevel, amount, bodyBaseline,
-            bodyBaseline > 0.0 ? double(amount) / bodyBaseline : 0.0, config.secondaryShare, config.maxLevelsPerAward, config.convert ? 1 : 0);
+            "Convert {} (nothing is given; awards: {})", world, MWWorlds::GetWorldName(uint8(world)), bodyLevel, amount, bodyBaseline,
+            bodyBaseline > 0.0 ? double(amount) / bodyBaseline : 0.0, config.secondaryShare, config.maxLevelsPerAward, config.convert ? 1 : 0,
+            sMWExperience->GateText());
 
         auto simulateOne = [&](uint8 earnerWorld, uint32 earnerLevel)
         {
@@ -4912,8 +4913,8 @@ public:
     // .mwclass level <primary|secondary> <level> [player] (D107): a class's own level.  The Primary's goes through the stock level change, exactly as GM
     // .character level does it for an online character (GiveLevel, InitTalentForLevel, PLAYER_XP 0, the same line to the player; above the hard-coded
     // maximum it is held to it).  The Secondary's through Player::SetClassRealLevel: the record takes the level with no experience in it and the same
-    // seam as the experience pool follows (levels worked out again, the class set sent, the world handler told); a world module's own experience pool
-    // is not touched.  Nothing is written now: the next save writes it.  Stage 10 chunk 10.10b: a Primary whose world owns its progress (a Ragnarok or
+    // seam as GiveClassXP's level change follows (levels worked out again, the class set sent, the world handler told); a world module's own experience
+    // pool (mod-everquest's, until 37-E4) is not touched.  Nothing is written now: the next save writes it.  Stage 10 chunk 10.10b: a Primary whose world owns its progress (a Ragnarok or
     // City of Heroes class) is set by its own game, as its Secondary would be (Player::SetClassRealLevel: the handler's SetClassLevelByCore, whose report
     // moves the record first and the character's own level after it, quietly), never by GiveLevel.  The world thread while no map updates (a command)
     static bool HandleMWClassLevelCommand(ChatHandler* handler, std::string slotName, int32 level, Optional<PlayerIdentifier> playerTarget)

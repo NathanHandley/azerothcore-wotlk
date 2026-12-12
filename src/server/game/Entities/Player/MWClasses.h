@@ -1138,7 +1138,8 @@ public:
     virtual double BuildExperienceBaseline(uint8 /*level*/, bool /*job*/) const { return 0.0; }
     // 37-E2: credit a class whose world owns its progress (OwnsClassProgress) with its own game's experience, in or out of the form: the module
     // writes its identity, caps it (LC-3), prints its line (LC-4) and reports through Player::SetClassProgress; returns the base it took.  base
-    // and job are rounded and uncapped.  Only the Secondary reaches this.  source: PlayerXPSource.  Not called by anything in 37-E1
+    // and job are rounded and uncapped.  Only the Secondary reaches this.  source: PlayerXPSource.  Called by Player::AwardBodyExperience (37-E2),
+    // only while MWExperience::AreSharesOn (dark until 37-E4)
     virtual uint64 CreditClassExperience(Player* /*player*/, uint8 /*slot*/, MWClassId /*cls*/, uint64 /*base*/, uint64 /*job*/, uint8 /*source*/) { return 0; }
 };
 

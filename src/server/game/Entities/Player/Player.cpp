@@ -16,6 +16,7 @@
  */
 
 #include "MWAbilityLink.h"
+#include "MWExperience.h"
 #include "MWMeta.h"
 #include "MWRollover.h"
 #include "MWStandby.h"
@@ -2732,7 +2733,7 @@ void Player::SendLogXPGain(uint32 GivenXP, Unit* victim, uint32 BonusXP, bool re
     SendDirectMessage(&data);
 }
 
-void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward)
+void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward, PlayerXPSource source)
 {
     if (xp < 1)
         return;
@@ -2745,6 +2746,14 @@ void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward)
 
     if (victim && victim->IsCreature() && !victim->ToCreature()->hasLootRecipient())
         return;
+
+    // MergedWorlds research 37 (37-E2, spec 4.2, PLAN 3.7): the one entry, after the guards above and BEFORE the clamp guard (the world clamp stops
+    // the Primary, not the Secondary: research 14 Q2), the set-fit guard (the entry makes its own) and IsLevelStockProgress (an owned Primary out of
+    // form still shares stock awards, Rev 1 M2).  Stock rules valued xp, so Azeroth's table (T578 LC-8; Norrath shares it, O-178), at GetLevel(),
+    // the clamped play level when clamped.  It returns xp unchanged, always (the Primary is identity), and does nothing at all until 37-E4
+    // declares the Secondary pool retired (MWExperience::AreSharesOn).  The source is QUEST_DF whenever isLFGReward, so the entry's dead test (it
+    // derives isLFGReward from QUEST_DF) can never differ from the one above (review E2 N3)
+    xp = AwardBodyExperience({ uint8(MW_WORLD_AZEROTH), GetLevel(), xp, uint8(isLFGReward ? XPSOURCE_QUEST_DF : source), victim, true });
 
     // MergedWorlds stage 3b-2: no experience while the world clamp holds the level lower (the owner's Q1 default).  Without this the level-up
     // loop below would count from the play level and GiveLevel(play level + 1) would take the real level DOWN to it
@@ -2768,8 +2777,8 @@ void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward)
     // MergedWorlds stage 10 chunk 10.10 (research 15 section 4.3): a Primary whose world owns its progress (a Ragnarok or City of Heroes class) gains its
     // own game's experience only (its module reports it, Player::SetClassProgress); stock experience (a kill's, a quest's, exploration's) would level the
     // character past its game character, so none is given or shown.  The OnPlayerGiveXP hooks run in the callers before this (KillRewarder, exploration,
-    // battlegrounds), so mod-everquest's Secondary experience pool still fills from a kill, and a Secondary still levels (GiveClassXP).  A quest pays
-    // money instead (RewardQuest, chunk 10.10b)
+    // battlegrounds), so mod-everquest's Secondary experience pool still fills from a kill until 37-E4 retires it; research 37's share (the entry
+    // above) is the Secondary's from then on.  A quest pays money instead (RewardQuest, chunk 10.10b)
     if (!IsLevelStockProgress())
         return;
 
@@ -6960,17 +6969,14 @@ void Player::CheckAreaExploreAndOutdoor()
             uint8 playerLevel = GetLevel();
             sScriptMgr->OnPlayerBeforeGetLevelForXPGain(this, playerLevel);
 
-            if (playerLevel >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
+            // The stock exploration amount for a level (moved into a lambda for research 37's site below; the stock branch is unchanged)
+            auto explorationXP = [areaEntry](uint8 xpLevel) -> uint32
             {
-                SendExplorationExperience(areaId, 0);
-            }
-            else
-            {
-                int32 diff = int32(playerLevel) - areaEntry->area_level;
+                int32 diff = int32(xpLevel) - areaEntry->area_level;
                 uint32 XP = 0;
                 if (diff < -5)
                 {
-                    XP = uint32(sObjectMgr->GetBaseXP(playerLevel + 5) * sWorld->getRate(RATE_XP_EXPLORE));
+                    XP = uint32(sObjectMgr->GetBaseXP(xpLevel + 5) * sWorld->getRate(RATE_XP_EXPLORE));
                 }
                 else if (diff > 5)
                 {
@@ -6986,9 +6992,29 @@ void Player::CheckAreaExploreAndOutdoor()
                 {
                     XP = uint32(sObjectMgr->GetBaseXP(areaEntry->area_level) * sWorld->getRate(RATE_XP_EXPLORE));
                 }
+                return XP;
+            };
+
+            if (playerLevel >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
+            {
+                SendExplorationExperience(areaId, 0);
+                // MergedWorlds research 37 (37-E2, PLAN Rev 1 M3; spec X4): at the server's max, or at mod-everquest's LevelCap park (the hook above
+                // reports 255), the Primary gets nothing and GiveXP is never reached, so the Secondary's share of the would-be amount is given here:
+                // the stock amount at the unit's level GetLevel() (the play level when clamped, as X7), primaryTakes false.  No OnPlayerGiveXP (as RewardQuest's money branch: nothing is
+                // given to the body).  Only while the gate is open, so trunk runs nothing new here before 37-E4.
+                // O-315 (answered T957, design T958): while a seated class can still use the experience (HasUsableExperienceAtMax) the award
+                // counts as taken (primaryTakes true), so the Bonus may earn its AA (the entry's Bonus guard); otherwise false, as built.  The
+                // amount and the 0 sent to the client are unchanged
+                if (sMWExperience->AreSharesOn())
+                    if (uint32 wouldBe = explorationXP(GetLevel()))
+                        AwardBodyExperience({ uint8(MW_WORLD_AZEROTH), GetLevel(), wouldBe, uint8(XPSOURCE_EXPLORE), nullptr, HasUsableExperienceAtMax() });
+            }
+            else
+            {
+                uint32 XP = explorationXP(playerLevel);
 
                 sScriptMgr->OnPlayerGiveXP(this, XP, nullptr, PlayerXPSource::XPSOURCE_EXPLORE);
-                GiveXP(XP, nullptr);
+                GiveXP(XP, nullptr, 1.0f, false, PlayerXPSource::XPSOURCE_EXPLORE);
                 SendExplorationExperience(areaId, XP);
             }
             LOG_DEBUG("entities.player", "Player {} discovered a new area: {}", GetGUID().ToString(), areaId);
@@ -7395,7 +7421,7 @@ bool Player::RewardHonor(Unit* uVictim, uint32 groupsize, int32 honor, bool awar
             {
                 uint32 xp = static_cast<uint32>(honor * (3 + GetLevel() * 0.30f) * sWorld->getRate(RATE_XP_BATTLEGROUND_BONUS));
                 sScriptMgr->OnPlayerGiveXP(this, xp, nullptr, PlayerXPSource::XPSOURCE_BATTLEGROUND);
-                GiveXP(xp, nullptr);
+                GiveXP(xp, nullptr, 1.0f, false, PlayerXPSource::XPSOURCE_BATTLEGROUND);
             }
         }
 

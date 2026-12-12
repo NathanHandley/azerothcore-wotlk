@@ -16,7 +16,7 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
-// MergedWorlds cross-world experience, chunk 37-E1: see MWExperience.h
+// MergedWorlds cross-world experience, chunks 37-E1 (tables) and 37-E2 (the gate; the entry is Player::AwardBodyExperience): see MWExperience.h
 
 #include "MWExperience.h"
 #include "Config.h"
@@ -65,6 +65,35 @@ void MWExperience::LoadConfig()
 
     // Config only: the runtime state (37-E2's interlock) is not in MWXPConfig, so this assignment cannot clear it (design check S2)
     _config = config;
+}
+
+void MWExperience::DeclareSecondaryPoolRetired(char const* by)
+{
+    // First declaration wins and is logged; a repeat (every .reload config runs the module's OnAfterConfigLoad again) changes nothing
+    if (_poolRetired.load(std::memory_order_acquire))
+        return;
+    _poolRetiredBy = (by && *by) ? by : "a module";
+    _poolRetired.store(true, std::memory_order_release);
+    LOG_INFO("server.loading", "Cross-world experience: {} declared the Secondary experience pool retired (37-E4); with MW.Experience.Enable 1 "
+        "the Secondary and Bonus shares are ON", _poolRetiredBy);
+}
+
+std::string MWExperience::GateText() const
+{
+    if (_selfTestForce.load(std::memory_order_acquire))
+        return "shares FORCED ON by a selftest";
+    switch (_config.enable)
+    {
+        case 0:
+            return "shares OFF (MW.Experience.Enable 0)";
+        case 2:
+            return "shares FORCED ON (MW.Experience.Enable 2: test rigs only)";
+        default:
+            break;
+    }
+    if (IsSecondaryPoolRetired())
+        return Acore::StringFormat("shares ON (the Secondary pool was retired by {})", _poolRetiredBy);
+    return "shares OFF, waiting for 37-E4 (the Secondary pool is not retired)";
 }
 
 double MWExperience::AzerothRow(uint8 level, float rate)
@@ -415,8 +444,8 @@ void MWExperience::Build(char const* why, std::vector<std::string>* out)
         lines.push_back(SummaryLine(world, summary, summary.built > 0, why));
     }
     tables->built[MW_WORLD_NORRATH] = tables->built[MW_WORLD_AZEROTH];
-    lines.push_back(Acore::StringFormat("Cross-world experience ({}): world 5 (Norrath) reads world 0's rows (O-178); tables built in {} ms; "
-        "no share is awarded by this build (37-E1)", why, GetMSTimeDiffToNow(startMs)));
+    lines.push_back(Acore::StringFormat("Cross-world experience ({}): world 5 (Norrath) reads world 0's rows (O-178); tables built in {} ms; {}",
+        why, GetMSTimeDiffToNow(startMs), GateText()));
 
     for (uint8 world = 0; world < MAX_MW_WORLDS; ++world)
         _overrides[world] = overrides[world];
@@ -428,6 +457,10 @@ void MWExperience::Build(char const* why, std::vector<std::string>* out)
         if (out)
             out->push_back(line);
     }
+    // 37-E2 (PLAN section 4): a forced gate is a test rig's, never a release's: one WARN at every build (designed; allow-core.txt)
+    if (_config.enable == 2)
+        LOG_WARN("server.loading", "Cross-world experience ({}): MW.Experience.Enable = 2 forces shares ON whether or not the Secondary experience "
+            "pool is retired (test rigs only: with the pool alive a Secondary is paid twice)", why);
 }
 
 void MWExperience::RebuildWorld(uint8 world, char const* why)

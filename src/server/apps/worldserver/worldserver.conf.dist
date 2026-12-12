@@ -5144,11 +5144,13 @@ MW.Astral.RealClientGuard = 1
 #
 #    MW.Experience.Enable
 #        Description: Cross-world experience (research 37): a Secondary's share of what its body earns,
-#                     level-proportional. Chunk 37-E1 builds only the baseline tables (startup log
-#                     lines "Cross-world experience", GM .mwclass xp baseline|simulate|reload); no
-#                     share is awarded by this build whatever this is. From 37-E2: 0 off; 1 on once
-#                     the Secondary experience pool's owner (mod-everquest, 37-E4) has retired it;
-#                     2 forced on (test rigs only). Read at startup and at .reload config.
+#                     level-proportional, and an EverQuest Bonus's AA experience while the Primary is
+#                     at its top. 0 off; 1 on once the Secondary experience pool's owner
+#                     (mod-everquest, 37-E4) has declared the pool retired (until then nothing is
+#                     awarded: the startup line says "shares OFF, waiting for 37-E4"); 2 forced on
+#                     whatever the pool (TEST RIGS ONLY: with the pool alive a Secondary is paid
+#                     twice; one WARN at startup and at each reload). Read at startup and at
+#                     .reload config; a reload never undoes the module's declaration.
 #        Default:     1
 #
 #    MW.Experience.SecondaryShare
@@ -5166,7 +5168,7 @@ MW.Astral.RealClientGuard = 1
 #        Default:     1
 #
 #    MW.Experience.LogAwards
-#        Description: 1 = one debug line per award (KE and each credit), from 37-E2.
+#        Description: 1 = one line per award (KE and each credit), server.mwclass INFO.
 #        Default:     0
 #
 #                     The tables: Azeroth's from the stock same-level kill x Rate.XP.Kill, Norrath
