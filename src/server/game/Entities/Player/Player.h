@@ -2875,9 +2875,10 @@ public:
     // HasUsableExperienceAtMax, counts as one) and never while the world clamp holds the Primary (T953).
     // Returns what the Primary takes: award.amount (clamped to uint32) when award.primaryTakes, else 0; ALWAYS that, gate on or off, guard or not
     // (the Primary is identity while Azeroth and Norrath share one table, O-178).  Never raises the Primary's level.  Not re-entrant: a nested call
-    // is logged and gives no share.  The player's map thread (or the world thread, as GiveXP's callers).  primaryTakes true is for stock callers only
+    // is logged and gives no share.  The player's map thread (or the world thread, as GiveXP's callers).  primaryTakes true means the Primary is paid as
+    // experience in its own system (T961: modules pass true for RO/CoH kills and quests paid as experience, false only for money); stock callers
     // (Player::GiveXP, and the exploration branch at the max while HasUsableExperienceAtMax; world MW_WORLD_AZEROTH): the Primary is identity only
-    // because Azeroth's table values the amount (review E2 N8); a module passes false
+    // because Azeroth's table values the amount (review E2 N8); a module passes false only for an award paid in money
     uint32 AwardBodyExperience(MWXPAward const& award);
     // MergedWorlds research 37 (37-E2; owner question O-315 answered T957, design T958): at the server's max, can a seated class still use
     // experience, so a quest pays it (and not the max-level gold) and an area discovered at the max lets the Bonus earn?  False unless

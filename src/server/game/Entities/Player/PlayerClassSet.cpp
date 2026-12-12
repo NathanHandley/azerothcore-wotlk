@@ -1434,7 +1434,7 @@ uint32 Player::AwardBodyExperience(MWXPAward const& award)
     if (bonus.IsSet() && !sMWClassMgr->IsClassProgressOwnedByWorld(bonus.cls))
     {
         // Ruling T954 (review E2 S1), kept by O-315's answer (T957, design T958): the Bonus earns only on an award the Primary takes (primaryTakes:
-        // GiveXP's), never on one paid elsewhere (RewardQuest's money branch, 37-E4's zeroing-site reports unless the module passes true).  While
+        // GiveXP's, or a module's RO/CoH kill or quest paid as experience in its own system, T961), never on one paid in money (RewardQuest's money branch).  While
         // a seated class can use the experience at the max (HasUsableExperienceAtMax) the quest takes GiveXP (so this passes as "taken") and
         // exploration at the max or the park passes primaryTakes true; otherwise they are paid elsewhere, as before
         if (!award.primaryTakes)
