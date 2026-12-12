@@ -184,11 +184,13 @@ MWWorldStartHints MWWorldStart::OfflineLoginHints(ObjectGuid guid, bool hasRow, 
     }
 
     // As Player::_LoadHomeBind (PlayerStorage.cpp), which the login runs before its override: the row when valid (the same test), else the race
-    // and class start
-    if (hasRow && IsAcceptedHomebind(row.GetMapId(), row.GetPositionX(), row.GetPositionY(), row.GetPositionZ(), expansion))
+    // and class start.  Round 19 (T903 x A1b): _LoadHomeBind folds the stored map to its data id BEFORE the test (a homebind is a data id), so
+    // this does too, or a legacy twin row would be refused here and accepted at the login
+    uint32 const rowMapId = MapWorlds::GetDataMapId(row.GetMapId());
+    if (hasRow && IsAcceptedHomebind(rowMapId, row.GetPositionX(), row.GetPositionY(), row.GetPositionZ(), expansion))
     {
         hints.hasHomebind = true;
-        hints.homebind = row;
+        hints.homebind.WorldRelocate(rowMapId, row.GetPositionX(), row.GetPositionY(), row.GetPositionZ(), row.GetOrientation());
     }
     else if (PlayerInfo const* info = sObjectMgr->GetPlayerInfo(hints.race, hints.playerClass))
     {
