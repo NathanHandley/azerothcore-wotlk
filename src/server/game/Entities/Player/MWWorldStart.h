@@ -49,8 +49,9 @@ enum MWWorldStartSource : uint8
     MW_WORLD_START_FIRST        = 4     // The world's first playercreateinfo start
 };
 
-// What a caller already knows about the character.  LoadFromDB has all of it (the homebind is loaded before the override); a caller with a guid
-// alone uses the plain Resolve, which takes race and class from the character cache and has no homebind
+// What a caller already knows about the character.  LoadFromDB has all of it (the homebind is loaded before the override).  A caller with a guid
+// alone, for an identity login or its 0x570 answer, builds them with OfflineLoginHints (the homebind the login would load) and asks
+// ResolveLoginStart, never Resolve with no homebind (T903: that was reason 7's bug)
 struct MWWorldStartHints
 {
     bool hasHomebind = false;
@@ -64,8 +65,18 @@ namespace MWWorldStart
     // The world start of world for the character, sub its position sub-key (Primal Earth's side, else 0).  True with loc set; false: none
     // (reason 7).  source, when given, says which step answered (MWWorldStartSource)
     AC_GAME_API bool Resolve(ObjectGuid guid, uint8 world, uint8 sub, WorldLocation& loc, MWWorldStartHints const& hints, uint8* source = nullptr);
-    // The same with no homebind, race and class from the character cache
-    AC_GAME_API bool Resolve(ObjectGuid guid, uint8 world, uint8 sub, WorldLocation& loc);
+
+    // T903: the start of an identity login with no stored spot (or one turned away), the one rule of the login's override (PlayerLoginIdentity.cpp)
+    // and of MSG_MW_LOGIN_IDENTITY's reason 7, so the two never drift.  Azeroth and Norrath are one place (O-291): a homebind on a map of either
+    // is its start; otherwise the world start of the world (Azeroth's for the one place, sub 0).  placeWorld: the world the start lies in.
+    // T903 review S3: a homebind on an astral twin whose plane is not open folds to its physical map first (as the stored row's step 2)
+    AC_GAME_API bool ResolveLoginStart(ObjectGuid guid, uint8 world, MWWorldStartHints const& hints, WorldLocation& loc, uint8& placeWorld, uint8& source);
+    // T903: the hints the login has, for a character offline: race and class from the character cache, and the homebind as Player::_LoadHomeBind
+    // makes it from the stored row (hasRow; IsAcceptedHomebind), else the race and class start
+    AC_GAME_API MWWorldStartHints OfflineLoginHints(ObjectGuid guid, bool hasRow, WorldLocation const& row, uint8 expansion);
+    // T903 review S2: whether Player::_LoadHomeBind keeps a character_homebind row: a known map, valid coordinates, not instanced, and a map of
+    // the session's expansion.  The one test of _LoadHomeBind and OfflineLoginHints.  Any thread
+    AC_GAME_API bool IsAcceptedHomebind(uint32 mapId, float x, float y, float z, uint8 expansion);
 
     // Whether loc is a valid start in world: a known, non-instanced map of the world and valid coordinates.  Any thread
     AC_GAME_API bool IsValidStart(uint8 world, WorldLocation const& loc);

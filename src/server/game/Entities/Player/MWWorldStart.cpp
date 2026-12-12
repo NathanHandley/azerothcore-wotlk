@@ -22,6 +22,7 @@
 #include "CharacterCache.h"
 #include "DBCStores.h"
 #include "Log.h"
+#include "MWCharEnum.h"
 #include "MWClasses.h"
 #include "MapMgr.h"
 #include "MapWorlds.h"
@@ -138,7 +139,42 @@ bool MWWorldStart::Resolve(ObjectGuid guid, uint8 world, uint8 sub, WorldLocatio
     return false;
 }
 
-bool MWWorldStart::Resolve(ObjectGuid guid, uint8 world, uint8 sub, WorldLocation& loc)
+bool MWWorldStart::ResolveLoginStart(ObjectGuid guid, uint8 world, MWWorldStartHints const& loginHints, WorldLocation& loc, uint8& placeWorld, uint8& source)
+{
+    source = MW_WORLD_START_NONE;
+
+    // T903 review S3: a homebind on an astral twin whose plane is not open folds to the physical map, same coordinates, as the stored row's step 2
+    // (PlayerLoginIdentity.cpp).  Defensive: no bind lands on a twin until A1b
+    MWWorldStartHints hints = loginHints;
+    if (hints.hasHomebind && MapWorlds::IsAstralMap(hints.homebind.GetMapId())
+        && !MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(hints.homebind.GetMapId()), MAP_PLANE_ASTRAL))
+        hints.homebind.WorldRelocate(MapWorlds::GetDataMapId(hints.homebind.GetMapId()), hints.homebind.GetPositionX(),
+            hints.homebind.GetPositionY(), hints.homebind.GetPositionZ(), hints.homebind.GetOrientation());
+
+    // Lead ruling on 18.19 review N1 (O-291): Azeroth and Norrath are one place, so a homebind on a map of either is a valid start of it
+    if (MWCharEnum::SharesPlace(world) && hints.hasHomebind)
+    {
+        uint8 const homebindWorld = MapWorlds::GetWorldOfMap(hints.homebind.GetMapId());
+        if (MWCharEnum::SharesPlace(homebindWorld) && IsValidStart(homebindWorld, hints.homebind))
+        {
+            loc = hints.homebind;
+            placeWorld = homebindWorld;
+            source = MW_WORLD_START_HOMEBIND;
+            return true;
+        }
+    }
+
+    // Azeroth's and Norrath's one place otherwise starts at Azeroth's start (O-291, no EverQuest start hook needed).  The sub is 0: Primal Earth's
+    // side needs the class set, which loads after the map pick (the seated hook can correct the spot)
+    uint8 const startWorld = MWCharEnum::SharesPlace(world) ? MWCharEnum::SHARED_PLACE_WORLDS[0] : world;
+    if (!Resolve(guid, startWorld, 0, loc, hints, &source))
+        return false;
+
+    placeWorld = startWorld;
+    return true;
+}
+
+MWWorldStartHints MWWorldStart::OfflineLoginHints(ObjectGuid guid, bool hasRow, WorldLocation const& row, uint8 expansion)
 {
     MWWorldStartHints hints;
     if (CharacterCacheEntry const* entry = sCharacterCache->GetCharacterCacheByGuid(guid))
@@ -147,7 +183,25 @@ bool MWWorldStart::Resolve(ObjectGuid guid, uint8 world, uint8 sub, WorldLocatio
         hints.playerClass = entry->Class;
     }
 
-    return Resolve(guid, world, sub, loc, hints);
+    // As Player::_LoadHomeBind (PlayerStorage.cpp), which the login runs before its override: the row when valid (the same test), else the race
+    // and class start
+    if (hasRow && IsAcceptedHomebind(row.GetMapId(), row.GetPositionX(), row.GetPositionY(), row.GetPositionZ(), expansion))
+    {
+        hints.hasHomebind = true;
+        hints.homebind = row;
+    }
+    else if (PlayerInfo const* info = sObjectMgr->GetPlayerInfo(hints.race, hints.playerClass))
+    {
+        hints.hasHomebind = true;
+        hints.homebind.WorldRelocate(info->mapId, info->positionX, info->positionY, info->positionZ, 0.0f);
+    }
+    return hints;
+}
+
+bool MWWorldStart::IsAcceptedHomebind(uint32 mapId, float x, float y, float z, uint8 expansion)
+{
+    MapEntry const* bindMapEntry = sMapStore.LookupEntry(mapId);
+    return bindMapEntry && MapMgr::IsValidMapCoord(mapId, x, y, z) && !bindMapEntry->Instanceable() && expansion >= bindMapEntry->Expansion();
 }
 
 char const* MWWorldStart::GetSourceName(uint8 source)
