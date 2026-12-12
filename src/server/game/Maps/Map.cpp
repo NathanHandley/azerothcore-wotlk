@@ -17,6 +17,7 @@
 
 #include "Map.h"
 #include "MWAstralVeils.h"
+#include "MWAstralHazards.h"
 #include "EQZoneMap.h"
 #include "Battleground.h"
 #include "CellImpl.h"
@@ -527,6 +528,8 @@ void Map::Update(const uint32 t_diff, const uint32 s_diff, bool  /*thread*/)
     UpdatePlayersRedirectKickEvent(t_diff);
 
     UpdateWeather(t_diff);
+    if (IsAstral())
+        MWAstralHazards::Update(this, t_diff);
     UpdateExpiredCorpses(t_diff);
 
     sScriptMgr->OnMapUpdate(this, t_diff);
