@@ -25,7 +25,8 @@
  *
  * check, grid and tune read only the immutable grid and the setting atomics, so the console may run them at any time; the player commands run on the
  * world thread while the maps are idle (part 1's rule).  learn, unlearn, reset and specswitch honor MW.Meta.ApplyIntervalMs like the player's ops
- * (.mwmeta tune ApplyIntervalMs 0 for a quick rig).
+ * (.mwmeta tune ApplyIntervalMs 0 for a quick rig).  An op a GM runs on another player uses that player's rate window, so the player's own next op
+ * may answer 8 (busy) right after it (review N7).
  */
 
 #include "Chat.h"
@@ -531,9 +532,11 @@ public:
         if (!player)
             return false;
         std::string detail;
-        if (!player->SetMetaSpecNow(uint8(std::min<uint32>(spec, 255)), GmName(handler), detail))
+        bool changed = false;
+        if (!player->SetMetaSpecNow(uint8(std::min<uint32>(spec, 255)), GmName(handler), detail, changed))
             return Fail(handler, Acore::StringFormat("mwmeta spec {}: {}", player->GetName(), detail));
-        return ReplyMetaOp(handler, player, "spec", MW_META_RESULT_OK, detail, true);
+        // Review N5: "written at the next update" only when the spec changed
+        return ReplyMetaOp(handler, player, "spec", MW_META_RESULT_OK, detail, changed);
     }
 
     static bool HandleSpecSwitchCommand(ChatHandler* handler, Tail text)
@@ -567,6 +570,17 @@ public:
         return ReplyMetaOp(handler, player, "specswitch", result, detail, false);
     }
 
+    // 30-M2b-core (review S4, spec 4.2): a running value may have lowered a total (MW.Meta.TestGrants 0 leaves the test points uncounted), so the
+    // live layout is checked against free below 0 at the player's next update (Player::_UpdateMetaPoints, then _ResetMetaIfOverspent).  writePending
+    // runs that update without a recompute (N14: earned is never raised by a tune) and writes only what is dirty: nothing, unless the check reset.
+    // The world thread while the maps are idle (a command, .reload config)
+    static void MarkOverspentCheck(Player* player)
+    {
+        if (MWMetaState* state = player->GetMetaState())
+            if (state->loaded)
+                state->writePending = true;
+    }
+
     static bool HandleTuneCommand(ChatHandler* handler, Optional<std::string> key, Optional<std::string> value)
     {
         if (!key || !value)
@@ -585,7 +599,10 @@ public:
         // only a flag each (the world thread, maps idle).  Their earned follows at their next level change or a .mwmeta recompute
         for (auto const& [guid, online] : ObjectAccessor::GetPlayers())
             if (online)
+            {
                 online->MarkProgressionSummaryDirty();
+                MarkOverspentCheck(online);
+            }
         handler->SendSysMessage("Set " + reply + ". It is lost at a restart or .reload config; to keep it, put this line in the env's worldserver.conf:");
         handler->SendSysMessage(reply);
         return true;
@@ -601,6 +618,11 @@ public:
     void OnAfterConfigLoad(bool reload) override
     {
         sMWMetaMgr->LoadSettings(reload);
+        // 30-M2b-core (review S4): a reloaded MW.Meta.TestGrants 0 may leave a live layout over its points; checked at each player's next update
+        if (reload)
+            for (auto const& [guid, online] : ObjectAccessor::GetPlayers())
+                if (online)
+                    mwmeta_commandscript::MarkOverspentCheck(online);
     }
 };
 

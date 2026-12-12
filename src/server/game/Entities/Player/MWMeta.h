@@ -246,9 +246,12 @@ struct MWMetaSpecSwitch
     uint32 startMs = 0;                                     // getMSTime() at the start
     uint32 durationMs = 0;                                  // the timer's length (spell mode: 0, the spell's own cast time rules)
     uint32 mapId = 0;                                       // where it started: a move of more than 0.1 yd, or another map, cancels
-    float x = 0.0f;
-    float y = 0.0f;
+    float x = 0.0f;                                         // the world position; on a transport (transportGuid set) its offset on the
+    float y = 0.0f;                                         // transport instead (review S2), so riding a boat standing still is no move
     float z = 0.0f;
+    uint64 transportGuid = 0;                               // GetTransGUID() raw at the start, 0 none; boarding or leaving one is a move
+    uint8 role = 0;                                         // the two roles at the start: a role change mid-switch cancels it (review N2)
+    uint8 secondaryRole = 0;
 };
 
 struct MWMetaState
@@ -281,6 +284,7 @@ struct MWMetaState
     // 30-M2b-core, memory only.  lastResult: the outcome of the last op 0-3 (spec 8.1's lastResult, for 30-M4's state message).  lastApplyMs: getMSTime()
     // of the last accepted op 0-2 (applyStamped false: none yet), for MW.Meta.ApplyIntervalMs; the column last_apply_at keeps whole seconds, too
     // coarse for it.  specSwitch: the spec switch under way
+    // (last_apply_at, the column, is the last layout edit: an apply or a reset, not a spec switch start; review N6)
     uint8 lastResult = MW_META_RESULT_OK;
     bool applyStamped = false;
     uint32 lastApplyMs = 0;
@@ -305,7 +309,7 @@ struct MWMetaPoints
     bool testCounted = false;                               // MW.Meta.TestGrants is 1
     uint32 total = 0;                                       // earned + astral (+ test while counted)
     uint32 spent = 0;                                       // the copy's active spec
-    int32 free = 0;                                         // total - spent (below 0 after a revoke or with TestGrants off: spec 4.2, 30-M4)
+    int32 free = 0;                                         // total - spent (below 0 after a revoke or with TestGrants off: spec 4.2; the live layout is then reset, _ResetMetaIfOverspent)
 };
 
 #endif

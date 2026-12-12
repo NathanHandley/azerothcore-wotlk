@@ -2827,12 +2827,12 @@ public:
     // exclusive group within max_held), then committed at once, or nothing changes.  ResetMetaLayout (op 1): every held node refunded, the starts
     // kept.  StartMetaSpecSwitch (op 2): the live copy's other spec, after a timer or a spell's cast; cancelled by a move, combat, death, a class
     // switch starting, logout, or CancelMetaSpecSwitch (op 3, true when one was running).  SetMetaSpecNow: .mwmeta spec, at once, no cast, no checks
-    // but a live copy.  who: for the log (a GM's name, "op 0").  The player's own (map) thread, or the world thread while the maps are idle
+    // but a live copy (changed: the spec flipped).  who: for the log (a GM's name, "op 0").  The player's own (map) thread, or the world thread while the maps are idle
     uint8 ApplyMetaSet(std::vector<uint16> const& adds, std::vector<uint16> const& removes, uint32 seq, uint32 gridVersion, std::string const& who, std::string& detail);
     uint8 ResetMetaLayout(uint32 seq, uint32 gridVersion, std::string const& who, std::string& detail);
     uint8 StartMetaSpecSwitch(uint8 spec, uint32 seq, uint32 gridVersion, std::string const& who, std::string& detail);
     bool CancelMetaSpecSwitch(char const* why, bool interruptCast = true);
-    bool SetMetaSpecNow(uint8 spec, std::string const& who, std::string& detail);
+    bool SetMetaSpecNow(uint8 spec, std::string const& who, std::string& detail, bool& changed);
     [[nodiscard]] bool IsMetaSpecSwitching() const;
     [[nodiscard]] uint32 GetMetaSpecSwitchMsLeft() const;
     void OnMetaSpecSwitchCastLanded(uint32 spellId);   // Spell::cast, through OnClassSwitchCastLanded (the map thread)
@@ -4750,6 +4750,8 @@ protected:
     void _FlipMetaSpec(MWMetaCombo const& combo, uint8 spec, char const* why);
     uint8 _EndMetaOp(uint8 result, std::string const& who, char const* what, std::string const& detail);
     void _OnMetaStateChanged(char const* why, bool layoutChanged);
+    // Review S4 (spec 4.2): free below 0 resets the live layout to its starts, one line (from _UpdateMetaPoints, after its recompute)
+    void _ResetMetaIfOverspent();
     void _SetWorldSetRow(MWWorldSetRow const& row);
     void _AppendWorldSetRow(CharacterDatabaseTransaction trans, MWWorldSetRow const& row, bool keepExisting = false) const;
     // Research 18 chunks 18.3 and 18.14 (PlayerIdentity.cpp).  _LoadIdentities / _LoadWorldPositions: the login's rows.  _FillMissingIdentities: a

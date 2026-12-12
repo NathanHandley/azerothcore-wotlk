@@ -630,6 +630,8 @@ void Player::_UpdateMetaPoints()
         state.pointsAnnounce = false;
         _RecomputeMetaPoints(announce, announce ? "a level change" : "the login, a class set change or a class switch");
     }
+    // 30-M2b-core (review S4, spec 4.2): free below 0 resets the live layout; after the recompute, before the write, so the reset's rows go out now
+    _ResetMetaIfOverspent();
     if (state.writePending || state.peakWritePending)
         _WriteMetaNow("the update");
 }
@@ -910,9 +912,9 @@ bool Player::_IsMetaApplyRateLimited(uint32& waitMs) const
 }
 
 // The resulting set (D1308), checked whole against the live copy's active spec: what is named first (every node in the grid, no start, nothing named
-// twice, a buy not held, a refund held), then the set held - removes + adds: joined to the starts, affordable, within every group's limit.  A limit
-// the layout already breaks (a grid change lowered a max_held or a cost rose; test points switched off) refuses only a set that makes it worse, so a
-// player can always refund back under it
+// twice, a buy not held, a refund held), then the set held - removes + adds: joined to the starts, affordable, within every group's limit.  A result
+// that breaks a limit is accepted only as a pure refund (no buy), which can never make a limit worse (review S3): so a layout already over one (a grid
+// change lowered a max_held or raised a cost) can always be refunded back under it, and nothing can be bought or swapped while it is over
 uint8 Player::_CheckMetaResultSet(MWMetaCombo const& combo, std::vector<uint16> const& starts, std::vector<uint16> const& adds, std::vector<uint16> const& removes,
     std::string& detail) const
 {
@@ -1021,19 +1023,14 @@ uint8 Player::_CheckMetaResultSet(MWMetaCombo const& combo, std::vector<uint16> 
         MWMetaNode const* node = grid.GetNode(id);
         newSpent += node ? node->cost : 1;
     }
-    if (newSpent > points.total && newSpent > points.spent)
+    if (newSpent > points.total && !addSet.empty())
     {
         detail = Acore::StringFormat("the set costs {} of {} points ({} spent now)", newSpent, points.total, points.spent);
         return MW_META_RESULT_NO_POINTS;
     }
 
     // Exclusive groups (D1307 (d); plan A3 risk 18: limits are data, never a kind rule)
-    std::map<uint16, uint32> countBefore;
     std::map<uint16, uint32> countAfter;
-    for (auto const& [id, heldNode] : held)
-        if (MWMetaNode const* node = grid.GetNode(id))
-            if (node->exclusiveGroup)
-                ++countBefore[node->exclusiveGroup];
     for (uint16 id : after)
         if (MWMetaNode const* node = grid.GetNode(id))
             if (node->exclusiveGroup)
@@ -1044,7 +1041,7 @@ uint8 Player::_CheckMetaResultSet(MWMetaCombo const& combo, std::vector<uint16> 
         auto groupItr = grid.groups.find(group);
         if (groupItr != grid.groups.end())
             maxHeld = groupItr->second.maxHeld;
-        if (count > maxHeld && count > countBefore[group])
+        if (count > maxHeld && !addSet.empty())
         {
             detail = Acore::StringFormat("group {} would hold {} nodes; at most {}", group, count, maxHeld);
             return MW_META_RESULT_LIMIT;
@@ -1123,7 +1120,8 @@ void Player::_OnMetaStateChanged(char const* why, bool layoutChanged)
         // UpdateSpeed(MOVE_RUN), and OnPlayerMetaBonusChanged only on a real change (plan B2 "M3a-core", B3 "spec switch landing, apply, reset")
     }
     // TODO(30-M4): send SMSG_MW_META_STATE (0x56A) here: spec 8.1 sends it after every apply (success or refusal), at the start, cancel and landing of a
-    // spec switch; lastResult is m_mwMeta->lastResult, switchMsLeft GetMetaSpecSwitchMsLeft()
+    // spec switch; lastResult is m_mwMeta->lastResult, switchMsLeft GetMetaSpecSwitchMsLeft().  lastResult goes on the wire as is only once spec 8.1
+    // lists 12 and 13 (review S6, for the Integrator); until then M4 maps it through one named function and never sends a value the client lacks
     LOG_DEBUG(LOG_NAME, "Player::_OnMetaStateChanged: player {} ({}): {}{}", GetName(), GetGUID().GetCounter(), why, layoutChanged ? " (the live layout)" : "");
 }
 
@@ -1188,9 +1186,11 @@ uint8 Player::ResetMetaLayout(uint32 seq, uint32 gridVersion, std::string const&
             removes.push_back(id);
     if (removes.empty())
     {
-        // Nothing held: nothing changes, no seq, no stamp
+        // Nothing held: nothing changes, no seq, no stamp; the outcome still reaches the end point (review S5: 8.1 answers every apply)
         detail = "nothing held: the layout is its starts already";
-        return _EndMetaOp(MW_META_RESULT_OK, who, "ResetMetaLayout", detail);
+        _EndMetaOp(MW_META_RESULT_OK, who, "ResetMetaLayout", detail);
+        _OnMetaStateChanged("ResetMetaLayout", false);
+        return MW_META_RESULT_OK;
     }
     // An empty set is joined, affordable and within every limit: nothing to check
     _CommitMetaSet(combo, std::vector<uint16>(), removes, who, "ResetMetaLayout");
@@ -1240,6 +1240,22 @@ uint8 Player::StartMetaSpecSwitch(uint8 spec, uint32 seq, uint32 gridVersion, st
         detail = Acore::StringFormat("MW.Meta.SpecSwitchSpell {} does not exist", spellId);
         result = MW_META_RESULT_CANNOT_SWITCH;
     }
+    // Review S1 (spec 4.4): never the stock dual spec spells (they switch the WoW talent spec too), never 86921 (mod-everquest's .class change) and
+    // never the class switch's own cast (MW.ClassSwitch.PlayerRequestSpell).  Checked at each use, so a .mwmeta tune or .reload config is covered too
+    if (result == MW_META_RESULT_OK && spellId && (spellId == 63644 || spellId == 63645 || spellId == 86921 || spellId == sMWClassMgr->GetPlayerRequestSpell()))
+    {
+        LOG_ERROR(LOG_NAME, "Player::StartMetaSpecSwitch: MW.Meta.SpecSwitchSpell {} is a spell research 30 section 4.4 forbids (63644, 63645, 86921 or "
+            "MW.ClassSwitch.PlayerRequestSpell {}), so player {} ({}) cannot switch Meta specs", spellId, sMWClassMgr->GetPlayerRequestSpell(), GetName(),
+            GetGUID().GetCounter());
+        detail = Acore::StringFormat("MW.Meta.SpecSwitchSpell {} is a forbidden spell (spec 4.4)", spellId);
+        result = MW_META_RESULT_CANNOT_SWITCH;
+    }
+    // Review N4: in spell mode a cast of the player's own under way is not replaced
+    if (result == MW_META_RESULT_OK && spellId && IsNonMeleeSpellCast(false))
+    {
+        detail = "casting another spell";
+        result = MW_META_RESULT_CANNOT_SWITCH;
+    }
     if (result != MW_META_RESULT_OK)
         return _EndMetaOp(result, who, "StartMetaSpecSwitch", detail);
 
@@ -1252,9 +1268,21 @@ uint8 Player::StartMetaSpecSwitch(uint8 spec, uint32 seq, uint32 gridVersion, st
     specSwitch.startMs = getMSTime();
     specSwitch.durationMs = spellId ? 0 : uint32(std::max(sMWMetaMgr->GetInt(MWMetaMgr::SETTING_SPEC_SWITCH_MS), 0));
     specSwitch.mapId = GetMapId();
-    specSwitch.x = GetPositionX();
-    specSwitch.y = GetPositionY();
-    specSwitch.z = GetPositionZ();
+    specSwitch.transportGuid = GetTransGUID().GetRawValue();
+    if (specSwitch.transportGuid)
+    {
+        specSwitch.x = GetTransOffsetX();
+        specSwitch.y = GetTransOffsetY();
+        specSwitch.z = GetTransOffsetZ();
+    }
+    else
+    {
+        specSwitch.x = GetPositionX();
+        specSwitch.y = GetPositionY();
+        specSwitch.z = GetPositionZ();
+    }
+    specSwitch.role = m_mwClassSet.role;
+    specSwitch.secondaryRole = m_mwClassSet.secondaryRole;
     // The cast is the player's own, as the class switch's (PlayerClassSwitch.cpp BeginClassSwitch): it can be refused, pushed back or interrupted.  An
     // instant spell lands inside CastSpell (castLanded), so the switch is set first
     if (spellId)
@@ -1344,10 +1372,17 @@ void Player::_UpdateMetaSpecSwitch()
         cancel = "death";
     else if (IsInCombat())
         cancel = "combat";
-    else if (GetMapId() != specSwitch.mapId || GetExactDist(specSwitch.x, specSwitch.y, specSwitch.z) > 0.1f)
-        cancel = "a move";
+    else if (IsBeingTeleported())
+        cancel = "a teleport";                      // review N1: a near teleport moves the character only at its ack
+    else if (GetMapId() != specSwitch.mapId || GetTransGUID().GetRawValue() != specSwitch.transportGuid)
+        cancel = "a move";                          // another map, or a transport boarded, left or changed (review S2)
+    else if (specSwitch.transportGuid ? Position(GetTransOffsetX(), GetTransOffsetY(), GetTransOffsetZ()).GetExactDist(specSwitch.x, specSwitch.y,
+        specSwitch.z) > 0.1f : GetExactDist(specSwitch.x, specSwitch.y, specSwitch.z) > 0.1f)
+        cancel = "a move";                          // on a transport its offset there, else the world position (review S2)
     else if (GetMetaLiveCombo() != specSwitch.combo)
         cancel = "the class pair changed";
+    else if (m_mwClassSet.role != specSwitch.role || m_mwClassSet.secondaryRole != specSwitch.secondaryRole)
+        cancel = "the roles changed";               // review N2: a role change (and its reset of every layout) lands nothing
     else if (specSwitch.spellId && !specSwitch.castLanded)
     {
         Spell* spell = GetCurrentSpell(CURRENT_GENERIC_SPELL);
@@ -1391,9 +1426,10 @@ void Player::_FlipMetaSpec(MWMetaCombo const& combo, uint8 spec, char const* why
 }
 
 // .mwmeta spec (spec 8.5: "switches at once, no cast; for proofs"): no combat, place or rate check; a switch under way is cancelled first
-bool Player::SetMetaSpecNow(uint8 spec, std::string const& who, std::string& detail)
+bool Player::SetMetaSpecNow(uint8 spec, std::string const& who, std::string& detail, bool& changed)
 {
     detail.clear();
+    changed = false;
     if (!m_mwMeta || !m_mwMeta->loaded)
     {
         detail = "no Meta state loaded";
@@ -1425,11 +1461,56 @@ bool Player::SetMetaSpecNow(uint8 spec, std::string const& who, std::string& det
     if (spec == activeSpec)
     {
         detail = Acore::StringFormat("spec {} is already active; nothing changed", spec);
+        // Review S5: the outcome still reaches the end point (a switch under way to the other spec is left running)
+        m_mwMeta->lastResult = MW_META_RESULT_OK;
+        _OnMetaStateChanged("a GM spec change", false);
         return true;
     }
+    changed = true;
     CancelMetaSpecSwitch("a GM spec change", true);
     LOG_INFO(LOG_NAME, "Player::SetMetaSpecNow: player {} ({}) by {}: spec {} -> {} at once", GetName(), GetGUID().GetCounter(), who, activeSpec, spec);
     _FlipMetaSpec(combo, spec, "a GM spec change");
     detail = Acore::StringFormat("spec {} -> {}", activeSpec, spec);
     return true;
+}
+
+// Spec 4.2 (review S4): "If free ever goes below 0 (only when test grants are switched off), the live layout is reset to its two start nodes, with one
+// chat line."  Free falls only when the total falls: test points revoked or no longer counted (.mwmeta revoke; MW.Meta.TestGrants 0 by .mwmeta tune
+// or .reload config, which ask it of every online player through writePending), or a grid change that raised a cost (seen at the login's first update).  Run from
+// _UpdateMetaPoints, after its recompute: the login's first update, a peak or level change, a class set change or switch (a new live copy), a spec
+// landing, every Meta write.  Only the live layout (the live pair's active spec) with the roles set (4.6: no live layout without them); a spec or copy
+// made live later is checked then.  Earned, astral and test points are untouched; nothing is charged
+void Player::_ResetMetaIfOverspent()
+{
+    if (!m_mwMeta || !m_mwMeta->loaded || !sMWMetaMgr->IsEnabled() || !HasClassMatrixAttributes() || _IsMetaPointsWaiting())
+        return;
+    MWMetaState& state = *m_mwMeta;
+    MWMetaCombo const combo = GetMetaLiveCombo();
+    if (!combo.IsSet())
+        return;
+    auto copyItr = state.copies.find(combo);
+    if (copyItr == state.copies.end())
+        return;
+    MWMetaCopy& copy = copyItr->second;
+    std::map<uint16, MWMetaHeldNode>& held = copy.held[copy.activeSpec - 1];
+    if (held.empty())
+        return;
+    MWMetaPoints points;
+    GetMetaPoints(combo, points);
+    if (points.free >= 0)
+        return;
+
+    size_t const freed = held.size();
+    held.clear();
+    copy.layoutDirty[copy.activeSpec - 1] = true;
+    if (!copy.hasRow)
+        copy.rowDirty = true;
+    ++state.stateSeq;
+    state.dirty = true;
+    state.writePending = true;
+    LOG_INFO(LOG_NAME, "Player::_ResetMetaIfOverspent: player {} ({}): {} ({} {} {} {}) spec {}: spent {} of {} (free {}; test {}{}): the live layout reset to its "
+        "starts, {} held nodes freed; state {}", GetName(), GetGUID().GetCounter(), GetMetaComboText(combo), combo.aWorld, combo.aKey, combo.bWorld, combo.bKey,
+        copy.activeSpec, points.spent, points.total, points.free, points.test, points.testCounted ? "" : " not counted", freed, state.stateSeq);
+    _AddMetaLine("Your Meta Points no longer cover your Meta layout: it is reset to its start nodes, and all your Meta Points are free.");
+    _OnMetaStateChanged("free below 0 (spec 4.2)", true);
 }

@@ -2729,7 +2729,8 @@ bool Player::BeginClassSwitch(MWClassSwitchRequest const& request, uint32 castSp
 
     // MergedWorlds Meta Progression (30-M2b-core, research 30 section 4.4): a class switch starting cancels a Meta spec switch under way; here, before
     // this switch's own cast, so the cast interrupted is the spec switch's.  Every start passes here, the border's too (_CrossBorder begins and
-    // performs in one call, so Player::Update's check alone would miss it)
+    // performs in one call, so Player::Update's check alone would miss it).  If this switch's own cast then fails below, the Meta switch stays
+    // cancelled: the player did start a class switch (review N3)
     CancelMetaSpecSwitch("a class switch started");
 
     // The cast is the player's own, so it can be refused, pushed back or interrupted like any other
