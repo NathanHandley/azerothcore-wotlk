@@ -11,6 +11,7 @@
 #include <cmath>
 #include <list>
 #include <vector>
+#include <map>
 
 namespace
 {
@@ -35,12 +36,14 @@ namespace
         uint32 delay = 0;
         std::vector<Patch> patches;
         uint32 sceneryDelay = 0;
-        std::vector<ObjectGuid> scenery;
+        std::map<std::pair<int, int>, ObjectGuid> scenery;
     };
 
     ObjectGuid Show(Unit* caster, Position const& where, uint32 spell, uint32 duration)
     {
         auto* object = new DynamicObject();
+        if (spell == 30262 || spell == 33802)
+            object->SetVisibilityDistanceOverride(VisibilityDistanceType::Gigantic);
         if (!object->CreateDynamicObject(caster->GetMap()->GenerateLowGuid<HighGuid::DynamicObject>(),
             caster, spell, where, Radius, spell == FaultRing || spell == FireRing ? DYNAMIC_OBJECT_PORTAL : DYNAMIC_OBJECT_AREA_SPELL))
         {
@@ -63,8 +66,11 @@ namespace
         }
         activity.sceneryDelay = 3000;
         auto& field = activity.scenery;
-        field.erase(std::remove_if(field.begin(), field.end(),
-            [map](ObjectGuid guid) { return !map->GetDynamicObject(guid); }), field.end());
+        for (auto it = field.begin(); it != field.end();)
+            if (!map->GetDynamicObject(it->second))
+                it = field.erase(it);
+            else
+                ++it;
         map->DoForAllPlayers([&](Player* player)
         {
             if (!player->IsInWorld() || player->IsBeingTeleported() || player->IsInFlight() ||
@@ -75,32 +81,31 @@ namespace
             constexpr float spacing = 13.0f;
             int cx = int(std::floor(player->GetPositionX() / spacing));
             int cy = int(std::floor(player->GetPositionY() / spacing));
-            for (int u = cx - 2; u <= cx + 2; ++u)
-                for (int v = cy - 2; v <= cy + 2; ++v)
+            // Spend a bounded creation budget near the viewer first, then fill
+            // the horizon over successive sweeps. A cell is shared by all viewers.
+            int budget = 48;
+            for (int ring = 0; ring <= 10; ++ring)
+              for (int u = cx - ring; u <= cx + ring; ++u)
+                for (int v = cy - ring; v <= cy + ring; ++v)
                 {
-                    if (field.size() >= 96)
+                    if (field.size() >= 512 || !budget)
                         return;
+                    if (std::max(std::abs(u - cx), std::abs(v - cy)) != ring || field.count({u, v}))
+                        continue;
                     uint32 seed = uint32(u) * 73856093u ^ uint32(v) * 19349663u;
                     seed ^= seed >> 13;
                     if (seed % 3 == 0)
                         continue;
                     float x = u * spacing + 2 + ((seed >> 4) % 9);
                     float y = v * spacing + 2 + ((seed >> 12) % 9);
-                    if (!Acore::IsValidMapCoord(x, y) || player->GetExactDist2d(x, y) > 34)
+                    if (!Acore::IsValidMapCoord(x, y))
                         continue;
-                    bool occupied = false;
-                    for (auto guid : field)
-                        if (auto* object = map->GetDynamicObject(guid))
-                            if (object->GetExactDist2d(x, y) < 4)
-                            {
-                                occupied = true;
-                                break;
-                            }
-                    if (occupied)
+                    float distance = player->GetExactDist2d(x, y);
+                    if (distance > 125 || (distance > 45 && (seed & 1)) || distance < 4)
                         continue;
                     uint32 phase = player->GetPhaseMask();
-                    float z = map->GetHeight(phase, x, y, player->GetPositionZ() + 15, true, 40);
-                    if (std::abs(z - player->GetPositionZ()) > 20 ||
+                    float z = map->GetHeight(phase, x, y, player->GetPositionZ() + 28, true, 65);
+                    if (std::abs(z - player->GetPositionZ()) > 35 ||
                         !map->isInLineOfSight(x, y, z + .5f, x, y, z + 45, phase, LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::Nothing))
                         continue;
                     bool steam = false;
@@ -109,8 +114,11 @@ namespace
                         auto water = grid->GetLiquidData(x, y, z + .25f, 0, MAP_LIQUID_TYPE_WATER | MAP_LIQUID_TYPE_OCEAN);
                         steam = water.Status != LIQUID_MAP_NO_WATER && water.Level > z;
                     }
-                    if (auto guid = Show(player, Position(x, y, z + .1f), steam ? 30262 : 33802, 24000))
-                        field.push_back(guid);
+                    if (auto guid = Show(player, Position(x, y, z + .1f), steam ? 30262 : 33802, 32000 + seed % 12000))
+                    {
+                        field.emplace(std::make_pair(u, v), guid);
+                        --budget;
+                    }
                 }
         });
     }
@@ -195,8 +203,8 @@ void MWAstralHazards::Update(Map* map, uint32 diff)
                 if (auto* accent = map->GetDynamicObject(patch.accent))
                     accent->Remove();
         }
-        for (auto guid : activity->scenery)
-            if (auto* object = map->GetDynamicObject(guid))
+        for (auto const& entry : activity->scenery)
+            if (auto* object = map->GetDynamicObject(entry.second))
                 object->Remove();
         map->CustomData.Erase("MW.VeilHazards");
         activity = nullptr;
@@ -219,7 +227,7 @@ void MWAstralHazards::Update(Map* map, uint32 diff)
         activity->delay -= diff;
         return;
     }
-    activity->delay = urand(55000, 95000);
+    activity->delay = veil == Ember ? urand(22000, 38000) : urand(43000, 77000);
     // One warning per nearby group. The patch stays where it first appeared.
     map->DoForAllPlayers([&](Player* player)
     {
@@ -227,14 +235,47 @@ void MWAstralHazards::Update(Map* map, uint32 diff)
             player->GetTransport() || player->GetVehicle() || player->IsFlying() || player->IsInFlight() ||
             player->IsInWater() || player->IsFalling() || player->IsBeingTeleported())
             return;
-        Position pos = player->GetPosition();
-        if (veil == Ember && (!player->IsOutdoors() ||
-            !player->IsWithinLOS(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ() + 40.0f)))
+        // Pick a neighborhood, then sample the ground. Never snap a failed
+        // placement back to the player's feet. A close roll can still hit.
+        Position center = player->GetPosition();
+        if (veil == Terra && urand(0, 1))
+        {
+            std::list<Unit*> nearby;
+            Acore::AnyUnitInObjectRangeCheck check(player, 24.0f);
+            Acore::UnitListSearcher<Acore::AnyUnitInObjectRangeCheck> search(player, nearby, check);
+            Cell::VisitObjects(player, search, 24.0f);
+            uint32 count = 0;
+            for (Unit* unit : nearby)
+                if (unit->IsCreature() && unit->IsAlive() && !unit->IsFlying() && !unit->GetTransport() &&
+                    player->IsWithinLOSInMap(unit) && urand(1, ++count) == 1)
+                    center = unit->GetPosition();
+        }
+        Position pos;
+        if (veil == Ember && !player->IsOutdoors())
             return;
         for (auto const& patch : patches)
             if (auto* other = map->GetDynamicObject(patch.visual))
                 if (other->IsWithinDistInMap(player, 32.0f))
                     return;
+        for (unsigned attempt = 0; ; ++attempt)
+        {
+            if (attempt == 8)
+                return;
+            float angle = frand(0.0f, 6.2831853f);
+            float distance = frand(0.75f, veil == Ember ? 18.0f : 12.0f);
+            float x = center.GetPositionX() + std::cos(angle) * distance;
+            float y = center.GetPositionY() + std::sin(angle) * distance;
+            if (!Acore::IsValidMapCoord(x, y))
+                continue;
+            float z = map->GetHeight(player->GetPhaseMask(), x, y, center.GetPositionZ() + 4, true, 12);
+            if (std::abs(z - center.GetPositionZ()) > 4 || !player->IsWithinLOS(x, y, z + 1))
+                continue;
+            if (veil == Ember && !map->isInLineOfSight(x, y, z + .5f, x, y, z + 40,
+                player->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::Nothing))
+                continue;
+            pos.Relocate(x, y, z);
+            break;
+        }
         // Type 0 makes the client scale a ring to its radius. The accent keeps its native size.
         ObjectGuid guid = Show(player, pos, veil == Terra ? FaultRing : FireRing, WarningMs);
         if (guid)
