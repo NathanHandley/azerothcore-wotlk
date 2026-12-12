@@ -116,26 +116,39 @@ void MapWorlds::ClearAstralUnloadPending(uint16 worlds)
         AstralUnloadPending.fetch_and(uint16(~worlds), std::memory_order_relaxed);
 }
 
+namespace
+{
+    // MW-DEV A8: PlayersOnAstralMaps' and AnyPlayerOnAstralMaps' predicate (the caller holds the player registry lock; this takes none)
+    bool IsPlayerOnAstralMaps(Player* player, uint8 world, uint32 onlyMapId)
+    {
+        auto onTwin = [world, onlyMapId](uint32 mapId)
+        {
+            if (!MapWorlds::IsAstralMap(mapId))
+                return false;
+            return onlyMapId ? mapId == onlyMapId : MapWorlds::GetWorldOfMap(mapId) == world;
+        };
+        return onTwin(player->GetMapId())
+            || (player->IsBeingTeleportedFar() && onTwin(player->GetTeleportDest().GetMapId())); // a stored far teleport sets the far flag too
+    }
+}
+
 std::string MapWorlds::PlayersOnAstralMaps(uint8 world, uint32 onlyMapId)
 {
-    auto onTwin = [world, onlyMapId](uint32 mapId)
-    {
-        if (!IsAstralMap(mapId))
-            return false;
-        return onlyMapId ? mapId == onlyMapId : GetWorldOfMap(mapId) == world;
-    };
     std::string names;
     std::shared_lock<std::shared_mutex> lock(*HashMapHolder<Player>::GetLock());
     for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
-    {
-        if (!player)
-            continue;
-        bool const on = onTwin(player->GetMapId())
-            || (player->IsBeingTeleportedFar() && onTwin(player->GetTeleportDest().GetMapId())); // a stored far teleport sets the far flag too
-        if (on)
+        if (player && IsPlayerOnAstralMaps(player, world, onlyMapId))
             names += (names.empty() ? "" : ", ") + player->GetName();
-    }
     return names;
+}
+
+bool MapWorlds::AnyPlayerOnAstralMaps(uint8 world, uint32 onlyMapId)
+{
+    std::shared_lock<std::shared_mutex> lock(*HashMapHolder<Player>::GetLock());
+    for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
+        if (player && IsPlayerOnAstralMaps(player, world, onlyMapId))
+            return true;
+    return false;
 }
 
 uint16 MapWorlds::GetAstralOpenMask()

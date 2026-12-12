@@ -128,7 +128,8 @@ namespace MapWorlds
     // SetAstralOpen(world, true) takes the mark back.  MapMgr::UnloadClosedAstralTwins reads the marks on the world thread once every map update
     // finished, unloads each continent twin of a marked world whose plane is still closed and that nobody is on or travelling to, and clears
     // the marks of the worlds it finished (a world with a twin kept for a player stays marked and is tried again next update).  The world
-    // thread only for the clear; the read is a relaxed atomic load (no mark: the only cost of a tick)
+    // thread for every write (SetAstralOpen's mark and take-back, the sweep's clear; all atomic read-modify-writes); the read is a relaxed
+    // atomic load (no mark: the only cost of a tick)
     uint16 GetAstralUnloadPending();
     void ClearAstralUnloadPending(uint16 worlds);
 
@@ -138,6 +139,8 @@ namespace MapWorlds
     // map or out of every map in far transit, the self-test's headless one included): a player counts when its map id is such a twin (in any
     // state, leaving it included) or it is far-teleporting to one.  The world thread, maps idle
     std::string PlayersOnAstralMaps(uint8 world, uint32 onlyMapId = 0);
+    // MW-DEV A8 review N1: the same predicate, true at the first such character (no names built).  The world thread, maps idle
+    bool AnyPlayerOnAstralMaps(uint8 world, uint32 onlyMapId = 0);
 }
 
 #endif

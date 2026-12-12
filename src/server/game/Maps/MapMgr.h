@@ -23,6 +23,7 @@
 #include "Map.h"
 #include "MapInstanced.h"
 #include "MapUpdater.h"
+#include "MapWorlds.h"   // MergedWorlds (MW-DEV A8 review S2): GetDataMapId
 #include "Object.h"
 #include "Timer.h"
 
@@ -47,9 +48,12 @@ public:
         return (iter == i_maps.end() ? nullptr : iter->second);
     }
 
+    // MergedWorlds (MW-DEV A8 review S2): the three zone/area lookups read the data map (MapWorlds::GetDataMapId, MapWorlds.h via Map.h): a twin
+    // reads its physical map's terrain and vmap files, so its zone and area are the physical map's, and a stored twin id never creates a twin
+    // (an unloaded one would otherwise be made again by a plain lookup, on whatever thread asked)
     [[nodiscard]] uint32 GetAreaId(uint32 phaseMask, uint32 mapid, float x, float y, float z) const
     {
-        Map const* m = const_cast<MapMgr*>(this)->CreateBaseMap(mapid);
+        Map const* m = const_cast<MapMgr*>(this)->CreateBaseMap(MapWorlds::GetDataMapId(mapid));
         return m->GetAreaId(phaseMask, x, y, z);
     }
     [[nodiscard]] uint32 GetAreaId(uint32 phaseMask, uint32 mapid, Position const& pos) const { return GetAreaId(phaseMask, mapid, pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ()); }
@@ -57,7 +61,7 @@ public:
 
     [[nodiscard]] uint32 GetZoneId(uint32 phaseMask, uint32 mapid, float x, float y, float z) const
     {
-        Map const* m = const_cast<MapMgr*>(this)->CreateBaseMap(mapid);
+        Map const* m = const_cast<MapMgr*>(this)->CreateBaseMap(MapWorlds::GetDataMapId(mapid));
         return m->GetZoneId(phaseMask, x, y, z);
     }
     [[nodiscard]] uint32 GetZoneId(uint32 phaseMask, uint32 mapid, Position const& pos) const { return GetZoneId(phaseMask, mapid, pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ()); }
@@ -65,7 +69,7 @@ public:
 
     void GetZoneAndAreaId(uint32 phaseMask, uint32& zoneid, uint32& areaid, uint32 mapid, float x, float y, float z)
     {
-        Map const* m = const_cast<MapMgr*>(this)->CreateBaseMap(mapid);
+        Map const* m = const_cast<MapMgr*>(this)->CreateBaseMap(MapWorlds::GetDataMapId(mapid));
         m->GetZoneAndAreaId(phaseMask, zoneid, areaid, x, y, z);
     }
 
