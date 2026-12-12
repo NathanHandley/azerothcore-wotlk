@@ -168,6 +168,10 @@ private:
     MapMgr(MapMgr const&);
     MapMgr& operator=(MapMgr const&);
 
+    // MergedWorlds (MW-DEV A8, astral): a closed plane's empty continent twins (MapWorlds::GetAstralUnloadPending) unloaded and erased.  Update
+    // only: the world thread, after every map update finished (maps idle)
+    void UnloadClosedAstralTwins();
+
     std::mutex Lock;
     MapMapType i_maps;
     IntervalTimer i_timer[4]; // continents, bgs/arenas, instances, total from the beginning

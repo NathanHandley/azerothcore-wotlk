@@ -53,6 +53,10 @@ namespace
     std::atomic<uint16> AstralOpenMask{ 0 };
     static_assert(MAX_MAP_WORLDS <= 16, "the astral open mask holds one bit per world");
 
+    // MW-DEV A8 (astral): bit world = that world's plane was closed and its empty twins are to unload (MapMgr::UnloadClosedAstralTwins).  Written
+    // on the world thread only (SetAstralOpen, the sweep's clear); read with a relaxed load by the sweep, on the world thread too
+    std::atomic<uint16> AstralUnloadPending{ 0 };
+
     // MW-DEV A1b review M2 (UNTIL A2): MW.Astral.RealClientGuard, cached at config load (World::LoadConfigSettings); on until it is read
     std::atomic<bool> AstralClientGuard{ true };
 
@@ -90,9 +94,48 @@ void MapWorlds::SetAstralOpen(uint8 world, bool open)
         return;
     uint16 const bit = uint16(1u << world);
     if (open)
+    {
         AstralOpenMask.fetch_or(bit, std::memory_order_relaxed);
+        AstralUnloadPending.fetch_and(uint16(~bit), std::memory_order_relaxed); // MW-DEV A8: re-opened before the sweep ran: its twins stay
+    }
     else
+    {
         AstralOpenMask.fetch_and(uint16(~bit), std::memory_order_relaxed);
+        AstralUnloadPending.fetch_or(bit, std::memory_order_relaxed);           // MW-DEV A8: its empty twins unload at the next map update
+    }
+}
+
+uint16 MapWorlds::GetAstralUnloadPending()
+{
+    return AstralUnloadPending.load(std::memory_order_relaxed);
+}
+
+void MapWorlds::ClearAstralUnloadPending(uint16 worlds)
+{
+    if (worlds)
+        AstralUnloadPending.fetch_and(uint16(~worlds), std::memory_order_relaxed);
+}
+
+std::string MapWorlds::PlayersOnAstralMaps(uint8 world, uint32 onlyMapId)
+{
+    auto onTwin = [world, onlyMapId](uint32 mapId)
+    {
+        if (!IsAstralMap(mapId))
+            return false;
+        return onlyMapId ? mapId == onlyMapId : GetWorldOfMap(mapId) == world;
+    };
+    std::string names;
+    std::shared_lock<std::shared_mutex> lock(*HashMapHolder<Player>::GetLock());
+    for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
+    {
+        if (!player)
+            continue;
+        bool const on = onTwin(player->GetMapId())
+            || (player->IsBeingTeleportedFar() && onTwin(player->GetTeleportDest().GetMapId())); // a stored far teleport sets the far flag too
+        if (on)
+            names += (names.empty() ? "" : ", ") + player->GetName();
+    }
+    return names;
 }
 
 uint16 MapWorlds::GetAstralOpenMask()

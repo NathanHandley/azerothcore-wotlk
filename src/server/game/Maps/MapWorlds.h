@@ -20,6 +20,7 @@
 #define _MAP_WORLDS_H
 
 #include "Define.h"
+#include <string>
 
 // MergedWorlds map worlds (Nathan 2026-11-14, E:\MW\SHARED.md section 8): which game world a map belongs to.  Every module whose game has maps of
 // its own registers them here, and every module that cares asks the core (GetWorldOfMap) instead of deciding alone, so a map one module doesn't
@@ -122,6 +123,21 @@ namespace MapWorlds
     // the row is gone).  ownerLowGuid is the player's guid counter
     void QueueOtherPlaneCorpse(uint32 corpseMapID, uint32 ownerLowGuid);
     void ReleaseOtherPlaneCorpses();
+
+    // MergedWorlds (MW-DEV A8, astral): a closed plane's empty twin Maps unload.  SetAstralOpen(world, false) marks the world (bit = world);
+    // SetAstralOpen(world, true) takes the mark back.  MapMgr::UnloadClosedAstralTwins reads the marks on the world thread once every map update
+    // finished, unloads each continent twin of a marked world whose plane is still closed and that nobody is on or travelling to, and clears
+    // the marks of the worlds it finished (a world with a twin kept for a player stays marked and is tried again next update).  The world
+    // thread only for the clear; the read is a relaxed atomic load (no mark: the only cost of a tick)
+    uint16 GetAstralUnloadPending();
+    void ClearAstralUnloadPending(uint16 worlds);
+
+    // MergedWorlds (MW-DEV A8, astral; hoisted from .mwastral open's review S1 scan): the names of the characters on an astral map of world, or
+    // on their way to one (a far teleport under way or stored), comma separated; "" when none.  onlyMapId != 0: that one astral map instead
+    // (world is then not read).  One scan of ObjectAccessor's player registry under its lock (every logged-in player from its login on, in a
+    // map or out of every map in far transit, the self-test's headless one included): a player counts when its map id is such a twin (in any
+    // state, leaving it included) or it is far-teleporting to one.  The world thread, maps idle
+    std::string PlayersOnAstralMaps(uint8 world, uint32 onlyMapId = 0);
 }
 
 #endif
