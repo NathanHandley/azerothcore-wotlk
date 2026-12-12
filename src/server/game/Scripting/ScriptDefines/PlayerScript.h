@@ -50,6 +50,7 @@ struct PlayerDumpIdSets; // MergedWorlds (O-295 Rev 3), PlayerDump.h, OnPlayerDu
 class WorldSession;
 class MWEnumQueryHolder; // MergedWorlds (MW-DEV 18.15a), Handlers/MWCharEnum.h
 class WorldLocation; // MergedWorlds (MW-DEV 18.19b2), OnPlayerLoginIdentityLeft / OnPlayerLoginIdentitySeated
+struct MWXPAward; // MergedWorlds (research 37, 37-E2), MWExperience.h, OnPlayerCanEarnClassShare
 // MergedWorlds (MW-DEV 18.15a): the looks of a framed character list, guid low -> world -> the look bytes (opaque to the core; at most 65535)
 using MWEnumLooks = std::unordered_map<uint32, std::map<uint8, std::vector<uint8>>>;
 
@@ -308,6 +309,7 @@ enum PlayerHook
     PLAYERHOOK_CAN_HOLD_OFFHAND_WEAPON, // MergedWorlds (MW-DEV R8a-4, W5: an off hand weapon without Dual Wield)
     PLAYERHOOK_ON_LOGIN_IDENTITY_LEFT, // MergedWorlds (MW-DEV 18.19b2: login by world identity, the saved world left)
     PLAYERHOOK_ON_LOGIN_IDENTITY_SEATED, // MergedWorlds (MW-DEV 18.19b2: login by world identity, seated)
+    PLAYERHOOK_CAN_EARN_CLASS_SHARE, // MergedWorlds (research 37, 37-E2; E:\MW\SHARED.md: cross-world experience)
     PLAYERHOOK_END
 };
 
@@ -1318,20 +1320,38 @@ public:
 
     /**
      * @brief MergedWorlds (MWDevNotes research 34 D1855, research 37 D1950; CORE-QUEUE 8a, 34-A1): experience a class at its top would have had.
-     *        Called by Player::GiveXP inside its "level >= maxLevel" branch only, just before it returns: after every guard (alive, no-XP flags,
-     *        loot recipient, world clamp, set fit, stock progress), after OnPlayerBeforeGetLevelForXPGain and the favored-zone factor.  Below the
-     *        top GiveXP is unchanged and this is not called.  The core sends no experience line here; the module that takes it sends its own.
-     *        The trial-account cap also lands in that branch, so the module tests its own class top.  The player's map thread (or the world
-     *        thread, as GiveXP's callers)
+     *        For the Primary: called by Player::GiveXP inside its "level >= maxLevel" branch only, just before it returns: after every guard
+     *        (alive, no-XP flags, loot recipient, world clamp, set fit, stock progress), after OnPlayerBeforeGetLevelForXPGain and the favored-zone
+     *        factor.  Below the top GiveXP is unchanged and this is not called for the Primary.  Research 37 (37-E2): Player::AwardBodyExperience
+     *        also calls it, only while MWExperience::AreSharesOn (dark until 37-E4), with MW_CLASS_SLOT_SECONDARY (the part of a stock-curve
+     *        Secondary's share its record could not take because it is at its top) and MW_CLASS_SLOT_BONUS (the UNSHARED KE x B_G(L_b) while the
+     *        Primary is at GiveXP's top; the module applies its own share, e.g. EverQuest.AA.BonusSharePercent).  The core sends no experience
+     *        line here; the module that takes it sends its own.  The trial-account cap also lands in that branch, so the module tests its own
+     *        class top.  The player's map thread (or the world thread, as GiveXP's callers)
      *
      * @param player Contains information about the Player
-     * @param slot The class slot whose top it is, MWClassSlot (MWClasses.h): MW_CLASS_SLOT_PRIMARY (0) from GiveXP.  Research 37's
-     *        Player::AwardBodyExperience will also call it with MW_CLASS_SLOT_SECONDARY.  The core enum, not the AA packet's slot numbers
-     * @param xp The amount, after the favored-zone factor (rest bonus is never used at the top)
+     * @param slot The class slot whose top it is, MWClassSlot (MWClasses.h): MW_CLASS_SLOT_PRIMARY (0) from GiveXP; MW_CLASS_SLOT_SECONDARY (1)
+     *        and MW_CLASS_SLOT_BONUS (2) from Player::AwardBodyExperience.  The core enum, not the AA packet's slot numbers
+     * @param xp The amount: the Primary's after the favored-zone factor (rest bonus is never used at the top); the Secondary's and the Bonus's
+     *        as research 37 worked them out (never a favored-zone or rest factor)
      * @param victim The kill, or nullptr (exploration, a battleground; a quest only when the top is below the server's maximum level: at the
      *        server's maximum RewardQuest pays money and never calls GiveXP)
      */
     virtual void OnPlayerGiveXPToProgression(Player* /*player*/, uint8 /*slot*/, uint32 /*xp*/, Unit* /*victim*/) { }
+
+    /**
+     * @brief MergedWorlds (research 37 D1948/D1956, 37-E2): may this class slot take its cross-world share of this award?  Asked by
+     *        Player::AwardBodyExperience (only while MWExperience::AreSharesOn), after its own guards, once for the Secondary (slot 1) when it
+     *        has one and once for the Bonus (slot 2) when the Primary is at its top.  Any script returning false vetoes that slot for this award
+     *        (mod-everquest: a mentorship's level-adjusted character, D1956; mod-rowow: an in-form quest, Rev 1 A5; mod-cityofheroes: E5).
+     *        Never asked for the Primary.  The player's map thread (or the world thread)
+     *
+     * @param player Contains information about the Player
+     * @param slot MW_CLASS_SLOT_SECONDARY or MW_CLASS_SLOT_BONUS
+     * @param award The award (MWExperience.h): world, body level, amount, source (PlayerXPSource), victim, primaryTakes
+     * @return False to give that slot nothing from this award; default true
+     */
+    [[nodiscard]] virtual bool OnPlayerCanEarnClassShare(Player* /*player*/, uint8 /*slot*/, MWXPAward const& /*award*/) { return true; }
 
     /**
      * @brief MergedWorlds (research 34 D1624, 34-A1): just before Player::_LoadActions in the two loads that build a character's action bar: the

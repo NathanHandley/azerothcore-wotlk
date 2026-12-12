@@ -18,8 +18,7 @@
 
 // MergedWorlds cross-world experience (MWDevNotes research 37 Revision 1; scratch\lane\e37\PLAN.md Rev 1), chunk 37-E1: the per-world baseline
 // tables (the ordinary same-level kill of each level, D1930/D1933), their overrides (world table mw_world_xp_baseline), the MW.Experience.* keys
-// and the share math.  E1 is dark: nothing here is called from an award path, so no player gains or loses anything.  37-E2 adds the entry
-// (Player::AwardBodyExperience) that reads these tables.
+// and the share math.  37-E2 adds the entry (Player::AwardBodyExperience) that reads these tables, behind the gate below.
 //
 // Tables: Azeroth (0) is built by the core from Acore::XP::BaseGain(L, L, band(L)) x Rate.XP.Kill (D1934); Norrath (5) reads Azeroth's rows
 // (O-178: one shared table); every other world with a registered handler is asked MWClassWorldHandler::BuildExperienceBaseline per level.  Then
@@ -46,18 +45,40 @@
 // RebuildWorld (or anything that calls it) from inside BuildExperienceBaseline (the writer mutex is not recursive: self-deadlock); (3) never
 // call RebuildWorld while holding a lock that BuildExperienceBaseline takes (lock-order inversion with a concurrent Build: deadlock).  Reload
 // your tables, release your lock, then call RebuildWorld.
+//
+// Chunk 37-E2: the entry, uint32 Player::AwardBodyExperience(MWXPAward const&) (PlayerClassSet.cpp), called by Player::GiveXP before its clamp
+// guard, by RewardQuest's money branch, by the exploration branch at the max/park, and later by the modules (37-E4..E6).  THE GATE: it does
+// nothing at all (returns the amount, reads no table, calls no hook) unless AreSharesOn(): MW.Experience.Enable 2 (forced, rig only), or
+// Enable 1 AND a module declared the Secondary experience pool retired (DeclareSecondaryPoolRetired, 37-E4, from its OnAfterConfigLoad).  The
+// declaration is runtime state: LoadConfig never clears it, so .reload config keeps shares on (design check S2).  On trunk before 37-E4 nobody
+// declares, so the entry is dark and every award path is byte-identical to E1.
 
 #ifndef MW_EXPERIENCE_H
 #define MW_EXPERIENCE_H
 
 #include "Define.h"
 #include "MWWorlds.h"
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 
 #define MW_XP_MAX_LEVEL 100
+
+class Unit;
+
+// One award a body earned (spec 4.1; PLAN Rev 1, T578 LC-8).  Brace-initialized by callers in this order: { world, bodyLevel, amount, source,
+// victim, primaryTakes }; nothing is ever inserted between these fields.  Pass the source as uint8(...) (PlayerXPSource, Player.h)
+struct MWXPAward
+{
+    uint8 world = 0;            // the world whose RULES valued amount (T578 LC-8): a stock award is MW_WORLD_AZEROTH (one shared table, O-178)
+    uint32 bodyLevel = 0;       // L_b: the level those rules valued it against (stock: GetLevel() at the award, the clamped play level when clamped)
+    uint64 amount = 0;          // A: after character-wide factors, before game-bound bonuses (rest, RaF, favored zone, patrol, card bonuses)
+    uint8 source = 0;           // PlayerXPSource (Player.h): 0-4 stock, 16+ a module report (IsModuleXPSource)
+    Unit* victim = nullptr;     // the creature, or null
+    bool primaryTakes = true;   // false: the Primary is paid elsewhere (a module's own path) or in money (a quest), so only Secondary/Bonus shares
+};
 
 enum MWXPRowState : uint8
 {
@@ -103,7 +124,7 @@ struct MWXPWorldSummary
 // interlock, declared by a module from OnAfterConfigLoad) is kept outside this struct, so a reload never clears it (design check S2)
 struct MWXPConfig
 {
-    uint8 enable = 1;                           // 0 off, 1 on once the pool's owner retired it (37-E4), 2 forced on (rig only).  Not read in E1
+    uint8 enable = 1;                           // 0 off, 1 on once the pool's owner retired it (37-E4), 2 forced on (rig only): AreSharesOn
     float secondaryShare = 50.0f;               // percent (O-031)
     float maxLevelsPerAward = 0.5f;             // at most this much of one level of a class per award; 0 = no cap
     bool convert = true;                        // false: the share is SecondaryShare of the raw amount (rollback, X11)
@@ -141,6 +162,36 @@ public:
     void LoadConfig();
     [[nodiscard]] MWXPConfig const& GetConfig() const { return _config; }
     [[nodiscard]] float GetMaxLevelsPerAward() const { return _config.maxLevelsPerAward; }
+
+    // ---- 37-E2: the gate (PLAN section 4, T920 Q1) ----
+    // The Secondary experience pool's owner (mod-everquest, 37-E4) says the pool is gone: from its OnAfterConfigLoad, unconditionally, in the SAME
+    // commit that deletes the pool's fill and spend (D1965).  Runtime state: never cleared (not by LoadConfig, not by .reload config).  The first
+    // declaration is logged (INFO) and kept; a repeat (every .reload config) is silent.  The world thread (config load)
+    void DeclareSecondaryPoolRetired(char const* by);
+    [[nodiscard]] bool IsSecondaryPoolRetired() const { return _poolRetired.load(std::memory_order_acquire); }
+    // Whether Player::AwardBodyExperience awards anything: Enable 2, or Enable 1 with the pool retired, or a selftest forcing it.  Lock-free; any
+    // thread (the config is rewritten only by .reload config while the maps are idle)
+    [[nodiscard]] bool AreSharesOn() const
+    {
+        if (_selfTestForce.load(std::memory_order_acquire))
+            return true;
+        uint8 const enable = _config.enable;
+        return enable == 2 || (enable == 1 && IsSecondaryPoolRetired());
+    }
+    // The gate in words (the startup/reload closing line, .mwclass xp simulate)
+    [[nodiscard]] std::string GateText() const;
+
+    // 37-E3's xp-award selftest: the gate forced on for one scope (and restored), so the case passes with any deployed conf.  Selftests only
+    class ScopedForceForSelfTest
+    {
+    public:
+        ScopedForceForSelfTest() : _was(MWExperience::instance()->_selfTestForce.exchange(true, std::memory_order_acq_rel)) { }
+        ~ScopedForceForSelfTest() { MWExperience::instance()->_selfTestForce.store(_was, std::memory_order_release); }
+        ScopedForceForSelfTest(ScopedForceForSelfTest const&) = delete;
+        ScopedForceForSelfTest& operator=(ScopedForceForSelfTest const&) = delete;
+    private:
+        bool _was;
+    };
 
     // Builds every world's rows and swaps them in: startup (end of World::SetInitialWorldSettings, before the modules' OnStartup), .reload config,
     // .mwclass xp reload.  Reads mw_world_xp_baseline.  World thread.  One INFO line per built world (and into out, when given)
@@ -182,7 +233,10 @@ private:
 
     MWXPConfig _config;
 
-    // Runtime state (never touched by LoadConfig).  37-E2 keeps its pool-retired interlock here
+    // Runtime state (never touched by LoadConfig).  37-E2's pool-retired interlock (design check S2: a reload never clears it)
+    std::atomic<bool> _poolRetired{ false };
+    std::string _poolRetiredBy;                             // who declared it (written once, on the world thread; read by GateText)
+    std::atomic<bool> _selfTestForce{ false };              // ScopedForceForSelfTest
     std::vector<MWXPOverride> _overrides[MAX_MW_WORLDS];   // the last Build's rows; guarded by _buildLock
     std::mutex _buildLock;                                  // writers: Build, RebuildWorld
     mutable std::mutex _tablesLock;                         // the snapshot pointer only

@@ -23,6 +23,7 @@
 #include "GitRevision.h"
 #include "GossipDef.h"
 #include "Group.h"
+#include "MWExperience.h"
 #include "MapMgr.h"
 #include "Player.h"
 #include "PoolMgr.h"
@@ -769,11 +770,19 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
         || sScriptMgr->OnPlayerShouldBeRewardedWithMoneyInsteadOfExp(this))
     {
         moneyRew = quest->GetRewMoneyMaxLevel();
+        // MergedWorlds research 37 (37-E2, spec 4.2; T920 Q3 "the spec stands", PLAN Rev 1 M2): the Secondary's share of the experience the Primary is
+        // paid as money, for EVERY reason above (the server's max, the clamp, an owned Primary, a module's money rule).  Azeroth's table (stock rules
+        // valued XP), primaryTakes false.  No OnPlayerGiveXP runs here (nothing is given to the body), so a tuner's factor is not in it (S5, accepted).
+        // In-form quests of an owned Primary rely on the module's veto (OnPlayerCanEarnClassShare).  Only while the gate is open (dark until 37-E4)
+        if (XP > 0 && sMWExperience->AreSharesOn())
+            AwardBodyExperience({ uint8(MW_WORLD_AZEROTH), GetLevel(), XP, uint8(isLFGReward ? PlayerXPSource::XPSOURCE_QUEST_DF : PlayerXPSource::XPSOURCE_QUEST),
+                nullptr, false });
     }
     else
     {
-        sScriptMgr->OnPlayerGiveXP(this, XP, nullptr, isLFGReward ? PlayerXPSource::XPSOURCE_QUEST_DF : PlayerXPSource::XPSOURCE_QUEST);
-        GiveXP(XP, nullptr, 1.0f, isLFGReward);
+        PlayerXPSource const xpSource = isLFGReward ? PlayerXPSource::XPSOURCE_QUEST_DF : PlayerXPSource::XPSOURCE_QUEST;
+        sScriptMgr->OnPlayerGiveXP(this, XP, nullptr, xpSource);
+        GiveXP(XP, nullptr, 1.0f, isLFGReward, xpSource);
     }
 
     // Give player extra money if GetRewOrReqMoney > 0 and get ReqMoney if negative

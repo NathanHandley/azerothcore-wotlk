@@ -73,6 +73,7 @@ class OutdoorPvP;
 class Pet;
 class PlayerMenu;
 struct MWProgressionSummary; // MergedWorlds (CORE-QUEUE 8c): MWProgression.h
+struct MWXPAward;            // MergedWorlds (research 37, 37-E2): MWExperience.h
 class PlayerSocial;
 class SpellCastTargets;
 class UpdateMask;
@@ -1508,8 +1509,15 @@ enum PlayerXPSource
     XPSOURCE_QUEST = 1,
     XPSOURCE_QUEST_DF = 2,
     XPSOURCE_EXPLORE = 3,
-    XPSOURCE_BATTLEGROUND = 4
+    XPSOURCE_BATTLEGROUND = 4,
+    // MergedWorlds (research 37, 37-E2; PLAN 3.5): a module's report of what a body it owns earned (Ragnarok, City of Heroes) to
+    // Player::AwardBodyExperience.  Never passed to OnPlayerGiveXP or GiveXP
+    XPSOURCE_MODULE_KILL = 16,
+    XPSOURCE_MODULE_QUEST = 17
 };
+
+// MergedWorlds (37-E2): 16 and up are module reports (the stock loot-recipient guard does not apply to them, Rev 1 Lane RO answer 3)
+inline bool IsModuleXPSource(uint8 source) { return source >= XPSOURCE_MODULE_KILL; }
 
 enum InstantFlightGossipAction
 {
@@ -1721,7 +1729,8 @@ public:
     void SetHas310Flyer(bool on) { if (on) m_ExtraFlags |= PLAYER_EXTRA_HAS_310_FLYER; else m_ExtraFlags &= ~PLAYER_EXTRA_HAS_310_FLYER; }
     void SetPvPDeath(bool on) { if (on) m_ExtraFlags |= PLAYER_EXTRA_PVP_DEATH; else m_ExtraFlags &= ~PLAYER_EXTRA_PVP_DEATH; }
 
-    void GiveXP(uint32 xp, Unit* victim, float group_rate = 1.0f, bool isLFGReward = false);
+    // MergedWorlds (37-E2): source is what the caller passed to OnPlayerGiveXP; only Player::AwardBodyExperience reads it
+    void GiveXP(uint32 xp, Unit* victim, float group_rate = 1.0f, bool isLFGReward = false, PlayerXPSource source = XPSOURCE_KILL);
     void GiveLevel(uint8 level);
 
     void InitStatsForLevel(bool reapplyMods = false);
@@ -2848,11 +2857,22 @@ public:
     // step 0c: by the class being taken on, never by the class byte).  Stage 10 chunk 10.1: 1 for a class whose world owns its progress (a Novice,
     // a level 1 hero)
     [[nodiscard]] static uint8 GetNewClassStartLevel(MWClassId cls);
-    // Experience for the Secondary's own record (stage 3b-1: the only way a Secondary levels, until TODO T4).  Raises the record's xp and level
-    // on the stock curve (ObjectMgr::GetXPForLevel), stopping at GetClassMaxLevel; the normal save writes it.  Never touches the character's
-    // level, PLAYER_XP, stats or talents.  Sends the class set, and on a level change tells the class's world handler (OnClassLevelChanged).
-    // Returns the experience it took (less than xp at the max level; 0 with no Secondary).  The player's map thread, or a command
-    uint32 GiveClassXP(uint8 slot, uint32 xp);
+    // Experience for the Secondary's own record (stage 3b-1; until 37-E4 retires mod-everquest's pool, its spend and, once the gate is on, research
+    // 37's share through AwardBodyExperience).  Raises the record's xp and level on the stock curve (ObjectMgr::GetXPForLevel), stopping at
+    // GetClassMaxLevel; the normal save writes it.  Never touches the character's level, PLAYER_XP, stats or talents.  Sends the class set, and on a
+    // level change tells the class's world handler (OnClassLevelChanged).  perAward (37-E2, PLAN 3.10/Q4; only AwardBodyExperience passes it): an
+    // experience-only change (no level moved) marks the Progression summary dirty and logs DEBUG, with no class-set send and no level seam; a level
+    // change runs the full seam as before.  Returns the experience it took (less than xp at the max level; 0 with no Secondary).  The player's map
+    // thread, or a command
+    uint32 GiveClassXP(uint8 slot, uint32 xp, bool perAward = false);
+    // MergedWorlds research 37 (37-E2; MWExperience.h, PlayerClassSet.cpp): THE entry for experience a body earned.  Behind the gate
+    // (MWExperience::AreSharesOn) it credits the Secondary its share (stock curve: GiveClassXP and, at its top, OnPlayerGiveXPToProgression with
+    // the slot; a class whose world owns its progress: its handler's CreditClassExperience) and, while the Primary is at its top, hands the Bonus
+    // the unshared amount through OnPlayerGiveXPToProgression with MW_CLASS_SLOT_BONUS (the module applies its own share, D1999/T920 Q2).
+    // Returns what the Primary takes: award.amount (clamped to uint32) when award.primaryTakes, else 0; ALWAYS that, gate on or off, guard or not
+    // (the Primary is identity while Azeroth and Norrath share one table, O-178).  Never raises the Primary's level.  Not re-entrant: a nested call
+    // is logged and gives no share.  The player's map thread (or the world thread, as GiveXP's callers)
+    uint32 AwardBodyExperience(MWXPAward const& award);
     // The Primary's talent hold level (MWClassSet::talentHoldLevel; TODO T29).  The setter keeps it in memory for the record's save; while the
     // character loads (a module's OnPlayerLoadFromDB) it is written with mw_character at the end of the load
     [[nodiscard]] uint8 GetClassTalentHoldLevel() const { return m_mwClassSet.talentHoldLevel; }
@@ -5272,6 +5292,7 @@ private:
     uint32 m_mwBorderHomeFromMap = 0;
     std::string m_mwBorderHomeText;
     bool m_mwUnfitXpLogged = false;
+    bool m_mwAwardingExperience = false;            // MergedWorlds (37-E2): AwardBodyExperience is running (its re-entry guard)
     bool m_mwGameFormEnded = false;                 // ... a form ended since the login, at m_mwGameFormEndedAtMS (GameTime::GetGameTimeMS)
     uint64 m_mwGameFormEndedAtMS = 0;
     MWClassSwitchState m_mwClassSwitch;   // MergedWorlds class switch engine: the switch waiting on its cast (the player's map thread, or a command)
