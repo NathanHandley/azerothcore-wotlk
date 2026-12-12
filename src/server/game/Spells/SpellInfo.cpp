@@ -16,6 +16,7 @@
  */
 
 #include "SpellInfo.h"
+#include "MWInversion.h"
 #include "Chat.h"
 #include "ConditionMgr.h"
 #include "Corpse.h"
@@ -1965,6 +1966,8 @@ SpellCastResult SpellInfo::CheckExplicitTarget(WorldObject const* caster, WorldO
     Unit const* unitCaster = caster->ToUnit();
     if (Unit const* unitTarget = target->ToUnit())
     {
+        if (auto direction = MWInversion::For(unitCaster, unitTarget, this))
+            return MWInversion::Allows(unitCaster, unitTarget, direction) ? SPELL_CAST_OK : SPELL_FAILED_BAD_TARGETS;
         if (neededTargets & (TARGET_FLAG_UNIT_ENEMY | TARGET_FLAG_UNIT_ALLY | TARGET_FLAG_UNIT_RAID | TARGET_FLAG_UNIT_PARTY | TARGET_FLAG_UNIT_MINIPET | TARGET_FLAG_UNIT_PASSENGER))
         {
             if (neededTargets & TARGET_FLAG_UNIT_ENEMY)

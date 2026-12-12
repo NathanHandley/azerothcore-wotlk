@@ -16,6 +16,7 @@
  */
 
 #include "Unit.h"
+#include "MWInversion.h"
 #include "AbstractFollower.h"
 #include "AreaDefines.h"
 #include "ArenaSpectator.h"
@@ -709,6 +710,7 @@ void Unit::Update(uint32 p_time)
 
     if (GetMap()->IsAstral())
     {
+        MWInversion::SetVeil(this, MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Gloam);
         UpdateEmberBurn(this, p_time);
         if (!IsInWorld())
             return;
@@ -12476,6 +12478,8 @@ void Unit::AddToWorld()
     if (!IsInWorld())
     {
         WorldObject::AddToWorld();
+        if (GetMap()->IsAstral())
+            MWInversion::SetVeil(this, MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Gloam);
     }
 }
 
@@ -12485,6 +12489,7 @@ void Unit::RemoveFromWorld()
     {
         CustomData.Erase("MW.Lightveil");
         CustomData.Erase("MW.EmberBurn");
+        MWInversion::SetVeil(this, false);
     }
     if (IsInWorld() && GetMap()->IsAstral())
         CustomData.Erase("MW.SporeClock");

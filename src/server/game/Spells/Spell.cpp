@@ -16,6 +16,7 @@
  */
 
 #include "Spell.h"
+#include "MWInversion.h"
 #include "EQMount.h"
 #include "EQMovementHooks.h"
 #include "ArenaSpectator.h"
@@ -2406,6 +2407,14 @@ void Spell::CleanupTargetList()
 void Spell::AddUnitTarget(Unit* target, uint32 effectMask, bool checkIfValid /*= true*/, bool implicit /*= true*/)
 {
     Unit* unitCaster = m_caster->ToUnit();
+    auto direction = MWInversion::For(unitCaster, target, m_spellInfo);
+    if (direction)
+    {
+        if (!MWInversion::Allows(unitCaster, target, direction))
+            return;
+        // Do not carry e.g. an enemy slow onto a friendly heal.
+        effectMask &= MWInversion::ConvertedEffects(m_spellInfo, direction);
+    }
     for (uint32 effIndex = 0; effIndex < MAX_SPELL_EFFECTS; ++effIndex)
         if (!m_spellInfo->Effects[effIndex].IsEffect() || !CheckEffectTarget(target, effIndex))
             effectMask &= ~(1 << effIndex);
@@ -2453,6 +2462,7 @@ void Spell::AddUnitTarget(Unit* target, uint32 effectMask, bool checkIfValid /*=
     TargetInfo targetInfo;
     targetInfo.targetGUID = targetGUID;                         // Store target GUID
     targetInfo.effectMask = effectMask;                         // Store all effects not immune
+    targetInfo.inversion  = direction;
     targetInfo.processed  = false;                              // Effects not apply on target
     targetInfo.alive      = target->IsAlive();
     targetInfo.damage     = 0;
@@ -2699,8 +2709,12 @@ void Spell::DoAllEffectOnTarget(TargetInfo* target)
     unitTarget = effectUnit;
 
     // Reset damage/healing counter
-    m_damage = target->damage;
-    m_healing = -target->damage;
+    auto direction = MWInversion::For(m_caster->ToUnit(), effectUnit, m_spellInfo);
+    if (direction != target->inversion || (direction &&
+        (missInfo == SPELL_MISS_REFLECT || !MWInversion::Allows(m_caster->ToUnit(), effectUnit, direction))))
+        return;
+    m_damage = direction ? -target->damage : target->damage;
+    m_healing = -m_damage;
 
     m_spellAura = nullptr; // Set aura to null for every target-make sure that pointer is not used for unit without aura applied
 
@@ -2846,7 +2860,7 @@ void Spell::DoAllEffectOnTarget(TargetInfo* target)
             HealInfo healInfo(caster, unitTarget, addhealth, m_spellInfo, m_spellInfo->GetSchoolMask());
 
             // Heal amount before SpellHealingBonusTaken, used by Beacon of Light
-            if (target->damageBeforeTakenMods != 0)
+            if (!direction && target->damageBeforeTakenMods != 0)
             {
                 uint32 healBeforeTakenMods = uint32(-target->damageBeforeTakenMods);
                 if (crit)
@@ -3169,7 +3183,8 @@ SpellMissInfo Spell::DoSpellHitOnUnit(Unit* unit, uint32 effectMask, bool scaleA
         {
             // for delayed spells ignore negative spells (after duel end) for friendly targets
             /// @todo: this cause soul transfer bugged
-            if (!IsTriggered() && m_spellInfo->Speed > 0.0f && unit->IsPlayer() && !m_spellInfo->IsPositive())
+            if (!IsTriggered() && m_spellInfo->Speed > 0.0f && unit->IsPlayer() && !m_spellInfo->IsPositive() &&
+                MWInversion::For(unitCaster, unit, m_spellInfo) != MWInversion::Restore)
                 return SPELL_MISS_EVADE;
 
             // assisting case, healing and resurrection
@@ -9466,7 +9481,15 @@ namespace Acore
         Unit* refUnit = _referer->ToUnit();
         if (unitTarget)
         {
-            switch (_targetSelectionType)
+            auto check = _targetSelectionType;
+            auto direction = MWInversion::For(_caster->ToUnit(), unitTarget, _spellInfo);
+            if (direction && (check == TARGET_CHECK_ENEMY || check == TARGET_CHECK_ALLY))
+            {
+                if (!MWInversion::Allows(_caster->ToUnit(), unitTarget, direction))
+                    return false;
+                check = direction == MWInversion::Restore ? TARGET_CHECK_ALLY : TARGET_CHECK_ENEMY;
+            }
+            switch (check)
             {
                 case TARGET_CHECK_ENEMY:
                     if (unitTarget->IsTotem())
