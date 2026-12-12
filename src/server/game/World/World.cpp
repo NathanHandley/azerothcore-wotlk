@@ -78,6 +78,7 @@
 #include "OutdoorPvPMgr.h"
 #include "PetitionMgr.h"
 #include "Player.h"
+#include "MWAstralVeils.h"
 #include "PlayerDump.h"
 #include "PoolMgr.h"
 #include "RaceMgr.h"
@@ -1245,6 +1246,7 @@ void World::Update(uint32 diff)
 
     ///- Update the game time and check for shutdown time
     _UpdateGameTime();
+    MWAstralVeils::Update();
     Seconds currentGameTime = GameTime::GetGameTime();
 
     sWorldUpdateTime.UpdateWithDiff(diff);

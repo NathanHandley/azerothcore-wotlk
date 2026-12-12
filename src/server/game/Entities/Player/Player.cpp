@@ -23,6 +23,7 @@
 #include "MWTimeOverride.h"
 #include "MWWorlds.h"
 #include "Player.h"
+#include "MWAstralVeils.h"
 #include "AccountMgr.h"
 #include "AchievementMgr.h"
 #include "AreaDefines.h"
@@ -13023,6 +13024,7 @@ void Player::SendInitialPacketsBeforeAddToMap()
 
 void Player::SendInitialPacketsAfterAddToMap()
 {
+    MWAstralVeils::SendOnArrival(this);
     // MergedWorlds stage 3b-2: an arrival (a login, a map change) has the world clamp worked out at the character's first update on the map,
     // after the game identity forms' arrival hooks and while the live senders work
     RequestWorldLevelClampCheck();
