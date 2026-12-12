@@ -2320,6 +2320,10 @@ void Player::Regenerate(Powers power)
     else
         return;
 
+    // Preserve resource drains, suppress only positive natural regeneration.
+    if (addvalue > 0 && MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Grow)
+        return;
+
     addvalue += m_powerFraction[power];
     uint32 integerValue = uint32(std::fabs(addvalue));
 
@@ -2357,6 +2361,8 @@ void Player::Regenerate(Powers power)
 
 void Player::RegenerateHealth()
 {
+    if (MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Grow)
+        return;
     uint32 curValue = GetHealth();
     uint32 maxValue = GetMaxHealth();
 

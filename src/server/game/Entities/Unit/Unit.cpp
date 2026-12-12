@@ -57,6 +57,7 @@
 #include "PetAI.h"
 #include "PetPackets.h"
 #include "Player.h"
+#include "MWAstralVeils.h"
 #include "ReputationMgr.h"
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
@@ -510,6 +511,33 @@ Unit::~Unit()
     HandleSafeUnitPointersOnDelete(this);
 }
 
+namespace
+{
+    struct SporeClock final : DataMap::Base { uint32 elapsed = 0; };
+    constexpr uint32 SporeLoss(uint32 health)
+    {
+        return health > 1 ? 1 + (health - 1) / 200 : 0;
+    }
+    static_assert(SporeLoss(0) == 0 && SporeLoss(1) == 0 && SporeLoss(2) == 1 &&
+        SporeLoss(200) == 1 && SporeLoss(201) == 2 && SporeLoss(10000) == 50);
+
+    void UpdateSpores(Unit* unit, uint32 diff)
+    {
+        if (!unit->IsPlayer() && !(unit->IsPet() && unit->GetOwnerGUID().IsPlayer()))
+            return;
+        if (!unit->IsAlive() || MWAstralVeils::ForMap(unit->GetMapId()) != MWAstralVeils::Grow)
+        {
+            unit->CustomData.Erase("MW.SporeClock");
+            return;
+        }
+        auto* clock = unit->CustomData.GetDefault<SporeClock>("MW.SporeClock");
+        uint64 elapsed = uint64(clock->elapsed) + diff;
+        clock->elapsed = uint32(elapsed % 3000);
+        for (; elapsed >= 3000 && unit->GetHealth() > 1; elapsed -= 3000)
+            unit->ModifyHealth(-int32(SporeLoss(unit->GetHealth())));
+    }
+}
+
 void Unit::Update(uint32 p_time)
 {
     sScriptMgr->OnUnitUpdate(this, p_time);
@@ -521,6 +549,9 @@ void Unit::Update(uint32 p_time)
 
     if (!IsInWorld())
         return;
+
+    if (GetMap()->IsAstral())
+        UpdateSpores(this, p_time);
 
     // pussywizard:
     if (!IsPlayer() || (!ToPlayer()->IsBeingTeleported() && !bRequestForcedVisibilityUpdate))
@@ -2706,8 +2737,17 @@ void Unit::CalcAbsorbResist(DamageInfo& dmgInfo, bool Splited, uint8 casterLevel
     }
 }
 
+uint32 MWAstralVeils::Healing(Unit const* target, uint32 amount)
+{
+    if (target->IsInWorld() && MWAstralVeils::ForMap(target->GetMapId()) == MWAstralVeils::Grow)
+        return uint32(std::min<uint64>(uint64(amount) * 2, INT32_MAX));
+    return amount;
+}
+
 void Unit::CalcHealAbsorb(HealInfo& healInfo)
 {
+    // Direct and periodic healing share this step. Keep absorbs, procs and overheal logs consistent.
+    healInfo.SetHeal(MWAstralVeils::Healing(healInfo.GetTarget(), healInfo.GetHeal()));
     if (!healInfo.GetHeal())
         return;
 
@@ -7866,6 +7906,9 @@ void Unit::SetCharm(Unit* charm, bool apply)
 
 int32 Unit::DealHeal(Unit* healer, Unit* victim, uint32 addhealth)
 {
+    // Ownerless gameobjects skip HealInfo and absorb processing entirely.
+    if (!healer)
+        addhealth = MWAstralVeils::Healing(victim, addhealth);
     int32 gain = 0;
 
     if (healer)
@@ -12258,6 +12301,8 @@ void Unit::AddToWorld()
 
 void Unit::RemoveFromWorld()
 {
+    if (IsInWorld() && GetMap()->IsAstral())
+        CustomData.Erase("MW.SporeClock");
     // cleanup
     ASSERT(GetGUID());
 

@@ -38,6 +38,7 @@
 #include "Opcodes.h"
 #include "Pet.h"
 #include "Player.h"
+#include "MWAstralVeils.h"
 #include "PoolMgr.h"
 #include "ScriptMgr.h"
 #include "ScriptedGossip.h"
@@ -989,6 +990,8 @@ bool Creature::IsFreeToMove()
 
 void Creature::Regenerate(Powers power)
 {
+    if (IsPet() && GetOwnerGUID().IsPlayer() && MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Grow)
+        return;
     uint32 curValue = GetPower(power);
     uint32 maxValue = GetMaxPower(power);
 
@@ -1055,6 +1058,8 @@ void Creature::Regenerate(Powers power)
 
 void Creature::RegenerateHealth()
 {
+    if (IsPet() && GetOwnerGUID().IsPlayer() && MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Grow)
+        return;
     if (!isRegeneratingHealth())
         return;
 
