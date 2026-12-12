@@ -12047,35 +12047,38 @@ inline bool Player::_StoreOrEquipNewItem(uint32 vendorslot, uint32 item, uint8 c
 
     sScriptMgr->OnPlayerBeforeStoreOrEquipNewItem(this, vendorslot, item, count, bag, slot, pProto, pVendor, crItem, bStore);
 
-    // MW-DEV 66c (D801): the purchase binds first and the refund flag comes after, so the binding's learn is judged at the release below
-    HoldBoundAppearanceLearns();
-    Item* it = bStore ? StoreNewItem(vDest, item, true) : EquipNewItem(uiDest, item, true);
-    if (it)
+    // MW-DEV 66c (D801): the purchase binds first and the refund flag comes after, so the binding's learn is judged when this scope ends (a
+    // refundable item then waits for its refund window to end)
+    Item* it = nullptr;
     {
-        uint32 new_count = pVendor->UpdateVendorItemCurrentCount(crItem, pProto->BuyCount * count);
-
-        WorldPacket data(SMSG_BUY_ITEM, (8 + 4 + 4 + 4));
-        data << pVendor->GetGUID();
-        data << uint32(vendorslot + 1);                   // numbered from 1 at client
-        data << int32(crItem->maxcount > 0 ? new_count : 0xFFFFFFFF);
-        data << uint32(count);
-        SendDirectMessage(&data);
-        SendNewItem(it, pProto->BuyCount * count, true, false, false);
-
-        if (!bStore)
-            AutoUnequipOffhandIfNeed();
-
-        if (pProto->HasFlag(ITEM_FLAG_ITEM_PURCHASE_RECORD) && crItem->ExtendedCost && pProto->GetMaxStackSize() == 1)
+        MWBoundLearnHold boundLearnHold(this);
+        it = bStore ? StoreNewItem(vDest, item, true) : EquipNewItem(uiDest, item, true);
+        if (it)
         {
-            it->SetFlag(ITEM_FIELD_FLAGS, ITEM_FIELD_FLAG_REFUNDABLE);
-            it->SetRefundRecipient(GetGUID().GetCounter());
-            it->SetPaidMoney(price);
-            it->SetPaidExtendedCost(crItem->ExtendedCost);
-            it->SaveRefundDataToDB();
-            AddRefundReference(it->GetGUID());
+            uint32 new_count = pVendor->UpdateVendorItemCurrentCount(crItem, pProto->BuyCount * count);
+
+            WorldPacket data(SMSG_BUY_ITEM, (8 + 4 + 4 + 4));
+            data << pVendor->GetGUID();
+            data << uint32(vendorslot + 1);                   // numbered from 1 at client
+            data << int32(crItem->maxcount > 0 ? new_count : 0xFFFFFFFF);
+            data << uint32(count);
+            SendDirectMessage(&data);
+            SendNewItem(it, pProto->BuyCount * count, true, false, false);
+
+            if (!bStore)
+                AutoUnequipOffhandIfNeed();
+
+            if (pProto->HasFlag(ITEM_FLAG_ITEM_PURCHASE_RECORD) && crItem->ExtendedCost && pProto->GetMaxStackSize() == 1)
+            {
+                it->SetFlag(ITEM_FIELD_FLAGS, ITEM_FIELD_FLAG_REFUNDABLE);
+                it->SetRefundRecipient(GetGUID().GetCounter());
+                it->SetPaidMoney(price);
+                it->SetPaidExtendedCost(crItem->ExtendedCost);
+                it->SaveRefundDataToDB();
+                AddRefundReference(it->GetGUID());
+            }
         }
     }
-    ReleaseBoundAppearanceLearns();                         // MW-DEV 66c: a refundable item waits for its refund window to end
 
     sScriptMgr->OnPlayerAfterStoreOrEquipNewItem(this, vendorslot, it, count, bag, slot, pProto, pVendor, crItem, bStore);
 

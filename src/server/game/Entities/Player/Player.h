@@ -2925,9 +2925,9 @@ public:
     // IsUntradable) and neither loot-tradeable nor refundable; else nothing.  Silent and skipped while the player loads (the first-login pass has
     // those items).  While a hold is on (HoldBoundAppearanceLearns) the item is only noted and judged at the release
     void LearnBoundAppearance(Item* item);
-    // D801's delay where the core binds an item first and sets its loot-trade or refund flag after (StoreNewItem, the vendor's purchase): every
-    // LearnBoundAppearance in between is judged at the last release, against the flags as they are then.  Nested holds count; the items noted must
-    // stay valid until the release, so a hold spans one call that destroys no item, never an update
+    // D801's delay where the core binds an item first and sets its loot-trade or refund flag after (StoreNewItem, the vendor's purchase): used only
+    // through the scoped MWBoundLearnHold (MWAppearance.h), so every hold is released.  Inside it LearnBoundAppearance notes the item's guid; at the
+    // last release each noted item is found again by guid (_FindOwnItemForAppearance) and judged against its flags as they are then.  Nested holds count
     void HoldBoundAppearanceLearns() { ++m_mwBoundLearnHold; }
     void ReleaseBoundAppearanceLearns();
     [[nodiscard]] bool HasLearnedAppearance(uint32 itemEntry) const;                         // by entry
@@ -4810,6 +4810,12 @@ protected:
     void _LearnQuestRewardAppearances(Quest const* quest, uint8 source, std::vector<uint32>* learned);
     [[nodiscard]] bool _IsUntradableForAppearance(Item const* item) const;
     void _RunFirstLoginAppearancePass(PreparedQueryResult result);
+    // 66c review S1: an item of the player's by guid, wherever it is loaded (GetItemByGuid's places, the world and class containers, the carried
+    // inventories not selected); nullptr when it is gone
+    [[nodiscard]] Item* _FindOwnItemForAppearance(ObjectGuid guid) const;
+    // The pass's memory walk (and, review S4, every later login's): each loaded item of the player's that is untradable now and outside its loot-trade
+    // and refund windows, learned silently with source (the stock places, the carried inventories not selected, the world and class containers)
+    void _LearnLoadedUntradableItems(uint8 source, std::vector<uint32>* learned);
     // Stage 6 chunk 6.5b (D221): m_mwParkedSkillBest from CHAR_SEL_MW_CLASS_SKILLS_BEST (the character's trained lines only), before _LoadSkills
     void _LoadParkedSkillBest(PreparedQueryResult result);
     // Stage 6 chunk 6.2: the class set's statements as _PersistClassSetNow writes them, appended to a transaction (the take-over's)
@@ -5193,7 +5199,7 @@ protected:
     std::unordered_set<uint64> m_mwLearnedLooks;
     bool m_mwAppearancesLoaded = false;
     uint32 m_mwBoundLearnHold = 0;
-    std::vector<Item*> m_mwHeldBoundLearns;
+    std::vector<ObjectGuid> m_mwHeldBoundLearns;
     // Stage 6 chunk 6.2 (the player's own thread): the gate switched off for this session (a take-over that did not commit: the character plays as
     // before chunk 6.2 until its next login, which tries again); the states to be worked out again; packets made quiet while the states change;
     // the live rows _LoadSpells held back from the map (spell, spec mask) for the gate to take over; the live rows of adopted spells still to be

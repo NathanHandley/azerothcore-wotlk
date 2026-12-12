@@ -120,7 +120,7 @@ void Player::_WriteLearnedAppearancesNow(char const* why)
         return;
     if (char const* block = GetSaveBlockReason())
     {
-        LOG_INFO(MW_TRANSMOG_LOG, "Player::_WriteLearnedAppearancesNow: player {} ({}): {} learned appearances not written ({}); kept for the next allowed save ({})",
+        LOG_INFO(MW_TRANSMOG_LOG, "Player::_WriteLearnedAppearancesNow: player {} ({}): {} learned appearances kept for the next allowed save ({}; {})",
             GetName(), GetGUID().ToString(), uint32(m_mwPendingAppearances.size()), block, why);
         return;
     }
@@ -212,7 +212,7 @@ void Player::_AnnounceLearnedAppearances(std::vector<uint32> const& entries)
 
         if (proto)
         {
-            std::string const link = Acore::StringFormat("|c{:08x}|Hitem:{}:0:0:0:0:0:0:0:0:0|h[{}]|h|r",
+            std::string const link = Acore::StringFormat("|c{:08x}|Hitem:{}:0:0:0:0:0:0:0:0|h[{}]|h|r",
                 ItemQualityColors[proto->Quality < MAX_ITEM_QUALITY ? proto->Quality : 0], proto->ItemId, proto->Name1);
             chat.SendSysMessage(Acore::StringFormat("You have learned a new appearance: {} ({}).", link, where));
         }
@@ -251,20 +251,23 @@ void Player::LearnBoundAppearance(Item* item)
 {
     if (!item || !m_mwAppearancesLoaded)
         return;
-    // Under a hold, judged at the release (the flags set after the binding count then)
+    // Under a hold (MWBoundLearnHold), only the guid is noted: the item is found again and judged at the last release (the flags set after the binding
+    // count then; an item destroyed or moved away meanwhile, by the core or by a script hook inside the scope, is simply not found)
     if (m_mwBoundLearnHold)
     {
-        if (std::find(m_mwHeldBoundLearns.begin(), m_mwHeldBoundLearns.end(), item) == m_mwHeldBoundLearns.end())
-            m_mwHeldBoundLearns.push_back(item);
+        ObjectGuid const itemGuid = item->GetGUID();
+        if (std::find(m_mwHeldBoundLearns.begin(), m_mwHeldBoundLearns.end(), itemGuid) == m_mwHeldBoundLearns.end())
+            m_mwHeldBoundLearns.push_back(itemGuid);
         return;
     }
-    // The login load: the first-login pass learns what the character owned (source OWNED_AT_GOLIVE); after it, every such item is known already
+    // The login load, and the profile-swap and class-switch reloads (both run under the loading flag, SetPlayerLoadingForProfileSwap): skipped here.
+    // At the end of every login the memory walk (StartFirstLoginAppearancePass, review S4) learns what a load left untradable and outside its windows
     if (GetSession() && GetSession()->PlayerLoading())
         return;
     if (item->GetOwnerGUID() != GetGUID())
         return;
     // D801: not while it can still be traded to another looter or refunded; learned when that window ends (Item::CheckSoulboundTradeExpire,
-    // Item::UpdatePlayedTime, RefundItem's expired branch), else by the first-login pass or 66d's in-place learn
+    // Item::UpdatePlayedTime, RefundItem's expired branch), else by the login walk or 66d's in-place learn
     if (item->IsBOPTradable() || item->IsRefundable())
         return;
     if (HasLearnedAppearance(item->GetEntry()) || !_IsUntradableForAppearance(item))
@@ -281,10 +284,41 @@ void Player::ReleaseBoundAppearanceLearns()
     }
     if (--m_mwBoundLearnHold)
         return;
-    std::vector<Item*> held;
+    std::vector<ObjectGuid> held;
     held.swap(m_mwHeldBoundLearns);
-    for (Item* item : held)
-        LearnBoundAppearance(item);
+    for (ObjectGuid const& itemGuid : held)
+        if (Item* item = _FindOwnItemForAppearance(itemGuid))
+            LearnBoundAppearance(item);
+}
+
+Item* Player::_FindOwnItemForAppearance(ObjectGuid guid) const
+{
+    if (Item* item = GetItemByGuid(guid))
+        return item;
+    // GetItemByGuid sees neither the world nor the class containers (blocks 0-2 of _GetWorldContainers); the carried inventories not selected too
+    for (Bag* container : _GetWorldContainers())
+        for (uint32 j = 0; j < container->GetBagSize(); ++j)
+            if (Item* item = container->GetItemByPos(uint8(j)))
+                if (item->GetGUID() == guid)
+                    return item;
+    Item* found = nullptr;
+    ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&found, guid](Item* item, uint8 /*inventory*/) -> bool
+    {
+        if (item && item->GetGUID() == guid)
+            found = item;
+        return found == nullptr;
+    });
+    return found;
+}
+
+MWBoundLearnHold::MWBoundLearnHold(Player* player) : _player(player)
+{
+    _player->HoldBoundAppearanceLearns();
+}
+
+MWBoundLearnHold::~MWBoundLearnHold()
+{
+    _player->ReleaseBoundAppearanceLearns();
 }
 
 bool Player::HasLearnedAppearance(uint32 itemEntry) const
@@ -326,12 +360,18 @@ bool Player::ResetLearnedAppearances(bool withPass, std::string& refusal)
         refusal = Acore::StringFormat("nothing may be written now: {}", block);
         return false;
     }
+    // Review N4: the marker is a bit of the class set; without a loaded set "the pass runs again" could not be promised
+    if (withPass && !m_mwClassSet.loaded)
+    {
+        refusal = "its class set is not loaded, so the first-login marker cannot be cleared";
+        return false;
+    }
     ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_APPEARANCES_LEARNED);
     stmt->SetData(0, lowGuid);
     trans->Append(stmt);
-    if (withPass && m_mwClassSet.loaded)
+    if (withPass)
     {
         stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CHARACTER_FLAG_BITS);
         stmt->SetData(0, ~uint32(MW_CHARACTER_FLAG_APPEARANCES_BUILT));
@@ -351,10 +391,26 @@ bool Player::ResetLearnedAppearances(bool withPass, std::string& refusal)
     return true;
 }
 
+// D803 at the first login (the 0x80 marker not set): one async query, whose answer runs the pass.  Review S4: at every later login, the pass's memory
+// walk alone (no query), learning silently (source BOUND) what a load left untradable and outside its loot-trade and refund windows (_LoadInventory,
+// the class inventory, world equipment and adoption loads end those windows under the loading flag, where LearnBoundAppearance learns nothing)
 void Player::StartFirstLoginAppearancePass()
 {
-    if (!m_mwAppearancesLoaded || !m_mwClassSet.loaded || (m_mwClassSet.flags & MW_CHARACTER_FLAG_APPEARANCES_BUILT) || !GetSession())
+    if (!m_mwAppearancesLoaded || !m_mwClassSet.loaded || !GetSession())
         return;
+
+    if (m_mwClassSet.flags & MW_CHARACTER_FLAG_APPEARANCES_BUILT)
+    {
+        std::vector<uint32> learned;
+        _LearnLoadedUntradableItems(MW_APPEARANCE_SOURCE_BOUND, &learned);
+        if (!learned.empty())
+        {
+            LOG_DEBUG(MW_TRANSMOG_LOG, "Player::StartFirstLoginAppearancePass: player {} ({}): {} kept untradable items learned at the login", GetName(),
+                GetGUID().ToString(), uint32(learned.size()));
+            _WriteLearnedAppearancesNow("the login walk");
+        }
+        return;
+    }
 
     ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_APPEARANCE_FIRST_LOGIN);
@@ -376,14 +432,43 @@ void Player::StartFirstLoginAppearancePass()
     }));
 }
 
+// The loaded places, for what the database cannot judge (a module's IsUntradable needs the item) and what a load changed: the stock places (equipment,
+// bags, backpack, bank, bank bags), the carried inventories not selected, and the world and class containers (blocks 0-2 of _GetWorldContainers).  A
+// module's own stores are not walked (Q-L5: learned when the item next enters a core place)
+void Player::_LearnLoadedUntradableItems(uint8 source, std::vector<uint32>* learned)
+{
+    auto visit = [this, source, learned](Item* item)
+    {
+        if (item && item->GetOwnerGUID() == GetGUID() && !item->IsBOPTradable() && !item->IsRefundable() && !HasLearnedAppearance(item->GetEntry())
+            && _IsUntradableForAppearance(item))
+            _LearnAppearance(item->GetEntry(), source, learned);
+    };
+    for (uint8 i = EQUIPMENT_SLOT_START; i < BANK_SLOT_BAG_END; ++i)
+    {
+        Item* item = GetItemByPos(INVENTORY_SLOT_BAG_0, i);
+        if (!item)
+            continue;
+        visit(item);
+        if (Bag* bag = item->ToBag())
+            for (uint32 j = 0; j < bag->GetBagSize(); ++j)
+                visit(bag->GetItemByPos(uint8(j)));
+    }
+    ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&visit](Item* item, uint8 /*inventory*/) { visit(item); });
+    for (Bag* container : _GetWorldContainers())
+        for (uint32 j = 0; j < container->GetBagSize(); ++j)
+            visit(container->GetItemByPos(uint8(j)));
+}
+
 // D803 (research 20 T.3, 9.2): silent learns of every bound item the character owns wherever it is (the query's kind 0 rows; source OWNED_AT_GOLIVE),
-// of every loaded item that is untradable by its world's rules or account-bound (memory: the module's IsUntradable needs the item), and of every
-// reward of the quests it has rewarded (the loaded set and its parked classes' rows, kind 1; source QUEST_HISTORY).  Tradeable unbound items wait to
-// be consumed (66d).  Then ONE transaction: the learned rows and the 0x80 marker (M1: not while GetSaveBlockReason blocks; then the marker stays
-// unset and the next login runs the pass again, the learns kept in memory meanwhile).  One summary line when anything was learned
+// of every loaded item that is untradable by its world's rules or account-bound (the memory walk), and of every reward of the quests it has rewarded
+// (the loaded set and its parked classes' rows, kind 1; source QUEST_HISTORY).  Tradeable unbound items wait to be consumed (66d).  Then ONE
+// transaction: the learned rows and the 0x80 marker (M1: not while GetSaveBlockReason blocks; then the marker stays unset and the next login runs the
+// pass again, the learns kept in memory meanwhile).  Review S2: the marker is set in memory only once that transaction committed; a failed commit puts
+// the rows back to wait for the next save and leaves the marker unset, so the next login runs the pass again.  One summary line when anything was
+// learned, after the commit
 void Player::_RunFirstLoginAppearancePass(PreparedQueryResult result)
 {
-    if (!m_mwAppearancesLoaded || !m_mwClassSet.loaded || (m_mwClassSet.flags & MW_CHARACTER_FLAG_APPEARANCES_BUILT))
+    if (!m_mwAppearancesLoaded || !m_mwClassSet.loaded || (m_mwClassSet.flags & MW_CHARACTER_FLAG_APPEARANCES_BUILT) || !GetSession())
         return;
 
     std::vector<uint32> fromItems;
@@ -407,39 +492,19 @@ void Player::_RunFirstLoginAppearancePass(PreparedQueryResult result)
     }
     for (uint32 questId : m_RewardedQuests)
         _LearnQuestRewardAppearances(sObjectMgr->GetQuestTemplate(questId), MW_APPEARANCE_SOURCE_QUEST_HISTORY, &fromQuests);
-
-    // The loaded places, for what the query cannot judge: the stock places (equipment, bags, backpack, bank, bank bags), the carried inventories not
-    // selected, and the world and class containers.  A module's own stores are not walked (Q-L5: learned when the item next enters a core place)
-    auto visit = [this, &fromItems](Item* item)
-    {
-        if (item && item->GetOwnerGUID() == GetGUID() && !item->IsBOPTradable() && !item->IsRefundable() && _IsUntradableForAppearance(item))
-            _LearnAppearance(item->GetEntry(), MW_APPEARANCE_SOURCE_OWNED_AT_GOLIVE, &fromItems);
-    };
-    for (uint8 i = EQUIPMENT_SLOT_START; i < BANK_SLOT_BAG_END; ++i)
-    {
-        Item* item = GetItemByPos(INVENTORY_SLOT_BAG_0, i);
-        if (!item)
-            continue;
-        visit(item);
-        if (Bag* bag = item->ToBag())
-            for (uint32 j = 0; j < bag->GetBagSize(); ++j)
-                visit(bag->GetItemByPos(uint8(j)));
-    }
-    ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&visit](Item* item, uint8 /*inventory*/) { visit(item); });
-    for (Bag* container : _GetWorldContainers())
-        for (uint32 j = 0; j < container->GetBagSize(); ++j)
-            visit(container->GetItemByPos(uint8(j)));
+    _LearnLoadedUntradableItems(MW_APPEARANCE_SOURCE_OWNED_AT_GOLIVE, &fromItems);
 
     uint32 const total = uint32(fromItems.size() + fromQuests.size());
     if (char const* block = GetSaveBlockReason())
     {
-        LOG_INFO(MW_TRANSMOG_LOG, "Player::_RunFirstLoginAppearancePass: player {} ({}): {} appearances learned in memory ({} owned, {} from quests), not written "
-            "({}); the marker stays unset and the next login runs the pass again", GetName(), GetGUID().ToString(), total, uint32(fromItems.size()),
-            uint32(fromQuests.size()), block);
+        LOG_INFO(MW_TRANSMOG_LOG, "Player::_RunFirstLoginAppearancePass: player {} ({}): {} appearances learned in memory ({} owned, {} from quests) and kept "
+            "for the next allowed save ({}); the marker stays unset and the next login runs the pass again", GetName(), GetGUID().ToString(), total,
+            uint32(fromItems.size()), uint32(fromQuests.size()), block);
         return;
     }
 
     ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    std::vector<uint32> const written = m_mwPendingAppearances;     // put back if the commit fails
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
     _SaveLearnedAppearances(trans);
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CHARACTER_FLAG_BITS);
@@ -447,15 +512,39 @@ void Player::_RunFirstLoginAppearancePass(PreparedQueryResult result)
     stmt->SetData(1, uint32(MW_CHARACTER_FLAG_APPEARANCES_BUILT));
     stmt->SetData(2, lowGuid);
     trans->Append(stmt);
-    CharacterDatabase.CommitTransaction(trans);
-    // In memory too, so the class set's own writes keep the bit; a character with no mw_character row yet gets it with the row its next write makes
-    m_mwClassSet.flags |= MW_CHARACTER_FLAG_APPEARANCES_BUILT;
-    if (!m_mwClassSet.rowLoaded)
-        m_mwClassSet.dirty = true;
 
-    LOG_INFO(MW_TRANSMOG_LOG, "Player::_RunFirstLoginAppearancePass: player {} ({}): {} appearances learned ({} owned bound items, {} from {} rewarded and {} parked "
-        "quests); marker 0x{:X} set", GetName(), GetGUID().ToString(), total, uint32(fromItems.size()), uint32(fromQuests.size()), uint32(m_RewardedQuests.size()),
-        parkedQuests, uint32(MW_CHARACTER_FLAG_APPEARANCES_BUILT));
-    if (total && IsInWorld() && GetSession())
-        ChatHandler(GetSession()).SendSysMessage(Acore::StringFormat("{} appearances learned from your quests and equipment.", total));
+    // The row exists: LoadFromDB persisted a set made by this load before the pass was queued (review N5), so the UPDATE finds it.  The answer comes
+    // through this session's own processor, on the thread that runs the player; the player is found again there
+    WorldSession* session = GetSession();
+    ObjectGuid const guid = GetGUID();
+    uint32 const ownedCount = uint32(fromItems.size());
+    uint32 const questCount = uint32(fromQuests.size());
+    uint32 const rewardedCount = uint32(m_RewardedQuests.size());
+    session->AddTransactionCallback(CharacterDatabase.AsyncCommitTransaction(trans)).AfterComplete(
+        [session, guid, written, total, ownedCount, questCount, rewardedCount, parkedQuests](bool success)
+    {
+        Player* player = session->GetPlayer();
+        if (player && player->GetGUID() != guid)
+            player = nullptr;
+        if (!success)
+        {
+            LOG_ERROR(MW_TRANSMOG_LOG, "Player::_RunFirstLoginAppearancePass: {}: the pass's transaction ({} rows and the marker) did not commit; the marker stays "
+                "unset{}", guid.ToString(), uint32(written.size()), player ? ", the rows wait for the next save and the next login runs the pass again"
+                : " and the next login runs the pass again");
+            if (player)
+                for (uint32 entry : written)
+                    if (player->HasLearnedAppearance(entry) && std::find(player->m_mwPendingAppearances.begin(), player->m_mwPendingAppearances.end(), entry)
+                        == player->m_mwPendingAppearances.end())
+                        player->m_mwPendingAppearances.push_back(entry);
+            return;
+        }
+        LOG_INFO(MW_TRANSMOG_LOG, "Player::_RunFirstLoginAppearancePass: {}: {} appearances learned ({} owned bound items, {} from {} rewarded and {} parked "
+            "quests); marker 0x{:X} set", guid.ToString(), total, ownedCount, questCount, rewardedCount, parkedQuests, uint32(MW_CHARACTER_FLAG_APPEARANCES_BUILT));
+        if (!player)
+            return;                                         // the database has the marker; the next login reads it
+        // In memory too, so the class set's own writes keep the bit
+        player->m_mwClassSet.flags |= MW_CHARACTER_FLAG_APPEARANCES_BUILT;
+        if (total && player->IsInWorld())
+            ChatHandler(session).SendSysMessage(Acore::StringFormat("{} appearances learned from your quests and equipment.", total));
+    });
 }

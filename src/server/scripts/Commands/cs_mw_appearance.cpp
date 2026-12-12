@@ -21,7 +21,7 @@
  *
  *   .appearance learn <item>      learns the item's appearance (source GM: the chat line and SMSG_MW_TRANSMOG_LEARNED, as any learn); refused for
  *                                 an item with no look in any world or one already learned
- *   .appearance list [count]      the learned count, whether the first-login pass ran, and the newest learned appearances (default 20, at most 100)
+ *   .appearance list [count]      (read only: no security test against the target) the learned count, whether the first-login pass ran, and the newest learned appearances (default 20, at most 100)
  *   .appearance reset [pass]      forgets every learned appearance (memory and rows, at once); with "pass" the first-login pass runs again at the
  *                                 next login.  Refused while the character's save is refused (Player::GetSaveBlockReason)
  *
@@ -92,6 +92,9 @@ public:
         Player* target = handler->getSelectedPlayerOrSelf();
         if (!target)
             return Fail(handler, "appearance learn: select a player");
+        // Review S3: a write to another player's collection needs a higher security than theirs (HasLowerSecurity sends its own line)
+        if (target != handler->GetSession()->GetPlayer() && handler->HasLowerSecurity(target, ObjectGuid::Empty))
+            return false;
         if (!proto)
             return Fail(handler, "appearance learn: no such item");
         if (MWAppearance::GetLookWorldMask(proto) == 0)
@@ -134,6 +137,9 @@ public:
         Player* target = handler->getSelectedPlayerOrSelf();
         if (!target)
             return Fail(handler, "appearance reset: select a player");
+        // Review S3: a write to another player's collection needs a higher security than theirs (HasLowerSecurity sends its own line)
+        if (target != handler->GetSession()->GetPlayer() && handler->HasLowerSecurity(target, ObjectGuid::Empty))
+            return false;
         bool const withPass = what && *what == "pass";
         if (what && !withPass)
             return Fail(handler, "appearance reset: the only option is \"pass\" (the first-login pass runs again at the next login)");

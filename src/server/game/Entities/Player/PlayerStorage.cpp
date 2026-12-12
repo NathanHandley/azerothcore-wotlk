@@ -3458,29 +3458,31 @@ Item* Player::StoreNewItem(ItemPosCountVec const& dest, uint32 item, bool update
             UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_OWN_ITEM, item, count);
         }
 
-        // MW-DEV 66c (D801): the store binds first and the loot-trade flag comes after, so the binding's learn is judged at the release below
-        HoldBoundAppearanceLearns();
-        pItem = StoreItem(dest, pItem, update);
-
-        if (allowedLooters.size() > 1 && pItem->GetTemplate()->GetMaxStackSize() == 1 && pItem->IsSoulBound() && sWorld->getBoolConfig(CONFIG_SET_BOP_ITEM_TRADEABLE))
+        // MW-DEV 66c (D801): the store binds first and the loot-trade flag comes after, so the binding's learn is judged when this scope ends (a
+        // loot-tradeable item then waits for its window to end)
         {
-            pItem->SetSoulboundTradeable(allowedLooters);
-            pItem->SetUInt32Value(ITEM_FIELD_CREATE_PLAYED_TIME, GetTotalPlayedTime());
-            AddTradeableItem(pItem);
+            MWBoundLearnHold boundLearnHold(this);
+            pItem = StoreItem(dest, pItem, update);
 
-            // save data
-            std::ostringstream ss;
-            AllowedLooterSet::const_iterator itr = allowedLooters.begin();
-            ss << (*itr).GetCounter();
-            for (++itr; itr != allowedLooters.end(); ++itr)
-                ss << ' ' << (*itr).GetCounter();
+            if (allowedLooters.size() > 1 && pItem->GetTemplate()->GetMaxStackSize() == 1 && pItem->IsSoulBound() && sWorld->getBoolConfig(CONFIG_SET_BOP_ITEM_TRADEABLE))
+            {
+                pItem->SetSoulboundTradeable(allowedLooters);
+                pItem->SetUInt32Value(ITEM_FIELD_CREATE_PLAYED_TIME, GetTotalPlayedTime());
+                AddTradeableItem(pItem);
 
-            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_ITEM_BOP_TRADE);
-            stmt->SetData(0, pItem->GetGUID().GetCounter());
-            stmt->SetData(1, ss.str());
-            CharacterDatabase.Execute(stmt);
+                // save data
+                std::ostringstream ss;
+                AllowedLooterSet::const_iterator itr = allowedLooters.begin();
+                ss << (*itr).GetCounter();
+                for (++itr; itr != allowedLooters.end(); ++itr)
+                    ss << ' ' << (*itr).GetCounter();
+
+                CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_ITEM_BOP_TRADE);
+                stmt->SetData(0, pItem->GetGUID().GetCounter());
+                stmt->SetData(1, ss.str());
+                CharacterDatabase.Execute(stmt);
+            }
         }
-        ReleaseBoundAppearanceLearns();                     // MW-DEV 66c: a loot-tradeable item waits for its window to end
 
         sScriptMgr->OnPlayerStoreNewItem(this, pItem, count);
     }

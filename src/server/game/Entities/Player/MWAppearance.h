@@ -137,6 +137,22 @@ private:
     bool _offersForeignArmor;
 };
 
+// D801's delay (66c review S1): a scope in which the core binds an item first and sets its loot-trade or refund flag after (StoreNewItem, the
+// vendor's purchase).  Every Player::LearnBoundAppearance inside it only notes the item's guid; when the last such scope of the player ends, each
+// noted item is found again by guid (an item destroyed or moved away meanwhile is simply not found) and judged against its flags as they are then.
+// Released on every path out of the scope.  The player's own thread
+class AC_GAME_API MWBoundLearnHold
+{
+public:
+    explicit MWBoundLearnHold(Player* player);
+    ~MWBoundLearnHold();
+    MWBoundLearnHold(MWBoundLearnHold const&) = delete;
+    MWBoundLearnHold& operator=(MWBoundLearnHold const&) = delete;
+
+private:
+    Player* _player;
+};
+
 namespace MWAppearance
 {
     // Startup only, before any session exists (OnAfterConfigLoad; a config reload calls it again with the same pointer: a no-op).  A second,
