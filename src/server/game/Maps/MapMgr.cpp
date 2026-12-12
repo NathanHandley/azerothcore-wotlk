@@ -27,6 +27,7 @@
 #include "Language.h"
 #include "Log.h"
 #include "MapInstanced.h"
+#include "MapWorlds.h"      // MergedWorlds (MW-DEV A2b prep, astral)
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
@@ -287,6 +288,10 @@ void MapMgr::Update(uint32 diff)
 
     if (m_updater.activated())
         m_updater.wait();
+
+    // MergedWorlds (MW-DEV A2b prep, astral): the corpses a ghost resurrected on the other plane left there (Player::SpawnCorpseBones), turned
+    // to bones on their own Map here: the world thread, every map update finished.  Nothing queued (every physical-only tick): one locked check
+    MapWorlds::ReleaseOtherPlaneCorpses();
 
     if (mapUpdateStep < 3)
     {
