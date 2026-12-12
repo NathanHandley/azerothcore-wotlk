@@ -2821,6 +2821,21 @@ public:
     void AddMetaTestPoints(int32 delta, uint16& oldPoints, uint16& newPoints);
     bool RaiseClassPeakForMetaTest(uint8 slot, uint8 level, uint8& oldPeak, std::string& refusal);
     bool RecomputeMetaPointsNow(bool announce, uint16& oldEarned, uint16& newEarned);
+    // 30-M2b-core (spec 3.6, 4.4, 8.4; PlayerMeta.cpp): the apply engine, every edit of the live layout (the current pair's active spec).  Each returns a
+    // MWMetaResult (also kept as the state's lastResult) and, in detail, why; seq and gridVersion are what the edit was staged against (stateSeq, the
+    // grid's version).  ApplyMetaSet (op 0): the resulting set (held - removes + adds) is checked whole (connected to a start, affordable, every
+    // exclusive group within max_held), then committed at once, or nothing changes.  ResetMetaLayout (op 1): every held node refunded, the starts
+    // kept.  StartMetaSpecSwitch (op 2): the live copy's other spec, after a timer or a spell's cast; cancelled by a move, combat, death, a class
+    // switch starting, logout, or CancelMetaSpecSwitch (op 3, true when one was running).  SetMetaSpecNow: .mwmeta spec, at once, no cast, no checks
+    // but a live copy.  who: for the log (a GM's name, "op 0").  The player's own (map) thread, or the world thread while the maps are idle
+    uint8 ApplyMetaSet(std::vector<uint16> const& adds, std::vector<uint16> const& removes, uint32 seq, uint32 gridVersion, std::string const& who, std::string& detail);
+    uint8 ResetMetaLayout(uint32 seq, uint32 gridVersion, std::string const& who, std::string& detail);
+    uint8 StartMetaSpecSwitch(uint8 spec, uint32 seq, uint32 gridVersion, std::string const& who, std::string& detail);
+    bool CancelMetaSpecSwitch(char const* why, bool interruptCast = true);
+    bool SetMetaSpecNow(uint8 spec, std::string const& who, std::string& detail);
+    [[nodiscard]] bool IsMetaSpecSwitching() const;
+    [[nodiscard]] uint32 GetMetaSpecSwitchMsLeft() const;
+    void OnMetaSpecSwitchCastLanded(uint32 spellId);   // Spell::cast, through OnClassSwitchCastLanded (the map thread)
     [[nodiscard]] bool HasClassMatrixAttributes() const;
     [[nodiscard]] uint32 GetClassClosedReasons(MWClassId cls) const;
     [[nodiscard]] bool IsClassOpen(MWClassId cls) const { return GetClassClosedReasons(cls) == 0; }
@@ -4723,6 +4738,18 @@ protected:
     [[nodiscard]] bool _IsMetaPointsWaiting() const;
     [[nodiscard]] bool _HasMetaDirtyRows() const;
     void _WriteMetaNow(char const* why);
+    // 30-M2b-core: the gate every op 0-2 passes first (Meta on, roles set, a live pair, in the world and not reloading, then the grid version and
+    // stateSeq); the whole-set check; the commit of a checked set; the rate limit; the spec switch's tick (Player::Update), its landing and the one
+    // spec flip; and _OnMetaStateChanged, the one place a change or an outcome of op 0-3 ends (30-M3a's recompute and 30-M4's state send go there)
+    uint8 _CheckMetaEditGate(uint32 seq, uint32 gridVersion, MWMetaCombo& combo, std::vector<uint16>& starts, std::string& detail) const;
+    uint8 _CheckMetaResultSet(MWMetaCombo const& combo, std::vector<uint16> const& starts, std::vector<uint16> const& adds, std::vector<uint16> const& removes,
+        std::string& detail) const;
+    void _CommitMetaSet(MWMetaCombo const& combo, std::vector<uint16> const& adds, std::vector<uint16> const& removes, std::string const& who, char const* what);
+    [[nodiscard]] bool _IsMetaApplyRateLimited(uint32& waitMs) const;
+    void _UpdateMetaSpecSwitch();
+    void _FlipMetaSpec(MWMetaCombo const& combo, uint8 spec, char const* why);
+    uint8 _EndMetaOp(uint8 result, std::string const& who, char const* what, std::string const& detail);
+    void _OnMetaStateChanged(char const* why, bool layoutChanged);
     void _SetWorldSetRow(MWWorldSetRow const& row);
     void _AppendWorldSetRow(CharacterDatabaseTransaction trans, MWWorldSetRow const& row, bool keepExisting = false) const;
     // Research 18 chunks 18.3 and 18.14 (PlayerIdentity.cpp).  _LoadIdentities / _LoadWorldPositions: the login's rows.  _FillMissingIdentities: a

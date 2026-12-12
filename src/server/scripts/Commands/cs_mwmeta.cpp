@@ -15,8 +15,17 @@
  *   .mwmeta recompute [announce]  (30-M2a-2) works the live copy's points out now; replies to the GM only, unless announce (then a rise is told
  *                                 to the player too)
  *
- * The rest of the player half (learn, spec switch...) comes with M2b.  check, grid and tune read only the immutable grid and the setting atomics, so the
- * console may run them at any time; the player commands run on the world thread while the maps are idle (part 1's rule).
+ *   .mwmeta learn <node...> [-node...] [seq=<n>] [grid=<v>]   (30-M2b-core, spec 8.5) one apply (op 0) on the live layout, checked as the player's would
+ *                                 be (Player::ApplyMetaSet): the nodes named are bought, the ones named with a minus refunded, all as one set (D1308's
+ *                                 "refund A and buy B").  seq and grid: what the set is staged against (default: the state and grid now; a proof of 6, 7)
+ *   .mwmeta unlearn <node...> [seq=<n>] [grid=<v>]   the same, every node named refunded
+ *   .mwmeta reset [seq=<n>] [grid=<v>]   (30-M2b-core) op 1: every held node of the live layout refunded, the starts kept
+ *   .mwmeta spec <1|2>            (30-M2b-core) the live copy's active spec at once: no cast, no combat or place check (a proof tool, spec 8.5)
+ *   .mwmeta specswitch <1|2|cancel> [seq=<n>] [grid=<v>]   (30-M2b-core) op 2 (the switch with its timer or spell, checked as the player's) or op 3
+ *
+ * check, grid and tune read only the immutable grid and the setting atomics, so the console may run them at any time; the player commands run on the
+ * world thread while the maps are idle (part 1's rule).  learn, unlearn, reset and specswitch honor MW.Meta.ApplyIntervalMs like the player's ops
+ * (.mwmeta tune ApplyIntervalMs 0 for a quick rig).
  */
 
 #include "Chat.h"
@@ -28,7 +37,9 @@
 #include "Player.h"
 #include "WorldSession.h"
 #include "ScriptMgr.h"
+#include "StringConvert.h"
 #include "StringFormat.h"
+#include "Tokenize.h"
 #include <map>
 
 using namespace Acore::ChatCommands;
@@ -51,6 +62,11 @@ public:
             { "revoke",     HandleRevokeCommand,    SEC_GAMEMASTER, Console::No },
             { "peak",       HandlePeakCommand,      SEC_GAMEMASTER, Console::No },
             { "recompute",  HandleRecomputeCommand, SEC_GAMEMASTER, Console::No },
+            { "learn",      HandleLearnCommand,     SEC_GAMEMASTER, Console::No },
+            { "unlearn",    HandleUnlearnCommand,   SEC_GAMEMASTER, Console::No },
+            { "reset",      HandleResetCommand,     SEC_GAMEMASTER, Console::No },
+            { "spec",       HandleSpecCommand,      SEC_GAMEMASTER, Console::No },
+            { "specswitch", HandleSpecSwitchCommand, SEC_GAMEMASTER, Console::No },
         };
         static ChatCommandTable commandTable =
         {
@@ -189,6 +205,14 @@ public:
         handler->SendSysMessage(Acore::StringFormat("mwmeta state {}: row {}, grid_version {} (loaded grid v{}), state_seq {}, astral {}, test {}, sources done {}, refunded this login {}, {} copies",
             player->GetName(), state->hasRow ? "yes" : "no", state->gridVersion, sMWMetaMgr->GetGrid().version, state->stateSeq, state->astralEarned, state->testPoints,
             state->sourcesDone.size(), state->refundedThisLogin, state->copies.size()));
+        // 30-M2b-core: the last op's outcome (spec 8.1 lastResult) and the spec switch under way
+        std::string switchText = "none";
+        if (player->IsMetaSpecSwitching())
+            switchText = Acore::StringFormat("to spec {} of {}, {} ms left ({})", state->specSwitch.spec, player->GetMetaComboText(state->specSwitch.combo),
+                player->GetMetaSpecSwitchMsLeft(), state->specSwitch.spellId ? Acore::StringFormat("spell {}{}", state->specSwitch.spellId,
+                state->specSwitch.castLanded ? ", landed" : "") : std::string("timer"));
+        handler->SendSysMessage(Acore::StringFormat("mwmeta state {}: last result {} ({}); spec switch {}", player->GetName(), uint32(state->lastResult),
+            GetMWMetaResultText(state->lastResult), switchText));
         // 30-M2a-2: the live copy's points as worked out now (read only: the stored earned is raised by the update or .mwmeta recompute)
         if (live.IsSet())
         {
@@ -382,6 +406,165 @@ public:
                 info ? info->kind : 0, info ? info->cost : 0, heldNode.seq));
         }
         return true;
+    }
+
+    // ================================================================== 30-M2b-core: the apply engine's commands
+
+    // What a learn, unlearn, reset or specswitch names: node ids (a leading minus: a refund in learn), seq=<n> and grid=<v> (what the op is staged
+    // against; default the state and grid now), and plain words (specswitch's 1, 2 or cancel)
+    struct MetaOpArgs
+    {
+        std::vector<uint16> adds;
+        std::vector<uint16> removes;
+        Optional<uint32> seq;
+        Optional<uint32> grid;
+        std::vector<std::string> words;
+    };
+
+    // nodes: 0 none allowed (a word instead), 1 learn (a minus refunds), 2 unlearn (every node refunded)
+    static bool ParseMetaArgs(ChatHandler* handler, char const* what, std::string_view text, uint8 nodes, MetaOpArgs& args)
+    {
+        for (std::string_view token : Acore::Tokenize(text, ' ', false))
+        {
+            if (token.substr(0, 4) == "seq=" || token.substr(0, 5) == "grid=")
+            {
+                bool const isSeq = token[0] == 's';
+                Optional<uint32> value = Acore::StringTo<uint32>(token.substr(isSeq ? 4 : 5));
+                if (!value)
+                    return Fail(handler, Acore::StringFormat("mwmeta {}: '{}' is not {}=<number>", what, token, isSeq ? "seq" : "grid"));
+                (isSeq ? args.seq : args.grid) = value;
+                continue;
+            }
+            if (nodes == 0)
+            {
+                args.words.emplace_back(token);
+                continue;
+            }
+            bool const minus = !token.empty() && token[0] == '-';
+            Optional<uint16> node = Acore::StringTo<uint16>(minus ? token.substr(1) : token);
+            if (!node || *node == 0)
+                return Fail(handler, Acore::StringFormat("mwmeta {}: '{}' is not a node id (1-65535){}", what, token, nodes == 1 ? ", -<id> to refund" : ""));
+            if (nodes == 2 || minus)
+                args.removes.push_back(*node);
+            else
+                args.adds.push_back(*node);
+        }
+        return true;
+    }
+
+    static std::string GmName(ChatHandler* handler)
+    {
+        return handler->GetSession() ? "GM " + handler->GetSession()->GetPlayerName() : std::string("the console");
+    }
+
+    // One reply after an op: its result, then the live layout as it stands
+    static bool ReplyMetaOp(ChatHandler* handler, Player* player, char const* what, uint8 result, std::string const& detail, bool wrote)
+    {
+        MWMetaState const* state = player->GetMetaState();
+        MWMetaCombo const live = player->GetMetaLiveCombo();
+        std::string layout = "no live class pair";
+        if (state && live.IsSet())
+        {
+            MWMetaPoints points;
+            player->GetMetaPoints(live, points);
+            auto itr = state->copies.find(live);
+            uint8 const spec = itr != state->copies.end() ? itr->second.activeSpec : 1;
+            layout = Acore::StringFormat("live {} spec {} [{}], spent {} of {}, free {}; state {}", player->GetMetaComboText(live), spec,
+                itr != state->copies.end() ? HeldText(itr->second.held[spec - 1]) : std::string("-"), points.spent, points.total, points.free, state->stateSeq);
+        }
+        handler->SendSysMessage(Acore::StringFormat("mwmeta {} {}: {} {} ({}): {}; {}{}", what, player->GetName(), result == MW_META_RESULT_OK ? "done" : "refused",
+            uint32(result), GetMWMetaResultText(result), detail, layout, result != MW_META_RESULT_OK ? "; nothing changed" : (wrote ? "; " + WriteText(player) : std::string())));
+        if (result != MW_META_RESULT_OK)
+        {
+            handler->SetSentErrorMessage(true);
+            return false;
+        }
+        return true;
+    }
+
+    static bool HandleSetCommand(ChatHandler* handler, char const* what, std::string_view text, uint8 nodes)
+    {
+        MetaOpArgs args;
+        if (!ParseMetaArgs(handler, what, text, nodes, args))
+            return false;
+        if (args.adds.empty() && args.removes.empty())
+            return Fail(handler, nodes == 1 ? "mwmeta learn: name a node (and -<node> to refund one in the same set)" : "mwmeta unlearn: name a node");
+        Player* player = GetMetaPlayer(handler, what);
+        if (!player)
+            return false;
+        MWMetaState const* state = player->GetMetaState();
+        std::string detail;
+        uint8 const result = player->ApplyMetaSet(args.adds, args.removes, args.seq.value_or(state->stateSeq), args.grid.value_or(sMWMetaMgr->GetGrid().version),
+            GmName(handler), detail);
+        return ReplyMetaOp(handler, player, what, result, detail, true);
+    }
+
+    static bool HandleLearnCommand(ChatHandler* handler, Tail text)
+    {
+        return HandleSetCommand(handler, "learn", text, 1);
+    }
+
+    static bool HandleUnlearnCommand(ChatHandler* handler, Tail text)
+    {
+        return HandleSetCommand(handler, "unlearn", text, 2);
+    }
+
+    static bool HandleResetCommand(ChatHandler* handler, Tail text)
+    {
+        MetaOpArgs args;
+        if (!ParseMetaArgs(handler, "reset", text, 0, args))
+            return false;
+        if (!args.words.empty())
+            return Fail(handler, "mwmeta reset: only seq=<n> and grid=<v> may follow");
+        Player* player = GetMetaPlayer(handler, "reset");
+        if (!player)
+            return false;
+        MWMetaState const* state = player->GetMetaState();
+        std::string detail;
+        uint8 const result = player->ResetMetaLayout(args.seq.value_or(state->stateSeq), args.grid.value_or(sMWMetaMgr->GetGrid().version), GmName(handler), detail);
+        return ReplyMetaOp(handler, player, "reset", result, detail, true);
+    }
+
+    static bool HandleSpecCommand(ChatHandler* handler, uint32 spec)
+    {
+        Player* player = GetMetaPlayer(handler, "spec");
+        if (!player)
+            return false;
+        std::string detail;
+        if (!player->SetMetaSpecNow(uint8(std::min<uint32>(spec, 255)), GmName(handler), detail))
+            return Fail(handler, Acore::StringFormat("mwmeta spec {}: {}", player->GetName(), detail));
+        return ReplyMetaOp(handler, player, "spec", MW_META_RESULT_OK, detail, true);
+    }
+
+    static bool HandleSpecSwitchCommand(ChatHandler* handler, Tail text)
+    {
+        MetaOpArgs args;
+        if (!ParseMetaArgs(handler, "specswitch", text, 0, args))
+            return false;
+        if (args.words.size() != 1)
+            return Fail(handler, "mwmeta specswitch: 1, 2 or cancel");
+        Player* player = GetMetaPlayer(handler, "specswitch");
+        if (!player)
+            return false;
+        std::string const& word = args.words.front();
+        if (word == "cancel")
+        {
+            // Op 3: lastResult 11 when a switch was under way; with none, nothing to cancel and nothing changes
+            if (!player->CancelMetaSpecSwitch("op 3 (.mwmeta specswitch cancel)"))
+                return Fail(handler, Acore::StringFormat("mwmeta specswitch {}: no spec switch under way; nothing changed", player->GetName()));
+            uint8 const result = player->GetMetaState()->lastResult;
+            handler->SendSysMessage(Acore::StringFormat("mwmeta specswitch {}: cancelled, lastResult {} ({}); nothing changed", player->GetName(), uint32(result),
+                GetMWMetaResultText(result)));
+            return true;
+        }
+        Optional<uint32> spec = Acore::StringTo<uint32>(word);
+        if (!spec || *spec > 255)
+            return Fail(handler, "mwmeta specswitch: 1, 2 or cancel");
+        MWMetaState const* state = player->GetMetaState();
+        std::string detail;
+        uint8 const result = player->StartMetaSpecSwitch(uint8(*spec), args.seq.value_or(state->stateSeq), args.grid.value_or(sMWMetaMgr->GetGrid().version),
+            GmName(handler), detail);
+        return ReplyMetaOp(handler, player, "specswitch", result, detail, false);
     }
 
     static bool HandleTuneCommand(ChatHandler* handler, Optional<std::string> key, Optional<std::string> value)

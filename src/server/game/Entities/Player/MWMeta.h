@@ -208,6 +208,49 @@ struct MWMetaCopy
     bool halvesKnown = false;
 };
 
+// ====================================================================== applying a set, the spec switch (30-M2b-core; spec 3.6, 4.4, 8.1, 8.4)
+
+// The outcome of an apply (op 0), a reset (op 1) or a spec switch (ops 2 and 3), as SMSG_MW_META_STATE's lastResult (spec 8.1).  0-11 are 8.1's
+// version 2 values (9 is unused there).  12 and 13 are server-side reasons version 2 has no value for: 30-M4 maps them or adds them under its own
+// version (they are kept apart so no wire value is given a second meaning)
+enum MWMetaResult : uint8
+{
+    MW_META_RESULT_OK                   = 0,
+    MW_META_RESULT_NOT_ADJACENT         = 1,    // a node bought touches neither a start nor a node held in the resulting set
+    MW_META_RESULT_NOT_CONNECTED        = 2,    // a refund leaves a held node joined to no start (D1308, D1882)
+    MW_META_RESULT_NO_POINTS            = 3,
+    MW_META_RESULT_NOT_NOW              = 4,    // in combat, dead, or on a battleground or arena map (D1307 (e); 8.1 names it "in combat")
+    MW_META_RESULT_LIMIT                = 5,    // an exclusive group's max_held (mw_meta_group; no row: 1)
+    MW_META_RESULT_STALE_SEQ            = 6,
+    MW_META_RESULT_GRID_CHANGED         = 7,    // the grid version differs, or a node named is not in the grid
+    MW_META_RESULT_BUSY                 = 8,    // MW.Meta.ApplyIntervalMs since the last accepted op 0-2
+    MW_META_RESULT_CANNOT_SWITCH        = 10,   // a spec switch refused (spec 4.4)
+    MW_META_RESULT_SWITCH_CANCELLED     = 11,
+    MW_META_RESULT_UNAVAILABLE          = 12,   // not on the version 2 wire: Meta off, roles unset, no live class pair, loading or reloading
+    MW_META_RESULT_BAD_SET              = 13    // not on the version 2 wire: a malformed set (empty; a start node; a node named twice or in both lists;
+                                                // a buy already held; a refund not held)
+};
+
+// A short English text for a result (logs, GM replies); the player-facing lines are 30-M4's string table
+char const* GetMWMetaResultText(uint8 result);
+
+// The spec switch under way (spec 4.4), memory only: never saved, so a logout or a crash lands nothing.  A timer of MW.Meta.SpecSwitchMs, or, with
+// MW.Meta.SpecSwitchSpell set, that spell's cast (its landing is Spell::cast's, through Player::OnClassSwitchCastLanded)
+struct MWMetaSpecSwitch
+{
+    bool active = false;
+    MWMetaCombo combo;                                      // the live copy it was started for; a landing on any other copy is cancelled
+    uint8 spec = 0;                                         // the spec it makes active
+    uint32 spellId = 0;                                     // 0: the timer
+    bool castLanded = false;
+    uint32 startMs = 0;                                     // getMSTime() at the start
+    uint32 durationMs = 0;                                  // the timer's length (spell mode: 0, the spell's own cast time rules)
+    uint32 mapId = 0;                                       // where it started: a move of more than 0.1 yd, or another map, cancels
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
 struct MWMetaState
 {
     bool loaded = false;
@@ -235,6 +278,13 @@ struct MWMetaState
     bool pointsAnnounce = false;
     bool writePending = false;
     bool peakWritePending = false;
+    // 30-M2b-core, memory only.  lastResult: the outcome of the last op 0-3 (spec 8.1's lastResult, for 30-M4's state message).  lastApplyMs: getMSTime()
+    // of the last accepted op 0-2 (applyStamped false: none yet), for MW.Meta.ApplyIntervalMs; the column last_apply_at keeps whole seconds, too
+    // coarse for it.  specSwitch: the spec switch under way
+    uint8 lastResult = MW_META_RESULT_OK;
+    bool applyStamped = false;
+    uint32 lastApplyMs = 0;
+    MWMetaSpecSwitch specSwitch;
 };
 
 // 30-M2a-2 (spec 4.2, 5.1-5.3): a copy's points as worked out now (Player::GetMetaPoints).  Index 0 is the combo's a record, 1 its b record (none:

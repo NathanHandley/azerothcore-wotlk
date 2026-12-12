@@ -359,6 +359,11 @@ void Player::Update(uint32 p_time)
     // skill line lost with a learned spell on it) has the learned spells' states worked out here
     ProcessClassSpellsChange();
 
+    // MergedWorlds Meta Progression, 30-M2b-core: a Meta spec switch under way, cancelled (a move, combat, death, a class switch, logout) or landed here;
+    // before the block below, so a landing's rows are written in this update
+    if (m_mwMeta && m_mwMeta->specSwitch.active)
+        _UpdateMetaSpecSwitch();
+
     // MergedWorlds Meta Progression, 30-M2a-2: Meta Points a peak or level change marked, worked out once the levels above have settled (a module's
     // failed commit has undone its report by now), and the Meta rows written at once; before the autosave below, so a save in this update has them
     if (m_mwMeta && (m_mwMeta->pointsDirty || m_mwMeta->writePending || m_mwMeta->peakWritePending))
