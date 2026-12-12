@@ -68,6 +68,7 @@
 #include "LootItemStorage.h"
 #include "MapMgr.h"
 #include "MapWorlds.h"
+#include "MWAstralPassage.h"
 #include "MiscPackets.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -1531,6 +1532,10 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
     // the delayed store and the border all see the map the character goes to.  Replaces A1a's temporary guard: an astral id the character may
     // not stand on (a closed plane, no access) folds here to its physical map, so no id >= 10000 reaches a client while every plane is closed
     mapid = ResolveTravelMap(mapid, options);
+    if ((options & MWAstralPassage::Crossing) && (mapid == GetMapId() || !HasAstralAccess()
+        || MapWorlds::GetDataMapId(mapid) != MapWorlds::GetDataMapId(GetMapId())
+        || !MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(mapid), MAP_PLANE_ASTRAL)))
+        return false;
 
     // MW-DEV A1b review M2, UNTIL A2 (MWAstralClientGuard, the one switch): the backstop behind HasAstralAccess's guard.  A client session's final
     // map is never an astral id, whatever path asked for it (EXACT included: .appear, .go xyz, .mwastral go, summons, recall): folded to its data
@@ -1858,6 +1863,8 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
                 oldmap->RemovePlayerFromMap(this, false);
 
             teleportStore_dest = WorldLocation(mapid, x, y, z, orientation);
+            // Every accepted far transfer replaces the previous marker, including fallback teleports.
+            teleportStore_options = options;
             SetFallInformation(GameTime::GetGameTime().count(), z);
             // if the player is saved before worldportack (at logout for example)
             // this will be used instead of the current location in SaveToDB
@@ -1913,11 +1920,16 @@ void Player::SetAstralAccess(bool on)
     if (on)
     {
         AddClassSetFlags(MW_CHARACTER_FLAG_ASTRAL_ACCESS);
+        if (IsInWorld() && HasAstralAccess() && !HasSpell(MWAstralPassage::Passage)
+            && sSpellMgr->GetSpellInfo(MWAstralPassage::Passage) && sSpellMgr->GetSpellInfo(MWAstralPassage::Emergence))
+            learnSpell(MWAstralPassage::Passage, true);
         return;
     }
     if (!m_mwClassSet.loaded || !(m_mwClassSet.flags & MW_CHARACTER_FLAG_ASTRAL_ACCESS))
         return;
     m_mwClassSet.flags &= ~uint32(MW_CHARACTER_FLAG_ASTRAL_ACCESS);
+    if (!HasAstralAccess() && HasSpell(MWAstralPassage::Passage))
+        removeSpell(MWAstralPassage::Passage, SPEC_MASK_ALL, true);
     m_mwClassSet.dirty = true;
     if (IsInWorld() && !_profileSwapSaveBlocked)
         _PersistClassSetNow();
@@ -13042,6 +13054,16 @@ void Player::SendInitialPacketsAfterAddToMap()
     // MergedWorlds stage 3b-2: an arrival (a login, a map change) has the world clamp worked out at the character's first update on the map,
     // after the game identity forms' arrival hooks and while the live senders work
     RequestWorldLevelClampCheck();
+    if (teleportStore_options & MWAstralPassage::Crossing)
+    {
+        teleportStore_options &= ~MWAstralPassage::Crossing;
+        if (IsAlive() && teleportStore_dest.GetMapId() == GetMapId())
+            AddAura(MWAstralPassage::Emergence, this);
+    }
+    if (HasAstralAccess() && !HasSpell(MWAstralPassage::Passage) && sSpellMgr->GetSpellInfo(MWAstralPassage::Passage)
+        && sSpellMgr->GetSpellInfo(MWAstralPassage::Emergence))
+        learnSpell(MWAstralPassage::Passage, true);
+
     // MergedWorlds stage 10 chunk 10.11: and the arrival repair looks at the set (Player::_UpdateBorderArrival); a border's time, from its switch to here
     m_mwBorderArrivalCheck = true;
     m_mwBorderRetryTimer = 0;

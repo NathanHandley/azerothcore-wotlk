@@ -40,6 +40,8 @@
 #include "Opcodes.h"
 #include "Pet.h"
 #include "Player.h"
+#include "MWAstralPassage.h"
+#include "MapWorlds.h"
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
 #include "SpellAuraDefines.h"
@@ -3710,6 +3712,10 @@ SpellCastResult Spell::prepare(SpellCastTargets const* targets, AuraEffect const
         if (unitCaster->ToPlayer()->GetCommandStatus(CHEAT_CASTTIME))
             m_casttime = 0;
 
+    // Passage always uses the full gather time, even under haste or a module cast-time override.
+    if (m_spellInfo->Id == MWAstralPassage::Passage)
+        m_casttime = 8000;
+
     // don't allow channeled spells / spells with cast time to be casted while moving
     // (even if they are interrupted on moving, spells with almost immediate effect get to have their effect processed before movement interrupter kicks in)
     if ((m_spellInfo->IsChanneled() || m_casttime) && unitCaster && unitCaster->IsPlayer() && unitCaster->isMoving() && m_spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT && !IsTriggered())
@@ -5914,6 +5920,19 @@ void Spell::HandleEffects(Unit* pUnitTarget, Item* pItemTarget, GameObject* pGOT
 SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*param2*/)
 {
     Unit* unitCaster = m_caster->ToUnit();
+    if (m_spellInfo->Id == MWAstralPassage::Passage)
+    {
+        Player* traveler = m_caster->ToPlayer();
+        if (!traveler || !traveler->IsInWorld() || !traveler->HasAstralAccess() || traveler->GetMap()->Instanceable()
+            || !MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(traveler->GetMapId()), MAP_PLANE_ASTRAL)
+            || !sSpellMgr->GetSpellInfo(MWAstralPassage::Emergence) || traveler->IsBeingTeleported()
+            || traveler->GetTransport() || traveler->GetVehicle() || traveler->IsInFlight() || traveler->IsMounted()
+            || traveler->IsInCombat() || traveler->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_NON_ATTACKABLE))
+            return SPELL_FAILED_NOT_HERE;
+        if (traveler->IsFalling() || traveler->isMoving())
+            return SPELL_FAILED_MOVING;
+    }
+
     // check death state
     if (unitCaster && !unitCaster->IsAlive() && !m_spellInfo->HasAttribute(SPELL_ATTR0_PASSIVE) && !(m_spellInfo->HasAttribute(SPELL_ATTR0_ALLOW_CAST_WHILE_DEAD) || (IsTriggered() && !m_triggeredByAuraSpell)))
         return SPELL_FAILED_CASTER_DEAD;

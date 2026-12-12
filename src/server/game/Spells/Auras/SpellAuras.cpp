@@ -26,6 +26,7 @@
 #include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "Player.h"
+#include "MWAstralPassage.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
@@ -1189,6 +1190,9 @@ bool Aura::IsRemovedOnShapeLost(Unit* target) const
 
 bool Aura::CanBeSaved() const
 {
+    if (GetId() == MWAstralPassage::Emergence)
+        return false;
+
     for (auto const& entry : m_applications)
         if (entry.second->IsInverted())
             return false;
