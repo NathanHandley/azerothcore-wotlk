@@ -375,7 +375,7 @@ void MWExperience::Build(char const* why, std::vector<std::string>* out)
     {
         std::string const missing = Acore::StringFormat("Cross-world experience ({}): the world table mw_world_xp_baseline is missing (world SQL "
             "rev_1797120000000000000.sql not applied): built without override rows", why);
-        LOG_WARN("sql.sql", "{}", missing);
+        LOG_WARN("server.loading", "{}", missing); // not sql.sql: env confs route sql.sql at error level only (p1 M1)
         if (out)
             out->push_back(missing);
     }
