@@ -1770,6 +1770,16 @@ void Unit::CalculateSpellDamageTaken(SpellNonMeleeDamage* damageInfo, int32 dama
     }
 }
 
+static void TerraveilImpact(Unit* source, Unit* target)
+{
+    if (source == target || !target->IsAlive() || !target->IsInWorld() || !source->IsInWorld() ||
+        MWAstralVeils::ForMap(target->GetMapId()) != MWAstralVeils::Terra ||
+        target->GetTransport() || target->GetVehicle() || target->IsInFlight())
+        return;
+
+    target->KnockbackFrom(source->GetPositionX(), source->GetPositionY(), 7.0f, 4.5f);
+}
+
 void Unit::DealSpellDamage(SpellNonMeleeDamage* damageInfo, bool durabilityLoss, Spell const* spell /*= nullptr*/)
 {
     if (damageInfo == 0)
@@ -1792,7 +1802,9 @@ void Unit::DealSpellDamage(SpellNonMeleeDamage* damageInfo, bool durabilityLoss,
 
     // Call default DealDamage
     CleanDamage cleanDamage(damageInfo->cleanDamage, damageInfo->absorb, BASE_ATTACK, MELEE_HIT_NORMAL);
-    Unit::DealDamage(this, victim, damageInfo->damage, &cleanDamage, SPELL_DIRECT_DAMAGE, SpellSchoolMask(damageInfo->schoolMask), spellProto, durabilityLoss, false, spell);
+    uint32 dealt = Unit::DealDamage(this, victim, damageInfo->damage, &cleanDamage, SPELL_DIRECT_DAMAGE, SpellSchoolMask(damageInfo->schoolMask), spellProto, durabilityLoss, false, spell);
+    if (dealt && !victim->m_spellImmune[IMMUNITY_EFFECT].count(SPELL_EFFECT_KNOCK_BACK) && damageInfo->schoolMask == SPELL_SCHOOL_MASK_NORMAL && (damageInfo->HitInfo & SPELL_HIT_TYPE_CRIT))
+        TerraveilImpact(this, victim);
 }
 
 // @todo for melee need create structure as in
@@ -2198,6 +2210,7 @@ void Unit::DealMeleeDamage(CalcDamageInfo* damageInfo, bool durabilityLoss)
         }
     }
 
+    bool physicalHit = false;
     for (uint8 i = 0; i < MAX_ITEM_PROTO_DAMAGES; ++i)
     {
         if (!canTakeMeleeDamage() || (!damageInfo->damages[i].damage && !damageInfo->damages[i].absorb && !damageInfo->damages[i].resist))
@@ -2207,8 +2220,11 @@ void Unit::DealMeleeDamage(CalcDamageInfo* damageInfo, bool durabilityLoss)
 
         // Call default DealDamage
         CleanDamage cleanDamage(damageInfo->cleanDamage, damageInfo->damages[i].absorb, damageInfo->attackType, damageInfo->hitOutCome);
-        Unit::DealDamage(this, victim, damageInfo->damages[i].damage, &cleanDamage, DIRECT_DAMAGE, SpellSchoolMask(damageInfo->damages[i].damageSchoolMask), nullptr, durabilityLoss);
+        uint32 dealt = Unit::DealDamage(this, victim, damageInfo->damages[i].damage, &cleanDamage, DIRECT_DAMAGE, SpellSchoolMask(damageInfo->damages[i].damageSchoolMask), nullptr, durabilityLoss);
+        physicalHit |= dealt && damageInfo->damages[i].damageSchoolMask == SPELL_SCHOOL_MASK_NORMAL;
     }
+    if (physicalHit && (damageInfo->HitInfo & HITINFO_CRITICALHIT) && !victim->m_spellImmune[IMMUNITY_EFFECT].count(SPELL_EFFECT_KNOCK_BACK))
+        TerraveilImpact(this, victim);
 
     // gain rage if attack is fully blocked, dodged or parried
     if (HasActivePowerType(POWER_RAGE) && (damageInfo->TargetState == VICTIMSTATE_BLOCKS || damageInfo->TargetState == VICTIMSTATE_DODGE || damageInfo->TargetState == VICTIMSTATE_PARRY))

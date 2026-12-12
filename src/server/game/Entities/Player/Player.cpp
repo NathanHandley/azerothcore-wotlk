@@ -869,6 +869,9 @@ bool Player::IsImmuneToEnvironmentalDamage()
 
 uint32 Player::EnvironmentalDamage(EnviromentalDamage type, uint32 damage)
 {
+    if (type == DAMAGE_FALL && IsInWorld() && MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Terra)
+        return 0;
+
     // DAMAGE_FALL_TO_VOID bypasses all immunities (e.g. Divine Shield) to prevent
     // players from being stuck infinitely falling below the map
     if (type != DAMAGE_FALL_TO_VOID && IsImmuneToEnvironmentalDamage())
