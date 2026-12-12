@@ -16,6 +16,7 @@
  */
 
 #include "Map.h"
+#include "MWAstralVeils.h"
 #include "EQZoneMap.h"
 #include "Battleground.h"
 #include "CellImpl.h"
@@ -1338,6 +1339,12 @@ void Map::GetZoneAndAreaId(uint32 phaseMask, uint32& zoneid, uint32& areaid, flo
 
 // MergedWorlds EQ: liquid on an EverQuest map comes from EQ's regions, since its WMO liquid lives in groups of their own (no floor under
 // it for the vmap lookup to find), just as the EQ server took liquid from the zone's region tree
+static bool EmberEvaporates(Map const& map, LiquidData const& data)
+{
+    return (data.Flags & (MAP_LIQUID_TYPE_WATER | MAP_LIQUID_TYPE_OCEAN)) &&
+        map.IsAstral() && MWAstralVeils::ForMap(map.GetId()) == MWAstralVeils::Ember;
+}
+
 LiquidData Map::GetEverQuestLiquidData(float x, float y, float z, float collisionHeight, Optional<uint8> reqLiquidType) const
 {
     LiquidData liquidData;
@@ -1367,7 +1374,7 @@ LiquidData Map::GetEverQuestLiquidData(float x, float y, float z, float collisio
         liquidData.Status = LIQUID_MAP_WATER_WALK;
     else
         liquidData.Status = LIQUID_MAP_ABOVE_WATER;
-    return liquidData;
+    return EmberEvaporates(*this, liquidData) ? LiquidData{} : liquidData;
 }
 
 LiquidData const Map::GetLiquidData(uint32 phaseMask, float x, float y, float z, float collisionHeight, Optional<uint8> ReqLiquidType)
@@ -1453,7 +1460,7 @@ LiquidData const Map::GetLiquidData(uint32 phaseMask, float x, float y, float z,
         }
     }
 
-   return liquidData;
+    return EmberEvaporates(*this, liquidData) ? LiquidData{} : liquidData;
 }
 
 void Map::GetFullTerrainStatusForPosition(uint32 phaseMask, float x, float y, float z, float collisionHeight, PositionFullTerrainStatus& data, Optional<uint8> reqLiquidType)
@@ -1598,12 +1605,20 @@ void Map::GetFullTerrainStatusForPosition(uint32 phaseMask, float x, float y, fl
     // MergedWorlds EQ: liquid on an EverQuest map comes from EQ's regions
     if (_eqZoneMap)
         data.liquidInfo = GetEverQuestLiquidData(x, y, z, collisionHeight, reqLiquidType);
+    else if (EmberEvaporates(*this, data.liquidInfo))
+        data.liquidInfo = LiquidData{};
 }
 
 float Map::GetWaterLevel(float x, float y) const
 {
     if (GridTerrainData* gmap = const_cast<Map*>(this)->GetGridTerrainData(x, y))
-        return gmap->getLiquidLevel(x, y);
+    {
+        float level = gmap->getLiquidLevel(x, y);
+        if (level != INVALID_HEIGHT && IsAstral() && MWAstralVeils::ForMap(GetId()) == MWAstralVeils::Ember &&
+            EmberEvaporates(*this, gmap->GetLiquidData(x, y, level, 0.0f, {})))
+            return INVALID_HEIGHT;
+        return level;
+    }
 
     return INVALID_HEIGHT;
 }

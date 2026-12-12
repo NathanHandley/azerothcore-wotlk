@@ -71,14 +71,17 @@ namespace
         uint8 world = Worlds[rank];
         State& state = states[world];
         Veil next = state.forced < 0 ? Scheduled(today, rank) : Veil(state.forced);
-        if (state.active.exchange(next) == next)
+        Veil previous = state.active.exchange(next);
+        if (previous == next)
             return;
 
-        sWorldSessionMgr->DoForAllOnlinePlayers([world, next](Player* player)
+        sWorldSessionMgr->DoForAllOnlinePlayers([world, previous, next](Player* player)
         {
             uint32 id = player->GetMapId();
             if (!MapWorlds::IsAstralMap(id) || MapWorlds::GetWorldOfMap(id) != world)
                 return;
+            if ((previous == Ember || next == Ember) && player->IsInWorld())
+                player->UpdatePositionData();
             Send(player, next);
             ChatHandler(player->GetSession()).PSendSysMessage("Astral {} {} {}.", MWWorlds::GetWorldName(world),
                 next == Clear ? "is" : "lies under the", Names[next]);
