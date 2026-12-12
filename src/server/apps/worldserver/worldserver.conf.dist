@@ -5171,8 +5171,11 @@ MW.Astral.RealClientGuard = 1
 #
 #                     The tables: Azeroth's from the stock same-level kill x Rate.XP.Kill, Norrath
 #                     reading Azeroth's, every other world's from its module; single levels are
-#                     tuned by rows in the world table mw_world_xp_baseline (no rows by default).
-#                     .reload config and .mwclass xp reload rebuild them.
+#                     tuned by rows in the world table mw_world_xp_baseline (no rows by default;
+#                     absolute values at current rates, not rescaled by Rate.XP.Kill; a field of 0
+#                     keeps the built value). .reload config and .mwclass xp reload rebuild them.
+#                     Rate.XP.Kill = 0 leaves Azeroth and Norrath without rows: WoW and EverQuest
+#                     classes then take no share.
 
 MW.Experience.Enable = 1
 MW.Experience.SecondaryShare = 50

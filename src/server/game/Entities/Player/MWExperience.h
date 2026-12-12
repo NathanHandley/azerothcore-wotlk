@@ -23,14 +23,29 @@
 //
 // Tables: Azeroth (0) is built by the core from Acore::XP::BaseGain(L, L, band(L)) x Rate.XP.Kill (D1934); Norrath (5) reads Azeroth's rows
 // (O-178: one shared table); every other world with a registered handler is asked MWClassWorldHandler::BuildExperienceBaseline per level.  Then
-// the override rows replace single levels and a level with no value between two known ones is filled on the line between them (D1933).  A level
-// below the first known row stays 0 (no share, D1947); levels above the world's top are not holes.  Levels 1-100; above 100 reads row 100.
+// the override rows replace single fields of single levels and a level with no value between two known ones is filled on the line between them
+// (D1933).  A level below the first known row stays 0 (no share, D1947); levels above the world's top are not holes.  Levels 1-100; above 100
+// reads row 100.
+//
+// Override rows (review S2): absolute values at current rates (an Azeroth row is NOT rescaled by Rate.XP.Kill: retune it when the rate
+// changes).  A field of 0 means "not overridden": base_xp 0 keeps the built (or filled) base, job_xp 0 keeps the built (or filled) job; a row
+// with both 0 sets nothing.  There is no "no share at this level" override.  Job has its own fill: its anchors are the levels whose job came
+// from the handler or an override (> 0), and a level with a base value between two of them takes the job line, so a base-only override never
+// drags its neighbors' job toward 0.  A world database without the mw_world_xp_baseline table (world SQL not applied) builds without
+// overrides and logs one WARN (review S6); it never aborts.
 //
 // Threads: the tables are an immutable snapshot (std::shared_ptr<MWXPTables const>) swapped under a small reader mutex; readers copy the pointer
 // once per award and never block a rebuild for longer than that copy.  Every rebuild (Build, RebuildWorld) is copy-modify-swap under one writer
 // mutex, so two rebuilds never lose each other's rows.  Build reads mw_world_xp_baseline (world thread: startup, .reload config,
 // .mwclass xp reload); RebuildWorld reapplies the override rows read by the last Build and never reads the database, so a module may call it
 // from its own thread.  No award reads the database.
+//
+// LOCK CONTRACT for modules (review S1): MWClassWorldHandler::BuildExperienceBaseline runs WHILE the writer mutex is held, from Build (world
+// thread, at startup and at every .reload config / .mwclass xp reload) and from RebuildWorld (the calling thread), possibly at the same time as
+// the module's own reload on another thread.  So: (1) guard the tables BuildExperienceBaseline reads with the module's own lock; (2) never call
+// RebuildWorld (or anything that calls it) from inside BuildExperienceBaseline (the writer mutex is not recursive: self-deadlock); (3) never
+// call RebuildWorld while holding a lock that BuildExperienceBaseline takes (lock-order inversion with a concurrent Build: deadlock).  Reload
+// your tables, release your lock, then call RebuildWorld.
 
 #ifndef MW_EXPERIENCE_H
 #define MW_EXPERIENCE_H
@@ -76,8 +91,9 @@ struct MWXPOverride
 // What one world's build gave (the startup and reload lines, .mwclass xp baseline)
 struct MWXPWorldSummary
 {
-    uint32 built = 0;                           // levels the formula or the handler gave
-    uint32 overrides = 0;
+    uint32 built = 0;                           // levels the formula or the handler gave and no override row replaced
+    uint32 overrides = 0;                       // override rows that set a value
+    uint32 ignored = 0;                         // override rows that set nothing (both fields 0, or only job_xp at a level with no base)
     uint8 top = 0;                              // the highest level with a value
     std::vector<uint8> filled;                  // holes filled between two known levels
     std::vector<uint8> unfilled;                // levels below the first known one: 0, no share
@@ -131,23 +147,25 @@ public:
     void Build(char const* why, std::vector<std::string>* out = nullptr);
     // Rebuilds one world from its handler (or the core's formula for Azeroth) with the override rows of the last Build, and swaps it in.  For a
     // module: at the end of its OnStartup and after it reloaded its own tables (Lane RO A3/LC-2).  No database read.  Any one thread at a time
-    // (the writer mutex)
+    // (the writer mutex).  Calls the world's handler under the writer mutex: see the LOCK CONTRACT above (never from inside
+    // BuildExperienceBaseline, never while holding a lock it takes)
     void RebuildWorld(uint8 world, char const* why = "module");
 
     // The current snapshot (never null after the first Build; null before it)
     [[nodiscard]] std::shared_ptr<MWXPTables const> GetTables() const;
     // B_W(level) (job: J_W(level)) of the current snapshot; 0 = none.  Norrath reads Azeroth's rows (O-178)
-    [[nodiscard]] double GetBaseline(uint8 world, uint8 level, bool job = false) const;
+    [[nodiscard]] double GetBaseline(uint8 world, uint32 level, bool job = false) const;
 
     // ---- Pure math (the build, .mwclass xp simulate, the selftest; 37-E2's entry) ----
     // The table a world's rows are read from: Norrath -> Azeroth (O-178), every other world its own
     [[nodiscard]] static uint8 TableWorld(uint8 world) { return world == MW_WORLD_NORRATH ? uint8(MW_WORLD_AZEROTH) : world; }
     // The level a row is read at: 0 stays 0, above MW_XP_MAX_LEVEL reads MW_XP_MAX_LEVEL
     [[nodiscard]] static uint8 RowLevel(uint32 level) { return level > MW_XP_MAX_LEVEL ? uint8(MW_XP_MAX_LEVEL) : uint8(level); }
-    [[nodiscard]] static double ReadRow(MWXPTables const& tables, uint8 world, uint8 level, bool job);
+    [[nodiscard]] static double ReadRow(MWXPTables const& tables, uint8 world, uint32 level, bool job);
     // Azeroth's row: BaseGain(L, L, band(L)) x rate; band 1-57 classic, 58-67 Outland, 68+ Northrend (D1934)
     [[nodiscard]] static double AzerothRow(uint8 level, float rate);
-    // Applies the override rows, then fills the holes (D1933); rows already hold the built values (state BUILT where base > 0)
+    // Applies the override rows (a field of 0 is not overridden), then fills the base holes and, on its own anchors, the job holes (D1933);
+    // rows already hold the built values (state BUILT where base > 0)
     static MWXPWorldSummary FinishWorldRows(MWXPWorldRows& rows, std::vector<MWXPOverride> const& overrides);
     // One credit: rounded to the nearest point, at least 1 when KE > 0 and the table value is > 0 (D1947); a stock class capped at
     // maxLevelsPerAward x levelSpan (D1947); an owned class's base and job rounded separately and never capped here (Lane RO answer 1)

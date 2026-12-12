@@ -1128,9 +1128,13 @@ public:
 
     // Research 37 (chunk 37-E1, MWExperience.h; spec 4.3, D1949).  BuildExperienceBaseline: this world's ordinary same-level kill for a level-L
     // character of this world (spec 3.1) at current rates; 0 = none (a hole the core fills between known levels).  job: Ragnarok's second
-    // table.  Called once per level by MWExperience::Build (world thread: startup before the modules' OnStartup, .reload config, .mwclass xp
-    // reload) and MWExperience::RebuildWorld (the module's own call: end of its OnStartup, after its own table reload).  Memory only.  Azeroth
-    // has no handler (the core builds its rows); Norrath is never asked (it reads Azeroth's rows, O-178)
+    // table.  Called up to twice per level (base, then job when base > 0) by MWExperience::Build (world thread: startup before the modules'
+    // OnStartup, .reload config, .mwclass xp reload) and MWExperience::RebuildWorld (the module's own call: end of its OnStartup, after its own
+    // table reload).  Memory only.  Azeroth has no handler (the core builds its rows); Norrath is never asked (it reads Azeroth's rows, O-178).
+    // LOCK CONTRACT (MWExperience.h, review S1): this runs while MWExperience's writer mutex is held, possibly on the world thread at the same time
+    // as the module's own reload on another thread: guard the tables it reads with the module's own lock; never call
+    // MWExperience::RebuildWorld from inside it (self-deadlock); never call RebuildWorld while holding a lock this function takes (deadlock
+    // against a concurrent Build).  Reload, release the lock, then call RebuildWorld
     virtual double BuildExperienceBaseline(uint8 /*level*/, bool /*job*/) const { return 0.0; }
     // 37-E2: credit a class whose world owns its progress (OwnsClassProgress) with its own game's experience, in or out of the form: the module
     // writes its identity, caps it (LC-3), prints its line (LC-4) and reports through Player::SetClassProgress; returns the base it took.  base
