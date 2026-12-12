@@ -4078,12 +4078,14 @@ private:
         AddW2Step("S0", [this](Player* player)
         {
             _w2 = W2State();
+            // FC1 r1 (MW-DEV5 full world): the lowest passing entry was 85045 "Shackle key" (bind on pickup, stack 1); storing it binds it and a stack of 1
+            // cannot merge, so 7 checks failed.  The item must stay unbound and stack
             _w2.norrathItem = W2PickEntry([](ItemTemplate const& p) { return p.World == MW_WORLD_NORRATH && W2PlainTemplate(p) && p.InventoryType == INVTYPE_NON_EQUIP &&
-                p.Class != ITEM_CLASS_CONTAINER && p.Class != ITEM_CLASS_QUEST; });
+                p.Class != ITEM_CLASS_CONTAINER && p.Class != ITEM_CLASS_QUEST && p.Bonding == NO_BIND && p.Stackable > 1; });
             _w2.norrathBag = W2PickEntry([](ItemTemplate const& p) { return p.World == MW_WORLD_NORRATH && W2PlainTemplate(p) && p.InventoryType == INVTYPE_BAG &&
-                p.Class == ITEM_CLASS_CONTAINER && p.ContainerSlots >= 2 && p.BagFamily == 0; });
+                p.Class == ITEM_CLASS_CONTAINER && p.ContainerSlots >= 2 && p.BagFamily == 0 && p.Bonding == NO_BIND; });
             _w2.azerothItem = W2PickEntry([](ItemTemplate const& p) { return p.World == MW_WORLD_AZEROTH && W2PlainTemplate(p) && p.InventoryType == INVTYPE_NON_EQUIP &&
-                p.Class != ITEM_CLASS_CONTAINER && p.Class != ITEM_CLASS_QUEST; });
+                p.Class != ITEM_CLASS_CONTAINER && p.Class != ITEM_CLASS_QUEST && p.Bonding == NO_BIND; });
             Info(Acore::StringFormat("entries (design check S8): Norrath item {}; Norrath bag {}; Azeroth item {}", W2TemplateText(_w2.norrathItem),
                 W2TemplateText(_w2.norrathBag), W2TemplateText(_w2.azerothItem)));
             if (!_w2.norrathItem || !_w2.norrathBag || !_w2.azerothItem)
@@ -4361,7 +4363,7 @@ private:
         AddW2Step("S2.rows", [this](Player* player)
         {
             _w2b = W2bState();
-            _w2b.plainItem = W2PickEntry([](ItemTemplate const& p) { return p.World == MW_WORLD_NORRATH && W2PlainTemplate(p) && p.Stackable == 1 &&
+            _w2b.plainItem = W2PickEntry([](ItemTemplate const& p) { return p.World == MW_WORLD_NORRATH && W2PlainTemplate(p) && p.Stackable == 1 && p.Bonding == NO_BIND &&
                 p.InventoryType == INVTYPE_NON_EQUIP && p.Class != ITEM_CLASS_CONTAINER && p.Class != ITEM_CLASS_QUEST; });
             Info(Acore::StringFormat("W2b entries: a Norrath item that does not stack {}", W2TemplateText(_w2b.plainItem)));
             std::string const memBefore = W2bMemDigest(player);
