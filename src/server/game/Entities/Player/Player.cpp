@@ -2758,6 +2758,7 @@ void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward,
     // declares the Secondary pool retired (MWExperience::AreSharesOn).  The source is QUEST_DF whenever isLFGReward, so the entry's dead test (it
     // derives isLFGReward from QUEST_DF) can never differ from the one above (review E2 N3)
     xp = AwardBodyExperience({ uint8(MW_WORLD_AZEROTH), GetLevel(), xp, uint8(isLFGReward ? XPSOURCE_QUEST_DF : source), victim, true });
+    m_mwLastXPCredited = 0;   // review S1: a module hook inside the entry (gate on) may re-enter GiveXP; its amount is not this call's
 
     // MergedWorlds stage 3b-2: no experience while the world clamp holds the level lower (the owner's Q1 default).  Without this the level-up
     // loop below would count from the play level and GiveLevel(play level + 1) would take the real level DOWN to it
