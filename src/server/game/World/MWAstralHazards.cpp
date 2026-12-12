@@ -3,6 +3,7 @@
 #include "CellImpl.h"
 #include "DynamicObject.h"
 #include "GridNotifiersImpl.h"
+#include "GridTerrainData.h"
 #include "Map.h"
 #include "Player.h"
 #include "Random.h"
@@ -18,7 +19,7 @@ namespace
     constexpr uint32 WarningMs = 3000;
     constexpr uint32 PoolMs = 6000;
     // Only use the existing persistent area art. Never cast the underlying class spells.
-    constexpr uint32 FaultRing = 26573, GroundRupture = 49656, FallingFire = 5740, FireRing = 29946, BurningGround = 2120;
+    constexpr uint32 FaultRing = 26573, GroundRupture = 49656, FallingFire = 31340, FireRing = 29946, BurningGround = 2120;
 
     struct Patch
     {
@@ -33,6 +34,8 @@ namespace
         Veil veil = Clear;
         uint32 delay = 0;
         std::vector<Patch> patches;
+        uint32 sceneryDelay = 0;
+        std::vector<ObjectGuid> scenery;
     };
 
     ObjectGuid Show(Unit* caster, Position const& where, uint32 spell, uint32 duration)
@@ -47,6 +50,69 @@ namespace
         // The map clock explicitly retires this object. Allow for either update order.
         object->SetDuration(duration + 2000);
         return object->GetGUID();
+    }
+
+    // A shared, bounded field of inert effects. Keep their silhouettes distinct
+    // from the circular warning and the damaging impact pool.
+    void Landscape(Map* map, Activity& activity, uint32 diff)
+    {
+        if (activity.sceneryDelay > diff)
+        {
+            activity.sceneryDelay -= diff;
+            return;
+        }
+        activity.sceneryDelay = 3000;
+        auto& field = activity.scenery;
+        field.erase(std::remove_if(field.begin(), field.end(),
+            [map](ObjectGuid guid) { return !map->GetDynamicObject(guid); }), field.end());
+        map->DoForAllPlayers([&](Player* player)
+        {
+            if (!player->IsInWorld() || player->IsBeingTeleported() || player->IsInFlight() ||
+                player->GetTransport() || !player->IsOutdoors())
+                return;
+            // Fixed world-space lattice with deterministic jitter. Nearby players
+            // see the same locations and do not stack emitters on each other.
+            constexpr float spacing = 13.0f;
+            int cx = int(std::floor(player->GetPositionX() / spacing));
+            int cy = int(std::floor(player->GetPositionY() / spacing));
+            for (int u = cx - 2; u <= cx + 2; ++u)
+                for (int v = cy - 2; v <= cy + 2; ++v)
+                {
+                    if (field.size() >= 96)
+                        return;
+                    uint32 seed = uint32(u) * 73856093u ^ uint32(v) * 19349663u;
+                    seed ^= seed >> 13;
+                    if (seed % 3 == 0)
+                        continue;
+                    float x = u * spacing + 2 + ((seed >> 4) % 9);
+                    float y = v * spacing + 2 + ((seed >> 12) % 9);
+                    if (!Acore::IsValidMapCoord(x, y) || player->GetExactDist2d(x, y) > 34)
+                        continue;
+                    bool occupied = false;
+                    for (auto guid : field)
+                        if (auto* object = map->GetDynamicObject(guid))
+                            if (object->GetExactDist2d(x, y) < 4)
+                            {
+                                occupied = true;
+                                break;
+                            }
+                    if (occupied)
+                        continue;
+                    uint32 phase = player->GetPhaseMask();
+                    float z = map->GetHeight(phase, x, y, player->GetPositionZ() + 15, true, 40);
+                    if (std::abs(z - player->GetPositionZ()) > 20 ||
+                        !map->isInLineOfSight(x, y, z + .5f, x, y, z + 45, phase, LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::Nothing))
+                        continue;
+                    bool steam = false;
+                    if (auto* grid = map->GetGridTerrainData(x, y))
+                    {
+                        auto water = grid->GetLiquidData(x, y, z + .25f, 0, MAP_LIQUID_TYPE_WATER | MAP_LIQUID_TYPE_OCEAN);
+                        steam = water.Status != LIQUID_MAP_NO_WATER && water.Level > z;
+                    }
+                    if (auto guid = Show(player, Position(x, y, z + .1f), steam ? 30262 : 33802, 24000))
+                        field.push_back(guid);
+                }
+        });
     }
 
     void Affect(DynamicObject* mark, Veil veil)
@@ -129,6 +195,9 @@ void MWAstralHazards::Update(Map* map, uint32 diff)
                 if (auto* accent = map->GetDynamicObject(patch.accent))
                     accent->Remove();
         }
+        for (auto guid : activity->scenery)
+            if (auto* object = map->GetDynamicObject(guid))
+                object->Remove();
         map->CustomData.Erase("MW.VeilHazards");
         activity = nullptr;
     }
@@ -140,6 +209,8 @@ void MWAstralHazards::Update(Map* map, uint32 diff)
         activity->veil = veil;
         activity->delay = 15000;
     }
+    if (veil == Ember)
+        Landscape(map, *activity, diff);
     auto& patches = activity->patches;
     patches.erase(std::remove_if(patches.begin(), patches.end(),
         [=](Patch& patch) { return !Advance(map, veil, patch, diff); }), patches.end());
