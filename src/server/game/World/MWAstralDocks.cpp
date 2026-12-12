@@ -60,6 +60,8 @@ namespace
             delete gate;
             return nullptr;
         }
+        // The source is a raid exit at scale 5. Keep the opening at swimmer height.
+        gate->SetObjectScale(1.6f);
         gate->SetGameObjectFlag(GO_FLAG_NOT_SELECTABLE);
         gate->SetSpawnedByDefault(false);
         gate->SetRespawnTime(0);
