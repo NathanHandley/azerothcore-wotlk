@@ -43,7 +43,9 @@
 //   (O-291) moves nothing and is never refused for a ghost (4) or a transport (9); it keeps 3, 5 and 8;
 //   7    (18.19 review S3c) a login that moves the character, to a world with no stored spot (the list's MW_ENUM_ID_HAS_POSITION), whose start
 //        the login's own rule does not find (T903: MWWorldStart::ResolveLoginStart, the one place's homebind else the world start, with the
-//        homebind the login would load: the list's row as Player::_LoadHomeBind takes it, else the race start).  The character list does
+//        homebind the login would load: the list's row as Player::_LoadHomeBind takes it, else the race start).  O-309: the Azeroth/Norrath
+//        place then takes its default start (the Norrath race start), so 7 there needs a data set with no Norrath start at all; Midgard,
+//        Primal Earth and the other worlds keep 7 when their own start fails.  The character list does
 //        not send 7 yet: it lists such a world loginable, and the login falls back with reason 7's line.
 //
 // The stash (S14): one per session.  A new request replaces it (requests are refused while a login is pending); it expires after

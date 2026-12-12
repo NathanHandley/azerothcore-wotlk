@@ -39,6 +39,12 @@
 //      character list does not ask yet).
 // The core keeps no start table of its own for a module world: one with no handler answer and no playercreateinfo start on its maps has no
 // start (5).  The world thread (LoadFromDB, the session's handlers)
+//
+// ResolveLoginStart adds one step for the Azeroth/Norrath place only (O-291), after Resolve of Azeroth answers nothing: the default start
+// (O-309, Nathan: "Do not refuse and align to what would be the default location"; Integrator T1046/T1047).  Every playercreateinfo start is a
+// Norrath map, so Resolve of Azeroth never answers by steps 3 and 4; a character bound outside the place (a Ragnarok or City of Heroes body)
+// with no 0/5 row was refused 7.  The default start is the Norrath race start: the race and class start, then any class of the race, then the
+// races of the character's team, then any race, each on a Norrath map.  Other worlds (Midgard, Primal Earth, ...) keep steps 1-5 unchanged
 
 enum MWWorldStartSource : uint8
 {
@@ -46,7 +52,8 @@ enum MWWorldStartSource : uint8
     MW_WORLD_START_HANDLER      = 1,    // The world handler's answer
     MW_WORLD_START_HOMEBIND     = 2,    // The character's homebind
     MW_WORLD_START_RACE         = 3,    // The race and class start (playercreateinfo)
-    MW_WORLD_START_FIRST        = 4     // The world's first playercreateinfo start
+    MW_WORLD_START_FIRST        = 4,    // The world's first playercreateinfo start
+    MW_WORLD_START_DEFAULT      = 5     // O-309: the Azeroth/Norrath place's default start, the Norrath race start (ResolveLoginStart only)
 };
 
 // What a caller already knows about the character.  LoadFromDB has all of it (the homebind is loaded before the override).  A caller with a guid
@@ -68,7 +75,8 @@ namespace MWWorldStart
 
     // T903: the start of an identity login with no stored spot (or one turned away), the one rule of the login's override (PlayerLoginIdentity.cpp)
     // and of MSG_MW_LOGIN_IDENTITY's reason 7, so the two never drift.  Azeroth and Norrath are one place (O-291): a homebind on a map of either
-    // is its start; otherwise the world start of the world (Azeroth's for the one place, sub 0).  placeWorld: the world the start lies in.
+    // is its start; otherwise the world start of the world (Azeroth's for the one place, sub 0); for the one place only, then the default start
+    // (O-309: the Norrath race start, MW_WORLD_START_DEFAULT) instead of a refusal.  placeWorld: the world the start lies in.
     // T903 review S3: a homebind on an astral twin whose plane is not open folds to its physical map first (as the stored row's step 2)
     AC_GAME_API bool ResolveLoginStart(ObjectGuid guid, uint8 world, MWWorldStartHints const& hints, WorldLocation& loc, uint8& placeWorld, uint8& source);
     // T903: the hints the login has, for a character offline: race and class from the character cache, and the homebind as Player::_LoadHomeBind
@@ -81,7 +89,7 @@ namespace MWWorldStart
     // Whether loc is a valid start in world: a known, non-instanced map of the world and valid coordinates.  Any thread
     AC_GAME_API bool IsValidStart(uint8 world, WorldLocation const& loc);
 
-    // "handler", "homebind", "race", "first", "none": for the login's log line
+    // "handler", "homebind", "race", "first", "default start (O-309)", "none": for the login's log line
     AC_GAME_API char const* GetSourceName(uint8 source);
 }
 
