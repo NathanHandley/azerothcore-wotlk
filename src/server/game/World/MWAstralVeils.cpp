@@ -1,5 +1,6 @@
 #include "MWAstralVeils.h"
 #include "Chat.h"
+#include "Config.h"
 #include "MapWorlds.h"
 #include "MWWorlds.h"
 #include "Player.h"
@@ -19,16 +20,16 @@ namespace
     // Ranks are stable across expansions. The game ids themselves are not rotation offsets.
     constexpr uint8 Worlds[] = { MW_WORLD_AZEROTH, MW_WORLD_NORRATH, MW_WORLD_MIDGARD, MW_WORLD_PRIMAL_EARTH };
     constexpr char const* Names[] = { "Clear", "Emberveil", "Terraveil", "Lightveil", "Growveil", "Aquaveil", "Gloamveil" };
-    constexpr int Anchor = 0;
+    int anchor = 0;
     constexpr int LeapDays(int year) { return year / 4 - year / 100 + year / 400; }
     constexpr int Day(int year, int dayOfYear)
     {
         return (year - 1970) * 365 + LeapDays(year - 1) - LeapDays(1969) + dayOfYear;
     }
 
-    constexpr Veil Scheduled(int day, int rank)
+    constexpr Veil Scheduled(int day, int rank, int offset = 0)
     {
-        int slot = ((day - rank - Anchor) % 12 + 12) % 12;
+        int slot = ((day - rank - offset % 12) % 12 + 12) % 12;
         return slot % 2 ? Clear : Veil(1 + slot / 2);
     }
 
@@ -49,6 +50,7 @@ namespace
         return true;
     }
     static_assert(CheckCycle());
+    static_assert(Scheduled(1, 0, 1) == Ember && Scheduled(0, 0, -4) == Light && Scheduled(24, 3, 13) == Aqua);
 
     struct State
     {
@@ -76,7 +78,7 @@ namespace
     {
         uint8 world = Worlds[rank];
         State& state = states[world];
-        Veil next = state.forced < 0 ? Scheduled(today, rank) : Veil(state.forced);
+        Veil next = state.forced < 0 ? Scheduled(today, rank, anchor) : Veil(state.forced);
         Veil previous = state.active.exchange(next);
         if (previous == next)
             return;
@@ -137,9 +139,11 @@ void Update()
     last = now;
     std::tm local = Acore::Time::TimeBreakdown(now);
     int day = Day(local.tm_year + 1900, local.tm_yday);
-    if (day <= today)
+    int phase = sConfigMgr->GetOption<int32>("MW.Astral.VeilAnchorDays", 0) % 12;
+    if (day <= today && phase == anchor)
         return;
-    today = day;
+    anchor = phase;
+    today = std::max(today, day);
     for (int rank = 0; rank < int(std::size(Worlds)); ++rank)
         Apply(rank);
 }
@@ -176,7 +180,7 @@ bool Command(uint8 world, char const* choice, std::string& reply)
         state.forced = index;
         Apply(rank);
     }
-    reply = std::string(MWWorlds::GetWorldName(world)) + " scheduled " + Names[Scheduled(today, rank)]
+    reply = std::string(MWWorlds::GetWorldName(world)) + " scheduled " + Names[Scheduled(today, rank, anchor)]
         + ", active " + Names[state.active.load()] + (state.forced < 0 ? " (auto)" : " (forced)");
     return true;
 }
