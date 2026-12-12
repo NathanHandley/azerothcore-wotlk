@@ -541,8 +541,9 @@ namespace
 
 namespace
 {
-    struct LightveilState final : DataMap::Base
+    struct TravelVeilState final : DataMap::Base
     {
+        MWAstralVeils::Veil veil = MWAstralVeils::Clear;
         uint32 elapsed = 0;
         uint8 remainder[MAX_POWERS] = {};
     };
@@ -573,25 +574,36 @@ namespace
     }
     static_assert(LightveilCredit(1000, 1, 0) / 50 == 20 && LightveilCredit(17, 2, 16) / 50 == 1);
 
-    void UpdateLightveil(Unit* unit, uint32 diff)
+    constexpr bool IsSwimSpeed(UnitMoveType type)
     {
-        auto* state = unit->CustomData.Get<LightveilState>("MW.Lightveil");
-        bool active = MWAstralVeils::ForMap(unit->GetMapId()) == MWAstralVeils::Light;
-        if (active != (state != nullptr))
+        return type == MOVE_SWIM || type == MOVE_SWIM_BACK;
+    }
+
+    void UpdateTravelVeil(Unit* unit, uint32 diff)
+    {
+        using namespace MWAstralVeils;
+        auto* state = unit->CustomData.Get<TravelVeilState>("MW.TravelVeil");
+        Veil previous = state ? state->veil : Clear;
+        Veil next = ForMap(unit->GetMapId());
+        if (next != Light && next != Aqua)
+            next = Clear;
+        if (previous != next)
         {
-            if (active)
-                state = unit->CustomData.GetDefault<LightveilState>("MW.Lightveil");
-            else
+            if (state)
+                unit->CustomData.Erase("MW.TravelVeil");
+            state = nullptr;
+            if (next != Clear)
             {
-                unit->CustomData.Erase("MW.Lightveil");
-                state = nullptr;
+                state = unit->CustomData.GetDefault<TravelVeilState>("MW.TravelVeil");
+                state->veil = next;
             }
             unit->propagateSpeedChange();
+            bool all = previous == Light || next == Light;
             for (uint8 i = 0; i < MAX_MOVE_TYPE; ++i)
-                if (IsTravelSpeed(UnitMoveType(i)))
+                if (all ? IsTravelSpeed(UnitMoveType(i)) : IsSwimSpeed(UnitMoveType(i)))
                     BroadcastSpeed(unit, UnitMoveType(i));
         }
-        if (!state || !unit->IsAlive())
+        if (!state || next != Light || !unit->IsAlive())
             return;
 
         uint64 elapsed = uint64(state->elapsed) + diff;
@@ -714,7 +726,7 @@ void Unit::Update(uint32 p_time)
         UpdateEmberBurn(this, p_time);
         if (!IsInWorld())
             return;
-        UpdateLightveil(this, p_time);
+        UpdateTravelVeil(this, p_time);
     }
 
     if (GetMap()->IsAstral())
@@ -11351,8 +11363,14 @@ float Unit::GetSpeed(UnitMoveType mtype) const
 {
     // Keep the stock rate intact for mounts, slows, charm restoration and repeated updates.
     float speed = m_speed_rate[mtype] * (IsControlledByPlayer() ? playerBaseMoveSpeed[mtype] : baseMoveSpeed[mtype]);
-    if (IsTravelSpeed(mtype) && IsInWorld() && GetMap()->IsAstral() && CustomData.Get<LightveilState>("MW.Lightveil"))
-        speed *= 1.5f;
+    if (IsTravelSpeed(mtype) && IsInWorld() && GetMap()->IsAstral())
+        if (auto* state = CustomData.Get<TravelVeilState>("MW.TravelVeil"))
+        {
+            if (state->veil == MWAstralVeils::Light)
+                speed *= 1.5f;
+            else if (IsSwimSpeed(mtype))
+                speed *= 3.0f;
+        }
     return speed;
 }
 
@@ -12489,7 +12507,7 @@ void Unit::RemoveFromWorld()
     {
         CustomData.Erase("MW.Dock");
         CustomData.Erase("MW.Drain");
-        CustomData.Erase("MW.Lightveil");
+        CustomData.Erase("MW.TravelVeil");
         CustomData.Erase("MW.EmberBurn");
         MWInversion::SetVeil(this, false);
     }
