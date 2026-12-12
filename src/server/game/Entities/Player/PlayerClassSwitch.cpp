@@ -4797,31 +4797,45 @@ void Player::ApplyWowClassStart(MWClassId cls, uint8 slot, bool firstTime)
 
         // Stage 8 chunk 8.1 (research 12 section 5.3): a wearable start item is the class's own.  One that cannot be equipped (another class is the
         // chosen one in its group) goes into the class's container at a group it fits where the class is not the chosen one, while that place is
-        // free; the bags and the mail come after.  Created there as a new item, so the next save writes its kind 1 row
+        // free; the bags and the mail come after.  Created there as a new item, so the next save writes its kind 1 row.
+        // MW-DEV T919: a start stack keeps its amount.  Only the Ammunition place (group 21, no stock slot: its stack is topped up and used up in place,
+        // _TopUpClassContainerStack, ConsumeClassContainerItemInEffect) holds a stack, so it takes as much of it as one item holds; a place of a stock
+        // group (or Face, Arms) holds one, as a stock equipment slot does, so a stackable item with more than one left skips it and the whole stack
+        // goes to the bags.  A non-stackable item, or a stackable one with one left, is placed as before (one per free place)
         uint32 inContainer = 0;
         auto intoClassContainer = [this, slot, &inContainer](uint32 itemId, uint32& left)
         {
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
             if (!proto || !IsItemJudgedByClass(proto) || CanClassWearItem(slot, proto, true) != EQUIP_ERR_OK)
                 return;
+            uint32 const maxStack = std::max<uint32>(proto->GetMaxStackSize(), 1);
             uint32 const fitting = GetEquipGroupMaskOfItem(proto) & GetClassEquipmentGroupMask(slot);
             for (uint8 group = 0; group < MW_EQUIP_GROUP_COUNT && left > 0; ++group)
             {
                 if ((fitting & (1u << group)) == 0 || GetClassContainerItem(slot, group) || GetEquipmentChoice(group) == slot + 1)
                     continue;
-                Item* item = Item::CreateItem(itemId, 1, this);
+                uint32 count = 1;
+                if (maxStack > 1)
+                {
+                    if (group == MW_EQUIP_GROUP_AMMO)
+                        count = std::min(left, maxStack);
+                    else if (left > 1)
+                        continue;                       // a stack is not split over places that hold one: the bags take it whole
+                }
+                Item* item = Item::CreateItem(itemId, count, this);
                 if (!item)
                     return;
+                count = item->GetCount();               // CreateItem cuts to the item's maximum stack (count is already at most that)
                 _StoreInClassContainer(slot, group, item, true);
                 if (GetClassContainerItem(slot, group) != item)
                 {
-                    LOG_ERROR("entities.player", "Player::ApplyWowClassStart: could not put start item {} into the class container of player {} ({}); it goes to the bags",
-                        itemId, GetName(), GetGUID().GetCounter());
+                    LOG_ERROR("entities.player", "Player::ApplyWowClassStart: could not put start item {} (x{}) into the class container of player {} ({}); it goes to the bags",
+                        itemId, count, GetName(), GetGUID().GetCounter());
                     delete item;
                     return;
                 }
-                ++inContainer;
-                --left;
+                inContainer += count;
+                left -= count;
             }
         };
 
@@ -4855,8 +4869,18 @@ void Player::ApplyWowClassStart(MWClassId cls, uint8 slot, bool firstTime)
                     left = 0;
                 }
             }
+            // MW-DEV T919: one mailed item per maximum stack (Item::CreateItem cuts a larger count to one stack, and the rest was lost)
             if (left > 0)
-                toMail.emplace_back(entry.first, left);
+            {
+                ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry.first);
+                uint32 const maxStack = proto ? std::max<uint32>(proto->GetMaxStackSize(), 1) : left;
+                while (left > 0)
+                {
+                    uint32 const part = std::min(left, maxStack);
+                    toMail.emplace_back(entry.first, part);
+                    left -= part;
+                }
+            }
         }
 
         uint32 mailed = 0;
