@@ -704,6 +704,16 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
 
     RemoveTimedQuest(quest_id);
 
+    // MW-DEV 66c (research 20 D709, D801): every reward and choice of the quest is learned, chosen or not, and whether it is stored, mailed for
+    // full bags or not given at all.  Before the items are stored, so the chosen one's binding finds it known (source QUEST, not BOUND).  One chat
+    // line per new look (at most 10) and one SMSG_MW_TRANSMOG_LEARNED
+    {
+        std::vector<uint32> learnedAppearances;
+        _LearnQuestRewardAppearances(quest, MW_APPEARANCE_SOURCE_QUEST, &learnedAppearances);
+        _WriteLearnedAppearancesNow("a quest reward");
+        _AnnounceLearnedAppearances(learnedAppearances);
+    }
+
     std::vector<std::pair<uint32, uint32>> problematicItems;
 
     if (quest->GetRewChoiceItemsCount())

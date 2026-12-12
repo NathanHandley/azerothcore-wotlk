@@ -1360,6 +1360,7 @@ enum Opcodes : uint16
     SMSG_MW_CLASS_LIST                              = 0x54A, // MergedWorlds class system (stage 10 chunk 10.7): the class registry, worlds, rules and Bonus rules (MWClassMgr::BuildClassListPacket); after SMSG_CHAR_ENUM and after the class set at a login or a change of place
     CMSG_MW_CLASS_SWITCH                            = 0x54B, // MergedWorlds class system (stage 10 chunk 10.7): uint8 primaryWorld, uint16 primaryClassId, uint8 secondaryWorld (0xFF none), uint16 secondaryClassId, uint8 placeWorld, uint8 placePlane (0xFF: where the character stands)
     CMSG_MW_INVENTORY_MOVE_ALL                      = 0x54C, // MergedWorlds class system (T172): uint8 target inventory (1 to 3), uint8 its world; the Shared inventory's items of that world move there
+    SMSG_MW_TRANSMOG_LEARNED                        = 0x556, // MW-DEV 66c transmog (research 20; 66e design 7.2): u8 ver 1, u32 learnedCount, u8 count, per item u32 item, u8 source, u8 worlds, per world u8 world + u32 slotMask
     CMSG_MW_LINK_CAST_INTENT                        = 0x561, // MergedWorlds Ability Link (research 29 section 5, 29-E1): u8 ver, u8 cast count, u32 trigger, u32 partner, u8 source; just before CMSG_CAST_SPELL
     CMSG_MW_ACTION_LINK_SET                         = 0x562, // MergedWorlds Ability Link (29-E1): u8 ver, u8 button, u32 trigger, u32 partner (0 unlinks)
     SMSG_MW_ACTION_LINKS                            = 0x563, // MergedWorlds Ability Link (29-E1): u8 ver, u8 spec, u8 count, per link u8 button + u32 partner; after SMSG_ACTION_BUTTONS

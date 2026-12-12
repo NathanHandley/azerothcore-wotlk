@@ -3458,25 +3458,30 @@ Item* Player::StoreNewItem(ItemPosCountVec const& dest, uint32 item, bool update
             UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_OWN_ITEM, item, count);
         }
 
-        pItem = StoreItem(dest, pItem, update);
-
-        if (allowedLooters.size() > 1 && pItem->GetTemplate()->GetMaxStackSize() == 1 && pItem->IsSoulBound() && sWorld->getBoolConfig(CONFIG_SET_BOP_ITEM_TRADEABLE))
+        // MW-DEV 66c (D801): the store binds first and the loot-trade flag comes after, so the binding's learn is judged when this scope ends (a
+        // loot-tradeable item then waits for its window to end)
         {
-            pItem->SetSoulboundTradeable(allowedLooters);
-            pItem->SetUInt32Value(ITEM_FIELD_CREATE_PLAYED_TIME, GetTotalPlayedTime());
-            AddTradeableItem(pItem);
+            MWBoundLearnHold boundLearnHold(this);
+            pItem = StoreItem(dest, pItem, update);
 
-            // save data
-            std::ostringstream ss;
-            AllowedLooterSet::const_iterator itr = allowedLooters.begin();
-            ss << (*itr).GetCounter();
-            for (++itr; itr != allowedLooters.end(); ++itr)
-                ss << ' ' << (*itr).GetCounter();
+            if (allowedLooters.size() > 1 && pItem->GetTemplate()->GetMaxStackSize() == 1 && pItem->IsSoulBound() && sWorld->getBoolConfig(CONFIG_SET_BOP_ITEM_TRADEABLE))
+            {
+                pItem->SetSoulboundTradeable(allowedLooters);
+                pItem->SetUInt32Value(ITEM_FIELD_CREATE_PLAYED_TIME, GetTotalPlayedTime());
+                AddTradeableItem(pItem);
 
-            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_ITEM_BOP_TRADE);
-            stmt->SetData(0, pItem->GetGUID().GetCounter());
-            stmt->SetData(1, ss.str());
-            CharacterDatabase.Execute(stmt);
+                // save data
+                std::ostringstream ss;
+                AllowedLooterSet::const_iterator itr = allowedLooters.begin();
+                ss << (*itr).GetCounter();
+                for (++itr; itr != allowedLooters.end(); ++itr)
+                    ss << ' ' << (*itr).GetCounter();
+
+                CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_ITEM_BOP_TRADE);
+                stmt->SetData(0, pItem->GetGUID().GetCounter());
+                stmt->SetData(1, ss.str());
+                CharacterDatabase.Execute(stmt);
+            }
         }
 
         sScriptMgr->OnPlayerStoreNewItem(this, pItem, count);
@@ -3606,6 +3611,9 @@ Item* Player::_StoreItem(uint16 pos, Item* pItem, uint32 count, bool clone, bool
         AddItemDurations(pItem);
         UpdateItemObtainSpells(pItem, bag, slot);
 
+        // MW-DEV 66c (D801): a store binds (above) or keeps an untradable item: its look is learned (judged after StoreNewItem's loot-trade flag)
+        LearnBoundAppearance(pItem);
+
         return pItem;
     }
     else
@@ -3643,6 +3651,9 @@ Item* Player::_StoreItem(uint16 pos, Item* pItem, uint32 count, bool clone, bool
         pItem2->SetState(ITEM_CHANGED, this);
 
         UpdateItemObtainSpells(pItem2, bag, slot);
+
+        // MW-DEV 66c (D801): as the new-slot branch above, for the stack the store joined
+        LearnBoundAppearance(pItem2);
 
         return pItem2;
     }
@@ -3849,6 +3860,9 @@ void Player::VisualizeItem(uint8 slot, Item* pItem)
         SetVisibleItemSlot(slot, pItem);
 
     pItem->SetState(ITEM_CHANGED, this);
+
+    // MW-DEV 66c (D801): equipping binds a bind-on-equip item (above): its look is learned (judged after the vendor's refund flag, under its hold)
+    LearnBoundAppearance(pItem);
 }
 
 void Player::RemoveItem(uint8 bag, uint8 slot, bool update)
@@ -6768,6 +6782,11 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     // item is judged (the class set is final here: OnPlayerLoadFromDB ran above)
     _LoadClassEquipChoices(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_CHOICES));
 
+    // MW-DEV 66c (66e design Rev 2 section 2.4): the learned appearances, before _LoadInventory (its QuickEquipItem reaches VisualizeItem; 66e's
+    // SetVisibleItemSlot reads the looks there).  The applied and outfit rows (PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_APPLIED and the two outfit
+    // indices) are read here too once 66e builds their memory
+    _LoadLearnedAppearances(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_LEARNED));
+
     _LoadInventory(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY), time_diff);
 
     // MergedWorlds four carried inventories (stage 9 chunk 9.1, research 13 section 4.4 steps 1 to 3): the inventory just loaded is the Shared one; the
@@ -6952,6 +6971,8 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     // MergedWorlds class system: a set made or changed by this load (the first login after the rewrite, a module's legacy class) is written now
     if (m_mwClassSet.dirty)
         _PersistClassSetNow();
+    // MW-DEV 66c (research 20 D803): the first-login appearance pass, once every place that holds items and the rewarded quests are loaded
+    StartFirstLoginAppearancePass();
     return true;
 }
 
@@ -9638,6 +9659,7 @@ void Player::SaveToDB(CharacterDatabaseTransaction trans, bool create, bool logo
     _SaveTalents(trans);                                    // MergedWorlds stage 6 chunk 6.4a: the pick rows with them (_SaveTalentPicks)
     _SaveSpells(trans);
     _SaveLearnedClassSpells(trans);                         // MergedWorlds stage 6 chunk 6.1: the learned record (chunk 6.2: with the live rows it adopted)
+    _SaveLearnedAppearances(trans);                         // MW-DEV 66c: the learned appearances not written yet (a learn the save block held back, M1)
     _SaveSpellCooldowns(trans, logout);
     _SaveActions(trans);
     _SaveAuras(trans, logout);

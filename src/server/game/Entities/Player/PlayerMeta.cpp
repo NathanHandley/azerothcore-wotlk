@@ -606,7 +606,8 @@ void Player::_UpdateMetaPoints()
         _WriteMetaNow("the update");
 }
 
-char const* Player::GetMetaWriteBlock() const
+// MW-DEV 66c (66e design Rev 2 M1): Lane Two's 30-M2a-2 GetMetaWriteBlock, generalized and renamed; GetMetaWriteBlock (Player.h) calls this
+char const* Player::GetSaveBlockReason() const
 {
     // The three refusals of SaveToDB (PlayerStorage.cpp), in its order
     if (_profileSwapSaveBlocked)

@@ -5086,6 +5086,15 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
                     trans->Append(stmt);
                 }
 
+                // MW-DEV 66c (66e design Rev 2 section 2.4): the four transmog tables (learned, applied, outfits and their slots)
+                for (CharacterDatabaseStatements appearanceStatement : { CHAR_DEL_MW_APPEARANCES_LEARNED, CHAR_DEL_MW_APPEARANCES_APPLIED, CHAR_DEL_MW_OUTFITS,
+                    CHAR_DEL_MW_OUTFIT_SLOTS })
+                {
+                    stmt = CharacterDatabase.GetPreparedStatement(appearanceStatement);
+                    stmt->SetData(0, lowGuid);
+                    trans->Append(stmt);
+                }
+
                 // MergedWorlds class system: the parked rows of classes and class combinations (the parked worn items go with
                 // CHAR_DEL_ITEM_INSTANCE_BY_OWNER)
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASS_SPELLS);
@@ -12068,30 +12077,36 @@ inline bool Player::_StoreOrEquipNewItem(uint32 vendorslot, uint32 item, uint8 c
 
     sScriptMgr->OnPlayerBeforeStoreOrEquipNewItem(this, vendorslot, item, count, bag, slot, pProto, pVendor, crItem, bStore);
 
-    Item* it = bStore ? StoreNewItem(vDest, item, true) : EquipNewItem(uiDest, item, true);
-    if (it)
+    // MW-DEV 66c (D801): the purchase binds first and the refund flag comes after, so the binding's learn is judged when this scope ends (a
+    // refundable item then waits for its refund window to end)
+    Item* it = nullptr;
     {
-        uint32 new_count = pVendor->UpdateVendorItemCurrentCount(crItem, pProto->BuyCount * count);
-
-        WorldPacket data(SMSG_BUY_ITEM, (8 + 4 + 4 + 4));
-        data << pVendor->GetGUID();
-        data << uint32(vendorslot + 1);                   // numbered from 1 at client
-        data << int32(crItem->maxcount > 0 ? new_count : 0xFFFFFFFF);
-        data << uint32(count);
-        SendDirectMessage(&data);
-        SendNewItem(it, pProto->BuyCount * count, true, false, false);
-
-        if (!bStore)
-            AutoUnequipOffhandIfNeed();
-
-        if (pProto->HasFlag(ITEM_FLAG_ITEM_PURCHASE_RECORD) && crItem->ExtendedCost && pProto->GetMaxStackSize() == 1)
+        MWBoundLearnHold boundLearnHold(this);
+        it = bStore ? StoreNewItem(vDest, item, true) : EquipNewItem(uiDest, item, true);
+        if (it)
         {
-            it->SetFlag(ITEM_FIELD_FLAGS, ITEM_FIELD_FLAG_REFUNDABLE);
-            it->SetRefundRecipient(GetGUID().GetCounter());
-            it->SetPaidMoney(price);
-            it->SetPaidExtendedCost(crItem->ExtendedCost);
-            it->SaveRefundDataToDB();
-            AddRefundReference(it->GetGUID());
+            uint32 new_count = pVendor->UpdateVendorItemCurrentCount(crItem, pProto->BuyCount * count);
+
+            WorldPacket data(SMSG_BUY_ITEM, (8 + 4 + 4 + 4));
+            data << pVendor->GetGUID();
+            data << uint32(vendorslot + 1);                   // numbered from 1 at client
+            data << int32(crItem->maxcount > 0 ? new_count : 0xFFFFFFFF);
+            data << uint32(count);
+            SendDirectMessage(&data);
+            SendNewItem(it, pProto->BuyCount * count, true, false, false);
+
+            if (!bStore)
+                AutoUnequipOffhandIfNeed();
+
+            if (pProto->HasFlag(ITEM_FLAG_ITEM_PURCHASE_RECORD) && crItem->ExtendedCost && pProto->GetMaxStackSize() == 1)
+            {
+                it->SetFlag(ITEM_FIELD_FLAGS, ITEM_FIELD_FLAG_REFUNDABLE);
+                it->SetRefundRecipient(GetGUID().GetCounter());
+                it->SetPaidMoney(price);
+                it->SetPaidExtendedCost(crItem->ExtendedCost);
+                it->SaveRefundDataToDB();
+                AddRefundReference(it->GetGUID());
+            }
         }
     }
 
@@ -17612,6 +17627,7 @@ void Player::RefundItem(Item* item)
     if (item->IsRefundExpired())    // item refund has expired
     {
         item->SetNotRefundable(this);
+        LearnBoundAppearance(item);                         // MW-DEV 66c (D801): the refund window ended with the item kept
         WorldPacket data(SMSG_ITEM_REFUND_RESULT, 8 + 4);
         data << item->GetGUID();                     // Guid
         data << uint32(10);                          // Error!

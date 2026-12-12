@@ -153,7 +153,11 @@ enum MWCharacterFlags : uint32
     // Research 18 chunk 18.4a: the set was made at creation from the core create block (Player::InitClassSetAtCreate): no legacy bootstrap ran; a
     // module skips its own first-login class start (mod-everquest's SetInitialEQClassesForPlayer, 18.5).  At the first login the core activates each
     // seated class of a world other than Azeroth (Player::ActivateClassesMadeAtCreate)
-    MW_CHARACTER_FLAG_SET_AT_CREATE             = 0x00000040
+    MW_CHARACTER_FLAG_SET_AT_CREATE             = 0x00000040,
+    // MW-DEV 66c (research 20 D803; 66e design Rev 2 section 2.1, Q-L2; reserved in E:\MW\SHARED.md by T717): the first-login appearance pass ran:
+    // the bound items the character owned and its rewarded quests' rewards were learned.  Written in ONE transaction with those learned rows
+    // (Player::_RunFirstLoginAppearancePass); a pass the save block held back leaves it unset, so the next login runs the pass again
+    MW_CHARACTER_FLAG_APPEARANCES_BUILT         = 0x00000080
 };
 
 // mw_character_class.flags (DESIGN.md appendix B.0's import marks).  The class switch engine (stage 3a-2) marks the Primary and the Secondary

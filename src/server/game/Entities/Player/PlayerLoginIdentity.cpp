@@ -30,7 +30,8 @@
 //   - W's spot: the stored row (_FindLoginIdentityRow), checked in order (PLAN 2.5): the plane folded to the physical map while closed; a known map
 //     of the row's world; valid coordinates; a battleground or arena map turned away, a dungeon or raid map replaced by its go-back trigger.  Else
 //     the login start (MWWorldStart::ResolveLoginStart, T903: the Azeroth/Norrath place's homebind, O-291, else the world start, Azeroth's for
-//     that place; the same rule MSG_MW_LOGIN_IDENTITY's reason 7 asks).  No start: a plain login with one chat line (reason 7).
+//     that place, then the place's default start, the Norrath race start, O-309; the same rule MSG_MW_LOGIN_IDENTITY's reason 7 asks).  No
+//     start: a plain login with one chat line (reason 7).
 //   - The locals the stock fix-ups read are replaced (map, instance 0, no transport, no flight), and the arrival repair's left place is S's.
 // After SetMap (_CheckLoginIdentityMap): a stock fix-up that sent the character out of the world entered sends it back to S* at its first update.
 // After OnPlayerLoadFromDB (_OnLoginIdentityLoaded): S's sub and pair are captured; the first save (_SaveLoginIdentityPlace) writes S*'s row and
@@ -230,8 +231,8 @@ bool Player::_ApplyLoginIdentity(uint16 atLoginFlags, uint32& mapId, uint32& ins
             LOG_INFO("server.mwlogin", "login identity: player {} ({}) world {}: the stored spot is turned away ({}); the world start", GetName(),
                 GetGUID().GetCounter(), uint32(world), turnedAway);
     }
-    // No spot: the login start (MWWorldStart::ResolveLoginStart: the one place's homebind, O-291, else the world start), the rule
-    // MSG_MW_LOGIN_IDENTITY's reason 7 asks too (T903)
+    // No spot: the login start (MWWorldStart::ResolveLoginStart: the one place's homebind, O-291, else the world start, then for the one place
+    // its default start, O-309), the rule MSG_MW_LOGIN_IDENTITY's reason 7 asks too (T903)
     if (!haveSpot)
     {
         MWWorldStartHints hints;

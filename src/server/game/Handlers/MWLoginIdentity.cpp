@@ -124,7 +124,8 @@ void WorldSession::HandleMWLoginIdentityOpcode(WorldPacket& recvData)
 
     // 18.19 review S3c: reason 7.  A login that moves the character to a world with no stored spot enters at the login start; none: 7, and
     // nothing is stashed.  T903: the login's own rule (MWWorldStart::ResolveLoginStart) with the homebind the login would load (the list's row,
-    // as Player::_LoadHomeBind takes it), so the one place's homebind or race start is accepted as the login accepts it.  The world thread.
+    // as Player::_LoadHomeBind takes it), so the one place's homebind or race start is accepted as the login accepts it; O-309: the one place
+    // then takes its default start (the Norrath race start) rather than 7, as the login does.  The world thread.
     // The list's homebind is current because every list clears the cache and an inn bind's queued write (Player::SetHomebind) lands before the
     // next CMSG_CHAR_ENUM's read only while CharacterDatabase.WorkerThreads = 1 (a MergedWorlds rule, worldserver.conf.dist).  A stale one only
     // makes the login fall back with reason 7's line; it never misplaces the character

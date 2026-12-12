@@ -1149,6 +1149,24 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_DEL_MW_CHARACTER_WORLD_POSITIONS, "DELETE FROM mw_character_world_position WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_UPD_MW_CHARACTER_LAST_WORLD, "UPDATE mw_character SET last_world = ? WHERE guid = ?", CONNECTION_ASYNC);
 
+    // MW-DEV 66c (research 20 Revision 1 section 5; 66e design Rev 2 section 2): the four transmog tables, by character
+    PrepareStatement(CHAR_SEL_MW_APPEARANCE_LEARNED, "SELECT item, learned_at, source FROM mw_character_appearance_learned WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_APPEARANCE_LEARNED, "INSERT IGNORE INTO mw_character_appearance_learned (guid, item, learned_at, source) VALUES (?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_APPEARANCES_LEARNED, "DELETE FROM mw_character_appearance_learned WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_MW_APPEARANCE_APPLIED, "SELECT world, slot, item, hidden FROM mw_character_appearance_applied WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_APPEARANCES_APPLIED, "DELETE FROM mw_character_appearance_applied WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_MW_OUTFITS, "SELECT world, outfit, name, icon FROM mw_character_outfit WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_OUTFITS, "DELETE FROM mw_character_outfit WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_MW_OUTFIT_SLOTS, "SELECT world, outfit, slot, item, hidden FROM mw_character_outfit_slot WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_OUTFIT_SLOTS, "DELETE FROM mw_character_outfit_slot WHERE guid = ?", CONNECTION_ASYNC);
+    // D803, the first-login pass (one query, kind 0 or 1 in the first column): 0, the entry of every soulbound item the character owns wherever it is
+    // (item_instance by owner: equipped, bags, bank, class and world containers, carried inventories, parked worn rows), neither loot-tradeable
+    // (ITEM_FIELD_FLAG_BOP_TRADEABLE 0x100) nor refundable (ITEM_FIELD_FLAG_REFUNDABLE 0x1000); 1, every quest its parked classes have rewarded (any active)
+    PrepareStatement(CHAR_SEL_MW_APPEARANCE_FIRST_LOGIN, "SELECT CAST(0 AS UNSIGNED), CAST(itemEntry AS UNSIGNED) FROM item_instance WHERE owner_guid = ? AND (flags & 1) <> 0 AND (flags & 4352) = 0 "
+        "UNION SELECT CAST(1 AS UNSIGNED), CAST(quest AS UNSIGNED) FROM mw_character_class_queststatus_rewarded WHERE guid = ?", CONNECTION_ASYNC);
+    // flags = (flags & keep) | add: one bit set or cleared without writing the class set (the 66c first-login marker, 0x80)
+    PrepareStatement(CHAR_UPD_MW_CHARACTER_FLAG_BITS, "UPDATE mw_character SET flags = (flags & ?) | ? WHERE guid = ?", CONNECTION_ASYNC);
+
     // MW-DEV 18.15a (research 18 chunk 18.15, PLAN Rev 1 C2/C6; Handlers\MWCharEnum.cpp): the framed character list, every statement by account
     // and for the same characters as CHAR_SEL_ENUM (deleteInfos_Name IS NULL).  CHARACTER: the inputs of the map a plain login enters (characters.map,
     // a battleground's entry point, the transport, the flight, the homebind), last_world, the live pair, the ghost flag and the at-login services.

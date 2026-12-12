@@ -3095,6 +3095,7 @@ void Spell::EffectEnchantItemPerm(SpellEffIndex effIndex)
 
         item_owner->RemoveTradeableItem(itemTarget);
         itemTarget->ClearSoulboundTradeable(item_owner);
+        item_owner->LearnBoundAppearance(itemTarget);       // MW-DEV 66c (research 20 D801): the loot-trade window ended with the item kept
     }
 }
 
@@ -3163,6 +3164,7 @@ void Spell::EffectEnchantItemPrismatic(SpellEffIndex effIndex)
 
     item_owner->RemoveTradeableItem(itemTarget);
     itemTarget->ClearSoulboundTradeable(item_owner);
+    item_owner->LearnBoundAppearance(itemTarget);           // MW-DEV 66c (research 20 D801): the loot-trade window ended with the item kept
 }
 
 void Spell::EffectEnchantItemTmp(SpellEffIndex effIndex)
@@ -3330,6 +3332,7 @@ void Spell::EffectEnchantItemTmp(SpellEffIndex effIndex)
 
     item_owner->RemoveTradeableItem(itemTarget);
     itemTarget->ClearSoulboundTradeable(item_owner);
+    item_owner->LearnBoundAppearance(itemTarget);           // MW-DEV 66c (research 20 D801): the loot-trade window ended with the item kept
 }
 
 void Spell::EffectTameCreature(SpellEffIndex /*effIndex*/)

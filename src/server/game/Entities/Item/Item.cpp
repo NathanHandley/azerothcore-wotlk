@@ -1286,6 +1286,8 @@ void Item::UpdatePlayedTime(Player* owner)
     }
     // Yes
     SetNotRefundable(owner);
+    // MW-DEV 66c (research 20 D801): the refund window ended with the item kept: a bound item's look is learned now
+    owner->LearnBoundAppearance(this);
 }
 
 uint32 Item::GetPlayedTime()
@@ -1328,6 +1330,8 @@ bool Item::CheckSoulboundTradeExpire()
     if (GetUInt32Value(ITEM_FIELD_CREATE_PLAYED_TIME) + 2 * HOUR < owner->GetTotalPlayedTime())
     {
         ClearSoulboundTradeable(owner);
+        // MW-DEV 66c (research 20 D801): the loot-trade window ended with the item kept: its look is learned now
+        owner->LearnBoundAppearance(this);
         return true; // remove from tradeable list
     }
 

@@ -2028,6 +2028,7 @@ void Player::_OnClassItemLeftStock(Item* item)
     ItemRemovedQuestCheck(item->GetEntry(), item->GetCount());
     item->SetNotRefundable(this, false);
     item->ClearSoulboundTradeable(this);
+    LearnBoundAppearance(item);                             // MW-DEV 66c (research 20 D801): the refund and loot-trade windows ended with the item kept
 }
 
 void Player::_SetEquipChoiceNow(uint8 group, uint8 choice)
@@ -2286,6 +2287,7 @@ InventoryResult Player::WearClassEquipmentItem(uint8 classSlot, uint8 group, Ite
     if (ItemTemplate const* wornProto = item->GetTemplate())
         if (wornProto->Bonding == BIND_WHEN_EQUIPPED || wornProto->Bonding == BIND_WHEN_PICKED_UP || wornProto->Bonding == BIND_QUEST_ITEM)
             item->SetBinding(true);
+    LearnBoundAppearance(item);                             // MW-DEV 66c (research 20 D801): bound in a class's slot as when equipped
     if (worn)
         _StoreFromWorldEquipment(dest, worn);
     // The save's order: the item leaving the class container place before the one entering it

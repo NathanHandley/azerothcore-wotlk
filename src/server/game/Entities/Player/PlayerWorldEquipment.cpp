@@ -530,6 +530,7 @@ void Player::_TakeFromBagsForWorldEquipment(Item* item)
     ItemRemovedQuestCheck(item->GetEntry(), item->GetCount());
     item->SetNotRefundable(this, false);
     item->ClearSoulboundTradeable(this);
+    LearnBoundAppearance(item);                             // MW-DEV 66c (research 20 D801): the refund and loot-trade windows ended with the item kept
     RemoveItem(item->GetBagSlot(), item->GetSlot(), true);
     UpdateTitansGrip();
     item->RemoveFromUpdateQueueOf(this);
