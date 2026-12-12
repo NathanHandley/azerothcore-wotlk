@@ -139,7 +139,7 @@ MWXPWorldSummary MWExperience::FinishWorldRows(MWXPWorldRows& rows, std::vector<
     }
     summary.top = previous;
 
-    // Below the first known level there is no neighbour to draw a line from: those levels stay 0, no share (D1947).  Above the top: not holes
+    // Below the first known level there is no neighbor to draw a line from: those levels stay 0, no share (D1947).  Above the top: not holes
     for (uint8 level = 1; level < first; ++level)
         if (rows.state[level] == MW_XP_ROW_NONE)
             summary.unfilled.push_back(level);

@@ -48,7 +48,7 @@ enum MWXPRowState : uint8
 {
     MW_XP_ROW_NONE      = 0,    // no value: a share against this level is nothing (D1947)
     MW_XP_ROW_BUILT     = 1,    // the core's formula (Azeroth) or the world handler's BuildExperienceBaseline
-    MW_XP_ROW_FILLED    = 2,    // a hole filled on the line between its known neighbours (D1933)
+    MW_XP_ROW_FILLED    = 2,    // a hole filled on the line between its known neighbors (D1933)
     MW_XP_ROW_OVERRIDE  = 3     // a mw_world_xp_baseline row
 };
 
