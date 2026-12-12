@@ -42,7 +42,8 @@
 //   MWCharEnum::LoginMoves(world, savedWorld), ...), so the answer and the list agree by construction: the saved world's Azeroth/Norrath sibling
 //   (O-291) moves nothing and is never refused for a ghost (4) or a transport (9); it keeps 3, 5 and 8;
 //   7    (18.19 review S3c) a login that moves the character, to a world with no stored spot (the list's MW_ENUM_ID_HAS_POSITION), whose start
-//        the plain MWWorldStart::Resolve does not find (Azeroth's for the Azeroth/Norrath place; no homebind offline).  The character list does
+//        the login's own rule does not find (T903: MWWorldStart::ResolveLoginStart, the one place's homebind else the world start, with the
+//        homebind the login would load: the list's row as Player::_LoadHomeBind takes it, else the race start).  The character list does
 //        not send 7 yet: it lists such a world loginable, and the login falls back with reason 7's line.
 //
 // The stash (S14): one per session.  A new request replaces it (requests are refused while a login is pending); it expires after

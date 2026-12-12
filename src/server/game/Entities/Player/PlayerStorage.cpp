@@ -45,6 +45,7 @@
 #include "MailMgr.h"
 #include "MapMgr.h"
 #include "MWAbilityLink.h"
+#include "MWWorldStart.h"
 #include "MWWorlds.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -9440,11 +9441,9 @@ bool Player::_LoadHomeBind(PreparedQueryResult result)
         m_homebindY = fields[3].Get<float>();
         m_homebindZ = fields[4].Get<float>();
 
-        MapEntry const* bindMapEntry = sMapStore.LookupEntry(m_homebindMapId);
-
         // accept saved data only for valid position (and non instanceable), and accessable
-        if (MapMgr::IsValidMapCoord(m_homebindMapId, m_homebindX, m_homebindY, m_homebindZ) &&
-            !bindMapEntry->Instanceable() && GetSession()->Expansion() >= bindMapEntry->Expansion())
+        // MergedWorlds (MW-DEV 18.19 T903 review S2): the one test, shared with the 0x570 pre-check (MWWorldStart::OfflineLoginHints)
+        if (MWWorldStart::IsAcceptedHomebind(m_homebindMapId, m_homebindX, m_homebindY, m_homebindZ, GetSession()->Expansion()))
             ok = true;
         else
         {

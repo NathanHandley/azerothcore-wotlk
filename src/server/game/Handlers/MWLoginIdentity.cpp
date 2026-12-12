@@ -122,15 +122,25 @@ void WorldSession::HandleMWLoginIdentityOpcode(WorldPacket& recvData)
         return;
     }
 
-    // 18.19 review S3c: reason 7.  A login that moves the character to a world with no stored spot enters at the world start, as the login's
-    // override asks it (Azeroth's for the Azeroth/Norrath place, sub 0); none: 7, and nothing is stashed.  The plain Resolve (no homebind offline;
-    // the guid, the character cache and static data), the world thread
+    // 18.19 review S3c: reason 7.  A login that moves the character to a world with no stored spot enters at the login start; none: 7, and
+    // nothing is stashed.  T903: the login's own rule (MWWorldStart::ResolveLoginStart) with the homebind the login would load (the list's row,
+    // as Player::_LoadHomeBind takes it), so the one place's homebind or race start is accepted as the login accepts it.  The world thread.
+    // The list's homebind is current because every list clears the cache and an inn bind's queued write (Player::SetHomebind) lands before the
+    // next CMSG_CHAR_ENUM's read only while CharacterDatabase.WorkerThreads = 1 (a MergedWorlds rule, worldserver.conf.dist).  A stale one only
+    // makes the login fall back with reason 7's line; it never misplaces the character
     if (MWCharEnum::LoginMoves(world, cache->SavedWorld) && world < MW_IDENTITY_WORLDS && !(cache->SpotWorldMask & (1u << world)))
     {
+        WorldLocation const homebindRow(cache->HomebindMap, cache->HomebindX, cache->HomebindY, cache->HomebindZ, 0.0f);
+        MWWorldStartHints const hints = MWWorldStart::OfflineLoginHints(guid, cache->HasHomebind, homebindRow, Expansion());
         WorldLocation start;
-        uint8 const startWorld = MWCharEnum::SharesPlace(world) ? MWCharEnum::SHARED_PLACE_WORLDS[0] : world;
-        if (!MWWorldStart::Resolve(guid, startWorld, 0, start))
+        uint8 placeWorld = world;               // Out-params only here: the answer needs the yes or no
+        uint8 source = MW_WORLD_START_NONE;
+        if (!MWWorldStart::ResolveLoginStart(guid, world, hints, start, placeWorld, source))
         {
+            // T903 review N4: what the rule was asked, for reason 7's diagnosis
+            LOG_INFO("server.mwlogin", "login identity: account {} character {} world {}: no login start (listed homebind row {} map {}; asked homebind {} "
+                "map {}; race {} class {})", GetAccountId(), guid.GetCounter(), uint32(world), cache->HasHomebind ? "yes" : "no", cache->HomebindMap,
+                hints.hasHomebind ? "yes" : "no", hints.homebind.GetMapId(), uint32(hints.race), uint32(hints.playerClass));
             SendLoginIdentityAnswer(this, guid, world, MW_LOGIN_IDENTITY_NO_PLACE);
             return;
         }
