@@ -4917,8 +4917,16 @@ void Player::ApplyWowClassStart(MWClassId cls, uint8 slot, bool firstTime)
         // PLAYER_AMMO_ID is never replaced.  Only from what this start put in the bags (not the container, not the mail), Primary or Secondary
         // alike.  CanUseAmmo is asked first so a refusal is a debug line, not SetAmmo's equip error packet.  Here the class is seated and the
         // reload done (_PerformClassSwitch step 8), so SetAmmo's field write and _ApplyAmmoBonuses (ranged damage) work on the new stats
+        // T1020 (review SHOULD): a stale selection (ammunition the player holds none of: sold, destroyed or used up; stock clears the field only
+        // when a shot finds none, Spell.cpp) counts as none, so a new hunter is not left with an empty quiver selected.  Ammunition the player
+        // holds is never replaced.  HasItemCount without the bank: what a shot could use
+        uint32 const currentAmmo = GetUInt32Value(PLAYER_AMMO_ID);
+        bool const ammoSelected = currentAmmo != 0 && HasItemCount(currentAmmo, 1);
+        if (currentAmmo != 0 && !ammoSelected && !storedAmmo.empty())
+            LOG_DEBUG("server.mwclass", "Player::ApplyWowClassStart: player {} ({}): selected ammunition {} is held by none of its items: treated as none",
+                GetName(), GetGUID().GetCounter(), currentAmmo);
         uint32 ammoToSelect = 0;
-        if (!storedAmmo.empty() && GetUInt32Value(PLAYER_AMMO_ID) == 0)
+        if (!storedAmmo.empty() && !ammoSelected)
         {
             for (uint32 ammoId : storedAmmo)
             {
