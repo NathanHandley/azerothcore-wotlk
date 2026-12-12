@@ -253,6 +253,7 @@ void MapWorlds::ReleaseOtherPlaneCorpses()
             }
         }
 
-        map->ConvertCorpseToBones(owner);
+        // review S2: the row was deleted when the corpse was queued (Player::SpawnCorpseBones); deleting by owner again could take a newer row
+        map->ConvertCorpseToBones(owner, false, false);
     }
 }

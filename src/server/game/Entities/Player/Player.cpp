@@ -5615,9 +5615,10 @@ void Player::SpawnCorpseBones(bool triggerSave /*= true*/)
         stmt->SetData(0, GetGUID().GetCounter());
         CharacterDatabase.Execute(stmt);
         MapWorlds::QueueOtherPlaneCorpse(corpseMapId, GetGUID().GetCounter());
-        LOG_INFO("server.mwastral", "Player::SpawnCorpseBones: player {} ({}) resurrected on map {}, its corpse on map {}: released there", GetName(),
-            GetGUID().GetCounter(), GetMapId(), corpseMapId);
-        released = true;
+        LOG_INFO("server.mwastral", "Player::SpawnCorpseBones: player {} ({}) {} on map {}, its corpse on map {}: released there", GetName(),
+            GetGUID().GetCounter(), IsAlive() ? "resurrected" : "died again", GetMapId(), corpseMapId);
+        // review S1: CreateCorpse calls this while the player is dying (a stale corpse location): no ghost-clear save mid-repop
+        released = IsAlive();
     }
     else
         released = GetMap()->ConvertCorpseToBones(GetGUID()) != nullptr;
