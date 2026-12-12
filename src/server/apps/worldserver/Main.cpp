@@ -31,6 +31,7 @@
 #include "DatabaseEnv.h"
 #include "DatabaseLoader.h"
 #include "GitRevision.h"
+#include "InstanceSaveMgr.h"     // MergedWorlds (MW-DEV A1b, astral): ScheduleAstralResets
 #include "IoContext.h"
 #include "MapMgr.h"
 #include "MWStandby.h"        // MergedWorlds devops
@@ -418,6 +419,9 @@ int main(int argc, char** argv)
     // MergedWorlds (MW-DEV A1a, astral; research 17c 11.1, thread rule T6): mw_world_map from the map worlds the modules registered (world
     // thread, after OnStartup); writes only when its rows differ, logs nothing
     MapWorlds::SyncWorldMapTable();
+    // MergedWorlds (MW-DEV A1b, astral; plan Rev 1 item 7): the global resets of the raid and heroic twins of every world whose astral plane is
+    // open (after OnStartup, so a module's maps are already its world's); nothing while every plane is closed
+    sInstanceSaveMgr->ScheduleAstralResets(MAX_MAP_WORLDS);
 
     // Launch CliRunnable thread
     std::shared_ptr<std::thread> cliThread;

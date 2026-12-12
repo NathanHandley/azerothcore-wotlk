@@ -17,14 +17,17 @@
  */
 
 #include "MapWorlds.h"
+#include "Config.h"
 #include "DatabaseEnv.h"
 #include "DBCStores.h"
 #include "Log.h"
 #include "QueryResult.h"
 #include <map>
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <shared_mutex>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -40,6 +43,78 @@ namespace
     std::shared_mutex RegistryMutex;
     std::unordered_map<uint32, uint8> WorldsByMapID;
     std::vector<MapWorldRange> Ranges; // In registration order: the last one a map falls in wins
+
+    // MergedWorlds (MW-DEV A1b, astral; thread rule T2): bit world = that world's astral plane is open.  Written on the world thread only, read
+    // from any thread with a relaxed load (a reader that sees the old value for one update is harmless: the resolver and the saves read it per call)
+    std::atomic<uint16> AstralOpenMask{ 0 };
+    static_assert(MAX_MAP_WORLDS <= 16, "the astral open mask holds one bit per world");
+
+    // MW-DEV A1b review M2 (UNTIL A2): MW.Astral.RealClientGuard, cached at config load (World::LoadConfigSettings); on until it is read
+    std::atomic<bool> AstralClientGuard{ true };
+}
+
+bool MWAstralClientGuard()
+{
+    return AstralClientGuard.load(std::memory_order_relaxed);
+}
+
+void MapWorlds::LoadAstralClientGuard()
+{
+    bool const on = sConfigMgr->GetOption<bool>("MW.Astral.RealClientGuard", true);
+    bool const was = AstralClientGuard.exchange(on, std::memory_order_relaxed);
+    if (!on || was != on)
+        LOG_INFO("server.loading", "MW.Astral.RealClientGuard = {}: {}", on ? 1 : 0, on ? "a client session never gets an astral map id (until A2)"
+            : "OFF: client sessions may travel to astral twins (a lane env proving A2 only)");
+}
+
+bool MapWorlds::IsPlaneOpen(uint8 world, uint8 plane)
+{
+    if (plane == MAP_PLANE_PHYSICAL)
+        return true;
+    if (plane != MAP_PLANE_ASTRAL || world >= MAX_MAP_WORLDS)
+        return false;
+    return (AstralOpenMask.load(std::memory_order_relaxed) & (1u << world)) != 0;
+}
+
+void MapWorlds::SetAstralOpen(uint8 world, bool open)
+{
+    if (world >= MAX_MAP_WORLDS)
+        return;
+    uint16 const bit = uint16(1u << world);
+    if (open)
+        AstralOpenMask.fetch_or(bit, std::memory_order_relaxed);
+    else
+        AstralOpenMask.fetch_and(uint16(~bit), std::memory_order_relaxed);
+}
+
+uint16 MapWorlds::GetAstralOpenMask()
+{
+    return AstralOpenMask.load(std::memory_order_relaxed);
+}
+
+// MergedWorlds (MW-DEV A1b, astral; plan A1b item 2, Rev 1 items 4 and 11): silent when there is nothing to do (no table, no open row)
+void MapWorlds::LoadAstralOpen()
+{
+    AstralOpenMask.store(0, std::memory_order_relaxed);
+    if (!WorldDatabase.Query("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mw_world_astral'"))
+        return;
+    QueryResult result = WorldDatabase.Query("SELECT `world` FROM `mw_world_astral` WHERE `astral_open` <> 0");
+    if (!result)
+        return;
+    std::string worlds;
+    do
+    {
+        uint32 const world = result->Fetch()[0].Get<uint8>();
+        if (world >= MAX_MAP_WORLDS)
+        {
+            LOG_ERROR("sql.sql", "Table `mw_world_astral` names world {}, out of range (under {}): left closed.", world, MAX_MAP_WORLDS);
+            continue;
+        }
+        SetAstralOpen(uint8(world), true);
+        worlds += (worlds.empty() ? "" : ", ") + std::to_string(world);
+    } while (result->NextRow());
+    if (!worlds.empty())
+        LOG_INFO("server.loading", ">> MergedWorlds astral planes open (mw_world_astral): worlds {}", worlds);
 }
 
 void MapWorlds::SetMapWorld(uint32 mapID, uint8 world)

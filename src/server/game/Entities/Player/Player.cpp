@@ -1258,6 +1258,10 @@ bool Player::BuildEnumData(PreparedQueryResult result, WorldPacket* data)
     float enumX = fields[13].Get<float>();
     float enumY = fields[14].Get<float>();
     float enumZ = fields[15].Get<float>();
+    // MW-DEV A1b (Lane Two's A2 design check), UNTIL A2: a character saved on an astral twin is listed on its data (physical) map, as its login
+    // folds it (same place; the zone is the stored one), so a client without the twins' rows does not preload a map it lacks
+    if (enumMap >= MAP_ASTRAL_ID_OFFSET && MWAstralClientGuard() && MapWorlds::IsAstralMap(enumMap))
+        enumMap = MapWorlds::GetDataMapId(enumMap);
     if (!sMapStore.LookupEntry(enumMap))
     {
         // never null here: BuildEnumData returned false above for a race and class without a start place
@@ -1513,16 +1517,28 @@ void Player::SendTeleportAckPacket()
 
 bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientation, uint32 options /*= 0*/, Unit* target /*= nullptr*/, bool newInstance /*= false*/)
 {
-    // MergedWorlds (MW-DEV A1a, astral; plan A1a item 11, Rev 1 item 6): the temporary guard until A1b's resolver.  No client has the twins' map
-    // rows yet (Lane Two's A2), so a teleport to an astral twin (id >= 10000) is refused for every session that has a socket.  The test is
-    // IsHeadless() (any socketless session, not a mark of MWSelfTest's own): today only MWSelfTest makes socketless sessions (MWHandoff's has a
-    // socket), and nothing reaches a client from one.  The abort names the map the player is on, never the twin id.  A1b replaces this with
-    // ResolveTravelMap
-    if (MapWorlds::IsAstralMap(mapid) && !GetSession()->IsHeadless())
+    // MergedWorlds (MW-DEV A1b, astral; plan A1b item 4, D450): the map is resolved first, before every test below, so the far test, both packets,
+    // the delayed store and the border all see the map the character goes to.  Replaces A1a's temporary guard: an astral id the character may
+    // not stand on (a closed plane, no access) folds here to its physical map, so no id >= 10000 reaches a client while every plane is closed
+    mapid = ResolveTravelMap(mapid, options);
+
+    // MW-DEV A1b review M2, UNTIL A2 (MWAstralClientGuard, the one switch): the backstop behind HasAstralAccess's guard.  A client session's final
+    // map is never an astral id, whatever path asked for it (EXACT included: .appear, .go xyz, .mwastral go, summons, recall): folded to its data
+    // id, or refused (the abort names a physical map) when no data map exists.  The resolver already folds every astral id for such a session,
+    // so this logs only when it changes something itself
+    if (mapid >= MAP_ASTRAL_ID_OFFSET && IsAstralClientGuarded())
     {
-        LOG_INFO("server.mwastral", "Player::TeleportTo: player {} ({}) refused astral map {} (planes are closed until A1b)", GetName(), GetGUID().GetCounter(), mapid);
-        SendTransferAborted(GetMapId(), TRANSFER_ABORT_MAP_NOT_ALLOWED);
-        return false;
+        uint32 const dataId = MapWorlds::GetDataMapId(mapid);
+        if (!MapWorlds::IsAstralMap(mapid) || !sMapStore.LookupEntry(dataId))
+        {
+            LOG_INFO("server.mwastral", "Player::TeleportTo: client guard (until A2): player {} ({}) refused map {} (no physical map to fold to)", GetName(),
+                GetGUID().GetCounter(), mapid);
+            SendTransferAborted(MapWorlds::GetDataMapId(GetMapId()), TRANSFER_ABORT_MAP_NOT_ALLOWED);
+            return false;
+        }
+        LOG_INFO("server.mwastral", "Player::TeleportTo: client guard (until A2): player {} ({}) map {} -> {}", GetName(), GetGUID().GetCounter(), mapid, dataId);
+        mapid = dataId;
+        options |= TELE_TO_EXACT_MAP;
     }
 
     if (!MapMgr::IsValidMapCoord(mapid, x, y, z, orientation))
@@ -1544,7 +1560,7 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
     // Knight; the class switch engine refuses a Death Knight entering or leaving the Secondary slot there (_CheckSecondaryClassRequest), so no
     // character is on it with one.  Every teleport, a GM's .go and .tele, a summon, a portal and Death Gate's gate alike (no GM exemption, as the
     // switch has none); a teleport inside the map is let through.  Before anything is changed.  The player's own thread, its class set
-    if (mapid == MAP_EBON_HOLD && GetMapId() != MAP_EBON_HOLD && m_mwClassSet.loaded && GetSecondaryClass().IsSet()
+    if (MapWorlds::GetDataMapId(mapid) == MAP_EBON_HOLD && MapWorlds::GetDataMapId(GetMapId()) != MAP_EBON_HOLD && m_mwClassSet.loaded && GetSecondaryClass().IsSet()
         && GetSecondaryClass().cls == MWClassId(MW_WORLD_AZEROTH, CLASS_DEATH_KNIGHT))
     {
         LOG_INFO("server.mwclass", "Player::TeleportTo: player {} ({}) has the Death Knight as its Secondary class and is not let onto map {} (Acherus: The Ebon Hold)",
@@ -1704,7 +1720,7 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
     }
     else
     {
-        if (IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_TELEPORT) && GetMapId() == MAP_EBON_HOLD && !IsGameMaster() && !HasSpell(50977))
+        if (IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_TELEPORT) && GetDataMapId() == MAP_EBON_HOLD && !IsGameMaster() && !HasSpell(50977))
         {
             SendTransferAborted(mapid, TRANSFER_ABORT_UNIQUE_MESSAGE, 1);
             return false;
@@ -1858,6 +1874,80 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
     return true;
 }
 
+// MergedWorlds (MW-DEV A1b, astral; plan A1b items 3 and 4, Rev 1 items 2 and 9).  Thread rule T3: the player's map thread or the world thread;
+// reads only this player, its session and MapWorlds (atomic mask, registry shared lock); creates nothing
+bool Player::HasAstralAccess() const
+{
+    // MW-DEV A1b review M2, UNTIL A2 (Lane Two's A2 gives clients the twins' rows): a client session never has access, so the resolver, every
+    // login fold and .mwastral go treat it as without access.  Headless (MWSelfTest) sessions are not guarded
+    if (IsAstralClientGuarded())
+        return false;
+    uint32 const flags = m_mwClassSet.loaded ? m_mwClassSet.flags : m_mwLoginCharacterFlags;
+    if (flags & MW_CHARACTER_FLAG_ASTRAL_ACCESS)
+        return true;
+    return GetSession() && GetSession()->GetSecurity() >= SEC_GAMEMASTER;
+}
+
+bool Player::IsAstralClientGuarded() const
+{
+    return MWAstralClientGuard() && (!GetSession() || !GetSession()->IsHeadless());
+}
+
+bool Player::CanEnterAstralMap(uint32 mapid) const
+{
+    return MapWorlds::IsAstralMap(mapid) && MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(mapid), MAP_PLANE_ASTRAL) && HasAstralAccess();
+}
+
+void Player::SetAstralAccess(bool on)
+{
+    if (on)
+    {
+        AddClassSetFlags(MW_CHARACTER_FLAG_ASTRAL_ACCESS);
+        return;
+    }
+    if (!m_mwClassSet.loaded || !(m_mwClassSet.flags & MW_CHARACTER_FLAG_ASTRAL_ACCESS))
+        return;
+    m_mwClassSet.flags &= ~uint32(MW_CHARACTER_FLAG_ASTRAL_ACCESS);
+    m_mwClassSet.dirty = true;
+    if (IsInWorld() && !_profileSwapSaveBlocked)
+        _PersistClassSetNow();
+}
+
+uint32 Player::ResolveTravelMap(uint32 mapid, uint32& options) const
+{
+    MapEntry const* entry = sMapStore.LookupEntry(mapid);
+    if (!entry)
+        return mapid;                           // IsValidMapCoord refuses it
+
+    uint32 resolved = mapid;
+    char const* why = nullptr;
+    if (MapWorlds::IsAstralMap(mapid))
+    {
+        if (CanEnterAstralMap(mapid))
+            return mapid;
+        // Review N1: folded even when the data id has no row (IsValidMapCoord then refuses it): never fails open
+        resolved = MapWorlds::GetDataMapId(mapid);
+        why = !MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(mapid), MAP_PLANE_ASTRAL) ? "its plane is closed"
+            : IsAstralClientGuarded() ? "client guard until A2" : "no astral access";
+    }
+    else
+    {
+        // A physical id: kept with TELE_TO_EXACT_MAP, for a battleground or arena (twins of them are A5), and from a physical map
+        if ((options & TELE_TO_EXACT_MAP) || entry->IsBattlegroundOrArena() || !MapWorlds::IsAstralMap(GetMapId()))
+            return mapid;
+        uint32 const twin = MapWorlds::GetMapOfPlane(mapid, MAP_PLANE_ASTRAL);
+        if (!sMapStore.LookupEntry(twin) || !CanEnterAstralMap(twin))
+            return mapid;
+        resolved = twin;
+        why = "the traveller's plane";
+    }
+
+    options |= TELE_TO_EXACT_MAP;
+    LOG_INFO("server.mwastral", "Player::ResolveTravelMap: player {} ({}) on map {}: map {} -> {} ({})", GetName(), GetGUID().GetCounter(), GetMapId(), mapid,
+        resolved, why);
+    return resolved;
+}
+
 bool Player::TeleportToEntryPoint()
 {
     ScheduleDelayedOperation(DELAYED_BG_MOUNT_RESTORE);
@@ -1874,7 +1964,8 @@ bool Player::TeleportToEntryPoint()
 
     // MergedWorlds stage 10 chunk 10.11's fix batch (review S6): the entry point is put back when the trip is refused, at once or at the delayed
     // re-entry a border puts it on (Player::Update), so a refused trip does not go to the homebind the next time
-    bool const teleported = TeleportTo(loc);
+    // MW-DEV A1b (plan A1b item 5): the entry point is a true id (SetEntryPoint puts it on the plane it was taken on)
+    bool const teleported = TeleportTo(loc, TELE_TO_EXACT_MAP);
     if (!teleported)
         m_entryPointData.joinPos = loc;
     else if (HasDelayedTeleport())
@@ -12527,15 +12618,17 @@ void Player::SetEntryPoint()
 
         if (GetMap()->IsDungeon())
         {
-            if (GraveyardStruct const* entry = sGraveyard->GetClosestGraveyard(this, GetTeamId()))
-                m_entryPointData.joinPos = WorldLocation(entry->Map, entry->x, entry->y, entry->z, 0.0f);
+            if (GraveyardStruct const* entry = sGraveyard->GetClosestGraveyard(this, GetTeamId()))  // MW-DEV A1b: on this map's plane (a true id)
+                m_entryPointData.joinPos = WorldLocation(MapWorlds::GetMapOfPlane(entry->Map, MapWorlds::GetPlaneOfMap(GetMapId())), entry->x, entry->y, entry->z, 0.0f);
         }
         else if (!GetMap()->IsBattlegroundOrArena())
             m_entryPointData.joinPos = WorldLocation(GetMapId(), GetPositionX(), GetPositionY(), GetPositionZ(), GetOrientation());
     }
 
+    // MW-DEV A1b: the homebind (a data id) on this map's plane, as the hearth keeps the plane (17a Q3); TeleportToEntryPoint passes it EXACT, and
+    // an astral id the character may not stand on still folds in the resolver
     if (m_entryPointData.joinPos.m_mapId == MAPID_INVALID)
-        m_entryPointData.joinPos = WorldLocation(m_homebindMapId, m_homebindX, m_homebindY, m_homebindZ, 0.0f);
+        m_entryPointData.joinPos = WorldLocation(MapWorlds::GetMapOfPlane(m_homebindMapId, MapWorlds::GetPlaneOfMap(GetMapId())), m_homebindX, m_homebindY, m_homebindZ, 0.0f);
 }
 
 void Player::LeaveBattleground(Battleground* bg)
@@ -13904,7 +13997,8 @@ void Player::SummonIfPossible(bool agree, ObjectGuid summoner_guid)
 
     UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_ACCEPTED_SUMMONINGS, 1);
 
-    TeleportTo(m_summon_mapid, m_summon_x, m_summon_y, m_summon_z, GetOrientation(), 0, ObjectAccessor::FindPlayer(summoner_guid));
+    // MW-DEV A1b (plan A1b item 5): the summoner's true map (SetSummonPoint)
+    TeleportTo(m_summon_mapid, m_summon_x, m_summon_y, m_summon_z, GetOrientation(), TELE_TO_EXACT_MAP, ObjectAccessor::FindPlayer(summoner_guid));
 }
 
 void Player::RemoveItemDurations(Item* item)

@@ -5589,18 +5589,30 @@ void Player::_MoveUnfitHome(uint8 world, uint8 plane, std::string const& why, MW
     if (seatRefused.IsSet() && !_CanSeatPrimaryOnMap(seatRefused, mapId, &seatText) && !seatText.empty())
         cause = seatText + " So";
 
-    WorldLocation destination(m_homebindMapId, m_homebindX, m_homebindY, m_homebindZ, GetOrientation());
+    // MW-DEV A1b (plan A1b item 6, Rev 1 nit 16; review S2): the home (a physical id) is resolved once here, as a hearth keeps the plane, and
+    // the fit is judged on the map it resolves to (class rules are per world and plane).  Stored with TELE_TO_EXACT_MAP below, so the re-entry
+    // does not change it and its compare with m_mwBorderHomeMap holds
+    uint32 homeResolveOptions = 0;
+    uint32 const homeMap = ResolveTravelMap(m_homebindMapId, homeResolveOptions);
+    WorldLocation destination(homeMap, m_homebindX, m_homebindY, m_homebindZ, GetOrientation());
     char const* where = "its homebind";
     std::string text = Acore::StringFormat("{} you have been returned to your home.", cause);
     MWClassId const primary = GetPrimaryClass().cls;
-    bool const homeTakesPrimary = sMWClassMgr->CanClassBeInSlotAt(primary, MW_CLASS_SLOT_PRIMARY, MapWorlds::GetWorldOfMap(m_homebindMapId),
-        MapWorlds::GetPlaneOfMap(m_homebindMapId));
+    bool const homeTakesPrimary = sMWClassMgr->CanClassBeInSlotAt(primary, MW_CLASS_SLOT_PRIMARY, MapWorlds::GetWorldOfMap(homeMap),
+        MapWorlds::GetPlaneOfMap(homeMap));
     if (m_mwBorderHomeRaceStart || !homeTakesPrimary)
     {
         PlayerInfo const* info = sObjectMgr->GetPlayerInfo(getRace(true), getClass());
         if (info)
         {
-            destination = WorldLocation(info->mapId, info->positionX, info->positionY, info->positionZ, info->orientation);
+            // Review S2: the race's start on the traveller's plane only when the set fits there, else its physical map (the place before A1b),
+            // so a stricter astral rule cannot send it back and forth
+            uint32 startResolveOptions = 0;
+            uint32 startMap = ResolveTravelMap(info->mapId, startResolveOptions);
+            if (startMap != info->mapId && !sMWClassMgr->CanClassBeInSlotAt(primary, MW_CLASS_SLOT_PRIMARY, MapWorlds::GetWorldOfMap(startMap),
+                MapWorlds::GetPlaneOfMap(startMap)))
+                startMap = info->mapId;
+            destination = WorldLocation(startMap, info->positionX, info->positionY, info->positionZ, info->orientation);
             where = "its race's start";
             text = Acore::StringFormat("{} you have been returned to where your journey began.", cause);
         }
@@ -5608,6 +5620,7 @@ void Player::_MoveUnfitHome(uint8 world, uint8 plane, std::string const& why, MW
             where = "its homebind (its race's start is not known)";
         m_mwBorderHomeRaceStart = true;
     }
+    uint32 homeOptions = TELE_TO_EXACT_MAP;
     m_mwBorderHome = MW_BORDER_HOME_STORED;
     m_mwBorderHomeMap = destination.GetMapId();
     m_mwBorderHomeFromMap = mapId;
@@ -5616,7 +5629,7 @@ void Player::_MoveUnfitHome(uint8 world, uint8 plane, std::string const& why, MW
     LOG_INFO("server.mwclass", "Player::_MoveUnfitHome: player {} ({}) on map {} (world {}, plane {}): the set does not fit and nothing can be seated here ({}{}): it goes to {}, "
         "map {} (step d)", GetName(), GetGUID().GetCounter(), mapId, uint32(world), uint32(plane), why, seatRefused.IsSet() ? Acore::StringFormat("; {} passed over: {}",
         GetSwitchClassText(seatRefused), seatText) : std::string(), where, destination.GetMapId());
-    _StoreDelayedTeleport(destination, 0);
+    _StoreDelayedTeleport(destination, homeOptions);
 }
 
 // Stage 10 chunk 10.12's fix batch (review S2): Player::Update's re-entry of the teleport _MoveUnfitHome stored.  taken (TeleportTo went on): the text

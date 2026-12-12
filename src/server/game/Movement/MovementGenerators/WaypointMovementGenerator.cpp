@@ -21,6 +21,7 @@
 #include "CreatureGroups.h"
 #include "GameTime.h"
 #include "MapMgr.h"
+#include "MapWorlds.h"
 #include "MoveSpline.h"
 #include "MoveSplineInit.h"
 #include "ObjectMgr.h"
@@ -660,6 +661,9 @@ void FlightPathMovementGenerator::DoInitialize(Player* player)
 {
     Reset(player);
     InitEndGridInfo();
+    // MergedWorlds (MW-DEV A1b, astral; FIX1 M2): the end grid preloaded on the traveller's plane (taxi nodes are physical ids; InitEndGridInfo's
+    // own compare is between nodes, so the plane is put on afterwards).  The identity on a physical map
+    _endMapId = MapWorlds::GetMapOfPlane(_endMapId, MapWorlds::GetPlaneOfMap(player->GetMapId()));
 }
 
 void FlightPathMovementGenerator::DoFinalize(Player* player)

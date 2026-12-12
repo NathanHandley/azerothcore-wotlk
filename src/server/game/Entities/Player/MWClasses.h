@@ -148,7 +148,8 @@ enum MWCharacterFlags : uint32
     // mail when they are full) and emptied the inbox (mw_character_combo_inventory) into the class sets.  Written in ONE transaction with those
     // rows (Player::_LoadClassEquipment), so a changeover that did not commit leaves the character as it was and is tried again at its next login
     MW_CHARACTER_FLAG_EQUIPMENT_PER_CLASS       = 0x00000010,
-    // 0x20 is reserved for the astral access bit (E:\MW\SHARED.md, research 17a's row)
+    // MW-DEV A1b (astral; plan A1b item 3): the character may stand on an open astral plane (Player::HasAstralAccess; a GM's .mwastral access)
+    MW_CHARACTER_FLAG_ASTRAL_ACCESS             = 0x00000020,
     // Research 18 chunk 18.4a: the set was made at creation from the core create block (Player::InitClassSetAtCreate): no legacy bootstrap ran; a
     // module skips its own first-login class start (mod-everquest's SetInitialEQClassesForPlayer, 18.5).  At the first login the core activates each
     // seated class of a world other than Azeroth (Player::ActivateClassesMadeAtCreate)
@@ -505,7 +506,9 @@ struct MWIdentityRow
 
 // Research 18 chunk 18.14 (R.7.2 D554, R2.6 D604): one mw_character_world_position row, the last position in a world.  sub is 0, except in a
 // world whose handler answers GetWorldPositionSub (Primal Earth: the side, 0 Hero, 1 Villain).  mapId is the DATA (physical) map id and plane the
-// map's plane (MapPlane): the true map id is mapId + plane * MAP_ASTRAL_ID_OFFSET (17a D451).  zone is the area table zone, for the list (18.15)
+// map's plane (MapPlane): the true map id is mapId + plane * MAP_ASTRAL_ID_OFFSET (17a D451).  zone is the area table zone, for the list (18.15).
+// MW-DEV A1b (plan A1b item 6): a row is travelled to as its true id with TELE_TO_EXACT_MAP (or loaded as the login's map), never as mapId alone;
+// a row on a plane that is closed, or that the character has no access to, folds to mapId
 struct MWWorldPositionRow
 {
     uint8 world = 0;

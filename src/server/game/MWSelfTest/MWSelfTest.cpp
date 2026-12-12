@@ -1223,7 +1223,7 @@ public:
             { "w2",         "W2a: the W2 seams read (S0), a new item into a named inventory (S1, W2.3), the rows of a class inventory not loaded (S11, W2.7a), own money out of a form (S12, W2.8); W2b: the adoption (S2-S10, W2.4)",
                 true,  &MWSelfTestRunner::BuildW2 },
             // MW-DEV A1a (astral; scratch\lane\a1 PLAN.md section 4): headless only (no client has the twins' rows before Lane Two's A2)
-            { "astral.spawn", "A1a: twin rows and data ids (10000 = Elwynn's twin), the headless character onto 10000 at Goldshire, the shared spawns loaded; on a scratch spawn of the case's own (memory only, no real spawn written): SaveToDB/DeleteFromDB refused on the twin (memory unchanged, no row), a physical-only mark refusing its load and its row, cleared and loading again, the respawn key's two creature_respawn rows; back to 0; the scratch rows gone on every path. The GM command paths (.npc add/delete/move/set model/info on 0 and 10000) are a1a-cases.sh's",
+            { "astral.spawn", "A1a + A1b: twin rows and data ids (10000 = Elwynn's twin); A1b: closed plane folds, .mwastral open 0 1 + access on, the resolver from the twin (keep plane, EXACT, battleground, own id), close refused on the twin, closed + folds after; the headless character onto 10000 at Goldshire (EXACT), the shared spawns loaded; on a scratch spawn of the case's own (memory only, no real spawn written): SaveToDB/DeleteFromDB refused on the twin (memory unchanged, no row), a physical-only mark refusing its load and its row, cleared and loading again, the respawn key's two creature_respawn rows; back to 0; the scratch rows gone on every path. The GM command paths (.npc add/delete/move/set model/info on 0 and 10000) are a1a-cases.sh's",
                 false, &MWSelfTestRunner::BuildAstralSpawn },
         };
         return cases;
@@ -3105,6 +3105,7 @@ private:
         uint32 sharedSpawn = 0;                 // a shared creature the twin loaded: its entry and place are copied, nothing of it is written
         uint32 scratchSpawn = 0;                // the case's own spawn id (0 until made); astral.cleanup removes everything keyed by it
         bool cleanupQueued = false;
+        bool planeOpened = false;               // MW-DEV A1b: the case opened world 0's astral plane; astral.cleanup closes it on every path
     };
     AstralState _astral;
     std::optional<TransactionCallback> _worldBarrier;   // a world database barrier (StepBarrier orders the characters database only)
@@ -3157,7 +3158,8 @@ private:
                 _failDetail = "not in the world";
                 return StepState::Fail;
             }
-            bool const ok = player->TeleportTo(mapId, -9449.0f, 64.0f, 56.5f, 0.0f);
+            // MW-DEV A1b: EXACT (the way back to 0 from the twin would otherwise keep the plane: the resolver)
+            bool const ok = player->TeleportTo(mapId, -9449.0f, 64.0f, 56.5f, 0.0f, TELE_TO_EXACT_MAP);
             Record("astral." + std::to_string(mapId) + ".teleport", ok, ok ? "TeleportTo accepted (headless)" : "TeleportTo refused");
             return ok ? StepState::Done : StepState::Fail;
         });
@@ -3229,7 +3231,58 @@ private:
         });
 
         AddLogin("1");
+        // MW-DEV A1b: the A1a headless exemption is gone; the case opens world 0's astral plane and gives the character access (the GM commands),
+        // and undoes both; astral.cleanup force-closes the plane on every path
+        Add("astral.open", [this]
+        {
+            Player* player = GetPlayer();
+            if (!player)
+            {
+                _failDetail = "not in the world";
+                return StepState::Fail;
+            }
+            // Closed and folding before the open (B0): an astral id folds to its physical map, EXACT or not
+            uint32 options = TELE_TO_EXACT_MAP;
+            uint32 const folded = player->ResolveTravelMap(AstralTwinMap, options);
+            Record("astral.travel.closed.fold", !MapWorlds::IsPlaneOpen(0, MAP_PLANE_ASTRAL) && folded == MAP_EASTERN_KINGDOMS,
+                Acore::StringFormat("plane {}: {} resolves to {} (want closed, 0)", MapWorlds::IsPlaneOpen(0, MAP_PLANE_ASTRAL) ? "open" : "closed", AstralTwinMap, folded));
+            // Review M2 (UNTIL A2): the client guard is on and does not apply to this headless character (an open plane reaches no client)
+            Record("astral.travel.guard", !player->IsAstralClientGuarded(), Acore::StringFormat("MW.Astral.RealClientGuard {}; this "
+                "headless character {}", MWAstralClientGuard() ? "on" : "OFF", player->IsAstralClientGuarded() ? "is guarded" : "is not guarded"));
+            _astral.planeOpened = true;
+            std::vector<std::string> lines;
+            bool const opened = RunGm(".mwastral open 0 1", lines);
+            bool const access = RunGm(Acore::StringFormat(".mwastral access {} on", _target.name), lines);
+            Record("astral.travel.open", opened && access && MapWorlds::IsPlaneOpen(0, MAP_PLANE_ASTRAL) && player->HasAstralAccess(),
+                Acore::StringFormat("open {} access {}; session security {}", opened ? "ok" : "refused", access ? "ok" : "refused", uint32(player->GetSession()->GetSecurity())));
+            return opened && access ? StepState::Done : StepState::Fail;
+        });
         AddAstralTravel("go", AstralTwinMap);
+        // MW-DEV A1b (PLAN.md A1b T2, T3, Rev 1 item 2): the resolver from the twin, pure (nothing moves); T10: the plane cannot close under the character
+        Add("astral.travel.resolve", [this]
+        {
+            Player* player = GetPlayer();
+            if (!player || player->GetMapId() != AstralTwinMap)
+            {
+                _failDetail = "not on the twin";
+                return StepState::Fail;
+            }
+            uint32 plain = 0, exact = TELE_TO_EXACT_MAP, bg = 0, twin = 0;
+            uint32 const keep = player->ResolveTravelMap(MAP_EASTERN_KINGDOMS, plain);
+            uint32 const stay = player->ResolveTravelMap(MAP_EASTERN_KINGDOMS, exact);
+            uint32 const wsg = player->ResolveTravelMap(489, bg);
+            uint32 const own = player->ResolveTravelMap(AstralTwinMap, twin);
+            Record("astral.travel.keep", keep == AstralTwinMap && (plain & TELE_TO_EXACT_MAP), Acore::StringFormat("0 from the twin -> {} (want {}, EXACT added: {})", keep,
+                AstralTwinMap, (plain & TELE_TO_EXACT_MAP) ? "yes" : "no"));
+            Record("astral.travel.exact", stay == MAP_EASTERN_KINGDOMS, Acore::StringFormat("0 EXACT from the twin -> {} (want 0)", stay));
+            Record("astral.travel.bg", wsg == 489 && !(bg & TELE_TO_EXACT_MAP), Acore::StringFormat("489 from the twin -> {} (want 489, unchanged)", wsg));
+            Record("astral.travel.own", own == AstralTwinMap && !(twin & TELE_TO_EXACT_MAP), Acore::StringFormat("{} -> {} (unchanged)", AstralTwinMap, own));
+            std::vector<std::string> lines;
+            bool const closed = RunGm(".mwastral open 0 0", lines);
+            Record("astral.travel.close.refused", !closed && MapWorlds::IsPlaneOpen(0, MAP_PLANE_ASTRAL),
+                closed ? "the plane closed under the character" : "refused while the character is on 10000");
+            return StepState::Done;
+        });
 
         // S1: the twin loaded the physical spawns around Goldshire; one shared creature is picked (read only: its data is copied below)
         Add("astral.shared", [this]
@@ -3429,6 +3482,22 @@ private:
         });
 
         AddAstralTravel("back", MAP_EASTERN_KINGDOMS);
+        // MW-DEV A1b: the plane closes once nobody is on it; the access bit off (the account's security may still give access: told)
+        Add("astral.close", [this]
+        {
+            Player* player = GetPlayer();
+            std::vector<std::string> lines;
+            bool const closed = RunGm(".mwastral open 0 0", lines);
+            bool const access = RunGm(Acore::StringFormat(".mwastral access {} off", _target.name), lines);
+            if (closed)
+                _astral.planeOpened = false;
+            uint32 options = 0;
+            uint32 const folded = player ? player->ResolveTravelMap(AstralTwinMap, options) : 0;
+            Record("astral.travel.closed", closed && access && !MapWorlds::IsPlaneOpen(0, MAP_PLANE_ASTRAL) && folded == MAP_EASTERN_KINGDOMS,
+                Acore::StringFormat("close {} access off {}; {} resolves to {} (want 0); access still {} (account security)", closed ? "ok" : "refused",
+                    access ? "ok" : "refused", AstralTwinMap, folded, player && player->HasAstralAccess() ? "on" : "off"));
+            return StepState::Done;
+        });
         AddLogout("1");
         Add("astral.saved", [this]
         {
@@ -3443,6 +3512,15 @@ private:
         _buildKind = Kind::Cleanup;
         Add("astral.cleanup", [this]
         {
+            // MW-DEV A1b: world 0's astral plane closed on every path (frround restores the characters database, not the world's).  A forced close:
+            // the command refuses while the character is still on the twin
+            if (_astral.planeOpened)
+            {
+                _astral.planeOpened = false;
+                MapWorlds::SetAstralOpen(0, false);
+                WorldDatabase.Execute("DELETE FROM `mw_world_astral` WHERE `world` = 0");
+                Info("astral.cleanup: world 0's astral plane force-closed (mw_world_astral row deleted)");
+            }
             if (!_astral.scratchSpawn)
                 return StepState::Done;
             ObjectGuid::LowType const scratch = _astral.scratchSpawn;
