@@ -113,6 +113,15 @@ namespace MapWorlds
     // not Azeroth's, for tools and the database site; the core never reads it back) from this registry, only when its rows differ.  Called once
     // on the world thread after the modules' OnStartup registered their maps.  Logs nothing when there is nothing to write
     void SyncWorldMapTable();
+
+    // MergedWorlds (MW-DEV A2b prep, astral): a ghost resurrected on the other plane of its corpse's map (Player::SpawnCorpseBones: the corpse
+    // is on the twin, the ghost on the physical map, or the reverse) has its corpse row deleted at once and the Corpse object left on the other
+    // plane's Map handed here, because the caller may be a map thread (a resurrect spell accepted, CMSG_RESURRECT_RESPONSE) and a map thread may
+    // not touch another Map.  QueueOtherPlaneCorpse takes a lock: any thread.  ReleaseOtherPlaneCorpses runs from MapMgr::Update on the world
+    // thread once every map update finished (maps idle) and turns each queued corpse still on its loaded Map to bones (an unloaded Map: nothing,
+    // the row is gone).  ownerLowGuid is the player's guid counter
+    void QueueOtherPlaneCorpse(uint32 corpseMapID, uint32 ownerLowGuid);
+    void ReleaseOtherPlaneCorpses();
 }
 
 #endif

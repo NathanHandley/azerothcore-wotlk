@@ -502,7 +502,8 @@ public:
     void DeleteCorpseData();
     void AddCorpse(Corpse* corpse);
     void RemoveCorpse(Corpse* corpse);
-    Corpse* ConvertCorpseToBones(ObjectGuid const& ownerGuid, bool insignia = false);
+    // MergedWorlds (MW-DEV A2b prep): deleteFromDB false when the caller already deleted the owner's corpse row (MapWorlds::ReleaseOtherPlaneCorpses)
+    Corpse* ConvertCorpseToBones(ObjectGuid const& ownerGuid, bool insignia = false, bool deleteFromDB = true);
     void RemoveOldCorpses();
 
     static void DeleteRespawnTimesInDB(uint16 mapId, uint32 instanceId);

@@ -5598,8 +5598,32 @@ void Player::RemoveCorpse()
 
 void Player::SpawnCorpseBones(bool triggerSave /*= true*/)
 {
+    uint32 const corpseMapId = _corpseLocation.GetMapId(); // MergedWorlds (MW-DEV A2b prep, astral): read before the stock reset below
     _corpseLocation.WorldRelocate();
-    if (GetMap()->ConvertCorpseToBones(GetGUID()))
+
+    // MergedWorlds (MW-DEV A2b prep, astral): a ghost resurrected on the other plane of its corpse's map (died on a twin, went to the physical
+    // map by .mwastral go or a teleport, or the reverse) has no corpse on GetMap(): the corpse is on the other plane's Map.  Its row is deleted
+    // here (any thread) and the Corpse object handed to MapWorlds::ReleaseOtherPlaneCorpses, which turns it to bones on its own Map from the
+    // world thread (a map thread, a resurrect spell's, may not touch another Map).  Only that case: a corpse on this map id (every
+    // physical-only death) and a corpse in an instance (the stock dungeon corpse, by the data map's Map.dbc row) go the stock way below
+    MapEntry const* corpseMapEntry = (corpseMapId != MAPID_INVALID && corpseMapId != GetMapId()
+        && MapWorlds::GetDataMapId(corpseMapId) == MapWorlds::GetDataMapId(GetMapId())) ? sMapStore.LookupEntry(MapWorlds::GetDataMapId(corpseMapId)) : nullptr;
+    bool released;
+    if (corpseMapEntry && !corpseMapEntry->Instanceable())
+    {
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CORPSE);
+        stmt->SetData(0, GetGUID().GetCounter());
+        CharacterDatabase.Execute(stmt);
+        MapWorlds::QueueOtherPlaneCorpse(corpseMapId, GetGUID().GetCounter());
+        LOG_INFO("server.mwastral", "Player::SpawnCorpseBones: player {} ({}) {} on map {}, its corpse on map {}: released there", GetName(),
+            GetGUID().GetCounter(), IsAlive() ? "resurrected" : "died again", GetMapId(), corpseMapId);
+        // review S1: CreateCorpse calls this while the player is dying (a stale corpse location): no ghost-clear save mid-repop
+        released = IsAlive();
+    }
+    else
+        released = GetMap()->ConvertCorpseToBones(GetGUID()) != nullptr;
+
+    if (released)
         if (triggerSave && !GetSession()->PlayerLogoutWithSave())   // at logout we will already store the player
         {
             // prevent loading as ghost without corpse

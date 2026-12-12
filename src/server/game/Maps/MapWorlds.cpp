@@ -18,9 +18,13 @@
 
 #include "MapWorlds.h"
 #include "Config.h"
+#include "Corpse.h"
 #include "DatabaseEnv.h"
 #include "DBCStores.h"
 #include "Log.h"
+#include "MapMgr.h"
+#include "ObjectAccessor.h"
+#include "Player.h"
 #include "QueryResult.h"
 #include <map>
 #include <algorithm>
@@ -51,6 +55,10 @@ namespace
 
     // MW-DEV A1b review M2 (UNTIL A2): MW.Astral.RealClientGuard, cached at config load (World::LoadConfigSettings); on until it is read
     std::atomic<bool> AstralClientGuard{ true };
+
+    // MW-DEV A2b prep (astral): the corpses QueueOtherPlaneCorpse handed over, (map id, owner guid counter), drained by ReleaseOtherPlaneCorpses
+    std::mutex OtherPlaneCorpseMutex;
+    std::vector<std::pair<uint32, uint32>> OtherPlaneCorpses;
 }
 
 bool MWAstralClientGuard()
@@ -200,4 +208,52 @@ void MapWorlds::SyncWorldMapTable()
     for (auto const& [mapID, world] : wanted)
         trans->Append("INSERT INTO `mw_world_map` (`map`, `world`) VALUES ({}, {})", mapID, world);
     WorldDatabase.CommitTransaction(trans);
+}
+
+void MapWorlds::QueueOtherPlaneCorpse(uint32 corpseMapID, uint32 ownerLowGuid)
+{
+    std::lock_guard<std::mutex> guard(OtherPlaneCorpseMutex);
+    OtherPlaneCorpses.emplace_back(corpseMapID, ownerLowGuid);
+}
+
+void MapWorlds::ReleaseOtherPlaneCorpses()
+{
+    std::vector<std::pair<uint32, uint32>> pending;
+    {
+        std::lock_guard<std::mutex> guard(OtherPlaneCorpseMutex);
+        if (OtherPlaneCorpses.empty())
+            return;
+        pending.swap(OtherPlaneCorpses);
+    }
+
+    for (auto const& [mapID, ownerLowGuid] : pending)
+    {
+        Map* map = sMapMgr->FindBaseNonInstanceMap(mapID);
+        if (!map)
+            continue; // not loaded: its corpses are loaded from the rows when it is, and the row was deleted at the resurrect
+
+        ObjectGuid const owner = ObjectGuid::Create<HighGuid::Player>(ownerLowGuid);
+        Corpse* corpse = map->GetCorpseByPlayer(owner);
+        if (!corpse)
+            continue; // already gone (the owner came back to the map alive: Map::AddPlayerToMap turned it to bones)
+
+        // The owner died again before this ran: a corpse it holds on this very map is its new one and stays; while it holds one elsewhere, that
+        // corpse's row is the owner's only row and Map::ConvertCorpseToBones (which deletes by owner) would take it, so the old corpse only
+        // leaves the map, as Map::RemoveOldCorpses drops expired bones
+        if (Player* player = ObjectAccessor::FindConnectedPlayer(owner))
+        {
+            if (player->HasCorpse())
+            {
+                if (player->GetCorpseLocation().GetMapId() != mapID)
+                {
+                    map->RemoveCorpse(corpse);
+                    delete corpse;
+                }
+                continue;
+            }
+        }
+
+        // review S2: the row was deleted when the corpse was queued (Player::SpawnCorpseBones); deleting by owner again could take a newer row
+        map->ConvertCorpseToBones(owner, false, false);
+    }
 }
