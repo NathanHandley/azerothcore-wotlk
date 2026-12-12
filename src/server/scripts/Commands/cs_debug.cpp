@@ -38,6 +38,7 @@
 #include "LootMgr.h"
 #include "M2Stores.h"
 #include "MWClasses.h"
+#include "MWExperience.h"
 #include "MWPowers.h"
 #include "MWProgression.h"
 #include "MWSelfTest.h"
@@ -164,6 +165,13 @@ public:
             { "count",          HandleMWWorldCountCommand,             rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "sweep",          HandleMWWorldSweepCommand,             rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes}
         };
+        // Research 37 chunk 37-E1 (MWExperience.h): the cross-world experience tables; read only but reload
+        static ChatCommandTable mwClassXpCommandTable =
+        {
+            { "baseline",       HandleMWClassXpBaselineCommand,        rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            { "simulate",       HandleMWClassXpSimulateCommand,        rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            { "reload",         HandleMWClassXpReloadCommand,          rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
+        };
         // MergedWorlds class system (MWClasses.h): a character's class set, role and alignment
         static ChatCommandTable mwClassCommandTable =
         {
@@ -191,7 +199,8 @@ public:
             { "skills",         HandleMWClassSkillsCommand,            rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "level",          HandleMWClassLevelCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             // Stage 10 chunk 10.1: the registry, the classes offered and a class's line
-            { "registry",       HandleMWClassRegistryCommand,          rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes}
+            { "registry",       HandleMWClassRegistryCommand,          rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            { "xp",             mwClassXpCommandTable }
         };
         // MergedWorlds equipment per class (stage 8 chunk 8.1, MWDevNotes research 12 section 10.2): a character's class sets, choices and inbox
         static ChatCommandTable mwEquipCommandTable =
@@ -3313,6 +3322,133 @@ public:
             sMWClassMgr->IsClassProgressOwnedByWorld(target) ? "yes" : "no", sMWClassMgr->DoesClassUseClassInventory(target) ? "yes" : "no",
             uint32(Player::GetNewClassStartLevel(target)));
         handler->PSendSysMessage("  line ({} steps): {}", uint32(sMWClassMgr->GetClassStages(target).size()), GetMWClassStagesText(target));
+        return true;
+    }
+
+    // Research 37 chunk 37-E1 (dark): the cross-world experience tables (MWExperience.h).  baseline and simulate read the current snapshot and
+    // give nothing; reload rebuilds it (reads mw_world_xp_baseline; the world thread)
+    static bool HandleMWClassXpBaselineCommand(ChatHandler* handler, uint32 world, Optional<uint32> level)
+    {
+        if (world >= MAX_MW_WORLDS)
+        {
+            handler->SendErrorMessage("mwclass xp baseline: world {} is not 0-{}", world, uint32(MAX_MW_WORLDS) - 1);
+            return false;
+        }
+        std::shared_ptr<MWXPTables const> tables = sMWExperience->GetTables();
+        if (!tables)
+        {
+            handler->SendErrorMessage("mwclass xp baseline: the tables are not built yet");
+            return false;
+        }
+        uint8 const tableWorld = MWExperience::TableWorld(uint8(world));
+        std::string const head = Acore::StringFormat("mwclass xp baseline: world {} ({}){}", world, MWWorlds::GetWorldName(uint8(world)),
+            tableWorld != world ? " reads world 0's rows (O-178)" : "");
+        if (!tables->built[tableWorld])
+        {
+            handler->PSendSysMessage("{}: not built (no handler and no override rows)", head);
+            return true;
+        }
+        static char const* const stateNames[] = { "none (no share)", "built", "filled", "override" };
+        MWXPWorldRows const& rows = tables->worlds[tableWorld];
+        if (level)
+        {
+            uint8 const row = MWExperience::RowLevel(*level);
+            if (!row)
+            {
+                handler->SendErrorMessage("mwclass xp baseline: level 0 has no row (levels 1-{}; above it reads {})", MW_XP_MAX_LEVEL, MW_XP_MAX_LEVEL);
+                return false;
+            }
+            handler->PSendSysMessage("{} level {}{}: base {:.2f} job {:.2f} ({})", head, *level, row != *level ? Acore::StringFormat(" (row {})", uint32(row)) : "",
+                rows.base[row], rows.job[row], stateNames[rows.state[row] <= MW_XP_ROW_OVERRIDE ? rows.state[row] : 0]);
+            return true;
+        }
+        uint32 counts[MW_XP_ROW_OVERRIDE + 1] = { };
+        uint32 top = 0;
+        for (uint32 row = 1; row <= MW_XP_MAX_LEVEL; ++row)
+        {
+            ++counts[rows.state[row] <= MW_XP_ROW_OVERRIDE ? rows.state[row] : 0];
+            if (rows.base[row] > 0.0)
+                top = row;
+        }
+        handler->PSendSysMessage("{}: top {}; {} built, {} filled (*), {} override (!), {} none (0)", head, top, counts[MW_XP_ROW_BUILT],
+            counts[MW_XP_ROW_FILLED], counts[MW_XP_ROW_OVERRIDE], counts[MW_XP_ROW_NONE]);
+        for (uint32 first = 1; first <= MW_XP_MAX_LEVEL; first += 10)
+        {
+            std::string line;
+            for (uint32 row = first; row < first + 10 && row <= MW_XP_MAX_LEVEL; ++row)
+                line += Acore::StringFormat(" {:.0f}{}", rows.base[row], rows.state[row] == MW_XP_ROW_FILLED ? "*" : (rows.state[row] == MW_XP_ROW_OVERRIDE ? "!" : ""));
+            handler->PSendSysMessage("  {:>3}-{:>3}:{}", first, std::min<uint32>(first + 9, MW_XP_MAX_LEVEL), line);
+        }
+        return true;
+    }
+
+    // `.mwclass xp simulate <world> <bodyLevel> <amount> [classWorld classLevel]`: KE and the Secondary's credit as 37-E2 will work it out (the same
+    // MWExperience::ComputeShare), with the current MW.Experience.* keys.  A class world other than 0 (WoW) and 5 (EverQuest) is read as one that owns
+    // its progress (base and job, no cap here: the module caps).  Gives nothing
+    static bool HandleMWClassXpSimulateCommand(ChatHandler* handler, uint32 world, uint32 bodyLevel, uint32 amount, Optional<uint32> classWorld,
+        Optional<uint32> classLevel)
+    {
+        if (world >= MAX_MW_WORLDS || !bodyLevel || bodyLevel > 255 || !amount || (classWorld && *classWorld >= MAX_MW_WORLDS) ||
+            (classWorld && (!classLevel || !*classLevel || *classLevel > 255)))
+        {
+            handler->SendErrorMessage("mwclass xp simulate: <world 0-{}> <bodyLevel 1-255> <amount 1+> [classWorld 0-{} classLevel 1-255]",
+                uint32(MAX_MW_WORLDS) - 1, uint32(MAX_MW_WORLDS) - 1);
+            return false;
+        }
+        std::shared_ptr<MWXPTables const> tables = sMWExperience->GetTables();
+        if (!tables)
+        {
+            handler->SendErrorMessage("mwclass xp simulate: the tables are not built yet");
+            return false;
+        }
+        MWXPConfig const& config = sMWExperience->GetConfig();
+        double const bodyBaseline = MWExperience::ReadRow(*tables, uint8(world), uint8(bodyLevel), false);
+        handler->PSendSysMessage("mwclass xp simulate: world {} ({}) body level {} amount {}: B_W {:.2f}, KE {:.4f}; SecondaryShare {}%, MaxLevelsPerAward {}, "
+            "Convert {} (nothing is given; 37-E1 awards no share)", world, MWWorlds::GetWorldName(uint8(world)), bodyLevel, amount, bodyBaseline,
+            bodyBaseline > 0.0 ? double(amount) / bodyBaseline : 0.0, config.secondaryShare, config.maxLevelsPerAward, config.convert ? 1 : 0);
+
+        auto simulateOne = [&](uint8 earnerWorld, uint32 earnerLevel)
+        {
+            uint8 const creditLevel = uint8(std::min<uint32>(earnerLevel, bodyLevel));
+            MWXPShareInput in;
+            in.amount = double(amount);
+            in.bodyBaseline = bodyBaseline;
+            in.classBase = MWExperience::ReadRow(*tables, earnerWorld, creditLevel, false);
+            in.classJob = MWExperience::ReadRow(*tables, earnerWorld, creditLevel, true);
+            in.sharePct = config.secondaryShare;
+            in.convert = config.convert;
+            in.ownedProgress = earnerWorld != MW_WORLD_AZEROTH && earnerWorld != MW_WORLD_NORRATH;
+            in.maxLevelsPerAward = config.maxLevelsPerAward;
+            if (!in.ownedProgress)
+            {
+                // The class's bar; at its top (where the row may be 0) the bar below, so the seam's rest is never capped to 0
+                in.levelSpan = sObjectMgr->GetXPForLevel(uint8(std::min<uint32>(earnerLevel, 255)));
+                if (!in.levelSpan && earnerLevel > 1)
+                    in.levelSpan = sObjectMgr->GetXPForLevel(uint8(std::min<uint32>(earnerLevel - 1, 255)));
+            }
+            MWXPShareResult const result = MWExperience::ComputeShare(in);
+            handler->PSendSysMessage("  Secondary of world {} ({}) at level {}: L_credit {}, B_G {:.2f}{}: credit {}{}{}", uint32(earnerWorld),
+                MWWorlds::GetWorldName(earnerWorld), earnerLevel, uint32(creditLevel), in.classBase,
+                in.ownedProgress ? Acore::StringFormat(" J_G {:.2f}", in.classJob) : Acore::StringFormat(" bar {}", in.levelSpan), result.base,
+                in.ownedProgress ? Acore::StringFormat(" base, {} job (uncapped: the module caps)", result.job) : std::string(),
+                result.capped ? Acore::StringFormat(" (capped at {} of a level)", config.maxLevelsPerAward) : std::string());
+        };
+
+        if (classWorld)
+            simulateOne(uint8(*classWorld), *classLevel);
+        else
+            for (uint8 earnerWorld = 0; earnerWorld < MAX_MW_WORLDS; ++earnerWorld)
+                if (tables->built[earnerWorld])
+                    simulateOne(earnerWorld, bodyLevel);
+        return true;
+    }
+
+    static bool HandleMWClassXpReloadCommand(ChatHandler* handler)
+    {
+        std::vector<std::string> lines;
+        sMWExperience->Build("command", &lines);
+        for (std::string const& line : lines)
+            handler->PSendSysMessage("{}", line);
         return true;
     }
 

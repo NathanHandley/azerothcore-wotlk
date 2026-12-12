@@ -5142,6 +5142,45 @@ MW.World.5.MaxLevel = 0
 MW.Astral.RealClientGuard = 1
 
 #
+#    MW.Experience.Enable
+#        Description: Cross-world experience (research 37): a Secondary's share of what its body earns,
+#                     level-proportional. Chunk 37-E1 builds only the baseline tables (startup log
+#                     lines "Cross-world experience", GM .mwclass xp baseline|simulate|reload); no
+#                     share is awarded by this build whatever this is. From 37-E2: 0 off; 1 on once
+#                     the Secondary experience pool's owner (mod-everquest, 37-E4) has retired it;
+#                     2 forced on (test rigs only). Read at startup and at .reload config.
+#        Default:     1
+#
+#    MW.Experience.SecondaryShare
+#        Description: Percent of the body's kill-equivalent the Secondary takes (O-031), 0-100.
+#        Default:     50
+#
+#    MW.Experience.MaxLevelsPerAward
+#        Description: At most this much of one level of a WoW or EverQuest class per award, 0-10;
+#                     0 = no cap. Never applies to the Primary in its own world.
+#        Default:     0.5
+#
+#    MW.Experience.Convert
+#        Description: 1 = the share is converted through the worlds' baseline tables; 0 = the
+#                     Secondary takes SecondaryShare of the raw amount (rollback only).
+#        Default:     1
+#
+#    MW.Experience.LogAwards
+#        Description: 1 = one debug line per award (KE and each credit), from 37-E2.
+#        Default:     0
+#
+#                     The tables: Azeroth's from the stock same-level kill x Rate.XP.Kill, Norrath
+#                     reading Azeroth's, every other world's from its module; single levels are
+#                     tuned by rows in the world table mw_world_xp_baseline (no rows by default).
+#                     .reload config and .mwclass xp reload rebuild them.
+
+MW.Experience.Enable = 1
+MW.Experience.SecondaryShare = 50
+MW.Experience.MaxLevelsPerAward = 0.5
+MW.Experience.Convert = 1
+MW.Experience.LogAwards = 0
+
+#
 #    MW.AbilityLink.*
 #        Description: The Ability Link (research 29, 29-E1): a bar button's trigger spell carries a
 #                     partner spell of a class of another world; pressing it casts both in one joint
