@@ -1,5 +1,6 @@
 #include "MWAstralDocks.h"
 #include "MapWorlds.h"
+#include <atomic>
 #include "Chat.h"
 #include "GameObject.h"
 #include "Map.h"
@@ -38,14 +39,17 @@ namespace
         { true, { { 1, -1028.80f, 358.31f, 133.37f, "Thunder Bluff" }, { 1, 1152.53f, -4142.49f, 62.41f, "Orgrimmar" } } }, // TaxiPath 1221
     };
 
+    std::atomic<uint64> nextService{0};
     struct Service final : DataMap::Base
     {
+        uint64 generation = ++nextService;
         ObjectGuid portals[std::size(Lines)][2];
         uint32 delay = 0;
     };
 
     struct Approach final : DataMap::Base
     {
+        uint64 generation = 0;
         ObjectGuid portal;
         bool ready = false;
     };
@@ -108,7 +112,7 @@ void MWAstralDocks::Update(Map* map, uint32 diff)
             Pad const& to = line.dock[1 - end];
             map->DoForAllPlayers([&](Player* player)
             {
-                if (!player->IsInWorld() || player->IsBeingTeleported() || player->GetDataMapId() != from.map)
+                if (!player->IsInWorld() || player->IsBeingTeleported())
                     return;
                 if (!player->CanEnterAstralMap(MapWorlds::GetMapOfPlane(to.map, MAP_PLANE_ASTRAL)))
                     return;
@@ -125,8 +129,9 @@ void MWAstralDocks::Update(Map* map, uint32 diff)
                 if (distance > 8 || !player->IsAlive())
                     return;
                 auto* state = player->CustomData.GetDefault<Approach>("MW.Dock");
-                if (state->portal != guid)
+                if (state->generation != service->generation || state->portal != guid)
                 {
+                    state->generation = service->generation;
                     state->portal = guid;
                     state->ready = false;
                     ChatHandler(player->GetSession()).PSendSysMessage("Step through the portal to {}.", to.name);

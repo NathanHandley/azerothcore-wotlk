@@ -20,6 +20,8 @@
 #include <optional>
 #include "MWFlood.h"
 #include "MWAstralHazards.h"
+#include "MotionMaster.h"
+#include "CreatureAI.h"
 #include "MWAstralDocks.h"
 #include "EQZoneMap.h"
 #include "Battleground.h"
@@ -488,11 +490,19 @@ namespace
             if (GameObject* go = map.GetGameObject(guid))
                 go->UpdateObjectVisibility(true);
 
+        // Only relocate ambient spawns. Never reset an encounter, escort or path.
+        if (map.Instanceable())
+            return;
         for (ObjectGuid guid : objects.creatures)
         {
             Creature* unit = map.GetCreature(guid);
             if (!unit || !unit->IsInWorld() || !unit->IsAlive() || unit->IsPet() || unit->IsControlledByPlayer() ||
-                unit->GetCharmerOrOwnerGUID() || unit->GetTransport() || unit->GetVehicle() || unit->IsVehicle())
+                unit->GetCharmerOrOwnerGUID() || unit->GetTransport() || unit->GetVehicle() || unit->IsVehicle() ||
+                unit->IsInCombat() || unit->IsInEvadeMode() || unit->IsSummon() || !unit->GetSpawnId() ||
+                (unit->AI() && (unit->AI()->IsEscortNPC() || unit->AI()->IsEscorted())))
+                continue;
+            auto motion = unit->GetMotionMaster()->GetCurrentMovementGeneratorType();
+            if (motion != IDLE_MOTION_TYPE && motion != RANDOM_MOTION_TYPE)
                 continue;
 
             // Restore the original spawn (including EQ floor correction), not
@@ -1484,7 +1494,7 @@ LiquidData Map::GetEverQuestLiquidData(float x, float y, float z, float collisio
 LiquidData const Map::GetLiquidData(uint32 phaseMask, float x, float y, float z, float collisionHeight, Optional<uint8> ReqLiquidType)
 {
     if (auto* water = FloodSurface(*this))
-        return FloodLiquid(*water, GetHeight(phaseMask, x, y, z + 0.5f, true, 2000.0f), z, collisionHeight, ReqLiquidType);
+        return FloodLiquid(*water, GetHeight(phaseMask, x, y, z + 0.5f, true, 50.0f), z, collisionHeight, ReqLiquidType);
 
     if (_eqZoneMap) // MergedWorlds EQ
         return GetEverQuestLiquidData(x, y, z, collisionHeight, ReqLiquidType);

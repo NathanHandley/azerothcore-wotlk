@@ -5923,8 +5923,9 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
     if (m_spellInfo->Id == MWAstralPassage::Passage)
     {
         Player* traveler = m_caster->ToPlayer();
-        if (!traveler || !traveler->IsInWorld() || !traveler->HasAstralAccess() || traveler->GetMap()->Instanceable()
-            || !MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(traveler->GetMapId()), MAP_PLANE_ASTRAL)
+        if (!traveler || !traveler->IsInWorld() || traveler->GetMap()->Instanceable()
+            || (!traveler->GetMap()->IsAstral() && (!traveler->HasAstralAccess()
+                || !MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(traveler->GetMapId()), MAP_PLANE_ASTRAL)))
             || !sSpellMgr->GetSpellInfo(MWAstralPassage::Emergence) || traveler->IsBeingTeleported()
             || traveler->GetTransport() || traveler->GetVehicle() || traveler->IsInFlight() || traveler->IsMounted()
             || traveler->IsInCombat() || traveler->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_NON_ATTACKABLE))

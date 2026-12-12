@@ -1532,10 +1532,13 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
     // the delayed store and the border all see the map the character goes to.  Replaces A1a's temporary guard: an astral id the character may
     // not stand on (a closed plane, no access) folds here to its physical map, so no id >= 10000 reaches a client while every plane is closed
     mapid = ResolveTravelMap(mapid, options);
-    if ((options & MWAstralPassage::Crossing) && (mapid == GetMapId() || !HasAstralAccess()
+    if ((options & MWAstralPassage::Crossing) && (mapid == GetMapId()
         || MapWorlds::GetDataMapId(mapid) != MapWorlds::GetDataMapId(GetMapId())
-        || !MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(mapid), MAP_PLANE_ASTRAL)))
+        || (MapWorlds::IsAstralMap(mapid) && !CanEnterAstralMap(mapid))))
+    {
+        SendTransferAborted(MapWorlds::GetDataMapId(mapid), TRANSFER_ABORT_MAP_NOT_ALLOWED);
         return false;
+    }
 
     // MW-DEV A1b review M2, UNTIL A2 (MWAstralClientGuard, the one switch): the backstop behind HasAstralAccess's guard.  A client session's final
     // map is never an astral id, whatever path asked for it (EXACT included: .appear, .go xyz, .mwastral go, summons, recall): folded to its data

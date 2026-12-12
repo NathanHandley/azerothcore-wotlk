@@ -2,6 +2,7 @@
 #include "MWAstralVeils.h"
 #include "CellImpl.h"
 #include "DynamicObject.h"
+#include "TemporarySummon.h"
 #include "GridNotifiersImpl.h"
 #include "GridTerrainData.h"
 #include "Map.h"
@@ -32,6 +33,7 @@ namespace
 
     struct Activity final : DataMap::Base
     {
+        ObjectGuid trigger;
         Veil veil = Clear;
         uint32 delay = 0;
         std::vector<Patch> patches;
@@ -39,8 +41,26 @@ namespace
         std::map<std::pair<int, int>, ObjectGuid> scenery;
     };
 
+    Unit* Owner(Map* map, Activity& field, Position const& pos)
+    {
+        if (auto* existing = map->GetCreature(field.trigger))
+            if (existing->IsInWorld() && existing->IsAlive())
+                return existing;
+        auto* trigger = map->SummonCreature(WORLD_TRIGGER, pos);
+        if (trigger)
+        {
+            trigger->SetTempSummonType(TEMPSUMMON_MANUAL_DESPAWN);
+            trigger->SetUnitFlag(UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_NON_ATTACKABLE);
+            trigger->setActive(true);
+            field.trigger = trigger->GetGUID();
+        }
+        return trigger;
+    }
+
     ObjectGuid Show(Unit* caster, Position const& where, uint32 spell, uint32 duration)
     {
+        if (!caster)
+            return {};
         auto* object = new DynamicObject();
         if (spell == 30262 || spell == 33802)
             object->SetVisibilityDistanceOverride(VisibilityDistanceType::Gigantic);
@@ -71,6 +91,7 @@ namespace
                 it = field.erase(it);
             else
                 ++it;
+        int probes = 192;
         map->DoForAllPlayers([&](Player* player)
         {
             if (!player->IsInWorld() || player->IsBeingTeleported() || player->IsInFlight() ||
@@ -88,7 +109,7 @@ namespace
               for (int u = cx - ring; u <= cx + ring; ++u)
                 for (int v = cy - ring; v <= cy + ring; ++v)
                 {
-                    if (field.size() >= 512 || !budget)
+                    if (field.size() >= 512 || !budget || !probes)
                         return;
                     if (std::max(std::abs(u - cx), std::abs(v - cy)) != ring || field.count({u, v}))
                         continue;
@@ -103,6 +124,7 @@ namespace
                     float distance = player->GetExactDist2d(x, y);
                     if (distance > 125 || (distance > 45 && (seed & 1)) || distance < 4)
                         continue;
+                    --probes;
                     uint32 phase = player->GetPhaseMask();
                     float z = map->GetHeight(phase, x, y, player->GetPositionZ() + 28, true, 65);
                     if (std::abs(z - player->GetPositionZ()) > 35 ||
@@ -114,7 +136,7 @@ namespace
                         auto water = grid->GetLiquidData(x, y, z + .25f, 0, MAP_LIQUID_TYPE_WATER | MAP_LIQUID_TYPE_OCEAN);
                         steam = water.Status != LIQUID_MAP_NO_WATER && water.Level > z;
                     }
-                    if (auto guid = Show(player, Position(x, y, z + .1f), steam ? 30262 : 33802, 32000 + seed % 12000))
+                    if (auto guid = Show(Owner(map, activity, *player), Position(x, y, z + .1f), steam ? 30262 : 33802, 32000 + seed % 12000))
                     {
                         field.emplace(std::make_pair(u, v), guid);
                         --budget;
@@ -131,7 +153,7 @@ namespace
         Cell::VisitObjects(mark, search, Radius + 1.0f);
         for (Unit* unit : units)
         {
-            if (!unit->IsAlive() || !unit->IsInWorld() || unit->GetTransport() || unit->GetVehicle() ||
+            if ((unit->IsPlayer() && unit->ToPlayer()->IsGameMaster()) || unit == mark->GetCaster() || !unit->IsAlive() || !unit->IsInWorld() || unit->GetTransport() || unit->GetVehicle() ||
                 unit->IsInFlight() || unit->IsFlying() || mark->GetExactDist2d(unit) > Radius ||
                 std::abs(mark->GetPositionZ() - unit->GetPositionZ()) > 2.0f || !mark->IsWithinLOSInMap(unit))
                 continue;
@@ -141,8 +163,7 @@ namespace
                     unit->KnockbackFrom(mark->GetPositionX(), mark->GetPositionY(), 1.0f, 20.0f);
             }
             else if (unit->IsPlayer() && !unit->IsImmunedToDamageOrSchool(SPELL_SCHOOL_MASK_FIRE))
-                Unit::DealDamage(unit, unit, std::max<uint32>(1, unit->GetMaxHealth() / 20),
-                    nullptr, DOT, SPELL_SCHOOL_MASK_FIRE, nullptr, false);
+                unit->ToPlayer()->EnvironmentalDamage(DAMAGE_LAVA, std::max<uint32>(1, unit->GetMaxHealth() / 20));
         }
     }
 
@@ -206,6 +227,8 @@ void MWAstralHazards::Update(Map* map, uint32 diff)
         for (auto const& entry : activity->scenery)
             if (auto* object = map->GetDynamicObject(entry.second))
                 object->Remove();
+        if (auto* trigger = map->GetCreature(activity->trigger))
+            trigger->DespawnOrUnsummon();
         map->CustomData.Erase("MW.VeilHazards");
         activity = nullptr;
     }
@@ -231,7 +254,7 @@ void MWAstralHazards::Update(Map* map, uint32 diff)
     // One warning per nearby group. The patch stays where it first appeared.
     map->DoForAllPlayers([&](Player* player)
     {
-        if (patches.size() >= 24 || !player->IsAlive() || !player->IsInWorld() ||
+        if (patches.size() >= 24 || player->IsGameMaster() || !player->IsAlive() || !player->IsInWorld() ||
             player->GetTransport() || player->GetVehicle() || player->IsFlying() || player->IsInFlight() ||
             player->IsInWater() || player->IsFalling() || player->IsBeingTeleported())
             return;
@@ -277,8 +300,9 @@ void MWAstralHazards::Update(Map* map, uint32 diff)
             break;
         }
         // Type 0 makes the client scale a ring to its radius. The accent keeps its native size.
-        ObjectGuid guid = Show(player, pos, veil == Terra ? FaultRing : FireRing, WarningMs);
+        auto* owner = Owner(map, *activity, pos);
+        ObjectGuid guid = Show(owner, pos, veil == Terra ? FaultRing : FireRing, WarningMs);
         if (guid)
-            patches.push_back({guid, Show(player, pos, veil == Terra ? GroundRupture : FallingFire, WarningMs)});
+            patches.push_back({guid, Show(owner, pos, veil == Terra ? GroundRupture : FallingFire, WarningMs)});
     });
 }
