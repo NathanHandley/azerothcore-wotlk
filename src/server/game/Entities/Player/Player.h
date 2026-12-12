@@ -2556,9 +2556,10 @@ public:
     [[nodiscard]] bool CanShareQuest(uint32 quest_id) const;
 
     void SendQuestComplete(uint32 quest_id);
-    // MergedWorlds research 37 (37-E2, O-315): experienceAtMax is RewardQuest's own decision (it paid the experience, not the max-level gold, at the
-    // server's max because a seated class can use it), passed in so the packet can never disagree with the reward.  False: as before
-    void SendQuestReward(Quest const* quest, uint32 XP, bool experienceAtMax = false);
+    // MergedWorlds research 37 (37-E2 follow-up S, T959): the quest-complete packet shows exactly what RewardQuest paid, never worked out again here:
+    // experiencePaid is what GiveXP credited the Primary (0 when the quest paid money instead, or GiveXP gave nothing), moneyPaid what ModifyMoney
+    // actually changed the money by (the max-level gold, CAIS, OnPlayerMoneyChanged and the gold cap all in it; negative for a quest's required money)
+    void SendQuestReward(Quest const* quest, uint32 experiencePaid, int32 moneyPaid);
     void SendQuestFailed(uint32 questId, InventoryResult reason = EQUIP_ERR_OK);
     void SendQuestTimerFailed(uint32 quest_id);
     void SendCanTakeQuestResponse(QuestFailedReason msg) const;
@@ -5304,6 +5305,7 @@ private:
     uint32 m_mwBorderHomeFromMap = 0;
     std::string m_mwBorderHomeText;
     bool m_mwUnfitXpLogged = false;
+    uint32 m_mwLastXPCredited = 0;                  // MergedWorlds (37-E2 follow-up S): what the last GiveXP credited the Primary (RewardQuest's packet)
     bool m_mwAwardingExperience = false;            // MergedWorlds (37-E2): AwardBodyExperience is running (its re-entry guard)
     bool m_mwGameFormEnded = false;                 // ... a form ended since the login, at m_mwGameFormEndedAtMS (GameTime::GetGameTimeMS)
     uint64 m_mwGameFormEndedAtMS = 0;

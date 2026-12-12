@@ -2735,6 +2735,10 @@ void Player::SendLogXPGain(uint32 GivenXP, Unit* victim, uint32 BonusXP, bool re
 
 void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward, PlayerXPSource source)
 {
+    // MergedWorlds 37-E2 follow-up S (T959): what this call credits the Primary, for RewardQuest's quest-complete packet.  0 on every early return;
+    // set only at the two places the Primary takes the amount (the top's handoff, the bar), after anything there that could re-enter GiveXP
+    m_mwLastXPCredited = 0;
+
     if (xp < 1)
         return;
 
@@ -2812,6 +2816,7 @@ void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward,
         // MergedWorlds (research 34 D1855, research 37 D1950; CORE-QUEUE 8a): the Primary at its top.  Stock drops the amount here; a module may
         // turn it into progress of its own (EverQuest AA).  After every guard above; nothing below the top changes
         sScriptMgr->OnPlayerGiveXPToProgression(this, MW_CLASS_SLOT_PRIMARY, xp, victim);
+        m_mwLastXPCredited = xp;  // 37-E2 follow-up S: the amount handed to the top (by value, so the hook cannot change it)
         return;
     }
 
@@ -2851,6 +2856,9 @@ void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward,
 
     SetUInt32Value(PLAYER_XP, newXP);
     MarkProgressionSummaryDirty();  // CORE-QUEUE 8c (O-179): the Primary's experience row
+    // 37-E2 follow-up S: xp, not xp + bonus_xp (a quest's Recruit-a-Friend bonus is worked out by the client, the note above).  After the level
+    // loop, so a GiveXP re-entered from a GiveLevel hook cannot leave its own amount here
+    m_mwLastXPCredited = xp;
 }
 
 // Update player to next level
