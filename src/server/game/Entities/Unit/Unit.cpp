@@ -538,6 +538,88 @@ namespace
     }
 }
 
+namespace
+{
+    struct LightveilState final : DataMap::Base
+    {
+        uint32 elapsed = 0;
+        uint8 remainder[MAX_POWERS] = {};
+    };
+
+    bool IsTravelSpeed(UnitMoveType type)
+    {
+        return type != MOVE_TURN_RATE && type != MOVE_PITCH_RATE;
+    }
+
+    void BroadcastSpeed(Unit* unit, UnitMoveType type)
+    {
+        if (unit->IsClientControlled())
+            unit->SendSpeedToController(type, const_cast<Player*>(unit->GetClientControlling()));
+        else
+        {
+            SpeedOpcodePair const& opcodes = SetSpeed2Opc_table[type];
+            WorldPacket data(opcodes[static_cast<size_t>(SpeedOpcodeIndex::NPC)], 12);
+            data << unit->GetPackGUID();
+            data << float(unit->GetSpeed(type));
+            unit->SendMessageToSet(&data, true);
+        }
+    }
+
+    // Accumulate fiftieths so small pools regenerate exactly 2% per second over time.
+    constexpr uint64 LightveilCredit(uint32 maximum, uint32 seconds, uint8 carry)
+    {
+        return uint64(maximum) * seconds + carry;
+    }
+    static_assert(LightveilCredit(1000, 1, 0) / 50 == 20 && LightveilCredit(17, 2, 16) / 50 == 1);
+
+    void UpdateLightveil(Unit* unit, uint32 diff)
+    {
+        auto* state = unit->CustomData.Get<LightveilState>("MW.Lightveil");
+        bool active = MWAstralVeils::ForMap(unit->GetMapId()) == MWAstralVeils::Light;
+        if (active != (state != nullptr))
+        {
+            if (active)
+                state = unit->CustomData.GetDefault<LightveilState>("MW.Lightveil");
+            else
+            {
+                unit->CustomData.Erase("MW.Lightveil");
+                state = nullptr;
+            }
+            unit->propagateSpeedChange();
+            for (uint8 i = 0; i < MAX_MOVE_TYPE; ++i)
+                if (IsTravelSpeed(UnitMoveType(i)))
+                    BroadcastSpeed(unit, UnitMoveType(i));
+        }
+        if (!state || !unit->IsAlive())
+            return;
+
+        uint64 elapsed = uint64(state->elapsed) + diff;
+        state->elapsed = uint32(elapsed % 1000);
+        if (elapsed < 1000)
+            return;
+
+        for (uint8 i = 0; i < MAX_POWERS; ++i)
+        {
+            // Runes are cooldowns. Seven is a display alias rather than a resource.
+            if (i == POWER_RUNE || i == POWER_EXT_START)
+                continue;
+            Powers power = Powers(i);
+            uint32 maximum = unit->GetMaxPower(power);
+            uint32 current = unit->GetPower(power);
+            if (current >= maximum)
+            {
+                state->remainder[i] = 0;
+                continue;
+            }
+            uint64 credit = LightveilCredit(maximum, uint32(elapsed / 1000), state->remainder[i]);
+            uint32 gain = uint32(std::min<uint64>(credit / 50, maximum - current));
+            state->remainder[i] = gain == maximum - current ? 0 : uint8(credit % 50);
+            if (gain)
+                unit->ModifyPower(power, int32(std::min<uint32>(gain, INT32_MAX)));
+        }
+    }
+}
+
 void Unit::Update(uint32 p_time)
 {
     sScriptMgr->OnUnitUpdate(this, p_time);
@@ -549,6 +631,9 @@ void Unit::Update(uint32 p_time)
 
     if (!IsInWorld())
         return;
+
+    if (GetMap()->IsAstral())
+        UpdateLightveil(this, p_time);
 
     if (GetMap()->IsAstral())
         UpdateSpores(this, p_time);
@@ -11160,7 +11245,11 @@ void Unit::UpdateSpeed(UnitMoveType mtype, bool forced)
 
 float Unit::GetSpeed(UnitMoveType mtype) const
 {
-    return m_speed_rate[mtype] * (IsControlledByPlayer() ? playerBaseMoveSpeed[mtype] : baseMoveSpeed[mtype]);
+    // Keep the stock rate intact for mounts, slows, charm restoration and repeated updates.
+    float speed = m_speed_rate[mtype] * (IsControlledByPlayer() ? playerBaseMoveSpeed[mtype] : baseMoveSpeed[mtype]);
+    if (IsTravelSpeed(mtype) && IsInWorld() && GetMap()->IsAstral() && CustomData.Get<LightveilState>("MW.Lightveil"))
+        speed *= 1.5f;
+    return speed;
 }
 
 void Unit::SetSpeed(UnitMoveType mtype, float rate, bool forced)
@@ -11176,19 +11265,8 @@ void Unit::SetSpeed(UnitMoveType mtype, float rate, bool forced)
 
     propagateSpeedChange();
 
-    SpeedOpcodePair const& speedOpcodes = SetSpeed2Opc_table[mtype];
-
-    if (forced && IsClientControlled())
-    {
-        SendSpeedToController(mtype, const_cast<Player*>(GetClientControlling()));
-    }
-    else if (forced)
-    {
-        WorldPacket data(speedOpcodes[static_cast<size_t>(SpeedOpcodeIndex::NPC)], 12);
-        data << GetPackGUID();
-        data << float(GetSpeed(mtype));
-        SendMessageToSet(&data, true);
-    }
+    if (forced)
+        BroadcastSpeed(this, mtype);
 
     if (IsPlayer())
     {
@@ -12301,6 +12379,8 @@ void Unit::AddToWorld()
 
 void Unit::RemoveFromWorld()
 {
+    if (IsInWorld() && GetMap()->IsAstral())
+        CustomData.Erase("MW.Lightveil");
     if (IsInWorld() && GetMap()->IsAstral())
         CustomData.Erase("MW.SporeClock");
     // cleanup
