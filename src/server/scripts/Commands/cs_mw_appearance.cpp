@@ -1,0 +1,158 @@
+/*
+ * This file is part of the AzerothCore Project. See AUTHORS file for Copyright information
+ *
+ * This program is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by the
+ * Free Software Foundation; either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for
+ * more details.
+ *
+ * You should have received a copy of the GNU General Public License along
+ * with this program. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+/*
+ * MW-DEV 66c, core transmog (MWDevNotes research 20 Revision 1, chunk 20.2; the 66e design Rev 2 section 1): the .appearance GM table's learn half.
+ * Each command acts on the selected player, or on you with no player selected.
+ *
+ *   .appearance learn <item>      learns the item's appearance (source GM: the chat line and SMSG_MW_TRANSMOG_LEARNED, as any learn); refused for
+ *                                 an item with no look in any world or one already learned
+ *   .appearance list [count]      (read only: no security test against the target) the learned count, whether the first-login pass ran, and the newest learned appearances (default 20, at most 100)
+ *   .appearance reset [pass]      forgets every learned appearance (memory and rows, at once); with "pass" the first-login pass runs again at the
+ *                                 next login.  Refused while the character's save is refused (Player::GetSaveBlockReason)
+ *
+ * 66e adds apply, show, outfit and shownworld here.  The world thread while the maps are idle, as every player command.
+ */
+
+#include "Chat.h"
+#include "CommandScript.h"
+#include "ItemTemplate.h"
+#include "MWAppearance.h"
+#include "MWWorlds.h"
+#include "ObjectMgr.h"
+#include "Player.h"
+#include "ScriptMgr.h"
+#include "StringFormat.h"
+#include <algorithm>
+#include <vector>
+
+using namespace Acore::ChatCommands;
+
+class mw_appearance_commandscript : public CommandScript
+{
+public:
+    mw_appearance_commandscript() : CommandScript("mw_appearance_commandscript") { }
+
+    ChatCommandTable GetCommands() const override
+    {
+        static ChatCommandTable appearanceCommandTable =
+        {
+            { "learn",  HandleLearnCommand,     SEC_GAMEMASTER, Console::No },
+            { "list",   HandleListCommand,      SEC_GAMEMASTER, Console::No },
+            { "reset",  HandleResetCommand,     SEC_GAMEMASTER, Console::No },
+        };
+        static ChatCommandTable commandTable =
+        {
+            { "appearance", appearanceCommandTable }
+        };
+        return commandTable;
+    }
+
+    static bool Fail(ChatHandler* handler, std::string const& text)
+    {
+        handler->SendSysMessage(text);
+        handler->SetSentErrorMessage(true);
+        return false;
+    }
+
+    static std::string LookText(ItemTemplate const* proto)
+    {
+        std::string text;
+        for (uint8 world = 0; world < MAX_MW_WORLDS && proto; ++world)
+        {
+            MWAppearanceHandler const* appearanceHandler = MWAppearance::GetHandler(world);
+            uint32 const slotMask = appearanceHandler ? appearanceHandler->GetItemSlotMask(proto) : 0;
+            if (!slotMask)
+                continue;
+            std::string slots;
+            for (uint8 slot = 0; slot < MW_APPEARANCE_SLOTS; ++slot)
+                if (slotMask & (1u << slot))
+                    slots += (slots.empty() ? "" : " / ") + MWAppearance::GetSlotName(world, slot);
+            text += Acore::StringFormat("{}{}, {}", text.empty() ? "" : "; ", slots, MWWorlds::GetWorldName(world));
+        }
+        return text.empty() ? std::string("no look in any world") : text;
+    }
+
+    static bool HandleLearnCommand(ChatHandler* handler, ItemTemplate const* proto)
+    {
+        Player* target = handler->getSelectedPlayerOrSelf();
+        if (!target)
+            return Fail(handler, "appearance learn: select a player");
+        // Review S3: a write to another player's collection needs a higher security than theirs (HasLowerSecurity sends its own line)
+        if (target != handler->GetSession()->GetPlayer() && handler->HasLowerSecurity(target, ObjectGuid::Empty))
+            return false;
+        if (!proto)
+            return Fail(handler, "appearance learn: no such item");
+        if (MWAppearance::GetLookWorldMask(proto) == 0)
+            return Fail(handler, Acore::StringFormat("appearance learn: item {} ({}) has no look in any world", proto->ItemId, proto->Name1));
+        if (target->HasLearnedAppearance(proto->ItemId))
+            return Fail(handler, Acore::StringFormat("appearance learn: {} already has item {} ({})", target->GetName(), proto->ItemId, proto->Name1));
+        if (!target->LearnAppearance(proto->ItemId, MW_APPEARANCE_SOURCE_GM, true))
+            return Fail(handler, Acore::StringFormat("appearance learn: {} could not learn item {} (its learned appearances are not loaded)", target->GetName(),
+                proto->ItemId));
+        handler->SendSysMessage(Acore::StringFormat("appearance learn: {} learned item {} ({}): {}; {} learned in all", target->GetName(), proto->ItemId, proto->Name1,
+            LookText(proto), target->GetLearnedAppearanceCount()));
+        return true;
+    }
+
+    static bool HandleListCommand(ChatHandler* handler, Optional<uint32> count)
+    {
+        Player* target = handler->getSelectedPlayerOrSelf();
+        if (!target)
+            return Fail(handler, "appearance list: select a player");
+        uint32 const shown = std::min<uint32>(count.value_or(20), 100);
+
+        std::vector<std::pair<uint32, MWLearnedAppearance>> rows(target->GetLearnedAppearances().begin(), target->GetLearnedAppearances().end());
+        std::sort(rows.begin(), rows.end(), [](std::pair<uint32, MWLearnedAppearance> const& a, std::pair<uint32, MWLearnedAppearance> const& b)
+        {
+            return a.second.learnedAt != b.second.learnedAt ? a.second.learnedAt > b.second.learnedAt : a.first < b.first;
+        });
+        handler->SendSysMessage(Acore::StringFormat("appearance list: {} has {} learned appearances; first-login pass {}; the newest {}:", target->GetName(),
+            uint32(rows.size()), target->AreAppearancesBuilt() ? "done" : "NOT done", std::min<uint32>(shown, uint32(rows.size()))));
+        for (uint32 i = 0; i < rows.size() && i < shown; ++i)
+        {
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(rows[i].first);
+            handler->SendSysMessage(Acore::StringFormat("  {} {} (source {}, learned at {}): {}", rows[i].first, proto ? proto->Name1 : std::string("<no template>"),
+                uint32(rows[i].second.source), rows[i].second.learnedAt, LookText(proto)));
+        }
+        return true;
+    }
+
+    static bool HandleResetCommand(ChatHandler* handler, Optional<std::string> what)
+    {
+        Player* target = handler->getSelectedPlayerOrSelf();
+        if (!target)
+            return Fail(handler, "appearance reset: select a player");
+        // Review S3: a write to another player's collection needs a higher security than theirs (HasLowerSecurity sends its own line)
+        if (target != handler->GetSession()->GetPlayer() && handler->HasLowerSecurity(target, ObjectGuid::Empty))
+            return false;
+        bool const withPass = what && *what == "pass";
+        if (what && !withPass)
+            return Fail(handler, "appearance reset: the only option is \"pass\" (the first-login pass runs again at the next login)");
+        std::string refusal;
+        if (!target->ResetLearnedAppearances(withPass, refusal))
+            return Fail(handler, Acore::StringFormat("appearance reset: {} not reset: {}", target->GetName(), refusal));
+        handler->SendSysMessage(Acore::StringFormat("appearance reset: {} has no learned appearance now{}", target->GetName(),
+            withPass ? "; the first-login pass runs again at its next login" : ""));
+        return true;
+    }
+};
+
+void AddSC_mw_appearance_commandscript()
+{
+    new mw_appearance_commandscript();
+}

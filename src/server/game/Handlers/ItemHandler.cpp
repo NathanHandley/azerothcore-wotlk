@@ -1580,6 +1580,7 @@ void WorldSession::HandleSocketOpcode(WorldPackets::Item::SocketGems& packet)
 
     _player->RemoveTradeableItem(itemTarget);
     itemTarget->ClearSoulboundTradeable(_player);           // clear tradeable flag
+    _player->LearnBoundAppearance(itemTarget);              // MW-DEV 66c (research 20 D801): the loot-trade window ended with the item kept
 
     itemTarget->SendUpdateSockets();
 }

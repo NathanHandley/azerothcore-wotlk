@@ -30,6 +30,7 @@
 #include "GroupReference.h"
 #include "InstanceSaveMgr.h"
 #include "Item.h"
+#include "MWAppearance.h"
 #include "MWClasses.h"
 #include "MWCreateBlock.h"
 #include "MWLoginIdentityState.h"
@@ -1390,6 +1391,11 @@ enum PlayerLoginQueryIndex
     PLAYER_LOGIN_QUERY_LOAD_MW_META_SOURCES              = 60,      // 30-M2a (paid by 30-M13): astral sources done (mw_character_meta_source)
     PLAYER_LOGIN_QUERY_LOAD_MW_IDENTITIES                = 61,      // Research 18 chunk 18.3: the identity of each world (mw_character_identity)
     PLAYER_LOGIN_QUERY_LOAD_MW_WORLD_POSITIONS           = 62,      // Research 18 chunk 18.14: the last position in each world (mw_character_world_position)
+    // MW-DEV 66c (66e design Rev 2 section 2.4, S4: the next free indices at 66c's commit; the chunk that merges second renumbers its own)
+    PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_LEARNED        = 63,      // 66c: the learned appearances (mw_character_appearance_learned), before _LoadInventory
+    PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_APPLIED        = 64,      // 66c (read by 66e): the applied looks (mw_character_appearance_applied)
+    PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_OUTFITS        = 65,      // 66c (read by 66e-2): the outfits (mw_character_outfit)
+    PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_OUTFIT_SLOTS   = 66,      // 66c (read by 66e-2): the outfits' slots (mw_character_outfit_slot)
     MAX_PLAYER_LOGIN_QUERY
 };
 
@@ -2804,14 +2810,14 @@ public:
     // _RaiseClassPeakLevel, a level change reported by SetClassProgress, the live copy maybe changed, the login); only a flag, worked out by
     // _UpdateMetaPoints at the next update (never at once: a module's failed commit has undone its report by then).  announce: a rise found then
     // gets its chat line (only for a copy already worked out since the login or since it became live).  GetMetaPoints: any copy's points as worked
-    // out now (no side effects).  GetMetaWriteBlock: why a Meta write is refused now (the save's three refusals), nullptr when it is not.  The GM
+    // out now (no side effects).  GetMetaWriteBlock: GetSaveBlockReason under its 30-M2a-2 name (66c generalized it; Meta keeps calling it).  The GM
     // tools (.mwmeta grant, revoke, peak, recompute): AddMetaTestPoints changes test_points (clamped 0-65535); RaiseClassPeakForMetaTest raises the
     // Primary's or the Secondary's peak_level (never lowers it; capped at the class's max level) and refreshes the spell gate;
     // RecomputeMetaPointsNow works out the live copy at once (a rise is announced only with announce, or when a level change was waiting to be), or
     // marks it for the next update while the character is loading, reloading or out of the world (then false).  The player's own thread, or the world thread while the maps are idle
     void MarkMetaPointsDirty(bool announce);
     void GetMetaPoints(MWMetaCombo const& combo, MWMetaPoints& points) const;
-    [[nodiscard]] char const* GetMetaWriteBlock() const;
+    [[nodiscard]] char const* GetMetaWriteBlock() const { return GetSaveBlockReason(); }
     void AddMetaTestPoints(int32 delta, uint16& oldPoints, uint16& newPoints);
     bool RaiseClassPeakForMetaTest(uint8 slot, uint8 level, uint8& oldPeak, std::string& refusal);
     bool RecomputeMetaPointsNow(bool announce, uint16& oldEarned, uint16& newEarned);
@@ -2899,6 +2905,43 @@ public:
     // must be 1 to GetClassMaxLevel; false with refusal set otherwise or with no Secondary.  Nothing is written now: the next save writes the record.
     // The Primary's level is not set here (.mwclass level primary goes through the stock GiveLevel).  The player's map thread, or a command
     bool SetClassRealLevel(uint8 slot, uint8 level, std::string* refusal = nullptr);
+
+    // MW-DEV 66c (66e design Rev 2 M1): why SaveToDB would refuse to write this character now, nullptr when it would not: the three refusals of
+    // SaveToDB (PlayerStorage.cpp), in its order: a swapped profile never taken on, 8c1's logout without the save, .mwinv nosave.  Lane Two's
+    // 30-M2a-2 GetMetaWriteBlock, generalized and renamed (that name stays as a wrapper).  Every write of player state outside SaveToDB asks it
+    // first (the Meta writes, the appearance learns and the first-login pass).  Like GetMetaWriteBlock it does not ask SaveToDB's "!create"
+    [[nodiscard]] char const* GetSaveBlockReason() const;
+
+    // MW-DEV 66c, core transmog: learning (MWDevNotes research 20 Revision 1 T.3, D800-D803; 66e design Rev 2 sections 2, 3 and 5.3;
+    // PlayerAppearance.cpp).  Learned appearances are the character's, stored by item entry (E3); the look index answers "already have this look"
+    // (E5, E6).  The player's own thread (its map thread; the world thread while it is in no map or the maps are idle)
+    //
+    // LearnAppearance: learns itemEntry (false: already known by entry, no look in any world, or the learned set not loaded: a character being
+    // created).  The row is written at once by its own async INSERT IGNORE unless GetSaveBlockReason blocks; then it waits in memory for the next
+    // allowed save (M1).  announce: the chat line (D710) and SMSG_MW_TRANSMOG_LEARNED (0x556), only while in the world and not loading
+    bool LearnAppearance(uint32 itemEntry, uint8 source, bool announce);
+    // D801: beside each SetBinding(true) on the player's own item, at every store and equip, and where a loot-trade or refund window ends with the
+    // item kept.  Learns the item (source BOUND, announced) when it is the player's, untradable (soulbound, account-bound, or its world's handler's
+    // IsUntradable) and neither loot-tradeable nor refundable; else nothing.  Silent and skipped while the player loads (the first-login pass has
+    // those items).  While a hold is on (HoldBoundAppearanceLearns) the item is only noted and judged at the release
+    void LearnBoundAppearance(Item* item);
+    // D801's delay where the core binds an item first and sets its loot-trade or refund flag after (StoreNewItem, the vendor's purchase): used only
+    // through the scoped MWBoundLearnHold (MWAppearance.h), so every hold is released.  Inside it LearnBoundAppearance notes the item's guid; at the
+    // last release each noted item is found again by guid (_FindOwnItemForAppearance) and judged against its flags as they are then.  Nested holds count
+    void HoldBoundAppearanceLearns() { ++m_mwBoundLearnHold; }
+    void ReleaseBoundAppearanceLearns();
+    [[nodiscard]] bool HasLearnedAppearance(uint32 itemEntry) const;                         // by entry
+    [[nodiscard]] bool HasLearnedLook(uint8 world, uint8 slot, uint32 lookKey) const;        // by look (E5, E6)
+    [[nodiscard]] bool TeachesNewLook(ItemTemplate const* proto) const;                      // E6: some world's slot the item draws in has no learned look
+    [[nodiscard]] uint32 GetLearnedAppearanceCount() const { return uint32(m_mwLearnedAppearances.size()); }
+    [[nodiscard]] std::unordered_map<uint32, MWLearnedAppearance> const& GetLearnedAppearances() const { return m_mwLearnedAppearances; }
+    [[nodiscard]] bool AreAppearancesBuilt() const { return m_mwClassSet.loaded && (m_mwClassSet.flags & MW_CHARACTER_FLAG_APPEARANCES_BUILT) != 0; }
+    // GM .appearance reset: forgets every learned appearance (memory and rows, at once); withPass also clears the 0x80 marker, so the first-login pass
+    // runs again at the next login.  Refused (false, refusal set) when GetSaveBlockReason blocks.  The world thread while the maps are idle
+    bool ResetLearnedAppearances(bool withPass, std::string& refusal);
+    // D803: at the end of the login load, when the 0x80 marker is not set: asks the database for the bound items the character owns and its parked
+    // classes' rewarded quests (one async query); the answer runs the pass (_RunFirstLoginAppearancePass)
+    void StartFirstLoginAppearancePass();
 
     // MergedWorlds class system, stage 6 chunk 6.1 (MWDevNotes research 11 sections 3.3, 3.4 and 3.10; PlayerClassSet.cpp): spells learned once for
     // the character.  The learned record (mw_character_learned_spell) is loaded at login, saved in the character's save and deleted with it; in
@@ -4753,6 +4796,26 @@ protected:
     // Stage 6 chunk 6.1: the learned record, read at login and written in the character's save
     void _LoadLearnedClassSpells(PreparedQueryResult result);
     void _SaveLearnedClassSpells(CharacterDatabaseTransaction trans);
+    // MW-DEV 66c (PlayerAppearance.cpp): the learned appearances read at login (before _LoadInventory, 66e design 2.4) and their waiting rows written
+    // in the character's save (INSERT IGNORE); _LearnAppearance is LearnAppearance in memory only (the row waits in m_mwPendingAppearances: the caller
+    // writes it, at once or in its own transaction as the first-login pass does) and silent (learned collects the new entries for the announcement);
+    // _WriteLearnedAppearancesNow: the waiting rows in an async transaction of their own, unless GetSaveBlockReason blocks; _AnnounceLearnedAppearances:
+    // the chat lines and one SMSG_MW_TRANSMOG_LEARNED; _LearnQuestRewardAppearances: every reward and choice of a quest; _RunFirstLoginAppearancePass:
+    // D803 with the answer StartFirstLoginAppearancePass asked for
+    void _LoadLearnedAppearances(PreparedQueryResult result);
+    void _SaveLearnedAppearances(CharacterDatabaseTransaction trans);
+    bool _LearnAppearance(uint32 itemEntry, uint8 source, std::vector<uint32>* learned);
+    void _WriteLearnedAppearancesNow(char const* why);
+    void _AnnounceLearnedAppearances(std::vector<uint32> const& entries);
+    void _LearnQuestRewardAppearances(Quest const* quest, uint8 source, std::vector<uint32>* learned);
+    [[nodiscard]] bool _IsUntradableForAppearance(Item const* item) const;
+    void _RunFirstLoginAppearancePass(PreparedQueryResult result);
+    // 66c review S1: an item of the player's by guid, wherever it is loaded (GetItemByGuid's places, the world and class containers, the carried
+    // inventories not selected); nullptr when it is gone
+    [[nodiscard]] Item* _FindOwnItemForAppearance(ObjectGuid guid) const;
+    // The pass's memory walk (and, review S4, every later login's): each loaded item of the player's that is untradable now and outside its loot-trade
+    // and refund windows, learned silently with source (the stock places, the carried inventories not selected, the world and class containers)
+    void _LearnLoadedUntradableItems(uint8 source, std::vector<uint32>* learned);
     // Stage 6 chunk 6.5b (D221): m_mwParkedSkillBest from CHAR_SEL_MW_CLASS_SKILLS_BEST (the character's trained lines only), before _LoadSkills
     void _LoadParkedSkillBest(PreparedQueryResult result);
     // Stage 6 chunk 6.2: the class set's statements as _PersistClassSetNow writes them, appended to a transaction (the take-over's)
@@ -5127,6 +5190,16 @@ protected:
     std::vector<MWHeldTalent> m_mwHeldTalents[2];
     // Stage 6 chunk 6.1 (research 11 section 3.3; the player's own thread): the learned record by spell, with each row's save state
     std::unordered_map<uint32, MWLearnedClassSpell> m_mwLearnedSpells;
+    // MW-DEV 66c (66e design 2.3; the player's own thread): the learned appearances by item entry (the design's unordered_set, with the row's
+    // learned_at and source kept for the list's "newest first"); the entries whose row is not written yet (M1: a learn the save block held back,
+    // written by the next allowed save); the look index ((world << 40) | (slot << 32) | look key, built at load through each world's handler and
+    // at each learn); whether the set was loaded (never for a character being created); the bound-learn hold and the items noted under it
+    std::unordered_map<uint32, MWLearnedAppearance> m_mwLearnedAppearances;
+    std::vector<uint32> m_mwPendingAppearances;
+    std::unordered_set<uint64> m_mwLearnedLooks;
+    bool m_mwAppearancesLoaded = false;
+    uint32 m_mwBoundLearnHold = 0;
+    std::vector<ObjectGuid> m_mwHeldBoundLearns;
     // Stage 6 chunk 6.2 (the player's own thread): the gate switched off for this session (a take-over that did not commit: the character plays as
     // before chunk 6.2 until its next login, which tries again); the states to be worked out again; packets made quiet while the states change;
     // the live rows _LoadSpells held back from the map (spell, spec mask) for the gate to take over; the live rows of adopted spells still to be

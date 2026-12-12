@@ -777,6 +777,10 @@ void Player::FinishAdoptClassInventoryItems(MWClassInventoryAdoptPlan& plan)
         if (changed || object->IsSoulBound() != wasBound)
             stateChanged.push_back(object);
         placedObjects.push_back(object);
+        // MW-DEV 66c (review S4): beforeStore ended a refund or loot-trade window on an item that stays: its look is learned (under the loading flag
+        // this does nothing, and the login walk learns it)
+        if (changed)
+            LearnBoundAppearance(object);
     };
     // Review W2b N-1: StoreItem returned another item than the object (only _StoreItem's merge branch does: the object, still ITEM_NEW, is then already
     // deleted by SetState(ITEM_REMOVED)).  Cannot happen (every place is checked empty just before the store); if it does, the pointer is never touched

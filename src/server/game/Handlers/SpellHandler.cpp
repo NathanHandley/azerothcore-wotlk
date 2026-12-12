@@ -245,6 +245,7 @@ void WorldSession::HandleUseItemOpcode(WorldPacket& recvPacket)
         {
             pItem->SetState(ITEM_CHANGED, pUser);
             pItem->SetBinding(true);
+            pUser->LearnBoundAppearance(pItem);             // MW-DEV 66c (research 20 D801): bound on use
         }
     }
 
