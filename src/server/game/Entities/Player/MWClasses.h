@@ -1125,6 +1125,21 @@ public:
     // clamped level (D1891).  Memory only, no database: the player's map thread, or the world thread while the maps are idle (the GM commands).
     // mod-rowow overrides it in 30-M5 (two runs of 1-99 for a line that can be reborn); mod-everquest and mod-cityofheroes keep the default
     virtual void GetMetaProgress(Player const* player, MWClassRecordRow const& row, uint16& num, uint16& den) const;
+
+    // Research 37 (chunk 37-E1, MWExperience.h; spec 4.3, D1949).  BuildExperienceBaseline: this world's ordinary same-level kill for a level-L
+    // character of this world (spec 3.1) at current rates; 0 = none (a hole the core fills between known levels).  job: Ragnarok's second
+    // table.  Called up to twice per level (base, then job when base > 0) by MWExperience::Build (world thread: startup before the modules'
+    // OnStartup, .reload config, .mwclass xp reload) and MWExperience::RebuildWorld (the module's own call: end of its OnStartup, after its own
+    // table reload).  Memory only.  Azeroth has no handler (the core builds its rows); Norrath is never asked (it reads Azeroth's rows, O-178).
+    // LOCK CONTRACT (MWExperience.h, review S1): this runs while MWExperience's writer mutex is held, possibly on the world thread at the same time
+    // as the module's own reload on another thread: guard the tables it reads with the module's own lock; never call
+    // MWExperience::RebuildWorld from inside it (self-deadlock); never call RebuildWorld while holding a lock this function takes (deadlock
+    // against a concurrent Build).  Reload, release the lock, then call RebuildWorld
+    virtual double BuildExperienceBaseline(uint8 /*level*/, bool /*job*/) const { return 0.0; }
+    // 37-E2: credit a class whose world owns its progress (OwnsClassProgress) with its own game's experience, in or out of the form: the module
+    // writes its identity, caps it (LC-3), prints its line (LC-4) and reports through Player::SetClassProgress; returns the base it took.  base
+    // and job are rounded and uncapped.  Only the Secondary reaches this.  source: PlayerXPSource.  Not called by anything in 37-E1
+    virtual uint64 CreditClassExperience(Player* /*player*/, uint8 /*slot*/, MWClassId /*cls*/, uint64 /*base*/, uint64 /*job*/, uint8 /*source*/) { return 0; }
 };
 
 // Stage 10 chunk 10.2 (MWDevNotes research 15 section 4.5, TODO T24): the character's own values while a game form shows another game's.  Taken
