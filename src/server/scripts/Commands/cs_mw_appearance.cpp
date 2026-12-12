@@ -142,7 +142,7 @@ public:
         for (uint32 i = 0; i < rows.size() && i < shown; ++i)
         {
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(rows[i].first);
-            handler->SendSysMessage(Acore::StringFormat("  {} {} (source {} {}, learned at {}): {}", rows[i].first, proto ? proto->Name1 : std::string("<no template>"),
+            handler->SendSysMessage(Acore::StringFormat("  {} {} (source {}, {}, learned at {}): {}", rows[i].first, proto ? proto->Name1 : std::string("<no template>"),
                 uint32(rows[i].second.source), MWAppearance::GetSourceName(rows[i].second.source), rows[i].second.learnedAt, LookText(proto)));
         }
         return true;
