@@ -191,3 +191,22 @@ std::string MWAppearance::GetSlotName(uint8 world, uint8 slot)
             return name;
     return StockSlotName(slot);
 }
+
+// MW-DEV 66c2 (G10, O-328): the names of mw_character_appearance_learned.source, for logs and .appearance list
+char const* MWAppearance::GetSourceName(uint8 source)
+{
+    static constexpr std::array<char const*, MAX_MW_APPEARANCE_SOURCES> names =
+    {
+        "bound",                // 0 MW_APPEARANCE_SOURCE_BOUND
+        "quest",                // 1 MW_APPEARANCE_SOURCE_QUEST
+        "imported",             // 2 MW_APPEARANCE_SOURCE_IMPORTED (66j)
+        "quest history",        // 3 MW_APPEARANCE_SOURCE_QUEST_HISTORY
+        "owned at the go-live", // 4 MW_APPEARANCE_SOURCE_OWNED_AT_GOLIVE
+        "consumed",             // 5 MW_APPEARANCE_SOURCE_CONSUMED (66d)
+        "GM",                   // 6 MW_APPEARANCE_SOURCE_GM
+        "reserved",             // 7 never written (D723, void)
+        "account import"        // 8 MW_APPEARANCE_SOURCE_IMPORTED_ACCOUNT (66j, O-328)
+    };
+    static_assert(MW_APPEARANCE_SOURCE_IMPORTED_ACCOUNT == 8 && MAX_MW_APPEARANCE_SOURCES == 9, "one name per MWAppearanceSource value");
+    return source < names.size() ? names[source] : "unknown";
+}

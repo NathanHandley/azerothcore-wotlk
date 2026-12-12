@@ -20,7 +20,9 @@
  * Each command acts on the selected player, or on you with no player selected.
  *
  *   .appearance learn <item>      learns the item's appearance (source GM: the chat line and SMSG_MW_TRANSMOG_LEARNED, as any learn); refused for
- *                                 an item with no look in any world or one already learned
+ *                                 an item with no look in any world or one already learned.  66c2 (O-328): one held as source 8 (the account
+ *                                 import) is relabeled to GM instead, silently for the target (learned_at kept).  It takes no source: it never
+ *                                 writes 2, 7 or 8
  *   .appearance list [count]      (read only: no security test against the target) the learned count, whether the first-login pass ran, and the newest learned appearances (default 20, at most 100)
  *   .appearance reset [pass]      forgets every learned appearance (memory and rows, at once); with "pass" the first-login pass runs again at the
  *                                 next login.  Refused while the character's save is refused (Player::GetSaveBlockReason)
@@ -99,8 +101,22 @@ public:
             return Fail(handler, "appearance learn: no such item");
         if (MWAppearance::GetLookWorldMask(proto) == 0)
             return Fail(handler, Acore::StringFormat("appearance learn: item {} ({}) has no look in any world", proto->ItemId, proto->Name1));
-        if (target->HasLearnedAppearance(proto->ItemId))
+        auto const held = target->GetLearnedAppearances().find(proto->ItemId);
+        bool const heldAsImport = held != target->GetLearnedAppearances().end() && held->second.source == MW_APPEARANCE_SOURCE_IMPORTED_ACCOUNT;
+        if (target->HasLearnedAppearance(proto->ItemId) && !heldAsImport)
             return Fail(handler, Acore::StringFormat("appearance learn: {} already has item {} ({})", target->GetName(), proto->ItemId, proto->Name1));
+        if (heldAsImport)
+        {
+            // 66c2: LearnAppearance relabels it (false: nothing new); no chat line or 0x556 for the target
+            target->LearnAppearance(proto->ItemId, MW_APPEARANCE_SOURCE_GM, true);
+            auto const after = target->GetLearnedAppearances().find(proto->ItemId);
+            if (after == target->GetLearnedAppearances().end() || after->second.source != MW_APPEARANCE_SOURCE_GM)
+                return Fail(handler, Acore::StringFormat("appearance learn: {} could not relabel item {} ({})", target->GetName(), proto->ItemId, proto->Name1));
+            handler->SendSysMessage(Acore::StringFormat("appearance learn: {} already had item {} ({}) from the {}; relabeled to {} (learned at {} kept, nothing "
+                "announced)", target->GetName(), proto->ItemId, proto->Name1, MWAppearance::GetSourceName(MW_APPEARANCE_SOURCE_IMPORTED_ACCOUNT),
+                MWAppearance::GetSourceName(MW_APPEARANCE_SOURCE_GM), after->second.learnedAt));
+            return true;
+        }
         if (!target->LearnAppearance(proto->ItemId, MW_APPEARANCE_SOURCE_GM, true))
             return Fail(handler, Acore::StringFormat("appearance learn: {} could not learn item {} (its learned appearances are not loaded)", target->GetName(),
                 proto->ItemId));
@@ -126,8 +142,8 @@ public:
         for (uint32 i = 0; i < rows.size() && i < shown; ++i)
         {
             ItemTemplate const* proto = sObjectMgr->GetItemTemplate(rows[i].first);
-            handler->SendSysMessage(Acore::StringFormat("  {} {} (source {}, learned at {}): {}", rows[i].first, proto ? proto->Name1 : std::string("<no template>"),
-                uint32(rows[i].second.source), rows[i].second.learnedAt, LookText(proto)));
+            handler->SendSysMessage(Acore::StringFormat("  {} {} (source {} {}, learned at {}): {}", rows[i].first, proto ? proto->Name1 : std::string("<no template>"),
+                uint32(rows[i].second.source), MWAppearance::GetSourceName(rows[i].second.source), rows[i].second.learnedAt, LookText(proto)));
         }
         return true;
     }
