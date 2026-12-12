@@ -2556,7 +2556,9 @@ public:
     [[nodiscard]] bool CanShareQuest(uint32 quest_id) const;
 
     void SendQuestComplete(uint32 quest_id);
-    void SendQuestReward(Quest const* quest, uint32 XP);
+    // MergedWorlds research 37 (37-E2, O-315): experienceAtMax is RewardQuest's own decision (it paid the experience, not the max-level gold, at the
+    // server's max because a seated class can use it), passed in so the packet can never disagree with the reward.  False: as before
+    void SendQuestReward(Quest const* quest, uint32 XP, bool experienceAtMax = false);
     void SendQuestFailed(uint32 questId, InventoryResult reason = EQUIP_ERR_OK);
     void SendQuestTimerFailed(uint32 quest_id);
     void SendCanTakeQuestResponse(QuestFailedReason msg) const;
@@ -2869,13 +2871,20 @@ public:
     // (MWExperience::AreSharesOn) it credits the Secondary its share (stock curve: GiveClassXP and, at its top, OnPlayerGiveXPToProgression with
     // the slot; a class whose world owns its progress: its handler's CreditClassExperience) and, while the Primary is at its top, hands the Bonus
     // the unshared amount through OnPlayerGiveXPToProgression with MW_CLASS_SLOT_BONUS (the module applies its own share, D1999/T920 Q2), only on an
-    // award the Primary takes (T954, O-315 pending) and never while the world clamp holds the Primary (T953).
+    // award the Primary takes (T954; O-315 answered T957: a quest at the max or an area discovered at the max that a seated class can use,
+    // HasUsableExperienceAtMax, counts as one) and never while the world clamp holds the Primary (T953).
     // Returns what the Primary takes: award.amount (clamped to uint32) when award.primaryTakes, else 0; ALWAYS that, gate on or off, guard or not
     // (the Primary is identity while Azeroth and Norrath share one table, O-178).  Never raises the Primary's level.  Not re-entrant: a nested call
     // is logged and gives no share.  The player's map thread (or the world thread, as GiveXP's callers).  primaryTakes true is for stock callers only
-    // (Player::GiveXP, world MW_WORLD_AZEROTH): the Primary is identity only because Azeroth's table values the amount (review E2 N8); a module
-    // passes false
+    // (Player::GiveXP, and the exploration branch at the max while HasUsableExperienceAtMax; world MW_WORLD_AZEROTH): the Primary is identity only
+    // because Azeroth's table values the amount (review E2 N8); a module passes false
     uint32 AwardBodyExperience(MWXPAward const& award);
+    // MergedWorlds research 37 (37-E2; owner question O-315 answered T957, design T958): at the server's max, can a seated class still use
+    // experience, so a quest pays it (and not the max-level gold) and an area discovered at the max lets the Bonus earn?  False unless
+    // MWExperience::AreSharesOn (dark until 37-E4: no hook is asked); then OnPlayerCanUseExperienceAtMax (mod-everquest answers in 37-E4: a seated
+    // EverQuest Secondary or Bonus below its level top, or at it and not at its AA top).  A pure query.  The callers ask it only for the max-level
+    // reason: the world clamp, an owned Primary and a module's money rule still pay gold (+ the Secondary's share)
+    [[nodiscard]] bool HasUsableExperienceAtMax() const;
     // The Primary's talent hold level (MWClassSet::talentHoldLevel; TODO T29).  The setter keeps it in memory for the record's save; while the
     // character loads (a module's OnPlayerLoadFromDB) it is written with mw_character at the end of the load
     [[nodiscard]] uint8 GetClassTalentHoldLevel() const { return m_mwClassSet.talentHoldLevel; }

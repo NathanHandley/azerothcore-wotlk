@@ -1252,8 +1252,8 @@ namespace
     // A Primary whose world owns its progress never reaches GiveXP's branch (IsLevelStockProgress): its own class's top is its top.
     // Ruling T953 ("mirror GiveXP", review E2 S3): a Primary held by the world clamp is never at its top here, because GiveXP returns at its clamp
     // guard before its top branch, so a clamped Primary never earns its own AA and its Bonus earns none either (whatever the park hook reports).
-    // Review E2 S2: this fires OnPlayerBeforeGetLevelForXPGain outside GiveXP's own level test (under T954 (a) only for GiveXP's awards; under
-    // O-315's (b) also the money branch, exploration at the max and, from 37-E4, every module report).  mod-everquest's handler is not a pure
+    // Review E2 S2: this fires OnPlayerBeforeGetLevelForXPGain outside GiveXP's own level test (under T954 (a) only for GiveXP's awards and, O-315
+    // T957/T958, exploration at the max while HasUsableExperienceAtMax; from 37-E4 also a module report the module passes as taken).  mod-everquest's handler is not a pure
     // query (it adds the player to PlayersGainingExperience): a module must treat the hook as a query or guard it; see the hook's doc
     bool IsPrimaryAtExperienceTop(Player const* player)
     {
@@ -1274,6 +1274,14 @@ namespace
                 maxLevel = std::min(maxLevel, trialLevelCap);
         return level >= maxLevel;
     }
+}
+
+// Research 37 (37-E2; O-315 answered T957, design T958): see Player.h.  The gate first, so trunk (shut) asks no hook and returns false
+bool Player::HasUsableExperienceAtMax() const
+{
+    if (!sMWExperience->AreSharesOn())
+        return false;
+    return sScriptMgr->OnPlayerCanUseExperienceAtMax(this);
 }
 
 // Research 37 (37-E2; MWExperience.h; spec 3.2-3.11, 4.1; PLAN Rev 1): THE entry for experience a body earned.  See Player.h
@@ -1425,9 +1433,10 @@ uint32 Player::AwardBodyExperience(MWXPAward const& award)
     MWActiveClass const& bonus = m_mwClassSet.slots[MW_CLASS_SLOT_BONUS];
     if (bonus.IsSet() && !sMWClassMgr->IsClassProgressOwnedByWorld(bonus.cls))
     {
-        // Ruling T954 (review E2 S1; owner question O-315, pending with Nathan, default (a)): (a) the Bonus earns only on an award the Primary
-        // takes (primaryTakes: GiveXP's), never on one paid elsewhere (RewardQuest's money branch, exploration at the max or the park, 37-E4's
-        // zeroing-site reports).  (b), the Bonus on every award while the Primary is at its top, is a one-line flip: drop the primaryTakes test below
+        // Ruling T954 (review E2 S1), kept by O-315's answer (T957, design T958): the Bonus earns only on an award the Primary takes (primaryTakes:
+        // GiveXP's), never on one paid elsewhere (RewardQuest's money branch, 37-E4's zeroing-site reports unless the module passes true).  While
+        // a seated class can use the experience at the max (HasUsableExperienceAtMax) the quest takes GiveXP (so this passes as "taken") and
+        // exploration at the max or the park passes primaryTakes true; otherwise they are paid elsewhere, as before
         if (!award.primaryTakes)
             outcome += "; Bonus: the Primary is paid elsewhere";
         else if (!IsPrimaryAtExperienceTop(this))

@@ -310,6 +310,7 @@ enum PlayerHook
     PLAYERHOOK_ON_LOGIN_IDENTITY_LEFT, // MergedWorlds (MW-DEV 18.19b2: login by world identity, the saved world left)
     PLAYERHOOK_ON_LOGIN_IDENTITY_SEATED, // MergedWorlds (MW-DEV 18.19b2: login by world identity, seated)
     PLAYERHOOK_CAN_EARN_CLASS_SHARE, // MergedWorlds (research 37, 37-E2; E:\MW\SHARED.md: cross-world experience)
+    PLAYERHOOK_CAN_USE_EXPERIENCE_AT_MAX, // MergedWorlds (research 37, 37-E2, O-315 T957/T958; E:\MW\SHARED.md: cross-world experience)
     PLAYERHOOK_END
 };
 
@@ -1331,7 +1332,7 @@ public:
      *        factor.  Below the top GiveXP is unchanged and this is not called for the Primary.  Research 37 (37-E2): Player::AwardBodyExperience
      *        also calls it, only while MWExperience::AreSharesOn (dark until 37-E4), with MW_CLASS_SLOT_SECONDARY (the part of a stock-curve
      *        Secondary's share its record could not take because it is at its top) and MW_CLASS_SLOT_BONUS (the UNSHARED KE x B_G(L_b) of an
-     *        award the Primary takes, GiveXP's, while the Primary is at GiveXP's top and not world-clamped (T953, T954/O-315); the module applies its own share, e.g. EverQuest.AA.BonusSharePercent).  The core sends no experience
+     *        award the Primary takes, GiveXP's (and, O-315 T957/T958, exploration at the max while OnPlayerCanUseExperienceAtMax says yes), while the Primary is at GiveXP's top and not world-clamped (T953, T954/O-315); the module applies its own share, e.g. EverQuest.AA.BonusSharePercent).  The core sends no experience
      *        line here; the module that takes it sends its own.  The trial-account cap also lands in that branch, so the module tests its own
      *        class top.  The player's map thread (or the world thread, as GiveXP's callers)
      *
@@ -1341,7 +1342,8 @@ public:
      * @param xp The amount: the Primary's after the favored-zone factor (rest bonus is never used at the top); the Secondary's and the Bonus's
      *        as research 37 worked them out (never a favored-zone or rest factor)
      * @param victim The kill, or nullptr (exploration, a battleground; a quest only when the top is below the server's maximum level: at the
-     *        server's maximum RewardQuest pays money and never calls GiveXP)
+     *        server's maximum RewardQuest pays money and never calls GiveXP, unless OnPlayerCanUseExperienceAtMax says a seated class can use
+     *        the experience (O-315, gate on only): then the quest's GiveXP lands here for the Primary with victim nullptr)
      */
     virtual void OnPlayerGiveXPToProgression(Player* /*player*/, uint8 /*slot*/, uint32 /*xp*/, Unit* /*victim*/) { }
 
@@ -1358,6 +1360,26 @@ public:
      * @return False to give that slot nothing from this award; default true
      */
     [[nodiscard]] virtual bool OnPlayerCanEarnClassShare(Player* /*player*/, uint8 /*slot*/, MWXPAward const& /*award*/) { return true; }
+
+    /**
+     * @brief MergedWorlds (research 37, 37-E2; owner question O-315 answered T957, design T958): can a seated class still use experience while
+     *        the Primary is at the server's maximum level?  Asked by Player::HasUsableExperienceAtMax, only while MWExperience::AreSharesOn
+     *        (dark until 37-E4), at most once per quest reward (Player::RewardQuest, when GetLevel() >= MaxPlayerLevel) and once per area
+     *        discovered at the max or at mod-everquest's LevelCap park (the exploration branch).  True from any script wins: the quest then pays
+     *        its experience (Player::GiveXP: the Primary's top branch, the Secondary's share and the Bonus's AA) and not the max-level gold, and the
+     *        exploration award is handed to the entry as one the Primary takes (so the Bonus may earn).  The world clamp, an owned Primary
+     *        (IsLevelStockProgress) and OnPlayerShouldBeRewardedWithMoneyInsteadOfExp still pay gold (+ the Secondary's share), whatever this says.
+     *        Contract: mod-everquest answers it (37-E4): true when a seated EverQuest class, the Secondary (slot 1) or the Bonus (slot 2), can still
+     *        earn from experience: below its level top, or at it and not at its AA top (WillCreditAA / IsClassAtAATop).  Other modules leave it
+     *        alone (T958: a Ragnarok or City of Heroes Secondary keeps gold + share).  A module that answers true must not also answer
+     *        OnPlayerShouldBeRewardedWithMoneyInsteadOfExp true for the same player (that hook is OR'ed in and would pay gold anyway).
+     *        A PURE QUERY (review E2 S2): no state changes, no packets, no log above DEBUG, no OnPlayerBeforeGetLevelForXPGain side effects.
+     *        The player's map thread (or the world thread)
+     *
+     * @param player Contains information about the Player
+     * @return True when a seated class can use the experience; default false (stock: the max-level gold)
+     */
+    [[nodiscard]] virtual bool OnPlayerCanUseExperienceAtMax(Player const* /*player*/) { return false; }
 
     /**
      * @brief MergedWorlds (research 34 D1624, 34-A1): just before Player::_LoadActions in the two loads that build a character's action bar: the

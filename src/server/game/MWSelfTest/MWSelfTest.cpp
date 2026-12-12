@@ -2909,6 +2909,10 @@ private:
                 Record("dark", back == amount && record && record->level == level0 && record->xp == xp0, Acore::StringFormat("returned {} (want {}), "
                     "record level {} xp {} (want {} {}): {}", back, amount, record ? uint32(record->level) : 0, record ? record->xp : 0, uint32(level0), xp0,
                     sMWExperience->GateText()));
+                // O-315 (T957/T958): with the gate shut the predicate is false and asks no hook, so a quest at the max pays gold as before
+                bool const usableDark = player->HasUsableExperienceAtMax();
+                Record("usable.dark", !usableDark, Acore::StringFormat("HasUsableExperienceAtMax {} (want 0: the gate is shut, {})", usableDark ? 1 : 0,
+                    sMWExperience->GateText()));
             }
             else
                 Info(Acore::StringFormat("the deployed gate is open ({}): the dark check is the rig's g0/g1 rows", sMWExperience->GateText()));
@@ -2933,11 +2937,18 @@ private:
             // 3. Forced on for two awards: primaryTakes true hands the amount back, false hands 0 back; the Secondary takes the credit each time
             uint32 backTakes = 0;
             uint32 backMoney = 0;
+            bool usableForced = false;
             {
                 MWExperience::ScopedForceForSelfTest force;
                 backTakes = player->AwardBodyExperience({ uint8(MW_WORLD_AZEROTH), bodyLevel, amount, uint8(XPSOURCE_QUEST), nullptr, true });
                 backMoney = player->AwardBodyExperience({ uint8(MW_WORLD_AZEROTH), bodyLevel, amount, uint8(XPSOURCE_QUEST), nullptr, false });
+                usableForced = player->HasUsableExperienceAtMax();
             }
+            // O-315 (T957/T958): the default.  With the gate forced on and NO module answering OnPlayerCanUseExperienceAtMax (trunk, and every
+            // build before 37-E4) the predicate is false, so a quest at the max still pays gold.  37-E4 MUST change this row: mod-everquest answers
+            // true for Rigcoh (a Norrath Secondary at L30, below its top), so E4 flips the want to 1 (the "usable" true path is E4's or a rig stub's)
+            Record("usable.default", !usableForced, Acore::StringFormat("HasUsableExperienceAtMax {} with the gate forced on (want 0: no module answers "
+                "OnPlayerCanUseExperienceAtMax before 37-E4)", usableForced ? 1 : 0));
             Record("return", backTakes == amount && backMoney == 0, Acore::StringFormat("primaryTakes: {} (want {}); money branch: {} (want 0)", backTakes,
                 amount, backMoney));
             record = player->GetClassRecord(secondary.cls.world, secondary.key);

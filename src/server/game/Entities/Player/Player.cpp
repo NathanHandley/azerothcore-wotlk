@@ -6977,10 +6977,13 @@ void Player::CheckAreaExploreAndOutdoor()
                 // MergedWorlds research 37 (37-E2, PLAN Rev 1 M3; spec X4): at the server's max, or at mod-everquest's LevelCap park (the hook above
                 // reports 255), the Primary gets nothing and GiveXP is never reached, so the Secondary's share of the would-be amount is given here:
                 // the stock amount at the unit's level GetLevel() (the play level when clamped, as X7), primaryTakes false.  No OnPlayerGiveXP (as RewardQuest's money branch: nothing is
-                // given to the body).  Only while the gate is open, so trunk runs nothing new here before 37-E4
+                // given to the body).  Only while the gate is open, so trunk runs nothing new here before 37-E4.
+                // O-315 (answered T957, design T958): while a seated class can still use the experience (HasUsableExperienceAtMax) the award
+                // counts as taken (primaryTakes true), so the Bonus may earn its AA (the entry's Bonus guard); otherwise false, as built.  The
+                // amount and the 0 sent to the client are unchanged
                 if (sMWExperience->AreSharesOn())
                     if (uint32 wouldBe = explorationXP(GetLevel()))
-                        AwardBodyExperience({ uint8(MW_WORLD_AZEROTH), GetLevel(), wouldBe, uint8(XPSOURCE_EXPLORE), nullptr, false });
+                        AwardBodyExperience({ uint8(MW_WORLD_AZEROTH), GetLevel(), wouldBe, uint8(XPSOURCE_EXPLORE), nullptr, HasUsableExperienceAtMax() });
             }
             else
             {

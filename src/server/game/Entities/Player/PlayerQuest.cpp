@@ -764,9 +764,17 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
 
     sScriptMgr->OnPlayerQuestComputeXP(this, quest, XP);
     int32 moneyRew = 0;
+    // MergedWorlds research 37 (37-E2; owner question O-315 answered T957, design T958): at the server's max the quest pays its experience, not the
+    // max-level gold, while a seated class can still use it (HasUsableExperienceAtMax: false while the gate is shut, so trunk is as before).  Asked
+    // once, only for the max-level reason; the clamp, an owned Primary and a module's money rule below are unchanged (gold + the Secondary's share).
+    // experienceAtMax is what was actually paid, handed to SendQuestReward so the packet shows exactly that.  XP 0 (a repeat completion, or a
+    // module's OnPlayerQuestComputeXP) has no experience to use: the gold stays, as before (else the quest would pay neither)
+    bool const atServerMax = GetLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
+    bool const usableAtMax = atServerMax && XP > 0 && HasUsableExperienceAtMax();
+    bool experienceAtMax = false;
     // MergedWorlds stage 3b-2: under the world level clamp GiveXP gives nothing (it would level from the clamped level), so the quest pays the
     // money it pays at the server's max level in place of the experience.  Stage 10 chunk 10.10b: so does an owned Primary's (IsLevelStockProgress)
-    if (GetLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL) || IsWorldLevelClamped() || !IsLevelStockProgress()
+    if ((atServerMax && !usableAtMax) || IsWorldLevelClamped() || !IsLevelStockProgress()
         || sScriptMgr->OnPlayerShouldBeRewardedWithMoneyInsteadOfExp(this))
     {
         moneyRew = quest->GetRewMoneyMaxLevel();
@@ -780,6 +788,8 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
     }
     else
     {
+        // Research 37 (O-315): true only when the max-level term alone was lifted by HasUsableExperienceAtMax (every other money reason is false here)
+        experienceAtMax = usableAtMax;
         PlayerXPSource const xpSource = isLFGReward ? PlayerXPSource::XPSOURCE_QUEST_DF : PlayerXPSource::XPSOURCE_QUEST;
         sScriptMgr->OnPlayerGiveXP(this, XP, nullptr, xpSource);
         GiveXP(XP, nullptr, 1.0f, isLFGReward, xpSource);
@@ -861,7 +871,7 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
     SetRewardedQuest(quest_id);
 
     if (announce)
-        SendQuestReward(quest, XP);
+        SendQuestReward(quest, XP, experienceAtMax);
 
     // cast spells after mark quest complete (some spells have quest completed state requirements in spell_area data)
     if (quest->GetRewSpellCast() > 0)
@@ -2444,7 +2454,7 @@ void Player::SendQuestComplete(uint32 quest_id)
     LOG_DEBUG("network", "WORLD: Sent SMSG_QUESTUPDATE_COMPLETE quest = {}", quest_id);
 }
 
-void Player::SendQuestReward(Quest const* quest, uint32 XP)
+void Player::SendQuestReward(Quest const* quest, uint32 XP, bool experienceAtMax)
 {
     uint32 questid = quest->GetQuestId();
     LOG_DEBUG("network", "WORLD: Sent SMSG_QUESTGIVER_QUEST_COMPLETE quest = {}", questid);
@@ -2453,8 +2463,10 @@ void Player::SendQuestReward(Quest const* quest, uint32 XP)
     questGiverQuestComplete.QuestId = questid;
     uint32 rewardMoney = quest->GetRewOrReqMoney(GetLevel());
 
-    // MergedWorlds stage 3b-2: the client is told what RewardQuest paid: money in place of the experience under the world level clamp
-    if (!IsMaxLevel() && !IsWorldLevelClamped())
+    // MergedWorlds stage 3b-2: the client is told what RewardQuest paid: money in place of the experience under the world level clamp.
+    // Research 37 (37-E2, O-315): experienceAtMax is RewardQuest's own decision (experience paid at the max, no max-level gold), never worked out
+    // again here; false (always, while the gate is shut) leaves the stock test as it was
+    if (experienceAtMax || (!IsMaxLevel() && !IsWorldLevelClamped()))
         questGiverQuestComplete.Experience = XP;
     else
         rewardMoney += quest->GetRewMoneyMaxLevel();
