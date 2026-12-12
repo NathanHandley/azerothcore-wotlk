@@ -219,15 +219,15 @@ enum MWMetaResult : uint8
     MW_META_RESULT_NOT_ADJACENT         = 1,    // a node bought touches neither a start nor a node held in the resulting set
     MW_META_RESULT_NOT_CONNECTED        = 2,    // a refund leaves a held node joined to no start (D1308, D1882)
     MW_META_RESULT_NO_POINTS            = 3,
-    MW_META_RESULT_NOT_NOW              = 4,    // in combat, dead, or on a battleground or arena map (D1307 (e); 8.1 names it "in combat")
+    MW_META_RESULT_NOT_NOW              = 4,    // in combat, dead, or on a battleground or arena map (D1307 (e); spec 8.1 "not now", T1134)
     MW_META_RESULT_LIMIT                = 5,    // an exclusive group's max_held (mw_meta_group; no row: 1)
     MW_META_RESULT_STALE_SEQ            = 6,
-    MW_META_RESULT_GRID_CHANGED         = 7,    // the grid version differs, or a node named is not in the grid
+    MW_META_RESULT_GRID_CHANGED         = 7,    // the grid version differs (an unknown node with the version unchanged is 13, T1134)
     MW_META_RESULT_BUSY                 = 8,    // MW.Meta.ApplyIntervalMs since the last accepted op 0-2
     MW_META_RESULT_CANNOT_SWITCH        = 10,   // a spec switch refused (spec 4.4)
     MW_META_RESULT_SWITCH_CANCELLED     = 11,
-    MW_META_RESULT_UNAVAILABLE          = 12,   // not on the version 2 wire: Meta off, roles unset, no live class pair, loading or reloading
-    MW_META_RESULT_BAD_SET              = 13    // not on the version 2 wire: a malformed set (empty; a start node; a node named twice or in both lists;
+    MW_META_RESULT_UNAVAILABLE          = 12,   // spec 8.1 (T1134): Meta off, roles unset, no live class pair, loading or reloading
+    MW_META_RESULT_BAD_SET              = 13    // spec 8.1 (T1134): a malformed set, or a node not in the grid (empty; a start node; a node named twice or in both lists;
                                                 // a buy already held; a refund not held)
 };
 

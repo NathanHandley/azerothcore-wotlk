@@ -935,8 +935,10 @@ uint8 Player::_CheckMetaResultSet(MWMetaCombo const& combo, std::vector<uint16> 
         MWMetaNode const* node = grid.GetNode(id);
         if (!node)
         {
+            // Integrator T1134 (spec 8.1): the version already matched above, so an unknown node is a malformed set (13), never 7: a 7 would
+            // make a client re-request an unchanged grid in a loop
             detail = Acore::StringFormat("node {} is not in the grid (v{})", id, grid.version);
-            return MW_META_RESULT_GRID_CHANGED;
+            return MW_META_RESULT_BAD_SET;
         }
         if (node->IsStart())
         {
@@ -966,7 +968,7 @@ uint8 Player::_CheckMetaResultSet(MWMetaCombo const& combo, std::vector<uint16> 
         if (!held.count(id))
         {
             detail = node ? Acore::StringFormat("node {} is not held", id) : Acore::StringFormat("node {} is not in the grid (v{})", id, grid.version);
-            return node ? MW_META_RESULT_BAD_SET : MW_META_RESULT_GRID_CHANGED;
+            return MW_META_RESULT_BAD_SET;    // T1134: an unknown node is 13 too (the version matched above)
         }
         if (addSet.count(id))
         {
