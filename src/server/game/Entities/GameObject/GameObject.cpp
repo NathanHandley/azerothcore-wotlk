@@ -21,6 +21,7 @@
 #include "CreatureAISelector.h"
 #include "DisableMgr.h"
 #include "GameObjectAI.h"
+#include "MWAstralVeils.h"
 #include "GameObjectModel.h"
 #include "GameTime.h"
 #include "GridNotifiersImpl.h"
@@ -1364,9 +1365,18 @@ void GameObject::SaveRespawnTime(uint32 forceDelay)
     }
 }
 
+namespace
+{
+    bool FishingPoolsHidden(uint32 mapId)
+    {
+        auto veil = MWAstralVeils::ForMap(mapId);
+        return veil == MWAstralVeils::Ember || veil == MWAstralVeils::Aqua;
+    }
+}
+
 bool GameObject::IsNeverVisible() const
 {
-    if (WorldObject::IsNeverVisible())
+    if (WorldObject::IsNeverVisible() || (GetGoType() == GAMEOBJECT_TYPE_FISHINGHOLE && FishingPoolsHidden(GetMapId())))
         return true;
 
     if (GetGoType() == GAMEOBJECT_TYPE_SPELL_FOCUS && GetGOInfo()->spellFocus.serverOnly == 1)
@@ -1537,6 +1547,9 @@ void GameObject::TriggeringLinkedGameObject(uint32 trapEntry, Unit* target)
 
 GameObject* GameObject::LookupFishingHoleAround(float range)
 {
+    if (FishingPoolsHidden(GetMapId()))
+        return nullptr;
+
     GameObject* ok = nullptr;
 
     Acore::NearestGameObjectFishingHole u_check(*this, range);
@@ -1617,6 +1630,9 @@ void GameObject::SwitchDoorOrButton(bool activate, bool alternative /* = false *
 
 void GameObject::Use(Unit* user)
 {
+    if (GetGoType() == GAMEOBJECT_TYPE_FISHINGHOLE && FishingPoolsHidden(GetMapId()))
+        return;
+
     // Xinef: we cannot use go with not selectable flags
     if (HasGameObjectFlag(GO_FLAG_NOT_SELECTABLE))
         return;

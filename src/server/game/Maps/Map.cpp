@@ -17,6 +17,7 @@
 
 #include "Map.h"
 #include "MWAstralVeils.h"
+#include <optional>
 #include "MWFlood.h"
 #include "MWAstralHazards.h"
 #include "MWAstralDocks.h"
@@ -439,8 +440,79 @@ void Map::UpdatePlayerZoneStats(uint32 oldZone, uint32 newZone)
         ++_zonePlayerCountMap[newZone];
 }
 
+namespace
+{
+    struct LocalVeil final : DataMap::Base
+    {
+        std::optional<MWAstralVeils::Veil> current;
+    };
+
+    // Collect before moving anything. Relocation can load another grid and
+    // invalidate the object store, and a pool can be a temporary spawn.
+    struct VeilObjects
+    {
+        std::vector<ObjectGuid> creatures, pools;
+
+        void Visit(std::unordered_map<ObjectGuid, Creature*>& entries)
+        {
+            for (auto const& [guid, unit] : entries)
+                if (unit->IsAlive())
+                    creatures.push_back(guid);
+        }
+
+        void Visit(std::unordered_map<ObjectGuid, GameObject*>& entries)
+        {
+            for (auto const& [guid, go] : entries)
+                if (go->GetGoType() == GAMEOBJECT_TYPE_FISHINGHOLE)
+                    pools.push_back(guid);
+        }
+
+        template<class T> void Visit(std::unordered_map<ObjectGuid, T*>&) {}
+    };
+
+    void ApplyMapVeil(Map& map)
+    {
+        auto next = MWAstralVeils::ForMap(map.GetId());
+        auto& current = map.CustomData.GetDefault<LocalVeil>("MW.LocalVeil")->current;
+        if (current == next)
+            return;
+        bool initial = !current;
+        current = next;
+        if (initial)
+            return;
+
+        VeilObjects objects;
+        TypeContainerVisitor<VeilObjects, MapStoredObjectTypesContainer> visitor(objects);
+        visitor.Visit(map.GetObjectsStore());
+        for (ObjectGuid guid : objects.pools)
+            if (GameObject* go = map.GetGameObject(guid))
+                go->UpdateObjectVisibility(true);
+
+        for (ObjectGuid guid : objects.creatures)
+        {
+            Creature* unit = map.GetCreature(guid);
+            if (!unit || !unit->IsInWorld() || !unit->IsAlive() || unit->IsPet() || unit->IsControlledByPlayer() ||
+                unit->GetCharmerOrOwnerGUID() || unit->GetTransport() || unit->GetVehicle() || unit->IsVehicle())
+                continue;
+
+            // Restore the original spawn (including EQ floor correction), not
+            // the last point on a swim path. Preserve health and death timers.
+            float x, y, z, o;
+            unit->GetRespawnPosition(x, y, z, &o);
+            unit->SetHomePosition(x, y, z, o);
+            unit->RemoveUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR | MOVEMENTFLAG_SWIMMING);
+            unit->NearTeleportTo(x, y, z + unit->GetHoverHeight(), o);
+            unit->UpdatePositionData();
+            unit->UpdateMovementFlags();
+        }
+    }
+}
+
 void Map::Update(const uint32 t_diff, const uint32 s_diff, bool  /*thread*/)
 {
+    if (IsAstral())
+        ApplyMapVeil(*this);
+
     if (t_diff)
         _mapCollisionData.GetDynamicTree().update(t_diff);
 
