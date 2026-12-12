@@ -139,7 +139,7 @@ void Update()
     last = now;
     std::tm local = Acore::Time::TimeBreakdown(now);
     int day = Day(local.tm_year + 1900, local.tm_yday);
-    int phase = sConfigMgr->GetOption<int32>("MW.Astral.VeilAnchorDays", 0) % 12;
+    int phase = sConfigMgr->GetOption<int32>("MW.Astral.VeilAnchorDays", 0, false) % 12;
     if (day <= today && phase == anchor)
         return;
     anchor = phase;
