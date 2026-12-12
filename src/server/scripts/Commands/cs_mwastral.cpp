@@ -271,24 +271,10 @@ public:
     }
 
     // The characters on an astral map of world, or on their way to one (a far teleport under way or stored); "" when none (Rev 1 nit 17).
-    // Review S1: one scan of ObjectAccessor's player registry under its lock, which holds every logged-in player from its login on (in a map or
-    // out of every map in far transit; the self-test's headless one, which the session manager does not hold, included): a player counts when
-    // its map is a twin of the world (in any state, leaving it included) or it is far-teleporting to one.  The world thread, maps idle
+    // Review S1's scan, hoisted to MapWorlds::PlayersOnAstralMaps by MW-DEV A8 (its twin unload asks the same per map).  The world thread, maps idle
     static std::string PlayersOnAstralWorld(uint8 world)
     {
-        auto onWorldTwin = [world](uint32 mapId) { return MapWorlds::IsAstralMap(mapId) && MapWorlds::GetWorldOfMap(mapId) == world; };
-        std::string names;
-        std::shared_lock<std::shared_mutex> lock(*HashMapHolder<Player>::GetLock());
-        for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
-        {
-            if (!player)
-                continue;
-            bool const on = onWorldTwin(player->GetMapId())
-                || (player->IsBeingTeleportedFar() && onWorldTwin(player->GetTeleportDest().GetMapId())); // a stored far teleport sets the far flag too
-            if (on)
-                names += (names.empty() ? "" : ", ") + player->GetName();
-        }
-        return names;
+        return MapWorlds::PlayersOnAstralMaps(world);
     }
 
     static bool HandleOpen(ChatHandler* handler, uint8 world, uint8 open)

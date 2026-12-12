@@ -18,7 +18,10 @@
 #include "MapMgr.h"
 #include "MWStandby.h"        // MergedWorlds devops
 #include "Chat.h"
+#include "Creature.h"         // MergedWorlds (MW-DEV A8 review S1)
 #include "DatabaseEnv.h"
+#include "GameObject.h"       // MergedWorlds (MW-DEV A8 review S1)
+#include "GameTime.h"         // MergedWorlds (MW-DEV A8 review S1)
 #include "GridDefines.h"
 #include "GridTerrainLoader.h"
 #include "Group.h"
@@ -37,6 +40,9 @@
 #include "Transport.h"
 #include "World.h"
 #include "WorldPacket.h"
+#include <string>
+#include <unordered_set>
+#include <vector>
 
 MapMgr::MapMgr()
 {
@@ -293,6 +299,10 @@ void MapMgr::Update(uint32 diff)
     // to bones on their own Map here: the world thread, every map update finished.  Nothing queued (every physical-only tick): one locked check
     MapWorlds::ReleaseOtherPlaneCorpses();
 
+    // MergedWorlds (MW-DEV A8, astral): a closed plane's empty twin Maps unload here, after the corpse drain above (a corpse queued for a twin is
+    // turned to bones on it first) and before DelayedUpdate below walks i_maps.  No plane closed since the last sweep: one relaxed load
+    UnloadClosedAstralTwins();
+
     if (mapUpdateStep < 3)
     {
         for (iter = i_maps.begin(); iter != i_maps.end(); ++iter)
@@ -315,6 +325,105 @@ void MapMgr::Update(uint32 diff)
 
 void MapMgr::DoDelayedMovesAndRemoves()
 {
+}
+
+namespace
+{
+    // MW-DEV A8: the twins whose "kept" line was logged while their world stays marked (one line per twin and close, not one per update)
+    std::unordered_set<uint32> AstralTwinsKeptLogged;
+}
+
+// MergedWorlds (MW-DEV A8, astral).  The world thread, every map update finished (MapUpdater::wait above): no map thread runs, so a twin Map is
+// unloaded (UnloadAll, erase, delete) without racing its own update.  Like MapInstanced::DestroyInstance, but erased from i_maps before the
+// delete (stock deletes with the map still in its container), and with no OnDestroyInstance and no RemoveAllPlayers (a continent, and nobody
+// is on it).  Only a continent twin
+// (an ordinary base map; an instanced twin's instances unload by the stock timer in MapInstanced::Update, its MapInstanced parent holds no
+// spawns and stays, as every stock instanced base map does).  Kept while a character is on it, leaving it (a far teleport keeps its map
+// reference until the worldport ack, HavePlayers) or on its way to it (PlayersOnAstralMaps); its world then stays marked and it is tried again
+// next update.  What the unload drops is what a grid unload drops (Map::UnloadAll), except respawn times: stock writes a creature's row at death
+// only for an elite, a world boss or a dungeon (at corpse removal otherwise) and a continent gameobject's never (its grid-unload save is
+// commented out, GridObjectLoader.cpp), so the sweep saves every pending one first (review S1).  Respawn and corpse rows come back when the
+// twin is made again (CreateBaseMap: LoadRespawnTimes, LoadCorpseData)
+void MapMgr::UnloadClosedAstralTwins()
+{
+    uint16 const pending = MapWorlds::GetAstralUnloadPending();
+    if (!pending)
+    {
+        if (!AstralTwinsKeptLogged.empty())
+            AstralTwinsKeptLogged.clear();
+        return;
+    }
+    // A kept twin whose world is no longer marked (re-opened) logs again at its world's next close
+    for (auto itr = AstralTwinsKeptLogged.begin(); itr != AstralTwinsKeptLogged.end();)
+    {
+        uint8 const world = MapWorlds::GetWorldOfMap(*itr);
+        if (world < MAX_MAP_WORLDS && (pending & (1u << world)))
+            ++itr;
+        else
+            itr = AstralTwinsKeptLogged.erase(itr);
+    }
+
+    // The twins first (ids), then each unloaded by its own find: nothing below inserts into or erases from i_maps while it is walked
+    std::vector<uint32> twins;
+    for (auto const& [mapId, map] : i_maps)
+    {
+        if (!MapWorlds::IsAstralMap(mapId) || map->Instanceable())
+            continue;
+        uint8 const world = MapWorlds::GetWorldOfMap(mapId);
+        if (world < MAX_MAP_WORLDS && (pending & (1u << world)) && !MapWorlds::IsPlaneOpen(world, MAP_PLANE_ASTRAL))
+            twins.push_back(mapId);
+    }
+
+    uint16 keptWorlds = 0;
+    for (uint32 mapId : twins)
+    {
+        Map* twin = FindBaseNonInstanceMap(mapId);
+        if (!twin)
+            continue;
+        uint8 const world = MapWorlds::GetWorldOfMap(mapId);
+        bool const onMap = twin->HavePlayers();
+        if (onMap || MapWorlds::AnyPlayerOnAstralMaps(world, mapId))
+        {
+            keptWorlds |= uint16(1u << world);
+            // Review N1: the names are built only for the one "kept" line per twin and close; each later update pays the early-exit scan
+            if (AstralTwinsKeptLogged.insert(mapId).second)
+            {
+                std::string who = onMap ? std::string("a character still in the map's player list") : MapWorlds::PlayersOnAstralMaps(world, mapId);
+                LOG_INFO("server.mwastral", "Astral twin map {} kept loaded: world {}'s astral plane is closed but someone is on it or on the way ({}); tried "
+                    "again each map update", mapId, world, who);
+            }
+            continue;
+        }
+
+        AstralTwinsKeptLogged.erase(mapId);
+
+        // Review S1: persist every pending respawn while the twin and its objects are still in the world (SaveRespawnTime needs GetMap()).  Stock
+        // writes a creature's row at death only for an elite, a world boss or a dungeon (corpse removal otherwise), and a continent gameobject's
+        // row never (only its grid-unload save would, and that is commented out), so a mob killed or a node looted shortly before the close would
+        // be back at once on the next twin.  Saving again what was already saved is a REPLACE of the same row.  Neither save touches the
+        // spawn-id stores.  Creatures: dead with a future time only (a zero time would delete the row; an alive creature's time is stale).
+        // Gameobjects: SaveRespawnTime checks a db spawn, spawned by default and a future time itself
+        time_t const now = GameTime::GetGameTime().count();
+        for (auto const& [spawnId, creature] : twin->GetCreatureBySpawnIdStore())
+            if (creature && !creature->IsAlive() && creature->GetRespawnTime() > now)
+                creature->SaveRespawnTime(); // Map::SaveCreatureRespawnTime under GetRespawnInstanceId() (0x7FFFFFFF on a twin)
+        for (auto const& [spawnId, go] : twin->GetGameObjectBySpawnIdStore())
+            if (go)
+                go->SaveRespawnTime();       // Map::SaveGORespawnTime, the same instance id
+
+        // UnloadAll with the map still in i_maps (a cleanup that finds its map by id still finds it; Lock is not held, so one that creates or
+        // walks maps does not deadlock), then out of i_maps under Lock, then delete (~Map: OnDestroyMap, events killed unrun)
+        twin->UnloadAll();
+        {
+            std::lock_guard<std::mutex> guard(Lock);
+            i_maps.erase(mapId);
+        }
+        delete twin;
+        LOG_INFO("server.mwastral", "Astral twin map {} unloaded: world {}'s astral plane is closed and nobody is on it or on the way", mapId, world);
+    }
+
+    // Every marked world finished but those with a twin kept (a world re-opened meanwhile had its mark taken back by SetAstralOpen)
+    MapWorlds::ClearAstralUnloadPending(uint16(pending & ~keptWorlds));
 }
 
 bool MapMgr::ExistMapAndVMap(uint32 mapid, float x, float y)
