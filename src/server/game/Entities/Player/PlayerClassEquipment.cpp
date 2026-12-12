@@ -2318,8 +2318,10 @@ namespace
 }
 
 // Section 5.2, take off
-InventoryResult Player::TakeOffClassEquipmentItem(uint8 classSlot, uint8 group, uint8 bag, uint8 bagSlot, std::string* reason)
+InventoryResult Player::TakeOffClassEquipmentItem(uint8 classSlot, uint8 group, uint8 bag, uint8 bagSlot, std::string* reason, bool* stockErrorSent)
 {
+    if (stockErrorSent)                                     // MW-DEV small fix: only the forward to Wear below can set it
+        *stockErrorSent = false;
     if (InventoryResult result = _CanUseClassEquipmentHand(reason); result != EQUIP_ERR_OK)
         return result;
     if (classSlot >= MAX_MW_CLASS_SLOTS || group >= WORLD_CONTAINER_SIZE)
@@ -2379,7 +2381,7 @@ InventoryResult Player::TakeOffClassEquipmentItem(uint8 classSlot, uint8 group, 
                     uint32(bagSlot), moved, had, moved == had ? "; the place is empty" : "");
                 return EQUIP_ERR_OK;
             }
-            return WearClassEquipmentItem(classSlot, group, other, reason);
+            return WearClassEquipmentItem(classSlot, group, other, reason, stockErrorSent);
         }
     if (InventoryResult result = _CanTakeClassItemOut(item, true, false); result != EQUIP_ERR_OK)    // R8a-3 (W4): asks the unequip hook (no swap)
         return result;
@@ -2563,6 +2565,7 @@ void Player::HandleClientClassEquipmentSwap(uint8 srcBag, uint8 srcSlot, uint8 d
     uint32 const srcCount = srcItem ? srcItem->GetCount() : 0;     // R8a-5 (W6): a partial top-up leaves the source smaller in its place
     // R8a-5: the answer to a partial top-up.  The client holds the dragged item locked until an answer names it; 83 shows no red line
     InventoryResult const silentAnswer = InventoryResult(83);
+    bool stockErrorSent = false;                            // MW-DEV small fix: SwapItem already answered a refusal; no second error
 
     if (!srcItem)
         result = EQUIP_ERR_ITEM_NOT_FOUND;
@@ -2580,7 +2583,7 @@ void Player::HandleClientClassEquipmentSwap(uint8 srcBag, uint8 srcSlot, uint8 d
     }
     else if (dstClass)
     {
-        result = WearClassEquipmentItem(dstClassSlot, dstSlot, srcItem, &reason);
+        result = WearClassEquipmentItem(dstClassSlot, dstSlot, srcItem, &reason, &stockErrorSent);
         // Nothing moved (the chosen class's own active item dropped on its own place: chunk 8.4a's client does not send it, but its choices may
         // be a message behind): the client holds the item locked until an answer names it, and only a refusal does (result 0 is not read).
         // R8a-5 (W6): a partial top-up (the source smaller, still in its place) is answered silently
@@ -2604,7 +2607,7 @@ void Player::HandleClientClassEquipmentSwap(uint8 srcBag, uint8 srcSlot, uint8 d
     }
     else if (IsCarriedBagPos(dstBag, dstSlot) && (dstBag == INVENTORY_SLOT_BAG_0 || (GetBagByPos(dstBag) && dstSlot < GetBagByPos(dstBag)->GetBagSize())))
     {
-        result = TakeOffClassEquipmentItem(srcClassSlot, srcSlot, dstBag, dstSlot, &reason);
+        result = TakeOffClassEquipmentItem(srcClassSlot, srcSlot, dstBag, dstSlot, &reason, &stockErrorSent);
         if (result == EQUIP_ERR_OK && GetItemByPos(srcBag, srcSlot) == srcItem && srcItem->GetCount() != srcCount)
         {
             _ClearClassRefusalText();                       // R8a-5 review: no kept text ever prints with the silent answer
@@ -2616,7 +2619,8 @@ void Player::HandleClientClassEquipmentSwap(uint8 srcBag, uint8 srcSlot, uint8 d
     if (result != EQUIP_ERR_OK)
     {
         LOG_DEBUG("entities.player.items", "Player::HandleClientClassEquipmentSwap: {} refused ({}): {}", GetName(), uint32(result), reason);
-        SendEquipError(result, srcItem, dstItem);
+        if (!stockErrorSent)
+            SendEquipError(result, srcItem, dstItem);
     }
 }
 
@@ -2776,13 +2780,15 @@ bool Player::PlaceUnnamedEquipItem(Item* item, uint8 namedSlot, uint8& group, ui
     }
     std::string reason;
     std::string const name = proto->Name1;
-    InventoryResult result = WearClassEquipmentItem(n1, target, item, &reason);
+    bool stockErrorSent = false;                            // MW-DEV small fix: SwapItem already answered a refusal; no second error
+    InventoryResult result = WearClassEquipmentItem(n1, target, item, &reason, &stockErrorSent);
     if (result != EQUIP_ERR_OK)
     {
         // R8a-2 (W2): a class-rule code of the world's own (kept by _CanPutClassItemIn) sends its raw text in place of the core's line
         std::string handlerText;
         bool const byHandler = _TakeClassRefusalText(result, handlerText);
-        SendEquipError(result, item, nullptr);
+        if (!stockErrorSent)
+            SendEquipError(result, item, nullptr);
         if (byHandler)
             ChatHandler(GetSession()).PSendSysMessage("{}", handlerText);
         else if (!reason.empty() && reason != MW_CLASS_REFUSED_BY_MODULE)   // R8a proof r1 (T2c): the module sent its own line; one line only
@@ -3480,7 +3486,8 @@ bool Player::_PlaceUnnamedNoStockItem(Item* item, uint8 group)
     std::string reason;
     uint8 const srcBag = item->GetBagSlot();
     uint8 const srcSlot = item->GetSlot();
-    InventoryResult result = WearClassEquipmentItem(target, group, item, &reason);
+    bool stockErrorSent = false;                            // MW-DEV small fix: SwapItem already answered a refusal; no second error
+    InventoryResult result = WearClassEquipmentItem(target, group, item, &reason, &stockErrorSent);
     // R8a-5 (W6): a partial top-up of an Ammunition stack leaves the item, smaller, in its bag place: the silent answer (83, no red line) releases
     // the client's lock on it, as HandleClientClassEquipmentSwap does
     if (result == EQUIP_ERR_OK && GetItemByPos(srcBag, srcSlot) == item)
@@ -3496,7 +3503,8 @@ bool Player::_PlaceUnnamedNoStockItem(Item* item, uint8 group)
         // R8a-2 (W2): a class-rule code of the world's own (kept by _CanPutClassItemIn) sends its raw text in place of the core's line
         std::string handlerText;
         bool const byHandler = _TakeClassRefusalText(result, handlerText);
-        SendEquipError(result, item, nullptr);
+        if (!stockErrorSent)
+            SendEquipError(result, item, nullptr);
         if (byHandler)
             ChatHandler(GetSession()).PSendSysMessage("{}", handlerText);
         else if (!reason.empty() && reason != MW_CLASS_REFUSED_BY_MODULE)   // R8a proof r1 (T2c): the module sent its own line; one line only

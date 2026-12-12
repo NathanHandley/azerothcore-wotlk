@@ -218,6 +218,7 @@ namespace
         { "mod_rowow_identity_stowed_item",                     "guid IN ({K})",                                    true  },
         { "mod_rowow_identity_tether",                          "guid IN ({K})",                                    true  },
         { "mod_rowow_identity_variable",                        "guid IN ({K})",                                    true  },
+        { "mod_rowow_identity_worn_migration",                  "guid = {G}",                                       true  },
         { "mod_rowow_world_identity",                           "guid IN ({K})",                                    true  },
         { "mod_rowow_world_identity_mode",                      "guid = {G}",                                       true  }, // merge round 8: 18.32 (mod-rowow 6480d8f), keyed by the character's guid
         { "mod_rowow_homunculus",                               "CharacterGUID IN ({K})",                           true  },

@@ -2211,8 +2211,10 @@ public:
     // own error, i.e. the stock swap (SwapItem) refused it: the reason "the stock swap refused it (its own error was sent)", result
     // EQUIP_ERR_CANT_DO_RIGHT_NOW.  Every other refusal (CanEquipItem's included: it sends nothing) leaves it false, so the caller still sends one
     InventoryResult WearClassEquipmentItem(uint8 classSlot, uint8 group, Item* item, std::string* reason = nullptr, bool* stockErrorSent = nullptr);
-    // Take off: a container item to the carried bags (one place, a bag, or anywhere: bag NULL_BAG)
-    InventoryResult TakeOffClassEquipmentItem(uint8 classSlot, uint8 group, uint8 bag = NULL_BAG, uint8 bagSlot = NULL_SLOT, std::string* reason = nullptr);
+    // Take off: a container item to the carried bags (one place, a bag, or anywhere: bag NULL_BAG).  stockErrorSent: as Wear's (the swap with a
+    // bag item forwards to Wear); false at entry
+    InventoryResult TakeOffClassEquipmentItem(uint8 classSlot, uint8 group, uint8 bag = NULL_BAG, uint8 bagSlot = NULL_SLOT, std::string* reason = nullptr,
+        bool* stockErrorSent = nullptr);
     // Move: a container item to another class's container or another group (a swap when the place holds an item)
     InventoryResult MoveClassEquipmentItem(uint8 fromClassSlot, uint8 fromGroup, uint8 toClassSlot, uint8 toGroup, std::string* reason = nullptr);
     // CMSG_SWAP_ITEM and CMSG_AUTOSTORE_BAG_ITEM with a class container (block 2) on either side (PlayerWorldEquipment.cpp hands them here)
