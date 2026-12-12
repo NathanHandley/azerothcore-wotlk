@@ -955,8 +955,13 @@ void Player::HandleDrowning(uint32 time_diff)
     if (!m_MirrorTimerFlags)
         return;
 
+    // A flooded dungeon may have no air pockets at all.
+    bool flooded = MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Aqua;
+    if (flooded && m_MirrorTimer[BREATH_TIMER] != DISABLED_MIRROR_TIMER)
+        StopMirrorTimer(BREATH_TIMER);
+
     // In water
-    if (m_MirrorTimerFlags & UNDERWATER_INWATER)
+    if (!flooded && (m_MirrorTimerFlags & UNDERWATER_INWATER))
     {
         // Breath timer not activated - activate it
         if (m_MirrorTimer[BREATH_TIMER] == DISABLED_MIRROR_TIMER)
@@ -15601,6 +15606,8 @@ static constexpr uint32  SPELL_DIVINE_PROTECTION    = 498;
 
 void Player::HandleFall(MovementInfo const& movementInfo)
 {
+    if (MWAstralVeils::LandAfterDrain(this, movementInfo.pos.GetPositionZ()))
+        return;
     // calculate total z distance of the fall
     float z_diff = m_lastFallZ - movementInfo.pos.GetPositionZ();
 

@@ -12487,6 +12487,7 @@ void Unit::RemoveFromWorld()
 {
     if (IsInWorld() && GetMap()->IsAstral())
     {
+        CustomData.Erase("MW.Drain");
         CustomData.Erase("MW.Lightveil");
         CustomData.Erase("MW.EmberBurn");
         MWInversion::SetVeil(this, false);

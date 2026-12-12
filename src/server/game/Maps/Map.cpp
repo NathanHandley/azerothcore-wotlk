@@ -17,6 +17,7 @@
 
 #include "Map.h"
 #include "MWAstralVeils.h"
+#include "MWFlood.h"
 #include "MWAstralHazards.h"
 #include "EQZoneMap.h"
 #include "Battleground.h"
@@ -1342,6 +1343,30 @@ void Map::GetZoneAndAreaId(uint32 phaseMask, uint32& zoneid, uint32& areaid, flo
 
 // MergedWorlds EQ: liquid on an EverQuest map comes from EQ's regions, since its WMO liquid lives in groups of their own (no floor under
 // it for the vmap lookup to find), just as the EQ server took liquid from the zone's region tree
+static MWFlood::Surface const* FloodSurface(Map const& map)
+{
+    return map.IsAstral() && MWAstralVeils::ForMap(map.GetId()) == MWAstralVeils::Aqua ?
+        MWFlood::Find(map.GetDataId()) : nullptr;
+}
+
+static LiquidData FloodLiquid(MWFlood::Surface const& water, float floor, float z, float collisionHeight, Optional<uint8> requested)
+{
+    LiquidData result;
+    uint32 flags = MAP_LIQUID_TYPE_WATER;
+    if (auto* type = sLiquidTypeStore.LookupEntry(water.liquid))
+        flags = 1u << type->Type;
+    if ((requested && !(*requested & flags)) || floor >= water.level)
+        return result;
+    result.Level = water.level;
+    result.DepthLevel = floor;
+    result.Entry = water.liquid;
+    result.Flags = flags;
+    float depth = water.level - z;
+    result.Status = depth > collisionHeight ? LIQUID_MAP_UNDER_WATER : depth > 0.0f ?
+        LIQUID_MAP_IN_WATER : depth > -0.1f ? LIQUID_MAP_WATER_WALK : LIQUID_MAP_ABOVE_WATER;
+    return result;
+}
+
 static bool EmberEvaporates(Map const& map, LiquidData const& data)
 {
     return (data.Flags & (MAP_LIQUID_TYPE_WATER | MAP_LIQUID_TYPE_OCEAN)) &&
@@ -1382,6 +1407,9 @@ LiquidData Map::GetEverQuestLiquidData(float x, float y, float z, float collisio
 
 LiquidData const Map::GetLiquidData(uint32 phaseMask, float x, float y, float z, float collisionHeight, Optional<uint8> ReqLiquidType)
 {
+    if (auto* water = FloodSurface(*this))
+        return FloodLiquid(*water, GetHeight(phaseMask, x, y, z + 0.5f, true, 2000.0f), z, collisionHeight, ReqLiquidType);
+
     if (_eqZoneMap) // MergedWorlds EQ
         return GetEverQuestLiquidData(x, y, z, collisionHeight, ReqLiquidType);
 
@@ -1605,6 +1633,12 @@ void Map::GetFullTerrainStatusForPosition(uint32 phaseMask, float x, float y, fl
         }
     }
 
+    if (auto* water = FloodSurface(*this))
+    {
+        data.liquidInfo = FloodLiquid(*water, data.floorZ, z, collisionHeight, reqLiquidType);
+        return;
+    }
+
     // MergedWorlds EQ: liquid on an EverQuest map comes from EQ's regions
     if (_eqZoneMap)
         data.liquidInfo = GetEverQuestLiquidData(x, y, z, collisionHeight, reqLiquidType);
@@ -1614,6 +1648,8 @@ void Map::GetFullTerrainStatusForPosition(uint32 phaseMask, float x, float y, fl
 
 float Map::GetWaterLevel(float x, float y) const
 {
+    if (auto* water = FloodSurface(*this))
+        return water->level;
     if (GridTerrainData* gmap = const_cast<Map*>(this)->GetGridTerrainData(x, y))
     {
         float level = gmap->getLiquidLevel(x, y);

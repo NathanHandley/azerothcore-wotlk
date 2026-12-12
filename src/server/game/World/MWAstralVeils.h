@@ -13,6 +13,7 @@ namespace MWAstralVeils
     Veil ForMap(uint32 mapId);
     // Includes direct module restorations which bypass HealInfo.
     uint32 Healing(Unit const* target, uint32 amount);
+    bool LandAfterDrain(Player* player, float landingZ);
     void Update();
     void SendOnArrival(Player* player);
     bool Command(uint8 world, char const* choice, std::string& reply);

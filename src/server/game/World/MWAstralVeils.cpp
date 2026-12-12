@@ -66,6 +66,12 @@ namespace
         player->SendDirectMessage(&packet);
     }
 
+    struct Drain final : DataMap::Base
+    {
+        uint32 map = 0, started = 0;
+        float height = 0;
+    };
+
     void Apply(int rank)
     {
         uint8 world = Worlds[rank];
@@ -80,13 +86,32 @@ namespace
             uint32 id = player->GetMapId();
             if (!MapWorlds::IsAstralMap(id) || MapWorlds::GetWorldOfMap(id) != world)
                 return;
-            if ((previous == Ember || next == Ember) && player->IsInWorld())
+            if (previous == Aqua && player->IsInWorld() && player->HasUnitMovementFlag(MOVEMENTFLAG_SWIMMING))
+            {
+                auto* fall = player->CustomData.GetDefault<Drain>("MW.Drain");
+                fall->map = id;
+                fall->height = player->GetPositionZ();
+                fall->started = getMSTime();
+            }
+            if ((previous == Ember || next == Ember || previous == Aqua || next == Aqua) && player->IsInWorld())
                 player->UpdatePositionData();
             Send(player, next);
             ChatHandler(player->GetSession()).PSendSysMessage("Astral {} {} {}.", MWWorlds::GetWorldName(world),
                 next == Clear ? "is" : "lies under the", Names[next]);
         });
     }
+}
+
+// Only the first descent from the old water column can qualify.
+bool LandAfterDrain(Player* player, float landingZ)
+{
+    auto* fall = player->CustomData.Get<Drain>("MW.Drain");
+    if (!fall)
+        return false;
+    bool safe = player->GetMapId() == fall->map && landingZ < fall->height &&
+        getMSTimeDiff(fall->started, getMSTime()) <= 5000 + (fall->height - landingZ) * 25;
+    player->CustomData.Erase("MW.Drain");
+    return safe;
 }
 
 Veil ForMap(uint32 mapId)
