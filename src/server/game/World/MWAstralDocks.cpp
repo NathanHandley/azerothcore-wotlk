@@ -1,5 +1,5 @@
 #include "MWAstralDocks.h"
-#include "MWAstralVeils.h"
+#include "MapWorlds.h"
 #include "Chat.h"
 #include "GameObject.h"
 #include "Map.h"
@@ -74,12 +74,11 @@ namespace
 
 void MWAstralDocks::Update(Map* map, uint32 diff)
 {
-    using namespace MWAstralVeils;
     if (!map->IsAstral() || map->GetWorldId() != MAP_WORLD_AZEROTH || map->IsDungeon())
         return;
-    Veil veil = ForMap(map->GetId());
+    bool open = MapWorlds::IsPlaneOpen(MAP_WORLD_AZEROTH, MAP_PLANE_ASTRAL);
     auto* service = map->CustomData.Get<Service>("MW.Docks");
-    if (!service && veil != Ember && veil != Aqua)
+    if (!service && !open)
         return;
     if (!service)
         service = map->CustomData.GetDefault<Service>("MW.Docks");
@@ -99,7 +98,7 @@ void MWAstralDocks::Update(Map* map, uint32 diff)
                 continue;
             auto& guid = service->portals[i][end];
             GameObject* gate = guid ? map->GetGameObject(guid) : nullptr;
-            if (veil != Aqua && (line.air || veil != Ember))
+            if (!open)
             {
                 if (gate)
                     gate->Delete();
@@ -109,7 +108,9 @@ void MWAstralDocks::Update(Map* map, uint32 diff)
             Pad const& to = line.dock[1 - end];
             map->DoForAllPlayers([&](Player* player)
             {
-                if (!player->IsInWorld() || player->IsBeingTeleported())
+                if (!player->IsInWorld() || player->IsBeingTeleported() || player->GetDataMapId() != from.map)
+                    return;
+                if (!player->CanEnterAstralMap(MapWorlds::GetMapOfPlane(to.map, MAP_PLANE_ASTRAL)))
                     return;
                 float distance = player->GetExactDist(from.x, from.y, from.z);
                 if (distance > 75)
@@ -134,18 +135,20 @@ void MWAstralDocks::Update(Map* map, uint32 diff)
                 if (distance > 3)
                     state->ready = true;
                 if (!state->ready || distance > 1.8f || player->GetVehicle() || player->GetTransport() ||
-                    player->IsInFlight() || player->IsInCombat() || !player->IsWithinLOS(from.x, from.y, from.z + 1))
+                    player->IsMounted() || player->IsFlying() || player->IsInFlight() || player->IsInCombat() || !player->IsWithinLOS(from.x, from.y, from.z + 1))
                     return;
                 state->ready = false;
                 crossings.emplace_back(player, &to);
             });
         }
-    if (veil != Ember && veil != Aqua)
+    if (!open)
         map->CustomData.Erase("MW.Docks");
     for (auto [player, to] : crossings)
     {
         uint32 target = MapWorlds::GetMapOfPlane(to->map, MAP_PLANE_ASTRAL);
-        if (player->CanEnterAstralMap(target) && !player->IsBeingTeleported() && ForMap(target) == veil)
-            player->TeleportTo(target, to->x, to->y, to->z + 0.5f, player->GetOrientation(), TELE_TO_EXACT_MAP);
+        // Until moving passenger services are mirrored, the portals serve every day.
+        // Pass the physical destination to A1b so its plane selection stays authoritative.
+        if (player->CanEnterAstralMap(target) && !player->IsBeingTeleported())
+            player->TeleportTo(to->map, to->x, to->y, to->z + 0.5f, player->GetOrientation());
     }
 }
