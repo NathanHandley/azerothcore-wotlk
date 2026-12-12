@@ -2868,10 +2868,13 @@ public:
     // MergedWorlds research 37 (37-E2; MWExperience.h, PlayerClassSet.cpp): THE entry for experience a body earned.  Behind the gate
     // (MWExperience::AreSharesOn) it credits the Secondary its share (stock curve: GiveClassXP and, at its top, OnPlayerGiveXPToProgression with
     // the slot; a class whose world owns its progress: its handler's CreditClassExperience) and, while the Primary is at its top, hands the Bonus
-    // the unshared amount through OnPlayerGiveXPToProgression with MW_CLASS_SLOT_BONUS (the module applies its own share, D1999/T920 Q2).
+    // the unshared amount through OnPlayerGiveXPToProgression with MW_CLASS_SLOT_BONUS (the module applies its own share, D1999/T920 Q2), only on an
+    // award the Primary takes (T954, O-315 pending) and never while the world clamp holds the Primary (T953).
     // Returns what the Primary takes: award.amount (clamped to uint32) when award.primaryTakes, else 0; ALWAYS that, gate on or off, guard or not
     // (the Primary is identity while Azeroth and Norrath share one table, O-178).  Never raises the Primary's level.  Not re-entrant: a nested call
-    // is logged and gives no share.  The player's map thread (or the world thread, as GiveXP's callers)
+    // is logged and gives no share.  The player's map thread (or the world thread, as GiveXP's callers).  primaryTakes true is for stock callers only
+    // (Player::GiveXP, world MW_WORLD_AZEROTH): the Primary is identity only because Azeroth's table values the amount (review E2 N8); a module
+    // passes false
     uint32 AwardBodyExperience(MWXPAward const& award);
     // The Primary's talent hold level (MWClassSet::talentHoldLevel; TODO T29).  The setter keeps it in memory for the record's save; while the
     // character loads (a module's OnPlayerLoadFromDB) it is written with mw_character at the end of the load

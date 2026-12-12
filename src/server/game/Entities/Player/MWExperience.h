@@ -128,7 +128,7 @@ struct MWXPConfig
     float secondaryShare = 50.0f;               // percent (O-031)
     float maxLevelsPerAward = 0.5f;             // at most this much of one level of a class per award; 0 = no cap
     bool convert = true;                        // false: the share is SecondaryShare of the raw amount (rollback, X11)
-    bool logAwards = false;                     // one debug line per award (37-E2)
+    bool logAwards = false;                     // one INFO line on server.mwclass per award (37-E2)
 };
 
 // The share math's input (spec 3.2, 3.6, 3.11; Rev 1 Lane RO answers 1 and 2).  Pure: no table or config is read
@@ -181,7 +181,9 @@ public:
     // The gate in words (the startup/reload closing line, .mwclass xp simulate)
     [[nodiscard]] std::string GateText() const;
 
-    // 37-E3's xp-award selftest: the gate forced on for one scope (and restored), so the case passes with any deployed conf.  Selftests only
+    // 37-E3's xp-award selftest: the gate forced on for one scope (and restored), so the case passes with any deployed conf.  Selftests only.
+    // PROCESS-GLOBAL: while it lives every player's award is forced on.  Safe only because the selftest harness runs alone on the world thread
+    // with the maps joined and no other session in the world; never use it from a map-thread test or with other players online (review E2 N9)
     class ScopedForceForSelfTest
     {
     public:

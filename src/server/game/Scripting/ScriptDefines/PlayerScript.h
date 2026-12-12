@@ -1026,6 +1026,12 @@ public:
 
     /**
      * @brief This hook is called when XP is calculated for the player, and is used to modify the player level used in the XP formulas.
+     *        MergedWorlds (research 37, 37-E2, review E2 S2): the core may also call it outside GiveXP's own level test, with no experience
+     *        given to the Primary after it: Player::AwardBodyExperience asks it (only while MWExperience::AreSharesOn) whether the Primary is at its
+     *        top for the Bonus.  Under ruling T954 (a) that is on GiveXP's own awards only; under O-315's (b) it would also be the money branch,
+     *        exploration at the max and, from 37-E4, a module's own reports.  A handler must treat it as a query, or guard any state it sets
+     *        (mod-everquest's adds the player to PlayersGainingExperience: 37-E4 must guard that, e.g. with its
+     *        EverQuestRealExperienceLevelReadGuard)
      *
      * @param player Contains information about the Player
      * @param level The level that should be used for XP gain calculations
@@ -1324,8 +1330,8 @@ public:
      *        (alive, no-XP flags, loot recipient, world clamp, set fit, stock progress), after OnPlayerBeforeGetLevelForXPGain and the favored-zone
      *        factor.  Below the top GiveXP is unchanged and this is not called for the Primary.  Research 37 (37-E2): Player::AwardBodyExperience
      *        also calls it, only while MWExperience::AreSharesOn (dark until 37-E4), with MW_CLASS_SLOT_SECONDARY (the part of a stock-curve
-     *        Secondary's share its record could not take because it is at its top) and MW_CLASS_SLOT_BONUS (the UNSHARED KE x B_G(L_b) while the
-     *        Primary is at GiveXP's top; the module applies its own share, e.g. EverQuest.AA.BonusSharePercent).  The core sends no experience
+     *        Secondary's share its record could not take because it is at its top) and MW_CLASS_SLOT_BONUS (the UNSHARED KE x B_G(L_b) of an
+     *        award the Primary takes, GiveXP's, while the Primary is at GiveXP's top and not world-clamped (T953, T954/O-315); the module applies its own share, e.g. EverQuest.AA.BonusSharePercent).  The core sends no experience
      *        line here; the module that takes it sends its own.  The trial-account cap also lands in that branch, so the module tests its own
      *        class top.  The player's map thread (or the world thread, as GiveXP's callers)
      *
@@ -1342,7 +1348,7 @@ public:
     /**
      * @brief MergedWorlds (research 37 D1948/D1956, 37-E2): may this class slot take its cross-world share of this award?  Asked by
      *        Player::AwardBodyExperience (only while MWExperience::AreSharesOn), after its own guards, once for the Secondary (slot 1) when it
-     *        has one and once for the Bonus (slot 2) when the Primary is at its top.  Any script returning false vetoes that slot for this award
+     *        has one and once for the Bonus (slot 2) on an award the Primary takes while the Primary is at its top.  Any script returning false vetoes that slot for this award
      *        (mod-everquest: a mentorship's level-adjusted character, D1956; mod-rowow: an in-form quest, Rev 1 A5; mod-cityofheroes: E5).
      *        Never asked for the Primary.  The player's map thread (or the world thread)
      *

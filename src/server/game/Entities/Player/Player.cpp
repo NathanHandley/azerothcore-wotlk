@@ -2751,8 +2751,9 @@ void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward,
     // the Primary, not the Secondary: research 14 Q2), the set-fit guard (the entry makes its own) and IsLevelStockProgress (an owned Primary out of
     // form still shares stock awards, Rev 1 M2).  Stock rules valued xp, so Azeroth's table (T578 LC-8; Norrath shares it, O-178), at GetLevel(),
     // the clamped play level when clamped.  It returns xp unchanged, always (the Primary is identity), and does nothing at all until 37-E4
-    // declares the Secondary pool retired (MWExperience::AreSharesOn)
-    xp = AwardBodyExperience({ uint8(MW_WORLD_AZEROTH), GetLevel(), xp, uint8(source), victim, true });
+    // declares the Secondary pool retired (MWExperience::AreSharesOn).  The source is QUEST_DF whenever isLFGReward, so the entry's dead test (it
+    // derives isLFGReward from QUEST_DF) can never differ from the one above (review E2 N3)
+    xp = AwardBodyExperience({ uint8(MW_WORLD_AZEROTH), GetLevel(), xp, uint8(isLFGReward ? XPSOURCE_QUEST_DF : source), victim, true });
 
     // MergedWorlds stage 3b-2: no experience while the world clamp holds the level lower (the owner's Q1 default).  Without this the level-up
     // loop below would count from the play level and GiveLevel(play level + 1) would take the real level DOWN to it
@@ -6975,7 +6976,7 @@ void Player::CheckAreaExploreAndOutdoor()
                 SendExplorationExperience(areaId, 0);
                 // MergedWorlds research 37 (37-E2, PLAN Rev 1 M3; spec X4): at the server's max, or at mod-everquest's LevelCap park (the hook above
                 // reports 255), the Primary gets nothing and GiveXP is never reached, so the Secondary's share of the would-be amount is given here:
-                // the stock amount at the real level GetLevel(), primaryTakes false.  No OnPlayerGiveXP (as RewardQuest's money branch: nothing is
+                // the stock amount at the unit's level GetLevel() (the play level when clamped, as X7), primaryTakes false.  No OnPlayerGiveXP (as RewardQuest's money branch: nothing is
                 // given to the body).  Only while the gate is open, so trunk runs nothing new here before 37-E4
                 if (sMWExperience->AreSharesOn())
                     if (uint32 wouldBe = explorationXP(GetLevel()))

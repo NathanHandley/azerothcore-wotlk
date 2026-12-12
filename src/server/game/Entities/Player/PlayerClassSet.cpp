@@ -1249,9 +1249,17 @@ namespace
     // Research 37 (37-E2, PLAN Rev 1 M1): whether Player::GiveXP would take the Primary's top branch now.  Mirrors Player.cpp's GiveXP line for line
     // (keep the two in step): its level after OnPlayerBeforeGetLevelForXPGain (mod-everquest's LevelCap park reports 255, so the park counts as the
     // top, as for the Primary's own AA), at or above its maxLevel (the server's max, the Primary class's max, the trial cap: the trial cap counts).
-    // A Primary whose world owns its progress never reaches GiveXP's branch (IsLevelStockProgress): its own class's top is its top
+    // A Primary whose world owns its progress never reaches GiveXP's branch (IsLevelStockProgress): its own class's top is its top.
+    // Ruling T953 ("mirror GiveXP", review E2 S3): a Primary held by the world clamp is never at its top here, because GiveXP returns at its clamp
+    // guard before its top branch, so a clamped Primary never earns its own AA and its Bonus earns none either (whatever the park hook reports).
+    // Review E2 S2: this fires OnPlayerBeforeGetLevelForXPGain outside GiveXP's own level test (under T954 (a) only for GiveXP's awards; under
+    // O-315's (b) also the money branch, exploration at the max and, from 37-E4, every module report).  mod-everquest's handler is not a pure
+    // query (it adds the player to PlayersGainingExperience): a module must treat the hook as a query or guard it; see the hook's doc
     bool IsPrimaryAtExperienceTop(Player const* player)
     {
+        if (player->IsWorldLevelClamped())
+            return false;
+
         MWActiveClass const& primary = player->GetPrimaryClass();
         if (player->GetClassSet().loaded && primary.IsSet() && sMWClassMgr->IsClassProgressOwnedByWorld(primary.cls))
             return player->GetClassRealLevel(MW_CLASS_SLOT_PRIMARY) >= Player::GetClassMaxLevel(primary.cls);
@@ -1410,13 +1418,19 @@ uint32 Player::AwardBodyExperience(MWXPAward const& award)
         }
     }
 
-    // ---- The Bonus (D1999, T920 Q2, Rev 1 M1/N3): past its top it earns EverQuest AA, only while the PRIMARY is at its top (O-210).  The core
+    // ---- The Bonus (D1999, T920 Q2, Rev 1 M1/N3, T954): past its top it earns EverQuest AA, only on an award the Primary takes while the PRIMARY
+    // is at its top (O-210).  The core
     // passes the unshared KE x B_G(L_b) and never a level credit (D1940); mod-everquest's WillCreditAA decides whether the Bonus itself is at its
     // own top and applies EverQuest.AA.BonusSharePercent.  A class whose world owns its progress earns nothing here ----
     MWActiveClass const& bonus = m_mwClassSet.slots[MW_CLASS_SLOT_BONUS];
     if (bonus.IsSet() && !sMWClassMgr->IsClassProgressOwnedByWorld(bonus.cls))
     {
-        if (!IsPrimaryAtExperienceTop(this))
+        // Ruling T954 (review E2 S1; owner question O-315, pending with Nathan, default (a)): (a) the Bonus earns only on an award the Primary
+        // takes (primaryTakes: GiveXP's), never on one paid elsewhere (RewardQuest's money branch, exploration at the max or the park, 37-E4's
+        // zeroing-site reports).  (b), the Bonus on every award while the Primary is at its top, is a one-line flip: drop the primaryTakes test below
+        if (!award.primaryTakes)
+            outcome += "; Bonus: the Primary is paid elsewhere";
+        else if (!IsPrimaryAtExperienceTop(this))
             outcome += "; Bonus: the Primary is below its top";
         else if (!sScriptMgr->OnPlayerCanEarnClassShare(this, MW_CLASS_SLOT_BONUS, award))
             outcome += "; Bonus: vetoed by a module (OnPlayerCanEarnClassShare)";
@@ -1426,8 +1440,12 @@ uint32 Player::AwardBodyExperience(MWXPAward const& award)
             uint64 const amount = config.convert ? MWExperience::RoundCredit(ke * bonusBase, ke > 0.0 && bonusBase > 0.0) : award.amount;
             uint32 const bonusXP = uint32(std::min<uint64>(amount, std::numeric_limits<uint32>::max()));
             if (bonusXP)
+            {
                 sScriptMgr->OnPlayerGiveXPToProgression(this, MW_CLASS_SLOT_BONUS, bonusXP, award.victim);
-            outcome += Acore::StringFormat("; Bonus ({}, {}): {} to the top seam (unshared)", uint32(bonus.cls.world), bonus.key, bonusXP);
+                outcome += Acore::StringFormat("; Bonus ({}, {}): {} to the top seam (unshared)", uint32(bonus.cls.world), bonus.key, bonusXP);
+            }
+            else
+                outcome += Acore::StringFormat("; Bonus ({}, {}): 0, no call", uint32(bonus.cls.world), bonus.key);
         }
     }
 

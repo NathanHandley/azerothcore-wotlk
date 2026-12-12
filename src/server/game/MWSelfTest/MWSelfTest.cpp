@@ -2759,6 +2759,9 @@ private:
                     bool const withCoH = killWorld == MW_WORLD_PRIMAL_EARTH || classWorld == MW_WORLD_PRIMAL_EARTH;
                     bool pass = true;
                     std::string detail;
+                    // Review E2 N6: one award of two kills' worth (A = 2 x B_W(L), KE 2) wants 2 x 0.5 x B_G(L): the kill world's row is the divisor
+                    bool passDouble = true;
+                    std::string detailDouble;
                     for (uint8 level : { uint8(30), uint8(45), uint8(60) })
                     {
                         if (level == 60 && withCoH)
@@ -2780,6 +2783,15 @@ private:
                         pass = pass && ok;
                         detail += Acore::StringFormat("{}L{}: 10 kills base {} (want {:.1f}), job {} (want {:.1f}){}", detail.empty() ? "" : "; ", uint32(level),
                             one.base * 10, wantBase, one.job * 10, wantJob, ok ? "" : " FAIL");
+                        MWXPShareInput doubleIn = in;
+                        doubleIn.amount = 2.0 * amount;
+                        MWXPShareResult const two = MWExperience::ComputeShare(doubleIn);
+                        double const wantBase2 = 2.0 * 0.5 * in.classBase;
+                        double const wantJob2 = 2.0 * 0.5 * in.classJob;
+                        bool const ok2 = amount > 0.0 && std::fabs(double(two.base) - wantBase2) <= 1.0 && std::fabs(double(two.job) - wantJob2) <= 1.0;
+                        passDouble = passDouble && ok2;
+                        detailDouble += Acore::StringFormat("{}L{}: A {:.1f} base {} (want {:.1f}), job {} (want {:.1f}){}", detailDouble.empty() ? "" : "; ",
+                            uint32(level), doubleIn.amount, two.base, wantBase2, two.job, wantJob2, ok2 ? "" : " FAIL");
                         // The Primary rows (only WoW <-> EverQuest exist, D1939): 100% of one kill is the amount itself
                         if (!owned && (killWorld == MW_WORLD_AZEROTH || killWorld == MW_WORLD_NORRATH))
                         {
@@ -2795,6 +2807,8 @@ private:
                     }
                     Record(Acore::StringFormat("pair.{}.{}", uint32(killWorld), uint32(classWorld)), pass, Acore::StringFormat("kill world {} ({}), class "
                         "world {} ({}): {}", uint32(killWorld), MWWorlds::GetWorldName(killWorld), uint32(classWorld), MWWorlds::GetWorldName(classWorld), detail));
+                    Record(Acore::StringFormat("pair.{}.{}.x2", uint32(killWorld), uint32(classWorld)), passDouble, Acore::StringFormat("kill world {}, class "
+                        "world {}, one award of 2 x B_W(L): {}", uint32(killWorld), uint32(classWorld), detailDouble));
                 }
             }
             return StepState::Done;
@@ -2835,15 +2849,18 @@ private:
             MWXPShareInput x6in = stock(980.0, 80, 80, 0);
             x6in.levelSpan = 1670800;
             MWXPShareResult const x6 = MWExperience::ComputeShare(x6in);
-            Record("x6", x6.base == 490 && !x6.capped, Acore::StringFormat("credit {} (want 490: the seam's rest at the top)", x6.base));
+            Record("x6", x6.base == 490 && !x6.capped, Acore::StringFormat("credit {} (want 490, uncapped on the bar below; ComputeShare only: GiveClassXP "
+                "and the seam are the rig's p6 row)", x6.base));
             // X7: Primary clamped to 20 on Norrath (L_b = the play level 20; A = one level-20 kill, 145), Secondary 30: L_credit 20, ten kills 725
             RecordNear("x7", double(MWExperience::ComputeShare(stock(145.0, 20, 30, 38800)).base * 10), 725.0, 10.0, "L_b 20 (clamped), L_credit 20");
             // X11: Convert 0: 50% of the raw amount (535 -> 268)
             MWXPShareInput x11in = stock(535.0, 60, 10, 7600);
             x11in.convert = false;
             RecordNear("x11", double(MWExperience::ComputeShare(x11in).base), 268.0, 0.0, "Convert 0: 50% of the raw amount");
-            // X13: rest is added by GiveXP after the entry, so A never holds it: the share of a rested kill is the share of the kill (X1's numbers)
-            RecordNear("x13", double(MWExperience::ComputeShare(stock(535.0, 60, 10, 7600)).base), 48.0, 0.0, "the rested kill's A is the kill's (535)");
+            // X13: rest is added by GiveXP after the entry, so A never holds it: the share of a rested kill is the share of the kill.  X1's input on
+            // purpose (one kill): the argument is that A is the same, not new math
+            RecordNear("x13", double(MWExperience::ComputeShare(stock(535.0, 60, 10, 7600)).base), 48.0, 0.0, "X1's input: the rested kill's A is the "
+                "kill's (535)");
             Info("module rows, not math (their chunks prove them): X5 park would-be amount (37-E4), X8 mentorship veto (37-E4), X9 Ragnarok base 99 job "
                 "(37-E6), X10 City of Heroes debt (37-E5), X12 pool row kept, no fill (37-E4), X14 Ragnarok GM exp and resurrection refund (37-E6)");
             return StepState::Done;
@@ -2933,6 +2950,55 @@ private:
                 Record("credit", credit > 0 && record && (record->level > level0 || record->xp != xp0), Acore::StringFormat("record level {} xp {} moved "
                     "from {} {} (two shares of {} cross a level or the top: only movement is checked)", record ? uint32(record->level) : 0,
                     record ? record->xp : 0, uint32(level0), xp0, credit));
+            // 4. Review E2 S5, still forced: (a) PLAYER_FLAGS_NO_XP_GAIN: the entry's guard gives no share and still hands the amount back; the flag
+            // is cleared again (left as found).  (b) An award whose credit is over MaxLevelsPerAward x the bar: the live cap takes exactly the cap
+            {
+                MWExperience::ScopedForceForSelfTest force;
+
+                MWClassRecordRow const* before = player->GetClassRecord(secondary.cls.world, secondary.key);
+                uint8 const levelA = before ? before->level : 0;
+                uint32 const xpA = before ? before->xp : 0;
+                bool const hadNoXP = player->HasPlayerFlag(PLAYER_FLAGS_NO_XP_GAIN);
+                if (!hadNoXP)
+                    player->SetPlayerFlag(PLAYER_FLAGS_NO_XP_GAIN);
+                uint32 const backNoXP = player->AwardBodyExperience({ uint8(MW_WORLD_AZEROTH), bodyLevel, amount, uint8(XPSOURCE_QUEST), nullptr, true });
+                if (!hadNoXP)
+                    player->RemovePlayerFlag(PLAYER_FLAGS_NO_XP_GAIN);
+                MWClassRecordRow const* after = player->GetClassRecord(secondary.cls.world, secondary.key);
+                Record("noxp", backNoXP == amount && after && after->level == levelA && after->xp == xpA && player->HasPlayerFlag(PLAYER_FLAGS_NO_XP_GAIN) == hadNoXP,
+                    Acore::StringFormat("returned {} (want {}), record level {} xp {} (want {} {}: no share), flag {} after (want {})", backNoXP, amount,
+                    after ? uint32(after->level) : 0, after ? after->xp : 0, uint32(levelA), xpA, player->HasPlayerFlag(PLAYER_FLAGS_NO_XP_GAIN) ? 1 : 0,
+                    hadNoXP ? 1 : 0));
+
+                // The cap, worked at the record's level now (the two awards above may have raised it)
+                uint8 const levelB = player->GetClassRealLevel(MW_CLASS_SLOT_SECONDARY);
+                uint32 const xpB = after ? after->xp : 0;
+                MWXPShareInput capIn = in;
+                capIn.classBase = tables ? MWExperience::ReadRow(*tables, secondary.cls.world, std::min<uint32>(levelB, bodyLevel), false) : 0.0;
+                capIn.levelSpan = sObjectMgr->GetXPForLevel(levelB);
+                uint64 const capLimit = uint64(double(capIn.levelSpan) * double(capIn.maxLevelsPerAward));
+                if (levelB >= Player::GetClassMaxLevel(secondary.cls) || !capIn.levelSpan || !(capIn.maxLevelsPerAward > 0.0f) || !capLimit || !credit)
+                    Info(Acore::StringFormat("cap row skipped: Secondary level {} bar {} MaxLevelsPerAward {:.2f} credit {} (needs a level below the top, a "
+                        "bar and a cap)", uint32(levelB), capIn.levelSpan, capIn.maxLevelsPerAward, credit));
+                else
+                {
+                    // Enough kills' worth that the uncapped credit is at least twice the cap (clamped to what an award can carry)
+                    uint64 const times = capLimit * 2 / credit + 2;
+                    uint32 const bigAmount = uint32(std::min<uint64>(uint64(amount) * times, std::numeric_limits<uint32>::max()));
+                    capIn.amount = double(bigAmount);
+                    MWXPShareResult const capShare = MWExperience::ComputeShare(capIn);
+                    uint32 const backCap = player->AwardBodyExperience({ uint8(MW_WORLD_AZEROTH), bodyLevel, bigAmount, uint8(XPSOURCE_QUEST), nullptr, true });
+                    MWClassRecordRow const* capped = player->GetClassRecord(secondary.cls.world, secondary.key);
+                    bool const inBar = uint64(xpB) + capShare.base < capIn.levelSpan;
+                    bool const moved = capped && (inBar ? (capped->level == levelB && uint64(capped->xp) == uint64(xpB) + capShare.base)
+                        : (capped->level == levelB + 1));
+                    Record("cap", capShare.capped && capShare.base == capLimit && backCap == bigAmount && moved, Acore::StringFormat("amount {} : credit {} "
+                        "capped {} (want {} = {:.2f} x bar {}, true); returned {} (want {}); record level {} xp {} ({})", bigAmount, capShare.base,
+                        capShare.capped, capLimit, capIn.maxLevelsPerAward, capIn.levelSpan, backCap, bigAmount, capped ? uint32(capped->level) : 0,
+                        capped ? capped->xp : 0, inBar ? Acore::StringFormat("want {} {}", uint32(levelB), uint64(xpB) + capShare.base)
+                        : Acore::StringFormat("want level {}: the capped credit crosses one level", uint32(levelB) + 1)));
+                }
+            }
             Record("primary", player->GetUInt32Value(PLAYER_XP) == playerXP0 && player->GetLevel() == charLevel0, Acore::StringFormat("PLAYER_XP {} level {} "
                 "(want {} {}: the entry never pays the Primary)", player->GetUInt32Value(PLAYER_XP), uint32(player->GetLevel()), playerXP0, uint32(charLevel0)));
             Record("gate.restored", sMWExperience->AreSharesOn() == sharesBefore, Acore::StringFormat("after the case: {}", sMWExperience->GateText()));
