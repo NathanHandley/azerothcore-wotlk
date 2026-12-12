@@ -16,6 +16,7 @@
  */
 
 #include "SpellAuraEffects.h"
+#include "MWInversion.h"
 #include "AreaDefines.h"
 #include "BattlefieldMgr.h"
 #include "Battleground.h"
@@ -1089,6 +1090,23 @@ void AuraEffect::PeriodicTick(AuraApplication* aurApp, Unit* caster) const
         return;
 
     Unit* target = aurApp->GetTarget();
+
+    if (aurApp->IsInverted())
+    {
+        auto direction = MWInversion::For(caster, target, GetSpellInfo());
+        if (!direction || !MWInversion::Allows(caster, target, direction))
+            return;
+        if (GetAuraType() == SPELL_AURA_PERIODIC_DAMAGE || GetAuraType() == SPELL_AURA_PERIODIC_DAMAGE_PERCENT)
+        {
+            HandlePeriodicHealAurasTick(target, caster);
+            return;
+        }
+        if (GetAuraType() == SPELL_AURA_PERIODIC_HEAL)
+        {
+            HandlePeriodicDamageAurasTick(target, caster);
+            return;
+        }
+    }
 
     // Update serverside orientation of tracking channeled auras on periodic update ticks
     // exclude players because can turn during channeling and shouldn't desync orientation client/server
@@ -6581,7 +6599,7 @@ void AuraEffect::HandlePeriodicHealAurasTick(Unit* target, Unit* caster) const
     // ignore negative values (can be result apply spellmods to aura damage
     int32 damage = std::max(m_amount, 0);
 
-    if (GetAuraType() == SPELL_AURA_OBS_MOD_HEALTH)
+    if (GetAuraType() == SPELL_AURA_OBS_MOD_HEALTH || GetAuraType() == SPELL_AURA_PERIODIC_DAMAGE_PERCENT)
     {
         // Taken mods
         float TakenTotalMod = 1.0f;

@@ -1,5 +1,6 @@
 #include "MWInversion.h"
 #include "SpellInfo.h"
+#include "SpellAuras.h"
 #include "Unit.h"
 
 namespace
@@ -19,11 +20,23 @@ namespace
             return;
         state->*source = enable;
         if (!state->encounter && !state->veil)
+        {
             target->CustomData.Erase("MW.Inversion");
+            // Never let a reversed periodic spell revert to its original polarity on the wrong unit.
+            target->RemoveAppliedAuras([](AuraApplication const* app) { return app->IsInverted(); });
+        }
     }
 
     MWInversion::Direction Classify(SpellEffectInfo const& effect, SpellInfo const* spell)
     {
+        if (effect.IsAura())
+        {
+            if (effect.ApplyAuraName == SPELL_AURA_PERIODIC_HEAL)
+                return MWInversion::Harm;
+            if ((effect.ApplyAuraName == SPELL_AURA_PERIODIC_DAMAGE || effect.ApplyAuraName == SPELL_AURA_PERIODIC_DAMAGE_PERCENT) &&
+                !(spell->GetSchoolMask() & SPELL_SCHOOL_MASK_NORMAL))
+                return MWInversion::Restore;
+        }
         switch (effect.Effect)
         {
             case SPELL_EFFECT_HEAL:
