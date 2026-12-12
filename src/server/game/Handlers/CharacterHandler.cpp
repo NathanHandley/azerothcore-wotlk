@@ -327,6 +327,19 @@ bool LoginQueryHolder::Initialize()
     stmt->SetData(0, rawGUID);
     res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_WORLD_POSITIONS, stmt);
 
+    // MW-DEV 66c (66e design Rev 2 section 2.4): the four transmog tables by guid.  The learned rows are read by 66c (before _LoadInventory); the
+    // applied looks and the outfits are 66e's to read
+    for (std::pair<PlayerLoginQueryIndex, CharacterDatabaseStatements> const& appearanceQuery : {
+        std::make_pair(PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_LEARNED, CHAR_SEL_MW_APPEARANCE_LEARNED),
+        std::make_pair(PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_APPLIED, CHAR_SEL_MW_APPEARANCE_APPLIED),
+        std::make_pair(PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_OUTFITS, CHAR_SEL_MW_OUTFITS),
+        std::make_pair(PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_OUTFIT_SLOTS, CHAR_SEL_MW_OUTFIT_SLOTS) })
+    {
+        stmt = CharacterDatabase.GetPreparedStatement(appearanceQuery.second);
+        stmt->SetData(0, rawGUID);
+        res &= SetPreparedQuery(appearanceQuery.first, stmt);
+    }
+
     return res;
 }
 

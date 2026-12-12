@@ -1435,6 +1435,7 @@ InventoryResult Player::MoveItemToCarriedInventory(Item* item, uint8 toInventory
             item->SetNotRefundable(this);
         if (item->IsBOPTradable())
             item->ClearSoulboundTradeable(this);
+        LearnBoundAppearance(item);                         // MW-DEV 66c (research 20 D801): the refund and loot-trade windows ended with the item kept
     }
 
     std::string where;

@@ -760,6 +760,20 @@ enum CharacterDatabaseStatements : uint32
     CHAR_DEL_MW_CHARACTER_WORLD_POSITIONS,
     CHAR_UPD_MW_CHARACTER_LAST_WORLD,
 
+    // MW-DEV 66c (research 20 Revision 1 section 5; 66e design Rev 2 section 2): the four transmog tables (learned by 66c; applied and outfits read by
+    // 66e), the first-login pass's one query (D803) and the marker's bit write
+    CHAR_SEL_MW_APPEARANCE_LEARNED,
+    CHAR_INS_MW_APPEARANCE_LEARNED,
+    CHAR_DEL_MW_APPEARANCES_LEARNED,
+    CHAR_SEL_MW_APPEARANCE_APPLIED,
+    CHAR_DEL_MW_APPEARANCES_APPLIED,
+    CHAR_SEL_MW_OUTFITS,
+    CHAR_DEL_MW_OUTFITS,
+    CHAR_SEL_MW_OUTFIT_SLOTS,
+    CHAR_DEL_MW_OUTFIT_SLOTS,
+    CHAR_SEL_MW_APPEARANCE_FIRST_LOGIN,
+    CHAR_UPD_MW_CHARACTER_FLAG_BITS,
+
     // MW-DEV 18.15a (research 18 chunk 18.15, PLAN Rev 1 C2/C6): the framed character list block, all by account (MWEnumQueryHolder)
     CHAR_SEL_MW_ENUM_CHARACTER,
     CHAR_SEL_MW_ENUM_IDENTITY,

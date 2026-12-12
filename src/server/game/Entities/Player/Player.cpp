@@ -5056,6 +5056,15 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
                     trans->Append(stmt);
                 }
 
+                // MW-DEV 66c (66e design Rev 2 section 2.4): the four transmog tables (learned, applied, outfits and their slots)
+                for (CharacterDatabaseStatements appearanceStatement : { CHAR_DEL_MW_APPEARANCES_LEARNED, CHAR_DEL_MW_APPEARANCES_APPLIED, CHAR_DEL_MW_OUTFITS,
+                    CHAR_DEL_MW_OUTFIT_SLOTS })
+                {
+                    stmt = CharacterDatabase.GetPreparedStatement(appearanceStatement);
+                    stmt->SetData(0, lowGuid);
+                    trans->Append(stmt);
+                }
+
                 // MergedWorlds class system: the parked rows of classes and class combinations (the parked worn items go with
                 // CHAR_DEL_ITEM_INSTANCE_BY_OWNER)
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASS_SPELLS);
@@ -12038,6 +12047,8 @@ inline bool Player::_StoreOrEquipNewItem(uint32 vendorslot, uint32 item, uint8 c
 
     sScriptMgr->OnPlayerBeforeStoreOrEquipNewItem(this, vendorslot, item, count, bag, slot, pProto, pVendor, crItem, bStore);
 
+    // MW-DEV 66c (D801): the purchase binds first and the refund flag comes after, so the binding's learn is judged at the release below
+    HoldBoundAppearanceLearns();
     Item* it = bStore ? StoreNewItem(vDest, item, true) : EquipNewItem(uiDest, item, true);
     if (it)
     {
@@ -12064,6 +12075,7 @@ inline bool Player::_StoreOrEquipNewItem(uint32 vendorslot, uint32 item, uint8 c
             AddRefundReference(it->GetGUID());
         }
     }
+    ReleaseBoundAppearanceLearns();                         // MW-DEV 66c: a refundable item waits for its refund window to end
 
     sScriptMgr->OnPlayerAfterStoreOrEquipNewItem(this, vendorslot, it, count, bag, slot, pProto, pVendor, crItem, bStore);
 
@@ -17569,6 +17581,7 @@ void Player::RefundItem(Item* item)
     if (item->IsRefundExpired())    // item refund has expired
     {
         item->SetNotRefundable(this);
+        LearnBoundAppearance(item);                         // MW-DEV 66c (D801): the refund window ended with the item kept
         WorldPacket data(SMSG_ITEM_REFUND_RESULT, 8 + 4);
         data << item->GetGUID();                     // Guid
         data << uint32(10);                          // Error!
