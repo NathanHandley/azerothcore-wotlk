@@ -110,6 +110,15 @@ void WorldSession::SendTrainerList(Creature* npc)
         return;
     }
 
+    // MergedWorlds FC1 (Integrator T993, Lane Core review): a world-class trainer with no spells never sends its (empty) window, on the direct
+    // CMSG_TRAINER_LIST path too, as the gossip menu hides its option (PlayerGossip.cpp).  World-class (type 4) only: stock trainers unchanged
+    if (trainer->IsWorldClass() && trainer->GetSpells().empty())
+    {
+        LOG_DEBUG("network", "WorldSession: SendTrainerList - world-class trainer {} at {} has no spells; nothing sent", trainer->GetTrainerId(),
+            npc->GetGUID().ToString().c_str());
+        return;
+    }
+
     npc->PauseMovementForInteraction();
 
     trainer->SendSpells(npc, _player, GetSessionDbLocaleIndex());
