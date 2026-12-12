@@ -365,6 +365,9 @@ MWBoundLearnHold::~MWBoundLearnHold()
     _player->ReleaseBoundAppearanceLearns();
 }
 
+// 66c2 review S1, a rule for every learn site (66d's consume, 66e, later chunks): this is true for an entry held as source 8 (the account
+// import), so a learn site must NOT test it first and return: call _LearnAppearance / LearnAppearance, which relabels a held 8 silently
+// (_HoldsOwnAppearance is the test for "already learned by this character itself").
 bool Player::HasLearnedAppearance(uint32 itemEntry) const
 {
     return m_mwLearnedAppearances.find(itemEntry) != m_mwLearnedAppearances.end();

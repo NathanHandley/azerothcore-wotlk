@@ -112,9 +112,12 @@ public:
             auto const after = target->GetLearnedAppearances().find(proto->ItemId);
             if (after == target->GetLearnedAppearances().end() || after->second.source != MW_APPEARANCE_SOURCE_GM)
                 return Fail(handler, Acore::StringFormat("appearance learn: {} could not relabel item {} ({})", target->GetName(), proto->ItemId, proto->Name1));
+            // Review S3: under a save block the relabel waits in memory; say so instead of implying it was written
+            char const* const blocked = target->GetSaveBlockReason();
             handler->SendSysMessage(Acore::StringFormat("appearance learn: {} already had item {} ({}) from the {}; relabeled to {} (learned at {} kept, nothing "
-                "announced)", target->GetName(), proto->ItemId, proto->Name1, MWAppearance::GetSourceName(MW_APPEARANCE_SOURCE_IMPORTED_ACCOUNT),
-                MWAppearance::GetSourceName(MW_APPEARANCE_SOURCE_GM), after->second.learnedAt));
+                "announced){}", target->GetName(), proto->ItemId, proto->Name1, MWAppearance::GetSourceName(MW_APPEARANCE_SOURCE_IMPORTED_ACCOUNT),
+                MWAppearance::GetSourceName(MW_APPEARANCE_SOURCE_GM), after->second.learnedAt,
+                blocked ? Acore::StringFormat("; not written yet: kept for the next allowed save ({})", blocked) : std::string()));
             return true;
         }
         if (!target->LearnAppearance(proto->ItemId, MW_APPEARANCE_SOURCE_GM, true))
