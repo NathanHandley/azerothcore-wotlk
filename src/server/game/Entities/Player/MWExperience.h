@@ -77,7 +77,8 @@ struct MWXPAward
     uint64 amount = 0;          // A: after character-wide factors, before game-bound bonuses (rest, RaF, favored zone, patrol, card bonuses)
     uint8 source = 0;           // PlayerXPSource (Player.h): 0-4 stock, 16+ a module report (IsModuleXPSource)
     Unit* victim = nullptr;     // the creature, or null
-    bool primaryTakes = true;   // false: the Primary is paid elsewhere (a module's own path) or in money (a quest), so only Secondary/Bonus shares
+    bool primaryTakes = true;   // T961: true when the Primary is paid this award as experience in its own system (stock GiveXP, and a module's RO/CoH kill or quest
+                                // paid as experience); false only when it is paid in money (RewardQuest's money branch), so only Secondary/Bonus shares
 };
 
 enum MWXPRowState : uint8
