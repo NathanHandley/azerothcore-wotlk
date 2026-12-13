@@ -1627,6 +1627,7 @@ void Player::_BuildMetaBonus(std::array<float, MW_META_BONUS_SLOTS>& bonus, uint
         }
     }
 
+    // Integrator T1150 (OQ2): open-world flagged PvP scaling must be built before PvPScale is set != 1 (BG and arena maps only today).
     // Spec 10.3 (D1345, D1894): every total times MW.Meta.PvPScale on a battleground or arena map (1.0 by default: nothing changes).  Spec 10.3's
     // "or flagged PvP and fighting a player" is not built (plan B3 names only the battleground and arena maps; NOTES, an owner question)
     if (scale != 1.0f)
