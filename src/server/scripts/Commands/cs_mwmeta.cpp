@@ -28,7 +28,8 @@
  *                                 its byte count, an FNV-1a 32 digest of its body and its first bytes in hex
  *   .mwmeta send grid <part> [page|all] [spec]   (30-M4, spec 8.2) the same for SMSG_MW_META_GRID: part 0 nodes, 1 edges, 2 strings, 4 astral pins,
  *                                 5 stat texts, 6 node texts (30-M4b; one page, default 0, or all), or 3 a view of the live copy's layout in a spec
- *                                 (default its active one).  Wire version 3 (30-M4b)
+ *                                 (default its active one).  Wire version 3 (30-M4b).  A last word "hex" (30-M4b, for Lane UI's readers) also prints
+ *                                 every byte of each message in hex (96 bytes a line) and logs it whole at INFO (server.mwmeta): .mwmeta send state hex
  *   .mwmeta packet <request|apply> <hex>   (30-M4) feeds the bytes (the body after the opcode, up to 2048) to the selected player's (or your)
  *                                 session as CMSG_MW_META_REQUEST (0x56C) or CMSG_MW_META_APPLY (0x56D), through the real handler: its windows, its
  *                                 checks, its answer to that client (state, pages, chat line).  Replies lastResult and the states sent before and after
@@ -671,17 +672,28 @@ public:
         return text.empty() ? std::string("-") : text;
     }
 
-    static void ReplyMetaSent(ChatHandler* handler, Player* player, char const* what, WorldPacket const& data)
+    static void ReplyMetaSent(ChatHandler* handler, Player* player, char const* what, WorldPacket const& data, bool hex = false)
     {
         handler->SendSysMessage(Acore::StringFormat("mwmeta send {}: {}, {} bytes, digest {:08X}; {}", player->GetName(), what, data.size(), MetaDigest(data),
             MetaHexHead(data, 48)));
+        if (!hex)
+            return;
+        // 30-M4b: the whole body (after the opcode) in hex, for a reader's test vector: 96 bytes a chat line, the whole of it in one log line
+        std::string const all = MetaHexHead(data, data.size());
+        for (std::size_t offset = 0; offset < all.size(); offset += 192)
+            handler->SendSysMessage(Acore::StringFormat("mwmeta send hex +{}: {}", offset / 2, all.substr(offset, 192)));
+        LOG_INFO("server.mwmeta", ".mwmeta send {} hex: {}, {} bytes, digest {:08X}: {}", player->GetName(), what, data.size(), MetaDigest(data), all);
     }
 
     static bool HandleSendCommand(ChatHandler* handler, Tail text)
     {
         std::vector<std::string_view> words = Acore::Tokenize(text, ' ', false);
+        // 30-M4b: a last word "hex" prints every byte (ReplyMetaSent)
+        bool const hex = words.size() > 1 && words.back() == "hex";
+        if (hex)
+            words.pop_back();
         if (words.empty() || (words[0] != "state" && words[0] != "grid"))
-            return Fail(handler, "mwmeta send: state, or grid <part 0-6> [page|all] [spec]");
+            return Fail(handler, "mwmeta send: state [hex], or grid <part 0-6> [page|all] [spec] [hex]");
         Player* player = handler->getSelectedPlayerOrSelf();
         if (!player || !player->GetSession())
             return Fail(handler, "mwmeta send: select a player");
@@ -693,7 +705,7 @@ public:
             WorldPacket data(SMSG_MW_META_STATE, 128);
             player->BuildMetaStatePacket(data);
             player->SendDirectMessage(&data);
-            ReplyMetaSent(handler, player, "SMSG_MW_META_STATE (0x56A)", data);
+            ReplyMetaSent(handler, player, "SMSG_MW_META_STATE (0x56A)", data, hex);
             return true;
         }
 
@@ -718,7 +730,7 @@ public:
             if (!player->BuildMetaViewPacket(live, uint8(*spec), data))
                 return Fail(handler, "mwmeta send grid 3: no such copy or spec");
             player->SendDirectMessage(&data);
-            ReplyMetaSent(handler, player, Acore::StringFormat("SMSG_MW_META_GRID (0x56B) part 3, {} spec {}", player->GetMetaComboText(live), *spec).c_str(), data);
+            ReplyMetaSent(handler, player, Acore::StringFormat("SMSG_MW_META_GRID (0x56B) part 3, {} spec {}", player->GetMetaComboText(live), *spec).c_str(), data, hex);
             return true;
         }
 
@@ -737,7 +749,7 @@ public:
             player->SendDirectMessage(&data);
             // Bytes 6-9 of a page: its index and the part's total (after version, gridVersion, part)
             ReplyMetaSent(handler, player, Acore::StringFormat("SMSG_MW_META_GRID (0x56B) part {} page {} of {} (index {}, total {})", *part, i, pages.size(),
-                data.read<uint16>(6), data.read<uint16>(8)).c_str(), data);
+                data.read<uint16>(6), data.read<uint16>(8)).c_str(), data, hex);
         }
         return true;
     }

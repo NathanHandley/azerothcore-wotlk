@@ -1861,12 +1861,18 @@ void Player::MarkMetaStateDirty()
         m_mwMeta->stateSendPending = true;
 }
 
-void Player::MarkMetaStateOwed(uint8 lastResult)
+void Player::MarkMetaStateOwed(uint8 lastResult, uint32 echoApplyId, uint32 echoStateSeq)
 {
     if (!m_mwMeta || !m_mwMeta->loaded)
         return;
     m_mwMeta->lastResult = lastResult;
     m_mwMeta->stateSendPending = true;
+    if (echoApplyId != 0)
+    {
+        m_mwMeta->owedEchoApplyId = echoApplyId;
+        m_mwMeta->owedEchoResult = lastResult;
+        m_mwMeta->owedEchoStateSeq = echoStateSeq;
+    }
 }
 
 // SMSG_MW_META_STATE, version 3 (spec 8.1; the byte layout in E:\MW\mw-dev\scratch\lane\m4b\NOTES.md, which supersedes lane\m4's).  Deviations
@@ -2020,6 +2026,26 @@ void Player::BuildMetaStatePacket(WorldPacket& data, uint32 echoApplyId, uint8 e
 
 void Player::SendMetaState(char const* why, uint32 echoApplyId, uint8 echoResult, uint32 echoStateSeq)
 {
+    // 30-M4b: an owed echo (the flood's busy answer) rides on this state; when this state already echoes another apply, the owed one goes first in a
+    // state of its own (each apply is echoed once, in arrival order)
+    if (m_mwMeta && m_mwMeta->owedEchoApplyId != 0)
+    {
+        uint32 const owedApplyId = m_mwMeta->owedEchoApplyId;
+        uint8 const owedResult = m_mwMeta->owedEchoResult;
+        uint32 const owedStateSeq = m_mwMeta->owedEchoStateSeq;
+        m_mwMeta->owedEchoApplyId = 0;
+        m_mwMeta->owedEchoResult = 0;
+        m_mwMeta->owedEchoStateSeq = 0;
+        if (echoApplyId == 0)
+        {
+            echoApplyId = owedApplyId;
+            echoResult = owedResult;
+            echoStateSeq = owedStateSeq;
+        }
+        else
+            SendMetaState("an owed busy echo", owedApplyId, owedResult, owedStateSeq);
+    }
+
     // Review S1: a send while points or the vector still wait to be worked out (a request answered before this update's recompute) keeps the mark,
     // so the next flush carries the new numbers.  Both flags are cleared by Player::Update in the world, and the flush waits whenever they wait
     if (m_mwMeta)
@@ -2044,6 +2070,7 @@ void Player::_FlushMetaState()
     if (!state.loaded || !sMWMetaMgr->IsEnabled())
     {
         state.stateSendPending = false;
+        state.owedEchoApplyId = 0;      // 30-M4b: off is off (the owed busy echo goes with the owed state)
         return;
     }
     if (_IsMetaPointsWaiting())

@@ -32,17 +32,19 @@
  *                               view's 11 bytes are read before its window is tested (fixed size, nothing allocated).
  *   0x56D CMSG_MW_META_APPLY    uint8 version (3), uint32 gridVersion, uint32 stateSeq, uint8 op; op 0: uint16 addCount, addCount x uint16 node,
  *                               uint16 removeCount, removeCount x uint16 node; op 2: uint8 spec; ops 1 and 3: nothing; then (30-M4b, version 3)
- *                               uint32 applyId, chosen by the client (never 0).  Version 3 must end there; a later version's extra bytes after
- *                               applyId are skipped.  Answered at once with one SMSG_MW_META_STATE (lastResult the outcome) whose echo block
+ *                               uint32 applyId after every op (the bodies of 1 and 3 are empty), chosen by the client (rising from 1; 0 is
+ *                               malformed).  Version 3 must end there; a later version's extra bytes after applyId are skipped.  Answered at once
+ *                               with one SMSG_MW_META_STATE (lastResult the outcome) whose echo block
  *                               carries applyId, the outcome and the stateSeq the apply was staged against (30-M4b; every other state echoes 0),
  *                               and a refusal with one chat line (GetMWMetaRefusalReason: none for 6, 7, 8, 11).
  *                               Review S7: at most MW_META_APPLY_FLOOD_MAX a session in MW_META_APPLY_FLOOD_WINDOW_MS, counted before anything is
  *                               read; the excess is not read, and the window's first excess packet owes one coalesced state with lastResult 8 at
- *                               the next update (review M1: one a window, not one a tick).
+ *                               the next update (review M1: one a window, not one a tick).  30-M4b: that owed state echoes the first excess packet's
+ *                               applyId (its last 4 bytes, peeked without parsing, when it is version 3 and >= 14 bytes) with result 8.
  *                               Malformed (too short; a count past the bytes, past MW_META_APPLY_MAX_NODES or, staged against this grid, past
- *                               its node count; a version below 3; an unknown op; no applyId; version 3 with bytes left over): nothing runs, the
- *                               state answers 13 and echoes the message's last 4 bytes as applyId when it is version 3 and at least 14 bytes long
- *                               (where a well-framed apply keeps it), else 0.  The flood's excess is never read, so never echoed.
+ *                               its node count; a version below 3; an unknown op; no applyId or applyId 0; version 3 with bytes left over):
+ *                               nothing runs, the state answers 13 and echoes the message's last 4 bytes as applyId when it is version 3 and at
+ *                               least 14 bytes long (where a well-framed apply keeps it), else 0.
  *                               Op 3 does not test gridVersion or stateSeq (a cancel is always safe); with no switch under way it answers 11 too.
  *
  * Node ids from the client are only ever looked up in the grid (the engine's sets); nothing is allocated before the byte count is checked.
@@ -157,6 +159,11 @@ namespace
             return false;
         }
         packet >> request.applyId;
+        if (request.applyId == 0)
+        {
+            why = "applyId 0 (the client's ids start at 1)";
+            return false;
+        }
         // New fields go only at the end, under a new version (spec 8): version 3 ends here
         if (request.version == MW_META_WIRE_VERSION && MetaBytesLeft(packet) != 0)
         {
@@ -166,14 +173,18 @@ namespace
         return true;
     }
 
-    // 30-M4b: the applyId a malformed 0x56D is echoed with.  A version 3 message of at least 14 bytes (header + applyId) ends with its applyId when
-    // it is framed as the client meant (a count past the grid, an unknown node list length the server refuses, ...); anything else: 0 (no echo)
-    uint32 MalformedMetaApplyId(WorldPacket const& packet, std::size_t start)
+    // 30-M4b: the applyId (and stateSeq) a 0x56D that is not parsed (malformed, or the flood's excess) is echoed with, peeked at fixed places without
+    // parsing.  A version 3 message of at least 14 bytes (header + applyId) ends with its applyId when it is framed as the client meant (a count past
+    // the grid, a list the server refuses, ...); anything else: 0, 0 (no echo)
+    void PeekMetaApplyEcho(WorldPacket const& packet, std::size_t start, uint32& applyId, uint32& stateSeq)
     {
+        applyId = 0;
+        stateSeq = 0;
         std::size_t const length = packet.size() > start ? packet.size() - start : 0;
         if (length < MW_META_APPLY_HEADER_BYTES + MW_META_APPLY_ID_BYTES || packet.read<uint8>(start) != MW_META_WIRE_VERSION)
-            return 0;
-        return packet.read<uint32>(packet.size() - MW_META_APPLY_ID_BYTES);
+            return;
+        applyId = packet.read<uint32>(packet.size() - MW_META_APPLY_ID_BYTES);
+        stateSeq = packet.read<uint32>(start + 5);      // after u8 version, u32 gridVersion
     }
 }
 
@@ -293,11 +304,15 @@ void WorldSession::HandleMWMetaApplyOpcode(WorldPacket& recvData)
             LOG_INFO(LOG_NAME, "0x56D from {} ({}): more than {} in {} ms; the rest are not read, one state (busy) goes at the next update (one line a session)",
                 player->GetName(), player->GetGUID().GetCounter(), MW_META_APPLY_FLOOD_MAX, MW_META_APPLY_FLOOD_WINDOW_MS);
         }
-        // Review M1: one owed state a window, marked by its first excess packet; the rest cost nothing (no build, no send)
+        // Review M1: one owed state a window, marked by its first excess packet; the rest cost nothing (no build, no send).  30-M4b: that state
+        // echoes the first excess packet's applyId with result 8 (the later ones in the window are never echoed)
         if (!throttle.floodOwed)
         {
             throttle.floodOwed = true;
-            player->MarkMetaStateOwed(MW_META_RESULT_BUSY);
+            uint32 droppedApplyId = 0;
+            uint32 droppedStateSeq = 0;
+            PeekMetaApplyEcho(recvData, recvData.rpos(), droppedApplyId, droppedStateSeq);
+            player->MarkMetaStateOwed(MW_META_RESULT_BUSY, droppedApplyId, droppedStateSeq);
         }
         recvData.rfinish();
         return;
@@ -308,7 +323,9 @@ void WorldSession::HandleMWMetaApplyOpcode(WorldPacket& recvData)
     std::size_t const start = recvData.rpos();
     if (!ReadMetaApply(recvData, request, why))
     {
-        uint32 const echoApplyId = MalformedMetaApplyId(recvData, start);
+        uint32 echoApplyId = 0;
+        uint32 echoStateSeq = 0;
+        PeekMetaApplyEcho(recvData, start, echoApplyId, echoStateSeq);
         recvData.rfinish();
         if (!throttle.malformedLogged)
         {
@@ -318,7 +335,7 @@ void WorldSession::HandleMWMetaApplyOpcode(WorldPacket& recvData)
         else
             LOG_DEBUG(LOG_NAME, "0x56D from {} ({}): malformed ({}); answered 13", player->GetName(), player->GetGUID().GetCounter(), why);
         player->MarkMetaStateOwed(MW_META_RESULT_BAD_SET);
-        player->SendMetaState("a malformed 0x56D", echoApplyId, MW_META_RESULT_BAD_SET, request.stateSeq);
+        player->SendMetaState("a malformed 0x56D", echoApplyId, MW_META_RESULT_BAD_SET, echoStateSeq);
         return;
     }
     recvData.rfinish();     // a later version's extra bytes

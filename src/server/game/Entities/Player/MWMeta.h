@@ -473,6 +473,11 @@ struct MWMetaState
     // form's start and end, a tune; an answer to the client's own 0x56C/0x56D goes at once and clears it.  stateSends: states sent (for the proofs)
     bool stateSendPending = false;
     uint32 stateSends = 0;
+    // 30-M4b: the echo the owed busy state carries (the flood's first excess 0x56D of a window, Player::MarkMetaStateOwed): sent with the next state
+    // (SendMetaState), then cleared; 0 none.  Dropped while Meta is off (no push then)
+    uint32 owedEchoApplyId = 0;
+    uint8 owedEchoResult = 0;
+    uint32 owedEchoStateSeq = 0;
 };
 
 // 30-M2a-2 (spec 4.2, 5.1-5.3): a copy's points as worked out now (Player::GetMetaPoints).  Index 0 is the combo's a record, 1 its b record (none:

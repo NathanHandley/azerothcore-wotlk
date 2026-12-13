@@ -32,8 +32,7 @@
  * 30-M4b (plan E:\MW\mw-dev\scratch\lane\metagrid\PLAN.md 1.2): two more tables, mw_meta_node_text and mw_meta_stat_text, and the display columns
  * (node x/y as signed world units, role_mask, band; edge shape, cx, cy).  New errors: an edge shape past 2, a center on an edge that is not shape 2,
  * a text row for a missing node or stat 0, a worlds mask with bits at or past MAX_MW_WORLDS.  New notes (a display gap never turns Meta off): a stat
- * an effect uses with no stat text row, a stat text for a stat the registry lacks, a worlds bit for a world this server has no world for, a start
- * node with an effect, a node name with '|' (its chat link cannot validate).
+ * an effect uses with no stat text row, a stat text for a stat the registry lacks, a start node with an effect, a node name with '|' (its chat link cannot validate).
  *
  * Settings: atomics read anywhere, written at startup, by .reload config and by .mwmeta tune.  Logger: server.mwmeta.
  */

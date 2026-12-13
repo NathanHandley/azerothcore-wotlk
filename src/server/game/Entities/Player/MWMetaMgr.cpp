@@ -179,20 +179,14 @@ uint8 GetMWMetaStatUnit(uint16 stat)
 namespace
 {
     // 30-M4b: a worlds mask (bit 1 << MW_WORLD_*, 0 every world).  Bits at or past MAX_MW_WORLDS are an error (with MAX_MW_WORLDS 16 and a uint16
-    // column none can be set today; the test stays for a wider column); bits of a world this server has no world for are a note
-    void CheckMetaWorldsMask(uint16 worlds, std::string const& where, std::vector<std::string>& errors, std::vector<std::string>& notes)
+    // column none can be set today; the test stays for a wider column).  Which worlds a stat is live in is the registry's (30-M3b C0c), not checked here
+    void CheckMetaWorldsMask(uint16 worlds, std::string const& where, std::vector<std::string>& errors)
     {
         uint32 const mask = worlds;
         uint32 constexpr worldCount = uint32(MAX_MW_WORLDS);
         uint32 constexpr known = worldCount >= 32 ? 0xFFFFFFFFu : ((1u << (worldCount % 32)) - 1);
         if (mask & ~known)
             errors.push_back(Acore::StringFormat("{}: worlds 0x{:04X} has bits at or past world {} (MAX_MW_WORLDS)", where, mask, worldCount));
-        std::string unknown;
-        for (uint32 world = 0; world < worldCount && world < 32; ++world)
-            if ((mask & (1u << world)) && !sMWClassMgr->GetWorldInfo(uint8(world)))
-                unknown += (unknown.empty() ? "" : ", ") + std::to_string(world);
-        if (!unknown.empty())
-            notes.push_back(Acore::StringFormat("{}: worlds 0x{:04X} names world {} which this server has no world for", where, mask, unknown));
     }
 
     std::string MetaIdList(std::vector<uint16> const& ids)
@@ -486,7 +480,7 @@ void MWMetaGrid::Validate()
 
     // 30-M4b: the texts.  The missing-node rows were refused by LoadFromDB; a missing stat text is a note (the client then shows "Meta stat <id>")
     for (MWMetaNodeText const& text : nodeTexts)
-        CheckMetaWorldsMask(text.worlds, Acore::StringFormat("node text ({}, {})", text.node, text.idx), errors, notes);
+        CheckMetaWorldsMask(text.worlds, Acore::StringFormat("node text ({}, {})", text.node, text.idx), errors);
     std::set<uint8> statsWithText;
     std::vector<uint16> unregisteredTexts;
     for (MWMetaStatText const& text : statTexts)
@@ -496,7 +490,7 @@ void MWMetaGrid::Validate()
         else if (!GetMWMetaStatInfo(text.stat))
             unregisteredTexts.push_back(text.stat);
         statsWithText.insert(text.stat);
-        CheckMetaWorldsMask(text.worlds, Acore::StringFormat("stat text ({}, 0x{:04X})", text.stat, text.worlds), errors, notes);
+        CheckMetaWorldsMask(text.worlds, Acore::StringFormat("stat text ({}, 0x{:04X})", text.stat, text.worlds), errors);
     }
     if (!unregisteredTexts.empty())
     {
