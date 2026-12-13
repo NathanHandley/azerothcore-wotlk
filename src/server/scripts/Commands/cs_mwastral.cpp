@@ -36,6 +36,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
+#include "MWAstralVeils.h"
 #include "QueryResult.h"
 #include "StringFormat.h"
 #include "WorldSession.h"
@@ -70,6 +71,7 @@ public:
     {
         static ChatCommandTable astralTable =
         {
+            { "veil",  HandleVeil,  SEC_GAMEMASTER,    Console::Yes },
             { "info",  HandleInfo,  SEC_GAMEMASTER,    Console::Yes },
             { "load",  HandleLoad,  SEC_ADMINISTRATOR, Console::Yes },
             { "spawn", HandleSpawn, SEC_GAMEMASTER,    Console::Yes },
@@ -82,6 +84,18 @@ public:
             { "mwastral", astralTable },
         };
         return commandTable;
+    }
+
+    static bool HandleVeil(ChatHandler* handler, uint8 world, Optional<std::string> choice)
+    {
+        std::string reply;
+        if (!MWAstralVeils::Command(world, choice ? choice->c_str() : nullptr, reply))
+        {
+            handler->SendErrorMessage("{}", reply);
+            return false;
+        }
+        handler->PSendSysMessage("{}", reply);
+        return true;
     }
 
     static bool HandleInfo(ChatHandler* handler, Optional<uint32> mapArg)

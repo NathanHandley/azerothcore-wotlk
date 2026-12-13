@@ -16,6 +16,7 @@
  */
 
 #include "Unit.h"
+#include "MWInversion.h"
 #include "AbstractFollower.h"
 #include "AreaDefines.h"
 #include "ArenaSpectator.h"
@@ -58,6 +59,7 @@
 #include "PetAI.h"
 #include "PetPackets.h"
 #include "Player.h"
+#include "MWAstralVeils.h"
 #include "ReputationMgr.h"
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
@@ -511,6 +513,202 @@ Unit::~Unit()
     HandleSafeUnitPointersOnDelete(this);
 }
 
+namespace
+{
+    struct SporeClock final : DataMap::Base { uint32 elapsed = 0; };
+    constexpr uint32 SporeLoss(uint32 health)
+    {
+        return health > 1 ? 1 + (health - 1) / 200 : 0;
+    }
+    static_assert(SporeLoss(0) == 0 && SporeLoss(1) == 0 && SporeLoss(2) == 1 &&
+        SporeLoss(200) == 1 && SporeLoss(201) == 2 && SporeLoss(10000) == 50);
+
+    void UpdateSpores(Unit* unit, uint32 diff)
+    {
+        if (!unit->IsPlayer() && !(unit->IsPet() && unit->GetOwnerGUID().IsPlayer()))
+            return;
+        if (!unit->IsAlive() || MWAstralVeils::ForMap(unit->GetMapId()) != MWAstralVeils::Grow)
+        {
+            unit->CustomData.Erase("MW.SporeClock");
+            return;
+        }
+        auto* clock = unit->CustomData.GetDefault<SporeClock>("MW.SporeClock");
+        uint64 elapsed = uint64(clock->elapsed) + diff;
+        clock->elapsed = uint32(elapsed % 3000);
+        for (; elapsed >= 3000 && unit->GetHealth() > 1; elapsed -= 3000)
+            unit->ModifyHealth(-int32(SporeLoss(unit->GetHealth())));
+    }
+}
+
+namespace
+{
+    struct TravelVeilState final : DataMap::Base
+    {
+        MWAstralVeils::Veil veil = MWAstralVeils::Clear;
+        uint32 elapsed = 0;
+        uint8 remainder[MAX_POWERS] = {};
+    };
+
+    bool IsTravelSpeed(UnitMoveType type)
+    {
+        return type != MOVE_TURN_RATE && type != MOVE_PITCH_RATE;
+    }
+
+    void BroadcastSpeed(Unit* unit, UnitMoveType type)
+    {
+        if (unit->IsClientControlled())
+            unit->SendSpeedToController(type, const_cast<Player*>(unit->GetClientControlling()));
+        else
+        {
+            SpeedOpcodePair const& opcodes = SetSpeed2Opc_table[type];
+            WorldPacket data(opcodes[static_cast<size_t>(SpeedOpcodeIndex::NPC)], 12);
+            data << unit->GetPackGUID();
+            data << float(unit->GetSpeed(type));
+            unit->SendMessageToSet(&data, true);
+        }
+    }
+
+    // Accumulate fiftieths so small pools regenerate exactly 2% per second over time.
+    constexpr uint64 LightveilCredit(uint32 maximum, uint32 seconds, uint8 carry)
+    {
+        return uint64(maximum) * seconds + carry;
+    }
+    static_assert(LightveilCredit(1000, 1, 0) / 50 == 20 && LightveilCredit(17, 2, 16) / 50 == 1);
+
+    constexpr bool IsSwimSpeed(UnitMoveType type)
+    {
+        return type == MOVE_SWIM || type == MOVE_SWIM_BACK;
+    }
+
+    void UpdateTravelVeil(Unit* unit, uint32 diff)
+    {
+        using namespace MWAstralVeils;
+        auto* state = unit->CustomData.Get<TravelVeilState>("MW.TravelVeil");
+        Veil previous = state ? state->veil : Clear;
+        Veil next = ForMap(unit->GetMapId());
+        if (next != Light && next != Aqua)
+            next = Clear;
+        if (previous != next)
+        {
+            if (state)
+                unit->CustomData.Erase("MW.TravelVeil");
+            state = nullptr;
+            if (next != Clear)
+            {
+                state = unit->CustomData.GetDefault<TravelVeilState>("MW.TravelVeil");
+                state->veil = next;
+            }
+            unit->propagateSpeedChange();
+            bool all = previous == Light || next == Light;
+            for (uint8 i = 0; i < MAX_MOVE_TYPE; ++i)
+                if (all ? IsTravelSpeed(UnitMoveType(i)) : IsSwimSpeed(UnitMoveType(i)))
+                    BroadcastSpeed(unit, UnitMoveType(i));
+        }
+        if (!state || next != Light || !unit->IsAlive())
+            return;
+
+        uint64 elapsed = uint64(state->elapsed) + diff;
+        state->elapsed = uint32(elapsed % 1000);
+        if (elapsed < 1000)
+            return;
+
+        for (uint8 i = 0; i < MAX_POWERS; ++i)
+        {
+            // Runes are cooldowns. Seven is a display alias rather than a resource.
+            if (i == POWER_RUNE || i == POWER_EXT_START)
+                continue;
+            Powers power = Powers(i);
+            uint32 maximum = unit->GetMaxPower(power);
+            uint32 current = unit->GetPower(power);
+            if (current >= maximum)
+            {
+                state->remainder[i] = 0;
+                continue;
+            }
+            uint64 credit = LightveilCredit(maximum, uint32(elapsed / 1000), state->remainder[i]);
+            uint32 gain = uint32(std::min<uint64>(credit / 50, maximum - current));
+            state->remainder[i] = gain == maximum - current ? 0 : uint8(credit % 50);
+            if (gain)
+                unit->ModifyPower(power, int32(std::min<uint32>(gain, INT32_MAX)));
+        }
+    }
+}
+
+namespace
+{
+    // One clock per victim, shared by all attacking creatures. New hits refresh the
+    // expiry but never postpone the next pulse. Carry sub-point damage across ticks.
+    struct EmberBurn final : DataMap::Base
+    {
+        ObjectGuid source;
+        uint32 stacks = 0;
+        uint32 remaining = 0;
+        uint32 tick = 3000;
+        uint32 fraction = 0;
+    };
+
+    constexpr uint64 EmberNumerator(uint32 maximum, uint32 stacks, uint32 fraction)
+    {
+        return uint64(maximum) * stacks + fraction;
+    }
+    static_assert(EmberNumerator(400, 1, 0) / 400 == 1 && EmberNumerator(10000, 3, 0) / 400 == 75);
+    static_assert(EmberNumerator(100, 1, 300) / 400 == 1);
+
+    void Ignite(Unit* attacker, Unit* victim)
+    {
+        if (!attacker || !attacker->IsCreature() || attacker == victim || !victim->IsInWorld() ||
+            !(victim->IsPlayer() || (victim->IsPet() && victim->GetOwnerGUID().IsPlayer())) ||
+            MWAstralVeils::ForMap(victim->GetMapId()) != MWAstralVeils::Ember)
+            return;
+
+        EmberBurn* burn = victim->CustomData.GetDefault<EmberBurn>("MW.EmberBurn");
+        burn->source = attacker->GetGUID();
+        burn->remaining = 9000;
+        if (burn->stacks != UINT32_MAX)
+            ++burn->stacks;
+    }
+
+    void UpdateEmberBurn(Unit* victim, uint32 diff)
+    {
+        if (!victim->IsPlayer() && !victim->IsPet())
+            return;
+        auto* burn = victim->CustomData.Get<EmberBurn>("MW.EmberBurn");
+        if (!burn)
+            return;
+        if (!victim->IsAlive() || MWAstralVeils::ForMap(victim->GetMapId()) != MWAstralVeils::Ember)
+        {
+            victim->CustomData.Erase("MW.EmberBurn");
+            return;
+        }
+        while (diff && burn)
+        {
+            uint32 step = std::min(diff, std::min(burn->tick, burn->remaining));
+            burn->tick -= step;
+            burn->remaining -= step;
+            diff -= step;
+            if (!burn->tick)
+            {
+                burn->tick = 3000;
+                uint64 total = EmberNumerator(victim->GetMaxHealth(), burn->stacks, burn->fraction);
+                burn->fraction = uint32(total % 400);
+                uint32 damage = uint32(std::min<uint64>(total / 400, INT32_MAX));
+                if (damage && !victim->IsImmunedToDamageOrSchool(SPELL_SCHOOL_MASK_FIRE))
+                {
+                    Unit* source = ObjectAccessor::GetUnit(*victim, burn->source);
+                    Unit::DealDamage(source ? source : victim, victim, damage, nullptr, DOT, SPELL_SCHOOL_MASK_FIRE, nullptr, false);
+                    // Damage callbacks can transfer the victim and release the state.
+                    burn = victim->CustomData.Get<EmberBurn>("MW.EmberBurn");
+                }
+            }
+            if (burn && (!burn->remaining || !victim->IsAlive()))
+            {
+                victim->CustomData.Erase("MW.EmberBurn");
+                return;
+            }
+        }
+    }
+}
+
 void Unit::Update(uint32 p_time)
 {
     sScriptMgr->OnUnitUpdate(this, p_time);
@@ -522,6 +720,18 @@ void Unit::Update(uint32 p_time)
 
     if (!IsInWorld())
         return;
+
+    if (GetMap()->IsAstral())
+    {
+        MWInversion::SetVeil(this, MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Gloam);
+        UpdateEmberBurn(this, p_time);
+        if (!IsInWorld())
+            return;
+        UpdateTravelVeil(this, p_time);
+    }
+
+    if (GetMap()->IsAstral())
+        UpdateSpores(this, p_time);
 
     // pussywizard:
     if (!IsPlayer() || (!ToPlayer()->IsBeingTeleported() && !bRequestForcedVisibilityUpdate))
@@ -1655,6 +1865,16 @@ void Unit::CalculateSpellDamageTaken(SpellNonMeleeDamage* damageInfo, int32 dama
     }
 }
 
+static void TerraveilImpact(Unit* source, Unit* target)
+{
+    if (source == target || !target->IsAlive() || !target->IsInWorld() || !source->IsInWorld() ||
+        MWAstralVeils::ForMap(target->GetMapId()) != MWAstralVeils::Terra ||
+        target->GetTransport() || target->GetVehicle() || target->IsInFlight())
+        return;
+
+    target->KnockbackFrom(source->GetPositionX(), source->GetPositionY(), 7.0f, 4.5f);
+}
+
 void Unit::DealSpellDamage(SpellNonMeleeDamage* damageInfo, bool durabilityLoss, Spell const* spell /*= nullptr*/)
 {
     if (damageInfo == 0)
@@ -1677,7 +1897,11 @@ void Unit::DealSpellDamage(SpellNonMeleeDamage* damageInfo, bool durabilityLoss,
 
     // Call default DealDamage
     CleanDamage cleanDamage(damageInfo->cleanDamage, damageInfo->absorb, BASE_ATTACK, MELEE_HIT_NORMAL);
-    Unit::DealDamage(this, victim, damageInfo->damage, &cleanDamage, SPELL_DIRECT_DAMAGE, SpellSchoolMask(damageInfo->schoolMask), spellProto, durabilityLoss, false, spell);
+    uint32 dealt = Unit::DealDamage(this, victim, damageInfo->damage, &cleanDamage, SPELL_DIRECT_DAMAGE, SpellSchoolMask(damageInfo->schoolMask), spellProto, durabilityLoss, false, spell);
+    if (dealt && victim->IsAlive())
+        Ignite(this, victim);
+    if (dealt && !victim->m_spellImmune[IMMUNITY_EFFECT].count(SPELL_EFFECT_KNOCK_BACK) && damageInfo->schoolMask == SPELL_SCHOOL_MASK_NORMAL && (damageInfo->HitInfo & SPELL_HIT_TYPE_CRIT))
+        TerraveilImpact(this, victim);
 }
 
 // @todo for melee need create structure as in
@@ -2083,6 +2307,8 @@ void Unit::DealMeleeDamage(CalcDamageInfo* damageInfo, bool durabilityLoss)
         }
     }
 
+    bool landed = false;
+    bool physicalHit = false;
     for (uint8 i = 0; i < MAX_ITEM_PROTO_DAMAGES; ++i)
     {
         if (!canTakeMeleeDamage() || (!damageInfo->damages[i].damage && !damageInfo->damages[i].absorb && !damageInfo->damages[i].resist))
@@ -2092,8 +2318,14 @@ void Unit::DealMeleeDamage(CalcDamageInfo* damageInfo, bool durabilityLoss)
 
         // Call default DealDamage
         CleanDamage cleanDamage(damageInfo->cleanDamage, damageInfo->damages[i].absorb, damageInfo->attackType, damageInfo->hitOutCome);
-        Unit::DealDamage(this, victim, damageInfo->damages[i].damage, &cleanDamage, DIRECT_DAMAGE, SpellSchoolMask(damageInfo->damages[i].damageSchoolMask), nullptr, durabilityLoss);
+        uint32 dealt = Unit::DealDamage(this, victim, damageInfo->damages[i].damage, &cleanDamage, DIRECT_DAMAGE, SpellSchoolMask(damageInfo->damages[i].damageSchoolMask), nullptr, durabilityLoss);
+        landed |= dealt != 0;
+        physicalHit |= dealt && damageInfo->damages[i].damageSchoolMask == SPELL_SCHOOL_MASK_NORMAL;
     }
+    if (landed && victim->IsAlive())
+        Ignite(this, victim);
+    if (physicalHit && (damageInfo->HitInfo & HITINFO_CRITICALHIT) && !victim->m_spellImmune[IMMUNITY_EFFECT].count(SPELL_EFFECT_KNOCK_BACK))
+        TerraveilImpact(this, victim);
 
     // gain rage if attack is fully blocked, dodged or parried
     if (HasActivePowerType(POWER_RAGE) && (damageInfo->TargetState == VICTIMSTATE_BLOCKS || damageInfo->TargetState == VICTIMSTATE_DODGE || damageInfo->TargetState == VICTIMSTATE_PARRY))
@@ -2707,8 +2939,17 @@ void Unit::CalcAbsorbResist(DamageInfo& dmgInfo, bool Splited, uint8 casterLevel
     }
 }
 
+uint32 MWAstralVeils::Healing(Unit const* target, uint32 amount)
+{
+    if (target->IsInWorld() && MWAstralVeils::ForMap(target->GetMapId()) == MWAstralVeils::Grow)
+        return uint32(std::min<uint64>(uint64(amount) * 2, INT32_MAX));
+    return amount;
+}
+
 void Unit::CalcHealAbsorb(HealInfo& healInfo)
 {
+    // Direct and periodic healing share this step. Keep absorbs, procs and overheal logs consistent.
+    healInfo.SetHeal(MWAstralVeils::Healing(healInfo.GetTarget(), healInfo.GetHeal()));
     if (!healInfo.GetHeal())
         return;
 
@@ -7867,6 +8108,9 @@ void Unit::SetCharm(Unit* charm, bool apply)
 
 int32 Unit::DealHeal(Unit* healer, Unit* victim, uint32 addhealth)
 {
+    // Ownerless gameobjects skip HealInfo and absorb processing entirely.
+    if (!healer)
+        addhealth = MWAstralVeils::Healing(victim, addhealth);
     int32 gain = 0;
 
     if (healer)
@@ -11179,7 +11423,17 @@ void Unit::UpdateSpeed(UnitMoveType mtype, bool forced)
 
 float Unit::GetSpeed(UnitMoveType mtype) const
 {
-    return m_speed_rate[mtype] * (IsControlledByPlayer() ? playerBaseMoveSpeed[mtype] : baseMoveSpeed[mtype]);
+    // Keep the stock rate intact for mounts, slows, charm restoration and repeated updates.
+    float speed = m_speed_rate[mtype] * (IsControlledByPlayer() ? playerBaseMoveSpeed[mtype] : baseMoveSpeed[mtype]);
+    if (IsTravelSpeed(mtype) && IsInWorld() && GetMap()->IsAstral())
+        if (auto* state = CustomData.Get<TravelVeilState>("MW.TravelVeil"))
+        {
+            if (state->veil == MWAstralVeils::Light)
+                speed *= 1.5f;
+            else if (IsSwimSpeed(mtype))
+                speed *= 3.0f;
+        }
+    return speed;
 }
 
 void Unit::SetSpeed(UnitMoveType mtype, float rate, bool forced)
@@ -11195,19 +11449,8 @@ void Unit::SetSpeed(UnitMoveType mtype, float rate, bool forced)
 
     propagateSpeedChange();
 
-    SpeedOpcodePair const& speedOpcodes = SetSpeed2Opc_table[mtype];
-
-    if (forced && IsClientControlled())
-    {
-        SendSpeedToController(mtype, const_cast<Player*>(GetClientControlling()));
-    }
-    else if (forced)
-    {
-        WorldPacket data(speedOpcodes[static_cast<size_t>(SpeedOpcodeIndex::NPC)], 12);
-        data << GetPackGUID();
-        data << float(GetSpeed(mtype));
-        SendMessageToSet(&data, true);
-    }
+    if (forced)
+        BroadcastSpeed(this, mtype);
 
     if (IsPlayer())
     {
@@ -12315,11 +12558,23 @@ void Unit::AddToWorld()
     if (!IsInWorld())
     {
         WorldObject::AddToWorld();
+        if (GetMap()->IsAstral())
+            MWInversion::SetVeil(this, MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Gloam);
     }
 }
 
 void Unit::RemoveFromWorld()
 {
+    if (IsInWorld() && GetMap()->IsAstral())
+    {
+        CustomData.Erase("MW.Dock");
+        CustomData.Erase("MW.Drain");
+        CustomData.Erase("MW.TravelVeil");
+        CustomData.Erase("MW.EmberBurn");
+        MWInversion::SetVeil(this, false);
+    }
+    if (IsInWorld() && GetMap()->IsAstral())
+        CustomData.Erase("MW.SporeClock");
     // cleanup
     ASSERT(GetGUID());
 

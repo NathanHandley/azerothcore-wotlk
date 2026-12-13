@@ -16,6 +16,13 @@
  */
 
 #include "Map.h"
+#include "MWAstralVeils.h"
+#include <optional>
+#include "MWFlood.h"
+#include "MWAstralHazards.h"
+#include "MotionMaster.h"
+#include "CreatureAI.h"
+#include "MWAstralDocks.h"
 #include "EQZoneMap.h"
 #include "Battleground.h"
 #include "CellImpl.h"
@@ -435,8 +442,87 @@ void Map::UpdatePlayerZoneStats(uint32 oldZone, uint32 newZone)
         ++_zonePlayerCountMap[newZone];
 }
 
+namespace
+{
+    struct LocalVeil final : DataMap::Base
+    {
+        std::optional<MWAstralVeils::Veil> current;
+    };
+
+    // Collect before moving anything. Relocation can load another grid and
+    // invalidate the object store, and a pool can be a temporary spawn.
+    struct VeilObjects
+    {
+        std::vector<ObjectGuid> creatures, pools;
+
+        void Visit(std::unordered_map<ObjectGuid, Creature*>& entries)
+        {
+            for (auto const& [guid, unit] : entries)
+                if (unit->IsAlive())
+                    creatures.push_back(guid);
+        }
+
+        void Visit(std::unordered_map<ObjectGuid, GameObject*>& entries)
+        {
+            for (auto const& [guid, go] : entries)
+                if (go->GetGoType() == GAMEOBJECT_TYPE_FISHINGHOLE)
+                    pools.push_back(guid);
+        }
+
+        template<class T> void Visit(std::unordered_map<ObjectGuid, T*>&) {}
+    };
+
+    void ApplyMapVeil(Map& map)
+    {
+        auto next = MWAstralVeils::ForMap(map.GetId());
+        auto& current = map.CustomData.GetDefault<LocalVeil>("MW.LocalVeil")->current;
+        if (current == next)
+            return;
+        bool initial = !current;
+        current = next;
+        if (initial)
+            return;
+
+        VeilObjects objects;
+        TypeContainerVisitor<VeilObjects, MapStoredObjectTypesContainer> visitor(objects);
+        visitor.Visit(map.GetObjectsStore());
+        for (ObjectGuid guid : objects.pools)
+            if (GameObject* go = map.GetGameObject(guid))
+                go->UpdateObjectVisibility(true);
+
+        // Only relocate ambient spawns. Never reset an encounter, escort or path.
+        if (map.Instanceable())
+            return;
+        for (ObjectGuid guid : objects.creatures)
+        {
+            Creature* unit = map.GetCreature(guid);
+            if (!unit || !unit->IsInWorld() || !unit->IsAlive() || unit->IsPet() || unit->IsControlledByPlayer() ||
+                unit->GetCharmerOrOwnerGUID() || unit->GetTransport() || unit->GetVehicle() || unit->IsVehicle() ||
+                unit->IsInCombat() || unit->IsInEvadeMode() || unit->IsSummon() || !unit->GetSpawnId() ||
+                (unit->AI() && (unit->AI()->IsEscortNPC() || unit->AI()->IsEscorted())))
+                continue;
+            auto motion = unit->GetMotionMaster()->GetCurrentMovementGeneratorType();
+            if (motion != IDLE_MOTION_TYPE && motion != RANDOM_MOTION_TYPE)
+                continue;
+
+            // Restore the original spawn (including EQ floor correction), not
+            // the last point on a swim path. Preserve health and death timers.
+            float x, y, z, o;
+            unit->GetRespawnPosition(x, y, z, &o);
+            unit->SetHomePosition(x, y, z, o);
+            unit->RemoveUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR | MOVEMENTFLAG_SWIMMING);
+            unit->NearTeleportTo(x, y, z + unit->GetHoverHeight(), o);
+            unit->UpdatePositionData();
+            unit->UpdateMovementFlags();
+        }
+    }
+}
+
 void Map::Update(const uint32 t_diff, const uint32 s_diff, bool  /*thread*/)
 {
+    if (IsAstral())
+        ApplyMapVeil(*this);
+
     if (t_diff)
         _mapCollisionData.GetDynamicTree().update(t_diff);
 
@@ -526,6 +612,11 @@ void Map::Update(const uint32 t_diff, const uint32 s_diff, bool  /*thread*/)
     UpdatePlayersRedirectKickEvent(t_diff);
 
     UpdateWeather(t_diff);
+    if (IsAstral())
+    {
+        MWAstralDocks::Update(this, t_diff);
+        MWAstralHazards::Update(this, t_diff);
+    }
     UpdateExpiredCorpses(t_diff);
 
     sScriptMgr->OnMapUpdate(this, t_diff);
@@ -1338,6 +1429,36 @@ void Map::GetZoneAndAreaId(uint32 phaseMask, uint32& zoneid, uint32& areaid, flo
 
 // MergedWorlds EQ: liquid on an EverQuest map comes from EQ's regions, since its WMO liquid lives in groups of their own (no floor under
 // it for the vmap lookup to find), just as the EQ server took liquid from the zone's region tree
+static MWFlood::Surface const* FloodSurface(Map const& map)
+{
+    return map.IsAstral() && MWAstralVeils::ForMap(map.GetId()) == MWAstralVeils::Aqua ?
+        MWFlood::Find(map.GetDataId()) : nullptr;
+}
+
+static LiquidData FloodLiquid(MWFlood::Surface const& water, float floor, float z, float collisionHeight, Optional<uint8> requested)
+{
+    LiquidData result;
+    uint32 flags = MAP_LIQUID_TYPE_WATER;
+    if (auto* type = sLiquidTypeStore.LookupEntry(water.liquid))
+        flags = 1u << type->Type;
+    if ((requested && !(*requested & flags)) || floor >= water.level)
+        return result;
+    result.Level = water.level;
+    result.DepthLevel = floor;
+    result.Entry = water.liquid;
+    result.Flags = flags;
+    float depth = water.level - z;
+    result.Status = depth > collisionHeight ? LIQUID_MAP_UNDER_WATER : depth > 0.0f ?
+        LIQUID_MAP_IN_WATER : depth > -0.1f ? LIQUID_MAP_WATER_WALK : LIQUID_MAP_ABOVE_WATER;
+    return result;
+}
+
+static bool EmberEvaporates(Map const& map, LiquidData const& data)
+{
+    return (data.Flags & (MAP_LIQUID_TYPE_WATER | MAP_LIQUID_TYPE_OCEAN)) &&
+        map.IsAstral() && MWAstralVeils::ForMap(map.GetId()) == MWAstralVeils::Ember;
+}
+
 LiquidData Map::GetEverQuestLiquidData(float x, float y, float z, float collisionHeight, Optional<uint8> reqLiquidType) const
 {
     LiquidData liquidData;
@@ -1367,11 +1488,14 @@ LiquidData Map::GetEverQuestLiquidData(float x, float y, float z, float collisio
         liquidData.Status = LIQUID_MAP_WATER_WALK;
     else
         liquidData.Status = LIQUID_MAP_ABOVE_WATER;
-    return liquidData;
+    return EmberEvaporates(*this, liquidData) ? LiquidData{} : liquidData;
 }
 
 LiquidData const Map::GetLiquidData(uint32 phaseMask, float x, float y, float z, float collisionHeight, Optional<uint8> ReqLiquidType)
 {
+    if (auto* water = FloodSurface(*this))
+        return FloodLiquid(*water, GetHeight(phaseMask, x, y, z + 0.5f, true, 50.0f), z, collisionHeight, ReqLiquidType);
+
     if (_eqZoneMap) // MergedWorlds EQ
         return GetEverQuestLiquidData(x, y, z, collisionHeight, ReqLiquidType);
 
@@ -1453,7 +1577,7 @@ LiquidData const Map::GetLiquidData(uint32 phaseMask, float x, float y, float z,
         }
     }
 
-   return liquidData;
+    return EmberEvaporates(*this, liquidData) ? LiquidData{} : liquidData;
 }
 
 void Map::GetFullTerrainStatusForPosition(uint32 phaseMask, float x, float y, float z, float collisionHeight, PositionFullTerrainStatus& data, Optional<uint8> reqLiquidType)
@@ -1595,15 +1719,31 @@ void Map::GetFullTerrainStatusForPosition(uint32 phaseMask, float x, float y, fl
         }
     }
 
+    if (auto* water = FloodSurface(*this))
+    {
+        data.liquidInfo = FloodLiquid(*water, data.floorZ, z, collisionHeight, reqLiquidType);
+        return;
+    }
+
     // MergedWorlds EQ: liquid on an EverQuest map comes from EQ's regions
     if (_eqZoneMap)
         data.liquidInfo = GetEverQuestLiquidData(x, y, z, collisionHeight, reqLiquidType);
+    else if (EmberEvaporates(*this, data.liquidInfo))
+        data.liquidInfo = LiquidData{};
 }
 
 float Map::GetWaterLevel(float x, float y) const
 {
+    if (auto* water = FloodSurface(*this))
+        return water->level;
     if (GridTerrainData* gmap = const_cast<Map*>(this)->GetGridTerrainData(x, y))
-        return gmap->getLiquidLevel(x, y);
+    {
+        float level = gmap->getLiquidLevel(x, y);
+        if (level != INVALID_HEIGHT && IsAstral() && MWAstralVeils::ForMap(GetId()) == MWAstralVeils::Ember &&
+            EmberEvaporates(*this, gmap->GetLiquidData(x, y, level, 0.0f, {})))
+            return INVALID_HEIGHT;
+        return level;
+    }
 
     return INVALID_HEIGHT;
 }

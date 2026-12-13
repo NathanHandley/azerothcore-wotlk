@@ -16,6 +16,7 @@
  */
 
 #include "ArenaSpectator.h"
+#include "MWInversion.h"
 #include "CellImpl.h"
 #include "Common.h"
 #include "GameTime.h"
@@ -25,6 +26,7 @@
 #include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "Player.h"
+#include "MWAstralPassage.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
@@ -47,7 +49,7 @@ static constexpr int32 UPDATE_TARGET_MAP_INTERVAL = 500;
 
 AuraApplication::AuraApplication(Unit* target, Unit* caster, Aura* aura, uint32 effMask):
     _target(target), _base(aura), _removeMode(AURA_REMOVE_NONE), _slot(MAX_AURAS),
-    _flags(AFLAG_NONE), _effectMask(0), _effectsToApply(effMask), _needClientUpdate(false), _disableMask(0)
+    _flags(AFLAG_NONE), _effectMask(0), _effectsToApply(effMask), _needClientUpdate(false), _inverted(false), _disableMask(0)
 {
     ASSERT(GetTarget() && GetBase());
 
@@ -149,6 +151,18 @@ void AuraApplication::_InitFlags(Unit* caster, uint32 effMask)
 {
     // mark as selfcasted if needed
     _flags |= (GetBase()->GetCasterGUID() == GetTarget()->GetGUID()) ? AFLAG_CASTER : AFLAG_NONE;
+
+    // Polarity belongs to this application, not to a shared spell record.
+    if (auto direction = MWInversion::For(caster, GetTarget(), GetBase()->GetSpellInfo()))
+    {
+        if ((effMask & MWInversion::ConvertedEffects(GetBase()->GetSpellInfo(), direction)) &&
+            MWInversion::Allows(caster, GetTarget(), direction))
+        {
+            _inverted = true;
+            _flags |= direction == MWInversion::Restore ? AFLAG_POSITIVE : AFLAG_NEGATIVE;
+            return;
+        }
+    }
 
     // aura is casted by self or an enemy
     // one negative effect and we know aura is negative
@@ -1176,6 +1190,12 @@ bool Aura::IsRemovedOnShapeLost(Unit* target) const
 
 bool Aura::CanBeSaved() const
 {
+    if (GetId() == MWAstralPassage::Emergence)
+        return false;
+
+    for (auto const& entry : m_applications)
+        if (entry.second->IsInverted())
+            return false;
     if (m_isClientHidden) // MergedWorlds: put on again by whoever hid it
         return false;
 

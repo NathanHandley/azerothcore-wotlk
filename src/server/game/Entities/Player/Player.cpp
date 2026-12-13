@@ -23,6 +23,7 @@
 #include "MWTimeOverride.h"
 #include "MWWorlds.h"
 #include "Player.h"
+#include "MWAstralVeils.h"
 #include "AccountMgr.h"
 #include "AchievementMgr.h"
 #include "AreaDefines.h"
@@ -67,6 +68,7 @@
 #include "LootItemStorage.h"
 #include "MapMgr.h"
 #include "MapWorlds.h"
+#include "MWAstralPassage.h"
 #include "MiscPackets.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -868,6 +870,9 @@ bool Player::IsImmuneToEnvironmentalDamage()
 
 uint32 Player::EnvironmentalDamage(EnviromentalDamage type, uint32 damage)
 {
+    if (type == DAMAGE_FALL && IsInWorld() && MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Terra)
+        return 0;
+
     // DAMAGE_FALL_TO_VOID bypasses all immunities (e.g. Divine Shield) to prevent
     // players from being stuck infinitely falling below the map
     if (type != DAMAGE_FALL_TO_VOID && IsImmuneToEnvironmentalDamage())
@@ -951,8 +956,13 @@ void Player::HandleDrowning(uint32 time_diff)
     if (!m_MirrorTimerFlags)
         return;
 
+    // A flooded dungeon may have no air pockets at all.
+    bool flooded = MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Aqua;
+    if (flooded && m_MirrorTimer[BREATH_TIMER] != DISABLED_MIRROR_TIMER)
+        StopMirrorTimer(BREATH_TIMER);
+
     // In water
-    if (m_MirrorTimerFlags & UNDERWATER_INWATER)
+    if (!flooded && (m_MirrorTimerFlags & UNDERWATER_INWATER))
     {
         // Breath timer not activated - activate it
         if (m_MirrorTimer[BREATH_TIMER] == DISABLED_MIRROR_TIMER)
@@ -1522,6 +1532,13 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
     // the delayed store and the border all see the map the character goes to.  Replaces A1a's temporary guard: an astral id the character may
     // not stand on (a closed plane, no access) folds here to its physical map, so no id >= 10000 reaches a client while every plane is closed
     mapid = ResolveTravelMap(mapid, options);
+    if ((options & MWAstralPassage::Crossing) && (mapid == GetMapId()
+        || MapWorlds::GetDataMapId(mapid) != MapWorlds::GetDataMapId(GetMapId())
+        || (MapWorlds::IsAstralMap(mapid) && !CanEnterAstralMap(mapid))))
+    {
+        SendTransferAborted(MapWorlds::GetDataMapId(mapid), TRANSFER_ABORT_MAP_NOT_ALLOWED);
+        return false;
+    }
 
     // MW-DEV A1b review M2, UNTIL A2 (MWAstralClientGuard, the one switch): the backstop behind HasAstralAccess's guard.  A client session's final
     // map is never an astral id, whatever path asked for it (EXACT included: .appear, .go xyz, .mwastral go, summons, recall): folded to its data
@@ -1849,6 +1866,8 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
                 oldmap->RemovePlayerFromMap(this, false);
 
             teleportStore_dest = WorldLocation(mapid, x, y, z, orientation);
+            // Every accepted far transfer replaces the previous marker, including fallback teleports.
+            teleportStore_options = options;
             SetFallInformation(GameTime::GetGameTime().count(), z);
             // if the player is saved before worldportack (at logout for example)
             // this will be used instead of the current location in SaveToDB
@@ -1904,11 +1923,16 @@ void Player::SetAstralAccess(bool on)
     if (on)
     {
         AddClassSetFlags(MW_CHARACTER_FLAG_ASTRAL_ACCESS);
+        if (IsInWorld() && HasAstralAccess() && !HasSpell(MWAstralPassage::Passage)
+            && sSpellMgr->GetSpellInfo(MWAstralPassage::Passage) && sSpellMgr->GetSpellInfo(MWAstralPassage::Emergence))
+            learnSpell(MWAstralPassage::Passage, true);
         return;
     }
     if (!m_mwClassSet.loaded || !(m_mwClassSet.flags & MW_CHARACTER_FLAG_ASTRAL_ACCESS))
         return;
     m_mwClassSet.flags &= ~uint32(MW_CHARACTER_FLAG_ASTRAL_ACCESS);
+    if (!HasAstralAccess() && HasSpell(MWAstralPassage::Passage))
+        removeSpell(MWAstralPassage::Passage, SPEC_MASK_ALL, true);
     m_mwClassSet.dirty = true;
     if (IsInWorld() && !_profileSwapSaveBlocked)
         _PersistClassSetNow();
@@ -2319,6 +2343,10 @@ void Player::Regenerate(Powers power)
     else
         return;
 
+    // Preserve resource drains, suppress only positive natural regeneration.
+    if (addvalue > 0 && MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Grow)
+        return;
+
     addvalue += m_powerFraction[power];
     uint32 integerValue = uint32(std::fabs(addvalue));
 
@@ -2356,6 +2384,8 @@ void Player::Regenerate(Powers power)
 
 void Player::RegenerateHealth()
 {
+    if (MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Grow)
+        return;
     uint32 curValue = GetHealth();
     uint32 maxValue = GetMaxHealth();
 
@@ -13038,9 +13068,20 @@ void Player::SendInitialPacketsBeforeAddToMap()
 
 void Player::SendInitialPacketsAfterAddToMap()
 {
+    MWAstralVeils::SendOnArrival(this);
     // MergedWorlds stage 3b-2: an arrival (a login, a map change) has the world clamp worked out at the character's first update on the map,
     // after the game identity forms' arrival hooks and while the live senders work
     RequestWorldLevelClampCheck();
+    if (teleportStore_options & MWAstralPassage::Crossing)
+    {
+        teleportStore_options &= ~MWAstralPassage::Crossing;
+        if (IsAlive() && teleportStore_dest.GetMapId() == GetMapId())
+            AddAura(MWAstralPassage::Emergence, this);
+    }
+    if (HasAstralAccess() && !HasSpell(MWAstralPassage::Passage) && sSpellMgr->GetSpellInfo(MWAstralPassage::Passage)
+        && sSpellMgr->GetSpellInfo(MWAstralPassage::Emergence))
+        learnSpell(MWAstralPassage::Passage, true);
+
     // MergedWorlds stage 10 chunk 10.11: and the arrival repair looks at the set (Player::_UpdateBorderArrival); a border's time, from its switch to here
     m_mwBorderArrivalCheck = true;
     m_mwBorderRetryTimer = 0;
@@ -15607,6 +15648,8 @@ static constexpr uint32  SPELL_DIVINE_PROTECTION    = 498;
 
 void Player::HandleFall(MovementInfo const& movementInfo)
 {
+    if (MWAstralVeils::LandAfterDrain(this, movementInfo.pos.GetPositionZ()))
+        return;
     // calculate total z distance of the fall
     float z_diff = m_lastFallZ - movementInfo.pos.GetPositionZ();
 

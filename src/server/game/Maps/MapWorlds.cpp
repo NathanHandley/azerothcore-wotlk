@@ -45,6 +45,7 @@ namespace
     };
 
     std::shared_mutex RegistryMutex;
+    std::atomic<uint64> registryVersion{1};
     std::unordered_map<uint32, uint8> WorldsByMapID;
     std::vector<MapWorldRange> Ranges; // In registration order: the last one a map falls in wins
 
@@ -190,6 +191,7 @@ void MapWorlds::SetMapWorld(uint32 mapID, uint8 world)
     }
     std::unique_lock<std::shared_mutex> lock(RegistryMutex);
     WorldsByMapID[mapID] = world;
+    ++registryVersion;
 }
 
 void MapWorlds::SetMapRangeWorld(uint32 firstMapID, uint32 lastMapID, uint8 world)
@@ -205,6 +207,7 @@ void MapWorlds::SetMapRangeWorld(uint32 firstMapID, uint32 lastMapID, uint8 worl
     range.LastMapID = lastMapID;
     range.World = world;
     Ranges.push_back(range);
+    ++registryVersion;
 }
 
 void MapWorlds::ClearWorld(uint8 world)
@@ -218,18 +221,26 @@ void MapWorlds::ClearWorld(uint8 world)
             ++mapIter;
     }
     Ranges.erase(std::remove_if(Ranges.begin(), Ranges.end(), [world](MapWorldRange const& range) { return range.World == world; }), Ranges.end());
+    ++registryVersion;
 }
 
 uint8 MapWorlds::GetWorldOfMap(uint32 mapID)
 {
     mapID = GetDataMapId(mapID); // MergedWorlds (MW-DEV A1a, astral): a twin is its physical map's world
+    // A map worker repeatedly asks for the same world. Invalidate on every registry mutation.
+    struct CachedWorld { uint64 version = 0; uint32 id = 0; uint8 world = 0; };
+    thread_local CachedWorld cached;
+    uint64 version = registryVersion.load();
+    if (cached.version == version && cached.id == mapID)
+        return cached.world;
     std::shared_lock<std::shared_mutex> lock(RegistryMutex);
+    cached = { version, mapID, MAP_WORLD_AZEROTH };
     auto mapIter = WorldsByMapID.find(mapID);
     if (mapIter != WorldsByMapID.end())
-        return mapIter->second;
+        return cached.world = mapIter->second;
     for (auto rangeIter = Ranges.rbegin(); rangeIter != Ranges.rend(); ++rangeIter)
         if (mapID >= rangeIter->FirstMapID && mapID <= rangeIter->LastMapID)
-            return rangeIter->World;
+            return cached.world = rangeIter->World;
     return MAP_WORLD_AZEROTH;
 }
 

@@ -5142,6 +5142,13 @@ MW.World.5.MaxLevel = 0
 MW.Astral.RealClientGuard = 1
 
 #
+#    MW.Astral.VeilAnchorDays
+#        Local calendar days to delay the twelve-day cycle from January 1, 1970.
+#        Negative values advance it. Zero starts Azeroth on Emberveil at the epoch.
+
+MW.Astral.VeilAnchorDays = 0
+
+#
 #    MW.Experience.Enable
 #        Description: Cross-world experience (research 37): a Secondary's share of what its body earns,
 #                     level-proportional, and an EverQuest Bonus's AA experience while the Primary is

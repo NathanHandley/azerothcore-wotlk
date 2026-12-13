@@ -43,6 +43,8 @@
 #include "OutdoorPvPMgr.h"
 #include "Pet.h"
 #include "Player.h"
+#include "MWAstralPassage.h"
+#include "MapWorlds.h"
 #include "RBAC.h"
 #include "ReputationMgr.h"
 #include "ScriptMgr.h"
@@ -4063,6 +4065,17 @@ void Spell::EffectScriptEffect(SpellEffIndex effIndex)
                 {
                     switch (m_spellInfo->Id)
                     {
+                        case MWAstralPassage::Passage:
+                        {
+                            Player* traveler = unitCaster->ToPlayer();
+                            if (!traveler || traveler != unitTarget)
+                                return;
+                            uint32 here = traveler->GetMapId();
+                            uint32 other = MapWorlds::GetMapOfPlane(here, MapWorlds::IsAstralMap(here) ? MAP_PLANE_PHYSICAL : MAP_PLANE_ASTRAL);
+                            traveler->TeleportTo(other, traveler->GetPositionX(), traveler->GetPositionY(), traveler->GetPositionZ(),
+                                traveler->GetOrientation(), TELE_TO_EXACT_MAP | TELE_TO_SPELL | MWAstralPassage::Crossing);
+                            return;
+                        }
                         // Shadow Flame (All script effects, not just end ones to prevent player from dodging the last triggered spell)
                         case 22539:
                         case 22972:
