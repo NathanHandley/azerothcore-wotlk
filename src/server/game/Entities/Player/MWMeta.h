@@ -90,10 +90,21 @@ struct MWMetaStatInfo
 // The registry entry for a stat id, or nullptr for 0, a retired id or one at or past MW_META_STAT_COUNT
 MWMetaStatInfo const* GetMWMetaStatInfo(uint8 stat);
 
-// Node kinds: only the start is the server's.  The rest belong to the grid (spec 7.2 lists 1-5 as the draft's; they are not tested here)
+// Node kinds: only the start is the server's.  The rest belong to the grid and are never tested here.  The values the grid and the client agree
+// (30-M4b, plan metagrid 1.2/1.4): 1 minor, 2 notable, 3 keystone, 6 major (4 bridge and 5 world keep spec 7.2's meaning, unused); the rules
+// treat every non-start kind alike
 enum : uint8
 {
     MW_META_NODE_KIND_START = 0
+};
+
+// 30-M4b (plan metagrid 1.2): mw_meta_edge.shape, drawing only (the engine reads a, b alone)
+enum : uint8
+{
+    MW_META_EDGE_SHAPE_LINE             = 0,
+    MW_META_EDGE_SHAPE_ARC_ORIGIN       = 1,        // an arc about the grid origin (0, 0)
+    MW_META_EDGE_SHAPE_ARC_CENTER       = 2,        // an arc about (cx, cy); always the minor arc
+    MW_META_EDGE_SHAPE_MAX              = 2
 };
 
 // mw_meta_node_effect.flags
@@ -117,12 +128,14 @@ struct MWMetaNode
 {
     uint16 id = 0;
     uint8 kind = 0;
-    uint8 x = 0;
-    uint8 y = 0;
+    int16 x = 0;                            // 30-M4b: world units from the grid center, x right, y down (display only; one node per (x, y))
+    int16 y = 0;
     uint8 startRole = 0;                    // a start node's role (1 .. MAX_MW_ROLES - 1); 0 on every other node
     uint8 worldTag = MW_META_WORLD_TAG_NONE;
     uint16 exclusiveGroup = 0;              // 0 none
     uint8 cost = 1;
+    uint8 roleMask = 0;                     // 30-M4b, display only: bit 1 << (role - 1) of the node's sector, 0 center
+    uint8 band = 0;                         // 30-M4b, display only: 0 center, 1 inner, 2 middle, 3 outer
     std::string icon;
     std::string name;
     std::string flavor;
@@ -130,6 +143,34 @@ struct MWMetaNode
     std::vector<uint16> neighbors;         // sorted
 
     bool IsStart() const { return kind == MW_META_NODE_KIND_START; }
+};
+
+// 30-M4b: an edge as stored (a < b), with its drawing.  The engine reads only the nodes' neighbor lists
+struct MWMetaEdge
+{
+    uint16 a = 0;
+    uint16 b = 0;
+    uint8 shape = MW_META_EDGE_SHAPE_LINE;
+    int16 cx = 0;                           // shape 2 only (0 otherwise)
+    int16 cy = 0;
+};
+
+// 30-M4b: mw_meta_node_text, one line of a node's text (keystone prose).  worlds: bit 1 << MW_WORLD_*, 0 every world
+struct MWMetaNodeText
+{
+    uint16 node = 0;
+    uint8 idx = 0;
+    uint16 worlds = 0;
+    std::string text;
+};
+
+// 30-M4b: mw_meta_stat_text, a stat's display line for a world group.  format: {v} the value, {s} the plural mark (the client renders)
+struct MWMetaStatText
+{
+    uint8 stat = 0;
+    uint16 worlds = 0;
+    std::string name;
+    std::string format;
 };
 
 struct MWMetaCap
@@ -238,9 +279,11 @@ enum MWMetaResult : uint8
 // A short English text for a result (logs, GM replies); the player-facing lines are the string table below (GetMWMetaLine, GetMWMetaRefusalReason)
 char const* GetMWMetaResultText(uint8 result);
 
-// ====================================================================== the wire (30-M4; spec 8.1-8.4, version 2; Handlers\MetaHandler.cpp)
+// ====================================================================== the wire (30-M4; spec 8.1-8.4; 30-M4b version 3; Handlers\MetaHandler.cpp)
 
-uint8 constexpr MW_META_WIRE_VERSION = 2;           // every Meta message's first byte; no version 1 ever shipped (spec 8)
+// The first byte of 0x56A, 0x56B and 0x56D (0x56C has none: uint8 what).  30-M4b (plan metagrid 1.4 and 7, agreed with Lane UI): version 3, and
+// nothing older is read (no version 2 sender ever shipped).  Byte layouts: E:\MW\mw-dev\scratch\lane\m4b\NOTES.md
+uint8 constexpr MW_META_WIRE_VERSION = 3;
 
 // SMSG_MW_META_STATE flags (spec 8.1)
 enum : uint8
@@ -269,14 +312,33 @@ enum MWMetaGridPart : uint8
     MW_META_GRID_PART_STRINGS           = 2,
     MW_META_GRID_PART_VIEW              = 3,
     MW_META_GRID_PART_PINS              = 4,
-    MW_META_GRID_PART_COUNT             = 5
+    MW_META_GRID_PART_STAT_TEXT         = 5,        // 30-M4b: mw_meta_stat_text
+    MW_META_GRID_PART_NODE_TEXT         = 6,        // 30-M4b: mw_meta_node_text
+    MW_META_GRID_PART_COUNT             = 7
 };
+
+// The parts a grid request (0x56C what 1, 2) streams, in this order (30-M4b: parts 3 and 4 have their own requests)
+uint8 constexpr MW_META_GRID_STREAM_PARTS[] = { MW_META_GRID_PART_NODES, MW_META_GRID_PART_EDGES, MW_META_GRID_PART_STRINGS,
+    MW_META_GRID_PART_STAT_TEXT, MW_META_GRID_PART_NODE_TEXT };
+
+// Part 5's unit byte (plan metagrid 1.2): the registry's unit kind.  Until 30-M3b puts the unit in the registry (C0c), GetMWMetaStatUnit answers by
+// id: 0 for 1-15 and 17-19, 4 for 20-31, 255 for any other
+enum : uint8
+{
+    MW_META_STAT_UNIT_PCT               = 0,
+    MW_META_STAT_UNIT_PTS               = 1,
+    MW_META_STAT_UNIT_FLAT              = 2,
+    MW_META_STAT_UNIT_SEC               = 3,
+    MW_META_STAT_UNIT_MECH              = 4,        // a keystone or mechanic: the client never renders its line
+    MW_META_STAT_UNIT_UNKNOWN           = 255
+};
+uint8 GetMWMetaStatUnit(uint16 stat);
 
 // CMSG_MW_META_REQUEST what (spec 8.3)
 enum : uint8
 {
     MW_META_REQUEST_STATE               = 0,
-    MW_META_REQUEST_GRID                = 1,        // the grid from the start: every page of parts 0-2
+    MW_META_REQUEST_GRID                = 1,        // the grid from the start: every page of parts 0, 1, 2, 5, 6 (MW_META_GRID_STREAM_PARTS)
     MW_META_REQUEST_GRID_CONTINUE       = 2,        // no stream stays open (research 34's catalog precedent): the same as 1
     MW_META_REQUEST_VIEW                = 3,        // then combo, uint8 spec
     MW_META_REQUEST_PINS                = 4
@@ -302,6 +364,10 @@ uint32 constexpr MW_META_GRID_STREAM_SPACING_MS  = 30000;    // 0x56C what 1, 2:
 uint32 constexpr MW_META_APPLY_FLOOD_WINDOW_MS   = 1000;     // 0x56D (review S7): at most MW_META_APPLY_FLOOD_MAX a session in one window;
 uint32 constexpr MW_META_APPLY_FLOOD_MAX         = 4;        // the excess is not read; one coalesced state (lastResult 8) a window (review M1)
 uint32 constexpr MW_META_APPLY_MAX_NODES         = 1024;     // 0x56D op 0: adds + removes at most this many (and at most the grid's node count)
+uint32 constexpr MW_META_APPLY_HEADER_BYTES      = 10;       // 0x56D: version, gridVersion, stateSeq, op
+uint32 constexpr MW_META_APPLY_ID_BYTES          = 4;        // 30-M4b: 0x56D version 3 ends with uint32 applyId (client-chosen, never 0)
+uint32 constexpr MW_META_STATE_ECHO_BYTES        = 9;        // 30-M4b: 0x56A version 3 ends with uint32 echoApplyId, uint8 echoResult,
+                                                             // uint32 echoStateSeq (all 0: this state answers no 0x56D)
 
 // lastResult on the wire (spec 8.1): every MWMetaResult as is; anything else (9, or past 13) as 12 (unavailable), so the client never gets a value
 // its table lacks

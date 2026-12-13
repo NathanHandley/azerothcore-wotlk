@@ -29,6 +29,12 @@
  * and groups well formed.  It knows no region, ring, start count or keystone rule (those are the content-dependent M1-rules).  A grid with an
  * error turns Meta Progression off (IsEnabled false), never the server.  An empty grid is "no grid": Meta stays off, logged at INFO.
  *
+ * 30-M4b (plan E:\MW\mw-dev\scratch\lane\metagrid\PLAN.md 1.2): two more tables, mw_meta_node_text and mw_meta_stat_text, and the display columns
+ * (node x/y as signed world units, role_mask, band; edge shape, cx, cy).  New errors: an edge shape past 2, a center on an edge that is not shape 2,
+ * a text row for a missing node or stat 0, a worlds mask with bits at or past MAX_MW_WORLDS.  New notes (a display gap never turns Meta off): a stat
+ * an effect uses with no stat text row, a stat text for a stat the registry lacks, a worlds bit for a world this server has no world for, a start
+ * node with an effect, a node name with '|' (its chat link cannot validate).
+ *
  * Settings: atomics read anywhere, written at startup, by .reload config and by .mwmeta tune.  Logger: server.mwmeta.
  */
 
@@ -54,6 +60,9 @@ public:
     std::unordered_map<uint16, MWMetaNode> nodes;
     std::vector<uint16> starts;             // sorted node ids of kind 0
     uint32 edgeCount = 0;
+    std::vector<MWMetaEdge> edges;          // 30-M4b: the edges as read and accepted (a < b, both nodes exist), in (a, b) order, with their drawing
+    std::vector<MWMetaNodeText> nodeTexts;  // 30-M4b: mw_meta_node_text in (node, idx) order (rows naming a missing node are errors, not kept)
+    std::vector<MWMetaStatText> statTexts;  // 30-M4b: mw_meta_stat_text in (stat, worlds) order
     uint32 effectCount = 0;
     std::map<uint8, MWMetaCap> caps;
     std::map<uint16, MWMetaGroup> groups;   // every group in mw_meta_group or named by a node
@@ -65,7 +74,7 @@ public:
     MWMetaNode const* GetNode(uint16 id) const;
     std::string Summary() const;            // one line: version, counts, starts by role, valid or the error count
 
-    void LoadFromDB();                      // reads the six tables (world database, synchronous)
+    void LoadFromDB();                      // reads the eight tables (world database, synchronous)
     void Validate();
 };
 
@@ -92,10 +101,11 @@ public:
     void LoadFromDB();
     MWMetaGrid const& GetGrid() const { return _grid; }
 
-    // 30-M4 (spec 8.2): every page of one part of the running grid as SMSG_MW_META_GRID (version 2): 0 nodes (id, kind, x, y, startRole, worldTag,
-    // exclusiveGroup, cost, effects with a uint16 stat id: every field as the table holds it, opaque), 1 edges (a < b), 2 strings, 4 astral source
-    // pins (none until 30-M13).  In id order; up to MW_META_GRID_PAGE_ITEMS items and MW_META_GRID_PAGE_BYTES bytes a page; a part with nothing
-    // still gives one page, so the client learns its total of 0.  Part 3 (a layout view) is the player's (Player::BuildMetaViewPacket): no pages.
+    // 30-M4 (spec 8.2), 30-M4b (version 3): every page of one part of the running grid as SMSG_MW_META_GRID: 0 nodes (id, kind, x, y, startRole,
+    // worldTag, exclusiveGroup, cost, roleMask, band, effects with a uint16 stat id: every field as the table holds it, opaque), 1 edges (a < b,
+    // shape, the center for shape 2), 2 strings (one item per node), 4 astral source pins (none until 30-M13), 5 stat texts, 6 node texts.  In id
+    // order; up to MW_META_GRID_PAGE_ITEMS items and MW_META_GRID_PAGE_BYTES bytes a page; a part with nothing still gives one page, so the client
+    // learns its total of 0.  Part 3 (a layout view) is the player's (Player::BuildMetaViewPacket): no pages.
     // Review S3: the grid never changes after startup, so LoadFromDB builds every part's pages once (_gridPages) and GetGridPages hands them out
     // (read only after startup: any thread).  BuildGridPages is the builder itself
     void BuildGridPages(uint8 part, std::vector<WorldPacket>& pages) const;

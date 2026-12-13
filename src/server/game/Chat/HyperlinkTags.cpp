@@ -17,6 +17,7 @@
 
 #include "AchievementMgr.h"
 #include "Hyperlinks.h"
+#include "MWMetaMgr.h"
 #include "ObjectMgr.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -268,4 +269,20 @@ bool Acore::Hyperlinks::LinkTags::found::StoreTo(FoundLinkData& val, std::string
 
     HyperlinkDataTokenizer t(text);
     return t.TryConsumeTo(val.RawGuid) && t.TryConsumeTo(val.Entry) && t.IsEmpty();
+}
+
+// MergedWorlds Meta Progression (30-M4b): "<nodeId>:<gridVersion>", a node of the running grid (read only after startup: any thread)
+bool Acore::Hyperlinks::LinkTags::mwmeta::StoreTo(MWMetaNode const*& val, std::string_view text)
+{
+    HyperlinkDataTokenizer t(text);
+    uint16 nodeId = 0;
+    uint32 gridVersion = 0;
+    if (!(t.TryConsumeTo(nodeId) && t.TryConsumeTo(gridVersion) && t.IsEmpty()))
+        return false;
+
+    MWMetaGrid const& grid = sMWMetaMgr->GetGrid();
+    if (!grid.present || gridVersion != grid.version)
+        return false;
+
+    return (val = grid.GetNode(nodeId)) != nullptr;
 }

@@ -54,7 +54,8 @@
  * OnPlayerMetaBonusChanged.  A game form changes nothing here: the read sites that a form's module owns test GetGameFormWorld() live (spec 4.5).
  * Content-free: every stat id the registry knows is summed and capped alike; which ones a node uses is the grid's.
  *
- * 30-M4 (research 30 sections 8.1-8.5; plan Part A "M4", B2): the wire.  SMSG_MW_META_STATE (version 2) is built here (BuildMetaStatePacket) and
+ * 30-M4 (research 30 sections 8.1-8.5; plan Part A "M4", B2): the wire.  SMSG_MW_META_STATE (version 3 since 30-M4b: the apply echo at its end)
+ * is built here (BuildMetaStatePacket) and
  * marked at every change (stateSendPending), sent once at the next update in the world (_FlushMetaState), or at once as the answer to the client's
  * own 0x56C/0x56D (Handlers\MetaHandler.cpp).  The grid's pages are MWMetaMgr's; a layout view (part 3) is here.  The player's lines are one table
  * (GetMWMetaLine, spec 9.4).  Content-free: a node's kind, cell, group, cost and effects go on the wire as the table holds them, never read here.
@@ -1803,7 +1804,7 @@ void Player::_OnMetaMapArrival()
         m_mwMeta->bonusDirty = true;
 }
 
-// ====================================================================== the wire (30-M4; spec 8.1-8.4, version 2)
+// ====================================================================== the wire (30-M4; spec 8.1-8.4; version 3 since 30-M4b)
 
 namespace
 {
@@ -1868,11 +1869,12 @@ void Player::MarkMetaStateOwed(uint8 lastResult)
     m_mwMeta->stateSendPending = true;
 }
 
-// SMSG_MW_META_STATE, version 2 (spec 8.1; the byte layout in E:\MW\mw-dev\scratch\lane\m4\NOTES.md).  Deviations from 8.1's text, all agreed or
-// owed to the Integrator: the stat block's stat id is a uint16 (T1168/T1169); astralKill, astralQuest and sourcesSeq are 0 and flag 32 is never set
-// until 30-M13 builds the astral sources.  No state loaded: every number 0 and lastResult 12.  Meta off: gridVersion 0 and lastResult 12.  No side
-// effects
-void Player::BuildMetaStatePacket(WorldPacket& data) const
+// SMSG_MW_META_STATE, version 3 (spec 8.1; the byte layout in E:\MW\mw-dev\scratch\lane\m4b\NOTES.md, which supersedes lane\m4's).  Deviations
+// from 8.1's text, all agreed or owed to the Integrator: the stat block's stat id is a uint16 (T1168/T1169); astralKill, astralQuest and sourcesSeq
+// are 0 and flag 32 is never set until 30-M13 builds the astral sources; 30-M4b (plan metagrid 7, review OQ11): a 9-byte echo block after the stat
+// block (uint32 echoApplyId, uint8 echoResult, uint32 echoStateSeq), all 0 unless this state answers a 0x56D.  No state loaded: every number 0 and
+// lastResult 12.  Meta off: gridVersion 0, lastResult 12 (and echoResult 12 in an echo).  No side effects
+void Player::BuildMetaStatePacket(WorldPacket& data, uint32 echoApplyId, uint8 echoResult, uint32 echoStateSeq) const
 {
     MWMetaState const* state = (m_mwMeta && m_mwMeta->loaded) ? m_mwMeta.get() : nullptr;
     MWMetaGrid const& grid = sMWMetaMgr->GetGrid();
@@ -2008,9 +2010,15 @@ void Player::BuildMetaStatePacket(WorldPacket& data) const
             statFlags |= MW_META_STAT_FLAG_INERT;
         data << uint16(stat) << float(m_mwMetaBonus[stat]) << uint8(statFlags);
     }
+
+    // 30-M4b: the apply echo, always present in version 3 (MW_META_STATE_ECHO_BYTES).  applyId 0 is "answers no apply": the other two are then 0
+    if (echoApplyId != 0)
+        data << uint32(echoApplyId) << uint8(on ? MWMetaResultToWire(echoResult) : uint8(MW_META_RESULT_UNAVAILABLE)) << uint32(echoStateSeq);
+    else
+        data << uint32(0) << uint8(0) << uint32(0);
 }
 
-void Player::SendMetaState(char const* why)
+void Player::SendMetaState(char const* why, uint32 echoApplyId, uint8 echoResult, uint32 echoStateSeq)
 {
     // Review S1: a send while points or the vector still wait to be worked out (a request answered before this update's recompute) keeps the mark,
     // so the next flush carries the new numbers.  Both flags are cleared by Player::Update in the world, and the flush waits whenever they wait
@@ -2019,12 +2027,13 @@ void Player::SendMetaState(char const* why)
     if (!GetSession())
         return;
     WorldPacket data(SMSG_MW_META_STATE, 128);
-    BuildMetaStatePacket(data);
+    BuildMetaStatePacket(data, echoApplyId, echoResult, echoStateSeq);
     SendDirectMessage(&data);
     if (m_mwMeta)
         ++m_mwMeta->stateSends;
-    LOG_DEBUG(LOG_NAME, "Player::SendMetaState: player {} ({}): SMSG_MW_META_STATE, {} bytes, state {}, lastResult {} ({})", GetName(), GetGUID().GetCounter(),
-        data.size(), m_mwMeta ? m_mwMeta->stateSeq : 0, m_mwMeta ? uint32(m_mwMeta->lastResult) : uint32(MW_META_RESULT_UNAVAILABLE), why);
+    LOG_DEBUG(LOG_NAME, "Player::SendMetaState: player {} ({}): SMSG_MW_META_STATE, {} bytes, state {}, lastResult {}, echo applyId {} ({})", GetName(),
+        GetGUID().GetCounter(), data.size(), m_mwMeta ? m_mwMeta->stateSeq : 0, m_mwMeta ? uint32(m_mwMeta->lastResult) : uint32(MW_META_RESULT_UNAVAILABLE),
+        echoApplyId, why);
 }
 
 // Player::Update, after the points and the bonus blocks (so the state carries this update's numbers).  Off is off: nothing is pushed while Meta

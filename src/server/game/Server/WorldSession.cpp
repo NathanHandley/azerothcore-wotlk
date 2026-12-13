@@ -951,8 +951,18 @@ void WorldSession::KickPlayer(std::string const& reason, bool setKicked)
 
 bool WorldSession::ValidateHyperlinksAndMaybeKick(std::string_view str)
 {
-    if (Acore::Hyperlinks::CheckAllLinks(str))
+    Acore::Hyperlinks::LinkCheckResult const check = Acore::Hyperlinks::CheckAllLinksDetailed(str);
+    if (check == Acore::Hyperlinks::LinkCheckResult::Ok)
         return true;
+
+    // MergedWorlds (30-M4b, Integrator T1188): only quiet links failed (a Meta node link of another grid version): the message is dropped, never a
+    // kick, whatever ChatStrictLinkChecking.Kick says.  Only a caller with a read-only view gets here with one (the std::string overload strips them)
+    if (check == Acore::Hyperlinks::LinkCheckResult::QuietFailure)
+    {
+        LOG_DEBUG("network", "Player {} {} sent a message with a stale Meta node link; dropped, no kick:\n{}", GetPlayer()->GetName(),
+            GetPlayer()->GetGUID().ToString(), str);
+        return false;
+    }
 
     LOG_ERROR("network", "Player {} {} sent a message with an invalid link:\n{}", GetPlayer()->GetName(),
         GetPlayer()->GetGUID().ToString(), str);
@@ -961,6 +971,14 @@ bool WorldSession::ValidateHyperlinksAndMaybeKick(std::string_view str)
         KickPlayer("WorldSession::ValidateHyperlinksAndMaybeKick Invalid chat link");
 
     return false;
+}
+
+bool WorldSession::ValidateHyperlinksAndMaybeKick(std::string& str)
+{
+    if (uint32 stripped = Acore::Hyperlinks::StripInvalidMWMetaLinks(str))
+        LOG_DEBUG("network", "Player {} {}: {} Meta node link(s) of another grid version (or unknown) sent as plain text", GetPlayer()->GetName(),
+            GetPlayer()->GetGUID().ToString(), stripped);
+    return ValidateHyperlinksAndMaybeKick(std::string_view(str));
 }
 
 bool WorldSession::DisallowHyperlinksAndMaybeKick(std::string_view str)

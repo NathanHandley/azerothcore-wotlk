@@ -2862,13 +2862,14 @@ public:
     void OnMetaCombatStateMaybeChanged();
     // 30-M4 (spec 8.1-8.4; PlayerMeta.cpp, Handlers\MetaHandler.cpp): the wire.  IsMetaEditable: Meta on, the state loaded, in the world, the roles
     // set, a live pair and a start node for its roles (state flag 1 and 0x57C's metaFlags 1; combat, death and the map are left to the op, which
-    // answers 4).  BuildMetaStatePacket: SMSG_MW_META_STATE version 2 (with no state loaded: zeros and lastResult 12).  SendMetaState: built and
+    // answers 4).  BuildMetaStatePacket: SMSG_MW_META_STATE version 3 (with no state loaded: zeros and lastResult 12); 30-M4b: the echo block at
+    // its end carries echoApplyId, echoResult, echoStateSeq when the state answers a 0x56D (echoApplyId 0: all three 0).  SendMetaState: built and
     // sent now (clears the pending send).  MarkMetaStateDirty: sent at the next update in the world (_FlushMetaState).  MarkMetaStateOwed: the
     // outcome of a 0x56D the throttle did not read (8) or could not read (13), kept as lastResult, the state sent at the next update.
     // BuildMetaViewPacket: SMSG_MW_META_GRID part 3, a read-only layout of a copy this character has (false: none, or a spec other than 1 or 2)
     [[nodiscard]] bool IsMetaEditable() const;
-    void BuildMetaStatePacket(WorldPacket& data) const;
-    void SendMetaState(char const* why);
+    void BuildMetaStatePacket(WorldPacket& data, uint32 echoApplyId = 0, uint8 echoResult = 0, uint32 echoStateSeq = 0) const;
+    void SendMetaState(char const* why, uint32 echoApplyId = 0, uint8 echoResult = 0, uint32 echoStateSeq = 0);
     void MarkMetaStateDirty();
     void MarkMetaStateOwed(uint8 lastResult);
     [[nodiscard]] bool BuildMetaViewPacket(MWMetaCombo const& combo, uint8 spec, WorldPacket& data) const;

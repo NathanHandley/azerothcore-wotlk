@@ -611,6 +611,10 @@ public:
     // Returns true if all contained hyperlinks are valid
     // May kick player on false depending on world config (handler should abort)
     bool ValidateHyperlinksAndMaybeKick(std::string_view str);
+    // MergedWorlds (30-M4b, Integrator T1188): the same for a message the caller may change: a failing mwmeta link (another grid version, an unknown
+    // node, edited text) is first rewritten as its plain [text] (Acore::Hyperlinks::StripInvalidMWMetaLinks), then the check above runs.  Chat and
+    // tickets pass a std::string and take this one
+    bool ValidateHyperlinksAndMaybeKick(std::string& str);
     // Returns true if the message contains no hyperlinks
     // May kick player on false depending on world config (handler should abort)
     bool DisallowHyperlinksAndMaybeKick(std::string_view str);

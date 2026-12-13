@@ -26,11 +26,14 @@
  *
  *   .mwmeta send state            (30-M4, spec 8.1) builds SMSG_MW_META_STATE for the selected player (or you), sends it to that client, and replies
  *                                 its byte count, an FNV-1a 32 digest of its body and its first bytes in hex
- *   .mwmeta send grid <part> [page|all] [spec]   (30-M4, spec 8.2) the same for SMSG_MW_META_GRID: part 0 nodes, 1 edges, 2 strings, 4 astral pins
- *                                 (one page, default 0, or all), or 3 a view of the live copy's layout in a spec (default its active one)
+ *   .mwmeta send grid <part> [page|all] [spec]   (30-M4, spec 8.2) the same for SMSG_MW_META_GRID: part 0 nodes, 1 edges, 2 strings, 4 astral pins,
+ *                                 5 stat texts, 6 node texts (30-M4b; one page, default 0, or all), or 3 a view of the live copy's layout in a spec
+ *                                 (default its active one).  Wire version 3 (30-M4b)
  *   .mwmeta packet <request|apply> <hex>   (30-M4) feeds the bytes (the body after the opcode, up to 2048) to the selected player's (or your)
  *                                 session as CMSG_MW_META_REQUEST (0x56C) or CMSG_MW_META_APPLY (0x56D), through the real handler: its windows, its
  *                                 checks, its answer to that client (state, pages, chat line).  Replies lastResult and the states sent before and after
+ *   .mwmeta link <node>           (30-M4b, plan metagrid 7) the chat link of a node of the running grid, |Hmwmeta:<node>:<grid version>|h[<name>]|h, as
+ *                                 a link and as raw text (pipes doubled).  Console too: it reads only the immutable grid
  *
  * check, grid and tune read only the immutable grid and the setting atomics, so the console may run them at any time; the player commands run on the
  * world thread while the maps are idle (part 1's rule).  learn, unlearn, reset and specswitch honor MW.Meta.ApplyIntervalMs like the player's ops
@@ -80,6 +83,7 @@ public:
             { "specswitch", HandleSpecSwitchCommand, SEC_GAMEMASTER, Console::No },
             { "send",       HandleSendCommand,      SEC_GAMEMASTER, Console::No },
             { "packet",     HandlePacketCommand,    SEC_GAMEMASTER, Console::No },
+            { "link",       HandleLinkCommand,      SEC_GAMEMASTER, Console::Yes },
         };
         static ChatCommandTable commandTable =
         {
@@ -164,9 +168,9 @@ public:
         MWMetaNode const* node = grid.GetNode(*nodeId);
         if (!node)
             return Fail(handler, Acore::StringFormat("mwmeta grid: no node {} in the running grid", *nodeId));
-        handler->SendSysMessage(Acore::StringFormat("mwmeta grid node {} '{}': kind {}{}, cell ({}, {}), start_role {}, world_tag {}, group {}, cost {}, icon '{}'",
+        handler->SendSysMessage(Acore::StringFormat("mwmeta grid node {} '{}': kind {}{}, at ({}, {}), start_role {}, world_tag {}, group {}, cost {}, role_mask {}, band {}, icon '{}'",
             node->id, node->name, node->kind, node->IsStart() ? " (start)" : "", node->x, node->y, node->startRole, node->worldTag, node->exclusiveGroup,
-            node->cost, node->icon));
+            node->cost, node->roleMask, node->band, node->icon));
         for (MWMetaEffect const& effect : node->effects)
         {
             MWMetaStatInfo const* info = GetMWMetaStatInfo(effect.stat);
@@ -177,6 +181,17 @@ public:
         for (uint16 next : node->neighbors)
             neighbors += (neighbors.empty() ? "" : ", ") + std::to_string(next);
         handler->SendSysMessage(Acore::StringFormat("mwmeta grid node {} neighbors: {}", node->id, neighbors.empty() ? std::string("none") : neighbors));
+        // 30-M4b: its edges' drawing and its text lines
+        std::string shapes;
+        for (MWMetaEdge const& edge : grid.edges)
+            if (edge.a == node->id || edge.b == node->id)
+                shapes += Acore::StringFormat("{}{}-{} shape {}{}", shapes.empty() ? "" : ", ", edge.a, edge.b, edge.shape,
+                    edge.shape == MW_META_EDGE_SHAPE_ARC_CENTER ? Acore::StringFormat(" about ({}, {})", edge.cx, edge.cy) : std::string());
+        if (!shapes.empty())
+            handler->SendSysMessage(Acore::StringFormat("mwmeta grid node {} edges: {}", node->id, shapes));
+        for (MWMetaNodeText const& text : grid.nodeTexts)
+            if (text.node == node->id)
+                handler->SendSysMessage(Acore::StringFormat("mwmeta grid node {} text {} (worlds 0x{:04X}): {}", node->id, text.idx, text.worlds, text.text));
         if (node->exclusiveGroup)
         {
             auto itr = grid.groups.find(node->exclusiveGroup);
@@ -666,7 +681,7 @@ public:
     {
         std::vector<std::string_view> words = Acore::Tokenize(text, ' ', false);
         if (words.empty() || (words[0] != "state" && words[0] != "grid"))
-            return Fail(handler, "mwmeta send: state, or grid <part 0-4> [page|all] [spec]");
+            return Fail(handler, "mwmeta send: state, or grid <part 0-6> [page|all] [spec]");
         Player* player = handler->getSelectedPlayerOrSelf();
         if (!player || !player->GetSession())
             return Fail(handler, "mwmeta send: select a player");
@@ -684,7 +699,7 @@ public:
 
         Optional<uint32> part = words.size() > 1 ? Acore::StringTo<uint32>(words[1]) : Optional<uint32>();
         if (!part || *part >= MW_META_GRID_PART_COUNT)
-            return Fail(handler, "mwmeta send grid: a part 0-4 (0 nodes, 1 edges, 2 strings, 3 a view of the live layout, 4 astral pins)");
+            return Fail(handler, "mwmeta send grid: a part 0-6 (0 nodes, 1 edges, 2 strings, 3 a view of the live layout, 4 astral pins, 5 stat texts, 6 node texts)");
         if (*part == MW_META_GRID_PART_VIEW)
         {
             if (words.size() > 3)
@@ -781,6 +796,30 @@ public:
         handler->SendSysMessage(Acore::StringFormat("mwmeta packet {}: {} bytes through the {} handler; lastResult {} ({}); states sent {} -> {}{}", player->GetName(),
             bytes.size(), apply ? "0x56D" : "0x56C", state ? uint32(state->lastResult) : 0u, state ? GetMWMetaResultText(state->lastResult) : "no Meta state",
             sendsBefore, state ? state->stateSends : 0u, (state && state->stateSendPending) ? "; one owed at the next update" : ""));
+        return true;
+    }
+
+    // 30-M4b (plan metagrid 7): a node's chat link as the server accepts it (Hyperlinks.cpp, LinkTags::mwmeta): the running grid's version, the node's
+    // name as the text; the color is free (this one is the Meta window's suggestion, not checked)
+    static bool HandleLinkCommand(ChatHandler* handler, uint16 nodeId)
+    {
+        MWMetaGrid const& grid = sMWMetaMgr->GetGrid();
+        if (!grid.present)
+            return Fail(handler, "mwmeta link: no grid is loaded");
+        MWMetaNode const* node = grid.GetNode(nodeId);
+        if (!node)
+            return Fail(handler, Acore::StringFormat("mwmeta link: no node {} in the running grid v{}", nodeId, grid.version));
+        std::string const link = Acore::StringFormat("|cff66bbff|Hmwmeta:{}:{}|h[{}]|h|r", node->id, grid.version, node->name);
+        std::string raw;
+        for (char c : link)
+        {
+            raw += c;
+            if (c == '|')
+                raw += '|';
+        }
+        handler->SendSysMessage(Acore::StringFormat("mwmeta link {} (grid v{}{}): {}", node->id, grid.version,
+            node->name.find('|') != std::string::npos ? "; its name holds '|': the link can never validate" : "", link));
+        handler->SendSysMessage("mwmeta link raw: " + raw);
         return true;
     }
 
