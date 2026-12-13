@@ -1367,6 +1367,10 @@ enum Opcodes : uint16
     SMSG_MW_ABILITY_LINK_STATE                      = 0x564, // MergedWorlds Ability Link (29-E1): 30 bytes, MWAbilityLink::SendLinkState
     CMSG_MW_APPARITION_SETTINGS                     = 0x565, // MergedWorlds Ability Link: declared only, not handled until 29-L3 full / 29-L10
     SMSG_MW_APPARITION                              = 0x566, // MergedWorlds Ability Link (29-E1): 53 bytes to the owner's set, MWAbilityLink::SendApparition
+    SMSG_MW_META_STATE                              = 0x56A, // MergedWorlds Meta Progression (research 30 section 8.1, 30-M4): version 2, Player::BuildMetaStatePacket
+    SMSG_MW_META_GRID                               = 0x56B, // MergedWorlds Meta Progression (research 30 section 8.2, 30-M4): version 2 pages, MWMetaMgr::BuildGridPages
+    CMSG_MW_META_REQUEST                            = 0x56C, // MergedWorlds Meta Progression (research 30 section 8.3, 30-M4): uint8 what (0 state, 1/2 grid, 3 view, 4 pins)
+    CMSG_MW_META_APPLY                              = 0x56D, // MergedWorlds Meta Progression (research 30 section 8.4, 30-M4): version 2, ops 0-3 (Handlers\MetaHandler.cpp)
     MSG_MW_LOGIN_IDENTITY                           = 0x570, // MW-DEV 18.19a (research 18 chunk 18.19; Handlers\MWLoginIdentity.h): both ways; client u8 version 1, u64 guid, u8 world; server the same + u8 result
     SMSG_MW_EQ_AA_STATE                             = 0x578, // MergedWorlds EverQuest AA (research 34 section 10.1, 34-A1): built and sent by mod-everquest
     SMSG_MW_EQ_AA_CATALOG                           = 0x579, // MergedWorlds EverQuest AA (research 34 section 10.2): built and sent by mod-everquest

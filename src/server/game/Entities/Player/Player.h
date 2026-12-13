@@ -2860,6 +2860,18 @@ public:
     [[nodiscard]] std::array<float, MW_META_BONUS_SLOTS> const& GetMetaBonusVector() const { return m_mwMetaBonus; }
     bool RecomputeMetaBonus(char const* why, bool memoryOnly = false, bool quiet = false);   // quiet: a change logged at DEBUG (combat)
     void OnMetaCombatStateMaybeChanged();
+    // 30-M4 (spec 8.1-8.4; PlayerMeta.cpp, Handlers\MetaHandler.cpp): the wire.  IsMetaEditable: Meta on, the state loaded, in the world, the roles
+    // set, a live pair and a start node for its roles (state flag 1 and 0x57C's metaFlags 1; combat, death and the map are left to the op, which
+    // answers 4).  BuildMetaStatePacket: SMSG_MW_META_STATE version 2 (with no state loaded: zeros and lastResult 12).  SendMetaState: built and
+    // sent now (clears the pending send).  MarkMetaStateDirty: sent at the next update in the world (_FlushMetaState).  MarkMetaStateOwed: the
+    // outcome of a 0x56D the throttle did not read (8) or could not read (13), kept as lastResult, the state sent at the next update.
+    // BuildMetaViewPacket: SMSG_MW_META_GRID part 3, a read-only layout of a copy this character has (false: none, or a spec other than 1 or 2)
+    [[nodiscard]] bool IsMetaEditable() const;
+    void BuildMetaStatePacket(WorldPacket& data) const;
+    void SendMetaState(char const* why);
+    void MarkMetaStateDirty();
+    void MarkMetaStateOwed(uint8 lastResult);
+    [[nodiscard]] bool BuildMetaViewPacket(MWMetaCombo const& combo, uint8 spec, WorldPacket& data) const;
     [[nodiscard]] bool HasClassMatrixAttributes() const;
     [[nodiscard]] uint32 GetClassClosedReasons(MWClassId cls) const;
     [[nodiscard]] bool IsClassOpen(MWClassId cls) const { return GetClassClosedReasons(cls) == 0; }
@@ -4786,6 +4798,8 @@ protected:
     void _ApplyMetaBonus(char const* why);
     void _UpdateMetaBonus();
     void _OnMetaMapArrival();
+    // 30-M4: Player::Update's pending SMSG_MW_META_STATE (waits while loading or reloading; dropped while Meta is off)
+    void _FlushMetaState();
     void _SetWorldSetRow(MWWorldSetRow const& row);
     void _AppendWorldSetRow(CharacterDatabaseTransaction trans, MWWorldSetRow const& row, bool keepExisting = false) const;
     // Research 18 chunks 18.3 and 18.14 (PlayerIdentity.cpp).  _LoadIdentities / _LoadWorldPositions: the login's rows.  _FillMissingIdentities: a

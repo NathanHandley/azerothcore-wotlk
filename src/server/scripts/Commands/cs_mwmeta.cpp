@@ -24,6 +24,14 @@
  *   .mwmeta spec <1|2>            (30-M2b-core) the live copy's active spec at once: no cast, no combat or place check (a proof tool, spec 8.5)
  *   .mwmeta specswitch <1|2|cancel> [seq=<n>] [grid=<v>]   (30-M2b-core) op 2 (the switch with its timer or spell, checked as the player's) or op 3
  *
+ *   .mwmeta send state            (30-M4, spec 8.1) builds SMSG_MW_META_STATE for the selected player (or you), sends it to that client, and replies
+ *                                 its byte count, an FNV-1a 32 digest of its body and its first bytes in hex
+ *   .mwmeta send grid <part> [page|all] [spec]   (30-M4, spec 8.2) the same for SMSG_MW_META_GRID: part 0 nodes, 1 edges, 2 strings, 4 astral pins
+ *                                 (one page, default 0, or all), or 3 a view of the live copy's layout in a spec (default its active one)
+ *   .mwmeta packet <request|apply> <hex>   (30-M4) feeds the bytes (the body after the opcode, up to 2048) to the selected player's (or your)
+ *                                 session as CMSG_MW_META_REQUEST (0x56C) or CMSG_MW_META_APPLY (0x56D), through the real handler: its windows, its
+ *                                 checks, its answer to that client (state, pages, chat line).  Replies lastResult and the states sent before and after
+ *
  * check, grid and tune read only the immutable grid and the setting atomics, so the console may run them at any time; the player commands run on the
  * world thread while the maps are idle (part 1's rule).  learn, unlearn, reset and specswitch honor MW.Meta.ApplyIntervalMs like the player's ops
  * (.mwmeta tune ApplyIntervalMs 0 for a quick rig).  An op a GM runs on another player uses that player's rate window, so the player's own next op
@@ -42,6 +50,7 @@
 #include "StringConvert.h"
 #include "StringFormat.h"
 #include "Tokenize.h"
+#include "WorldPacket.h"
 #include <map>
 
 using namespace Acore::ChatCommands;
@@ -69,6 +78,8 @@ public:
             { "reset",      HandleResetCommand,     SEC_GAMEMASTER, Console::No },
             { "spec",       HandleSpecCommand,      SEC_GAMEMASTER, Console::No },
             { "specswitch", HandleSpecSwitchCommand, SEC_GAMEMASTER, Console::No },
+            { "send",       HandleSendCommand,      SEC_GAMEMASTER, Console::No },
+            { "packet",     HandlePacketCommand,    SEC_GAMEMASTER, Console::No },
         };
         static ChatCommandTable commandTable =
         {
@@ -213,8 +224,9 @@ public:
             switchText = Acore::StringFormat("to spec {} of {}, {} ms left ({})", state->specSwitch.spec, player->GetMetaComboText(state->specSwitch.combo),
                 player->GetMetaSpecSwitchMsLeft(), state->specSwitch.spellId ? Acore::StringFormat("spell {}{}", state->specSwitch.spellId,
                 state->specSwitch.castLanded ? ", landed" : "") : std::string("timer"));
-        handler->SendSysMessage(Acore::StringFormat("mwmeta state {}: last result {} ({}); spec switch {}", player->GetName(), uint32(state->lastResult),
-            GetMWMetaResultText(state->lastResult), switchText));
+        handler->SendSysMessage(Acore::StringFormat("mwmeta state {}: last result {} ({}); spec switch {}; states sent {}{}; editable {}", player->GetName(),
+            uint32(state->lastResult), GetMWMetaResultText(state->lastResult), switchText, state->stateSends, state->stateSendPending ? " (one pending)" : "",
+            player->IsMetaEditable() ? "yes" : "no"));
         // 30-M3a-core: the bonus vector as the read sites see it, what it was built with, and whether the stats have seen it
         handler->SendSysMessage(Acore::StringFormat("mwmeta state {} bonus: [{}]; built in combat {}, out-of-combat effects {}, PvP scale {}; {}; computes {}, applies {}{}",
             player->GetName(), GetMWMetaBonusText(player->GetMetaBonusVector(), state->bonusCappedMask), state->bonusBuiltInCombat ? "yes" : "no",
@@ -602,7 +614,175 @@ public:
                 state->writePending = true;
                 // 30-M3a-core: a running value may change the bonus vector (MW.Meta.Enable, MW.Meta.PvPScale); worked out at the player's next update
                 state->bonusDirty = true;
+                // 30-M4: and the state (flags, maxEarnable, the caps); pushed at the next update only while Meta Progression is on
+                state->stateSendPending = true;
             }
+    }
+
+    // ================================================================== 30-M4: the wire's commands
+
+    // FNV-1a 32 over a message's body (the bytes after the opcode): a proof compares it with the digest of the bytes it expects
+    static uint32 MetaDigest(WorldPacket const& data)
+    {
+        uint32 hash = 2166136261u;
+        if (data.size())
+        {
+            uint8 const* bytes = data.contents();
+            for (std::size_t i = 0; i < data.size(); ++i)
+            {
+                hash ^= bytes[i];
+                hash *= 16777619u;
+            }
+        }
+        return hash;
+    }
+
+    static std::string MetaHexHead(WorldPacket const& data, std::size_t max)
+    {
+        static char const* const digits = "0123456789abcdef";
+        std::string text;
+        std::size_t const shown = std::min(data.size(), max);
+        if (shown)
+        {
+            uint8 const* bytes = data.contents();
+            for (std::size_t i = 0; i < shown; ++i)
+            {
+                text += digits[bytes[i] >> 4];
+                text += digits[bytes[i] & 0x0F];
+            }
+        }
+        if (data.size() > max)
+            text += "...";
+        return text.empty() ? std::string("-") : text;
+    }
+
+    static void ReplyMetaSent(ChatHandler* handler, Player* player, char const* what, WorldPacket const& data)
+    {
+        handler->SendSysMessage(Acore::StringFormat("mwmeta send {}: {}, {} bytes, digest {:08X}; {}", player->GetName(), what, data.size(), MetaDigest(data),
+            MetaHexHead(data, 48)));
+    }
+
+    static bool HandleSendCommand(ChatHandler* handler, Tail text)
+    {
+        std::vector<std::string_view> words = Acore::Tokenize(text, ' ', false);
+        if (words.empty() || (words[0] != "state" && words[0] != "grid"))
+            return Fail(handler, "mwmeta send: state, or grid <part 0-4> [page|all] [spec]");
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (!player || !player->GetSession())
+            return Fail(handler, "mwmeta send: select a player");
+
+        if (words[0] == "state")
+        {
+            if (words.size() != 1)
+                return Fail(handler, "mwmeta send state: nothing may follow");
+            WorldPacket data(SMSG_MW_META_STATE, 128);
+            player->BuildMetaStatePacket(data);
+            player->SendDirectMessage(&data);
+            ReplyMetaSent(handler, player, "SMSG_MW_META_STATE (0x56A)", data);
+            return true;
+        }
+
+        Optional<uint32> part = words.size() > 1 ? Acore::StringTo<uint32>(words[1]) : Optional<uint32>();
+        if (!part || *part >= MW_META_GRID_PART_COUNT)
+            return Fail(handler, "mwmeta send grid: a part 0-4 (0 nodes, 1 edges, 2 strings, 3 a view of the live layout, 4 astral pins)");
+        if (*part == MW_META_GRID_PART_VIEW)
+        {
+            if (words.size() > 3)
+                return Fail(handler, "mwmeta send grid 3 [spec]");
+            MWMetaState const* state = player->GetMetaState();
+            if (!state || !state->loaded)
+                return Fail(handler, Acore::StringFormat("mwmeta send grid 3 {}: no Meta state loaded", player->GetName()));
+            MWMetaCombo const live = player->GetMetaLiveCombo();
+            auto itr = state->copies.find(live);
+            if (itr == state->copies.end())
+                return Fail(handler, Acore::StringFormat("mwmeta send grid 3 {}: the live copy has no rows", player->GetName()));
+            Optional<uint32> spec = words.size() > 2 ? Acore::StringTo<uint32>(words[2]) : Optional<uint32>(itr->second.activeSpec);
+            if (!spec || *spec < 1 || *spec > MW_META_SPEC_COUNT)
+                return Fail(handler, "mwmeta send grid 3: spec 1 or 2");
+            WorldPacket data(SMSG_MW_META_GRID, 64);
+            if (!player->BuildMetaViewPacket(live, uint8(*spec), data))
+                return Fail(handler, "mwmeta send grid 3: no such copy or spec");
+            player->SendDirectMessage(&data);
+            ReplyMetaSent(handler, player, Acore::StringFormat("SMSG_MW_META_GRID (0x56B) part 3, {} spec {}", player->GetMetaComboText(live), *spec).c_str(), data);
+            return true;
+        }
+
+        if (words.size() > 3)
+            return Fail(handler, "mwmeta send grid <part> [page|all]");
+        std::vector<WorldPacket> pages;
+        sMWMetaMgr->BuildGridPages(uint8(*part), pages);
+        bool const all = words.size() > 2 && words[2] == "all";
+        Optional<uint32> page = (words.size() > 2 && !all) ? Acore::StringTo<uint32>(words[2]) : Optional<uint32>(0);
+        if (!page || *page >= pages.size())
+            return Fail(handler, Acore::StringFormat("mwmeta send grid {}: the part has {} pages (0-{}), or all", *part, pages.size(), pages.empty() ? 0 : pages.size() - 1));
+        std::size_t const first = all ? 0 : *page;
+        std::size_t const last = all ? pages.size() : *page + 1;
+        for (std::size_t i = first; i < last; ++i)
+        {
+            WorldPacket const& data = pages[i];
+            player->SendDirectMessage(&data);
+            // Bytes 6-9 of a page: its index and the part's total (after version, gridVersion, part)
+            ReplyMetaSent(handler, player, Acore::StringFormat("SMSG_MW_META_GRID (0x56B) part {} page {} of {} (index {}, total {})", *part, i, pages.size(),
+                data.read<uint16>(6), data.read<uint16>(8)).c_str(), data);
+        }
+        return true;
+    }
+
+    static bool HandlePacketCommand(ChatHandler* handler, std::string kind, Tail hex)
+    {
+        if (kind != "request" && kind != "apply")
+            return Fail(handler, "mwmeta packet: request or apply, then the bytes in hex (spaces allowed)");
+        std::vector<uint8> bytes;
+        uint8 high = 0;
+        bool half = false;
+        for (char c : std::string_view(hex))
+        {
+            if (c == ' ')
+                continue;
+            uint8 nibble = 0;
+            if (c >= '0' && c <= '9')
+                nibble = uint8(c - '0');
+            else if (c >= 'a' && c <= 'f')
+                nibble = uint8(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F')
+                nibble = uint8(c - 'A' + 10);
+            else
+                return Fail(handler, Acore::StringFormat("mwmeta packet: '{}' is not a hex digit", c));
+            if (half)
+            {
+                bytes.push_back(uint8(high << 4 | nibble));
+                if (bytes.size() > 2048)
+                    return Fail(handler, "mwmeta packet: at most 2048 bytes");
+            }
+            else
+                high = nibble;
+            half = !half;
+        }
+        if (half)
+            return Fail(handler, "mwmeta packet: an odd number of hex digits");
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (!player || !player->GetSession())
+            return Fail(handler, "mwmeta packet: select a player");
+        WorldSession* session = player->GetSession();
+        MWMetaState const* state = player->GetMetaState();
+        uint32 const sendsBefore = state ? state->stateSends : 0;
+
+        bool const apply = kind == "apply";
+        WorldPacket packet(apply ? CMSG_MW_META_APPLY : CMSG_MW_META_REQUEST, bytes.size());
+        if (!bytes.empty())
+            packet.append(bytes.data(), bytes.size());
+        LOG_INFO("server.mwmeta", ".mwmeta packet: {} bytes as {} to the session of {} ({}) by {}", bytes.size(), apply ? "0x56D" : "0x56C", player->GetName(),
+            player->GetGUID().GetCounter(), GmName(handler));
+        if (apply)
+            session->HandleMWMetaApplyOpcode(packet);
+        else
+            session->HandleMWMetaRequestOpcode(packet);
+
+        state = player->GetMetaState();
+        handler->SendSysMessage(Acore::StringFormat("mwmeta packet {}: {} bytes through the {} handler; lastResult {} ({}); states sent {} -> {}{}", player->GetName(),
+            bytes.size(), apply ? "0x56D" : "0x56C", state ? uint32(state->lastResult) : 0u, state ? GetMWMetaResultText(state->lastResult) : "no Meta state",
+            sendsBefore, state ? state->stateSends : 0u, (state && state->stateSendPending) ? "; one owed at the next update" : ""));
+        return true;
     }
 
     static bool HandleTuneCommand(ChatHandler* handler, Optional<std::string> key, Optional<std::string> value)

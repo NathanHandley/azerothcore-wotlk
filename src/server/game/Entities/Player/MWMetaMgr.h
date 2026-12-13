@@ -36,6 +36,7 @@
 #define MW_META_MGR_H
 
 #include "MWMeta.h"
+#include "WorldPacket.h"
 #include <map>
 #include <string>
 #include <unordered_map>
@@ -90,6 +91,12 @@ public:
     // Startup (World::SetInitialWorldSettings, after sMWClassMgr->LoadFromDB): the grid, validated, and the top-levels line
     void LoadFromDB();
     MWMetaGrid const& GetGrid() const { return _grid; }
+
+    // 30-M4 (spec 8.2): every page of one part of the running grid as SMSG_MW_META_GRID (version 2): 0 nodes (id, kind, x, y, startRole, worldTag,
+    // exclusiveGroup, cost, effects with a uint16 stat id: every field as the table holds it, opaque), 1 edges (a < b), 2 strings, 4 astral source
+    // pins (none until 30-M13).  In id order; up to MW_META_GRID_PAGE_ITEMS items and MW_META_GRID_PAGE_BYTES bytes a page; a part with nothing
+    // still gives one page, so the client learns its total of 0.  Part 3 (a layout view) is the player's (Player::BuildMetaViewPacket): no pages
+    void BuildGridPages(uint8 part, std::vector<WorldPacket>& pages) const;
 
     // On when MW.Meta.Enable is 1 and the loaded grid is present and valid
     bool IsEnabled() const;

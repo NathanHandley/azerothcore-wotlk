@@ -375,6 +375,11 @@ void Player::Update(uint32 p_time)
     if (m_mwMeta && (m_mwMeta->bonusDirty || m_mwMeta->bonusUnapplied))
         _UpdateMetaBonus();
 
+    // MergedWorlds Meta Progression, 30-M4 (spec 8.1): SMSG_MW_META_STATE marked by a change (the login, an op's end, a points rise, a class switch's
+    // end, a form, a tune), once per update; after the two blocks above, so it carries this update's points and vector
+    if (m_mwMeta && m_mwMeta->stateSendPending)
+        _FlushMetaState();
+
     if (IsAlive())
     {
         m_regenTimer += p_time;

@@ -214,9 +214,9 @@ struct MWMetaCopy
 
 // ====================================================================== applying a set, the spec switch (30-M2b-core; spec 3.6, 4.4, 8.1, 8.4)
 
-// The outcome of an apply (op 0), a reset (op 1) or a spec switch (ops 2 and 3), as SMSG_MW_META_STATE's lastResult (spec 8.1).  0-11 are 8.1's
-// version 2 values (9 is unused there).  12 and 13 are server-side reasons version 2 has no value for: 30-M4 maps them or adds them under its own
-// version (they are kept apart so no wire value is given a second meaning)
+// The outcome of an apply (op 0), a reset (op 1) or a spec switch (ops 2 and 3), as SMSG_MW_META_STATE's lastResult (spec 8.1).  0-13 are 8.1's
+// version 2 values (9 is unused there; 12 and 13 added by Integrator T1134).  30-M4 puts them on the wire through MWMetaResultToWire, which passes
+// every one of these as is and turns anything else into 12
 enum MWMetaResult : uint8
 {
     MW_META_RESULT_OK                   = 0,
@@ -235,8 +235,96 @@ enum MWMetaResult : uint8
                                                 // a buy already held; a refund not held)
 };
 
-// A short English text for a result (logs, GM replies); the player-facing lines are 30-M4's string table
+// A short English text for a result (logs, GM replies); the player-facing lines are the string table below (GetMWMetaLine, GetMWMetaRefusalReason)
 char const* GetMWMetaResultText(uint8 result);
+
+// ====================================================================== the wire (30-M4; spec 8.1-8.4, version 2; Handlers\MetaHandler.cpp)
+
+uint8 constexpr MW_META_WIRE_VERSION = 2;           // every Meta message's first byte; no version 1 ever shipped (spec 8)
+
+// SMSG_MW_META_STATE flags (spec 8.1)
+enum : uint8
+{
+    MW_META_STATE_FLAG_CAN_EDIT         = 0x01,     // Meta on, the roles set, a live pair with a start (Player::IsMetaEditable; combat, death and the map are
+                                                    // not in it: a try then answers 4)
+    MW_META_STATE_FLAG_ROLES_UNSET      = 0x02,
+    MW_META_STATE_FLAG_GRID_REFUND      = 0x04,     // a grid change refunded nodes at this login
+    MW_META_STATE_FLAG_SPEC_SWITCHING   = 0x08,
+    MW_META_STATE_FLAG_TEST_COUNTED     = 0x10,     // MW.Meta.TestGrants 1
+    MW_META_STATE_FLAG_ASTRAL_VIEW      = 0x20      // spec 9.2a (D1888): not sent until the astral sources are built (30-M13)
+};
+
+// The state's stat block flags (spec 8.1)
+enum : uint8
+{
+    MW_META_STAT_FLAG_CAPPED            = 0x01,     // a mw_meta_cap row clamped the total
+    MW_META_STAT_FLAG_INERT             = 0x02      // the total does nothing here now (a game form's module owns that number: read sites 3-6)
+};
+
+// SMSG_MW_META_GRID parts (spec 8.2)
+enum MWMetaGridPart : uint8
+{
+    MW_META_GRID_PART_NODES             = 0,
+    MW_META_GRID_PART_EDGES             = 1,
+    MW_META_GRID_PART_STRINGS           = 2,
+    MW_META_GRID_PART_VIEW              = 3,
+    MW_META_GRID_PART_PINS              = 4,
+    MW_META_GRID_PART_COUNT             = 5
+};
+
+// CMSG_MW_META_REQUEST what (spec 8.3)
+enum : uint8
+{
+    MW_META_REQUEST_STATE               = 0,
+    MW_META_REQUEST_GRID                = 1,        // the grid from the start: every page of parts 0-2
+    MW_META_REQUEST_GRID_CONTINUE       = 2,        // no stream stays open (research 34's catalog precedent): the same as 1
+    MW_META_REQUEST_VIEW                = 3,        // then combo, uint8 spec
+    MW_META_REQUEST_PINS                = 4
+};
+
+// CMSG_MW_META_APPLY op (spec 8.4)
+enum : uint8
+{
+    MW_META_APPLY_OP_SET                = 0,
+    MW_META_APPLY_OP_RESET              = 1,
+    MW_META_APPLY_OP_SWITCH             = 2,
+    MW_META_APPLY_OP_CANCEL             = 3
+};
+
+uint32 constexpr MW_META_WIRE_COMBO_BYTES        = 10;       // uint8 aWorld, uint32 aKey, uint8 bWorld, uint32 bKey
+uint32 constexpr MW_META_GRID_PAGE_ITEMS         = 64;       // spec 8.2: pages of up to 64 items
+uint32 constexpr MW_META_GRID_PAGE_BYTES         = 8192;     // and at most this many bytes after the header (one item past it goes alone)
+uint32 constexpr MW_META_GRID_PAGE_HEADER_BYTES  = 10;       // version, gridVersion, part, index, total
+uint32 constexpr MW_META_REQUEST_SPACING_MS      = 250;      // 0x56C what 0, 3, 4: one per 250 ms a session (plan B2), the rest dropped
+uint32 constexpr MW_META_GRID_STREAM_SPACING_MS  = 5000;     // 0x56C what 1, 2: one grid stream per 5 s a session (as 0x57A's catalog)
+uint32 constexpr MW_META_APPLY_FLOOD_WINDOW_MS   = 1000;     // 0x56D (review S7): at most MW_META_APPLY_FLOOD_MAX a session in one window;
+uint32 constexpr MW_META_APPLY_FLOOD_MAX         = 4;        // the excess is not read, one coalesced state (lastResult 8) goes at the next update
+uint32 constexpr MW_META_APPLY_MAX_NODES         = 1024;     // 0x56D op 0: adds + removes at most this many (and at most the grid's node count)
+
+// lastResult on the wire (spec 8.1): every MWMetaResult as is; anything else (9, or past 13) as 12 (unavailable), so the client never gets a value
+// its table lacks
+uint8 MWMetaResultToWire(uint8 result);
+
+// ====================================================================== the server's player lines (spec 9.4, D1339: one set, so a rename is one edit)
+
+enum MWMetaLine : uint8
+{
+    MW_META_LINE_POINTS_EARNED = 0,     // {gained} {s} {reached} {earned} {levelMax}
+    MW_META_LINE_GRID_REFUND,           // {count} {was/were}
+    MW_META_LINE_ROLES_RESET,
+    MW_META_LINE_LIVE_COPY,             // {pair} {spec} {spent}
+    MW_META_LINE_SPEC_ACTIVE,           // {spec} {pair}
+    MW_META_LINE_OVERSPENT,             // spec 4.2 (review S4)
+    MW_META_LINE_REFUSED,               // {reason}: GetMWMetaRefusalReason
+    MW_META_LINE_COUNT
+};
+
+// A line's text: a format string for Acore::StringFormat with the arguments its enum line names
+char const* GetMWMetaLine(MWMetaLine line);
+
+// The reason a refused 0x56D gives the player (spec 8.5 "a refused apply (the reason)"), or nullptr for no line: ok, 6 and 7 (the client stages
+// again), 8 (busy) and 11 (a cancel the player asked for, or one the state shows, M2b D9)
+char const* GetMWMetaRefusalReason(uint8 result);
 
 // 30-M3a-core: a bonus vector as text for logs and .mwmeta state: "id Name total" for every total that is not 0, " (cap)" where cappedMask has the
 // stat's bit; "all 0" when none
@@ -311,6 +399,11 @@ struct MWMetaState
     uint32 bonusCappedMask = 0;                             // bit n: stat n's total was clamped by its mw_meta_cap row
     uint32 bonusComputes = 0;                               // computes that changed the vector, and applies (for .mwmeta state and the proofs)
     uint32 bonusApplies = 0;
+    // 30-M4 (spec 8.1), memory only.  stateSendPending: SMSG_MW_META_STATE goes at the next update in the world (Player::_FlushMetaState): set at the
+    // login, by every op's end (_OnMetaStateChanged), a points rise, a grant or revoke, a role or pair change and every class switch's end, a game
+    // form's start and end, a tune; an answer to the client's own 0x56C/0x56D goes at once and clears it.  stateSends: states sent (for the proofs)
+    bool stateSendPending = false;
+    uint32 stateSends = 0;
 };
 
 // 30-M2a-2 (spec 4.2, 5.1-5.3): a copy's points as worked out now (Player::GetMetaPoints).  Index 0 is the combo's a record, 1 its b record (none:

@@ -466,6 +466,90 @@ void MWMetaMgr::LoadFromDB()
     LOG_INFO("server.loading", ">> Loaded the Meta Progression grid in {} ms", GetMSTimeDiffToNow(oldMSTime));
 }
 
+// ====================================================================== the grid on the wire (30-M4; spec 8.2)
+
+void MWMetaMgr::BuildGridPages(uint8 part, std::vector<WorldPacket>& pages) const
+{
+    pages.clear();
+    if (part >= MW_META_GRID_PART_COUNT || part == MW_META_GRID_PART_VIEW)
+        return;
+
+    // The nodes in id order (the map is unordered): the pages and their index are the same for every client of this grid
+    std::vector<uint16> ids;
+    ids.reserve(_grid.nodes.size());
+    for (auto const& [id, node] : _grid.nodes)
+        ids.push_back(id);
+    std::sort(ids.begin(), ids.end());
+
+    // Content-free (plan A3 risk 17, risk 19): every field goes as the table holds it, none is read here; kind, worldTag and exclusiveGroup are
+    // sent even when the design leaves them 0 or 255.  An effect's stat id is a uint16 (Integrator T1168/T1169: the vector grows past 32, to 128 in
+    // 30-M3b, with no change of this layout)
+    std::vector<ByteBuffer> items;
+    switch (part)
+    {
+        case MW_META_GRID_PART_NODES:
+            for (uint16 id : ids)
+            {
+                MWMetaNode const& node = _grid.nodes.at(id);
+                uint8 const effectCount = uint8(std::min<std::size_t>(node.effects.size(), 255));
+                ByteBuffer item(11 + std::size_t(effectCount) * 7);
+                item << uint16(node.id) << uint8(node.kind) << uint8(node.x) << uint8(node.y) << uint8(node.startRole) << uint8(node.worldTag)
+                    << uint16(node.exclusiveGroup) << uint8(node.cost) << uint8(effectCount);
+                for (uint8 i = 0; i < effectCount; ++i)
+                    item << uint16(node.effects[i].stat) << float(node.effects[i].value) << uint8(node.effects[i].flags);
+                items.push_back(std::move(item));
+            }
+            break;
+        case MW_META_GRID_PART_EDGES:
+            // Each edge once, as stored (a < b): from the lower node's sorted neighbors, so in (a, b) order
+            for (uint16 id : ids)
+                for (uint16 next : _grid.nodes.at(id).neighbors)
+                    if (next > id)
+                    {
+                        ByteBuffer item(4);
+                        item << uint16(id) << uint16(next);
+                        items.push_back(std::move(item));
+                    }
+            if (items.size() != _grid.edgeCount)
+                LOG_DEBUG(LOG_NAME, "MWMetaMgr::BuildGridPages: {} edges from the neighbor lists, {} loaded", items.size(), _grid.edgeCount);
+            break;
+        case MW_META_GRID_PART_STRINGS:
+            // The table's column sizes bound them (icon 96, name 48, flavor 160 characters); each a C string
+            for (uint16 id : ids)
+            {
+                MWMetaNode const& node = _grid.nodes.at(id);
+                ByteBuffer item(5 + node.icon.size() + node.name.size() + node.flavor.size());
+                item << uint16(id) << node.icon << node.name << node.flavor;
+                items.push_back(std::move(item));
+            }
+            break;
+        case MW_META_GRID_PART_PINS:
+            // TODO(30-M13): the astral sources (mw_meta_point_source) and their pins: count x (uint16 id, uint8 kind, uint8 points, uint8 flags,
+            // uint16 mapId, float x, float y, string name).  None yet: one empty page
+            break;
+        default:
+            break;
+    }
+
+    uint16 const total = uint16(std::min<std::size_t>(items.size(), 0xFFFF));
+    uint16 index = 0;
+    do
+    {
+        WorldPacket page(SMSG_MW_META_GRID, MW_META_GRID_PAGE_HEADER_BYTES + MW_META_GRID_PAGE_BYTES);
+        page << uint8(MW_META_WIRE_VERSION) << uint32(_grid.version) << uint8(part) << uint16(index) << uint16(total);
+        uint32 count = 0;
+        std::size_t body = 0;
+        while (index < total && count < MW_META_GRID_PAGE_ITEMS && (count == 0 || body + items[index].size() <= MW_META_GRID_PAGE_BYTES))
+        {
+            page.append(items[index]);
+            body += items[index].size();
+            ++index;
+            ++count;
+        }
+        pages.push_back(std::move(page));
+    } while (index < total);
+}
+
 bool MWMetaMgr::IsEnabled() const
 {
     return GetInt(SETTING_ENABLE) != 0 && _grid.IsValid();
