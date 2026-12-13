@@ -281,7 +281,7 @@ char const* GetMWMetaResultText(uint8 result);
 
 // ====================================================================== the wire (30-M4; spec 8.1-8.4; 30-M4b version 3; Handlers\MetaHandler.cpp)
 
-// The first byte of 0x56A, 0x56B and 0x56D (0x56C has none: uint8 what).  30-M4b (plan metagrid 1.4 and 7, agreed with Lane UI): version 3, and
+// The first byte of all four messages, 0x56A-0x56D (0x56C too since the coordinator's decision on M4b Q1: version, then uint8 what).  30-M4b (plan metagrid 1.4 and 7, agreed with Lane UI): version 3, and
 // nothing older is read (no version 2 sender ever shipped).  Byte layouts: E:\MW\mw-dev\scratch\lane\m4b\NOTES.md
 uint8 constexpr MW_META_WIRE_VERSION = 3;
 

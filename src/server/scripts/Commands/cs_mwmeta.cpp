@@ -32,7 +32,8 @@
  *                                 every byte of each message in hex (96 bytes a line) and logs it whole at INFO (server.mwmeta): .mwmeta send state hex
  *   .mwmeta packet <request|apply> <hex>   (30-M4) feeds the bytes (the body after the opcode, up to 2048) to the selected player's (or your)
  *                                 session as CMSG_MW_META_REQUEST (0x56C) or CMSG_MW_META_APPLY (0x56D), through the real handler: its windows, its
- *                                 checks, its answer to that client (state, pages, chat line).  Replies lastResult and the states sent before and after
+ *                                 checks, its answer to that client (state, pages, chat line).  Replies lastResult and the states sent before and after.
+ *                                 30-M4b: both messages start with version 3 (`.mwmeta packet request 03 00` asks for the state)
  *   .mwmeta link <node>           (30-M4b, plan metagrid 7) the chat link of a node of the running grid, |Hmwmeta:<node>:<grid version>|h[<name>]|h, as
  *                                 a link and as raw text (pipes doubled).  Console too: it reads only the immutable grid
  *

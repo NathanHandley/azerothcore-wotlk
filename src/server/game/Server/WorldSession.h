@@ -1079,6 +1079,7 @@ public:                                                 // opcodes handlers
         bool floodOwed = false;         // review M1: the window's one coalesced busy state is already marked
         bool floodLogged = false;       // one INFO line a session for each kind of drop
         bool malformedLogged = false;
+        bool requestVersionLogged = false;  // 30-M4b: a 0x56C with another version than 3 (ignored), logged at DEBUG once a session
     };
     MWMetaSessionThrottle& GetMWMetaThrottle() { return _mwMetaThrottle; }
     // MergedWorlds class system (stage 10 chunk 10.7): SMSG_MW_CLASS_LIST to this session, with the place given (MW_CLASS_LIST_PLACE_NONE at the

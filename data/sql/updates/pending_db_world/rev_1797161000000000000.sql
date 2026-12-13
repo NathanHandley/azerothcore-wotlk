@@ -11,7 +11,7 @@
 -- Additive and safe to run again (Updates.Redundancy): each column change runs only while the column is missing or still has its old type
 -- (information_schema, the house pattern); the tables are CREATE TABLE IF NOT EXISTS; no grid row is written or changed.  Every new column has a
 -- default, so the rig fixtures (explicit column lists) still load.  Applied files are not edited.  Plus the .mwmeta link help row and the updated
--- .mwmeta send row (parts 5 and 6), DELETE then INSERT.
+-- .mwmeta send (parts 5 and 6, hex) and .mwmeta packet (version 3) rows, DELETE then INSERT.
 
 -- mw_meta_node.x, y: TINYINT UNSIGNED -> SMALLINT (signed).  Every old value (0-255) fits
 SET @mwMetaNodeXCount = (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mw_meta_node' AND COLUMN_NAME = 'x' AND (DATA_TYPE <> 'smallint' OR COLUMN_TYPE LIKE '%unsigned%'));
@@ -88,8 +88,9 @@ CREATE TABLE IF NOT EXISTS `mw_meta_stat_text` (
   PRIMARY KEY (`stat`, `worlds`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='MergedWorlds Meta Progression: a stat''s display line per world group';
 
-DELETE FROM `command` WHERE `name` IN ('mwmeta send', 'mwmeta link');
+DELETE FROM `command` WHERE `name` IN ('mwmeta send', 'mwmeta link', 'mwmeta packet');
 INSERT INTO `command` (`name`, `security`, `help`) VALUES
+('mwmeta packet', 2, 'Syntax: .mwmeta packet <request|apply> <hex>\r\n\r\nFeeds the bytes (the message body after the opcode, spaces allowed, at most 2048) to the selected player''s (or your) session as CMSG_MW_META_REQUEST (0x56C) or CMSG_MW_META_APPLY (0x56D), through the real handler: its rate windows, its checks and its answer to that client. Both start with version 3: request 03 00 asks for the state, 03 01 for the grid; an apply ends with its u32 applyId. Replies the last result and the states sent.'),
 ('mwmeta send', 2, 'Syntax: .mwmeta send state [hex]\r\n.mwmeta send grid <part> [page|all] [spec] [hex]\r\n\r\nBuilds a Meta Progression message (wire version 3) for the selected player (or you), sends it to that client and replies its byte count, a digest (FNV-1a 32) of its body and its first bytes in hex. state: SMSG_MW_META_STATE (0x56A). grid: SMSG_MW_META_GRID (0x56B), part 0 nodes, 1 edges, 2 strings, 4 astral pins, 5 stat texts or 6 node texts (one page, default 0, or all), or part 3, a view of the live class pair''s layout in a spec (default its active one). With hex: every byte of each message in hex (96 bytes a line), also logged whole (server.mwmeta).'),
 ('mwmeta link', 2, 'Syntax: .mwmeta link <node>\r\n\r\nPrints the chat link of a node of the running grid (||Hmwmeta:<node>:<grid version>||h[<name>]||h), as a link and as raw text. The server passes such a link in chat only while the node exists, the grid version matches and the text is the node''s name; any other mwmeta link is sent as its plain [text], never a kick.');
 

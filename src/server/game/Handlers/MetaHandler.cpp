@@ -20,7 +20,8 @@
  * MergedWorlds Meta Progression, chunk 30-M4 (research 30 sections 8.1-8.4; plan E:\MW\mw-dev\scratch\s30m\PLAN.md Part A "M4", B2): the client's two
  * messages.  The rules are the apply engine's (PlayerMeta.cpp, 30-M2b-core); the state and the pages are built there and in MWMetaMgr.
  *
- *   0x56C CMSG_MW_META_REQUEST  uint8 what (no version byte): 0 the state, 1 the grid (every page of parts 0, 1, 2, 5, 6, in that order; 30-M4b),
+ *   0x56C CMSG_MW_META_REQUEST  uint8 version (3; 30-M4b: any other version is ignored, no answer, no state, one DEBUG line a session), then
+ *                               uint8 what: 0 the state, 1 the grid (every page of parts 0, 1, 2, 5, 6, in that order; 30-M4b),
  *                               2 the same (no stream stays open, as
  *                               research 34's 0x57A catalog: "continue" starts from the beginning), 3 a read-only view (then combo, uint8 spec;
  *                               a pair the character has no copy of, or a spec other than 1 or 2, is ignored), 4 the astral source pins (part 4).
@@ -191,8 +192,23 @@ namespace
 void WorldSession::HandleMWMetaRequestOpcode(WorldPacket& recvData)
 {
     Player* player = GetPlayer();
-    if (!player || !player->IsInWorld() || MetaBytesLeft(recvData) < 1)
+    if (!player || !player->IsInWorld() || MetaBytesLeft(recvData) < 2)
     {
+        recvData.rfinish();
+        return;
+    }
+    // 30-M4b (coordinator decision on M4b Q1): 0x56C starts with its version byte like the other three.  Another version: ignored, no answer and no
+    // state (the window is not touched), one DEBUG line a session
+    uint8 version = 0;
+    recvData >> version;
+    if (version != MW_META_WIRE_VERSION)
+    {
+        if (!_mwMetaThrottle.requestVersionLogged)
+        {
+            _mwMetaThrottle.requestVersionLogged = true;
+            LOG_DEBUG(LOG_NAME, "0x56C from {} ({}): version {}, {} is read; ignored, no answer (one line a session)", player->GetName(),
+                player->GetGUID().GetCounter(), version, MW_META_WIRE_VERSION);
+        }
         recvData.rfinish();
         return;
     }
