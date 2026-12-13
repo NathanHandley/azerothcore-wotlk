@@ -2847,7 +2847,8 @@ public:
     // RecomputeMetaBonus: works the vector out now; memoryOnly (or loading, a class switch's reload, out of the world) only stores it, else a
     // change (or one stored earlier and not yet applied) runs UpdateAllStats (with it UpdateMaxHealth and UpdateAllMaxPowers), UpdateSpeed for run
     // and swim, then OnPlayerMetaBonusChanged; true when the vector changed.  OnMetaCombatStateMaybeChanged: combat entered or left (the
-    // CombatManager's state change, Unit::ClearInCombat); works it out again only when an out-of-combat effect is in the layout.  The player's map
+    // CombatManager's state change, Unit::ClearInCombat); marks it dirty (worked out at the next update, review S1) only when an out-of-combat effect
+    // is in the layout.  The player's map
     // thread, or the world thread while the maps are idle (the GM commands)
     static constexpr uint8 MW_META_BONUS_SLOTS = 32;    // MW_META_STAT_COUNT (static_assert in PlayerMeta.cpp)
     [[nodiscard]] float GetMetaBonus(MWMetaStat stat) const { return uint8(stat) < MW_META_BONUS_SLOTS ? m_mwMetaBonus[uint8(stat)] : 0.0f; }

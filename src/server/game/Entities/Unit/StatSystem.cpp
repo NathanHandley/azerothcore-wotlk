@@ -323,9 +323,10 @@ void Player::UpdateMaxHealth()
 
     sScriptMgr->OnPlayerAfterUpdateMaxHealth(this, value);
     // MergedWorlds Meta Progression (30-M3a-core, read site 1; research 30 6.1 MaxHealthPct, D1345): one factor after the modules' hook, in every world
-    // and in a game form too (a module never applies stats 1 and 2; plan B2)
+    // and in a game form too (a module never applies stats 1 and 2; plan B2).  Review S2: never below 1 through the factor (a total at or below -100 with
+    // no cap row, or a module's clamp to 1 times a factor under 1), inside the Meta branch only, so the stock value is untouched
     if (float const metaBonus = GetMetaBonus(MW_META_STAT_MAX_HEALTH_PCT))
-        value *= GetMetaFactor(metaBonus);
+        value = std::max(value * GetMetaFactor(metaBonus), 1.0f);
     SetMaxHealth((uint32)value);
 }
 
@@ -359,7 +360,8 @@ void Player::UpdateMaxPower(Powers power)
     sScriptMgr->OnPlayerAfterUpdateMaxPower(this, power, value);
     // MergedWorlds Meta Progression (30-M3a-core, read site 2; research 30 6.1 MaxPowerPct, D1345): the primary resource's maximum, one factor after the
     // modules' hook, in a game form too.  Mana, and every world's own resource past the stock seven (MWPowers.h: 8 Ragnarok SP, 9 City of Heroes
-    // endurance, any later world's); never rage, focus, energy, happiness, runes or runic power (spec 6.1: "not rage, energy, runic power")
+    // endurance, any later world's); never rage, focus, energy, happiness, runes or runic power (spec 6.1: "not rage, energy, runic power").  Review N4:
+    // a later world index that is not its primary pool (a builder, or Meridian 59's vigor beside mana if it gets an index) must be excluded here
     if (power == POWER_MANA || power > POWER_EXT_START)
         if (float const metaBonus = GetMetaBonus(MW_META_STAT_MAX_POWER_PCT))
             value *= GetMetaFactor(metaBonus);

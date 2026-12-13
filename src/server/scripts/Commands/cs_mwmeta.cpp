@@ -393,10 +393,12 @@ public:
             points.computed, oldEarned, newEarned, newEarned == oldEarned ? std::string("nothing to write") : WriteText(player),
             newEarned != oldEarned ? (announce ? "; the player was told" : "; the player was not told (add announce)") : ""));
         // 30-M3a-core: the bonus vector from the live layout as it is now
-        bool const changed = player->RecomputeMetaBonus("a GM recompute");
         MWMetaState const* state = player->GetMetaState();
-        handler->SendSysMessage(Acore::StringFormat("mwmeta recompute {} bonus: [{}]; {}", player->GetName(), GetMWMetaBonusText(player->GetMetaBonusVector(),
-            state ? state->bonusCappedMask : 0), changed ? "changed, applied (stats, speeds, OnPlayerMetaBonusChanged)" : "unchanged"));
+        uint32 const appliesBefore = state ? state->bonusApplies : 0;
+        bool const changed = player->RecomputeMetaBonus("a GM recompute");
+        bool const applied = state && state->bonusApplies != appliesBefore;     // review N8: an unchanged but unapplied vector is applied too
+        handler->SendSysMessage(Acore::StringFormat("mwmeta recompute {} bonus: [{}]; {}{}", player->GetName(), GetMWMetaBonusText(player->GetMetaBonusVector(),
+            state ? state->bonusCappedMask : 0), changed ? "changed" : "unchanged", applied ? ", applied (stats, speeds, OnPlayerMetaBonusChanged)" : ""));
         return true;
     }
 

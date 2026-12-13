@@ -1830,7 +1830,8 @@ void Player::_OnClassSetChanged()
     {
         OnMetaLiveLayoutMaybeChanged("a class set change", !IsInWorld());
         // 30-M3a-core (plan B3 "setter", "matrix change, no switch"): the vector follows the live layout; memory only while the login loads (a module's
-        // setter in OnPlayerLoadFromDB: the load's UpdateAllStats reads it), applied at once in the world
+        // setter in OnPlayerLoadFromDB: RecomputeMetaBonus stores only while _IsMetaPointsWaiting, and the load's UpdateAllStats reads it), applied at
+        // once in the world (review N8)
         RecomputeMetaBonus("a class set change");
     }
     sScriptMgr->OnPlayerClassSetChanged(this);

@@ -1390,8 +1390,8 @@ public:
      *        mechanics).  Never apply MaxHealthPct (1) or MaxPowerPct (2) yourself: the core applies them after OnPlayerAfterUpdateMaxHealth and
      *        OnPlayerAfterUpdateMaxPower.  Called only on a real change, in the world: after the login's first update (the vector itself is
      *        ready before OnPlayerBeforeLoadActions), at the end of a class switch, after an apply, a reset, a spec switch landing, a role change,
-     *        combat entered or left with an out-of-combat effect in the layout, a battleground or arena map with a PvP scale, a tune.  Not at a
-     *        game form's start or end: the vector does not change there.  The player's map thread (or the world thread while the maps are idle)
+     *        combat entered or left with an out-of-combat effect in the layout (at the next update, never inside the combat state change), a
+     *        battleground or arena map with a PvP scale, a tune.  Not at a game form's start or end: the vector does not change there.  The player's map thread (or the world thread while the maps are idle)
      *
      * @param player Contains information about the Player
      */

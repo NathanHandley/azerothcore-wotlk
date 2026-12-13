@@ -1556,7 +1556,10 @@ void Player::_BuildMetaBonus(std::array<float, MW_META_BONUS_SLOTS>& bonus, uint
     cappedMask = 0;
     hasOutOfCombat = false;
     inCombat = IsInCombat();
+    // The scale of the map stood on, read before any return (review N1), so _OnMetaMapArrival compares it exactly even for an all-0 vector
     scale = 1.0f;
+    if (Map* map = FindMap(); map && map->IsBattlegroundOrArena())
+        scale = sMWMetaMgr->GetFloat(MWMetaMgr::SETTING_PVP_SCALE);
     if (!m_mwMeta || !m_mwMeta->loaded || !sMWMetaMgr->IsEnabled() || !HasClassMatrixAttributes())
         return;
     MWMetaState const& state = *m_mwMeta;
@@ -1625,14 +1628,10 @@ void Player::_BuildMetaBonus(std::array<float, MW_META_BONUS_SLOTS>& bonus, uint
     }
 
     // Spec 10.3 (D1345, D1894): every total times MW.Meta.PvPScale on a battleground or arena map (1.0 by default: nothing changes).  Spec 10.3's
-    // "or flagged PvP and fighting a player" is not built (plan B3 names only the battleground and arena maps; NOTES)
-    if (Map* map = FindMap(); map && map->IsBattlegroundOrArena())
-    {
-        scale = sMWMetaMgr->GetFloat(MWMetaMgr::SETTING_PVP_SCALE);
-        if (scale != 1.0f)
-            for (float& total : bonus)
-                total *= scale;
-    }
+    // "or flagged PvP and fighting a player" is not built (plan B3 names only the battleground and arena maps; NOTES, an owner question)
+    if (scale != 1.0f)
+        for (float& total : bonus)
+            total *= scale;
 }
 
 bool Player::RecomputeMetaBonus(char const* why, bool memoryOnly, bool quiet)
@@ -1699,16 +1698,22 @@ void Player::_UpdateMetaBonus()
 {
     if (_IsMetaPointsWaiting())
         return;
-    RecomputeMetaBonus(m_mwMeta->bonusDirty ? "a setting or the map changed" : "the first update in the world since a compute while loading or reloading");
+    // A dirty mark from a combat state change alone (the build's combat state differs from now) logs at DEBUG, as before review S1
+    MWMetaState const& state = *m_mwMeta;
+    bool const combat = state.bonusDirty && state.bonusHasOutOfCombat && state.bonusBuiltInCombat != IsInCombat();
+    RecomputeMetaBonus(combat ? (IsInCombat() ? "combat entered" : "combat left") : state.bonusDirty ? "a setting or the map changed" :
+        "the first update in the world since a compute while loading or reloading", false, combat);
 }
 
 // Combat entered or left (Player::AtEnterCombat, Player::AtExitCombat, Unit::ClearInCombat): only an out-of-combat effect in the layout makes the
-// vector depend on it (plan B3); a repeat call with the state unchanged does nothing
+// vector depend on it (plan B3); a repeat call with the state unchanged does nothing.  Review S1: only marked here, worked out and applied at the next
+// Player::Update (_UpdateMetaBonus), never inside CombatManager's state change (mid DealDamage, a spell hit, a death or an evade): no UpdateAllStats,
+// speed packet or OnPlayerMetaBonusChanged from there.  At most one tick late
 void Player::OnMetaCombatStateMaybeChanged()
 {
     if (!m_mwMeta || !m_mwMeta->bonusHasOutOfCombat || m_mwMeta->bonusBuiltInCombat == IsInCombat())
         return;
-    RecomputeMetaBonus(IsInCombat() ? "combat entered" : "combat left", false, true);
+    m_mwMeta->bonusDirty = true;
 }
 
 // SendInitialPacketsAfterAddToMap (a login, every map change): a battleground or arena map entered or left changes the vector only when the PvP scale
