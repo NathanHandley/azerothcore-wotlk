@@ -46,7 +46,12 @@ enum MWAppearanceSource : uint8
     MW_APPEARANCE_SOURCE_CONSUMED           = 5,    // consumed (66d)
     MW_APPEARANCE_SOURCE_GM                 = 6,    // .appearance learn
     // 7 is reserved and never written: it was "worn costume piece at the conversion" (D723, void)
-    MAX_MW_APPEARANCE_SOURCES               = 7
+    // MW-DEV 66c2 (G10, O-328 "b", amending D808): an entry of the account's mod-transmog collection, copied once at the go-live to every character
+    // of the account that existed at the import.  Written only by 66j's one-time import, never by 66c code.  A character's own source always wins:
+    // an own learn (MWAppearance::IsOwnSource) of an entry held as 8 replaces the source silently and keeps learned_at; 8 never replaces anything.
+    // Every reader treats 8 as learned
+    MW_APPEARANCE_SOURCE_IMPORTED_ACCOUNT   = 8,
+    MAX_MW_APPEARANCE_SOURCES               = 9
 };
 
 // One learned appearance in memory (66c): the row's columns other than the key
@@ -162,6 +167,14 @@ namespace MWAppearance
     AC_GAME_API MWAppearanceHandler* GetHandler(uint8 world);                 // nullptr: no transmog in this world
     AC_GAME_API uint32 GetLookWorldMask(ItemTemplate const* proto);           // bit w: a look in world w (some handler's GetItemSlotMask != 0)
     AC_GAME_API std::string GetSlotName(uint8 world, uint8 slot);             // the handler's, else the stock name ("Chest")
+    // 66c2: the source's name for logs and .appearance list ("bound", ..., "reserved" for 7, "account import" for 8; "unknown" past MAX)
+    AC_GAME_API char const* GetSourceName(uint8 source);
+    // 66c2 (O-328): a character's own learn, the sources 66c and 66d write as a learn (0, 1, 3, 4, 5, 6); only these replace a held 8.  Not 2
+    // (66j's import), 7 (reserved) or 8
+    inline bool IsOwnSource(uint8 source)
+    {
+        return source < MAX_MW_APPEARANCE_SOURCES && source != MW_APPEARANCE_SOURCE_IMPORTED && source != 7 && source != MW_APPEARANCE_SOURCE_IMPORTED_ACCOUNT;
+    }
     // The look index's key (66e design 2.3): (world << 40) | (slot << 32) | lookKey
     inline uint64 MakeLookIndexKey(uint8 world, uint8 slot, uint32 lookKey) { return (uint64(world) << 40) | (uint64(slot) << 32) | uint64(lookKey); }
 }

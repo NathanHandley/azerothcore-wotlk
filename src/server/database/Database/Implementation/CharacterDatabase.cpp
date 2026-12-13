@@ -1151,7 +1151,9 @@ void CharacterDatabaseConnection::DoPrepareStatements()
 
     // MW-DEV 66c (research 20 Revision 1 section 5; 66e design Rev 2 section 2): the four transmog tables, by character
     PrepareStatement(CHAR_SEL_MW_APPEARANCE_LEARNED, "SELECT item, learned_at, source FROM mw_character_appearance_learned WHERE guid = ?", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_INS_MW_APPEARANCE_LEARNED, "INSERT IGNORE INTO mw_character_appearance_learned (guid, item, learned_at, source) VALUES (?, ?, ?, ?)", CONNECTION_ASYNC);
+    // MW-DEV 66c2 (O-328): a row already there keeps its learned_at and its source, except a source 8 (the account import), which the own learn's replaces
+    PrepareStatement(CHAR_INS_MW_APPEARANCE_LEARNED, "INSERT IGNORE INTO mw_character_appearance_learned (guid, item, learned_at, source) VALUES (?, ?, ?, ?) "
+        "ON DUPLICATE KEY UPDATE source = IF(source = 8, VALUES(source), source)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_APPEARANCES_LEARNED, "DELETE FROM mw_character_appearance_learned WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_MW_APPEARANCE_APPLIED, "SELECT world, slot, item, hidden FROM mw_character_appearance_applied WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_APPEARANCES_APPLIED, "DELETE FROM mw_character_appearance_applied WHERE guid = ?", CONNECTION_ASYNC);

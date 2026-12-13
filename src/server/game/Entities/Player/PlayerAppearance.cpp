@@ -23,10 +23,17 @@
 // kept); at the first login after the go-live, every bound item it owns and every reward of the quests it has completed (D803, behind the 0x80
 // marker of mw_character.flags).  Stored by item entry (E3); the look index answers "already have this look" by world, slot and look key (E5).
 //
-// Writes (M1): each learn is written at once by its own async INSERT IGNORE, outside SaveToDB, so it first asks GetSaveBlockReason; a blocked learn
-// stays in m_mwPendingAppearances and the next allowed save writes it (SaveToDB's _SaveLearnedAppearances).  Threads: the player's own state, on the
-// thread that runs the player (its map thread; the world thread while it is in no map or the maps are idle: the login, a GM command); the handler
-// registry it reads is frozen after startup
+// Writes (M1): each learn is written at once by its own async insert, outside SaveToDB, so it first asks GetSaveBlockReason; a blocked learn
+// stays in m_mwPendingAppearances and the next allowed save writes it (SaveToDB's _SaveLearnedAppearances).
+//
+// Source 8 (66c2, G10, O-328 "b"): an entry held as MW_APPEARANCE_SOURCE_IMPORTED_ACCOUNT (66j's one-time account copy) is learned and every reader
+// treats it so, but a character's own learn (MWAppearance::IsOwnSource: 0, 1, 3, 4, 5, 6) of it relabels it: the source becomes the own one,
+// learned_at is kept, and the row waits in m_mwPendingAppearances like a learn (the insert's ON DUPLICATE KEY UPDATE replaces only a source 8).  A
+// relabel is silent: it is never put in a learned list, so no chat line, no 0x556 entry and no count in the first-login summary.  66c code never
+// writes 8.
+//
+// Threads: the player's own state, on the thread that runs the player (its map thread; the world thread while it is in no map or the maps are idle:
+// the login, a GM command); the handler registry it reads is frozen after startup
 
 #include "Bag.h"
 #include "Chat.h"
@@ -91,7 +98,8 @@ void Player::_LoadLearnedAppearances(PreparedQueryResult result)
         uint32(m_mwLearnedAppearances.size()), uint32(m_mwLearnedLooks.size()));
 }
 
-// In SaveToDB's transaction (and _WriteLearnedAppearancesNow's): every row not written yet, by INSERT IGNORE (a row the database has stays as it is)
+// In SaveToDB's transaction (and _WriteLearnedAppearancesNow's): every row not written yet, by INSERT IGNORE ... ON DUPLICATE KEY UPDATE (a row the
+// database has stays as it is, learned_at included, except that its source 8 takes the waiting row's source: 66c2's relabel)
 void Player::_SaveLearnedAppearances(CharacterDatabaseTransaction trans)
 {
     if (m_mwPendingAppearances.empty())
@@ -129,13 +137,43 @@ void Player::_WriteLearnedAppearancesNow(char const* why)
     CharacterDatabase.CommitTransaction(trans);
 }
 
-bool Player::_LearnAppearance(uint32 itemEntry, uint8 source, std::vector<uint32>* learned)
+bool Player::_HoldsOwnAppearance(uint32 itemEntry) const
 {
+    auto itr = m_mwLearnedAppearances.find(itemEntry);
+    return itr != m_mwLearnedAppearances.end() && itr->second.source != MW_APPEARANCE_SOURCE_IMPORTED_ACCOUNT;
+}
+
+bool Player::_LearnAppearance(uint32 itemEntry, uint8 source, std::vector<uint32>* learned, bool* relabeled)
+{
+    if (relabeled)
+        *relabeled = false;
     // A character being created has no learned set yet (its first login loads it and runs the pass)
     if (!m_mwAppearancesLoaded || itemEntry == 0)
         return false;
-    if (m_mwLearnedAppearances.find(itemEntry) != m_mwLearnedAppearances.end())
+    // 66c2: 66c code learns only own sources (2 and 8 are 66j's import, 7 is reserved)
+    if (!MWAppearance::IsOwnSource(source))
+    {
+        LOG_ERROR(MW_TRANSMOG_LOG, "Player::_LearnAppearance: player {} ({}): item {} refused, source {} ({}) is not a learn's", GetName(), GetGUID().ToString(),
+            itemEntry, uint32(source), MWAppearance::GetSourceName(source));
         return false;
+    }
+    auto held = m_mwLearnedAppearances.find(itemEntry);
+    if (held != m_mwLearnedAppearances.end())
+    {
+        // 66c2 (O-328): an own learn of an entry held as 8 takes the source over, silently (not in learned), learned_at and the look index kept
+        if (held->second.source == MW_APPEARANCE_SOURCE_IMPORTED_ACCOUNT)
+        {
+            held->second.source = source;
+            if (std::find(m_mwPendingAppearances.begin(), m_mwPendingAppearances.end(), itemEntry) == m_mwPendingAppearances.end())
+                m_mwPendingAppearances.push_back(itemEntry);
+            if (relabeled)
+                *relabeled = true;
+            LOG_DEBUG(MW_TRANSMOG_LOG, "Player::_LearnAppearance: player {} ({}) relabeled item {} from source {} ({}) to {} ({}), learned at {} kept", GetName(),
+                GetGUID().ToString(), itemEntry, uint32(MW_APPEARANCE_SOURCE_IMPORTED_ACCOUNT), MWAppearance::GetSourceName(MW_APPEARANCE_SOURCE_IMPORTED_ACCOUNT),
+                uint32(source), MWAppearance::GetSourceName(source), held->second.learnedAt);
+        }
+        return false;
+    }
     ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemEntry);
     if (!proto || MWAppearance::GetLookWorldMask(proto) == 0)
         return false;
@@ -147,16 +185,21 @@ bool Player::_LearnAppearance(uint32 itemEntry, uint8 source, std::vector<uint32
     m_mwPendingAppearances.push_back(itemEntry);
     if (learned)
         learned->push_back(itemEntry);
-    LOG_DEBUG(MW_TRANSMOG_LOG, "Player::_LearnAppearance: player {} ({}) learned item {} ({}), source {}", GetName(), GetGUID().ToString(), itemEntry, proto->Name1,
-        uint32(source));
+    LOG_DEBUG(MW_TRANSMOG_LOG, "Player::_LearnAppearance: player {} ({}) learned item {} ({}), source {} ({})", GetName(), GetGUID().ToString(), itemEntry,
+        proto->Name1, uint32(source), MWAppearance::GetSourceName(source));
     return true;
 }
 
 bool Player::LearnAppearance(uint32 itemEntry, uint8 source, bool announce)
 {
     std::vector<uint32> learned;
-    if (!_LearnAppearance(itemEntry, source, &learned))
+    bool relabeled = false;
+    if (!_LearnAppearance(itemEntry, source, &learned, &relabeled))
+    {
+        if (relabeled)
+            _WriteLearnedAppearancesNow("a relabel");       // 66c2: silent, and false (nothing new was learned)
         return false;
+    }
     _WriteLearnedAppearancesNow("a learn");
     if (announce)
         _AnnounceLearnedAppearances(learned);
@@ -270,7 +313,8 @@ void Player::LearnBoundAppearance(Item* item)
     // Item::UpdatePlayedTime, RefundItem's expired branch), else by the login walk or 66d's in-place learn
     if (item->IsBOPTradable() || item->IsRefundable())
         return;
-    if (HasLearnedAppearance(item->GetEntry()) || !_IsUntradableForAppearance(item))
+    // 66c2: an entry held as 8 goes on, so LearnAppearance relabels it (silently)
+    if (_HoldsOwnAppearance(item->GetEntry()) || !_IsUntradableForAppearance(item))
         return;
     LearnAppearance(item->GetEntry(), MW_APPEARANCE_SOURCE_BOUND, true);
 }
@@ -321,6 +365,9 @@ MWBoundLearnHold::~MWBoundLearnHold()
     _player->ReleaseBoundAppearanceLearns();
 }
 
+// 66c2 review S1, a rule for every learn site (66d's consume, 66e, later chunks): this is true for an entry held as source 8 (the account
+// import), so a learn site must NOT test it first and return: call _LearnAppearance / LearnAppearance, which relabels a held 8 silently
+// (_HoldsOwnAppearance is the test for "already learned by this character itself").
 bool Player::HasLearnedAppearance(uint32 itemEntry) const
 {
     return m_mwLearnedAppearances.find(itemEntry) != m_mwLearnedAppearances.end();
@@ -404,11 +451,10 @@ void Player::StartFirstLoginAppearancePass()
         std::vector<uint32> learned;
         _LearnLoadedUntradableItems(MW_APPEARANCE_SOURCE_BOUND, &learned);
         if (!learned.empty())
-        {
             LOG_DEBUG(MW_TRANSMOG_LOG, "Player::StartFirstLoginAppearancePass: player {} ({}): {} kept untradable items learned at the login", GetName(),
                 GetGUID().ToString(), uint32(learned.size()));
-            _WriteLearnedAppearancesNow("the login walk");
-        }
+        // 66c2: also the walk's silent relabels of entries held as 8 (not in learned); nothing when no row waits
+        _WriteLearnedAppearancesNow("the login walk");
         return;
     }
 
@@ -439,7 +485,8 @@ void Player::_LearnLoadedUntradableItems(uint8 source, std::vector<uint32>* lear
 {
     auto visit = [this, source, learned](Item* item)
     {
-        if (item && item->GetOwnerGUID() == GetGUID() && !item->IsBOPTradable() && !item->IsRefundable() && !HasLearnedAppearance(item->GetEntry())
+        // 66c2: an entry held as 8 goes on to _LearnAppearance, which relabels it silently
+        if (item && item->GetOwnerGUID() == GetGUID() && !item->IsBOPTradable() && !item->IsRefundable() && !_HoldsOwnAppearance(item->GetEntry())
             && _IsUntradableForAppearance(item))
             _LearnAppearance(item->GetEntry(), source, learned);
     };
@@ -474,6 +521,7 @@ void Player::_RunFirstLoginAppearancePass(PreparedQueryResult result)
     std::vector<uint32> fromItems;
     std::vector<uint32> fromQuests;
     uint32 parkedQuests = 0;
+    std::size_t const pendingBefore = m_mwPendingAppearances.size();      // 66c2: each learn and each relabel adds one waiting row
     if (result)
     {
         do
@@ -494,12 +542,15 @@ void Player::_RunFirstLoginAppearancePass(PreparedQueryResult result)
         _LearnQuestRewardAppearances(sObjectMgr->GetQuestTemplate(questId), MW_APPEARANCE_SOURCE_QUEST_HISTORY, &fromQuests);
     _LearnLoadedUntradableItems(MW_APPEARANCE_SOURCE_OWNED_AT_GOLIVE, &fromItems);
 
+    // 66c2: total counts only new looks (the summary line); the relabels of entries held as 8 are written with them but logged apart, never counted
     uint32 const total = uint32(fromItems.size() + fromQuests.size());
+    std::size_t const added = m_mwPendingAppearances.size() >= pendingBefore ? m_mwPendingAppearances.size() - pendingBefore : 0;
+    uint32 const relabeled = added > total ? uint32(added - total) : 0;
     if (char const* block = GetSaveBlockReason())
     {
-        LOG_INFO(MW_TRANSMOG_LOG, "Player::_RunFirstLoginAppearancePass: player {} ({}): {} appearances learned in memory ({} owned, {} from quests) and kept "
-            "for the next allowed save ({}); the marker stays unset and the next login runs the pass again", GetName(), GetGUID().ToString(), total,
-            uint32(fromItems.size()), uint32(fromQuests.size()), block);
+        LOG_INFO(MW_TRANSMOG_LOG, "Player::_RunFirstLoginAppearancePass: player {} ({}): {} appearances learned in memory ({} owned, {} from quests) and {} "
+            "relabeled from the account import, kept for the next allowed save ({}); the marker stays unset and the next login runs the pass again", GetName(),
+            GetGUID().ToString(), total, uint32(fromItems.size()), uint32(fromQuests.size()), relabeled, block);
         return;
     }
 
@@ -521,7 +572,7 @@ void Player::_RunFirstLoginAppearancePass(PreparedQueryResult result)
     uint32 const questCount = uint32(fromQuests.size());
     uint32 const rewardedCount = uint32(m_RewardedQuests.size());
     session->AddTransactionCallback(CharacterDatabase.AsyncCommitTransaction(trans)).AfterComplete(
-        [session, guid, written, total, ownedCount, questCount, rewardedCount, parkedQuests](bool success)
+        [session, guid, written, total, relabeled, ownedCount, questCount, rewardedCount, parkedQuests](bool success)
     {
         Player* player = session->GetPlayer();
         if (player && player->GetGUID() != guid)
@@ -539,7 +590,8 @@ void Player::_RunFirstLoginAppearancePass(PreparedQueryResult result)
             return;
         }
         LOG_INFO(MW_TRANSMOG_LOG, "Player::_RunFirstLoginAppearancePass: {}: {} appearances learned ({} owned bound items, {} from {} rewarded and {} parked "
-            "quests); marker 0x{:X} set", guid.ToString(), total, ownedCount, questCount, rewardedCount, parkedQuests, uint32(MW_CHARACTER_FLAG_APPEARANCES_BUILT));
+            "quests), {} relabeled from the account import (not counted); marker 0x{:X} set", guid.ToString(), total, ownedCount, questCount, rewardedCount,
+            parkedQuests, relabeled, uint32(MW_CHARACTER_FLAG_APPEARANCES_BUILT));
         if (!player)
             return;                                         // the database has the marker; the next login reads it
         // In memory too, so the class set's own writes keep the bit
