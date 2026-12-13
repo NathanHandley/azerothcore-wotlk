@@ -23,17 +23,21 @@
  *   0x56C CMSG_MW_META_REQUEST  uint8 what: 0 the state, 1 the grid (every page of parts 0-2, in order), 2 the same (no stream stays open, as
  *                               research 34's 0x57A catalog: "continue" starts from the beginning), 3 a read-only view (then combo, uint8 spec;
  *                               a pair the character has no copy of, or a spec other than 1 or 2, is ignored), 4 the astral source pins (part 4).
- *                               Windows a session: what 0, 3 and 4 one per MW_META_REQUEST_SPACING_MS, what 1 and 2 one stream per
- *                               MW_META_GRID_STREAM_SPACING_MS; the rest dropped unanswered.  While Meta Progression is off, a grid or pins request
- *                               is answered with the state (no pages).  A message too short for its what is dropped.
+ *                               Windows a session (review S4: one per kind): what 0, 3 and 4 each one per MW_META_REQUEST_SPACING_MS (a view or
+ *                               pins request inside its window is dropped unanswered; a state request is answered by the next push, coalesced);
+ *                               what 1 and 2 the session's first stream at once, then one per MW_META_GRID_STREAM_SPACING_MS (review S3; the pages
+ *                               are built once at startup, MWMetaMgr::GetGridPages).  While Meta Progression is off, a grid, view or pins request is
+ *                               answered with the state (lastResult 12, gridVersion 0; no pages).  A message too short for its what is dropped.  A
+ *                               view's 11 bytes are read before its window is tested (fixed size, nothing allocated).
  *   0x56D CMSG_MW_META_APPLY    uint8 version (2), uint32 gridVersion, uint32 stateSeq, uint8 op; op 0: uint16 addCount, addCount x uint16 node,
  *                               uint16 removeCount, removeCount x uint16 node; op 2: uint8 spec; ops 1 and 3: nothing.  Version 2 must end there; a
  *                               later version's extra bytes at the end are skipped.  Answered at once with one SMSG_MW_META_STATE (lastResult the
  *                               outcome), and a refusal with one chat line (GetMWMetaRefusalReason: none for 6, 7, 8, 11).
  *                               Review S7: at most MW_META_APPLY_FLOOD_MAX a session in MW_META_APPLY_FLOOD_WINDOW_MS, counted before anything is
- *                               read; the excess is not read and owes one coalesced state with lastResult 8 at the next update.
- *                               Malformed (too short; a count past the bytes, past MW_META_APPLY_MAX_NODES or past the grid's node count; version 0
- *                               or 1; an unknown op; version 2 with bytes left over): nothing runs, the state answers 13.
+ *                               read; the excess is not read, and the window's first excess packet owes one coalesced state with lastResult 8 at
+ *                               the next update (review M1: one a window, not one a tick).
+ *                               Malformed (too short; a count past the bytes, past MW_META_APPLY_MAX_NODES or, staged against this grid, past
+ *                               its node count; version 0 or 1; an unknown op; version 2 with bytes left over): nothing runs, the state answers 13.
  *                               Op 3 does not test gridVersion or stateSeq (a cancel is always safe); with no switch under way it answers 11 too.
  *
  * Node ids from the client are only ever looked up in the grid (the engine's sets); nothing is allocated before the byte count is checked.
@@ -72,7 +76,8 @@ namespace
     };
 
     // One node list of op 0: the count, then the ids, each read only after the bytes for it are known to be there
-    bool ReadMetaNodeList(WorldPacket& packet, std::vector<uint16>& nodes, uint32 already, std::string& why)
+    // Review N1: the grid's node count bounds a set only when it was staged against this grid; another version is left to the engine's 7 (T1134)
+    bool ReadMetaNodeList(WorldPacket& packet, std::vector<uint16>& nodes, uint32 already, uint32 gridVersion, std::string& why)
     {
         if (MetaBytesLeft(packet) < 2)
         {
@@ -81,7 +86,8 @@ namespace
         }
         uint16 count = 0;
         packet >> count;
-        std::size_t const gridNodes = sMWMetaMgr->GetGrid().nodes.size();
+        MWMetaGrid const& grid = sMWMetaMgr->GetGrid();
+        std::size_t const gridNodes = gridVersion == grid.version ? grid.nodes.size() : 0;
         if (already + count > MW_META_APPLY_MAX_NODES || (gridNodes && already + count > gridNodes))
         {
             why = Acore::StringFormat("{} nodes named; at most {} (and the grid's {})", already + count, MW_META_APPLY_MAX_NODES, gridNodes);
@@ -119,7 +125,8 @@ namespace
         switch (request.op)
         {
             case MW_META_APPLY_OP_SET:
-                if (!ReadMetaNodeList(packet, request.adds, 0, why) || !ReadMetaNodeList(packet, request.removes, uint32(request.adds.size()), why))
+                if (!ReadMetaNodeList(packet, request.adds, 0, request.gridVersion, why) ||
+                    !ReadMetaNodeList(packet, request.removes, uint32(request.adds.size()), request.gridVersion, why))
                     return false;
                 break;
             case MW_META_APPLY_OP_SWITCH:
@@ -174,10 +181,16 @@ void WorldSession::HandleMWMetaRequestOpcode(WorldPacket& recvData)
                     break;
                 recvData >> combo.aWorld >> combo.aKey >> combo.bWorld >> combo.bKey >> spec;
             }
-            if (throttle.requestSeen && getMSTimeDiff(throttle.lastRequestMs, now) < MW_META_REQUEST_SPACING_MS)
+            uint8 const kind = what == MW_META_REQUEST_STATE ? 0 : (what == MW_META_REQUEST_VIEW ? 1 : 2);
+            if (throttle.requestSeen[kind] && getMSTimeDiff(throttle.lastRequestMs[kind], now) < MW_META_REQUEST_SPACING_MS)
+            {
+                // Review S4: a state asked again inside its window is answered by the next push (one, coalesced; none while Meta is off)
+                if (what == MW_META_REQUEST_STATE)
+                    player->MarkMetaStateDirty();
                 break;
-            throttle.requestSeen = true;
-            throttle.lastRequestMs = now;
+            }
+            throttle.requestSeen[kind] = true;
+            throttle.lastRequestMs[kind] = now;
             if (what == MW_META_REQUEST_STATE || !sMWMetaMgr->IsEnabled())
             {
                 player->SendMetaState("a request");
@@ -193,9 +206,7 @@ void WorldSession::HandleMWMetaRequestOpcode(WorldPacket& recvData)
                         player->GetGUID().GetCounter(), combo.aWorld, combo.aKey, combo.bWorld, combo.bKey, spec);
                 break;
             }
-            std::vector<WorldPacket> pages;
-            sMWMetaMgr->BuildGridPages(MW_META_GRID_PART_PINS, pages);
-            for (WorldPacket const& page : pages)
+            for (WorldPacket const& page : sMWMetaMgr->GetGridPages(MW_META_GRID_PART_PINS))
                 SendPacket(&page);
             break;
         }
@@ -215,9 +226,7 @@ void WorldSession::HandleMWMetaRequestOpcode(WorldPacket& recvData)
             std::size_t bytes = 0;
             for (uint8 part = MW_META_GRID_PART_NODES; part <= MW_META_GRID_PART_STRINGS; ++part)
             {
-                std::vector<WorldPacket> pages;
-                sMWMetaMgr->BuildGridPages(part, pages);
-                for (WorldPacket const& page : pages)
+                for (WorldPacket const& page : sMWMetaMgr->GetGridPages(part))
                 {
                     SendPacket(&page);
                     ++pageCount;
@@ -251,6 +260,7 @@ void WorldSession::HandleMWMetaApplyOpcode(WorldPacket& recvData)
     {
         throttle.applyWindowMs = now;
         throttle.applyCount = 0;
+        throttle.floodOwed = false;
     }
     if (++throttle.applyCount > MW_META_APPLY_FLOOD_MAX)
     {
@@ -260,7 +270,12 @@ void WorldSession::HandleMWMetaApplyOpcode(WorldPacket& recvData)
             LOG_INFO(LOG_NAME, "0x56D from {} ({}): more than {} in {} ms; the rest are not read, one state (busy) goes at the next update (one line a session)",
                 player->GetName(), player->GetGUID().GetCounter(), MW_META_APPLY_FLOOD_MAX, MW_META_APPLY_FLOOD_WINDOW_MS);
         }
-        player->MarkMetaStateOwed(MW_META_RESULT_BUSY);
+        // Review M1: one owed state a window, marked by its first excess packet; the rest cost nothing (no build, no send)
+        if (!throttle.floodOwed)
+        {
+            throttle.floodOwed = true;
+            player->MarkMetaStateOwed(MW_META_RESULT_BUSY);
+        }
         recvData.rfinish();
         return;
     }
@@ -308,7 +323,10 @@ void WorldSession::HandleMWMetaApplyOpcode(WorldPacket& recvData)
     }
 
     // Spec 8.5: a refused apply tells the player why (the client's own op only: a GM's .mwmeta op answers the GM)
-    if (char const* reason = GetMWMetaRefusalReason(result))
+    // Review S5: 12 with the roles unset (the common case) is spec 9.4's own line
+    if (result == MW_META_RESULT_UNAVAILABLE && sMWMetaMgr->IsEnabled() && !player->HasClassMatrixAttributes())
+        ChatHandler(this).SendSysMessage(GetMWMetaLine(MW_META_LINE_CHOOSE_ROLES));
+    else if (char const* reason = GetMWMetaRefusalReason(result))
         ChatHandler(this).SendSysMessage(Acore::StringFormat(GetMWMetaLine(MW_META_LINE_REFUSED), reason));
     player->SendMetaState("the answer to 0x56D");
 }

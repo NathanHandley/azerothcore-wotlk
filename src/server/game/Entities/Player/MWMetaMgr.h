@@ -95,8 +95,11 @@ public:
     // 30-M4 (spec 8.2): every page of one part of the running grid as SMSG_MW_META_GRID (version 2): 0 nodes (id, kind, x, y, startRole, worldTag,
     // exclusiveGroup, cost, effects with a uint16 stat id: every field as the table holds it, opaque), 1 edges (a < b), 2 strings, 4 astral source
     // pins (none until 30-M13).  In id order; up to MW_META_GRID_PAGE_ITEMS items and MW_META_GRID_PAGE_BYTES bytes a page; a part with nothing
-    // still gives one page, so the client learns its total of 0.  Part 3 (a layout view) is the player's (Player::BuildMetaViewPacket): no pages
+    // still gives one page, so the client learns its total of 0.  Part 3 (a layout view) is the player's (Player::BuildMetaViewPacket): no pages.
+    // Review S3: the grid never changes after startup, so LoadFromDB builds every part's pages once (_gridPages) and GetGridPages hands them out
+    // (read only after startup: any thread).  BuildGridPages is the builder itself
     void BuildGridPages(uint8 part, std::vector<WorldPacket>& pages) const;
+    std::vector<WorldPacket> const& GetGridPages(uint8 part) const;
 
     // On when MW.Meta.Enable is 1 and the loaded grid is present and valid
     bool IsEnabled() const;
@@ -125,6 +128,7 @@ private:
     MWMetaMgr() = default;
 
     MWMetaGrid _grid;
+    std::vector<WorldPacket> _gridPages[MW_META_GRID_PART_COUNT];     // 30-M4 review S3: built at LoadFromDB (part 3 stays empty)
 };
 
 #define sMWMetaMgr MWMetaMgr::instance()

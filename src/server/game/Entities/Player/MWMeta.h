@@ -295,10 +295,12 @@ uint32 constexpr MW_META_WIRE_COMBO_BYTES        = 10;       // uint8 aWorld, ui
 uint32 constexpr MW_META_GRID_PAGE_ITEMS         = 64;       // spec 8.2: pages of up to 64 items
 uint32 constexpr MW_META_GRID_PAGE_BYTES         = 8192;     // and at most this many bytes after the header (one item past it goes alone)
 uint32 constexpr MW_META_GRID_PAGE_HEADER_BYTES  = 10;       // version, gridVersion, part, index, total
-uint32 constexpr MW_META_REQUEST_SPACING_MS      = 250;      // 0x56C what 0, 3, 4: one per 250 ms a session (plan B2), the rest dropped
-uint32 constexpr MW_META_GRID_STREAM_SPACING_MS  = 5000;     // 0x56C what 1, 2: one grid stream per 5 s a session (as 0x57A's catalog)
+uint32 constexpr MW_META_REQUEST_SPACING_MS      = 250;      // 0x56C what 0, 3, 4: each kind one per 250 ms a session (plan B2; review S4: a window
+                                                             // per kind).  A state request inside its window is answered by the next push
+uint32 constexpr MW_META_GRID_STREAM_SPACING_MS  = 30000;    // 0x56C what 1, 2: the first stream of a session at once, then one per 30 s (review S3;
+                                                             // the grid cannot change while the server runs)
 uint32 constexpr MW_META_APPLY_FLOOD_WINDOW_MS   = 1000;     // 0x56D (review S7): at most MW_META_APPLY_FLOOD_MAX a session in one window;
-uint32 constexpr MW_META_APPLY_FLOOD_MAX         = 4;        // the excess is not read, one coalesced state (lastResult 8) goes at the next update
+uint32 constexpr MW_META_APPLY_FLOOD_MAX         = 4;        // the excess is not read; one coalesced state (lastResult 8) a window (review M1)
 uint32 constexpr MW_META_APPLY_MAX_NODES         = 1024;     // 0x56D op 0: adds + removes at most this many (and at most the grid's node count)
 
 // lastResult on the wire (spec 8.1): every MWMetaResult as is; anything else (9, or past 13) as 12 (unavailable), so the client never gets a value
@@ -316,6 +318,7 @@ enum MWMetaLine : uint8
     MW_META_LINE_SPEC_ACTIVE,           // {spec} {pair}
     MW_META_LINE_OVERSPENT,             // spec 4.2 (review S4)
     MW_META_LINE_REFUSED,               // {reason}: GetMWMetaRefusalReason
+    MW_META_LINE_CHOOSE_ROLES,          // spec 9.4's own line: a 0x56D refused 12 while the roles are unset (review S5)
     MW_META_LINE_COUNT
 };
 

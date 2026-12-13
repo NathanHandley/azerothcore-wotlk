@@ -890,18 +890,20 @@ uint8 MWMetaResultToWire(uint8 result)
     }
 }
 
-// Spec 9.4 (D1339): the server's player lines, one set.  Merged Worlds wording: nothing here names one game's systems
+// Spec 9.4 (D1339): the server's player lines, one set.  Merged Worlds wording: nothing here names one game's systems; a bought node is a "Meta
+// Skill" (spec section 1, 9.4; review S5), never a "node"
 char const* GetMWMetaLine(MWMetaLine line)
 {
     switch (line)
     {
         case MW_META_LINE_POINTS_EARNED:    return "You earned {} Meta Point{}{}: {} of {}.";
-        case MW_META_LINE_GRID_REFUND:      return "The Meta Progression grid changed: {} of your nodes {} refunded.";
+        case MW_META_LINE_GRID_REFUND:      return "The Meta Progression grid changed: {} of your Meta Skills {} refunded.";
         case MW_META_LINE_ROLES_RESET:      return "Your roles changed: Meta Progression is reset in every class pair. All your Meta Points are free.";
         case MW_META_LINE_LIVE_COPY:        return "Meta Progression: {}, spec {} ({} points spent).";
         case MW_META_LINE_SPEC_ACTIVE:      return "Meta spec {} is now active ({}).";
-        case MW_META_LINE_OVERSPENT:        return "Your Meta Points no longer cover your Meta layout: it is reset to its start nodes, and all your Meta Points are free.";
+        case MW_META_LINE_OVERSPENT:        return "Your Meta Points no longer cover your Meta Skills: this spec is reset to its starting skills, and all your Meta Points are free.";
         case MW_META_LINE_REFUSED:          return "Your Meta Progression change was not made: {}";
+        case MW_META_LINE_CHOOSE_ROLES:     return "Choose your roles to begin Meta Progression.";
         default:                            return "";
     }
 }
@@ -910,11 +912,11 @@ char const* GetMWMetaRefusalReason(uint8 result)
 {
     switch (result)
     {
-        case MW_META_RESULT_NOT_ADJACENT:   return "a node you chose does not touch your start or a node you hold.";
-        case MW_META_RESULT_NOT_CONNECTED:  return "that refund would cut other nodes off from your start.";
+        case MW_META_RESULT_NOT_ADJACENT:   return "that Meta Skill does not connect to one you hold or to your starting skills.";
+        case MW_META_RESULT_NOT_CONNECTED:  return "that refund would cut other Meta Skills off from your starting skills.";
         case MW_META_RESULT_NO_POINTS:      return "you do not have enough Meta Points.";
         case MW_META_RESULT_NOT_NOW:        return "you cannot change it in combat, while dead, or in a PvP match.";
-        case MW_META_RESULT_LIMIT:          return "you already hold as many nodes of that group as it allows.";
+        case MW_META_RESULT_LIMIT:          return "you already hold as many Meta Skills of that group as it allows.";
         case MW_META_RESULT_CANNOT_SWITCH:  return "you cannot switch Meta specs right now.";
         case MW_META_RESULT_UNAVAILABLE:    return "Meta Progression is not available right now.";
         case MW_META_RESULT_BAD_SET:        return "the change was not valid.";
@@ -1770,8 +1772,11 @@ void Player::_UpdateMetaBonus()
     // A dirty mark from a combat state change alone (the build's combat state differs from now) logs at DEBUG, as before review S1
     MWMetaState const& state = *m_mwMeta;
     bool const combat = state.bonusDirty && state.bonusHasOutOfCombat && state.bonusBuiltInCombat != IsInCombat();
-    RecomputeMetaBonus(combat ? (IsInCombat() ? "combat entered" : "combat left") : state.bonusDirty ? "a setting or the map changed" :
+    bool const changed = RecomputeMetaBonus(combat ? (IsInCombat() ? "combat entered" : "combat left") : state.bonusDirty ? "a setting or the map changed" :
         "the first update in the world since a compute while loading or reloading", false, combat);
+    // 30-M4 (review S1): a vector a setting or a map's PvP scale changed goes to the client's stat block (combat is left out: NOTES risk 2)
+    if (changed && !combat)
+        m_mwMeta->stateSendPending = true;
 }
 
 // Combat entered or left (Player::AtEnterCombat, Player::AtExitCombat, Unit::ClearInCombat): only an out-of-combat effect in the layout makes the
@@ -1865,7 +1870,8 @@ void Player::MarkMetaStateOwed(uint8 lastResult)
 
 // SMSG_MW_META_STATE, version 2 (spec 8.1; the byte layout in E:\MW\mw-dev\scratch\lane\m4\NOTES.md).  Deviations from 8.1's text, all agreed or
 // owed to the Integrator: the stat block's stat id is a uint16 (T1168/T1169); astralKill, astralQuest and sourcesSeq are 0 and flag 32 is never set
-// until 30-M13 builds the astral sources.  No state loaded: every number 0 and lastResult 12.  No side effects
+// until 30-M13 builds the astral sources.  No state loaded: every number 0 and lastResult 12.  Meta off: gridVersion 0 and lastResult 12.  No side
+// effects
 void Player::BuildMetaStatePacket(WorldPacket& data) const
 {
     MWMetaState const* state = (m_mwMeta && m_mwMeta->loaded) ? m_mwMeta.get() : nullptr;
@@ -1884,6 +1890,8 @@ void Player::BuildMetaStatePacket(WorldPacket& data) const
     if (live.IsSet())
         GetMetaPoints(live, points);
     bool const switching = IsMetaSpecSwitching();
+    // Review S2: Meta off (MW.Meta.Enable 0, no grid, a broken grid) says so: gridVersion 0 and lastResult 12, whatever the last op answered
+    bool const on = sMWMetaMgr->IsEnabled();
 
     uint8 flags = 0;
     if (IsMetaEditable())
@@ -1903,7 +1911,7 @@ void Player::BuildMetaStatePacket(WorldPacket& data) const
     uint64 const maxEarnable = uint64(points.levelMax) + killCap + questCap + (points.testCounted ? points.test : 0);
 
     data << uint8(MW_META_WIRE_VERSION);
-    data << uint32(grid.version);
+    data << uint32(on ? grid.version : 0);
     data << uint32(state ? state->stateSeq : 0);
     data << uint8(flags);
     data << uint8(roles ? m_mwClassSet.role : 0) << uint8(roles ? m_mwClassSet.secondaryRole : 0);
@@ -1914,7 +1922,7 @@ void Player::BuildMetaStatePacket(WorldPacket& data) const
     // TODO(30-M13): the astral points by kind (astralKill, astralQuest) and sourcesSeq.  earned above already counts astralEarned
     data << uint8(0) << uint8(0) << ClampMeta8(killCap) << ClampMeta8(questCap);
     data << uint32(0);
-    data << uint8(MWMetaResultToWire(state ? state->lastResult : uint8(MW_META_RESULT_UNAVAILABLE)));
+    data << uint8(MWMetaResultToWire((state && on) ? state->lastResult : uint8(MW_META_RESULT_UNAVAILABLE)));
     data << uint32(switching ? GetMetaSpecSwitchMsLeft() : 0);
 
     // The live layout (the starts are never held)
@@ -2004,8 +2012,10 @@ void Player::BuildMetaStatePacket(WorldPacket& data) const
 
 void Player::SendMetaState(char const* why)
 {
+    // Review S1: a send while points or the vector still wait to be worked out (a request answered before this update's recompute) keeps the mark,
+    // so the next flush carries the new numbers.  Both flags are cleared by Player::Update in the world, and the flush waits whenever they wait
     if (m_mwMeta)
-        m_mwMeta->stateSendPending = false;
+        m_mwMeta->stateSendPending = m_mwMeta->bonusDirty || m_mwMeta->pointsDirty;
     if (!GetSession())
         return;
     WorldPacket data(SMSG_MW_META_STATE, 128);

@@ -709,8 +709,7 @@ public:
 
         if (words.size() > 3)
             return Fail(handler, "mwmeta send grid <part> [page|all]");
-        std::vector<WorldPacket> pages;
-        sMWMetaMgr->BuildGridPages(uint8(*part), pages);
+        std::vector<WorldPacket> const& pages = sMWMetaMgr->GetGridPages(uint8(*part));     // review S3: the pages built at startup
         bool const all = words.size() > 2 && words[2] == "all";
         Optional<uint32> page = (words.size() > 2 && !all) ? Acore::StringTo<uint32>(words[2]) : Optional<uint32>(0);
         if (!page || *page >= pages.size())
@@ -826,7 +825,11 @@ public:
         if (reload)
             for (auto const& [guid, online] : ObjectAccessor::GetPlayers())
                 if (online)
+                {
                     mwmeta_commandscript::MarkOverspentCheck(online);
+                    // 30-M4 (review N10): 0x57C's metaFree and metaFlags follow MW.Meta.Enable and TestGrants, as after a tune
+                    online->MarkProgressionSummaryDirty();
+                }
     }
 };
 

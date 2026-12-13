@@ -463,7 +463,28 @@ void MWMetaMgr::LoadFromDB()
             LOG_ERROR(LOG_NAME, "Meta Progression: {}: Meta Progression is off until the grid is fixed and the server restarted", _grid.Summary());
     }
     LOG_INFO(LOG_NAME, "Meta Progression top levels: {}", DescribeTopLevels());
+
+    // 30-M4 (review S3): SMSG_MW_META_GRID's pages, once per grid load (this is the only load: .mwmeta check never replaces the running grid).  A
+    // grid that is off still gets its pages built; the handlers send none while Meta Progression is off
+    std::size_t pageCount = 0;
+    std::size_t pageBytes = 0;
+    for (uint8 part = 0; part < MW_META_GRID_PART_COUNT; ++part)
+    {
+        BuildGridPages(part, _gridPages[part]);
+        for (WorldPacket const& page : _gridPages[part])
+        {
+            ++pageCount;
+            pageBytes += page.size();
+        }
+    }
+    LOG_INFO(LOG_NAME, "Meta Progression grid v{}: {} SMSG_MW_META_GRID pages built, {} bytes", _grid.version, pageCount, pageBytes);
     LOG_INFO("server.loading", ">> Loaded the Meta Progression grid in {} ms", GetMSTimeDiffToNow(oldMSTime));
+}
+
+std::vector<WorldPacket> const& MWMetaMgr::GetGridPages(uint8 part) const
+{
+    static std::vector<WorldPacket> const none;
+    return part < MW_META_GRID_PART_COUNT ? _gridPages[part] : none;
 }
 
 // ====================================================================== the grid on the wire (30-M4; spec 8.2)

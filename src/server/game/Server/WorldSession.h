@@ -1066,12 +1066,13 @@ public:                                                 // opcodes handlers
     // 30-M4: the session's Meta request and apply windows (Handlers\MetaHandler.cpp; the world thread only, both handlers are PROCESS_THREADUNSAFE)
     struct MWMetaSessionThrottle
     {
-        bool requestSeen = false;       // 0x56C what 0, 3, 4: one per MW_META_REQUEST_SPACING_MS, the rest dropped unanswered
-        uint32 lastRequestMs = 0;
-        bool gridSeen = false;          // 0x56C what 1, 2: one grid stream per MW_META_GRID_STREAM_SPACING_MS
+        bool requestSeen[3] = { false, false, false };  // 0x56C what 0 state, 3 view, 4 pins: each its own window of MW_META_REQUEST_SPACING_MS (review
+        uint32 lastRequestMs[3] = { 0, 0, 0 };          // S4); a view or pins request inside it is dropped, a state request answered by the next push
+        bool gridSeen = false;          // 0x56C what 1, 2: one grid stream per MW_META_GRID_STREAM_SPACING_MS (the first at once)
         uint32 lastGridMs = 0;
         uint32 applyWindowMs = 0;       // 0x56D (review S7): at most MW_META_APPLY_FLOOD_MAX per MW_META_APPLY_FLOOD_WINDOW_MS, counted before any read
         uint32 applyCount = 0;
+        bool floodOwed = false;         // review M1: the window's one coalesced busy state is already marked
         bool floodLogged = false;       // one INFO line a session for each kind of drop
         bool malformedLogged = false;
     };
