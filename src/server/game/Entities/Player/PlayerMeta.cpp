@@ -1841,6 +1841,27 @@ bool Player::IsMetaStatLiveHere(uint16 stat) const
     return m_mwGameFormWorld < 16 && (info->worlds & (1u << m_mwGameFormWorld)) != 0;
 }
 
+// 30-M3b-core (stat 46, probe p46): the changes Meta made to the cooldowns started since the last flush, to the client as SMSG_MODIFY_COOLDOWN (spell
+// id, the player, a signed ms delta), the packet stock uses to shorten a running cooldown on this client (Player::ModifySpellCooldown; that function
+// also moves the server's end, which already has Meta's time, so the packet is built here).  Called after the cast's SMSG_SPELL_GO (Spell::_cast), after
+// SMSG_COOLDOWN_EVENT (Player::SendCooldownEvent), and by Player::Update for anything left.  One load and one branch when nothing is queued
+void Player::FlushMetaCooldownDeltas()
+{
+    if (!m_mwMeta || m_mwMeta->cooldownDeltas.empty())
+        return;
+    for (auto const& [spellId, deltaMs] : m_mwMeta->cooldownDeltas)
+    {
+        WorldPacket data(SMSG_MODIFY_COOLDOWN, 4 + 8 + 4);
+        data << uint32(spellId);
+        data << GetGUID();
+        data << int32(deltaMs);
+        SendDirectMessage(&data);
+    }
+    LOG_DEBUG(LOG_NAME, "Player::FlushMetaCooldownDeltas: player {} ({}): {} cooldown change(s) sent", GetName(), GetGUID().GetCounter(),
+        m_mwMeta->cooldownDeltas.size());
+    m_mwMeta->cooldownDeltas.clear();
+}
+
 // 30-M3b-core review Q4: the class switch's own cast (while that switch is pending) and the Meta spec switch spell are system actions, gated by their own
 // rules and stat 18: Cast Time (9) and Ability Cooldown (46) never touch them
 bool Player::IsMetaSystemCast(uint32 spellId) const

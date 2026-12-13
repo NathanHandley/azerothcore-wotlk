@@ -4170,6 +4170,12 @@ void Spell::_cast(bool skipCheck)
     // we must send smsg_spell_go packet before m_castItem delete in TakeCastItem()...
     SendSpellGo();
 
+    // MergedWorlds Meta Progression (30-M3b-core, stat 46, probe p46): the client starts the spell's lock at the go just sent, from its own data; the
+    // shortening Meta made to the server's cooldown (SendSpellCooldown, above) follows it now as SMSG_MODIFY_COOLDOWN
+    if (unitCaster)
+        if (Player* metaPlayer = unitCaster->ToPlayer())
+            metaPlayer->FlushMetaCooldownDeltas();
+
     bool resetAttackTimers = unitCaster && IsAutoActionResetSpell() && !m_spellInfo->HasAttribute(SPELL_ATTR2_DO_NOT_RESET_COMBAT_TIMERS);
     if (resetAttackTimers)
     {

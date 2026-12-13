@@ -380,6 +380,11 @@ void Player::Update(uint32 p_time)
     if (m_mwMeta && m_mwMeta->bonusHasTick)
         _UpdateMetaRegen(p_time);
 
+    // MergedWorlds Meta Progression, 30-M3b-core (stat 46, probe p46): a cooldown change not yet sent to the client (a cooldown started outside
+    // Spell::_cast and SendCooldownEvent), after whatever started it
+    if (m_mwMeta && !m_mwMeta->cooldownDeltas.empty())
+        FlushMetaCooldownDeltas();
+
     // MergedWorlds Meta Progression, 30-M4 (spec 8.1): SMSG_MW_META_STATE marked by a change (the login, an op's end, a points rise, a class switch's
     // end, a form, a tune), once per update; after the two blocks above, so it carries this update's points and vector
     if (m_mwMeta && m_mwMeta->stateSendPending)
