@@ -371,9 +371,14 @@ void Player::Update(uint32 p_time)
 
     // MergedWorlds Meta Progression, 30-M3a-core: the bonus vector worked out again (a tune, a map's PvP scale) or applied once in the world (a compute
     // made while loading or inside a class switch): the stats, the speeds and OnPlayerMetaBonusChanged.  After the points block (its reset of an
-    // overspent layout recomputes at once)
-    if (m_mwMeta && (m_mwMeta->bonusDirty || m_mwMeta->bonusUnapplied))
+    // overspent layout recomputes at once).  30-M3b-core: also a game form's start or end (bonusFormRefresh: the form-dependent numbers again)
+    if (m_mwMeta && (m_mwMeta->bonusDirty || m_mwMeta->bonusUnapplied || m_mwMeta->bonusFormRefresh))
         _UpdateMetaBonus();
+
+    // MergedWorlds Meta Progression, 30-M3b-core: the 1 s Meta tick (11 HealthRegenPct, 12 PowerRegenPct, 49 PetHealthRegenPct), only while one of
+    // them is above 0 (bonusHasTick, set by the vector's compute)
+    if (m_mwMeta && m_mwMeta->bonusHasTick)
+        _UpdateMetaRegen(p_time);
 
     // MergedWorlds Meta Progression, 30-M4 (spec 8.1): SMSG_MW_META_STATE marked by a change (the login, an op's end, a points rise, a class switch's
     // end, a form, a tune), once per update; after the two blocks above, so it carries this update's points and vector

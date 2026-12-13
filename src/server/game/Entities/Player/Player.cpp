@@ -51,6 +51,7 @@
 #include "CreatureAI.h"
 #include "DatabaseEnv.h"
 #include "DisableMgr.h"
+#include "EQMovementHooks.h"
 #include "Formulas.h"
 #include "GameEventMgr.h"
 #include "GameGraveyard.h"
@@ -12395,6 +12396,26 @@ void Player::AddSpellAndCategoryCooldowns(SpellInfo const* spellInfo, uint32 ite
                 needsCooldownPacket = true;
                 rec += cooldownMod * IN_MILLISECONDS;   // SPELL_AURA_MOD_COOLDOWN does not affect category cooldows, verified with shaman shocks
             }
+        }
+
+        // MergedWorlds Meta Progression (30-M3b-core, read sites 46 and 39; AbilityCooldownPct, CombatSkillCooldownPct; T9): the player's own spell
+        // and power cooldowns (a spell he knows: not an item's, never the global cooldown or the Ability Link's own, stat 50) times one factor,
+        // 1 + (t46 + t39) / 100 (D1345), where 39 counts only for an EverQuest combat skill (mod-everquest's MetaCombatSkillSelector; unset: 39
+        // does nothing).  Both the spell's and its category's time; every form (City of Heroes recharge is a core cooldown; Ragnarok's skill
+        // delays are mod-rowow's, 30-M5).  The client is sent the shortened time (needsCooldownPacket, as SPELL_AURA_MOD_COOLDOWN; a category
+        // sibling's time is not sent: NOTES risk).  Two loads and two branches for a player holding neither (once per cast, not per hit)
+        float metaCooldown = GetMetaBonus(MW_META_STAT_ABILITY_COOLDOWN_PCT);
+        if (float const metaSkill = GetMetaBonus(MW_META_STAT_COMBAT_SKILL_COOLDOWN_PCT); metaSkill != 0.0f && !itemId &&
+            EverQuestMovementHooks::MetaCombatSkillSelector != nullptr && EverQuestMovementHooks::MetaCombatSkillSelector(this, spellInfo))
+            metaCooldown += metaSkill;
+        if (metaCooldown != 0.0f && !itemId && (rec > 0 || catrec > 0) && HasSpell(spellInfo->Id))
+        {
+            float const metaFactor = GetMetaFactor(metaCooldown);
+            if (rec > 0)
+                rec = int32(float(rec) * metaFactor);
+            if (catrec > 0)
+                catrec = int32(float(catrec) * metaFactor);
+            needsCooldownPacket = true;
         }
 
         // replace negative cooldowns by 0

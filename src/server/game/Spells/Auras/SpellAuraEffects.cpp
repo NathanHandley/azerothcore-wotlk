@@ -6852,6 +6852,13 @@ void AuraEffect::HandlePeriodicEnergizeAuraTick(Unit* target, Unit* caster) cons
     // ignore negative values (can be result apply spellmods to aura damage
     int32 amount = std::max(m_amount, 0);
 
+    // MergedWorlds Meta Progression (30-M3b-core, read site 40; RestorationPowerPct): a player caster's periodic restore of a resource other than health
+    // (not happiness), the factor more at each tick (the direct restore is Unit::EnergizeBySpell's)
+    if (amount > 0 && PowerType != POWER_HAPPINESS && caster)
+        if (Player const* metaPlayer = caster->ToPlayer())
+            if (float const metaBonus = metaPlayer->GetMetaBonus(MW_META_STAT_RESTORATION_POWER_PCT))
+                amount = int32(float(amount) * Player::GetMetaFactor(metaBonus));
+
     SpellPeriodicAuraLogInfo pInfo(this, amount, 0, 0, 0, 0.0f, false);
     target->SendPeriodicAuraLog(&pInfo);
 

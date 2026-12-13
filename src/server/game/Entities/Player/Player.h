@@ -46,6 +46,7 @@
 #include "TradeData.h"
 #include "Unit.h"
 #include "WorldSession.h"
+#include <bitset>
 #include <functional>
 #include <map>
 #include <memory>
@@ -2842,24 +2843,37 @@ public:
     // of the live pair's active spec, world tags filtered (spec 6.5), out-of-combat effects (flag 1) left out while in combat, each total clamped by
     // its mw_meta_cap row (none: no clamp), then every total times MW.Meta.PvPScale on a battleground or arena map.  All 0 while Meta Progression
     // is off, the roles are unset or there is no live pair, so every read site is then exactly the stock code.  GetMetaBonus: the total (modules
-    // read it too; 0 for an id past the vector).  GetMetaReadBonus: the same, but 0 while a game form is on when formSkips (read sites 3-6: the
-    // form's module owns that number then, spec risk 2).  GetMetaFactor: a read site's one factor, 1 + total / 100, never below 0 (D1345).
+    // read it too; 0 for an id past the vector).  GetMetaReadBonus: the same, but 0 while a game form is on when formSkips (the core sites inside
+    // math a form's engine replaces: 3, 4, 5, 6, 7, 8, 9, 41, 42; the form's module owns that number then, spec risk 2).  GetMetaFactor: a read
+    // site's one factor, 1 + total / 100, never below 0 (D1345).  30-M3b-core: 128 slots (MWMeta.h's register).  IsMetaStatLiveHere: the engine
+    // playing now (the game form's world, else WoW and EQ's core) is in the stat's world set (the registry); GetMetaWorldBonus reads a slot only
+    // then (site 1: 1 and 32 outside the Ragnarok and City of Heroes forms, 33 in the City of Heroes form; C3b); the state's inert flag is its
+    // opposite.  IsMetaStatCapped: a cap row clamped the stat's total (the state's capped flag, M4b NOTES N2).  GetMetaControllerBonus: for a
+    // creature a player controls (a pet, a guardian, a charmed creature; not a vehicle, not a totem's own path), that player's total, else 0 (17,
+    // 48, 49: C3).
     // RecomputeMetaBonus: works the vector out now; memoryOnly (or loading, a class switch's reload, out of the world) only stores it, else a
     // change (or one stored earlier and not yet applied) runs UpdateAllStats (with it UpdateMaxHealth and UpdateAllMaxPowers), UpdateSpeed for run
     // and swim, then OnPlayerMetaBonusChanged; true when the vector changed.  OnMetaCombatStateMaybeChanged: combat entered or left (the
     // CombatManager's state change, Unit::ClearInCombat); marks it dirty (worked out at the next update, review S1) only when an out-of-combat effect
     // is in the layout.  The player's map
     // thread, or the world thread while the maps are idle (the GM commands)
-    static constexpr uint8 MW_META_BONUS_SLOTS = 32;    // MW_META_STAT_COUNT (static_assert in PlayerMeta.cpp)
+    static constexpr uint8 MW_META_BONUS_SLOTS = 128;   // MW_META_STAT_COUNT (static_assert in PlayerMeta.cpp; 30-M3b-core, T1176)
     [[nodiscard]] float GetMetaBonus(MWMetaStat stat) const { return uint8(stat) < MW_META_BONUS_SLOTS ? m_mwMetaBonus[uint8(stat)] : 0.0f; }
     [[nodiscard]] float GetMetaReadBonus(MWMetaStat stat, bool formSkips) const
     {
         return (formSkips && m_mwGameFormWorld != MW_CLASS_WORLD_NONE) ? 0.0f : GetMetaBonus(stat);
     }
     [[nodiscard]] static float GetMetaFactor(float bonus) { return bonus > -100.0f ? 1.0f + bonus / 100.0f : 0.0f; }
+    [[nodiscard]] bool IsMetaStatLiveHere(uint16 stat) const;
+    [[nodiscard]] float GetMetaWorldBonus(MWMetaStat stat) const;
+    [[nodiscard]] bool IsMetaStatCapped(uint16 stat) const;
+    [[nodiscard]] static float GetMetaControllerBonus(Unit const* unit, MWMetaStat stat);
     [[nodiscard]] std::array<float, MW_META_BONUS_SLOTS> const& GetMetaBonusVector() const { return m_mwMetaBonus; }
     bool RecomputeMetaBonus(char const* why, bool memoryOnly = false, bool quiet = false);   // quiet: a change logged at DEBUG (combat)
     void OnMetaCombatStateMaybeChanged();
+    // 30-M3b-core: a game form started or ended (BeginGameForm, EndGameForm): the numbers that depend on the form are worked out again at the next
+    // update in the world (bonusFormRefresh; only with a vector that is not all 0)
+    void OnMetaGameFormChanged();
     // 30-M4 (spec 8.1-8.4; PlayerMeta.cpp, Handlers\MetaHandler.cpp): the wire.  IsMetaEditable: Meta on, the state loaded, in the world, the roles
     // set, a live pair and a start node for its roles (state flag 1 and 0x57C's metaFlags 1; combat, death and the map are left to the op, which
     // answers 4).  BuildMetaStatePacket: SMSG_MW_META_STATE version 3 (with no state loaded: zeros and lastResult 12); 30-M4b: the echo block at
@@ -4796,10 +4810,16 @@ protected:
     // 30-M3a-core: _BuildMetaBonus works the vector out from the live layout (no side effects; the build facts in the state's bonus fields);
     // _ApplyMetaBonus hands the stored vector to the stats, the speeds and OnPlayerMetaBonusChanged (in the world only); _UpdateMetaBonus is Player::Update's
     // (a dirty vector worked out again, an unapplied one applied); _OnMetaMapArrival marks it dirty when the PvP scale of the new map differs
-    void _BuildMetaBonus(std::array<float, MW_META_BONUS_SLOTS>& bonus, uint32& cappedMask, bool& hasOutOfCombat, bool& inCombat, float& scale) const;
-    void _ApplyMetaBonus(char const* why);
+    void _BuildMetaBonus(std::array<float, MW_META_BONUS_SLOTS>& bonus, std::bitset<MW_META_BONUS_SLOTS>& cappedMask, bool& hasOutOfCombat, bool& inCombat,
+        float& scale) const;
+    void _ApplyMetaBonus(char const* why, bool notify = true);
     void _UpdateMetaBonus();
     void _OnMetaMapArrival();
+    // 30-M3b-core: _ApplyMetaAttackSpeed puts stat 8 on the attack timers as a delta (attackSpeedApplied); _RefreshMetaControlledHealth works out the
+    // max health of the units the player controls (48); _UpdateMetaRegen is Player::Update's 1 s Meta tick (11, 12, 49; only while bonusHasTick)
+    void _ApplyMetaAttackSpeed();
+    void _RefreshMetaControlledHealth();
+    void _UpdateMetaRegen(uint32 diff);
     // 30-M4: Player::Update's pending SMSG_MW_META_STATE (waits while loading or reloading; dropped while Meta is off)
     void _FlushMetaState();
     void _SetWorldSetRow(MWWorldSetRow const& row);

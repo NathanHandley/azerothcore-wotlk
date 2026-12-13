@@ -253,9 +253,20 @@ public:
         handler->SendSysMessage(Acore::StringFormat("mwmeta state {} numbers: max health {}, max mana {}, run rate {}, swim rate {}, mounted {}, in a vehicle {}, in combat {}",
             player->GetName(), player->GetMaxHealth(), player->GetMaxPower(POWER_MANA), player->GetSpeedRate(MOVE_RUN), player->GetSpeedRate(MOVE_SWIM),
             player->IsMounted() ? "yes" : "no", player->GetVehicle() ? "yes" : "no", player->IsInCombat() ? "yes" : "no"));
+        // 30-M3b-core: the stored numbers the new sites feed (7 crit, 43 hit, 8 attack timers, 10 flight), the regen tick and the pool maximums of
+        // site 2's other branches (for the proofs; the per-hit sites are measured in combat)
+        handler->SendSysMessage(Acore::StringFormat("mwmeta state {} numbers2: flight rate {}, melee crit {}, ranged crit {}, spell crit {}, melee hit {}, ranged hit {}, "
+            "spell hit {}, attack time {} {} {}, attack speed on the timers {}, rage max {}, energy max {}, runic max {}, SP max {}, endurance max {}, tick {}{}",
+            player->GetName(), player->GetSpeedRate(MOVE_FLIGHT), player->GetFloatValue(PLAYER_CRIT_PERCENTAGE), player->GetFloatValue(PLAYER_RANGED_CRIT_PERCENTAGE),
+            player->GetFloatValue(PLAYER_SPELL_CRIT_PERCENTAGE1 + SPELL_SCHOOL_FIRE), player->m_modMeleeHitChance, player->m_modRangedHitChance,
+            player->m_modSpellHitChance, player->GetAttackTime(BASE_ATTACK), player->GetAttackTime(OFF_ATTACK), player->GetAttackTime(RANGED_ATTACK),
+            state->attackSpeedApplied, player->GetMaxPower(POWER_RAGE), player->GetMaxPower(POWER_ENERGY), player->GetMaxPower(POWER_RUNIC_POWER),
+            player->GetMaxPower(POWER_RO_SP), player->GetMaxPower(POWER_COH_ENDURANCE), state->bonusHasTick ? "on" : "off",
+            state->bonusFormRefresh ? "; a form refresh pending" : ""));
         if (player->GetGameFormWorld() != MW_CLASS_WORLD_NONE)
-            handler->SendSysMessage(Acore::StringFormat("mwmeta state {} bonus: a game form of world {} is on: read sites 3-6 (physical, magic, healing done; damage "
-                "taken) skip the vector; 1, 2 and 10 read it", player->GetName(), uint32(player->GetGameFormWorld())));
+            handler->SendSysMessage(Acore::StringFormat("mwmeta state {} bonus: a game form of world {} is on: the sites inside math its engine replaces (3-9, 41, 42) "
+                "skip the vector; site 1 reads only the stats of that world's set (1 and 32 not in the Ragnarok or City of Heroes form, 33 only in the City of "
+                "Heroes form); 2 and 32-38 by pool, 10-12, 17, 40, 43, 45-50 read it", player->GetName(), uint32(player->GetGameFormWorld())));
         // 30-M2a-2: the live copy's points as worked out now (read only: the stored earned is raised by the update or .mwmeta recompute)
         if (live.IsSet())
         {
@@ -427,7 +438,7 @@ public:
         bool const changed = player->RecomputeMetaBonus("a GM recompute");
         bool const applied = state && state->bonusApplies != appliesBefore;     // review N8: an unchanged but unapplied vector is applied too
         handler->SendSysMessage(Acore::StringFormat("mwmeta recompute {} bonus: [{}]; {}{}", player->GetName(), GetMWMetaBonusText(player->GetMetaBonusVector(),
-            state ? state->bonusCappedMask : 0), changed ? "changed" : "unchanged", applied ? ", applied (stats, speeds, OnPlayerMetaBonusChanged)" : ""));
+            state ? state->bonusCappedMask : MWMetaStatMask()), changed ? "changed" : "unchanged", applied ? ", applied (stats, speeds, OnPlayerMetaBonusChanged)" : ""));
         return true;
     }
 

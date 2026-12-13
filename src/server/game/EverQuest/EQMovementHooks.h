@@ -25,6 +25,7 @@ class AuraEffect;
 class Creature;
 class MovementGenerator;
 class Pet;
+class Player;
 class Spell;
 class SpellInfo;
 class Unit;
@@ -90,6 +91,14 @@ namespace EverQuestMovementHooks
     typedef uint32 (*SpellBaseManaFunction)(Unit const* caster, SpellInfo const* spellInfo, uint32 baseMana);
 
     AC_GAME_API extern SpellBaseManaFunction SpellBaseMana;
+
+    // MergedWorlds Meta Progression (30-M3b-core, stat 39 CombatSkillCooldownPct, EverQuest only): asked when a player who holds stat 39 starts a
+    // spell's cooldown (Player::AddSpellAndCategoryCooldowns, beside stat 46).  True means the spell is an EverQuest combat skill (research 38's
+    // combat skills: Bash, Kick, the Monk attacks and the rest), so 39's total joins 46's in the one cooldown factor.  Unset, or false: 39 does
+    // nothing (mod-everquest fills it in, an EQ lane chunk: NOTES "module-side needs")
+    typedef bool (*MetaCombatSkillSelectorFunction)(Player const* player, SpellInfo const* spellInfo);
+
+    AC_GAME_API extern MetaCombatSkillSelectorFunction MetaCombatSkillSelector;
 }
 
 #endif

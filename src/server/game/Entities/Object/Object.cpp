@@ -27,6 +27,7 @@
 #include "GameTime.h"
 #include "GridNotifiers.h"
 #include "Log.h"
+#include "MWMeta.h"
 #include "MapMgr.h"
 #include "MiscPackets.h"
 #include "MovementPacketBuilder.h"
@@ -3531,6 +3532,15 @@ void WorldObject::ModSpellCastTime(SpellInfo const* spellInfo, int32& castTime, 
         default:
             break;
     }
+
+    // MergedWorlds Meta Progression (30-M3b-core, read site 9; CastTimePct, redefined: less is better, T2): a player's cast time times his one factor (a
+    // total of -35 gives x0.65), with the stock mods above.  Not a ranged-class spell or an auto-repeat shot: their time follows the ranged attack
+    // speed, which stat 8 sets (one factor, not two).  Skipped in a game form (Ragnarok's UnitSkillCastTime and City of Heroes' activation time read it,
+    // 30-M5, 30-M6).  One load and one branch for a player without it
+    if (castTime > 0 && spellInfo->DmgClass != SPELL_DAMAGE_CLASS_RANGED && !spellInfo->IsAutoRepeatRangedSpell())
+        if (Player const* metaPlayer = unitCaster->ToPlayer())
+            if (float const metaBonus = metaPlayer->GetMetaReadBonus(MW_META_STAT_CAST_TIME_PCT, true))
+                castTime = int32(float(castTime) * Player::GetMetaFactor(metaBonus));
 }
 
 SpellMissInfo WorldObject::MagicSpellHitResult(Unit* victim, SpellInfo const* spellInfo)

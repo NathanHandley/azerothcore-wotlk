@@ -35,49 +35,138 @@
 #include <cmath>
 #include <cstdlib>
 #include <deque>
+#include <iterator>
 #include <set>
 
 namespace
 {
     char const* const LOG_NAME = "server.mwmeta";
 
-    // ------------------------------------------------------------------ stat registry (spec 6.1, research 36 R1)
+    // ------------------------------------------------------------------ stat registry (spec 6.1, research 36 R1; 30-M3b-core: the 128-slot register)
 
-    MWMetaStatInfo const STATS[MW_META_STAT_COUNT] =
+    // One row per registered id, written with its id (so a slipped row cannot shift the later ones; STAT_ROWS_IN_ORDER checks the order at compile
+    // time): the name (logs, .mwmeta, M4b's notes), spec 6.1's Good sign, the unit kind and the world set (Lane slots64 PROPOSAL sections 1.1-1.3,
+    // Integrator T1176; the ids 21, 23, 27 and 30 are free since T1192).  Any id not here (0, retired 16 and 24, free 21, 23, 27, 30, 57-63, 78-127)
+    // is not a stat: GetMWMetaStatInfo answers nullptr
+    struct MWMetaStatRow
     {
-        { nullptr,                  0 },    // 0
-        { "MaxHealthPct",           1 },
-        { "MaxPowerPct",            1 },
-        { "PhysicalDamagePct",      1 },
-        { "MagicDamagePct",         1 },
-        { "HealingDonePct",         1 },
-        { "DamageTakenPct",        -1 },
-        { "CritChancePts",          1 },
-        { "AttackSpeedPct",         1 },
-        { "CastSpeedPct",           1 },
-        { "MoveSpeedPct",           1 },    // 10
-        { "HealthRegenPct",         1 },
-        { "PowerRegenPct",          1 },
-        { "ThreatPct",              0 },
-        { "AvoidancePts",           1 },
-        { "ControlDurationPct",    -1 },
-        { nullptr,                  0 },    // 16 ExperiencePct, retired (D1890)
-        { "PetDamagePct",           1 },
-        { "ClassSwitchCastPct",    -1 },
-        { "MinorScalePct",          1 },
-        { "ElementalBalance",       1 },    // 20
-        { "ClarityOfThought",       1 },
-        { "InstableCompanion",      1 },
-        { "QuickeningSurge",        1 },
-        { nullptr,                  0 },    // 24 Transposition, now an EverQuest AA (research 36 R1)
-        { "RetributiveBlock",       1 },
-        { "LuckyStrike",            1 },
-        { "OpportuneCasting",       1 },
-        { "CloseQuartersCasting",   1 },
-        { "LingeringWounds",        1 },
-        { "UnbrokenVigor",          1 },    // 30
-        { "DesperateCasting",       1 },
+        uint8 id;
+        MWMetaStatInfo info;
     };
+
+    uint8 constexpr U_PCT = MW_META_STAT_UNIT_PCT;
+    uint8 constexpr U_PTS = MW_META_STAT_UNIT_PTS;
+    uint8 constexpr U_FLAT = MW_META_STAT_UNIT_FLAT;
+    uint8 constexpr U_SEC = MW_META_STAT_UNIT_SEC;
+    uint8 constexpr U_MECH = MW_META_STAT_UNIT_MECH;
+    uint16 constexpr W_CORE = MW_META_WORLDS_CORE;                              // WoW, EQ
+    uint16 constexpr W_CORE_COH = MW_META_WORLDS_CORE | MW_META_WORLD_COH;      // WoW, EQ, CoH
+    uint16 constexpr W_CORE_RO = MW_META_WORLDS_CORE | MW_META_WORLD_RO;        // WoW, EQ, RO
+    uint16 constexpr W_ALL = MW_META_WORLDS_ALL;                                // WoW, EQ, RO, CoH
+    uint16 constexpr W_NONE = 0;                                                // registered, read by nothing
+
+    MWMetaStatRow constexpr STAT_ROWS[] =
+    {
+        { MW_META_STAT_MAX_HEALTH_PCT,                  { "MaxHealthPct",               1, U_PCT,  W_CORE } },
+        { MW_META_STAT_MAX_MANA_PCT,                    { "MaxManaPct",                 1, U_PCT,  W_CORE } },
+        { MW_META_STAT_PHYSICAL_DAMAGE_PCT,             { "PhysicalDamagePct",          1, U_PCT,  W_CORE_COH } },
+        { MW_META_STAT_MAGIC_DAMAGE_PCT,                { "MagicDamagePct",             1, U_PCT,  W_CORE_COH } },
+        { MW_META_STAT_HEALING_DONE_PCT,                { "HealingDonePct",             1, U_PCT,  W_ALL } },
+        { MW_META_STAT_DAMAGE_TAKEN_PCT,                { "DamageTakenPct",            -1, U_PCT,  W_CORE_COH } },
+        { MW_META_STAT_CRIT_CHANCE_PTS,                 { "CritChancePts",              1, U_PTS,  W_CORE_COH } },
+        { MW_META_STAT_ATTACK_SPEED_PCT,                { "AttackSpeedPct",             1, U_PCT,  W_CORE_RO } },
+        { MW_META_STAT_CAST_TIME_PCT,                   { "CastTimePct",               -1, U_PCT,  W_ALL } },
+        { MW_META_STAT_MOVE_SPEED_PCT,                  { "MoveSpeedPct",               1, U_PCT,  W_ALL } },
+        { MW_META_STAT_HEALTH_REGEN_PCT,                { "HealthRegenPct",             1, U_PCT,  W_ALL } },
+        { MW_META_STAT_POWER_REGEN_PCT,                 { "PowerRegenPct",              1, U_PCT,  W_ALL } },
+        { MW_META_STAT_THREAT_PCT,                      { "ThreatPct",                  0, U_PCT,  W_NONE } },
+        { MW_META_STAT_AVOIDANCE_PTS,                   { "AvoidancePts",               1, U_PTS,  W_NONE } },
+        { MW_META_STAT_CONTROL_DURATION_PCT,            { "ControlDurationPct",        -1, U_PCT,  W_NONE } },
+        { MW_META_STAT_PET_DAMAGE_PCT,                  { "PetDamagePct",               1, U_PCT,  W_ALL } },
+        { MW_META_STAT_CLASS_SWITCH_CAST_PCT,           { "ClassSwitchCastPct",        -1, U_PCT,  W_NONE } },
+        { MW_META_STAT_MINOR_SCALE_PCT,                 { "MinorScalePct",              1, U_PCT,  W_NONE } },
+        { MW_META_STAT_ELEMENTAL_BALANCE,               { "ElementalBalance",           1, U_MECH, W_ALL } },
+        { MW_META_STAT_UNSTABLE_COMPANION,              { "UnstableCompanion",          1, U_MECH, W_ALL } },
+        { MW_META_STAT_RETRIBUTIVE_BLOCK,               { "RetributiveBlock",           1, U_MECH, W_ALL } },
+        { MW_META_STAT_LUCKY_STRIKE,                    { "LuckyStrike",                1, U_MECH, W_ALL } },
+        { MW_META_STAT_CLOSE_QUARTERS_CASTING,          { "CloseQuartersCasting",       1, U_MECH, W_ALL } },
+        { MW_META_STAT_LINGERING_WOUNDS,                { "LingeringWounds",            1, U_MECH, W_ALL } },
+        { MW_META_STAT_DESPERATE_CASTING,               { "DesperateCasting",           1, U_MECH, W_ALL } },
+        { MW_META_STAT_MAX_HEALTH_FLAT,                 { "MaxHealthFlat",              1, U_FLAT, W_CORE } },
+        { MW_META_STAT_MAX_HEALTH_PCT_COH,              { "MaxHealthPctCoH",            1, U_PCT,  MW_META_WORLD_COH } },
+        { MW_META_STAT_MAX_MANA_FLAT,                   { "MaxManaFlat",                1, U_FLAT, W_CORE } },
+        { MW_META_STAT_MAX_SP_PCT,                      { "MaxSPPct",                   1, U_PCT,  MW_META_WORLD_RO } },
+        { MW_META_STAT_MAX_SP_FLAT,                     { "MaxSPFlat",                  1, U_FLAT, MW_META_WORLD_RO } },
+        { MW_META_STAT_MAX_COH_POWER_FLAT,              { "MaxCoHPowerFlat",            1, U_FLAT, MW_META_WORLD_COH } },
+        { MW_META_STAT_MAX_RAGE_ENERGY_RUNIC_FLAT,      { "MaxRageEnergyRunicFlat",     1, U_FLAT, MW_META_WORLD_WOW } },
+        { MW_META_STAT_COMBAT_SKILL_COOLDOWN_PCT,       { "CombatSkillCooldownPct",    -1, U_PCT,  MW_META_WORLD_EQ } },
+        { MW_META_STAT_RESTORATION_POWER_PCT,           { "RestorationPowerPct",        1, U_PCT,  W_ALL } },
+        { MW_META_STAT_CRIT_DAMAGE_PCT,                 { "CritDamagePct",              1, U_PCT,  W_CORE_COH } },
+        { MW_META_STAT_CRIT_CHANCE_TAKEN_PTS,           { "CritChanceTakenPts",        -1, U_PTS,  W_CORE_RO } },
+        { MW_META_STAT_HIT_CHANCE_PTS,                  { "HitChancePts",               1, U_PTS,  W_CORE } },
+        { MW_META_STAT_ACCURACY_PCT_COH,                { "AccuracyPctCoH",             1, U_PCT,  MW_META_WORLD_COH } },
+        { MW_META_STAT_DEBUFF_RESIST_PTS,               { "DebuffResistPts",            1, U_PTS,  W_ALL } },
+        { MW_META_STAT_ABILITY_COOLDOWN_PCT,            { "AbilityCooldownPct",        -1, U_PCT,  W_ALL } },
+        { MW_META_STAT_TARGETED_EFFECT_DURATION_PCT,    { "TargetedEffectDurationPct",  1, U_PCT,  W_ALL } },
+        { MW_META_STAT_PET_MAX_HEALTH_PCT,              { "PetMaxHealthPct",            1, U_PCT,  W_ALL } },
+        { MW_META_STAT_PET_HEALTH_REGEN_PCT,            { "PetHealthRegenPct",          1, U_PCT,  W_ALL } },
+        { MW_META_STAT_ABILITY_LINK_COOLDOWN_SEC,       { "AbilityLinkCooldownSec",    -1, U_SEC,  W_ALL } },
+        { MW_META_STAT_RO_STR,                          { "RoStr",                      1, U_FLAT, MW_META_WORLD_RO } },
+        { MW_META_STAT_RO_AGI,                          { "RoAgi",                      1, U_FLAT, MW_META_WORLD_RO } },
+        { MW_META_STAT_RO_VIT,                          { "RoVit",                      1, U_FLAT, MW_META_WORLD_RO } },
+        { MW_META_STAT_RO_INT,                          { "RoInt",                      1, U_FLAT, MW_META_WORLD_RO } },
+        { MW_META_STAT_RO_DEX,                          { "RoDex",                      1, U_FLAT, MW_META_WORLD_RO } },
+        { MW_META_STAT_RO_LUK,                          { "RoLuk",                      1, U_FLAT, MW_META_WORLD_RO } },
+        { MW_META_STAT_BLOOD_PACT,                      { "BloodPact",                  1, U_MECH, W_ALL } },
+        { MW_META_STAT_FOCUSED_COMMANDER,               { "FocusedCommander",           1, U_MECH, W_ALL } },
+        { MW_META_STAT_RECKLESS_SWINGS,                 { "RecklessSwings",             1, U_MECH, W_ALL } },
+        { MW_META_STAT_CHANNELERS_FOCUS,                { "ChannelersFocus",            1, U_MECH, W_ALL } },
+        { MW_META_STAT_LOCK_IN,                         { "LockIn",                     1, U_MECH, W_ALL } },
+        { MW_META_STAT_MINDFUL_STEPS,                   { "MindfulSteps",               1, U_MECH, W_ALL } },
+        { MW_META_STAT_ASTRAL_OSCILLATION,              { "AstralOscillation",          1, U_MECH, W_ALL } },
+        { MW_META_STAT_SPREADING_MISERY,                { "SpreadingMisery",            1, U_MECH, W_ALL } },
+        { MW_META_STAT_PUPPETMASTER,                    { "Puppetmaster",               1, U_MECH, W_ALL } },
+        { MW_META_STAT_PROTECTIVE_INHERITANCE,          { "ProtectiveInheritance",      1, U_MECH, W_ALL } },
+        { MW_META_STAT_ALL_FOR_OTHERS,                  { "AllForOthers",               1, U_MECH, W_ALL } },
+        { MW_META_STAT_LIFE_SPLASH,                     { "LifeSplash",                 1, U_MECH, W_ALL } },
+        { MW_META_STAT_EXCHANGE_SUFFERING,              { "ExchangeSuffering",          1, U_MECH, W_ALL } },
+        { MW_META_STAT_IDENTITY_SYMBIOSIS,              { "IdentitySymbiosis",          1, U_MECH, W_ALL } },
+    };
+
+    // The rows in strictly rising id order, each id 1 .. MW_META_STAT_COUNT - 1, never a retired one (16, 24) nor a free one (21, 23, 27, 30)
+    constexpr bool StatRowsInOrder()
+    {
+        uint32 last = 0;
+        for (MWMetaStatRow const& row : STAT_ROWS)
+        {
+            if (row.id <= last || row.id >= MW_META_STAT_COUNT || row.id == 16 || row.id == 24 || row.id == 21 || row.id == 23 || row.id == 27 ||
+                row.id == 30 || !row.info.name)
+                return false;
+            last = row.id;
+        }
+        return true;
+    }
+    static_assert(StatRowsInOrder(), "STAT_ROWS: one row per registered Meta stat id, in rising id order, no retired or free id");
+    static_assert(std::size(STAT_ROWS) == 64, "the 128-slot register: 25 kept ids of 1-31 (16, 24 retired; 21, 23, 27, 30 free), 25 stats 32-56, 14 keystones 64-77");
+
+    // The rows by id (0 everywhere else: name nullptr)
+    struct MWMetaStatTable
+    {
+        MWMetaStatInfo byId[MW_META_STAT_COUNT];
+        MWMetaStatTable()
+        {
+            for (MWMetaStatInfo& info : byId)
+                info = { nullptr, 0, MW_META_STAT_UNIT_UNKNOWN, 0 };
+            for (MWMetaStatRow const& row : STAT_ROWS)
+                byId[row.id] = row.info;
+        }
+    };
+
+    MWMetaStatTable const& StatTable()
+    {
+        static MWMetaStatTable const table;
+        return table;
+    }
 
     // ------------------------------------------------------------------ settings (the MWAbilityLink pattern)
 
@@ -161,20 +250,24 @@ namespace
     }
 }
 
-MWMetaStatInfo const* GetMWMetaStatInfo(uint8 stat)
+MWMetaStatInfo const* GetMWMetaStatInfo(uint16 stat)
 {
-    if (stat >= MW_META_STAT_COUNT || !STATS[stat].name)
+    if (stat >= MW_META_STAT_COUNT)
         return nullptr;
-    return &STATS[stat];
+    MWMetaStatInfo const& info = StatTable().byId[stat];
+    return info.name ? &info : nullptr;
 }
 
-// 30-M4b (plan metagrid 1.2, part 5's unit byte).  TODO(30-M3b): the registry's own unit kind (C0c) replaces this rule by id
+// 30-M4b (plan metagrid 1.2, part 5's unit byte); 30-M3b-core (C0c): the registry's unit kind, 255 for an id it does not know
 uint8 GetMWMetaStatUnit(uint16 stat)
 {
-    if (stat >= 1 && stat <= 31 && GetMWMetaStatInfo(uint8(stat)))
-        return stat >= 20 ? uint8(MW_META_STAT_UNIT_MECH) : uint8(MW_META_STAT_UNIT_PCT);
-    return MW_META_STAT_UNIT_UNKNOWN;
+    MWMetaStatInfo const* info = GetMWMetaStatInfo(stat);
+    return info ? info->unit : uint8(MW_META_STAT_UNIT_UNKNOWN);
 }
+
+// The world bits of MWMeta.h are MWWorlds.h's world ids (a world set is bit 1 << MW_WORLD_*, as M4b's text masks)
+static_assert(MW_META_WORLD_WOW == (1 << MW_WORLD_AZEROTH) && MW_META_WORLD_RO == (1 << MW_WORLD_MIDGARD) &&
+    MW_META_WORLD_COH == (1 << MW_WORLD_PRIMAL_EARTH) && MW_META_WORLD_EQ == (1 << MW_WORLD_NORRATH), "MWMeta.h's world bits follow MWWorlds.h");
 
 namespace
 {
@@ -421,7 +514,7 @@ void MWMetaGrid::Validate()
         {
             usedStats.insert(effect.stat);
             if (!GetMWMetaStatInfo(effect.stat))
-                errors.push_back(Acore::StringFormat("node {}: stat {} is not a registered Meta stat (1-31 but 16 and 24)", id, effect.stat));
+                errors.push_back(Acore::StringFormat("node {}: stat {} is not a registered Meta stat (1-77 but 16, 21, 23, 24, 27, 30 and 57-63)", id, effect.stat));
             if (!std::isfinite(effect.value))
                 errors.push_back(Acore::StringFormat("node {}: stat {} has a value that is not a number", id, effect.stat));
             if (effect.flags & ~MW_META_EFFECT_KNOWN_FLAGS)
@@ -483,12 +576,16 @@ void MWMetaGrid::Validate()
         CheckMetaWorldsMask(text.worlds, Acore::StringFormat("node text ({}, {})", text.node, text.idx), errors);
     std::set<uint8> statsWithText;
     std::vector<uint16> unregisteredTexts;
+    std::vector<uint16> textsOutsideWorlds;     // 30-M3b-core (C0c; plan metagrid 1.2): a text for a world the stat's world set lacks
     for (MWMetaStatText const& text : statTexts)
     {
+        MWMetaStatInfo const* info = GetMWMetaStatInfo(text.stat);
         if (text.stat == MW_META_STAT_NONE)
             errors.push_back(Acore::StringFormat("stat text (0, 0x{:04X}): stat 0 is not a stat", text.worlds));
-        else if (!GetMWMetaStatInfo(text.stat))
+        else if (!info)
             unregisteredTexts.push_back(text.stat);
+        else if (text.worlds != 0 && (text.worlds & ~info->worlds) != 0)
+            textsOutsideWorlds.push_back(text.stat);
         statsWithText.insert(text.stat);
         CheckMetaWorldsMask(text.worlds, Acore::StringFormat("stat text ({}, 0x{:04X})", text.stat, text.worlds), errors);
     }
@@ -497,6 +594,18 @@ void MWMetaGrid::Validate()
         unregisteredTexts.erase(std::unique(unregisteredTexts.begin(), unregisteredTexts.end()), unregisteredTexts.end());
         notes.push_back(Acore::StringFormat("stat texts for stats the registry does not know (sent, never used until registered): {}", MetaIdList(unregisteredTexts)));
     }
+    if (!textsOutsideWorlds.empty())
+    {
+        textsOutsideWorlds.erase(std::unique(textsOutsideWorlds.begin(), textsOutsideWorlds.end()), textsOutsideWorlds.end());
+        notes.push_back(Acore::StringFormat("stat texts naming a world outside the stat's world set (the stat does nothing there): {}", MetaIdList(textsOutsideWorlds)));
+    }
+    // 30-M3b-core: effects on a registered stat that no engine reads (an empty world set: 13, 14, 15, 18, 19 today)
+    std::vector<uint16> statsReadByNothing;
+    for (uint8 stat : usedStats)
+        if (MWMetaStatInfo const* info = GetMWMetaStatInfo(stat); info && info->worlds == 0)
+            statsReadByNothing.push_back(stat);
+    if (!statsReadByNothing.empty())
+        notes.push_back(Acore::StringFormat("effects on stats no world reads yet (registered, no read site): {}", MetaIdList(statsReadByNothing)));
     std::vector<uint16> statsWithoutText;
     for (uint8 stat : usedStats)
         if (!statsWithText.count(stat))

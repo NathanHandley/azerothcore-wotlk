@@ -1605,7 +1605,7 @@ void Player::_ResetMetaIfOverspent()
 
 static_assert(Player::MW_META_BONUS_SLOTS == MW_META_STAT_COUNT, "Player::m_mwMetaBonus holds one total per Meta stat id (MWMeta.h)");
 
-std::string GetMWMetaBonusText(MWMetaBonusVector const& bonus, uint32 cappedMask)
+std::string GetMWMetaBonusText(MWMetaBonusVector const& bonus, MWMetaStatMask const& cappedMask)
 {
     std::string text;
     for (uint8 stat = 1; stat < MW_META_STAT_COUNT; ++stat)
@@ -1614,17 +1614,18 @@ std::string GetMWMetaBonusText(MWMetaBonusVector const& bonus, uint32 cappedMask
             continue;
         MWMetaStatInfo const* info = GetMWMetaStatInfo(stat);
         text += Acore::StringFormat("{}{} {} {}{}", text.empty() ? "" : ", ", uint32(stat), info ? info->name : "?", bonus[stat],
-            (cappedMask & (1u << stat)) ? " (cap)" : "");
+            cappedMask.test(stat) ? " (cap)" : "");
     }
     return text.empty() ? std::string("all 0") : text;
 }
 
 // The vector from the live layout (spec 6.2's order: effects summed, world tags filtered, caps applied, PvP scale applied).  No side effects.  All 0
 // while Meta Progression is off, with the roles unset (D1314: no live layout) or with no live pair
-void Player::_BuildMetaBonus(std::array<float, MW_META_BONUS_SLOTS>& bonus, uint32& cappedMask, bool& hasOutOfCombat, bool& inCombat, float& scale) const
+void Player::_BuildMetaBonus(std::array<float, MW_META_BONUS_SLOTS>& bonus, std::bitset<MW_META_BONUS_SLOTS>& cappedMask, bool& hasOutOfCombat, bool& inCombat,
+    float& scale) const
 {
     bonus.fill(0.0f);
-    cappedMask = 0;
+    cappedMask.reset();
     hasOutOfCombat = false;
     inCombat = IsInCombat();
     // The scale of the map stood on, read before any return (review N1), so _OnMetaMapArrival compares it exactly even for an all-0 vector
@@ -1689,27 +1690,32 @@ void Player::_BuildMetaBonus(std::array<float, MW_META_BONUS_SLOTS>& bonus, uint
         if (cap.hasMax && total > cap.maxTotal)
         {
             total = cap.maxTotal;
-            cappedMask |= 1u << stat;
+            cappedMask.set(stat);
         }
         else if (cap.hasMin && total < cap.minTotal)
         {
             total = cap.minTotal;
-            cappedMask |= 1u << stat;
+            cappedMask.set(stat);
         }
     }
 
     // Integrator T1150 (OQ2): open-world flagged PvP scaling must be built before PvPScale is set != 1 (BG and arena maps only today).
     // Spec 10.3 (D1345, D1894): every total times MW.Meta.PvPScale on a battleground or arena map (1.0 by default: nothing changes).  Spec 10.3's
-    // "or flagged PvP and fighting a player" is not built (plan B3 names only the battleground and arena maps; NOTES, an owner question)
+    // "or flagged PvP and fighting a player" is not built (plan B3 names only the battleground and arena maps; NOTES, an owner question).
+    // 30-M3b-core (C0f, T3; M3a risk 11): the scale skips the keystone and mechanic slots (unit kind mech): a keystone is held or not, its numbers
+    // are its handler's, and a scale of 0 must not switch one off.  Flats and points are scaled like percents (a module floors whole-number stats
+    // at its read)
     if (scale != 1.0f)
-        for (float& total : bonus)
-            total *= scale;
+        for (uint16 stat = 1; stat < MW_META_STAT_COUNT; ++stat)
+            if (bonus[stat] != 0.0f)
+                if (MWMetaStatInfo const* info = GetMWMetaStatInfo(stat); !info || info->unit != MW_META_STAT_UNIT_MECH)
+                    bonus[stat] *= scale;
 }
 
 bool Player::RecomputeMetaBonus(char const* why, bool memoryOnly, bool quiet)
 {
     std::array<float, MW_META_BONUS_SLOTS> bonus;
-    uint32 cappedMask = 0;
+    MWMetaStatMask cappedMask;
     bool hasOutOfCombat = false;
     bool inCombat = false;
     float scale = 1.0f;
@@ -1727,16 +1733,26 @@ bool Player::RecomputeMetaBonus(char const* why, bool memoryOnly, bool quiet)
     state.bonusBuiltScale = scale;
     state.bonusCappedMask = cappedMask;
     state.bonusUnapplied = m_mwMetaBonus != state.bonusApplied;
+    // 30-M3b-core: the 1 s Meta tick runs only while a regeneration slot is above 0 (Player::Update: one load and one branch otherwise)
+    state.bonusHasTick = m_mwMetaBonus[MW_META_STAT_HEALTH_REGEN_PCT] > 0.0f || m_mwMetaBonus[MW_META_STAT_POWER_REGEN_PCT] > 0.0f ||
+        m_mwMetaBonus[MW_META_STAT_PET_HEALTH_REGEN_PCT] > 0.0f;
+    if (!state.bonusHasTick)
+    {
+        state.regenTimerMs = 0;
+        state.regenHealthCarry = 0.0f;
+        state.regenPowerCarry[0] = state.regenPowerCarry[1] = state.regenPowerCarry[2] = 0.0f;
+        state.regenPetCarry.clear();
+    }
     bool const waits = memoryOnly || _IsMetaPointsWaiting();
     if (changed)
     {
         ++state.bonusComputes;
         if (quiet)
             LOG_DEBUG(LOG_NAME, "Player::RecomputeMetaBonus: player {} ({}) ({}): [{}] (was [{}]); {}", GetName(), GetGUID().GetCounter(), why,
-                GetMWMetaBonusText(m_mwMetaBonus, cappedMask), GetMWMetaBonusText(old, 0), waits ? "stored" : "applied");
+                GetMWMetaBonusText(m_mwMetaBonus, cappedMask), GetMWMetaBonusText(old, MWMetaStatMask()), waits ? "stored" : "applied");
         else
             LOG_INFO(LOG_NAME, "Player::RecomputeMetaBonus: player {} ({}) ({}): [{}] (was [{}]); in combat {}, out-of-combat effects {}, PvP scale {}; {}", GetName(),
-                GetGUID().GetCounter(), why, GetMWMetaBonusText(m_mwMetaBonus, cappedMask), GetMWMetaBonusText(old, 0), inCombat ? "yes" : "no",
+                GetGUID().GetCounter(), why, GetMWMetaBonusText(m_mwMetaBonus, cappedMask), GetMWMetaBonusText(old, MWMetaStatMask()), inCombat ? "yes" : "no",
                 hasOutOfCombat ? "yes" : "no", scale, waits ? "stored (memory only: applied at the next update in the world)" : "applied");
     }
     // Loading, a class switch before or inside its reload, out of the world: the load's own UpdateAllStats reads the vector; the speeds and the hook
@@ -1749,35 +1765,208 @@ bool Player::RecomputeMetaBonus(char const* why, bool memoryOnly, bool quiet)
 }
 
 // The stored vector into the numbers (D1322): UpdateAllStats works out every stat with UpdateMaxHealth (read site 1) and UpdateAllMaxPowers (read site
-// 2) inside it (StatSystem.cpp); the run and swim speeds (read site 10); then the modules (OnPlayerMetaBonusChanged: Ragnarok's status calc, City of
-// Heroes' attribute totals, research 36's mechanics).  Sites 3-6 read the vector at each hit or heal and need nothing here
-void Player::_ApplyMetaBonus(char const* why)
+// 2) inside it (StatSystem.cpp), and with them the stored chances (30-M3b-core: 7 crit chance, 43 hit chance, through UpdateAllRatings and the crit
+// updates); the run, swim and flight speeds (read site 10; C1: flight too); the attack timers (8, a delta); the controlled units' max health (48,
+// only when its total changed); then the modules (OnPlayerMetaBonusChanged: Ragnarok's status calc, City of Heroes' attribute totals, the keystone
+// handlers).  notify false (30-M3b: a game form's start or end, bonusFormRefresh): the same numbers again without the hook, the vector being unchanged.
+// The per-hit sites (3-6, 9, 17, 40-42, 45-47, 50) and the tick (11, 12, 49) read the vector live and need nothing here
+void Player::_ApplyMetaBonus(char const* why, bool notify)
 {
     MWMetaState& state = *m_mwMeta;
+    bool const petHealthChanged = state.bonusApplied[MW_META_STAT_PET_MAX_HEALTH_PCT] != m_mwMetaBonus[MW_META_STAT_PET_MAX_HEALTH_PCT];
     state.bonusApplied = m_mwMetaBonus;
     state.bonusUnapplied = false;
+    state.bonusFormRefresh = false;
     ++state.bonusApplies;
     UpdateAllStats();
     UpdateSpeed(MOVE_RUN, true);
     UpdateSpeed(MOVE_SWIM, true);
-    LOG_DEBUG(LOG_NAME, "Player::_ApplyMetaBonus: player {} ({}) ({}): stats and speeds worked out, OnPlayerMetaBonusChanged; apply {}", GetName(),
-        GetGUID().GetCounter(), why, state.bonusApplies);
-    sScriptMgr->OnPlayerMetaBonusChanged(this);
+    UpdateSpeed(MOVE_FLIGHT, true);
+    _ApplyMetaAttackSpeed();
+    if (petHealthChanged)
+        _RefreshMetaControlledHealth();
+    LOG_DEBUG(LOG_NAME, "Player::_ApplyMetaBonus: player {} ({}) ({}): stats, speeds and attack timers worked out{}; apply {}", GetName(),
+        GetGUID().GetCounter(), why, notify ? ", OnPlayerMetaBonusChanged" : " (no hook: the vector did not change)", state.bonusApplies);
+    if (notify)
+        sScriptMgr->OnPlayerMetaBonusChanged(this);
 }
 
-// Player::Update, while bonusDirty or bonusUnapplied: worked out again (and applied when it differs from what the stats saw) once in the world
+// Player::Update, while bonusDirty, bonusUnapplied or bonusFormRefresh: worked out again (and applied when it differs from what the stats saw) once in
+// the world; a game form's start or end alone applies the same vector again without the hook (30-M3b-core)
 void Player::_UpdateMetaBonus()
 {
     if (_IsMetaPointsWaiting())
         return;
-    // A dirty mark from a combat state change alone (the build's combat state differs from now) logs at DEBUG, as before review S1
-    MWMetaState const& state = *m_mwMeta;
-    bool const combat = state.bonusDirty && state.bonusHasOutOfCombat && state.bonusBuiltInCombat != IsInCombat();
-    bool const changed = RecomputeMetaBonus(combat ? (IsInCombat() ? "combat entered" : "combat left") : state.bonusDirty ? "a setting or the map changed" :
-        "the first update in the world since a compute while loading or reloading", false, combat);
-    // 30-M4 (review S1): a vector a setting or a map's PvP scale changed goes to the client's stat block (combat is left out: NOTES risk 2)
-    if (changed && !combat)
-        m_mwMeta->stateSendPending = true;
+    MWMetaState& state = *m_mwMeta;
+    if (state.bonusDirty || state.bonusUnapplied)
+    {
+        // A dirty mark from a combat state change alone (the build's combat state differs from now) logs at DEBUG, as before review S1
+        bool const combat = state.bonusDirty && state.bonusHasOutOfCombat && state.bonusBuiltInCombat != IsInCombat();
+        bool const changed = RecomputeMetaBonus(combat ? (IsInCombat() ? "combat entered" : "combat left") : state.bonusDirty ? "a setting or the map changed" :
+            "the first update in the world since a compute while loading or reloading", false, combat);
+        // 30-M4 (review S1): a vector a setting or a map's PvP scale changed goes to the client's stat block (combat is left out: NOTES risk 2)
+        if (changed && !combat)
+            state.stateSendPending = true;
+    }
+    // _ApplyMetaBonus clears it: nothing more when the recompute above applied
+    if (state.bonusFormRefresh)
+        _ApplyMetaBonus("a game form started or ended", false);
+}
+
+// 30-M3b-core (BeginGameForm, EndGameForm): the form-dependent numbers at the next update in the world (never inside the form's own transition).  A
+// vector all 0 with no attack speed on the timers has nothing that depends on the form
+void Player::OnMetaGameFormChanged()
+{
+    if (!m_mwMeta || !m_mwMeta->loaded)
+        return;
+    bool held = m_mwMeta->attackSpeedApplied != 0.0f;
+    for (std::size_t stat = 1; !held && stat < m_mwMetaBonus.size(); ++stat)
+        held = m_mwMetaBonus[stat] != 0.0f;
+    if (held)
+        m_mwMeta->bonusFormRefresh = true;
+}
+
+// 30-M3b-core (C0c, the form rule of PROPOSAL section 0): the engine playing now is the game form's world while one is on, else the core's (WoW, EQ)
+bool Player::IsMetaStatLiveHere(uint16 stat) const
+{
+    MWMetaStatInfo const* info = GetMWMetaStatInfo(stat);
+    if (!info)
+        return false;
+    if (m_mwGameFormWorld == MW_CLASS_WORLD_NONE)
+        return (info->worlds & MW_META_WORLDS_CORE) != 0;
+    return m_mwGameFormWorld < 16 && (info->worlds & (1u << m_mwGameFormWorld)) != 0;
+}
+
+float Player::GetMetaWorldBonus(MWMetaStat stat) const
+{
+    float const total = GetMetaBonus(stat);
+    return (total != 0.0f && IsMetaStatLiveHere(stat)) ? total : 0.0f;
+}
+
+bool Player::IsMetaStatCapped(uint16 stat) const
+{
+    return m_mwMeta && stat < MW_META_STAT_COUNT && m_mwMeta->bonusCappedMask.test(stat);
+}
+
+// 30-M3b-core (C3, T11): a creature a player controls: a pet, a guardian (Dancing Rune Weapon too), a minion or a charmed creature, never a vehicle (the
+// player drives it).  IsControlledByPlayer first, so an uncontrolled creature costs one load and one branch.  A totem is a creature the player owns:
+// a caller leaves it out where it must (the damage sites send a totem's damage through its owner before they get here; 48 and 49 skip totems)
+float Player::GetMetaControllerBonus(Unit const* unit, MWMetaStat stat)
+{
+    if (!unit || !unit->IsControlledByPlayer() || !unit->IsCreature() || unit->IsVehicle())
+        return 0.0f;
+    Player const* controller = unit->GetCharmerOrOwnerPlayerOrPlayerItself();
+    return controller ? controller->GetMetaBonus(stat) : 0.0f;
+}
+
+// 30-M3b-core, read site 8 (AttackSpeedPct; PROPOSAL 1.1 row 8): the attack timers of all three attacks through Unit::ApplyAttackTimePercentMod, as a
+// haste aura does (a positive total shortens the swing time by the factor 1 + total / 100 of speed).  A delta (plan R10): the total on the timers now is
+// taken off before the new one goes on.  Skipped in a game form (the form's engine owns its attack speed: Ragnarok's ASPD, 30-M5), so the form's start
+// and end apply it again (bonusFormRefresh).  The timers' percent and the state both live as long as the Player object (a class switch's reload keeps
+// them; nothing else resets m_modAttackSpeedPct)
+void Player::_ApplyMetaAttackSpeed()
+{
+    MWMetaState& state = *m_mwMeta;
+    float const want = GetMetaReadBonus(MW_META_STAT_ATTACK_SPEED_PCT, true);
+    if (want == state.attackSpeedApplied)
+        return;
+    for (uint8 att = BASE_ATTACK; att < MAX_ATTACK; ++att)
+    {
+        if (state.attackSpeedApplied != 0.0f)
+            ApplyAttackTimePercentMod(WeaponAttackType(att), state.attackSpeedApplied, false);
+        if (want != 0.0f)
+            ApplyAttackTimePercentMod(WeaponAttackType(att), want, true);
+    }
+    LOG_DEBUG(LOG_NAME, "Player::_ApplyMetaAttackSpeed: player {} ({}): attack speed {} -> {}", GetName(), GetGUID().GetCounter(), state.attackSpeedApplied, want);
+    state.attackSpeedApplied = want;
+}
+
+// 30-M3b-core (48, PetMaxHealthPct): the max health of every creature the player controls is worked out again; the read is in Guardian::UpdateMaxHealth
+// (pets, guardians) and Creature::UpdateMaxHealth (a charmed creature), each through GetMetaControllerBonus, so nothing is stored per unit and the
+// end of a charm needs no revert beyond working it out once more (Unit::RemoveCharmedBy)
+void Player::_RefreshMetaControlledHealth()
+{
+    for (Unit* unit : m_Controlled)
+        if (unit && unit->IsCreature() && !unit->IsTotem() && !unit->IsVehicle())
+            unit->UpdateMaxHealth();
+}
+
+// 30-M3b-core: the 1 s Meta tick (T6: in and out of combat; never the stock regeneration rate), Player::Update while bonusHasTick.  Each second (at most
+// 5 seconds caught up after a long update), while alive and in the world:
+//   11 HealthRegenPct: the player's health + Max HP x total / 100;
+//   12 PowerRegenPct: each Mystic Resource the player has (mana, Ragnarok SP, City of Heroes endurance; never rage, energy or runic power) + its max x
+//      total / 100 / 5 (the total is per 5 seconds);
+//   49 PetHealthRegenPct: every living creature the player controls (pets, guardians, charmed creatures; not totems, not vehicles) + its Max HP x
+//      total / 100.
+// Whole points are given; the fraction is carried to the next second (per pool, per pet), so the amount over time is exact.  A full bar carries nothing.
+// Ragnarok's SP and HP in its form (30-M5): its status sync must take a core change of the unit's health and power (not confirmed, NOTES)
+void Player::_UpdateMetaRegen(uint32 diff)
+{
+    MWMetaState& state = *m_mwMeta;
+    state.regenTimerMs += diff;
+    if (state.regenTimerMs < 1000)
+        return;
+    uint32 const seconds = std::min<uint32>(state.regenTimerMs / 1000, 5);
+    state.regenTimerMs %= 1000;
+    if (!IsAlive() || _IsMetaPointsWaiting())
+        return;
+
+    // A whole amount from an exact one and the carried fraction; carry keeps the rest
+    auto takeWhole = [](float exact, float& carry) -> uint32
+    {
+        if (exact <= 0.0f)
+        {
+            carry = 0.0f;
+            return 0;
+        }
+        uint32 const whole = uint32(exact);
+        carry = exact - float(whole);
+        return whole;
+    };
+
+    if (float const total = GetMetaBonus(MW_META_STAT_HEALTH_REGEN_PCT); total > 0.0f && GetHealth() < GetMaxHealth())
+    {
+        if (uint32 const whole = takeWhole(float(GetMaxHealth()) * total / 100.0f * float(seconds) + state.regenHealthCarry, state.regenHealthCarry))
+            ModifyHealth(int32(whole));
+    }
+    else
+        state.regenHealthCarry = 0.0f;
+
+    static Powers const MYSTIC_POOLS[3] = { POWER_MANA, POWER_RO_SP, POWER_COH_ENDURANCE };
+    float const powerTotal = GetMetaBonus(MW_META_STAT_POWER_REGEN_PCT);
+    for (uint8 i = 0; i < 3; ++i)
+    {
+        Powers const power = MYSTIC_POOLS[i];
+        uint32 const maxPower = (powerTotal > 0.0f && HasActivePowerType(power)) ? GetMaxPower(power) : 0;
+        if (!maxPower || GetPower(power) >= maxPower)
+        {
+            state.regenPowerCarry[i] = 0.0f;
+            continue;
+        }
+        if (uint32 const whole = takeWhole(float(maxPower) * powerTotal / 100.0f / 5.0f * float(seconds) + state.regenPowerCarry[i], state.regenPowerCarry[i]))
+            ModifyPower(power, int32(whole));
+    }
+
+    std::map<uint64, float> petCarry;
+    if (float const total = GetMetaBonus(MW_META_STAT_PET_HEALTH_REGEN_PCT); total > 0.0f)
+    {
+        for (Unit* unit : m_Controlled)
+        {
+            if (!unit || !unit->IsCreature() || unit->IsTotem() || unit->IsVehicle() || !unit->IsInWorld() || !unit->IsAlive())
+                continue;
+            uint32 const maxHealth = unit->GetMaxHealth();
+            if (!maxHealth || unit->GetHealth() >= maxHealth)
+                continue;
+            uint64 const key = unit->GetGUID().GetRawValue();
+            auto const itr = state.regenPetCarry.find(key);
+            float carry = itr != state.regenPetCarry.end() ? itr->second : 0.0f;
+            uint32 const whole = takeWhole(float(maxHealth) * total / 100.0f * float(seconds) + carry, carry);
+            petCarry[key] = carry;
+            if (whole)
+                unit->ModifyHealth(int32(whole));
+        }
+    }
+    state.regenPetCarry.swap(petCarry);
 }
 
 // Combat entered or left (Player::AtEnterCombat, Player::AtExitCombat, Unit::ClearInCombat): only an out-of-combat effect in the layout makes the
@@ -1834,15 +2023,6 @@ namespace
             return 0;
         uint64 const next = (uint64(half + 1) * den + uint64(perClass) - 1) / uint64(perClass);
         return next > den ? 0 : uint16(next);
-    }
-
-    // Spec 8.1 stat flag 2 ("inert in this world"): the read sites that pass formSkips (Unit.cpp, 30-M3a-core sites 3-6: physical and magic damage,
-    // healing done, damage taken) give nothing while a game form is on, since the form's module owns those numbers.  Keep in step with those sites.
-    // No other stat is marked: a stat with no read site yet (30-M3b) is not a world's choice
-    bool IsMetaStatFormSkipped(uint16 stat)
-    {
-        return stat == MW_META_STAT_PHYSICAL_DAMAGE_PCT || stat == MW_META_STAT_MAGIC_DAMAGE_PCT || stat == MW_META_STAT_HEALING_DONE_PCT ||
-            stat == MW_META_STAT_DAMAGE_TAKEN_PCT;
     }
 }
 
@@ -1997,10 +2177,9 @@ void Player::BuildMetaStatePacket(WorldPacket& data, uint32 echoApplyId, uint8 e
     }
 
     // The vector after caps (and the PvP scale), every total that is not 0, in id order.  The stat id is a uint16 and the block is as long as the
-    // vector has totals (T1168/T1169: no fixed width on the wire).  bonusCappedMask is 30-M3a-core's 32-bit mask: read only below 32 (30-M3b widens it
-    // with the vector)
-    bool const inForm = m_mwGameFormWorld != MW_CLASS_WORLD_NONE;
-    uint32 const cappedMask = state ? state->bonusCappedMask : 0;
+    // vector has totals (T1168/T1169: no fixed width on the wire).  30-M3b-core: the capped flag from the 128-bit mask (IsMetaStatCapped, M4b NOTES
+    // N2), the inert flag from the registry's world set against the engine playing now (IsMetaStatLiveHere; a game form's start and end send the
+    // state again)
     std::vector<uint16> stats;
     for (std::size_t stat = 1; stat < m_mwMetaBonus.size(); ++stat)
         if (m_mwMetaBonus[stat] != 0.0f)
@@ -2011,9 +2190,9 @@ void Player::BuildMetaStatePacket(WorldPacket& data, uint32 echoApplyId, uint8 e
     {
         uint16 const stat = stats[i];
         uint8 statFlags = 0;
-        if (stat < 32 && (cappedMask & (1u << stat)))
+        if (IsMetaStatCapped(stat))
             statFlags |= MW_META_STAT_FLAG_CAPPED;
-        if (inForm && IsMetaStatFormSkipped(stat))
+        if (!IsMetaStatLiveHere(stat))
             statFlags |= MW_META_STAT_FLAG_INERT;
         data << uint16(stat) << float(m_mwMetaBonus[stat]) << uint8(statFlags);
     }
