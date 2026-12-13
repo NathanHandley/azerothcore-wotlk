@@ -2916,9 +2916,11 @@ public:
     // PlayerAppearance.cpp).  Learned appearances are the character's, stored by item entry (E3); the look index answers "already have this look"
     // (E5, E6).  The player's own thread (its map thread; the world thread while it is in no map or the maps are idle)
     //
-    // LearnAppearance: learns itemEntry (false: already known by entry, no look in any world, or the learned set not loaded: a character being
-    // created).  The row is written at once by its own async INSERT IGNORE unless GetSaveBlockReason blocks; then it waits in memory for the next
-    // allowed save (M1).  announce: the chat line (D710) and SMSG_MW_TRANSMOG_LEARNED (0x556), only while in the world and not loading
+    // LearnAppearance: learns itemEntry (false: already known by entry, no look in any world, a source that is not an own learn's, or the learned set
+    // not loaded: a character being created).  The row is written at once by its own async insert unless GetSaveBlockReason blocks; then it waits in
+    // memory for the next allowed save (M1).  announce: the chat line (D710) and SMSG_MW_TRANSMOG_LEARNED (0x556), only while in the world and not
+    // loading.  66c2 (O-328): an entry held as source 8 (the account import) is relabeled to source instead, learned_at kept, written the same way,
+    // never announced, and the answer is false
     bool LearnAppearance(uint32 itemEntry, uint8 source, bool announce);
     // D801: beside each SetBinding(true) on the player's own item, at every store and equip, and where a loot-trade or refund window ends with the
     // item kept.  Learns the item (source BOUND, announced) when it is the player's, untradable (soulbound, account-bound, or its world's handler's
@@ -4797,14 +4799,17 @@ protected:
     void _LoadLearnedClassSpells(PreparedQueryResult result);
     void _SaveLearnedClassSpells(CharacterDatabaseTransaction trans);
     // MW-DEV 66c (PlayerAppearance.cpp): the learned appearances read at login (before _LoadInventory, 66e design 2.4) and their waiting rows written
-    // in the character's save (INSERT IGNORE); _LearnAppearance is LearnAppearance in memory only (the row waits in m_mwPendingAppearances: the caller
-    // writes it, at once or in its own transaction as the first-login pass does) and silent (learned collects the new entries for the announcement);
+    // in the character's save (INSERT IGNORE ... ON DUPLICATE KEY UPDATE of a source 8 only); _LearnAppearance is LearnAppearance in memory only (the
+    // row waits in m_mwPendingAppearances: the caller writes it, at once or in its own transaction as the first-login pass does) and silent (learned
+    // collects the new entries for the announcement; 66c2: a relabel of a held 8 is never put in learned, *relabeled says it happened);
+    // _HoldsOwnAppearance: held with a source other than 8 (what the learn sites skip: a held 8 goes on, to be relabeled);
     // _WriteLearnedAppearancesNow: the waiting rows in an async transaction of their own, unless GetSaveBlockReason blocks; _AnnounceLearnedAppearances:
     // the chat lines and one SMSG_MW_TRANSMOG_LEARNED; _LearnQuestRewardAppearances: every reward and choice of a quest; _RunFirstLoginAppearancePass:
     // D803 with the answer StartFirstLoginAppearancePass asked for
     void _LoadLearnedAppearances(PreparedQueryResult result);
     void _SaveLearnedAppearances(CharacterDatabaseTransaction trans);
-    bool _LearnAppearance(uint32 itemEntry, uint8 source, std::vector<uint32>* learned);
+    bool _LearnAppearance(uint32 itemEntry, uint8 source, std::vector<uint32>* learned, bool* relabeled = nullptr);
+    [[nodiscard]] bool _HoldsOwnAppearance(uint32 itemEntry) const;
     void _WriteLearnedAppearancesNow(char const* why);
     void _AnnounceLearnedAppearances(std::vector<uint32> const& entries);
     void _LearnQuestRewardAppearances(Quest const* quest, uint8 source, std::vector<uint32>* learned);
