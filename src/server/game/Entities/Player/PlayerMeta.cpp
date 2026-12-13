@@ -913,7 +913,7 @@ char const* GetMWMetaRefusalReason(uint8 result)
         case MW_META_RESULT_NOT_ADJACENT:   return "a node you chose does not touch your start or a node you hold.";
         case MW_META_RESULT_NOT_CONNECTED:  return "that refund would cut other nodes off from your start.";
         case MW_META_RESULT_NO_POINTS:      return "you do not have enough Meta Points.";
-        case MW_META_RESULT_NOT_NOW:        return "you cannot change it in combat, while dead, or on a battleground or arena.";
+        case MW_META_RESULT_NOT_NOW:        return "you cannot change it in combat, while dead, or in a PvP match.";
         case MW_META_RESULT_LIMIT:          return "you already hold as many nodes of that group as it allows.";
         case MW_META_RESULT_CANNOT_SWITCH:  return "you cannot switch Meta specs right now.";
         case MW_META_RESULT_UNAVAILABLE:    return "Meta Progression is not available right now.";
@@ -1953,7 +1953,7 @@ void Player::BuildMetaStatePacket(WorldPacket& data) const
         data << ClampMeta8(points.half[i]) << uint16(points.num[i]) << uint16(points.den[i]) << GetMetaNextAt(points.half[i], points.den[i]);
     }
 
-    // Every copy with rows, the live one first (so a cut at 255 never drops it); earned is the copy's levelling points worked out now, clamped to
+    // Every copy with rows, the live one first (so a cut at 255 never drops it); earned is the copy's leveling points worked out now, clamped to
     // 255 (plan risk 7: above 255 only with test grants, which are not in it)
     std::vector<MWMetaCombo> combos;
     if (state)
