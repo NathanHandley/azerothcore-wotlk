@@ -13,8 +13,9 @@
 -- default, so the rig fixtures (explicit column lists) still load.  Applied files are not edited.  Plus the .mwmeta link help row and the updated
 -- .mwmeta send (parts 5 and 6, hex) and .mwmeta packet (version 3) rows, DELETE then INSERT.
 
--- mw_meta_node.x, y: TINYINT UNSIGNED -> SMALLINT (signed).  Every old value (0-255) fits
-SET @mwMetaNodeXCount = (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mw_meta_node' AND COLUMN_NAME = 'x' AND (DATA_TYPE <> 'smallint' OR COLUMN_TYPE LIKE '%unsigned%'));
+-- mw_meta_node.x, y: TINYINT UNSIGNED -> SMALLINT (signed).  Every old value (0-255) fits.  Guarded on the old type only (review N4): a later file
+-- that widens them further is never narrowed back by a re-run
+SET @mwMetaNodeXCount = (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mw_meta_node' AND COLUMN_NAME = 'x' AND DATA_TYPE = 'tinyint');
 SET @mwMetaNodeXStatement = IF(@mwMetaNodeXCount > 0,
     'ALTER TABLE `mw_meta_node` MODIFY COLUMN `x` SMALLINT NOT NULL DEFAULT 0 COMMENT ''World units from the grid center, x right (30-M4b)''',
     'SELECT 1');
@@ -22,7 +23,7 @@ PREPARE mwMetaNodeXPrepared FROM @mwMetaNodeXStatement;
 EXECUTE mwMetaNodeXPrepared;
 DEALLOCATE PREPARE mwMetaNodeXPrepared;
 
-SET @mwMetaNodeYCount = (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mw_meta_node' AND COLUMN_NAME = 'y' AND (DATA_TYPE <> 'smallint' OR COLUMN_TYPE LIKE '%unsigned%'));
+SET @mwMetaNodeYCount = (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mw_meta_node' AND COLUMN_NAME = 'y' AND DATA_TYPE = 'tinyint');
 SET @mwMetaNodeYStatement = IF(@mwMetaNodeYCount > 0,
     'ALTER TABLE `mw_meta_node` MODIFY COLUMN `y` SMALLINT NOT NULL DEFAULT 0 COMMENT ''World units from the grid center, y down (30-M4b)''',
     'SELECT 1');

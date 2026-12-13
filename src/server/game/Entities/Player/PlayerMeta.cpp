@@ -1867,7 +1867,8 @@ void Player::MarkMetaStateOwed(uint8 lastResult, uint32 echoApplyId, uint32 echo
         return;
     m_mwMeta->lastResult = lastResult;
     m_mwMeta->stateSendPending = true;
-    if (echoApplyId != 0)
+    // Review N2: an owed echo not yet sent is kept (the first dropped apply is echoed; a later window's excess then is not)
+    if (echoApplyId != 0 && m_mwMeta->owedEchoApplyId == 0)
     {
         m_mwMeta->owedEchoApplyId = echoApplyId;
         m_mwMeta->owedEchoResult = lastResult;

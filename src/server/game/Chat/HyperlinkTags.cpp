@@ -281,7 +281,7 @@ bool Acore::Hyperlinks::LinkTags::mwmeta::StoreTo(MWMetaNode const*& val, std::s
         return false;
 
     MWMetaGrid const& grid = sMWMetaMgr->GetGrid();
-    if (!grid.present || gridVersion != grid.version)
+    if (!grid.IsValid() || gridVersion != grid.version)     // review N9: a grid with errors (Meta off) has no linkable nodes
         return false;
 
     return (val = grid.GetNode(nodeId)) != nullptr;

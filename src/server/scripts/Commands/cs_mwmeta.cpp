@@ -737,6 +737,9 @@ public:
 
         if (words.size() > 3)
             return Fail(handler, "mwmeta send grid <part> [page|all]");
+        // Review N8: a grid with errors is never sent (the client's promise: no shape > 2, no page of a broken grid); .mwmeta check shows it
+        if (!sMWMetaMgr->IsGridValid())
+            return Fail(handler, "mwmeta send grid: the running grid is absent or has errors (.mwmeta check); its pages are not sent");
         std::vector<WorldPacket> const& pages = sMWMetaMgr->GetGridPages(uint8(*part));     // review S3: the pages built at startup
         bool const all = words.size() > 2 && words[2] == "all";
         Optional<uint32> page = (words.size() > 2 && !all) ? Acore::StringTo<uint32>(words[2]) : Optional<uint32>(0);

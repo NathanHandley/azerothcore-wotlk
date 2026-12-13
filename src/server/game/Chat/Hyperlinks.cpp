@@ -500,33 +500,45 @@ Acore::Hyperlinks::LinkCheckResult Acore::Hyperlinks::CheckAllLinksDetailed(std:
 }
 
 // MergedWorlds (30-M4b, T1188).  Walks str the way CheckAllLinksDetailed's step 2 does ("||" skipped, a link parsed at every other '|'); a parse
-// failure stops the walk (the check then refuses the message as before).  A failing mwmeta link [pos, pos + its length) becomes "[<text>]"
+// failure stops the walk (the check then refuses the message as before).  A failing mwmeta link [pos, pos + its length) becomes "[<text>]".
+// Review N1: the result is built in one pass (no in-place replace per link), so a long ticket full of links costs linear time
 uint32 Acore::Hyperlinks::StripInvalidMWMetaLinks(std::string& str)
 {
+    std::string_view const in(str);
+    std::string out;
+    std::size_t copied = 0;             // in[0, copied) is already in out
     uint32 stripped = 0;
-    std::string::size_type pos = 0;
-    while ((pos = str.find('|', pos)) != std::string::npos)
+    std::string_view::size_type pos = 0;
+    while ((pos = in.find('|', pos)) != std::string_view::npos)
     {
-        if (pos + 1 < str.size() && str[pos + 1] == '|')    // an escaped pipe
+        if (pos + 1 < in.size() && in[pos + 1] == '|')      // an escaped pipe
         {
             pos += 2;
             continue;
         }
 
-        std::string_view const rest = std::string_view(str).substr(pos);
+        std::string_view const rest = in.substr(pos);
         HyperlinkInfo info = ParseSingleHyperlink(rest);
         if (!info)
             break;
         std::size_t const linkLength = rest.size() - info.tail.size();
         if (info.tag == LinkTags::mwmeta::tag() && !ValidateLinkInfo(info))
         {
-            std::string const plain = "[" + std::string(info.text) + "]";
-            str.replace(pos, linkLength, plain);
-            pos += plain.size();
+            if (!stripped)
+                out.reserve(in.size());
+            out.append(in.substr(copied, pos - copied));
+            out += '[';
+            out.append(info.text);
+            out += ']';
+            copied = pos + linkLength;
             ++stripped;
-            continue;
         }
         pos += linkLength;
+    }
+    if (stripped)
+    {
+        out.append(in.substr(copied));
+        str = std::move(out);           // in (a view of str) is not used after this
     }
     return stripped;
 }
