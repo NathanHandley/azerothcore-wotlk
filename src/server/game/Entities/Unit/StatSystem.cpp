@@ -17,6 +17,7 @@
 
 #include "Config.h"
 #include "Creature.h"
+#include "MWMeta.h"
 #include "Pet.h"
 #include "Player.h"
 #include "ScriptMgr.h"
@@ -321,6 +322,10 @@ void Player::UpdateMaxHealth()
     value *= GetPctModifierValue(unitMod, TOTAL_PCT);
 
     sScriptMgr->OnPlayerAfterUpdateMaxHealth(this, value);
+    // MergedWorlds Meta Progression (30-M3a-core, read site 1; research 30 6.1 MaxHealthPct, D1345): one factor after the modules' hook, in every world
+    // and in a game form too (a module never applies stats 1 and 2; plan B2)
+    if (float const metaBonus = GetMetaBonus(MW_META_STAT_MAX_HEALTH_PCT))
+        value *= GetMetaFactor(metaBonus);
     SetMaxHealth((uint32)value);
 }
 
@@ -352,6 +357,12 @@ void Player::UpdateMaxPower(Powers power)
     value *= GetPctModifierValue(unitMod, TOTAL_PCT);
 
     sScriptMgr->OnPlayerAfterUpdateMaxPower(this, power, value);
+    // MergedWorlds Meta Progression (30-M3a-core, read site 2; research 30 6.1 MaxPowerPct, D1345): the primary resource's maximum, one factor after the
+    // modules' hook, in a game form too.  Mana, and every world's own resource past the stock seven (MWPowers.h: 8 Ragnarok SP, 9 City of Heroes
+    // endurance, any later world's); never rage, focus, energy, happiness, runes or runic power (spec 6.1: "not rage, energy, runic power")
+    if (power == POWER_MANA || power > POWER_EXT_START)
+        if (float const metaBonus = GetMetaBonus(MW_META_STAT_MAX_POWER_PCT))
+            value *= GetMetaFactor(metaBonus);
     SetMaxPower(power, uint32(value));
 }
 

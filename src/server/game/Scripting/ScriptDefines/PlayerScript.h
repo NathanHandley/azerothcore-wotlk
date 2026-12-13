@@ -311,6 +311,7 @@ enum PlayerHook
     PLAYERHOOK_ON_LOGIN_IDENTITY_SEATED, // MergedWorlds (MW-DEV 18.19b2: login by world identity, seated)
     PLAYERHOOK_CAN_EARN_CLASS_SHARE, // MergedWorlds (research 37, 37-E2; E:\MW\SHARED.md: cross-world experience)
     PLAYERHOOK_CAN_USE_EXPERIENCE_AT_MAX, // MergedWorlds (research 37, 37-E2, O-315 T957/T958; E:\MW\SHARED.md: cross-world experience)
+    PLAYERHOOK_ON_META_BONUS_CHANGED, // MergedWorlds (research 30 D1322, 30-M3a-core; E:\MW\SHARED.md: Meta progression core)
     PLAYERHOOK_END
 };
 
@@ -1380,6 +1381,21 @@ public:
      * @return True when a seated class can use the experience; default false (stock: the max-level gold)
      */
     [[nodiscard]] virtual bool OnPlayerCanUseExperienceAtMax(Player const* /*player*/) { return false; }
+
+    /**
+     * @brief MergedWorlds Meta Progression (research 30 D1322, 30-M3a-core): the Meta bonus vector changed and the core has applied its own read
+     *        sites (UpdateAllStats with max health and the primary resource's maximum, the run and swim speeds).  Read the totals through
+     *        Player::GetMetaBonus(MWMetaStat) (MWMeta.h's stat ids; percent or points as research 30 section 6.1 says, after the caps and the PvP
+     *        scale) and work out your world's own numbers again (Ragnarok's status calc, City of Heroes' attribute totals, research 36's
+     *        mechanics).  Never apply MaxHealthPct (1) or MaxPowerPct (2) yourself: the core applies them after OnPlayerAfterUpdateMaxHealth and
+     *        OnPlayerAfterUpdateMaxPower.  Called only on a real change, in the world: after the login's first update (the vector itself is
+     *        ready before OnPlayerBeforeLoadActions), at the end of a class switch, after an apply, a reset, a spec switch landing, a role change,
+     *        combat entered or left with an out-of-combat effect in the layout, a battleground or arena map with a PvP scale, a tune.  Not at a
+     *        game form's start or end: the vector does not change there.  The player's map thread (or the world thread while the maps are idle)
+     *
+     * @param player Contains information about the Player
+     */
+    virtual void OnPlayerMetaBonusChanged(Player* /*player*/) { }
 
     /**
      * @brief MergedWorlds (research 34 D1624, 34-A1): just before Player::_LoadActions in the two loads that build a character's action bar: the

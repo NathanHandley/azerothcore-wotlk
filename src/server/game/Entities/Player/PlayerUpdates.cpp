@@ -369,6 +369,12 @@ void Player::Update(uint32 p_time)
     if (m_mwMeta && (m_mwMeta->pointsDirty || m_mwMeta->writePending || m_mwMeta->peakWritePending))
         _UpdateMetaPoints();
 
+    // MergedWorlds Meta Progression, 30-M3a-core: the bonus vector worked out again (a tune, a map's PvP scale) or applied once in the world (a compute
+    // made while loading or inside a class switch): the stats, the speeds and OnPlayerMetaBonusChanged.  After the points block (its reset of an
+    // overspent layout recomputes at once)
+    if (m_mwMeta && (m_mwMeta->bonusDirty || m_mwMeta->bonusUnapplied))
+        _UpdateMetaBonus();
+
     if (IsAlive())
     {
         m_regenTimer += p_time;
@@ -1695,6 +1701,13 @@ void Player::UpdatePvP(bool state, bool _override)
     sScriptMgr->OnPlayerPVPFlagChange(this, state);
 }
 
+// MergedWorlds Meta Progression (30-M3a-core, plan B3 "combat enter"): CombatManager::UpdateOwnerCombatState sets the flag, then calls this
+void Player::AtEnterCombat()
+{
+    Unit::AtEnterCombat();
+    OnMetaCombatStateMaybeChanged();
+}
+
 void Player::AtExitCombat()
 {
     Unit::AtExitCombat();
@@ -1703,6 +1716,9 @@ void Player::AtExitCombat()
     if (IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_ABILITY))
         for (uint8 i = 0; i < MAX_RUNES; ++i)
             SetGracePeriod(i, 0);
+
+    // MergedWorlds Meta Progression (30-M3a-core, plan B3 "combat leave"): out-of-combat effects count again
+    OnMetaCombatStateMaybeChanged();
 }
 
 void Player::UpdatePotionCooldown(Spell* spell)
