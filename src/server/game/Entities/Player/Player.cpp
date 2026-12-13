@@ -3104,9 +3104,12 @@ void Player::InitStatsForLevel(bool reapplyMods)
     }
 
     //reset attack power, damage and attack speed fields
-    SetFloatValue(UNIT_FIELD_BASEATTACKTIME, 2000.0f);
-    SetFloatValue(UNIT_FIELD_BASEATTACKTIME + 1, 2000.0f); // offhand attack time
-    SetFloatValue(UNIT_FIELD_RANGEDATTACKTIME, 2000.0f);
+    // MergedWorlds Meta Progression (30-M3b-core review N5): the field is the base time times the attack speed percent (SetAttackTime), and that
+    // percent still carries Meta's stat 8 here (a delta kept by Player::_ApplyMetaAttackSpeed; the stock haste auras were removed before a reapply),
+    // so the reset keeps it.  1.0 without Meta: the stock 2000
+    SetFloatValue(UNIT_FIELD_BASEATTACKTIME, 2000.0f * m_modAttackSpeedPct[BASE_ATTACK]);
+    SetFloatValue(UNIT_FIELD_BASEATTACKTIME + 1, 2000.0f * m_modAttackSpeedPct[OFF_ATTACK]); // offhand attack time
+    SetFloatValue(UNIT_FIELD_RANGEDATTACKTIME, 2000.0f * m_modAttackSpeedPct[RANGED_ATTACK]);
 
     SetFloatValue(UNIT_FIELD_MINDAMAGE, 0.0f);
     SetFloatValue(UNIT_FIELD_MAXDAMAGE, 0.0f);
@@ -12408,12 +12411,14 @@ void Player::AddSpellAndCategoryCooldowns(SpellInfo const* spellInfo, uint32 ite
         if (float const metaSkill = GetMetaBonus(MW_META_STAT_COMBAT_SKILL_COOLDOWN_PCT); metaSkill != 0.0f && !itemId &&
             EverQuestMovementHooks::MetaCombatSkillSelector != nullptr && EverQuestMovementHooks::MetaCombatSkillSelector(this, spellInfo))
             metaCooldown += metaSkill;
-        if (metaCooldown != 0.0f && !itemId && (rec > 0 || catrec > 0) && HasSpell(spellInfo->Id))
+        // Review N3: a category cooldown the spell keeps from mods (SPELL_ATTR6_NO_CATEGORY_COOLDOWN_MODS) keeps it from Meta too; review Q4: never
+        // the class switch's or the Meta spec switch's own cast
+        if (metaCooldown != 0.0f && !itemId && (rec > 0 || catrec > 0) && HasSpell(spellInfo->Id) && !IsMetaSystemCast(spellInfo->Id))
         {
             float const metaFactor = GetMetaFactor(metaCooldown);
             if (rec > 0)
                 rec = int32(float(rec) * metaFactor);
-            if (catrec > 0)
+            if (catrec > 0 && !spellInfo->HasAttribute(SPELL_ATTR6_NO_CATEGORY_COOLDOWN_MODS))
                 catrec = int32(float(catrec) * metaFactor);
             needsCooldownPacket = true;
         }

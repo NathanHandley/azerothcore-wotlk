@@ -2846,9 +2846,9 @@ public:
     // read it too; 0 for an id past the vector).  GetMetaReadBonus: the same, but 0 while a game form is on when formSkips (the core sites inside
     // math a form's engine replaces: 3, 4, 5, 6, 7, 8, 9, 41, 42; the form's module owns that number then, spec risk 2).  GetMetaFactor: a read
     // site's one factor, 1 + total / 100, never below 0 (D1345).  30-M3b-core: 128 slots (MWMeta.h's register).  IsMetaStatLiveHere: the engine
-    // playing now (the game form's world, else WoW and EQ's core) is in the stat's world set (the registry); GetMetaWorldBonus reads a slot only
-    // then (site 1: 1 and 32 outside the Ragnarok and City of Heroes forms, 33 in the City of Heroes form; C3b); the state's inert flag is its
-    // opposite.  IsMetaStatCapped: a cap row clamped the stat's total (the state's capped flag, M4b NOTES N2).  GetMetaControllerBonus: for a
+    // playing now (the game form's world, else WoW and EQ's core) is in the stat's world set (the registry); site 1 reads a slot only then (1 and
+    // 32 outside the Ragnarok and City of Heroes forms, 33 in the City of Heroes form; C3b); the state's inert flag is its opposite.
+    // IsMetaSystemCast: the class switch's or the Meta spec switch's own cast, which 9 and 46 never touch (review Q4; stat 18 owns that cast).  IsMetaStatCapped: a cap row clamped the stat's total (the state's capped flag, M4b NOTES N2).  GetMetaControllerBonus: for a
     // creature a player controls (a pet, a guardian, a charmed creature; not a vehicle, not a totem's own path), that player's total, else 0 (17,
     // 48, 49: C3).
     // RecomputeMetaBonus: works the vector out now; memoryOnly (or loading, a class switch's reload, out of the world) only stores it, else a
@@ -2865,7 +2865,7 @@ public:
     }
     [[nodiscard]] static float GetMetaFactor(float bonus) { return bonus > -100.0f ? 1.0f + bonus / 100.0f : 0.0f; }
     [[nodiscard]] bool IsMetaStatLiveHere(uint16 stat) const;
-    [[nodiscard]] float GetMetaWorldBonus(MWMetaStat stat) const;
+    [[nodiscard]] bool IsMetaSystemCast(uint32 spellId) const;
     [[nodiscard]] bool IsMetaStatCapped(uint16 stat) const;
     [[nodiscard]] static float GetMetaControllerBonus(Unit const* unit, MWMetaStat stat);
     [[nodiscard]] std::array<float, MW_META_BONUS_SLOTS> const& GetMetaBonusVector() const { return m_mwMetaBonus; }

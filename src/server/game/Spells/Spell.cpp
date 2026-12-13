@@ -3153,13 +3153,15 @@ SpellMissInfo Spell::DoSpellHitOnUnit(Unit* unit, uint32 effectMask, bool scaleA
         return returnVal;
 
     // MergedWorlds Meta Progression (30-M3b-core, read site 45; DebuffResistPts, T8): a player hit by a hostile caster's spell resists its harmful
-    // aura effects (not passive, so each would show a debuff icon) with his total as a chance in points, one roll for the hit, before any of its
-    // effects or procs.  Only the aura effects go: the spell's damage still lands; a spell that is nothing but such effects is resisted whole
+    // aura effects with his total as a chance in points, one roll for the hit, before any of its effects or procs.  Only a spell whose auras would
+    // show a debuff icon: not passive and not hidden (review S1: SPELL_ATTR0_DO_NOT_DISPLAY, so a script's marker or mechanic carrier is never
+    // resisted).  Only the aura effects go: the spell's damage still lands; a spell that is nothing but such effects is resisted whole
     // (SPELL_MISS_RESIST, logged to both sides as a resist).  Only a hostile caster, so reuse limiters a friend or the player puts on (Forbearance,
     // exhaustion debuffs) never count.  Every form (City of Heroes debuffs are core auras; Ragnarok's statuses are mod-rowow's, 30-M5).  One load
     // and one branch for a player without it
     if (Player const* metaVictim = unit->ToPlayer(); metaVictim && unit != m_caster)
-        if (float const metaBonus = metaVictim->GetMetaBonus(MW_META_STAT_DEBUFF_RESIST_PTS); metaBonus > 0.0f && !m_spellInfo->IsPassive())
+        if (float const metaBonus = metaVictim->GetMetaBonus(MW_META_STAT_DEBUFF_RESIST_PTS); metaBonus > 0.0f && !m_spellInfo->IsPassive() &&
+            !m_spellInfo->HasAttribute(SPELL_ATTR0_DO_NOT_DISPLAY))
         {
             Unit const* metaCaster = m_originalCaster ? m_originalCaster : unitCaster;
             if (metaCaster && metaCaster != unit && metaCaster->IsHostileTo(unit))
@@ -3325,11 +3327,13 @@ SpellMissInfo Spell::DoSpellHitOnUnit(Unit* unit, uint32 effectMask, bool scaleA
             // MergedWorlds Meta Progression (30-M3b-core, read site 47; TargetedEffectDurationPct, C2, T10): an aura a player casts on a unit other than
             // himself, positive or negative (buffs, debuffs, heals and damage over time, Crowd Control), lasts his one factor longer; applied here,
             // before diminishing returns and their PvP limit below (not in WorldObject::ModSpellDuration, which runs after them).  Not a permanent or
-            // passive aura, not one the spell keeps from duration mods (SPELL_ATTR7_NO_TARGET_DURATION_MOD).  A refresh starts again from the spell's
-            // own duration (Aura::RefreshTimers), so it never compounds.  Every form (Ragnarok's statuses are mod-rowow's, 30-M5)
+            // passive aura, not one the spell keeps from duration mods (SPELL_ATTR7_NO_TARGET_DURATION_MOD).  Review M1: never a channeled spell's
+            // aura (Mind Flay, Drain Life, Mind Control): the channel is its length, and a channel's end does not remove the target's aura, so a
+            // longer aura would outlive the channel.  A refresh starts again from the spell's own duration (Aura::RefreshTimers), so it never
+            // compounds.  Every form (Ragnarok's statuses are mod-rowow's, 30-M5)
             if (Player const* metaCaster = m_originalCaster ? m_originalCaster->ToPlayer() : nullptr; metaCaster && unit != m_originalCaster && duration > 0)
                 if (float const metaBonus = metaCaster->GetMetaBonus(MW_META_STAT_TARGETED_EFFECT_DURATION_PCT))
-                    if (!aurSpellInfo->IsPassive() && !aurSpellInfo->HasAttribute(SPELL_ATTR7_NO_TARGET_DURATION_MOD))
+                    if (!aurSpellInfo->IsPassive() && !aurSpellInfo->IsChanneled() && !aurSpellInfo->HasAttribute(SPELL_ATTR7_NO_TARGET_DURATION_MOD))
                         duration = std::max(int32(float(duration) * Player::GetMetaFactor(metaBonus)), 1);
 
             int32 limitduration = GetDiminishingReturnsLimitDuration(m_diminishGroup, aurSpellInfo);

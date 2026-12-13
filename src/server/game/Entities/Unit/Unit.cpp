@@ -7869,6 +7869,17 @@ void Unit::SetMinion(Minion* minion, bool apply)
         {
             minion->m_ControlledByPlayer = true;
             minion->SetUnitFlag(UNIT_FLAG_PLAYER_CONTROLLED);
+
+            // MergedWorlds Meta Progression (30-M3b-core review S4, read site 48; PetMaxHealthPct): the factor needs the controlled flag just set, and
+            // a pet loaded or summoned through Pet::LoadPetFromDB / Player::SummonPet worked its stats out before it (InitStatsForLevel ran first), so
+            // its max health is worked out again here; a minion at full health stays full.  Only for an owner holding the stat, never a totem
+            if (!minion->IsTotem() && ToPlayer()->GetMetaBonus(MW_META_STAT_PET_MAX_HEALTH_PCT) != 0.0f)
+            {
+                bool const wasFull = minion->IsFullHealth();
+                minion->UpdateMaxHealth();
+                if (wasFull)
+                    minion->SetFullHealth();
+            }
         }
 
         // Can only have one pet. If a new one is summoned, dismiss the old one.
@@ -8464,9 +8475,10 @@ void Unit::EnergizeBySpell(Unit* victim, uint32 spellID, uint32 damage, Powers p
     // MergedWorlds Meta Progression (30-M3b-core, read site 40; RestorationPowerPct): a player's ability that restores a resource other than health
     // (mana, SP, City of Heroes endurance, rage, energy, runic power; not a hunter pet's happiness) restores the factor more, on any target (the
     // caster holds the stat).  Every form (City of Heroes powers are core spells; Ragnarok's own SP skills are mod-rowow's, 30-M5).  The periodic
-    // energize reads it at its tick (AuraEffect::HandlePeriodicEnergizeAuraTick)
+    // energize reads it at its tick (AuraEffect::HandlePeriodicEnergizeAuraTick, HandleObsModPowerAuraTick).  A totem's restore (Mana Spring) is its
+    // owner's (review S7, T11)
     if (damage && powerType != POWER_HAPPINESS)
-        if (Player const* metaPlayer = ToPlayer())
+        if (Player const* metaPlayer = IsTotem() ? GetCharmerOrOwnerPlayerOrPlayerItself() : ToPlayer())
             if (float const metaBonus = metaPlayer->GetMetaBonus(MW_META_STAT_RESTORATION_POWER_PCT))
                 damage = uint32(float(damage) * Player::GetMetaFactor(metaBonus));
 
@@ -8831,12 +8843,23 @@ uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uin
             if (Unit* owner = GetOwner())
             {
                 uint32 damage = owner->SpellDamageBonusDone(victim, spellProto, pdamage, damagetype, TotalMod, stack) / 2;
-                // MergedWorlds Meta Progression (30-M3b-core, read site 17; PetDamagePct, C3, T1150): the weapon's direct hits take its player's one
-                // factor here (the owner's pass above hands 1 as its TotalMod, so site 4 gave them none); its damage over time kept site 4's in that pass
-                if (damagetype == SPELL_DIRECT_DAMAGE)
-                    if (Player const* metaOwner = owner->ToPlayer())
-                        if (float const metaBonus = metaOwner->GetMetaBonus(MW_META_STAT_PET_DAMAGE_PCT))
-                            damage = uint32(float(damage) * Player::GetMetaFactor(metaBonus));
+                // MergedWorlds Meta Progression (30-M3b-core review S3, read site 17; PetDamagePct, C3, T1150): all of the weapon's damage is pet damage,
+                // so it takes its player's 17 and nothing of the player's own 3/4.  The owner's pass above applied site 4 (3 for a physical spell)
+                // exactly when site 4's rule lets it (damage over time, or a direct hit whose TotalMod, here the stack, is 0): that factor is divided
+                // out again (a factor of 0 left 0 damage, nothing to divide), then 17 multiplies.  One rounding of the owner's pass remains (+-1)
+                if (Player const* metaOwner = owner->ToPlayer())
+                {
+                    float metaFactor = 1.0f;
+                    if (damagetype != SPELL_DIRECT_DAMAGE || stack == 0)
+                        if (float const ownerBonus = metaOwner->GetMetaReadBonus(spellProto->GetSchoolMask() == SPELL_SCHOOL_MASK_NORMAL ?
+                            MW_META_STAT_PHYSICAL_DAMAGE_PCT : MW_META_STAT_MAGIC_DAMAGE_PCT, true))
+                            if (float const ownerFactor = Player::GetMetaFactor(ownerBonus); ownerFactor > 0.0f)
+                                metaFactor /= ownerFactor;
+                    if (float const metaBonus = metaOwner->GetMetaBonus(MW_META_STAT_PET_DAMAGE_PCT))
+                        metaFactor *= Player::GetMetaFactor(metaBonus);
+                    if (metaFactor != 1.0f)
+                        damage = uint32(float(damage) * metaFactor);
+                }
                 return damage;
             }
         }
@@ -8854,7 +8877,8 @@ uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uin
     // Heroes replaces the damage in ModifySpellDamageTaken).  A totem's damage came here through its owner (above).  Review M1: not in a direct pass
     // whose caller hands its own TotalMod (a damage shield's amount, SpellAuraEffects.cpp's SPELL_AURA_DAMAGE_SHIELD case with TotalMod 1: each shield
     // hit comes here again with TotalMod 0 and takes the factor then, Unit.cpp's damage shield loop), so a shield counts it once.  Dancing Rune
-    // Weapon's direct hits (above: its call hands 1 as TotalMod) take none either: pet damage is stat 17's (M3b)
+    // Weapon (30-M3b-core review S3): its branch above divides out whatever this site gives its owner's pass and applies 17 instead, on all of its
+    // damage (direct hits and damage over time alike)
     if (Player const* metaPlayer = ToPlayer(); metaPlayer && (damagetype != SPELL_DIRECT_DAMAGE || TotalMod == 0.0f))
         if (float const metaBonus = metaPlayer->GetMetaReadBonus(spellProto->GetSchoolMask() == SPELL_SCHOOL_MASK_NORMAL ? MW_META_STAT_PHYSICAL_DAMAGE_PCT :
             MW_META_STAT_MAGIC_DAMAGE_PCT, true))
@@ -10297,11 +10321,20 @@ uint32 Unit::MeleeDamageBonusDone(Unit* victim, uint32 pdamage, WeaponAttackType
             if (Unit* owner = GetOwner())
             {
                 uint32 damage = owner->MeleeDamageBonusDone(victim, pdamage, attType, spellProto, damageSchoolMask) / 2;
-                // MergedWorlds Meta Progression (30-M3b-core, read site 17; PetDamagePct, C3, T1150): the weapon's direct hits take its player's one
-                // factor (the owner's pass above is site 3's, as built by 30-M3a: NOTES open question)
-                if (Player const* metaOwner = owner->ToPlayer())
+                // MergedWorlds Meta Progression (30-M3b-core review S3, read site 17; PetDamagePct, C3, T1150): the weapon's strikes are pet damage: its
+                // player's 17, not his 3.  The owner's pass above applied site 3 unless the spell ignores caster modifiers (which drop every done mod,
+                // 17 too: review N8); that factor is divided out again, then 17 multiplies.  One rounding of the owner's pass remains (+-1)
+                if (Player const* metaOwner = owner->ToPlayer(); metaOwner && !(spellProto && spellProto->HasAttribute(SPELL_ATTR3_IGNORE_CASTER_MODIFIERS)))
+                {
+                    float metaFactor = 1.0f;
+                    if (float const ownerBonus = metaOwner->GetMetaReadBonus(MW_META_STAT_PHYSICAL_DAMAGE_PCT, true))
+                        if (float const ownerFactor = Player::GetMetaFactor(ownerBonus); ownerFactor > 0.0f)
+                            metaFactor /= ownerFactor;
                     if (float const metaBonus = metaOwner->GetMetaBonus(MW_META_STAT_PET_DAMAGE_PCT))
-                        damage = uint32(float(damage) * Player::GetMetaFactor(metaBonus));
+                        metaFactor *= Player::GetMetaFactor(metaBonus);
+                    if (metaFactor != 1.0f)
+                        damage = uint32(float(damage) * metaFactor);
+                }
                 return damage;
             }
         }

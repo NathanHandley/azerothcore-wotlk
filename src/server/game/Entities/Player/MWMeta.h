@@ -91,7 +91,7 @@ enum MWMetaStat : uint8
     MW_META_STAT_MAX_SP_FLAT                    = 36,   // Ragnarok (site 2, POWER_RO_SP, before the factor)
     MW_META_STAT_MAX_COH_POWER_FLAT             = 37,   // City of Heroes (site 2, POWER_COH_ENDURANCE)
     MW_META_STAT_MAX_RAGE_ENERGY_RUNIC_FLAT     = 38,   // WoW (site 2, rage, energy, runic power; in the points the player sees)
-    MW_META_STAT_COMBAT_SKILL_COOLDOWN_PCT      = 39,   // EverQuest combat skills (the 46 site, through OnPlayerMetaIsCombatSkill)
+    MW_META_STAT_COMBAT_SKILL_COOLDOWN_PCT      = 39,   // EverQuest combat skills (the 46 site, through EverQuestMovementHooks::MetaCombatSkillSelector)
     MW_META_STAT_RESTORATION_POWER_PCT          = 40,
     MW_META_STAT_CRIT_DAMAGE_PCT                = 41,
     MW_META_STAT_CRIT_CHANCE_TAKEN_PTS          = 42,

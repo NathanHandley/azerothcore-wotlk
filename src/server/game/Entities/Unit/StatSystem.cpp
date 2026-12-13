@@ -962,13 +962,14 @@ void Player::UpdateArmorPenetration(int32 amount)
 }
 
 // MergedWorlds Meta Progression (30-M3b-core, read site 43; HitChancePts): points added to the stored melee, ranged and spell hit chances, as hit
-// rating adds (attacks and spells miss less).  Read in every form (a form's engine rolls its own hits and never reads these: the slot's world set is
-// WoW and EQ).  UpdateAllStats reaches all three through UpdateAllRatings
+// rating adds (attacks and spells miss less).  Review S6: skipped in a game form (the slot's world set is WoW and EQ, as the inert flag says; City of
+// Heroes powers rolled by the core take CoH's own Accuracy, 44, instead); a form's start and end work it out again (bonusFormRefresh runs
+// UpdateAllStats, which reaches all three through UpdateAllRatings)
 void Player::UpdateMeleeHitChances()
 {
     m_modMeleeHitChance = (float)GetTotalAuraModifier(SPELL_AURA_MOD_HIT_CHANCE);
     m_modMeleeHitChance += GetRatingBonusValue(CR_HIT_MELEE);
-    if (float const metaBonus = GetMetaBonus(MW_META_STAT_HIT_CHANCE_PTS))
+    if (float const metaBonus = GetMetaReadBonus(MW_META_STAT_HIT_CHANCE_PTS, true))
         m_modMeleeHitChance += metaBonus;
 }
 
@@ -976,7 +977,7 @@ void Player::UpdateRangedHitChances()
 {
     m_modRangedHitChance = (float)GetTotalAuraModifier(SPELL_AURA_MOD_HIT_CHANCE);
     m_modRangedHitChance += GetRatingBonusValue(CR_HIT_RANGED);
-    if (float const metaBonus = GetMetaBonus(MW_META_STAT_HIT_CHANCE_PTS))
+    if (float const metaBonus = GetMetaReadBonus(MW_META_STAT_HIT_CHANCE_PTS, true))
         m_modRangedHitChance += metaBonus;
 }
 
@@ -984,7 +985,7 @@ void Player::UpdateSpellHitChances()
 {
     m_modSpellHitChance = (float)GetTotalAuraModifier(SPELL_AURA_MOD_SPELL_HIT_CHANCE);
     m_modSpellHitChance += GetRatingBonusValue(CR_HIT_SPELL);
-    if (float const metaBonus = GetMetaBonus(MW_META_STAT_HIT_CHANCE_PTS))
+    if (float const metaBonus = GetMetaReadBonus(MW_META_STAT_HIT_CHANCE_PTS, true))
         m_modSpellHitChance += metaBonus;
 }
 

@@ -264,9 +264,9 @@ public:
             player->GetMaxPower(POWER_RO_SP), player->GetMaxPower(POWER_COH_ENDURANCE), state->bonusHasTick ? "on" : "off",
             state->bonusFormRefresh ? "; a form refresh pending" : ""));
         if (player->GetGameFormWorld() != MW_CLASS_WORLD_NONE)
-            handler->SendSysMessage(Acore::StringFormat("mwmeta state {} bonus: a game form of world {} is on: the sites inside math its engine replaces (3-9, 41, 42) "
+            handler->SendSysMessage(Acore::StringFormat("mwmeta state {} bonus: a game form of world {} is on: the sites inside math its engine replaces (3-9, 41-43) "
                 "skip the vector; site 1 reads only the stats of that world's set (1 and 32 not in the Ragnarok or City of Heroes form, 33 only in the City of "
-                "Heroes form); 2 and 32-38 by pool, 10-12, 17, 40, 43, 45-50 read it", player->GetName(), uint32(player->GetGameFormWorld())));
+                "Heroes form); 2 and 34-38 by pool, 10, 17, 39, 40, 45-50 read it, 11 and 12 unless the form regenerates by its own rules", player->GetName(), uint32(player->GetGameFormWorld())));
         // 30-M2a-2: the live copy's points as worked out now (read only: the stored earned is raised by the update or .mwmeta recompute)
         if (live.IsSet())
         {

@@ -1779,9 +1779,13 @@ void Player::_ApplyMetaBonus(char const* why, bool notify)
     state.bonusFormRefresh = false;
     ++state.bonusApplies;
     UpdateAllStats();
-    UpdateSpeed(MOVE_RUN, true);
-    UpdateSpeed(MOVE_SWIM, true);
-    UpdateSpeed(MOVE_FLIGHT, true);
+    // Review N11: a form refresh (notify false) leaves 10 as it was, so the speeds are sent again only for a player holding it
+    if (notify || GetMetaBonus(MW_META_STAT_MOVE_SPEED_PCT) != 0.0f)
+    {
+        UpdateSpeed(MOVE_RUN, true);
+        UpdateSpeed(MOVE_SWIM, true);
+        UpdateSpeed(MOVE_FLIGHT, true);
+    }
     _ApplyMetaAttackSpeed();
     if (petHealthChanged)
         _RefreshMetaControlledHealth();
@@ -1837,10 +1841,16 @@ bool Player::IsMetaStatLiveHere(uint16 stat) const
     return m_mwGameFormWorld < 16 && (info->worlds & (1u << m_mwGameFormWorld)) != 0;
 }
 
-float Player::GetMetaWorldBonus(MWMetaStat stat) const
+// 30-M3b-core review Q4: the class switch's own cast (while that switch is pending) and the Meta spec switch spell are system actions, gated by their own
+// rules and stat 18: Cast Time (9) and Ability Cooldown (46) never touch them
+bool Player::IsMetaSystemCast(uint32 spellId) const
 {
-    float const total = GetMetaBonus(stat);
-    return (total != 0.0f && IsMetaStatLiveHere(stat)) ? total : 0.0f;
+    if (!spellId)
+        return false;
+    if (m_mwClassSwitch.pending && m_mwClassSwitch.castSpellId == spellId)
+        return true;
+    int32 const specSwitchSpell = sMWMetaMgr->GetInt(MWMetaMgr::SETTING_SPEC_SWITCH_SPELL);
+    return specSwitchSpell > 0 && uint32(specSwitchSpell) == spellId;
 }
 
 bool Player::IsMetaStatCapped(uint16 stat) const
@@ -1899,7 +1909,12 @@ void Player::_RefreshMetaControlledHealth()
 //   49 PetHealthRegenPct: every living creature the player controls (pets, guardians, charmed creatures; not totems, not vehicles) + its Max HP x
 //      total / 100.
 // Whole points are given; the fraction is carried to the next second (per pool, per pet), so the amount over time is exact.  A full bar carries nothing.
-// Ragnarok's SP and HP in its form (30-M5): its status sync must take a core change of the unit's health and power (not confirmed, NOTES)
+// Review S2: the tick honors what stops a heal or a regeneration, as the stock paths do:
+//   - health (11, and each pet's for 49) is multiplied by the unit's healing-taken percent (SPELL_AURA_MOD_HEALING_PCT, the strongest reduction and
+//     the strongest increase, as Unit::SpellHealingBonusTaken; floored at 0: Necrotic Aura stops it, Mortal Strike cuts it);
+//   - a pool under SPELL_AURA_PREVENT_REGENERATE_POWER gets nothing (Player::Regenerate, Player::UpdateManaRegen);
+//   - while OnPlayerCanRegenerate answers false (a game identity form regenerates by its own game's rules, Player::Update) the player's own 11 and 12
+//     are not ticked here at all: that form's module applies them in its own regeneration (the contract: exactly one owner).  49 (pets) still ticks.
 void Player::_UpdateMetaRegen(uint32 diff)
 {
     MWMetaState& state = *m_mwMeta;
@@ -1924,20 +1939,36 @@ void Player::_UpdateMetaRegen(uint32 diff)
         return whole;
     };
 
-    if (float const total = GetMetaBonus(MW_META_STAT_HEALTH_REGEN_PCT); total > 0.0f && GetHealth() < GetMaxHealth())
+    // The healing-taken percent of a unit (review S2), as Unit::SpellHealingBonusTaken's aura part: one factor, never below 0
+    auto healTakenFactor = [](Unit const* unit) -> float
     {
-        if (uint32 const whole = takeWhole(float(GetMaxHealth()) * total / 100.0f * float(seconds) + state.regenHealthCarry, state.regenHealthCarry))
+        float factor = 1.0f;
+        if (int32 const reduction = unit->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_HEALING_PCT))
+            factor *= 1.0f + float(reduction) / 100.0f;
+        if (int32 const increase = unit->GetMaxPositiveAuraModifier(SPELL_AURA_MOD_HEALING_PCT))
+            factor *= 1.0f + float(increase) / 100.0f;
+        return std::max(factor, 0.0f);
+    };
+
+    // A game form that regenerates by its own rules owns the player's 11 and 12 then (review S2; Player::Update's own test)
+    bool const coreRegenerates = sScriptMgr->OnPlayerCanRegenerate(this);
+
+    if (float const total = GetMetaBonus(MW_META_STAT_HEALTH_REGEN_PCT); coreRegenerates && total > 0.0f && GetHealth() < GetMaxHealth())
+    {
+        if (uint32 const whole = takeWhole(float(GetMaxHealth()) * total / 100.0f * float(seconds) * healTakenFactor(this) + state.regenHealthCarry,
+            state.regenHealthCarry))
             ModifyHealth(int32(whole));
     }
     else
         state.regenHealthCarry = 0.0f;
 
     static Powers const MYSTIC_POOLS[3] = { POWER_MANA, POWER_RO_SP, POWER_COH_ENDURANCE };
-    float const powerTotal = GetMetaBonus(MW_META_STAT_POWER_REGEN_PCT);
+    float const powerTotal = coreRegenerates ? GetMetaBonus(MW_META_STAT_POWER_REGEN_PCT) : 0.0f;
     for (uint8 i = 0; i < 3; ++i)
     {
         Powers const power = MYSTIC_POOLS[i];
-        uint32 const maxPower = (powerTotal > 0.0f && HasActivePowerType(power)) ? GetMaxPower(power) : 0;
+        bool const blocked = powerTotal <= 0.0f || !HasActivePowerType(power) || HasAuraTypeWithMiscvalue(SPELL_AURA_PREVENT_REGENERATE_POWER, power + 1);
+        uint32 const maxPower = blocked ? 0 : GetMaxPower(power);
         if (!maxPower || GetPower(power) >= maxPower)
         {
             state.regenPowerCarry[i] = 0.0f;
@@ -1960,7 +1991,7 @@ void Player::_UpdateMetaRegen(uint32 diff)
             uint64 const key = unit->GetGUID().GetRawValue();
             auto const itr = state.regenPetCarry.find(key);
             float carry = itr != state.regenPetCarry.end() ? itr->second : 0.0f;
-            uint32 const whole = takeWhole(float(maxHealth) * total / 100.0f * float(seconds) + carry, carry);
+            uint32 const whole = takeWhole(float(maxHealth) * total / 100.0f * float(seconds) * healTakenFactor(unit) + carry, carry);
             petCarry[key] = carry;
             if (whole)
                 unit->ModifyHealth(int32(whole));
