@@ -550,9 +550,16 @@ struct MWMetaState
     float regenHealthCarry = 0.0f;
     float regenPowerCarry[3] = { 0.0f, 0.0f, 0.0f };
     std::map<uint64, float> regenPetCarry;
-    // 30-M3b-core (stat 46 on the client, probe p46): (spell id, ms) changes Meta made to a cooldown's locking time, sent as SMSG_MODIFY_COOLDOWN after
-    // the cast's SMSG_SPELL_GO (Player::FlushMetaCooldownDeltas)
-    std::vector<std::pair<uint32, int32>> cooldownDeltas;
+    // 30-M3b-core (stat 46 on the client, probes p46/p46b): a cooldown whose locking time Meta changed: the spell, its NEW time (ms) and the
+    // SMSG_SPELL_COOLDOWN flags (INCLUDE_GCD only for an instant cast with a GCD), reset on the client after the cast's SMSG_SPELL_GO
+    // (Player::FlushMetaCooldownDeltas)
+    struct MetaClientCooldown
+    {
+        uint32 spellId;
+        uint32 lockMs;
+        uint8 flags;
+    };
+    std::vector<MetaClientCooldown> cooldownDeltas;
     // 30-M4 (spec 8.1), memory only.  stateSendPending: SMSG_MW_META_STATE goes at the next update in the world (Player::_FlushMetaState): set at the
     // login, by every op's end (_OnMetaStateChanged), a points rise, a grant or revoke, a role or pair change and every class switch's end, a game
     // form's start and end, a tune; an answer to the client's own 0x56C/0x56D goes at once and clears it.  stateSends: states sent (for the proofs)

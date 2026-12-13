@@ -12406,12 +12406,13 @@ void Player::AddSpellAndCategoryCooldowns(SpellInfo const* spellInfo, uint32 ite
         // 1 + (t46 + t39) / 100 (D1345), where 39 counts only for an EverQuest combat skill (mod-everquest's MetaCombatSkillSelector; unset: 39
         // does nothing).  Both the spell's and its category's time; every form (City of Heroes recharge is a core cooldown; Ragnarok's skill
         // delays are mod-rowow's, 30-M5).  Two loads and two branches for a player holding neither (once per cast, not per hit).
-        // The client (probe p46): it starts its own lock from its spell data at SMSG_SPELL_GO, which Spell::_cast sends AFTER this cooldown (Spell::
-        // SendSpellCooldown runs first), so an SMSG_SPELL_COOLDOWN from here is overwritten and the button stays locked for the full time.  So the
-        // change Meta made to the locking time (new minus old, in ms) is queued in the Meta state and sent as SMSG_MODIFY_COOLDOWN after the go
-        // (Player::FlushMetaCooldownDeltas: Spell::_cast right after SendSpellGo, SendCooldownEvent after its event, Player::Update as the net),
-        // the packet stock uses to shorten a running cooldown on this client.  The server's own time is the one set below, unchanged.  A category
-        // sibling gets no packet of its own (NOTES N3)
+        // The client (probes p46, p46b; scratch COOLDOWN-CLIENT.md): it adds its own full-length lock from its spell data at SMSG_SPELL_GO, which
+        // Spell::_cast sends AFTER this cooldown, keeps every entry and reports the one that ends last, so an SMSG_SPELL_COOLDOWN from here is
+        // outranked; SMSG_MODIFY_COOLDOWN after the go did not apply (p46b).  So when Meta changes the locking time, the spell and its NEW time
+        // (ms) are queued in the Meta state, and after the go Player::FlushMetaCooldownDeltas sends SMSG_CLEAR_COOLDOWN (every client entry for the
+        // spell) then SMSG_SPELL_COOLDOWN with that time (Spell::_cast right after SendSpellGo, SendCooldownEvent after its event, Player::Update
+        // as the net).  The GCD flag is decided here, where the cast is in hand: only an instant cast with a GCD, whose client GCD entry the clear
+        // removes.  The server's own time is the one set below, unchanged.  The explicit time leaves the client no category lock (NOTES N3)
         float metaCooldown = GetMetaBonus(MW_META_STAT_ABILITY_COOLDOWN_PCT);
         if (float const metaSkill = GetMetaBonus(MW_META_STAT_COMBAT_SKILL_COOLDOWN_PCT); metaSkill != 0.0f && !itemId &&
             EverQuestMovementHooks::MetaCombatSkillSelector != nullptr && EverQuestMovementHooks::MetaCombatSkillSelector(this, spellInfo))
@@ -12428,7 +12429,12 @@ void Player::AddSpellAndCategoryCooldowns(SpellInfo const* spellInfo, uint32 ite
                 catrec = int32(float(catrec) * metaFactor);
             int32 const lockAfter = std::max(rec > 0 ? rec : catrec, 0);
             if (lockAfter != lockBefore && m_mwMeta)
-                m_mwMeta->cooldownDeltas.emplace_back(spellInfo->Id, lockAfter - lockBefore);
+            {
+                int32 const castTime = spell ? spell->GetCastTime() : int32(spellInfo->CalcCastTime(this));
+                bool const instantWithGcd = spellInfo->StartRecoveryTime > 0 && castTime <= 0 && !spellInfo->IsChanneled();
+                m_mwMeta->cooldownDeltas.push_back({ spellInfo->Id, uint32(lockAfter),
+                    uint8(instantWithGcd ? SPELL_COOLDOWN_FLAG_INCLUDE_GCD : SPELL_COOLDOWN_FLAG_NONE) });
+            }
         }
 
         // replace negative cooldowns by 0
@@ -12566,7 +12572,7 @@ void Player::SendCooldownEvent(SpellInfo const* spellInfo, uint32 itemId /*= 0*/
     data << GetGUID();
     SendDirectMessage(&data);
 
-    // MergedWorlds Meta Progression (30-M3b-core, stat 46, probe p46): the client starts this lock at the event just sent; Meta's change follows it
+    // MergedWorlds Meta Progression (30-M3b-core, stat 46, probes p46/p46b): the client starts this lock at the event just sent; Meta's reset follows it
     FlushMetaCooldownDeltas();
 }
 

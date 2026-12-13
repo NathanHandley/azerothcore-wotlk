@@ -1841,20 +1841,22 @@ bool Player::IsMetaStatLiveHere(uint16 stat) const
     return m_mwGameFormWorld < 16 && (info->worlds & (1u << m_mwGameFormWorld)) != 0;
 }
 
-// 30-M3b-core (stat 46, probe p46): the changes Meta made to the cooldowns started since the last flush, to the client as SMSG_MODIFY_COOLDOWN (spell
-// id, the player, a signed ms delta), the packet stock uses to shorten a running cooldown on this client (Player::ModifySpellCooldown; that function
-// also moves the server's end, which already has Meta's time, so the packet is built here).  Called after the cast's SMSG_SPELL_GO (Spell::_cast), after
-// SMSG_COOLDOWN_EVENT (Player::SendCooldownEvent), and by Player::Update for anything left.  One load and one branch when nothing is queued
+// 30-M3b-core (stat 46, probes p46/p46b; scratch COOLDOWN-CLIENT.md): the cooldowns Meta changed since the last flush, reset on the client to the
+// server's time.  The client keeps every lock entry and reports the one ending last, so the go's full-length entry has to go first: SMSG_CLEAR_COOLDOWN
+// (spell id, the player's guid) drops every client entry for the spell, then SMSG_SPELL_COOLDOWN (guid, flags, spell id, ms) adds the new one from
+// receipt.  SMSG_MODIFY_COOLDOWN after the go did not apply (p46b).  Flag INCLUDE_GCD (instant casts with a GCD only, decided when queued) puts back the
+// GCD entry the clear removed; a cast with a cast time gets 0, or the client would add an extra GCD after it.  An explicit time leaves the client no
+// category lock (NOTES N3).  The server's own cooldown is not touched.  Called after the cast's SMSG_SPELL_GO (Spell::_cast), after SMSG_COOLDOWN_EVENT
+// (Player::SendCooldownEvent), and by Player::Update for anything left.  One load and one branch when nothing is queued
 void Player::FlushMetaCooldownDeltas()
 {
     if (!m_mwMeta || m_mwMeta->cooldownDeltas.empty())
         return;
-    for (auto const& [spellId, deltaMs] : m_mwMeta->cooldownDeltas)
+    for (MWMetaState::MetaClientCooldown const& cd : m_mwMeta->cooldownDeltas)
     {
-        WorldPacket data(SMSG_MODIFY_COOLDOWN, 4 + 8 + 4);
-        data << uint32(spellId);
-        data << GetGUID();
-        data << int32(deltaMs);
+        SendClearCooldown(cd.spellId, this);
+        WorldPacket data;
+        BuildCooldownPacket(data, cd.flags, cd.spellId, cd.lockMs);
         SendDirectMessage(&data);
     }
     LOG_DEBUG(LOG_NAME, "Player::FlushMetaCooldownDeltas: player {} ({}): {} cooldown change(s) sent", GetName(), GetGUID().GetCounter(),
