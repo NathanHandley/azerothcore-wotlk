@@ -33,6 +33,7 @@
 #include "OutdoorPvPMgr.h"
 #include "Pet.h"
 #include "Player.h"
+#include "MWMeta.h"
 #include "MWAstralPassage.h"
 #include "ReputationMgr.h"
 #include "ScriptMgr.h"
