@@ -13055,6 +13055,8 @@ void Player::SendInitialPacketsAfterAddToMap()
     // MW-DEV 18.19b2: a login by world identity whose set does not fit the place yet takes the login ward here (PlayerLoginIdentity.cpp)
     if (m_mwLoginIdentityTick)
         _OnLoginIdentityArrival();
+    // MW-DEV 30-M3a-core (plan B3 "BG/arena enter/leave"): a map whose PvP scale differs from the Meta vector's has it worked out at the next update
+    _OnMetaMapArrival();
     // D384 (research 15a section 6.4): the bracket the queue chose (by GetLevelForMap, the level of the set the border seats) against the level seated
     if (Battleground* bg = GetBattleground(); bg && bg->GetMapId() == GetMapId())
         LOG_INFO("server.mwclass", "Player::SendInitialPacketsAfterAddToMap: player {} ({}) arrived in battleground {} (type {}, map {}) at level {}, Primary {}: its bracket is {} to {} ({})",

@@ -1827,7 +1827,13 @@ void Player::_OnClassSetChanged()
     _NotifyClassLentChanges("a class set change", !IsInWorld() && GetSession() && GetSession()->PlayerLoading() && !IsProfileSwapReloading());
     // 30-M2a: a role or a pair changed by a setter or a matrix change (nothing before the login loaded the Meta state; never inside a reload)
     if (!IsProfileSwapReloading())
+    {
         OnMetaLiveLayoutMaybeChanged("a class set change", !IsInWorld());
+        // 30-M3a-core (plan B3 "setter", "matrix change, no switch"): the vector follows the live layout; memory only while the login loads (a module's
+        // setter in OnPlayerLoadFromDB: RecomputeMetaBonus stores only while _IsMetaPointsWaiting, and the load's UpdateAllStats reads it), applied at
+        // once in the world (review N8)
+        RecomputeMetaBonus("a class set change");
+    }
     sScriptMgr->OnPlayerClassSetChanged(this);
 }
 

@@ -1184,6 +1184,12 @@ bool ScriptMgr::OnPlayerCanUseExperienceAtMax(Player const* player)
     CALL_ENABLED_BOOLEAN_HOOKS_WITH_DEFAULT_FALSE(PlayerScript, PLAYERHOOK_CAN_USE_EXPERIENCE_AT_MAX, script->OnPlayerCanUseExperienceAtMax(player));
 }
 
+// MergedWorlds Meta Progression (research 30 D1322, 30-M3a-core)
+void ScriptMgr::OnPlayerMetaBonusChanged(Player* player)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_META_BONUS_CHANGED, script->OnPlayerMetaBonusChanged(player));
+}
+
 void ScriptMgr::OnPlayerBeforeLoadActions(Player* player)
 {
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_BEFORE_LOAD_ACTIONS, script->OnPlayerBeforeLoadActions(player));

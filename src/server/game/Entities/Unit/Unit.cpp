@@ -44,6 +44,7 @@
 #include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "Log.h"
+#include "MWMeta.h"
 #include "MWModuleGuardians.h"
 #include "MapMgr.h"
 #include "MoveSpline.h"
@@ -8567,6 +8568,19 @@ uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uin
     int32 DoneTotal = 0;
     float DoneTotalMod = TotalMod ? TotalMod : SpellPctDamageModsDone(victim, spellProto, damagetype);
 
+    // MergedWorlds Meta Progression (30-M3a-core, read site 4; research 30 6.1, D1345): one factor with the done percent mods, once per amount: a direct
+    // hit at its hit; a damage over time on a unit when its amount is worked out at application (AuraEffect::CalculateAmount, the ticks then apply only
+    // the taken side), one on a dynamic object at each tick (the two paths never meet).  MagicDamagePct, or PhysicalDamagePct for a spell of the
+    // physical school only (spec 6.1: "weapon and physical damage").  Skipped in a game form: the form's module owns the number (spec risk 2; City of
+    // Heroes replaces the damage in ModifySpellDamageTaken).  A totem's damage came here through its owner (above).  Review M1: not in a direct pass
+    // whose caller hands its own TotalMod (a damage shield's amount, SpellAuraEffects.cpp's SPELL_AURA_DAMAGE_SHIELD case with TotalMod 1: each shield
+    // hit comes here again with TotalMod 0 and takes the factor then, Unit.cpp's damage shield loop), so a shield counts it once.  Dancing Rune
+    // Weapon's direct hits (above: its call hands 1 as TotalMod) take none either: pet damage is stat 17's (M3b)
+    if (Player const* metaPlayer = ToPlayer(); metaPlayer && (damagetype != SPELL_DIRECT_DAMAGE || TotalMod == 0.0f))
+        if (float const metaBonus = metaPlayer->GetMetaReadBonus(spellProto->GetSchoolMask() == SPELL_SCHOOL_MASK_NORMAL ? MW_META_STAT_PHYSICAL_DAMAGE_PCT :
+            MW_META_STAT_MAGIC_DAMAGE_PCT, true))
+            DoneTotalMod *= Player::GetMetaFactor(metaBonus);
+
     // Config : RATE_CREATURE_X_SPELLDAMAGE & Do Not Modify Pet/Guardian/Mind Controlled Damage
     if (IsCreature() && (!ToCreature()->IsPet() || !ToCreature()->IsGuardian() || !ToCreature()->IsControlledByPlayer()))
         DoneTotalMod *= ToCreature()->GetSpellDamageMod(ToCreature()->GetCreatureTemplate()->rank);
@@ -8766,6 +8780,12 @@ uint32 Unit::SpellDamageBonusTaken(Unit* caster, SpellInfo const* spellProto, ui
         AddPct(TakenTotalMod, modifierMax);
         AddPct(TakenTotalMod, modifierMin);
     }
+
+    // MergedWorlds Meta Progression (30-M3a-core, read site 6; research 30 6.1 DamageTakenPct, D1345): the victim's one factor with the taken percent
+    // mods (so the custom attribute and Sanctified Wrath below treat it as they treat those).  Skipped in a game form (the module resists the damage)
+    if (Player const* metaPlayer = ToPlayer())
+        if (float const metaBonus = metaPlayer->GetMetaReadBonus(MW_META_STAT_DAMAGE_TAKEN_PCT, true))
+            TakenTotalMod *= Player::GetMetaFactor(metaBonus);
 
     int32 TakenAdvertisedBenefit = SpellBaseDamageBonusTaken(spellProto->GetSchoolMask(), damagetype == DOT);
 
@@ -9465,6 +9485,14 @@ uint32 Unit::SpellHealingBonusDone(Unit* victim, SpellInfo const* spellProto, ui
             DoneTotal = 0;
     }
 
+    // MergedWorlds Meta Progression (30-M3a-core, read site 5; research 30 6.1 HealingDonePct, D1345): one factor with the done percent mods, once per
+    // amount (a heal over time on a unit at its application, AuraEffect::CalculateAmount; one on a dynamic object at each tick).  Skipped in a game
+    // form: the form's module owns the number (spec risk 2).  Review S3: not for SPELL_ATTR3_IGNORE_CASTER_MODIFIERS (SpellPctHealingModsDone gives such
+    // a heal no done mod either; sites 3 and 4 honor it too)
+    if (Player const* metaPlayer = ToPlayer(); metaPlayer && !spellProto->HasAttribute(SPELL_ATTR3_IGNORE_CASTER_MODIFIERS))
+        if (float const metaBonus = metaPlayer->GetMetaReadBonus(MW_META_STAT_HEALING_DONE_PCT, true))
+            DoneTotalMod *= Player::GetMetaFactor(metaBonus);
+
     // use float as more appropriate for negative values and percent applying
     float heal = float(int32(healamount) + DoneTotal) * DoneTotalMod;
     // apply spellmod to Done amount
@@ -10126,6 +10154,13 @@ uint32 Unit::MeleeDamageBonusDone(Unit* victim, uint32 pdamage, WeaponAttackType
                 break;
         }
 
+    // MergedWorlds Meta Progression (30-M3a-core, read site 3; research 30 6.1 PhysicalDamagePct, D1345): one factor with the done percent mods on a
+    // weapon hit (auto attack or weapon damage spell), dropped with them below by SPELL_ATTR3_IGNORE_CASTER_MODIFIERS.  Skipped in a game form: the
+    // form's module owns the number (spec risk 2)
+    if (Player const* metaPlayer = ToPlayer())
+        if (float const metaBonus = metaPlayer->GetMetaReadBonus(MW_META_STAT_PHYSICAL_DAMAGE_PCT, true))
+            DoneTotalMod *= Player::GetMetaFactor(metaBonus);
+
     // Some spells don't benefit from done mods
     if (spellProto)
         if (spellProto->HasAttribute(SPELL_ATTR3_IGNORE_CASTER_MODIFIERS))
@@ -10211,6 +10246,12 @@ uint32 Unit::MeleeDamageBonusTaken(Unit* attacker, uint32 pdamage, WeaponAttackT
     {
         TakenTotalMod *= GetTotalAuraMultiplier(SPELL_AURA_MOD_RANGED_DAMAGE_TAKEN_PCT);
     }
+
+    // MergedWorlds Meta Progression (30-M3a-core, read site 6; research 30 6.1 DamageTakenPct, D1345): the victim's one factor with the taken percent
+    // mods (the custom attribute and Sanctified Wrath below treat it as they treat those).  Skipped in a game form (the module resists the damage)
+    if (Player const* metaPlayer = ToPlayer())
+        if (float const metaBonus = metaPlayer->GetMetaReadBonus(MW_META_STAT_DAMAGE_TAKEN_PCT, true))
+            TakenTotalMod *= Player::GetMetaFactor(metaBonus);
 
     // No positive taken bonus, custom attr
     if (spellProto)
@@ -10348,6 +10389,14 @@ void Unit::Mount(uint32 mount, uint32 VehicleId, uint32 creatureEntry)
         data << player->GetCollisionHeight();
         player->SendDirectMessage(&data);
         player->GetSession()->IncrementOrderCounter();
+
+        // MergedWorlds Meta Progression (30-M3a-core review S4, read site 10): MoveSpeedPct is left out while mounted; the mount's speed aura refreshes
+        // only the run speed, so run and swim are worked out here (only for a player holding the stat)
+        if (player->GetMetaBonus(MW_META_STAT_MOVE_SPEED_PCT) != 0.0f)
+        {
+            UpdateSpeed(MOVE_RUN, true);
+            UpdateSpeed(MOVE_SWIM, true);
+        }
     }
 
     RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_MOUNT);
@@ -10411,6 +10460,9 @@ void Unit::Dismount()
     }
 
     UpdateSpeed(MOVE_RUN, true);
+    // MergedWorlds Meta Progression (30-M3a-core review S4, read site 10): the swim speed takes MoveSpeedPct back too (only for a player holding it)
+    if (Player* player = ToPlayer(); player && player->GetMetaBonus(MW_META_STAT_MOVE_SPEED_PCT) != 0.0f)
+        UpdateSpeed(MOVE_SWIM, true);
 }
 
 void Unit::SetImmuneToPC(bool apply, bool keepCombat)
@@ -10497,6 +10549,8 @@ void Unit::ClearInCombat(bool keepPvPForOthers)
     if (Player* player = this->ToPlayer())
     {
         sScriptMgr->OnPlayerLeaveCombat(player);
+        // MergedWorlds Meta Progression (30-M3a-core, plan B3 "combat leave"): the flag removed directly above skips AtExitCombat; a repeat is a no-op
+        player->OnMetaCombatStateMaybeChanged();
     }
 }
 
@@ -11034,6 +11088,14 @@ void Unit::UpdateSpeed(UnitMoveType mtype, bool forced)
     float speed = std::max(non_stack_bonus, stack_bonus);
     if (main_speed_mod)
         AddPct(speed, main_speed_mod);
+
+    // MergedWorlds Meta Progression (30-M3a-core, read site 10; research 30 6.1 MoveSpeedPct, 10.3): a player's run and swim speed, one factor with the
+    // speed auras (before the normalizing aura and the slows below, as an aura's increase), never while mounted or in a vehicle (it does not stack
+    // with a mount).  No game form skip (plan B2)
+    if ((mtype == MOVE_RUN || mtype == MOVE_SWIM) && IsPlayer())
+        if (float const metaBonus = ToPlayer()->GetMetaBonus(MW_META_STAT_MOVE_SPEED_PCT))
+            if (!IsMounted() && !GetVehicle())
+                speed *= Player::GetMetaFactor(metaBonus);
 
     switch (mtype)
     {
@@ -15486,6 +15548,14 @@ void Unit::_ExitVehicle(Position const* exitPosition)
     Vehicle* vehicle = m_vehicle;
     Unit* vehicleBase = m_vehicle->GetBase();
     m_vehicle = nullptr;
+
+    // MergedWorlds Meta Progression (30-M3a-core, read site 10): MoveSpeedPct is left out while in a vehicle (Unit::UpdateSpeed), so out of it the run
+    // and swim speeds take it back (no stock path works them out at a vehicle's exit)
+    if (player && player->GetMetaBonus(MW_META_STAT_MOVE_SPEED_PCT) != 0.0f)
+    {
+        player->UpdateSpeed(MOVE_RUN, true);
+        player->UpdateSpeed(MOVE_SWIM, true);
+    }
 
     if (!vehicleBase)
         return;

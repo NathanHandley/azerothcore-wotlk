@@ -412,6 +412,7 @@ enum DuelState
 struct MWMetaState;     // MergedWorlds Meta Progression (30-M2a; MWMeta.h)
 struct MWMetaCombo;
 struct MWMetaPoints;    // 30-M2a-2
+enum MWMetaStat : uint8; // 30-M3a-core (MWMeta.h): a read site names its stat; the header is not needed here
 
 struct DuelInfo
 {
@@ -2836,6 +2837,29 @@ public:
     [[nodiscard]] bool IsMetaSpecSwitching() const;
     [[nodiscard]] uint32 GetMetaSpecSwitchMsLeft() const;
     void OnMetaSpecSwitchCastLanded(uint32 spellId);   // Spell::cast, through OnClassSwitchCastLanded (the map thread)
+    // 30-M3a-core (spec 6.2, 10.1, 10.3; plan Part A "M3a-core", B2, B3; PlayerMeta.cpp): the Meta bonus vector, one total per stat id (percent or
+    // points as spec 6.1 says; 5 means +5%), worked out from the live layout: the effects of the two roles' start nodes (MQ21) and of the held nodes
+    // of the live pair's active spec, world tags filtered (spec 6.5), out-of-combat effects (flag 1) left out while in combat, each total clamped by
+    // its mw_meta_cap row (none: no clamp), then every total times MW.Meta.PvPScale on a battleground or arena map.  All 0 while Meta Progression
+    // is off, the roles are unset or there is no live pair, so every read site is then exactly the stock code.  GetMetaBonus: the total (modules
+    // read it too; 0 for an id past the vector).  GetMetaReadBonus: the same, but 0 while a game form is on when formSkips (read sites 3-6: the
+    // form's module owns that number then, spec risk 2).  GetMetaFactor: a read site's one factor, 1 + total / 100, never below 0 (D1345).
+    // RecomputeMetaBonus: works the vector out now; memoryOnly (or loading, a class switch's reload, out of the world) only stores it, else a
+    // change (or one stored earlier and not yet applied) runs UpdateAllStats (with it UpdateMaxHealth and UpdateAllMaxPowers), UpdateSpeed for run
+    // and swim, then OnPlayerMetaBonusChanged; true when the vector changed.  OnMetaCombatStateMaybeChanged: combat entered or left (the
+    // CombatManager's state change, Unit::ClearInCombat); marks it dirty (worked out at the next update, review S1) only when an out-of-combat effect
+    // is in the layout.  The player's map
+    // thread, or the world thread while the maps are idle (the GM commands)
+    static constexpr uint8 MW_META_BONUS_SLOTS = 32;    // MW_META_STAT_COUNT (static_assert in PlayerMeta.cpp)
+    [[nodiscard]] float GetMetaBonus(MWMetaStat stat) const { return uint8(stat) < MW_META_BONUS_SLOTS ? m_mwMetaBonus[uint8(stat)] : 0.0f; }
+    [[nodiscard]] float GetMetaReadBonus(MWMetaStat stat, bool formSkips) const
+    {
+        return (formSkips && m_mwGameFormWorld != MW_CLASS_WORLD_NONE) ? 0.0f : GetMetaBonus(stat);
+    }
+    [[nodiscard]] static float GetMetaFactor(float bonus) { return bonus > -100.0f ? 1.0f + bonus / 100.0f : 0.0f; }
+    [[nodiscard]] std::array<float, MW_META_BONUS_SLOTS> const& GetMetaBonusVector() const { return m_mwMetaBonus; }
+    bool RecomputeMetaBonus(char const* why, bool memoryOnly = false, bool quiet = false);   // quiet: a change logged at DEBUG (combat)
+    void OnMetaCombatStateMaybeChanged();
     [[nodiscard]] bool HasClassMatrixAttributes() const;
     [[nodiscard]] uint32 GetClassClosedReasons(MWClassId cls) const;
     [[nodiscard]] bool IsClassOpen(MWClassId cls) const { return GetClassClosedReasons(cls) == 0; }
@@ -3563,6 +3587,7 @@ public:
     uint32 GetLastPotionId() { return m_lastPotionId; }
     void SetLastPotionId(uint32 item_id) { m_lastPotionId = item_id; }
     void UpdatePotionCooldown(Spell* spell = nullptr);
+    void AtEnterCombat() override;      // MergedWorlds Meta Progression (30-M3a-core): out-of-combat effects (OnMetaCombatStateMaybeChanged)
     void AtExitCombat() override;
 
     void setResurrectRequestData(ObjectGuid guid, uint32 mapId, float X, float Y, float Z, uint32 health, uint32 mana)
@@ -4754,6 +4779,13 @@ protected:
     void _OnMetaStateChanged(char const* why, bool layoutChanged);
     // Review S4 (spec 4.2): free below 0 resets the live layout to its starts, one line (from _UpdateMetaPoints, after its recompute)
     void _ResetMetaIfOverspent();
+    // 30-M3a-core: _BuildMetaBonus works the vector out from the live layout (no side effects; the build facts in the state's bonus fields);
+    // _ApplyMetaBonus hands the stored vector to the stats, the speeds and OnPlayerMetaBonusChanged (in the world only); _UpdateMetaBonus is Player::Update's
+    // (a dirty vector worked out again, an unapplied one applied); _OnMetaMapArrival marks it dirty when the PvP scale of the new map differs
+    void _BuildMetaBonus(std::array<float, MW_META_BONUS_SLOTS>& bonus, uint32& cappedMask, bool& hasOutOfCombat, bool& inCombat, float& scale) const;
+    void _ApplyMetaBonus(char const* why);
+    void _UpdateMetaBonus();
+    void _OnMetaMapArrival();
     void _SetWorldSetRow(MWWorldSetRow const& row);
     void _AppendWorldSetRow(CharacterDatabaseTransaction trans, MWWorldSetRow const& row, bool keepExisting = false) const;
     // Research 18 chunks 18.3 and 18.14 (PlayerIdentity.cpp).  _LoadIdentities / _LoadWorldPositions: the login's rows.  _FillMissingIdentities: a
@@ -5362,6 +5394,7 @@ private:
     bool m_mwLoginIdentityTick = false;                 // ... Player::Update runs _UpdateLoginIdentity (one member test a tick)
     bool m_mwLoginWard = false;                         // ... 18.19b2: the login ward is on (IsLoginWarded, RefuseWhileLoginWarded)
     std::unique_ptr<MWMetaState> m_mwMeta; // MergedWorlds Meta Progression (30-M2a), created at login
+    std::array<float, MW_META_BONUS_SLOTS> m_mwMetaBonus = { };   // 30-M3a-core: the Meta bonus vector (GetMetaBonus), all 0 until a compute
     MWClassId m_mwLentAnnounced[MAX_MW_CLASS_SLOTS];  // 31-B22: the lent class last announced per slot (unset: none)
     uint16 m_mwClassListPlace = 0xFFFF;   // Stage 10 chunk 10.7: (world << 8 | plane) of the class list last sent in the world, 0xFFFF none (SendClassList)
     bool m_mwWorldClampCheck = false;     // Stage 3b-2: work the world clamp out at the next update (RequestWorldLevelClampCheck)

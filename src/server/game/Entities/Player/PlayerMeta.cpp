@@ -44,6 +44,15 @@
  * switch is a timer or a spell's cast, ticked in Player::Update and cancelled by a move, combat, death, a class switch starting, logout or op 3.
  * Content-free: no kind but the start (0) is tested; limits are the groups' data.  No opcode (30-M4) and no stat (30-M3a): _OnMetaStateChanged is the
  * one place both hook in.
+ *
+ * 30-M3a-core (research 30 sections 4.5, 6.1-6.2, 10.1, 10.3; plan Part A "M3a-core", B2, B3): the bonus vector.  One total per stat id, summed from the
+ * live layout (both roles' start nodes and the held nodes of the live pair's active spec), clamped by mw_meta_cap, scaled by MW.Meta.PvPScale on a
+ * battleground or arena map; Player::m_mwMetaBonus, read inline (GetMetaBonus) by the core's read sites (StatSystem.cpp, Unit.cpp) and by modules.
+ * Worked out (RecomputeMetaBonus) at the login and before a class switch's reload (memory only: the stats are worked out by the load itself), and in
+ * the world at a class set change, the end of a class switch, every change of the live layout (_OnMetaStateChanged), combat entered or left with an
+ * out-of-combat effect in the layout, a map arrival that changes the PvP scale, a tune; a real change then runs UpdateAllStats, UpdateSpeed and
+ * OnPlayerMetaBonusChanged.  A game form changes nothing here: the read sites that a form's module owns test GetGameFormWorld() live (spec 4.5).
+ * Content-free: every stat id the registry knows is summed and capped alike; which ones a node uses is the grid's.
  */
 
 #include "Chat.h"
@@ -55,6 +64,7 @@
 #include "MWMeta.h"
 #include "MWMetaMgr.h"
 #include "Player.h"
+#include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -1118,12 +1128,15 @@ void Player::_OnMetaStateChanged(char const* why, bool layoutChanged)
     {
         // metaFree in the Progression summary (0x57C) is the live layout's free points
         MarkProgressionSummaryDirty();
-        // TODO(30-M3a-core): recompute the bonus vector from the live layout here, then UpdateAllStats, UpdateMaxHealth, UpdateAllMaxPowers,
-        // UpdateSpeed(MOVE_RUN), and OnPlayerMetaBonusChanged only on a real change (plan B2 "M3a-core", B3 "spec switch landing, apply, reset")
+        // 30-M3a-core (plan B3 "spec switch landing, apply, reset, refund"): the vector from the new live layout; the stats, the speeds and
+        // OnPlayerMetaBonusChanged follow only on a real change (RecomputeMetaBonus)
+        RecomputeMetaBonus(why);
     }
     // TODO(30-M4): send SMSG_MW_META_STATE (0x56A) here: spec 8.1 sends it after every apply (success or refusal), at the start, cancel and landing of a
     // spec switch; lastResult is m_mwMeta->lastResult, switchMsLeft GetMetaSpecSwitchMsLeft().  lastResult goes on the wire as is only once spec 8.1
-    // lists 12 and 13 (review S6, for the Integrator); until then M4 maps it through one named function and never sends a value the client lacks
+    // lists 12 and 13 (review S6, for the Integrator); until then M4 maps it through one named function and never sends a value the client lacks.
+    // Its stat block (spec 8.1: statCount x (stat, total, flags 1 capped, 2 inert in this world)) is the vector after caps, m_mwMetaBonus, with
+    // flag 1 from m_mwMeta->bonusCappedMask (30-M3a-core); flag 2 is M4's (which world honors which stat)
     LOG_DEBUG(LOG_NAME, "Player::_OnMetaStateChanged: player {} ({}): {}{}", GetName(), GetGUID().GetCounter(), why, layoutChanged ? " (the live layout)" : "");
 }
 
@@ -1515,4 +1528,204 @@ void Player::_ResetMetaIfOverspent()
         copy.activeSpec, points.spent, points.total, points.free, points.test, points.testCounted ? "" : " not counted", freed, state.stateSeq);
     _AddMetaLine("Your Meta Points no longer cover your Meta layout: it is reset to its start nodes, and all your Meta Points are free.");
     _OnMetaStateChanged("free below 0 (spec 4.2)", true);
+}
+
+// ====================================================================== the bonus vector (30-M3a-core)
+
+static_assert(Player::MW_META_BONUS_SLOTS == MW_META_STAT_COUNT, "Player::m_mwMetaBonus holds one total per Meta stat id (MWMeta.h)");
+
+std::string GetMWMetaBonusText(MWMetaBonusVector const& bonus, uint32 cappedMask)
+{
+    std::string text;
+    for (uint8 stat = 1; stat < MW_META_STAT_COUNT; ++stat)
+    {
+        if (bonus[stat] == 0.0f)
+            continue;
+        MWMetaStatInfo const* info = GetMWMetaStatInfo(stat);
+        text += Acore::StringFormat("{}{} {} {}{}", text.empty() ? "" : ", ", uint32(stat), info ? info->name : "?", bonus[stat],
+            (cappedMask & (1u << stat)) ? " (cap)" : "");
+    }
+    return text.empty() ? std::string("all 0") : text;
+}
+
+// The vector from the live layout (spec 6.2's order: effects summed, world tags filtered, caps applied, PvP scale applied).  No side effects.  All 0
+// while Meta Progression is off, with the roles unset (D1314: no live layout) or with no live pair
+void Player::_BuildMetaBonus(std::array<float, MW_META_BONUS_SLOTS>& bonus, uint32& cappedMask, bool& hasOutOfCombat, bool& inCombat, float& scale) const
+{
+    bonus.fill(0.0f);
+    cappedMask = 0;
+    hasOutOfCombat = false;
+    inCombat = IsInCombat();
+    // The scale of the map stood on, read before any return (review N1), so _OnMetaMapArrival compares it exactly even for an all-0 vector
+    scale = 1.0f;
+    if (Map* map = FindMap(); map && map->IsBattlegroundOrArena())
+        scale = sMWMetaMgr->GetFloat(MWMetaMgr::SETTING_PVP_SCALE);
+    if (!m_mwMeta || !m_mwMeta->loaded || !sMWMetaMgr->IsEnabled() || !HasClassMatrixAttributes())
+        return;
+    MWMetaState const& state = *m_mwMeta;
+    MWMetaCombo const combo = GetMetaLiveCombo();
+    if (!combo.IsSet())
+        return;
+    MWMetaGrid const& grid = sMWMetaMgr->GetGrid();
+
+    // Both roles' start nodes give their effects (MQ21, plan B4 item 15), then the held nodes of the live layout (D1757).  A role change that
+    // OnMetaLiveLayoutMaybeChanged has not seen yet (the roles a class switch lands, before its tail empties every layout, D1884) leaves only the
+    // starts, as that reset will (spec risk 4: the live layout is derived here, never trusted from a writer)
+    std::vector<uint16> nodes;
+    GetMetaLiveStarts(nodes);
+    bool const resetPending = (state.seenRole != MW_ROLE_UNSET || state.seenSecondaryRole != MW_ROLE_UNSET) &&
+        (m_mwClassSet.role != state.seenRole || m_mwClassSet.secondaryRole != state.seenSecondaryRole);
+    if (!resetPending)
+    {
+        auto copyItr = state.copies.find(combo);
+        if (copyItr != state.copies.end())
+            for (auto const& [id, heldNode] : copyItr->second.held[copyItr->second.activeSpec - 1])
+                nodes.push_back(id);
+    }
+
+    // Spec 6.5 (D1893): a world-tagged node counts while a class of that world is the Primary or the Secondary (never the Bonus)
+    MWActiveClass const& primary = m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY];
+    MWActiveClass const& secondary = m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY];
+    for (uint16 id : nodes)
+    {
+        MWMetaNode const* node = grid.GetNode(id);
+        if (!node)
+            continue;       // gone from the grid: refunded at the next login (_RefundMetaForGridChange)
+        if (node->worldTag != MW_META_WORLD_TAG_NONE && !(primary.IsSet() && primary.cls.world == node->worldTag) &&
+            !(secondary.IsSet() && secondary.cls.world == node->worldTag))
+            continue;
+        for (MWMetaEffect const& effect : node->effects)
+        {
+            if (effect.stat == MW_META_STAT_NONE || effect.stat >= MW_META_STAT_COUNT)
+                continue;   // never in a valid grid (the validator)
+            if (effect.flags & MW_META_EFFECT_OUT_OF_COMBAT)
+            {
+                hasOutOfCombat = true;
+                if (inCombat)
+                    continue;
+            }
+            bonus[effect.stat] += effect.value;
+        }
+    }
+
+    // Spec 10.1 (D1343): each total within its mw_meta_cap row (no row, or a NULL bound: no clamp).  A total of 0 (nothing of the stat in the layout)
+    // is never moved by a cap, so a cap row alone never gives a bonus
+    for (auto const& [stat, cap] : grid.caps)
+    {
+        if (stat >= MW_META_STAT_COUNT || bonus[stat] == 0.0f)
+            continue;
+        float& total = bonus[stat];
+        if (cap.hasMax && total > cap.maxTotal)
+        {
+            total = cap.maxTotal;
+            cappedMask |= 1u << stat;
+        }
+        else if (cap.hasMin && total < cap.minTotal)
+        {
+            total = cap.minTotal;
+            cappedMask |= 1u << stat;
+        }
+    }
+
+    // Integrator T1150 (OQ2): open-world flagged PvP scaling must be built before PvPScale is set != 1 (BG and arena maps only today).
+    // Spec 10.3 (D1345, D1894): every total times MW.Meta.PvPScale on a battleground or arena map (1.0 by default: nothing changes).  Spec 10.3's
+    // "or flagged PvP and fighting a player" is not built (plan B3 names only the battleground and arena maps; NOTES, an owner question)
+    if (scale != 1.0f)
+        for (float& total : bonus)
+            total *= scale;
+}
+
+bool Player::RecomputeMetaBonus(char const* why, bool memoryOnly, bool quiet)
+{
+    std::array<float, MW_META_BONUS_SLOTS> bonus;
+    uint32 cappedMask = 0;
+    bool hasOutOfCombat = false;
+    bool inCombat = false;
+    float scale = 1.0f;
+    _BuildMetaBonus(bonus, cappedMask, hasOutOfCombat, inCombat, scale);
+    bool const changed = bonus != m_mwMetaBonus;
+    // No state (nothing loaded): the build is all 0, as the vector has always been
+    if (!m_mwMeta)
+        return false;
+    MWMetaState& state = *m_mwMeta;
+    std::array<float, MW_META_BONUS_SLOTS> const old = m_mwMetaBonus;
+    m_mwMetaBonus = bonus;
+    state.bonusDirty = false;
+    state.bonusHasOutOfCombat = hasOutOfCombat;
+    state.bonusBuiltInCombat = inCombat;
+    state.bonusBuiltScale = scale;
+    state.bonusCappedMask = cappedMask;
+    state.bonusUnapplied = m_mwMetaBonus != state.bonusApplied;
+    bool const waits = memoryOnly || _IsMetaPointsWaiting();
+    if (changed)
+    {
+        ++state.bonusComputes;
+        if (quiet)
+            LOG_DEBUG(LOG_NAME, "Player::RecomputeMetaBonus: player {} ({}) ({}): [{}] (was [{}]); {}", GetName(), GetGUID().GetCounter(), why,
+                GetMWMetaBonusText(m_mwMetaBonus, cappedMask), GetMWMetaBonusText(old, 0), waits ? "stored" : "applied");
+        else
+            LOG_INFO(LOG_NAME, "Player::RecomputeMetaBonus: player {} ({}) ({}): [{}] (was [{}]); in combat {}, out-of-combat effects {}, PvP scale {}; {}", GetName(),
+                GetGUID().GetCounter(), why, GetMWMetaBonusText(m_mwMetaBonus, cappedMask), GetMWMetaBonusText(old, 0), inCombat ? "yes" : "no",
+                hasOutOfCombat ? "yes" : "no", scale, waits ? "stored (memory only: applied at the next update in the world)" : "applied");
+    }
+    // Loading, a class switch before or inside its reload, out of the world: the load's own UpdateAllStats reads the vector; the speeds and the hook
+    // follow at the next update in the world (_UpdateMetaBonus)
+    if (waits)
+        return changed;
+    if (state.bonusUnapplied)
+        _ApplyMetaBonus(why);
+    return changed;
+}
+
+// The stored vector into the numbers (D1322): UpdateAllStats works out every stat with UpdateMaxHealth (read site 1) and UpdateAllMaxPowers (read site
+// 2) inside it (StatSystem.cpp); the run and swim speeds (read site 10); then the modules (OnPlayerMetaBonusChanged: Ragnarok's status calc, City of
+// Heroes' attribute totals, research 36's mechanics).  Sites 3-6 read the vector at each hit or heal and need nothing here
+void Player::_ApplyMetaBonus(char const* why)
+{
+    MWMetaState& state = *m_mwMeta;
+    state.bonusApplied = m_mwMetaBonus;
+    state.bonusUnapplied = false;
+    ++state.bonusApplies;
+    UpdateAllStats();
+    UpdateSpeed(MOVE_RUN, true);
+    UpdateSpeed(MOVE_SWIM, true);
+    LOG_DEBUG(LOG_NAME, "Player::_ApplyMetaBonus: player {} ({}) ({}): stats and speeds worked out, OnPlayerMetaBonusChanged; apply {}", GetName(),
+        GetGUID().GetCounter(), why, state.bonusApplies);
+    sScriptMgr->OnPlayerMetaBonusChanged(this);
+}
+
+// Player::Update, while bonusDirty or bonusUnapplied: worked out again (and applied when it differs from what the stats saw) once in the world
+void Player::_UpdateMetaBonus()
+{
+    if (_IsMetaPointsWaiting())
+        return;
+    // A dirty mark from a combat state change alone (the build's combat state differs from now) logs at DEBUG, as before review S1
+    MWMetaState const& state = *m_mwMeta;
+    bool const combat = state.bonusDirty && state.bonusHasOutOfCombat && state.bonusBuiltInCombat != IsInCombat();
+    RecomputeMetaBonus(combat ? (IsInCombat() ? "combat entered" : "combat left") : state.bonusDirty ? "a setting or the map changed" :
+        "the first update in the world since a compute while loading or reloading", false, combat);
+}
+
+// Combat entered or left (Player::AtEnterCombat, Player::AtExitCombat, Unit::ClearInCombat): only an out-of-combat effect in the layout makes the
+// vector depend on it (plan B3); a repeat call with the state unchanged does nothing.  Review S1: only marked here, worked out and applied at the next
+// Player::Update (_UpdateMetaBonus), never inside CombatManager's state change (mid DealDamage, a spell hit, a death or an evade): no UpdateAllStats,
+// speed packet or OnPlayerMetaBonusChanged from there.  At most one tick late
+void Player::OnMetaCombatStateMaybeChanged()
+{
+    if (!m_mwMeta || !m_mwMeta->bonusHasOutOfCombat || m_mwMeta->bonusBuiltInCombat == IsInCombat())
+        return;
+    m_mwMeta->bonusDirty = true;
+}
+
+// SendInitialPacketsAfterAddToMap (a login, every map change): a battleground or arena map entered or left changes the vector only when the PvP scale
+// there differs from the one it was built with (plan B3: only if MW.Meta.PvPScale is not 1); worked out at the next update
+void Player::_OnMetaMapArrival()
+{
+    if (!m_mwMeta || !m_mwMeta->loaded)
+        return;
+    float scale = 1.0f;
+    if (Map* map = FindMap(); map && map->IsBattlegroundOrArena())
+        scale = sMWMetaMgr->GetFloat(MWMetaMgr::SETTING_PVP_SCALE);
+    if (scale != m_mwMeta->bonusBuiltScale)
+        m_mwMeta->bonusDirty = true;
 }

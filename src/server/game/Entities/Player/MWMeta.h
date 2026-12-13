@@ -32,6 +32,7 @@
 #define MW_META_H
 
 #include "Define.h"
+#include <array>
 #include <map>
 #include <set>
 #include <string>
@@ -77,6 +78,9 @@ enum MWMetaStat : uint8
     MW_META_STAT_COUNT                  = 32
 };
 
+// 30-M3a-core: the bonus vector, one total per stat id (Player::m_mwMetaBonus; Player.h keeps the size as MW_META_BONUS_SLOTS without this header)
+typedef std::array<float, MW_META_STAT_COUNT> MWMetaBonusVector;
+
 struct MWMetaStatInfo
 {
     char const* name;       // nullptr: not a usable id (0, 16, 24)
@@ -95,7 +99,7 @@ enum : uint8
 // mw_meta_node_effect.flags
 enum : uint8
 {
-    MW_META_EFFECT_OUT_OF_COMBAT    = 0x01,     // counts only out of combat (M3a)
+    MW_META_EFFECT_OUT_OF_COMBAT    = 0x01,     // counts only out of combat (30-M3a-core: left out of the vector while the character is in combat)
     MW_META_EFFECT_KNOWN_FLAGS      = 0x01
 };
 
@@ -234,6 +238,10 @@ enum MWMetaResult : uint8
 // A short English text for a result (logs, GM replies); the player-facing lines are 30-M4's string table
 char const* GetMWMetaResultText(uint8 result);
 
+// 30-M3a-core: a bonus vector as text for logs and .mwmeta state: "id Name total" for every total that is not 0, " (cap)" where cappedMask has the
+// stat's bit; "all 0" when none
+std::string GetMWMetaBonusText(MWMetaBonusVector const& bonus, uint32 cappedMask);
+
 // The spec switch under way (spec 4.4), memory only: never saved, so a logout or a crash lands nothing.  A timer of MW.Meta.SpecSwitchMs, or, with
 // MW.Meta.SpecSwitchSpell set, that spell's cast (its landing is Spell::cast's, through Player::OnClassSwitchCastLanded)
 struct MWMetaSpecSwitch
@@ -289,6 +297,20 @@ struct MWMetaState
     bool applyStamped = false;
     uint32 lastApplyMs = 0;
     MWMetaSpecSwitch specSwitch;
+    // 30-M3a-core (spec 6.2, 10.1, 10.3; Player::RecomputeMetaBonus), memory only.  The vector itself is Player::m_mwMetaBonus (read inline at the read
+    // sites).  bonusApplied: the vector as the stats, the speeds and OnPlayerMetaBonusChanged last saw it; bonusUnapplied: the vector differs from it (a
+    // compute while loading or inside a class switch), so the next point in the world applies it.  bonusDirty: work it out again at the next update (a
+    // .mwmeta tune, .reload config, a map arrival with a PvP scale to change).  What the last compute was built with: whether a flag-1 (out of combat
+    // only) effect was in the layout, whether the character was in combat, the PvP scale used, which stats a cap clamped
+    MWMetaBonusVector bonusApplied = { };
+    bool bonusUnapplied = false;
+    bool bonusDirty = false;
+    bool bonusHasOutOfCombat = false;
+    bool bonusBuiltInCombat = false;
+    float bonusBuiltScale = 1.0f;
+    uint32 bonusCappedMask = 0;                             // bit n: stat n's total was clamped by its mw_meta_cap row
+    uint32 bonusComputes = 0;                               // computes that changed the vector, and applies (for .mwmeta state and the proofs)
+    uint32 bonusApplies = 0;
 };
 
 // 30-M2a-2 (spec 4.2, 5.1-5.3): a copy's points as worked out now (Player::GetMetaPoints).  Index 0 is the combo's a record, 1 its b record (none:

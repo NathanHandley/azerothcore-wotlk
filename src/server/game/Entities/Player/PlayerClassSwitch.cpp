@@ -4399,6 +4399,9 @@ void Player::_PerformClassSwitch()
     }
     _RecomputeClassSet();
     m_mwClassSet.dirty = false;
+    // 30-M3a-core (plan B3 "switch, memory"): the new pair's Meta vector, in memory, so the reload's OnPlayerBeforeLoadActions and UpdateAllStats read it
+    // (a role the switch lands counts as the reset at the tail will leave it); the speeds and OnPlayerMetaBonusChanged at the tail below
+    RecomputeMetaBonus(request.border ? "a border, before its reload" : "a class switch, before its reload", true);
     if (GetClassSetPowerMask() != newPowerMask)
         LOG_ERROR("entities.player", "Player::_PerformClassSwitch: player {} ({}) has power mask 0x{:X} after the switch to {}, where 0x{:X} was worked out before it; stock powers were parked and given back by the latter",
             GetName(), lowGuid, GetClassSetPowerMask(), toName, newPowerMask);
@@ -4627,6 +4630,9 @@ void Player::_PerformClassSwitch()
     _NotifyClassLentChanges(request.border ? "a border" : "a class switch", false);
     // 30-M2a: the live copy follows the new pair; a role the switch landed resets (the state was kept through the reload)
     OnMetaLiveLayoutMaybeChanged(request.border ? "a border" : "a class switch", false);
+    // 30-M3a-core (plan B3 "switch, announce"; spec 4.5): the vector again after the role reset above, then applied (the stats, the speeds and
+    // OnPlayerMetaBonusChanged) when it differs from what the stats last saw, the compute before the reload included
+    RecomputeMetaBonus(request.border ? "a border" : "a class switch");
     sScriptMgr->OnPlayerClassSetChanged(this);
     if (request.border)
     {

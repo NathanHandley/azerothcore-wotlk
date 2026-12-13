@@ -6669,6 +6669,9 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     // 30-M2a: Meta Progression, once the class set and the roles are in place (memory; a change found here is announced once in the world)
     _LoadMetaState(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_META), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_META_COMBOS),
         holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_META_NODES), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_META_SOURCES));
+    // 30-M3a-core (plan B3 "login"; research 36 D1713): the Meta bonus vector, in memory, before OnPlayerBeforeLoadActions and the UpdateAllStats below
+    // read it; the speeds and OnPlayerMetaBonusChanged follow at the first update in the world
+    RecomputeMetaBonus("the login", true);
 
     // Stage 5 (chunk 5.1, D52): the runes follow the class set (HasRunes: the Death Knight is an active WoW class), so they are set up once it is
     // loaded (stock and stage 4 did it just above, by the class byte).  Nothing between the two places reads runes.  A module's setter in

@@ -6,14 +6,15 @@
  *                                 restart loads a fixed grid
  *   .mwmeta grid [node]           the running grid's summary and whether Meta Progression is on; with a node id, that node
  *   .mwmeta tune [key [value]]    lists the running MW.Meta.* values as conf lines, or sets one live and prints the conf line to keep
- *   .mwmeta state                 (30-M2a) the selected player's (or your) Meta state: roles, live copy and its start nodes, every copy and layout
+ *   .mwmeta state                 (30-M2a) the selected player's (or your) Meta state: roles, live copy and its start nodes, every copy and layout;
+ *                                 30-M3a-core: the bonus vector (every total that is not 0, "(cap)" where a cap clamped it) and what it was built with
  *   .mwmeta layout [spec]         (30-M2a) the live copy's held nodes in a spec (default its active one)
  *   .mwmeta grant <points> [note] (30-M2a-2, spec 5.6) test_points up (every copy counts them while MW.Meta.TestGrants is 1); only while it is 1
  *   .mwmeta revoke <points>       (30-M2a-2) test_points down, never below 0; only while MW.Meta.TestGrants is 1
  *   .mwmeta peak <primary|secondary> <level>   (30-M2a-2, a proof tool added to spec 8.5) raises a class's peak_level (never lowers it, at most the
  *                                 class's max level), so the W1 spell gate and Meta Points follow; only while MW.Meta.TestGrants is 1
  *   .mwmeta recompute [announce]  (30-M2a-2) works the live copy's points out now; replies to the GM only, unless announce (then a rise is told
- *                                 to the player too)
+ *                                 to the player too).  30-M3a-core: then the bonus vector too (applied at once on a change, in the world)
  *
  *   .mwmeta learn <node...> [-node...] [seq=<n>] [grid=<v>]   (30-M2b-core, spec 8.5) one apply (op 0) on the live layout, checked as the player's would
  *                                 be (Player::ApplyMetaSet): the nodes named are bought, the ones named with a minus refunded, all as one set (D1308's
@@ -214,6 +215,18 @@ public:
                 state->specSwitch.castLanded ? ", landed" : "") : std::string("timer"));
         handler->SendSysMessage(Acore::StringFormat("mwmeta state {}: last result {} ({}); spec switch {}", player->GetName(), uint32(state->lastResult),
             GetMWMetaResultText(state->lastResult), switchText));
+        // 30-M3a-core: the bonus vector as the read sites see it, what it was built with, and whether the stats have seen it
+        handler->SendSysMessage(Acore::StringFormat("mwmeta state {} bonus: [{}]; built in combat {}, out-of-combat effects {}, PvP scale {}; {}; computes {}, applies {}{}",
+            player->GetName(), GetMWMetaBonusText(player->GetMetaBonusVector(), state->bonusCappedMask), state->bonusBuiltInCombat ? "yes" : "no",
+            state->bonusHasOutOfCombat ? "yes" : "no", state->bonusBuiltScale, state->bonusUnapplied ? "NOT applied yet" : "applied", state->bonusComputes,
+            state->bonusApplies, state->bonusDirty ? "; dirty (worked out at the next update)" : ""));
+        // The numbers read sites 1, 2 and 10 feed, as the stats hold them now (for the proofs: compare with and without a node)
+        handler->SendSysMessage(Acore::StringFormat("mwmeta state {} numbers: max health {}, max mana {}, run rate {}, swim rate {}, mounted {}, in a vehicle {}, in combat {}",
+            player->GetName(), player->GetMaxHealth(), player->GetMaxPower(POWER_MANA), player->GetSpeedRate(MOVE_RUN), player->GetSpeedRate(MOVE_SWIM),
+            player->IsMounted() ? "yes" : "no", player->GetVehicle() ? "yes" : "no", player->IsInCombat() ? "yes" : "no"));
+        if (player->GetGameFormWorld() != MW_CLASS_WORLD_NONE)
+            handler->SendSysMessage(Acore::StringFormat("mwmeta state {} bonus: a game form of world {} is on: read sites 3-6 (physical, magic, healing done; damage "
+                "taken) skip the vector; 1, 2 and 10 read it", player->GetName(), uint32(player->GetGameFormWorld())));
         // 30-M2a-2: the live copy's points as worked out now (read only: the stored earned is raised by the update or .mwmeta recompute)
         if (live.IsSet())
         {
@@ -379,6 +392,13 @@ public:
         handler->SendSysMessage(Acore::StringFormat("mwmeta recompute {}: {}: computed {}, earned {} -> {}; {}{}", player->GetName(), player->GetMetaComboText(live),
             points.computed, oldEarned, newEarned, newEarned == oldEarned ? std::string("nothing to write") : WriteText(player),
             newEarned != oldEarned ? (announce ? "; the player was told" : "; the player was not told (add announce)") : ""));
+        // 30-M3a-core: the bonus vector from the live layout as it is now
+        MWMetaState const* state = player->GetMetaState();
+        uint32 const appliesBefore = state ? state->bonusApplies : 0;
+        bool const changed = player->RecomputeMetaBonus("a GM recompute");
+        bool const applied = state && state->bonusApplies != appliesBefore;     // review N8: an unchanged but unapplied vector is applied too
+        handler->SendSysMessage(Acore::StringFormat("mwmeta recompute {} bonus: [{}]; {}{}", player->GetName(), GetMWMetaBonusText(player->GetMetaBonusVector(),
+            state ? state->bonusCappedMask : 0), changed ? "changed" : "unchanged", applied ? ", applied (stats, speeds, OnPlayerMetaBonusChanged)" : ""));
         return true;
     }
 
@@ -578,7 +598,11 @@ public:
     {
         if (MWMetaState* state = player->GetMetaState())
             if (state->loaded)
+            {
                 state->writePending = true;
+                // 30-M3a-core: a running value may change the bonus vector (MW.Meta.Enable, MW.Meta.PvPScale); worked out at the player's next update
+                state->bonusDirty = true;
+            }
     }
 
     static bool HandleTuneCommand(ChatHandler* handler, Optional<std::string> key, Optional<std::string> value)

@@ -526,6 +526,7 @@ public: /* PlayerScript */
     void OnPlayerGiveXPToProgression(Player* player, uint8 slot, uint32 xp, Unit* victim); // MergedWorlds (research 34, 34-A1)
     bool OnPlayerCanEarnClassShare(Player* player, uint8 slot, MWXPAward const& award); // MergedWorlds (research 37, 37-E2)
     bool OnPlayerCanUseExperienceAtMax(Player const* player); // MergedWorlds (research 37, 37-E2, O-315)
+    void OnPlayerMetaBonusChanged(Player* player); // MergedWorlds Meta Progression (research 30 D1322, 30-M3a-core)
     void OnPlayerBeforeLoadActions(Player* player); // MergedWorlds (research 34, 34-A1)
     void OnPlayerProgressionPacket(Player* player, WorldPacket& packet); // MergedWorlds (research 34, 34-A1)
     void OnPlayerProgressionSummary(Player* player, MWProgressionSummary& summary); // MergedWorlds (research 35, CORE-QUEUE 8c)
