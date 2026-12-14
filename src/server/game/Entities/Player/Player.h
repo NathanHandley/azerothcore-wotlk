@@ -2866,7 +2866,7 @@ public:
     [[nodiscard]] static float GetMetaFactor(float bonus) { return bonus > -100.0f ? 1.0f + bonus / 100.0f : 0.0f; }
     [[nodiscard]] bool IsMetaStatLiveHere(uint16 stat) const;
     [[nodiscard]] bool IsMetaSystemCast(uint32 spellId) const;
-    void FlushMetaCooldownDeltas();     // 30-M3b-core: stat 46's change to the client's cooldown lock, after the go (probe p46)
+    void FlushMetaCooldownDeltas(uint32 onlySpellId = 0);     // 30-M3b-core: stat 46's change to the client's cooldown lock, after the go (probe p46); T1249: one spell's only
     [[nodiscard]] bool IsMetaStatCapped(uint16 stat) const;
     [[nodiscard]] static float GetMetaControllerBonus(Unit const* unit, MWMetaStat stat);
     [[nodiscard]] std::array<float, MW_META_BONUS_SLOTS> const& GetMetaBonusVector() const { return m_mwMetaBonus; }
