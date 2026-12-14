@@ -8,7 +8,7 @@
 -- uses; power_mask has a bit per Powers index (1 mana, 2 rage, 8 energy, 32 runes, 64 runic power, 256 RO SP, 512 City of Heroes endurance).
 -- The CREATE below says int unsigned for it: on a new database this file runs before rev_1796184995784382200.sql widens the column, and
 -- 256 and 512 must fit when the rows below are written.  alignment_mask and role_mask are the
--- class matrix (stage 2b, D40; MWDevNotes\rules\ClassMap-2026-12-04b.csv: the owner's revision of 2026-12-04, in which each
+-- class matrix (stage 2b, D40; MWDevNotes\rules\ClassMap-2026-12-14b.csv: the owner's revision of 2026-12-14 (T1258: WoW Priest and EQ Cleric Support only), in which each
 -- EverQuest class that can be an Azeroth class's Bonus has that class's alignments and roles): bit N = alignment or role number N (Good 1 = 2,
 -- Neutral 2 = 4, Evil 3 = 8; Heavy 1 = 2, Light 2 = 4, Caster 3 = 8, Support 4 = 16); a class is open to a character whose alignment bit and
 -- one of whose two roles' bits it has (MWClassMgr::IsClassOpenTo).  A change of the matrix is a change of these values only.  Every game's
@@ -99,7 +99,7 @@ INSERT INTO `mw_class` (`world`, `class_id`, `name`, `token`, `power_mask`, `sta
 (0, 2, 'Paladin', 'PALADIN', 1, 2, 2, 2, 18),
 (0, 3, 'Hunter', 'HUNTER', 1, 3, 3, 6, 4),
 (0, 4, 'Rogue', 'ROGUE', 8, 4, 4, 12, 4),
-(0, 5, 'Priest', 'PRIEST', 1, 5, 5, 10, 24),
+(0, 5, 'Priest', 'PRIEST', 1, 5, 5, 10, 16),
 (0, 6, 'Death Knight', 'DEATHKNIGHT', 96, 6, 6, 8, 2),
 (0, 7, 'Shaman', 'SHAMAN', 1, 7, 7, 14, 28),
 (0, 8, 'Mage', 'MAGE', 1, 8, 8, 14, 8),
@@ -111,7 +111,7 @@ INSERT INTO `mw_class` (`world`, `class_id`, `name`, `token`, `power_mask`, `sta
 DELETE FROM `mw_class` WHERE `world` = 5 AND `class_id` BETWEEN 1 AND 15;
 INSERT INTO `mw_class` (`world`, `class_id`, `name`, `token`, `power_mask`, `standin_wow_class`, `stat_wow_class`, `alignment_mask`, `role_mask`) VALUES
 (5, 1, 'Warrior', 'EQ_WARRIOR', 0, 1, 1, 14, 2),
-(5, 2, 'Cleric', 'EQ_CLERIC', 1, 5, 5, 10, 24),
+(5, 2, 'Cleric', 'EQ_CLERIC', 1, 5, 5, 10, 16),
 (5, 3, 'Paladin', 'EQ_PALADIN', 1, 2, 2, 2, 18),
 (5, 4, 'Ranger', 'EQ_RANGER', 1, 3, 3, 6, 4),
 (5, 5, 'Shadow Knight', 'EQ_SHADOWKNIGHT', 1, 6, 6, 8, 2),
@@ -169,7 +169,7 @@ INSERT INTO `mw_class` (`world`, `class_id`, `name`, `token`, `flags`, `power_ma
 (2, 14, 'Arachnos Soldier', 'Class_Arachnos_Soldier', 0, 512, 1, 1, 8, 6),
 (2, 15, 'Arachnos Widow', 'Class_Arachnos_Widow', 0, 512, 4, 4, 8, 12);
 
--- Stage 10 chunk 10.7 (D379): each world's list order, the owner's matrix file's order (rules\ClassMap-2026-12-04b.csv), 1 first
+-- Stage 10 chunk 10.7 (D379): each world's list order, the owner's matrix file's order (rules\ClassMap-2026-12-14b.csv, the same order as 04b), 1 first
 UPDATE `mw_class` SET `list_order` = CASE `class_id` WHEN 6 THEN 1 WHEN 11 THEN 2 WHEN 3 THEN 3 WHEN 8 THEN 4 WHEN 2 THEN 5 WHEN 5 THEN 6 WHEN 4 THEN 7
     WHEN 7 THEN 8 WHEN 9 THEN 9 WHEN 1 THEN 10 ELSE 0 END WHERE `world` = 0;
 UPDATE `mw_class` SET `list_order` = CASE `class_id` WHEN 8 THEN 1 WHEN 15 THEN 2 WHEN 2 THEN 3 WHEN 6 THEN 4 WHEN 14 THEN 5 WHEN 13 THEN 6 WHEN 7 THEN 7
