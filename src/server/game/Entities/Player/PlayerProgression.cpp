@@ -139,6 +139,10 @@ void Player::BuildProgressionSummary(MWProgressionSummary& summary) const
             MWMetaPoints points;
             GetMetaPoints(live, points);
             summary.metaFree = uint16(std::clamp<int32>(points.free, 0, 0xFFFE));
+            // 30-M4 (research 35 metaFlags 1 "can edit now"): the same test as SMSG_MW_META_STATE's flag 1 (Meta on, roles set, a live pair with a
+            // start node); combat, death and the map are left to the op (it answers 4), so a fight does not resend the summary
+            if (IsMetaEditable())
+                summary.metaFlags |= 0x01;
         }
     }
 

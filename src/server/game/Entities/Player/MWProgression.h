@@ -13,7 +13,7 @@
 #include <vector>
 
 #define MW_PROGRESSION_SUMMARY_VERSION      1
-#define MW_PROGRESSION_META_NOT_READY       0xFFFF  // metaFree while Meta is not built (research 30 30-M2) or not ready (roles unset)
+#define MW_PROGRESSION_META_NOT_READY       0xFFFF  // metaFree while Meta is not ready (off, no or a broken grid, roles unset, no live pair); metaFlags 1 can edit (30-M4)
 #define MW_PROGRESSION_SEND_INTERVAL_MS     1000    // at most one summary a second (D1821), and one answered request a second (D1822)
 
 // The row's slot byte: the WIRE numbering, not the core's MWClassSlot (0 Primary, 1 Secondary, 2 Bonus) that 8a's seam passes

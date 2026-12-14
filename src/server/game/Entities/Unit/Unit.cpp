@@ -2062,9 +2062,15 @@ void Unit::CalculateMeleeDamage(Unit* victim, CalcDamageInfo* damageInfo, Weapon
             {
                 damageInfo->HitInfo        |= HITINFO_CRITICALHIT;
                 damageInfo->TargetState     = VICTIMSTATE_HIT;
+                float metaCritFactor = 1.0f;
+                if (Player const* metaPlayer = ToPlayer())
+                    if (float const metaBonus = metaPlayer->GetMetaReadBonus(MW_META_STAT_CRIT_DAMAGE_PCT, true))
+                        metaCritFactor = Player::GetMetaFactor(metaBonus);
+                uint32 metaPreCrit[MAX_ITEM_PROTO_DAMAGES];
                 // Crit bonus calc
                 for (uint8 i = 0; i < MAX_ITEM_PROTO_DAMAGES; ++i)
                 {
+                    metaPreCrit[i] = damageInfo->damages[i].damage;
                     damageInfo->damages[i].damage *= 2;
 
                     float mod = 0.0f;
@@ -2089,6 +2095,11 @@ void Unit::CalculateMeleeDamage(Unit* victim, CalcDamageInfo* damageInfo, Weapon
                     {
                         AddPct(damageInfo->damages[i].damage, mod);
                     }
+
+                    // MergedWorlds Meta Progression (30-M3b-core, read site 41; CritDamagePct): the critical hit's added part (the damage past the
+                    // hit's own, after the stock mods) times the player attacker's one factor; skipped in a game form (as the spell site)
+                    if (metaCritFactor != 1.0f && damageInfo->damages[i].damage > metaPreCrit[i])
+                        damageInfo->damages[i].damage = metaPreCrit[i] + uint32(float(damageInfo->damages[i].damage - metaPreCrit[i]) * metaCritFactor);
                 }
                 break;
             }
@@ -3930,6 +3941,12 @@ float Unit::GetUnitCriticalChance(WeaponAttackType attackType, Unit const* victi
 
     // xinef: SPELL_AURA_MOD_ATTACKER_SPELL_AND_WEAPON_CRIT_CHANCE should be calculated at the end
     crit += victim->GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_SPELL_AND_WEAPON_CRIT_CHANCE);
+
+    // MergedWorlds Meta Progression (30-M3b-core, read site 42; CritChanceTakenPts, victim side): the player victim's total in points (a negative total:
+    // attacks crit him less), any attacker.  Skipped in a game form (Ragnarok's crit roll reads it, 30-M5)
+    if (Player const* metaVictim = victim->ToPlayer())
+        if (float const metaBonus = metaVictim->GetMetaReadBonus(MW_META_STAT_CRIT_CHANCE_TAKEN_PTS, true))
+            crit += metaBonus;
 
     if (crit < 0.0f)
         crit = 0.0f;
@@ -7852,6 +7869,17 @@ void Unit::SetMinion(Minion* minion, bool apply)
         {
             minion->m_ControlledByPlayer = true;
             minion->SetUnitFlag(UNIT_FLAG_PLAYER_CONTROLLED);
+
+            // MergedWorlds Meta Progression (30-M3b-core review S4, read site 48; PetMaxHealthPct): the factor needs the controlled flag just set, and
+            // a pet loaded or summoned through Pet::LoadPetFromDB / Player::SummonPet worked its stats out before it (InitStatsForLevel ran first), so
+            // its max health is worked out again here; a minion at full health stays full.  Only for an owner holding the stat, never a totem
+            if (!minion->IsTotem() && ToPlayer()->GetMetaBonus(MW_META_STAT_PET_MAX_HEALTH_PCT) != 0.0f)
+            {
+                bool const wasFull = minion->IsFullHealth();
+                minion->UpdateMaxHealth();
+                if (wasFull)
+                    minion->SetFullHealth();
+            }
         }
 
         // Can only have one pet. If a new one is summoned, dismiss the old one.
@@ -8444,6 +8472,16 @@ void Unit::SendEnergizeSpellLog(Unit* victim, uint32 spellID, uint32 damage, Pow
 
 void Unit::EnergizeBySpell(Unit* victim, uint32 spellID, uint32 damage, Powers powerType)
 {
+    // MergedWorlds Meta Progression (30-M3b-core, read site 40; RestorationPowerPct): a player's ability that restores a resource other than health
+    // (mana, SP, City of Heroes endurance, rage, energy, runic power; not a hunter pet's happiness) restores the factor more, on any target (the
+    // caster holds the stat).  Every form (City of Heroes powers are core spells; Ragnarok's own SP skills are mod-rowow's, 30-M5).  The periodic
+    // energize reads it at its tick (AuraEffect::HandlePeriodicEnergizeAuraTick, HandleObsModPowerAuraTick).  A totem's restore (Mana Spring) is its
+    // owner's (review S7, T11)
+    if (damage && powerType != POWER_HAPPINESS)
+        if (Player const* metaPlayer = IsTotem() ? GetCharmerOrOwnerPlayerOrPlayerItself() : ToPlayer())
+            if (float const metaBonus = metaPlayer->GetMetaBonus(MW_META_STAT_RESTORATION_POWER_PCT))
+                damage = uint32(float(damage) * Player::GetMetaFactor(metaBonus));
+
     victim->ModifyPower(powerType, damage, false);
 
     // Happiness is internal hunter pet state, not combat assistance — energizing it must not generate threat
@@ -8803,7 +8841,27 @@ uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uin
         else if (GetEntry() == 27893)
         {
             if (Unit* owner = GetOwner())
-                return owner->SpellDamageBonusDone(victim, spellProto, pdamage, damagetype, TotalMod, stack) / 2;
+            {
+                uint32 damage = owner->SpellDamageBonusDone(victim, spellProto, pdamage, damagetype, TotalMod, stack) / 2;
+                // MergedWorlds Meta Progression (30-M3b-core review S3, read site 17; PetDamagePct, C3, T1150): all of the weapon's damage is pet damage,
+                // so it takes its player's 17 and nothing of the player's own 3/4.  The owner's pass above applied site 4 (3 for a physical spell)
+                // exactly when site 4's rule lets it (damage over time, or a direct hit whose TotalMod, here the stack, is 0): that factor is divided
+                // out again (a factor of 0 left 0 damage, nothing to divide), then 17 multiplies.  One rounding of the owner's pass remains (+-1)
+                if (Player const* metaOwner = owner->ToPlayer())
+                {
+                    float metaFactor = 1.0f;
+                    if (damagetype != SPELL_DIRECT_DAMAGE || stack == 0)
+                        if (float const ownerBonus = metaOwner->GetMetaReadBonus(spellProto->GetSchoolMask() == SPELL_SCHOOL_MASK_NORMAL ?
+                            MW_META_STAT_PHYSICAL_DAMAGE_PCT : MW_META_STAT_MAGIC_DAMAGE_PCT, true))
+                            if (float const ownerFactor = Player::GetMetaFactor(ownerBonus); ownerFactor > 0.0f)
+                                metaFactor /= ownerFactor;
+                    if (float const metaBonus = metaOwner->GetMetaBonus(MW_META_STAT_PET_DAMAGE_PCT))
+                        metaFactor *= Player::GetMetaFactor(metaBonus);
+                    if (metaFactor != 1.0f)
+                        damage = uint32(float(damage) * metaFactor);
+                }
+                return damage;
+            }
         }
     }
 
@@ -8819,10 +8877,18 @@ uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uin
     // Heroes replaces the damage in ModifySpellDamageTaken).  A totem's damage came here through its owner (above).  Review M1: not in a direct pass
     // whose caller hands its own TotalMod (a damage shield's amount, SpellAuraEffects.cpp's SPELL_AURA_DAMAGE_SHIELD case with TotalMod 1: each shield
     // hit comes here again with TotalMod 0 and takes the factor then, Unit.cpp's damage shield loop), so a shield counts it once.  Dancing Rune
-    // Weapon's direct hits (above: its call hands 1 as TotalMod) take none either: pet damage is stat 17's (M3b)
+    // Weapon (30-M3b-core review S3): its branch above divides out whatever this site gives its owner's pass and applies 17 instead, on all of its
+    // damage (direct hits and damage over time alike)
     if (Player const* metaPlayer = ToPlayer(); metaPlayer && (damagetype != SPELL_DIRECT_DAMAGE || TotalMod == 0.0f))
         if (float const metaBonus = metaPlayer->GetMetaReadBonus(spellProto->GetSchoolMask() == SPELL_SCHOOL_MASK_NORMAL ? MW_META_STAT_PHYSICAL_DAMAGE_PCT :
             MW_META_STAT_MAGIC_DAMAGE_PCT, true))
+            DoneTotalMod *= Player::GetMetaFactor(metaBonus);
+    // MergedWorlds Meta Progression (30-M3b-core, read site 17; PetDamagePct, C3, T11): a creature a player controls (a pet, a guardian, a charmed
+    // creature; not a vehicle; a totem went to its owner above) takes that player's one factor, once per amount as site 4.  Read in every form (the
+    // core computes this damage; a form's module reads 17 only for its own pets' engine, 30-M5, 30-M6).  The four pet keystones leave charmed
+    // creatures out in their own handlers, never here.  One load and one branch for any creature no player controls
+    if (IsCreature() && IsControlledByPlayer() && (damagetype != SPELL_DIRECT_DAMAGE || TotalMod == 0.0f))
+        if (float const metaBonus = Player::GetMetaControllerBonus(this, MW_META_STAT_PET_DAMAGE_PCT))
             DoneTotalMod *= Player::GetMetaFactor(metaBonus);
 
     // Config : RATE_CREATURE_X_SPELLDAMAGE & Do Not Modify Pet/Guardian/Mind Controlled Damage
@@ -9451,6 +9517,13 @@ float Unit::SpellTakenCritChance(Unit const* caster, SpellInfo const* spellProto
     if (!spellProto->IsPositive())
         crit_chance += GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_SPELL_AND_WEAPON_CRIT_CHANCE);
 
+    // MergedWorlds Meta Progression (30-M3b-core, read site 42; CritChanceTakenPts, victim side): a harmful spell's crit chance against a player victim,
+    // his total in points (not a friendly heal: a positive spell keeps its chance).  Skipped in a game form, as the melee site
+    if (!spellProto->IsPositive())
+        if (Player const* metaVictim = ToPlayer())
+            if (float const metaBonus = metaVictim->GetMetaReadBonus(MW_META_STAT_CRIT_CHANCE_TAKEN_PTS, true))
+                crit_chance += metaBonus;
+
     // xinef: can be negative!
     return crit_chance;
 }
@@ -9487,6 +9560,14 @@ uint32 Unit::SpellCriticalDamageBonus(Unit const* caster, SpellInfo const* spell
         // adds additional damage to critBonus (from talents)
         if (Player* modOwner = caster->GetSpellModOwner())
             modOwner->ApplySpellMod(spellProto->Id, SPELLMOD_CRIT_DAMAGE_BONUS, crit_bonus);
+
+        // MergedWorlds Meta Progression (30-M3b-core, read site 41; CritDamagePct): the critical hit's added part (after the stock mods) times the
+        // player caster's one factor.  Damage only (T5: SpellCriticalHealingBonus never reads it).  Skipped in a game form (City of Heroes sizes its
+        // own crits with 41, 30-M6)
+        if (crit_bonus > 0)
+            if (Player const* metaPlayer = caster->ToPlayer())
+                if (float const metaBonus = metaPlayer->GetMetaReadBonus(MW_META_STAT_CRIT_DAMAGE_PCT, true))
+                    crit_bonus = int32(float(crit_bonus) * Player::GetMetaFactor(metaBonus));
 
         crit_bonus += damage;
     }
@@ -10238,7 +10319,24 @@ uint32 Unit::MeleeDamageBonusDone(Unit* victim, uint32 pdamage, WeaponAttackType
         if (GetEntry() == 27893)
         {
             if (Unit* owner = GetOwner())
-                return owner->MeleeDamageBonusDone(victim, pdamage, attType, spellProto, damageSchoolMask) / 2;
+            {
+                uint32 damage = owner->MeleeDamageBonusDone(victim, pdamage, attType, spellProto, damageSchoolMask) / 2;
+                // MergedWorlds Meta Progression (30-M3b-core review S3, read site 17; PetDamagePct, C3, T1150): the weapon's strikes are pet damage: its
+                // player's 17, not his 3.  The owner's pass above applied site 3 unless the spell ignores caster modifiers (which drop every done mod,
+                // 17 too: review N8); that factor is divided out again, then 17 multiplies.  One rounding of the owner's pass remains (+-1)
+                if (Player const* metaOwner = owner->ToPlayer(); metaOwner && !(spellProto && spellProto->HasAttribute(SPELL_ATTR3_IGNORE_CASTER_MODIFIERS)))
+                {
+                    float metaFactor = 1.0f;
+                    if (float const ownerBonus = metaOwner->GetMetaReadBonus(MW_META_STAT_PHYSICAL_DAMAGE_PCT, true))
+                        if (float const ownerFactor = Player::GetMetaFactor(ownerBonus); ownerFactor > 0.0f)
+                            metaFactor /= ownerFactor;
+                    if (float const metaBonus = metaOwner->GetMetaBonus(MW_META_STAT_PET_DAMAGE_PCT))
+                        metaFactor *= Player::GetMetaFactor(metaBonus);
+                    if (metaFactor != 1.0f)
+                        damage = uint32(float(damage) * metaFactor);
+                }
+                return damage;
+            }
         }
     }
 
@@ -10403,6 +10501,11 @@ uint32 Unit::MeleeDamageBonusDone(Unit* victim, uint32 pdamage, WeaponAttackType
     // form's module owns the number (spec risk 2)
     if (Player const* metaPlayer = ToPlayer())
         if (float const metaBonus = metaPlayer->GetMetaReadBonus(MW_META_STAT_PHYSICAL_DAMAGE_PCT, true))
+            DoneTotalMod *= Player::GetMetaFactor(metaBonus);
+    // MergedWorlds Meta Progression (30-M3b-core, read site 17; PetDamagePct, C3): a creature a player controls takes that player's one factor on its
+    // weapon hits (as site 4 on its spells; dropped with the done mods below by SPELL_ATTR3_IGNORE_CASTER_MODIFIERS)
+    if (IsCreature() && IsControlledByPlayer())
+        if (float const metaBonus = Player::GetMetaControllerBonus(this, MW_META_STAT_PET_DAMAGE_PCT))
             DoneTotalMod *= Player::GetMetaFactor(metaBonus);
 
     // Some spells don't benefit from done mods
@@ -10634,12 +10737,14 @@ void Unit::Mount(uint32 mount, uint32 VehicleId, uint32 creatureEntry)
         player->SendDirectMessage(&data);
         player->GetSession()->IncrementOrderCounter();
 
-        // MergedWorlds Meta Progression (30-M3a-core review S4, read site 10): MoveSpeedPct is left out while mounted; the mount's speed aura refreshes
-        // only the run speed, so run and swim are worked out here (only for a player holding the stat)
+        // MergedWorlds Meta Progression (30-M3a-core review S4, read site 10): the speeds worked out at once on mounting (only for a player holding the
+        // stat).  30-M3b-core (C1): MoveSpeedPct now applies mounted too, so this is no longer needed for the factor's removal; kept (harmless), so the
+        // mounted rate carries the factor from the first moment, and flight with it
         if (player->GetMetaBonus(MW_META_STAT_MOVE_SPEED_PCT) != 0.0f)
         {
             UpdateSpeed(MOVE_RUN, true);
             UpdateSpeed(MOVE_SWIM, true);
+            UpdateSpeed(MOVE_FLIGHT, true);
         }
     }
 
@@ -10704,7 +10809,8 @@ void Unit::Dismount()
     }
 
     UpdateSpeed(MOVE_RUN, true);
-    // MergedWorlds Meta Progression (30-M3a-core review S4, read site 10): the swim speed takes MoveSpeedPct back too (only for a player holding it)
+    // MergedWorlds Meta Progression (30-M3a-core review S4, read site 10): the swim speed worked out at once on dismounting (only for a player holding
+    // it).  30-M3b-core (C1): the factor no longer depends on the mount; kept (harmless)
     if (Player* player = ToPlayer(); player && player->GetMetaBonus(MW_META_STAT_MOVE_SPEED_PCT) != 0.0f)
         UpdateSpeed(MOVE_SWIM, true);
 }
@@ -11333,12 +11439,13 @@ void Unit::UpdateSpeed(UnitMoveType mtype, bool forced)
     if (main_speed_mod)
         AddPct(speed, main_speed_mod);
 
-    // MergedWorlds Meta Progression (30-M3a-core, read site 10; research 30 6.1 MoveSpeedPct, 10.3): a player's run and swim speed, one factor with the
-    // speed auras (before the normalizing aura and the slows below, as an aura's increase), never while mounted or in a vehicle (it does not stack
-    // with a mount).  No game form skip (plan B2)
-    if ((mtype == MOVE_RUN || mtype == MOVE_SWIM) && IsPlayer())
+    // MergedWorlds Meta Progression (30-M3a-core, read site 10; research 30 6.1 MoveSpeedPct, 10.3): a player's speed, one factor with the speed auras
+    // (before the normalizing aura and the slows below, as an aura's increase).  No game form skip (plan B2).  30-M3b-core (C1, approved default):
+    // run, swim and flight, on foot, swimming, mounted and flying (a mounted rate is the mount's x the factor, D1345); never in a vehicle (the vehicle
+    // moves, T7)
+    if ((mtype == MOVE_RUN || mtype == MOVE_SWIM || mtype == MOVE_FLIGHT) && IsPlayer())
         if (float const metaBonus = ToPlayer()->GetMetaBonus(MW_META_STAT_MOVE_SPEED_PCT))
-            if (!IsMounted() && !GetVehicle())
+            if (!GetVehicle())
                 speed *= Player::GetMetaFactor(metaBonus);
 
     switch (mtype)
@@ -14853,6 +14960,12 @@ bool Unit::SetCharmedBy(Unit* charmer, CharmType type, AuraApplication const* au
     if (IsPlayer())
         sScriptMgr->OnPlayerBeingCharmed(ToPlayer(), charmer, _oldFactionId, charmer->GetFaction());
 
+    // MergedWorlds Meta Progression (30-M3b-core, read site 48; PetMaxHealthPct, C3): a creature a player now charms takes his factor at once
+    // (Creature::UpdateMaxHealth reads it while the charm holds); only for a charmer holding the stat, never a vehicle
+    if (IsCreature() && type != CHARM_TYPE_VEHICLE)
+        if (Player const* metaCharmer = charmer->ToPlayer(); metaCharmer && metaCharmer->GetMetaBonus(MW_META_STAT_PET_MAX_HEALTH_PCT) != 0.0f)
+            UpdateMaxHealth();
+
     return true;
 }
 
@@ -15001,6 +15114,11 @@ void Unit::RemoveCharmedBy(Unit* charmer)
             if (m_speed_rate[i] != _charmStartSpeedRate[i])
                 SendSpeedToController(UnitMoveType(i), targetPlayer);
     }
+
+    // MergedWorlds Meta Progression (30-M3b-core, read site 48; PetMaxHealthPct, C3): the charm is over, so the creature's max health is worked out
+    // without the factor (nothing to revert: it is read live); only when the charmer held the stat
+    if (IsCreature() && type != CHARM_TYPE_VEHICLE && playerCharmer && playerCharmer->GetMetaBonus(MW_META_STAT_PET_MAX_HEALTH_PCT) != 0.0f)
+        UpdateMaxHealth();
 
     // a guardian should always have charminfo
     if (playerCharmer && this != charmer->GetFirstControlled())
@@ -15805,11 +15923,12 @@ void Unit::_ExitVehicle(Position const* exitPosition)
     m_vehicle = nullptr;
 
     // MergedWorlds Meta Progression (30-M3a-core, read site 10): MoveSpeedPct is left out while in a vehicle (Unit::UpdateSpeed), so out of it the run
-    // and swim speeds take it back (no stock path works them out at a vehicle's exit)
+    // and swim speeds take it back (no stock path works them out at a vehicle's exit); 30-M3b-core (C1): flight too
     if (player && player->GetMetaBonus(MW_META_STAT_MOVE_SPEED_PCT) != 0.0f)
     {
         player->UpdateSpeed(MOVE_RUN, true);
         player->UpdateSpeed(MOVE_SWIM, true);
+        player->UpdateSpeed(MOVE_FLIGHT, true);
     }
 
     if (!vehicleBase)

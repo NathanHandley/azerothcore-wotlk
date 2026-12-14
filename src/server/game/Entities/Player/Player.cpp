@@ -51,6 +51,7 @@
 #include "CreatureAI.h"
 #include "DatabaseEnv.h"
 #include "DisableMgr.h"
+#include "EQMovementHooks.h"
 #include "Formulas.h"
 #include "GameEventMgr.h"
 #include "GameGraveyard.h"
@@ -3103,9 +3104,12 @@ void Player::InitStatsForLevel(bool reapplyMods)
     }
 
     //reset attack power, damage and attack speed fields
-    SetFloatValue(UNIT_FIELD_BASEATTACKTIME, 2000.0f);
-    SetFloatValue(UNIT_FIELD_BASEATTACKTIME + 1, 2000.0f); // offhand attack time
-    SetFloatValue(UNIT_FIELD_RANGEDATTACKTIME, 2000.0f);
+    // MergedWorlds Meta Progression (30-M3b-core review N5): the field is the base time times the attack speed percent (SetAttackTime), and that
+    // percent still carries Meta's stat 8 here (a delta kept by Player::_ApplyMetaAttackSpeed; the stock haste auras were removed before a reapply),
+    // so the reset keeps it.  1.0 without Meta: the stock 2000
+    SetFloatValue(UNIT_FIELD_BASEATTACKTIME, 2000.0f * m_modAttackSpeedPct[BASE_ATTACK]);
+    SetFloatValue(UNIT_FIELD_BASEATTACKTIME + 1, 2000.0f * m_modAttackSpeedPct[OFF_ATTACK]); // offhand attack time
+    SetFloatValue(UNIT_FIELD_RANGEDATTACKTIME, 2000.0f * m_modAttackSpeedPct[RANGED_ATTACK]);
 
     SetFloatValue(UNIT_FIELD_MINDAMAGE, 0.0f);
     SetFloatValue(UNIT_FIELD_MAXDAMAGE, 0.0f);
@@ -12397,6 +12401,42 @@ void Player::AddSpellAndCategoryCooldowns(SpellInfo const* spellInfo, uint32 ite
             }
         }
 
+        // MergedWorlds Meta Progression (30-M3b-core, read sites 46 and 39; AbilityCooldownPct, CombatSkillCooldownPct; T9): the player's own spell
+        // and power cooldowns (a spell he knows: not an item's, never the global cooldown or the Ability Link's own, stat 50) times one factor,
+        // 1 + (t46 + t39) / 100 (D1345), where 39 counts only for an EverQuest combat skill (mod-everquest's MetaCombatSkillSelector; unset: 39
+        // does nothing).  Both the spell's and its category's time; every form (City of Heroes recharge is a core cooldown; Ragnarok's skill
+        // delays are mod-rowow's, 30-M5).  Two loads and two branches for a player holding neither (once per cast, not per hit).
+        // The client (probes p46, p46b; scratch COOLDOWN-CLIENT.md): it adds its own full-length lock from its spell data at SMSG_SPELL_GO, which
+        // Spell::_cast sends AFTER this cooldown, keeps every entry and reports the one that ends last, so an SMSG_SPELL_COOLDOWN from here is
+        // outranked; SMSG_MODIFY_COOLDOWN after the go did not apply (p46b).  So when Meta changes the locking time, the spell and its NEW time
+        // (ms) are queued in the Meta state, and after the go Player::FlushMetaCooldownDeltas sends SMSG_CLEAR_COOLDOWN (every client entry for the
+        // spell) then SMSG_SPELL_COOLDOWN with that time (Spell::_cast right after SendSpellGo, SendCooldownEvent after its event, Player::Update
+        // as the net).  The GCD flag is decided here, where the cast is in hand: only an instant cast with a GCD, whose client GCD entry the clear
+        // removes.  The server's own time is the one set below, unchanged.  The explicit time leaves the client no category lock (NOTES N3)
+        float metaCooldown = GetMetaBonus(MW_META_STAT_ABILITY_COOLDOWN_PCT);
+        if (float const metaSkill = GetMetaBonus(MW_META_STAT_COMBAT_SKILL_COOLDOWN_PCT); metaSkill != 0.0f && !itemId &&
+            EverQuestMovementHooks::MetaCombatSkillSelector != nullptr && EverQuestMovementHooks::MetaCombatSkillSelector(this, spellInfo))
+            metaCooldown += metaSkill;
+        // Review N3: a category cooldown the spell keeps from mods (SPELL_ATTR6_NO_CATEGORY_COOLDOWN_MODS) keeps it from Meta too; review Q4: never
+        // the class switch's or the Meta spec switch's own cast
+        if (metaCooldown != 0.0f && !itemId && (rec > 0 || catrec > 0) && HasSpell(spellInfo->Id) && !IsMetaSystemCast(spellInfo->Id))
+        {
+            int32 const lockBefore = std::max(rec > 0 ? rec : catrec, 0);
+            float const metaFactor = GetMetaFactor(metaCooldown);
+            if (rec > 0)
+                rec = int32(float(rec) * metaFactor);
+            if (catrec > 0 && !spellInfo->HasAttribute(SPELL_ATTR6_NO_CATEGORY_COOLDOWN_MODS))
+                catrec = int32(float(catrec) * metaFactor);
+            int32 const lockAfter = std::max(rec > 0 ? rec : catrec, 0);
+            if (lockAfter != lockBefore && m_mwMeta)
+            {
+                int32 const castTime = spell ? spell->GetCastTime() : int32(spellInfo->CalcCastTime(this));
+                bool const instantWithGcd = spellInfo->StartRecoveryTime > 0 && castTime <= 0 && !spellInfo->IsChanneled();
+                m_mwMeta->cooldownDeltas.push_back({ spellInfo->Id, uint32(lockAfter),
+                    uint8(instantWithGcd ? SPELL_COOLDOWN_FLAG_INCLUDE_GCD : SPELL_COOLDOWN_FLAG_NONE) });
+            }
+        }
+
         // replace negative cooldowns by 0
         if (rec < 0) rec = 0;
         if (catrec < 0) catrec = 0;
@@ -12531,6 +12571,9 @@ void Player::SendCooldownEvent(SpellInfo const* spellInfo, uint32 itemId /*= 0*/
     data << uint32(spellInfo->Id);
     data << GetGUID();
     SendDirectMessage(&data);
+
+    // MergedWorlds Meta Progression (30-M3b-core, stat 46, probes p46/p46b): the client starts this lock at the event just sent; Meta's reset follows it
+    FlushMetaCooldownDeltas();
 }
 
 //slot to be excluded while counting

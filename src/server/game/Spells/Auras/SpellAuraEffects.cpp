@@ -33,6 +33,7 @@
 #include "OutdoorPvPMgr.h"
 #include "Pet.h"
 #include "Player.h"
+#include "MWMeta.h"
 #include "MWAstralPassage.h"
 #include "ReputationMgr.h"
 #include "ScriptMgr.h"
@@ -6817,6 +6818,14 @@ void AuraEffect::HandleObsModPowerAuraTick(Unit* target, Unit* caster) const
 
     // ignore negative values (can be result apply spellmods to aura damage
     uint32 amount = std::max(m_amount, 0) * target->GetMaxPower(PowerType) / 100;
+
+    // MergedWorlds Meta Progression (30-M3b-core review S7, read site 40; RestorationPowerPct): a percent-of-max periodic restore (Evocation, Mana Tide
+    // Totem, Hymn of Hope) the factor more, for the player caster, or a totem's owner (T11: a totem takes its owner's); never happiness
+    if (amount > 0 && PowerType != POWER_HAPPINESS && caster)
+        if (Player const* metaPlayer = caster->IsTotem() ? caster->GetCharmerOrOwnerPlayerOrPlayerItself() : caster->ToPlayer())
+            if (float const metaBonus = metaPlayer->GetMetaBonus(MW_META_STAT_RESTORATION_POWER_PCT))
+                amount = uint32(float(amount) * Player::GetMetaFactor(metaBonus));
+
     LOG_DEBUG("spells.aura.effect", "PeriodicTick: {} energize {} for {} dmg inflicted by {}",
                     GetCasterGUID().ToString(), target->GetGUID().ToString(), amount, GetId());
     SpellPeriodicAuraLogInfo pInfo(this, amount, 0, 0, 0, 0.0f, false);
@@ -6851,6 +6860,13 @@ void AuraEffect::HandlePeriodicEnergizeAuraTick(Unit* target, Unit* caster) cons
 
     // ignore negative values (can be result apply spellmods to aura damage
     int32 amount = std::max(m_amount, 0);
+
+    // MergedWorlds Meta Progression (30-M3b-core, read site 40; RestorationPowerPct): a player caster's periodic restore of a resource other than health
+    // (not happiness), the factor more at each tick (the direct restore is Unit::EnergizeBySpell's); a totem's owner holds it (review S7, T11)
+    if (amount > 0 && PowerType != POWER_HAPPINESS && caster)
+        if (Player const* metaPlayer = caster->IsTotem() ? caster->GetCharmerOrOwnerPlayerOrPlayerItself() : caster->ToPlayer())
+            if (float const metaBonus = metaPlayer->GetMetaBonus(MW_META_STAT_RESTORATION_POWER_PCT))
+                amount = int32(float(amount) * Player::GetMetaFactor(metaBonus));
 
     SpellPeriodicAuraLogInfo pInfo(this, amount, 0, 0, 0, 0.0f, false);
     target->SendPeriodicAuraLog(&pInfo);

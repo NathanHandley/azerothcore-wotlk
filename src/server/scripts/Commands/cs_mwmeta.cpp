@@ -24,6 +24,19 @@
  *   .mwmeta spec <1|2>            (30-M2b-core) the live copy's active spec at once: no cast, no combat or place check (a proof tool, spec 8.5)
  *   .mwmeta specswitch <1|2|cancel> [seq=<n>] [grid=<v>]   (30-M2b-core) op 2 (the switch with its timer or spell, checked as the player's) or op 3
  *
+ *   .mwmeta send state            (30-M4, spec 8.1) builds SMSG_MW_META_STATE for the selected player (or you), sends it to that client, and replies
+ *                                 its byte count, an FNV-1a 32 digest of its body and its first bytes in hex
+ *   .mwmeta send grid <part> [page|all] [spec]   (30-M4, spec 8.2) the same for SMSG_MW_META_GRID: part 0 nodes, 1 edges, 2 strings, 4 astral pins,
+ *                                 5 stat texts, 6 node texts (30-M4b; one page, default 0, or all), or 3 a view of the live copy's layout in a spec
+ *                                 (default its active one).  Wire version 3 (30-M4b).  A last word "hex" (30-M4b, for Lane UI's readers) also prints
+ *                                 every byte of each message in hex (96 bytes a line) and logs it whole at INFO (server.mwmeta): .mwmeta send state hex
+ *   .mwmeta packet <request|apply> <hex>   (30-M4) feeds the bytes (the body after the opcode, up to 2048) to the selected player's (or your)
+ *                                 session as CMSG_MW_META_REQUEST (0x56C) or CMSG_MW_META_APPLY (0x56D), through the real handler: its windows, its
+ *                                 checks, its answer to that client (state, pages, chat line).  Replies lastResult and the states sent before and after.
+ *                                 30-M4b: both messages start with version 3 (`.mwmeta packet request 03 00` asks for the state)
+ *   .mwmeta link <node>           (30-M4b, plan metagrid 7) the chat link of a node of the running grid, |Hmwmeta:<node>:<grid version>|h[<name>]|h, as
+ *                                 a link and as raw text (pipes doubled).  Console too: it reads only the immutable grid
+ *
  * check, grid and tune read only the immutable grid and the setting atomics, so the console may run them at any time; the player commands run on the
  * world thread while the maps are idle (part 1's rule).  learn, unlearn, reset and specswitch honor MW.Meta.ApplyIntervalMs like the player's ops
  * (.mwmeta tune ApplyIntervalMs 0 for a quick rig).  An op a GM runs on another player uses that player's rate window, so the player's own next op
@@ -42,6 +55,7 @@
 #include "StringConvert.h"
 #include "StringFormat.h"
 #include "Tokenize.h"
+#include "WorldPacket.h"
 #include <map>
 
 using namespace Acore::ChatCommands;
@@ -69,6 +83,9 @@ public:
             { "reset",      HandleResetCommand,     SEC_GAMEMASTER, Console::No },
             { "spec",       HandleSpecCommand,      SEC_GAMEMASTER, Console::No },
             { "specswitch", HandleSpecSwitchCommand, SEC_GAMEMASTER, Console::No },
+            { "send",       HandleSendCommand,      SEC_GAMEMASTER, Console::No },
+            { "packet",     HandlePacketCommand,    SEC_GAMEMASTER, Console::No },
+            { "link",       HandleLinkCommand,      SEC_GAMEMASTER, Console::Yes },
         };
         static ChatCommandTable commandTable =
         {
@@ -153,9 +170,9 @@ public:
         MWMetaNode const* node = grid.GetNode(*nodeId);
         if (!node)
             return Fail(handler, Acore::StringFormat("mwmeta grid: no node {} in the running grid", *nodeId));
-        handler->SendSysMessage(Acore::StringFormat("mwmeta grid node {} '{}': kind {}{}, cell ({}, {}), start_role {}, world_tag {}, group {}, cost {}, icon '{}'",
+        handler->SendSysMessage(Acore::StringFormat("mwmeta grid node {} '{}': kind {}{}, at ({}, {}), start_role {}, world_tag {}, group {}, cost {}, role_mask {}, band {}, icon '{}'",
             node->id, node->name, node->kind, node->IsStart() ? " (start)" : "", node->x, node->y, node->startRole, node->worldTag, node->exclusiveGroup,
-            node->cost, node->icon));
+            node->cost, node->roleMask, node->band, node->icon));
         for (MWMetaEffect const& effect : node->effects)
         {
             MWMetaStatInfo const* info = GetMWMetaStatInfo(effect.stat);
@@ -166,6 +183,17 @@ public:
         for (uint16 next : node->neighbors)
             neighbors += (neighbors.empty() ? "" : ", ") + std::to_string(next);
         handler->SendSysMessage(Acore::StringFormat("mwmeta grid node {} neighbors: {}", node->id, neighbors.empty() ? std::string("none") : neighbors));
+        // 30-M4b: its edges' drawing and its text lines
+        std::string shapes;
+        for (MWMetaEdge const& edge : grid.edges)
+            if (edge.a == node->id || edge.b == node->id)
+                shapes += Acore::StringFormat("{}{}-{} shape {}{}", shapes.empty() ? "" : ", ", edge.a, edge.b, edge.shape,
+                    edge.shape == MW_META_EDGE_SHAPE_ARC_CENTER ? Acore::StringFormat(" about ({}, {})", edge.cx, edge.cy) : std::string());
+        if (!shapes.empty())
+            handler->SendSysMessage(Acore::StringFormat("mwmeta grid node {} edges: {}", node->id, shapes));
+        for (MWMetaNodeText const& text : grid.nodeTexts)
+            if (text.node == node->id)
+                handler->SendSysMessage(Acore::StringFormat("mwmeta grid node {} text {} (worlds 0x{:04X}): {}", node->id, text.idx, text.worlds, text.text));
         if (node->exclusiveGroup)
         {
             auto itr = grid.groups.find(node->exclusiveGroup);
@@ -213,8 +241,9 @@ public:
             switchText = Acore::StringFormat("to spec {} of {}, {} ms left ({})", state->specSwitch.spec, player->GetMetaComboText(state->specSwitch.combo),
                 player->GetMetaSpecSwitchMsLeft(), state->specSwitch.spellId ? Acore::StringFormat("spell {}{}", state->specSwitch.spellId,
                 state->specSwitch.castLanded ? ", landed" : "") : std::string("timer"));
-        handler->SendSysMessage(Acore::StringFormat("mwmeta state {}: last result {} ({}); spec switch {}", player->GetName(), uint32(state->lastResult),
-            GetMWMetaResultText(state->lastResult), switchText));
+        handler->SendSysMessage(Acore::StringFormat("mwmeta state {}: last result {} ({}); spec switch {}; states sent {}{}; editable {}", player->GetName(),
+            uint32(state->lastResult), GetMWMetaResultText(state->lastResult), switchText, state->stateSends, state->stateSendPending ? " (one pending)" : "",
+            player->IsMetaEditable() ? "yes" : "no"));
         // 30-M3a-core: the bonus vector as the read sites see it, what it was built with, and whether the stats have seen it
         handler->SendSysMessage(Acore::StringFormat("mwmeta state {} bonus: [{}]; built in combat {}, out-of-combat effects {}, PvP scale {}; {}; computes {}, applies {}{}",
             player->GetName(), GetMWMetaBonusText(player->GetMetaBonusVector(), state->bonusCappedMask), state->bonusBuiltInCombat ? "yes" : "no",
@@ -224,9 +253,20 @@ public:
         handler->SendSysMessage(Acore::StringFormat("mwmeta state {} numbers: max health {}, max mana {}, run rate {}, swim rate {}, mounted {}, in a vehicle {}, in combat {}",
             player->GetName(), player->GetMaxHealth(), player->GetMaxPower(POWER_MANA), player->GetSpeedRate(MOVE_RUN), player->GetSpeedRate(MOVE_SWIM),
             player->IsMounted() ? "yes" : "no", player->GetVehicle() ? "yes" : "no", player->IsInCombat() ? "yes" : "no"));
+        // 30-M3b-core: the stored numbers the new sites feed (7 crit, 43 hit, 8 attack timers, 10 flight), the regen tick and the pool maximums of
+        // site 2's other branches (for the proofs; the per-hit sites are measured in combat)
+        handler->SendSysMessage(Acore::StringFormat("mwmeta state {} numbers2: flight rate {}, melee crit {}, ranged crit {}, spell crit {}, melee hit {}, ranged hit {}, "
+            "spell hit {}, attack time {} {} {}, attack speed on the timers {}, rage max {}, energy max {}, runic max {}, SP max {}, endurance max {}, tick {}{}",
+            player->GetName(), player->GetSpeedRate(MOVE_FLIGHT), player->GetFloatValue(PLAYER_CRIT_PERCENTAGE), player->GetFloatValue(PLAYER_RANGED_CRIT_PERCENTAGE),
+            player->GetFloatValue(PLAYER_SPELL_CRIT_PERCENTAGE1 + SPELL_SCHOOL_FIRE), player->m_modMeleeHitChance, player->m_modRangedHitChance,
+            player->m_modSpellHitChance, player->GetAttackTime(BASE_ATTACK), player->GetAttackTime(OFF_ATTACK), player->GetAttackTime(RANGED_ATTACK),
+            state->attackSpeedApplied, player->GetMaxPower(POWER_RAGE), player->GetMaxPower(POWER_ENERGY), player->GetMaxPower(POWER_RUNIC_POWER),
+            player->GetMaxPower(POWER_RO_SP), player->GetMaxPower(POWER_COH_ENDURANCE), state->bonusHasTick ? "on" : "off",
+            state->bonusFormRefresh ? "; a form refresh pending" : ""));
         if (player->GetGameFormWorld() != MW_CLASS_WORLD_NONE)
-            handler->SendSysMessage(Acore::StringFormat("mwmeta state {} bonus: a game form of world {} is on: read sites 3-6 (physical, magic, healing done; damage "
-                "taken) skip the vector; 1, 2 and 10 read it", player->GetName(), uint32(player->GetGameFormWorld())));
+            handler->SendSysMessage(Acore::StringFormat("mwmeta state {} bonus: a game form of world {} is on: the sites inside math its engine replaces (3-9, 41-43) "
+                "skip the vector; site 1 reads only the stats of that world's set (1 and 32 not in the Ragnarok or City of Heroes form, 33 only in the City of "
+                "Heroes form); 2 and 34-38 by pool, 10, 17, 39, 40, 45-50 read it, 11 and 12 unless the form regenerates by its own rules", player->GetName(), uint32(player->GetGameFormWorld())));
         // 30-M2a-2: the live copy's points as worked out now (read only: the stored earned is raised by the update or .mwmeta recompute)
         if (live.IsSet())
         {
@@ -398,7 +438,7 @@ public:
         bool const changed = player->RecomputeMetaBonus("a GM recompute");
         bool const applied = state && state->bonusApplies != appliesBefore;     // review N8: an unchanged but unapplied vector is applied too
         handler->SendSysMessage(Acore::StringFormat("mwmeta recompute {} bonus: [{}]; {}{}", player->GetName(), GetMWMetaBonusText(player->GetMetaBonusVector(),
-            state ? state->bonusCappedMask : 0), changed ? "changed" : "unchanged", applied ? ", applied (stats, speeds, OnPlayerMetaBonusChanged)" : ""));
+            state ? state->bonusCappedMask : MWMetaStatMask()), changed ? "changed" : "unchanged", applied ? ", applied (stats, speeds, OnPlayerMetaBonusChanged)" : ""));
         return true;
     }
 
@@ -602,7 +642,212 @@ public:
                 state->writePending = true;
                 // 30-M3a-core: a running value may change the bonus vector (MW.Meta.Enable, MW.Meta.PvPScale); worked out at the player's next update
                 state->bonusDirty = true;
+                // 30-M4: and the state (flags, maxEarnable, the caps); pushed at the next update only while Meta Progression is on
+                state->stateSendPending = true;
             }
+    }
+
+    // ================================================================== 30-M4: the wire's commands
+
+    // FNV-1a 32 over a message's body (the bytes after the opcode): a proof compares it with the digest of the bytes it expects
+    static uint32 MetaDigest(WorldPacket const& data)
+    {
+        uint32 hash = 2166136261u;
+        if (data.size())
+        {
+            uint8 const* bytes = data.contents();
+            for (std::size_t i = 0; i < data.size(); ++i)
+            {
+                hash ^= bytes[i];
+                hash *= 16777619u;
+            }
+        }
+        return hash;
+    }
+
+    static std::string MetaHexHead(WorldPacket const& data, std::size_t max)
+    {
+        static char const* const digits = "0123456789abcdef";
+        std::string text;
+        std::size_t const shown = std::min(data.size(), max);
+        if (shown)
+        {
+            uint8 const* bytes = data.contents();
+            for (std::size_t i = 0; i < shown; ++i)
+            {
+                text += digits[bytes[i] >> 4];
+                text += digits[bytes[i] & 0x0F];
+            }
+        }
+        if (data.size() > max)
+            text += "...";
+        return text.empty() ? std::string("-") : text;
+    }
+
+    static void ReplyMetaSent(ChatHandler* handler, Player* player, char const* what, WorldPacket const& data, bool hex = false)
+    {
+        handler->SendSysMessage(Acore::StringFormat("mwmeta send {}: {}, {} bytes, digest {:08X}; {}", player->GetName(), what, data.size(), MetaDigest(data),
+            MetaHexHead(data, 48)));
+        if (!hex)
+            return;
+        // 30-M4b: the whole body (after the opcode) in hex, for a reader's test vector: 96 bytes a chat line, the whole of it in one log line
+        std::string const all = MetaHexHead(data, data.size());
+        for (std::size_t offset = 0; offset < all.size(); offset += 192)
+            handler->SendSysMessage(Acore::StringFormat("mwmeta send hex +{}: {}", offset / 2, all.substr(offset, 192)));
+        LOG_INFO("server.mwmeta", ".mwmeta send {} hex: {}, {} bytes, digest {:08X}: {}", player->GetName(), what, data.size(), MetaDigest(data), all);
+    }
+
+    static bool HandleSendCommand(ChatHandler* handler, Tail text)
+    {
+        std::vector<std::string_view> words = Acore::Tokenize(text, ' ', false);
+        // 30-M4b: a last word "hex" prints every byte (ReplyMetaSent)
+        bool const hex = words.size() > 1 && words.back() == "hex";
+        if (hex)
+            words.pop_back();
+        if (words.empty() || (words[0] != "state" && words[0] != "grid"))
+            return Fail(handler, "mwmeta send: state [hex], or grid <part 0-6> [page|all] [spec] [hex]");
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (!player || !player->GetSession())
+            return Fail(handler, "mwmeta send: select a player");
+
+        if (words[0] == "state")
+        {
+            if (words.size() != 1)
+                return Fail(handler, "mwmeta send state: nothing may follow");
+            WorldPacket data(SMSG_MW_META_STATE, 128);
+            player->BuildMetaStatePacket(data);
+            player->SendDirectMessage(&data);
+            ReplyMetaSent(handler, player, "SMSG_MW_META_STATE (0x56A)", data, hex);
+            return true;
+        }
+
+        Optional<uint32> part = words.size() > 1 ? Acore::StringTo<uint32>(words[1]) : Optional<uint32>();
+        if (!part || *part >= MW_META_GRID_PART_COUNT)
+            return Fail(handler, "mwmeta send grid: a part 0-6 (0 nodes, 1 edges, 2 strings, 3 a view of the live layout, 4 astral pins, 5 stat texts, 6 node texts)");
+        if (*part == MW_META_GRID_PART_VIEW)
+        {
+            if (words.size() > 3)
+                return Fail(handler, "mwmeta send grid 3 [spec]");
+            MWMetaState const* state = player->GetMetaState();
+            if (!state || !state->loaded)
+                return Fail(handler, Acore::StringFormat("mwmeta send grid 3 {}: no Meta state loaded", player->GetName()));
+            MWMetaCombo const live = player->GetMetaLiveCombo();
+            auto itr = state->copies.find(live);
+            if (itr == state->copies.end())
+                return Fail(handler, Acore::StringFormat("mwmeta send grid 3 {}: the live copy has no rows", player->GetName()));
+            Optional<uint32> spec = words.size() > 2 ? Acore::StringTo<uint32>(words[2]) : Optional<uint32>(itr->second.activeSpec);
+            if (!spec || *spec < 1 || *spec > MW_META_SPEC_COUNT)
+                return Fail(handler, "mwmeta send grid 3: spec 1 or 2");
+            WorldPacket data(SMSG_MW_META_GRID, 64);
+            if (!player->BuildMetaViewPacket(live, uint8(*spec), data))
+                return Fail(handler, "mwmeta send grid 3: no such copy or spec");
+            player->SendDirectMessage(&data);
+            ReplyMetaSent(handler, player, Acore::StringFormat("SMSG_MW_META_GRID (0x56B) part 3, {} spec {}", player->GetMetaComboText(live), *spec).c_str(), data, hex);
+            return true;
+        }
+
+        if (words.size() > 3)
+            return Fail(handler, "mwmeta send grid <part> [page|all]");
+        // Review N8: a grid with errors is never sent (the client's promise: no shape > 2, no page of a broken grid); .mwmeta check shows it
+        if (!sMWMetaMgr->IsGridValid())
+            return Fail(handler, "mwmeta send grid: the running grid is absent or has errors (.mwmeta check); its pages are not sent");
+        std::vector<WorldPacket> const& pages = sMWMetaMgr->GetGridPages(uint8(*part));     // review S3: the pages built at startup
+        bool const all = words.size() > 2 && words[2] == "all";
+        Optional<uint32> page = (words.size() > 2 && !all) ? Acore::StringTo<uint32>(words[2]) : Optional<uint32>(0);
+        if (!page || *page >= pages.size())
+            return Fail(handler, Acore::StringFormat("mwmeta send grid {}: the part has {} pages (0-{}), or all", *part, pages.size(), pages.empty() ? 0 : pages.size() - 1));
+        std::size_t const first = all ? 0 : *page;
+        std::size_t const last = all ? pages.size() : *page + 1;
+        for (std::size_t i = first; i < last; ++i)
+        {
+            WorldPacket const& data = pages[i];
+            player->SendDirectMessage(&data);
+            // Bytes 6-9 of a page: its index and the part's total (after version, gridVersion, part)
+            ReplyMetaSent(handler, player, Acore::StringFormat("SMSG_MW_META_GRID (0x56B) part {} page {} of {} (index {}, total {})", *part, i, pages.size(),
+                data.read<uint16>(6), data.read<uint16>(8)).c_str(), data, hex);
+        }
+        return true;
+    }
+
+    static bool HandlePacketCommand(ChatHandler* handler, std::string kind, Tail hex)
+    {
+        if (kind != "request" && kind != "apply")
+            return Fail(handler, "mwmeta packet: request or apply, then the bytes in hex (spaces allowed)");
+        std::vector<uint8> bytes;
+        uint8 high = 0;
+        bool half = false;
+        for (char c : std::string_view(hex))
+        {
+            if (c == ' ')
+                continue;
+            uint8 nibble = 0;
+            if (c >= '0' && c <= '9')
+                nibble = uint8(c - '0');
+            else if (c >= 'a' && c <= 'f')
+                nibble = uint8(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F')
+                nibble = uint8(c - 'A' + 10);
+            else
+                return Fail(handler, Acore::StringFormat("mwmeta packet: '{}' is not a hex digit", c));
+            if (half)
+            {
+                bytes.push_back(uint8(high << 4 | nibble));
+                if (bytes.size() > 2048)
+                    return Fail(handler, "mwmeta packet: at most 2048 bytes");
+            }
+            else
+                high = nibble;
+            half = !half;
+        }
+        if (half)
+            return Fail(handler, "mwmeta packet: an odd number of hex digits");
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (!player || !player->GetSession())
+            return Fail(handler, "mwmeta packet: select a player");
+        WorldSession* session = player->GetSession();
+        MWMetaState const* state = player->GetMetaState();
+        uint32 const sendsBefore = state ? state->stateSends : 0;
+
+        bool const apply = kind == "apply";
+        WorldPacket packet(apply ? CMSG_MW_META_APPLY : CMSG_MW_META_REQUEST, bytes.size());
+        if (!bytes.empty())
+            packet.append(bytes.data(), bytes.size());
+        LOG_INFO("server.mwmeta", ".mwmeta packet: {} bytes as {} to the session of {} ({}) by {}", bytes.size(), apply ? "0x56D" : "0x56C", player->GetName(),
+            player->GetGUID().GetCounter(), GmName(handler));
+        if (apply)
+            session->HandleMWMetaApplyOpcode(packet);
+        else
+            session->HandleMWMetaRequestOpcode(packet);
+
+        state = player->GetMetaState();
+        handler->SendSysMessage(Acore::StringFormat("mwmeta packet {}: {} bytes through the {} handler; lastResult {} ({}); states sent {} -> {}{}", player->GetName(),
+            bytes.size(), apply ? "0x56D" : "0x56C", state ? uint32(state->lastResult) : 0u, state ? GetMWMetaResultText(state->lastResult) : "no Meta state",
+            sendsBefore, state ? state->stateSends : 0u, (state && state->stateSendPending) ? "; one owed at the next update" : ""));
+        return true;
+    }
+
+    // 30-M4b (plan metagrid 7): a node's chat link as the server accepts it (Hyperlinks.cpp, LinkTags::mwmeta): the running grid's version, the node's
+    // name as the text; the color is free (this one is the Meta window's suggestion, not checked)
+    static bool HandleLinkCommand(ChatHandler* handler, uint16 nodeId)
+    {
+        MWMetaGrid const& grid = sMWMetaMgr->GetGrid();
+        if (!grid.present)
+            return Fail(handler, "mwmeta link: no grid is loaded");
+        MWMetaNode const* node = grid.GetNode(nodeId);
+        if (!node)
+            return Fail(handler, Acore::StringFormat("mwmeta link: no node {} in the running grid v{}", nodeId, grid.version));
+        std::string const link = Acore::StringFormat("|cff66bbff|Hmwmeta:{}:{}|h[{}]|h|r", node->id, grid.version, node->name);
+        std::string raw;
+        for (char c : link)
+        {
+            raw += c;
+            if (c == '|')
+                raw += '|';
+        }
+        handler->SendSysMessage(Acore::StringFormat("mwmeta link {} (grid v{}{}): {}", node->id, grid.version,
+            node->name.find('|') != std::string::npos ? "; its name holds '|': the link can never validate" : "", link));
+        handler->SendSysMessage("mwmeta link raw: " + raw);
+        return true;
     }
 
     static bool HandleTuneCommand(ChatHandler* handler, Optional<std::string> key, Optional<std::string> value)
@@ -646,7 +891,11 @@ public:
         if (reload)
             for (auto const& [guid, online] : ObjectAccessor::GetPlayers())
                 if (online)
+                {
                     mwmeta_commandscript::MarkOverspentCheck(online);
+                    // 30-M4 (review N10): 0x57C's metaFree and metaFlags follow MW.Meta.Enable and TestGrants, as after a tune
+                    online->MarkProgressionSummaryDirty();
+                }
     }
 };
 

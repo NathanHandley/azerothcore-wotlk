@@ -1384,14 +1384,17 @@ public:
 
     /**
      * @brief MergedWorlds Meta Progression (research 30 D1322, 30-M3a-core): the Meta bonus vector changed and the core has applied its own read
-     *        sites (UpdateAllStats with max health and the primary resource's maximum, the run and swim speeds).  Read the totals through
-     *        Player::GetMetaBonus(MWMetaStat) (MWMeta.h's stat ids; percent or points as research 30 section 6.1 says, after the caps and the PvP
-     *        scale) and work out your world's own numbers again (Ragnarok's status calc, City of Heroes' attribute totals, research 36's
-     *        mechanics).  Never apply MaxHealthPct (1) or MaxPowerPct (2) yourself: the core applies them after OnPlayerAfterUpdateMaxHealth and
-     *        OnPlayerAfterUpdateMaxPower.  Called only on a real change, in the world: after the login's first update (the vector itself is
+     *        sites (UpdateAllStats with max health, the pools' maximums and the stored crit and hit chances; the run, swim and flight speeds;
+     *        the attack timers; the controlled units' max health).  Read the totals through Player::GetMetaBonus(MWMetaStat) (MWMeta.h's 128-slot
+     *        register: each id's unit kind and world set in GetMWMetaStatInfo; after the caps and the PvP scale, which skips keystones) and work
+     *        out your world's own numbers again (Ragnarok's status calc and its 51-56 points, City of Heroes' attribute totals, the keystone
+     *        handlers).  Read only the ids whose world set names your world.  Never apply max health (1, 32, 33) or a pool's maximum (2, 34-38)
+     *        yourself: the core applies them after OnPlayerAfterUpdateMaxHealth and OnPlayerAfterUpdateMaxPower (30-M3b-core contract, SHARED.md).
+     *        Called only on a real change, in the world: after the login's first update (the vector itself is
      *        ready before OnPlayerBeforeLoadActions), at the end of a class switch, after an apply, a reset, a spec switch landing, a role change,
      *        combat entered or left with an out-of-combat effect in the layout (at the next update, never inside the combat state change), a
-     *        battleground or arena map with a PvP scale, a tune.  Not at a game form's start or end: the vector does not change there.  The player's map thread (or the world thread while the maps are idle)
+     *        battleground or arena map with a PvP scale, a tune.  Not at a game form's start or end: the vector does not change there (the core
+     *        works its own form-dependent numbers out again then, without this hook).  The player's map thread (or the world thread while the maps are idle)
      *
      * @param player Contains information about the Player
      */

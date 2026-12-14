@@ -18,6 +18,7 @@
 #include "Hyperlinks.h"
 #include "Common.h"
 #include "DBCStores.h"
+#include "MWMeta.h"
 #include "ObjectMgr.h"
 #include "QuestDef.h"
 #include "SharedDefines.h"
@@ -349,6 +350,21 @@ struct LinkValidator<LinkTags::found>
     }
 };
 
+// MergedWorlds Meta Progression (30-M4b): the text is the node's name (the grid's one name, sent to every client in part 2); the color is free
+template <>
+struct LinkValidator<LinkTags::mwmeta>
+{
+    static bool IsTextValid(MWMetaNode const* node, std::string_view text)
+    {
+        return node && text == node->name;
+    }
+
+    static bool IsColorValid(MWMetaNode const*, HyperlinkColor)
+    {
+        return true;
+    }
+};
+
 template <typename TAG>
 static bool ValidateAs(HyperlinkInfo const& info)
 {
@@ -371,6 +387,17 @@ static bool ValidateAs(HyperlinkInfo const& info)
     return true;
 }
 
+// MergedWorlds (30-M4b, plan metagrid 7): an mwmeta link is valid iff the node exists, the grid version matches and the text is the node's name, at
+// every ChatStrictLinkChecking.Severity (its failure is never a kick, so the text test costs nothing); the color is never checked
+template <>
+bool ValidateAs<LinkTags::mwmeta>(HyperlinkInfo const& info)
+{
+    MWMetaNode const* node = nullptr;
+    if (!LinkTags::mwmeta::StoreTo(node, info.data))
+        return false;
+    return LinkValidator<LinkTags::mwmeta>::IsTextValid(node, info.text);
+}
+
 #define TryValidateAs(T) do { if (info.tag == T::tag()) return ValidateAs<T>(info); } while (0);
 
 static bool ValidateLinkInfo(HyperlinkInfo const& info)
@@ -389,6 +416,7 @@ static bool ValidateLinkInfo(HyperlinkInfo const& info)
     TryValidateAs(glyph);
     TryValidateAs(item);
     TryValidateAs(itemset);
+    TryValidateAs(mwmeta);
     TryValidateAs(player);
     TryValidateAs(quest);
     TryValidateAs(skill);
@@ -401,9 +429,25 @@ static bool ValidateLinkInfo(HyperlinkInfo const& info)
     return false;
 }
 
+// MergedWorlds (30-M4b, Integrator T1188): a tag whose failing link is dropped or sent as plain text, never a kick.  Only mwmeta: a node link goes
+// stale whenever the grid version changes, and a player who pastes an old one must not be kicked
+static bool IsQuietLinkTag(std::string_view tag)
+{
+    return tag == LinkTags::mwmeta::tag();
+}
+
 // Validates all hyperlinks and control sequences contained in str
 bool Acore::Hyperlinks::CheckAllLinks(std::string_view str)
 {
+    return CheckAllLinksDetailed(str) == LinkCheckResult::Ok;
+}
+
+// The stock CheckAllLinks, with one change (30-M4b): a well-formed link of a quiet tag that fails its validation marks the message QuietFailure and
+// the scan goes on; any other failure returns Invalid at once (so a quiet failure beside a bad item link is still Invalid)
+Acore::Hyperlinks::LinkCheckResult Acore::Hyperlinks::CheckAllLinksDetailed(std::string_view str)
+{
+    bool quietFailure = false;
+
     // Step 1: Disallow all control sequences except ||, |H, |h, |c and |r
     {
         std::string_view::size_type pos = 0;
@@ -411,12 +455,12 @@ bool Acore::Hyperlinks::CheckAllLinks(std::string_view str)
         {
             ++pos;
             if (pos == str.length())
-                return false;
+                return LinkCheckResult::Invalid;
             char next = str[pos];
             if (next == 'H' || next == 'h' || next == 'c' || next == 'r' || next == '|')
                 ++pos;
             else
-                return false;
+                return LinkCheckResult::Invalid;
         }
     }
 
@@ -437,14 +481,64 @@ bool Acore::Hyperlinks::CheckAllLinks(std::string_view str)
             }
 
             HyperlinkInfo info = ParseSingleHyperlink(str.substr(pos));
-            if (!info || !ValidateLinkInfo(info))
-                return false;
+            if (!info)
+                return LinkCheckResult::Invalid;
+            if (!ValidateLinkInfo(info))
+            {
+                if (!IsQuietLinkTag(info.tag))
+                    return LinkCheckResult::Invalid;
+                quietFailure = true;
+            }
 
-            // tag is fine, find the next one
+            // tag is fine (or quietly failed), find the next one
             str = info.tail;
         }
     }
 
-    // all tags are valid
-    return true;
+    // all tags are valid, or only quiet ones failed
+    return quietFailure ? LinkCheckResult::QuietFailure : LinkCheckResult::Ok;
+}
+
+// MergedWorlds (30-M4b, T1188).  Walks str the way CheckAllLinksDetailed's step 2 does ("||" skipped, a link parsed at every other '|'); a parse
+// failure stops the walk (the check then refuses the message as before).  A failing mwmeta link [pos, pos + its length) becomes "[<text>]".
+// Review N1: the result is built in one pass (no in-place replace per link), so a long ticket full of links costs linear time
+uint32 Acore::Hyperlinks::StripInvalidMWMetaLinks(std::string& str)
+{
+    std::string_view const in(str);
+    std::string out;
+    std::size_t copied = 0;             // in[0, copied) is already in out
+    uint32 stripped = 0;
+    std::string_view::size_type pos = 0;
+    while ((pos = in.find('|', pos)) != std::string_view::npos)
+    {
+        if (pos + 1 < in.size() && in[pos + 1] == '|')      // an escaped pipe
+        {
+            pos += 2;
+            continue;
+        }
+
+        std::string_view const rest = in.substr(pos);
+        HyperlinkInfo info = ParseSingleHyperlink(rest);
+        if (!info)
+            break;
+        std::size_t const linkLength = rest.size() - info.tail.size();
+        if (info.tag == LinkTags::mwmeta::tag() && !ValidateLinkInfo(info))
+        {
+            if (!stripped)
+                out.reserve(in.size());
+            out.append(in.substr(copied, pos - copied));
+            out += '[';
+            out.append(info.text);
+            out += ']';
+            copied = pos + linkLength;
+            ++stripped;
+        }
+        pos += linkLength;
+    }
+    if (stripped)
+    {
+        out.append(in.substr(copied));
+        str = std::move(out);           // in (a view of str) is not used after this
+    }
+    return stripped;
 }

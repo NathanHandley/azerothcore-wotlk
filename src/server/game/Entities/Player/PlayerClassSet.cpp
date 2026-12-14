@@ -754,6 +754,10 @@ bool Player::BeginGameForm(uint8 world)
     m_mwGameFormLevelPutBack = 0;
     // MW-DEV stage 10 chunk 10.5 (TODO T108 e): the class spells' list again, its locked entries dormant in the form (at the next safe point)
     m_mwClassSpellsFormResend = true;
+    // 30-M4 (plan B3 "form enter/leave", spec 4.5): no recompute; the Meta state again for its stat block's inert flags (at the next update).
+    // 30-M3b-core: the numbers that depend on the form (site 1's world rule, 7's crit chance, 8's attack timers) are worked out again then too
+    MarkMetaStateDirty();
+    OnMetaGameFormChanged();
     LOG_DEBUG("server.mwclass", "Player::BeginGameForm: player {} ({}) on map {} takes the form of world {} ({}); own level {}, money {}, health {}", GetName(),
         GetGUID().GetCounter(), GetMapId(), uint32(world), handler->GetName(), uint32(own.level), own.money, own.health);
     return true;
@@ -775,6 +779,9 @@ void Player::EndGameForm(uint8 world)
     m_mwGameFormEndedAtMS = uint64(GameTime::GetGameTimeMS().count());
     // MW-DEV stage 10 chunk 10.5 (TODO T108 e): the class spells' list again, its locked entries back in the spell book (at the next safe point)
     m_mwClassSpellsFormResend = true;
+    // 30-M4 (plan B3, spec 4.5): the Meta state again for its inert flags (at the next update).  30-M3b-core: and the form-dependent numbers
+    MarkMetaStateDirty();
+    OnMetaGameFormChanged();
 }
 
 void Player::SetGameFormOwnPower(Powers power, uint32 value)

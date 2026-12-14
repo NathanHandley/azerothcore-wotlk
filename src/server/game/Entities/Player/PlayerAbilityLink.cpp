@@ -31,6 +31,7 @@
 #include "GridNotifiersImpl.h"
 #include "Log.h"
 #include "MWClasses.h"
+#include "MWMeta.h"
 #include "MWWorlds.h"
 #include "Map.h"
 #include "MotionMaster.h"
@@ -214,6 +215,17 @@ namespace
     uint64 NowMs()
     {
         return uint64(GameTime::GetGameTimeMS().count());
+    }
+
+    // MergedWorlds Meta Progression (30-M3b-core, read site 50; AbilityLinkCooldownSec): the link cooldown a joint cast starts, MW.AbilityLink.Cooldown
+    // plus the player's total in seconds (a negative total shortens it: Identity Sync -1 s each, Identity Symbiosis -6 s), never below 0.  Every form
+    // (the Ability Link is the core's)
+    uint32 GetLinkCooldownMs(Player const* player)
+    {
+        int64 cooldown = MWAbilityLink::GetInt(MWAbilityLink::SETTING_COOLDOWN);
+        if (float const metaBonus = player->GetMetaBonus(MW_META_STAT_ABILITY_LINK_COOLDOWN_SEC))
+            cooldown += int64(std::lround(double(metaBonus) * 1000.0));
+        return uint32(std::max<int64>(cooldown, 0));
     }
 
     LinkState* FindState(Player const* player)
@@ -1390,7 +1402,7 @@ void MWAbilityLink::SendLinkState(Player* player, uint8 kind, uint8 result, uint
     LinkState const* st = FindState(player);
     uint64 const now = NowMs();
     uint32 const cooldownLeft = st && st->cooldownUntilMs > now ? uint32(st->cooldownUntilMs - now) : 0;
-    uint32 const cooldownTotal = st && st->cooldownTotalMs ? st->cooldownTotalMs : uint32(GetInt(SETTING_COOLDOWN));
+    uint32 const cooldownTotal = st && st->cooldownTotalMs ? st->cooldownTotalMs : GetLinkCooldownMs(player);
 
     // 30 bytes (PLAN.md contract 8)
     WorldPacket data(SMSG_MW_ABILITY_LINK_STATE, 30);
@@ -1660,7 +1672,7 @@ void MWAbilityLink::OnCast(Spell* spell)
         if (castResult == SPELL_CAST_OK)
         {
             code = RESULT_WENT;
-            uint32 const cooldown = uint32(GetInt(SETTING_COOLDOWN));
+            uint32 const cooldown = GetLinkCooldownMs(player);
             st->cooldownTotalMs = cooldown;
             st->cooldownUntilMs = NowMs() + cooldown;
         }
@@ -1672,7 +1684,7 @@ void MWAbilityLink::OnCast(Spell* spell)
     // link cooldown starts even when the partner is refused or fails here (no free haste from a refused partner)
     if (code != RESULT_WENT && jointMs < triggerMs)
     {
-        uint32 const cooldown = uint32(GetInt(SETTING_COOLDOWN));
+        uint32 const cooldown = GetLinkCooldownMs(player);
         st->cooldownTotalMs = cooldown;
         st->cooldownUntilMs = NowMs() + cooldown;
         why += Acore::StringFormat(" (the trigger was shortened {} -> {} ms: the link cooldown starts)", triggerMs, jointMs);

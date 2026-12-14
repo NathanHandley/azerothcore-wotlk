@@ -611,6 +611,10 @@ public:
     // Returns true if all contained hyperlinks are valid
     // May kick player on false depending on world config (handler should abort)
     bool ValidateHyperlinksAndMaybeKick(std::string_view str);
+    // MergedWorlds (30-M4b, Integrator T1188): the same for a message the caller may change: a failing mwmeta link (another grid version, an unknown
+    // node, edited text) is first rewritten as its plain [text] (Acore::Hyperlinks::StripInvalidMWMetaLinks), then the check above runs.  Chat and
+    // tickets pass a std::string and take this one
+    bool ValidateHyperlinksAndMaybeKick(std::string& str);
     // Returns true if the message contains no hyperlinks
     // May kick player on false depending on world config (handler should abort)
     bool DisallowHyperlinksAndMaybeKick(std::string_view str);
@@ -1061,6 +1065,23 @@ public:                                                 // opcodes handlers
     void HandleMWLinkCastIntentOpcode(WorldPacket& recvPacket);   // MergedWorlds Ability Link (research 29, 29-E1): CMSG_MW_LINK_CAST_INTENT
     void HandleMWActionLinkSetOpcode(WorldPacket& recvPacket);    // MergedWorlds Ability Link (research 29, 29-E1): CMSG_MW_ACTION_LINK_SET
     void HandleMWLoginIdentityOpcode(WorldPacket& recvPacket);    // MW-DEV 18.19a (Handlers\MWLoginIdentity.cpp): MSG_MW_LOGIN_IDENTITY
+    void HandleMWMetaRequestOpcode(WorldPacket& recvPacket);      // MergedWorlds Meta Progression (research 30 section 8.3, 30-M4; Handlers\MetaHandler.cpp): CMSG_MW_META_REQUEST
+    void HandleMWMetaApplyOpcode(WorldPacket& recvPacket);        // MergedWorlds Meta Progression (research 30 section 8.4, 30-M4): CMSG_MW_META_APPLY
+    // 30-M4: the session's Meta request and apply windows (Handlers\MetaHandler.cpp; the world thread only, both handlers are PROCESS_THREADUNSAFE)
+    struct MWMetaSessionThrottle
+    {
+        bool requestSeen[3] = { false, false, false };  // 0x56C what 0 state, 3 view, 4 pins: each its own window of MW_META_REQUEST_SPACING_MS (review
+        uint32 lastRequestMs[3] = { 0, 0, 0 };          // S4); a view or pins request inside it is dropped, a state request answered by the next push
+        bool gridSeen = false;          // 0x56C what 1, 2: one grid stream per MW_META_GRID_STREAM_SPACING_MS (the first at once)
+        uint32 lastGridMs = 0;
+        uint32 applyWindowMs = 0;       // 0x56D (review S7): at most MW_META_APPLY_FLOOD_MAX per MW_META_APPLY_FLOOD_WINDOW_MS, counted before any read
+        uint32 applyCount = 0;
+        bool floodOwed = false;         // review M1: the window's one coalesced busy state is already marked
+        bool floodLogged = false;       // one INFO line a session for each kind of drop
+        bool malformedLogged = false;
+        bool requestVersionLogged = false;  // 30-M4b: a 0x56C with another version than 3 (ignored), logged at DEBUG once a session
+    };
+    MWMetaSessionThrottle& GetMWMetaThrottle() { return _mwMetaThrottle; }
     // MergedWorlds class system (stage 10 chunk 10.7): SMSG_MW_CLASS_LIST to this session, with the place given (MW_CLASS_LIST_PLACE_NONE at the
     // character list).  After every SMSG_CHAR_ENUM (its own message, never appended to the list) and by Player::SendClassList in the world
     void SendClassList(uint8 placeWorld, uint8 placePlane);
@@ -1455,6 +1476,7 @@ private:
     // MW_CLASS_SWITCH_REQUEST_COOLDOWN_MS to it are dropped unanswered (HandleMWClassSwitchOpcode)
     uint32 _mwClassSwitchRequestTime = 0;
     bool _mwClassSwitchRequested = false;
+    MWMetaSessionThrottle _mwMetaThrottle;  // MergedWorlds Meta Progression (30-M4): HandleMWMetaRequestOpcode, HandleMWMetaApplyOpcode
     // MergedWorlds (MW-DEV CORE-QUEUE 8k C1): MW_PET_COMMAND_CAST_NONE (-2) outside the hook, MW_PET_COMMAND_CAST_ACTION (-1) in it from
     // CMSG_PET_ACTION, else CMSG_PET_CAST_SPELL's cast count
     int16 _mwPetCommandCast = -2;
