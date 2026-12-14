@@ -556,8 +556,6 @@ namespace
 
     void BroadcastSpeed(Unit* unit, UnitMoveType type)
     {
-        // Off unless Logger.entities.unit.travelveil is set to debug: the proof counts these lines (one per speed packet).
-        LOG_DEBUG("entities.unit.travelveil", "TravelVeil speed packet: {} type {} speed {}", unit->GetGUID().ToString(), uint32(type), unit->GetSpeed(type));
         if (unit->IsClientControlled())
             unit->SendSpeedToController(type, const_cast<Player*>(unit->GetClientControlling()));
         else
@@ -604,7 +602,11 @@ namespace
             bool all = previous == Light || next == Light;
             for (uint8 i = 0; i < MAX_MOVE_TYPE; ++i)
                 if (all ? IsTravelSpeed(UnitMoveType(i)) : IsSwimSpeed(UnitMoveType(i)))
+                {
+                    // Off unless Logger.entities.unit.travelveil is set to debug: the S6 proof counts these lines (one per veil speed packet).
+                    LOG_DEBUG("entities.unit.travelveil", "TravelVeil speed packet: {} type {} speed {}", unit->GetGUID().ToString(), uint32(i), unit->GetSpeed(UnitMoveType(i)));
                     BroadcastSpeed(unit, UnitMoveType(i));
+                }
         }
         if (!state || next != Light || !unit->IsAlive())
             return;
