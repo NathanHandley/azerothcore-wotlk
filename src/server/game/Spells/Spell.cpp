@@ -4174,7 +4174,7 @@ void Spell::_cast(bool skipCheck)
     // data; Meta's time for the server's cooldown (SendSpellCooldown, above) replaces it now (clear, then the explicit time)
     if (unitCaster)
         if (Player* metaPlayer = unitCaster->ToPlayer())
-            metaPlayer->FlushMetaCooldownDeltas();
+            metaPlayer->FlushMetaCooldownDeltas(m_spellInfo->Id);   // T1249: this spell's only (a launch-phase triggered spell flushes here before our go)
 
     bool resetAttackTimers = unitCaster && IsAutoActionResetSpell() && !m_spellInfo->HasAttribute(SPELL_ATTR2_DO_NOT_RESET_COMBAT_TIMERS);
     if (resetAttackTimers)

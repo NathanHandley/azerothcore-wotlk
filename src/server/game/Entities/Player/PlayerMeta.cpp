@@ -1847,21 +1847,33 @@ bool Player::IsMetaStatLiveHere(uint16 stat) const
 // receipt.  SMSG_MODIFY_COOLDOWN after the go did not apply (p46b).  Flag INCLUDE_GCD (instant casts with a GCD only, decided when queued) puts back the
 // GCD entry the clear removed; a cast with a cast time gets 0, or the client would add an extra GCD after it.  An explicit time leaves the client no
 // category lock (NOTES N3).  The server's own cooldown is not touched.  Called after the cast's SMSG_SPELL_GO (Spell::_cast), after SMSG_COOLDOWN_EVENT
-// (Player::SendCooldownEvent), and by Player::Update for anything left.  One load and one branch when nothing is queued
-void Player::FlushMetaCooldownDeltas()
+// (Player::SendCooldownEvent), and by Player::Update for anything left.  One load and one branch when nothing is queued.
+// T1249 (probe p49): onlySpellId != 0 sends and drops that spell's entries only.  A spell triggered at the launch phase (SPELL_EFFECT_TRIGGER_SPELL, e.g.
+// Bloodrage 2687 -> 29131) is cast whole between its parent's SendSpellCooldown (which queued the parent's entry) and the parent's SMSG_SPELL_GO; a full
+// flush there sent the parent's clear + time BEFORE the parent's go, whose full-length entry then outranked it on the client (60 s kept, not 45)
+void Player::FlushMetaCooldownDeltas(uint32 onlySpellId)
 {
     if (!m_mwMeta || m_mwMeta->cooldownDeltas.empty())
         return;
-    for (MWMetaState::MetaClientCooldown const& cd : m_mwMeta->cooldownDeltas)
+    std::vector<MWMetaState::MetaClientCooldown>& q = m_mwMeta->cooldownDeltas;
+    size_t sent = 0;
+    for (auto it = q.begin(); it != q.end();)
     {
-        SendClearCooldown(cd.spellId, this);
+        if (onlySpellId && it->spellId != onlySpellId)
+        {
+            ++it;
+            continue;
+        }
+        SendClearCooldown(it->spellId, this);
         WorldPacket data;
-        BuildCooldownPacket(data, cd.flags, cd.spellId, cd.lockMs);
+        BuildCooldownPacket(data, it->flags, it->spellId, it->lockMs);
         SendDirectMessage(&data);
+        it = q.erase(it);
+        ++sent;
     }
-    LOG_DEBUG(LOG_NAME, "Player::FlushMetaCooldownDeltas: player {} ({}): {} cooldown change(s) sent", GetName(), GetGUID().GetCounter(),
-        m_mwMeta->cooldownDeltas.size());
-    m_mwMeta->cooldownDeltas.clear();
+    if (sent)
+        LOG_DEBUG(LOG_NAME, "Player::FlushMetaCooldownDeltas: player {} ({}): {} cooldown change(s) sent (spell {}), {} left", GetName(),
+            GetGUID().GetCounter(), sent, onlySpellId, q.size());
 }
 
 // 30-M3b-core review Q4: the class switch's own cast (while that switch is pending) and the Meta spec switch spell are system actions, gated by their own

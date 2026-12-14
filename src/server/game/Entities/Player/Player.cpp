@@ -12573,7 +12573,7 @@ void Player::SendCooldownEvent(SpellInfo const* spellInfo, uint32 itemId /*= 0*/
     SendDirectMessage(&data);
 
     // MergedWorlds Meta Progression (30-M3b-core, stat 46, probes p46/p46b): the client starts this lock at the event just sent; Meta's reset follows it
-    FlushMetaCooldownDeltas();
+    FlushMetaCooldownDeltas(spellInfo->Id);   // T1249: this spell's only
 }
 
 //slot to be excluded while counting
