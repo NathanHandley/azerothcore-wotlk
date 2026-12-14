@@ -556,6 +556,8 @@ namespace
 
     void BroadcastSpeed(Unit* unit, UnitMoveType type)
     {
+        // Off unless Logger.entities.unit.travelveil is set to debug: the proof counts these lines (one per speed packet).
+        LOG_DEBUG("entities.unit.travelveil", "TravelVeil speed packet: {} type {} speed {}", unit->GetGUID().ToString(), uint32(type), unit->GetSpeed(type));
         if (unit->IsClientControlled())
             unit->SendSpeedToController(type, const_cast<Player*>(unit->GetClientControlling()));
         else
