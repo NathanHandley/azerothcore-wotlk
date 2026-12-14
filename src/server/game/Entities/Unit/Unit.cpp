@@ -580,6 +580,16 @@ namespace
         return type == MOVE_SWIM || type == MOVE_SWIM_BACK;
     }
 
+    // Called from Unit::AddToWorld before the unit is visible, so its create block already carries the veil's speeds and the first
+    // UpdateTravelVeil finds no change to send (REVIEW-CORE S6).  A real veil change of a unit in the world is still sent there.
+    void InitTravelVeil(Unit* unit)
+    {
+        using namespace MWAstralVeils;
+        Veil veil = ForMap(unit->GetMapId());
+        if (veil == Light || veil == Aqua)
+            unit->CustomData.GetDefault<TravelVeilState>("MW.TravelVeil")->veil = veil;
+    }
+
     void UpdateTravelVeil(Unit* unit, uint32 diff)
     {
         using namespace MWAstralVeils;
@@ -602,7 +612,11 @@ namespace
             bool all = previous == Light || next == Light;
             for (uint8 i = 0; i < MAX_MOVE_TYPE; ++i)
                 if (all ? IsTravelSpeed(UnitMoveType(i)) : IsSwimSpeed(UnitMoveType(i)))
+                {
+                    // Off unless Logger.entities.unit.travelveil is set to debug: the S6 proof counts these lines (one per veil speed packet).
+                    LOG_DEBUG("entities.unit.travelveil", "TravelVeil speed packet: {} type {} speed {}", unit->GetGUID().ToString(), uint32(i), unit->GetSpeed(UnitMoveType(i)));
                     BroadcastSpeed(unit, UnitMoveType(i));
+                }
         }
         if (!state || next != Light || !unit->IsAlive())
             return;
@@ -12666,7 +12680,10 @@ void Unit::AddToWorld()
     {
         WorldObject::AddToWorld();
         if (GetMap()->IsAstral())
+        {
             MWInversion::SetVeil(this, MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Gloam);
+            InitTravelVeil(this);
+        }
     }
 }
 
