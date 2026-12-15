@@ -212,7 +212,7 @@ void World::LoadConfigSettings(bool reload)
     sMWClassMgr->LoadClassSwitchSettings();
     // MW-DEV A1b review M2 (UNTIL A2): the real-client astral guard's switch (MW.Astral.RealClientGuard)
     MapWorlds::LoadAstralClientGuard();
-    // Research 37 chunk 37-E1: MW.Experience.* (the config struct only; 37-E2's runtime interlock is kept apart, so a reload never clears it)
+    // Research 37 (feed50): MW.Experience.* (the config struct only; 37-E2's runtime interlock is kept apart, so a reload never clears it)
     sMWExperience->LoadConfig();
     if (reload)
     {
@@ -329,11 +329,10 @@ void World::LoadConfigSettings(bool reload)
     // call ScriptMgr if we're reloading the configuration
     sScriptMgr->OnAfterConfigLoad(reload);
 
-    // Research 37 chunk 37-E1: a reload rebuilds the cross-world experience tables after the modules reread their rates (OnAfterConfigLoad,
-    // above) with the new Rate.XP.Kill and the mw_world_xp_baseline rows (the world thread, no map updating).  Startup builds them in
-    // SetInitialWorldSettings, once the world handlers are registered
+    // Research 37, feed50: the Secondary experience feed's keys and gate, after the modules' OnAfterConfigLoad (above), so a declaration shows
+    // (startup logs it in SetInitialWorldSettings)
     if (reload)
-        sMWExperience->Build("reload config");
+        sMWExperience->LogGate("reload config");
 }
 
 /// Initialize the World
@@ -1131,11 +1130,8 @@ void World::SetInitialWorldSettings()
     // against the summon-properties store (SummonProperties.dbc and summonproperties_dbc, loaded with the DBC stores); frozen from here on
     LOG_INFO("server.loading", "Checking MergedWorlds module guardians...");
     MWModuleGuardians::Freeze();
-    // Research 37 chunk 37-E1 (dark): the cross-world experience baseline tables (MWExperience.h): Azeroth's from BaseGain and Rate.XP.Kill,
-    // Norrath reading them (O-178), every other registered world's from its handler, then the mw_world_xp_baseline rows.  Before the modules'
-    // OnStartup, so a module whose tables load there gives its rows through MWExperience::RebuildWorld; until then its world logs "no rows yet"
-    LOG_INFO("server.loading", "Building MergedWorlds cross-world experience tables...");
-    sMWExperience->Build("startup");
+    // Research 37, feed50: the Secondary experience feed's keys and gate (MWExperience.h; the cross-world baseline tables of 37-E1 are gone)
+    sMWExperience->LogGate("startup");
 
     sScriptMgr->OnBeforeWorldInitialized();
 

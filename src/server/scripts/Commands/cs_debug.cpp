@@ -165,12 +165,10 @@ public:
             { "count",          HandleMWWorldCountCommand,             rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "sweep",          HandleMWWorldSweepCommand,             rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes}
         };
-        // Research 37 chunk 37-E1 (MWExperience.h): the cross-world experience tables; read only but reload
+        // Research 37 (MWExperience.h), feed50: the Secondary experience feed's math; read only
         static ChatCommandTable mwClassXpCommandTable =
         {
-            { "baseline",       HandleMWClassXpBaselineCommand,        rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
-            { "simulate",       HandleMWClassXpSimulateCommand,        rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
-            { "reload",         HandleMWClassXpReloadCommand,          rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
+            { "simulate",       HandleMWClassXpSimulateCommand,        rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes}
         };
         // MergedWorlds class system (MWClasses.h): a character's class set, role and alignment
         static ChatCommandTable mwClassCommandTable =
@@ -3327,131 +3325,77 @@ public:
         return true;
     }
 
-    // Research 37 chunk 37-E1 (dark): the cross-world experience tables (MWExperience.h).  baseline and simulate read the current snapshot and
-    // give nothing; reload rebuilds it (reads mw_world_xp_baseline; the world thread)
-    static bool HandleMWClassXpBaselineCommand(ChatHandler* handler, uint32 world, Optional<uint32> level)
+    // Research 37, retuned by feed50 (MWExperience.h): `.mwclass xp simulate <amount> [job] [classWorld classLevel]`: the Secondary's credit as
+    // Player::AwardBodyExperience works it out (the same MWExperience::ComputeShare: SecondaryShare percent of the amount and of the job amount),
+    // with the current MW.Experience.* keys.  Read by count: 1 amount; 2 amount job; 3 amount classWorld classLevel; 4 amount job classWorld
+    // classLevel.  A class world other than 0 (WoW) and 5 (EverQuest) is read as one that owns its progress (base and job, no cap here: the
+    // module caps).  The same-game rule (the award's world against the class's) is the entry's, not shown here.  Gives nothing
+    static bool HandleMWClassXpSimulateCommand(ChatHandler* handler, uint32 amount, Optional<uint32> second, Optional<uint32> third,
+        Optional<uint32> fourth)
     {
-        if (world >= MAX_MW_WORLDS)
+        uint32 job = 0;
+        Optional<uint32> classWorld;
+        Optional<uint32> classLevel;
+        if (fourth)
         {
-            handler->SendErrorMessage("mwclass xp baseline: world {} is not 0-{}", world, uint32(MAX_MW_WORLDS) - 1);
-            return false;
+            job = second.value_or(0);
+            classWorld = third;
+            classLevel = fourth;
         }
-        std::shared_ptr<MWXPTables const> tables = sMWExperience->GetTables();
-        if (!tables)
+        else if (third)
         {
-            handler->SendErrorMessage("mwclass xp baseline: the tables are not built yet");
-            return false;
+            classWorld = second;
+            classLevel = third;
         }
-        uint8 const tableWorld = MWExperience::TableWorld(uint8(world));
-        std::string const head = Acore::StringFormat("mwclass xp baseline: world {} ({}){}", world, MWWorlds::GetWorldName(uint8(world)),
-            tableWorld != world ? " reads world 0's rows (O-178)" : "");
-        if (!tables->built[tableWorld])
-        {
-            handler->PSendSysMessage("{}: not built (no handler and no override rows)", head);
-            return true;
-        }
-        static char const* const stateNames[] = { "none (no share)", "built", "filled", "override" };
-        MWXPWorldRows const& rows = tables->worlds[tableWorld];
-        if (level)
-        {
-            uint8 const row = MWExperience::RowLevel(*level);
-            if (!row)
-            {
-                handler->SendErrorMessage("mwclass xp baseline: level 0 has no row (levels 1-{}; above it reads {})", MW_XP_MAX_LEVEL, MW_XP_MAX_LEVEL);
-                return false;
-            }
-            handler->PSendSysMessage("{} level {}{}: base {:.2f} job {:.2f} ({})", head, *level, row != *level ? Acore::StringFormat(" (row {})", uint32(row)) : "",
-                rows.base[row], rows.job[row], stateNames[rows.state[row] <= MW_XP_ROW_OVERRIDE ? rows.state[row] : 0]);
-            return true;
-        }
-        uint32 counts[MW_XP_ROW_OVERRIDE + 1] = { };
-        uint32 top = 0;
-        for (uint32 row = 1; row <= MW_XP_MAX_LEVEL; ++row)
-        {
-            ++counts[rows.state[row] <= MW_XP_ROW_OVERRIDE ? rows.state[row] : 0];
-            if (rows.base[row] > 0.0)
-                top = row;
-        }
-        handler->PSendSysMessage("{}: top {}; {} built, {} filled (*), {} override (!), {} none (0)", head, top, counts[MW_XP_ROW_BUILT],
-            counts[MW_XP_ROW_FILLED], counts[MW_XP_ROW_OVERRIDE], counts[MW_XP_ROW_NONE]);
-        for (uint32 first = 1; first <= MW_XP_MAX_LEVEL; first += 10)
-        {
-            std::string line;
-            for (uint32 row = first; row < first + 10 && row <= MW_XP_MAX_LEVEL; ++row)
-                line += Acore::StringFormat(" {:.0f}{}", rows.base[row], rows.state[row] == MW_XP_ROW_FILLED ? "*" : (rows.state[row] == MW_XP_ROW_OVERRIDE ? "!" : ""));
-            handler->PSendSysMessage("  {:>3}-{:>3}:{}", first, std::min<uint32>(first + 9, MW_XP_MAX_LEVEL), line);
-        }
-        return true;
-    }
+        else if (second)
+            job = *second;
 
-    // `.mwclass xp simulate <world> <bodyLevel> <amount> [classWorld classLevel]`: KE and the Secondary's credit as 37-E2 works it out (the same
-    // MWExperience::ComputeShare), with the current MW.Experience.* keys.  A class world other than 0 (WoW) and 5 (EverQuest) is read as one that owns
-    // its progress (base and job, no cap here: the module caps).  Gives nothing
-    static bool HandleMWClassXpSimulateCommand(ChatHandler* handler, uint32 world, uint32 bodyLevel, uint32 amount, Optional<uint32> classWorld,
-        Optional<uint32> classLevel)
-    {
-        if (world >= MAX_MW_WORLDS || !bodyLevel || bodyLevel > 255 || !amount || (classWorld && *classWorld >= MAX_MW_WORLDS) ||
-            (classWorld && (!classLevel || !*classLevel || *classLevel > 255)))
+        if ((!amount && !job) || (classWorld && *classWorld >= MAX_MW_WORLDS) || (classWorld && (!classLevel || !*classLevel || *classLevel > 255)))
         {
-            handler->SendErrorMessage("mwclass xp simulate: <world 0-{}> <bodyLevel 1-255> <amount 1+> [classWorld 0-{} classLevel 1-255]",
-                uint32(MAX_MW_WORLDS) - 1, uint32(MAX_MW_WORLDS) - 1);
-            return false;
-        }
-        std::shared_ptr<MWXPTables const> tables = sMWExperience->GetTables();
-        if (!tables)
-        {
-            handler->SendErrorMessage("mwclass xp simulate: the tables are not built yet");
+            handler->SendErrorMessage("mwclass xp simulate: <amount> [job] [classWorld 0-{} classLevel 1-255] (amount or job above 0)",
+                uint32(MAX_MW_WORLDS) - 1);
             return false;
         }
         MWXPConfig const& config = sMWExperience->GetConfig();
-        double const bodyBaseline = MWExperience::ReadRow(*tables, uint8(world), uint8(bodyLevel), false);
-        handler->PSendSysMessage("mwclass xp simulate: world {} ({}) body level {} amount {}: B_W {:.2f}, KE {:.4f}; SecondaryShare {}%, MaxLevelsPerAward {}, "
-            "Convert {} (nothing is given; awards: {})", world, MWWorlds::GetWorldName(uint8(world)), bodyLevel, amount, bodyBaseline,
-            bodyBaseline > 0.0 ? double(amount) / bodyBaseline : 0.0, config.secondaryShare, config.maxLevelsPerAward, config.convert ? 1 : 0,
-            sMWExperience->GateText());
+        handler->PSendSysMessage("mwclass xp simulate: amount {} job {}: SecondaryShare {}%, MaxLevelsPerAward {}, same game only (nothing is given; "
+            "awards: {})", amount, job, config.secondaryShare, config.maxLevelsPerAward, sMWExperience->GateText());
 
-        auto simulateOne = [&](uint8 earnerWorld, uint32 earnerLevel)
+        auto simulateOne = [&](bool owned, Optional<uint32> level, std::string const& who)
         {
-            uint8 const creditLevel = uint8(std::min<uint32>(earnerLevel, bodyLevel));
             MWXPShareInput in;
             in.amount = double(amount);
-            in.bodyBaseline = bodyBaseline;
-            in.classBase = MWExperience::ReadRow(*tables, earnerWorld, creditLevel, false);
-            in.classJob = MWExperience::ReadRow(*tables, earnerWorld, creditLevel, true);
+            in.jobAmount = double(job);
             in.sharePct = config.secondaryShare;
-            in.convert = config.convert;
-            in.ownedProgress = earnerWorld != MW_WORLD_AZEROTH && earnerWorld != MW_WORLD_NORRATH;
+            in.ownedProgress = owned;
             in.maxLevelsPerAward = config.maxLevelsPerAward;
-            if (!in.ownedProgress)
+            if (!owned && level)
             {
-                // The class's bar; at its top (where the row may be 0) the bar below, so the seam's rest is never capped to 0
-                in.levelSpan = sObjectMgr->GetXPForLevel(uint8(std::min<uint32>(earnerLevel, 255)));
-                if (!in.levelSpan && earnerLevel > 1)
-                    in.levelSpan = sObjectMgr->GetXPForLevel(uint8(std::min<uint32>(earnerLevel - 1, 255)));
+                // The class's bar; at its top (where the bar may be 0) the bar below, as the entry
+                in.levelSpan = sObjectMgr->GetXPForLevel(uint8(std::min<uint32>(*level, 255)));
+                if (!in.levelSpan && *level > 1)
+                    in.levelSpan = sObjectMgr->GetXPForLevel(uint8(std::min<uint32>(*level - 1, 255)));
             }
             MWXPShareResult const result = MWExperience::ComputeShare(in);
-            handler->PSendSysMessage("  Secondary of world {} ({}) at level {}: L_credit {}, B_G {:.2f}{}: credit {}{}{}", uint32(earnerWorld),
-                MWWorlds::GetWorldName(earnerWorld), earnerLevel, uint32(creditLevel), in.classBase,
-                in.ownedProgress ? Acore::StringFormat(" J_G {:.2f}", in.classJob) : Acore::StringFormat(" bar {}", in.levelSpan), result.base,
-                in.ownedProgress ? Acore::StringFormat(" base, {} job (uncapped: the module caps)", result.job) : std::string(),
-                result.capped ? Acore::StringFormat(" (capped at {} of a level)", config.maxLevelsPerAward) : std::string());
+            if (owned)
+                handler->PSendSysMessage("  {}: credit {} base, {} job (uncapped: the module caps; at its max it takes 0)", who, result.base, result.job);
+            else
+                handler->PSendSysMessage("  {}: credit {}{} (a job amount never feeds it){}", who, result.base,
+                    result.capped ? Acore::StringFormat(" (capped at {} of the bar {})", config.maxLevelsPerAward, in.levelSpan) : std::string(),
+                    level ? Acore::StringFormat("; bar {}", in.levelSpan) : std::string(" (no level given: uncapped)"));
         };
 
         if (classWorld)
-            simulateOne(uint8(*classWorld), *classLevel);
+        {
+            uint8 const earnerWorld = uint8(*classWorld);
+            bool const owned = earnerWorld != MW_WORLD_AZEROTH && earnerWorld != MW_WORLD_NORRATH;
+            simulateOne(owned, classLevel, Acore::StringFormat("Secondary of world {} ({}) at level {}", uint32(earnerWorld),
+                MWWorlds::GetWorldName(earnerWorld), *classLevel));
+        }
         else
-            for (uint8 earnerWorld = 0; earnerWorld < MAX_MW_WORLDS; ++earnerWorld)
-                if (tables->built[earnerWorld])
-                    simulateOne(earnerWorld, bodyLevel);
-        return true;
-    }
-
-    static bool HandleMWClassXpReloadCommand(ChatHandler* handler)
-    {
-        std::vector<std::string> lines;
-        sMWExperience->Build("command", &lines);
-        for (std::string const& line : lines)
-            handler->PSendSysMessage("{}", line);
+        {
+            simulateOne(false, Optional<uint32>(), "a WoW or EverQuest Secondary");
+            simulateOne(true, Optional<uint32>(), "a Secondary whose world owns its progress (Ragnarok, City of Heroes)");
+        }
         return true;
     }
 

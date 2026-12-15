@@ -1331,8 +1331,9 @@ public:
      *        For the Primary: called by Player::GiveXP inside its "level >= maxLevel" branch only, just before it returns: after every guard
      *        (alive, no-XP flags, loot recipient, world clamp, set fit, stock progress), after OnPlayerBeforeGetLevelForXPGain and the favored-zone
      *        factor.  Below the top GiveXP is unchanged and this is not called for the Primary.  Research 37 (37-E2): Player::AwardBodyExperience
-     *        also calls it, only while MWExperience::AreSharesOn (dark until 37-E4), with MW_CLASS_SLOT_SECONDARY (the part of a stock-curve
-     *        Secondary's share its record could not take because it is at its top) and MW_CLASS_SLOT_BONUS (the UNSHARED KE x B_G(L_b) of an
+     *        also calls it, only while MWExperience::AreSharesOn, with MW_CLASS_SLOT_SECONDARY (the part of a stock-curve Secondary's
+     *        feed50 share, SecondaryShare percent of the Primary's gain, its record could not take because it is at its top: EverQuest AA; a WoW
+     *        Secondary at its top takes nothing) and MW_CLASS_SLOT_BONUS (the UNSHARED raw amount, same game only, of an
      *        award the Primary takes, GiveXP's (and, O-315 T957/T958, exploration at the max while OnPlayerCanUseExperienceAtMax says yes), while the Primary is at GiveXP's top and not world-clamped (T953, T954/O-315); the module applies its own share, e.g. EverQuest.AA.BonusSharePercent).  The core sends no experience
      *        line here; the module that takes it sends its own.  The trial-account cap also lands in that branch, so the module tests its own
      *        class top.  The player's map thread (or the world thread, as GiveXP's callers)
@@ -1341,7 +1342,7 @@ public:
      * @param slot The class slot whose top it is, MWClassSlot (MWClasses.h): MW_CLASS_SLOT_PRIMARY (0) from GiveXP; MW_CLASS_SLOT_SECONDARY (1)
      *        and MW_CLASS_SLOT_BONUS (2) from Player::AwardBodyExperience.  The core enum, not the AA packet's slot numbers
      * @param xp The amount: the Primary's after the favored-zone factor (rest bonus is never used at the top); the Secondary's and the Bonus's
-     *        as research 37 worked them out (never a favored-zone or rest factor)
+     *        as the feed worked them out (never a favored-zone or rest factor)
      * @param victim The kill, or nullptr (exploration, a battleground; a quest only when the top is below the server's maximum level: at the
      *        server's maximum RewardQuest pays money and never calls GiveXP, unless OnPlayerCanUseExperienceAtMax says a seated class can use
      *        the experience (O-315, gate on only): then the quest's GiveXP lands here for the Primary with victim nullptr)
@@ -1350,14 +1351,14 @@ public:
 
     /**
      * @brief MergedWorlds (research 37 D1948/D1956, 37-E2): may this class slot take its cross-world share of this award?  Asked by
-     *        Player::AwardBodyExperience (only while MWExperience::AreSharesOn), after its own guards, once for the Secondary (slot 1) when it
-     *        has one and once for the Bonus (slot 2) on an award the Primary takes while the Primary is at its top.  Any script returning false vetoes that slot for this award
+     *        Player::AwardBodyExperience (only while MWExperience::AreSharesOn), after its own guards and the same-game rule (feed50), once for
+     *        the Secondary (slot 1) when it has one and once for the Bonus (slot 2) on an award the Primary takes while the Primary is at its top.  Any script returning false vetoes that slot for this award
      *        (mod-everquest: a mentorship's level-adjusted character, D1956; mod-rowow: an in-form quest, Rev 1 A5; mod-cityofheroes: E5).
      *        Never asked for the Primary.  The player's map thread (or the world thread)
      *
      * @param player Contains information about the Player
      * @param slot MW_CLASS_SLOT_SECONDARY or MW_CLASS_SLOT_BONUS
-     * @param award The award (MWExperience.h): world, body level, amount, source (PlayerXPSource), victim, primaryTakes
+     * @param award The award (MWExperience.h): world, body level, amount, source (PlayerXPSource), victim, primaryTakes, jobAmount (feed50)
      * @return False to give that slot nothing from this award; default true
      */
     [[nodiscard]] virtual bool OnPlayerCanEarnClassShare(Player* /*player*/, uint8 /*slot*/, MWXPAward const& /*award*/) { return true; }
@@ -1365,7 +1366,7 @@ public:
     /**
      * @brief MergedWorlds (research 37, 37-E2; owner question O-315 answered T957, design T958): can a seated class still use experience while
      *        the Primary is at the server's maximum level?  Asked by Player::HasUsableExperienceAtMax, only while MWExperience::AreSharesOn
-     *        (dark until 37-E4), at most once per quest reward (Player::RewardQuest, when GetLevel() >= MaxPlayerLevel) and once per area
+     *        (the gate), at most once per quest reward (Player::RewardQuest, when GetLevel() >= MaxPlayerLevel) and once per area
      *        discovered at the max or at mod-everquest's LevelCap park (the exploration branch).  True from any script wins: the quest then pays
      *        its experience (Player::GiveXP: the Primary's top branch, the Secondary's share and the Bonus's AA) and not the max-level gold, and the
      *        exploration award is handed to the entry as one the Primary takes (so the Bonus may earn).  The world clamp, an owned Primary

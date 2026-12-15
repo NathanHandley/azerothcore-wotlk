@@ -5165,46 +5165,30 @@ MW.Astral.VeilAnchorDays = 0
 
 #
 #    MW.Experience.Enable
-#        Description: Cross-world experience (research 37): a Secondary's share of what its body earns,
-#                     level-proportional, and an EverQuest Bonus's AA experience while the Primary is
-#                     at its top. 0 off; 1 on once the Secondary experience pool's owner
-#                     (mod-everquest, 37-E4) has declared the pool retired (until then nothing is
-#                     awarded: the startup line says "shares OFF, waiting for 37-E4"); 2 forced on
-#                     whatever the pool (TEST RIGS ONLY: with the pool alive a Secondary is paid
-#                     twice; one WARN at startup and at each reload). Read at startup and at
-#                     .reload config; a reload never undoes the module's declaration.
+#        Description: The Secondary feed (Nathan 2026-12-15): the seated Secondary takes SecondaryShare
+#                     percent of each experience (and Ragnarok job) gain of its Primary, same game
+#                     only (WoW and EverQuest count as one). 0 off; 1 on once mod-everquest has
+#                     retired its Secondary experience pool; 2 forced on (TEST RIGS ONLY: one WARN
+#                     at startup and at each reload). Read at startup and at .reload config; a
+#                     reload never undoes the module's declaration.
 #        Default:     1
 #
 #    MW.Experience.SecondaryShare
-#        Description: Percent of the body's kill-equivalent the Secondary takes (O-031), 0-100.
+#        Description: Percent of the Primary's gain, 0-100.
 #        Default:     50
 #
 #    MW.Experience.MaxLevelsPerAward
-#        Description: At most this much of one level of a WoW or EverQuest class per award, 0-10;
-#                     0 = no cap. Never applies to the Primary in its own world.
+#        Description: At most this much of one level of a WoW or EverQuest Secondary per award, 0-10
+#                     (Ragnarok: mod-rowow's cap); 0 = no cap.
 #        Default:     0.5
 #
-#    MW.Experience.Convert
-#        Description: 1 = the share is converted through the worlds' baseline tables; 0 = the
-#                     Secondary takes SecondaryShare of the raw amount (rollback only).
-#        Default:     1
-#
 #    MW.Experience.LogAwards
-#        Description: 1 = one line per award (KE and each credit), server.mwclass INFO.
+#        Description: 1 = one INFO line per award on server.mwclass.
 #        Default:     0
-#
-#                     The tables: Azeroth's from the stock same-level kill x Rate.XP.Kill, Norrath
-#                     reading Azeroth's, every other world's from its module; single levels are
-#                     tuned by rows in the world table mw_world_xp_baseline (no rows by default;
-#                     absolute values at current rates, not rescaled by Rate.XP.Kill; a field of 0
-#                     keeps the built value). .reload config and .mwclass xp reload rebuild them.
-#                     Rate.XP.Kill = 0 leaves Azeroth and Norrath without rows: WoW and EverQuest
-#                     classes then take no share.
 
 MW.Experience.Enable = 1
 MW.Experience.SecondaryShare = 50
 MW.Experience.MaxLevelsPerAward = 0.5
-MW.Experience.Convert = 1
 MW.Experience.LogAwards = 0
 
 #

@@ -1191,14 +1191,14 @@ uint32 Player::GiveClassXP(uint8 slot, uint32 xp, bool perAward)
     if (!m_mwClassSet.loaded || slot != MW_CLASS_SLOT_SECONDARY || xp == 0)
         return 0;
     // Stage 10 chunk 10.12: none while the set does not fit the place stood on, as Player::GiveXP (the caller keeps what it holds: mod-everquest's
-    // pool until 37-E4; research 37's share gives nothing then, AwardBodyExperience tests it first)
+    // Live pool spend keeps its balance; the feed gives nothing then, AwardBodyExperience tests it first)
     if (!DoesClassSetFitHere())
         return 0;
     MWActiveClass const& active = m_mwClassSet.slots[slot];
     if (!active.IsSet())
         return 0;
     // Stage 10 chunk 10.1 (research 15 section 4.2): a class whose game moves its level takes no experience on the stock curve (mod-everquest's pool
-    // keeps what it holds, until 37-E4); its module reports its own experience through SetClassProgress (research 37: CreditClassExperience)
+    // keeps what it holds); its module reports its own experience through SetClassProgress (the feed: CreditClassExperience)
     if (sMWClassMgr->IsClassProgressOwnedByWorld(active.cls))
         return 0;
 
@@ -1291,24 +1291,26 @@ bool Player::HasUsableExperienceAtMax() const
     return sScriptMgr->OnPlayerCanUseExperienceAtMax(this);
 }
 
-// Research 37 (37-E2; MWExperience.h; spec 3.2-3.11, 4.1; PLAN Rev 1): THE entry for experience a body earned.  See Player.h
+// Research 37 (37-E2; MWExperience.h; spec 3.2-3.11, 4.1; PLAN Rev 1), retuned by feed50 (a flat SecondaryShare percent of the Primary's gain,
+// base and job, same game only): THE entry for experience a body earned.  See Player.h
 uint32 Player::AwardBodyExperience(MWXPAward const& award)
 {
-    // What the Primary takes: returned by EVERY path below, so GiveXP's amount is never changed (identity, O-178)
+    // What the Primary takes: returned by EVERY path below, so GiveXP's amount is never changed (identity)
     uint32 const primary = award.primaryTakes ? uint32(std::min<uint64>(award.amount, std::numeric_limits<uint32>::max())) : 0;
 
-    // THE GATE, before anything else (no lock, hook, log or table read while it is shut): dark until 37-E4 declares the pool retired (or Enable 2)
+    // THE GATE, before anything else (no lock, hook or log while it is shut): dark until the pool's owner declares it retired (or Enable 2)
     if (!sMWExperience->AreSharesOn())
         return primary;
-    if (!award.amount)
+    // feed50: a job-only award (Ragnarok, base 0) still feeds job
+    if (!award.amount && !award.jobAmount)
         return primary;
 
     // Not re-entrant: a module's credit path (CreditClassExperience, a seam listener) that awards again would count the same experience twice
     if (m_mwAwardingExperience)
     {
-        LOG_ERROR("server.mwclass", "Player::AwardBodyExperience: player {} ({}): a nested award ({} xp, world {}, source {}) was refused: something "
-            "awarded again from inside an award (re-entry); no share given for it", GetName(), GetGUID().GetCounter(), award.amount, uint32(award.world),
-            uint32(award.source));
+        LOG_ERROR("server.mwclass", "Player::AwardBodyExperience: player {} ({}): a nested award ({} xp, {} job, world {}, source {}) was refused: "
+            "something awarded again from inside an award (re-entry); no share given for it", GetName(), GetGUID().GetCounter(), award.amount,
+            award.jobAmount, uint32(award.world), uint32(award.source));
         return primary;
     }
     struct AwardingReset
@@ -1320,14 +1322,13 @@ uint32 Player::AwardBodyExperience(MWXPAward const& award)
     AwardingReset const awardingReset{ m_mwAwardingExperience };
 
     MWXPConfig const config = sMWExperience->GetConfig();   // a copy per award (review E1 N7)
-    double ke = 0.0;
     // MW.Experience.LogAwards: one line per award that passed the gate, whatever it gave (INFO on server.mwclass, so the rig's logs carry it)
     auto finish = [&](std::string const& outcome) -> uint32
     {
         if (config.logAwards)
-            LOG_INFO("server.mwclass", "Cross-world experience award: player {} ({}) world {} body level {} amount {} source {} victim {} primaryTakes {}: "
-                "KE {:.4f}; {}", GetName(), GetGUID().GetCounter(), uint32(award.world), award.bodyLevel, award.amount, uint32(award.source),
-                award.victim ? award.victim->GetEntry() : 0, award.primaryTakes ? 1 : 0, ke, outcome);
+            LOG_INFO("server.mwclass", "Cross-world experience award: player {} ({}) world {} body level {} amount {} job {} source {} victim {} "
+                "primaryTakes {}: share {}%; {}", GetName(), GetGUID().GetCounter(), uint32(award.world), award.bodyLevel, award.amount, award.jobAmount,
+                uint32(award.source), award.victim ? award.victim->GetEntry() : 0, award.primaryTakes ? 1 : 0, config.secondaryShare, outcome);
         return primary;
     };
 
@@ -1345,37 +1346,33 @@ uint32 Player::AwardBodyExperience(MWXPAward const& award)
     if (!DoesClassSetFitHere())
         return finish("no share: the class set does not fit this place");
 
-    std::shared_ptr<MWXPTables const> const tables = sMWExperience->GetTables();
-    if (!tables)
-        return finish("no share: the tables are not built");
-    // KE = A / B_W(L_b) (D1931).  0 when the body's world has no row there (a hole, or Rate.XP.Kill 0 for Azeroth/Norrath: T928, no share)
-    double const bodyBaseline = MWExperience::ReadRow(*tables, award.world, award.bodyLevel, false);
-    if (bodyBaseline > 0.0)
-        ke = double(award.amount) / bodyBaseline;
-
     std::string outcome;
 
-    // ---- The Secondary (spec 3.7; D1937/D1938): its share at L_credit = min(its own real level, L_b), in its own game's table ----
+    // ---- The Secondary (feed50): SecondaryShare percent of the award's amount (and job amount), when the award's world and the class's are one
+    // game (Azeroth and Norrath count as one, MWExperience::GameOf) ----
     MWActiveClass const& secondary = m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY];
     if (!secondary.IsSet())
         outcome = "Secondary: none";
+    else if (!MWExperience::IsSameGame(award.world, secondary.cls.world))
+    {
+        // After the descope the fit guard and the world class rule stop such sets; this catches a stock award reaching a set that is not stock
+        LOG_DEBUG("server.mwclass", "Player::AwardBodyExperience: player {} ({}): award of world {} does not feed the Secondary ({}, {}): another game",
+            GetName(), GetGUID().GetCounter(), uint32(award.world), uint32(secondary.cls.world), secondary.key);
+        outcome = Acore::StringFormat("Secondary ({}, {}): another game, nothing", uint32(secondary.cls.world), secondary.key);
+    }
     else if (!sScriptMgr->OnPlayerCanEarnClassShare(this, MW_CLASS_SLOT_SECONDARY, award))
         outcome = "Secondary: vetoed by a module (OnPlayerCanEarnClassShare)";
     else
     {
-        MWClassId const cls = secondary.cls;          // copies: the credit below may run the class level seam
+        MWClassId const cls = secondary.cls;   // copies: the credit below may run the class level seam
         uint32 const key = secondary.key;
         bool const owned = sMWClassMgr->IsClassProgressOwnedByWorld(cls);
         uint8 const classLevel = GetClassRealLevel(MW_CLASS_SLOT_SECONDARY);
-        uint32 const creditLevel = std::min<uint32>(classLevel, award.bodyLevel);
 
         MWXPShareInput in;
         in.amount = double(award.amount);
-        in.bodyBaseline = bodyBaseline;
-        in.classBase = MWExperience::ReadRow(*tables, cls.world, creditLevel, false);
-        in.classJob = owned ? MWExperience::ReadRow(*tables, cls.world, creditLevel, true) : 0.0;
+        in.jobAmount = double(award.jobAmount);
         in.sharePct = config.secondaryShare;
-        in.convert = config.convert;
         in.ownedProgress = owned;
         in.maxLevelsPerAward = config.maxLevelsPerAward;
         if (!owned)
@@ -1387,13 +1384,13 @@ uint32 Player::AwardBodyExperience(MWXPAward const& award)
                 in.levelSpan = sObjectMgr->GetXPForLevel(uint8(classLevel - 1));
         }
         MWXPShareResult const share = MWExperience::ComputeShare(in);
-        std::string const head = Acore::StringFormat("Secondary ({}, {}) level {}: L_credit {}, B_G {:.2f}", uint32(cls.world), key, uint32(classLevel),
-            creditLevel, in.classBase);
+        std::string const head = Acore::StringFormat("Secondary ({}, {}) level {}", uint32(cls.world), key, uint32(classLevel));
 
         if (!owned)
         {
             // Stock curve (WoW, EverQuest): GiveClassXP; at the class's top the rest goes where that game sends it (research 34's seam with the
-            // slot, D1950: EverQuest AA; WoW: nothing listens).  "At the top" is the record's level, never inferred from what GiveClassXP took
+            // slot, D1950: EverQuest AA, behind mod-everquest's WillCreditAA; WoW: nothing listens, so it takes nothing).  "At the top" is the
+            // record's level, never inferred from what GiveClassXP took.  A job amount is Ragnarok's and never feeds a stock class
             uint32 const credit = uint32(std::min<uint64>(share.base, std::numeric_limits<uint32>::max()));
             if (!credit)
                 outcome = head + ": credit 0";
@@ -1419,42 +1416,42 @@ uint32 Player::AwardBodyExperience(MWXPAward const& award)
         }
         else
         {
-            // A class whose world owns its progress (Ragnarok, City of Heroes): its module credits its identity, caps (LC-3) and prints (LC-4); the
-            // core's seam is never called for it (A8).  Base and job rounded apart, at least 1 each where the table has a value (Rev 1 RO answer 1)
+            // A class whose world owns its progress (Ragnarok, City of Heroes): its module credits its identity, caps (LC-3: at its max base or
+            // job level that part is 0), prints (LC-4); the core's seam is never called for it (A8).  Base and job rounded apart (Rev 1 RO answer 1)
             if (!share.base && !share.job)
                 outcome = head + ": credit 0";
             else if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(cls.world))
             {
                 uint64 const took = handler->CreditClassExperience(this, MW_CLASS_SLOT_SECONDARY, cls, share.base, share.job, award.source);
-                outcome = Acore::StringFormat("{} J_G {:.2f}: credit {} base {} job, the module took {}", head, in.classJob, share.base, share.job, took);
+                outcome = Acore::StringFormat("{}: credit {} base {} job, the module took {}", head, share.base, share.job, took);
             }
             else
                 outcome = head + ": no world handler to credit it";
         }
     }
 
-    // ---- The Bonus (D1999, T920 Q2, Rev 1 M1/N3, T954): past its top it earns EverQuest AA, only on an award the Primary takes while the PRIMARY
-    // is at its top (O-210).  The core
-    // passes the unshared KE x B_G(L_b) and never a level credit (D1940); mod-everquest's WillCreditAA decides whether the Bonus itself is at its
-    // own top and applies EverQuest.AA.BonusSharePercent.  A class whose world owns its progress earns nothing here ----
+    // ---- The Bonus (D1999, T920 Q2, Rev 1 M1/N3, T954; feed50 item 10): no 50% feed (it has no record).  Past its top it earns EverQuest AA,
+    // only on an award the Primary takes while the PRIMARY is at its top (O-210), and only from the same game.  The core passes the award's raw
+    // amount and never a level credit (D1940); mod-everquest's WillCreditAA decides whether the Bonus itself is at its own top and applies
+    // EverQuest.AA.BonusSharePercent.  A class whose world owns its progress earns nothing here ----
     MWActiveClass const& bonus = m_mwClassSet.slots[MW_CLASS_SLOT_BONUS];
     if (bonus.IsSet() && !sMWClassMgr->IsClassProgressOwnedByWorld(bonus.cls))
     {
         // Ruling T954 (review E2 S1), kept by O-315's answer (T957, design T958): the Bonus earns only on an award the Primary takes (primaryTakes:
-        // GiveXP's, or a module's RO/CoH kill or quest paid as experience in its own system, T961), never on one paid in money (RewardQuest's money branch).  While
+        // GiveXP's, or a module's RO/CoH kill or quest paid as experience in its own system, T961), never on one paid in money (RewardQuest's money branch). While
         // a seated class can use the experience at the max (HasUsableExperienceAtMax) the quest takes GiveXP (so this passes as "taken") and
         // exploration at the max or the park passes primaryTakes true; otherwise they are paid elsewhere, as before
         if (!award.primaryTakes)
             outcome += "; Bonus: the Primary is paid elsewhere";
+        else if (!MWExperience::IsSameGame(award.world, bonus.cls.world))
+            outcome += "; Bonus: another game";
         else if (!IsPrimaryAtExperienceTop(this))
             outcome += "; Bonus: the Primary is below its top";
         else if (!sScriptMgr->OnPlayerCanEarnClassShare(this, MW_CLASS_SLOT_BONUS, award))
             outcome += "; Bonus: vetoed by a module (OnPlayerCanEarnClassShare)";
         else
         {
-            double const bonusBase = MWExperience::ReadRow(*tables, bonus.cls.world, award.bodyLevel, false);
-            uint64 const amount = config.convert ? MWExperience::RoundCredit(ke * bonusBase, ke > 0.0 && bonusBase > 0.0) : award.amount;
-            uint32 const bonusXP = uint32(std::min<uint64>(amount, std::numeric_limits<uint32>::max()));
+            uint32 const bonusXP = uint32(std::min<uint64>(award.amount, std::numeric_limits<uint32>::max()));
             if (bonusXP)
             {
                 sScriptMgr->OnPlayerGiveXPToProgression(this, MW_CLASS_SLOT_BONUS, bonusXP, award.victim);
@@ -1630,6 +1627,40 @@ static void AppendClassProgressRow(CharacterDatabaseTransaction trans, ObjectGui
     stmt->SetData(7, GetClassRecordCreationTime());
     stmt->SetData(8, row.peakLevel);
     trans->Append(stmt);
+}
+
+// feed50 (Player.h): a stock-curve Secondary's record row into a module's transaction (mod-everquest's Live pool spend writes the lowered pool and
+// the record together).  Memory is not touched; the character's next save writes level, xp and peak again (Player.h: call it for a saved row)
+bool Player::AppendClassRecordSave(uint8 slot, CharacterDatabaseTransaction trans)
+{
+    auto refuse = [this, slot](char const* why)
+    {
+        LOG_DEBUG("server.mwclass", "Player::AppendClassRecordSave: player {} ({}) slot {}: nothing appended: {}", GetName(), GetGUID().GetCounter(),
+            uint32(slot), why);
+        return false;
+    };
+    if (!trans)
+        return refuse("no transaction");
+    if (!m_mwClassSet.loaded)
+        return refuse("no class set is loaded");
+    if (slot != MW_CLASS_SLOT_SECONDARY)
+        return refuse("only the Secondary (the Primary's row is the character's save; the Bonus has no record)");
+    MWActiveClass const& active = m_mwClassSet.slots[slot];
+    if (!active.IsSet())
+        return refuse("no Secondary is seated");
+    if (sMWClassMgr->IsClassProgressOwnedByWorld(active.cls))
+        return refuse("its world owns its progress (SetClassProgress with the transaction writes it)");
+    // As SetClassProgress: the switch reads and writes the records in its own two transactions
+    if (m_mwClassSwitch.pending)
+        return refuse("a class switch is pending");
+    MWClassRecordRow const* record = GetClassRecord(active.cls.world, active.key);
+    if (!record)
+        return refuse("no record in memory");
+    // The seated class's id, as _SaveClassSet writes it (a copy: memory is not touched)
+    MWClassRecordRow row = *record;
+    row.classId = active.cls.id;
+    AppendClassProgressRow(trans, GetGUID().GetCounter(), row);
+    return true;
 }
 
 // Stage 10 chunk 10.1 (Player.h); since chunk 10.3 also a class in no slot (held), a record made here, and the module's transaction.  Its callers:

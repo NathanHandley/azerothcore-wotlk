@@ -1233,18 +1233,12 @@ public:
             // MW-DEV A1a (astral; scratch\lane\a1 PLAN.md section 4): headless only (no client has the twins' rows before Lane Two's A2)
             { "astral.spawn", "A1a + A1b: twin rows and data ids (10000 = Elwynn's twin); A1b: closed plane folds, .mwastral open 0 1 + access on, the resolver from the twin (keep plane, EXACT, battleground, own id), close refused on the twin, closed + folds after; the headless character onto 10000 at Goldshire (EXACT), the shared spawns loaded; on a scratch spawn of the case's own (memory only, no real spawn written): SaveToDB/DeleteFromDB refused on the twin (memory unchanged, no row), a physical-only mark refusing its load and its row, cleared and loading again, the respawn key's two creature_respawn rows; back to 0; the scratch rows gone on every path. The GM command paths (.npc add/delete/move/set model/info on 0 and 10000) are a1a-cases.sh's",
                 false, &MWSelfTestRunner::BuildAstralSpawn },
-            // Research 37 chunk 37-E1 (scratch\lane\e37 PLAN.md section 8): math only, no login
-            { "xp-baseline", "37-E1: Azeroth's rows at rate 1 (95/195/330/525/530/535/570/920/930/975/980), the live snapshot (Azeroth = formula at Rate.XP.Kill with all 100 rows when it is > 0, Norrath = Azeroth's array and its own all 0, above 100 = row 100), RebuildWorld (Norrath: nothing swapped; Azeroth: a new snapshot, every world's rows and built flags unchanged), a memory fixture's override rows (a field of 0 not overridden) and filled base and job holes",
-                false, &MWSelfTestRunner::BuildXPBaseline },
-            { "xp-math",    "37-E1: the share math (MWExperience::ComputeShare): X1 475 +-10, X2 975 +-10, identity (1234 at baseline 930 back to 1234), min 1, holes, the half-level cap, Convert 0 (X11), an owned class's base and job (Lane RO answers 1, 2)",
+            // Research 37, retuned by feed50 (scratch\lane\descope\feed50-design.md section 6, F13): xp-math is math (no login); xp-award logs the
+            // rig character in and forces the gate for its own run only (MWExperience::ScopedForceForSelfTest), so it passes with any deployed
+            // MW.Experience.Enable.  37-E1's xp-baseline and 37-E3's xp-pairs and xp-cases went with the cross-world baseline tables
+            { "xp-math",    "feed50: the flat share math (MWExperience::ComputeShare): 50% of 535 = 268, min 1, 0 gives 0, a stock class takes no job, the half-level cap and its off switch, the bar below at the top, an owned class's base and job rounded apart (min 1 each, uncapped), a job-only award, SecondaryShare 0, rounding, the same-game rule (0~5)",
                 false, &MWSelfTestRunner::BuildXPMath },
-            // Research 37 chunk 37-E3 (PLAN.md sections 5 and 8): xp-pairs and xp-cases are math (no login); xp-award logs the rig character in and
-            // forces the gate for its own run only (MWExperience::ScopedForceForSelfTest), so it passes with any deployed MW.Experience.Enable
-            { "xp-pairs",   "37-E3: spec 7's pairs on a memory fixture (Azeroth's formula at rate 1, Norrath reading it, hand rows for Midgard base and job and Primal Earth): every kill world x class world at L 30 and 45 (and 60 without City of Heroes), ten ordinary kills give the Secondary 0.5 x B_G(L) x 10 within one point per kill (Ragnarok's job too); WoW <-> EverQuest Primary rows exact",
-                false, &MWSelfTestRunner::BuildXPPairs },
-            { "xp-cases",   "37-E3: spec 7's further cases as math: X1, X2, X3 (group of two), X4 (quest at the max, money branch), X6 (at its top: the whole credit to the seam, capped on the bar below), X7 (clamp: L_b 20), X11 (Convert 0), X13 (rest is not in A); X5, X8-X10, X12, X14 are module rows (37-E4..E6), listed only",
-                false, &MWSelfTestRunner::BuildXPCases },
-            { "xp-award",   "37-E3: Player::AwardBodyExperience on the rig character (Primary Azeroth 1 L30, Secondary Norrath 8 L30): dark as deployed (when the deployed gate is shut: nothing, the amount back); gate forced for the case: the amount back with primaryTakes, 0 without, the Secondary record + the share each time (ComputeShare's credit), the Primary's level and PLAYER_XP untouched, the gate restored",
+            { "xp-award",   "feed50: Player::AwardBodyExperience on the rig character (Primary Azeroth 1 L30, Secondary Norrath 8 L30), amount 195: dark as deployed (when the deployed gate is shut: nothing, the amount back); gate forced for the case: the amount back with primaryTakes, 0 without, the Secondary record + SecondaryShare percent each time, a Midgard award feeds nothing (same game), no-XP flag, the live cap, the Primary's level and PLAYER_XP untouched, the gate restored",
                 true,  &MWSelfTestRunner::BuildXPAward },
         };
         return cases;
@@ -2526,354 +2520,92 @@ private:
     // The cases
     // ------------------------------------------------------------------------------------------------------------------------------------------
 
-    // Research 37 chunk 37-E1 (PLAN.md section 8, Rev 1): the cross-world experience tables and the share math.  No login, no database read or
-    // write, no award; the spec's numbers at rate 1 (MWExperience::AzerothRow takes the rate), so they pass whatever the deployed conf holds.
-    // xp-baseline calls RebuildWorld for Azeroth (the formula again, same rate, same override rows: the same values in a new snapshot, one INFO
-    // line); it never calls Build (that reads the database).  "No torn read while a rebuild swaps" is a review item (the snapshot is swapped
-    // under MWExperience's reader mutex), not a case
+    // Research 37, retuned by feed50 (scratch\lane\descope\feed50-design.md section 6, F13): the flat share math.  No login, no database read or
+    // write, no award; fixed inputs, so they pass whatever the deployed conf holds
     void RecordNear(std::string const& check, double got, double want, double tolerance, std::string const& note)
     {
         Record(check, std::fabs(got - want) <= tolerance, Acore::StringFormat("got {} want {} (+-{}): {}", got, want, tolerance, note));
-    }
-
-    void BuildXPBaseline()
-    {
-        Add("xp-baseline", [this]
-        {
-            // Azeroth's rows (spec 3.3's worked values, band 1-57 classic, 58-67 Outland, 68+ Northrend: D1934)
-            struct { uint8 level; double want; } const azeroth[] =
-                { { 10, 95 }, { 30, 195 }, { 57, 330 }, { 58, 525 }, { 59, 530 }, { 60, 535 }, { 67, 570 }, { 68, 920 }, { 70, 930 }, { 79, 975 }, { 80, 980 } };
-            for (auto const& row : azeroth)
-                RecordNear(Acore::StringFormat("azeroth.{}", uint32(row.level)), MWExperience::AzerothRow(row.level, 1.0f), row.want, 0.0, "BaseGain(L, L, band) x 1");
-            RecordNear("azeroth.rate", MWExperience::AzerothRow(10, 2.0f), 190.0, 0.0, "x Rate.XP.Kill");
-            RecordNear("azeroth.level0", MWExperience::AzerothRow(0, 1.0f), 0.0, 0.0, "level 0 has no row");
-
-            // The live snapshot: Azeroth's built rows follow the formula at the running rate; Norrath reads Azeroth's rows (O-178); above 100 reads 100
-            std::shared_ptr<MWXPTables const> tables = sMWExperience->GetTables();
-            Record("live.built", tables && tables->built[MW_WORLD_AZEROTH] && tables->built[MW_WORLD_NORRATH], "the startup build swapped a snapshot in");
-            if (tables)
-            {
-                float const rate = sWorld->getRate(RATE_XP_KILL);
-                MWXPWorldRows const& azerothRows = tables->worlds[MW_WORLD_AZEROTH];
-                MWXPWorldRows const& norrathRows = tables->worlds[MW_WORLD_NORRATH];
-                uint32 formulaMismatch = 0, aliasMismatch = 0, builtRows = 0, overrideRows = 0, norrathOwn = 0;
-                for (uint8 level = 1; level <= MW_XP_MAX_LEVEL; ++level)
-                {
-                    if (azerothRows.state[level] == MW_XP_ROW_BUILT)
-                    {
-                        ++builtRows;
-                        if (std::fabs(azerothRows.base[level] - MWExperience::AzerothRow(level, rate)) > 1e-9)
-                            ++formulaMismatch;
-                    }
-                    else if (azerothRows.state[level] == MW_XP_ROW_OVERRIDE)
-                        ++overrideRows;
-                    // Review S4: Norrath's reads against Azeroth's array itself (not through ReadRow on both sides), and Norrath's own array is never built
-                    if (MWExperience::ReadRow(*tables, MW_WORLD_NORRATH, level, false) != azerothRows.base[level] ||
-                        MWExperience::ReadRow(*tables, MW_WORLD_NORRATH, level, true) != azerothRows.job[level])
-                        ++aliasMismatch;
-                    if (norrathRows.base[level] != 0.0 || norrathRows.job[level] != 0.0 || norrathRows.state[level] != MW_XP_ROW_NONE)
-                        ++norrathOwn;
-                }
-                // Rate.XP.Kill > 0: the formula gives every level 1-100 a row (built, or replaced by an override row); 0: none is built
-                bool const rowCountOk = rate > 0.0f ? builtRows + overrideRows == MW_XP_MAX_LEVEL : builtRows == 0;
-                Record("live.azeroth", formulaMismatch == 0 && rowCountOk, Acore::StringFormat("{} built rows + {} override rows (want {} at Rate.XP.Kill > 0, "
-                    "no built row at 0), {} built rows differ from the formula at Rate.XP.Kill {}", builtRows, overrideRows, MW_XP_MAX_LEVEL, formulaMismatch, rate));
-                Record("live.norrath", aliasMismatch == 0 && norrathOwn == 0 && tables->built[MW_WORLD_NORRATH] == tables->built[MW_WORLD_AZEROTH],
-                    Acore::StringFormat("{} of 100 Norrath reads differ from Azeroth's array; {} of Norrath's own rows are not empty (want 0, 0: Norrath is "
-                    "read through Azeroth's table, never built)", aliasMismatch, norrathOwn));
-                Record("live.above100", MWExperience::ReadRow(*tables, MW_WORLD_AZEROTH, 150, false) == azerothRows.base[MW_XP_MAX_LEVEL]
-                    && MWExperience::ReadRow(*tables, MW_WORLD_AZEROTH, 0, false) == 0.0, "level 150 reads row 100; level 0 reads 0");
-
-                // RebuildWorld (review S4): Norrath swaps nothing; Azeroth swaps a new snapshot whose rows (the formula again at the same rate, the same
-                // override rows) and every other world's rows and built flags equal the old one's
-                auto sameRows = [](MWXPWorldRows const& a, MWXPWorldRows const& b)
-                {
-                    for (uint32 level = 0; level <= MW_XP_MAX_LEVEL; ++level)
-                        if (a.base[level] != b.base[level] || a.job[level] != b.job[level] || a.state[level] != b.state[level])
-                            return false;
-                    return true;
-                };
-                sMWExperience->RebuildWorld(MW_WORLD_NORRATH, "selftest");
-                bool const norrathKept = sMWExperience->GetTables() == tables;
-                sMWExperience->RebuildWorld(MW_WORLD_AZEROTH, "selftest");
-                std::shared_ptr<MWXPTables const> rebuilt = sMWExperience->GetTables();
-                uint32 changedWorlds = 0;
-                if (rebuilt)
-                    for (uint8 world = 0; world < MAX_MW_WORLDS; ++world)
-                        if (!sameRows(rebuilt->worlds[world], tables->worlds[world]) || rebuilt->built[world] != tables->built[world])
-                            ++changedWorlds;
-                Record("rebuild", norrathKept && rebuilt && rebuilt != tables && changedWorlds == 0, Acore::StringFormat("Norrath kept the snapshot {} "
-                    "(want true); Azeroth swapped a new one {} (want true); {} worlds' rows or built flags changed (want 0)", norrathKept,
-                    bool(rebuilt && rebuilt != tables), changedWorlds));
-            }
-
-            // A fixture in memory (review S2: a field of 0 is not overridden; job has its own anchors).  The handler gave 10 (base 100, no job) and
-            // 20 (base 200, job 50), and 0 at 30 (no value).  Override rows: 15 base 180 only; 20 job 60 only; 12 job 6 only (a base hole);
-            // 25 both 0 (sets nothing); 5 job 9 only (below the first base: stands for nothing)
-            MWXPWorldRows fixture;
-            fixture.base[10] = 100.0;
-            fixture.state[10] = MW_XP_ROW_BUILT;
-            fixture.base[20] = 200.0;
-            fixture.job[20] = 50.0;
-            fixture.state[20] = MW_XP_ROW_BUILT;
-            fixture.state[30] = MW_XP_ROW_BUILT;
-            std::vector<MWXPOverride> overrides(5);
-            overrides[0].level = 15;
-            overrides[0].base = 180.0;
-            overrides[1].level = 20;
-            overrides[1].job = 60.0;
-            overrides[2].level = 12;
-            overrides[2].job = 6.0;
-            overrides[3].level = 25;
-            overrides[4].level = 5;
-            overrides[4].job = 9.0;
-            MWXPWorldSummary const summary = MWExperience::FinishWorldRows(fixture, overrides);
-            Record("fixture.summary", summary.built == 1 && summary.overrides == 3 && summary.ignored == 2 && summary.top == 20 && summary.filled.size() == 8
-                && summary.unfilled.size() == 9, Acore::StringFormat("built {} (want 1: 20 replaced), overrides {} (3), set nothing {} (2: 25, 5), top {} (20), "
-                "filled {} (8: 11-14, 16-19), no value {} (9: 1-9)", summary.built, summary.overrides, summary.ignored, uint32(summary.top),
-                uint32(summary.filled.size()), uint32(summary.unfilled.size())));
-            Record("fixture.override", fixture.base[15] == 180.0 && fixture.state[15] == MW_XP_ROW_OVERRIDE && fixture.base[20] == 200.0 && fixture.job[20] == 60.0
-                && fixture.state[20] == MW_XP_ROW_OVERRIDE, "base-only row: its base; job-only row: its job, the built base kept");
-            RecordNear("fixture.fill12", fixture.base[12], 132.0, 1e-9, "base on the line 10 (100) to 15 (180) under a job-only row");
-            Record("fixture.job12", fixture.job[12] == 6.0 && fixture.state[12] == MW_XP_ROW_OVERRIDE, "the job-only row on a base hole keeps its job");
-            RecordNear("fixture.fill17", fixture.base[17], 188.0, 1e-9, "base on the line 15 (180) to 20 (200)");
-            RecordNear("fixture.fill17job", fixture.job[17], 39.75, 1e-9, "job on the job line 12 (6) to 20 (60)");
-            RecordNear("fixture.job15", fixture.job[15], 26.25, 1e-9, "a base-only row's job is on the job line 12 (6) to 20 (60), not 0");
-            Record("fixture.edges", fixture.state[13] == MW_XP_ROW_FILLED && fixture.job[10] == 0.0 && fixture.job[11] == 0.0 && fixture.base[5] == 0.0
-                && fixture.job[5] == 0.0 && fixture.state[5] == MW_XP_ROW_NONE && fixture.base[25] == 0.0 && fixture.state[25] == MW_XP_ROW_NONE
-                && fixture.base[30] == 0.0 && fixture.state[30] == MW_XP_ROW_NONE && fixture.base[22] == 0.0, "below the first row and above the top: 0 (no "
-                "share, D1947); a row of two 0 sets nothing; a job-only row with no base stands for nothing; a handler's 0 is no value; job below its first "
-                "anchor is 0");
-            return StepState::Done;
-        });
     }
 
     void BuildXPMath()
     {
         Add("xp-math", [this]
         {
-            auto share = [](double amount, double bodyBaseline, double classBase, uint64 levelSpan)
+            auto share = [](double amount, uint64 levelSpan)
             {
                 MWXPShareInput in;
                 in.amount = amount;
-                in.bodyBaseline = bodyBaseline;
-                in.classBase = classBase;
                 in.sharePct = 50.0;
                 in.levelSpan = levelSpan;
                 in.maxLevelsPerAward = 0.5f;
                 return in;
             };
 
-            // X1: Primary 60 in Hellfire (535 a kill), Secondary 10 (bar 7600): ten kills = 475 +-10
-            MWXPShareResult const x1 = MWExperience::ComputeShare(share(535.0, 535.0, 95.0, 7600));
-            RecordNear("x1.ke", x1.ke, 1.0, 1e-9, "KE = A / B_W(L_b)");
-            RecordNear("x1.ten", double(x1.base * 10), 475.0, 10.0, "ten even kills, Secondary 10");
-            // X2: Primary 30 (195 a kill), Secondary 60 held: L_credit 30, ten kills = 975 +-10
-            MWXPShareResult const x2 = MWExperience::ComputeShare(share(195.0, 195.0, 195.0, 290000));
-            RecordNear("x2.ten", double(x2.base * 10), 975.0, 10.0, "ten even kills, Secondary 60 held at L_credit 30");
-            // The identity (D1939; review S4: a case that can fail): a class reading the body's own table at the body's level, at 100%, uncapped,
-            // takes exactly the amount, whatever the amount is against the baseline
-            MWXPShareInput same = share(1234.0, 930.0, 930.0, 0);
-            same.sharePct = 100.0;
-            MWXPShareResult const identity = MWExperience::ComputeShare(same);
-            Record("identity", identity.base == 1234 && std::fabs(identity.ke - 1234.0 / 930.0) <= 1e-12, Acore::StringFormat("credit {} KE {} (want 1234, "
-                "1234/930): KE x B_W(L_b) = A", identity.base, identity.ke));
-            // Rounding and holes (D1947)
-            RecordNear("min1", double(MWExperience::ComputeShare(share(1.0, 95.0, 10.0, 7600)).base), 1.0, 0.0, "0.05 rounds up to the minimum 1");
-            RecordNear("hole.class", double(MWExperience::ComputeShare(share(535.0, 535.0, 0.0, 7600)).base), 0.0, 0.0, "B_G(L_credit) 0: no share");
-            RecordNear("hole.body", double(MWExperience::ComputeShare(share(535.0, 0.0, 95.0, 7600)).base), 0.0, 0.0, "B_W(L_b) 0: no share");
-            // The half-level cap (MaxLevelsPerAward 0.5 of the class's bar); 0 = no cap
-            MWXPShareResult const big = MWExperience::ComputeShare(share(100000.0, 95.0, 95.0, 7600));
+            // The flat 50%: one Hellfire kill (535) gives a stock Secondary 268, whatever its level or game (no conversion)
+            RecordNear("flat", double(MWExperience::ComputeShare(share(535.0, 7600)).base), 268.0, 0.0, "50% of 535, rounded");
+            RecordNear("flat.even", double(MWExperience::ComputeShare(share(980.0, 0)).base), 490.0, 0.0, "50% of 980, no bar: uncapped");
+            // Rounding: at least 1 when the amount is > 0
+            RecordNear("min1", double(MWExperience::ComputeShare(share(1.0, 7600)).base), 1.0, 0.0, "0.5 rounds to the minimum 1");
+            MWXPShareResult const zero = MWExperience::ComputeShare(share(0.0, 7600));
+            Record("zero", zero.base == 0 && zero.job == 0 && !zero.capped, Acore::StringFormat("base {} job {} (want 0, 0): an amount of 0 gives 0",
+                zero.base, zero.job));
+            // A stock class's job: never (a job amount is Ragnarok's)
+            MWXPShareInput stockJob = share(100.0, 0);
+            stockJob.jobAmount = 80.0;
+            MWXPShareResult const stockJobResult = MWExperience::ComputeShare(stockJob);
+            Record("stock.nojob", stockJobResult.base == 50 && stockJobResult.job == 0, Acore::StringFormat("base {} job {} (want 50, 0)",
+                stockJobResult.base, stockJobResult.job));
+            // The half-level cap (MaxLevelsPerAward 0.5 of the class's bar, kept by Q2); 0 = no cap
+            MWXPShareResult const big = MWExperience::ComputeShare(share(100000.0, 7600));
             Record("cap", big.base == 3800 && big.capped, Acore::StringFormat("credit {} capped {} (want 3800, true)", big.base, big.capped));
-            MWXPShareInput noCap = share(100000.0, 95.0, 95.0, 7600);
+            MWXPShareInput noCap = share(100000.0, 7600);
             noCap.maxLevelsPerAward = 0.0f;
             RecordNear("cap.off", double(MWExperience::ComputeShare(noCap).base), 50000.0, 0.0, "MaxLevelsPerAward 0: no cap");
-            // X11: Convert = 0, SecondaryShare of the raw amount
-            MWXPShareInput raw = share(535.0, 535.0, 95.0, 7600);
-            raw.convert = false;
-            RecordNear("x11", double(MWExperience::ComputeShare(raw).base), 268.0, 0.0, "50% of 535, rounded");
-            // An owned class (Rev 1, Lane RO answer 1): base and job rounded apart, min 1 each when its table value is > 0; never capped here
-            MWXPShareInput owned = share(100.0, 100.0, 80.0, 10);
-            owned.classJob = 40.0;
+            // At its top (where the bar may be 0) the entry passes the bar below (79: 1670800), so the credit is never capped to 0
+            MWXPShareResult const top = MWExperience::ComputeShare(share(980.0, 1670800));
+            Record("top", top.base == 490 && !top.capped, Acore::StringFormat("credit {} capped {} (want 490, false)", top.base, top.capped));
+            // An owned class (Ragnarok): base and job, each 50% of its own amount, rounded apart, min 1 each, never capped here (the module caps)
+            MWXPShareInput owned = share(100.0, 10);
+            owned.jobAmount = 41.0;
             owned.ownedProgress = true;
             MWXPShareResult const ownedResult = MWExperience::ComputeShare(owned);
-            Record("owned", ownedResult.base == 40 && ownedResult.job == 20 && !ownedResult.capped, Acore::StringFormat("base {} job {} (want 40, 20, no cap)",
-                ownedResult.base, ownedResult.job));
+            Record("owned", ownedResult.base == 50 && ownedResult.job == 21 && !ownedResult.capped, Acore::StringFormat("base {} job {} (want 50, 21 "
+                "(20.5 rounded), no cap)", ownedResult.base, ownedResult.job));
             MWXPShareInput ownedSmall = owned;
             ownedSmall.amount = 1.0;
-            ownedSmall.bodyBaseline = 1000.0;
-            ownedSmall.classJob = 0.5;
+            ownedSmall.jobAmount = 1.0;
             MWXPShareResult const ownedSmallResult = MWExperience::ComputeShare(ownedSmall);
-            ownedSmall.classJob = 0.0;
-            MWXPShareResult const ownedNoJob = MWExperience::ComputeShare(ownedSmall);
-            Record("owned.min1", ownedSmallResult.base == 1 && ownedSmallResult.job == 1 && ownedNoJob.job == 0, Acore::StringFormat(
-                "base {} job {} (want 1, 1); job {} with J 0 (want 0)", ownedSmallResult.base, ownedSmallResult.job, ownedNoJob.job));
-            // Convert = 0 for an owned class (Rev 1, Lane RO answer 2): job = share x A x J / B
-            MWXPShareInput ownedRaw = share(200.0, 100.0, 100.0, 0);
-            ownedRaw.classJob = 50.0;
-            ownedRaw.ownedProgress = true;
-            ownedRaw.convert = false;
-            MWXPShareResult const ownedRawResult = MWExperience::ComputeShare(ownedRaw);
-            ownedRaw.classBase = 0.0;
-            MWXPShareResult const ownedRawNoBase = MWExperience::ComputeShare(ownedRaw);
-            Record("owned.x11", ownedRawResult.base == 100 && ownedRawResult.job == 50 && ownedRawNoBase.job == 0, Acore::StringFormat(
-                "base {} job {} (want 100, 50); job {} with B 0 (want 0)", ownedRawResult.base, ownedRawResult.job, ownedRawNoBase.job));
-            MWXPShareInput none = share(535.0, 535.0, 95.0, 7600);
+            Record("owned.min1", ownedSmallResult.base == 1 && ownedSmallResult.job == 1, Acore::StringFormat("base {} job {} (want 1, 1)",
+                ownedSmallResult.base, ownedSmallResult.job));
+            // A job-only award (base 0) still feeds job
+            MWXPShareInput jobOnly = owned;
+            jobOnly.amount = 0.0;
+            jobOnly.jobAmount = 300.0;
+            MWXPShareResult const jobOnlyResult = MWExperience::ComputeShare(jobOnly);
+            Record("owned.jobonly", jobOnlyResult.base == 0 && jobOnlyResult.job == 150, Acore::StringFormat("base {} job {} (want 0, 150)",
+                jobOnlyResult.base, jobOnlyResult.job));
+            MWXPShareInput none = share(535.0, 7600);
             none.sharePct = 0.0;
-            RecordNear("share0", double(MWExperience::ComputeShare(none).base), 0.0, 0.0, "SecondaryShare 0: nothing");
+            none.jobAmount = 100.0;
+            none.ownedProgress = true;
+            MWXPShareResult const noneResult = MWExperience::ComputeShare(none);
+            Record("share0", noneResult.base == 0 && noneResult.job == 0, Acore::StringFormat("base {} job {} (want 0, 0): SecondaryShare 0 gives nothing",
+                noneResult.base, noneResult.job));
             Record("round", MWExperience::RoundCredit(2.5, false) == 3 && MWExperience::RoundCredit(0.4, true) == 1 && MWExperience::RoundCredit(0.4, false) == 0
                 && MWExperience::RoundCredit(-1.0, true) == 0, "2.5 -> 3, 0.4 -> 1 (at least one) or 0, -1 -> 0");
+            // The same-game rule: Azeroth and Norrath are one game; every other world is its own
+            Record("game", MWExperience::IsSameGame(MW_WORLD_AZEROTH, MW_WORLD_NORRATH) && MWExperience::IsSameGame(MW_WORLD_NORRATH, MW_WORLD_AZEROTH)
+                && MWExperience::IsSameGame(MW_WORLD_NORRATH, MW_WORLD_NORRATH) && MWExperience::IsSameGame(MW_WORLD_MIDGARD, MW_WORLD_MIDGARD)
+                && !MWExperience::IsSameGame(MW_WORLD_AZEROTH, MW_WORLD_MIDGARD) && !MWExperience::IsSameGame(MW_WORLD_MIDGARD, MW_WORLD_NORRATH)
+                && !MWExperience::IsSameGame(MW_WORLD_PRIMAL_EARTH, MW_WORLD_AZEROTH) && !MWExperience::IsSameGame(MW_WORLD_MIDGARD, MW_WORLD_PRIMAL_EARTH),
+                "Azeroth~Norrath, Midgard~Midgard; Azeroth/Midgard, Midgard/Norrath, Primal Earth/Azeroth, Midgard/Primal Earth apart");
             return StepState::Done;
         });
     }
 
-    // Research 37 chunk 37-E3 (PLAN.md section 8): spec 7's pairs.  A memory fixture, so the case passes whatever the deployed rates and module
-    // tables are: Azeroth's formula at rate 1 (Norrath reads it through MWExperience::ReadRow, O-178), and hand rows for Midgard (base and job) and
-    // Primal Earth at the case's levels.  The share as Player::AwardBodyExperience works it (ReadRow at L_credit = min(L_c, L_b), ComputeShare, 50%)
-    void BuildXPPairs()
-    {
-        Add("xp-pairs", [this]
-        {
-            MWXPTables fixture;
-            for (uint8 level = 1; level <= MW_XP_MAX_LEVEL; ++level)
-            {
-                fixture.worlds[MW_WORLD_AZEROTH].base[level] = MWExperience::AzerothRow(level, 1.0f);
-                fixture.worlds[MW_WORLD_AZEROTH].state[level] = MW_XP_ROW_BUILT;
-            }
-            // Hand rows (values not Ragnarok's or City of Heroes' real ones: E5/E6 build those; these only exercise the pairs)
-            struct { uint8 level; double base; double job; } const midgard[] = { { 30, 500.0, 350.0 }, { 45, 1200.0, 900.0 }, { 60, 2600.0, 2000.0 } };
-            for (auto const& row : midgard)
-            {
-                fixture.worlds[MW_WORLD_MIDGARD].base[row.level] = row.base;
-                fixture.worlds[MW_WORLD_MIDGARD].job[row.level] = row.job;
-                fixture.worlds[MW_WORLD_MIDGARD].state[row.level] = MW_XP_ROW_BUILT;
-            }
-            struct { uint8 level; double base; } const primalEarth[] = { { 30, 300.0 }, { 45, 650.0 } };
-            for (auto const& row : primalEarth)
-            {
-                fixture.worlds[MW_WORLD_PRIMAL_EARTH].base[row.level] = row.base;
-                fixture.worlds[MW_WORLD_PRIMAL_EARTH].state[row.level] = MW_XP_ROW_BUILT;
-            }
-
-            uint8 const worlds[] = { MW_WORLD_AZEROTH, MW_WORLD_NORRATH, MW_WORLD_MIDGARD, MW_WORLD_PRIMAL_EARTH };
-            for (uint8 killWorld : worlds)
-            {
-                for (uint8 classWorld : worlds)
-                {
-                    bool const owned = classWorld == MW_WORLD_MIDGARD || classWorld == MW_WORLD_PRIMAL_EARTH;
-                    bool const withCoH = killWorld == MW_WORLD_PRIMAL_EARTH || classWorld == MW_WORLD_PRIMAL_EARTH;
-                    bool pass = true;
-                    std::string detail;
-                    // Review E2 N6: one award of two kills' worth (A = 2 x B_W(L), KE 2) wants 2 x 0.5 x B_G(L): the kill world's row is the divisor
-                    bool passDouble = true;
-                    std::string detailDouble;
-                    for (uint8 level : { uint8(30), uint8(45), uint8(60) })
-                    {
-                        if (level == 60 && withCoH)
-                            continue;
-                        // One ordinary level-L kill in the kill world: A = B_W(L), KE 1; the Secondary of the class world at L (L_credit L)
-                        double const amount = MWExperience::ReadRow(fixture, killWorld, level, false);
-                        MWXPShareInput in;
-                        in.amount = amount;
-                        in.bodyBaseline = MWExperience::ReadRow(fixture, killWorld, level, false);
-                        in.classBase = MWExperience::ReadRow(fixture, classWorld, level, false);
-                        in.classJob = owned ? MWExperience::ReadRow(fixture, classWorld, level, true) : 0.0;
-                        in.sharePct = 50.0;
-                        in.ownedProgress = owned;
-                        in.maxLevelsPerAward = 0.5f;
-                        MWXPShareResult const one = MWExperience::ComputeShare(in);
-                        double const wantBase = 0.5 * 10.0 * in.classBase;
-                        double const wantJob = 0.5 * 10.0 * in.classJob;
-                        bool const ok = amount > 0.0 && std::fabs(double(one.base * 10) - wantBase) <= 10.0 && std::fabs(double(one.job * 10) - wantJob) <= 10.0;
-                        pass = pass && ok;
-                        detail += Acore::StringFormat("{}L{}: 10 kills base {} (want {:.1f}), job {} (want {:.1f}){}", detail.empty() ? "" : "; ", uint32(level),
-                            one.base * 10, wantBase, one.job * 10, wantJob, ok ? "" : " FAIL");
-                        MWXPShareInput doubleIn = in;
-                        doubleIn.amount = 2.0 * amount;
-                        MWXPShareResult const two = MWExperience::ComputeShare(doubleIn);
-                        double const wantBase2 = 2.0 * 0.5 * in.classBase;
-                        double const wantJob2 = 2.0 * 0.5 * in.classJob;
-                        bool const ok2 = amount > 0.0 && std::fabs(double(two.base) - wantBase2) <= 1.0 && std::fabs(double(two.job) - wantJob2) <= 1.0;
-                        passDouble = passDouble && ok2;
-                        detailDouble += Acore::StringFormat("{}L{}: A {:.1f} base {} (want {:.1f}), job {} (want {:.1f}){}", detailDouble.empty() ? "" : "; ",
-                            uint32(level), doubleIn.amount, two.base, wantBase2, two.job, wantJob2, ok2 ? "" : " FAIL");
-                        // The Primary rows (only WoW <-> EverQuest exist, D1939): 100% of one kill is the amount itself
-                        if (!owned && (killWorld == MW_WORLD_AZEROTH || killWorld == MW_WORLD_NORRATH))
-                        {
-                            MWXPShareInput primaryIn = in;
-                            primaryIn.sharePct = 100.0;
-                            primaryIn.levelSpan = 0;
-                            MWXPShareResult const primaryOne = MWExperience::ComputeShare(primaryIn);
-                            bool const identity = double(primaryOne.base) == std::round(amount);
-                            pass = pass && identity;
-                            if (!identity)
-                                detail += Acore::StringFormat(" primary {} (want {}) FAIL", primaryOne.base, amount);
-                        }
-                    }
-                    Record(Acore::StringFormat("pair.{}.{}", uint32(killWorld), uint32(classWorld)), pass, Acore::StringFormat("kill world {} ({}), class "
-                        "world {} ({}): {}", uint32(killWorld), MWWorlds::GetWorldName(killWorld), uint32(classWorld), MWWorlds::GetWorldName(classWorld), detail));
-                    Record(Acore::StringFormat("pair.{}.{}.x2", uint32(killWorld), uint32(classWorld)), passDouble, Acore::StringFormat("kill world {}, class "
-                        "world {}, one award of 2 x B_W(L): {}", uint32(killWorld), uint32(classWorld), detailDouble));
-                }
-            }
-            return StepState::Done;
-        });
-    }
-
-    // Research 37 chunk 37-E3: spec 7's further cases that are math (the stock rows at rate 1, so any deployed conf passes).  The rest are module rows
-    void BuildXPCases()
-    {
-        Add("xp-cases", [this]
-        {
-            auto stock = [](double amount, uint8 bodyLevel, uint8 classLevel, uint64 levelSpan)
-            {
-                MWXPShareInput in;
-                in.amount = amount;
-                in.bodyBaseline = MWExperience::AzerothRow(bodyLevel, 1.0f);
-                in.classBase = MWExperience::AzerothRow(std::min(classLevel, bodyLevel), 1.0f);
-                in.sharePct = 50.0;
-                in.levelSpan = levelSpan;
-                in.maxLevelsPerAward = 0.5f;
-                return in;
-            };
-            // X1: Primary 60 in Hellfire, Secondary 10 (bar 7600): ten even kills +475 (+-10)
-            RecordNear("x1", double(MWExperience::ComputeShare(stock(535.0, 60, 10, 7600)).base * 10), 475.0, 10.0, "Primary 60, Secondary 10, ten kills");
-            // X2: held: Primary 30, Secondary 60 (bar 290000): L_credit 30, +975 (+-10), no level
-            RecordNear("x2", double(MWExperience::ComputeShare(stock(195.0, 30, 60, 290000)).base * 10), 975.0, 10.0, "Primary 30, Secondary 60 held");
-            // X3: a group of two level-30s: each member's A is already half a kill (the group split), so each Secondary takes half of 97.5 a kill
-            RecordNear("x3", double(MWExperience::ComputeShare(stock(97.5, 30, 30, 38800)).base * 10), 487.5, 10.0, "each member KE 0.5, ten kills");
-            // X4: a quest at the server's max paid as money: the money branch's XP valued at L_b 80 (980 a kill): 9800 = KE 10; Secondary 30 (bar
-            // 38800, cap 19400): 0.5 x 10 x 195 = 975
-            MWXPShareResult const x4 = MWExperience::ComputeShare(stock(9800.0, 80, 30, 38800));
-            Record("x4", x4.base == 975 && !x4.capped, Acore::StringFormat("credit {} capped {} (want 975, false)", x4.base, x4.capped));
-            // X4 cap (S6 "half-level cap on a big quest"): 100000 at L_b 30 for a Secondary 30: capped at half its bar (19400)
-            MWXPShareResult const x4cap = MWExperience::ComputeShare(stock(100000.0, 30, 30, 38800));
-            Record("x4.cap", x4cap.base == 19400 && x4cap.capped, Acore::StringFormat("credit {} capped {} (want 19400, true)", x4cap.base, x4cap.capped));
-            // X6: a Secondary at its top (80, where the bar may be 0): the cap uses the bar below (79: 1670800), so the credit (490 at KE 1) is never
-            // capped to 0; GiveClassXP takes none of it and the whole credit is the top seam's rest (slot 1)
-            MWXPShareInput x6in = stock(980.0, 80, 80, 0);
-            x6in.levelSpan = 1670800;
-            MWXPShareResult const x6 = MWExperience::ComputeShare(x6in);
-            Record("x6", x6.base == 490 && !x6.capped, Acore::StringFormat("credit {} (want 490, uncapped on the bar below; ComputeShare only: GiveClassXP "
-                "and the seam are the rig's p6 row)", x6.base));
-            // X7: Primary clamped to 20 on Norrath (L_b = the play level 20; A = one level-20 kill, 145), Secondary 30: L_credit 20, ten kills 725
-            RecordNear("x7", double(MWExperience::ComputeShare(stock(145.0, 20, 30, 38800)).base * 10), 725.0, 10.0, "L_b 20 (clamped), L_credit 20");
-            // X11: Convert 0: 50% of the raw amount (535 -> 268)
-            MWXPShareInput x11in = stock(535.0, 60, 10, 7600);
-            x11in.convert = false;
-            RecordNear("x11", double(MWExperience::ComputeShare(x11in).base), 268.0, 0.0, "Convert 0: 50% of the raw amount");
-            // X13: rest is added by GiveXP after the entry, so A never holds it: the share of a rested kill is the share of the kill.  X1's input on
-            // purpose (one kill): the argument is that A is the same, not new math
-            RecordNear("x13", double(MWExperience::ComputeShare(stock(535.0, 60, 10, 7600)).base), 48.0, 0.0, "X1's input: the rested kill's A is the "
-                "kill's (535)");
-            Info("module rows, not math (their chunks prove them): X5 park would-be amount (37-E4), X8 mentorship veto (37-E4), X9 Ragnarok base 99 job "
-                "(37-E6), X10 City of Heroes debt (37-E5), X12 pool row kept, no fill (37-E4), X14 Ragnarok GM exp and resurrection refund (37-E6)");
-            return StepState::Done;
-        });
-    }
-
-    // Research 37 chunk 37-E3: the entry itself on the rig character.  The gate is forced for this case only (and restored): the case passes with
-    // any deployed MW.Experience.Enable.  Source QUEST with no victim (no loot-recipient guard), so nothing but the entry's own work is read
+    // Research 37 chunk 37-E3, retuned by feed50: the entry itself on the rig character.  The gate is forced for this case only (and restored): the
+    // case passes with any deployed MW.Experience.Enable.  Source QUEST with no victim (no loot-recipient guard), so nothing but the entry's own work
+    // is read
     void BuildXPAward()
     {
         AddLogin("0");
@@ -2892,11 +2624,10 @@ private:
             Record("pre.fit", player->DoesClassSetFitHere() && player->IsAlive(), "the set fits the place stood on and the character is alive");
             MWClassRecordRow const* record = player->GetClassRecord(secondary.cls.world, secondary.key);
             uint32 const bodyLevel = player->GetLevel();
-            double const bodyBaseline = sMWExperience->GetBaseline(MW_WORLD_AZEROTH, bodyLevel);
-            uint32 const amount = bodyBaseline > 0.0 ? uint32(std::llround(bodyBaseline)) : 0;
-            Record("pre.baseline", record && amount > 0, Acore::StringFormat("record {}, B_W({}) {:.2f} (want a record and a row: Rate.XP.Kill > 0)",
-                record ? "found" : "missing", bodyLevel, bodyBaseline));
-            if (!stockSecondary || !record || !amount)
+            // A fixed amount: one ordinary level-30 kill (feed50: no baseline to read; the share is a flat percent of it)
+            uint32 const amount = 195;
+            Record("pre.record", record != nullptr, Acore::StringFormat("record {} (want found)", record ? "found" : "missing"));
+            if (!stockSecondary || !record)
                 return StepState::Done;
 
             uint8 const level0 = record->level;
@@ -2905,7 +2636,7 @@ private:
             uint8 const charLevel0 = player->GetLevel();
             bool const sharesBefore = sMWExperience->AreSharesOn();
 
-            // 1. As deployed: with the gate shut the entry gives nothing and hands the amount back (trunk before 37-E4)
+            // 1. As deployed: with the gate shut the entry gives nothing and hands the amount back
             if (!sharesBefore)
             {
                 uint32 const back = player->AwardBodyExperience({ uint8(MW_WORLD_AZEROTH), bodyLevel, amount, uint8(XPSOURCE_QUEST), nullptr, true });
@@ -2921,47 +2652,55 @@ private:
             else
                 Info(Acore::StringFormat("the deployed gate is open ({}): the dark check is the rig's g0/g1 rows", sMWExperience->GateText()));
 
-            // 2. The expected credit, worked as the entry works it (live tables, live config)
-            std::shared_ptr<MWXPTables const> tables = sMWExperience->GetTables();
+            // 2. The expected credit, worked as the entry works it (live config: SecondaryShare percent of the amount, the bar's cap)
             MWXPConfig const config = sMWExperience->GetConfig();
             uint8 const classLevel = player->GetClassRealLevel(MW_CLASS_SLOT_SECONDARY);
-            uint32 const creditLevel = std::min<uint32>(classLevel, bodyLevel);
             MWXPShareInput in;
             in.amount = double(amount);
-            in.bodyBaseline = bodyBaseline;
-            in.classBase = tables ? MWExperience::ReadRow(*tables, secondary.cls.world, creditLevel, false) : 0.0;
             in.sharePct = config.secondaryShare;
-            in.convert = config.convert;
             in.maxLevelsPerAward = config.maxLevelsPerAward;
             in.levelSpan = sObjectMgr->GetXPForLevel(classLevel);
             if (!in.levelSpan && classLevel > 1)
                 in.levelSpan = sObjectMgr->GetXPForLevel(uint8(classLevel - 1));
             uint64 const credit = MWExperience::ComputeShare(in).base;
 
-            // 3. Forced on for two awards: primaryTakes true hands the amount back, false hands 0 back; the Secondary takes the credit each time
+            // 3. Forced on for two awards: primaryTakes true hands the amount back, false hands 0 back; the Secondary takes the credit each time.
+            // Then a Midgard award (another game): the amount back, the record unchanged (feed50's same-game rule; no hook is asked)
             uint32 backTakes = 0;
             uint32 backMoney = 0;
+            uint32 backOther = 0;
             bool usableForced = false;
+            uint8 levelOther = 0;
+            uint32 xpOther = 0;
+            bool otherUnchanged = false;
             {
                 MWExperience::ScopedForceForSelfTest force;
                 backTakes = player->AwardBodyExperience({ uint8(MW_WORLD_AZEROTH), bodyLevel, amount, uint8(XPSOURCE_QUEST), nullptr, true });
                 backMoney = player->AwardBodyExperience({ uint8(MW_WORLD_AZEROTH), bodyLevel, amount, uint8(XPSOURCE_QUEST), nullptr, false });
                 usableForced = player->HasUsableExperienceAtMax();
+                MWClassRecordRow const* beforeOther = player->GetClassRecord(secondary.cls.world, secondary.key);
+                levelOther = beforeOther ? beforeOther->level : 0;
+                xpOther = beforeOther ? beforeOther->xp : 0;
+                backOther = player->AwardBodyExperience({ uint8(MW_WORLD_MIDGARD), bodyLevel, amount, uint8(XPSOURCE_MODULE_KILL), nullptr, true, amount });
+                MWClassRecordRow const* afterOther = player->GetClassRecord(secondary.cls.world, secondary.key);
+                otherUnchanged = afterOther && afterOther->level == levelOther && afterOther->xp == xpOther;
             }
-            // O-315 (T957/T958): the default.  With the gate forced on and NO module answering OnPlayerCanUseExperienceAtMax (trunk, and every
-            // build before 37-E4) the predicate is false, so a quest at the max still pays gold.  37-E4 MUST change this row: mod-everquest answers
-            // true for Rigcoh (a Norrath Secondary at L30, below its top), so E4 flips the want to 1 (the "usable" true path is E4's or a rig stub's)
+            // O-315 (T957/T958): the default.  With the gate forced on and NO module answering OnPlayerCanUseExperienceAtMax the predicate is false,
+            // so a quest at the max still pays gold.  mod-everquest answers true for Rigcoh (a Norrath Secondary at L30, below its top) once it
+            // builds its listener, which flips the want to 1
             Record("usable.default", !usableForced, Acore::StringFormat("HasUsableExperienceAtMax {} with the gate forced on (want 0: no module answers "
-                "OnPlayerCanUseExperienceAtMax before 37-E4)", usableForced ? 1 : 0));
+                "OnPlayerCanUseExperienceAtMax)", usableForced ? 1 : 0));
             Record("return", backTakes == amount && backMoney == 0, Acore::StringFormat("primaryTakes: {} (want {}); money branch: {} (want 0)", backTakes,
                 amount, backMoney));
+            Record("samegame", backOther == amount && otherUnchanged, Acore::StringFormat("a Midgard award: returned {} (want {}), record level {} xp {} "
+                "unchanged {} (want 1: another game feeds nothing)", backOther, amount, uint32(levelOther), xpOther, otherUnchanged ? 1 : 0));
             record = player->GetClassRecord(secondary.cls.world, secondary.key);
             uint32 const bar = sObjectMgr->GetXPForLevel(level0);
             bool const roomInBar = level0 < Player::GetClassMaxLevel(secondary.cls) && bar && uint64(xp0) + 2 * credit < bar;
             if (roomInBar)
                 Record("credit", credit > 0 && record && record->level == level0 && uint64(record->xp) == uint64(xp0) + 2 * credit, Acore::StringFormat(
-                    "record level {} xp {} (want {} {}: +2 x {} at KE {:.4f}, L_credit {})", record ? uint32(record->level) : 0, record ? record->xp : 0,
-                    uint32(level0), uint64(xp0) + 2 * credit, credit, bodyBaseline > 0.0 ? double(amount) / bodyBaseline : 0.0, creditLevel));
+                    "record level {} xp {} (want {} {}: +2 x {} = {}% of {})", record ? uint32(record->level) : 0, record ? record->xp : 0,
+                    uint32(level0), uint64(xp0) + 2 * credit, credit, config.secondaryShare, amount));
             else
                 Record("credit", credit > 0 && record && (record->level > level0 || record->xp != xp0), Acore::StringFormat("record level {} xp {} moved "
                     "from {} {} (two shares of {} cross a level or the top: only movement is checked)", record ? uint32(record->level) : 0,
@@ -2986,11 +2725,10 @@ private:
                     after ? uint32(after->level) : 0, after ? after->xp : 0, uint32(levelA), xpA, player->HasPlayerFlag(PLAYER_FLAGS_NO_XP_GAIN) ? 1 : 0,
                     hadNoXP ? 1 : 0));
 
-                // The cap, worked at the record's level now (the two awards above may have raised it)
+                // The cap, worked at the record's level now (the awards above may have raised it)
                 uint8 const levelB = player->GetClassRealLevel(MW_CLASS_SLOT_SECONDARY);
                 uint32 const xpB = after ? after->xp : 0;
                 MWXPShareInput capIn = in;
-                capIn.classBase = tables ? MWExperience::ReadRow(*tables, secondary.cls.world, std::min<uint32>(levelB, bodyLevel), false) : 0.0;
                 capIn.levelSpan = sObjectMgr->GetXPForLevel(levelB);
                 uint64 const capLimit = uint64(double(capIn.levelSpan) * double(capIn.maxLevelsPerAward));
                 if (levelB >= Player::GetClassMaxLevel(secondary.cls) || !capIn.levelSpan || !(capIn.maxLevelsPerAward > 0.0f) || !capLimit || !credit)
