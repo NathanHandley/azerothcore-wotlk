@@ -312,6 +312,7 @@ enum PlayerHook
     PLAYERHOOK_CAN_EARN_CLASS_SHARE, // MergedWorlds (research 37, 37-E2; E:\MW\SHARED.md: cross-world experience)
     PLAYERHOOK_CAN_USE_EXPERIENCE_AT_MAX, // MergedWorlds (research 37, 37-E2, O-315 T957/T958; E:\MW\SHARED.md: cross-world experience)
     PLAYERHOOK_ON_META_BONUS_CHANGED, // MergedWorlds (research 30 D1322, 30-M3a-core; E:\MW\SHARED.md: Meta progression core)
+    PLAYERHOOK_CAN_HOLD_OFFHAND_WITH_MAINHAND, // MergedWorlds (MW-DEV4 S8, Lane RO; Lane Core review): an off hand item with a one-hand Polearm/Staff/Fishing Pole main hand
     PLAYERHOOK_END
 };
 
@@ -740,6 +741,13 @@ public:
     // Contract: answer from the player's class set (m_mwClassSet) and the proto only, never module state filled later at login. LoadFromDB loads
     // the class set before _LoadInventory, and _LoadInventory judges the off hand through CanEquipItem before any module login state exists.
     [[nodiscard]] virtual bool OnPlayerCanHoldOffHandWeapon(Player* /*player*/, ItemTemplate const* /*proto*/) { return false; }
+
+    // MergedWorlds (MW-DEV4 S8, Lane RO; Lane Core review): a module may let this main-hand weapon, a Polearm, Staff or Fishing Pole by subclass, be held with an off-hand item
+    // (Player::IsMainHandSubclassTwoHanded: CanEquipItem's off hand test and AutoUnequipOffhandIfNeed). It is asked only for those subclasses;
+    // any module's true wins; with none answering, the stock rule stands (those subclasses take the off hand off). A two-hand InventoryType still
+    // takes the off hand off through IsTwoHandUsed (without Titan's Grip) whatever this says. Contract: answer from the proto (and the class set) only, never module state
+    // filled later at login: _LoadInventory judges the off hand through CanEquipItem during LoadFromDB.
+    [[nodiscard]] virtual bool OnPlayerCanHoldOffHandWithMainHand(Player* /*player*/, ItemTemplate const* /*mainHandProto*/) { return false; }
 
     [[nodiscard]] virtual bool OnPlayerCanUseItem(Player* /*player*/, ItemTemplate const* /*proto*/, InventoryResult& /*result*/) { return true; }
 

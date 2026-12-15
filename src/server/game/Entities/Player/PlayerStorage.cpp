@@ -140,6 +140,16 @@ bool Player::CanHoldOffHandWeapon(ItemTemplate const* proto) const
     return CanDualWield() || (proto && sScriptMgr->OnPlayerCanHoldOffHandWeapon(const_cast<Player*>(this), proto));
 }
 
+// MergedWorlds (MW-DEV4 S8, Lane RO; Lane Core review): the stock main-hand subclass test (a Polearm, Staff or Fishing Pole keeps the off hand empty), unless a module lets this
+// one be held with an off-hand item (OnPlayerCanHoldOffHandWithMainHand, asked only for those subclasses; any true wins). No module: the stock test.
+bool Player::IsMainHandSubclassTwoHanded(ItemTemplate const* mainHandProto) const
+{
+    if (!mainHandProto || (mainHandProto->SubClass != ITEM_SUBCLASS_WEAPON_POLEARM && mainHandProto->SubClass != ITEM_SUBCLASS_WEAPON_STAFF &&
+        mainHandProto->SubClass != ITEM_SUBCLASS_WEAPON_FISHING_POLE))
+        return false;
+    return !sScriptMgr->OnPlayerCanHoldOffHandWithMainHand(const_cast<Player*>(this), mainHandProto);
+}
+
 uint8 Player::FindEquipSlot(ItemTemplate const* proto, uint32 slot, bool swap) const
 {
     uint8 slots[4];
@@ -2389,11 +2399,10 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
                 }
 
                 // Do not allow offhand with main hand polearm, staff or fishing pole
+                // MergedWorlds (MW-DEV4 S8, Lane RO; Lane Core review): unless a module lets this main hand hold an off hand (IsMainHandSubclassTwoHanded)
                 if (Item* mhWeapon = GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND))
                     if (ItemTemplate const* mhWeaponProto = mhWeapon->GetTemplate())
-                        if (mhWeaponProto->SubClass == ITEM_SUBCLASS_WEAPON_POLEARM ||
-                            mhWeaponProto->SubClass == ITEM_SUBCLASS_WEAPON_STAFF ||
-                            mhWeaponProto->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE)
+                        if (IsMainHandSubclassTwoHanded(mhWeaponProto))
                             return EQUIP_ERR_CANT_EQUIP_WITH_TWOHANDED;
 
                 if (IsTwoHandUsed())

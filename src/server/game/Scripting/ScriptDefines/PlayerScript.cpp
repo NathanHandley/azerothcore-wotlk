@@ -763,6 +763,12 @@ bool ScriptMgr::OnPlayerCanHoldOffHandWeapon(Player* player, ItemTemplate const*
     CALL_ENABLED_BOOLEAN_HOOKS_WITH_DEFAULT_FALSE(PlayerScript, PLAYERHOOK_CAN_HOLD_OFFHAND_WEAPON, script->OnPlayerCanHoldOffHandWeapon(player, proto));
 }
 
+// MergedWorlds (MW-DEV4 S8, Lane RO; Lane Core review): no script, false (stock: a Polearm, Staff or Fishing Pole main hand takes no off hand); any script returning true wins
+bool ScriptMgr::OnPlayerCanHoldOffHandWithMainHand(Player* player, ItemTemplate const* mainHandProto)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS_WITH_DEFAULT_FALSE(PlayerScript, PLAYERHOOK_CAN_HOLD_OFFHAND_WITH_MAINHAND, script->OnPlayerCanHoldOffHandWithMainHand(player, mainHandProto));
+}
+
 bool ScriptMgr::OnPlayerCanUseItem(Player* player, ItemTemplate const* proto, InventoryResult& result)
 {
     CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_USE_ITEM, !script->OnPlayerCanUseItem(player, proto, result));

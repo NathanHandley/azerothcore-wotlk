@@ -1874,6 +1874,9 @@ public:
     // MergedWorlds (MW-DEV R8a-4, W5): may this one-hand or off-hand weapon go in the off hand? Dual Wield, or a module through
     // OnPlayerCanHoldOffHandWeapon (see its contract). With no module answering it equals CanDualWield().
     [[nodiscard]] bool CanHoldOffHandWeapon(ItemTemplate const* proto) const;
+    // MergedWorlds (MW-DEV4 S8, Lane RO; Lane Core review): does this main-hand weapon's subclass (Polearm, Staff, Fishing Pole) keep the off hand empty? True for those
+    // unless a module answers OnPlayerCanHoldOffHandWithMainHand (see its contract); false for any other subclass. With no module it is the stock test.
+    [[nodiscard]] bool IsMainHandSubclassTwoHanded(ItemTemplate const* mainHandProto) const;
     uint32 GetItemCount(uint32 item, bool inBankAlso = false, Item* skipItem = nullptr) const;
     uint32 GetItemCountWithLimitCategory(uint32 limitCategory, Item* skipItem = nullptr) const;
     [[nodiscard]] Item* GetItemByGuid(ObjectGuid guid) const;

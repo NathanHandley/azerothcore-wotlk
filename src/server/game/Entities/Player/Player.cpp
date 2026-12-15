@@ -14200,11 +14200,10 @@ void Player::AutoUnequipOffhandIfNeed(bool force /*= false*/)
         force = true;
 
     // unequip offhand weapon if player main hand weapon is a polearm or staff or fishing pole
+    // MergedWorlds (MW-DEV4 S8, Lane RO; Lane Core review): unless a module lets this main hand hold an off hand (IsMainHandSubclassTwoHanded)
     if (Item* mhWeapon = GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND))
         if (ItemTemplate const* mhWeaponProto = mhWeapon->GetTemplate())
-            if (mhWeaponProto->SubClass == ITEM_SUBCLASS_WEAPON_POLEARM ||
-                mhWeaponProto->SubClass == ITEM_SUBCLASS_WEAPON_STAFF ||
-                mhWeaponProto->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE)
+            if (IsMainHandSubclassTwoHanded(mhWeaponProto))
                 force = true;
 
     // need unequip offhand for 2h-weapon without TitanGrip (in any from hands)
