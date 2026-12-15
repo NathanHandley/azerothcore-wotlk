@@ -5319,12 +5319,8 @@ MW.AbilityLink.DebugChat = 0
 #                     0 or unset: derived (the world's play max level, else its max level, else
 #                     MaxPlayerLevel).  .mwmeta grid prints the levels in use.
 #        Default:     0
-#                     Except world 1 (Ragnarok, Midgard): 198, set below (30-M2a-2, Lane Core's
-#                     answer 9).  Midgard derives 99, but a Ragnarok line that can be reborn spreads
-#                     its MaxPoints over two runs of 1-99 (spec 5.2), which the core cannot tell
-#                     until mod-rowow's override of GetMetaProgress; 99 would over-award, and
-#                     earned never falls.  198 under-awards a one-run line until then, which heals.
-#                     A later round removes this line together with that override.
+#                     Ragnarok (world 1) does not use it: mod-rowow overrides GetMetaProgress
+#                     with its line totals (round 31; the old TopLevel.1 = 198 stand-in is gone).
 #
 #    MW.Meta.SpecSwitchMs
 #        Description: The Meta spec switch channel, in ms (0-60000).
@@ -5342,7 +5338,6 @@ MW.Meta.Enable = 0
 MW.Meta.PvPScale = 1.0
 MW.Meta.TestGrants = 0
 MW.Meta.MaxPoints = 80
-MW.Meta.TopLevel.1 = 198
 MW.Meta.SpecSwitchMs = 5000
 MW.Meta.SpecSwitchSpell = 0
 MW.Meta.ApplyIntervalMs = 2000
