@@ -483,6 +483,16 @@ struct MWClassSwitchRequest
     // it as "a GM forceset" (Lane RO G5, ROWOW_ClassHandler CanSwitch: let through on a Ragnarok map out of the form): do not rename or set it
     // elsewhere without telling Lane RO
     bool ignorePlace = false;
+    // Lane Core classset31 step D (D10 = A, the in-place change; design scratch\lane\descope\d10-inplace-design.md): set ONLY by the player's request
+    // handler (WorldSession::HandleMWClassSwitchOpcode), and only when the character stands on a map of a world with a game form (Midgard, Primal
+    // Earth) with that world's form on or wanted there (MWGameFormHandler::WantsGameForm).  Never set by the border, GM .mwclass set or forceset.  It
+    // skips NO place rule (CanClassBeInSlotAt still keeps the request to that world's classes; ignorePlace is untouched).  What it does:
+    //  - core: CanSwitchClassesNow lets the request through "in another world's form" and "the form borrows the carried slots" while the form on is
+    //    the one of the map stood on (a module's own set registered in the slots still refuses); every other busy test stays;
+    //  - the modules (Lane RO CanSwitchROClass, Lane CoH CanSwitch / CoHIdentityCanChangeHero) let it through their in-form and own-map clauses;
+    //  - at the commit (Player::_PerformClassSwitch) the request is checked again in the form, the form is left under the transfer hold, and a return
+    //    mark puts it back on at a later Player::Update (_UpdateInPlaceFormReturn), after the module's identity or hero swap
+    bool inPlace = false;
 };
 
 // Stage 10 chunk 10.11 (research 15a section 3.1, research 15b section 2.3, D377, D389): one mw_character_world_set row, the remembered set of a place
@@ -543,7 +553,7 @@ enum MWBorderStep : uint8
     MW_BORDER_STEP_SECONDARY    = 1,    // Step S: the Primary fits, the Secondary does not: (P, Fill)
     MW_BORDER_STEP_SWAP         = 2,    // (a): the Secondary fits as the Primary (an astral place only, classset31 step C)
     MW_BORDER_STEP_REMEMBERED   = 3,    // (b): the remembered set of the place (or of its world's other plane)
-    MW_BORDER_STEP_FIRST        = 4,    // (c): the first allowed Primary (the creation pick, else list_order), no Secondary (classset31 step C)
+    MW_BORDER_STEP_FIRST        = 4,    // (c): the first allowed Primary (the creation pick, else GetFirstClassFor, else list_order), no Secondary (classset31 step C)
     MW_BORDER_STEP_NONE         = 5     // (d): no Primary can be seated
 };
 
@@ -1049,11 +1059,12 @@ public:
     // core's starts (the homebind; the race's start; the first start point of the world; else no place, reason 7).  The world thread.  Default
     // false: mod-rowow answers Midgard (world 1) beside 18.19r
     virtual bool GetWorldStartPosition(ObjectGuid /*guid*/, uint8 /*sub*/, WorldLocation& /*loc*/) const { return false; }
-    // Stage 10 chunk 10.10, asked by chunk 10.11's step (c) until Lane Core classset31 step C (first-visit design section 5, 2026-12-15): NO LONGER
-    // ASKED.  Step (c) now seats the first allowed Primary of the list (Player::_FindFirstAllowedPrimary: the creation pick, else list_order) at level
-    // 1 with no Secondary.  Kept in place, unused, for one round so the modules still build: then Lane RO and Lane CoH remove their overrides and Lane
-    // Core removes this virtual.  Was: the class of this world the character already has a claim to here (mod-rowow: the class a linked identity
-    // plays; mod-cityofheroes: the made hero's archetype).  Not set: none
+    // Stage 10 chunk 10.10: the class of this world the character already has a claim to here (mod-rowow: a Live-era player's deepest existing RO
+    // character, read from its loaded identity data only; mod-cityofheroes: the made hero's archetype).  Not set: none (or not known yet).  Asked by
+    // the border resolver's step (c) (Player::_FindFirstAllowedPrimary) as STEP 2 of the first-visit order, after the creation pick and before
+    // mw_class.list_order (Integrator ruling 2026-12-15, classset31 step C amendment): its answer passes the same tests as any candidate (the place's
+    // rule, offered, roles and alignment, the engine's candidate tests, the handler's CanSeatClassOnMap, the skipped list); a refused answer falls
+    // through to the list.  Memory only, the player's own thread (as CanSeatClassOnMap)
     virtual MWClassId GetFirstClassFor(Player const* /*player*/) const { return MWClassId(); }
     // Chunk 24-P1b (TODO T312, spec 24 D980): the class of this world that owns a pet no seated class's ClassOwnsSpell claims (an item's pet:
     // mod-everquest's Manifest Elements, Rage of Zomm 93710, for the Magician).  spellId: the pet's created-by spell (may be 0); creatureEntry: the
@@ -1224,8 +1235,12 @@ public:
     // change cast (86921 by default, the spell mod-everquest's .class change casts, from its own configuration the core does not read).  Read at
     // startup and at .reload config by World::LoadConfigSettings (the world thread, no map updating); read by the request's handler, which runs on
     // the world thread too (PROCESS_THREADUNSAFE), so no lock
+    // Lane Core classset31 step D (D10, Integrator ruling 2026-12-15): MW.ClassSwitch.PlayerRequests.<world> (0, 1 or 2 as the global) overrides the
+    // global for a request made standing on a map of that world (the handler asks GetPlayerRequestLevel(hereWorld)).  Not set: the global, except
+    // Midgard (1) and Primal Earth (2), whose compiled default is 2 (a player changes class freely there, the in-place change).  Read with the global
     void LoadClassSwitchSettings();
     uint8 GetPlayerRequestLevel() const { return _playerRequestLevel; }
+    uint8 GetPlayerRequestLevel(uint8 world) const { return world < MAX_MW_PLAYER_REQUEST_WORLDS ? _playerRequestLevels[world] : _playerRequestLevel; }
     uint32 GetPlayerRequestSpell() const { return _playerRequestSpell; }
     // The class's name ("Warrior", "Shadow Knight"), "Unknown" for a class the registry does not know
     std::string GetClassName(MWClassId cls) const;
@@ -1440,6 +1455,8 @@ private:
     // Stage 10 chunk 10.7: mw_world_rule by (world << 8 | plane), the derived rules included; loaded with the registry, never changed after
     std::map<uint16, MWWorldRule> _worldRules;
     uint8 _playerRequestLevel = 0;                      // MW.ClassSwitch.PlayerRequests (LoadClassSwitchSettings)
+    static constexpr uint8 MAX_MW_PLAYER_REQUEST_WORLDS = 16;   // MAX_MAP_WORLDS (static_assert in LoadClassSwitchSettings)
+    uint8 _playerRequestLevels[MAX_MW_PLAYER_REQUEST_WORLDS] = { 0, 2, 2 };   // MW.ClassSwitch.PlayerRequests.<world>, resolved (the global when not set)
     uint32 _playerRequestSpell = 86921;                 // MW.ClassSwitch.PlayerRequestSpell
     mutable std::shared_mutex _bonusRuleMutex;
 

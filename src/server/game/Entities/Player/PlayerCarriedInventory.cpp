@@ -447,6 +447,27 @@ bool Player::AreCarriedSlotsBorrowed(char const** which) const
     return false;
 }
 
+// Lane Core classset31 step D (D10, the in-place change; Player.h).  Test (2) of AreCarriedSlotsBorrowed alone, the same text, when the form on is the
+// map's own; else the whole test
+bool Player::AreCarriedSlotsBorrowedApartFromForm(char const** which) const
+{
+    if (!IsInPlaceFormHere())
+        return AreCarriedSlotsBorrowed(which);
+    Player* self = const_cast<Player*>(this);
+    for (CarriedSlotsUserTest test : CarriedSlotsUsers())
+    {
+        if (test(self))
+        {
+            if (which)
+                *which = "a registered module has its set in the slots (RegisterCarriedSlotsUser)";
+            return true;
+        }
+    }
+    if (which)
+        *which = "no";
+    return false;
+}
+
 std::string Player::GetCarriedInventoryDisplayName(uint8 inventory, bool possessive) const
 {
     if (inventory >= MW_CARRIED_INVENTORY_COUNT)

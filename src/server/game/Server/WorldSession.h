@@ -1061,6 +1061,9 @@ public:                                                 // opcodes handlers
     void HandleMWInventoryMoveOpcode(WorldPacket& recvPacket);    // MergedWorlds class system (stage 9 chunk 9.3): CMSG_MW_INVENTORY_MOVE
     void HandleMWInventoryMoveAllOpcode(WorldPacket& recvPacket); // MergedWorlds class system (T172): CMSG_MW_INVENTORY_MOVE_ALL
     void HandleMWClassSwitchOpcode(WorldPacket& recvPacket);      // MergedWorlds class system (stage 10 chunk 10.7): CMSG_MW_CLASS_SWITCH
+    // Lane Core classset31 step D: the request's whole handling after the opcode's cooldown (HandleMWClassSwitchOpcode); also GM .mwclass request's
+    // (a test tool: the very same checks and the same MWClassSwitchRequest, inPlace included, with no cooldown).  The world thread, no map updating
+    void HandleMWClassSwitchRequest(uint8 primaryWorld, uint16 primaryClassId, uint8 secondaryWorld, uint16 secondaryClassId, uint8 placeWorld, uint8 placePlane);
     void HandleMWProgressionPacketOpcode(WorldPacket& recvPacket); // MergedWorlds (research 34 D1640, 34-A1; research 35 D1822, 8c): CMSG_MW_EQ_AA_REQUEST, CMSG_MW_EQ_AA_APPLY, CMSG_MW_PROGRESSION_REQUEST
     void HandleMWLinkCastIntentOpcode(WorldPacket& recvPacket);   // MergedWorlds Ability Link (research 29, 29-E1): CMSG_MW_LINK_CAST_INTENT
     void HandleMWActionLinkSetOpcode(WorldPacket& recvPacket);    // MergedWorlds Ability Link (research 29, 29-E1): CMSG_MW_ACTION_LINK_SET

@@ -189,6 +189,8 @@ public:
             // C1; the next delayed teleport's re-entry refused)
             { "forceset",       HandleMWClassForceSetCommand,          rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "refusereentry",  HandleMWClassRefuseReentryCommand,     rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            // Lane Core classset31 step D (D10): a test tool, the player's own request (CMSG_MW_CLASS_SWITCH's handling, the in-place flag included)
+            { "request",        HandleMWClassRequestCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "talent",         HandleMWClassTalentCommand,            rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "build",          HandleMWClassBuildCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "glyph",          HandleMWClassGlyphCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
@@ -4366,6 +4368,41 @@ public:
             return false;
         player->SetDebugRefuseReentry(true);
         handler->PSendSysMessage("mwclass refusereentry: {} ({}): the next delayed teleport's re-entry is refused", player->GetName(), player->GetGUID().GetCounter());
+        return true;
+    }
+
+    // Lane Core classset31 step D (D10 = A), a test tool: .mwclass request <primary> <secondary|none> [player] makes the target's OWN class switch request,
+    // as its client's /class or class selector sends it (CMSG_MW_CLASS_SWITCH for the place stood on): WorldSession::HandleMWClassSwitchRequest, the
+    // opcode's whole handling after its cooldown (no cooldown here).  So the setting of the world stood on (MW.ClassSwitch.PlayerRequests.<world>), the
+    // roles and alignment, the place's class rule, the in-place flag (MWClassSwitchRequest::inPlace: set by that handler alone, on a Midgard or Primal
+    // Earth map with the form on or wanted) and the class change cast (MW.ClassSwitch.PlayerRequestSpell) are exactly the player's.  none drops the
+    // Secondary, as the client's request does.  Every refusal reaches the target's chat and the server.mwclass log.  The world thread (a command), as
+    // the opcode (PROCESS_THREADUNSAFE)
+    static bool HandleMWClassRequestCommand(ChatHandler* handler, std::string primaryName, std::string secondaryName, Optional<PlayerIdentifier> playerTarget)
+    {
+        MWClassId const newPrimary = FindMWClassForCommand(primaryName);
+        bool const noSecondary = StringEqualI(secondaryName, "none");
+        MWClassId const newSecondary = noSecondary ? MWClassId() : FindMWClassForCommand(secondaryName);
+        if (!newPrimary.IsSet() || (!noSecondary && !newSecondary.IsSet()))
+        {
+            handler->SendErrorMessage("mwclass request: {} is not a class (a token such as RO_LORD_KNIGHT, EQ_BARD or WARRIOR, a name, or a World of Warcraft class id; "
+                "the Secondary may be none)", !newPrimary.IsSet() ? primaryName : secondaryName);
+            return false;
+        }
+
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        if (!player->GetSession() || !player->IsInWorld())
+        {
+            handler->SendErrorMessage("mwclass request: {} is not in the world", player->GetName());
+            return false;
+        }
+        handler->PSendSysMessage("mwclass request: {} ({}) asks for Primary {} and Secondary {} as its own request (map {}, form of world {}; see the server.mwclass log "
+            "for the in-place flag)", player->GetName(), player->GetGUID().GetCounter(), sMWClassMgr->GetClassName(newPrimary),
+            newSecondary.IsSet() ? sMWClassMgr->GetClassName(newSecondary) : std::string("none"), player->GetMapId(), uint32(player->GetGameFormWorld()));
+        player->GetSession()->HandleMWClassSwitchRequest(newPrimary.world, newPrimary.id, newSecondary.IsSet() ? newSecondary.world : uint8(MW_CLASS_WORLD_NONE),
+            newSecondary.IsSet() ? newSecondary.id : uint16(0), uint8(MW_CLASS_LIST_PLACE_NONE), uint8(MW_CLASS_LIST_PLACE_NONE));
         return true;
     }
 
