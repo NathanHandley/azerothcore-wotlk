@@ -280,7 +280,7 @@ enum MWClassListClassFlags : uint8
     MW_CLASS_LIST_CLASS_OFFERED             = 0x01,     // MWClassMgr::IsClassOffered: a player may be offered it
     MW_CLASS_LIST_CLASS_PRIMARY             = 0x02,     // It may be a Primary now, at creation included (the Primary gate, and a usable class byte)
     MW_CLASS_LIST_CLASS_GAME_FORM           = 0x04,     // Its world has a game form (MWClassMgr::GetGameFormHandler)
-    MW_CLASS_LIST_CLASS_SECONDARY_LOCKED    = 0x08      // Its world locks the Secondary slot behind an unlock (MWClassMgr::IsWorldSecondaryLocked)
+    MW_CLASS_LIST_CLASS_SECONDARY_LOCKED    = 0x08      // Reserved, never set; T211 dropped 2026-12-15 (Nathan D10).  Was: its world locks the Secondary slot behind an unlock
 };
 
 // A world's flags in the class list message
@@ -288,7 +288,7 @@ enum MWClassListWorldFlags : uint8
 {
     MW_CLASS_LIST_WORLD_OFFERED             = 0x01,     // A class handler is registered: its classes can be offered
     MW_CLASS_LIST_WORLD_GAME_FORM           = 0x02,     // A game form handler is registered
-    MW_CLASS_LIST_WORLD_SECONDARY_LOCKED    = 0x04      // Its classes may not be the Secondary until its unlock (T211; the test itself is chunk 18.24's)
+    MW_CLASS_LIST_WORLD_SECONDARY_LOCKED    = 0x04      // Reserved, never set; T211 dropped 2026-12-15 (Nathan D10).  Was: its classes may not be the Secondary until its unlock
 };
 
 // One Bonus rule, as the class list message carries it (MWClassMgr::GetBonusRules)
@@ -473,9 +473,10 @@ struct MWClassSwitchRequest
     // that set fits it).  MW_CLASS_WORLD_NONE: none written (an arrival repair after a relog does not know the place left)
     uint8 leftWorld = MW_CLASS_WORLD_NONE;
     uint8 leftPlane = 0;
-    // Stage 10 chunk 10.11's fix batch: set only by GM .mwclass forceset (a test tool): the place's class rule (mw_world_rule) and the Secondary lock
-    // (T211) are not asked of the classes entering, so a test can seat a state that a pre-rewrite character or a later unlock leaves (a Ragnarok
-    // Secondary in Azeroth).  Never set by the system
+    // Stage 10 chunk 10.11's fix batch: set only by GM .mwclass forceset (a test tool; MWClassSetForCommand in cs_debug.cpp); never set by the system.
+    // Since C1 (2026-12-15) it no longer skips the place's world rule (mw_world_rule): T211 is gone, so it skips nothing in core.  mod-rowow reads
+    // it as "a GM forceset" (Lane RO G5, ROWOW_ClassHandler CanSwitch: let through on a Ragnarok map out of the form): do not rename or set it
+    // elsewhere without telling Lane RO
     bool ignorePlace = false;
 };
 
@@ -1264,12 +1265,13 @@ public:
     bool IsWorldPlayedBy(uint8 world, uint32 accountId) const;
     // Whether the place's rule lets the class sit in the slot (MW_CLASS_SLOT_PRIMARY or MW_CLASS_SLOT_SECONDARY; the Bonus is never judged by it).
     // A place with no rule binds nobody: true.  Asked by nothing but GM output until chunk 10.11 (the matrix, IsClassOffered and the handlers'
-    // CanSwitch are separate tests and are not asked here)
+    // CanSwitch are separate tests and are not asked here).  Gate plan C3 (2026-12-15, checked, no change): every world with a mw_world row has a
+    // rule on every plane (its mw_world_rule row, else the derived rule LoadFromDB writes: physical Primary and Secondary its own world only), so
+    // another game's class is already denied on a physical place by default; "no rule" is left only for a world with no mw_world row (its module
+    // off), a world past MAX_MAP_WORLDS or a plane past MAX_MAP_PLANES
     bool CanClassBeInSlotAt(MWClassId cls, uint8 slot, uint8 world, uint8 plane) const;
-    // Stage 10 chunk 10.7, data only (the owner 2026-12-06, TODO T211): a class of this world may never be the Secondary until the character has its
-    // world's achievement (Midgard: Midgard Wayfarer; Primal Earth: its own, not made yet).  The class list carries it so a selector can say so; the
-    // achievement test and the engine's refusal are research 18's chunk 18.24 (Player::IsSecondaryLockedFor), not built: nothing refuses on it yet
-    static bool IsWorldSecondaryLocked(uint8 world);
+    // (IsWorldSecondaryLocked, the T211 Secondary lock of Midgard and Primal Earth, was removed 2026-12-15: Nathan D10.  Its class list flag bits stay
+    // reserved and are never set)
 
     // Lines a module adds to GM .mwclass info (mod-everquest: the legacy secondary class beside the record's).  Registered from a module's
     // script loader (startup, one thread) and only read after, so no lock.  Called on the thread that runs the command

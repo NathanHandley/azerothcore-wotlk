@@ -185,8 +185,8 @@ public:
             { "secondary",      HandleMWClassSecondaryCommand,         rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             // Stage 10 chunk 10.10: both slots in one switch
             { "set",            HandleMWClassSetCommand,               rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
-            // Stage 10 chunk 10.11's fix batch: test tools (the same switch with the place's class rule and the Secondary lock not asked; the next
-            // delayed teleport's re-entry refused)
+            // Stage 10 chunk 10.11's fix batch: test tools (the same switch flagged a GM forceset, the place's class rule still asked since gate plan
+            // C1; the next delayed teleport's re-entry refused)
             { "forceset",       HandleMWClassForceSetCommand,          rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "refusereentry",  HandleMWClassRefuseReentryCommand,     rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "talent",         HandleMWClassTalentCommand,            rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
@@ -4338,8 +4338,8 @@ public:
     // an online character's Primary and Secondary in ONE switch of the class switch engine (a swap, or both new): a request flagged bothSlots (no cast, no
     // cooldown), at the target's next update.  Either slot may also stay as it is (then it is an ordinary one-slot change).  The engine decides the rest:
     // the gate, the place's class rule (stage 10 chunk 10.11, D386: no longer a border request, so a Ragnarok or City of Heroes Primary only on its own
-    // world's maps, and the Secondary lock of T211), the matrix, IsClassOffered, the handlers' CanSwitch; a Secondary entering beside a new Primary with a
-    // pre-rewrite profile waiting is refused.  The Secondary is required (none drops it), so a player name is never read as a class.
+    // world's maps; the Secondary lock of T211 was dropped 2026-12-15, Nathan D10), the matrix, IsClassOffered, the handlers' CanSwitch; a Secondary
+    // entering beside a new Primary with a pre-rewrite profile waiting is refused.  The Secondary is required (none drops it), so a player name is never read as a class.
     // Every refusal reaches the target's chat from the engine; this prints what it asked for and, when the target is not the GM's own character, the
     // refusal.  The world thread (a command)
     static bool HandleMWClassSetCommand(ChatHandler* handler, std::string primaryName, std::string secondaryName, Optional<PlayerIdentifier> playerTarget)
@@ -4347,9 +4347,11 @@ public:
         return MWClassSetForCommand(handler, primaryName, secondaryName, playerTarget, false);
     }
 
-    // Stage 10 chunk 10.11's fix batch, a test tool: .mwclass forceset <primary> <secondary|none> [player] is .mwclass set with the place's class rule
-    // (mw_world_rule) and the Secondary lock (T211) not asked of the classes entering (MWClassSwitchRequest::ignorePlace), so a test can seat a state a
-    // pre-rewrite character or a later unlock leaves (a Ragnarok Secondary in Azeroth).  Everything else of the engine is asked as for .mwclass set
+    // Stage 10 chunk 10.11's fix batch, a test tool: .mwclass forceset <primary> <secondary|none> [player] is .mwclass set flagged a GM forceset
+    // (MWClassSwitchRequest::ignorePlace).  Since gate plan C1 (2026-12-15) the engine still asks the place's class rule (mw_world_rule) of the classes
+    // entering, so forceset seats only what the place's rule allows (with the shipped rows an RO class only on a Midgard map, a CoH class only on a
+    // Primal Earth map); T211's Secondary lock is gone (Nathan D10), so in core the flag skips nothing.  mod-rowow reads it as "a GM forceset" (Lane RO G5: let
+    // through on a Ragnarok map out of the form).  Everything else of the engine is asked as for .mwclass set
     static bool HandleMWClassForceSetCommand(ChatHandler* handler, std::string primaryName, std::string secondaryName, Optional<PlayerIdentifier> playerTarget)
     {
         return MWClassSetForCommand(handler, primaryName, secondaryName, playerTarget, true);
@@ -4401,7 +4403,7 @@ public:
         handler->PSendSysMessage("mwclass set: {} ({}): Primary {} to {} ({}, {}; class byte {}), Secondary {} to {} (one switch{})", player->GetName(),
             player->GetGUID().GetCounter(), sMWClassMgr->GetClassName(primary.cls), sMWClassMgr->GetClassName(newPrimary), MWWorlds::GetWorldName(newPrimary.world),
             uint32(newPrimary.id), uint32(sMWClassMgr->GetClassByte(newPrimary)), secondary.IsSet() ? sMWClassMgr->GetClassName(secondary.cls) : std::string("none"),
-            newSecondary.IsSet() ? sMWClassMgr->GetClassName(newSecondary) : std::string("none"), ignorePlace ? "; the place's rule and the Secondary lock not asked" : "");
+            newSecondary.IsSet() ? sMWClassMgr->GetClassName(newSecondary) : std::string("none"), ignorePlace ? "; GM forceset: the place's rule still applies" : "");
 
         std::string refusal;
         if (!player->BeginClassSwitch(request, 0, &refusal))

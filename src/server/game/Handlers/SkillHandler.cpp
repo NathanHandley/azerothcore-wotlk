@@ -123,8 +123,8 @@ void WorldSession::HandleMWClassBuildSetOpcode(WorldPacket& recvData)
 // stood on is refused until chunk 10.11 builds the prepared pair.  Everything else is the class switch engine's, with the class change cast
 // (Player::BeginClassSwitch, as mod-everquest's .class change): the matrix, IsClassOffered, the handlers' CanSwitch; since chunk 10.10 a request that
 // changes both slots at setting 2 is one switch (MWClassSwitchRequest::bothSlots); the engine tells the player every refusal.  This handler also refuses a new Primary or Secondary the
-// place's class rule (mw_world_rule) does not allow, and a new Secondary of a world locked until its unlock (T211; review L3), before the cast: since chunk 10.11
-// the engine refuses both itself too, for every caller (_CheckPrimaryClassRequest, _CheckSecondaryClassRequest, Player::IsSecondaryLockedFor).  One request per session
+// place's class rule (mw_world_rule) does not allow (review L3), before the cast: since chunk 10.11 the engine refuses it itself too, for every caller
+// (_CheckPrimaryClassRequest, _CheckSecondaryClassRequest).  The T211 Secondary lock of Midgard and Primal Earth was dropped 2026-12-15 (Nathan D10).  One request per session
 // per MW_CLASS_SWITCH_REQUEST_COOLDOWN_MS, the rest dropped unanswered (review L1).  No game master bypass.  PROCESS_THREADUNSAFE: the world thread
 // while no map updates, as the GM class commands
 void WorldSession::HandleMWClassSwitchOpcode(WorldPacket& recvData)
@@ -181,16 +181,12 @@ void WorldSession::HandleMWClassSwitchOpcode(WorldPacket& recvData)
     if (primaryChanges && level < 2)
         return refuse("a Primary change while only the Secondary may be asked for", "Only your Secondary class can be changed this way.");
 
-    // Review L3, until chunks 10.11 and 18.24 put these in the class switch engine: what the data already forbids for a class that changes.  The
-    // place's class rule (mw_world_rule, MWClassMgr::CanClassBeInSlotAt) for a new Primary and a new Secondary, and the Secondary lock of Midgard and
-    // Primal Earth (T211: the world's unlock is not built, so a locked world's class is never a new Secondary yet).  A class kept is not judged here
+    // Review L3 (the engine asks it too since chunk 10.11): what the data already forbids for a class that changes, the place's class rule
+    // (mw_world_rule, MWClassMgr::CanClassBeInSlotAt) for a new Primary and a new Secondary.  A class kept is not judged here.  The T211 Secondary
+    // lock of Midgard and Primal Earth asked here before was dropped 2026-12-15 (Nathan D10)
     bool const secondaryChanges = secondary.IsSet() && (!currentSecondary.IsSet() || currentSecondary.cls != secondary);
     if (primaryChanges && !sMWClassMgr->CanClassBeInSlotAt(primary, MW_CLASS_SLOT_PRIMARY, hereWorld, herePlane))
         return refuse("the place's class rule does not allow that Primary", Acore::StringFormat("{} cannot be your Primary class here.", sMWClassMgr->GetClassName(primary)));
-    if (secondaryChanges && MWClassMgr::IsWorldSecondaryLocked(secondary.world))
-        return refuse("a Secondary of a world that is locked until its unlock (T211)",
-            Acore::StringFormat("{} cannot be your Secondary class until you have unlocked {} classes as a Secondary.", sMWClassMgr->GetClassName(secondary),
-                MWWorlds::GetWorldName(secondary.world)));
     if (secondaryChanges && !sMWClassMgr->CanClassBeInSlotAt(secondary, MW_CLASS_SLOT_SECONDARY, hereWorld, herePlane))
         return refuse("the place's class rule does not allow that Secondary", Acore::StringFormat("{} cannot be your Secondary class here.", sMWClassMgr->GetClassName(secondary)));
 

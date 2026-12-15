@@ -1170,11 +1170,12 @@ bool Player::_CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std:
     if (!_CheckPrimaryClassCandidate(request.primary, reason))
         return false;
     // Stage 10 chunk 10.11 (research 15a section 4, D386; TODO T232 a): a class is the Primary only where the place's class rule (mw_world_rule) lets it
-    // be, whoever asks (a GM's .mwclass primary and .mwclass set included); the place is a border's destination, else the map stood on
+    // be, whoever asks (a GM's .mwclass primary and .mwclass set included, and since gate plan C1 (2026-12-15) GM .mwclass forceset too: ignorePlace
+    // no longer skips it); the place is a border's destination, else the map stood on
     uint8 placeWorld = MW_CLASS_WORLD_NONE;
     uint8 placePlane = 0;
     _GetSwitchPlace(request, placeWorld, placePlane);
-    if (!request.ignorePlace && !sMWClassMgr->CanClassBeInSlotAt(request.primary, MW_CLASS_SLOT_PRIMARY, placeWorld, placePlane))
+    if (!sMWClassMgr->CanClassBeInSlotAt(request.primary, MW_CLASS_SLOT_PRIMARY, placeWorld, placePlane))
     {
         reason = Acore::StringFormat("|cffFF0000{}|r cannot be your Primary class in {}.", GetSwitchClassText(request.primary), MWWorlds::GetWorldName(placeWorld));
         return false;
@@ -1280,17 +1281,12 @@ bool Player::_CheckSecondaryClassRequest(MWClassSwitchRequest const& request, st
         reason = Acore::StringFormat("|cffFF0000{}|r cannot be your Secondary class: it is not a class you can take yet.", GetSwitchClassText(request.secondary));
         return false;
     }
-    // Stage 10 chunk 10.11 (TODO T232 a, T211, D386): a class entering the Secondary slot, whoever asks: never one of a world locked until its unlock
-    // (IsSecondaryLockedFor, the one test chunk 18.24 changes), and only where the place's class rule lets it be the Secondary (a border's
-    // destination, else the map stood on).  A Secondary the request keeps is not judged
-    if (!secondaryKept && !request.ignorePlace)
+    // Stage 10 chunk 10.11 (TODO T232 a, D386): a class entering the Secondary slot, whoever asks (GM .mwclass forceset included since gate plan C1,
+    // 2026-12-15: MWClassSwitchRequest::ignorePlace no longer skips it), only where the place's class rule lets it be the Secondary (a border's
+    // destination, else the map stood on).  A Secondary the request keeps is not judged.  The T211 Secondary lock of Midgard and Primal Earth, once asked
+    // first here, was dropped 2026-12-15 (Nathan D10)
+    if (!secondaryKept)
     {
-        if (IsSecondaryLockedFor(request.secondary.world))
-        {
-            reason = Acore::StringFormat("|cffFF0000{}|r cannot be your Secondary class until you have unlocked {} classes as a Secondary.", GetSwitchClassText(request.secondary),
-                MWWorlds::GetWorldName(request.secondary.world));
-            return false;
-        }
         uint8 placeWorld = MW_CLASS_WORLD_NONE;
         uint8 placePlane = 0;
         _GetSwitchPlace(request, placeWorld, placePlane);
@@ -5072,12 +5068,6 @@ void Player::_AppendWorldSetRow(CharacterDatabaseTransaction trans, MWWorldSetRo
     trans->Append(stmt);
 }
 
-bool Player::IsSecondaryLockedFor(uint8 world) const
-{
-    // THE test of the Secondary lock (T211): chunk 18.24 adds the character's unlock of the world here (its achievement), and every caller follows
-    return MWClassMgr::IsWorldSecondaryLocked(world);
-}
-
 bool Player::DoesClassPairFitPlace(MWClassId primary, MWClassId secondary, uint8 world, uint8 plane)
 {
     return sMWClassMgr->CanClassBeInSlotAt(primary, MW_CLASS_SLOT_PRIMARY, world, plane) &&
@@ -5106,8 +5096,7 @@ void Player::_GetSwitchPlace(MWClassSwitchRequest const& request, uint8& world, 
 }
 
 // Research 15a section 1.3's "can be seated", in memory: offered, the place's rule for the slot, the class matrix when it is in force (D42), the engine's
-// own tests of a Primary (_CheckPrimaryClassCandidate) or of a Secondary beside other (_CheckSecondaryClassRequest, judged at this place, which holds
-// the T211 lock for a class entering the slot).  Not asked here: a waiting import (a blocking read: the border's builder asks it) and the world
+// own tests of a Primary (_CheckPrimaryClassCandidate) or of a Secondary beside other (_CheckSecondaryClassRequest, judged at this place).  Not asked here: a waiting import (a blocking read: the border's builder asks it) and the world
 // handlers' CanSwitch (they take the player's busy states: the switch asks them, and a refusal crosses the border with the set as it is)
 bool Player::_CanSeatClassAt(MWClassId cls, uint8 slot, uint8 world, uint8 plane, MWClassId other) const
 {

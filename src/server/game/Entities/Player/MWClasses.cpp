@@ -555,11 +555,6 @@ bool MWClassMgr::CanClassBeInSlotAt(MWClassId cls, uint8 slot, uint8 world, uint
     return true;
 }
 
-bool MWClassMgr::IsWorldSecondaryLocked(uint8 world)
-{
-    return world == MW_WORLD_MIDGARD || world == MW_WORLD_PRIMAL_EARTH;
-}
-
 // SMSG_MW_CLASS_LIST (stage 10 chunk 10.7; research 15 section 6.2 a with research 15a section 9.1 and 15b section 6.1; E:\MW\SHARED.md section 3), read
 // by the client as written here, little endian:
 //   uint8 version (1), uint8 placeWorld, uint8 placePlane (the world and plane the character stands on; MW_CLASS_LIST_PLACE_NONE twice at the
@@ -620,8 +615,7 @@ bool MWClassMgr::BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8
             flags |= MW_CLASS_LIST_WORLD_OFFERED;
         if (_gameFormHandlers[world])
             flags |= MW_CLASS_LIST_WORLD_GAME_FORM;
-        if (IsWorldSecondaryLocked(world))
-            flags |= MW_CLASS_LIST_WORLD_SECONDARY_LOCKED;
+        // MW_CLASS_LIST_WORLD_SECONDARY_LOCKED (0x04) stays reserved and is never set: T211 dropped 2026-12-15 (Nathan D10)
         data << uint8(world);
         data << fit(worldInfo.Name, MW_CLASS_LIST_SHORT_STRING_MAX_BYTES);
         data << uint8(worldInfo.MaxLevel);
@@ -671,8 +665,7 @@ bool MWClassMgr::BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8
             flags |= MW_CLASS_LIST_CLASS_PRIMARY;
         if (_gameFormHandlers[info->World])
             flags |= MW_CLASS_LIST_CLASS_GAME_FORM;
-        if (IsWorldSecondaryLocked(info->World))
-            flags |= MW_CLASS_LIST_CLASS_SECONDARY_LOCKED;
+        // MW_CLASS_LIST_CLASS_SECONDARY_LOCKED (0x08) stays reserved and is never set: T211 dropped 2026-12-15 (Nathan D10)
         data << uint8(info->World);
         data << uint16(info->ClassId);
         data << fit(info->Name, MW_CLASS_NAME_MAX_BYTES);

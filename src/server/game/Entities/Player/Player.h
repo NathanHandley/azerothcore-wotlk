@@ -3077,14 +3077,12 @@ public:
     // Secondary mask (mw_world_rule; a place with no rule binds nobody).  DoesClassPairFitPlace: the same for any pair.  ResolveBorderSet: the one
     // resolver, the set the character would have on that place and the step that gave it (MWBorderStep); memory only, never the database, so a packet
     // handler may ask it (GetLevelForMap); skipped: classes not to take as the Primary (the departure's pass over a class with a pre-rewrite profile
-    // waiting).  IsSecondaryLockedFor: THE test of the Secondary lock of Midgard and Primal Earth (T211; chunk 18.24 adds the world's unlock here).
-    // GetWorldSetRow: the remembered set of a place, nullptr when none.  The player's own thread (or the world thread while the maps are idle)
+    // waiting).  GetWorldSetRow: the remembered set of a place, nullptr when none.  The player's own thread (or the world thread while the maps are idle)
     [[nodiscard]] bool DoesClassSetFitPlace(uint8 world, uint8 plane) const;
     [[nodiscard]] static bool DoesClassPairFitPlace(MWClassId primary, MWClassId secondary, uint8 world, uint8 plane);
     // Stage 10 chunk 10.12's fix batch (review M2, S3): mapId is the destination map (the one stood on, for the arrival repair): a Primary candidate of
     // steps (a), (b) and (c) its world handler would not seat there (CanSeatClassOnMap) is passed over, the first one kept in out.seatRefused
     uint8 ResolveBorderSet(uint8 world, uint8 plane, uint32 mapId, MWBorderResolution& out, std::vector<MWClassId> const* skipped = nullptr) const;
-    [[nodiscard]] bool IsSecondaryLockedFor(uint8 world) const;
     [[nodiscard]] MWWorldSetRow const* GetWorldSetRow(uint8 world, uint8 plane) const;
 
     // MergedWorlds research 18 chunk 18.3 (R.6, as cut by R3.2; D620): the identity of each world, its gender and flags (MWIdentityFlags,
@@ -4775,7 +4773,7 @@ protected:
         MWLoginPrimary const& loginPrimary);
     // Stage 10 chunk 10.11: the border's private steps (PlayerClassSwitch.cpp).  _LoadClassWorldSets: the login's rows.  _SetWorldSetRow / _AppendWorldSetRow:
     // a remembered set into memory / into a transaction.  _CanSeatClassAt: "can be seated" of research 15a section 1.3 (offered, the place's rule, the
-    // matrix when in force, the engine's candidate tests, the Secondary lock; memory only).  _FillBorderSecondary: research 15b's Fill.
+    // matrix when in force, the engine's candidate tests; memory only).  _FillBorderSecondary: research 15b's Fill.
     // _FindFirstBorderPrimary: step (c)'s Primary.  _GetSwitchPlace: the place a request is judged by.  _PrepareBorderDeparture: the departure hook's
     // first part in Player::TeleportTo (MWBorderDeparture).  _BuildBorderRequest: the border request for a place (the pass over a waiting import; blocking
     // reads).  _CrossBorder: the departure's switch (the re-entry of the delayed teleport, Player::Update's end).  _UpdateBorderArrival: the arrival repair
