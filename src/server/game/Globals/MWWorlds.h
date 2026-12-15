@@ -64,6 +64,11 @@ namespace MWWorlds
     // The world bank's and the carried sets' numbering of a world: Norrath shares Azeroth's (0), every other world keeps its number
     uint8 GetBankWorld(uint8 world);
 
+    // Lane Core classset31 step C (first-visit design 4.4, Nathan O-291): the key of a world's class setup, the remembered set of
+    // mw_character_world_set.  Azeroth and Norrath keep ONE shared setup, under Azeroth's key (0); every other world keeps its own number.  The same
+    // group as MWCharEnum::SharesPlace (a static_assert in MWCharEnum.h holds them together).  Rule checks (mw_world_rule) keep the raw world
+    constexpr uint8 SetupKey(uint8 world) { return world == MW_WORLD_NORRATH ? uint8(MW_WORLD_AZEROTH) : world; }
+
     // The equivalence sweep (GM .mwworld sweep, MW-DEV stage 1c): each world module registers the ID band test it used before the core knew
     // worlds, and the command compares it, ID by ID, with GetItemWorld / GetSpellWorld.  Registered from a module's script loader (startup, one
     // thread) and only read after, so no lock

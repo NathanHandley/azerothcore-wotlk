@@ -140,6 +140,9 @@ namespace MWCharEnum
     // and for 18.19's login
     constexpr uint8 SHARED_PLACE_WORLDS[] = { MW_WORLD_AZEROTH, MW_WORLD_NORRATH };
     constexpr bool SharesPlace(uint8 world) { return world == MW_WORLD_AZEROTH || world == MW_WORLD_NORRATH; }
+    // The class setup's key (MWWorlds::SetupKey) folds exactly this group into one key
+    static_assert(MWWorlds::SetupKey(MW_WORLD_AZEROTH) == MWWorlds::SetupKey(MW_WORLD_NORRATH) && MWWorlds::SetupKey(MW_WORLD_MIDGARD) == MW_WORLD_MIDGARD &&
+        MWWorlds::SetupKey(MW_WORLD_PRIMAL_EARTH) == MW_WORLD_PRIMAL_EARTH, "MWWorlds::SetupKey must fold exactly MWCharEnum::SharesPlace's group");
     // Whether a login as world moves the character away from its saved place: not for the saved world, and not for the saved world's sibling
     // in the shared group (same spot, same pair).  Only a move is refused for a ghost (4) or on a transport (9) (coordinator's ruling on O-291)
     constexpr bool LoginMoves(uint8 world, uint8 savedWorld) { return world != savedWorld && !(SharesPlace(world) && SharesPlace(savedWorld)); }

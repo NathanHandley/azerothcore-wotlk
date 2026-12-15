@@ -2027,6 +2027,9 @@ public:
     // module says its set is in (RegisterCarriedSlotsUser).  An item's world is never asked: chunk W1 (research 19, D581, T127) removed the stand-in that froze on any Midgard item
     // in the stock carried slots, since the main bags hold every world's items.  which (optional): the test that fired, for the GM tools
     [[nodiscard]] bool AreCarriedSlotsBorrowed(char const** which = nullptr) const;
+    // Lane Core classset31 step D (D10): AreCarriedSlotsBorrowed without its form test (1) when the form on is the one of the map stood on
+    // (IsInPlaceFormHere): only a registered module's own set (2).  Any other state: AreCarriedSlotsBorrowed itself.  The in-place request's test
+    [[nodiscard]] bool AreCarriedSlotsBorrowedApartFromForm(char const** which = nullptr) const;
     // The registry of section 4.5: a module that puts its own set into the stock carried slots registers, at startup before any session exists (as
     // RegisterWorldEquipment), a function that answers true while its set is in them.  Read only after startup (any map thread)
     typedef bool (*CarriedSlotsUserTest)(Player* player);
@@ -3070,21 +3073,27 @@ public:
     [[nodiscard]] MWClassSwitchRequest const& GetPendingClassSwitch() const { return m_mwClassSwitch.request; }
     // The character's state allows a switch (in the world, alive, out of combat, not in a game identity form ...); reason says why not
     // Stage 10 chunk 10.11's fix batch (research 15a section 2.4, D384): border, a border request's: the battleground, queue and dungeon finder tests are passed
-    bool CanSwitchClassesNow(std::string& reason, bool border = false) const;
+    // Lane Core classset31 step D (D10): inPlace, MWClassSwitchRequest::inPlace's: "in another world's form" and "the form borrows the carried slots"
+    // are passed while the form on is the one of the map stood on (IsInPlaceFormHere); a module's own set registered in the slots still refuses
+    bool CanSwitchClassesNow(std::string& reason, bool border = false, bool inPlace = false) const;
+    // Lane Core classset31 step D (D10): a game form is on and it is the form of the world of the map stood on
+    [[nodiscard]] bool IsInPlaceFormHere() const;
+    // Lane Core classset31 step D (D10): an in-place change left the form and it is to be put back (the return mark, _UpdateInPlaceFormReturn): the
+    // world (MW_CLASS_WORLD_NONE: no mark).  For the GM tools and the modules' guards
+    [[nodiscard]] uint8 GetInPlaceFormReturnWorld() const { return m_mwInPlaceFormWorld; }
 
     // MergedWorlds class system, stage 10 chunk 10.11: the border (PlayerClassSwitch.cpp, the block at its end; MWDevNotes research 15a sections 1.3, 2.3
     // to 2.5, 3.1, research 15b sections 2.1 to 2.5).  DoesClassSetFitPlace: the Primary is in the place's Primary mask and the Secondary none or in its
     // Secondary mask (mw_world_rule; a place with no rule binds nobody).  DoesClassPairFitPlace: the same for any pair.  ResolveBorderSet: the one
     // resolver, the set the character would have on that place and the step that gave it (MWBorderStep); memory only, never the database, so a packet
     // handler may ask it (GetLevelForMap); skipped: classes not to take as the Primary (the departure's pass over a class with a pre-rewrite profile
-    // waiting).  IsSecondaryLockedFor: THE test of the Secondary lock of Midgard and Primal Earth (T211; chunk 18.24 adds the world's unlock here).
-    // GetWorldSetRow: the remembered set of a place, nullptr when none.  The player's own thread (or the world thread while the maps are idle)
+    // waiting).  GetWorldSetRow: the remembered set of a place by its setup key (MWWorlds::SetupKey: Norrath reads Azeroth's; classset31 step C),
+    // nullptr when none.  The player's own thread (or the world thread while the maps are idle)
     [[nodiscard]] bool DoesClassSetFitPlace(uint8 world, uint8 plane) const;
     [[nodiscard]] static bool DoesClassPairFitPlace(MWClassId primary, MWClassId secondary, uint8 world, uint8 plane);
     // Stage 10 chunk 10.12's fix batch (review M2, S3): mapId is the destination map (the one stood on, for the arrival repair): a Primary candidate of
     // steps (a), (b) and (c) its world handler would not seat there (CanSeatClassOnMap) is passed over, the first one kept in out.seatRefused
     uint8 ResolveBorderSet(uint8 world, uint8 plane, uint32 mapId, MWBorderResolution& out, std::vector<MWClassId> const* skipped = nullptr) const;
-    [[nodiscard]] bool IsSecondaryLockedFor(uint8 world) const;
     [[nodiscard]] MWWorldSetRow const* GetWorldSetRow(uint8 world, uint8 plane) const;
 
     // MergedWorlds research 18 chunk 18.3 (R.6, as cut by R3.2; D620): the identity of each world, its gender and flags (MWIdentityFlags,
@@ -4775,8 +4784,9 @@ protected:
         MWLoginPrimary const& loginPrimary);
     // Stage 10 chunk 10.11: the border's private steps (PlayerClassSwitch.cpp).  _LoadClassWorldSets: the login's rows.  _SetWorldSetRow / _AppendWorldSetRow:
     // a remembered set into memory / into a transaction.  _CanSeatClassAt: "can be seated" of research 15a section 1.3 (offered, the place's rule, the
-    // matrix when in force, the engine's candidate tests, the Secondary lock; memory only).  _FillBorderSecondary: research 15b's Fill.
-    // _FindFirstBorderPrimary: step (c)'s Primary.  _GetSwitchPlace: the place a request is judged by.  _PrepareBorderDeparture: the departure hook's
+    // matrix when in force, the engine's candidate tests; memory only).  _FillBorderSecondary: research 15b's Fill.
+    // _FindFirstAllowedPrimary: step (c)'s Primary (classset31 step C and its amendment: the creation pick, else the handler's GetFirstClassFor, else the list's order; no held level).
+    // _GetSwitchPlace: the place a request is judged by.  _PrepareBorderDeparture: the departure hook's
     // first part in Player::TeleportTo (MWBorderDeparture).  _BuildBorderRequest: the border request for a place (the pass over a waiting import; blocking
     // reads).  _CrossBorder: the departure's switch (the re-entry of the delayed teleport, Player::Update's end).  _UpdateBorderArrival: the arrival repair
     void _LoadClassWorldSets(PreparedQueryResult result);
@@ -4862,7 +4872,7 @@ protected:
     void _SettleLoginIdentity();
     bool _CanSeatClassAt(MWClassId cls, uint8 slot, uint8 world, uint8 plane, MWClassId other) const;
     MWClassId _FillBorderSecondary(uint8 world, uint8 plane, MWClassId primary) const;
-    MWClassId _FindFirstBorderPrimary(uint8 world, uint8 plane, uint32 mapId, std::vector<MWClassId> const* skipped, MWClassId* seatRefused) const;
+    MWClassId _FindFirstAllowedPrimary(uint8 world, uint8 plane, uint32 mapId, std::vector<MWClassId> const* skipped, MWClassId* seatRefused) const;
     // Stage 10 chunk 10.12's fix batch: the world handler's CanSeatClassOnMap for a Primary candidate bound for mapId (reason: its text when given)
     bool _CanSeatPrimaryOnMap(MWClassId cls, uint32 mapId, std::string* reason = nullptr) const;
     void _GetSwitchPlace(MWClassSwitchRequest const& request, uint8& world, uint8& plane) const;
@@ -4946,6 +4956,12 @@ protected:
     // after the modules' hook); and Player::Update's net for the hold (a transfer that did not happen) and for a put back level left over
     void _ApplyGameFormOwnValues(PlayerSaveValues& values) const;
     void _UpdateGameFormHold();
+    // Lane Core classset31 step D (D10, the in-place change; PlayerClassSwitch.cpp).  _LeaveGameFormInPlace: the commit's leave (sets the hold and the
+    // return mark, the handler's LeaveGameFormNow, the put back level cleared); false (logged) when the form is still on after it.
+    // _UpdateInPlaceFormReturn: Player::Update's return of the form (the mark), before the class switch's own update.  The player's own thread
+    bool _LeaveGameFormInPlace();
+    void _UpdateInPlaceFormReturn(uint32 diff);
+    void _ClearInPlaceFormReturn();
     void _UpdateActivePowers();
     // Stage 3b-2: the world clamp's resolver (Player::Update, only when m_mwWorldClampCheck is set) and its "set the play level live" step (the
     // stats, skills' shown values, talents held, the spell gate, the pet, the guild; never the experience fields, the level-up packet or hooks)
@@ -5447,6 +5463,14 @@ private:
     bool m_mwClassProgressUndoAdded = false;        // ... that call added the record
     MWClassRecordRow m_mwClassProgressUndoRow;      // ... the record before it (world and key name the class)
     bool m_mwGameFormHeld = false;                  // ... the hold: set by the forced leave, cleared at the arrival or by Player::Update
+    // Lane Core classset31 step D (D10): the in-place change's return mark (_LeaveGameFormInPlace sets it, _UpdateInPlaceFormReturn clears it once the
+    // form is on again, at a map change, or when the map no longer wants the form): the form's world (MW_CLASS_WORLD_NONE: none) and the map it was
+    // left on, the getMSTime it was set, the retry timer (1 s), and whether its 30 s line was logged.  The player's own thread only
+    uint8 m_mwInPlaceFormWorld = MW_CLASS_WORLD_NONE;
+    uint32 m_mwInPlaceFormMap = 0;
+    uint32 m_mwInPlaceFormSinceMS = 0;
+    uint32 m_mwInPlaceFormRetryTimer = 0;
+    bool m_mwInPlaceFormLate = false;
     // Stage 10 chunk 10.11, the border (the player's own thread): the delayed teleport's re-entry from Player::Update is under way (the departure's
     // switch may run); the arrival repair is to look at the set (set at every arrival, SendInitialPacketsAfterAddToMap) and its retry timer, its last
     // logged wait, whether its switch ran (the map's form then goes on); the place a border crossed unfit left (MW_CLASS_WORLD_NONE: none known);

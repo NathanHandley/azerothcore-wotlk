@@ -2071,9 +2071,11 @@ void Player::_UpdateWorldLevelClamp()
         m_mwWorldClampCheck = false;
         return;
     }
-    // Not now: tried again at the next update, the flag kept
+    // Not now: tried again at the next update, the flag kept.  Lane Core classset31 step D (D10): nor while an in-place change's form is to come back
+    // (its return mark, for up to 30 seconds: _UpdateInPlaceFormReturn), so the form takes the real level as its own, as at an arrival, and the clamp
+    // is then left as it is while the form is on (below)
     if (!IsInWorld() || IsBeingTeleported() || !GetSession() || GetSession()->PlayerLoading() || GetSession()->PlayerLogout() ||
-        IsProfileSwapReloading() || IsClassSwitchPending())
+        IsProfileSwapReloading() || IsClassSwitchPending() || (m_mwInPlaceFormWorld != MW_CLASS_WORLD_NONE && !m_mwInPlaceFormLate))
         return;
 
     m_mwWorldClampCheck = false;

@@ -332,6 +332,11 @@ void Player::Update(uint32 p_time)
     if (m_mwGameFormHeld || m_mwGameFormLevelPutBack != 0 || m_mwGameFormOwnLevelMoved)
         _UpdateGameFormHold();
 
+    // Lane Core classset31 step D (D10 = A): an in-place class change's form goes back on (its return mark, one member test a tick).  Before the class
+    // switch's update below, so never in the update that committed the switch: the session update (the module's identity or hero swap) comes first
+    if (m_mwInPlaceFormWorld != MW_CLASS_WORLD_NONE)
+        _UpdateInPlaceFormReturn(p_time);
+
     // MergedWorlds stage 10 chunk 10.11: the arrival repair (a set that does not fit the place stood on: a border crossed as it was, or a relog after a
     // stop between a border's switch and its transfer), only after an arrival until the set fits; its switch runs just below
     if (m_mwBorderArrivalCheck)

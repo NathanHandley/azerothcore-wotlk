@@ -1020,8 +1020,17 @@ namespace
     }
 }
 
-bool Player::CanSwitchClassesNow(std::string& reason, bool border) const
+bool Player::IsInPlaceFormHere() const
 {
+    return m_mwGameFormWorld != MW_CLASS_WORLD_NONE && IsInWorld() && m_mwGameFormWorld == MapWorlds::GetWorldOfMap(GetMapId());
+}
+
+bool Player::CanSwitchClassesNow(std::string& reason, bool border, bool inPlace) const
+{
+    // Lane Core classset31 step D (D10 = A): an in-place request (MWClassSwitchRequest::inPlace) is asked in the form of the map stood on: its form test
+    // and the form's borrowed slots are passed, nothing else.  Any other form state (another world's form, a module's own "cannot use abilities" state
+    // with no form) refuses as before
+    bool const formHere = inPlace && IsInPlaceFormHere();
     if (!IsInWorld() || IsBeingTeleported() || !GetSession() || GetSession()->PlayerLogout())
         reason = "You cannot change your class right now.";
     else if (!IsAlive())
@@ -1039,12 +1048,12 @@ bool Player::CanSwitchClassesNow(std::string& reason, bool border) const
     else if (!border && (InBattleground() || InBattlegroundQueue()))
         reason = "You cannot change your class while in a battleground or in the queue for one.";
     // A game identity form (RO, CoH) wears and uses the other game's things, which the switch would park as the class's
-    else if (!sScriptMgr->OnPlayerCanUseClassAbilities(const_cast<Player*>(this)))
+    else if (!formHere && !sScriptMgr->OnPlayerCanUseClassAbilities(const_cast<Player*>(this)))
         reason = "You cannot change your class while you are in another world's form.";
     // Stage 9 chunk 9.3 (research 13 sections 4.5 and 7.1, D311): nor while a game module has its own set in the stock carried slots, which the form
     // hook above does not see out of a form (mod-rowow's Ragnarok page viewed: its registered test).  Since chunk W1 (T127) a Midgard item in the bags
     // alone no longer refuses a class change
-    else if (AreCarriedSlotsBorrowed())
+    else if (formHere ? AreCarriedSlotsBorrowedApartFromForm() : AreCarriedSlotsBorrowed())
         reason = "You cannot change your class while another world's set is in your bags.";
     else
     {
@@ -1063,7 +1072,7 @@ bool Player::CanSwitchClassesNow(std::string& reason, bool border) const
 // put to its world's handler too (from == to): it may not go with the new Primary (stage 4, step 0a, D16)
 bool Player::_CanSwitchClassSet(MWClassSwitchRequest const& request, std::string& reason)
 {
-    if (!CanSwitchClassesNow(reason, request.border))
+    if (!CanSwitchClassesNow(reason, request.border, request.inPlace))
         return false;
     if (!_CheckClassMatrixSwitch(request, reason))
         return false;
@@ -1170,11 +1179,12 @@ bool Player::_CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std:
     if (!_CheckPrimaryClassCandidate(request.primary, reason))
         return false;
     // Stage 10 chunk 10.11 (research 15a section 4, D386; TODO T232 a): a class is the Primary only where the place's class rule (mw_world_rule) lets it
-    // be, whoever asks (a GM's .mwclass primary and .mwclass set included); the place is a border's destination, else the map stood on
+    // be, whoever asks (a GM's .mwclass primary and .mwclass set included, and since gate plan C1 (2026-12-15) GM .mwclass forceset too: ignorePlace
+    // no longer skips it); the place is a border's destination, else the map stood on
     uint8 placeWorld = MW_CLASS_WORLD_NONE;
     uint8 placePlane = 0;
     _GetSwitchPlace(request, placeWorld, placePlane);
-    if (!request.ignorePlace && !sMWClassMgr->CanClassBeInSlotAt(request.primary, MW_CLASS_SLOT_PRIMARY, placeWorld, placePlane))
+    if (!sMWClassMgr->CanClassBeInSlotAt(request.primary, MW_CLASS_SLOT_PRIMARY, placeWorld, placePlane))
     {
         reason = Acore::StringFormat("|cffFF0000{}|r cannot be your Primary class in {}.", GetSwitchClassText(request.primary), MWWorlds::GetWorldName(placeWorld));
         return false;
@@ -1280,17 +1290,12 @@ bool Player::_CheckSecondaryClassRequest(MWClassSwitchRequest const& request, st
         reason = Acore::StringFormat("|cffFF0000{}|r cannot be your Secondary class: it is not a class you can take yet.", GetSwitchClassText(request.secondary));
         return false;
     }
-    // Stage 10 chunk 10.11 (TODO T232 a, T211, D386): a class entering the Secondary slot, whoever asks: never one of a world locked until its unlock
-    // (IsSecondaryLockedFor, the one test chunk 18.24 changes), and only where the place's class rule lets it be the Secondary (a border's
-    // destination, else the map stood on).  A Secondary the request keeps is not judged
-    if (!secondaryKept && !request.ignorePlace)
+    // Stage 10 chunk 10.11 (TODO T232 a, D386): a class entering the Secondary slot, whoever asks (GM .mwclass forceset included since gate plan C1,
+    // 2026-12-15: MWClassSwitchRequest::ignorePlace no longer skips it), only where the place's class rule lets it be the Secondary (a border's
+    // destination, else the map stood on).  A Secondary the request keeps is not judged.  The T211 Secondary lock of Midgard and Primal Earth, once asked
+    // first here, was dropped 2026-12-15 (Nathan D10)
+    if (!secondaryKept)
     {
-        if (IsSecondaryLockedFor(request.secondary.world))
-        {
-            reason = Acore::StringFormat("|cffFF0000{}|r cannot be your Secondary class until you have unlocked {} classes as a Secondary.", GetSwitchClassText(request.secondary),
-                MWWorlds::GetWorldName(request.secondary.world));
-            return false;
-        }
         uint8 placeWorld = MW_CLASS_WORLD_NONE;
         uint8 placePlane = 0;
         _GetSwitchPlace(request, placeWorld, placePlane);
@@ -2812,11 +2817,134 @@ void Player::_UpdateClassSwitch()
         CancelClassSwitch(false, "Your class change was interrupted, and your classes are as they were.");
 }
 
+// Lane Core classset31 step D (D10 = A; design scratch\lane\descope\d10-inplace-design.md section 3.2 step 3b-c): the in-place change's leave, at the
+// commit (_PerformClassSwitch, the player's map thread, Player::Update).  The hold first, as LeaveGameFormForTransfer: each module's leave on its own
+// map puts the form straight back on unless the hold is set (mod-rowow LeaveROForm -> CompleteROFormChange, mod-cityofheroes' leave).  Then the return
+// mark, then the handler's whole leave, then the put back level cleared (the clamp's lift comes right after this call; see LeaveGameFormForTransfer).
+// The caller releases the hold when the switch ends; the mark stays until the form is on again (_UpdateInPlaceFormReturn)
+bool Player::_LeaveGameFormInPlace()
+{
+    uint8 const world = m_mwGameFormWorld;
+    MWGameFormHandler* handler = world != MW_CLASS_WORLD_NONE ? sMWClassMgr->GetGameFormHandler(world) : nullptr;
+    if (!handler)
+    {
+        LOG_ERROR("server.mwclass", "Player::_LeaveGameFormInPlace: player {} ({}) on map {}: the form of world {} has no handler; the in-place change is called off",
+            GetName(), GetGUID().GetCounter(), GetMapId(), uint32(world));
+        return false;
+    }
+    m_mwGameFormHeld = true;
+    m_mwInPlaceFormWorld = world;
+    m_mwInPlaceFormMap = GetMapId();
+    m_mwInPlaceFormSinceMS = getMSTime();
+    m_mwInPlaceFormRetryTimer = 0;
+    m_mwInPlaceFormLate = false;
+    LOG_INFO("server.mwclass", "Player::_LeaveGameFormInPlace: player {} ({}) leaves the form of world {} ({}) on map {} for an in-place class change; it comes back at a later update",
+        GetName(), GetGUID().GetCounter(), uint32(world), handler->GetName(), GetMapId());
+    handler->LeaveGameFormNow(this);
+    m_mwGameFormLevelPutBack = 0;
+    if (m_mwGameFormWorld != MW_CLASS_WORLD_NONE)
+    {
+        LOG_ERROR("server.mwclass", "Player::_LeaveGameFormInPlace: player {} ({}): the form of world {} is still on after its handler's leave; the in-place change is called off",
+            GetName(), GetGUID().GetCounter(), uint32(m_mwGameFormWorld));
+        return false;
+    }
+    return true;
+}
+
+void Player::_ClearInPlaceFormReturn()
+{
+    m_mwInPlaceFormWorld = MW_CLASS_WORLD_NONE;
+    m_mwInPlaceFormMap = 0;
+    m_mwInPlaceFormSinceMS = 0;
+    m_mwInPlaceFormRetryTimer = 0;
+    m_mwInPlaceFormLate = false;
+}
+
+// Lane Core classset31 step D (D10 = A, design section 3.2 step 5): the return mark, from Player::Update (beside the hold's net, before the class
+// switch's own update, so never in the update of the commit itself: sessions update before maps, World::Update, so the module's identity or hero swap
+// of the session update comes first).  Only while no switch is pending.  It never moves the player:
+//  - the form is on (the module's own entry, mod-rowow's Midgard entry at its identity swap): the mark is cleared;
+//  - not in the world, teleporting, loading, logging out, a profile-swap reload, the transfer hold: wait (a near teleport on the same map keeps it);
+//  - another map than the one the form was left on (after a far teleport): cleared, the arrival's rules take over (a logout drops it with the Player);
+//  - the map no longer wants the form (WantsGameForm false: mod-rowow's GM .ro form off hold, a module turned off): cleared, the form stays off;
+//  - else the handler's EnterGameFormNow, every second until the form is on (a module whose identity or hero is not ready defers its own entry:
+//    mod-rowow IsFormEntryPending; mod-cityofheroes needs the same guard), with one ERROR line after 30 seconds.  The world clamp waits for it
+//    (_UpdateWorldLevelClamp) until then, so the form takes the real level as its own, as at an arrival
+void Player::_UpdateInPlaceFormReturn(uint32 diff)
+{
+    uint8 const world = m_mwInPlaceFormWorld;
+    if (m_mwGameFormWorld != MW_CLASS_WORLD_NONE)
+    {
+        LOG_INFO("server.mwclass", "Player::_UpdateInPlaceFormReturn: player {} ({}) on map {}: the form of world {} is on again after the in-place change ({} ms)", GetName(),
+            GetGUID().GetCounter(), GetMapId(), uint32(m_mwGameFormWorld), getMSTimeDiff(m_mwInPlaceFormSinceMS, getMSTime()));
+        _ClearInPlaceFormReturn();
+        return;
+    }
+    if (!IsInWorld() || IsBeingTeleported() || !GetSession() || GetSession()->PlayerLoading() || GetSession()->PlayerLogout() || IsProfileSwapReloading() ||
+        IsClassSwitchPending() || m_mwGameFormHeld)
+        return;
+    if (GetMapId() != m_mwInPlaceFormMap)
+    {
+        LOG_INFO("server.mwclass", "Player::_UpdateInPlaceFormReturn: player {} ({}) is on map {}, not map {} where the form of world {} was left: the arrival decides the form",
+            GetName(), GetGUID().GetCounter(), GetMapId(), m_mwInPlaceFormMap, uint32(world));
+        _ClearInPlaceFormReturn();
+        return;
+    }
+    if (m_mwInPlaceFormRetryTimer > diff)
+    {
+        m_mwInPlaceFormRetryTimer -= diff;
+        return;
+    }
+    m_mwInPlaceFormRetryTimer = 1000;
+
+    MWGameFormHandler* handler = sMWClassMgr->GetGameFormHandler(world);
+    if (!handler || !handler->WantsGameForm(this, GetMapId()))
+    {
+        LOG_INFO("server.mwclass", "Player::_UpdateInPlaceFormReturn: player {} ({}) on map {}: the form of world {} is not wanted here now{}; it stays off", GetName(),
+            GetGUID().GetCounter(), GetMapId(), uint32(world), handler ? "" : " (no handler)");
+        _ClearInPlaceFormReturn();
+        return;
+    }
+    handler->EnterGameFormNow(this);
+    if (m_mwGameFormWorld != MW_CLASS_WORLD_NONE)
+    {
+        LOG_INFO("server.mwclass", "Player::_UpdateInPlaceFormReturn: player {} ({}) on map {}: the form of world {} ({}) is put back on after the in-place change ({} ms)", GetName(),
+            GetGUID().GetCounter(), GetMapId(), uint32(world), handler->GetName(), getMSTimeDiff(m_mwInPlaceFormSinceMS, getMSTime()));
+        _ClearInPlaceFormReturn();
+        return;
+    }
+    if (!m_mwInPlaceFormLate && getMSTimeDiff(m_mwInPlaceFormSinceMS, getMSTime()) >= 30000)
+    {
+        m_mwInPlaceFormLate = true;
+        LOG_ERROR("server.mwclass", "Player::_UpdateInPlaceFormReturn: player {} ({}) on map {}: the form of world {} ({}) is still off 30 seconds after the in-place change; "
+            "its entry is tried again every second", GetName(), GetGUID().GetCounter(), GetMapId(), uint32(world), handler->GetName());
+    }
+}
+
 void Player::_PerformClassSwitch()
 {
+    // Lane Core classset31 step D (D10 = A, design section 3.2 step 3b): the transfer hold an in-place change sets before it leaves the form lasts for
+    // THIS call only, released on every exit below (a local class has the member function's access).  Armed only by _LeaveGameFormInPlace's own
+    // setting of it (a hold that was already on, a border's from LeaveGameFormForTransfer before _CrossBorder, is never touched).  Kept apart from the
+    // return mark: a hold left past this call would refuse the module's own entry at the session update (BeginGameForm) and be ended by
+    // _UpdateGameFormHold as a transfer that did not happen
+    struct InPlaceHoldRelease
+    {
+        Player* player;
+        bool armed = false;
+        ~InPlaceHoldRelease()
+        {
+            if (armed)
+                player->m_mwGameFormHeld = false;
+        }
+    } inPlaceHold { this };
+
     // Stage 3b-2: the switch saves the outgoing Primary at the unit's level and lands the incoming one's: the world clamp is lifted first, so every
-    // level it reads is real (the next update holds the new Primary down if the world clamps it; a switch called off is held down again the same way)
-    if (IsWorldLevelClamped())
+    // level it reads is real (the next update holds the new Primary down if the world clamps it; a switch called off is held down again the same way).
+    // Lane Core classset31 step D (D10): an in-place change with its form on lifts it only after the form's leave (as TeleportTo does): never while a
+    // form is on, the clamp's invariant, so its refusal in the form below leaves the clamp as it was
+    bool const leavesFormInPlace = m_mwClassSwitch.request.inPlace && m_mwGameFormWorld != MW_CLASS_WORLD_NONE;
+    if (!leavesFormInPlace && IsWorldLevelClamped())
         LiftWorldLevelClamp();
 
     MWClassSwitchRequest request = m_mwClassSwitch.request;
@@ -2850,12 +2978,16 @@ void Player::_PerformClassSwitch()
 
     // Things can have changed in the moment since the cast finished (a GM command's switch has no cast and runs at the next update)
     std::string reason;
-    bool allowed = true;
-    if (primaryChanges)
-        allowed = _CheckPrimaryClassRequest(request, reason) && _CanChangePrimaryClassNow(reason, request.border);
-    if (allowed)
-        allowed = _CheckSecondaryClassRequest(request, reason);
-    if (!allowed || !_CanSwitchClassSet(request, reason))
+    auto stillAllowed = [&]()
+    {
+        bool allowed = true;
+        if (primaryChanges)
+            allowed = _CheckPrimaryClassRequest(request, reason) && _CanChangePrimaryClassNow(reason, request.border);
+        if (allowed)
+            allowed = _CheckSecondaryClassRequest(request, reason);
+        return allowed && _CanSwitchClassSet(request, reason);
+    };
+    auto callOff = [&]()
     {
         SendSwitchMessage(this, reason);
         // Stage 2c: a change of roles or alignment stops with its switch: the values never land (between two switches, the Secondary stays dropped)
@@ -2867,6 +2999,50 @@ void Player::_PerformClassSwitch()
             SendSwitchMessage(this, "Your roles and alignment stay as they were.");
         }
         NotifyClassSwitchEnded(this, oldSet, newSet, MW_CLASS_SWITCH_CALLED_OFF, primaryChanges);
+    };
+
+    // Lane Core classset31 step D (D10 = A, design section 3.2 step 3): the in-place change with its form on.
+    //  a. The same re-check, IN the form (CanSwitchClassesNow's in-place skips; the modules' in-place clauses): a refusal (a mob aggroed during the
+    //     cast) calls the switch off with the form never left.  Nor while a spell is being carried out (the leave moves bags and unlearns the form's
+    //     spells; LeaveGameFormForTransfer's rule): Player::Update runs none, so this is a net only.
+    //  b, c. The hold (released when this call ends, inPlaceHold), the return mark, the handler's leave (_LeaveGameFormInPlace).  From here EVERY exit
+    //     of this switch (called off, not committed, done) leaves the mark set: the form comes back on at a later Player::Update with whatever class
+    //     is seated then (_UpdateInPlaceFormReturn).  A form still on after the leave calls the switch off.
+    //  d. The world clamp is lifted (as TeleportTo does, after the form's leave).
+    //  e. The re-check again and the rest of the engine as for any switch, with the character as itself.
+    if (leavesFormInPlace)
+    {
+        bool inForm = stillAllowed();
+        if (inForm)
+            for (uint8 i = 0; i < CURRENT_MAX_SPELL && inForm; ++i)
+                if (Spell const* spell = GetCurrentSpell(CurrentSpellTypes(i)); spell && !spell->IsInterruptable())
+                {
+                    reason = "You cannot change your class right now.";
+                    inForm = false;
+                }
+        if (!inForm)
+        {
+            LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): the in-place change of {} {} to {} is called off in the form of world {}, which stays on ({})",
+                GetName(), lowGuid, slotName, fromName, toName, uint32(m_mwGameFormWorld), reason);
+            callOff();
+            return;
+        }
+        bool const holdWasOn = m_mwGameFormHeld;
+        bool const left = _LeaveGameFormInPlace();
+        inPlaceHold.armed = !holdWasOn && m_mwGameFormHeld;
+        if (!left)
+        {
+            reason = "Your classes could not be changed right now.";
+            callOff();
+            return;
+        }
+        if (IsWorldLevelClamped())
+            LiftWorldLevelClamp();
+    }
+
+    if (!stillAllowed())
+    {
+        callOff();
         return;
     }
 
@@ -3554,8 +3730,9 @@ void Player::_PerformClassSwitch()
     }
     // Stage 10 chunk 10.11's fix batch (N9): the set a border's switch replaces is remembered, in this transaction, for every place (world, physical
     // plane, with a class rule) where it fits and that has no remembered set yet, so the first trip back gives the character its own pair (a character
-    // saved before chunk 10.11, a production character saved in a form, has no rows: step (c) would seat its highest class).  An existing row is never
-    // overwritten (in memory: GetWorldSetRow; in the database: INSERT IGNORE).  The astral planes need none: step (b) falls back to the world's other plane
+    // saved before chunk 10.11, a production character saved in a form, has no rows: step (c) would seat the first allowed class).  An existing row is never
+    // overwritten (in memory: GetWorldSetRow; in the database: INSERT IGNORE).  The astral planes need none: step (b) falls back to the world's other plane.
+    // Never for Midgard or Primal Earth from a WoW or EverQuest pair (their masks), so those worlds stay empty until stood on: the first visit (step (c))
     std::vector<MWWorldSetRow> keptRows;
     if (request.border)
     {
@@ -3563,9 +3740,13 @@ void Player::_PerformClassSwitch()
         for (uint8 world = 0; world < MAX_MW_WORLDS; ++world)
         {
             uint8 const plane = MAP_PLANE_PHYSICAL;
+            // Lane Core classset31 step C (first-visit design 4.4): one row per setup key.  Norrath (5) is Azeroth's key (0): it is skipped, and the
+            // left row is compared by its key (a border leaving Norrath writes key 0's left row)
+            if (MWWorlds::SetupKey(world) != world)
+                continue;
             MWWorldRule rule;
-            if (!sMWClassMgr->GetWorldRule(world, plane, rule) || (writeLeftRow && leftRow.world == world && leftRow.plane == plane) || GetWorldSetRow(world, plane) ||
-                !DoesClassPairFitPlace(oldPrimary.cls, oldSecondaryClass, world, plane))
+            if (!sMWClassMgr->GetWorldRule(world, plane, rule) || (writeLeftRow && MWWorlds::SetupKey(leftRow.world) == world && leftRow.plane == plane) ||
+                GetWorldSetRow(world, plane) || !DoesClassPairFitPlace(oldPrimary.cls, oldSecondaryClass, world, plane))
                 continue;
             MWWorldSetRow row;
             row.world = world;
@@ -4993,8 +5174,8 @@ void Player::ApplyWowClassStart(MWClassId cls, uint8 slot, bool firstTime)
 // changes in ONE switch of the engine (a request flagged border: no cast, both slots) on the old map, before the transfer, and the arrival meets a set
 // that fits (the game forms' arrival hooks put the form on as before).  The pieces, and the thread each runs on:
 //   - ResolveBorderSet and its helpers: memory only (the class set, the records, the remembered sets, the registry, a world handler's
-//     GetFirstClassFor), const.  Whatever thread runs the player: its map thread, or the world thread while the maps are idle (a command, the queue
-//     managers through GetLevelForMap).
+//     CanSeatClassOnMap and GetFirstClassFor), const.  Whatever thread runs the player: its map thread, or the world
+//     thread while the maps are idle (a command, the queue managers through GetLevelForMap).
 //   - _PrepareBorderDeparture: inside Player::TeleportTo, on the thread that called it.  The first pass refuses (the character stays: no Primary can be
 //     seated, or a queue the switch cannot leave from a map thread) or puts the teleport on the stock delayed path, so the switch never runs inside a
 //     spell, a command or Unit::Update; a teleport that can neither wait nor be refused crosses with the set as it is.
@@ -5012,6 +5193,7 @@ void Player::_LoadClassWorldSets(PreparedQueryResult result)
     m_mwClassSet.worldSets.clear();
     if (!result)
         return;
+    std::vector<MWWorldSetRow> foldedRows;
     do
     {
         Field* fields = result->Fetch();
@@ -5033,36 +5215,65 @@ void Player::_LoadClassWorldSets(PreparedQueryResult result)
                 GetName(), GetGUID().GetCounter(), uint32(row.world), uint32(row.plane));
             continue;
         }
+        // Lane Core classset31 step C (first-visit design 4.4, O-291): Azeroth and Norrath keep one setup, under key 0 (MWWorlds::SetupKey).  A
+        // Norrath row (5, p) is kept aside and folded below, so the result does not depend on the order the rows come in
+        if (MWWorlds::SetupKey(row.world) != row.world)
+        {
+            foldedRows.push_back(row);
+            continue;
+        }
         m_mwClassSet.worldSets.push_back(row);
     } while (result->NextRow());
+
+    // A (5, p) row (written before step C; dev data only, nothing live, no migration) is used as (0, p) only when the character has no (0, p) row;
+    // otherwise it is ignored (it stays in the table, unread, and the key's own row wins).  The next write of the key writes (0, p)
+    for (MWWorldSetRow row : foldedRows)
+    {
+        uint8 const rawWorld = row.world;
+        row.world = MWWorlds::SetupKey(rawWorld);
+        if (GetWorldSetRow(row.world, row.plane))
+        {
+            LOG_INFO("server.mwclass", "Player::_LoadClassWorldSets: player {} ({}): the remembered set of place ({}, {}) is ignored: setup key {} has its own row",
+                GetName(), GetGUID().GetCounter(), uint32(rawWorld), uint32(row.plane), uint32(row.world));
+            continue;
+        }
+        LOG_INFO("server.mwclass", "Player::_LoadClassWorldSets: player {} ({}): the remembered set of place ({}, {}) is used as setup key ({}, {})",
+            GetName(), GetGUID().GetCounter(), uint32(rawWorld), uint32(row.plane), uint32(row.world), uint32(row.plane));
+        m_mwClassSet.worldSets.push_back(row);
+    }
 }
 
+// Lane Core classset31 step C (first-visit design 4.4): every reader and writer of the remembered sets goes by the setup key (MWWorlds::SetupKey):
+// world 5 is read and written as world 0, so Azeroth and Norrath share one setup.  Memory only ever holds key worlds
 MWWorldSetRow const* Player::GetWorldSetRow(uint8 world, uint8 plane) const
 {
+    uint8 const key = MWWorlds::SetupKey(world);
     for (MWWorldSetRow const& row : m_mwClassSet.worldSets)
-        if (row.world == world && row.plane == plane)
+        if (row.world == key && row.plane == plane)
             return &row;
     return nullptr;
 }
 
 void Player::_SetWorldSetRow(MWWorldSetRow const& row)
 {
+    MWWorldSetRow keyed = row;
+    keyed.world = MWWorlds::SetupKey(row.world);
     for (MWWorldSetRow& kept : m_mwClassSet.worldSets)
     {
-        if (kept.world == row.world && kept.plane == row.plane)
+        if (kept.world == keyed.world && kept.plane == keyed.plane)
         {
-            kept = row;
+            kept = keyed;
             return;
         }
     }
-    m_mwClassSet.worldSets.push_back(row);
+    m_mwClassSet.worldSets.push_back(keyed);
 }
 
 void Player::_AppendWorldSetRow(CharacterDatabaseTransaction trans, MWWorldSetRow const& row, bool keepExisting) const
 {
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(keepExisting ? CHAR_INS_MW_CHARACTER_WORLD_SET_KEEP : CHAR_REP_MW_CHARACTER_WORLD_SET);
     stmt->SetData(0, GetGUID().GetCounter());
-    stmt->SetData(1, row.world);
+    stmt->SetData(1, MWWorlds::SetupKey(row.world));    // Step C: the setup key (world 5 is written as 0)
     stmt->SetData(2, row.plane);
     stmt->SetData(3, row.primary.world);
     stmt->SetData(4, row.primaryKey);
@@ -5070,12 +5281,6 @@ void Player::_AppendWorldSetRow(CharacterDatabaseTransaction trans, MWWorldSetRo
     stmt->SetData(6, row.secondary.IsSet() ? row.secondaryKey : 0u);
     stmt->SetData(7, uint32(GameTime::GetGameTime().count()));
     trans->Append(stmt);
-}
-
-bool Player::IsSecondaryLockedFor(uint8 world) const
-{
-    // THE test of the Secondary lock (T211): chunk 18.24 adds the character's unlock of the world here (its achievement), and every caller follows
-    return MWClassMgr::IsWorldSecondaryLocked(world);
 }
 
 bool Player::DoesClassPairFitPlace(MWClassId primary, MWClassId secondary, uint8 world, uint8 plane)
@@ -5106,8 +5311,7 @@ void Player::_GetSwitchPlace(MWClassSwitchRequest const& request, uint8& world, 
 }
 
 // Research 15a section 1.3's "can be seated", in memory: offered, the place's rule for the slot, the class matrix when it is in force (D42), the engine's
-// own tests of a Primary (_CheckPrimaryClassCandidate) or of a Secondary beside other (_CheckSecondaryClassRequest, judged at this place, which holds
-// the T211 lock for a class entering the slot).  Not asked here: a waiting import (a blocking read: the border's builder asks it) and the world
+// own tests of a Primary (_CheckPrimaryClassCandidate) or of a Secondary beside other (_CheckSecondaryClassRequest, judged at this place).  Not asked here: a waiting import (a blocking read: the border's builder asks it) and the world
 // handlers' CanSwitch (they take the player's busy states: the switch asks them, and a refusal crosses the border with the set as it is)
 bool Player::_CanSeatClassAt(MWClassId cls, uint8 slot, uint8 world, uint8 plane, MWClassId other) const
 {
@@ -5139,11 +5343,18 @@ MWClassId Player::_FillBorderSecondary(uint8 world, uint8 plane, MWClassId prima
     return MWClassId();
 }
 
-// Step (c)'s Primary (research 15a D378, D379): among the classes the place's Primary mask holds (a place with no rule: its own world's), first the
-// world handlers' class (GetFirstClassFor, by world id: mod-rowow's linked or adopted job's class, mod-cityofheroes' made hero's), then the classes the
-// character holds a record of, the highest level first, then the list's order (mw_class.list_order, 0 after the others), each one only if it can be
-// seated.  Never the current Primary (it does not fit, or the border would not be asked)
-MWClassId Player::_FindFirstBorderPrimary(uint8 world, uint8 plane, uint32 mapId, std::vector<MWClassId> const* skipped, MWClassId* seatRefused) const
+// Step (c)'s Primary.  Lane Core classset31 step C (first-visit design 4.1, Nathan DIRECTION.md:3016 and D9 = A, 2026-12-15): the first ALLOWED
+// Primary of the place, in the class selector's order.  Allowed (usable): not the current Primary, not skipped, _CanSeatClassAt (offered, the place's
+// Primary mask, the matrix, the engine's candidate tests), then the world handler's CanSeatClassOnMap for the destination map (last).  First:
+//   1. D9: a class picked on the creation screen (a record flagged MW_CHARACTER_CLASS_FLAG_CREATE_PICK), when allowed; several (not made by
+//      creation today: one held class per world): the first of them in list order;
+//   2. else the world handlers' GetFirstClassFor (Integrator ruling 2026-12-15, step C amendment: mod-rowow's Live-era player lands on their own
+//      deepest RO character, not a new Novice), by world id over the place's Primary mask (a place with no rule: its own world), when allowed; a
+//      refused or unset answer falls through;
+//   3. else mw_class.list_order (0 after the others; ties keep the registry's order, GetClassIds).
+// No longer asked (step C): the held records by level.  The seat takes the class's record as it is, else a new one at GetNewClassStartLevel (1 for every class whose world owns its progress): no level is
+// ever lowered
+MWClassId Player::_FindFirstAllowedPrimary(uint8 world, uint8 plane, uint32 mapId, std::vector<MWClassId> const* skipped, MWClassId* seatRefused) const
 {
     MWClassId const current = GetPrimaryClass().cls;
     auto usable = [&](MWClassId cls)
@@ -5163,7 +5374,32 @@ MWClassId Player::_FindFirstBorderPrimary(uint8 world, uint8 plane, uint32 mapId
         }
         return true;
     };
+    auto orderOf = [](MWClassId cls)
+    {
+        MWClassInfo const* info = sMWClassMgr->GetClassInfo(cls);
+        return (info && info->ListOrder != 0) ? uint32(info->ListOrder) : 0x10000u;
+    };
 
+    // 1. D9: the creation pick (the place's mask decides which world's; usable() asks it)
+    MWClassId picked;
+    uint32 pickedOrder = 0;
+    for (MWClassRecordRow const& row : m_mwClassSet.records)
+    {
+        if ((row.flags & MW_CHARACTER_CLASS_FLAG_CREATE_PICK) == 0)
+            continue;
+        MWClassId const cls(row.world, uint16(row.key));
+        uint32 const order = orderOf(cls);
+        if ((!picked.IsSet() || order < pickedOrder) && usable(cls))
+        {
+            picked = cls;
+            pickedOrder = order;
+        }
+    }
+    if (picked.IsSet())
+        return picked;
+
+    // 2. The world handlers' own class for the character, called as before step C (round/30's _FindFirstBorderPrimary): each world the place's
+    // Primary mask holds (no rule: the place's own world), the answer taken only when it is of that world and usable()
     MWWorldRule rule;
     bool const hasRule = sMWClassMgr->GetWorldRule(world, plane, rule);
     for (uint8 classWorld = 0; classWorld < 32; ++classWorld)
@@ -5178,26 +5414,12 @@ MWClassId Player::_FindFirstBorderPrimary(uint8 world, uint8 plane, uint32 mapId
         }
     }
 
-    MWClassId best;
-    uint8 bestLevel = 0;
-    for (MWClassRecordRow const& row : m_mwClassSet.records)
-    {
-        MWClassId const cls(row.world, uint16(row.key));
-        if ((!best.IsSet() || row.level > bestLevel) && usable(cls))
-        {
-            best = cls;
-            bestLevel = row.level;
-        }
-    }
-    if (best.IsSet())
-        return best;
-
+    // 3. The list's order
     MWClassId listed;
     uint32 listedOrder = 0;
     for (MWClassId const& cls : sMWClassMgr->GetClassIds())
     {
-        MWClassInfo const* info = sMWClassMgr->GetClassInfo(cls);
-        uint32 const order = (info && info->ListOrder != 0) ? uint32(info->ListOrder) : 0x10000u;
+        uint32 const order = orderOf(cls);
         if ((!listed.IsSet() || order < listedOrder) && usable(cls))
         {
             listed = cls;
@@ -5250,10 +5472,14 @@ uint8 Player::ResolveBorderSet(uint8 world, uint8 plane, uint32 mapId, MWBorderR
     // Step S: the Primary fits, the Secondary does not: the Primary, the level and the quest log stay
     if (sMWClassMgr->CanClassBeInSlotAt(p, MW_CLASS_SLOT_PRIMARY, world, plane))
         return done(MW_BORDER_STEP_SECONDARY, p, _FillBorderSecondary(world, plane, p));
-    // (a) The Secondary can be the Primary here: the old Primary is its Secondary if the place allows it (only an astral place can), else Fill
-    if (s.IsSet() && !isSkipped(s) && _CanSeatClassAt(s, MW_CLASS_SLOT_PRIMARY, world, plane, MWClassId()) && seatsOnMap(s))
+    // (a) ASTRAL ONLY (Lane Core classset31 step C, first-visit design 4.1 item 3; the astral planes are closed): the Secondary can be the Primary here:
+    // the old Primary is its Secondary if the place allows it, else Fill.  A physical place never swaps: on the physical masks a pair that fits any
+    // physical place has its Secondary of its Primary's setup.  A mixed pair (a WoW Primary with a Ragnarok Secondary: only a GM forceset before gate
+    // plan C1, or dev data) now goes to steps (b) and (c) like any other: the first visit seats the first allowed Primary with no Secondary
+    if (plane == MAP_PLANE_ASTRAL && s.IsSet() && !isSkipped(s) && _CanSeatClassAt(s, MW_CLASS_SLOT_PRIMARY, world, plane, MWClassId()) && seatsOnMap(s))
         return done(MW_BORDER_STEP_SWAP, s, _CanSeatClassAt(p, MW_CLASS_SLOT_SECONDARY, world, plane, s) ? p : _FillBorderSecondary(world, plane, s));
-    // (b) The remembered set of the place, else of the same world's other plane
+    // (b) The remembered set of the place (its setup key's: Azeroth and Norrath share one, GetWorldSetRow), else of the same world's other plane (that
+    // fallback only matters while an astral plane is open: the physical row is the one ever written for a physical place)
     MWWorldSetRow const* row = GetWorldSetRow(world, plane);
     if (!row)
         row = GetWorldSetRow(world, plane == MAP_PLANE_PHYSICAL ? uint8(MAP_PLANE_ASTRAL) : uint8(MAP_PLANE_PHYSICAL));
@@ -5264,10 +5490,12 @@ uint8 Player::ResolveBorderSet(uint8 world, uint8 plane, uint32 mapId, MWBorderR
             secondary = row->secondary;
         return done(MW_BORDER_STEP_REMEMBERED, row->primary, secondary);
     }
-    // (c) The first in the list; the Secondary is the old Primary when the place allows it (never on a physical place), else none
-    MWClassId const first = _FindFirstBorderPrimary(world, plane, mapId, skipped, &out.seatRefused);
+    // (c) The first visit (no remembered set for the setup key), or a repair (the remembered Primary can no longer be seated): the first allowed Primary
+    // (_FindFirstAllowedPrimary: the creation pick, else the handler's GetFirstClassFor, else the list's order), at its record's level (a new record: GetNewClassStartLevel), with NO
+    // Secondary (Lane Core classset31 step C, Nathan DIRECTION.md:3016).  The old Primary as the Secondary is kept for an astral place only (closed)
+    MWClassId const first = _FindFirstAllowedPrimary(world, plane, mapId, skipped, &out.seatRefused);
     if (first.IsSet())
-        return done(MW_BORDER_STEP_FIRST, first, _CanSeatClassAt(p, MW_CLASS_SLOT_SECONDARY, world, plane, first) ? p : MWClassId());
+        return done(MW_BORDER_STEP_FIRST, first, plane == MAP_PLANE_ASTRAL && _CanSeatClassAt(p, MW_CLASS_SLOT_SECONDARY, world, plane, first) ? p : MWClassId());
     // (d) Nothing can be the Primary here
     return done(MW_BORDER_STEP_NONE, MWClassId(), MWClassId());
 }

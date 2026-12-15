@@ -503,6 +503,27 @@ void MWClassMgr::LoadClassSwitchSettings()
             spell);
     _playerRequestLevel = uint8(level);
     _playerRequestSpell = spell;
+
+    // Lane Core classset31 step D (D10, Integrator ruling 2026-12-15): MW.ClassSwitch.PlayerRequests.<world>, read as MW.World.<id>.MaxLevel is.  Not
+    // set: the global (D10 order: this seam lands with every world off; step 4 sets Midgard (1) and Primal Earth (2) to 2 in the confs once the
+    // modules' in-place support has landed).  An invalid value fails closed (0), as the
+    // global's.  A line for every world whose value is not the global's, or changed
+    static_assert(MAX_MW_PLAYER_REQUEST_WORLDS == MAX_MAP_WORLDS, "one player request level per map world id");
+    for (uint8 world = 0; world < MAX_MW_PLAYER_REQUEST_WORLDS; ++world)
+    {
+        uint32 const fallback = level;
+        uint32 worldLevel = sConfigMgr->GetOption<uint32>(Acore::StringFormat("MW.ClassSwitch.PlayerRequests.{}", uint32(world)), fallback, false);
+        if (worldLevel > 2)
+        {
+            LOG_ERROR("server.loading", "MW.ClassSwitch.PlayerRequests.{} = {} is not 0, 1 or 2: read as 0 (players may not ask for a class change on that world's maps)",
+                uint32(world), worldLevel);
+            worldLevel = 0;
+        }
+        if (worldLevel != _playerRequestLevels[world] || worldLevel != level)
+            LOG_INFO("server.loading", "MW.ClassSwitch.PlayerRequests.{} = {} on world {}'s maps ({})", uint32(world), worldLevel, uint32(world),
+                worldLevel == 0 ? "players may not ask for a class change" : (worldLevel == 1 ? "a player may ask for a Secondary change" : "a player may ask for a Primary or Secondary change"));
+        _playerRequestLevels[world] = uint8(worldLevel);
+    }
 }
 
 std::vector<MWBonusRuleInfo> MWClassMgr::GetBonusRules() const
@@ -553,11 +574,6 @@ bool MWClassMgr::CanClassBeInSlotAt(MWClassId cls, uint8 slot, uint8 world, uint
     if (slot == MW_CLASS_SLOT_SECONDARY)
         return (rule.SecondaryWorldMask & (1u << cls.world)) != 0;
     return true;
-}
-
-bool MWClassMgr::IsWorldSecondaryLocked(uint8 world)
-{
-    return world == MW_WORLD_MIDGARD || world == MW_WORLD_PRIMAL_EARTH;
 }
 
 // SMSG_MW_CLASS_LIST (stage 10 chunk 10.7; research 15 section 6.2 a with research 15a section 9.1 and 15b section 6.1; E:\MW\SHARED.md section 3), read
@@ -620,8 +636,7 @@ bool MWClassMgr::BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8
             flags |= MW_CLASS_LIST_WORLD_OFFERED;
         if (_gameFormHandlers[world])
             flags |= MW_CLASS_LIST_WORLD_GAME_FORM;
-        if (IsWorldSecondaryLocked(world))
-            flags |= MW_CLASS_LIST_WORLD_SECONDARY_LOCKED;
+        // MW_CLASS_LIST_WORLD_SECONDARY_LOCKED (0x04) stays reserved and is never set: T211 dropped 2026-12-15 (Nathan D10)
         data << uint8(world);
         data << fit(worldInfo.Name, MW_CLASS_LIST_SHORT_STRING_MAX_BYTES);
         data << uint8(worldInfo.MaxLevel);
@@ -671,8 +686,7 @@ bool MWClassMgr::BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8
             flags |= MW_CLASS_LIST_CLASS_PRIMARY;
         if (_gameFormHandlers[info->World])
             flags |= MW_CLASS_LIST_CLASS_GAME_FORM;
-        if (IsWorldSecondaryLocked(info->World))
-            flags |= MW_CLASS_LIST_CLASS_SECONDARY_LOCKED;
+        // MW_CLASS_LIST_CLASS_SECONDARY_LOCKED (0x08) stays reserved and is never set: T211 dropped 2026-12-15 (Nathan D10)
         data << uint8(info->World);
         data << uint16(info->ClassId);
         data << fit(info->Name, MW_CLASS_NAME_MAX_BYTES);

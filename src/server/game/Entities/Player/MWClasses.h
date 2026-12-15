@@ -168,7 +168,12 @@ enum MWCharacterClassFlags : uint32
     MW_CHARACTER_CLASS_FLAG_NATIVE              = 0x00000001,   // The class's truth is the live tables: its legacy rows are never imported
     // The class's legacy profile was imported once (its record took the profile's level and experience then; since stage 3b-1 every class
     // keeps its own, so the flag no longer changes what the save writes)
-    MW_CHARACTER_CLASS_FLAG_IMPORTED            = 0x00000002
+    MW_CHARACTER_CLASS_FLAG_IMPORTED            = 0x00000002,
+    // Lane Core classset31 step C (D9 = A, Nathan / Integrator 2026-12-15): the class was picked on the creation screen as its world's held Primary
+    // (MW_CREATE_SLOT_HELD: worlds 1 and 2).  Set by Player::InitClassSetAtCreate on the held record (written by the first save's progress
+    // statement, flags OR'ed); never cleared (every flags writer ORs).  Read by the border's step (c) (Player::_FindFirstAllowedPrimary): the
+    // picked class is the world's first Primary when it can be seated there, before the list's order.  Not an import mark (not in MARKED)
+    MW_CHARACTER_CLASS_FLAG_CREATE_PICK         = 0x00000004
 };
 #define MW_CHARACTER_CLASS_FLAGS_MARKED (MW_CHARACTER_CLASS_FLAG_NATIVE | MW_CHARACTER_CLASS_FLAG_IMPORTED)
 
@@ -280,7 +285,7 @@ enum MWClassListClassFlags : uint8
     MW_CLASS_LIST_CLASS_OFFERED             = 0x01,     // MWClassMgr::IsClassOffered: a player may be offered it
     MW_CLASS_LIST_CLASS_PRIMARY             = 0x02,     // It may be a Primary now, at creation included (the Primary gate, and a usable class byte)
     MW_CLASS_LIST_CLASS_GAME_FORM           = 0x04,     // Its world has a game form (MWClassMgr::GetGameFormHandler)
-    MW_CLASS_LIST_CLASS_SECONDARY_LOCKED    = 0x08      // Its world locks the Secondary slot behind an unlock (MWClassMgr::IsWorldSecondaryLocked)
+    MW_CLASS_LIST_CLASS_SECONDARY_LOCKED    = 0x08      // Reserved, never set; T211 dropped 2026-12-15 (Nathan D10).  Was: its world locks the Secondary slot behind an unlock
 };
 
 // A world's flags in the class list message
@@ -288,7 +293,7 @@ enum MWClassListWorldFlags : uint8
 {
     MW_CLASS_LIST_WORLD_OFFERED             = 0x01,     // A class handler is registered: its classes can be offered
     MW_CLASS_LIST_WORLD_GAME_FORM           = 0x02,     // A game form handler is registered
-    MW_CLASS_LIST_WORLD_SECONDARY_LOCKED    = 0x04      // Its classes may not be the Secondary until its unlock (T211; the test itself is chunk 18.24's)
+    MW_CLASS_LIST_WORLD_SECONDARY_LOCKED    = 0x04      // Reserved, never set; T211 dropped 2026-12-15 (Nathan D10).  Was: its classes may not be the Secondary until its unlock
 };
 
 // One Bonus rule, as the class list message carries it (MWClassMgr::GetBonusRules)
@@ -473,10 +478,21 @@ struct MWClassSwitchRequest
     // that set fits it).  MW_CLASS_WORLD_NONE: none written (an arrival repair after a relog does not know the place left)
     uint8 leftWorld = MW_CLASS_WORLD_NONE;
     uint8 leftPlane = 0;
-    // Stage 10 chunk 10.11's fix batch: set only by GM .mwclass forceset (a test tool): the place's class rule (mw_world_rule) and the Secondary lock
-    // (T211) are not asked of the classes entering, so a test can seat a state that a pre-rewrite character or a later unlock leaves (a Ragnarok
-    // Secondary in Azeroth).  Never set by the system
+    // Stage 10 chunk 10.11's fix batch: set only by GM .mwclass forceset (a test tool; MWClassSetForCommand in cs_debug.cpp); never set by the system.
+    // Since C1 (2026-12-15) it no longer skips the place's world rule (mw_world_rule): T211 is gone, so it skips nothing in core.  mod-rowow reads
+    // it as "a GM forceset" (Lane RO G5, ROWOW_ClassHandler CanSwitch: let through on a Ragnarok map out of the form): do not rename or set it
+    // elsewhere without telling Lane RO
     bool ignorePlace = false;
+    // Lane Core classset31 step D (D10 = A, the in-place change; design scratch\lane\descope\d10-inplace-design.md): set ONLY by the player's request
+    // handler (WorldSession::HandleMWClassSwitchOpcode), and only when the character stands on a map of a world with a game form (Midgard, Primal
+    // Earth) with that world's form on or wanted there (MWGameFormHandler::WantsGameForm).  Never set by the border, GM .mwclass set or forceset.  It
+    // skips NO place rule (CanClassBeInSlotAt still keeps the request to that world's classes; ignorePlace is untouched).  What it does:
+    //  - core: CanSwitchClassesNow lets the request through "in another world's form" and "the form borrows the carried slots" while the form on is
+    //    the one of the map stood on (a module's own set registered in the slots still refuses); every other busy test stays;
+    //  - the modules (Lane RO CanSwitchROClass, Lane CoH CanSwitch / CoHIdentityCanChangeHero) let it through their in-form and own-map clauses;
+    //  - at the commit (Player::_PerformClassSwitch) the request is checked again in the form, the form is left under the transfer hold, and a return
+    //    mark puts it back on at a later Player::Update (_UpdateInPlaceFormReturn), after the module's identity or hero swap
+    bool inPlace = false;
 };
 
 // Stage 10 chunk 10.11 (research 15a section 3.1, research 15b section 2.3, D377, D389): one mw_character_world_set row, the remembered set of a place
@@ -535,9 +551,9 @@ enum MWBorderStep : uint8
 {
     MW_BORDER_STEP_FITS         = 0,    // Step 0: the set fits the place; nothing changes
     MW_BORDER_STEP_SECONDARY    = 1,    // Step S: the Primary fits, the Secondary does not: (P, Fill)
-    MW_BORDER_STEP_SWAP         = 2,    // (a): the Secondary fits as the Primary
+    MW_BORDER_STEP_SWAP         = 2,    // (a): the Secondary fits as the Primary (an astral place only, classset31 step C)
     MW_BORDER_STEP_REMEMBERED   = 3,    // (b): the remembered set of the place (or of its world's other plane)
-    MW_BORDER_STEP_FIRST        = 4,    // (c): the first in the list (the world handler's class, held classes by level, list_order)
+    MW_BORDER_STEP_FIRST        = 4,    // (c): the first allowed Primary (the creation pick, else GetFirstClassFor, else list_order), no Secondary (classset31 step C)
     MW_BORDER_STEP_NONE         = 5     // (d): no Primary can be seated
 };
 
@@ -1043,10 +1059,12 @@ public:
     // core's starts (the homebind; the race's start; the first start point of the world; else no place, reason 7).  The world thread.  Default
     // false: mod-rowow answers Midgard (world 1) beside 18.19r
     virtual bool GetWorldStartPosition(ObjectGuid /*guid*/, uint8 /*sub*/, WorldLocation& /*loc*/) const { return false; }
-    // Stage 10 chunk 10.10, asked since chunk 10.11 (MWDevNotes research 15a section 1.3 step (c), D378): the class of this world the character
-    // already has a claim to here, for its first time on this world's maps (mod-rowow: the class a linked identity plays, else the first listed class
-    // whose line holds the job of the identity in use; mod-cityofheroes: the made hero's archetype).  Not set: none.  Asked by nothing yet.  Its caller
-    // (Player::ResolveBorderSet) is reached from the character's own packet handlers (GetLevelForMap): memory only, never the database
+    // Stage 10 chunk 10.10: the class of this world the character already has a claim to here (mod-rowow: a Live-era player's deepest existing RO
+    // character, read from its loaded identity data only; mod-cityofheroes: the made hero's archetype).  Not set: none (or not known yet).  Asked by
+    // the border resolver's step (c) (Player::_FindFirstAllowedPrimary) as STEP 2 of the first-visit order, after the creation pick and before
+    // mw_class.list_order (Integrator ruling 2026-12-15, classset31 step C amendment): its answer passes the same tests as any candidate (the place's
+    // rule, offered, roles and alignment, the engine's candidate tests, the handler's CanSeatClassOnMap, the skipped list); a refused answer falls
+    // through to the list.  Memory only, the player's own thread (as CanSeatClassOnMap)
     virtual MWClassId GetFirstClassFor(Player const* /*player*/) const { return MWClassId(); }
     // Chunk 24-P1b (TODO T312, spec 24 D980): the class of this world that owns a pet no seated class's ClassOwnsSpell claims (an item's pet:
     // mod-everquest's Manifest Elements, Rage of Zomm 93710, for the Magician).  spellId: the pet's created-by spell (may be 0); creatureEntry: the
@@ -1217,8 +1235,12 @@ public:
     // change cast (86921 by default, the spell mod-everquest's .class change casts, from its own configuration the core does not read).  Read at
     // startup and at .reload config by World::LoadConfigSettings (the world thread, no map updating); read by the request's handler, which runs on
     // the world thread too (PROCESS_THREADUNSAFE), so no lock
+    // Lane Core classset31 step D (D10, Integrator ruling 2026-12-15): MW.ClassSwitch.PlayerRequests.<world> (0, 1 or 2 as the global) overrides the
+    // global for a request made standing on a map of that world (the handler asks GetPlayerRequestLevel(hereWorld)).  Not set: the global, except
+    // Midgard (1) and Primal Earth (2), whose compiled default is 2 (a player changes class freely there, the in-place change).  Read with the global
     void LoadClassSwitchSettings();
     uint8 GetPlayerRequestLevel() const { return _playerRequestLevel; }
+    uint8 GetPlayerRequestLevel(uint8 world) const { return world < MAX_MW_PLAYER_REQUEST_WORLDS ? _playerRequestLevels[world] : _playerRequestLevel; }
     uint32 GetPlayerRequestSpell() const { return _playerRequestSpell; }
     // The class's name ("Warrior", "Shadow Knight"), "Unknown" for a class the registry does not know
     std::string GetClassName(MWClassId cls) const;
@@ -1264,12 +1286,13 @@ public:
     bool IsWorldPlayedBy(uint8 world, uint32 accountId) const;
     // Whether the place's rule lets the class sit in the slot (MW_CLASS_SLOT_PRIMARY or MW_CLASS_SLOT_SECONDARY; the Bonus is never judged by it).
     // A place with no rule binds nobody: true.  Asked by nothing but GM output until chunk 10.11 (the matrix, IsClassOffered and the handlers'
-    // CanSwitch are separate tests and are not asked here)
+    // CanSwitch are separate tests and are not asked here).  Gate plan C3 (2026-12-15, checked, no change): every world with a mw_world row has a
+    // rule on every plane (its mw_world_rule row, else the derived rule LoadFromDB writes: physical Primary and Secondary its own world only), so
+    // another game's class is already denied on a physical place by default; "no rule" is left only for a world with no mw_world row (its module
+    // off), a world past MAX_MAP_WORLDS or a plane past MAX_MAP_PLANES
     bool CanClassBeInSlotAt(MWClassId cls, uint8 slot, uint8 world, uint8 plane) const;
-    // Stage 10 chunk 10.7, data only (the owner 2026-12-06, TODO T211): a class of this world may never be the Secondary until the character has its
-    // world's achievement (Midgard: Midgard Wayfarer; Primal Earth: its own, not made yet).  The class list carries it so a selector can say so; the
-    // achievement test and the engine's refusal are research 18's chunk 18.24 (Player::IsSecondaryLockedFor), not built: nothing refuses on it yet
-    static bool IsWorldSecondaryLocked(uint8 world);
+    // (IsWorldSecondaryLocked, the T211 Secondary lock of Midgard and Primal Earth, was removed 2026-12-15: Nathan D10.  Its class list flag bits stay
+    // reserved and are never set)
 
     // Lines a module adds to GM .mwclass info (mod-everquest: the legacy secondary class beside the record's).  Registered from a module's
     // script loader (startup, one thread) and only read after, so no lock.  Called on the thread that runs the command
@@ -1432,6 +1455,8 @@ private:
     // Stage 10 chunk 10.7: mw_world_rule by (world << 8 | plane), the derived rules included; loaded with the registry, never changed after
     std::map<uint16, MWWorldRule> _worldRules;
     uint8 _playerRequestLevel = 0;                      // MW.ClassSwitch.PlayerRequests (LoadClassSwitchSettings)
+    static constexpr uint8 MAX_MW_PLAYER_REQUEST_WORLDS = 16;   // MAX_MAP_WORLDS (static_assert in LoadClassSwitchSettings)
+    uint8 _playerRequestLevels[MAX_MW_PLAYER_REQUEST_WORLDS] = {};   // MW.ClassSwitch.PlayerRequests.<world>, resolved (the global when not set)
     uint32 _playerRequestSpell = 86921;                 // MW.ClassSwitch.PlayerRequestSpell
     mutable std::shared_mutex _bonusRuleMutex;
 
