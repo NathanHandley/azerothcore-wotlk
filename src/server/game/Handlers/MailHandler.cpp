@@ -35,6 +35,9 @@
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
+// MergedWorlds (T1274 part 2, DevOps design; Lane Core): why a player's delete or return of a mail holding a kept item is refused
+static constexpr char const* MW_MAIL_KEPT_ITEM_REFUSAL = "This mail holds an item that isn't available yet; it can't be deleted or returned until it is.";
+
 #define MAX_INBOX_CLIENT_CAPACITY 50
 
 bool WorldSession::CanOpenMailBox(ObjectGuid guid)
@@ -428,6 +431,15 @@ void WorldSession::HandleMailDelete(WorldPacket& recvData)
             return;
         }
 
+        // MergedWorlds (T1274 part 2, DevOps design; Lane Core): a mail holding an item kept for want of its template (Player::_LoadMailedItem) is
+        // refused like a COD mail: deleting it would drop the kept mail_items row.  Its other items and its money can still be taken
+        if (m->mwKeptItems)
+        {
+            ChatHandler(this).SendSysMessage(MW_MAIL_KEPT_ITEM_REFUSAL);
+            player->SendMailResult(mailId, MAIL_DELETED, MAIL_ERR_INTERNAL_ERROR);
+            return;
+        }
+
         m->state = MAIL_STATE_DELETED;
 
         sMailMgr->OnMailDeleted(player->GetGUID().GetCounter());
@@ -450,6 +462,15 @@ void WorldSession::HandleMailReturnToSender(WorldPacket& recvData)
     Mail* m = player->GetMail(mailId);
     if (!m || m->state == MAIL_STATE_DELETED || m->deliver_time > GameTime::GetGameTime().count())
     {
+        player->SendMailResult(mailId, MAIL_RETURNED_TO_SENDER, MAIL_ERR_INTERNAL_ERROR);
+        return;
+    }
+
+    // MergedWorlds (T1274 part 2, DevOps design; Lane Core): a mail holding an item kept for want of its template is not returned either (the return
+    // deletes the mail's mail_items rows and sends only the loaded items)
+    if (m->mwKeptItems)
+    {
+        ChatHandler(this).SendSysMessage(MW_MAIL_KEPT_ITEM_REFUSAL);
         player->SendMailResult(mailId, MAIL_RETURNED_TO_SENDER, MAIL_ERR_INTERNAL_ERROR);
         return;
     }
