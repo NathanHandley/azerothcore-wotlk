@@ -5104,16 +5104,16 @@ MW.ClassSwitch.PlayerRequests = 0
 #    MW.ClassSwitch.PlayerRequests.<world>
 #        Description: MW.ClassSwitch.PlayerRequests for a request made standing on a map of world <world>
 #                     (0 Azeroth, 1 Midgard, 2 Primal Earth, 5 Norrath; 0, 1 or 2 as above). Not set: the
-#                     global value above. D10 step 4 sets Midgard (1) and Primal Earth (2) to 2 once the
-#                     modules' in-place support has landed (Nathan D13: Azeroth and Norrath stay off). On a
+#                     global value above. D10 step 4 (round 31): Midgard (1) and Primal Earth (2) are 2, the
+#                     modules' in-place support being in (Nathan D13: Azeroth and Norrath stay off). On a
 #                     Midgard or Primal Earth map with the world's form on, a request is an in-place change:
 #                     the class change is cast in the form, the form is left at the change and put back on
 #                     at once after it. Read at startup and at .reload config; any other value is read as 0,
 #                     with an error line.
 #        Default:     (not set) - (the global value)
 
-MW.ClassSwitch.PlayerRequests.1 = 0
-MW.ClassSwitch.PlayerRequests.2 = 0
+MW.ClassSwitch.PlayerRequests.1 = 2
+MW.ClassSwitch.PlayerRequests.2 = 2
 
 #
 #    MW.ClassSwitch.PlayerRequestSpell
