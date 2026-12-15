@@ -12,7 +12,8 @@
  *   .mwmeta grant <points> [note] (30-M2a-2, spec 5.6) test_points up (every copy counts them while MW.Meta.TestGrants is 1); only while it is 1
  *   .mwmeta revoke <points>       (30-M2a-2) test_points down, never below 0; only while MW.Meta.TestGrants is 1
  *   .mwmeta peak <primary|secondary> <level>   (30-M2a-2, a proof tool added to spec 8.5) raises a class's peak_level (never lowers it, at most the
- *                                 class's max level), so the W1 spell gate and Meta Points follow; only while MW.Meta.TestGrants is 1
+ *                                 class's max level), so the W1 spell gate and (the Primary's only, 2026-12-15) Meta Points follow; only while
+ *                                 MW.Meta.TestGrants is 1
  *   .mwmeta recompute [announce]  (30-M2a-2) works the live copy's points out now; replies to the GM only, unless announce (then a rise is told
  *                                 to the player too).  30-M3a-core: then the bonus vector too (applied at once on a change, in the world)
  *
@@ -232,7 +233,7 @@ public:
             player->GetName(), sMWMetaMgr->IsEnabled() ? "on" : "off", player->HasClassMatrixAttributes() ? player->GetRole() : 0,
             player->HasClassMatrixAttributes() ? player->GetSecondaryRole() : 0, state->seenRole, state->seenSecondaryRole, player->GetMetaComboText(live),
             live.aWorld, live.aKey, live.bWorld, live.bKey, activeSpec, player->GetMetaSpent(live, activeSpec), startText.empty() ? std::string("none") : startText));
-        handler->SendSysMessage(Acore::StringFormat("mwmeta state {}: row {}, grid_version {} (loaded grid v{}), state_seq {}, astral {}, test {}, sources done {}, refunded this login {}, {} copies",
+        handler->SendSysMessage(Acore::StringFormat("mwmeta state {}: row {}, grid_version {} (loaded grid v{}), state_seq {}, astral {} (not counted), test {}, sources done {}, refunded this login {}, {} copies",
             player->GetName(), state->hasRow ? "yes" : "no", state->gridVersion, sMWMetaMgr->GetGrid().version, state->stateSeq, state->astralEarned, state->testPoints,
             state->sourcesDone.size(), state->refundedThisLogin, state->copies.size()));
         // 30-M2b-core: the last op's outcome (spec 8.1 lastResult) and the spec switch under way
@@ -267,7 +268,9 @@ public:
             handler->SendSysMessage(Acore::StringFormat("mwmeta state {} bonus: a game form of world {} is on: the sites inside math its engine replaces (3-9, 41-43) "
                 "skip the vector; site 1 reads only the stats of that world's set (1 and 32 not in the Ragnarok or City of Heroes form, 33 only in the City of "
                 "Heroes form); 2 and 34-38 by pool, 10, 17, 39, 40, 45-50 read it, 11 and 12 unless the form regenerates by its own rules", player->GetName(), uint32(player->GetGameFormWorld())));
-        // 30-M2a-2: the live copy's points as worked out now (read only: the stored earned is raised by the update or .mwmeta recompute)
+        // 30-M2a-2: the live copy's points as worked out now (read only: the stored earned is raised by the update or .mwmeta recompute).  Since
+        // 2026-12-15 only the Primary (the combo's a record) earns: "half H (U/T)" is its points over its level-ups gained / to the top; the
+        // Secondary is named with "no points"
         if (live.IsSet())
         {
             MWMetaPoints points;
@@ -280,10 +283,14 @@ public:
                 if (world == MW_META_COMBO_WORLD_NONE)
                     continue;
                 MWClassRecordRow const* row = player->GetClassRecord(world, key);
-                halves += Acore::StringFormat("{}{} ({} {}) {} half {} ({}/{})", halves.empty() ? "" : ", ", RecordName(player, world, key), world, key,
-                    row ? Acore::StringFormat("level {} peak {}", row->level, row->peakLevel) : std::string("no record"), points.half[i], points.num[i], points.den[i]);
+                std::string const levelText = row ? Acore::StringFormat("level {} peak {}", row->level, row->peakLevel) : std::string("no record");
+                if (i == 0)
+                    halves += Acore::StringFormat("Primary {} ({} {}) {} half {} ({}/{})", RecordName(player, world, key), world, key, levelText,
+                        points.half[0], points.num[0], points.den[0]);
+                else
+                    halves += Acore::StringFormat(", Secondary {} ({} {}) {} no points", RecordName(player, world, key), world, key, levelText);
             }
-            handler->SendSysMessage(Acore::StringFormat("mwmeta state {} points: live {}: {}; computed {} of {}, earned {}; astral {}; test {} ({}); total {}, spent {}, free {}; "
+            handler->SendSysMessage(Acore::StringFormat("mwmeta state {} points: live {}: {}; computed {} of {}, earned {}; astral {} (not counted); test {} ({}); total {}, spent {}, free {}; "
                 "points dirty {}, write pending {}{}", player->GetName(), player->GetMetaComboText(live), halves, points.computed, points.levelMax, points.storedEarned,
                 points.astral, points.test, points.testCounted ? "counted" : "not counted: MW.Meta.TestGrants 0", points.total, points.spent, points.free,
                 state->pointsDirty ? "yes" : "no", state->writePending ? "yes" : "no", state->peakWritePending ? " (with the peaks)" : ""));
@@ -401,8 +408,11 @@ public:
             handler->SendSysMessage(Acore::StringFormat("mwmeta peak {}: {}'s peak level is already {}; nothing changed", player->GetName(), className, uint32(oldPeak)));
             return true;
         }
-        handler->SendSysMessage(Acore::StringFormat("mwmeta peak {}: {} ({} {}) peak level {} -> {}; Meta Points follow at the next update; the peak is {}",
-            player->GetName(), className, active.cls.world, active.key, uint32(oldPeak), level, WriteText(player)));
+        // Since 2026-12-15 only the Primary's peak moves Meta Points; a Secondary's still raises its spell gate (W1)
+        handler->SendSysMessage(Acore::StringFormat("mwmeta peak {}: {} ({} {}) peak level {} -> {}; {}; the peak is {}",
+            player->GetName(), className, active.cls.world, active.key, uint32(oldPeak), level,
+            slot == MW_CLASS_SLOT_PRIMARY ? "Meta Points follow at the next update" : "a Secondary gives no Meta Points (only its spell gate follows)",
+            WriteText(player)));
         return true;
     }
 
@@ -858,7 +868,7 @@ public:
             for (std::string const& line : sMWMetaMgr->DescribeSettings())
                 if (!key || line.find(*key) != std::string::npos)
                     handler->SendSysMessage("  " + line);
-            handler->SendSysMessage("Change one now: .mwmeta tune <key> <value>, e.g. .mwmeta tune PointsPerClass 10 or .mwmeta tune TopLevel.5 60");
+            handler->SendSysMessage("Change one now: .mwmeta tune <key> <value>, e.g. .mwmeta tune MaxPoints 40 or .mwmeta tune TopLevel.5 60");
             return true;
         }
         std::string reply;

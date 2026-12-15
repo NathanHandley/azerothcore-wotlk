@@ -5300,21 +5300,26 @@ MW.AbilityLink.DebugChat = 0
 #        Description: 0/1. 1 allows .mwmeta grant and revoke (test realms only, D1770).
 #        Default:     0
 #
-#    MW.Meta.PointsPerClass
-#        Description: Meta Points each of the two classes gives at its world's top level (1-250).
-#        Default:     50
+#    MW.Meta.MaxPoints
+#        Description: Meta Points of a copy when its Primary class is at its world's top level
+#                     (1-250).  Only the Primary earns (the Secondary gives none): points =
+#                     floor(MaxPoints x level-ups gained / (top - 1)), level-ups gained =
+#                     max(peak level, level) - 1 capped at top - 1, so the first point comes at
+#                     level 2 and the copy has MaxPoints at the top.  At 80:
+#                     EverQuest and WoW (top 80): 1 point per level, level 80 gives the 80th.
+#                     City of Heroes (top 50): 80 points spread evenly, 1 or 2 per level.
+#                     Ragnarok: by mod-rowow's line totals (base level-ups over the line's whole path).
+#                     Replaces MW.Meta.PointsPerClass (no longer read; the astral caps
+#                     MW.Meta.AstralKillCap and AstralQuestCap are gone too).
+#        Default:     80
 #
 #    MW.Meta.TopLevel.<world>
 #        Description: A world's top level for Meta progress (D1769), e.g. MW.Meta.TopLevel.5 = 60.
 #                     0 or unset: derived (the world's play max level, else its max level, else
 #                     MaxPlayerLevel).  .mwmeta grid prints the levels in use.
 #        Default:     0
-#                     Except world 1 (Ragnarok, Midgard): 198, set below (30-M2a-2, Lane Core's
-#                     answer 9).  Midgard derives 99, but a Ragnarok line that can be reborn spreads
-#                     its 50 points over two runs of 1-99 (spec 5.2), which the core cannot tell
-#                     until 30-M5's mod-rowow override of GetMetaProgress; 99 would over-award, and
-#                     earned never falls.  198 under-awards a one-run line until then, which heals.
-#                     30-M5 removes this line (its override answers for world 1).
+#                     Ragnarok (world 1) does not use it: mod-rowow overrides GetMetaProgress
+#                     with its line totals (round 31; the old TopLevel.1 = 198 stand-in is gone).
 #
 #    MW.Meta.SpecSwitchMs
 #        Description: The Meta spec switch channel, in ms (0-60000).
@@ -5327,22 +5332,14 @@ MW.AbilityLink.DebugChat = 0
 #    MW.Meta.ApplyIntervalMs
 #        Description: Shortest time between two applies of one player, in ms (0-60000).
 #        Default:     2000
-#
-#    MW.Meta.AstralKillCap
-#    MW.Meta.AstralQuestCap
-#        Description: Meta Points at most from astral first kills, and from astral quests (0-255).
-#        Default:     20, 20
 
 MW.Meta.Enable = 0
 MW.Meta.PvPScale = 1.0
 MW.Meta.TestGrants = 0
-MW.Meta.PointsPerClass = 50
-MW.Meta.TopLevel.1 = 198
+MW.Meta.MaxPoints = 80
 MW.Meta.SpecSwitchMs = 5000
 MW.Meta.SpecSwitchSpell = 0
 MW.Meta.ApplyIntervalMs = 2000
-MW.Meta.AstralKillCap = 20
-MW.Meta.AstralQuestCap = 20
 
 #
 ###################################################################################################

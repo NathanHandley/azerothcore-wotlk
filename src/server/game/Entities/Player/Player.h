@@ -2800,7 +2800,7 @@ public:
     // are set.  With a switch request (stage 2c): the values that switch is judged by, the ones it lands (a change of roles or alignment), else
     // the character's
     // MergedWorlds Meta Progression (research 30 R2 section 4, chunk 30-M2a; PlayerMeta.cpp).  The state is loaded at login and kept through a class
-    // switch reload (never read again there).  GetMetaLiveCombo: the Primary's and the Secondary's records as the unordered pair (unset: no Primary).
+    // switch reload (never read again there).  GetMetaLiveCombo: the Primary's and the Secondary's records as the ordered pair, Primary first (unset: no Primary).
     // GetMetaLiveStarts: every start node (kind 0) of the grid whose role is one of the character's two roles; none while the roles are unset
     // (T505: any number of start nodes per role).  OnMetaLiveLayoutMaybeChanged: at the end of the login load, of a class set change and of a class
     // switch; a role change empties every layout of every copy, a new pair is announced.  It changes nothing while Meta Progression is off

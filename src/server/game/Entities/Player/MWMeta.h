@@ -270,8 +270,9 @@ struct MWMetaGroup
 uint8 constexpr MW_META_COMBO_WORLD_NONE = 255;
 uint8 constexpr MW_META_SPEC_COUNT = 2;
 
-// A class combination (D1756): the Primary's and the Secondary's class records as an unordered pair, the lower (world, key) first; no Secondary:
-// b = (255, 0).  The Bonus is never part of it
+// A class combination (D1756): the Primary's and the Secondary's class records as an ORDERED pair (Nathan 2026-12-15, was an unordered pair):
+// a = the Primary, b = the Secondary; no Secondary: b = (255, 0).  So X/Y and Y/X are two copies, each with one Primary whose record alone sets
+// its Meta Points.  The Bonus is never part of it
 struct MWMetaCombo
 {
     uint8 aWorld = MW_META_COMBO_WORLD_NONE;
@@ -281,21 +282,20 @@ struct MWMetaCombo
 
     bool IsSet() const { return aWorld != MW_META_COMBO_WORLD_NONE; }
     bool HasSecond() const { return bWorld != MW_META_COMBO_WORLD_NONE; }
+    // Make(Primary, Secondary): kept in that order, never sorted.  No Primary (world1 255): unset, whatever the Secondary (a Secondary is never
+    // promoted into a)
     static MWMetaCombo Make(uint8 world1, uint32 key1, uint8 world2, uint32 key2)
     {
         MWMetaCombo combo;
         if (world1 == MW_META_COMBO_WORLD_NONE)
-            std::swap(world1, world2), std::swap(key1, key2);
-        if (world1 == MW_META_COMBO_WORLD_NONE)
             return combo;
-        if (world2 != MW_META_COMBO_WORLD_NONE && std::make_tuple(world2, key2) < std::make_tuple(world1, key1))
-            std::swap(world1, world2), std::swap(key1, key2);
         combo.aWorld = world1;
         combo.aKey = key1;
         combo.bWorld = world2;
         combo.bKey = world2 == MW_META_COMBO_WORLD_NONE ? 0 : key2;
         return combo;
     }
+    // The map order of the copies only (no meaning: a is the Primary, not the lower record)
     bool operator<(MWMetaCombo const& other) const
     {
         return std::tie(aWorld, aKey, bWorld, bKey) < std::tie(other.aWorld, other.aKey, other.bWorld, other.bKey);
@@ -324,8 +324,9 @@ struct MWMetaCopy
     bool hasRow = false;                                    // a mw_character_meta_combo row exists
     bool rowDirty = false;
     bool layoutDirty[MW_META_SPEC_COUNT] = { false, false };
-    // 30-M2a-2, memory only: the two halves (a, b) of the last compute of this copy while live.  halvesKnown false: not computed since the login
-    // or since it became live, so that first compute is silent (R-S1); later rises are announced and lastHalf names the class that rose
+    // 30-M2a-2, memory only: the shares (a, b) of the last compute of this copy while live; since 2026-12-15 only a (the Primary) earns, so
+    // lastHalf[1] stays 0 (the names are kept for the GM text).  halvesKnown false: not computed since the login or since it became live, so that
+    // first compute is silent (R-S1); later rises are announced and lastHalf names the class that rose
     uint16 lastHalf[2] = { 0, 0 };
     bool halvesKnown = false;
 };
@@ -497,7 +498,8 @@ struct MWMetaState
     MWMetaCombo seenCombo;
     uint8 seenRole = 0;
     uint8 seenSecondaryRole = 0;
-    uint16 astralEarned = 0;
+    uint16 astralEarned = 0;                                // astral_earned as loaded and saved; never counted in a total since 2026-12-15
+                                                            // (Nathan: the astral caps are out); kept for the schema, a later round drops it
     uint16 testPoints = 0;
     uint32 gridVersion = 0;
     uint32 stateSeq = 0;
@@ -572,23 +574,24 @@ struct MWMetaState
     uint32 owedEchoStateSeq = 0;
 };
 
-// 30-M2a-2 (spec 4.2, 5.1-5.3): a copy's points as worked out now (Player::GetMetaPoints).  Index 0 is the combo's a record, 1 its b record (none:
-// num 0, den 0, half 0).  No side effects: the stored earned is never raised by the read
+// 30-M2a-2 (spec 4.2, 5.1-5.3): a copy's points as worked out now (Player::GetMetaPoints).  Index 0 is the combo's a record (the Primary), 1 its
+// b record (the Secondary).  Since 2026-12-15 (Nathan: Meta Points from the Primary only) index 1 is never worked out: all 0, kept so the arrays
+// keep their shape (the wire's share list sends index 0 alone).  No side effects: the stored earned is never raised by the read
 struct MWMetaPoints
 {
-    uint16 num[2] = { 0, 0 };                               // the class's progress (GetMetaProgress): num / den, den 0 = no answer
-    uint16 den[2] = { 0, 0 };
+    uint16 num[2] = { 0, 0 };                               // the Primary's progress (GetMetaProgress): level-ups gained / level-ups to the top
+    uint16 den[2] = { 0, 0 };                               // of its path; den 0 = no points (no answer, or a top of 1)
     uint8 level[2] = { 0, 0 };                              // the record's max(peak_level, level), for the text; 0 no record
     bool hasRecord[2] = { false, false };
-    uint16 half[2] = { 0, 0 };                              // floor(PointsPerClass x min(num, den) / den), 0 when den is 0
-    uint16 computed = 0;                                    // half[0] + half[1]
-    uint16 levelMax = 0;                                    // PointsPerClass x (2 with a second record, else 1)
+    uint16 half[2] = { 0, 0 };                              // MWMetaMgr::PointsFor(num, den): the Primary's points; [1] always 0
+    uint16 computed = 0;                                    // half[0]
+    uint16 levelMax = 0;                                    // MW.Meta.MaxPoints (whatever the Secondary)
     uint16 storedEarned = 0;                                // the copy's earned as held now (0: no copy yet)
     uint16 earned = 0;                                      // max(storedEarned, computed)
-    uint16 astral = 0;
+    uint16 astral = 0;                                      // astralEarned as held, for the GM text only: never counted (2026-12-15)
     uint16 test = 0;                                        // test_points as held
     bool testCounted = false;                               // MW.Meta.TestGrants is 1
-    uint32 total = 0;                                       // earned + astral (+ test while counted)
+    uint32 total = 0;                                       // earned (+ test while counted); astral is not counted
     uint32 spent = 0;                                       // the copy's active spec
     int32 free = 0;                                         // total - spent (below 0 after a revoke or with TestGrants off: spec 4.2; the live layout is then reset, _ResetMetaIfOverspent)
 };
