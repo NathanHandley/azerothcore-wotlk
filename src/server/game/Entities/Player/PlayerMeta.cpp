@@ -22,8 +22,10 @@
  * refund; loaded at login, saved with the character.
  *
  * Part 2 (30-M2a-2, research 30 sections 4.2 and 5.1-5.6; plan E:\MW\mw-dev2\scratch\s30m2a2\PLAN.md with Lane Core's review): Meta Points.  A
- * copy's computed points are floor(PointsPerClass x num / den) for each of its two class records (MWClassWorldHandler::GetMetaProgress); its earned
- * points are a high-water mark, only ever raised (here, and in SQL by GREATEST).  A peak or level change only marks a flag (MarkMetaPointsDirty);
+ * copy's computed points are floor(MW.Meta.MaxPoints x num / den) of its PRIMARY record alone (Nathan 2026-12-15; num / den = level-ups gained /
+ * level-ups to the top, MWClassWorldHandler::GetMetaProgress); the Secondary gives none, and the astral points are not counted.  A copy is keyed
+ * by the ordered pair (Primary, Secondary), so each copy has one Primary.  Its earned points are a high-water mark, only ever raised (here, and
+ * in SQL by GREATEST).  A peak or level change only marks a flag (MarkMetaPointsDirty);
  * Player::Update works the live copy out (_UpdateMetaPoints) and writes the Meta rows at once in their own async transaction, refused exactly when
  * SaveToDB is (a swapped profile never taken on, the 8c1 logout without the save, .mwinv nosave).  The save re-checks the live copy silently.
  *
@@ -159,6 +161,7 @@ MWMetaCombo Player::GetMetaLiveCombo() const
     if (!primary.IsSet())
         return MWMetaCombo();
     MWActiveClass const& secondary = m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY];
+    // The ordered pair (Nathan 2026-12-15): the Primary first, so a Primary/Secondary swap is another copy
     return MWMetaCombo::Make(primary.cls.world, primary.key, secondary.IsSet() ? secondary.cls.world : MW_META_COMBO_WORLD_NONE,
         secondary.IsSet() ? secondary.key : 0);
 }
@@ -257,6 +260,8 @@ void Player::_LoadMetaState(PreparedQueryResult meta, PreparedQueryResult combos
         state.lastApplyAt = fields[10].Get<uint32>();
         state.flags = fields[11].Get<uint32>();
     }
+    // The copies as stored, never reordered: a is the Primary, b the Secondary (the ordered pair since 2026-12-15; rows of the sorted era are
+    // cleared by pending_db_characters rev_1797270000000000000)
     if (combos)
     {
         do
@@ -526,27 +531,19 @@ void Player::GetMetaPoints(MWMetaCombo const& combo, MWMetaPoints& points) const
     points = MWMetaPoints();
     if (!combo.IsSet())
         return;
-    uint8 const worlds[2] = { combo.aWorld, combo.bWorld };
-    uint32 const keys[2] = { combo.aKey, combo.bKey };
-    for (uint8 i = 0; i < 2; ++i)
+    // Nathan 2026-12-15: only the Primary (the combo's a record) earns; the b record (the Secondary) is never worked out, index 1 stays 0
+    if (MWClassRecordRow const* row = GetClassRecord(combo.aWorld, combo.aKey))
     {
-        if (worlds[i] == MW_META_COMBO_WORLD_NONE)
-            continue;
-        MWClassRecordRow const* row = GetClassRecord(worlds[i], keys[i]);
-        if (!row)
-        {
-            LOG_DEBUG(LOG_NAME, "Player::GetMetaPoints: player {} ({}): no record of class ({}, {}) of the pair: its half is 0", GetName(), GetGUID().GetCounter(),
-                worlds[i], keys[i]);
-            continue;
-        }
-        points.hasRecord[i] = true;
-        points.level[i] = std::max(row->peakLevel, row->level);
-        sMWMetaMgr->GetMetaProgressFor(this, *row, points.num[i], points.den[i]);
-        points.half[i] = sMWMetaMgr->HalfOf(points.num[i], points.den[i]);
+        points.hasRecord[0] = true;
+        points.level[0] = std::max(row->peakLevel, row->level);
+        sMWMetaMgr->GetMetaProgressFor(this, *row, points.num[0], points.den[0]);
+        points.half[0] = sMWMetaMgr->PointsFor(points.num[0], points.den[0]);
     }
-    points.computed = uint16(points.half[0] + points.half[1]);
-    uint32 const perClass = uint32(std::max(sMWMetaMgr->GetInt(MWMetaMgr::SETTING_POINTS_PER_CLASS), 0));
-    points.levelMax = uint16(perClass * (combo.HasSecond() ? 2 : 1));
+    else
+        LOG_DEBUG(LOG_NAME, "Player::GetMetaPoints: player {} ({}): no record of the Primary class ({}, {}) of the pair: 0 points", GetName(),
+            GetGUID().GetCounter(), combo.aWorld, combo.aKey);
+    points.computed = points.half[0];
+    points.levelMax = sMWMetaMgr->GetMaxPoints();
     uint8 spec = 1;
     if (m_mwMeta)
     {
@@ -561,7 +558,8 @@ void Player::GetMetaPoints(MWMetaCombo const& combo, MWMetaPoints& points) const
     }
     points.earned = std::max(points.storedEarned, points.computed);
     points.testCounted = sMWMetaMgr->GetInt(MWMetaMgr::SETTING_TEST_GRANTS) != 0;
-    points.total = uint32(points.earned) + points.astral + (points.testCounted ? points.test : 0);
+    // The astral points are out (Nathan 2026-12-15): astral_earned is loaded and saved but never counted
+    points.total = uint32(points.earned) + (points.testCounted ? points.test : 0);
     points.spent = GetMetaSpent(combo, spec);
     points.free = int32(points.total) - int32(points.spent);
 }
@@ -593,12 +591,12 @@ bool Player::_RecomputeMetaPoints(bool announce, char const* why)
     {
         // The copy's first compute (the login, a new live pair) at INFO, so a log shows when it ran; the rest at DEBUG
         if (!known)
-            LOG_INFO(LOG_NAME, "Player::_RecomputeMetaPoints: player {} ({}): {} ({} {} {} {}) ({}): first compute: halves {} + {} = {}, earned {} kept", GetName(),
-                GetGUID().GetCounter(), GetMetaComboText(combo), combo.aWorld, combo.aKey, combo.bWorld, combo.bKey, why, points.half[0], points.half[1],
-                points.computed, copy.earned);
+            LOG_INFO(LOG_NAME, "Player::_RecomputeMetaPoints: player {} ({}): {} ({} {} {} {}) ({}): first compute: Primary {} ({}/{}) = {}, earned {} kept", GetName(),
+                GetGUID().GetCounter(), GetMetaComboText(combo), combo.aWorld, combo.aKey, combo.bWorld, combo.bKey, why, points.half[0], points.num[0],
+                points.den[0], points.computed, copy.earned);
         else
-            LOG_DEBUG(LOG_NAME, "Player::_RecomputeMetaPoints: player {} ({}): {} ({}): halves {} {}, computed {}, earned {} kept", GetName(), GetGUID().GetCounter(),
-                GetMetaComboText(combo), why, points.half[0], points.half[1], points.computed, copy.earned);
+            LOG_DEBUG(LOG_NAME, "Player::_RecomputeMetaPoints: player {} ({}): {} ({}): Primary {} ({}/{}), computed {}, earned {} kept", GetName(), GetGUID().GetCounter(),
+                GetMetaComboText(combo), why, points.half[0], points.num[0], points.den[0], points.computed, copy.earned);
         return false;
     }
 
@@ -609,14 +607,15 @@ bool Player::_RecomputeMetaPoints(bool announce, char const* why)
     state.stateSendPending = true;      // 30-M4 (spec 8.1): after a points rise
     MarkProgressionSummaryDirty();
     bool const line = announce && known && IsInWorld();
-    LOG_INFO(LOG_NAME, "Player::_RecomputeMetaPoints: player {} ({}): {} ({} {} {} {}) ({}): halves {} ({}/{}) + {} ({}/{}) = {}: earned {} -> {}; {}", GetName(),
+    LOG_INFO(LOG_NAME, "Player::_RecomputeMetaPoints: player {} ({}): {} ({} {} {} {}) ({}): Primary {} ({}/{}) = {}: earned {} -> {}; {}", GetName(),
         GetGUID().GetCounter(), GetMetaComboText(combo), combo.aWorld, combo.aKey, combo.bWorld, combo.bKey, why, points.half[0], points.num[0], points.den[0],
-        points.half[1], points.num[1], points.den[1], points.computed, oldEarned, copy.earned,
+        points.computed, oldEarned, copy.earned,
         line ? "announced" : (known ? "silent (not asked to announce)" : "silent (the copy's first compute since the login or since it became live)"));
     if (!line)
         return true;
 
-    // "You earned 1 Meta Point (Bard reached level 42): 76 of 100."  The classes whose half rose since the last compute, at max(peak, level)
+    // "You earned 1 Meta Point (Bard reached level 42): 76 of 80."  The Primary when its points rose since the last compute, at max(peak, level)
+    // (index 1, the Secondary, is always 0 since 2026-12-15, so it is never named)
     uint8 const worlds[2] = { combo.aWorld, combo.bWorld };
     uint32 const keys[2] = { combo.aKey, combo.bKey };
     std::string reached;
@@ -1169,7 +1168,7 @@ void Player::_CommitMetaSet(MWMetaCombo const& combo, std::vector<uint16> const&
 
     MWMetaPoints points;
     GetMetaPoints(combo, points);
-    LOG_INFO(LOG_NAME, "Player::{}: player {} ({}) by {}: {} ({} {} {} {}) spec {}, roles {} {}: bought [{}], refunded [{}]; {} held; earned {} (levelling {}, astral {}, test {}{}), "
+    LOG_INFO(LOG_NAME, "Player::{}: player {} ({}) by {}: {} ({} {} {} {}) spec {}, roles {} {}: bought [{}], refunded [{}]; {} held; earned {} (levelling {}, astral {} not counted, test {}{}), "
         "spent {}, free {}; state {}", what, GetName(), GetGUID().GetCounter(), who, GetMetaComboText(combo), combo.aWorld, combo.aKey, combo.bWorld, combo.bKey, spec,
         m_mwClassSet.role, m_mwClassSet.secondaryRole, NodeListText(adds), NodeListText(removes), held.size(), points.total, points.earned, points.astral, points.test,
         points.testCounted ? "" : " not counted", points.spent, points.free, state.stateSeq);
@@ -2063,7 +2062,8 @@ void Player::_OnMetaMapArrival()
 
 namespace
 {
-    // A combination on the wire (spec 8): uint8 aWorld, uint32 aKey, uint8 bWorld, uint32 bKey, sorted as stored (no Secondary: 255, 0)
+    // A combination on the wire (spec 8): uint8 aWorld, uint32 aKey, uint8 bWorld, uint32 bKey, as stored: the Primary, then the Secondary (the
+    // ordered pair since 2026-12-15; no Secondary: 255, 0)
     void PutMetaCombo(WorldPacket& data, MWMetaCombo const& combo)
     {
         data << uint8(combo.aWorld) << uint32(combo.aKey) << uint8(combo.bWorld) << uint32(combo.bKey);
@@ -2079,16 +2079,16 @@ namespace
         return uint8(std::min<uint64>(value, 0xFF));
     }
 
-    // Spec 8.1 nextAt: the least progress num that pays the class's next point, floor(PointsPerClass x num / den) > half, i.e.
-    // ceil((half + 1) x den / PointsPerClass); 0 when all of its points are paid or there is no answer (den 0).  num counts levels: the default
-    // progress (min(peak, top) / top), and a world handler's override keeps the unit (spec 5.2: Ragnarok's base level in the current run)
+    // Spec 8.1 nextAt: the LEVEL that pays the class's next point; 0 when all of its points are paid or there is no answer (den 0).  Since
+    // 2026-12-15 num counts level-ups (the default progress: min(peak, top) - 1 over top - 1), so the least num that pays (MWMetaMgr::GetNextAt)
+    // is sent plus 1, which keeps the wire's meaning (the client prints "Next point at level N") and MW_META_WIRE_VERSION.  A world handler's
+    // override counts its own level-ups (Ragnarok: base level-ups over the line's whole path), so its nextAt is that count plus 1
     uint16 GetMetaNextAt(uint16 half, uint16 den)
     {
-        int32 const perClass = sMWMetaMgr->GetInt(MWMetaMgr::SETTING_POINTS_PER_CLASS);
-        if (den == 0 || perClass <= 0 || uint32(half) >= uint32(perClass))
+        uint16 const at = sMWMetaMgr->GetNextAt(half, den);
+        if (at == 0)
             return 0;
-        uint64 const next = (uint64(half + 1) * den + uint64(perClass) - 1) / uint64(perClass);
-        return next > den ? 0 : uint16(next);
+        return at >= 0xFFFF ? uint16(0xFFFF) : uint16(at + 1);
     }
 }
 
@@ -2160,10 +2160,8 @@ void Player::BuildMetaStatePacket(WorldPacket& data, uint32 echoApplyId, uint8 e
     if (sMWMetaMgr->GetInt(MWMetaMgr::SETTING_TEST_GRANTS) != 0)
         flags |= MW_META_STATE_FLAG_TEST_COUNTED;
 
-    uint32 const killCap = uint32(std::max(sMWMetaMgr->GetInt(MWMetaMgr::SETTING_ASTRAL_KILL_CAP), 0));
-    uint32 const questCap = uint32(std::max(sMWMetaMgr->GetInt(MWMetaMgr::SETTING_ASTRAL_QUEST_CAP), 0));
-    // Spec 8.1: 140 with a Secondary, 90 without, plus test points: from the settings, not the numbers (PointsPerClass x 1 or 2, and both astral caps)
-    uint64 const maxEarnable = uint64(points.levelMax) + killCap + questCap + (points.testCounted ? points.test : 0);
+    // Spec 8.1, Nathan 2026-12-15: MW.Meta.MaxPoints (whatever the Secondary) plus test points while counted; the astral caps are out
+    uint64 const maxEarnable = uint64(points.levelMax) + (points.testCounted ? points.test : 0);
 
     data << uint8(MW_META_WIRE_VERSION);
     data << uint32(on ? grid.version : 0);
@@ -2174,8 +2172,9 @@ void Player::BuildMetaStatePacket(WorldPacket& data, uint32 echoApplyId, uint8 e
     data << uint8(activeSpec);
     data << ClampMeta16(GetMetaSpent(live, 1)) << ClampMeta16(GetMetaSpent(live, 2));
     data << ClampMeta16(points.total) << ClampMeta16(points.spent) << ClampMeta16(uint64(std::max<int32>(points.free, 0))) << ClampMeta16(maxEarnable);
-    // TODO(30-M13): the astral points by kind (astralKill, astralQuest) and sourcesSeq.  earned above already counts astralEarned
-    data << uint8(0) << uint8(0) << ClampMeta8(killCap) << ClampMeta8(questCap);
+    // The astral points by kind (astralKill, astralQuest), their caps and sourcesSeq: always 0 since the astral caps went out (Nathan 2026-12-15;
+    // the bytes stay, so the layout and MW_META_WIRE_VERSION are unchanged)
+    data << uint8(0) << uint8(0) << uint8(0) << uint8(0);
     data << uint32(0);
     data << uint8(MWMetaResultToWire((state && on) ? state->lastResult : uint8(MW_META_RESULT_UNAVAILABLE)));
     data << uint32(switching ? GetMetaSpecSwitchMsLeft() : 0);
@@ -2197,16 +2196,15 @@ void Player::BuildMetaStatePacket(WorldPacket& data, uint32 echoApplyId, uint8 e
     else
         data << uint16(0);
 
-    // Each class's share of the live pair.  The pair is sorted (a, b), not Primary then Secondary: slot names which seat holds the record
+    // Each earning class's share of the live pair.  Since 2026-12-15 only the Primary earns (the combo's a record: the ordered pair), so the list
+    // has the Primary alone (count 1, 0 with no live pair), with or without a Secondary: the count byte already allowed 1, so the layout and
+    // MW_META_WIRE_VERSION are unchanged (the client shows one share per entry).  slot still names the seat from the class set
     MWActiveClass const& primary = m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY];
-    uint8 const worlds[2] = { live.aWorld, live.bWorld };
-    uint32 const keys[2] = { live.aKey, live.bKey };
-    uint8 classCount = 0;
-    for (uint8 i = 0; i < 2; ++i)
-        if (worlds[i] != MW_META_COMBO_WORLD_NONE)
-            ++classCount;
+    uint8 const worlds[1] = { live.aWorld };
+    uint32 const keys[1] = { live.aKey };
+    uint8 const classCount = worlds[0] != MW_META_COMBO_WORLD_NONE ? 1 : 0;
     data << uint8(classCount);
-    for (uint8 i = 0; i < 2; ++i)
+    for (uint8 i = 0; i < classCount; ++i)
     {
         if (worlds[i] == MW_META_COMBO_WORLD_NONE)
             continue;
@@ -2324,8 +2322,9 @@ void Player::_FlushMetaState()
     SendMetaState("a change");
 }
 
-// SMSG_MW_META_GRID part 3 (spec 8.2, D1763): a read-only view of one layout of a copy the character has.  The combo is looked up as sent (sorted, as
-// stored): any other is no copy.  index 0, total 1, then combo, uint8 spec, uint16 count, count x uint16 node
+// SMSG_MW_META_GRID part 3 (spec 8.2, D1763): a read-only view of one layout of a copy the character has.  The combo is looked up as sent (as
+// stored: the Primary, then the Secondary; the reversed pair is another copy): any other is no copy.  index 0, total 1, then combo, uint8 spec,
+// uint16 count, count x uint16 node
 bool Player::BuildMetaViewPacket(MWMetaCombo const& combo, uint8 spec, WorldPacket& data) const
 {
     if (!m_mwMeta || !m_mwMeta->loaded || spec < 1 || spec > MW_META_SPEC_COUNT)

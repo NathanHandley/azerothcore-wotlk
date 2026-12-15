@@ -259,6 +259,7 @@ void WorldSession::HandleMWMetaRequestOpcode(WorldPacket& recvData)
             {
                 if (MetaBytesLeft(recvData) < MW_META_WIRE_COMBO_BYTES + 1)
                     break;
+                // As sent, never reordered: the Primary, then the Secondary (the ordered pair, 2026-12-15); the reversed pair is another copy
                 recvData >> combo.aWorld >> combo.aKey >> combo.bWorld >> combo.bKey >> spec;
             }
             uint8 const kind = what == MW_META_REQUEST_STATE ? 0 : (what == MW_META_REQUEST_VIEW ? 1 : 2);

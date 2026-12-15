@@ -1124,10 +1124,13 @@ public:
     virtual uint8 GetWorldPositionSub(Player const* /*player*/) const { return 0; }
 
     // 30-M2a-2 (research 30 section 5.2, D1752; reserved in SHARED.md's Meta row): a class record's progress for Meta Points, num / den in [0, 1].
+    // Since 2026-12-15 (Nathan: points from the Primary only) it is asked only for a copy's Primary record, and num / den are level-ups gained /
+    // level-ups to the top of the class's path; the points are MWMetaMgr::PointsFor(num, den) = floor(MW.Meta.MaxPoints x min(num, den) / den).
     // num above den is read as den; den 0 is "no answer", 0 points (a module not ready to answer).  The default (MWMetaMgr::GetDefaultMetaProgress,
-    // body in MWMetaMgr.cpp): min(max(peak_level, level), top) / top, top = MWMetaMgr::GetTopLevel(row.world).  Never AA, never an effective or
-    // clamped level (D1891).  Memory only, no database: the player's map thread, or the world thread while the maps are idle (the GM commands).
-    // mod-rowow overrides it in 30-M5 (two runs of 1-99 for a line that can be reborn); mod-everquest and mod-cityofheroes keep the default
+    // body in MWMetaMgr.cpp): num = min(max(peak_level, level), top) - 1 (never below 0), den = top - 1, top = MWMetaMgr::GetTopLevel(row.world)
+    // (top 0 or 1: den 0).  Never AA, never an effective or clamped level (D1891).  Memory only, no database: the player's map thread, or the world
+    // thread while the maps are idle (the GM commands).  mod-rowow overrides it (the line's base level-ups gained over its whole path's total, two
+    // runs of 1-99 for a line that can be reborn); mod-everquest and mod-cityofheroes keep the default
     virtual void GetMetaProgress(Player const* player, MWClassRecordRow const& row, uint16& num, uint16& den) const;
 
     // Research 37 (chunk 37-E1, MWExperience.h; spec 4.3, D1949).  BuildExperienceBaseline: this world's ordinary same-level kill for a level-L

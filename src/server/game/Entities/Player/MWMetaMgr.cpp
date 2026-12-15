@@ -185,12 +185,10 @@ namespace
         { "Enable",             0,      0,  1,       false, "0 off (the default: going live is an explicit conf change), 1 on (only with a valid grid loaded)" },
         { "PvPScale",           1.0,    0,  2,       true,  "multiplier of every Meta total on a battleground or arena map (D1894)" },
         { "TestGrants",         0,      0,  1,       false, "0/1: .mwmeta grant and revoke allowed (test realms only, D1770)" },
-        { "PointsPerClass",     50,     1,  250,     false, "Meta Points each of the two classes gives at its world's top level" },
+        { "MaxPoints",          80,     1,  250,     false, "Meta Points of a copy when its Primary is at its world's top level (Primary only; floor(MaxPoints x level-ups / (top - 1)))" },
         { "SpecSwitchMs",       5000,   0,  60000,   false, "ms, the Meta spec switch channel" },
         { "SpecSwitchSpell",    0,      0,  1000000, false, "spell cast for the Meta spec switch, 0 none (a timer)" },
         { "ApplyIntervalMs",    2000,   0,  60000,   false, "ms between two applies of one player (0x56D)" },
-        { "AstralKillCap",      20,     0,  255,     false, "Meta Points at most from astral first kills" },
-        { "AstralQuestCap",     20,     0,  255,     false, "Meta Points at most from astral quests" },
     };
 
     struct SettingStore
@@ -873,11 +871,19 @@ std::string MWMetaMgr::DescribeTopLevels() const
 
 // ====================================================================== a class's progress (30-M2a-2)
 
+// Level-ups (Nathan 2026-12-15): the first point comes at level 2, MaxPoints at the top
 void MWMetaMgr::GetDefaultMetaProgress(MWClassRecordRow const& row, uint16& num, uint16& den) const
 {
     uint8 const top = GetTopLevel(row.world);
-    den = top;
-    num = top ? uint16(std::min<uint8>(std::max(row.peakLevel, row.level), top)) : 0;
+    if (top <= 1)
+    {
+        num = 0;
+        den = 0;
+        return;
+    }
+    uint16 const level = uint16(std::min<uint8>(std::max<uint8>(row.peakLevel, row.level), top));
+    den = uint16(top - 1);
+    num = level > 0 ? uint16(level - 1) : uint16(0);
 }
 
 void MWMetaMgr::GetMetaProgressFor(Player const* player, MWClassRecordRow const& row, uint16& num, uint16& den) const
@@ -890,15 +896,30 @@ void MWMetaMgr::GetMetaProgressFor(Player const* player, MWClassRecordRow const&
         GetDefaultMetaProgress(row, num, den);
 }
 
-uint16 MWMetaMgr::HalfOf(uint16 num, uint16 den) const
+uint16 MWMetaMgr::GetMaxPoints() const
+{
+    return uint16(std::clamp<int32>(GetInt(SETTING_MAX_POINTS), 0, 0xFFFF));
+}
+
+uint16 MWMetaMgr::PointsFor(uint16 num, uint16 den) const
 {
     if (den == 0)
         return 0;
-    uint32 const perClass = uint32(std::max(GetInt(SETTING_POINTS_PER_CLASS), 0));
-    return uint16(perClass * std::min(num, den) / den);
+    uint32 const maxPoints = GetMaxPoints();
+    return uint16(maxPoints * uint32(std::min(num, den)) / uint32(den));
 }
 
-// The handler's default (MWClasses.h): defined here beside the rule it answers with
+// Spec 8.1 nextAt: floor(MaxPoints x num / den) > points  <=>  num >= ceil((points + 1) x den / MaxPoints)
+uint16 MWMetaMgr::GetNextAt(uint16 points, uint16 den) const
+{
+    uint32 const maxPoints = GetMaxPoints();
+    if (den == 0 || maxPoints == 0 || uint32(points) >= maxPoints)
+        return 0;
+    uint64 const next = (uint64(points + 1) * den + maxPoints - 1) / maxPoints;
+    return next > den ? 0 : uint16(next);
+}
+
+// The handler's default (MWClasses.h): defined here beside the rule it answers with.  num / den: level-ups gained / level-ups to the top of the path
 void MWClassWorldHandler::GetMetaProgress(Player const* /*player*/, MWClassRecordRow const& row, uint16& num, uint16& den) const
 {
     sMWMetaMgr->GetDefaultMetaProgress(row, num, den);

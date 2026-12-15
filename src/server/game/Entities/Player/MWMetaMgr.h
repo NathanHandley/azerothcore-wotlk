@@ -87,12 +87,10 @@ public:
         SETTING_ENABLE = 0,
         SETTING_PVP_SCALE,
         SETTING_TEST_GRANTS,
-        SETTING_POINTS_PER_CLASS,
+        SETTING_MAX_POINTS,             // 2026-12-15: replaces PointsPerClass; AstralKillCap and AstralQuestCap are gone
         SETTING_SPEC_SWITCH_MS,
         SETTING_SPEC_SWITCH_SPELL,
         SETTING_APPLY_INTERVAL_MS,
-        SETTING_ASTRAL_KILL_CAP,
-        SETTING_ASTRAL_QUEST_CAP,
         SETTING_COUNT
     };
 
@@ -119,12 +117,16 @@ public:
     bool IsTopLevelSet(uint8 world) const;
     std::string DescribeTopLevels() const;
 
-    // 30-M2a-2 (spec 5.2, 5.3): a class record's default progress (MWClassWorldHandler::GetMetaProgress's body, and the answer when its world has no
-    // handler): min(max(peak_level, level), top) / top with top = GetTopLevel(row.world); top 0: den 0.  GetMetaProgressFor asks the record's world
-    // handler (the default when none).  HalfOf: floor(PointsPerClass x min(num, den) / den), 0 when den is 0 (32-bit, never above PointsPerClass)
+    // 30-M2a-2 (spec 5.2, 5.3), Primary-only points (Nathan 2026-12-15): a class record's default progress (MWClassWorldHandler::GetMetaProgress's
+    // body, and the answer when its world has no handler) in level-ups: num = U = min(max(peak_level, level), top) - 1 (never below 0), den = T =
+    // top - 1, top = GetTopLevel(row.world); top 0 or 1: den 0 (no points).  GetMetaProgressFor asks the record's world handler (the default when
+    // none).  PointsFor: floor(MaxPoints x min(num, den) / den), 0 when den is 0 (32-bit, never above MaxPoints); so one point per level-up in a
+    // world whose top is MaxPoints + 1.  GetNextAt: the least num whose PointsFor is above points, 0 when none (all paid, or den 0)
     void GetDefaultMetaProgress(MWClassRecordRow const& row, uint16& num, uint16& den) const;
     void GetMetaProgressFor(Player const* player, MWClassRecordRow const& row, uint16& num, uint16& den) const;
-    uint16 HalfOf(uint16 num, uint16 den) const;
+    uint16 PointsFor(uint16 num, uint16 den) const;
+    uint16 GetNextAt(uint16 points, uint16 den) const;
+    uint16 GetMaxPoints() const;
 
     // Settings (OnAfterConfigLoad: startup and .reload config)
     void LoadSettings(bool reload);
