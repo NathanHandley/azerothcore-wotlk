@@ -5288,8 +5288,10 @@ MW.AbilityLink.DebugChat = 0
 #    lists and sets these live; .reload config reads them again (the grid needs a restart).
 #
 #    MW.Meta.Enable
-#        Description: 0 off, 1 on (only while a valid grid is loaded).
-#        Default:     1
+#        Description: 0 off, 1 on (only while a valid grid is loaded).  Meta Progression is on only
+#                     where a conf says 1 and a valid grid is loaded; going live is an explicit
+#                     conf change.
+#        Default:     0
 #
 #    MW.Meta.PvPScale
 #        Description: Multiplier of every Meta total on a battleground or arena map (D1894).
@@ -5332,7 +5334,7 @@ MW.AbilityLink.DebugChat = 0
 #        Description: Meta Points at most from astral first kills, and from astral quests (0-255).
 #        Default:     20, 20
 
-MW.Meta.Enable = 1
+MW.Meta.Enable = 0
 MW.Meta.PvPScale = 1.0
 MW.Meta.TestGrants = 0
 MW.Meta.PointsPerClass = 50
