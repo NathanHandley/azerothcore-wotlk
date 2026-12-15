@@ -1247,6 +1247,13 @@ bool MWAbilityLink::CheckPair(Player* player, uint32 trigger, uint32 partner, bo
         why = Acore::StringFormat("both spells are of world {}: two classes of one world never link (D1203)", uint32(triggerWorld));
         return false;
     }
+    // MergedWorlds (Lane Core, round 31; Nathan 2026-12-15, astral descope): only a WoW (world 0) and an EverQuest (world 5) ability link;
+    // Ragnarok and City of Heroes abilities never do. Lane Two's client mirrors this as REASON_NOT_WOW_EQ (no wire change).
+    if (!((triggerWorld == MW_WORLD_AZEROTH && partnerWorld == MW_WORLD_NORRATH) || (triggerWorld == MW_WORLD_NORRATH && partnerWorld == MW_WORLD_AZEROTH)))
+    {
+        why = "only WoW and EverQuest abilities link (Nathan 2026-12-15)";
+        return false;
+    }
 
     TargetKind const triggerKind = GetTargetKind(triggerInfo);
     TargetKind const partnerKind = GetTargetKind(partnerInfo);
