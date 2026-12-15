@@ -183,6 +183,9 @@ struct Mail
     uint32 COD;
     uint32 checked;
     MailState state;
+    // MergedWorlds (T1274 part 2, DevOps design; Lane Core): the mail has a mail_items row Player::_LoadMailedItem kept but did not load (its entry
+    // has no template), so has_items stays 1 when the mail is saved
+    bool mwKeptItems = false;
 
     void AddItem(ObjectGuid::LowType itemGuidLow, uint32 item_template)
     {

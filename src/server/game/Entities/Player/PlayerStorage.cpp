@@ -7220,6 +7220,15 @@ void Player::_LoadProfileSwapItems(PreparedQueryResult result, PreparedQueryResu
                 continue;
             }
 
+            // MergedWorlds (T1274 part 2, DevOps design; Lane Core): the same character_inventory rows _LoadInventory keeps when their entry has no
+            // template: kept here too (one line, no row touched), or the swap would delete what the login kept
+            if (uint32 itemEntry = fields[14].Get<uint32>(); itemEntry != ACCOUNT_BANK_VAULT_ITEM_ENTRY && !sObjectMgr->GetItemTemplate(itemEntry))
+            {
+                LOG_ERROR("entities.player.items", "Player {} ({}) has item {} (entry {}) with no template: kept, not loaded",
+                    GetName(), GetGUID().ToString(), fields[13].Get<uint32>(), itemEntry);
+                continue;
+            }
+
             Item* item = _LoadItem(trans, zoneId, 0, fields);
             if (!item)
                 continue;
@@ -7979,6 +7988,16 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
         do
         {
             Field* fields = result->Fetch();
+            // MergedWorlds (T1274 part 2, DevOps design; Lane Core): an item whose entry has no template is kept, not deleted, as the auction house
+            // and the guild bank do: skipped with one line, its character_inventory row and its item_instance row left as they are, so it loads
+            // again once its template is back.  _LoadItem is not reached (its no-template branch deletes both rows; the account bank vault entry,
+            // never a saved item, still goes that way).  Its slot reads empty meanwhile
+            if (uint32 itemEntry = fields[14].Get<uint32>(); itemEntry != ACCOUNT_BANK_VAULT_ITEM_ENTRY && !sObjectMgr->GetItemTemplate(itemEntry))
+            {
+                LOG_ERROR("entities.player.items", "Player {} ({}) has item {} (entry {}) with no template: kept, not loaded",
+                    GetName(), GetGUID().ToString(), fields[13].Get<uint32>(), itemEntry);
+                continue;
+            }
             if (Item* item = _LoadItem(trans, zoneId, timeDiff, fields, &expiredConjuredBags))
             {
                 ObjectGuid::LowType bagGuid  = fields[11].Get<uint32>();
@@ -8543,16 +8562,13 @@ Item* Player::_LoadMailedItem(ObjectGuid const& playerGuid, Player* player, uint
     ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemEntry);
     if (!proto)
     {
-        LOG_ERROR("entities.player", "Player {} ({}) has unknown item in mailed items (GUID: {}, Entry: {}) in mail ({}), deleted.",
+        // MergedWorlds (T1274 part 2, DevOps design; Lane Core): an item whose entry has no template is kept, not deleted, as the auction house and
+        // the guild bank do: skipped with one line, its mail_items row and its item_instance row left as they are, so it comes back with its
+        // template.  The mail shows without it; the mail remembers it so a save of the mail does not write has_items 0 (_SaveMail)
+        LOG_ERROR("entities.player.items", "Player {} ({}) has item {} (entry {}) in mail ({}) with no template: kept, not loaded",
             player ? player->GetName() : "<unknown>", playerGuid.ToString(), itemGuid, itemEntry, mailId);
-
-        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
-
-        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_INVALID_MAIL_ITEM);
-        stmt->SetData(0, itemGuid);
-        trans->Append(stmt);
-
-        CharacterDatabase.CommitTransaction(trans);
+        if (mail)
+            mail->mwKeptItems = true;
         return nullptr;
     }
 
@@ -10246,7 +10262,8 @@ void Player::_SaveMail(CharacterDatabaseTransaction trans)
         if (m->state == MAIL_STATE_CHANGED)
         {
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MAIL);
-            stmt->SetData(0, uint8(m->HasItems() ? 1 : 0));
+            // MergedWorlds (T1274 part 2, DevOps design; Lane Core): an item kept for want of its template (_LoadMailedItem) still counts
+            stmt->SetData(0, uint8((m->HasItems() || m->mwKeptItems) ? 1 : 0));
             stmt->SetData(1, uint32(m->expire_time));
             stmt->SetData(2, uint32(m->deliver_time));
             stmt->SetData(3, m->money);
