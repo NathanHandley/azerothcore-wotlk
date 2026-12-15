@@ -182,7 +182,7 @@ namespace
 
     SettingDef const SETTINGS[MWMetaMgr::SETTING_COUNT] =
     {
-        { "Enable",             1,      0,  1,       false, "0 off, 1 on (only with a valid grid loaded)" },
+        { "Enable",             0,      0,  1,       false, "0 off (the default: going live is an explicit conf change), 1 on (only with a valid grid loaded)" },
         { "PvPScale",           1.0,    0,  2,       true,  "multiplier of every Meta total on a battleground or arena map (D1894)" },
         { "TestGrants",         0,      0,  1,       false, "0/1: .mwmeta grant and revoke allowed (test realms only, D1770)" },
         { "PointsPerClass",     50,     1,  250,     false, "Meta Points each of the two classes gives at its world's top level" },

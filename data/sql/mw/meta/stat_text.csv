@@ -1,0 +1,62 @@
+stat|worlds|unit|good|name|format
+32|33|2|1|Max HP|{v} Max HP
+1|33|0|1|Max HP|{v}% Max HP
+33|4|0|1|Max HP|{v}% Max HP
+51|2|2|1|STR|{v} STR
+52|2|2|1|AGI|{v} AGI
+53|2|2|1|VIT|{v} VIT
+54|2|2|1|INT|{v} INT
+55|2|2|1|DEX|{v} DEX
+56|2|2|1|LUK|{v} LUK
+3|37|0|1|Physical Damage|{v}% Physical Damage
+4|37|0|1|Spell Damage|{v}% Spell Damage
+5|0|0|1|Healing Done|{v}% Healing Done
+40|0|0|1|Restoration Power|{v}% Restoration Power
+6|37|0|-1|Damage Taken|{v}% Damage Taken
+7|37|1|1|Crit Chance|{v}% Crit Chance
+41|37|0|1|Crit Damage|{v}% Crit Damage
+42|35|1|-1|Crit Chance Taken|{v}% Crit Chance Taken
+43|33|1|1|Hit Chance|{v}% Hit Chance
+44|4|0|1|Accuracy|{v}% Accuracy
+8|35|0|1|Attack Speed|{v}% Attack Speed
+9|0|0|-1|Cast Time|{v}% Cast Time
+46|0|0|-1|Ability Cooldown|{v}% Ability Cooldown
+39|32|0|-1|Combat Skill Cooldown|{v}% Combat Skill Cooldown
+45|0|1|1|Debuff Resist Chance|{v}% Debuff Resist Chance
+47|0|0|1|Targeted Effect Duration|{v}% Targeted Effect Duration
+34|33|2|1|Max Mana|{v} Max Mana
+2|33|0|1|Max Mana|{v}% Max Mana
+36|2|2|1|Max SP|{v} Max SP
+35|2|0|1|Max SP|{v}% Max SP
+37|4|2|1|Max Power|{v} Max Power
+38|1|2|1|Max Energy, Rage and Runic Power|{v} Max Energy, Rage and Runic Power
+11|0|0|1|Max HP restored per second|{v}% Max HP restored per second
+12|33|0|1|Max Mana restored per 5 seconds|{v}% Max Mana restored per 5 seconds
+12|2|0|1|Max SP restored per 5 seconds|{v}% Max SP restored per 5 seconds
+12|4|0|1|Max Power restored per 5 seconds|{v}% Max Power restored per 5 seconds
+10|0|0|1|Movement Speed|{v}% Movement Speed
+17|0|0|1|Pet Damage|{v}% Pet Damage, including charmed creatures
+48|0|0|1|Pet Max HP|{v}% Pet Max HP, including charmed creatures
+49|0|0|1|Pet Max HP restored per second|{v}% Pet Max HP restored per second, including charmed creatures
+50|0|3|-1|Ability Link base cooldown|{v} second{s} Ability Link base cooldown
+20|0|4|1|Elemental Balance|
+22|0|4|1|Unstable Companion|
+25|0|4|1|Retributive Block|
+26|0|4|1|Lucky Strike|
+28|0|4|1|Battlemage|
+29|0|4|1|Continued Suffering|
+31|0|4|1|Desperate Casting|
+64|0|4|1|Blood Pact|
+65|0|4|1|Focused Commander|
+66|0|4|1|Reckless Swings|
+67|0|4|1|Channeler's Focus|
+68|0|4|1|Lock In|
+69|0|4|1|Mindful Steps|
+70|0|4|1|Astral Oscillation|
+71|0|4|1|Spreading Misery|
+72|0|4|1|Puppetmaster|
+73|0|4|1|Protective Inheritance|
+74|0|4|1|All for Others|
+75|0|4|1|Life Splash|
+76|0|4|1|Exchange Suffering|
+77|0|4|1|Identity Symbiosis|

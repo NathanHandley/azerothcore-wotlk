@@ -1,0 +1,20 @@
+case|kind|node|stat|worlds|unit|good|format|value|flags|expected|note
+strike|node|109||||||||"0x25: +1% Physical Damage || 0x02: +1 STR"|"Minor (the first Strike node). Two sections; viewer titles ""WoW, EverQuest, City of Heroes"" and ""Ragnarok Online"""
+haste|node|287||||||||"0x23: +1% Attack Speed ; -1% Cast Time || 0x04: -1% Cast Time"|Minor. WoW, EQ and RO share both lines; CoH has the Cast Time line only
+battlemage|node|313||||||||"0x21: Offensive spells and powers with a non-instant Cast Time become instant, their cooldown becomes (previous cooldown + (base Cast Time * 1.5)), and their max range becomes melee range ; Successful auto-attacks restore 1% of Max Mana || 0x02: Offensive spells and powers with a non-instant Cast Time become instant, their cooldown becomes (previous cooldown + (base Cast Time * 1.5)), and their max range becomes melee range ; Successful auto-attacks restore 1% of Max SP || 0x04: Offensive spells and powers with a non-instant Cast Time become instant, their cooldown becomes (previous cooldown + (base Cast Time * 1.5)), and their max range becomes melee range ; Successful auto-attacks restore 1% of Max Power"|Keystone: its text rows only (the unit 4 effect is not rendered); three sections
+clarity|node|115||||||||"0x21: +0.25% Max Mana restored per 5 seconds || 0x02: +0.25% Max SP restored per 5 seconds || 0x04: +0.25% Max Power restored per 5 seconds"|one effect (stat 12, +0.25) rendered through three stat_text rows, one per world group
+identity_symbiosis|node|101||||||||0x27: Reduces the base cooldown of Ability Links by 6 seconds. When two different world identities are equipped in class slots, abilities that can link but are not linked can no longer be used, and linked abilities cannot be triggered if the link cooldown is active|"Keystone with stat 77 = 1 and stat 50 = -6: text rows only, no ""-6 seconds"" effect line"
+negative|line||9|0|0|-1|{v}% Cast Time|-1|0|-1% Cast Time|always signed
+point_05|line||11|0|0|1|{v}% Max HP restored per second|0.05|0|+0.05% Max HP restored per second|0.05 is 0.0500000007 as a float: never print the raw float
+trailing_zero|line||7|37|1|1|{v}% Crit Chance|0.5|0|+0.5% Crit Chance|0.50 -> 0.5
+whole|line||32|33|2|1|{v} Max HP|20|0|+20 Max HP|20.00 -> 20
+exactly_one|line||50|0|3|-1|{v} second{s} Ability Link base cooldown|-1|0|-1 second Ability Link base cooldown|"rounded |v| == 1: singular"
+plural|line||50|0|3|-1|{v} second{s} Ability Link base cooldown|-6|0|-6 seconds Ability Link base cooldown|plural
+plural_rounded_to_one|line||50|0|3|-1|{v} second{s} Ability Link base cooldown|-1.004|0|-1 second Ability Link base cooldown|plural judged on the ROUNDED value: -1.004 -> -1, singular
+plural_rounded_off_one|line||50|0|3|-1|{v} second{s} Ability Link base cooldown|1.006|0|+1.01 seconds Ability Link base cooldown|1.006 -> +1.01: plural
+plus_zero|line||50|0|3|-1|{v} second{s} Ability Link base cooldown|0.004|0|+0 seconds Ability Link base cooldown|"rounds to 0: ""+0"", plural"
+minus_zero|line||50|0|3|-1|{v} second{s} Ability Link base cooldown|-0.004|0|+0 seconds Ability Link base cooldown|"rounds to -0: printed ""+0"", plural"
+out_of_combat|line||10|0|0|1|{v}% Movement Speed|3|1|+3% Movement Speed|flags 0x01 out of combat: the line text is unchanged; how the client marks it is Lane UI's call (open)
+unit4_mech|line||77|0|4|1||1|0||unit 4 (keystone/mechanic): never rendered, expected empty
+float32_tie_1005|line||7|37|1|1|{v}% Crit Chance|1.005|0|+1% Crit Chance|"rendered from the float32 (1.00499999523): ""+1"", not ""+1.01"". The emit refuses such a value on the grid (source and float32 disagree)"
+stat12_ro_row|line||12|2|0|1|{v}% Max SP restored per 5 seconds|0.25|0|+0.25% Max SP restored per 5 seconds|one of stat 12's three rows

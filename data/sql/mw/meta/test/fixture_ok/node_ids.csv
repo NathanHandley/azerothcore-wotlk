@@ -1,0 +1,10 @@
+gen_id|type|id|first_version|retired_version
+start-heavy|Heavy Start|1|1|
+start-light|Light Start|2|1|
+start-caster|Caster Start|3|1|
+start-support|Support Start|4|1|
+grit|Minor|101|1|
+haste|Minor|102|1|
+battlemage|Keystone|103|1|
+precision|Notable|104|1|
+old-slot|Minor|105|1|3
