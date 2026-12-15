@@ -168,7 +168,12 @@ enum MWCharacterClassFlags : uint32
     MW_CHARACTER_CLASS_FLAG_NATIVE              = 0x00000001,   // The class's truth is the live tables: its legacy rows are never imported
     // The class's legacy profile was imported once (its record took the profile's level and experience then; since stage 3b-1 every class
     // keeps its own, so the flag no longer changes what the save writes)
-    MW_CHARACTER_CLASS_FLAG_IMPORTED            = 0x00000002
+    MW_CHARACTER_CLASS_FLAG_IMPORTED            = 0x00000002,
+    // Lane Core classset31 step C (D9 = A, Nathan / Integrator 2026-12-15): the class was picked on the creation screen as its world's held Primary
+    // (MW_CREATE_SLOT_HELD: worlds 1 and 2).  Set by Player::InitClassSetAtCreate on the held record (written by the first save's progress
+    // statement, flags OR'ed); never cleared (every flags writer ORs).  Read by the border's step (c) (Player::_FindFirstAllowedPrimary): the
+    // picked class is the world's first Primary when it can be seated there, before the list's order.  Not an import mark (not in MARKED)
+    MW_CHARACTER_CLASS_FLAG_CREATE_PICK         = 0x00000004
 };
 #define MW_CHARACTER_CLASS_FLAGS_MARKED (MW_CHARACTER_CLASS_FLAG_NATIVE | MW_CHARACTER_CLASS_FLAG_IMPORTED)
 
@@ -536,9 +541,9 @@ enum MWBorderStep : uint8
 {
     MW_BORDER_STEP_FITS         = 0,    // Step 0: the set fits the place; nothing changes
     MW_BORDER_STEP_SECONDARY    = 1,    // Step S: the Primary fits, the Secondary does not: (P, Fill)
-    MW_BORDER_STEP_SWAP         = 2,    // (a): the Secondary fits as the Primary
+    MW_BORDER_STEP_SWAP         = 2,    // (a): the Secondary fits as the Primary (an astral place only, classset31 step C)
     MW_BORDER_STEP_REMEMBERED   = 3,    // (b): the remembered set of the place (or of its world's other plane)
-    MW_BORDER_STEP_FIRST        = 4,    // (c): the first in the list (the world handler's class, held classes by level, list_order)
+    MW_BORDER_STEP_FIRST        = 4,    // (c): the first allowed Primary (the creation pick, else list_order), no Secondary (classset31 step C)
     MW_BORDER_STEP_NONE         = 5     // (d): no Primary can be seated
 };
 
@@ -1044,10 +1049,11 @@ public:
     // core's starts (the homebind; the race's start; the first start point of the world; else no place, reason 7).  The world thread.  Default
     // false: mod-rowow answers Midgard (world 1) beside 18.19r
     virtual bool GetWorldStartPosition(ObjectGuid /*guid*/, uint8 /*sub*/, WorldLocation& /*loc*/) const { return false; }
-    // Stage 10 chunk 10.10, asked since chunk 10.11 (MWDevNotes research 15a section 1.3 step (c), D378): the class of this world the character
-    // already has a claim to here, for its first time on this world's maps (mod-rowow: the class a linked identity plays, else the first listed class
-    // whose line holds the job of the identity in use; mod-cityofheroes: the made hero's archetype).  Not set: none.  Asked by nothing yet.  Its caller
-    // (Player::ResolveBorderSet) is reached from the character's own packet handlers (GetLevelForMap): memory only, never the database
+    // Stage 10 chunk 10.10, asked by chunk 10.11's step (c) until Lane Core classset31 step C (first-visit design section 5, 2026-12-15): NO LONGER
+    // ASKED.  Step (c) now seats the first allowed Primary of the list (Player::_FindFirstAllowedPrimary: the creation pick, else list_order) at level
+    // 1 with no Secondary.  Kept in place, unused, for one round so the modules still build: then Lane RO and Lane CoH remove their overrides and Lane
+    // Core removes this virtual.  Was: the class of this world the character already has a claim to here (mod-rowow: the class a linked identity
+    // plays; mod-cityofheroes: the made hero's archetype).  Not set: none
     virtual MWClassId GetFirstClassFor(Player const* /*player*/) const { return MWClassId(); }
     // Chunk 24-P1b (TODO T312, spec 24 D980): the class of this world that owns a pet no seated class's ClassOwnsSpell claims (an item's pet:
     // mod-everquest's Manifest Elements, Rage of Zomm 93710, for the Magician).  spellId: the pet's created-by spell (may be 0); creatureEntry: the

@@ -400,6 +400,24 @@ void MWCharEnum::AppendBlock(MWEnumQueryHolder const& holder, std::vector<Object
     if (!legacy.empty())
         data.append(legacy.data(), legacy.size());
 
+    // Lane Core classset31 step C (reason 8 with no pair): whether a Primary mask holds an offered class of the registry.  Asked per place; the
+    // answer of a mask is kept for the list (the registry does not change while it is built)
+    std::map<uint32, bool> offeredByMask;
+    auto maskOffersClass = [&offeredByMask](uint32 mask)
+    {
+        if (auto itr = offeredByMask.find(mask); itr != offeredByMask.end())
+            return itr->second;
+        bool offers = false;
+        for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+            if (cls.world < 32 && (mask & (1u << cls.world)) != 0 && sMWClassMgr->IsClassOffered(cls))
+            {
+                offers = true;
+                break;
+            }
+        offeredByMask[mask] = offers;
+        return offers;
+    };
+
     uint32 identityTotal = 0;
     uint32 droppedLooks = 0;
     for (ObjectGuid const& guid : guids)
@@ -467,7 +485,19 @@ void MWCharEnum::AppendBlock(MWEnumQueryHolder const& holder, std::vector<Object
                 place.MapId = savedMap;
                 place.ZoneId = savedMap == charRow.Map ? charRow.Zone : 0;
                 place.Plane = MapWorlds::GetPlaneOfMap(savedMap);
+                // Lane Core classset31 step C (first-visit design 4.5): the live pair is shown only when it fits the saved place's rule.  A save
+                // made before the first-visit seat (a crash between the arrival and the repair) shows no pair, never a WoW class on a Midgard card
+                bool livePairFits = false;
                 if (charRow.HasLivePair && charRow.PrimaryWorld != MW_ENUM_NO_WORLD)
+                {
+                    MWClassId const livePrimary(charRow.PrimaryWorld, uint16(charRow.PrimaryKey));
+                    MWClassId const liveSecondary = charRow.SecondaryWorld != MW_ENUM_NO_WORLD ? MWClassId(charRow.SecondaryWorld, uint16(charRow.SecondaryKey)) : MWClassId();
+                    livePairFits = Player::DoesClassPairFitPlace(livePrimary, liveSecondary, placeWorld, place.Plane);
+                    if (!livePairFits)
+                        LOG_DEBUG("server.mwclass", "enum: account {} character {}: the live pair ({}, {}) / ({}, {}) does not fit the saved place (world {}, plane {}); listed with no pair",
+                            accountId, guidLow, uint32(charRow.PrimaryWorld), charRow.PrimaryKey, uint32(charRow.SecondaryWorld), charRow.SecondaryKey, uint32(placeWorld), uint32(place.Plane));
+                }
+                if (livePairFits)
                 {
                     place.HasPair = true;
                     place.Pair.PrimaryWorld = charRow.PrimaryWorld;
@@ -485,12 +515,20 @@ void MWCharEnum::AppendBlock(MWEnumQueryHolder const& holder, std::vector<Object
                     place.ZoneId = row->Zone;
                     place.Plane = row->Plane;
                 }
+                // Lane Core classset31 step C (first-visit design 4.4): the pair of the place's setup key (MWWorlds::SetupKey: Norrath reads Azeroth's).
+                // A row written under Norrath before step C is read only when its key has none, as Player::_LoadClassWorldSets folds it
                 if (charPairs)
-                    if (auto itr = charPairs->find(uint16((uint32(placeWorld) << 8) | place.Plane)); itr != charPairs->end() && itr->second.PrimaryWorld != MW_ENUM_NO_WORLD)
+                {
+                    uint8 const setupKey = MWWorlds::SetupKey(placeWorld);
+                    auto itr = charPairs->find(uint16((uint32(setupKey) << 8) | place.Plane));
+                    if (itr == charPairs->end() && setupKey == MW_WORLD_AZEROTH)
+                        itr = charPairs->find(uint16((uint32(MW_WORLD_NORRATH) << 8) | place.Plane));
+                    if (itr != charPairs->end() && itr->second.PrimaryWorld != MW_ENUM_NO_WORLD)
                     {
                         place.HasPair = true;
                         place.Pair = itr->second;
                     }
+                }
             }
 
             if (place.HasPair)
@@ -514,7 +552,10 @@ void MWCharEnum::AppendBlock(MWEnumQueryHolder const& holder, std::vector<Object
             }
 
             // Reason 8: the place's rule (its world at its plane, else the physical rule; no rule binds nobody) must let a class be the Primary.
-            // With a pair, that pair's Primary (so Azeroth and Norrath, which share the pair, agree); without one, any class record
+            // With a pair, that pair's Primary (so Azeroth and Norrath, which share the pair, agree).  Without one (Lane Core classset31 step C,
+            // first-visit design 4.5): the world offers a class, that is an offered class of the registry is in the rule's Primary mask, so a first
+            // visit can happen through the list (the login arrives unfit and the arrival repair's step (c) seats the first allowed Primary).  The
+            // list cannot see the roles and alignment closures or the handler's map check: those end in step (d) at the arrival, as before
             MWWorldRule rule;
             if (sMWClassMgr->GetWorldRule(placeWorld, place.Plane, rule) || sMWClassMgr->GetWorldRule(placeWorld, MAP_PLANE_PHYSICAL, rule))
             {
@@ -522,16 +563,7 @@ void MWCharEnum::AppendBlock(MWEnumQueryHolder const& holder, std::vector<Object
                 if (place.HasPair)
                     place.HasClassForWorld = fits(place.Pair.PrimaryWorld);
                 else
-                {
-                    place.HasClassForWorld = false;
-                    if (charClasses)
-                        for (auto const& [classKey, classRow] : *charClasses)
-                            if (fits(uint8(classKey >> 32)))
-                            {
-                                place.HasClassForWorld = true;
-                                break;
-                            }
-                }
+                    place.HasClassForWorld = maskOffersClass(rule.PrimaryWorldMask);
             }
             return place;
         };

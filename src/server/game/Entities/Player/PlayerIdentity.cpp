@@ -402,6 +402,9 @@ void Player::InitClassSetAtCreate(MWCreateBlock const& block)
         {
             row.level = 1;
             row.progressMarked = true;
+            // Lane Core classset31 step C (D9 = A): the class picked for its world on the creation screen is that world's first Primary on the
+            // first visit (Player::_FindFirstAllowedPrimary).  The progress statement writes row.flags (OR'ed); never cleared
+            row.flags |= MW_CHARACTER_CLASS_FLAG_CREATE_PICK;
         }
         row.peakLevel = row.level;      // W1: every record starts with its own level as its peak (the Secondary's upsert writes peak_level as held)
         classSet.records.push_back(row);

@@ -3077,7 +3077,8 @@ public:
     // Secondary mask (mw_world_rule; a place with no rule binds nobody).  DoesClassPairFitPlace: the same for any pair.  ResolveBorderSet: the one
     // resolver, the set the character would have on that place and the step that gave it (MWBorderStep); memory only, never the database, so a packet
     // handler may ask it (GetLevelForMap); skipped: classes not to take as the Primary (the departure's pass over a class with a pre-rewrite profile
-    // waiting).  GetWorldSetRow: the remembered set of a place, nullptr when none.  The player's own thread (or the world thread while the maps are idle)
+    // waiting).  GetWorldSetRow: the remembered set of a place by its setup key (MWWorlds::SetupKey: Norrath reads Azeroth's; classset31 step C),
+    // nullptr when none.  The player's own thread (or the world thread while the maps are idle)
     [[nodiscard]] bool DoesClassSetFitPlace(uint8 world, uint8 plane) const;
     [[nodiscard]] static bool DoesClassPairFitPlace(MWClassId primary, MWClassId secondary, uint8 world, uint8 plane);
     // Stage 10 chunk 10.12's fix batch (review M2, S3): mapId is the destination map (the one stood on, for the arrival repair): a Primary candidate of
@@ -4774,7 +4775,8 @@ protected:
     // Stage 10 chunk 10.11: the border's private steps (PlayerClassSwitch.cpp).  _LoadClassWorldSets: the login's rows.  _SetWorldSetRow / _AppendWorldSetRow:
     // a remembered set into memory / into a transaction.  _CanSeatClassAt: "can be seated" of research 15a section 1.3 (offered, the place's rule, the
     // matrix when in force, the engine's candidate tests; memory only).  _FillBorderSecondary: research 15b's Fill.
-    // _FindFirstBorderPrimary: step (c)'s Primary.  _GetSwitchPlace: the place a request is judged by.  _PrepareBorderDeparture: the departure hook's
+    // _FindFirstAllowedPrimary: step (c)'s Primary (classset31 step C: the creation pick, else the list's order; no handler class, no held level).
+    // _GetSwitchPlace: the place a request is judged by.  _PrepareBorderDeparture: the departure hook's
     // first part in Player::TeleportTo (MWBorderDeparture).  _BuildBorderRequest: the border request for a place (the pass over a waiting import; blocking
     // reads).  _CrossBorder: the departure's switch (the re-entry of the delayed teleport, Player::Update's end).  _UpdateBorderArrival: the arrival repair
     void _LoadClassWorldSets(PreparedQueryResult result);
@@ -4860,7 +4862,7 @@ protected:
     void _SettleLoginIdentity();
     bool _CanSeatClassAt(MWClassId cls, uint8 slot, uint8 world, uint8 plane, MWClassId other) const;
     MWClassId _FillBorderSecondary(uint8 world, uint8 plane, MWClassId primary) const;
-    MWClassId _FindFirstBorderPrimary(uint8 world, uint8 plane, uint32 mapId, std::vector<MWClassId> const* skipped, MWClassId* seatRefused) const;
+    MWClassId _FindFirstAllowedPrimary(uint8 world, uint8 plane, uint32 mapId, std::vector<MWClassId> const* skipped, MWClassId* seatRefused) const;
     // Stage 10 chunk 10.12's fix batch: the world handler's CanSeatClassOnMap for a Primary candidate bound for mapId (reason: its text when given)
     bool _CanSeatPrimaryOnMap(MWClassId cls, uint32 mapId, std::string* reason = nullptr) const;
     void _GetSwitchPlace(MWClassSwitchRequest const& request, uint8& world, uint8& plane) const;
