@@ -2784,8 +2784,9 @@ void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward,
 
     // MergedWorlds research 37 (37-E2, spec 4.2, PLAN 3.7): the one entry, after the guards above and BEFORE the clamp guard (the world clamp stops
     // the Primary, not the Secondary: research 14 Q2), the set-fit guard (the entry makes its own) and IsLevelStockProgress (an owned Primary out of
-    // form still shares stock awards, Rev 1 M2).  Stock rules valued xp, so Azeroth's table (T578 LC-8; Norrath shares it, O-178), at GetLevel(),
-    // the clamped play level when clamped.  It returns xp unchanged, always (the Primary is identity), and does nothing at all until 37-E4
+    // form still shares stock awards, Rev 1 M2).  Stock rules valued xp, so world Azeroth (one game with Norrath: feed50's same-game rule), at
+    // GetLevel(), the clamped play level when clamped; the Secondary takes SecondaryShare percent of it (before rest, RaF and the favored zone,
+    // which come below).  It returns xp unchanged, always (the Primary is identity), and does nothing at all until the pool's owner
     // declares the Secondary pool retired (MWExperience::AreSharesOn).  The source is QUEST_DF whenever isLFGReward, so the entry's dead test (it
     // derives isLFGReward from QUEST_DF) can never differ from the one above (review E2 N3)
     xp = AwardBodyExperience({ uint8(MW_WORLD_AZEROTH), GetLevel(), xp, uint8(isLFGReward ? XPSOURCE_QUEST_DF : source), victim, true });
@@ -7051,9 +7052,9 @@ void Player::CheckAreaExploreAndOutdoor()
             {
                 SendExplorationExperience(areaId, 0);
                 // MergedWorlds research 37 (37-E2, PLAN Rev 1 M3; spec X4): at the server's max, or at mod-everquest's LevelCap park (the hook above
-                // reports 255), the Primary gets nothing and GiveXP is never reached, so the Secondary's share of the would-be amount is given here:
+                // reports 255), the Primary gets nothing and GiveXP is never reached, so the Secondary's share (feed50: SecondaryShare percent) of the would-be amount is given here:
                 // the stock amount at the unit's level GetLevel() (the play level when clamped, as X7), primaryTakes false.  No OnPlayerGiveXP (as RewardQuest's money branch: nothing is
-                // given to the body).  Only while the gate is open, so trunk runs nothing new here before 37-E4.
+                // given to the body).  Only while the gate is open (MWExperience::AreSharesOn).
                 // O-315 (answered T957, design T958): while a seated class can still use the experience (HasUsableExperienceAtMax) the award
                 // counts as taken (primaryTakes true), so the Bonus may earn its AA (the entry's Bonus guard); otherwise false, as built.  The
                 // amount and the 0 sent to the client are unchanged

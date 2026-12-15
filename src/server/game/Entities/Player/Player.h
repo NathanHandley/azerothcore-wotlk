@@ -2942,22 +2942,34 @@ public:
     // change runs the full seam as before.  Returns the experience it took (less than xp at the max level; 0 with no Secondary).  The player's map
     // thread, or a command
     uint32 GiveClassXP(uint8 slot, uint32 xp, bool perAward = false);
-    // MergedWorlds research 37 (37-E2; MWExperience.h, PlayerClassSet.cpp): THE entry for experience a body earned.  Behind the gate
-    // (MWExperience::AreSharesOn) it credits the Secondary its share (stock curve: GiveClassXP and, at its top, OnPlayerGiveXPToProgression with
-    // the slot; a class whose world owns its progress: its handler's CreditClassExperience) and, while the Primary is at its top, hands the Bonus
-    // the unshared amount through OnPlayerGiveXPToProgression with MW_CLASS_SLOT_BONUS (the module applies its own share, D1999/T920 Q2), only on an
-    // award the Primary takes (T954; O-315 answered T957: a quest at the max or an area discovered at the max that a seated class can use,
-    // HasUsableExperienceAtMax, counts as one) and never while the world clamp holds the Primary (T953).
-    // Returns what the Primary takes: award.amount (clamped to uint32) when award.primaryTakes, else 0; ALWAYS that, gate on or off, guard or not
-    // (the Primary is identity while Azeroth and Norrath share one table, O-178).  Never raises the Primary's level.  Not re-entrant: a nested call
-    // is logged and gives no share.  The player's map thread (or the world thread, as GiveXP's callers).  primaryTakes true means the Primary is paid as
-    // experience in its own system (T961: modules pass true for RO/CoH kills and quests paid as experience, false only for money); stock callers
-    // (Player::GiveXP, and the exploration branch at the max while HasUsableExperienceAtMax; world MW_WORLD_AZEROTH): the Primary is identity only
-    // because Azeroth's table values the amount (review E2 N8); a module passes false only for an award paid in money
+    // feed50 (Lane CoH's Live pool spend; the design's atomicity flag): appends the slot's class record row (class, level, experience, flags, peak
+    // level: CHAR_UPS_MW_CHARACTER_CLASS_PROGRESS, an upsert) to trans, so a module that moved a stock-curve Secondary's record (GiveClassXP) can
+    // commit the record in the same transaction as its own rows (mod-everquest's lowered pool), instead of waiting for the character's save.
+    // SetClassProgress refuses a stock class (the one-writer rule), so this is the stock Secondary's way.  Memory is not changed; the character's
+    // next save writes level, xp and peak again.  Only MW_CLASS_SLOT_SECONDARY, with the set loaded, the slot seated, a class whose world does NOT
+    // own its progress (an owned class: SetClassProgress with trans), no class switch pending and its record in memory; false (nothing appended,
+    // DEBUG) otherwise.  A record the database does not hold yet (made in memory since the last save) is inserted here with only these columns,
+    // and the save's upsert (CHAR_UPS_MW_CHARACTER_CLASS_LEVEL) then updates only class, level, xp and peak, so its other columns (rest, health,
+    // powers, talents) keep their defaults: call it for a Secondary whose row is saved (one loaded at login is).  The player's own thread
+    bool AppendClassRecordSave(uint8 slot, CharacterDatabaseTransaction trans);
+    // MergedWorlds research 37 (37-E2; MWExperience.h, PlayerClassSet.cpp), retuned by feed50: THE entry for experience a body earned.  Behind
+    // the gate (MWExperience::AreSharesOn) it feeds the seated Secondary SecondaryShare percent (50) of award.amount and, for a class whose world
+    // owns its progress, of award.jobAmount, when the award's world and the class's are one game (MWExperience::IsSameGame: Azeroth and Norrath
+    // count as one).  A flat percent: no conversion, no level scaling.  Stock curve: GiveClassXP (capped at MaxLevelsPerAward of the bar) and, at
+    // its top, OnPlayerGiveXPToProgression with the slot (EverQuest AA; a WoW Secondary at its top takes nothing); an owned class: its handler's
+    // CreditClassExperience (the module caps).  While the Primary is at its top it hands the Bonus the award's raw amount through
+    // OnPlayerGiveXPToProgression with MW_CLASS_SLOT_BONUS (the module applies its own share, D1999/T920 Q2), only on an award the Primary takes
+    // (T954; O-315 answered T957: a quest at the max or an area discovered at the max that a seated class can use, HasUsableExperienceAtMax,
+    // counts as one), only from the same game, and never while the world clamp holds the Primary (T953).  The Bonus gets no feed of its own.
+    // Returns what the Primary takes: award.amount (clamped to uint32) when award.primaryTakes, else 0; ALWAYS that, gate on or off, guard or not.
+    // Never raises the Primary's level.  Not re-entrant: a nested call is logged and gives no share.  The player's map thread (or the world
+    // thread, as GiveXP's callers).  primaryTakes true means the Primary is paid as experience in its own system (T961: modules pass true for
+    // RO/CoH kills and quests paid as experience, false only for money); stock callers (Player::GiveXP, and the exploration branch at the max
+    // while HasUsableExperienceAtMax) pass world MW_WORLD_AZEROTH; a module passes false only for an award paid in money
     uint32 AwardBodyExperience(MWXPAward const& award);
     // MergedWorlds research 37 (37-E2; owner question O-315 answered T957, design T958): at the server's max, can a seated class still use
     // experience, so a quest pays it (and not the max-level gold) and an area discovered at the max lets the Bonus earn?  False unless
-    // MWExperience::AreSharesOn (dark until 37-E4: no hook is asked); then OnPlayerCanUseExperienceAtMax (mod-everquest answers in 37-E4: a seated
+    // MWExperience::AreSharesOn (no hook is asked while the gate is shut); then OnPlayerCanUseExperienceAtMax (mod-everquest answers in 37-E4: a seated
     // EverQuest Secondary or Bonus below its level top, or at it and not at its AA top).  A pure query.  The callers ask it only for the max-level
     // reason: the world clamp, an owned Primary and a module's money rule still pay gold (+ the Secondary's share)
     [[nodiscard]] bool HasUsableExperienceAtMax() const;
