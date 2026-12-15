@@ -505,12 +505,13 @@ void MWClassMgr::LoadClassSwitchSettings()
     _playerRequestSpell = spell;
 
     // Lane Core classset31 step D (D10, Integrator ruling 2026-12-15): MW.ClassSwitch.PlayerRequests.<world>, read as MW.World.<id>.MaxLevel is.  Not
-    // set: the global, except Midgard (1) and Primal Earth (2), which default to 2 (the in-place change).  An invalid value fails closed (0), as the
+    // set: the global (D10 order: this seam lands with every world off; step 4 sets Midgard (1) and Primal Earth (2) to 2 in the confs once the
+    // modules' in-place support has landed).  An invalid value fails closed (0), as the
     // global's.  A line for every world whose value is not the global's, or changed
     static_assert(MAX_MW_PLAYER_REQUEST_WORLDS == MAX_MAP_WORLDS, "one player request level per map world id");
     for (uint8 world = 0; world < MAX_MW_PLAYER_REQUEST_WORLDS; ++world)
     {
-        uint32 const fallback = (world == MW_WORLD_MIDGARD || world == MW_WORLD_PRIMAL_EARTH) ? 2 : level;
+        uint32 const fallback = level;
         uint32 worldLevel = sConfigMgr->GetOption<uint32>(Acore::StringFormat("MW.ClassSwitch.PlayerRequests.{}", uint32(world)), fallback, false);
         if (worldLevel > 2)
         {

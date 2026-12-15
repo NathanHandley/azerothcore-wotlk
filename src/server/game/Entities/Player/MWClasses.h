@@ -1456,7 +1456,7 @@ private:
     std::map<uint16, MWWorldRule> _worldRules;
     uint8 _playerRequestLevel = 0;                      // MW.ClassSwitch.PlayerRequests (LoadClassSwitchSettings)
     static constexpr uint8 MAX_MW_PLAYER_REQUEST_WORLDS = 16;   // MAX_MAP_WORLDS (static_assert in LoadClassSwitchSettings)
-    uint8 _playerRequestLevels[MAX_MW_PLAYER_REQUEST_WORLDS] = { 0, 2, 2 };   // MW.ClassSwitch.PlayerRequests.<world>, resolved (the global when not set)
+    uint8 _playerRequestLevels[MAX_MW_PLAYER_REQUEST_WORLDS] = {};   // MW.ClassSwitch.PlayerRequests.<world>, resolved (the global when not set)
     uint32 _playerRequestSpell = 86921;                 // MW.ClassSwitch.PlayerRequestSpell
     mutable std::shared_mutex _bonusRuleMutex;
 
