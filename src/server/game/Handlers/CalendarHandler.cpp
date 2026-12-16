@@ -43,6 +43,7 @@ Copied events should probably have a new owner
 #include "GuildMgr.h"
 #include "InstanceSaveMgr.h"
 #include "Log.h"
+#include "MapWorlds.h"
 #include "ObjectAccessor.h"
 #include "Opcodes.h"
 #include "Player.h"
@@ -109,7 +110,8 @@ void WorldSession::HandleCalendarGetCalendar(WorldPacket& /*recvData*/)
             {
                 InstanceSave const* save = itr->second.save;
                 time_t resetTime = itr->second.extended ? save->GetExtendedResetTime() : save->GetResetTime();
-                dataBuffer << uint32(save->GetMapId());
+                // MW-DEV A1b review M2, UNTIL A2: a twin raid bind is shown to a client session on its data map
+                dataBuffer << uint32(_player->IsAstralClientGuarded() ? MapWorlds::GetDataMapId(save->GetMapId()) : save->GetMapId());
                 dataBuffer << uint32(save->GetDifficulty());
                 dataBuffer << uint32(resetTime >= currTime ? resetTime - currTime : 0);
                 dataBuffer << ObjectGuid::Create<HighGuid::Instance>(save->GetInstanceId());     // instance save id as unique instance copy id
@@ -135,6 +137,10 @@ void WorldSession::HandleCalendarGetCalendar(WorldPacket& /*recvData*/)
     {
         uint32 mapId = PAIR32_LOPART(itr->first);
         if (sentMaps.find(mapId) != sentMaps.end())
+            continue;
+        // MW-DEV A1b (fix batch), UNTIL A2: twin raids' reset times (ScheduleAstralResets, an open plane) are not sent to a client session; the
+        // physical raid's own entry gives the same period
+        if (MapWorlds::IsAstralMap(mapId) && _player->IsAstralClientGuarded())
             continue;
 
         MapEntry const* mapEntry = sMapStore.LookupEntry(mapId);
@@ -830,7 +836,8 @@ void WorldSession::SendCalendarRaidLockout(InstanceSave const* save, bool add)
         data.AppendPackedTime(currTime);
     }
 
-    data << uint32(save->GetMapId());
+    // MW-DEV A1b (fix batch), UNTIL A2: a twin raid lockout is named by its data map to a client session
+    data << uint32(_player && _player->IsAstralClientGuarded() ? MapWorlds::GetDataMapId(save->GetMapId()) : save->GetMapId());
     data << uint32(save->GetDifficulty());
     data << uint32(save->GetResetTime() >= currTime ? save->GetResetTime() - currTime : 0);
     data << ObjectGuid::Create<HighGuid::Instance>(save->GetInstanceId());
@@ -844,7 +851,7 @@ void WorldSession::SendCalendarRaidLockoutUpdated(InstanceSave const* save, bool
     time_t resetTimeOp = isExtended ? save->GetResetTime() : save->GetExtendedResetTime();
     WorldPacket data(SMSG_CALENDAR_RAID_LOCKOUT_UPDATED, 4 + 4 + 4 + 4 + 8);
     data.AppendPackedTime(currTime);
-    data << uint32(save->GetMapId());
+    data << uint32(_player && _player->IsAstralClientGuarded() ? MapWorlds::GetDataMapId(save->GetMapId()) : save->GetMapId());   // MW-DEV A1b, UNTIL A2
     data << uint32(save->GetDifficulty());
     data << uint32(resetTimeOp >= currTime ? resetTimeOp - currTime : resetTimeOp); // pussywizard: old time in secs to reset
     data << uint32(resetTime >= currTime ? resetTime - currTime : 0); // pussywizard: new time in secs to reset

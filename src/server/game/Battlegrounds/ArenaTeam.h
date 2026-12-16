@@ -175,6 +175,9 @@ public:
 
     ArenaTeamMember* GetMember(ObjectGuid guid);
     ArenaTeamMember* GetMember(std::string const& name);
+    // MergedWorlds stage 4 (step 0g): a member's class byte changed while it is online (a Primary class change; chunk 4.2 calls it).  The
+    // member's Class is otherwise set only when it is added or loaded
+    void UpdateMemberClass(ObjectGuid guid, uint8 playerClass);
 
     [[nodiscard]] bool IsFighting() const;
 

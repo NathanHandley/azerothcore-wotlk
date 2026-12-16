@@ -63,6 +63,12 @@
 #include "LootItemStorage.h"
 #include "LootMgr.h"
 #include "M2Stores.h"
+#include "MWClasses.h"
+#include "MWExperience.h"
+#include "MWMetaMgr.h"
+#include "MWModuleGuardians.h"
+#include "MWPowers.h"
+#include "MWWorlds.h"
 #include "MailMgr.h"
 #include "MapMgr.h"
 #include "Metric.h"
@@ -72,6 +78,7 @@
 #include "OutdoorPvPMgr.h"
 #include "PetitionMgr.h"
 #include "Player.h"
+#include "MWAstralVeils.h"
 #include "PlayerDump.h"
 #include "PoolMgr.h"
 #include "RaceMgr.h"
@@ -198,6 +205,23 @@ void World::LoadConfigSettings(bool reload)
 
     _worldConfig.Initialize(reload);
 
+    // MergedWorlds stage 3b-2: the world clamp's testing overrides (MW.World.<id>.MaxLevel).  A reload flags every character, so a changed value
+    // is applied or lifted at its next update with no relog (the world thread, no map updating: a command)
+    sMWClassMgr->LoadWorldPlayMaxLevels();
+    // Stage 10 chunk 10.7: whether players may ask for a class change (MW.ClassSwitch.PlayerRequests) and its cast
+    sMWClassMgr->LoadClassSwitchSettings();
+    // MW-DEV A1b review M2 (UNTIL A2): the real-client astral guard's switch (MW.Astral.RealClientGuard)
+    MapWorlds::LoadAstralClientGuard();
+    // Research 37 (feed50): MW.Experience.* (the config struct only; 37-E2's runtime interlock is kept apart, so a reload never clears it)
+    sMWExperience->LoadConfig();
+    if (reload)
+    {
+        WorldSessionMgr::SessionMap const& clampSessions = sWorldSessionMgr->GetAllSessions();
+        for (WorldSessionMgr::SessionMap::const_iterator itr = clampSessions.begin(); itr != clampSessions.end(); ++itr)
+            if (Player* player = itr->second->GetPlayer())
+                player->RequestWorldLevelClampCheck();
+    }
+
     for (uint8 i = 0; i < MAX_MOVE_TYPE; ++i)
         playerBaseMoveSpeed[i] = baseMoveSpeed[i] * getRate(RATE_MOVESPEED_PLAYER);
 
@@ -304,6 +328,11 @@ void World::LoadConfigSettings(bool reload)
 
     // call ScriptMgr if we're reloading the configuration
     sScriptMgr->OnAfterConfigLoad(reload);
+
+    // Research 37, feed50: the Secondary experience feed's keys and gate, after the modules' OnAfterConfigLoad (above), so a declaration shows
+    // (startup logs it in SetInitialWorldSettings)
+    if (reload)
+        sMWExperience->LogGate("reload config");
 }
 
 /// Initialize the World
@@ -411,6 +440,24 @@ void World::SetInitialWorldSettings()
     LOG_INFO("server.loading", "Initialize Data Stores...");
     LoadDBCStores(_dataPath);
     DetectDBCLang();
+
+    // MergedWorlds: which world each item and spell ID belongs to, before the spell infos and item templates are built (they keep it)
+    LOG_INFO("server.loading", "Loading MergedWorlds world ID ranges...");
+    MWWorlds::LoadWorldIDRanges();
+
+    // MergedWorlds power types: the registry of the power indexes past the stock seven (names, worlds, colours), read once and never changed after
+    LOG_INFO("server.loading", "Loading MergedWorlds power types...");
+    MWPowers::LoadPowerTypes();
+
+    // MergedWorlds class system: the worlds and classes (mw_world, mw_class), read once and never changed after.  The modules register their bonus
+    // rules from OnAfterConfigLoad, which ran before this; the players' class sets read both from the first login
+    LOG_INFO("server.loading", "Loading MergedWorlds classes...");
+    sMWClassMgr->LoadFromDB();
+
+    // MergedWorlds Meta Progression (research 30, 30-M1): the grid, read once and never changed after; it needs the worlds above for each world's
+    // top level.  An empty grid leaves the feature off; a broken one turns it off with an error per fault, never the server
+    LOG_INFO("server.loading", "Loading MergedWorlds Meta Progression grid...");
+    sMWMetaMgr->LoadFromDB();
 
     // Load cinematic cameras
     LoadM2Cameras(_dataPath);
@@ -618,6 +665,8 @@ void World::SetInitialWorldSettings()
 
     LOG_INFO("server.loading", "Loading Gameobject Data...");
     sObjectMgr->LoadGameobjects();
+    // MergedWorlds (MW-DEV A1a, astral): the physical-only spawn marks; no heading line (silent when there are none: the startup log is unchanged)
+    sObjectMgr->LoadSpawnAstralExclusions();
 
     LOG_INFO("server.loading", "Loading Spawn Group Data...");
     sObjectMgr->LoadSpawnGroups();                                 // must be after LoadCreatures() and LoadGameobjects()
@@ -1068,6 +1117,22 @@ void World::SetInitialWorldSettings()
     LOG_INFO("server.loading", "Loading AntiDos opcode policies");
     sWorldGlobals->LoadAntiDosOpcodePolicies();
 
+    // MergedWorlds class system: which class owns each spell and skill line, and what is character-wide (MWClassOwnership.cpp).  After every
+    // spell and skill store is final and the modules registered their world handlers (OnAfterConfigLoad); frozen from here on
+    LOG_INFO("server.loading", "Building MergedWorlds class ownership...");
+    sMWClassMgr->BuildClassOwnership();
+    // Stage 6 chunk 6.1: the class-spell registry (the level rows the modules registered from OnAfterConfigLoad), judged against the ownership just
+    // built; frozen from here on.  The trainers are already loaded (LoadTrainers, above): BuildClassOwnership registered the world-class trainers'
+    // TRAINER rows (27-T1, D1064), and this also logs the trainers of types 0-3 selling a gated spell
+    LOG_INFO("server.loading", "Building MergedWorlds class spell levels...");
+    sMWClassMgr->BuildClassSpellLevels();
+    // MergedWorlds (MW-DEV CORE-QUEUE 8k C1): the module guardians' summon-properties rows the modules registered from OnAfterConfigLoad, checked
+    // against the summon-properties store (SummonProperties.dbc and summonproperties_dbc, loaded with the DBC stores); frozen from here on
+    LOG_INFO("server.loading", "Checking MergedWorlds module guardians...");
+    MWModuleGuardians::Freeze();
+    // Research 37, feed50: the Secondary experience feed's keys and gate (MWExperience.h; the cross-world baseline tables of 37-E1 are gone)
+    sMWExperience->LogGate("startup");
+
     sScriptMgr->OnBeforeWorldInitialized();
 
     if (getBoolConfig(CONFIG_PRELOAD_ALL_NON_INSTANCED_MAP_GRIDS))
@@ -1077,6 +1142,11 @@ void World::SetInitialWorldSettings()
         for (uint32 i = 0; i < sMapStore.GetNumRows(); ++i)
         {
             MapEntry const* mapEntry = sMapStore.LookupEntry(i);
+
+            // MergedWorlds (MW-DEV A1a, astral): no astral twin Map at startup (they are made when first entered).  continue, not break: a
+            // future id band above the astral one is still walked
+            if (MapWorlds::IsAstralMap(i))
+                continue;
 
             if (mapEntry && !mapEntry->Instanceable())
             {
@@ -1172,6 +1242,7 @@ void World::Update(uint32 diff)
 
     ///- Update the game time and check for shutdown time
     _UpdateGameTime();
+    MWAstralVeils::Update();
     Seconds currentGameTime = GameTime::GetGameTime();
 
     sWorldUpdateTime.UpdateWithDiff(diff);

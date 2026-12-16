@@ -172,7 +172,10 @@ enum EUnitFields
     UNIT_FIELD_MAXHEALTHMODIFIER              = OBJECT_END + 0x008B, // Size: 1, Type: FLOAT, Flags: PRIVATE, OWNER
     UNIT_FIELD_HOVERHEIGHT                    = OBJECT_END + 0x008C, // Size: 1, Type: FLOAT, Flags: PUBLIC
     UNIT_FIELD_PADDING                        = OBJECT_END + 0x008D, // Size: 1, Type: INT, Flags: NONE
-    UNIT_END                                  = OBJECT_END + 0x008E,
+    // MergedWorlds power extension: power indexes 7..31 (MAX_POWERS), after every stock unit field so none of them moves (Unit::GetPowerUpdateField)
+    UNIT_FIELD_POWER_EXT                      = OBJECT_END + 0x008E, // Size: 25, Type: INT, Flags: PUBLIC
+    UNIT_FIELD_MAXPOWER_EXT                   = OBJECT_END + 0x00A7, // Size: 25, Type: INT, Flags: PUBLIC
+    UNIT_END                                  = OBJECT_END + 0x00C0,
 
     PLAYER_DUEL_ARBITER                       = UNIT_END + 0x0000, // Size: 2, Type: LONG, Flags: PUBLIC
     PLAYER_FLAGS                              = UNIT_END + 0x0002, // Size: 1, Type: INT, Flags: PUBLIC
@@ -399,6 +402,25 @@ enum EUnitFields
     PLAYER_FIELD_ACCOUNT_BANK_PAD             = UNIT_END + 0x0553, // Size: 1, Type: INT, Flags: NONE
     PLAYER_END                                = UNIT_END + 0x0554,
 };
+
+// MergedWorlds power extension (MWDevNotes research 08 sections 2.1 and 6, E:\MW\SHARED.md 5.2 and 11): the unit block ends with the two
+// fields of power indexes 7..31, so UNIT_END is 50 fields later than stock and every PLAYER_* field 50 later in absolute index (each keeps its
+// value relative to UNIT_END).  A client built for this layout sets MW_CLIENT_FLAG_POWER_EXT_LAYOUT in its content byte, the high byte of
+// CMSG_AUTH_SESSION's client data version (client MWContent::CONTENT_FLAG_POWER_EXT_LAYOUT).  The server turns away a client without it, GMs
+// too, at both doors (WorldSocket::HandleAuthSession and MWHandoffMgr's handoff): an older client would read every player field 200 bytes off.
+// The other way round, AUTH_OK ends with MW_SERVER_LAYOUT_ID (WorldSession::SendAuthResponse, SendAuthWaitQueue), and a client that doesn't
+// find its own layout's id there disconnects (client MWContent::SERVER_LAYOUT_ID)
+#define MW_CLIENT_FLAG_POWER_EXT_LAYOUT             0x10
+#define MW_CLIENT_FLAGS_SHIFT                       24
+#define MW_SERVER_LAYOUT_ID                         1
+inline bool MWClientHasPowerExtLayout(unsigned int clientDataVersion)
+{
+    return ((clientDataVersion >> MW_CLIENT_FLAGS_SHIFT) & MW_CLIENT_FLAG_POWER_EXT_LAYOUT) != 0;
+}
+static_assert(UNIT_FIELD_POWER_EXT == UNIT_FIELD_PADDING + 1, "The power extension fields follow the last stock unit field");
+static_assert(UNIT_FIELD_MAXPOWER_EXT == UNIT_FIELD_POWER_EXT + 25, "UNIT_FIELD_POWER_EXT holds power indexes 7..31");
+static_assert(UNIT_END == OBJECT_END + 0x00C0, "The unit field layout changed: give it a new client layout bit (E:\\MW\\SHARED.md 5.2), check it in WorldSocket::HandleAuthSession and MWHandoffMgr, and change MW_SERVER_LAYOUT_ID");
+static_assert(PLAYER_END - UNIT_END == 0x0554, "The player field layout changed: give it a new client layout bit (E:\\MW\\SHARED.md 5.2) and check it in WorldSocket::HandleAuthSession and MWHandoffMgr");
 
 enum EGameObjectFields
 {

@@ -115,6 +115,15 @@ void GridObjectLoader::LoadGameObjects(CellGuidSet const& guid_set, Map* map)
 
 void GridObjectLoader::LoadAllCellsInGrid()
 {
+    // MergedWorlds (MW-DEV A1a, astral; research 17b 7.1, D452): an astral twin inherits its physical map's spawns (minus the physical-only
+    // ones, refused in the load functions), then loads its own astral-only rows below
+    if (_map->IsAstral())
+    {
+        CellObjectGuids const& data_guids = sObjectMgr->GetGridObjectGuids(_map->GetDataId(), _map->GetSpawnMode(), _grid.GetId());
+        LoadGameObjects(data_guids.gameobjects, _map);
+        LoadCreatures(data_guids.creatures, _map);
+    }
+
     CellObjectGuids const& cell_guids = sObjectMgr->GetGridObjectGuids(_map->GetId(), _map->GetSpawnMode(), _grid.GetId());
     LoadGameObjects(cell_guids.gameobjects, _map);
     LoadCreatures(cell_guids.creatures, _map);

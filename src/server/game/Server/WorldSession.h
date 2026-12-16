@@ -30,12 +30,14 @@
 #include "DatabaseEnv.h"
 #include "Duration.h"
 #include "GossipDef.h"
+#include "MWCreateBlock.h"
 #include "Packet.h"
 #include "QueryHolder.h"
 #include "SharedDefines.h"
 #include "World.h"
 #include <map>
 #include <memory>
+#include <unordered_map>
 #include <utility>
 
 class Creature;
@@ -299,10 +301,39 @@ public:
     ObjectGuid GetGuid() const { return _guid; }
     uint32 GetAccountId() const { return _accountId; }
     bool Initialize();
+    // MW-DEV 18.19a: the world this login enters by identity (MSG_MW_LOGIN_IDENTITY, Handlers\MWLoginIdentity.h); 0xFF: a plain login
+    uint8 GetMWLoginWorld() const { return _mwLoginWorld; }
+    void SetMWLoginWorld(uint8 world) { _mwLoginWorld = world; }
 
 private:
     uint32 _accountId;
     ObjectGuid _guid;
+    uint8 _mwLoginWorld = 0xFF;
+};
+
+// MW-DEV 18.15a (research 18 chunk 18.15; the code is Handlers\MWCharEnum.h/.cpp): one character of the last framed character list, kept by the
+// session for 18.19's request (memory only): the saved world and, per LISTED world, its reason (0: loginable).  A world not in the map is not
+// listed.  The saved world is always listed (reason 3 when its module is off)
+class MWEnumQueryHolder;
+struct MWEnumCharacterCache
+{
+    uint8 SavedWorld = 0;
+    std::map<uint8, uint8> ReasonByWorld;
+    uint16 SpotWorldMask = 0;       // MW-DEV 18.19 review S3c: bit w set when world w's entry has a stored spot (MW_ENUM_ID_HAS_POSITION)
+    bool HasHomebind = false;       // T903: the character_homebind row as listed (0x570's reason 7 takes it as Player::_LoadHomeBind does)
+    uint32 HomebindMap = 0;
+    float HomebindX = 0.0f;
+    float HomebindY = 0.0f;
+    float HomebindZ = 0.0f;
+};
+
+// MW-DEV 18.19a (research 18 chunk 18.19, PLAN Rev 1 S14; the code is Handlers\MWLoginIdentity.h/.cpp): a login by identity the session
+// accepted (MSG_MW_LOGIN_IDENTITY answered 0).  One per session; world 0xFF (MW_LOGIN_IDENTITY_NO_WORLD): none
+struct MWLoginIdentityStash
+{
+    ObjectGuid Guid;
+    uint8 World = 0xFF;
+    uint32 IssuedMS = 0;
 };
 
 constexpr Seconds PLAY_TIME_LIMIT_APPROACHING_PARTIAL = Hours(2) + Minutes(30);
@@ -370,6 +401,14 @@ public:
         : Name(std::move(name)), Race(race), Class(playerClass), Gender(gender), Skin(skin), Face(face),
         HairStyle(hairStyle), HairColor(hairColor), FacialHair(facialHair) { }
 
+    // MergedWorlds research 18 chunk 18.4a: the core create block (MWCreateBlock.h), parsed by HandleCharCreateOpcode; present false without one
+    MWCreateBlock const& GetMWCreate() const { return MWCreate; }
+    uint8 GetRace() const { return Race; }
+    uint8 GetClass() const { return Class; }
+    uint8 GetGender() const { return Gender; }
+    std::string const& GetName() const { return Name; }
+    std::vector<uint8> const& GetModData() const { return ModData; }   // The bytes after the create block (mod-everquest's 9)
+
 protected:
     /// User specified variables
     std::string Name;
@@ -383,6 +422,7 @@ protected:
     uint8 FacialHair = 0;
     uint8 OutfitId = 0;
     std::vector<uint8> ModData; // Anything the client sent after the standard fields, for modules
+    MWCreateBlock MWCreate;     // MergedWorlds research 18 chunk 18.4a
 
     /// Server side data
     uint8 CharCount = 0;
@@ -554,12 +594,27 @@ public:
     }
 
     void LogoutPlayer(bool save, bool redirecting = false);
+    // MergedWorlds 8c1 (T391): the next LogoutPlayer of this session does not save the player, whoever calls it (the deferred logout in
+    // Update, the destructor, a kick); used once, then cleared.  For a module's failure path that must not write the player back.
+    void SetLogoutWithoutSave() { _logoutWithoutSave = true; }
+    bool IsLogoutWithoutSave() const { return _logoutWithoutSave; }
+    // MergedWorlds (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h): while PlayerScript::OnPlayerBeforePetCommand runs from a pet-command site, which
+    // site and the pet cast's cast count, for MWModuleGuardians::EndPetCast.  Set only by MWModuleGuardians::PetCommandScope
+    int16 GetMWPetCommandCast() const { return _mwPetCommandCast; }
+    void SetMWPetCommandCast(int16 cast) { _mwPetCommandCast = cast; }
     void KickPlayer(bool setKicked = true) { return this->KickPlayer("Unknown reason", setKicked); }
+    // MergedWorlds CORE-QUEUE 8c2 (Lane CoH's finding): a string literal converts to bool before std::string, so KickPlayer("reason") picked the
+    // overload above and logged "Unknown reason"; this one takes it
+    void KickPlayer(char const* reason, bool setKicked = true) { return this->KickPlayer(std::string(reason), setKicked); }
     void KickPlayer(std::string const& reason, bool setKicked = true);
 
     // Returns true if all contained hyperlinks are valid
     // May kick player on false depending on world config (handler should abort)
     bool ValidateHyperlinksAndMaybeKick(std::string_view str);
+    // MergedWorlds (30-M4b, Integrator T1188): the same for a message the caller may change: a failing mwmeta link (another grid version, an unknown
+    // node, edited text) is first rewritten as its plain [text] (Acore::Hyperlinks::StripInvalidMWMetaLinks), then the check above runs.  Chat and
+    // tickets pass a std::string and take this one
+    bool ValidateHyperlinksAndMaybeKick(std::string& str);
     // Returns true if the message contains no hyperlinks
     // May kick player on false depending on world config (handler should abort)
     bool DisallowHyperlinksAndMaybeKick(std::string_view str);
@@ -710,7 +765,24 @@ public:                                                 // opcodes handlers
     // MergedWorlds devops: world handoff (MWDevops/MWHandoff.cpp)
     void MWHandoffEnterWorld(ObjectGuid playerGuid);
     std::shared_ptr<WorldSocket> const& MWGetSocket() const { return m_Socket; }
-    void HandleCharEnum(PreparedQueryResult result);
+    // MW-DEV 18.15a: mwHolder set for an announced session's list (the framed block), null for the legacy list
+    void HandleCharEnum(PreparedQueryResult result, MWEnumQueryHolder const* mwHolder = nullptr);
+    // MW-DEV 18.15a: the session announced the framed list (CMSG_CHAR_ENUM's body was MW_ENUM_ANNOUNCE_MAGIC, MWCharEnum.h); never cleared
+    bool MWEnumAnnounced() const { return _mwEnumAnnounced; }
+    // MW-DEV 18.15a: a character of the last framed list (null: not in it, or the last list was legacy).  For 18.19's request
+    MWEnumCharacterCache const* GetMWEnumCharacter(ObjectGuid::LowType guidLow) const
+    {
+        auto itr = _mwEnumIdentities.find(guidLow);
+        return itr != _mwEnumIdentities.end() ? &itr->second : nullptr;
+    }
+    // MW-DEV 18.19a (Handlers\MWLoginIdentity.cpp, PLAN Rev 1 S14): the accepted request is dropped by a new list, a delete, a login of
+    // another character, the reconnect path and expiry (10 s, review S2); a login of its character moves it into the login's own state
+    // (_mwLoginIdentityLogin), which the delayed path keeps and QueryPlayerLogin hands to the LoginQueryHolder, so no later request touches it
+    void DropMWLoginIdentity(char const* why);
+    void TakeMWLoginIdentityForLogin(ObjectGuid playerGuid);
+    void DropMWLoginIdentityLogin(char const* why);
+    // The world the login of playerGuid enters by identity, taken out of the login's state (MW_LOGIN_IDENTITY_NO_WORLD: a plain login)
+    uint8 TakeMWLoginWorld(ObjectGuid playerGuid);
     void HandlePlayerLoginFromDB(LoginQueryHolder const& holder);
     // MergedWorlds account bank: a login waits while another character of the account is still in the world or being saved
     void QueryPlayerLogin(ObjectGuid playerGuid);
@@ -983,6 +1055,39 @@ public:                                                 // opcodes handlers
     void HandleLearnTalentOpcode(WorldPacket& recvPacket);
     void HandleLearnPreviewTalents(WorldPacket& recvPacket);
     void HandleTalentWipeConfirmOpcode(WorldPacket& recvPacket);
+    void HandleMWClassBuildSetOpcode(WorldPacket& recvPacket);    // MergedWorlds class system (stage 6 chunk 6.4a): CMSG_MW_CLASS_BUILD_SET
+    void HandleMWEquipmentChoiceOpcode(WorldPacket& recvPacket);  // MergedWorlds class system (stage 8 chunk 8.3): CMSG_MW_EQUIPMENT_CHOICE
+    void HandleMWInventorySelectOpcode(WorldPacket& recvPacket);  // MergedWorlds class system (stage 9 chunk 9.3): CMSG_MW_INVENTORY_SELECT
+    void HandleMWInventoryMoveOpcode(WorldPacket& recvPacket);    // MergedWorlds class system (stage 9 chunk 9.3): CMSG_MW_INVENTORY_MOVE
+    void HandleMWInventoryMoveAllOpcode(WorldPacket& recvPacket); // MergedWorlds class system (T172): CMSG_MW_INVENTORY_MOVE_ALL
+    void HandleMWClassSwitchOpcode(WorldPacket& recvPacket);      // MergedWorlds class system (stage 10 chunk 10.7): CMSG_MW_CLASS_SWITCH
+    // Lane Core classset31 step D: the request's whole handling after the opcode's cooldown (HandleMWClassSwitchOpcode); also GM .mwclass request's
+    // (a test tool: the very same checks and the same MWClassSwitchRequest, inPlace included, with no cooldown).  The world thread, no map updating
+    void HandleMWClassSwitchRequest(uint8 primaryWorld, uint16 primaryClassId, uint8 secondaryWorld, uint16 secondaryClassId, uint8 placeWorld, uint8 placePlane);
+    void HandleMWProgressionPacketOpcode(WorldPacket& recvPacket); // MergedWorlds (research 34 D1640, 34-A1; research 35 D1822, 8c): CMSG_MW_EQ_AA_REQUEST, CMSG_MW_EQ_AA_APPLY, CMSG_MW_PROGRESSION_REQUEST
+    void HandleMWLinkCastIntentOpcode(WorldPacket& recvPacket);   // MergedWorlds Ability Link (research 29, 29-E1): CMSG_MW_LINK_CAST_INTENT
+    void HandleMWActionLinkSetOpcode(WorldPacket& recvPacket);    // MergedWorlds Ability Link (research 29, 29-E1): CMSG_MW_ACTION_LINK_SET
+    void HandleMWLoginIdentityOpcode(WorldPacket& recvPacket);    // MW-DEV 18.19a (Handlers\MWLoginIdentity.cpp): MSG_MW_LOGIN_IDENTITY
+    void HandleMWMetaRequestOpcode(WorldPacket& recvPacket);      // MergedWorlds Meta Progression (research 30 section 8.3, 30-M4; Handlers\MetaHandler.cpp): CMSG_MW_META_REQUEST
+    void HandleMWMetaApplyOpcode(WorldPacket& recvPacket);        // MergedWorlds Meta Progression (research 30 section 8.4, 30-M4): CMSG_MW_META_APPLY
+    // 30-M4: the session's Meta request and apply windows (Handlers\MetaHandler.cpp; the world thread only, both handlers are PROCESS_THREADUNSAFE)
+    struct MWMetaSessionThrottle
+    {
+        bool requestSeen[3] = { false, false, false };  // 0x56C what 0 state, 3 view, 4 pins: each its own window of MW_META_REQUEST_SPACING_MS (review
+        uint32 lastRequestMs[3] = { 0, 0, 0 };          // S4); a view or pins request inside it is dropped, a state request answered by the next push
+        bool gridSeen = false;          // 0x56C what 1, 2: one grid stream per MW_META_GRID_STREAM_SPACING_MS (the first at once)
+        uint32 lastGridMs = 0;
+        uint32 applyWindowMs = 0;       // 0x56D (review S7): at most MW_META_APPLY_FLOOD_MAX per MW_META_APPLY_FLOOD_WINDOW_MS, counted before any read
+        uint32 applyCount = 0;
+        bool floodOwed = false;         // review M1: the window's one coalesced busy state is already marked
+        bool floodLogged = false;       // one INFO line a session for each kind of drop
+        bool malformedLogged = false;
+        bool requestVersionLogged = false;  // 30-M4b: a 0x56C with another version than 3 (ignored), logged at DEBUG once a session
+    };
+    MWMetaSessionThrottle& GetMWMetaThrottle() { return _mwMetaThrottle; }
+    // MergedWorlds class system (stage 10 chunk 10.7): SMSG_MW_CLASS_LIST to this session, with the place given (MW_CLASS_LIST_PLACE_NONE at the
+    // character list).  After every SMSG_CHAR_ENUM (its own message, never appended to the list) and by Player::SendClassList in the world
+    void SendClassList(uint8 placeWorld, uint8 placePlane);
     void HandleUnlearnSkillOpcode(WorldPacket& recvPacket);
 
     void HandleQuestgiverStatusQueryOpcode(WorldPacket& recvPacket);
@@ -1317,6 +1422,13 @@ private:
     // characters who failed on Player::BuildEnumData shouldn't login
     GuidSet _legitCharacters;
 
+    // MW-DEV 18.15a: the framed character list (Handlers\MWCharEnum.h)
+    bool _mwEnumAnnounced = false;
+    std::unordered_map<ObjectGuid::LowType, MWEnumCharacterCache> _mwEnumIdentities;   // Cleared by every list, refilled by a framed one
+    // MW-DEV 18.19a: the accepted request, and the login it was moved into (the session's world thread only)
+    MWLoginIdentityStash _mwLoginIdentity;
+    MWLoginIdentityStash _mwLoginIdentityLogin;
+
     ObjectGuid::LowType m_GUIDLow;                     // set logined or recently logout player (while m_playerRecentlyLogout set)
     Player* _player;
     std::shared_ptr<WorldSocket> m_Socket;
@@ -1347,6 +1459,7 @@ private:
     bool m_playerLogout;                                // code processed in LogoutPlayer
     bool m_playerRecentlyLogout;
     bool m_playerSave;
+    bool _logoutWithoutSave;                            // MergedWorlds 8c1: SetLogoutWithoutSave
     LocaleConstant m_sessionDbcLocale;
     LocaleConstant m_sessionDbLocaleIndex;
     std::atomic<uint32> m_latency;
@@ -1362,6 +1475,14 @@ private:
     ObjectGuid m_currentGuildBankerGUID; // MergedWorlds: set by SendShowGuildBank
     uint32 _offlineTime;
     bool _kicked;
+    // MergedWorlds class system (stage 10 chunk 10.7, review L1): getMSTime() of the last CMSG_MW_CLASS_SWITCH handled; requests closer than
+    // MW_CLASS_SWITCH_REQUEST_COOLDOWN_MS to it are dropped unanswered (HandleMWClassSwitchOpcode)
+    uint32 _mwClassSwitchRequestTime = 0;
+    bool _mwClassSwitchRequested = false;
+    MWMetaSessionThrottle _mwMetaThrottle;  // MergedWorlds Meta Progression (30-M4): HandleMWMetaRequestOpcode, HandleMWMetaApplyOpcode
+    // MergedWorlds (MW-DEV CORE-QUEUE 8k C1): MW_PET_COMMAND_CAST_NONE (-2) outside the hook, MW_PET_COMMAND_CAST_ACTION (-1) in it from
+    // CMSG_PET_ACTION, else CMSG_PET_CAST_SPELL's cast count
+    int16 _mwPetCommandCast = -2;
     // Packets cooldown
     time_t _calendarEventCreationCooldown;
 

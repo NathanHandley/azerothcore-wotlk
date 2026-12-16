@@ -17,6 +17,7 @@
 
 #include "Config.h"
 #include "Creature.h"
+#include "MWMeta.h"
 #include "Pet.h"
 #include "Player.h"
 #include "ScriptMgr.h"
@@ -215,8 +216,9 @@ bool Player::UpdateAllStats()
     UpdateAttackPowerAndDamage(true);
     UpdateMaxHealth();
 
-    for (uint8 i = POWER_MANA; i < MAX_POWERS; ++i)
-        UpdateMaxPower(Powers(i));
+    // MergedWorlds power extension: the stock seven and the active indexes from 8 (and one that just stopped being active), not all 32, so
+    // OnPlayerAfterUpdateMaxPower isn't sent 25 more times
+    UpdateAllMaxPowers();
 
     UpdateAllRatings();
     UpdateAllCritPercentages();
@@ -320,11 +322,46 @@ void Player::UpdateMaxHealth()
     value *= GetPctModifierValue(unitMod, TOTAL_PCT);
 
     sScriptMgr->OnPlayerAfterUpdateMaxHealth(this, value);
+    // MergedWorlds Meta Progression (30-M3a-core, read site 1; research 30 6.1 MaxHealthPct, D1345), after the modules' hook (a module never applies
+    // max health; plan B2).  30-M3b-core (C3b, T4; reverses part of T1150): (value + flat) x (1 + pct / 100), each slot only where its world set names
+    // the engine playing now (IsMetaStatLiveHere): MaxHealthFlat (32) and MaxHealthPct (1) outside the Ragnarok and City of Heroes forms (Ragnarok's
+    // line is VIT, 53, mod-rowow's), MaxHealthPctCoH (33) in the City of Heroes form only.  Review S2: never below 1 (a total at or below -100 with no
+    // cap row, a negative flat, or a module's clamp to 1 times a factor under 1), inside the Meta branch only, so the stock value is untouched.
+    // Three loads and one branch when none is held.  A game form's start or end works this out again (bonusFormRefresh)
+    float const metaFlat = GetMetaBonus(MW_META_STAT_MAX_HEALTH_FLAT);
+    float const metaPct = GetMetaBonus(MW_META_STAT_MAX_HEALTH_PCT);
+    float const metaPctCoH = GetMetaBonus(MW_META_STAT_MAX_HEALTH_PCT_COH);
+    if (metaFlat != 0.0f || metaPct != 0.0f || metaPctCoH != 0.0f)
+    {
+        if (metaFlat != 0.0f && IsMetaStatLiveHere(MW_META_STAT_MAX_HEALTH_FLAT))
+            value += metaFlat;
+        float const pct = (metaPct != 0.0f && IsMetaStatLiveHere(MW_META_STAT_MAX_HEALTH_PCT) ? metaPct : 0.0f) +
+            (metaPctCoH != 0.0f && IsMetaStatLiveHere(MW_META_STAT_MAX_HEALTH_PCT_COH) ? metaPctCoH : 0.0f);
+        if (pct != 0.0f)
+            value *= GetMetaFactor(pct);
+        value = std::max(value, 1.0f);
+    }
     SetMaxHealth((uint32)value);
 }
 
 void Player::UpdateMaxPower(Powers power)
 {
+    if (!IsValidPowerIndex(power))
+        return;
+
+    // MergedWorlds powers (ask 16, research 08 section 7.1): a power no active class uses has no maximum, whatever items and auras add, and no
+    // module hook gives it one (GetActivePowerMask; a game identity form's mask while one is on)
+    if (!HasActivePowerType(power))
+    {
+        SetMaxPower(power, 0);
+        return;
+    }
+
+    // MergedWorlds power extension: an active index from 8 (Ragnarok SP, City of Heroes endurance, ...) has no create value (GetCreatePowers is
+    // 0), so its maximum is what its own modifiers add (UnitMods has one group per index) until the owning game's module gives it its own in
+    // OnPlayerAfterUpdateMaxPower below: that hook is the per-power maximum handler of research 08 section 2.7, so a new game needs no core
+    // change.  Only an active power gets here (above); UpdateAllMaxPowers asks for the active indexes only
+
     UnitMods unitMod = UnitMods(static_cast<uint16>(UNIT_MOD_POWER_START) + power);
 
     float bonusPower = (power == POWER_MANA && GetCreatePowers(power) > 0) ? GetManaBonusFromIntellect() : 0;
@@ -335,6 +372,53 @@ void Player::UpdateMaxPower(Powers power)
     value *= GetPctModifierValue(unitMod, TOTAL_PCT);
 
     sScriptMgr->OnPlayerAfterUpdateMaxPower(this, power, value);
+    // MergedWorlds Meta Progression (30-M3a-core, read site 2; D1345), after the modules' hook (a module never applies a pool's maximum), in a game form
+    // too.  30-M3b-core (C3b, T4): per pool, (value + flat) x (1 + pct / 100):
+    //   mana                       MaxManaPct (2) and MaxManaFlat (34)
+    //   Ragnarok SP (8)            MaxSPPct (35) and MaxSPFlat (36) (30-M5: Ragnarok's status MaxSP in its form reads this scaled maximum, T1150)
+    //   City of Heroes endurance (9)  MaxCoHPowerFlat (37)
+    //   rage, energy, runic power  MaxRageEnergyRunicFlat (38), in the points the player sees: rage and runic power hold 10 internal points to one
+    // Never focus, happiness or runes, and no later world's pool until its lane names its slots (M3a review N4 by design).  Two loads and one branch
+    // for a pool with slots, none for the rest; never below 0 inside the Meta branch
+    MWMetaStat metaFlatStat = MW_META_STAT_NONE;
+    MWMetaStat metaPctStat = MW_META_STAT_NONE;
+    float metaFlatScale = 1.0f;
+    switch (power)
+    {
+        case POWER_MANA:
+            metaPctStat = MW_META_STAT_MAX_MANA_PCT;
+            metaFlatStat = MW_META_STAT_MAX_MANA_FLAT;
+            break;
+        case POWER_RO_SP:
+            metaPctStat = MW_META_STAT_MAX_SP_PCT;
+            metaFlatStat = MW_META_STAT_MAX_SP_FLAT;
+            break;
+        case POWER_COH_ENDURANCE:
+            metaFlatStat = MW_META_STAT_MAX_COH_POWER_FLAT;
+            break;
+        case POWER_RAGE:
+        case POWER_RUNIC_POWER:
+            metaFlatStat = MW_META_STAT_MAX_RAGE_ENERGY_RUNIC_FLAT;
+            metaFlatScale = 10.0f;
+            break;
+        case POWER_ENERGY:
+            metaFlatStat = MW_META_STAT_MAX_RAGE_ENERGY_RUNIC_FLAT;
+            break;
+        default:
+            break;
+    }
+    if (metaFlatStat != MW_META_STAT_NONE)
+    {
+        float const metaFlat = GetMetaBonus(metaFlatStat);
+        float const metaPct = metaPctStat != MW_META_STAT_NONE ? GetMetaBonus(metaPctStat) : 0.0f;
+        if (metaFlat != 0.0f || metaPct != 0.0f)
+        {
+            value += metaFlat * metaFlatScale;
+            if (metaPct != 0.0f)
+                value *= GetMetaFactor(metaPct);
+            value = std::max(value, 0.0f);
+        }
+    }
     SetMaxPower(power, uint32(value));
 }
 
@@ -685,6 +769,11 @@ void Player::UpdateCritPercentage(WeaponAttackType attType)
     float value = GetBaseModValue(modGroup, FLAT_MOD) + GetBaseModValue(modGroup, PCT_MOD) + GetRatingBonusValue(cr);
     // Modify crit from weapon skill and maximized defense skill of same level victim difference
     value += (int32(GetWeaponSkillValue(attType)) - int32(GetMaxSkillValueForLevel())) * 0.04f;
+    // MergedWorlds Meta Progression (30-M3b-core, read site 7; CritChancePts): points added to the stored crit chance of each attack (before the limit
+    // below).  Skipped in a game form (the form's engine rolls its own crits: City of Heroes reads 7 as a base chance, 30-M6); a form's start or end
+    // works this out again (bonusFormRefresh)
+    if (float const metaBonus = GetMetaReadBonus(MW_META_STAT_CRIT_CHANCE_PTS, true))
+        value += metaBonus;
 
     if (sConfigMgr->GetOption<bool>("Stats.Limits.Enable", false))
     {
@@ -857,6 +946,10 @@ void Player::UpdateSpellCritChance(uint32 school)
     crit += GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_SPELL_CRIT_CHANCE_SCHOOL, 1 << school);
     // Increase crit from spell crit ratings
     crit += GetRatingBonusValue(CR_CRIT_SPELL);
+    // MergedWorlds Meta Progression (30-M3b-core, read site 7; CritChancePts): points added to each magic school's stored spell crit chance (the
+    // physical school has none, above).  Skipped in a game form, as the melee site
+    if (float const metaBonus = GetMetaReadBonus(MW_META_STAT_CRIT_CHANCE_PTS, true))
+        crit += metaBonus;
 
     // Store crit value
     SetFloatValue(PLAYER_SPELL_CRIT_PERCENTAGE1 + school, crit);
@@ -868,22 +961,32 @@ void Player::UpdateArmorPenetration(int32 amount)
     SetUInt32Value(PLAYER_FIELD_COMBAT_RATING_1 + static_cast<uint16>(CR_ARMOR_PENETRATION), amount);
 }
 
+// MergedWorlds Meta Progression (30-M3b-core, read site 43; HitChancePts): points added to the stored melee, ranged and spell hit chances, as hit
+// rating adds (attacks and spells miss less).  Review S6: skipped in a game form (the slot's world set is WoW and EQ, as the inert flag says; City of
+// Heroes powers rolled by the core take CoH's own Accuracy, 44, instead); a form's start and end work it out again (bonusFormRefresh runs
+// UpdateAllStats, which reaches all three through UpdateAllRatings)
 void Player::UpdateMeleeHitChances()
 {
     m_modMeleeHitChance = (float)GetTotalAuraModifier(SPELL_AURA_MOD_HIT_CHANCE);
     m_modMeleeHitChance += GetRatingBonusValue(CR_HIT_MELEE);
+    if (float const metaBonus = GetMetaReadBonus(MW_META_STAT_HIT_CHANCE_PTS, true))
+        m_modMeleeHitChance += metaBonus;
 }
 
 void Player::UpdateRangedHitChances()
 {
     m_modRangedHitChance = (float)GetTotalAuraModifier(SPELL_AURA_MOD_HIT_CHANCE);
     m_modRangedHitChance += GetRatingBonusValue(CR_HIT_RANGED);
+    if (float const metaBonus = GetMetaReadBonus(MW_META_STAT_HIT_CHANCE_PTS, true))
+        m_modRangedHitChance += metaBonus;
 }
 
 void Player::UpdateSpellHitChances()
 {
     m_modSpellHitChance = (float)GetTotalAuraModifier(SPELL_AURA_MOD_SPELL_HIT_CHANCE);
     m_modSpellHitChance += GetRatingBonusValue(CR_HIT_SPELL);
+    if (float const metaBonus = GetMetaReadBonus(MW_META_STAT_HIT_CHANCE_PTS, true))
+        m_modSpellHitChance += metaBonus;
 }
 
 void Player::UpdateAllSpellCritChances()
@@ -983,7 +1086,9 @@ void Player::UpdateEnergyRegen()
 
 void Player::UpdateRuneRegen(RuneType rune)
 {
-    if (rune >= NUM_RUNE_TYPES)
+    // A rune regeneration aura (SPELL_AURA_MOD_POWER_REGEN, misc value POWER_RUNE) can land on any player; only a Death Knight has runes
+    // (MergedWorlds stage 4, step 0f)
+    if (rune >= NUM_RUNE_TYPES || !HasRunes())
         return;
 
     uint32 cooldown = 0;
@@ -1043,7 +1148,7 @@ bool Creature::UpdateAllStats()
     UpdateAttackPowerAndDamage();
     UpdateAttackPowerAndDamage(true);
 
-    for (uint8 i = POWER_MANA; i < MAX_POWERS; ++i)
+    for (uint8 i = POWER_MANA; i < MAX_STOCK_POWERS; ++i)      // MergedWorlds power extension: creatures hold the stock seven only (research 08 2.5)
         UpdateMaxPower(Powers(i));
 
     UpdateAllResistances();
@@ -1071,11 +1176,20 @@ void Creature::UpdateArmor()
 void Creature::UpdateMaxHealth()
 {
     float value = GetTotalAuraModValue(UNIT_MOD_HEALTH);
+    // MergedWorlds Meta Progression (30-M3b-core, read site 48; PetMaxHealthPct, C3): a creature a player charms (Guardian::UpdateMaxHealth has the
+    // pets and guardians) takes its charmer's one factor.  Unit::SetCharmedBy and RemoveCharmedBy work it out at the charm's start and end, and the
+    // charmer's vector change through Player::_RefreshMetaControlledHealth; nothing is stored.  One load and one branch for any other creature
+    if (IsControlledByPlayer() && !IsTotem())
+        if (float const metaBonus = Player::GetMetaControllerBonus(this, MW_META_STAT_PET_MAX_HEALTH_PCT))
+            value = std::max(value * Player::GetMetaFactor(metaBonus), 1.0f);
     SetMaxHealth(uint32(value));
 }
 
 void Creature::UpdateMaxPower(Powers power)
 {
+    if (!IsValidPowerIndex(power))      // MergedWorlds power extension: UNIT_MOD_POWER_START + power is a power's own group below MAX_POWERS only
+        return;
+
     UnitMods unitMod = UnitMods(static_cast<uint16>(UNIT_MOD_POWER_START) + power);
 
     float value  = GetTotalAuraModValue(unitMod);
@@ -1221,7 +1335,7 @@ bool Guardian::UpdateAllStats()
     for (uint8 i = STAT_STRENGTH; i < MAX_STATS; ++i)
         UpdateStats(Stats(i));
 
-    for (uint8 i = POWER_MANA; i < MAX_POWERS; ++i)
+    for (uint8 i = POWER_MANA; i < MAX_STOCK_POWERS; ++i)      // MergedWorlds power extension: pets hold the stock seven only (research 08 2.5)
         UpdateMaxPower(Powers(i));
 
     UpdateAllResistances();
@@ -1280,11 +1394,19 @@ void Guardian::UpdateMaxHealth()
     value += GetFlatModifierValue(unitMod, TOTAL_VALUE) + stamina * multiplicator;
     value *= GetPctModifierValue(unitMod, TOTAL_PCT);
 
+    // MergedWorlds Meta Progression (30-M3b-core, read site 48; PetMaxHealthPct, C3): a pet's or guardian's max health, its player's one factor
+    // (Player::_RefreshMetaControlledHealth works it out again when the total changes).  Never below 1 inside the Meta branch
+    if (float const metaBonus = Player::GetMetaControllerBonus(this, MW_META_STAT_PET_MAX_HEALTH_PCT))
+        value = std::max(value * Player::GetMetaFactor(metaBonus), 1.0f);
+
     SetMaxHealth((uint32)value);
 }
 
 void Guardian::UpdateMaxPower(Powers power)
 {
+    if (!IsValidPowerIndex(power))      // MergedWorlds power extension: UNIT_MOD_POWER_START + power is a power's own group below MAX_POWERS only
+        return;
+
     UnitMods unitMod = UnitMods(static_cast<uint16>(UNIT_MOD_POWER_START) + power);
 
     float addValue = (power == POWER_MANA) ? std::max<float>(GetStat(STAT_INTELLECT) - GetCreateStat(STAT_INTELLECT), 0.0f) : 0.0f;

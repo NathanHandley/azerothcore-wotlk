@@ -18,6 +18,8 @@
 #include "WhoListCacheMgr.h"
 #include "AreaDefines.h"
 #include "GuildMgr.h"
+#include "MapWorlds.h"
+#include "MWClasses.h"
 #include "ObjectAccessor.h"
 #include "ScriptMgr.h"
 #include "World.h"
@@ -62,7 +64,20 @@ void WhoListCacheMgr::Update()
         WhoListWorldInfo worldInfo;
         worldInfo.ZoneID = zoneId;
         if (player->IsSpectator() == false)
+        {
+            // MW-DEV chunk 18.31 (TODO T221): a map a module registered is in that world, named by its mw_world row (Primal Earth); a module's
+            // hook may still name it (Norrath, Midgard: the same names).  Both tables never change after startup (MapWorlds is locked)
+            uint8 const mapWorld = MapWorlds::GetWorldOfMap(player->GetMapId());
+            if (mapWorld != MAP_WORLD_AZEROTH)
+                if (MWWorldInfo const* mwWorld = sMWClassMgr->GetWorldInfo(mapWorld))
+                    worldInfo.World = mwWorld->Name;
             sScriptMgr->OnPlayerWhoListInfo(player, worldInfo);
+        }
+
+        // MW-DEV chunk 18.31 (D745): the character's own roles, after the hook, so no module's identity changes them (research 18 R4.6).  The
+        // world thread, as the rest of this rebuild: the map threads that change a class set are not running now (World::Update)
+        worldInfo.PrimaryRole = player->GetRole();
+        worldInfo.SecondaryRole = player->GetSecondaryRole();
 
         _whoListStorage.emplace_back(player->GetGUID(), player->GetTeamId(), player->GetSession()->GetSecurity(), player->GetLevel(),
             player->getClass(), player->getRace(),

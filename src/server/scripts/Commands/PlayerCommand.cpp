@@ -72,9 +72,11 @@ bool Acore::PlayerCommand::HandleUnlearnSpellCommand(ChatHandler* handler, Playe
         spellId = sSpellMgr->GetFirstSpellInChain(spellId);
     }
 
-    if (target->HasSpell(spellId))
+    // MergedWorlds class system (stage 6 chunk 6.2): a learned class spell is unlearned also while it is locked or dormant (not in the spell map)
+    if (target->HasSpell(spellId) || target->HasLearnedClassSpell(spellId))
     {
         target->removeSpell(spellId, SPEC_MASK_ALL, false);
+        target->ProcessClassSpellsChange();
     }
     else
     {

@@ -26,6 +26,7 @@
 #include "Group.h"
 #include "InstanceScript.h"
 #include "Log.h"
+#include "MWWorlds.h"
 #include "ObjectMgr.h"
 #include "PetPackets.h"
 #include "Player.h"
@@ -110,7 +111,9 @@ void Pet::AddToWorld()
     {
         if (Player* owner = GetOwner())
         {
-            if (getPetType() == SUMMON_PET && owner->IsClass(CLASS_WARLOCK, CLASS_CONTEXT_PET))
+            // MergedWorlds chunk 24-P1 (D990, C6): also a pet owned by a seated non-Azeroth class, so it resummons after a mount or a teleport
+            // (Player::ResummonPetTemporaryUnSummonedIfAny) without mod-everquest's own line.  Not widened to the Death Knight or the Mage
+            if (getPetType() == SUMMON_PET && (owner->IsClass(CLASS_WARLOCK, CLASS_CONTEXT_PET) || IsOwnedBySeatedOtherWorldClass(owner)))
             {
                 owner->SetLastPetSpell(GetUInt32Value(UNIT_CREATED_BY_SPELL));
             }
@@ -241,8 +244,25 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
     bool forceLoadFromDB = false;
     sScriptMgr->OnPlayerBeforeLoadPetFromDB(owner, petEntry, petnumber, current, forceLoadFromDB);
 
-    if (!forceLoadFromDB && (owner->IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_PET) && !owner->CanSeeDKPet())) // DK Pet exception
-        return false;
+    // MergedWorlds chunk 24-P1 (D990, C1/C2): the row's owning class, resolved now by the save's rule when the row has none (a row saved before
+    // the stamp, or by a build that stamped only at the second save).  Kept in locals: the row itself (petInfo) is not touched, so the next save
+    // writes the stamp, as the save path always did, and .mwpet list shows classresolved=now until then
+    uint8 mwClassWorld = petInfo->MWWorld;
+    uint32 mwClassKey = petInfo->MWClassKey;
+    ResolveMWClassOwner(owner, petInfo->CreatedBySpellId, petInfo->CreatureId, petInfo->Type, mwClassWorld, mwClassKey);
+
+    // DK Pet exception: a Death Knight's ghoul comes back only while it is a permanent pet (Master of Ghouls).  MergedWorlds stage 5 (chunk 5.4):
+    // for the Death Knight's own kind of pet only, a summoned undead (the pairing Pet::IsPermanentPetFor makes), so a Hunter's or a Warlock's pet
+    // still loads beside a Death Knight in the other slot (with the Death Knight alone every pet it has is its ghoul, so nothing changes for it).
+    // Chunk 24-P1 (D990, C5): and only for a row owned by the Death Knight class or by no class (the ghoul's spell 52150 is owned by none); a pet
+    // of any other class always loads.  The stock test is kept and ANDed, so the blocked set only shrinks
+    if (!forceLoadFromDB && (owner->IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_PET) && !owner->CanSeeDKPet()))
+    {
+        bool const deathKnightsOrNone = mwClassWorld == MW_CLASS_WORLD_NONE || (mwClassWorld == MW_WORLD_AZEROTH && mwClassKey == CLASS_DEATH_KNIGHT);
+        CreatureTemplate const* petTemplate = sObjectMgr->GetCreatureTemplate(petInfo->CreatureId);
+        if (deathKnightsOrNone && petInfo->Type != HUNTER_PET && (!petTemplate || petTemplate->type == CREATURE_TYPE_UNDEAD))
+            return false;
+    }
 
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(petInfo->CreatedBySpellId);
 
@@ -273,6 +293,8 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
     setPetType(petInfo->Type);
     SetFaction(owner->GetFaction());
     SetUInt32Value(UNIT_CREATED_BY_SPELL, petInfo->CreatedBySpellId);
+    m_mwClassWorld = mwClassWorld;     // MergedWorlds class system: the row's stamp, or chunk 24-P1's answer for a row with none (above)
+    m_mwClassKey = mwClassKey;
 
     if (IsCritter())
     {
@@ -294,8 +316,8 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
 
     if (getPetType() == HUNTER_PET || GetCreatureTemplate()->type == CREATURE_TYPE_DEMON || GetCreatureTemplate()->type == CREATURE_TYPE_UNDEAD)
         GetCharmInfo()->SetPetNumber(petInfo->PetNumber, IsPermanentPetFor(owner)); // Show pet details tab (Shift+P) only for hunter pets, demons or undead
-    else
-        GetCharmInfo()->SetPetNumber(petInfo->PetNumber, false);
+    else // MergedWorlds chunk 24-P1 (D990, C4): additive, also a pet owned by a seated non-Azeroth class, whatever its creature type
+        GetCharmInfo()->SetPetNumber(petInfo->PetNumber, IsOwnedBySeatedOtherWorldClass(owner));
 
     SetDisplayId(petInfo->DisplayId);
     SetNativeDisplayId(petInfo->DisplayId);
@@ -561,13 +583,15 @@ void Pet::SavePetToDB(PetSaveMode mode)
         {
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_PET_BY_SLOT);
             stmt->SetData(0, ownerLowGUID);
-            stmt->SetData(1, uint8(PET_SAVE_AS_CURRENT));
-            stmt->SetData(2, uint8(PET_SAVE_LAST_STABLE_SLOT));
+            stmt->SetData(1, uint8(HUNTER_PET));       // MergedWorlds class system: another class's summoned pet is not another hunter pet
+            stmt->SetData(2, uint8(PET_SAVE_AS_CURRENT));
+            stmt->SetData(3, uint8(PET_SAVE_LAST_STABLE_SLOT));
             trans->Append(stmt);
         }
 
         // save pet
         std::string actionBar = GenerateActionBarData();
+        _ResolveMWClassOwner(owner);
 
         if (owner->GetPetStable()->CurrentPet && owner->GetPetStable()->CurrentPet->PetNumber == m_charmInfo->GetPetNumber())
         {
@@ -592,6 +616,11 @@ void Pet::SavePetToDB(PetSaveMode mode)
         stmt->SetData(14, GetPower(POWER_HAPPINESS));
         stmt->SetData(15, GameTime::GetGameTime().count());
         stmt->SetData(16, actionBar);
+        // MergedWorlds class system: the class that owns the pet and the character it belongs to, written by the save itself (REPLACE
+        // writes every column, so a value set any other way would not outlive the next save)
+        stmt->SetData(17, m_mwClassWorld);
+        stmt->SetData(18, m_mwClassKey);
+        stmt->SetData(19, ownerLowGUID);
 
         trans->Append(stmt);
         CharacterDatabase.CommitTransaction(trans);
@@ -1071,13 +1100,24 @@ bool Guardian::InitStatsForLevel(uint8 petlevel)
         {
             if (petType == MAX_PET_TYPE)
             {
-                // The petType was not overwritten by the hook, continue with default initialization
-                if (owner->IsClass(CLASS_WARLOCK, CLASS_CONTEXT_PET) ||
+                // The petType was not overwritten by the hook, continue with default initialization.  MergedWorlds stage 5 (chunk 5.2, research 10
+                // section 5.5, D63): with two WoW classes both a summoner and the Hunter can be active, so the pet's own type decides first: every
+                // path here has set it (a tame constructs the Pet as HUNTER_PET, Player::SummonPet passes its type, Pet::LoadPetFromDB sets the
+                // saved one before this).  A hunter pet stays one while the Hunter is active, a summoned pet stays one while a summoner is; else the
+                // stock order.  With one WoW class at most one side is active, and the stock order gives the same answer
+                bool const summoner = owner->IsClass(CLASS_WARLOCK, CLASS_CONTEXT_PET) ||
                         owner->IsClass(CLASS_SHAMAN, CLASS_CONTEXT_PET) ||          // Fire Elemental
                         owner->IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_PET) ||    // Risen Ghoul
-                        owner->IsClass(CLASS_MAGE, CLASS_CONTEXT_PET))              // Water Elemental with glyph
+                        owner->IsClass(CLASS_MAGE, CLASS_CONTEXT_PET);              // Water Elemental with glyph
+                bool const hunter = owner->IsClass(CLASS_HUNTER, CLASS_CONTEXT_PET);
+                PetType const ownType = ToPet()->getPetType();
+                if (ownType == HUNTER_PET && hunter)
+                    petType = HUNTER_PET;
+                else if (ownType == SUMMON_PET && summoner)
                     petType = SUMMON_PET;
-                else if (owner->IsClass(CLASS_HUNTER, CLASS_CONTEXT_PET))
+                else if (summoner)
+                    petType = SUMMON_PET;
+                else if (hunter)
                 {
                     petType = HUNTER_PET;
                 }
@@ -2310,14 +2350,22 @@ bool Pet::IsPermanentPetFor(Player* owner) const
     switch (getPetType())
     {
         case SUMMON_PET:
-            if (owner->IsClass(CLASS_WARLOCK, CLASS_CONTEXT_PET))
-                return GetCreatureTemplate()->type == CREATURE_TYPE_DEMON;
-            else if (owner->IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_PET))
-                return GetCreatureTemplate()->type == CREATURE_TYPE_UNDEAD;
-            else if (owner->IsClass(CLASS_MAGE, CLASS_CONTEXT_PET))
-                return GetEntry() == 37994;
-            else
-                return false;
+            // MergedWorlds chunk 24-P1 (D990, C3): permanence by owning class.  A pet whose owning class is seated and of another world than
+            // Azeroth is permanent whatever its creature type.  A WoW class's pet keeps the stock tests below (the Azeroth guard, a D990 amendment:
+            // a Mage's temporary Water Elemental stays temporary whatever ClassOwnsSpell claims), and so does a pet with no owning class or one
+            // not seated now, the module's EQ pet answers included: this only adds a true path
+            if (IsOwnedBySeatedOtherWorldClass(owner))
+                return true;
+            // MergedWorlds stage 5 (chunk 5.2, research 10 section 5.5, D63): three independent tests (stock was a chain, which with two WoW classes
+            // would judge a Mage's Water Elemental by the Warlock's rule).  With one WoW class the same answer: the module hook's EQ pet answers
+            // (EverQuest_PlayerScript: Warlock for an EQ pet, Death Knight and not Warlock for an undead one) lead to the same pet test as before
+            if (owner->IsClass(CLASS_WARLOCK, CLASS_CONTEXT_PET) && GetCreatureTemplate()->type == CREATURE_TYPE_DEMON)
+                return true;
+            if (owner->IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_PET) && GetCreatureTemplate()->type == CREATURE_TYPE_UNDEAD)
+                return true;
+            if (owner->IsClass(CLASS_MAGE, CLASS_CONTEXT_PET) && GetEntry() == 37994)
+                return true;
+            return false;
         case HUNTER_PET:
             return true;
         default:
@@ -2419,11 +2467,22 @@ void Pet::SynchronizeLevelWithOwner()
             break;
         // can't be greater owner level
         case HUNTER_PET:
-            if (GetLevel() > owner->GetLevel())
-                GivePetLevel(owner->GetLevel());
-            else if (GetLevel() + 5 < owner->GetLevel())
-                GivePetLevel(owner->GetLevel() - 5);
+        {
+            // MergedWorlds stage 3b-2 (the owner's Q8): a hunter pet keeps its own level under its owner's world clamp, so it is judged by the owner's
+            // real level then (pulled down to the play level, it would keep the lower level for good and lose its talents)
+            Player* ownerPlayer = owner->ToPlayer();
+            uint8 ownerLevel = ownerPlayer->IsWorldLevelClamped() ? ownerPlayer->GetUnclampedLevel() : owner->GetLevel();
+            // MergedWorlds stage 10 chunk 10.3 (TODO T192): inside a game form the owner's unit level is the form's (a Ragnarok Novice's 1, a City of Heroes
+            // hero's), and a pet pulled down to it came back only at the owner's level minus 5, its experience gone.  It is judged by the owner's own
+            // level, which the core keeps while the form is on (the clamp stands down in a form, so the two never apply together)
+            if (ownerPlayer->GetGameFormWorld() != MW_CLASS_WORLD_NONE && ownerPlayer->GetGameFormOwnValues().level != 0)
+                ownerLevel = ownerPlayer->GetGameFormOwnValues().level;
+            if (GetLevel() > ownerLevel)
+                GivePetLevel(ownerLevel);
+            else if (GetLevel() + 5 < ownerLevel)
+                GivePetLevel(ownerLevel - 5);
             break;
+        }
         default:
             break;
     }
@@ -2499,6 +2558,68 @@ void Pet::FillPetInfo(PetStable::PetInfo* petInfo) const
     petInfo->LastSaveTime = GameTime::GetGameTime().count();
     petInfo->CreatedBySpellId = GetUInt32Value(UNIT_CREATED_BY_SPELL);
     petInfo->Type = getPetType();
+    petInfo->MWWorld = m_mwClassWorld;
+    petInfo->MWClassKey = m_mwClassKey;
+}
+
+// MergedWorlds class system (DESIGN.md B.0 ruling 5): a pet that has no owning class yet takes the first of the owner's active classes
+// (Primary, Secondary, Bonus) that owns the spell that made it; a tamed pet with no such class goes to an active WoW Hunter.  Kept once set.
+// Chunk 24-P1 (D990, C1): the rule itself is the static ResolveMWClassOwner, which needs no Pet; it runs at the summon (Player::SummonPet, before
+// the old pet is replaced and the first save), at the load of a row with no stamp (LoadPetFromDB) and at every save.  Chunk 24-P1b (TODO T312,
+// D980): a third step, after the Hunter, for a pet neither claims (an item's pet, such as Rage of Zomm 93710): the seated class a world module
+// names (MWClassMgr::GetPetOwnerClass, by spell and creature entry), stamped with that slot's world and record key.  With no handler overriding
+// MWClassWorldHandler::GetPetOwnerClass it answers none, and the rule is 24-P1's.  PlanSwitchPets (PlayerClassSwitch.cpp) keeps a copy
+void Pet::ResolveMWClassOwner(Player const* owner, uint32 spellId, uint32 creatureEntry, PetType type, uint8& world, uint32& key)
+{
+    if (world != MW_CLASS_WORLD_NONE || owner == nullptr || !owner->GetClassSet().loaded)
+        return;
+
+    for (MWActiveClass const& slot : owner->GetClassSet().slots)
+    {
+        if (slot.IsSet() && spellId != 0 && sMWClassMgr->ClassOwnsSpell(slot.cls, spellId))
+        {
+            world = slot.cls.world;
+            key = slot.key;
+            return;
+        }
+    }
+    if (type == HUNTER_PET && owner->HasActiveWowClass(CLASS_HUNTER))
+    {
+        world = MW_WORLD_AZEROTH;
+        key = CLASS_HUNTER;
+        return;
+    }
+    // Chunk 24-P1b (TODO T312): a world module's answer, taken only for a class seated now (the dispatcher checks it; the slot gives the key)
+    MWClassId const named = sMWClassMgr->GetPetOwnerClass(owner, spellId, creatureEntry);
+    if (!named.IsSet())
+        return;
+    for (MWActiveClass const& slot : owner->GetClassSet().slots)
+    {
+        if (slot.IsSet() && slot.cls == named)
+        {
+            world = slot.cls.world;
+            key = slot.key;
+            return;
+        }
+    }
+}
+
+void Pet::_ResolveMWClassOwner(Player const* owner)
+{
+    ResolveMWClassOwner(owner, GetUInt32Value(UNIT_CREATED_BY_SPELL), GetEntry(), getPetType(), m_mwClassWorld, m_mwClassKey);
+}
+
+// Chunk 24-P1 (D990, C3): a pet whose owning class is seated now and is of another world than Azeroth.  A stamped class that is not seated (a row
+// from before chunk 4.5's parking, TODO T31) and every WoW class's pet answer no here and keep the stock rules
+bool Pet::IsOwnedBySeatedOtherWorldClass(Player const* owner) const
+{
+    if (owner == nullptr || m_mwClassWorld == MW_CLASS_WORLD_NONE || m_mwClassWorld == MW_WORLD_AZEROTH || !owner->GetClassSet().loaded)
+        return false;
+
+    for (MWActiveClass const& slot : owner->GetClassSet().slots)
+        if (slot.IsSet() && slot.cls.world == m_mwClassWorld && slot.key == m_mwClassKey)
+            return true;
+    return false;
 }
 
 Player* Pet::GetOwner() const

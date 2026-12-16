@@ -1,0 +1,106 @@
+/*
+ * This file is part of the AzerothCore Project. See AUTHORS file for Copyright information
+ *
+ * This program is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by the
+ * Free Software Foundation; either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for
+ * more details.
+ *
+ * You should have received a copy of the GNU General Public License along
+ * with this program. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#ifndef _MW_CREATE_BLOCK_H
+#define _MW_CREATE_BLOCK_H
+
+// MergedWorlds research 18 chunk 18.4a: the core create block of CMSG_CHAR_CREATE (MWDevNotes research\18-4-PLAN-Rev1.md section A; E:\MW\SHARED.md,
+// the "Character create block" row).  Little endian, after the ten stock fields and before any module bytes:
+//   uint8 marker 0x4D, uint8 version 1, uint16 length (4 to 2048: the bytes of the sections that follow),
+//   then sections until length is used: uint8 id, uint16 sectionLength, sectionLength bytes.
+// Sections (version 1; a section grows only by appending, a reader ignores a known section's tail and skips an unknown id by its length):
+//   1 core: uint8 role, uint8 secondaryRole, uint8 alignment, uint8 flags                                   (required when the block is present)
+//   2 mod-rowow: uint8 hairStyle, uint8 hairColor                                                          (only with world 1 set up)
+//   3 mod-cityofheroes: uint8 origin, uint8 side, uint16 costumeLength, costume bytes                     (only with world 2 set up)
+//   4 core: uint8 count, count x { uint8 world, uint8 gender, uint8 flags }: one entry per SET-UP world (presence = set up; flags: none in v1)
+//   5 core: uint8 count, count x { uint8 world, uint16 classId, uint8 slot }: slot 1 Primary, 2 Secondary, 3 the world's held Primary
+// Ids 6-15 are the core's, 16-63 modules' (each by a SHARED row), 64-255 reserved.
+
+#include "Define.h"
+#include <map>
+#include <string>
+#include <vector>
+
+class ByteBuffer;
+
+#define MW_CREATE_BLOCK_MARKER          0x4D
+#define MW_CREATE_BLOCK_VERSION         1
+#define MW_CREATE_BLOCK_MAX_LENGTH      2048
+#define MW_CREATE_MAX_WORLDS            16      // MAX_MW_WORLDS, MW_IDENTITY_WORLDS
+
+enum MWCreateSection : uint8
+{
+    MW_CREATE_SECTION_MATRIX            = 1,
+    MW_CREATE_SECTION_RAGNAROK          = 2,
+    MW_CREATE_SECTION_CITY_OF_HEROES    = 3,
+    MW_CREATE_SECTION_IDENTITIES        = 4,
+    MW_CREATE_SECTION_CLASSES           = 5
+};
+
+enum MWCreateSlot : uint8
+{
+    MW_CREATE_SLOT_PRIMARY              = 1,
+    MW_CREATE_SLOT_SECONDARY            = 2,
+    MW_CREATE_SLOT_HELD                 = 3     // The world's held Primary (worlds 1 and 2), seated by the border on arrival
+};
+
+// The 0x54A class list's trailing uint32 serverFeatures (18.4 plan A.4; the first of 18.4a / 18.15a to merge adds the field, the others OR a bit)
+enum MWServerFeatures : uint32
+{
+    MW_SERVER_FEATURE_CREATE_BLOCK      = 0x00000001,   // 18.4: this server reads the create block v1
+    MW_SERVER_FEATURE_FRAMED_ENUM       = 0x00000002,   // 18.15
+    MW_SERVER_FEATURE_LOGIN_IDENTITY    = 0x00000004    // 18.19
+};
+
+struct MWCreateIdentity
+{
+    uint8 world = 0;
+    uint8 gender = 0;
+    uint8 flags = 0;
+};
+
+struct MWCreateClass
+{
+    uint8 world = 0;
+    uint16 classId = 0;
+    uint8 slot = 0;                     // MWCreateSlot
+};
+
+struct MWCreateBlock
+{
+    bool present = false;
+    uint8 role = 0;                     // Section 1
+    uint8 secondaryRole = 0;
+    uint8 alignment = 0;
+    std::vector<MWCreateIdentity> identities;                   // Section 4, as sent (the core drops a not-offered world's entry at validation)
+    std::vector<MWCreateClass> classes;                         // Section 5, as sent (likewise)
+    std::map<uint8, std::vector<uint8>> sections;               // Every section's raw bytes, by id (known ones included)
+
+    MWCreateIdentity const* GetIdentity(uint8 world) const;     // nullptr: the world is not set up
+    MWCreateClass const* GetClass(uint8 world) const;           // nullptr: no class of the world
+    std::vector<uint8> const* GetSection(uint8 id) const;       // nullptr: not sent
+    MWCreateClass const* GetSlotClass(uint8 slot) const;        // The class sent for a slot (Primary, Secondary), nullptr: none
+
+    // Reads the block at the packet's read position when its next byte is the marker; leaves the position untouched (and present false) when
+    // it is not.  False: a malformed block (refusal: the reason in error, no game words that trip the error gate); the read position is then
+    // past the block, or at the packet's end
+    bool Read(ByteBuffer& packet, std::string& error);
+    // The world-independent shape: each world at most once in sections 4 and 5, slots legal per world, the counts; false with the reason
+    bool CheckShape(std::string& error) const;
+};
+
+#endif

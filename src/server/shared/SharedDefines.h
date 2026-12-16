@@ -271,7 +271,15 @@ enum Powers
     POWER_HAPPINESS                     = 4,
     POWER_RUNE                          = 5,
     POWER_RUNIC_POWER                   = 6,
-    MAX_POWERS                          = 7,
+    // MergedWorlds power extension (MWDevNotes research 08; E:\MW\SHARED.md 11): each merged game's own resource is a power index after the
+    // stock seven.  0..6 are the stock fields (UNIT_FIELD_POWER1..7), 7..31 the fields appended to the unit block (UNIT_FIELD_POWER_EXT,
+    // Unit::GetPowerUpdateField).  Index 7 is never assigned: the client's Lua has always read it as "the displayed power".  Every fixed
+    // format that holds the stock seven (the characters.power1..7 columns, SMSG_LEVELUP_INFO, a module's saved arrays) loops MAX_STOCK_POWERS
+    MAX_STOCK_POWERS                    = 7,
+    POWER_EXT_START                     = 7,
+    POWER_RO_SP                         = 8,      // Ragnarok Online SP (world 1, Midgard)
+    POWER_COH_ENDURANCE                 = 9,      // City of Heroes endurance (world 2, Primal Earth)
+    MAX_POWERS                          = 32,     // Every power mask (uint32) has a bit per index: past 32 they all widen
     POWER_ALL                           = 127,    // default for class?
     POWER_HEALTH                        = 0xFFFFFFFE    // (-2 as signed value)
 };

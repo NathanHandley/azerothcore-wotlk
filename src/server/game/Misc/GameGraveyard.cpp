@@ -126,6 +126,9 @@ GraveyardStruct const* Graveyard::GetClosestGraveyard(Player* player, TeamId tea
 GraveyardStruct const* Graveyard::GetClosestGraveyard(uint32 mapId, float x, float y, float z, TeamId teamId,
     uint32 areaId, uint32 zoneId, bool isDeathKnight)
 {
+    // MergedWorlds (MW-DEV A1a, astral); research 17a 3.3): graveyards are data on physical maps; a twin finds its physical map's (the caller's teleport to it
+    // keeps the plane through A1b's resolver)
+    mapId = MapWorlds::GetDataMapId(mapId);
     if (!zoneId && !areaId)
     {
         if (z > -500)

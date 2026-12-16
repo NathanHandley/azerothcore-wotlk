@@ -44,6 +44,9 @@
 #include "LootItemStorage.h"
 #include "MailMgr.h"
 #include "MapMgr.h"
+#include "MWAbilityLink.h"
+#include "MWWorldStart.h"
+#include "MWWorlds.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
@@ -130,6 +133,23 @@ void Player::SetSheath(SheathState sheathed)
     Unit::SetSheath(sheathed);                              // this must visualize Sheath changing for other players...
 }
 
+// MergedWorlds (MW-DEV R8a-4, W5): Dual Wield, or a module allows this weapon in the off hand (OnPlayerCanHoldOffHandWeapon; the module answers
+// from the class set and the proto only, as _LoadInventory asks during LoadFromDB). No module: CanDualWield(), as on trunk.
+bool Player::CanHoldOffHandWeapon(ItemTemplate const* proto) const
+{
+    return CanDualWield() || (proto && sScriptMgr->OnPlayerCanHoldOffHandWeapon(const_cast<Player*>(this), proto));
+}
+
+// MergedWorlds (MW-DEV4 S8, Lane RO; Lane Core review): the stock main-hand subclass test (a Polearm, Staff or Fishing Pole keeps the off hand empty), unless a module lets this
+// one be held with an off-hand item (OnPlayerCanHoldOffHandWithMainHand, asked only for those subclasses; any true wins). No module: the stock test.
+bool Player::IsMainHandSubclassTwoHanded(ItemTemplate const* mainHandProto) const
+{
+    if (!mainHandProto || (mainHandProto->SubClass != ITEM_SUBCLASS_WEAPON_POLEARM && mainHandProto->SubClass != ITEM_SUBCLASS_WEAPON_STAFF &&
+        mainHandProto->SubClass != ITEM_SUBCLASS_WEAPON_FISHING_POLE))
+        return false;
+    return !sScriptMgr->OnPlayerCanHoldOffHandWithMainHand(const_cast<Player*>(this), mainHandProto);
+}
+
 uint8 Player::FindEquipSlot(ItemTemplate const* proto, uint32 slot, bool swap) const
 {
     uint8 slots[4];
@@ -187,7 +207,8 @@ uint8 Player::FindEquipSlot(ItemTemplate const* proto, uint32 slot, bool swap) c
 
             // suggest offhand slot only if know dual wielding
             // (this will be replace mainhand weapon at auto equip instead unwonted "you don't known dual wielding" ...
-            if (CanDualWield())
+            // MergedWorlds (MW-DEV R8a-4, W5): or a module allows it in the off hand
+            if (CanHoldOffHandWeapon(proto))
                 slots[1] = EQUIPMENT_SLOT_OFFHAND;
             break;
         }
@@ -261,17 +282,30 @@ uint8 Player::FindEquipSlot(ItemTemplate const* proto, uint32 slot, bool swap) c
     }
     else
     {
+        // MergedWorlds (MW-DEV R8a-6 review, W7): a covered stock slot is never picked, as the empty off hand under a two-hander is not (a ring goes to the
+        // finger that is not covered).  0 with no covering handler: both loops as stock
+        uint32 const covered = sMWClassMgr->HasCoveredGroups() ? _GetActiveCoveredGroups() : 0;
+
         // search free slot at first
         for (uint8 i = 0; i < 4; ++i)
             if (slots[i] != NULL_SLOT && !GetItemByPos(INVENTORY_SLOT_BAG_0, slots[i]))
                 // in case 2hand equipped weapon (without titan grip) offhand slot empty but not free
                 if (slots[i] != EQUIPMENT_SLOT_OFFHAND || !IsTwoHandUsed())
-                    return slots[i];
+                    if (slots[i] >= EQUIPMENT_SLOT_END || (covered & (1u << slots[i])) == 0)
+                        return slots[i];
 
         // if not found free and can swap return first appropriate from used
         for (uint8 i = 0; i < 4; ++i)
             if (slots[i] != NULL_SLOT && swap)
-                return slots[i];
+                if (slots[i] >= EQUIPMENT_SLOT_END || (covered & (1u << slots[i])) == 0)
+                    return slots[i];
+
+        // R8a-6 review: only covered slots fit (a necklace under a helm that covers the neck): the first one, as stock's swap search names the off hand
+        // under a two-hander, so CanEquipItem answers with the covered refusal (MW_EQUIP_REFUSED_COVERED) rather than a bare ITEM_CANT_BE_EQUIPPED
+        if (covered && swap)
+            for (uint8 i = 0; i < 4; ++i)
+                if (slots[i] != NULL_SLOT)
+                    return slots[i];
     }
 
     // no free position
@@ -328,6 +362,20 @@ InventoryResult Player::CanUnequipItems(uint32 item, uint32 count) const
                             return EQUIP_ERR_OK;
                     }
 
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2, D302): the inventories that are not selected are carried too
+    // (nothing in them is worn, so nothing there needs unequipping).  None for a character with no class inventory
+    bool enough = false;
+    ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* pItem, uint8) -> bool
+    {
+        if (pItem->GetEntry() != item)
+            return true;
+        tempcount += pItem->GetCount();
+        enough = tempcount >= count;
+        return !enough;
+    });
+    if (enough)
+        return EQUIP_ERR_OK;
+
     // not found req. item count and have unequippable items
     return res;
 }
@@ -354,6 +402,18 @@ uint32 Player::GetItemCount(uint32 item, bool inBankAlso, Item* skipItem) const
             if (Item* pItem = GetItemByPos(INVENTORY_SLOT_BAG_0, i))
                 if (pItem != skipItem && pItem->HasSocket())
                     count += pItem->GetGemCountWithID(item);
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2, D302): the inventories that are not selected count as the stock
+    // carried slots above do (their backpack places, their bags, what is in their bags; gems as above).  Nothing for a character with no class inventory
+    ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* pItem, uint8)
+    {
+        if (pItem == skipItem)
+            return;
+        if (pItem->GetEntry() == item)
+            count += pItem->GetCount();
+        if (skipItem && skipItem->GetTemplate()->GemProperties && pItem->HasSocket())
+            count += pItem->GetGemCountWithID(item);
+    });
 
     if (inBankAlso)
     {
@@ -397,6 +457,15 @@ uint32 Player::GetItemCountWithLimitCategory(uint32 limitCategory, Item* skipIte
     for (int i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; ++i)
         if (Bag* pBag = GetBagByPos(i))
             count += pBag->GetItemCountWithLimitCategory(limitCategory, skipItem);
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2): the inventories that are not selected too
+    ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* pItem, uint8)
+    {
+        if (pItem != skipItem)
+            if (ItemTemplate const* pProto = pItem->GetTemplate())
+                if (pProto->ItemLimitCategory == limitCategory)
+                    count += pItem->GetCount();
+    });
 
     for (int i = BANK_SLOT_ITEM_START; i < BANK_SLOT_BAG_END; ++i)
         if (Item* pItem = GetItemByPos(INVENTORY_SLOT_BAG_0, i))
@@ -443,6 +512,22 @@ Item* Player::GetItemByGuid(ObjectGuid guid) const
                     if (pItem->GetGUID() == guid)
                         return pItem;
 
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2): an item in an inventory that is not selected, at its holder or
+    // held bag address (Item::GetBagSlot), as an item in the bank is found here.  A held bag ITSELF is not: it has no address a stock path can name (no
+    // container, and its own slot 19 + n is the selected inventory's bag place n), so every handler that acts on GetBagSlot / GetSlot would act on
+    // another bag.  Its guid answers nullptr, the stock "not found"
+    Item* held = nullptr;
+    ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* pItem, uint8) -> bool
+    {
+        if (pItem->GetGUID() != guid)
+            return true;
+        if (!IsHeldCarriedBag(pItem))
+            held = pItem;
+        return false;
+    });
+    if (held)
+        return held;
+
     return nullptr;
 }
 
@@ -479,6 +564,11 @@ Bag* Player::GetBagByPos(uint8 bag) const
     uint8 world;
     if (GetWorldContainerOfAddress(bag, block, world))
         return m_worldContainers[block][world];
+    // MergedWorlds four carried inventories (stage 9, PlayerCarriedInventory.cpp): an inventory that is not selected, its holder or a held bag
+    uint8 inventory;
+    int8 bagPlace;
+    if (GetCarriedAddressInfo(bag, inventory, bagPlace))
+        return bagPlace < 0 ? m_mwInventories[inventory].holder : m_mwInventories[inventory].heldBags[bagPlace];
     return nullptr;
 }
 
@@ -486,11 +576,11 @@ uint32 Player::GetFreeInventorySpace() const
 {
     uint32 freeSpace = 0;
 
-    // Check backpack
+    // Check backpack (MergedWorlds stage 9 chunk 9.3: a reserved place of the selected class inventory is not free)
     for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
     {
         Item* item = GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-        if (!item)
+        if (!item && !_IsSelectedStockPlaceReserved(INVENTORY_SLOT_BAG_0, slot))
             freeSpace += 1;
     }
 
@@ -498,9 +588,28 @@ uint32 Player::GetFreeInventorySpace() const
     for (uint8 i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; i++)
     {
         if (Bag* bag = GetBagByPos(i))
+        {
             freeSpace += bag->GetFreeSlots();
+            for (uint32 j = 0; j < bag->GetBagSize(); ++j)
+                if (!bag->GetItemByPos(uint8(j)) && _IsSelectedStockPlaceReserved(i, uint8(j)) && freeSpace)
+                    --freeSpace;
+        }
     }
 
+    return freeSpace;
+}
+
+// MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2): the selected inventory's free places exactly as the stock count above,
+// plus those of each inventory the store overflows into for this item (none before chunk 9.2b: _GetCarriedOverflowMask), so a check and the store agree
+uint32 Player::GetFreeInventorySpace(ItemTemplate const* proto) const
+{
+    // Chunk 9.2b: the selected inventory's places count when the store may put the item there (an item not known yet: only when it is the Shared one)
+    bool const selectedCounts = proto ? _MaySelectedInventoryHold(proto) : (m_mwSelectedInventory == MW_CARRIED_INVENTORY_SHARED || AreCarriedSlotsBorrowed());
+    uint32 freeSpace = selectedCounts ? GetFreeInventorySpace() : 0;
+    uint8 const overflow = _GetCarriedOverflowMask(proto);
+    for (uint8 i = 0; i < MW_CARRIED_INVENTORY_COUNT; ++i)
+        if (overflow & (1u << i))
+            freeSpace += _GetCarriedFreePlaces(i, proto);
     return freeSpace;
 }
 
@@ -671,6 +780,11 @@ bool Player::IsValidPos(uint8 bag, uint8 slot, bool explicit_pos)
     if (IsWorldContainerAddress(bag))
         return false;
 
+    // MergedWorlds four carried inventories (stage 9 chunk 9.1, D303): nor the holders and held bags of the inventories that are not selected (GetBagByPos
+    // resolves them).  A packet names the selected inventory's places (the stock slots) only
+    if (IsCarriedHolderAddress(bag))
+        return false;
+
     // post selected
     if (bag == NULL_BAG && !explicit_pos)
         return true;
@@ -771,6 +885,20 @@ bool Player::HasItemCount(uint32 item, uint32 count, bool inBankAlso) const
         }
     }
 
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2, D302): the inventories that are not selected count too.  Nothing
+    // for a character with no class inventory
+    bool enough = false;
+    ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* pItem, uint8) -> bool
+    {
+        if (pItem->GetEntry() != item || pItem->IsInTrade())
+            return true;
+        tempcount += pItem->GetCount();
+        enough = tempcount >= count;
+        return !enough;
+    });
+    if (enough)
+        return true;
+
     if (inBankAlso)
     {
         for (uint8 i = BANK_SLOT_ITEM_START; i < BANK_SLOT_ITEM_END; i++)
@@ -813,6 +941,21 @@ bool Player::HasItemOrGemWithIdEquipped(uint32 item, uint32 count, uint8 except_
             continue;
 
         Item* pItem = GetItemByPos(INVENTORY_SLOT_BAG_0, i);
+        if (pItem && pItem->GetEntry() == item)
+        {
+            tempcount += pItem->GetCount();
+            if (tempcount >= count)
+                return true;
+        }
+    }
+
+    // MergedWorlds stage 8 chunk 8.5b (research 12 section 4.7): an item in effect in a class container (Face, Arms) is worn: it counts for
+    // unique-equipped; except_slot 19 or 20 leaves out the one of that group (it is the one being replaced)
+    for (uint8 g = MW_EQUIP_GROUP_NO_STOCK_FIRST; g < MW_EQUIP_GROUP_NO_STOCK_FIRST + MW_EQUIP_GROUP_NO_STOCK_COUNT; ++g)
+    {
+        if (g == except_slot)
+            continue;
+        Item* pItem = GetClassContainerItemInEffect(g);
         if (pItem && pItem->GetEntry() == item)
         {
             tempcount += pItem->GetCount();
@@ -873,6 +1016,22 @@ bool Player::HasItemOrGemWithLimitCategoryEquipped(uint32 limitCategory, uint32 
         }
     }
 
+    // MergedWorlds stage 8 chunk 8.5b (research 12 section 4.7): an item in effect in a class container counts for a limit category; one that is not in
+    // effect does not.  except_slot 19 or 20 leaves out the one of that group
+    for (uint8 g = MW_EQUIP_GROUP_NO_STOCK_FIRST; g < MW_EQUIP_GROUP_NO_STOCK_FIRST + MW_EQUIP_GROUP_NO_STOCK_COUNT; ++g)
+    {
+        if (g == except_slot)
+            continue;
+        Item* pItem = GetClassContainerItemInEffect(g);
+        ItemTemplate const* pProto = pItem ? pItem->GetTemplate() : nullptr;
+        if (pProto && pProto->ItemLimitCategory == limitCategory)
+        {
+            tempcount += pItem->GetCount();
+            if (tempcount >= count)
+                return true;
+        }
+    }
+
     return false;
 }
 
@@ -895,7 +1054,9 @@ InventoryResult Player::CanTakeMoreSimilarItems(uint32 entry, uint32 count, Item
 
     if (pProto->MaxCount > 0)
     {
-        uint32 curcount = GetItemCount(pProto->ItemId, true, item);
+        // MergedWorlds equipment per class (stage 8 chunk 8.3, research 12 section 4.7): a unique item in an active class's container counts too, so a
+        // container is no place to hide one.  Only here: GetItemCount itself (quests, reagents, DestroyItemCount) does not see the containers
+        uint32 curcount = GetItemCount(pProto->ItemId, true, item) + _GetClassContainerItemCount(pProto->ItemId, item);
         if (curcount + count > uint32(pProto->MaxCount))
         {
             if (no_space_count)
@@ -917,7 +1078,7 @@ InventoryResult Player::CanTakeMoreSimilarItems(uint32 entry, uint32 count, Item
 
         if (limitEntry->mode == ITEM_LIMIT_CATEGORY_MODE_HAVE)
         {
-            uint32 curcount = GetItemCountWithLimitCategory(pProto->ItemLimitCategory, item);
+            uint32 curcount = GetItemCountWithLimitCategory(pProto->ItemLimitCategory, item) + _GetClassContainerItemCountWithLimitCategory(pProto->ItemLimitCategory, item);   // MergedWorlds stage 8.3
             if (curcount + count > uint32(limitEntry->maxCount))
             {
                 if (no_space_count)
@@ -959,7 +1120,11 @@ bool Player::HasItemTotemCategory(uint32 TotemCategory) const
             }
         }
     }
-    return false;
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2): a tool in an inventory that is not selected is carried too
+    return !ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* heldItem, uint8) -> bool
+    {
+        return !IsTotemCategoryCompatiableWith(heldItem->GetTemplate(), TotemCategory);
+    });
 }
 
 bool Player::IsTotemCategoryCompatiableWith(ItemTemplate const* pProto, uint32 requiredTotemCategoryId) const
@@ -1020,6 +1185,10 @@ InventoryResult Player::CanStoreItem_InSpecificSlot(uint8 bag, uint8 slot, ItemP
             // prevent cheating (MergedWorlds account bank: the vault slots never hold anything but the vaults)
             if ((slot >= BUYBACK_SLOT_START && slot < BUYBACK_SLOT_END) || IsAccountBankVaultSlot(slot) || slot >= PLAYER_SLOT_END)
                 return EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
+
+            // MergedWorlds four carried inventories (stage 9 chunk 9.3): a stock place of the selected class inventory that holds a row the loader left
+            if (_IsSelectedStockPlaceReserved(bag, slot))
+                return EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
         }
         else
         {
@@ -1035,6 +1204,14 @@ InventoryResult Player::CanStoreItem_InSpecificSlot(uint8 bag, uint8 slot, ItemP
                 return EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
 
             if (!ItemCanGoIntoBag(pProto, pBagProto))
+                return EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
+
+            // MergedWorlds four carried inventories (stage 9 chunk 9.2b): a holder has 16 places (its template has the vault's 36), and a place holding a
+            // row the loader left is never free (IsCarriedPlaceReserved)
+            if (IsCarriedHolderAddress(bag) && (slot >= pBag->GetBagSize() || _IsCarriedAddressPlaceReserved(bag, slot)))
+                return EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
+            // Chunk 9.3: a stock bag's place of the selected class inventory that holds one
+            if (_IsSelectedStockPlaceReserved(bag, slot))
                 return EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
         }
 
@@ -1090,10 +1267,19 @@ InventoryResult Player::CanStoreItem_InBag(uint8 bag, ItemPosCountVec& dest, Ite
     if (!ItemCanGoIntoBag(pProto, pBagProto))
         return EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
 
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2b): a holder or held bag's places that hold a row the loader left are never chosen
+    bool const carriedAddress = IsCarriedHolderAddress(bag);
+
     for (uint32 j = 0; j < pBag->GetBagSize(); j++)
     {
         // skip specific slot already processed in first called CanStoreItem_InSpecificSlot
         if (j == skip_slot)
+            continue;
+
+        if (carriedAddress && _IsCarriedAddressPlaceReserved(bag, uint8(j)))
+            continue;
+        // Chunk 9.3: and a stock bag's places of the selected class inventory that hold one
+        if (_IsSelectedStockPlaceReserved(bag, uint8(j)))
             continue;
 
         Item* pItem2 = GetItemByPos(bag, j);
@@ -1145,6 +1331,10 @@ InventoryResult Player::CanStoreItem_InInventorySlots(uint8 slot_begin, uint8 sl
     {
         // skip specific slot already processed in first called CanStoreItem_InSpecificSlot
         if (INVENTORY_SLOT_BAG_0 == skip_bag && j == skip_slot)
+            continue;
+
+        // MergedWorlds four carried inventories (stage 9 chunk 9.3): a stock place of the selected class inventory that holds a row the loader left
+        if (_IsSelectedStockPlaceReserved(INVENTORY_SLOT_BAG_0, uint8(j)))
             continue;
 
         Item* pItem2 = GetItemByPos(INVENTORY_SLOT_BAG_0, j);
@@ -1243,9 +1433,28 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
         count -= no_similar_count;
     }
 
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 sections 5.1, 5.2 and 6.1): the world rule.  The stock carried slots are
+    // the selected inventory's; a holder or held bag address is its inventory's; the keyring and the currency places are the character's and take
+    // anything as before.  With the Shared inventory selected (always before chunk 9.3) both are true and every search below is the stock one
+    bool const selectedMayHold = _MaySelectedInventoryHold(pProto);
+    bool namedBagMayHold = true;
+    if (bag != NULL_BAG)
+    {
+        uint8 placeInventory = 0;
+        if (_GetCarriedInventoryOfPos(bag, slot == NULL_SLOT ? uint8(INVENTORY_SLOT_ITEM_START) : slot, placeInventory))
+            namedBagMayHold = placeInventory == m_mwSelectedInventory ? selectedMayHold : CanInventoryHoldItem(placeInventory, pProto);
+    }
+
     // in specific slot
     if (bag != NULL_BAG && slot != NULL_SLOT)
     {
+        // MergedWorlds (chunk 9.2b): a named place is judged by the inventory it belongs to, and never overflows
+        if (!namedBagMayHold)
+        {
+            if (no_space_count)
+                *no_space_count = count + no_similar_count;
+            return EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
+        }
         res = CanStoreItem_InSpecificSlot(bag, slot, dest, pProto, count, swap, pItem);
         if (res != EQUIP_ERR_OK)
         {
@@ -1293,7 +1502,7 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
                     return EQUIP_ERR_CANT_CARRY_MORE_OF_THIS;
                 }
 
-                res = CanStoreItem_InInventorySlots(INVENTORY_SLOT_ITEM_START, INVENTORY_SLOT_ITEM_END, dest, pProto, count, true, pItem, bag, slot);
+                res = selectedMayHold ? CanStoreItem_InInventorySlots(INVENTORY_SLOT_ITEM_START, INVENTORY_SLOT_ITEM_END, dest, pProto, count, true, pItem, bag, slot) : EQUIP_ERR_OK;
                 if (res != EQUIP_ERR_OK)
                 {
                     if (no_space_count)
@@ -1314,9 +1523,9 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
             else                                            // equipped bag
             {
                 // we need check 2 time (specialized/non_specialized), use NULL_BAG to prevent skipping bag
-                res = CanStoreItem_InBag(bag, dest, pProto, count, true, false, pItem, NULL_BAG, slot);
+                res = namedBagMayHold ? CanStoreItem_InBag(bag, dest, pProto, count, true, false, pItem, NULL_BAG, slot) : EQUIP_ERR_OK;
                 if (res != EQUIP_ERR_OK)
-                    res = CanStoreItem_InBag(bag, dest, pProto, count, true, true, pItem, NULL_BAG, slot);
+                    res = namedBagMayHold ? CanStoreItem_InBag(bag, dest, pProto, count, true, true, pItem, NULL_BAG, slot) : EQUIP_ERR_OK;
 
                 if (res != EQUIP_ERR_OK)
                 {
@@ -1401,7 +1610,7 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
                 }
             }
 
-            res = CanStoreItem_InInventorySlots(INVENTORY_SLOT_ITEM_START, INVENTORY_SLOT_ITEM_END, dest, pProto, count, false, pItem, bag, slot);
+            res = selectedMayHold ? CanStoreItem_InInventorySlots(INVENTORY_SLOT_ITEM_START, INVENTORY_SLOT_ITEM_END, dest, pProto, count, false, pItem, bag, slot) : EQUIP_ERR_OK;
             if (res != EQUIP_ERR_OK)
             {
                 if (no_space_count)
@@ -1421,9 +1630,9 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
         }
         else                                                // equipped bag
         {
-            res = CanStoreItem_InBag(bag, dest, pProto, count, false, false, pItem, NULL_BAG, slot);
+            res = namedBagMayHold ? CanStoreItem_InBag(bag, dest, pProto, count, false, false, pItem, NULL_BAG, slot) : EQUIP_ERR_OK;
             if (res != EQUIP_ERR_OK)
-                res = CanStoreItem_InBag(bag, dest, pProto, count, false, true, pItem, NULL_BAG, slot);
+                res = namedBagMayHold ? CanStoreItem_InBag(bag, dest, pProto, count, false, true, pItem, NULL_BAG, slot) : EQUIP_ERR_OK;
 
             if (res != EQUIP_ERR_OK)
             {
@@ -1467,7 +1676,7 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
             return EQUIP_ERR_CANT_CARRY_MORE_OF_THIS;
         }
 
-        res = CanStoreItem_InInventorySlots(INVENTORY_SLOT_ITEM_START, INVENTORY_SLOT_ITEM_END, dest, pProto, count, true, pItem, bag, slot);
+        res = selectedMayHold ? CanStoreItem_InInventorySlots(INVENTORY_SLOT_ITEM_START, INVENTORY_SLOT_ITEM_END, dest, pProto, count, true, pItem, bag, slot) : EQUIP_ERR_OK;
         if (res != EQUIP_ERR_OK)
         {
             if (no_space_count)
@@ -1489,7 +1698,7 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
         {
             for (uint32 i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; i++)
             {
-                res = CanStoreItem_InBag(i, dest, pProto, count, true, false, pItem, bag, slot);
+                res = selectedMayHold ? CanStoreItem_InBag(i, dest, pProto, count, true, false, pItem, bag, slot) : EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
                 if (res != EQUIP_ERR_OK)
                     continue;
 
@@ -1507,7 +1716,7 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
 
         for (uint32 i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; i++)
         {
-            res = CanStoreItem_InBag(i, dest, pProto, count, true, true, pItem, bag, slot);
+            res = selectedMayHold ? CanStoreItem_InBag(i, dest, pProto, count, true, true, pItem, bag, slot) : EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
             if (res != EQUIP_ERR_OK)
                 continue;
 
@@ -1570,7 +1779,7 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
 
         for (uint32 i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; i++)
         {
-            res = CanStoreItem_InBag(i, dest, pProto, count, false, false, pItem, bag, slot);
+            res = selectedMayHold ? CanStoreItem_InBag(i, dest, pProto, count, false, false, pItem, bag, slot) : EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
             if (res != EQUIP_ERR_OK)
                 continue;
 
@@ -1590,7 +1799,7 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
         return EQUIP_ERR_NONEMPTY_BAG_OVER_OTHER_BAG;
 
     // search free slot
-    res = CanStoreItem_InInventorySlots(INVENTORY_SLOT_ITEM_START, INVENTORY_SLOT_ITEM_END, dest, pProto, count, false, pItem, bag, slot);
+    res = selectedMayHold ? CanStoreItem_InInventorySlots(INVENTORY_SLOT_ITEM_START, INVENTORY_SLOT_ITEM_END, dest, pProto, count, false, pItem, bag, slot) : EQUIP_ERR_OK;
     if (res != EQUIP_ERR_OK)
     {
         if (no_space_count)
@@ -1610,7 +1819,7 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
 
     for (uint8 i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; i++)
     {
-        res = CanStoreItem_InBag(i, dest, pProto, count, false, true, pItem, bag, slot);
+        res = selectedMayHold ? CanStoreItem_InBag(i, dest, pProto, count, false, true, pItem, bag, slot) : EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
         if (res != EQUIP_ERR_OK)
             continue;
 
@@ -1625,318 +1834,253 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
         }
     }
 
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 section 6.1 step 3, D304): what the selected inventory had no room for, or
+    // may not hold, goes down the overflow order (Shared, the Primary's, the Secondary's, the Bonus's), each inventory that may hold it searched whole
+    // with the same inner order.  Only for "anywhere" (NULL_BAG): a named place or bag, and the stock search it falls through to, never overflows.  None
+    // while a module has its own set in the stock slots (section 4.5).  A character with room in its selected inventory never gets here
+    if (bag == NULL_BAG && count > 0)
+    {
+        _CanStoreItemInOverflow(dest, pProto, count, pItem);
+        if (count == 0)
+        {
+            if (no_similar_count == 0)
+                return EQUIP_ERR_OK;
+
+            if (no_space_count)
+                *no_space_count = count + no_similar_count;
+            return EQUIP_ERR_CANT_CARRY_MORE_OF_THIS;
+        }
+    }
+
     if (no_space_count)
         *no_space_count = count + no_similar_count;
+
+    // MergedWorlds four carried inventories (chunk 9.6, TODO T142 e and T143 l): a named bag (the backpack included) of an inventory that may not hold
+    // the item answered "Inventory is full", which it need not be: the stock "That item doesn't go in that container." (as a named place answers)
+    if (bag != NULL_BAG && !namedBagMayHold)
+        return EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG;
 
     return EQUIP_ERR_INVENTORY_FULL;
 }
 
 //////////////////////////////////////////////////////////////////////////
-InventoryResult Player::CanStoreItems(Item** items, int count, uint32* itemLimitedByLimitCategory) const
+InventoryResult Player::CanStoreItems(Item** items, int count, uint32* itemLimitedByLimitCategory, Item const* leaving) const
 {
-    Item* item2;
-
-    // fill space tables, creating a mock-up of the player's inventory
-
-    // counts
-    uint32 inventoryCounts[INVENTORY_SLOT_ITEM_END - INVENTORY_SLOT_ITEM_START] = {};
-    uint32 bagCounts[INVENTORY_SLOT_BAG_END - INVENTORY_SLOT_BAG_START][MAX_BAG_SIZE] = {};
-    uint32 keyringCounts[KEYRING_SLOT_END - KEYRING_SLOT_START] = {};
-    uint32 currencyCounts[CURRENCYTOKEN_SLOT_END - CURRENCYTOKEN_SLOT_START] = {};
-
-    // Item pointers
-    Item* inventoryPointers[INVENTORY_SLOT_ITEM_END - INVENTORY_SLOT_ITEM_START] = {};
-    Item* bagPointers[INVENTORY_SLOT_BAG_END - INVENTORY_SLOT_BAG_START][MAX_BAG_SIZE] = {};
-    Item* keyringPointers[KEYRING_SLOT_END - KEYRING_SLOT_START] = {};
-    Item* currencyPointers[CURRENCYTOKEN_SLOT_END - CURRENCYTOKEN_SLOT_START] = {};
-
-    // filling inventory
-    for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; i++)
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 section 6.4 and risk 5): the trade's test for several items at once, made
+    // to simulate exactly what the stores after it do (WorldSession::moveItems: CanStoreItem "anywhere" then MoveItemToInventory, item by item; a store
+    // that fails after this test passed leaves the item in nobody's bags).  A mock-up of every place the store can choose, in CanStoreItem's own order:
+    // the keyring and currency places (the character's), the selected inventory if the world rule lets it hold the item (its stacks: backpack, special
+    // bags, plain bags; then its special bags', backpack's and plain bags' free places), then each inventory of the overflow order that may hold it
+    // (GetCarriedOverflowMask: its holder and held bags, the same inner order; a place holding a reserved row is never free).  An item in a trade leaves
+    // its place first (the trade removes both sides' items before it stores any).  Stricter than the stock test where that was looser: a merge books
+    // only what the stack has room for, and the unique and limit counts are asked for every copy of an entry in the trade together
+    struct MockPlace
     {
-        // build items in stock backpack
-        item2 = GetItemByPos(INVENTORY_SLOT_BAG_0, i);
-        if (item2 && !item2->IsInTrade())
-        {
-            inventoryCounts[i - INVENTORY_SLOT_ITEM_START] = item2->GetCount();
-            inventoryPointers[i - INVENTORY_SLOT_ITEM_START] = item2;
-        }
-    }
-
-    for (uint8 i = KEYRING_SLOT_START; i < KEYRING_SLOT_END; i++)
+        Item* item = nullptr;       // what is there, or the traded item booked there
+        uint32 count = 0;
+        bool blocked = false;       // a reserved place (a row the loader left)
+    };
+    struct MockBag
     {
-        // build items in key ring 'bag'
-        item2 = GetItemByPos(INVENTORY_SLOT_BAG_0, i);
-        if (item2 && !item2->IsInTrade())
-        {
-            keyringCounts[i - KEYRING_SLOT_START] = item2->GetCount();
-            keyringPointers[i - KEYRING_SLOT_START] = item2;
-        }
-    }
-
-    for (uint8 i = CURRENCYTOKEN_SLOT_START; i < CURRENCYTOKEN_SLOT_END; i++)
+        ItemTemplate const* proto = nullptr;
+        bool plain = false;
+        std::vector<MockPlace> places;
+    };
+    struct MockInventory
     {
-        // build items in currency 'bag'
-        item2 = GetItemByPos(INVENTORY_SLOT_BAG_0, i);
-        if (item2 && !item2->IsInTrade())
-        {
-            currencyCounts[i - CURRENCYTOKEN_SLOT_START] = item2->GetCount();
-            currencyPointers[i - CURRENCYTOKEN_SLOT_START] = item2;
-        }
-    }
+        bool present = false;
+        MockPlace backpack[MW_CARRIED_HOLDER_SIZE];
+        MockBag bags[MW_CARRIED_BAG_PLACES];
+    };
 
-    for (uint8 i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; i++)
-        if (Bag* pBag = GetBagByPos(i))
-            for (uint32 j = 0; j < pBag->GetBagSize(); j++)
+    MockPlace keyring[KEYRING_SLOT_END - KEYRING_SLOT_START];
+    MockPlace currency[CURRENCYTOKEN_SLOT_END - CURRENCYTOKEN_SLOT_START];
+    MockInventory inventories[MW_CARRIED_INVENTORY_COUNT];
+
+    // Chunk 9.8: an item that leaves its place before the stores (leaving: the refunded item) leaves it free, as an item in a trade does
+    auto fill = [leaving](MockPlace& place, Item* item)
+    {
+        if (item && !item->IsInTrade() && item != leaving)
+        {
+            place.item = item;
+            place.count = item->GetCount();
+        }
+    };
+    auto fillBag = [&fill, leaving](MockBag& mock, Bag* bag)
+    {
+        if (!bag || !bag->GetTemplate() || bag == leaving)
+            return;
+        mock.proto = bag->GetTemplate();
+        mock.plain = mock.proto->Class == ITEM_CLASS_CONTAINER && mock.proto->SubClass == ITEM_SUBCLASS_CONTAINER;
+        mock.places.resize(bag->GetBagSize());
+        for (uint32 j = 0; j < bag->GetBagSize(); ++j)
+            fill(mock.places[j], bag->GetItemByPos(uint8(j)));
+    };
+
+    for (uint8 i = KEYRING_SLOT_START; i < KEYRING_SLOT_END; ++i)
+        fill(keyring[i - KEYRING_SLOT_START], GetItemByPos(INVENTORY_SLOT_BAG_0, i));
+    for (uint8 i = CURRENCYTOKEN_SLOT_START; i < CURRENCYTOKEN_SLOT_END; ++i)
+        fill(currency[i - CURRENCYTOKEN_SLOT_START], GetItemByPos(INVENTORY_SLOT_BAG_0, i));
+    for (uint8 inv = 0; inv < MW_CARRIED_INVENTORY_COUNT; ++inv)
+    {
+        MockInventory& mock = inventories[inv];
+        MWCarriedInventory const& held = m_mwInventories[inv];
+        if (!held.loaded)
+            continue;
+        mock.present = true;
+        if (inv == m_mwSelectedInventory)
+        {
+            for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
             {
-                // build item counts in equippable bags
-                item2 = GetItemByPos(i, j);
-                if (item2 && !item2->IsInTrade())
-                {
-                    bagCounts[i - INVENTORY_SLOT_BAG_START][j] = item2->GetCount();
-                    bagPointers[i - INVENTORY_SLOT_BAG_START][j] = item2;
-                }
+                fill(mock.backpack[i - INVENTORY_SLOT_ITEM_START], GetItemByPos(INVENTORY_SLOT_BAG_0, i));
+                mock.backpack[i - INVENTORY_SLOT_ITEM_START].blocked = _IsSelectedStockPlaceReserved(INVENTORY_SLOT_BAG_0, i);     // chunk 9.3
             }
+            for (uint8 n = 0; n < MW_CARRIED_BAG_PLACES; ++n)
+            {
+                fillBag(mock.bags[n], GetBagByPos(uint8(INVENTORY_SLOT_BAG_START + n)));
+                for (uint32 j = 0; j < mock.bags[n].places.size(); ++j)
+                    mock.bags[n].places[j].blocked = _IsSelectedStockPlaceReserved(uint8(INVENTORY_SLOT_BAG_START + n), uint8(j));     // chunk 9.3
+            }
+            continue;
+        }
+        if (!held.holder)
+        {
+            mock.present = false;
+            continue;
+        }
+        for (uint8 j = 0; j < MW_CARRIED_HOLDER_SIZE; ++j)
+        {
+            fill(mock.backpack[j], j < held.holder->GetBagSize() ? held.holder->GetItemByPos(j) : nullptr);
+            mock.backpack[j].blocked = j >= held.holder->GetBagSize() || IsCarriedPlaceReserved(inv, 0, uint8(INVENTORY_SLOT_ITEM_START + j));
+        }
+        for (uint8 n = 0; n < MW_CARRIED_BAG_PLACES; ++n)
+        {
+            fillBag(mock.bags[n], held.heldBags[n]);
+            if (held.heldBags[n])
+                for (uint32 j = 0; j < mock.bags[n].places.size(); ++j)
+                    mock.bags[n].places[j].blocked = IsCarriedPlaceReserved(inv, held.heldBags[n]->GetGUID().GetCounter(), uint8(j));
+        }
+    }
 
-    // check free space for all items that we wish to add
+    std::map<uint32, uint32> entryCounts;
     for (int k = 0; k < count; ++k)
     {
-        // Incoming item
         Item* item = items[k];
-
-        // no item
         if (!item)
             continue;
 
-        uint32 remaining_count = item->GetCount();
-
         LOG_DEBUG("entities.player.items", "STORAGE: CanStoreItems {}. item = {}, count = {}", k + 1, item->GetEntry(), item->GetCount());
         ItemTemplate const* pProto = item->GetTemplate();
-
-        // strange item
         if (!pProto)
             return EQUIP_ERR_ITEM_NOT_FOUND;
-
-        /// swapping/merging with currently looted item
         if (item->GetGUID() == GetLootGUID())
             return EQUIP_ERR_ALREADY_LOOTED;
-
-        // item it 'bind'
         if (item->IsBindedNotWith(this))
             return EQUIP_ERR_DONT_OWN_THAT_ITEM;
 
-        ItemTemplate const* pBagProto;
-
-        // item is 'one item only'
-        InventoryResult res = CanTakeMoreSimilarItems(item, itemLimitedByLimitCategory);
+        // Every copy of the entry in this trade together, as the stores will hold them
+        uint32& entryCount = entryCounts[item->GetEntry()];
+        entryCount += item->GetCount();
+        InventoryResult res = CanTakeMoreSimilarItems(item->GetEntry(), entryCount, item, nullptr, itemLimitedByLimitCategory);
         if (res != EQUIP_ERR_OK)
             return res;
 
-        // search stack for merge to
-        if (pProto->Stackable != 1)
+        uint32 remaining = item->GetCount();
+        uint32 const maxStack = pProto->GetMaxStackSize();
+        bool const stackable = pProto->Stackable != 1;
+        auto merge = [&](MockPlace& place)
         {
-            bool b_found = false;
-
-            for (uint8 t = KEYRING_SLOT_START; t < KEYRING_SLOT_END; ++t)
-            {
-                item2 = keyringPointers[t - KEYRING_SLOT_START];
-                if (item2 && item2->CanBeMergedPartlyWith(pProto, item) == EQUIP_ERR_OK && keyringCounts[t - KEYRING_SLOT_START] < pProto->GetMaxStackSize()) // MergedWorlds: the source
-                {
-                    keyringCounts[t - KEYRING_SLOT_START] += remaining_count;
-                    remaining_count = keyringCounts[t - KEYRING_SLOT_START] < pProto->GetMaxStackSize() ? 0 : keyringCounts[t - KEYRING_SLOT_START] - pProto->GetMaxStackSize();
-
-                    b_found = remaining_count == 0;
-
-                    // if no pieces of the stack remain, then stop checking keyring
-                    if (b_found)
-                        break;
-                }
-            }
-
-            if (b_found)
-                continue;
-
-            for (int t = CURRENCYTOKEN_SLOT_START; t < CURRENCYTOKEN_SLOT_END; ++t)
-            {
-                item2 = currencyPointers[t - CURRENCYTOKEN_SLOT_START];
-                if (item2 && item2->CanBeMergedPartlyWith(pProto, item) == EQUIP_ERR_OK && currencyCounts[t - CURRENCYTOKEN_SLOT_START] < pProto->GetMaxStackSize()) // MergedWorlds: the source
-                {
-                    currencyCounts[t - CURRENCYTOKEN_SLOT_START] += remaining_count;
-                    remaining_count =
-                        currencyCounts[t - CURRENCYTOKEN_SLOT_START] < pProto->GetMaxStackSize() ? 0 : currencyCounts[t - CURRENCYTOKEN_SLOT_START] - pProto->GetMaxStackSize();
-
-                    b_found = remaining_count == 0;
-                    // if no pieces of the stack remain, then stop checking currency 'bag'
-                    if (b_found)
-                        break;
-                }
-            }
-
-            if (b_found)
-                continue;
-
-            for (int t = INVENTORY_SLOT_ITEM_START; t < INVENTORY_SLOT_ITEM_END; ++t)
-            {
-                item2 = inventoryPointers[t - INVENTORY_SLOT_ITEM_START];
-                if (item2 && item2->CanBeMergedPartlyWith(pProto, item) == EQUIP_ERR_OK && inventoryCounts[t - INVENTORY_SLOT_ITEM_START] < pProto->GetMaxStackSize()) // MergedWorlds: the source
-                {
-                    inventoryCounts[t - INVENTORY_SLOT_ITEM_START] += remaining_count;
-                    remaining_count =
-                        inventoryCounts[t - INVENTORY_SLOT_ITEM_START] < pProto->GetMaxStackSize() ? 0 : inventoryCounts[t - INVENTORY_SLOT_ITEM_START] - pProto->GetMaxStackSize();
-
-                    b_found = remaining_count == 0;
-                    // if no pieces of the stack remain, then stop checking stock bag
-                    if (b_found)
-                        break;
-                }
-            }
-
-            if (b_found)
-                continue;
-
-            for (int t = INVENTORY_SLOT_BAG_START; !b_found && t < INVENTORY_SLOT_BAG_END; ++t)
-            {
-                if (Bag* bag = GetBagByPos(t))
-                {
-                    if (!ItemCanGoIntoBag(item->GetTemplate(), bag->GetTemplate()))
-                        continue;
-
-                    for (uint32 j = 0; j < bag->GetBagSize(); j++)
-                    {
-                        item2 = bagPointers[t - INVENTORY_SLOT_BAG_START][j];
-                        if (item2 && item2->CanBeMergedPartlyWith(pProto, item) == EQUIP_ERR_OK && bagCounts[t - INVENTORY_SLOT_BAG_START][j] < pProto->GetMaxStackSize()) // MergedWorlds: the source
-                        {
-                            // add count to stack so that later items in the list do not double-book
-                            bagCounts[t - INVENTORY_SLOT_BAG_START][j] += remaining_count;
-                            remaining_count =
-                                bagCounts[t - INVENTORY_SLOT_BAG_START][j] < pProto->GetMaxStackSize() ? 0 : bagCounts[t - INVENTORY_SLOT_BAG_START][j] - pProto->GetMaxStackSize();
-
-                            b_found = remaining_count == 0;
-
-                            // if no pieces of the stack remain, then stop checking equippable bags
-                            if (b_found)
-                                break;
-                        }
-                    }
-                }
-            }
-
-            if (b_found)
-                continue;
-        }
-
-        // special bag case
-        if (pProto->BagFamily)
+            if (remaining == 0 || place.blocked || !place.item || place.count >= maxStack || place.item->CanBeMergedPartlyWith(pProto, item) != EQUIP_ERR_OK)
+                return;
+            uint32 const added = std::min(remaining, maxStack - place.count);
+            place.count += added;
+            remaining -= added;
+        };
+        auto putFree = [&](MockPlace& place)
         {
-            bool b_found = false;
-            if (pProto->BagFamily & BAG_FAMILY_MASK_KEYS)
-            {
-                uint32 keyringSize = GetMaxKeyringSize();
-                for (uint32 t = KEYRING_SLOT_START; t < KEYRING_SLOT_START + keyringSize; ++t)
-                {
-                    if (keyringCounts[t - KEYRING_SLOT_START] == 0)
-                    {
-                        keyringCounts[t - KEYRING_SLOT_START] = remaining_count;
-                        keyringPointers[t - KEYRING_SLOT_START] = item;
-
-                        b_found = true;
-                        break;
-                    }
-                }
-            }
-
-            if (b_found)
-                continue;
-
-            if (pProto->IsCurrencyToken())
-            {
-                for (uint32 t = CURRENCYTOKEN_SLOT_START; t < CURRENCYTOKEN_SLOT_END; ++t)
-                {
-                    if (currencyCounts[t - CURRENCYTOKEN_SLOT_START] == 0)
-                    {
-                        currencyCounts[t - CURRENCYTOKEN_SLOT_START] = remaining_count;
-                        currencyPointers[t - CURRENCYTOKEN_SLOT_START] = item;
-
-                        b_found = true;
-                        break;
-                    }
-                }
-            }
-
-            if (b_found)
-                continue;
-
-            for (int t = INVENTORY_SLOT_BAG_START; !b_found && t < INVENTORY_SLOT_BAG_END; ++t)
-            {
-                if (Bag* bag = GetBagByPos(t))
-                {
-                    pBagProto = bag->GetTemplate();
-
-                    // not plain container check
-                    if (pBagProto && (pBagProto->Class != ITEM_CLASS_CONTAINER || pBagProto->SubClass != ITEM_SUBCLASS_CONTAINER) && ItemCanGoIntoBag(pProto, pBagProto))
-                    {
-                        for (uint32 j = 0; j < bag->GetBagSize(); j++)
-                        {
-                            if (bagCounts[t - INVENTORY_SLOT_BAG_START][j] == 0)
-                            {
-                                bagCounts[t - INVENTORY_SLOT_BAG_START][j] = remaining_count;
-                                bagPointers[t - INVENTORY_SLOT_BAG_START][j] = item;
-
-                                b_found = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (b_found)
-                continue;
-        }
-
-        // search free slot
-        bool b_found = false;
-        for (int t = INVENTORY_SLOT_ITEM_START; t < INVENTORY_SLOT_ITEM_END; ++t)
+            if (remaining == 0 || place.blocked || place.item)
+                return;
+            uint32 const put = std::min(remaining, maxStack);
+            place.item = item;
+            place.count = put;
+            remaining -= put;
+        };
+        // A bag's places, for a merge or a free place, in plain bags or in special ones (CanStoreItem_InBag's non_specialized)
+        auto inBags = [&](MockInventory& mock, bool doMerge, bool plain)
         {
-            if (inventoryCounts[t - INVENTORY_SLOT_ITEM_START] == 0)
+            for (MockBag& bag : mock.bags)
             {
-                inventoryCounts[t - INVENTORY_SLOT_ITEM_START] = remaining_count;
-                inventoryPointers[t - INVENTORY_SLOT_ITEM_START] = item;
-
-                b_found = true;
-                break;
-            }
-        }
-
-        if (b_found)
-            continue;
-
-        // search free slot in bags
-        for (uint8 t = INVENTORY_SLOT_BAG_START; !b_found && t < INVENTORY_SLOT_BAG_END; ++t)
-        {
-            if (Bag* bag = GetBagByPos(t))
-            {
-                pBagProto = bag->GetTemplate();
-
-                // special bag already checked
-                if (pBagProto && (pBagProto->Class != ITEM_CLASS_CONTAINER || pBagProto->SubClass != ITEM_SUBCLASS_CONTAINER))
+                if (remaining == 0)
+                    return;
+                if (!bag.proto || bag.plain != plain || !ItemCanGoIntoBag(pProto, bag.proto))
                     continue;
-
-                for (uint32 j = 0; j < bag->GetBagSize(); j++)
-                {
-                    if (bagCounts[t - INVENTORY_SLOT_BAG_START][j] == 0)
-                    {
-                        bagCounts[t - INVENTORY_SLOT_BAG_START][j] = remaining_count;
-                        bagPointers[t - INVENTORY_SLOT_BAG_START][j] = item;
-
-                        b_found = true;
-                        break;
-                    }
-                }
+                for (MockPlace& place : bag.places)
+                    doMerge ? merge(place) : putFree(place);
             }
+        };
+        // One inventory's search (Player::_CanStoreItemInInventory's order): its stacks, its special bags, its backpack, its plain bags
+        auto inInventory = [&](MockInventory& mock, bool withKeyringFree)
+        {
+            if (!mock.present)
+                return;
+            if (stackable)
+            {
+                for (MockPlace& place : mock.backpack)
+                    merge(place);
+                if (pProto->BagFamily)
+                    inBags(mock, true, false);
+                inBags(mock, true, true);
+            }
+            if (pProto->BagFamily)
+            {
+                // CanStoreItem's own order for the selected inventory: the keyring or the currency places before its special bags
+                if (withKeyringFree)
+                {
+                    if (pProto->BagFamily & BAG_FAMILY_MASK_KEYS)
+                    {
+                        uint32 const keyringSize = GetMaxKeyringSize();
+                        for (uint32 t = 0; t < keyringSize && t < uint32(KEYRING_SLOT_END - KEYRING_SLOT_START); ++t)
+                            putFree(keyring[t]);
+                    }
+                    else if (pProto->IsCurrencyToken())
+                        for (MockPlace& place : currency)
+                            putFree(place);
+                }
+                inBags(mock, false, false);
+            }
+            for (MockPlace& place : mock.backpack)
+                putFree(place);
+            inBags(mock, false, true);
+        };
+
+        // The keyring and the currency places' stacks (the character's)
+        if (stackable)
+        {
+            for (MockPlace& place : keyring)
+                merge(place);
+            for (MockPlace& place : currency)
+                merge(place);
         }
+        // The selected inventory, if it may hold the item; else only the keyring or the currency places' free places
+        if (_MaySelectedInventoryHold(pProto))
+            inInventory(inventories[m_mwSelectedInventory], true);
+        else if (pProto->BagFamily & BAG_FAMILY_MASK_KEYS)
+        {
+            uint32 const keyringSize = GetMaxKeyringSize();
+            for (uint32 t = 0; t < keyringSize && t < uint32(KEYRING_SLOT_END - KEYRING_SLOT_START); ++t)
+                putFree(keyring[t]);
+        }
+        else if (pProto->BagFamily && pProto->IsCurrencyToken())
+            for (MockPlace& place : currency)
+                putFree(place);
+        // The overflow order (section 6.1 step 3)
+        uint8 const overflow = remaining ? _GetCarriedOverflowMask(pProto) : 0;
+        for (uint8 inv = 0; inv < MW_CARRIED_INVENTORY_COUNT && remaining; ++inv)
+            if (overflow & (1u << inv))
+                inInventory(inventories[inv], false);
 
         // if no free slot found for all pieces of the item, then return an error
-        if (!b_found)
+        if (remaining)
             return EQUIP_ERR_BAG_FULL;
     }
 
@@ -1965,15 +2109,13 @@ InventoryResult Player::CanEquipNewItem(uint8 slot, uint16& dest, uint32 item, b
 InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool swap, bool not_loading) const
 {
     dest = 0;
+    _ClearClassRefusalText();                               // R8a-2 (W2): only this attempt's class refusal is kept for the sender
     if (pItem)
     {
         LOG_DEBUG("entities.player.items", "STORAGE: CanEquipItem slot = {}, item = {}, count = {}", slot, pItem->GetEntry(), pItem->GetCount());
         ItemTemplate const* pProto = pItem->GetTemplate();
         if (pProto)
         {
-            if (!sScriptMgr->OnPlayerCanEquipItem(const_cast<Player*>(this), slot, dest, pItem, swap, not_loading))
-                return EQUIP_ERR_CANT_DO_RIGHT_NOW;
-
             // item used
             if (pItem->m_lootGenerated)
                 return EQUIP_ERR_ALREADY_LOOTED;
@@ -2028,6 +2170,37 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
             if (eslot == NULL_SLOT)
                 return EQUIP_ERR_ITEM_CANT_BE_EQUIPPED;
 
+            // MW-DEV R8a-1 (W3, Lane RO need 3): the module hook runs here, after FindEquipSlot, so it gets the resolved slot (0-18 a stock slot, 19-22 a
+            // bag holder) and dest as it will be (high byte INVENTORY_SLOT_BAG_0, 255; a class place's is 87-89); before, it ran first and a right-click or
+            // auto-equip gave it NULL_SLOT.  A local copy of dest: the hook cannot change the answer's address.  The stock checks above (looted, bind,
+            // unique, stun, combat, weapon timer, casting, scaling level, no slot) now answer before the module; one call per attempt as before
+            uint16 hookDest = uint16((INVENTORY_SLOT_BAG_0 << 8) | eslot);
+            if (!sScriptMgr->OnPlayerCanEquipItem(const_cast<Player*>(this), eslot, hookDest, pItem, swap, not_loading))
+            {
+                // R8a-2 (W2 site c): the item's world is asked for the code, told the class the slot's choice names when it is of that world (else 0);
+                // the hook sent its own line.  The clamp keeps CANT_DO_RIGHT_NOW (SpellEffects' contract, GetEquipRefusalResult)
+                uint16 hookClassId = 0;
+                if (eslot < EQUIPMENT_SLOT_END)
+                    if (uint8 const choice = GetEquipmentChoice(eslot); choice != MW_EQUIP_CHOICE_NONE && choice <= MAX_MW_CLASS_SLOTS
+                        && m_mwClassSet.slots[choice - 1].cls.world == pProto->World)
+                        hookClassId = m_mwClassSet.slots[choice - 1].cls.id;
+                return GetEquipRefusalResult(pProto->World, hookClassId, MW_EQUIP_REFUSED_EQUIP_HOOK, std::string(), EQUIP_ERR_CANT_DO_RIGHT_NOW);
+            }
+
+            // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 section 5.2, D305): a stock bag place is the selected inventory's,
+            // and a class inventory's bag place takes only a bag of its class's world (the Shared inventory's any; anything while the slots are borrowed)
+            if (eslot >= INVENTORY_SLOT_BAG_START && eslot < INVENTORY_SLOT_BAG_END && !_MaySelectedInventoryHold(pProto))
+                return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+            // Chunk 9.3: nor a stock bag place of the selected class inventory that holds a row the loader left (a reserved place)
+            if (eslot >= INVENTORY_SLOT_BAG_START && eslot < INVENTORY_SLOT_BAG_END && _IsSelectedStockPlaceReserved(INVENTORY_SLOT_BAG_0, eslot))
+                return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+            // Chunk W2a (W2.6, research 19 D586): the bag's world may keep it out of the selected inventory's bag places (MayCarriedBagPlaceHold).  Only
+            // in play (not_loading and in the world: never at character creation, fix batch SW5), never while the slots are borrowed; no line here
+            // (CanEquipItem is probed by autoequip and searches: design check S4 b)
+            if (eslot >= INVENTORY_SLOT_BAG_START && eslot < INVENTORY_SLOT_BAG_END && not_loading && IsInWorld() && !AreCarriedSlotsBorrowed() &&
+                !_MayCarriedBagPlaceHold(pProto, m_mwSelectedInventory, nullptr))
+                return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+
             // Xinef: dont allow to equip items on disarmed slot
             if (!CanUseAttackType(GetAttackBySlot(eslot)))
                 return EQUIP_ERR_NOT_WHILE_DISARMED;
@@ -2035,6 +2208,126 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
             res = CanUseItem(pItem, not_loading);
             if (res != EQUIP_ERR_OK)
                 return res;
+
+            // MergedWorlds equipment per class (stage 8 chunk 8.1, research 12 section 4.1): an item going into stock slot g is judged by its OWNER,
+            // the class the choice of g names (its world, its group, its world's rule and, outside a load, the item's level against that class's
+            // effective level).  Into an empty stock slot, or a group with no choice, the first class that may wear it becomes the chosen one when it
+            // is equipped (D142, the owner's Y11; Player::_OnStockSlotEquipped).  Anything else is refused here: putting an item into the slot of a
+            // class that is not the chosen one is the player's hand of chunk 8.3.  A bag slot and an item of a world with no class handler are judged
+            // as before
+            if (eslot < EQUIPMENT_SLOT_END && IsItemJudgedByClass(pProto))
+            {
+                bool const atLoad = !not_loading || _equipLevelCheckSuspended;
+                uint8 const choice = GetEquipmentChoice(eslot);
+                // R8a-2 (W2b, T809): the first class-rule refusal whose code is the world's own (CanClassWearItem's handlerCode), of the chosen class or
+                // of the search below, and its raw text.  Only that code passes; every other refusal becomes YOU_CAN_NEVER_USE as on trunk
+                InventoryResult handlerRefusal = EQUIP_ERR_OK;
+                std::string handlerReason;
+                bool handlerCode = false;
+                std::string handlerText;
+                InventoryResult ownerResult = choice == MW_EQUIP_CHOICE_NONE ? EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM
+                    : CanClassWearItem(uint8(choice - 1), pProto, atLoad, eslot, nullptr, &handlerCode, &handlerText);
+                if (handlerCode)
+                {
+                    handlerRefusal = ownerResult;
+                    handlerReason = handlerText;
+                }
+                if (ownerResult != EQUIP_ERR_OK && (choice == MW_EQUIP_CHOICE_NONE || !GetItemByPos(INVENTORY_SLOT_BAG_0, eslot)))
+                    for (uint8 classSlot = 0; classSlot < MAX_MW_CLASS_SLOTS && ownerResult != EQUIP_ERR_OK; ++classSlot)
+                    {
+                        // Not a class that already holds an item for this group in its container: it would have two for one place (E2), and the
+                        // next switch's park would fail on it (the same test as Player::_OnStockSlotEquipped; at a load the containers are empty)
+                        InventoryResult const classResult = CanClassWearItem(classSlot, pProto, atLoad, eslot, nullptr, &handlerCode, &handlerText);
+                        if (classResult == EQUIP_ERR_OK && !GetClassContainerItem(classSlot, eslot))
+                            ownerResult = EQUIP_ERR_OK;
+                        else if (handlerCode && handlerRefusal == EQUIP_ERR_OK)
+                        {
+                            handlerRefusal = classResult;
+                            handlerReason = handlerText;
+                        }
+                    }
+                if (ownerResult != EQUIP_ERR_OK)
+                {
+                    if (ownerResult == EQUIP_ERR_CANT_EQUIP_LEVEL_I)
+                        return ownerResult;
+                    if (handlerRefusal != EQUIP_ERR_OK)
+                    {
+                        // Kept for the sender (SendEquipError prints it; never on a load, which sends nothing to a player in the world)
+                        if (not_loading)
+                            _KeepClassRefusalText(handlerRefusal, handlerReason, pProto->World);
+                        return handlerRefusal;
+                    }
+                    return EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
+                }
+            }
+
+            // MergedWorlds (MW-DEV R8a-6, W7, A1): covered groups (MWClassWorldHandler::GetCoveredGroupMask), invariant C1: no worn stock item in a group
+            // another worn stock item covers, whichever class owns either, any item of any world (only the ACTIVE items are judged: Q3).  The two-hander's
+            // precedent: (i) a covered slot takes nothing, as the off hand under a two-hander (also at a load: the item is held and placed, as such an
+            // off hand is); (ii) a covering item needs every item it covers to come off (CanUnequipItem) and to have a place (its class's container, or
+            // the bags for those with none: Player::_AutoUnequipCoveredIfNeed puts them there), refused at a load as the two-hander is.  The worn item
+            // the new one replaces (swap) covers nothing any more.  No covering handler: this one test
+            if (eslot < EQUIPMENT_SLOT_END && sMWClassMgr->HasCoveredGroups())
+            {
+                // A conflict met at a login's load is a migration error (play never leaves one); at a class switch's reload it is a normal event
+                bool const atLogin = !not_loading && GetSession() && GetSession()->PlayerLoading() && !IsProfileSwapReloading();
+                // R8a-6 review: what _LoadInventory does with the refused item (an item no class judges goes to the item error mail, as on stock)
+                char const* loginFate = IsItemJudgedByClass(pProto) ? "it is held for placement (_LoadClassEquipment)" : "no class judges it, so it goes to the item error mail";
+                if (_GetActiveCoveredGroups(eslot) & (1u << eslot))
+                {
+                    uint16 coveredClassId = 0;
+                    if (uint8 const choice = GetEquipmentChoice(eslot); choice != MW_EQUIP_CHOICE_NONE && choice <= MAX_MW_CLASS_SLOTS
+                        && m_mwClassSet.slots[choice - 1].cls.world == pProto->World)
+                        coveredClassId = m_mwClassSet.slots[choice - 1].cls.id;
+                    if (atLogin)
+                        LOG_ERROR("server.mwclass", "Player::CanEquipItem: player {} ({}): migration error: item {} (entry {}) in stock slot {} is under a worn item that covers that group; {}",
+                            GetName(), GetGUID().GetCounter(), pItem->GetGUID().GetCounter(), pItem->GetEntry(), uint32(eslot), loginFate);
+                    else if (!not_loading)
+                        LOG_INFO("server.mwclass", "Player::CanEquipItem: player {} ({}): item {} (entry {}) is refused at a load in stock slot {}: another worn item covers that group",
+                            GetName(), GetGUID().GetCounter(), pItem->GetGUID().GetCounter(), pItem->GetEntry(), uint32(eslot));
+                    return GetEquipRefusalResult(pProto->World, coveredClassId, MW_EQUIP_REFUSED_COVERED, std::string(), EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT);
+                }
+                if (uint32 const covers = GetCoveredGroupMaskOfItem(pProto))
+                {
+                    Item* noHome[EQUIPMENT_SLOT_END + 1];               // R8a-6 review: + 1, the two-hander's off hand below
+                    int noHomeCount = 0;
+                    for (uint8 g = EQUIPMENT_SLOT_START; g < EQUIPMENT_SLOT_END; ++g)
+                    {
+                        Item* coveredItem = (covers & (1u << g)) ? m_items[g] : nullptr;
+                        if (!coveredItem || coveredItem == pItem)
+                            continue;
+                        if (!not_loading)
+                        {
+                            if (atLogin)
+                                LOG_ERROR("server.mwclass", "Player::CanEquipItem: player {} ({}): migration error: item {} (entry {}) in stock slot {} covers group {}, which item {} (entry {}) is worn in; {}",
+                                    GetName(), GetGUID().GetCounter(), pItem->GetGUID().GetCounter(), pItem->GetEntry(), uint32(eslot), uint32(g),
+                                    coveredItem->GetGUID().GetCounter(), coveredItem->GetEntry(), loginFate);
+                            else
+                                LOG_INFO("server.mwclass", "Player::CanEquipItem: player {} ({}): item {} (entry {}) is refused at a load in stock slot {}: it covers group {}, which item {} (entry {}) is worn in",
+                                    GetName(), GetGUID().GetCounter(), pItem->GetGUID().GetCounter(), pItem->GetEntry(), uint32(eslot), uint32(g),
+                                    coveredItem->GetGUID().GetCounter(), coveredItem->GetEntry());
+                            return swap ? EQUIP_ERR_ITEMS_CANT_BE_SWAPPED : EQUIP_ERR_INVENTORY_FULL;
+                        }
+                        if (CanUnequipItem(uint16(INVENTORY_SLOT_BAG_0) << 8 | g, false) != EQUIP_ERR_OK)
+                            return swap ? EQUIP_ERR_ITEMS_CANT_BE_SWAPPED : EQUIP_ERR_INVENTORY_FULL;
+                        if (!_CanStockItemGoHome(g))
+                            noHome[noHomeCount++] = coveredItem;
+                    }
+                    // R8a-6 review: a two-hander in the main hand that also covers groups takes the off hand off too (the two-hander's check below, which
+                    // books its own place): with a covered item that needs the bags as well, both are booked together here, so one free place is not
+                    // counted twice.  The conditions are the two-hander check's own
+                    if (noHomeCount > 0 && eslot == EQUIPMENT_SLOT_MAINHAND && pProto->InventoryType == INVTYPE_2HWEAPON && (!CanTitanGrip() ||
+                        pProto->SubClass == ITEM_SUBCLASS_WEAPON_POLEARM || pProto->SubClass == ITEM_SUBCLASS_WEAPON_STAFF || pProto->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE))
+                        if (Item* offItem = m_items[EQUIPMENT_SLOT_OFFHAND]; offItem && offItem != pItem && (covers & (1u << EQUIPMENT_SLOT_OFFHAND)) == 0
+                            && !_CanStockItemGoHome(EQUIPMENT_SLOT_OFFHAND))
+                            noHome[noHomeCount++] = offItem;
+                    // Several at once: CanStoreItems books the places together (one CanStoreItem each would count one free place for all of them)
+                    ItemPosCountVec coveredDest;
+                    if ((noHomeCount == 1 && CanStoreItem(NULL_BAG, NULL_SLOT, coveredDest, noHome[0], false) != EQUIP_ERR_OK) ||
+                        (noHomeCount > 1 && CanStoreItems(noHome, noHomeCount, nullptr) != EQUIP_ERR_OK))
+                        return swap ? EQUIP_ERR_ITEMS_CANT_BE_SWAPPED : EQUIP_ERR_INVENTORY_FULL;
+                }
+            }
 
             if (!swap && GetItemByPos(INVENTORY_SLOT_BAG_0, eslot))
                 return EQUIP_ERR_NO_EQUIPMENT_SLOT_AVAILABLE;
@@ -2095,7 +2388,8 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
 
                 else if (type == INVTYPE_WEAPON || type == INVTYPE_WEAPONOFFHAND)
                 {
-                    if (!CanDualWield())
+                    // MergedWorlds (MW-DEV R8a-4, W5): Dual Wield or a module (also at load: _LoadInventory asks here)
+                    if (!CanHoldOffHandWeapon(pProto))
                         return EQUIP_ERR_CANT_DUAL_WIELD;
                 }
                 else if (type == INVTYPE_2HWEAPON)
@@ -2105,11 +2399,10 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
                 }
 
                 // Do not allow offhand with main hand polearm, staff or fishing pole
+                // MergedWorlds (MW-DEV4 S8, Lane RO; Lane Core review): unless a module lets this main hand hold an off hand (IsMainHandSubclassTwoHanded)
                 if (Item* mhWeapon = GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND))
                     if (ItemTemplate const* mhWeaponProto = mhWeapon->GetTemplate())
-                        if (mhWeaponProto->SubClass == ITEM_SUBCLASS_WEAPON_POLEARM ||
-                            mhWeaponProto->SubClass == ITEM_SUBCLASS_WEAPON_STAFF ||
-                            mhWeaponProto->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE)
+                        if (IsMainHandSubclassTwoHanded(mhWeaponProto))
                             return EQUIP_ERR_CANT_EQUIP_WITH_TWOHANDED;
 
                 if (IsTwoHandUsed())
@@ -2130,11 +2423,13 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
                 if (!CanTitanGrip() || (pProto->SubClass == ITEM_SUBCLASS_WEAPON_POLEARM || pProto->SubClass == ITEM_SUBCLASS_WEAPON_STAFF || pProto->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE))
                 {
                     // offhand item must can be stored in inventory for offhand item and it also must be unequipped
+                    // MergedWorlds equipment per class (stage 8 chunk 8.3, research 12 section 4.6): an off hand item with a class to go back to goes
+                    // to that class's container (Player::AutoUnequipOffhandIfNeed), so it needs no room in the bags
                     Item* offItem = GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
                     ItemPosCountVec off_dest;
                     if (offItem && (!not_loading ||
                                     CanUnequipItem(uint16(INVENTORY_SLOT_BAG_0) << 8 | EQUIPMENT_SLOT_OFFHAND, false) != EQUIP_ERR_OK ||
-                                    CanStoreItem(NULL_BAG, NULL_SLOT, off_dest, offItem, false) != EQUIP_ERR_OK))
+                                    (!_CanStockItemGoHome(EQUIPMENT_SLOT_OFFHAND) && CanStoreItem(NULL_BAG, NULL_SLOT, off_dest, offItem, false) != EQUIP_ERR_OK)))
                         return swap ? EQUIP_ERR_ITEMS_CANT_BE_SWAPPED : EQUIP_ERR_INVENTORY_FULL;
                 }
             }
@@ -2149,7 +2444,20 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
 InventoryResult Player::CanUnequipItem(uint16 pos, bool swap) const
 {
     if (!sScriptMgr->OnPlayerCanUnequipItem(const_cast<Player*>(this), pos, swap))
-        return EQUIP_ERR_CANT_DO_RIGHT_NOW;
+    {
+        // R8a-2 (W2 site e): the world of the item at pos is asked for the code, told the class the slot's choice names when it is of that world
+        // (else 0); the hook sent its own line.  The clamp keeps CANT_DO_RIGHT_NOW (GetEquipRefusalResult)
+        Item* hookItem = GetItemByPos(pos);
+        ItemTemplate const* hookProto = hookItem ? hookItem->GetTemplate() : nullptr;
+        if (!hookProto)
+            return EQUIP_ERR_CANT_DO_RIGHT_NOW;
+        uint16 hookClassId = 0;
+        if ((pos >> 8) == INVENTORY_SLOT_BAG_0 && (pos & 255) < EQUIPMENT_SLOT_END)
+            if (uint8 const choice = GetEquipmentChoice(uint8(pos & 255)); choice != MW_EQUIP_CHOICE_NONE && choice <= MAX_MW_CLASS_SLOTS
+                && m_mwClassSet.slots[choice - 1].cls.world == hookProto->World)
+                hookClassId = m_mwClassSet.slots[choice - 1].cls.id;
+        return GetEquipRefusalResult(hookProto->World, hookClassId, MW_EQUIP_REFUSED_UNEQUIP_HOOK, std::string(), EQUIP_ERR_CANT_DO_RIGHT_NOW);
+    }
 
     // Applied only to equipped items and bank bags
     if (!IsEquipmentPos(pos) && !IsBagPos(pos))
@@ -2788,7 +3096,11 @@ InventoryResult Player::CanUseItem(Item* pItem, bool not_loading) const
             if (res != EQUIP_ERR_OK)
                 return res;
 
-            if (pItem->GetSkill() != 0)
+            // MergedWorlds (MW-DEV R8a-7, T872): an item judged by class (its world has a class rule, IsItemJudgedByClass) was judged by that
+            // rule in CanUseItem(proto) above, so the stock class/subclass proficiency (weapon skill, armor class) is not asked again: an RO dagger
+            // (2/15) for a Swordman with no WoW Daggers skill.  A WoW item (world Azeroth) keeps the stock test: Azeroth has a handler too, so it is
+            // also judged by class, but its rule (MWAzerothClassHandler::ClassMayWearItem) leaves the character's proficiency to this test
+            if (pItem->GetSkill() != 0 && (pProto->World == MW_WORLD_AZEROTH || !IsItemJudgedByClass(pProto)))
             {
                 bool allowEquip = false;
                 uint32 itemSkill = pItem->GetSkill();
@@ -2841,9 +3153,24 @@ InventoryResult Player::CanUseItem(ItemTemplate const* proto) const
         return EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
     }
 
-    if ((proto->AllowableClass & getClassMask()) == 0 || (proto->AllowableRace & getRaceMask()) == 0)
+    // MergedWorlds stage 5 (chunk 5.2, D57): any active WoW class may use a class-restricted item (HasWowClassIn: the class byte's bit alone with
+    // one WoW class; a mask naming every playable class passes)
+    if (!HasWowClassIn(proto->AllowableClass) || (proto->AllowableRace & getRaceMask()) == 0)
     {
         return EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
+    }
+
+    // MergedWorlds equipment per class (stage 8 chunk 8.1, research 12 section 4.1, ask 8): an item worn in a class's slot (one whose inventory type
+    // maps to a group) is usable when some active class may wear it: of the item's world, with a group it fits, by its world's rule.  So a character
+    // with no class of an item's world cannot use it (the owner's Y1).  The level stays the character's test below; the class's own level is asked
+    // where the slot is known (CanEquipItem).  Bags, ammunition and an item of a world with no class handler are judged as before
+    if (IsItemJudgedByClass(proto))
+    {
+        bool anyClass = false;
+        for (uint8 classSlot = 0; classSlot < MAX_MW_CLASS_SLOTS && !anyClass; ++classSlot)
+            anyClass = CanClassWearItem(classSlot, proto, true) == EQUIP_ERR_OK;
+        if (!anyClass)
+            return EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
     }
 
     if (proto->InventoryType == INVTYPE_RELIC)
@@ -2892,7 +3219,8 @@ InventoryResult Player::CanUseItem(ItemTemplate const* proto) const
         return EQUIP_ERR_NO_REQUIRED_PROFICIENCY;
     }
 
-    if (GetLevel() < proto->RequiredLevel)
+    // MergedWorlds class switch: not while a class combination's own gear goes back on (IsEquipLevelCheckSuspended)
+    if (GetLevel() < proto->RequiredLevel && !_equipLevelCheckSuspended)
     {
         return EQUIP_ERR_CANT_EQUIP_LEVEL_I;
     }
@@ -2940,7 +3268,8 @@ InventoryResult Player::CanRollForItemInLFG(ItemTemplate const* proto, WorldObje
     if (proto->HasFlag2(ITEM_FLAG2_EVERYONE_CAN_ROLL_NEED))
         return EQUIP_ERR_OK;
 
-    if ((proto->AllowableClass & getClassMask()) == 0 || (proto->AllowableRace & getRaceMask()) == 0)
+    // MergedWorlds stage 5 (chunk 5.2, D57): a need roll as any active WoW class (the class byte's bit alone with one WoW class)
+    if (!HasWowClassIn(proto->AllowableClass) || (proto->AllowableRace & getRaceMask()) == 0)
         return EQUIP_ERR_YOU_CAN_NEVER_USE_THAT_ITEM;
 
     if (proto->RequiredSpell != 0 && !HasSpell(proto->RequiredSpell))
@@ -3055,6 +3384,11 @@ InventoryResult Player::CanUseAmmo(uint32 item) const
         if (pProto->InventoryType != INVTYPE_AMMO)
             return EQUIP_ERR_ONLY_AMMO_CAN_GO_HERE;
 
+        // MW-DEV R8a-5 (W6, T824): an opted-in world's ammunition is equipment group 21's, never PLAYER_AMMO_ID's (SetAmmo, the start gear,
+        // scripts).  CMSG_SET_AMMO places it by the class rules before it gets here (WorldSession::HandleSetAmmoOpcode)
+        if (IsClassAmmunition(pProto))
+            return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+
         InventoryResult res = CanUseItem(pProto);
         if (res != EQUIP_ERR_OK)
             return res;
@@ -3133,25 +3467,30 @@ Item* Player::StoreNewItem(ItemPosCountVec const& dest, uint32 item, bool update
             UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_OWN_ITEM, item, count);
         }
 
-        pItem = StoreItem(dest, pItem, update);
-
-        if (allowedLooters.size() > 1 && pItem->GetTemplate()->GetMaxStackSize() == 1 && pItem->IsSoulBound() && sWorld->getBoolConfig(CONFIG_SET_BOP_ITEM_TRADEABLE))
+        // MW-DEV 66c (D801): the store binds first and the loot-trade flag comes after, so the binding's learn is judged when this scope ends (a
+        // loot-tradeable item then waits for its window to end)
         {
-            pItem->SetSoulboundTradeable(allowedLooters);
-            pItem->SetUInt32Value(ITEM_FIELD_CREATE_PLAYED_TIME, GetTotalPlayedTime());
-            AddTradeableItem(pItem);
+            MWBoundLearnHold boundLearnHold(this);
+            pItem = StoreItem(dest, pItem, update);
 
-            // save data
-            std::ostringstream ss;
-            AllowedLooterSet::const_iterator itr = allowedLooters.begin();
-            ss << (*itr).GetCounter();
-            for (++itr; itr != allowedLooters.end(); ++itr)
-                ss << ' ' << (*itr).GetCounter();
+            if (allowedLooters.size() > 1 && pItem->GetTemplate()->GetMaxStackSize() == 1 && pItem->IsSoulBound() && sWorld->getBoolConfig(CONFIG_SET_BOP_ITEM_TRADEABLE))
+            {
+                pItem->SetSoulboundTradeable(allowedLooters);
+                pItem->SetUInt32Value(ITEM_FIELD_CREATE_PLAYED_TIME, GetTotalPlayedTime());
+                AddTradeableItem(pItem);
 
-            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_ITEM_BOP_TRADE);
-            stmt->SetData(0, pItem->GetGUID().GetCounter());
-            stmt->SetData(1, ss.str());
-            CharacterDatabase.Execute(stmt);
+                // save data
+                std::ostringstream ss;
+                AllowedLooterSet::const_iterator itr = allowedLooters.begin();
+                ss << (*itr).GetCounter();
+                for (++itr; itr != allowedLooters.end(); ++itr)
+                    ss << ' ' << (*itr).GetCounter();
+
+                CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_ITEM_BOP_TRADE);
+                stmt->SetData(0, pItem->GetGUID().GetCounter());
+                stmt->SetData(1, ss.str());
+                CharacterDatabase.Execute(stmt);
+            }
         }
 
         sScriptMgr->OnPlayerStoreNewItem(this, pItem, count);
@@ -3163,6 +3502,28 @@ Item* Player::StoreItem(ItemPosCountVec const& dest, Item* pItem, bool update)
 {
     if (!pItem)
         return nullptr;
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 section 6.3): what of this store lands in an inventory that is not the
+    // selected one (a holder or held bag address), counted before the store (a merge retires the source item); one line per target inventory after it.
+    // Not for a move between inventories or a load (m_mwCarriedStoreQuiet)
+    uint32 carriedCounts[MW_CARRIED_INVENTORY_COUNT] = {};
+    bool toHeld = false;
+    ItemTemplate const* carriedProto = nullptr;
+    if (!m_mwCarriedStoreQuiet)
+    {
+        for (ItemPosCount const& part : dest)
+        {
+            uint8 inventory = 0;
+            int8 bagPlace = -1;
+            if (GetCarriedAddressInfo(uint8(part.pos >> 8), inventory, bagPlace) && inventory != m_mwSelectedInventory)
+            {
+                carriedCounts[inventory] += part.count;
+                toHeld = true;
+            }
+        }
+        if (toHeld)
+            carriedProto = pItem->GetTemplate();
+    }
 
     Item* lastItem = pItem;
     for (ItemPosCountVec::const_iterator itr = dest.begin(); itr != dest.end();)
@@ -3181,6 +3542,9 @@ Item* Player::StoreItem(ItemPosCountVec const& dest, Item* pItem, bool update)
         lastItem = _StoreItem(pos, pItem, count, true, update);
     }
 
+    if (toHeld && lastItem)
+        _SendCarriedOverflowLines(carriedProto, carriedCounts);
+
     return lastItem;
 }
 
@@ -3195,8 +3559,9 @@ Item* Player::_StoreItem(uint16 pos, Item* pItem, uint32 count, bool clone, bool
 
     LOG_DEBUG("entities.player.items", "STORAGE: StoreItem bag = {}, slot = {}, item = {}, count = {}, {}", bag, slot, pItem->GetEntry(), count, pItem->GetGUID().ToString());
 
-    // MergedWorlds world equipment: a world address with no container must never fall through to m_items below
-    if (IsWorldContainerAddress(bag) && !GetBagByPos(bag))
+    // MergedWorlds world equipment: a world address with no container must never fall through to m_items below (stage 9: nor a carried
+    // inventory's holder or held bag address)
+    if ((IsWorldContainerAddress(bag) || IsCarriedHolderAddress(bag)) && !GetBagByPos(bag))
     {
         LOG_ERROR("entities.player.items", "Player::_StoreItem: {} has no world container at bag {} for item {}", GetName(), bag, pItem->GetGUID().ToString());
         return nullptr;
@@ -3255,6 +3620,9 @@ Item* Player::_StoreItem(uint16 pos, Item* pItem, uint32 count, bool clone, bool
         AddItemDurations(pItem);
         UpdateItemObtainSpells(pItem, bag, slot);
 
+        // MW-DEV 66c (D801): a store binds (above) or keeps an untradable item: its look is learned (judged after StoreNewItem's loot-trade flag)
+        LearnBoundAppearance(pItem);
+
         return pItem;
     }
     else
@@ -3293,6 +3661,9 @@ Item* Player::_StoreItem(uint16 pos, Item* pItem, uint32 count, bool clone, bool
 
         UpdateItemObtainSpells(pItem2, bag, slot);
 
+        // MW-DEV 66c (D801): as the new-slot branch above, for the stack the store joined
+        LearnBoundAppearance(pItem2);
+
         return pItem2;
     }
 }
@@ -3330,6 +3701,10 @@ Item* Player::EquipItem(uint16 pos, Item* pItem, bool update)
     if (!pItem2)
     {
         VisualizeItem(slot, pItem);
+
+        // MergedWorlds equipment per class (stage 8 chunk 8.1): the group's choice follows the item when the chosen class may not wear it (D142, Y11)
+        if (bag == INVENTORY_SLOT_BAG_0)
+            _OnStockSlotEquipped(slot, pItem);
 
         if (IsAlive())
         {
@@ -3386,6 +3761,10 @@ Item* Player::EquipItem(uint16 pos, Item* pItem, bool update)
             default:
                 break;
         }
+
+        // MergedWorlds (MW-DEV R8a-6, W7): a covering item put on changes SMSG_MW_EQUIPMENT's covered-groups mask
+        if (bag == INVENTORY_SLOT_BAG_0 && slot < EQUIPMENT_SLOT_END)
+            _SendCoveredGroupsIfChanged();
     }
     else
     {
@@ -3490,6 +3869,9 @@ void Player::VisualizeItem(uint8 slot, Item* pItem)
         SetVisibleItemSlot(slot, pItem);
 
     pItem->SetState(ITEM_CHANGED, this);
+
+    // MW-DEV 66c (D801): equipping binds a bind-on-equip item (above): its look is learned (judged after the vendor's refund flag, under its hold)
+    LearnBoundAppearance(pItem);
 }
 
 void Player::RemoveItem(uint8 bag, uint8 slot, bool update)
@@ -3503,6 +3885,10 @@ void Player::RemoveItem(uint8 bag, uint8 slot, bool update)
     if (pItem)
     {
         LOG_DEBUG("entities.player.items", "STORAGE: RemoveItem bag = {}, slot = {}, item = {}", bag, slot, pItem->GetEntry());
+
+        // MergedWorlds stage 8 chunk 8.5b: a Face or Arms item in effect in a class container has its effects taken off here, once, before it
+        // leaves, whoever takes it out
+        _OnClassContainerItemLeaving(pItem);
 
         RemoveEnchantmentDurations(pItem);
         RemoveItemDurations(pItem);
@@ -3552,7 +3938,10 @@ void Player::RemoveItem(uint8 bag, uint8 slot, bool update)
             SetGuidValue(GetInventorySlotUpdateField(slot), ObjectGuid::Empty);
 
             if (slot < EQUIPMENT_SLOT_END)
+            {
                 SetVisibleItemSlot(slot, nullptr);
+                _SendCoveredGroupsIfChanged();              // MergedWorlds (MW-DEV R8a-6, W7): a covering item taken off
+            }
         }
         else if (Bag* pBag = GetBagByPos(bag))
             pBag->RemoveItem(slot, update);
@@ -3621,6 +4010,8 @@ void Player::DestroyItem(uint8 bag, uint8 slot, bool update)
     if (pItem)
     {
         LOG_DEBUG("entities.player.items", "STORAGE: DestroyItem bag = {}, slot = {}, item = {}", bag, slot, pItem->GetEntry());
+        // MergedWorlds stage 8 chunk 8.5b: as RemoveItem (a timer running out, a script destroying it by its place)
+        _OnClassContainerItemLeaving(pItem);
         // Also remove all contained items if the item is a bag.
         // This if () prevents item saving crashes if the condition for a bag to be empty before being destroyed was bypassed somehow.
         if (pItem->IsNotEmptyBag())
@@ -3643,7 +4034,10 @@ void Player::DestroyItem(uint8 bag, uint8 slot, bool update)
 
         ApplyItemObtainSpells(pItem, false);
 
-        ItemRemovedQuestCheck(pItem->GetEntry(), pItem->GetCount());
+        // MW-DEV R8a-5 review: an item at a world container address (a class's place: an Ammunition stack used up or emptied by a top-up; also a
+        // timer or script destroying one there) was never in a quest count (GetItemCount does not see world containers), so its destroy changes none
+        if (!IsWorldContainerAddress(bag))
+            ItemRemovedQuestCheck(pItem->GetEntry(), pItem->GetCount());
 
         sScriptMgr->OnItemRemove(this, pItem);
 
@@ -3686,6 +4080,8 @@ void Player::DestroyItem(uint8 bag, uint8 slot, bool update)
             }
 
             m_items[slot] = nullptr;
+            if (slot < EQUIPMENT_SLOT_END)
+                _SendCoveredGroupsIfChanged();              // MergedWorlds (MW-DEV R8a-6, W7): a covering item destroyed
         }
         else if (Bag* pBag = GetBagByPos(bag))
             pBag->RemoveItem(slot, update);
@@ -3805,6 +4201,38 @@ void Player::DestroyItemCount(uint32 itemEntry, uint32 count, bool update, bool 
         }
     }
 
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2, D302; the owner's rule of 2026-12-04: all four count, "but
+    // should pull from active first").  The loops above are the selected inventory (the stock carried slots), unchanged.  Then the inventories that are
+    // not selected, in the overflow order (Shared, the Primary's, the Secondary's, the Bonus's): their backpack places and the contents of their bags
+    // here, each item taken where it is (a stack that is enough is reduced in place, by its own address); their bags themselves after the worn items
+    // below, as the stock bag places are.  Nothing for a character with no class inventory
+    uint8 const heldMask = GetHeldCarriedInventoryMask();
+    if (heldMask)
+    {
+        bool done = false;
+        ForEachCarriedItem(heldMask, [&](Item* item, uint8) -> bool
+        {
+            if (item->GetEntry() != itemEntry || item->IsInTrade() || IsHeldCarriedBag(item))
+                return true;
+            if (item->GetCount() + remcount <= count)
+            {
+                remcount += item->GetCount();
+                DestroyItem(item->GetBagSlot(), item->GetSlot(), update);
+                done = remcount >= count;
+                return !done;
+            }
+            ItemRemovedQuestCheck(item->GetEntry(), count - remcount);
+            item->SetCount(item->GetCount() - count + remcount);
+            if (IsInWorld() && update)
+                item->SendUpdateToPlayer(this);
+            item->SetState(ITEM_CHANGED, this);
+            done = true;
+            return false;
+        });
+        if (done)
+            return;
+    }
+
     // in equipment and bag list
     for (uint8 i = EQUIPMENT_SLOT_START; i < INVENTORY_SLOT_BAG_END; i++)
     {
@@ -3832,6 +4260,40 @@ void Player::DestroyItemCount(uint32 itemEntry, uint32 count, bool update, bool 
                     item->SetState(ITEM_CHANGED, this);
                     return;
                 }
+            }
+        }
+    }
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a): the bags of the inventories that are not selected, as the stock bag places just above (with
+    // unequip_check only an empty one, as CanUnequipItem allows; without it, with what is in it, as DestroyItem does).  By their inventory and place,
+    // never by a position (Player::_DestroyHeldCarriedBag)
+    for (uint8 inventory = 0; heldMask && inventory < MW_CARRIED_INVENTORY_COUNT; ++inventory)
+    {
+        if (!(heldMask & (1u << inventory)))
+            continue;
+        for (uint8 bagPlace = 0; bagPlace < MW_CARRIED_BAG_PLACES; ++bagPlace)
+        {
+            Bag* bag = m_mwInventories[inventory].heldBags[bagPlace];
+            if (!bag || bag->GetEntry() != itemEntry || bag->IsInTrade())
+                continue;
+            if (bag->GetCount() + remcount <= count)
+            {
+                if (!unequip_check || bag->IsEmpty())
+                {
+                    remcount += bag->GetCount();
+                    _DestroyHeldCarriedBag(inventory, bagPlace, update);
+                    if (remcount >= count)
+                        return;
+                }
+            }
+            else
+            {
+                ItemRemovedQuestCheck(bag->GetEntry(), count - remcount);
+                bag->SetCount(bag->GetCount() - count + remcount);
+                if (IsInWorld() && update)
+                    bag->SendUpdateToPlayer(this);
+                bag->SetState(ITEM_CHANGED, this);
+                return;
             }
         }
     }
@@ -3927,6 +4389,10 @@ void Player::DestroyZoneLimitedItem(bool update, uint32 new_zone)
         if (Item* pItem = GetItemByPos(INVENTORY_SLOT_BAG_0, i))
             if (pItem->IsLimitedToAnotherMapOrZone(GetMapId(), new_zone))
                 DestroyItem(INVENTORY_SLOT_BAG_0, i, update);
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2, D323): a zone-bound item must not survive in an inventory that is
+    // not selected either
+    _DestroyHeldCarriedItemsIf([this, new_zone](Item* item) { return item->IsLimitedToAnotherMapOrZone(GetMapId(), new_zone); }, update);
 }
 
 void Player::DestroyConjuredItems(bool update)
@@ -3954,6 +4420,9 @@ void Player::DestroyConjuredItems(bool update)
         if (Item* pItem = GetItemByPos(INVENTORY_SLOT_BAG_0, i))
             if (pItem->IsConjuredConsumable())
                 DestroyItem(INVENTORY_SLOT_BAG_0, i, update);
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2, D323): nor in an inventory that is not selected
+    _DestroyHeldCarriedItemsIf([](Item* item) { return item->IsConjuredConsumable(); }, update);
 }
 
 Item* Player::GetItemByEntry(uint32 entry) const
@@ -3981,7 +4450,17 @@ Item* Player::GetItemByEntry(uint32 entry) const
             if (pItem->GetEntry() == entry)
                 return pItem;
 
-    return nullptr;
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2): after every stock place (the selected inventory first), the
+    // inventories that are not selected in the overflow order.  A held bag itself is never answered (no address a stock path can name: GetItemByGuid)
+    Item* held = nullptr;
+    ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* pItem, uint8) -> bool
+    {
+        if (pItem->GetEntry() != entry || IsHeldCarriedBag(pItem))
+            return true;
+        held = pItem;
+        return false;
+    });
+    return held;
 }
 
 void Player::DestroyItemCount(Item* pItem, uint32& count, bool update)
@@ -4141,6 +4620,16 @@ void Player::SwapItem(uint16 src, uint16 dst)
 
     LOG_DEBUG("entities.player.items", "STORAGE: SwapItem bag = {}, slot = {}, item = {}", dstbag, dstslot, pSrcItem->GetEntry());
 
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2, D303): never from or to a holder or held bag address (an inventory
+    // that is not selected).  The handlers that name a place refuse those addresses through IsValidPos; the handlers that name an item BY GUID
+    // (HandleAutoEquipItemSlotOpcode, HandleEquipmentSetUse) reach here with the position of an item GetItemByGuid found there, and no classifier below
+    // knows the address: an occupied destination's item would be taken out and put nowhere.  The stock refusal; to equip it, its inventory is selected
+    if (IsCarriedHolderAddress(srcbag) || IsCarriedHolderAddress(dstbag))
+    {
+        SendEquipError(EQUIP_ERR_CANT_DO_RIGHT_NOW, pSrcItem, pDstItem);
+        return;
+    }
+
     if (!IsAlive())
     {
         SendEquipError(EQUIP_ERR_YOU_ARE_DEAD, pSrcItem, pDstItem);
@@ -4235,6 +4724,62 @@ void Player::SwapItem(uint16 src, uint16 dst)
                     SendEquipError(contentsResult, nullptr, pSrcItem, offendingEntry);
                 else
                     SendEquipError(contentsResult, pSrcItem, pDstItem);
+                return;
+            }
+        }
+    }
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 section 5.2, D305): a bag that enters a stock bag place while a class
+    // inventory is selected must be of its class's world, and so must everything that will be in it (its own contents, or both bags' in a bag exchange,
+    // which moves the full bag's contents into the empty one); else the swap is refused with nothing changed.  An item going into a stock bag or the
+    // backpack is judged by CanStoreItem, a bag by CanEquipItem; this is the contents' test.  Never while the Shared inventory is selected or the slots
+    // are borrowed
+    if (m_mwSelectedInventory != MW_CARRIED_INVENTORY_SHARED && !AreCarriedSlotsBorrowed())
+    {
+        auto mayHold = [this](Item const* item) { return !item || CanInventoryHoldItem(m_mwSelectedInventory, item->GetTemplate()); };
+        auto contentsMayStay = [&mayHold](Item* item)
+        {
+            if (Bag* bag = item ? item->ToBag() : nullptr)
+                for (uint32 j = 0; j < bag->GetBagSize(); ++j)
+                    if (!mayHold(bag->GetItemByPos(uint8(j))))
+                        return false;
+            return true;
+        };
+        bool const exchange = pDstItem && pSrcItem->ToBag() && pDstItem->ToBag();
+        for (uint8 side = 0; side < 2; ++side)
+        {
+            uint8 const placeBag = side ? srcbag : dstbag;
+            uint8 const placeSlot = side ? srcslot : dstslot;
+            Item* arriving = side ? pDstItem : pSrcItem;
+            if (!arriving || placeBag != INVENTORY_SLOT_BAG_0 || placeSlot < INVENTORY_SLOT_BAG_START || placeSlot >= INVENTORY_SLOT_BAG_END || !arriving->ToBag())
+                continue;
+            bool const allowed = mayHold(arriving) && contentsMayStay(arriving) && (!exchange || (contentsMayStay(pSrcItem) && contentsMayStay(pDstItem)));
+            if (!allowed)
+            {
+                SendEquipError(EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT, pSrcItem, pDstItem);
+                SendCarriedWorldRuleRefusal(m_mwSelectedInventory);
+                return;
+            }
+        }
+    }
+
+    // Chunk W2a (W2.6, research 19 D586; design check S4 a): a bag arriving at a stock bag place asks its world's handler whatever inventory is selected
+    // (Shared's bag places are D586's main case); never while the slots are borrowed.  Refused with nothing changed and the handler's line
+    if (!AreCarriedSlotsBorrowed())
+    {
+        for (uint8 side = 0; side < 2; ++side)
+        {
+            uint8 const placeBag = side ? srcbag : dstbag;
+            uint8 const placeSlot = side ? srcslot : dstslot;
+            Item* arriving = side ? pDstItem : pSrcItem;
+            if (!arriving || placeBag != INVENTORY_SLOT_BAG_0 || placeSlot < INVENTORY_SLOT_BAG_START || placeSlot >= INVENTORY_SLOT_BAG_END || !arriving->ToBag())
+                continue;
+            std::string reason;
+            if (!_MayCarriedBagPlaceHold(arriving->GetTemplate(), m_mwSelectedInventory, &reason))
+            {
+                SendEquipError(EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT, pSrcItem, pDstItem);
+                if (!reason.empty())
+                    _SendCarriedChatLine(reason);
                 return;
             }
         }
@@ -4685,6 +5230,13 @@ void Player::SendEquipError(InventoryResult msg, Item* pItem, Item* pItem2, uint
         }
     }
     SendDirectMessage(&data);
+    // MW-DEV R8a-2 (W2f, T809): a class-rule refusal whose code is its world's own (GetEquipRefusalResult) carries the world's raw text, kept where the
+    // code was chosen (CanEquipItem's owner test, _CanPutClassItemIn): this send of that code prints it as the chat line, with the call the class rules'
+    // lines use (code 83 shows no red line, so the text is all the player sees).  The stock swap and auto-equip (SwapItem, ItemHandler), the drag onto a
+    // class place and the choice change send it here.  Every send clears it; with no module nothing is kept, and nothing is printed
+    std::string classRefusalText;
+    if (_TakeClassRefusalText(msg, classRefusalText))
+        ChatHandler(GetSession()).PSendSysMessage("{}", classRefusalText);
 }
 
 void Player::SendBuyError(BuyResult msg, Creature* creature, uint32 item, uint32 param)
@@ -4728,6 +5280,10 @@ void Player::TradeCancel(bool sendback, TradeStatus status /*= TRADE_STATUS_TRAD
         m_trade = nullptr;
         delete trader->m_trade;
         trader->m_trade = nullptr;
+
+        // MergedWorlds four carried inventories (chunk 9.6, TODO T143 l): the trade froze both selections; SMSG_MW_INVENTORY says it ended
+        OnCarriedFreezeChanged();
+        trader->OnCarriedFreezeChanged();
     }
 }
 
@@ -4894,6 +5450,17 @@ void Player::RemoveArenaEnchantments(EnchantmentSlot slot)
                     if (uint32 enchId = pItem->GetEnchantmentId(slot))
                         if (!sSpellMgr->IsArenaAllowedEnchancment(enchId))
                             pItem->ClearEnchantment(slot);
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2): in the inventories that are not selected (their backpack places
+    // and what is in their bags, as the two loops above; a bag itself carries no such enchantment there either)
+    ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* pItem, uint8)
+    {
+        if (IsHeldCarriedBag(pItem))
+            return;
+        if (uint32 enchId = pItem->GetEnchantmentId(slot))
+            if (!sSpellMgr->IsArenaAllowedEnchancment(enchId))
+                pItem->ClearEnchantment(slot);
+    });
 }
 
 // duration == 0 will remove item enchant
@@ -5517,7 +6084,7 @@ bool Player::LoadPositionFromDB(uint32& mapid, float& x, float& y, float& z, flo
 void Player::SetHomebind(WorldLocation const& loc, uint32 areaId)
 {
     loc.GetPosition(m_homebindX, m_homebindY, m_homebindZ);
-    m_homebindMapId = loc.GetMapId();
+    m_homebindMapId = loc.GetDataMapId();   // MergedWorlds (MW-DEV A1b, astral; plan A1b item 5, 17a D451): a homebind is a data id
     m_homebindAreaId = areaId;
 
     // update sql homebind
@@ -5601,10 +6168,20 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
         return false;
     }
 
+    // MergedWorlds class system, stage 5b (chunk 5b.1, research 10 section 7.4 item 2, D74): the class byte is settled before anything reads it.
+    // A mw_character row whose Primary is of another world names it (its stand-in, Player::_ResolveLoginPrimary), and one that cannot be resolved
+    // refuses the login here, before anything is written; with no row or a WoW Primary it is characters.class, as always
+    std::vector<MWClassRecordRow> classRecords = _ReadClassRecords(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_CLASSES));
+    MWLoginPrimary loginPrimary;
+    if (!_ResolveLoginPrimary(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER), classRecords, fields[3].Get<uint8>(), fields[4].Get<uint8>(), loginPrimary))
+        return false;
+    uint8 const classByte = loginPrimary.otherWorld ? loginPrimary.classByte : fields[4].Get<uint8>();
+    m_mwClassByteIsStandIn = loginPrimary.otherWorld;
+
     // overwrite some data fields
     uint32 bytes0 = 0;
     bytes0 |= fields[3].Get<uint8>();                         // race
-    bytes0 |= fields[4].Get<uint8>() << 8;                    // class
+    bytes0 |= classByte << 8;                                 // class
     bytes0 |= Gender << 16;                                 // gender
     SetUInt32Value(UNIT_FIELD_BYTES_0, bytes0);
 
@@ -5666,7 +6243,16 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
 
     SetUInt64Value(PLAYER_FIELD_KNOWN_CURRENCIES, fields[52].Get<uint64>());
 
-    SetUInt32Value(PLAYER_AMMO_ID, fields[68].Get<uint32>());
+    // MW-DEV R8a-5 (W6): PLAYER_AMMO_ID never holds an opted-in world's ammunition (Player::IsClassAmmunition); a saved one (from before its world
+    // opted in) is cleared here, and the next save writes 0.  With no world opting in this is the stock line
+    uint32 savedAmmoId = fields[68].Get<uint32>();
+    if (savedAmmoId && IsClassAmmunition(sObjectMgr->GetItemTemplate(savedAmmoId)))
+    {
+        LOG_INFO("server.mwclass", "Player::LoadFromDB: player {} ({}): the saved ammunition {} is an opted-in world's (equipment group 21): PLAYER_AMMO_ID cleared",
+            GetName(), GetGUID().GetCounter(), savedAmmoId);
+        savedAmmoId = 0;
+    }
+    SetUInt32Value(PLAYER_AMMO_ID, savedAmmoId);
 
     // set which actionbars the client has active - DO NOT REMOVE EVER AGAIN (can be changed though, if it does change fieldwise)
     SetByteValue(PLAYER_FIELD_BYTES, 2, fields[70].Get<uint8>());
@@ -5699,11 +6285,31 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
 
     InitPrimaryProfessions();                               // to max set before any spell loaded
 
+    // MergedWorlds research 18 chunks 18.3 and 18.14: the identities and the last position in each world, before the position below (chunk 18.19
+    // replaces the position with a world's own here) and before the class set (the class gate reads each world's gender)
+    _LoadIdentities(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_IDENTITIES));
+    _LoadWorldPositions(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_WORLD_POSITIONS));
+
     // init saved position, and fix it later if problematic
     int32 transLowGUID = fields[35].Get<int32>();
     Relocate(fields[17].Get<float>(), fields[18].Get<float>(), fields[19].Get<float>(), fields[21].Get<float>());
     uint32 mapId = fields[20].Get<uint16>();
     uint32 instanceId = fields[63].Get<uint32>();
+
+    // MergedWorlds (MW-DEV A1a, astral; plan Rev 1 item 12, A1b item 7): a character saved on an astral twin (characters.map >= 10000) whose
+    // world's astral plane is closed, or that has no astral access, loads on the physical map (its data id), same place, no instance; before the
+    // login identity below, so its S* is folded too.  The class set loads later (_LoadClassSet), so the access bit is read here from the same
+    // mw_character result (field 7, flags; no row: no bit) and kept for HasAstralAccess until then; the session's security counts too
+    if (PreparedQueryResult mwCharacter = holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER))
+        m_mwLoginCharacterFlags = mwCharacter->Fetch()[7].Get<uint32>();
+    if (MapWorlds::IsAstralMap(mapId) && !CanEnterAstralMap(mapId))
+    {
+        LOG_INFO("server.mwastral", "Player::LoadFromDB: player {} ({}) was saved on astral map {}, {}: loads on map {}", GetName(), GetGUID().GetCounter(), mapId,
+            !MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(mapId), MAP_PLANE_ASTRAL) ? "whose plane is closed"
+            : IsAstralClientGuarded() ? "with a client session (client guard until A2)" : "and has no astral access", MapWorlds::GetDataMapId(mapId));
+        mapId = MapWorlds::GetDataMapId(mapId);
+        instanceId = 0;
+    }
 
     uint32 dungeonDiff = fields[43].Get<uint8>() & 0x0F;
     if (dungeonDiff >= MAX_DUNGEON_DIFFICULTY)
@@ -5733,6 +6339,19 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
 
     _LoadInstanceTimeRestrictions(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INSTANCE_LOCK_TIMES));
     _LoadEntryPointData(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_ENTRY_POINT));
+    // MW-DEV A1b review M1: a battleground entry point on an astral twin (SetEntryPoint stores true ids) folds by the same rule as the saved map
+    // above (plane open and access; a client session never, until A2), before the battleground branch below and the login identity (S*) read it,
+    // so no login lands on, or makes the Map of, a twin closed to the character
+    if (uint32 const entryMap = m_entryPointData.joinPos.GetMapId(); MapWorlds::IsAstralMap(entryMap) && !CanEnterAstralMap(entryMap))
+    {
+        LOG_INFO("server.mwastral", "Player::LoadFromDB: player {} ({}) has its battleground entry point on astral map {}, closed to it: map {}", GetName(),
+            GetGUID().GetCounter(), entryMap, MapWorlds::GetDataMapId(entryMap));
+        m_entryPointData.joinPos.m_mapId = MapWorlds::GetDataMapId(entryMap);
+    }
+
+    // MW-DEV 18.19b1: a login by world identity replaces the position here (PlayerLoginIdentity.cpp): S* is read from the entry point and the
+    // flight loaded above, and the locals below become the identity world's spot
+    _ApplyLoginIdentity(fields[38].Get<uint16>(), mapId, instanceId, transLowGUID, taxi_nodes);
 
     GetSession()->SetPlayer(this);
     MapEntry const* mapEntry = sMapStore.LookupEntry(mapId);
@@ -5899,6 +6518,29 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
             RelocateToHomebind();
     }
 
+    // MW-DEV A1b review M2, UNTIL A2 (MWAstralClientGuard): the login backstop.  Whatever set mapId last (a fix-up, a transport, the login
+    // identity), a client session is never placed on an astral id: the data map, same place, no instance (an instanced one: the homebind)
+    if (mapId >= MAP_ASTRAL_ID_OFFSET && IsAstralClientGuarded())
+    {
+        uint32 const guardedMap = mapId;
+        if (m_transport)
+        {
+            m_transport->RemovePassenger(this);
+            m_transport = nullptr;
+            m_movementInfo.transport.Reset();
+            m_movementInfo.RemoveMovementFlag(MOVEMENTFLAG_ONTRANSPORT);
+        }
+        map = nullptr;
+        instanceId = 0;
+        MapEntry const* dataEntry = MapWorlds::IsAstralMap(mapId) ? sMapStore.LookupEntry(MapWorlds::GetDataMapId(mapId)) : nullptr;
+        if (dataEntry && !dataEntry->Instanceable())
+            mapId = MapWorlds::GetDataMapId(mapId);
+        else
+            RelocateToHomebind();
+        LOG_INFO("server.mwastral", "Player::LoadFromDB: client guard (until A2): player {} ({}) was to log in on map {}: map {}", GetName(), GetGUID().GetCounter(),
+            guardedMap, mapId);
+    }
+
     // NOW player must have valid map
     // load the player's map here if it's not already loaded
     if (!map)
@@ -5937,6 +6579,7 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     }
 
     SetMap(map);
+    _CheckLoginIdentityMap();                               // MW-DEV 18.19b1: a stock fix-up that left the identity world sends it back to S*
     StoreRaidMapDifficulty();
 
     UpdatePositionData();
@@ -6023,9 +6666,39 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     InitStatsForLevel();
     InitGlyphsForLevel();
     InitTaxiNodesForLevel();
+
+    // MergedWorlds class system: the class set is known before anything below asks what the character is (DESIGN.md invariant I1: before
+    // _LoadSkills, _LoadSpells, _LoadTalents and _LoadInventory), and before OnPlayerLoadFromDB, where a module puts its legacy class on it
+    _LoadClassSet(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER), classRecords, holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_POWERS),
+        loginPrimary);
+    // Stage 10 chunk 10.11: the remembered class set of each place, with the set (memory only after this; written by a border and the save)
+    _LoadClassWorldSets(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_WORLD_SETS));
+    // Research 18 chunk 18.3: a character with no identity rows (made after the backfill and before chunk 18.4) gets the backfill's, written at once
+    _FillMissingIdentities(classRecords);
+    // 30-M2a: Meta Progression, once the class set and the roles are in place (memory; a change found here is announced once in the world)
+    _LoadMetaState(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_META), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_META_COMBOS),
+        holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_META_NODES), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_META_SOURCES));
+    // 30-M3a-core (plan B3 "login"; research 36 D1713): the Meta bonus vector, in memory, before OnPlayerBeforeLoadActions and the UpdateAllStats below
+    // read it; the speeds and OnPlayerMetaBonusChanged follow at the first update in the world
+    RecomputeMetaBonus("the login", true);
+
+    // Stage 5 (chunk 5.1, D52): the runes follow the class set (HasRunes: the Death Knight is an active WoW class), so they are set up once it is
+    // loaded (stock and stage 4 did it just above, by the class byte).  Nothing between the two places reads runes.  A module's setter in
+    // OnPlayerLoadFromDB that changes the answer sets them up again (_OnClassSetChanged)
     InitRunes();
 
     sScriptMgr->OnPlayerLoadFromDB(this);
+    // T799: the slots' real levels again, now that a module that lent the unit a level (a tether a crash left on: characters.level holds the borrowed
+    // level) has its state loaded and answers OnPlayerGetOwnLevel.  No peak is raised here; the next UpdateClassSetLevels starts from the own level.
+    // Only when a module answers with a level that is not the unit's, so without one nothing runs here (as trunk)
+    if (m_mwClassSet.loaded)
+    {
+        uint8 ownLevel = GetLevel();
+        uint32 ownXP = 0;
+        if (_GetPrimaryOwnProgress(ownLevel, ownXP) && ownLevel != GetLevel())
+            _RecomputeClassLevels();
+    }
+    _OnLoginIdentityLoaded();                               // MW-DEV 18.19b1: S's sub and pair, for the first save
 
     // make sure the unit is considered out of combat for proper loading
     ClearInCombat();
@@ -6053,7 +6726,9 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
         SetRestFlag(REST_FLAG_IN_TAVERN, innTriggerId);
     }
 
-    // load skills after InitStatsForLevel because it triggering aura apply also
+    // load skills after InitStatsForLevel because it triggering aura apply also.  MergedWorlds stage 6 chunk 6.5b (D221): the greatest parked value of
+    // each trained line first: _LoadSkills and every line created after it (LearnDefaultSkills, a spell's line, a module's grant) start from it
+    _LoadParkedSkillBest(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SKILLS_BEST));
     _LoadSkills(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_SKILLS));
     UpdateSkillsForLevel(); //update skills after load, to make sure they are correctly update at player load
 
@@ -6065,10 +6740,23 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     LearnDefaultSkills();
     LearnCustomSpells();
 
+    // MergedWorlds class system, stage 6 chunk 6.1 (research 11 section 3.3): the learned record, before the spells (chunk 6.2 works the gated spells'
+    // states out straight after _LoadSpells; in 6.1 it is only read into memory).  Character-wide: the class switch's reload keeps it as it is
+    _LoadLearnedClassSpells(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_LEARNED_SPELLS));
     _LoadSpells(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_SPELLS));
+    // Stage 6 chunk 6.2 (research 11 sections 3.4 and 3.7): straight after the spells, before the talents, the auras and the action buttons: the take-over
+    // at the first login with chunk 6.2 (one transaction with the flag, waited for), the live rows held back taken into the record, the unlocked
+    // learned spells added.  Silent
+    _LoadClassSpellGate(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SPELLS_PARKED));
     _LoadTalents(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_TALENTS));
+    // MergedWorlds class system, stage 6 chunk 6.4a: the talent build toggles, the parked rows' copy and the pick order, once the class set and the
+    // live talents are known (the pick repair compares the order with the live builds)
+    _LoadClassBuilds(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_BUILDS), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_TALENTS_PARKED),
+        holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_PICKS));
 
     _LoadGlyphs(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_GLYPHS));
+    // MergedWorlds class system, stage 6 chunk 6.4c: the WoW Secondary's two glyph pages, before the glyphs in effect are applied
+    _LoadClassGlyphPages(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_GLYPHS));
     _LoadGlyphAuras();
     _LoadAuras(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_AURAS), time_diff);
     // add ghost flag (must be after aura load: PLAYER_FLAGS_GHOST set in aura)
@@ -6102,7 +6790,20 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     // xinef: load mails before inventory, so problematic items can be added to already loaded mails
     _LoadMail(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MAILS), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MAIL_ITEMS));
 
+    // MergedWorlds equipment per class (stage 8 chunk 8.1, research 12 section 5.1 step 1): the stored choices of the current pair, before any worn
+    // item is judged (the class set is final here: OnPlayerLoadFromDB ran above)
+    _LoadClassEquipChoices(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_CHOICES));
+
+    // MW-DEV 66c (66e design Rev 2 section 2.4): the learned appearances, before _LoadInventory (its QuickEquipItem reaches VisualizeItem; 66e's
+    // SetVisibleItemSlot reads the looks there).  The applied and outfit rows (PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_APPLIED and the two outfit
+    // indices) are read here too once 66e builds their memory
+    _LoadLearnedAppearances(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_LEARNED));
+
     _LoadInventory(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY), time_diff);
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.1, research 13 section 4.4 steps 1 to 3): the inventory just loaded is the Shared one; the
+    // holders are made and the inventories of the classes in the class slots loaded, before anything below places an item "in the bags"
+    _LoadCarriedInventories(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CARRIED_ITEMS), time_diff);
 
     // MergedWorlds account bank
     _LoadAccountBank(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_ACCOUNT_BANK), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_ACCOUNT_BANK_ITEMS), time_diff);
@@ -6111,9 +6812,24 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     // are put away; each world's module puts one in use
     _LoadWorldEquipment(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_WORLD_ITEMS), time_diff);
 
+    // MergedWorlds equipment per class (stage 8 chunk 8.1, research 12 section 5.1 steps 4 and 5 and 5.4): the class containers and the active classes'
+    // sets, last of everything that holds items (a stale row loses to the item's real place); the items the inventory load held placed; the inbox
+    // emptied; at the first login the changeover with its flag, in one transaction, waited for
+    _LoadClassEquipment(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_EQUIP_ITEMS), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_INBOX), true,
+        time_diff, nullptr);
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.3, research 13 section 4.4 step 4): the saved selection, once everything above that places an
+    // item "in the bags" ran with the Shared inventory selected, and before the effects below (they include the selected inventory's bags')
+    _ApplyLoginCarriedSelection();
+
+    // Every worn item's effects in one go (stage 8: moved here from the end of _LoadInventory, so an item the placement above wore is counted too)
+    _ApplyAllItemMods();
+
     // update items with duration and realtime
     UpdateItemDuration(time_diff, true);
 
+    // MergedWorlds (research 34 D1624, CORE-QUEUE 8a): a module grants its temporary spells here, so their buttons load
+    sScriptMgr->OnPlayerBeforeLoadActions(this);
     _LoadActions(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_ACTIONS));
 
     m_social = sSocialMgr->LoadFromDB(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_SOCIAL_LIST), GetGUID());
@@ -6145,7 +6861,7 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     // restore remembered power/health values (but not more max values)
     uint32 savedHealth = fields[55].Get<uint32>();
     SetHealth(savedHealth > GetMaxHealth() ? GetMaxHealth() : savedHealth);
-    for (uint8 i = 0; i < MAX_POWERS; ++i)
+    for (uint8 i = 0; i < MAX_STOCK_POWERS; ++i)    // MergedWorlds power extension: the power1..7 columns
     {
         uint32 savedPower = fields[56 + i].Get<uint32>();
         SetPower(Powers(i), savedPower > GetMaxPower(Powers(i)) ? GetMaxPower(Powers(i)) : savedPower);
@@ -6263,6 +6979,12 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
         if (!HasAuraState((AuraStateType)m_spellInfo->CasterAuraState))
             aura->HandleAllEffects(itr->second, AURA_EFFECT_HANDLE_REAL, false);
     }
+
+    // MergedWorlds class system: a set made or changed by this load (the first login after the rewrite, a module's legacy class) is written now
+    if (m_mwClassSet.dirty)
+        _PersistClassSetNow();
+    // MW-DEV 66c (research 20 D803): the first-login appearance pass, once every place that holds items and the rewarded quests are loaded
+    StartFirstLoginAppearancePass();
     return true;
 }
 
@@ -6283,7 +7005,7 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
 // (bags, bank, money, reputation, achievements, cooldowns, position, group, guild) is left alone.  ReloadProfileFromDB must not be given a
 // character whose database rows differ from memory in any way other than the swap, or the difference is lost
 
-void Player::PrepareForProfileSwap()
+void Player::PrepareForProfileSwap(GuidUnorderedSet const* keptSummons)
 {
     InterruptNonMeleeSpells(true);
     AttackStop();
@@ -6304,8 +7026,47 @@ void Player::PrepareForProfileSwap()
         RemovePet(pet, PET_SAVE_AS_CURRENT);
 
     ClearAllReactives();
-    UnsummonAllTotems();
-    RemoveAllControlled();
+    if (!keptSummons)
+    {
+        UnsummonAllTotems();
+        RemoveAllControlled();
+    }
+    else
+    {
+        // As UnsummonAllTotems and RemoveAllControlled do, except that the summons the caller names stay (the class switch engine: those a class
+        // that stays made).  A charmed or possessed unit is always let go
+        for (uint8 i = 0; i < MAX_SUMMON_SLOT; ++i)
+        {
+            if (!m_SummonSlot[i] || keptSummons->count(m_SummonSlot[i]) != 0)
+                continue;
+            if (Creature* summon = GetMap()->GetCreature(m_SummonSlot[i]))
+                if (summon->IsSummon())
+                    summon->ToTempSummon()->UnSummon();
+        }
+
+        StopCastingCharm();
+        for (ControlSet::iterator itr = m_Controlled.begin(); itr != m_Controlled.end();)
+        {
+            Unit* target = *itr;
+            ++itr;
+
+            if (target->GetCharmerGUID() == GetGUID())
+            {
+                m_Controlled.erase(target);
+                target->RemoveCharmAuras();
+            }
+            else if (target->GetOwnerGUID() == GetGUID() && target->IsSummon())
+            {
+                if (keptSummons->count(target->GetGUID()) == 0)
+                    target->ToTempSummon()->UnSummon();
+            }
+            else
+            {
+                LOG_ERROR("entities.unit", "Player::PrepareForProfileSwap: player {} is trying to release unit {} which is neither charmed nor owned by it", GetName(), target->GetEntry());
+                m_Controlled.erase(target);
+            }
+        }
+    }
     StopCastingBindSight();
 
     // What its spells left standing in the world (ground effects, traps and the like), which a logout takes away too
@@ -6313,7 +7074,7 @@ void Player::PrepareForProfileSwap()
     RemoveAllDynObjects();
 }
 
-std::shared_ptr<CharacterDatabaseQueryHolder> Player::CreateProfileSwapQueryHolder(ObjectGuid guid)
+std::shared_ptr<CharacterDatabaseQueryHolder> Player::CreateProfileSwapQueryHolder(ObjectGuid guid, bool withReputation)
 {
     std::shared_ptr<CharacterDatabaseQueryHolder> holder = std::make_shared<CharacterDatabaseQueryHolder>();
     holder->SetSize(MAX_PLAYER_LOGIN_QUERY);
@@ -6337,6 +7098,21 @@ std::shared_ptr<CharacterDatabaseQueryHolder> Player::CreateProfileSwapQueryHold
     setQuery(PLAYER_LOGIN_QUERY_LOAD_TALENTS, CHAR_SEL_CHARACTER_TALENTS);
     setQuery(PLAYER_LOGIN_QUERY_LOAD_SKILLS, CHAR_SEL_CHARACTER_SKILLS);
     setQuery(PLAYER_LOGIN_QUERY_LOAD_PET_SLOTS, CHAR_SEL_CHAR_PETS);
+    // MergedWorlds class system, stage 6 chunk 6.4a: the talent build toggles, the parked talent rows and the pick order, as the login reads them
+    setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_BUILDS, CHAR_SEL_MW_CLASS_BUILDS);
+    setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_TALENTS_PARKED, CHAR_SEL_MW_CLASS_TALENTS_PARKED);
+    setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_PICKS, CHAR_SEL_MW_CLASS_PICKS);
+    setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_GLYPHS, CHAR_SEL_MW_CLASS_GLYPH_PAGES);    // Stage 6 chunk 6.4c: the glyph pages at rest
+    // Stage 8 chunk 8.1: the class sets (character_world_item kind 1) and the inbox, as the login reads them.  The choices are not read: the switch put
+    // the new pair's in memory when its transaction 2 had written them
+    setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_EQUIP_ITEMS, CHAR_SEL_MW_CLASS_EQUIP_ITEMS);
+    setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_INBOX, CHAR_SEL_MW_EQUIP_INBOX_ITEMS);
+    // Stage 6 chunk 6.5b (D221): the greatest parked value of each skill line, as the login reads it (after the switch's transaction 2 parked the leaving lines)
+    setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SKILLS_BEST, CHAR_SEL_MW_CLASS_SKILLS_BEST);
+    // Stage 9 chunk 9.1 (research 13 section 7.1 step 4): the classes' carried inventories, as the login reads them (after transaction 1 wrote every item)
+    setQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CARRIED_ITEMS, CHAR_SEL_MW_CARRIED_ITEMS);
+    if (withReputation)
+        setQuery(PLAYER_LOGIN_QUERY_LOAD_REPUTATION, CHAR_SEL_CHARACTER_REPUTATION);
     return holder;
 }
 
@@ -6417,11 +7193,8 @@ void Player::_UnloadProfileSwapAuras(std::unordered_set<uint32> const& keptAuraS
     }
 }
 
-void Player::_LoadProfileSwapItems(PreparedQueryResult result)
+void Player::_LoadProfileSwapItems(PreparedQueryResult result, PreparedQueryResult classItems, PreparedQueryResult inbox)
 {
-    if (!result)
-        return;
-
     // The same handling _LoadInventory gives an item outside the bags, for the slots a profile holds
     uint32 zoneId = GetZoneId();
     std::list<Item*> problematicItems;
@@ -6429,60 +7202,98 @@ void Player::_LoadProfileSwapItems(PreparedQueryResult result)
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
 
     m_itemUpdateQueueBlocked = true;
-    do
+    if (result)
     {
-        Field* fields = result->Fetch();
-        ObjectGuid::LowType bagGuid = fields[11].Get<uint32>();
-        uint8 slot = fields[12].Get<uint8>();
-        if (bagGuid || !IsProfileSwapItemSlot(slot))
-            continue;
-
-        // Nothing but the swap may have put an item here
-        if (m_items[slot])
+        do
         {
-            LOG_ERROR("entities.player", "Player::_LoadProfileSwapItems: player ({}, name: '{}') already holds an item in slot {}, so item guid {} is left for the next login to place",
-                      GetGUID().ToString(), GetName(), slot, fields[13].Get<uint32>());
-            continue;
-        }
+            Field* fields = result->Fetch();
+            ObjectGuid::LowType bagGuid = fields[11].Get<uint32>();
+            uint8 slot = fields[12].Get<uint8>();
+            if (bagGuid || !IsProfileSwapItemSlot(slot))
+                continue;
 
-        Item* item = _LoadItem(trans, zoneId, 0, fields);
-        if (!item)
-            continue;
-
-        item->SetContainer(nullptr);
-        item->SetSlot(slot);
-
-        uint8 err = EQUIP_ERR_OK;
-        if (IsInventoryPos(INVENTORY_SLOT_BAG_0, slot))
-        {
-            ItemPosCountVec dest;
-            err = CanStoreItem(INVENTORY_SLOT_BAG_0, slot, dest, item, false);
-            if (err == EQUIP_ERR_OK)
-                item = StoreItem(dest, item, true);
-        }
-        else
-        {
-            uint16 dest;
-            if (sScriptMgr->OnPlayerCheckItemInSlotAtLoadInventory(this, item, slot, err, dest))
-                err = CanEquipItem(slot, dest, item, false, false);
-            if (err == EQUIP_ERR_OK)
+            // Nothing but the swap may have put an item here
+            if (m_items[slot])
             {
-                QuickEquipItem(dest, item);
-                equippedItems.push_back(item);
+                LOG_ERROR("entities.player", "Player::_LoadProfileSwapItems: player ({}, name: '{}') already holds an item in slot {}, so item guid {} is left for the next login to place",
+                          GetGUID().ToString(), GetName(), slot, fields[13].Get<uint32>());
+                continue;
             }
-        }
 
-        if (err == EQUIP_ERR_OK)
-            item->SetState(ITEM_UNCHANGED, this);
-        else
-        {
-            LOG_ERROR("entities.player", "Player::_LoadProfileSwapItems: player ({}, name: '{}') has item ({}, entry: {}) which can't be loaded into slot {} by reason {}. Item will be sent by mail.",
-                      GetGUID().ToString(), GetName(), item->GetGUID().ToString(), item->GetEntry(), slot, err);
-            item->DeleteFromInventoryDB(trans);
-            problematicItems.push_back(item);
-        }
-    } while (result->NextRow());
+            // MergedWorlds (T1274 part 2, DevOps design; Lane Core): the same character_inventory rows _LoadInventory keeps when their entry has no
+            // template: kept here too (one line, no row touched), or the swap would delete what the login kept
+            if (uint32 itemEntry = fields[14].Get<uint32>(); itemEntry != ACCOUNT_BANK_VAULT_ITEM_ENTRY && !sObjectMgr->GetItemTemplate(itemEntry))
+            {
+                LOG_ERROR("entities.player.items", "Player {} ({}) has item {} (entry {}) with no template: kept, not loaded",
+                    GetName(), GetGUID().ToString(), fields[13].Get<uint32>(), itemEntry);
+                continue;
+            }
+
+            Item* item = _LoadItem(trans, zoneId, 0, fields);
+            if (!item)
+                continue;
+
+            item->SetContainer(nullptr);
+            item->SetSlot(slot);
+
+            uint8 err = EQUIP_ERR_OK;
+            if (IsInventoryPos(INVENTORY_SLOT_BAG_0, slot))
+            {
+                ItemPosCountVec dest;
+                err = CanStoreItem(INVENTORY_SLOT_BAG_0, slot, dest, item, false);
+                if (err == EQUIP_ERR_OK)
+                    item = StoreItem(dest, item, true);
+            }
+            else
+            {
+                // MergedWorlds equipment per class (stage 8 chunk 8.1, research 12 section 5.3): every item here is a class's own gear coming back (the
+                // switch's transaction 2 put the new pair's chosen rows live), judged by its new owner with no level test (D7).  One its owner may not
+                // wear, or the stock rules refuse, is held and placed by _LoadClassEquipment below: another class, else its class's container with
+                // the group's choice none.  It is never mailed for that (D150)
+                bool const judgedByClass = slot < EQUIPMENT_SLOT_END && IsItemJudgedByClass(item->GetTemplate());
+                if (judgedByClass && !_ResolveLoadedEquipOwner(slot, item))
+                {
+                    _HoldClassEquipItem(item, slot, MW_HELD_EQUIP_NO_OWNER);
+                    continue;
+                }
+                _equipLevelCheckSuspended = true;
+                uint16 dest;
+                if (sScriptMgr->OnPlayerCheckItemInSlotAtLoadInventory(this, item, slot, err, dest))
+                    err = CanEquipItem(slot, dest, item, false, false);
+                _equipLevelCheckSuspended = false;
+                if (err == EQUIP_ERR_OK)
+                {
+                    if (item->GetTemplate() && item->GetTemplate()->RequiredLevel > GetLevel())
+                        LOG_INFO("server.mwclass", "Player::_LoadProfileSwapItems: player ({}, name: '{}') wears item ({}, entry: {}) in slot {} again above its required level {} (a class's own gear)",
+                            GetGUID().ToString(), GetName(), item->GetGUID().ToString(), item->GetEntry(), slot, item->GetTemplate()->RequiredLevel);
+                    QuickEquipItem(dest, item);
+                    equippedItems.push_back(item);
+                }
+                else if (judgedByClass)
+                {
+                    LOG_INFO("server.mwclass", "Player::_LoadProfileSwapItems: player ({}, name: '{}') has item ({}, entry: {}) in slot {} that the stock rules refuse there (reason {}); it is held for placement",
+                        GetGUID().ToString(), GetName(), item->GetGUID().ToString(), item->GetEntry(), slot, err);
+                    _HoldClassEquipItem(item, slot, MW_HELD_EQUIP_REFUSED);
+                    continue;
+                }
+            }
+
+            if (err == EQUIP_ERR_OK)
+                item->SetState(ITEM_UNCHANGED, this);
+            else
+            {
+                LOG_ERROR("entities.player", "Player::_LoadProfileSwapItems: player ({}, name: '{}') has item ({}, entry: {}) which can't be loaded into slot {} by reason {}. Item will be sent by mail.",
+                          GetGUID().ToString(), GetName(), item->GetGUID().ToString(), item->GetEntry(), slot, err);
+                item->DeleteFromInventoryDB(trans);
+                problematicItems.push_back(item);
+            }
+        } while (result->NextRow());
+    }
     m_itemUpdateQueueBlocked = false;
+
+    // MergedWorlds equipment per class (stage 8 chunk 8.1): the new set's containers and their items, the held items placed and the inbox emptied (the
+    // legacy import's worn rows), in that function's own transaction, waited for
+    _LoadClassEquipment(classItems, inbox, false, 0, &equippedItems);
 
     while (!problematicItems.empty())
     {
@@ -6507,6 +7318,10 @@ void Player::_LoadProfileSwapItems(PreparedQueryResult result)
             AddItemsSetItem(this, item);
         _ApplyItemMods(item, item->GetSlot(), true);
     }
+
+    // MergedWorlds stage 8 chunk 8.5b: the reload's hold ends (_UnloadClassEquipment began it): the new set's Face and Arms items that should be in
+    // effect are applied, once each
+    _HoldClassContainerItemEffects(false);
 }
 
 bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std::unordered_set<uint32> const& keptAuraSpellIds)
@@ -6529,6 +7344,36 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
     if (newLevel == 0)
         newLevel = 1;
 
+    // MergedWorlds class switch (stage 4, step 9a): the class byte follows the row, as a login takes it.  A class that changed is checked again
+    // before anything is unloaded: one with no ChrClasses row or no create info for this race would crash the client or the loaders below.  The
+    // runes are set up for the new byte at step 9c (chunk 4.4; chunk 5.1: the block always exists)
+    uint8 const newClass = fields[4].Get<uint8>();
+    bool const classChanged = newClass != getClass();
+    if (classChanged)
+    {
+        bool const playable = newClass != 0 && newClass < 32 && (CLASSMASK_ALL_PLAYABLE & (1u << (newClass - 1))) != 0;
+        if (!playable || !sChrClassesStore.LookupEntry(newClass) || !sObjectMgr->GetPlayerInfo(getRace(true), newClass) || !sObjectMgr->GetPlayerInfo(getRace(), newClass))
+        {
+            LOG_ERROR("entities.player", "Player::ReloadProfileFromDB: player ({}, name: '{}') can't take on class {} from class {} (no class or create info for race {})",
+                GetGUID().ToString(), GetName(), uint32(newClass), uint32(getClass()), uint32(getRace(true)));
+            _profileSwapSaveBlocked = true;
+            return false;
+        }
+    }
+
+    // The factions the outgoing class stands hostile with: at war because of that standing, never by the player's choice (a hostile faction
+    // cannot be taken off at war), and the save wrote the flag.  Step 9e puts them back to the new class's default
+    std::vector<FactionEntry const*> hostileFactionsOfOldClass;
+    if (classChanged)
+    {
+        for (FactionStateList::value_type const& factionState : m_reputationMgr->GetStateList())
+        {
+            FactionEntry const* factionEntry = sFactionStore.LookupEntry(factionState.second.ID);
+            if (factionEntry && m_reputationMgr->GetRank(factionEntry) <= REP_HOSTILE)
+                hostileFactionsOfOldClass.push_back(factionEntry);
+        }
+    }
+
     // Loaders only leave what they add unmarked for saving while the session says the character is loading, and the spellbook goes to the
     // client whole at the end.  FinishProfileSwap ends the second of these
     GetSession()->SetPlayerLoadingForProfileSwap(true);
@@ -6541,12 +7386,19 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
     // Out with the old.  Items and auras are taken off properly, so everything they changed is changed back.  The rest is only forgotten
     //
     _UnloadProfileSwapItems();
+    // MergedWorlds equipment per class (stage 8 chunk 8.1, research 12 finding 5): the class containers' objects go too, since the switch's transaction 2
+    // moved their rows; they are loaded again from the database below (_LoadProfileSwapItems), so no item lives twice in memory or is saved twice
+    _UnloadClassEquipment();
+    // MergedWorlds four carried inventories (stage 9 chunk 9.1, research 13 section 7.1 step 4): every class inventory's objects go too (transaction 1
+    // saved every item at its home row, and no row moves in a switch); the new set's are loaded again below, before _LoadProfileSwapItems
+    _UnloadCarriedInventories();
     _UnloadProfileSwapAuras(keptAuraSpellIds);
 
     for (PlayerTalentMap::iterator itr = m_talents.begin(); itr != m_talents.end(); ++itr)
         delete itr->second;
     m_talents.clear();
     m_usedTalentCount = 0;
+    m_mwSecondaryUsedTalentCount = 0;   // Stage 5 (chunk 5.3): the WoW Secondary's count too, or _LoadTalents below would add to the old one
 
     for (PlayerSpellMap::iterator itr = m_spells.begin(); itr != m_spells.end(); ++itr)
         delete itr->second;
@@ -6570,6 +7422,7 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
     for (uint8 slot = 0; slot < MAX_GLYPH_SLOT_INDEX; ++slot)
         SetUInt32Value(PLAYER_FIELD_GLYPHS_1 + slot, 0);
     SetNeedToSaveGlyphs(false);
+    _ForgetClassGlyphPages();   // Stage 6 chunk 6.4c: the Secondary's pages and what was in effect (the auras went with the character's above)
 
     m_QuestStatus.clear();
     m_QuestStatusSave.clear();
@@ -6582,6 +7435,24 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
     m_petStable.reset();
     m_temporaryUnsummonedPetNumber = 0;
     m_oldpetspell = 0;
+
+    // MergedWorlds class switch (stage 4, step 9c): the new class byte, once everything of the old class is off (the aura and item removal above
+    // read the old byte) and before anything of the new class is read (create stats, skills, spells, talents below).  Stage 5 (chunk 5.1, D52):
+    // the runes block always exists, so nothing is freed; the runes are set up again (Player::InitRunes) when the byte changed or the Death
+    // Knight's being active did (HasRunes against what InitRunes last applied: a Death Knight Secondary entering or leaving, chunk 5.4).  Not on
+    // every reload: a Death Knight changing its EverQuest Secondary keeps its rune cooldowns and conversions, as before.  The class rules took
+    // the Primary from the old byte until here (Player::GetWowClassRuleMask), so the aura and item removal above saw the old class's answers and
+    // every rune conversion aura came off with its fence passing (RemoveRunesByAuraEffect); InitRunes clears every conversion pointer in any case.
+    // The kept auras are module auras and forms, none of them a Death Knight's.  The next rune regeneration (Player::RegenerateAll, later in the
+    // same Player::Update as _UpdateClassSwitch) sees the new byte and fields together
+    // Stage 5b (chunk 5b.1): whether the byte stands in for a Primary of another world is set with it, from the Primary the engine has put in
+    // memory (also when the byte stays the same: a WoW Paladin to an EverQuest Paladin, both on byte 2).  Until here the rules answered for the
+    // outgoing Primary (Player::GetWowClassRuleMask); from here for the incoming one
+    if (classChanged)
+        SetByteValue(UNIT_FIELD_BYTES_0, 1, newClass);
+    m_mwClassByteIsStandIn = m_mwClassSet.loaded && GetPrimaryClass().IsSet() && GetPrimaryClass().cls.world != MW_WORLD_AZEROTH;
+    if (classChanged || HasRunes() != m_runesActive)
+        InitRunes();
 
     //
     // In with the new, in the order LoadFromDB keeps
@@ -6600,7 +7471,7 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
     for (uint8 i = STAT_STRENGTH; i < MAX_STATS; ++i)
         SetCreateStat(Stats(i), levelInfo.stats[i]);
     SetCreateHealth(classLevelInfo.basehealth);
-    SetCreateMana(classLevelInfo.basemana);
+    SetCreateMana(GetClassBaseMana(newLevel));          // MergedWorlds powers: the new classes' base mana (0 while none of them uses mana)
 
     SetUInt32Value(PLAYER_NEXT_LEVEL_XP, sObjectMgr->GetXPForLevel(newLevel));
     SetUInt32Value(PLAYER_XP, fields[7].Get<uint32>());
@@ -6621,6 +7492,8 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
         keptSkillEffects.insert(keptSkillEffects.end(), skillEffects.begin(), skillEffects.end());
     }
 
+    // MergedWorlds stage 6 chunk 6.5b (D221): the greatest parked value of each trained line as the switch's transaction 2 left it, before the skills
+    _LoadParkedSkillBest(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SKILLS_BEST));
     _LoadSkills(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_SKILLS));
     UpdateSkillsForLevel();
 
@@ -6642,30 +7515,63 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
     m_activeSpec = fields[65].Get<uint8>();
 
     LearnDefaultSkills();
-    // LearnCustomSpells, as it goes for a character who is not in the world yet
+    // LearnCustomSpells, as it goes for a character who is not in the world yet.  Stage 5 (chunk 5.2): for each active WoW class, as the login's
+    // LearnCustomSpells gives them (the class byte alone with one WoW class)
     if (sWorld->getBoolConfig(CONFIG_START_CUSTOM_SPELLS))
-        if (PlayerInfo const* info = sObjectMgr->GetPlayerInfo(getRace(), getClass()))
-            for (PlayerCreateInfoSpells::const_iterator itr = info->customSpells.begin(); itr != info->customSpells.end(); ++itr)
-                addSpell(*itr, SPEC_MASK_ALL, true);
+        for (uint8 wowClass : GetWowClassesForRules())
+            if (PlayerInfo const* info = sObjectMgr->GetPlayerInfo(getRace(), wowClass))
+                for (PlayerCreateInfoSpells::const_iterator itr = info->customSpells.begin(); itr != info->customSpells.end(); ++itr)
+                    addSpell(*itr, SPEC_MASK_ALL, true);
 
     _LoadSpells(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_SPELLS));
+    // MergedWorlds class system, stage 6 chunk 6.2: the learned spells for the new class set, straight after the spells (the record is the character's
+    // and stays in memory as it is; the set and its levels are in memory: the engine put the slots there and SetLevel above set the level).  Silent:
+    // FinishProfileSwap sends the list
+    _LoadClassSpellGate(PreparedQueryResult(nullptr));
     _LoadTalents(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_TALENTS));
+    // MergedWorlds class system, stage 6 chunk 6.4a: the talent builds as the switch left them (its transaction 2 moved the rows and made the toggles)
+    _LoadClassBuilds(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_BUILDS), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_TALENTS_PARKED),
+        holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_PICKS));
 
     _LoadGlyphs(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_GLYPHS));
+    // MergedWorlds class system, stage 6 chunk 6.4c: the WoW Secondary's two glyph pages, before the glyphs in effect are applied
+    _LoadClassGlyphPages(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_GLYPHS));
     _LoadGlyphAuras();
     _LoadAuras(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_AURAS), 0, &keptAuraSpellIds);
 
     _LoadQuestStatus(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_QUEST_STATUS));
     _LoadQuestStatusRewarded(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_QUEST_STATUS_REW));
 
+    // MergedWorlds class switch (stage 4, step 9e): a faction's base standing and default flags depend on the class (ReputationMgr::
+    // GetBaseReputation, GetDefaultStateFlags: 26 Faction.dbc rows here, most of them EverQuest's), and the default flags and rank counters
+    // are only worked out when the list is built.  So the list is built again for the new class byte from the rows transaction 1 saved, as a
+    // login builds it (Initialize, then the rows).  Nothing holds a pointer into the list across a call, and while the session says it is
+    // loading nothing is sent (the switch sends the whole list after FinishProfileSwap).  The switch's holder carries the query when it
+    // changes the class (CreateProfileSwapQueryHolder(guid, true))
+    // A faction the old class stood hostile with was saved at war; the new class has it at war only by its own default or standing (without
+    // this the old class's wars stay on the character: seen on the rig, a Warrior back from Warlock at war with eight Qeynos factions)
+    if (classChanged)
+    {
+        m_reputationMgr->LoadFromDB(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_REPUTATION));
+        for (FactionEntry const* factionEntry : hostileFactionsOfOldClass)
+            m_reputationMgr->SetAtWarToDefault(factionEntry);
+    }
+
     // after spell, bonus talents, and quest load
     InitTalentForLevel();
 
-    _LoadProfileSwapItems(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY));
+    // MergedWorlds four carried inventories (stage 9 chunk 9.1): the inventories of the classes now in the class slots, as the login loads them, before
+    // the class sets are placed (their "else the bags" paths)
+    _LoadCarriedInventories(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CARRIED_ITEMS), 0);
+
+    _LoadProfileSwapItems(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_EQUIP_ITEMS),
+        holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_INBOX));
 
     // An item in the bags gives its on-pickup aura when it is put there, which login does for every item and this never did
     CastAllObtainSpells();
 
+    // MergedWorlds (research 34 D1624, CORE-QUEUE 8a): as at the login, for the classes this switch seated
+    sScriptMgr->OnPlayerBeforeLoadActions(this);
     _LoadActions(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_ACTIONS));
 
     _LoadPetStable(fields[37].Get<uint8>(), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_PET_SLOTS));
@@ -6679,7 +7585,7 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
     // restore remembered power/health values (but not more max values).  A profile set aside at no health is not one to die of
     uint32 savedHealth = fields[55].Get<uint32>();
     SetHealth(savedHealth == 0 || savedHealth > GetMaxHealth() ? GetMaxHealth() : savedHealth);
-    for (uint8 i = 0; i < MAX_POWERS; ++i)
+    for (uint8 i = 0; i < MAX_STOCK_POWERS; ++i)    // MergedWorlds power extension: the power1..7 columns
     {
         uint32 savedPower = fields[56 + i].Get<uint32>();
         SetPower(Powers(i), savedPower > GetMaxPower(Powers(i)) ? GetMaxPower(Powers(i)) : savedPower);
@@ -6714,6 +7620,12 @@ void Player::FinishProfileSwap()
 {
     _profileSwapReloading = false;
 
+    // MergedWorlds (MW-DEV R8a-6 review, W7): the backstop of invariant C1 after the reload's placement (_LoadClassEquipment), which no UpdateZone
+    // follows as at a login.  Only now: _CanStockItemGoHome answers false while the reload flag is up.  Its mask resend only if changed (the class
+    // set the caller sends next carries it anyway).  Nothing with no covering handler
+    if (sMWClassMgr->HasCoveredGroups())
+        _AutoUnequipCoveredIfNeed();
+
     // A mount saved with the profile, which _LoadAuras leaves for after loading
     if (GetMountBlockId())
     {
@@ -6729,6 +7641,8 @@ void Player::FinishProfileSwap()
     // What SendInitialPacketsBeforeAddToMap sends for the parts that changed.  The spellbook has to be known before the action bars: the
     // client drops, and tells the server to drop, a button for a spell it does not know
     SendTalentsInfoData(false);
+    // MergedWorlds class system, stage 6 chunk 6.2: the learned class spells' states before the spell list, as the login sends them
+    SendClassSpells(true);
     SendInitialSpells();
     SendUnlearnSpells();
     SendActionButtons(1);
@@ -6813,9 +7727,26 @@ void Player::_LoadActions(PreparedQueryResult result)
             uint8 button = fields[0].Get<uint8>();
             uint32 action = fields[1].Get<uint32>();
             uint8 type = fields[2].Get<uint8>();
+            uint32 linkSpell = fields[3].Get<uint32>();     // MergedWorlds 29-E1: the Ability Link partner, 0 none
 
             if (ActionButton* ab = addActionButton(button, action, type))
+            {
                 ab->uState = ACTIONBUTTON_UNCHANGED;
+                // MergedWorlds 29-E1 (research 29 section 3.3): a link is kept while its partner spell exists, even when not known now (a class
+                // swapped out keeps its links; the partner never joins, design check M3).  A link on a button that holds no spell, or to a
+                // spell that no longer exists, is dropped and the row saved changed.  Written directly: the setter would mark every row changed
+                if (linkSpell)
+                {
+                    if (type == ACTION_BUTTON_SPELL && button < MWAbilityLink::MAX_LINK_BUTTON && sSpellMgr->GetSpellInfo(linkSpell))
+                        ab->linkSpell = linkSpell;
+                    else
+                    {
+                        LOG_INFO("server.mwlink", "Player::_LoadActions: {} ({}) button {} action {} type {}: link {} dropped (no spell button, or the partner does not exist)",
+                            GetName(), GetGUID().GetCounter(), button, action, type, linkSpell);
+                        ab->uState = ACTIONBUTTON_CHANGED;
+                    }
+                }
+            }
             else
             {
 
@@ -6930,6 +7861,9 @@ void Player::_LoadAuras(PreparedQueryResult result, uint32 timediff, std::unorde
 
 void Player::_LoadGlyphAuras()
 {
+    // Stock: the Primary slot's page of the active spec is checked socket by socket, and a glyph that does not exist or does not fit its socket's
+    // type is logged and taken out of the page (saved).  MergedWorlds stage 6 chunk 6.4c (research 11a 6.1 and risk 4): the WoW Secondary's pages
+    // are never written here: a glyph of theirs that does not exist or does not fit is simply not put in effect (_GetWantedGlyphs)
     for (uint8 i = 0; i < MAX_GLYPH_SLOT_INDEX; ++i)
     {
         if (uint32 glyph = GetGlyph(i))
@@ -6938,13 +7872,8 @@ void Player::_LoadGlyphAuras()
             {
                 if (GlyphSlotEntry const* glyphSlotEntry = sGlyphSlotStore.LookupEntry(GetGlyphSlot(i)))
                 {
-                    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(glyphEntry->SpellId);
                     if (glyphEntry->TypeFlags == glyphSlotEntry->TypeFlags)
-                    {
-                        if (!spellInfo->Stances)
-                            CastSpell(this, glyphEntry->SpellId, TriggerCastFlags(TRIGGERED_FULL_MASK & ~(TRIGGERED_IGNORE_SHAPESHIFT | TRIGGERED_IGNORE_CASTER_AURASTATE)));
                         continue;
-                    }
                     else
                         LOG_ERROR("entities.player", "Player {} has glyph with typeflags {} in slot with typeflags {}, removing.", m_name, glyphEntry->TypeFlags, glyphSlotEntry->TypeFlags);
                 }
@@ -6958,15 +7887,69 @@ void Player::_LoadGlyphAuras()
             SetGlyph(i, 0, true);
         }
     }
+
+    // MergedWorlds MW-DEV chunk 5b.3 (TODO T102 b): the six glyph fields hold the Primary slot's page of the active spec, as stock SetGlyph and
+    // ActivateSpec keep them: the stored glyph id, whether its socket is open at this level or not (stock ActivateSpec writes the page whole, and a
+    // level loss closes a socket without touching the field).  Stock never wrote them at a login (only m_Glyphs was filled), so the client's own
+    // "already inscribed" test on the page saw nothing until a glyph changed, and the class switch's reload zeroes them; both come here after
+    // _LoadGlyphs.  Sockets 6 to 11 (a WoW Secondary's pages) never reach these fields
+    for (uint8 i = 0; i < MAX_GLYPH_SLOT_INDEX; ++i)
+        SetUInt32Value(PLAYER_FIELD_GLYPHS_1 + i, GetGlyph(i));
+
+    // Stage 6 chunk 6.4c (research 11a 6.2 and 6.3): each page's open sockets by its level (the class set is loaded now: the talent hold level and a
+    // WoW Secondary's level are known), PLAYER_GLYPHS_ENABLED, then the glyphs in effect of both active WoW classes' selected pages applied as stock
+    // applied the six (a stance-bound glyph's aura is left to the stance).  With one WoW class whose level opens the sockets it uses: the stock six.
+    // Inside a game identity form (a reload in it) the masks stay as the form found them, as the socket pass waits
+    if (GetFormPowerMask() == 0)
+        _ComputeGlyphOpenMasks();
+    SetUInt32Value(PLAYER_GLYPHS_ENABLED, GetGlyphPageOpenMask(MW_CLASS_SLOT_PRIMARY));
+    uint32 wanted[2][MW_GLYPH_PAGE_SOCKETS];
+    _GetWantedGlyphs(wanted);
+    _ApplyGlyphsInEffect(wanted, false, true);
+}
+
+// MergedWorlds (MW-DEV A1a, astral; plan Rev 1 item 13): a corpse row on an astral twin whose world's plane is closed is turned to bones on the
+// live twin Map if one holds it, else its row is deleted; true when it was released.  A physical corpse: false, nothing done.  The login's own
+// thread (the world thread: login is not map-threaded)
+bool Player::_ReleaseClosedPlaneCorpse(uint32 corpseMapId)
+{
+    // MW-DEV A1b: also when the character has no astral access (the login put it on the physical map); the class set is loaded here
+    if (!MapWorlds::IsAstralMap(corpseMapId) || CanEnterAstralMap(corpseMapId))
+        return false;
+
+    bool released = false;
+    if (Map* twin = sMapMgr->FindBaseNonInstanceMap(corpseMapId))
+        released = twin->ConvertCorpseToBones(GetGUID()) != nullptr;
+    if (!released)
+    {
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CORPSE);
+        stmt->SetData(0, GetGUID().GetCounter());
+        CharacterDatabase.Execute(stmt);
+    }
+    _corpseLocation.WorldRelocate();
+    LOG_INFO("server.mwastral", "Player::LoadCorpse: player {} ({}) had a corpse on astral map {}, closed to it: released", GetName(), GetGUID().GetCounter(),
+        corpseMapId);
+    return true;
 }
 
 void Player::LoadCorpse(PreparedQueryResult result)
 {
+    // MergedWorlds (MW-DEV A1a, astral): a living character's corpse row on a closed astral plane is released too (SpawnCorpseBones below looks
+    // on the character's own map only)
+    if (result && (IsAlive() || HasAtLoginFlag(AT_LOGIN_RESURRECT)))
+        _ReleaseClosedPlaneCorpse(result->Fetch()[0].Get<uint16>());
+
     if (IsAlive() || HasAtLoginFlag(AT_LOGIN_RESURRECT))
         SpawnCorpseBones(false);
 
     if (!IsAlive())
     {
+        // MergedWorlds (MW-DEV A1a, astral; plan Rev 1 item 13): a corpse left on an astral twin whose plane is closed cannot be reached (the
+        // login put the character on the physical map), and its location would name the twin to the client: the corpse is released and the
+        // character comes back as stock does with no corpse
+        if (result && !HasAtLoginFlag(AT_LOGIN_RESURRECT) && _ReleaseClosedPlaneCorpse(result->Fetch()[0].Get<uint16>()))
+            result = nullptr;
+
         if (result && !HasAtLoginFlag(AT_LOGIN_RESURRECT))
         {
             Field* fields = result->Fetch();
@@ -6995,6 +7978,9 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
         std::map<ObjectGuid::LowType, Bag*> bagMap;                 // fast guid lookup for bags
         std::map<ObjectGuid::LowType, Item*> invalidBagMap;         // fast guid lookup for bags
         std::list<Item*> problematicItems;
+        // MergedWorlds T173: the conjured bags the 15-minute rule removed, and their contents, mailed after the loop in this transaction
+        MWExpiredConjuredBagMap expiredConjuredBags;
+        std::map<ObjectGuid::LowType, std::vector<Item*>> expiredBagContents;
         CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
 
         // Prevent items from being added to the queue while loading
@@ -7002,7 +7988,17 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
         do
         {
             Field* fields = result->Fetch();
-            if (Item* item = _LoadItem(trans, zoneId, timeDiff, fields))
+            // MergedWorlds (T1274 part 2, DevOps design; Lane Core): an item whose entry has no template is kept, not deleted, as the auction house
+            // and the guild bank do: skipped with one line, its character_inventory row and its item_instance row left as they are, so it loads
+            // again once its template is back.  _LoadItem is not reached (its no-template branch deletes both rows; the account bank vault entry,
+            // never a saved item, still goes that way).  Its slot reads empty meanwhile
+            if (uint32 itemEntry = fields[14].Get<uint32>(); itemEntry != ACCOUNT_BANK_VAULT_ITEM_ENTRY && !sObjectMgr->GetItemTemplate(itemEntry))
+            {
+                LOG_ERROR("entities.player.items", "Player {} ({}) has item {} (entry {}) with no template: kept, not loaded",
+                    GetName(), GetGUID().ToString(), fields[13].Get<uint32>(), itemEntry);
+                continue;
+            }
+            if (Item* item = _LoadItem(trans, zoneId, timeDiff, fields, &expiredConjuredBags))
             {
                 ObjectGuid::LowType bagGuid  = fields[11].Get<uint32>();
                 uint8  slot     = fields[12].Get<uint8>();
@@ -7023,11 +8019,41 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
                     }
                     else if (IsEquipmentPos(INVENTORY_SLOT_BAG_0, slot))
                     {
+                        // MergedWorlds equipment per class (stage 8 chunk 8.1, research 12 section 5.1 steps 2 and 3): an item in a stock slot 0 to 18
+                        // is judged by its owner, the class its group's choice names (the stored choice, else the first class of its world that may
+                        // wear it).  One no class may own, or one the stock rules refuse there, is HELD, out of every slot, and placed once the class
+                        // containers are loaded (_LoadClassEquipment: another class, its class's container, the bags, the mail last); it is no longer
+                        // mailed on the spot.  An item of a world with no class handler, and a bag in a bag slot, are judged as before
+                        bool const judgedByClass = slot < EQUIPMENT_SLOT_END && IsItemJudgedByClass(item->GetTemplate());
+                        if (judgedByClass && !_ResolveLoadedEquipOwner(slot, item))
+                        {
+                            _HoldClassEquipItem(item, slot, MW_HELD_EQUIP_NO_OWNER);
+                            continue;
+                        }
+                        // MergedWorlds class system (TODO T30, DESIGN.md B.0 and D7): an item already worn is not taken off at login for its
+                        // required level alone, so a class combination's gear a switch put back on above the character's level stays on.  Only
+                        // the level test is left out (CanUseItem reads the flag; a module's hook may call CanEquipItem itself, so the flag is up
+                        // around it too): proficiency, uniqueness, the hands and the rest are checked as ever, and equipping by the player is
+                        // unchanged
+                        _equipLevelCheckSuspended = true;
                         uint16 dest;
                         if (sScriptMgr->OnPlayerCheckItemInSlotAtLoadInventory(this, item, slot, err, dest))
                             err = CanEquipItem(slot, dest, item, false, false);
+                        _equipLevelCheckSuspended = false;
                         if (err == EQUIP_ERR_OK)
+                        {
+                            if (item->GetTemplate() && item->GetTemplate()->RequiredLevel > GetLevel())
+                                LOG_INFO("server.mwclass", "Player::_LoadInventory: player ({}, name: '{}') wears item ({}, entry: {}) in slot {} above its required level {}",
+                                    GetGUID().ToString(), GetName(), item->GetGUID().ToString(), item->GetEntry(), slot, item->GetTemplate()->RequiredLevel);
                             QuickEquipItem(dest, item);
+                        }
+                        else if (judgedByClass)
+                        {
+                            LOG_INFO("server.mwclass", "Player::_LoadInventory: player ({}, name: '{}') has item ({}, entry: {}) in slot {} that the stock rules refuse there (reason {}); it is held for placement",
+                                GetGUID().ToString(), GetName(), item->GetGUID().ToString(), item->GetEntry(), slot, err);
+                            _HoldClassEquipItem(item, slot, MW_HELD_EQUIP_REFUSED);
+                            continue;
+                        }
                     }
                     else if (IsBankPos(INVENTORY_SLOT_BAG_0, slot))
                     {
@@ -7071,19 +8097,28 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
                             err = EQUIP_ERR_INT_BAG_ERROR;
                         }
                     }
+                    else if (expiredConjuredBags.count(bagGuid))
+                        err = EQUIP_ERR_INT_BAG_ERROR;      // MergedWorlds T173: its bag was conjured and has expired: mailed below, in a mail that names it
                     else
                     {
-                        LOG_ERROR("entities.player", "Player::_LoadInventory: player ({}, name: '{}') has item ({}, entry: {}) which doesnt have a valid bag (Bag GUID: {}, slot: {}). Possible cheat?",
+                        // MergedWorlds stage 9 chunk 9.1 (MWDevNotes research 13, section 11 risk 3, D321): the stock code deleted the row here and
+                        // dropped the object, which left the item_instance row with no place: the item was lost.  It goes to the item error mail
+                        // below with the other items that cannot be placed (its row deleted in the same transaction as the mail is written)
+                        LOG_ERROR("entities.player", "Player::_LoadInventory: player ({}, name: '{}') has item ({}, entry: {}) which doesnt have a valid bag (Bag GUID: {}, slot: {}). Possible cheat? Item will be sent by mail.",
                                   GetGUID().ToString(), GetName(), item->GetGUID().ToString(), item->GetEntry(), bagGuid, slot);
-                        item->DeleteFromInventoryDB(trans);
-                        delete item;
-                        continue;
+                        err = EQUIP_ERR_INT_BAG_ERROR;
                     }
                 }
 
                 // Item's state may have changed after storing
                 if (err == EQUIP_ERR_OK)
                     item->SetState(ITEM_UNCHANGED, this);
+                else if (bagGuid && expiredConjuredBags.count(bagGuid))
+                {
+                    // MergedWorlds T173: its row deleted in the transaction that writes its mail (as the item error mail's items)
+                    item->DeleteFromInventoryDB(trans);
+                    expiredBagContents[bagGuid].push_back(item);
+                }
                 else
                 {
                     LOG_ERROR("entities.player", "Player::_LoadInventory: player ({}, name: '{}') has item ({}, entry: {}) which can't be loaded into inventory (Bag GUID: {}, slot: {}) by reason {}. Item will be sent by mail.",
@@ -7095,6 +8130,13 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
         } while (result->NextRow());
 
         m_itemUpdateQueueBlocked = false;
+
+        // MergedWorlds T173: an expired conjured bag's contents, in mails that name it (a bank bag slot: "your bank")
+        for (auto const& contents : expiredBagContents)
+        {
+            MWExpiredConjuredBag const& bag = expiredConjuredBags[contents.first];
+            _MailExpiredConjuredBagContents(trans, contents.first, bag.entry, IsBankPos(INVENTORY_SLOT_BAG_0, bag.slot) ? "your bank" : "your bags", contents.second);
+        }
 
         // Send problematic items by mail
         while (!problematicItems.empty())
@@ -7111,8 +8153,8 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
         }
         CharacterDatabase.CommitTransaction(trans);
     }
-    //if (IsAlive())
-    _ApplyAllItemMods();
+    // MergedWorlds equipment per class (stage 8 chunk 8.1): every worn item's effects are applied once LoadFromDB has placed the class sets
+    // (_ApplyAllItemMods after _LoadClassEquipment)
 }
 
 bool Player::_CreateAccountBankVaults()
@@ -7369,7 +8411,7 @@ void Player::_LoadAccountBank(PreparedQueryResult settingsResult, PreparedQueryR
     m_accountBankLoaded = true;
 }
 
-Item* Player::_LoadItem(CharacterDatabaseTransaction trans, uint32 zoneId, uint32 timeDiff, Field* fields)
+Item* Player::_LoadItem(CharacterDatabaseTransaction trans, uint32 zoneId, uint32 timeDiff, Field* fields, MWExpiredConjuredBagMap* expiredConjuredBags)
 {
     Item* item = nullptr;
     ObjectGuid::LowType itemGuid  = fields[13].Get<uint32>();
@@ -7396,6 +8438,9 @@ Item* Player::_LoadItem(CharacterDatabaseTransaction trans, uint32 zoneId, uint3
             {
                 LOG_DEBUG("entities.player.loading", "Player::_LoadInventory: player ({}, name: '{}', diff: {}) has conjured item ({}, entry: {}) with expired lifetime (15 minutes). Deleting item.",
                           GetGUID().ToString(), GetName(), timeDiff, item->GetGUID().ToString(), item->GetEntry());
+                // MergedWorlds T173: a bag's contents are not lost with it: the loader mails them (their rows come after the bag's)
+                if (expiredConjuredBags && item->IsBag())
+                    (*expiredConjuredBags)[itemGuid] = MWExpiredConjuredBag{ itemEntry, fields[12].Get<uint8>() };
                 remove = true;
             }
             else if (item->IsRefundable())
@@ -7517,16 +8562,13 @@ Item* Player::_LoadMailedItem(ObjectGuid const& playerGuid, Player* player, uint
     ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemEntry);
     if (!proto)
     {
-        LOG_ERROR("entities.player", "Player {} ({}) has unknown item in mailed items (GUID: {}, Entry: {}) in mail ({}), deleted.",
+        // MergedWorlds (T1274 part 2, DevOps design; Lane Core): an item whose entry has no template is kept, not deleted, as the auction house and
+        // the guild bank do: skipped with one line, its mail_items row and its item_instance row left as they are, so it comes back with its
+        // template.  The mail shows without it; the mail remembers it so a save of the mail does not write has_items 0 (_SaveMail)
+        LOG_ERROR("entities.player.items", "Player {} ({}) has item {} (entry {}) in mail ({}) with no template: kept, not loaded",
             player ? player->GetName() : "<unknown>", playerGuid.ToString(), itemGuid, itemEntry, mailId);
-
-        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
-
-        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_INVALID_MAIL_ITEM);
-        stmt->SetData(0, itemGuid);
-        trans->Append(stmt);
-
-        CharacterDatabase.CommitTransaction(trans);
+        if (mail)
+            mail->mwKeptItems = true;
         return nullptr;
     }
 
@@ -7923,13 +8965,27 @@ void Player::_LoadSpells(PreparedQueryResult result)
             uint32 spellId = fields[0].Get<uint32>();
             uint8 specMask = fields[1].Get<uint8>();
 
+            // MergedWorlds class system, stage 6 chunk 6.2 (research 11 sections 3.3 and 3.7): a live row of a gated spell is held back from the map;
+            // _LoadClassSpellGate takes it into the learned record and adds it only if it is unlocked, so a locked passive is never cast.  Stage 6 chunk
+            // 6.5b (D225, the owner's 4b option B, changing D88's fourth case): also one no active class has a level row for: it goes into the record
+            // at once and is dormant (hidden, W2) until a class that has it is active and at its level
+            if (IsClassSpellGateOn() && sMWClassMgr->IsGatedSpell(spellId))
+            {
+                m_mwHeldBackLiveSpells.emplace_back(spellId, specMask);
+                continue;
+            }
+
             if (CheckSkillLearnedBySpell(spellId))
                 addSpell(spellId, specMask, true);
             else
             {
                 // Spell was never addSpell()'d, so removeSpell is often a no-op and would
                 // leave an orphan character_spell row (MySQL 1062 on later re-learn/save).
+                // MergedWorlds (stage 6 chunk 6.2): a clean-up, not an unlearn: a learned class spell stays learned
+                bool const keepLearned = m_mwKeepLearnedOnRemove;
+                m_mwKeepLearnedOnRemove = true;
                 removeSpell(spellId, SPEC_MASK_ALL, false);
+                m_mwKeepLearnedOnRemove = keepLearned;
 
                 CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_SPELL_BY_SPELL);
                 stmt->SetData(0, GetGUID().GetRawValue());
@@ -7999,7 +9055,8 @@ void Player::SendRaidInfo()
             {
                 InstanceSave* save = itr->second.save;
                 time_t resetTime = itr->second.extended ? save->GetExtendedResetTime() : save->GetResetTime();
-                data << uint32(save->GetMapId());           // map id
+                // MW-DEV A1b review M2, UNTIL A2: a twin raid bind is shown to a client session on its data map
+                data << uint32(IsAstralClientGuarded() ? MapWorlds::GetDataMapId(save->GetMapId()) : save->GetMapId()); // map id
                 data << uint32(save->GetDifficulty());      // difficulty
                 data << ObjectGuid::Create<HighGuid::Instance>(save->GetInstanceId()); // instance id
                 data << uint8(1);                           // expired = 0
@@ -8178,9 +9235,12 @@ bool Player::Satisfy(DungeonProgressionRequirements const* ar, uint32 target_map
 
         if (!sWorld->getBoolConfig(CONFIG_INSTANCE_IGNORE_LEVEL))
         {
-            if (ar->levelMin && GetLevel() < ar->levelMin)
+            // MergedWorlds stage 3b-2: the level the character will have on the target map (GetLevelForMap), not the one the world level clamp
+            // holds it at where it stands
+            uint8 const levelOnTargetMap = GetLevelForMap(target_map);
+            if (ar->levelMin && levelOnTargetMap < ar->levelMin)
                 LevelMin = ar->levelMin;
-            if (ar->levelMax && GetLevel() > ar->levelMax)
+            if (ar->levelMax && levelOnTargetMap > ar->levelMax)
                 LevelMax = ar->levelMax;
         }
 
@@ -8462,17 +9522,15 @@ bool Player::_LoadHomeBind(PreparedQueryResult result)
     {
         Field* fields = result->Fetch();
 
-        m_homebindMapId = fields[0].Get<uint16>();
+        m_homebindMapId = MapWorlds::GetDataMapId(fields[0].Get<uint16>());   // MW-DEV A1b review N2: a homebind is a data id (SetHomebind)
         m_homebindAreaId = fields[1].Get<uint16>();
         m_homebindX = fields[2].Get<float>();
         m_homebindY = fields[3].Get<float>();
         m_homebindZ = fields[4].Get<float>();
 
-        MapEntry const* bindMapEntry = sMapStore.LookupEntry(m_homebindMapId);
-
         // accept saved data only for valid position (and non instanceable), and accessable
-        if (MapMgr::IsValidMapCoord(m_homebindMapId, m_homebindX, m_homebindY, m_homebindZ) &&
-            !bindMapEntry->Instanceable() && GetSession()->Expansion() >= bindMapEntry->Expansion())
+        // MergedWorlds (MW-DEV 18.19 T903 review S2): the one test, shared with the 0x570 pre-check (MWWorldStart::OfflineLoginHints)
+        if (MWWorldStart::IsAcceptedHomebind(m_homebindMapId, m_homebindX, m_homebindY, m_homebindZ, GetSession()->Expansion()))
             ok = true;
         else
         {
@@ -8579,6 +9637,21 @@ void Player::SaveToDB(CharacterDatabaseTransaction trans, bool create, bool logo
         return;
     }
 
+    // MergedWorlds 8c1 (T391, review): a session marked SetLogoutWithoutSave writes nothing until its logout either (autosave, .save, a
+    // module's save), so a deferred logout (a kick) cannot write back the state the mark keeps out
+    if (!create && GetSession() && GetSession()->IsLogoutWithoutSave())
+    {
+        LOG_INFO("server.mwlogin", "Player::SaveToDB: {} ({}) not saved: its session is marked to log out without the save", GetName(), GetGUID().GetCounter());
+        return;
+    }
+
+    // MergedWorlds stage 9 chunk 9.1: a GM test's stand-in for a server crash (.mwinv nosave): the database keeps what the last save wrote
+    if (m_mwSaveSuppressedForTest)
+    {
+        LOG_INFO("server.mwclass", "Player::SaveToDB: player ({}, name: '{}') is not saved: .mwinv nosave stands in for a server crash", GetGUID().ToString(), GetName());
+        return;
+    }
+
     //lets allow only players in world to be saved
     if (IsBeingTeleportedFar())
     {
@@ -8611,8 +9684,10 @@ void Player::SaveToDB(CharacterDatabaseTransaction trans, bool create, bool logo
     _SaveWeeklyQuestStatus(trans);
     _SaveSeasonalQuestStatus(trans);
     _SaveMonthlyQuestStatus(trans);
-    _SaveTalents(trans);
+    _SaveTalents(trans);                                    // MergedWorlds stage 6 chunk 6.4a: the pick rows with them (_SaveTalentPicks)
     _SaveSpells(trans);
+    _SaveLearnedClassSpells(trans);                         // MergedWorlds stage 6 chunk 6.1: the learned record (chunk 6.2: with the live rows it adopted)
+    _SaveLearnedAppearances(trans);                         // MW-DEV 66c: the learned appearances not written yet (a learn the save block held back, M1)
     _SaveSpellCooldowns(trans, logout);
     _SaveActions(trans);
     _SaveAuras(trans, logout);
@@ -8622,6 +9697,11 @@ void Player::SaveToDB(CharacterDatabaseTransaction trans, bool create, bool logo
     _SaveEquipmentSets(trans);
     GetSession()->SaveTutorialsData(trans);                 // changed only while character in game
     _SaveGlyphs(trans);
+    _SaveSecondaryGlyphPage(trans);                         // MergedWorlds stage 6 chunk 6.4c: a WoW Secondary's Secondary glyph page, when it changed
+    _SaveMetaState(trans);                                  // MergedWorlds 30-M2a: Meta Progression's dirty rows
+    _SaveIdentities(trans);                                 // MergedWorlds research 18 chunk 18.3: the dirty identity rows, world 0's gender in step
+    _SaveLoginIdentityPlace(trans);                         // MW-DEV 18.19b1: an identity login's first save, S*'s row and S's pair (before the place stood on's, review S8)
+    _SaveWorldPlace(trans);                                 // MergedWorlds research 18 chunk 18.14: the place stood on's last position and the last world
     _SaveInstanceTimeRestrictions(trans);
     _SavePlayerSettings(trans);
 
@@ -8656,16 +9736,17 @@ void Player::SaveInventoryAndGoldToDB(CharacterDatabaseTransaction trans)
 
 void Player::SaveGoldToDB(CharacterDatabaseTransaction trans, bool isInventorySaved)
 {
-    // MergedWorlds: a game identity form saves the character's own money (see OnPlayerSaveCharacterValues)
+    // MergedWorlds: a game identity form saves the character's own money (_ApplyGameFormOwnValues, below the modules' OnPlayerSaveCharacterValues)
     PlayerSaveValues saveValues;
     saveValues.Level = GetLevel();
     saveValues.XP = GetUInt32Value(PLAYER_XP);
     saveValues.Money = GetMoney();
     saveValues.Health = GetHealth();
-    for (uint32 i = 0; i < MAX_POWERS; ++i)
+    for (uint32 i = 0; i < MAX_STOCK_POWERS; ++i)      // MergedWorlds power extension: the power1..7 columns
         saveValues.Powers[i] = GetPower(Powers(i));
     saveValues.IsInventorySaved = isInventorySaved;
     sScriptMgr->OnPlayerSaveCharacterValues(this, trans, saveValues);
+    _ApplyGameFormOwnValues(saveValues);    // MergedWorlds stage 10 chunk 10.2: a game form's own money is the core's (BeginGameForm)
 
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UDP_CHAR_MONEY);
     stmt->SetData(0, saveValues.Money);
@@ -8688,6 +9769,7 @@ void Player::_SaveActions(CharacterDatabaseTransaction trans)
                 stmt->SetData(2, itr->first);
                 stmt->SetData(3, itr->second.GetAction());
                 stmt->SetData(4, uint8(itr->second.GetType()));
+                stmt->SetData(5, itr->second.linkSpell);        // MergedWorlds 29-E1: link_spell
                 trans->Append(stmt);
 
                 itr->second.uState = ACTIONBUTTON_UNCHANGED;
@@ -8697,9 +9779,10 @@ void Player::_SaveActions(CharacterDatabaseTransaction trans)
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_ACTION);
                 stmt->SetData(0, itr->second.GetAction());
                 stmt->SetData(1, uint8(itr->second.GetType()));
-                stmt->SetData(2, GetGUID().GetRawValue());
-                stmt->SetData(3, itr->first);
-                stmt->SetData(4, m_activeSpec);
+                stmt->SetData(2, itr->second.linkSpell);        // MergedWorlds 29-E1: link_spell (the WHERE moves to 3-5)
+                stmt->SetData(3, GetGUID().GetRawValue());
+                stmt->SetData(4, itr->first);
+                stmt->SetData(5, m_activeSpec);
                 trans->Append(stmt);
 
                 itr->second.uState = ACTIONBUTTON_UNCHANGED;
@@ -8860,6 +9943,12 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
         stmt->SetData(0, item->GetGUID().GetCounter());
         trans->Append(stmt);
 
+        // MergedWorlds four carried inventories (stage 9 chunk 9.3): an item sold from a class inventory (selected, or by guid from a held one) has its row
+        // in mw_character_inventory; it goes with the item_instance row, or it would be an orphan holding its home place's unique key
+        stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CARRIED_ITEM_BY_ITEM);
+        stmt->SetData(0, item->GetGUID().GetCounter());
+        trans->Append(stmt);
+
         stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE);
         stmt->SetData(0, item->GetGUID().GetCounter());
         trans->Append(stmt);
@@ -8901,11 +9990,27 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
     // MergedWorlds world equipment: the sets put away are outside the queue
     _SaveWorldEquipment(trans);
 
+    // MergedWorlds equipment per class (stage 8 chunk 8.1, research 12 invariant E5): the choice rows of the current pair, in the same transaction
+    // as the item rows they describe
+    _SaveClassEquipChoices(trans);
+
     // if no changes
     if (m_itemUpdateQueue.empty())
         return;
 
     uint64 guid = GetGUID().GetRawValue();
+    // MergedWorlds stage 9 chunk 9.1: the rows of the classes' carried inventories (mw_character_inventory) are written last, as plain INSERTs, once every
+    // queued item's rows were deleted by item above them: two queued items that change places (a swap) never meet a row the save is about to delete,
+    // and a conflict with a row that stays (two items claiming one home place) fails the transaction, so nothing moves rather than an item losing its row
+    struct CarriedRowInsert
+    {
+        uint8 world;
+        uint32 key;
+        ObjectGuid::LowType bag;
+        uint8 slot;
+        ObjectGuid::LowType item;
+    };
+    std::vector<CarriedRowInsert> carriedRowInserts;
     for (std::size_t i = 0; i < m_itemUpdateQueue.size(); ++i)
     {
         Item* item = m_itemUpdateQueue[i];
@@ -8917,41 +10022,34 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
 
         if (item->GetState() != ITEM_REMOVED)
         {
-            // MergedWorlds world bank: the slots hold one tab's bags, so a position says nothing about another tab's
-            Item* test = _IsOnHiddenBankBagPage(item) ? item : GetItemByPos(item->GetBagSlot(), item->GetSlot());
+            // MergedWorlds world bank: the slots hold one tab's bags, so a position says nothing about another tab's.  MergedWorlds stage 9: nor about a
+            // bag held at a held bag address (in no player slot, its own slot the stock bag place it has in its inventory)
+            Item* test = (_IsOnHiddenBankBagPage(item) || IsHeldCarriedBag(item)) ? item : GetItemByPos(item->GetBagSlot(), item->GetSlot());
             if (!test)
             {
-                ObjectGuid::LowType bagTestGUID = 0;
-                if (Item* test2 = GetItemByPos(INVENTORY_SLOT_BAG_0, item->GetBagSlot()))
-                    bagTestGUID = test2->GetGUID().GetCounter();
                 LOG_ERROR("entities.player", "Player(GUID: {} Name: {})::_SaveInventory - the bag({}) and slot({}) values for the item {} (state {}) are incorrect, the player doesn't have an item at that position!",
                           guid, GetName(), item->GetBagSlot(), item->GetSlot(), item->GetGUID().ToString(), (int32)item->GetState());
-                // according to the test that was just performed nothing should be in this slot, delete
-                // (MergedWorlds account bank: not by position for its slots - the vaults are hidden from GetItemByPos, so that would
-                // hit a character_inventory row at bag 0 - but the item's own rows, from both tables)
-                // (MergedWorlds world equipment: nor for a world container's, whose address is no player slot)
-                if (!IsAccountBankPos(item->GetBagSlot(), item->GetSlot()) && !IsWorldContainerAddress(item->GetBagSlot()))
-                {
-                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_INVENTORY_BY_BAG_SLOT);
-                    stmt->SetData(0, bagTestGUID);
-                    stmt->SetData(1, item->GetSlot());
-                    stmt->SetData(2, guid);
-                    trans->Append(stmt);
-                }
-                else
-                {
-                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ACCOUNT_BANK_ITEM_BY_ITEM);
-                    stmt->SetData(0, item->GetGUID().GetCounter());
-                    trans->Append(stmt);
+                // according to the test that was just performed nothing should be in this slot: the item's own rows go.  MergedWorlds stage 9
+                // chunk 9.1 (MWDevNotes research 13, section 11 risk 2, D321): never a row BY POSITION any more.  The stock code deleted the
+                // character_inventory row at this bag and slot (CHAR_DEL_CHAR_INVENTORY_BY_BAG_SLOT), which may be another item's: with the four
+                // carried inventories a stock slot number in character_inventory is the Shared inventory's home place, also while another
+                // inventory is in the stock slots.  The form the account bank and the world containers already had here: this item's rows, by its
+                // guid, in every item table
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ACCOUNT_BANK_ITEM_BY_ITEM);
+                stmt->SetData(0, item->GetGUID().GetCounter());
+                trans->Append(stmt);
 
-                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_INVENTORY_BY_ITEM);
-                    stmt->SetData(0, item->GetGUID().GetCounter());
-                    trans->Append(stmt);
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_INVENTORY_BY_ITEM);
+                stmt->SetData(0, item->GetGUID().GetCounter());
+                trans->Append(stmt);
 
-                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_WORLD_ITEM_BY_ITEM);
-                    stmt->SetData(0, item->GetGUID().GetCounter());
-                    trans->Append(stmt);
-                }
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_WORLD_ITEM_BY_ITEM);
+                stmt->SetData(0, item->GetGUID().GetCounter());
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CARRIED_ITEM_BY_ITEM);
+                stmt->SetData(0, item->GetGUID().GetCounter());
+                trans->Append(stmt);
 
                 RemoveTradeableItem(item); // pussywizard
                 RemoveEnchantmentDurationsReferences(item); // pussywizard
@@ -8992,12 +10090,29 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
         ObjectGuid::LowType accountBankBagGuid = 0;
         uint8 accountBankSlot = 0;
         bool isInAccountBank = item->GetState() != ITEM_REMOVED && _GetAccountBankDBPosition(item, accountBankWorld, accountBankBagGuid, accountBankSlot);
-        // MergedWorlds world equipment: or in character_world_item, for an item in a world container
+        // MergedWorlds world equipment: or in character_world_item, for an item in a world container.  Stage 8 chunk 8.1: of the kind its block
+        // gives (kind 1 for a class container, keyed by the class in that slot)
+        uint8 worldEquipmentKind = WORLD_CONTAINER_KIND_EQUIPMENT;
         uint8 worldEquipmentWorld = 0;
         uint32 worldEquipmentKey = 0;
         uint8 worldEquipmentSlot = 0;
         bool isInWorldEquipment = item->GetState() != ITEM_REMOVED && !isInAccountBank
-            && _GetWorldEquipmentDBPosition(item, worldEquipmentWorld, worldEquipmentKey, worldEquipmentSlot);
+            && _GetWorldEquipmentDBPosition(item, worldEquipmentKind, worldEquipmentWorld, worldEquipmentKey, worldEquipmentSlot);
+        // MergedWorlds stage 9 chunk 9.1 (research 13 section 3.5): or, for an item of a carried inventory, its home row: inventory 0 (Shared) in
+        // character_inventory, 1 to 3 in mw_character_inventory under the class that inventory was loaded for.  For the Shared inventory in the stock
+        // slots the place is exactly the stock bag guid and slot.  A carried place with no class to name is never written
+        uint8 carriedInventory = MW_CARRIED_INVENTORY_SHARED;
+        ObjectGuid::LowType carriedBagGuid = 0;
+        uint8 carriedSlot = 0;
+        uint8 const carriedRow = (item->GetState() != ITEM_REMOVED && !isInAccountBank && !isInWorldEquipment)
+            ? _GetCarriedInventoryDBPosition(item, carriedInventory, carriedBagGuid, carriedSlot) : uint8(MW_CARRIED_ROW_NONE);
+        if (carriedRow == MW_CARRIED_ROW_BROKEN)
+        {
+            LOG_ERROR("entities.player", "Player(GUID: {} Name: {})::_SaveInventory - item {} (state {}) is at bag {} slot {} of carried inventory {}, which has no class to name: "
+                "nothing of it is written (its rows stay as the last save left them)", guid, GetName(), item->GetGUID().ToString(), (int32)item->GetState(), item->GetBagSlot(),
+                item->GetSlot(), carriedInventory);
+            continue;
+        }
 
         switch (item->GetState())
         {
@@ -9007,7 +10122,7 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
                 {
                     stmt = CharacterDatabase.GetPreparedStatement(CHAR_REP_CHAR_WORLD_ITEM);
                     stmt->SetData(0, GetGUID().GetCounter());
-                    stmt->SetData(1, uint8(WORLD_CONTAINER_KIND_EQUIPMENT));
+                    stmt->SetData(1, worldEquipmentKind);
                     stmt->SetData(2, worldEquipmentWorld);
                     stmt->SetData(3, worldEquipmentKey);
                     stmt->SetData(4, worldEquipmentSlot);
@@ -9021,6 +10136,10 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
                     stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ACCOUNT_BANK_ITEM_BY_ITEM);
                     stmt->SetData(0, item->GetGUID().GetCounter());
                     trans->Append(stmt);
+
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CARRIED_ITEM_BY_ITEM);
+                    stmt->SetData(0, item->GetGUID().GetCounter());
+                    trans->Append(stmt);
                     break;
                 }
 
@@ -9029,7 +10148,26 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
                 stmt->SetData(0, item->GetGUID().GetCounter());
                 trans->Append(stmt);
 
-                if (isInAccountBank)
+                // MergedWorlds stage 9 chunk 9.1: nor in mw_character_inventory (its own row there, when it has one, is written again below)
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CARRIED_ITEM_BY_ITEM);
+                stmt->SetData(0, item->GetGUID().GetCounter());
+                trans->Append(stmt);
+
+                if (carriedRow == MW_CARRIED_ROW_CARRIED && carriedInventory != MW_CARRIED_INVENTORY_SHARED)
+                {
+                    // A class's carried inventory: out of character_inventory and the account bank, its row after the loop
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_INVENTORY_BY_ITEM);
+                    stmt->SetData(0, item->GetGUID().GetCounter());
+                    trans->Append(stmt);
+
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ACCOUNT_BANK_ITEM_BY_ITEM);
+                    stmt->SetData(0, item->GetGUID().GetCounter());
+                    trans->Append(stmt);
+
+                    carriedRowInserts.push_back({ m_mwInventories[carriedInventory].world, m_mwInventories[carriedInventory].key, carriedBagGuid, carriedSlot,
+                        item->GetGUID().GetCounter() });
+                }
+                else if (isInAccountBank)
                 {
                     stmt = CharacterDatabase.GetPreparedStatement(CHAR_REP_ACCOUNT_BANK_ITEM);
                     stmt->SetData(0, GetSession()->GetAccountId());
@@ -9045,10 +10183,12 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
                 }
                 else
                 {
+                    // MergedWorlds stage 9 chunk 9.1: an item of the Shared inventory at its home place (with the Shared inventory in the stock slots,
+                    // always in chunk 9.1, that is the stock bag guid and slot); every other place as before
                     stmt = CharacterDatabase.GetPreparedStatement(CHAR_REP_INVENTORY_ITEM);
                     stmt->SetData(0, guid);
-                    stmt->SetData(1, bag_guid);
-                    stmt->SetData (2, item->GetSlot());
+                    stmt->SetData(1, carriedRow == MW_CARRIED_ROW_CARRIED ? carriedBagGuid : bag_guid);
+                    stmt->SetData (2, carriedRow == MW_CARRIED_ROW_CARRIED ? carriedSlot : item->GetSlot());
                     stmt->SetData(3, item->GetGUID().GetCounter());
                     trans->Append(stmt);
 
@@ -9069,6 +10209,11 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_WORLD_ITEM_BY_ITEM);
                 stmt->SetData(0, item->GetGUID().GetCounter());
                 trans->Append(stmt);
+
+                // MergedWorlds stage 9 chunk 9.1
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CARRIED_ITEM_BY_ITEM);
+                stmt->SetData(0, item->GetGUID().GetCounter());
+                trans->Append(stmt);
                 [[fallthrough]];
             case ITEM_UNCHANGED:
                 break;
@@ -9085,6 +10230,19 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
             stmt->SetData(1, item->GetGUID().GetCounter());
             trans->Append(stmt);
         }
+    }
+
+    // MergedWorlds stage 9 chunk 9.1: the carried inventories' rows of the classes, after every delete above
+    for (CarriedRowInsert const& row : carriedRowInserts)
+    {
+        stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CARRIED_ITEM);
+        stmt->SetData(0, GetGUID().GetCounter());
+        stmt->SetData(1, row.world);
+        stmt->SetData(2, row.key);
+        stmt->SetData(3, row.bag);
+        stmt->SetData(4, row.slot);
+        stmt->SetData(5, row.item);
+        trans->Append(stmt);
     }
     m_itemUpdateQueue.clear();
 }
@@ -9104,7 +10262,8 @@ void Player::_SaveMail(CharacterDatabaseTransaction trans)
         if (m->state == MAIL_STATE_CHANGED)
         {
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MAIL);
-            stmt->SetData(0, uint8(m->HasItems() ? 1 : 0));
+            // MergedWorlds (T1274 part 2, DevOps design; Lane Core): an item kept for want of its template (_LoadMailedItem) still counts
+            stmt->SetData(0, uint8((m->HasItems() || m->mwKeptItems) ? 1 : 0));
             stmt->SetData(1, uint32(m->expire_time));
             stmt->SetData(2, uint32(m->deliver_time));
             stmt->SetData(3, m->money);
@@ -9371,8 +10530,10 @@ void Player::_SaveSkills(CharacterDatabaseTransaction trans)
             continue;
         }
 
+        // MergedWorlds stage 6 chunk 6.5 (W7): the row holds the TRAINED value (the field holds what the line shows: lower on a held line), so the
+        // save, and the class switch's park and restore, which copy the rows, never write the held value over it
         uint32 valueData = GetUInt32Value(PLAYER_SKILL_VALUE_INDEX(itr->second.pos));
-        uint16 value = SKILL_VALUE(valueData);
+        uint16 value = itr->second.trained;
         uint16 max = SKILL_MAX(valueData);
 
         switch (itr->second.uState)
@@ -9469,7 +10630,7 @@ void Player::_SaveStats(CharacterDatabaseTransaction trans)
     stmt->SetData(index++, GetGUID().GetRawValue());
     stmt->SetData(index++, GetMaxHealth());
 
-    for (uint8 i = 0; i < MAX_POWERS; ++i)
+    for (uint8 i = 0; i < MAX_STOCK_POWERS; ++i)    // MergedWorlds power extension: the maxpower1..7 columns
         stmt->SetData(index++, GetMaxPower(Powers(i)));
 
     for (uint8 i = 0; i < MAX_STATS; ++i)

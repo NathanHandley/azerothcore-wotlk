@@ -15,6 +15,7 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "MWMeta.h"
 #include "MWRollover.h"
 #include "MWStandby.h"
 #include "AchievementMgr.h"
@@ -71,6 +72,9 @@ void Player::Update(uint32 p_time)
 
     // Update cinematic camera (if needed)
     _cinematicMgr.UpdateCinematic(p_time);
+
+    // MergedWorlds (CORE-QUEUE 8c, D1821): the Progression summary, at most once a second when something changed
+    UpdateProgressionSummary(p_time);
 
     // used to implement delayed far teleports
     SetMustDelayTeleport(true);
@@ -323,6 +327,74 @@ void Player::Update(uint32 p_time)
 
     sScriptMgr->OnPlayerUpdate(this, p_time);
 
+    // MergedWorlds stage 10 chunk 10.2: a game form's hold with no transfer under way, and a put back level left over (two member tests a tick).
+    // Stage 10 chunk 10.10: and an own level moved in the form, whose base values follow once the leave put it back
+    if (m_mwGameFormHeld || m_mwGameFormLevelPutBack != 0 || m_mwGameFormOwnLevelMoved)
+        _UpdateGameFormHold();
+
+    // Lane Core classset31 step D (D10 = A): an in-place class change's form goes back on (its return mark, one member test a tick).  Before the class
+    // switch's update below, so never in the update that committed the switch: the session update (the module's identity or hero swap) comes first
+    if (m_mwInPlaceFormWorld != MW_CLASS_WORLD_NONE)
+        _UpdateInPlaceFormReturn(p_time);
+
+    // MergedWorlds stage 10 chunk 10.11: the arrival repair (a set that does not fit the place stood on: a border crossed as it was, or a relog after a
+    // stop between a border's switch and its transfer), only after an arrival until the set fits; its switch runs just below
+    if (m_mwBorderArrivalCheck)
+        _UpdateBorderArrival(p_time);
+
+    // MergedWorlds class switch engine: a switch whose cast went through is carried out here, after the modules' own updates, so nothing runs
+    // half way through it (PlayerClassSwitch.cpp)
+    _UpdateClassSwitch();
+
+    // MW-DEV 18.19b: a login by world identity, until it is seated or sent back (PlayerLoginIdentity.cpp)
+    if (m_mwLoginIdentityTick)
+        _UpdateLoginIdentity(p_time);
+
+    // MergedWorlds class system, stage 3b-2: the world clamp of the Primary is worked out here, only when something asked (an arrival, a level
+    // change, a form's start or end, a class switch, a config reload): GetWorldOfMap takes a lock, so never every tick
+    if (m_mwWorldClampCheck)
+        _UpdateWorldLevelClamp();
+
+    // MergedWorlds stage 10 chunk 10.10b: an owned Primary's record and the character's own level, after a load or a report given with a transaction
+    // (once the clamp above is worked out: it waits while the clamp check is pending)
+    if (m_mwOwnedLevelCheck)
+        _UpdateOwnedPrimaryLevel();
+
+    // MergedWorlds class system, stage 6 chunk 6.2: a level, record or skill change that reached no other safe point (a level set by another path, a
+    // skill line lost with a learned spell on it) has the learned spells' states worked out here
+    ProcessClassSpellsChange();
+
+    // MergedWorlds Meta Progression, 30-M2b-core: a Meta spec switch under way, cancelled (a move, combat, death, a class switch, logout) or landed here;
+    // before the block below, so a landing's rows are written in this update
+    if (m_mwMeta && m_mwMeta->specSwitch.active)
+        _UpdateMetaSpecSwitch();
+
+    // MergedWorlds Meta Progression, 30-M2a-2: Meta Points a peak or level change marked, worked out once the levels above have settled (a module's
+    // failed commit has undone its report by now), and the Meta rows written at once; before the autosave below, so a save in this update has them
+    if (m_mwMeta && (m_mwMeta->pointsDirty || m_mwMeta->writePending || m_mwMeta->peakWritePending))
+        _UpdateMetaPoints();
+
+    // MergedWorlds Meta Progression, 30-M3a-core: the bonus vector worked out again (a tune, a map's PvP scale) or applied once in the world (a compute
+    // made while loading or inside a class switch): the stats, the speeds and OnPlayerMetaBonusChanged.  After the points block (its reset of an
+    // overspent layout recomputes at once).  30-M3b-core: also a game form's start or end (bonusFormRefresh: the form-dependent numbers again)
+    if (m_mwMeta && (m_mwMeta->bonusDirty || m_mwMeta->bonusUnapplied || m_mwMeta->bonusFormRefresh))
+        _UpdateMetaBonus();
+
+    // MergedWorlds Meta Progression, 30-M3b-core: the 1 s Meta tick (11 HealthRegenPct, 12 PowerRegenPct, 49 PetHealthRegenPct), only while one of
+    // them is above 0 (bonusHasTick, set by the vector's compute)
+    if (m_mwMeta && m_mwMeta->bonusHasTick)
+        _UpdateMetaRegen(p_time);
+
+    // MergedWorlds Meta Progression, 30-M3b-core (stat 46, probe p46): a cooldown change not yet sent to the client (a cooldown started outside
+    // Spell::_cast and SendCooldownEvent), after whatever started it
+    if (m_mwMeta && !m_mwMeta->cooldownDeltas.empty())
+        FlushMetaCooldownDeltas();
+
+    // MergedWorlds Meta Progression, 30-M4 (spec 8.1): SMSG_MW_META_STATE marked by a change (the login, an op's end, a points rise, a class switch's
+    // end, a form, a tune), once per update; after the two blocks above, so it carries this update's points and vector
+    if (m_mwMeta && m_mwMeta->stateSendPending)
+        _FlushMetaState();
+
     if (IsAlive())
     {
         m_regenTimer += p_time;
@@ -435,7 +507,34 @@ void Player::Update(uint32 p_time)
     if (HasDelayedTeleport() /* && IsAlive()*/)
     {
         SetHasDelayedTeleport(false);
-        TeleportTo(teleportStore_dest, teleportStore_options);
+        // MergedWorlds stage 10 chunk 10.11: the re-entry, outside every spell, command and Unit::Update: a border's switch may run in it
+        // (Player::_PrepareBorderDeparture, _CrossBorder)
+        WorldLocation const entryPointTaken = m_mwEntryPointTaken;
+        m_mwEntryPointTaken = WorldLocation();
+        m_mwTeleportReentry = true;
+        // MW-DEV A1b (plan Rev 1 nit 16): the stored destination as it was; TeleportTo resolves the map (a store made without the first pass, a
+        // _StoreDelayedTeleport with no TELE_TO_EXACT_MAP, is resolved here once) and its far branch writes teleportStore_dest again
+        WorldLocation const storedDestination = teleportStore_dest;
+        bool const teleported = TeleportTo(teleportStore_dest, teleportStore_options);
+        m_mwTeleportReentry = false;
+        // Stage 10 chunk 10.12's fix batch (review S2): the arrival repair's move home, taken or turned away (the far flag its store set is still on
+        // here, so TeleportTo's answer alone tells)
+        if (m_mwBorderHome == MW_BORDER_HOME_STORED && storedDestination.GetMapId() == m_mwBorderHomeMap)
+            _OnUnfitHomeReentry(teleported);
+        // Stage 10 chunk 10.11's fix batch (N4): a re-entry refused before the border (PlayerCannotEnter, a hook's refusal, the coordinates) left the far
+        // flag its first pass set, so the saves would wait for the logout, the switches stay refused and the logout save the refused destination: it is
+        // cleared while the character is still on this map.  An entry point TeleportToEntryPoint took goes back (review S6)
+        if (!teleported && IsInWorld())
+        {
+            bool const farFlag = IsBeingTeleportedFar();
+            if (farFlag)
+                SetSemaphoreTeleportFar(0);
+            if (entryPointTaken.GetMapId() != MAPID_INVALID && m_entryPointData.joinPos.GetMapId() == MAPID_INVALID)
+                m_entryPointData.joinPos = entryPointTaken;
+            LOG_INFO("server.mwclass", "Player::Update: player {} ({}) on map {}: the delayed teleport to map {} was refused at its re-entry; {}{}", GetName(),
+                GetGUID().GetCounter(), GetMapId(), storedDestination.GetMapId(), farFlag ? "its far flag cleared" : "no far flag was set",
+                entryPointTaken.GetMapId() != MAPID_INVALID ? Acore::StringFormat(", the entry point on map {} put back", entryPointTaken.GetMapId()) : std::string());
+        }
     }
 
     if (!IsBeingTeleported() && bRequestForcedVisibilityUpdate)
@@ -753,7 +852,9 @@ bool Player::UpdateSkill(uint32 skill_id, uint32 step)
         if (new_value > max)
             new_value = max;
 
-        SetUInt32Value(valueIndex, MAKE_SKILL_VALUE(new_value, max));
+        // Stage 6 chunk 6.5 (W7): a skill gain is the trained value's own change.  A held line shows its maximum and never gets here (value >= max),
+        // so the shown value is the trained value
+        _SetSkillValueField(itr->second, skill_id, uint16(new_value), uint16(max));
         if (itr->second.uState != SKILL_NEW)
             itr->second.uState = SKILL_CHANGED;
 
@@ -995,7 +1096,8 @@ bool Player::UpdateSkillPro(uint16 SkillId, int32 Chance, uint32 step)
         if (new_value > MaxValue)
             new_value = MaxValue;
 
-        SetUInt32Value(valueIndex, MAKE_SKILL_VALUE(new_value, MaxValue));
+        // Stage 6 chunk 6.5 (W7): as UpdateSkill (a held line never gets here)
+        _SetSkillValueField(itr->second, SkillId, uint16(new_value), uint16(MaxValue));
         if (itr->second.uState != SKILL_NEW)
             itr->second.uState = SKILL_CHANGED;
 
@@ -1126,6 +1228,8 @@ void Player::UpdateSkillsForLevel()
 {
     uint16 maxconfskill = sWorld->GetConfigMaxSkillValue();
     uint32 maxSkill     = GetMaxSkillValueForLevel();
+    // MergedWorlds stage 6 chunk 6.5 (W7): a held line's shown value moves with the maximum here, which it never did before (see the end)
+    uint16 const defenseShownBefore = GetPureSkillValue(SKILL_DEFENSE);
 
     bool alwaysMaxSkill =
         sWorld->getBoolConfig(CONFIG_ALWAYS_MAX_SKILL_FOR_LEVEL);
@@ -1138,7 +1242,7 @@ void Player::UpdateSkillsForLevel()
 
         uint32                         pskill = itr->first;
         SkillRaceClassInfoEntry const* rcEntry =
-            GetSkillRaceClassInfo(pskill, getRace(), getClass());
+            GetSkillRaceClassInfoForClasses(pskill);
         if (!rcEntry)
             continue;
 
@@ -1148,29 +1252,36 @@ void Player::UpdateSkillsForLevel()
         uint32 valueIndex = PLAYER_SKILL_VALUE_INDEX(itr->second.pos);
         uint32 data       = GetUInt32Value(valueIndex);
         uint32 max        = SKILL_MAX(data);
-        uint32 val        = SKILL_VALUE(data);
 
         /// update only level dependent max skill values
+        // MergedWorlds stage 6 chunk 6.5 (W7): the value moved is the TRAINED one (the field shows the lower of it and the new maximum), so a
+        // level going up shows more of what was trained, up to the trained value, and a level going down holds it without losing it.  A line
+        // always at its maximum keeps the higher of its trained value and the maximum (it shows the maximum either way)
         if (max != 1)
         {
             /// maximize skill always
             if (alwaysMaxSkill ||
                 (rcEntry->Flags & SKILL_FLAG_ALWAYS_MAX_VALUE))
             {
-                SetUInt32Value(valueIndex,
-                               MAKE_SKILL_VALUE(maxSkill, maxSkill));
+                _SetSkillValueField(itr->second, pskill, std::max<uint16>(itr->second.trained, uint16(maxSkill)), uint16(maxSkill));
                 if (itr->second.uState != SKILL_NEW)
                     itr->second.uState = SKILL_CHANGED;
             }
             else if (max != maxconfskill) /// update max skill value if current
                                           /// max skill not maximized
             {
-                SetUInt32Value(valueIndex, MAKE_SKILL_VALUE(val, maxSkill));
+                _SetSkillValueField(itr->second, pskill, itr->second.trained, uint16(maxSkill));
                 if (itr->second.uState != SKILL_NEW)
                     itr->second.uState = SKILL_CHANGED;
             }
         }
     }
+
+    // MergedWorlds stage 6 chunk 6.5 (W7): Defense held by the level shows another value after its maximum moved, and dodge, parry and block are
+    // worked out from it.  Not every caller follows with UpdateAllStats (a module's level change, mentorship's return), so it is done here; in the
+    // world only (a load works its stats out afterwards)
+    if (IsInWorld() && GetPureSkillValue(SKILL_DEFENSE) != defenseShownBefore)
+        UpdateDefenseBonusesMod();
 }
 
 void Player::UpdateSkillsToMaxSkillsForLevel()
@@ -1190,7 +1301,9 @@ void Player::UpdateSkillsToMaxSkillsForLevel()
 
         if (max > 1)
         {
-            SetUInt32Value(valueIndex, MAKE_SKILL_VALUE(max, max));
+            // MergedWorlds stage 6 chunk 6.5 (W7): raised to the maximum, never below what was trained (a held line keeps its trained value)
+            uint16 const trained = IsSkillHeldToMax(pskill, uint16(max)) ? std::max<uint16>(itr->second.trained, uint16(max)) : uint16(max);
+            _SetSkillValueField(itr->second, pskill, trained, uint16(max));
             if (itr->second.uState != SKILL_NEW)
                 itr->second.uState = SKILL_CHANGED;
         }
@@ -1429,6 +1542,9 @@ void Player::UpdateEquipSpellsAtFormChange()
         }
     }
 
+    // MergedWorlds stage 8 chunk 8.5b: the Face and Arms items in effect in the class containers, the same way
+    _UpdateClassContainerEquipSpellsAtFormChange();
+
     // item set bonuses not dependent from item broken state
     for (std::size_t setindex = 0; setindex < ItemSetEff.size(); ++setindex)
     {
@@ -1605,6 +1721,13 @@ void Player::UpdatePvP(bool state, bool _override)
     sScriptMgr->OnPlayerPVPFlagChange(this, state);
 }
 
+// MergedWorlds Meta Progression (30-M3a-core, plan B3 "combat enter"): CombatManager::UpdateOwnerCombatState sets the flag, then calls this
+void Player::AtEnterCombat()
+{
+    Unit::AtEnterCombat();
+    OnMetaCombatStateMaybeChanged();
+}
+
 void Player::AtExitCombat()
 {
     Unit::AtExitCombat();
@@ -1613,6 +1736,9 @@ void Player::AtExitCombat()
     if (IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_ABILITY))
         for (uint8 i = 0; i < MAX_RUNES; ++i)
             SetGracePeriod(i, 0);
+
+    // MergedWorlds Meta Progression (30-M3a-core, plan B3 "combat leave"): out-of-combat effects count again
+    OnMetaCombatStateMaybeChanged();
 }
 
 void Player::UpdatePotionCooldown(Spell* spell)
@@ -2309,6 +2435,7 @@ void Player::UpdateSpecCount(uint8 count)
             stmt->SetData(2, itr->first);
             stmt->SetData(3, itr->second.GetAction());
             stmt->SetData(4, uint8(itr->second.GetType()));
+            stmt->SetData(5, itr->second.linkSpell);    // MergedWorlds 29-E1: the second spec starts with the first's links
             trans->Append(stmt);
         }
     }

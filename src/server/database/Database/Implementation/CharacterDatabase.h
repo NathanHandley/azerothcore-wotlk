@@ -20,6 +20,9 @@
 
 #include "MySQLConnection.h"
 
+// Chunk W2b: the guids CHAR_SEL_MW_ADOPT_ITEM binds (its IN list; unused places are bound 0, which no item has; a longer list is read in batches)
+#define MW_ADOPT_ITEM_READ_BATCH 100
+
 enum CharacterDatabaseStatements : uint32
 {
     /*  Naming standard for defines:
@@ -562,6 +565,221 @@ enum CharacterDatabaseStatements : uint32
     CHAR_REP_CHAR_WORLD_ITEM,
     CHAR_DEL_CHAR_WORLD_ITEM_BY_ITEM,
     CHAR_DEL_CHAR_WORLD_ITEMS,
+    // MergedWorlds class system
+    CHAR_SEL_MW_CHARACTER,
+    CHAR_SEL_MW_CHARACTER_CLASSES,
+    CHAR_UPS_MW_CHARACTER,
+    CHAR_UPS_MW_CHARACTER_CLASS,
+    CHAR_UPS_MW_CHARACTER_CLASS_LEVEL,
+    CHAR_INS_MW_CHARACTER_CLASS_FROM_CHARACTER,
+    CHAR_INS_MW_CHARACTER_CLASS_NEW,
+    CHAR_UPD_MW_CHARACTER_CLASS_TALENT_HOLD,
+    CHAR_DEL_MW_CHARACTER,
+    CHAR_DEL_MW_CHARACTER_CLASSES,
+    // MergedWorlds class system, stage 3a-1: the parked rows (character delete)
+    CHAR_DEL_MW_CHARACTER_CLASS_SPELLS,
+    CHAR_DEL_MW_CHARACTER_CLASS_SKILLS,
+    CHAR_DEL_MW_CHARACTER_CLASS_TALENTS,
+    CHAR_DEL_MW_CHARACTER_CLASS_GLYPHS,
+    CHAR_DEL_MW_CHARACTER_CLASS_QUESTSTATUS,
+    CHAR_DEL_MW_CHARACTER_CLASS_QUESTSTATUS_REWARDED,
+    CHAR_DEL_MW_CHARACTER_COMBO_ACTIONS,
+    CHAR_DEL_MW_CHARACTER_COMBO_AURAS,
+    CHAR_DEL_MW_CHARACTER_COMBO_INVENTORY,
+    // MergedWorlds class system, stage 3a-2: the class switch engine (PlayerClassSwitch.cpp)
+    CHAR_SEL_MW_CLASS_RECORD_STATE,
+    CHAR_SEL_MW_SAVED_AURA_SPELLS,
+    CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK,
+    CHAR_UPD_MW_CHARACTER_CLASS_FLAGS,
+    CHAR_DEL_MW_CLASS_SPELLS_OF_CLASS,
+    CHAR_INS_MW_CLASS_SPELL_FROM_LIVE,
+    CHAR_DEL_MW_LIVE_SPELL,
+    CHAR_INS_MW_LIVE_SPELLS_FROM_CLASS,
+    CHAR_DEL_MW_CLASS_SKILLS_OF_CLASS,
+    CHAR_INS_MW_CLASS_SKILL_FROM_LIVE,
+    CHAR_DEL_MW_LIVE_SKILL,
+    CHAR_INS_MW_LIVE_SKILLS_FROM_CLASS,
+    CHAR_DEL_MW_COMBO_ACTIONS_OF_COMBO,
+    CHAR_INS_MW_COMBO_ACTIONS_FROM_LIVE,
+    CHAR_DEL_MW_LIVE_ACTIONS,
+    CHAR_INS_MW_LIVE_ACTIONS_FROM_COMBO,
+    CHAR_DEL_MW_COMBO_AURAS_OF_COMBO,
+    CHAR_INS_MW_COMBO_AURAS_FROM_LIVE,
+    CHAR_DEL_MW_LIVE_AURAS_NOT_KEPT,
+    CHAR_INS_MW_LIVE_AURAS_FROM_COMBO,
+    // MergedWorlds equipment per class (stage 8 chunk 8.1, PlayerClassEquipment.cpp and the class switch engine)
+    CHAR_SEL_MW_EQUIP_CHOICES,
+    CHAR_SEL_MW_EQUIP_CHOICES_OF_PAIR,
+    CHAR_DEL_MW_EQUIP_CHOICES_OF_PAIR,
+    CHAR_INS_MW_EQUIP_CHOICE,
+    CHAR_DEL_MW_CHARACTER_EQUIP_CHOICES,
+    CHAR_SEL_MW_CLASS_EQUIP_ITEMS,
+    CHAR_SEL_MW_EQUIP_INBOX_ITEMS,
+    CHAR_SEL_MW_CLASS_EQUIP_CHECK,
+    CHAR_SEL_MW_CLASS_EQUIP_KEYS,
+    CHAR_SEL_MW_CLASS_EQUIP_COUNTS,
+    CHAR_SEL_MW_EQUIP_INBOX_COUNT,
+    CHAR_INS_MW_CLASS_EQUIP_FROM_LIVE,
+    CHAR_DEL_MW_LIVE_WORN_ITEM,
+    CHAR_INS_MW_LIVE_WORN_FROM_CLASS_EQUIP,
+    CHAR_DEL_MW_CLASS_EQUIP_ROW,
+    CHAR_INS_MW_CLASS_EQUIP_ITEM,
+    CHAR_SEL_MW_CLASS_EQUIP_ITEMS_OF_CLASS,
+    CHAR_INS_MW_MAIL_ITEM_FROM_CLASS_EQUIP,
+    CHAR_DEL_MW_CLASS_EQUIP_ITEM_OF_CLASS,
+    CHAR_DEL_MW_EQUIP_CHOICES_OF_CLASS,
+    CHAR_UPD_MW_MAILED_CLASS_ITEM_OWNER,
+    CHAR_UPD_MW_CHARACTER_CLASS_HELD_LEVEL,
+    CHAR_UPS_MW_CHARACTER_CLASS_PROGRESS,
+    CHAR_INS_MW_INVENTORY_ITEM,
+    CHAR_DEL_MW_EQUIP_INBOX_ITEM,
+    CHAR_SEL_MW_COMBO_ROW_COUNT,
+    CHAR_SEL_MW_IMPORT_ITEM_CHECK,
+    CHAR_UPD_MW_CHARACTER_CLASS_IMPORT_LEVEL,
+    CHAR_INS_MW_CLASS_SPELL,
+    CHAR_INS_MW_CLASS_SKILL,
+    CHAR_INS_MW_COMBO_ACTION,
+    CHAR_INS_MW_COMBO_AURA,
+    CHAR_INS_MW_COMBO_INVENTORY_ITEM,
+    // MergedWorlds powers, step P7: parked stock power values
+    CHAR_SEL_MW_CHARACTER_POWERS,
+    CHAR_REP_MW_CHARACTER_POWER,
+    CHAR_DEL_MW_CHARACTER_POWER,
+    CHAR_DEL_MW_CHARACTER_POWERS,
+    CHAR_UPD_MW_CHARACTER_POWER_RESTORE,
+    // MergedWorlds class system, stage 4 (chunk 4.2): a Primary WoW class change moves the class's glyphs, quest log and quest history whole, and
+    // changes the class column with the new Primary's record (PlayerClassSwitch.cpp).  Stage 5 (chunk 5.3): talents move by class, row by row.
+    // Stage 6 (chunk 6.4a): talents move by BUILD (the class and the Primary it is under), every statement filtered by the build key
+    CHAR_DEL_MW_CLASS_TALENTS_OF_BUILD,
+    CHAR_INS_MW_BUILD_TALENT_FROM_LIVE,
+    CHAR_DEL_MW_LIVE_TALENT,
+    CHAR_INS_MW_LIVE_TALENTS_FROM_BUILD,
+    CHAR_DEL_MW_CLASS_GLYPHS_OF_CLASS,
+    CHAR_INS_MW_CLASS_GLYPHS_FROM_LIVE,
+    CHAR_DEL_MW_LIVE_GLYPHS,
+    CHAR_INS_MW_LIVE_GLYPHS_FROM_CLASS,
+    CHAR_DEL_MW_CLASS_QUESTS_OF_CLASS,
+    CHAR_INS_MW_CLASS_QUESTS_FROM_LIVE,
+    CHAR_DEL_MW_LIVE_QUESTS,
+    CHAR_INS_MW_LIVE_QUESTS_FROM_CLASS,
+    CHAR_DEL_MW_CLASS_QUESTS_REWARDED_OF_CLASS,
+    CHAR_INS_MW_CLASS_QUESTS_REWARDED_FROM_LIVE,
+    CHAR_DEL_MW_LIVE_QUESTS_REWARDED,
+    CHAR_INS_MW_LIVE_QUESTS_REWARDED_FROM_CLASS,
+    CHAR_UPD_MW_CHARACTER_PRIMARY_FROM_RECORD,
+    CHAR_SEL_MW_SWITCH_PETS,
+    CHAR_UPD_MW_PET_STAMP,
+    CHAR_UPD_MW_PETS_PARK,
+    CHAR_UPD_MW_PARKED_PET_SLOT,
+    CHAR_UPD_MW_PETS_RESTORE,
+    // MergedWorlds class system, stage 6 (chunk 6.4a, MWDevNotes research 11a): talent builds.  The toggles, every parked talent row and the pick
+    // order of a character (login and the class switch's reload); a toggle row made or changed; the pick rows written, and deleted with what a
+    // reset clears; a parked build's spec cleared where it rests (a reset); character delete
+    CHAR_SEL_MW_CLASS_BUILDS,
+    CHAR_SEL_MW_CLASS_TALENTS_PARKED,
+    CHAR_SEL_MW_CLASS_PICKS,
+    CHAR_SEL_MW_CLASS_OWN_GLYPHS_COUNT,
+    CHAR_INS_MW_CLASS_BUILD,
+    CHAR_UPS_MW_CLASS_BUILD_TALENT_VERSION,
+    CHAR_INS_MW_CLASS_PICK,
+    CHAR_DEL_MW_CLASS_PICKS_OF_BUILD_SPEC,
+    CHAR_DEL_MW_CLASS_TALENTS_OF_BUILD_SPEC,
+    CHAR_UPD_MW_CLASS_TALENTS_OF_BUILD_SPEC,
+    CHAR_DEL_MW_CHARACTER_CLASS_BUILDS,
+    CHAR_DEL_MW_CHARACTER_CLASS_PICKS,
+    // Stage 6 chunk 6.4c (research 11a section 6): glyph pages.  Every page at rest of a character (login and the class switch's reload); the WoW
+    // Secondary's Secondary page written to its key (the character's save, the glyph flip); a glyph toggle flip
+    CHAR_SEL_MW_CLASS_GLYPH_PAGES,
+    CHAR_DEL_MW_CLASS_GLYPHS_OF_BUILD,
+    CHAR_INS_MW_CLASS_GLYPHS_OF_BUILD,
+    CHAR_UPS_MW_CLASS_BUILD_GLYPH_VERSION,
+    // Stage 6 chunk 6.1 (MWDevNotes research 11 section 3.3): the learned record (mw_character_learned_spell), the gated spells a character has
+    // learned at all, one row per character and spell.  Read at login, written in the character's save, deleted with the character
+    CHAR_SEL_MW_CHARACTER_LEARNED_SPELLS,
+    CHAR_INS_MW_CHARACTER_LEARNED_SPELL,
+    CHAR_DEL_MW_CHARACTER_LEARNED_SPELL,
+    CHAR_DEL_MW_CHARACTER_LEARNED_SPELLS,
+    // Stage 6 chunk 6.2 (research 11 section 3.7): the take-over of a character's gated spells at its first login with chunk 6.2: every parked spell
+    // row (read with the login), one parked row deleted
+    CHAR_SEL_MW_CLASS_SPELLS_PARKED,
+    CHAR_DEL_MW_CLASS_SPELL,
+    // Stage 6 chunk 6.5b (D221): the greatest parked value of each skill line (read with the login and the switch's reload), and the switch's raise of
+    // the live rows of the character's trained lines to it
+    CHAR_SEL_MW_CLASS_SKILLS_BEST,
+    CHAR_UPD_MW_LIVE_SKILLS_TO_PARKED_BEST,
+    // Stage 6 chunk 6.5b (D222): the penalties that stay with the Primary, parked with the Primary alone
+    CHAR_INS_MW_PRIMARY_AURAS_FROM_LIVE,
+    // Stage 9 chunk 9.1 (MWDevNotes research 13 section 3.3): the carried inventories of the classes (mw_character_inventory): read with the login and
+    // the class switch's reload, one row written (a plain insert, after the save's deletes) and deleted by item, the character's rows deleted, the
+    // startup cleanup, a faction change's entries, and the .mwinv check's read
+    CHAR_SEL_MW_CARRIED_ITEMS,
+    CHAR_INS_MW_CARRIED_ITEM,
+    CHAR_DEL_MW_CARRIED_ITEM_BY_ITEM,
+    CHAR_DEL_MW_CARRIED_ITEMS,
+    CHAR_UPD_MW_CARRIED_FACTION_CHANGE,
+    CHAR_SEL_MW_CARRIED_ROWS_CHECK,
+    // Stage 9 chunk 9.6 (research 13 section 7.3): the dormant mail takes a closed class's carried inventory with its equipment: the classes with rows,
+    // one class's rows with where else each item is, the same rows with the item columns, and in the mail's transaction each mail item taken from its
+    // class's row and that row deleted
+    CHAR_SEL_MW_CLASS_INV_COUNTS,
+    CHAR_SEL_MW_CLASS_INV_CHECK,
+    CHAR_SEL_MW_CLASS_INV_ITEMS_OF_CLASS,
+    CHAR_INS_MW_MAIL_ITEM_FROM_CLASS_INV,
+    CHAR_DEL_MW_CLASS_INV_ITEM_OF_CLASS,
+    // Chunk W2b (W2.4, the adoption; scratch\sW2 DESIGN-CHECK.md S3): the listed items, where each is, in ONE read of MW_ADOPT_ITEM_READ_BATCH guids
+    CHAR_SEL_MW_ADOPT_ITEM,
+
+    // MergedWorlds class system, stage 10 chunk 10.11: the remembered class set of each place (mw_character_world_set)
+    CHAR_SEL_MW_CHARACTER_WORLD_SETS,
+    CHAR_REP_MW_CHARACTER_WORLD_SET,
+    CHAR_INS_MW_CHARACTER_WORLD_SET_KEEP,
+    CHAR_DEL_MW_CHARACTER_WORLD_SETS,
+
+    // MergedWorlds Meta Progression (research 30 R2 section 7.1, chunk 30-M2a): the character's state
+    CHAR_SEL_MW_META,
+    CHAR_SEL_MW_META_COMBOS,
+    CHAR_SEL_MW_META_NODES,
+    CHAR_SEL_MW_META_SOURCES,
+    CHAR_REP_MW_META,
+    CHAR_REP_MW_META_COMBO,
+    CHAR_DEL_MW_META_LAYOUT,
+    CHAR_INS_MW_META_NODE,
+    CHAR_DEL_MW_META_NODES,
+    CHAR_DEL_MW_META,
+    CHAR_DEL_MW_META_COMBOS,
+    CHAR_DEL_MW_META_SOURCES,
+    CHAR_UPD_MW_CHARACTER_CLASS_PEAK,                   // 30-M2a-2 (D10): the Meta write raises a record's stored peak_level
+
+    // MergedWorlds research 18 chunk 18.3: the identity of each world (mw_character_identity)
+    CHAR_SEL_MW_CHARACTER_IDENTITIES,
+    CHAR_REP_MW_CHARACTER_IDENTITY,
+    CHAR_DEL_MW_CHARACTER_IDENTITIES,
+    // MergedWorlds research 18 chunk 18.14: the last position in each world (mw_character_world_position) and the last world played (mw_character.last_world)
+    CHAR_SEL_MW_CHARACTER_WORLD_POSITIONS,
+    CHAR_REP_MW_CHARACTER_WORLD_POSITION,
+    CHAR_DEL_MW_CHARACTER_WORLD_POSITIONS,
+    CHAR_UPD_MW_CHARACTER_LAST_WORLD,
+
+    // MW-DEV 66c (research 20 Revision 1 section 5; 66e design Rev 2 section 2): the four transmog tables (learned by 66c; applied and outfits read by
+    // 66e), the first-login pass's one query (D803) and the marker's bit write
+    CHAR_SEL_MW_APPEARANCE_LEARNED,
+    CHAR_INS_MW_APPEARANCE_LEARNED,
+    CHAR_DEL_MW_APPEARANCES_LEARNED,
+    CHAR_SEL_MW_APPEARANCE_APPLIED,
+    CHAR_DEL_MW_APPEARANCES_APPLIED,
+    CHAR_SEL_MW_OUTFITS,
+    CHAR_DEL_MW_OUTFITS,
+    CHAR_SEL_MW_OUTFIT_SLOTS,
+    CHAR_DEL_MW_OUTFIT_SLOTS,
+    CHAR_SEL_MW_APPEARANCE_FIRST_LOGIN,
+    CHAR_UPD_MW_CHARACTER_FLAG_BITS,
+
+    // MW-DEV 18.15a (research 18 chunk 18.15, PLAN Rev 1 C2/C6): the framed character list block, all by account (MWEnumQueryHolder)
+    CHAR_SEL_MW_ENUM_CHARACTER,
+    CHAR_SEL_MW_ENUM_IDENTITY,
+    CHAR_SEL_MW_ENUM_WORLD_POSITION,
+    CHAR_SEL_MW_ENUM_WORLD_SET,
+    CHAR_SEL_MW_ENUM_CLASS,
 
     MAX_CHARACTERDATABASE_STATEMENTS
 };

@@ -30,6 +30,10 @@
 #include "GroupReference.h"
 #include "InstanceSaveMgr.h"
 #include "Item.h"
+#include "MWAppearance.h"
+#include "MWClasses.h"
+#include "MWCreateBlock.h"
+#include "MWLoginIdentityState.h"
 #include "MapReference.h"
 #include "ObjectMgr.h"
 #include "Optional.h"
@@ -42,15 +46,20 @@
 #include "TradeData.h"
 #include "Unit.h"
 #include "WorldSession.h"
+#include <bitset>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
 #include <string>
+#include <type_traits>
 #include <unordered_set>
 #include <vector>
+#include <initializer_list>
 
 struct CreatureTemplate;
 struct Mail;
+struct PlayerSaveValues;
 struct TrainerSpell;
 struct VendorItem;
 
@@ -65,6 +74,8 @@ class Guild;
 class OutdoorPvP;
 class Pet;
 class PlayerMenu;
+struct MWProgressionSummary; // MergedWorlds (CORE-QUEUE 8c): MWProgression.h
+struct MWXPAward;            // MergedWorlds (research 37, 37-E2): MWExperience.h
 class PlayerSocial;
 class SpellCastTargets;
 class UpdateMask;
@@ -142,6 +153,11 @@ struct PlayerTalent
     uint8 specMask         : 8;
     uint32 talentID;
     bool inSpellBook;
+    // MergedWorlds stage 6 chunk 6.4b (MWDevNotes research 11a section 3.1): the rank spell that is IN EFFECT for this entry: the entry's own rank
+    // spell when nothing of it is held, a lower rank's spell when its last points are outside its class's allowance, 0 when none of it is in
+    // effect or the entry is not in the active spec.  Worked out in memory by Player::UpdateHeldTalents, never saved, never sent as the talent's
+    // rank (SMSG_TALENTS_INFO carries the real rank).  Code that applies or tests a talent's effect reads this; code about the build reads the key
+    uint32 effectSpell = 0;
     bool IsInSpec(uint8 spec) { return (specMask & (1 << spec)); }
 };
 
@@ -198,6 +214,22 @@ typedef std::unordered_map<uint32, PlayerTalent*> PlayerTalentMap;
 typedef std::unordered_map<uint32, PlayerSpell*> PlayerSpellMap;
 typedef std::unordered_set<SpellModifier*> SpellModContainer;
 
+// MergedWorlds stage 5 (chunk 5.5c): the spell families of the active WoW classes other than the class byte's (Player::GetSpellModOtherClientFamilies)
+struct MWSpellModFamilies
+{
+    static constexpr uint32 MAX = 4;
+    uint32 count = 0;
+    uint32 family[MAX] = { };
+
+    [[nodiscard]] bool Has(uint32 spellFamily) const
+    {
+        for (uint32 i = 0; i < count; ++i)
+            if (family[i] == spellFamily)
+                return true;
+        return false;
+    }
+};
+
 typedef GuidList WhisperListContainer;
 
 struct SpellCooldown
@@ -246,6 +278,9 @@ struct ActionButton
 
     uint32 packedData{0};
     ActionButtonUpdateState uState{ACTIONBUTTON_NEW};
+    // MergedWorlds 29-E1 (research 29 section 3.3, D1200): the Ability Link partner spell this button's trigger carries, 0 none.  Saved in
+    // character_action.link_spell; a new action on the button (or its removal) clears it
+    uint32 linkSpell{0};
 
     // helpers
     [[nodiscard]] ActionButtonType GetType() const { return ActionButtonType(ACTION_BUTTON_TYPE(packedData)); }
@@ -256,6 +291,17 @@ struct ActionButton
         if (newData != packedData || uState == ACTIONBUTTON_DELETED)
         {
             packedData = newData;
+            linkSpell = 0;  // MergedWorlds 29-E1: another action (or the button re-made after a removal) drops the link (spec 3.3, design check S2)
+            if (uState != ACTIONBUTTON_NEW)
+                uState = ACTIONBUTTON_CHANGED;
+        }
+    }
+    // MergedWorlds 29-E1: marks the row changed only when the link differs, so a load or an unchanged set never rewrites it
+    void SetLinkSpell(uint32 partner)
+    {
+        if (partner != linkSpell)
+        {
+            linkSpell = partner;
             if (uState != ACTIONBUTTON_NEW)
                 uState = ACTIONBUTTON_CHANGED;
         }
@@ -363,6 +409,11 @@ enum DuelState
     DUEL_STATE_IN_PROGRESS,
     DUEL_STATE_COMPLETED
 };
+
+struct MWMetaState;     // MergedWorlds Meta Progression (30-M2a; MWMeta.h)
+struct MWMetaCombo;
+struct MWMetaPoints;    // 30-M2a-2
+enum MWMetaStat : uint8; // 30-M3a-core (MWMeta.h): a read site names its stat; the header is not needed here
 
 struct DuelInfo
 {
@@ -635,11 +686,15 @@ enum SkillUpdateState
 
 struct SkillStatusData
 {
-    SkillStatusData(uint8 _pos, SkillUpdateState _uState) : pos(_pos), uState(_uState)
+    SkillStatusData(uint8 _pos, SkillUpdateState _uState, uint16 _trained = 0) : pos(_pos), uState(_uState), trained(_trained)
     {
     }
     uint8 pos;
     SkillUpdateState uState;
+    // MergedWorlds class system, stage 6 chunk 6.5 (W7, TODO T66): the line's TRAINED value, what character_skills and the parked rows hold.  The
+    // update field's value is what the line shows and counts: the lower of this and the field's maximum for a line that goes by level
+    // (Player::IsSkillHeldToMax), this value for any other line.  Written only through Player::_SetSkillValueField
+    uint16 trained;
 };
 
 typedef std::unordered_map<uint32, SkillStatusData> SkillStatusMap;
@@ -789,12 +844,330 @@ enum WorldBankWorld : uint8
 #define WORLD_CONTAINER_ADDRESS_EQUIPMENT           147     // bag bytes 147-178: world W's equipment in use is 146 + W
 #define WORLD_CONTAINER_ADDRESS_EQUIPMENT_STAGING   179     // bag bytes 179-210: world W's staged set is 178 + W
 #define WORLD_CONTAINER_KIND_EQUIPMENT              0       // character_world_item.kind
+// MergedWorlds equipment per class (stage 8 chunk 8.1, MWDevNotes research 12; PlayerClassEquipment.cpp): block 2 of the framework holds the
+// class containers, one per class SLOT (not per world): the items of an active class that are not in effect.  Its "world" index is the class
+// slot + 1 (1 Primary, 2 Secondary, 3 Bonus; 4 kept for a viewer of a class that is not active, not built).  Bag bytes 87-90 (bank item slot
+// numbers, never a bag holder: the static_assert in PlayerWorldEquipment.cpp), GUID counter GetMaxCounter(Item) - 32 - 64 - n, client container
+// ids 125-128.  Its rows are character_world_item kind 1, keyed by the CLASS (world, set_key = class key, slot = group); the core owns kind 1
+#define WORLD_CONTAINER_ADDRESS_CLASS_EQUIPMENT     87      // bag bytes 87-90: class slot n's container is 87 + n (n = MWClassSlot)
+#define WORLD_CONTAINER_CLASS_SLOT_COUNT            4       // 3 class slots and the viewer kept for later
+#define WORLD_CONTAINER_KIND_CLASS_EQUIPMENT        1       // character_world_item.kind of a class's equipment
+
+// MergedWorlds four carried inventories (stage 9, MWDevNotes research 13 sections 3.1 to 3.7; PlayerCarriedInventory.cpp; E:\MW\SHARED.md sections
+// 10 and 11).  A character has up to four inventories (a backpack of 16 places and four bag places with the bags in them): 0 the Shared one (its rows
+// stay in character_inventory) and 1 to 3 the inventory of the class in the Primary, Secondary and Bonus slot (inventory = class slot + 1; rows in
+// mw_character_inventory under the CLASS's world and key).  The selected inventory is in the stock carried slots (19 to 38); every other loaded
+// inventory is held at five bag addresses of its own: a HOLDER (a hidden 16 place bag made like a world container, never saved) for its backpack,
+// and its four bags at HELD BAG ADDRESSES (the real bag items, in no player slot, their own slot 19 + n kept).  Bag bytes 91 to 110 (bank item slot
+// numbers, never a bag holder: the static_assert in PlayerWorldEquipment.cpp): inventory i's holder is 91 + 5 i, its bag place n is 92 + 5 i + n.
+// The holder's GUID counter is block 2's formula continued: GetWorldContainerGuidCounter(WORLD_CONTAINER_CLASS_EQUIPMENT, address - 86), n = 5, 10,
+// 15, 20.  Client Lua container ids 129 to 148 (not built: stage 9 chunk 9.4).  Chunk 9.1 builds the storage only: the selection stays Shared
+#define MW_CARRIED_INVENTORY_COUNT              4
+#define MW_CARRIED_INVENTORY_SHARED             0
+#define MW_CARRIED_ADDRESS_FIRST                91      // bag bytes 91-110
+#define MW_CARRIED_ADDRESSES_PER_INVENTORY      5       // the holder, then the four held bag places
+#define MW_CARRIED_ADDRESS_END                  (MW_CARRIED_ADDRESS_FIRST + MW_CARRIED_INVENTORY_COUNT * MW_CARRIED_ADDRESSES_PER_INVENTORY)
+#define MW_CARRIED_HOLDER_SIZE                  (INVENTORY_SLOT_ITEM_END - INVENTORY_SLOT_ITEM_START)  // 16
+#define MW_CARRIED_BAG_PLACES                   (INVENTORY_SLOT_BAG_END - INVENTORY_SLOT_BAG_START)    // 4
+#define MW_CARRIED_HOLDER_GUID_BASE_ADDRESS     86      // the holder's GUID counter: block 2's with "world" = address - 86
+// Chunk 9.3 (research 13 section 9.2): SMSG_MW_INVENTORY (Player::SendCarriedInventories)
+#define MW_INVENTORY_PACKET_VERSION             1
+#define MW_CARRIED_LUA_CONTAINER_FIRST          129     // the client's Lua container id of inventory i's holder is 129 + 5 i (its held bags the four after it)
+#define MW_INVENTORY_WORLD_SHARED               254     // the message's world byte for the Shared inventory
+#define MW_INVENTORY_WORLD_NONE                 255     // and for an empty class slot
+
+// What _GetCarriedInventoryDBPosition answers
+enum MWCarriedRowKind : uint8
+{
+    MW_CARRIED_ROW_NONE     = 0,    // not a carried place: the stock save
+    MW_CARRIED_ROW_CARRIED  = 1,    // inventory 0 writes character_inventory, 1 to 3 mw_character_inventory
+    MW_CARRIED_ROW_BROKEN   = 2     // a carried place with no class to name: never written
+};
+
+// One inventory in memory.  For the selected inventory both are empty (its objects are in the stock slots); a class inventory is loaded only while its
+// class is in its slot, and remembers which class it was loaded for (its rows are written under that class, whatever the class set says meanwhile)
+struct MWCarriedInventory
+{
+    Bag* holder = nullptr;                                  // the backpack places of an inventory that is not selected (made at login, kept)
+    Bag* heldBags[MW_CARRIED_BAG_PLACES] = {};              // the bags of an inventory that is not selected
+    bool loaded = false;                                    // Shared always; a class inventory while its class is in its slot
+    uint8 world = 0;                                        // the class it was loaded for (a class inventory)
+    uint32 key = 0;
+    // Chunk 9.2a (TODO T139 b): the home places (bag guid or 0, slot) of the rows the loader left where they are (an item with no template, or one
+    // loaded elsewhere), with the item guid and entry of each.  Such a place is EMPTY in memory but its row holds the table's unique place key, so no
+    // item may be stored there: the stores into a held inventory respect it (Player::IsCarriedPlaceReserved).  Kept until the inventory is loaded
+    // again (the next login or class switch), which rebuilds it from the rows then present
+    std::map<std::pair<uint32, uint8>, std::pair<uint32, uint32>> reserved;
+};
 
 enum WorldContainerBlock : uint8
 {
     WORLD_CONTAINER_EQUIPMENT           = 0,
     WORLD_CONTAINER_EQUIPMENT_STAGING   = 1,
-    MAX_WORLD_CONTAINER_BLOCK           = 2
+    WORLD_CONTAINER_CLASS_EQUIPMENT     = 2,    // Stage 8: indexed by class slot + 1, not by world
+    MAX_WORLD_CONTAINER_BLOCK           = 3
+};
+
+// MergedWorlds equipment per class (stage 8): a GROUP is one wearable position.  Groups 0-18 are the stock equipment slots' numbers (so the
+// group's active item is the item in that stock slot); 19 EverQuest Face (inventory type 29) and 20 EverQuest Arms (31) have no stock slot (chunk
+// 8.5b): their item lives in its class's container always and is IN EFFECT there while its class is the chosen one (Player::GetClassContainerItemInEffect).
+// A group's CHOICE says which class slot's item is the active one: 0 none, 1 Primary, 2 Secondary, 3 Bonus.  Groups 19, 20 and 21 are also the
+// numbers of bag slots 19 to 21: never use one as a stock slot (m_items, a BAG_0 position, CanEquipItem).  MW-DEV R8a-5 (W6, T824): group 21
+// Ammunition has no stock slot either.  It takes the stock INVTYPE_AMMO (24) only for an item whose world's handler opts in
+// (MWClassWorldHandler::HasAmmunitionGroup, default false: Player::IsClassAmmunition); every other ammunition (a WoW hunter's arrows) has no group and
+// stays PLAYER_AMMO_ID's, as on trunk.  MW_EQUIP_GROUP_COUNT (22) is defined in MWClasses.h (MWClassSet::equipChoice is sized by it)
+#define MW_EQUIP_GROUP_STOCK_MASK           0x0007FFFFu     // groups 0-18
+#define MW_EQUIP_GROUP_FACE                 19              // chunk 8.5b: INVTYPE_EQ_FACE
+#define MW_EQUIP_GROUP_ARMS                 20              // chunk 8.5b: INVTYPE_EQ_ARMS
+#define MW_EQUIP_GROUP_AMMO                 21              // R8a-5: INVTYPE_AMMO of an opted-in world only
+#define MW_EQUIP_GROUP_NO_STOCK_FIRST       MW_EQUIP_GROUP_FACE
+#define MW_EQUIP_GROUP_NO_STOCK_COUNT       3
+#define MW_EQUIP_GROUP_NO_STOCK_MASK        ((1u << MW_EQUIP_GROUP_FACE) | (1u << MW_EQUIP_GROUP_ARMS) | (1u << MW_EQUIP_GROUP_AMMO))
+static_assert(MW_EQUIP_GROUP_COUNT <= WORLD_CONTAINER_SIZE, "a class container holds one place per equipment group");
+static_assert(MW_EQUIP_GROUP_NO_STOCK_FIRST + MW_EQUIP_GROUP_NO_STOCK_COUNT == MW_EQUIP_GROUP_COUNT, "the groups with no stock slot are the last ones");
+static_assert(MW_EQUIP_GROUP_NO_STOCK_FIRST == EQUIPMENT_SLOT_END, "the groups with no stock slot follow the stock slots");
+#define MW_EQUIP_CHOICE_NONE                0
+#define MW_EQUIP_CHOICE_KEEP                0xFF            // Stage 8 chunk 8.3: Player::PlaceUnnamedEquipItem leaves the choice as it is
+#define MW_EQUIPMENT_PACKET_VERSION         2               // SMSG_MW_EQUIPMENT (Player::SendClassEquipment); 2 (MW-DEV T883): each covered group's coverer slot
+// MW-DEV T883: per stock group (0-18), the stock slot of the worn item that covers it (Player::_GetActiveCoverers), NULL_SLOT for an uncovered group
+typedef std::array<uint8, EQUIPMENT_SLOT_END> MWCovererSlots;
+#define MW_CLASS_EQUIPMENT_LUA_CONTAINER    125             // the client's Lua container id of the Primary's container; + class slot
+#define MW_HELD_EQUIP_NO_OWNER              1   // A load found an item in a stock slot that no active class may wear there (ask 8, research 12 section 5.4 b)
+#define MW_HELD_EQUIP_REFUSED               2   // Its class may wear it but the stock rules refused it there (the hands, uniqueness, a type that no longer fits)
+
+// MergedWorlds equipment per class, stage 8 chunks 8.6 and 8.7 (PlayerClassSwitch.cpp, Player::PrepareClassEquipmentMail): some or all of the items of a
+// class that is in no class slot, taken from its character_world_item kind 1 rows into mails.  The dormant mail (Player::MailClassEquipment) takes every
+// item to the character itself and deletes the class's choice rows; mod-everquest's Adventurer restore takes the items that are not EverQuest's to a game
+// master and keeps the choice rows (the class stays held and open)
+// Stage 9 chunk 9.6: where a planned mail item was read from (MWClassEquipmentMailPlan::sources, one per item): the class's kind 1 row (slot: its
+// group), or its carried inventory row (bag: 0 or the bag's item guid; slot: the place).  Chunk 9.7: for an item inside a bag, also that bag's
+// entry and its bag place (19 to 22), so a mail's text can name the bag (the bag itself may be in a later mail, or stay)
+#define MW_CLASS_MAIL_FROM_EQUIPMENT    0
+#define MW_CLASS_MAIL_FROM_INVENTORY    1
+struct MWClassMailItemSource
+{
+    uint8 table = MW_CLASS_MAIL_FROM_EQUIPMENT;
+    uint32 bag = 0;
+    uint8 slot = 0;
+    uint32 bagEntry = 0;    // chunk 9.7: bag <> 0: the bag's entry
+    uint8 bagSlot = 0;      // chunk 9.7: bag <> 0: the bag's bag place (19 to 22)
+    bool moduleCarried = false;     // MW-DEV stage 10 chunk 10.5: table MW_CLASS_MAIL_FROM_MODULE: one of the class's carried things (else worn)
+};
+
+// MW-DEV stage 10 chunk 10.5 (MWDevNotes research 15 section 5.3): an item a world's module keeps for a class whose things are its game character's (a
+// Ragnarok class: its identity's worn and carried sets), mailed by the dormant mail when a change of roles or alignment closes the class
+// (MWClassWorldHandler::OnClassClosed, Player::PrepareClassModuleMail).  Taken from the module's own row, by the module, in the mail's transaction
+#define MW_CLASS_MAIL_FROM_MODULE       2
+struct MWClassModuleMailItem
+{
+    Item* item = nullptr;   // the module's object (in memory, or loaded by the module for the mail); the plan never owns it
+    bool carried = false;   // of the class's carried things (counted as its bags in the mail's text), else worn
+    uint8 bag = 0;          // where it was, for the log line only, in the module's own numbers
+    uint8 slot = 0;
+};
+
+struct MWClassEquipmentMailItem
+{
+    uint32 item = 0;        // item_instance guid
+    uint32 entry = 0;
+    uint8 group = 0;        // the class's place (0 to MW_EQUIP_GROUP_COUNT - 1); an inventory item: its place's slot (as before; source says where it was)
+    MWClassMailItemSource source;   // stage 9 chunk 9.7: where it was (the set or the carried inventory, the bag, the place)
+};
+
+// Stage 9 chunk 9.7: a bag of a class's stored carried inventory that the filter named but that stays as its row, because the filter left
+// items in it (a bag goes only when every item in it goes: MWClassEquipmentMailPlan::keptBags)
+struct MWClassMailKeptBag
+{
+    uint32 item = 0;        // the bag's item guid
+    uint32 entry = 0;
+    uint8 slot = 0;         // its bag place (19 to 22)
+    uint32 itemsLeft = 0;   // the items in it the filter did not take
+};
+
+struct MWClassEquipmentMailSpec
+{
+    std::function<bool(uint32 entry)> filter;   // the items taken (empty: every item of the class)
+    ObjectGuid::LowType receiver = 0;           // the mails' receiver (0: the character itself); another character becomes the items' owner
+    uint32 expireDays = 0;                      // 0: ten years when the class leaves (the dormant mail does not expire), else 30 days, 90 on a game master's account
+    bool classLeaves = false;                   // the class leaves the character (the dormant mail): its choice rows go, and the dormant mail's texts
+    std::string logName = "Player::MailClassEquipment";     // the log lines' name
+    // A mail's subject and body (mail is 0-based; mails the count); empty: the dormant mail's texts
+    std::function<void(uint32 mail, uint32 mails, std::vector<MWClassEquipmentMailItem> const& items, std::string& subject, std::string& body)> text;
+    // Stage 9 chunk 9.6 (research 13 section 7.3): the class's carried inventory (its mw_character_inventory rows) is read, checked and taken too,
+    // every item its own mail item after the equipment: the backpack, then each bag's contents followed by the bag.  Asked for by the dormant mail
+    // (MailClassEquipment) and, since chunk 9.7, mod-everquest's Adventurer restore (with its filter); false: those rows are never read and stay as
+    // they are.  Chunk 9.7, WITH a filter: every row is still read and checked whatever is taken; an item is taken when the filter takes its entry,
+    // and a bag (a row at a bag place) only when the filter takes the bag AND every item in it is taken.  A bag that is not taken stays as its row
+    // with the items the filter left in it (a taken item's row inside it is deleted as any other); the plan lists the bags that stayed although the
+    // filter named them (MWClassEquipmentMailPlan::keptBags).  Without a filter everything is taken, exactly as chunk 9.6 built it
+    bool withInventory = false;
+};
+
+// What Player::PrepareClassEquipmentMail read and checked, ready for one transaction.  It owns the loaded item objects until
+// Player::FinishClassEquipmentMail hands them to the mails (after the commit); destroyed before that (the commit failed, or the caller refused), it
+// deletes them and nothing changed.  Not copyable
+struct MWClassEquipmentMailPlan
+{
+    MWClassId cls;
+    uint32 key = 0;
+    std::string className;
+    MWClassEquipmentMailSpec spec;
+    std::vector<std::pair<Item*, uint8>> items;     // the taken items, loaded, with their group (an inventory item: its place's slot)
+    std::vector<MWClassMailItemSource> sources;     // stage 9 chunk 9.6: per item (same order), the row it is taken from
+    uint32 rowCount = 0;                            // every row the class has (the read checked them all)
+    uint32 inventoryRowCount = 0;                   // stage 9 chunk 9.6: every carried inventory row the class has (spec.withInventory; checked them all)
+    uint32 inventoryItems = 0;                      // of items, how many are taken from carried inventory rows
+    std::vector<MWClassMailKeptBag> keptBags;       // stage 9 chunk 9.7: the bags the filter named that stay as rows (items the filter left in them)
+    std::vector<uint32> mailIds;
+    std::vector<std::string> subjects;
+    std::vector<std::string> bodies;
+    time_t deliverTime = 0;
+    time_t expireTime = 0;
+    std::string expectedText = "none";
+    bool appended = false;
+    // MW-DEV stage 10 chunk 10.5: a module's items (Player::PrepareClassModuleMail): the plan never owns them (the module does until
+    // FinishClassEquipmentMail hands them to the mails), and its log line is the module mail's
+    bool ownsItems = true;
+    bool fromModule = false;
+
+    MWClassEquipmentMailPlan() = default;
+    MWClassEquipmentMailPlan(MWClassEquipmentMailPlan const&) = delete;
+    MWClassEquipmentMailPlan& operator=(MWClassEquipmentMailPlan const&) = delete;
+    MWClassEquipmentMailPlan(MWClassEquipmentMailPlan&& other) noexcept { *this = std::move(other); }
+    MWClassEquipmentMailPlan& operator=(MWClassEquipmentMailPlan&& other) noexcept
+    {
+        if (this != &other)
+        {
+            Clear();
+            cls = other.cls;
+            key = other.key;
+            className = std::move(other.className);
+            spec = std::move(other.spec);
+            items = std::move(other.items);
+            other.items.clear();
+            sources = std::move(other.sources);
+            other.sources.clear();
+            rowCount = other.rowCount;
+            inventoryRowCount = other.inventoryRowCount;
+            inventoryItems = other.inventoryItems;
+            keptBags = std::move(other.keptBags);
+            other.keptBags.clear();
+            mailIds = std::move(other.mailIds);
+            subjects = std::move(other.subjects);
+            bodies = std::move(other.bodies);
+            deliverTime = other.deliverTime;
+            expireTime = other.expireTime;
+            expectedText = std::move(other.expectedText);
+            appended = other.appended;
+            ownsItems = other.ownsItems;
+            fromModule = other.fromModule;
+        }
+        return *this;
+    }
+    ~MWClassEquipmentMailPlan() { Clear(); }
+    void Clear()
+    {
+        if (ownsItems)
+            for (std::pair<Item*, uint8> const& entry : items)
+                delete entry.first;
+        items.clear();
+        sources.clear();
+        inventoryItems = 0;
+        keptBags.clear();
+    }
+};
+
+// Chunk W2a (research 19 section 5 row W2, D588 step 2; the W2 contract, Lane RO's W3b-PLAN.md section 2 with addendum D1-D3; scratch\sW2 PLAN.md and
+// DESIGN-CHECK.md's "Final W2a header").  W2.7a: one row of mw_character_inventory: bagGuid 0 = bag 0 (slot 19-22 a bag place, 23-38 backpack), else
+// the bag's item guid and the place in it
+struct MWClassInventoryRow
+{
+    ObjectGuid::LowType itemGuid = 0;
+    ObjectGuid::LowType bagGuid = 0;
+    uint8 slot = 0;
+    uint32 itemEntry = 0;
+};
+
+// W2.4 (the adoption, D588 step 2): one item of a module's list, by guid with its home place
+struct MWClassInventoryAdoptItem
+{
+    ObjectGuid::LowType itemGuid = 0;   // item_instance guid; owner must be this character.  No Item*: the core loads every object (D1)
+    ObjectGuid::LowType bagGuid = 0;    // home: 0 = bag 0 with slot 19-22 (a bag place) or 23-38 (backpack); else the item guid of a bag OF THIS LIST
+    uint8 slot = 0;                     //   whose own home is a bag place, slot its place in that bag.  bagGuid 0 and slot 0: no home place
+};
+
+enum MWClassInventoryAdoptMode : uint8 { MW_ADOPT_MODE_NONE = 0, MW_ADOPT_MODE_LOADED = 1, MW_ADOPT_MODE_ROWS = 2 };
+// WAIT: try again at the next trigger (keep the flag).  UNSAVED: save, then Prepare again (at most twice).  ERROR: LOG_ERROR, nothing to retry
+enum MWClassInventoryAdoptRefusal : uint8 { MW_ADOPT_OK = 0, MW_ADOPT_WAIT = 1, MW_ADOPT_UNSAVED = 2, MW_ADOPT_ERROR = 3 };
+enum MWClassInventoryAdoptOutcome : uint8 { MW_ADOPT_HOME = 0, MW_ADOPT_MOVED = 1, MW_ADOPT_MAILED = 2 };
+
+struct MWClassInventoryAdoptPlaced
+{
+    ObjectGuid::LowType itemGuid = 0;
+    uint32 itemEntry = 0;
+    MWClassInventoryAdoptOutcome outcome = MW_ADOPT_HOME;
+    ObjectGuid::LowType bagGuid = 0;    // HOME, MOVED: its final place in mw_character_inventory's terms
+    uint8 slot = 0;
+    uint32 mailIndex = 0;               // MAILED: which of mailIds
+};
+
+// What Prepare decided.  Owns its loaded objects (LOADED) until Finish hands each to the inventory or a mail; destroyed or Clear()ed before that
+// (a refused Prepare, a failed commit, the caller dropping it), it deletes them and nothing in memory or the database changed.  Move-only
+struct MWClassInventoryAdoptPlan
+{
+    MWClassId cls;
+    uint32 key = 0;
+    uint8 inventory = MW_CARRIED_INVENTORY_COUNT;   // LOADED: 1-3
+    MWClassInventoryAdoptMode mode = MW_ADOPT_MODE_NONE;
+    MWClassInventoryAdoptRefusal refusal = MW_ADOPT_OK;
+    std::string className;
+    std::vector<MWClassInventoryAdoptPlaced> placed;    // one per list item, list order
+    std::vector<Item*> objects;                         // LOADED: one per list item, the plan's own (nullptr once handed over); ROWS: empty
+    std::vector<uint32> mailIds;                        // LOADED, no room: the mails (12 items each)
+    std::vector<std::string> subjects;
+    std::vector<std::string> bodies;
+    time_t deliverTime = 0;
+    time_t expireTime = 0;
+    uint32 preparedAtMS = 0;                            // getMSTime() at Prepare (the timing line)
+    bool appended = false;
+    bool finished = false;
+
+    MWClassInventoryAdoptPlan() = default;
+    MWClassInventoryAdoptPlan(MWClassInventoryAdoptPlan const&) = delete;
+    MWClassInventoryAdoptPlan& operator=(MWClassInventoryAdoptPlan const&) = delete;
+    MWClassInventoryAdoptPlan(MWClassInventoryAdoptPlan&& other) noexcept { *this = std::move(other); }
+    MWClassInventoryAdoptPlan& operator=(MWClassInventoryAdoptPlan&& other) noexcept
+    {
+        if (this != &other)
+        {
+            Clear();
+            cls = other.cls;
+            key = other.key;
+            inventory = other.inventory;
+            mode = other.mode;
+            refusal = other.refusal;
+            className = std::move(other.className);
+            placed = std::move(other.placed);
+            objects = std::move(other.objects);
+            other.objects.clear();
+            mailIds = std::move(other.mailIds);
+            subjects = std::move(other.subjects);
+            bodies = std::move(other.bodies);
+            deliverTime = other.deliverTime;
+            expireTime = other.expireTime;
+            preparedAtMS = other.preparedAtMS;
+            appended = other.appended;
+            finished = other.finished;
+        }
+        return *this;
+    }
+    ~MWClassInventoryAdoptPlan() { Clear(); }
+    void Clear()                                        // deletes every object not handed over (Finish nulls each it hands)
+    {
+        for (Item* object : objects)
+            delete object;
+        objects.clear();
+    }
 };
 
 // What a world's module decides when the client drags on its equipment (Player::RegisterWorldEquipment).  The core has checked only what it
@@ -916,7 +1289,14 @@ enum TeleportToOptions
     TELE_TO_SPELL               = 0x10,
     TELE_TO_NOT_LEAVE_VEHICLE   = 0x20,
     TELE_TO_WITH_PET            = 0x40,
-    TELE_TO_NOT_LEAVE_TAXI      = 0x80
+    TELE_TO_NOT_LEAVE_TAXI      = 0x80,
+    // MergedWorlds stage 10 chunk 10.11: a teleport that can neither wait for the border's switch nor be refused (a map's unload sending its players
+    // home): at a border it crosses with the set as it is, and the arrival repair changes it there (Player::_PrepareBorderDeparture)
+    TELE_TO_MW_BORDER_NOW       = 0x100,
+    // MergedWorlds (MW-DEV A1b, astral; plan A1b item 1, T898): "this map id": Player::ResolveTravelMap does not put a physical id on the
+    // traveller's plane.  Server-side only, never on the wire.  An astral id is still folded to its physical map when the traveller may not stand
+    // on it (plane closed, or no access)
+    TELE_TO_EXACT_MAP           = 0x200
 };
 
 /// Type of environmental damages
@@ -991,6 +1371,33 @@ enum PlayerLoginQueryIndex
     PLAYER_LOGIN_QUERY_LOAD_ACCOUNT_BANK_ITEMS           = 40,
     // MergedWorlds world containers
     PLAYER_LOGIN_QUERY_LOAD_WORLD_ITEMS                  = 41,
+    // MergedWorlds class system
+    PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER                 = 42,
+    PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_CLASSES         = 43,
+    PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_POWERS          = 44,      // Power step P7: parked stock power values (mw_character_power)
+    PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_BUILDS              = 45,      // Stage 6 chunk 6.4a: the talent and glyph toggles (mw_character_class_build)
+    PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_TALENTS_PARKED      = 46,      // Stage 6 chunk 6.4a: every parked talent row (the builds not in use)
+    PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_PICKS               = 47,      // Stage 6 chunk 6.4a: the pick order (mw_character_class_pick)
+    PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_GLYPHS              = 48,      // Stage 6 chunk 6.4c: every glyph page at rest (mw_character_class_glyphs)
+    PLAYER_LOGIN_QUERY_LOAD_MW_LEARNED_SPELLS            = 49,      // Stage 6 chunk 6.1: the learned record (mw_character_learned_spell)
+    PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SPELLS_PARKED       = 50,      // Stage 6 chunk 6.2: every parked spell row, for the take-over at the first login
+    PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_CHOICES             = 51,      // Stage 8 chunk 8.1: the equipment choices of every pair (mw_character_combo_equip_choice)
+    PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_EQUIP_ITEMS         = 52,      // Stage 8 chunk 8.1: the class sets (character_world_item kind 1), with the item columns
+    PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_INBOX               = 53,      // Stage 8 chunk 8.1: the inbox (mw_character_combo_inventory), with the item columns
+    PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SKILLS_BEST         = 54,      // Stage 6 chunk 6.5b (D221): the greatest parked value of each skill line
+    PLAYER_LOGIN_QUERY_LOAD_MW_CARRIED_ITEMS             = 55,      // Stage 9 chunk 9.1: the classes' carried inventories (mw_character_inventory), with the item columns
+    PLAYER_LOGIN_QUERY_LOAD_MW_WORLD_SETS                = 56,      // Stage 10 chunk 10.11: the remembered class set of each place (mw_character_world_set)
+    PLAYER_LOGIN_QUERY_LOAD_MW_META                      = 57,      // 30-M2a: Meta Progression state (mw_character_meta)
+    PLAYER_LOGIN_QUERY_LOAD_MW_META_COMBOS               = 58,      // 30-M2a: one row per class combination copy (mw_character_meta_combo)
+    PLAYER_LOGIN_QUERY_LOAD_MW_META_NODES                = 59,      // 30-M2a: held nodes per copy and spec (mw_character_meta_node)
+    PLAYER_LOGIN_QUERY_LOAD_MW_META_SOURCES              = 60,      // 30-M2a (paid by 30-M13): astral sources done (mw_character_meta_source)
+    PLAYER_LOGIN_QUERY_LOAD_MW_IDENTITIES                = 61,      // Research 18 chunk 18.3: the identity of each world (mw_character_identity)
+    PLAYER_LOGIN_QUERY_LOAD_MW_WORLD_POSITIONS           = 62,      // Research 18 chunk 18.14: the last position in each world (mw_character_world_position)
+    // MW-DEV 66c (66e design Rev 2 section 2.4, S4: the next free indices at 66c's commit; the chunk that merges second renumbers its own)
+    PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_LEARNED        = 63,      // 66c: the learned appearances (mw_character_appearance_learned), before _LoadInventory
+    PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_APPLIED        = 64,      // 66c (read by 66e): the applied looks (mw_character_appearance_applied)
+    PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_OUTFITS        = 65,      // 66c (read by 66e-2): the outfits (mw_character_outfit)
+    PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_OUTFIT_SLOTS   = 66,      // 66c (read by 66e-2): the outfits' slots (mw_character_outfit_slot)
     MAX_PLAYER_LOGIN_QUERY
 };
 
@@ -1110,8 +1517,15 @@ enum PlayerXPSource
     XPSOURCE_QUEST = 1,
     XPSOURCE_QUEST_DF = 2,
     XPSOURCE_EXPLORE = 3,
-    XPSOURCE_BATTLEGROUND = 4
+    XPSOURCE_BATTLEGROUND = 4,
+    // MergedWorlds (research 37, 37-E2; PLAN 3.5): a module's report of what a body it owns earned (Ragnarok, City of Heroes) to
+    // Player::AwardBodyExperience.  Never passed to OnPlayerGiveXP or GiveXP
+    XPSOURCE_MODULE_KILL = 16,
+    XPSOURCE_MODULE_QUEST = 17
 };
+
+// MergedWorlds (37-E2): 16 and up are module reports (the stock loot-recipient guard does not apply to them, Rev 1 Lane RO answer 3)
+inline bool IsModuleXPSource(uint8 source) { return source >= XPSOURCE_MODULE_KILL; }
 
 enum InstantFlightGossipAction
 {
@@ -1213,6 +1627,25 @@ public:
     }
     bool TeleportToEntryPoint();
 
+    // MergedWorlds (MW-DEV A1b, astral; plan A1b items 3 and 4, Rev 1 items 1, 2 and 9; E:\MW\SHARED.md section 12).  The map a teleport to mapid
+    // goes to: an astral id stays when this character may stand on it (CanEnterAstralMap), else it folds to its physical map; a physical id with
+    // TELE_TO_EXACT_MAP, a battleground or arena, or asked from a physical map stays; a physical id asked from an astral map goes to its twin when
+    // the character may stand there.  When the id changes TELE_TO_EXACT_MAP is ORed into options, so a stored (delayed) teleport is not resolved
+    // again.  Pure: reads this player, the session's security, MapWorlds (the open mask, the registry's shared lock) and sMapStore; creates no
+    // map.  The player's map thread or the world thread (thread rule T3).  Logs one server.mwastral line when it changes the id
+    [[nodiscard]] uint32 ResolveTravelMap(uint32 mapid, uint32& options) const;
+    // The astral access bit (mw_character.flags 0x20, MW_CHARACTER_FLAG_ASTRAL_ACCESS), or account security GAMEMASTER and up (T874 Q-I5).
+    // Before the class set loads it reads the flags the login read first (m_mwLoginCharacterFlags).  Review M2, UNTIL A2: always false for a
+    // guarded (client) session (IsAstralClientGuarded)
+    [[nodiscard]] bool HasAstralAccess() const;
+    // An astral map's world has its astral plane open and this character has access.  False for a physical id
+    [[nodiscard]] bool CanEnterAstralMap(uint32 mapid) const;
+    // .mwastral access: sets or clears the access bit (written at once in the world).  The world thread
+    void SetAstralAccess(bool on);
+    // MW-DEV A1b review M2 (UNTIL A2): the real-client guard applies to this player: MWAstralClientGuard() (MapWorlds.h, the one switch) and no
+    // session or a session with a socket (WorldSession::IsHeadless false).  Any thread
+    [[nodiscard]] bool IsAstralClientGuarded() const;
+
     void SetSummonPoint(uint32 mapid, float x, float y, float z, uint32 delay = 0, bool asSpectator = false);
     [[nodiscard]] bool IsSummonAsSpectator() const;
     void SetSummonAsSpectator(bool on) { m_summon_asSpectator = on; }
@@ -1222,6 +1655,14 @@ public:
     bool Create(ObjectGuid::LowType guidlow, CharacterCreateInfo* createInfo);
     uint8 GetCreateOutfitId() const { return m_createOutfitId; }
     std::vector<uint8> const& GetCreateModData() const { return m_createModData; }
+    // MergedWorlds research 18 chunk 18.4a (MWDevNotes research\18-4-PLAN-Rev1.md B): the core create block of this character's creation (present
+    // false otherwise); valid only while it is being created (Player::Create to the creation's commit).  InitClassSetAtCreate: the class set, the
+    // records and the identities from it (Player::Create's end).  AppendCreateClassFlags: the records' NATIVE flag into the creation's transaction,
+    // after SaveToDB.  ActivateClassesMadeAtCreate: the first login's OnClassActivated of each seated class not of Azeroth (MW_CHARACTER_FLAG_SET_AT_CREATE)
+    MWCreateBlock const& GetMWCreateBlock() const { return m_mwCreateBlock; }
+    void InitClassSetAtCreate(MWCreateBlock const& block);
+    void AppendCreateClassFlags(CharacterDatabaseTransaction trans) const;
+    void ActivateClassesMadeAtCreate();
 
     void Update(uint32 time) override;
 
@@ -1262,7 +1703,8 @@ public:
     PlayerSocial* GetSocial() { return m_social; }
 
     PlayerTaxi m_taxi;
-    void InitTaxiNodesForLevel() { m_taxi.InitTaxiNodesForLevel(getRace(), getClass(), GetLevel()); }
+    // atCreation: only Player::Create passes true (MergedWorlds stage 4, D29: the Death Knight's old-world flight points are given at creation only)
+    void InitTaxiNodesForLevel(bool atCreation = false) { m_taxi.InitTaxiNodesForLevel(getRace(), getClass(), GetLevel(), atCreation); }
     bool ActivateTaxiPathTo(std::vector<uint32> const& nodes, Creature* npc = nullptr, uint32 spellid = 1);
     bool ActivateTaxiPathTo(uint32 taxi_path_id, uint32 spellid = 1);
     void CleanupAfterTaxiFlight();
@@ -1295,12 +1737,74 @@ public:
     void SetHas310Flyer(bool on) { if (on) m_ExtraFlags |= PLAYER_EXTRA_HAS_310_FLYER; else m_ExtraFlags &= ~PLAYER_EXTRA_HAS_310_FLYER; }
     void SetPvPDeath(bool on) { if (on) m_ExtraFlags |= PLAYER_EXTRA_PVP_DEATH; else m_ExtraFlags &= ~PLAYER_EXTRA_PVP_DEATH; }
 
-    void GiveXP(uint32 xp, Unit* victim, float group_rate = 1.0f, bool isLFGReward = false);
+    // MergedWorlds (37-E2): source is what the caller passed to OnPlayerGiveXP; only Player::AwardBodyExperience reads it
+    void GiveXP(uint32 xp, Unit* victim, float group_rate = 1.0f, bool isLFGReward = false, PlayerXPSource source = XPSOURCE_KILL);
     void GiveLevel(uint8 level);
 
     void InitStatsForLevel(bool reapplyMods = false);
 
     [[nodiscard]] bool HasActivePowerType(Powers power) override;
+
+    // MergedWorlds powers (ask 16; MWDevNotes research 08 section 7.1, PlayerClassSet.cpp).  A player has a power only if one of its active
+    // classes uses it: the active power mask is the union of the active classes' mw_class.power_mask (MWClassSet::activePowerMask) or, while a
+    // game identity form sets one (SetFormPowerMask: a Ragnarok or City of Heroes form is the whole character), the form's mask alone.  A power
+    // outside it has maximum 0 whatever items and auras add (UpdateMaxPower), so its value clamps to 0 and its bar is gone on the client.
+    // Before the class set is loaded (a character being created, the start of a login) the mask is the class byte's WoW class's.  Read and
+    // written on the player's map thread only (or the world thread while the player is in no map, or while the maps are not updating)
+    [[nodiscard]] uint32 GetActivePowerMask() const;
+    // The classes' mask, the form's left out (it decides the base mana: a form replaces the maximum itself, through its module's hook)
+    [[nodiscard]] uint32 GetClassSetPowerMask() const;
+    // The classes' mask a set of classes has (the union of their mw_class.power_mask, as _RecomputeClassSet builds it; the Bonus is one of the
+    // classes given).  The class switch engine compares it before and after a switch: a stock power that leaves the mask parks its value, one
+    // that comes back takes its parked value again (power step P7)
+    [[nodiscard]] static uint32 GetClassesPowerMask(std::vector<MWClassId> const& classes);
+    [[nodiscard]] uint32 GetFormPowerMask() const { return m_mwFormPowerMask; }
+    // mask 0: no form.  A module sets its form's mask going in, before it sets the form's displayed power and values, and clears it going out
+    // before it puts back the character's displayed power and the values it saved (the maxima have to be back first, or they clamp to 0).
+    // displayPower is the form's own power, the one shown in it.  A form that leaves the character's own abilities usable (Ragnarok's Midgard
+    // Worldwalker) adds GetClassSetPowerMask() to its mask, or those abilities' powers have maximum 0 in it.  Every maximum follows at once,
+    // the form's own index from 8 too (UpdateAllMaxPowers)
+    void SetFormPowerMask(uint32 mask, Powers displayPower = POWER_MANA);
+    // Stage 10 chunk 10.2 (MWDevNotes research 15 section 4.5, TODO T24): the core holds a game form's seam (PlayerClassSet.cpp).  A module with a
+    // form (registered MWGameFormHandler) calls BeginGameForm exactly where it takes the character's own values today, before its own flag goes
+    // on, and EndGameForm exactly where its flag goes off; it keeps no copy of its own of the character's level, experience, money, health or
+    // powers, and reads them back from GetGameFormOwnValues.  Only one form can be on.  The player's own thread (its map thread, or the world
+    // thread while it is in no map or the maps are not updating), as SetFormPowerMask
+    // The world whose form is on, MW_CLASS_WORLD_NONE for none
+    [[nodiscard]] uint8 GetGameFormWorld() const { return m_mwGameFormWorld; }
+    // Valid from BeginGameForm until the next BeginGameForm (so a module's leave still reads them after EndGameForm)
+    [[nodiscard]] MWGameFormOwnValues const& GetGameFormOwnValues() const { return m_mwGameFormOwn; }
+    // A stock power that is live in the form (Midgard Worldwalker): its value now is the one put back and saved.  Only while a form is on
+    void SetGameFormOwnPower(Powers power, uint32 value);
+    // False (logged) if any form is on, while IsGameFormHeld(), or if the world's form handler does not want the map the character is on: the
+    // module then does not enter.  Else the own values are taken from the unit, once, and the world's form is on
+    bool BeginGameForm(uint8 world);
+    // The form is off; its own values stay readable, and the own level is "being put back" (_GetClassSetLevel keeps the last own level until the
+    // unit holds it again, and the saves write the own values until then)
+    void EndGameForm(uint8 world);
+    // A transfer is under way after a forced leave (LeaveGameFormForTransfer): no form is entered until the arrival
+    [[nodiscard]] bool IsGameFormHeld() const { return m_mwGameFormHeld; }
+    // Milliseconds since a form last ended, 0xFFFFFFFF when none has since the login
+    [[nodiscard]] uint32 GetGameFormEndedMSAgo() const;
+    // The forced leave: the form's handler leaves the form now (both halves, in the world, on the form's own map) and the hold is set.  Its one
+    // caller (Player::TeleportTo's far branch) decides that the destination is not the form's world; nothing here looks at a world or a map.
+    // False when the teleport was asked for inside a spell that is being carried out (an instant cast or an item's use, from a packet): it is then
+    // put on the stock delayed path (as a teleport asked for in Unit::Update is) and the leave runs when Player::Update carries it out, never
+    // inside the spell (the leave moves bags, which may hold the item being used, and unlearns the form's spells)
+    bool LeaveGameFormForTransfer(WorldLocation const& destination, uint32 options);
+    // Every power's maximum again (UpdateMaxPower): the stock seven, and each index from POWER_EXT_START that is active or still has a maximum
+    // (one that just stopped being active clamps to 0), never all 32, so OnPlayerAfterUpdateMaxPower is not sent for 25 unused indexes.  An
+    // active index from 8 gets its maximum from its game's module through that hook (research 08 section 2.7: the hook is the per-power handler)
+    void UpdateAllMaxPowers();
+    // The power the character shows (UNIT_FIELD_BYTES_0 byte 3) when nothing else decides it: in a game identity form the form's own power
+    // (SetFormPowerMask), else a Druid form's power, else the Primary's main power, else the first power another active class has, else mana
+    // (with maximum 0, the stock unit frames' empty bar).  All of them only when active.  A class's main power: a WoW class's ChrClasses
+    // power type, any other class's lowest power_mask bit (never the runes)
+    [[nodiscard]] Powers GetDefaultDisplayPower() const;
+    // The base (create) mana at a level: 0 while no active class uses mana (the form's mask is not looked at), else the class byte's
+    // player_class_stats.BaseMana or, for a class byte that has none (Warrior, Rogue, Death Knight), the Paladin's at that level: the pool a WoW
+    // class with no mana of its own has with a mana class beside it (the converter filled those rows from the Paladin's until power step P4)
+    [[nodiscard]] uint32 GetClassBaseMana(uint8 level) const;
 
     // .cheat command related
     [[nodiscard]] bool GetCommandStatus(uint32 command) const { return _activeCheats & command; }
@@ -1332,7 +1836,11 @@ public:
     [[nodiscard]] PetStable const* GetPetStable() const { return m_petStable.get(); }
 
     [[nodiscard]] Pet* GetPet() const;
-    Pet* SummonPet(uint32 entry, float x, float y, float z, float ang, PetType petType, Milliseconds duration = 0ms, uint32 healthPct = 0);
+    // MergedWorlds chunk 24-P1 (D990): createdBySpellId, the spell that summons the pet (0: not known, the stock behaviour), is set on a new pet
+    // and its owning class resolved before the old pet is removed and before the first save; also set on a known pet loaded from a row that has
+    // no spell (not for a spell with a duration)
+    Pet* SummonPet(uint32 entry, float x, float y, float z, float ang, PetType petType, Milliseconds duration = 0ms, uint32 healthPct = 0,
+        uint32 createdBySpellId = 0);
     void RemovePet(Pet* pet, PetSaveMode mode, bool returnreagent = false);
     bool CanPetResurrect();
     bool IsExistPet();
@@ -1363,6 +1871,12 @@ public:
     void SetVirtualItemSlot(uint8 i, Item* item);
     void SetSheath(SheathState sheathed) override;             // overwrite Unit version
     uint8 FindEquipSlot(ItemTemplate const* proto, uint32 slot, bool swap) const;
+    // MergedWorlds (MW-DEV R8a-4, W5): may this one-hand or off-hand weapon go in the off hand? Dual Wield, or a module through
+    // OnPlayerCanHoldOffHandWeapon (see its contract). With no module answering it equals CanDualWield().
+    [[nodiscard]] bool CanHoldOffHandWeapon(ItemTemplate const* proto) const;
+    // MergedWorlds (MW-DEV4 S8, Lane RO; Lane Core review): does this main-hand weapon's subclass (Polearm, Staff, Fishing Pole) keep the off hand empty? True for those
+    // unless a module answers OnPlayerCanHoldOffHandWithMainHand (see its contract); false for any other subclass. With no module it is the stock test.
+    [[nodiscard]] bool IsMainHandSubclassTwoHanded(ItemTemplate const* mainHandProto) const;
     uint32 GetItemCount(uint32 item, bool inBankAlso = false, Item* skipItem = nullptr) const;
     uint32 GetItemCountWithLimitCategory(uint32 limitCategory, Item* skipItem = nullptr) const;
     [[nodiscard]] Item* GetItemByGuid(ObjectGuid guid) const;
@@ -1371,6 +1885,11 @@ public:
     [[nodiscard]] Item* GetItemByPos(uint8 bag, uint8 slot) const;
     [[nodiscard]] Bag*  GetBagByPos(uint8 slot) const;
     [[nodiscard]] uint32 GetFreeInventorySpace() const;
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2): the free places for an item to be made (nullptr: an item not
+    // known yet), in the inventories the store would put it in: the selected inventory (the stock count above, unchanged) and every other inventory
+    // CanStoreItem overflows into for that item.  So a spell that asks for free space and then stores (Spell::CheckItems, AutoStoreLoot) agrees with
+    // the store (chunk 9.2b: the selected inventory only when it may hold the item, then each inventory of Player::GetCarriedOverflowMask)
+    [[nodiscard]] uint32 GetFreeInventorySpace(ItemTemplate const* proto) const;
     [[nodiscard]] inline Item* GetUseableItemByPos(uint8 bag, uint8 slot) const //Does additional check for disarmed weapons
     {
         if (!CanUseAttackType(GetAttackBySlot(slot)))
@@ -1418,6 +1937,170 @@ public:
     static bool IsWorldEquipmentPos(uint8 bag, uint8 slot);
     static ObjectGuid::LowType GetWorldContainerGuidCounter(uint8 block, uint8 world);
 
+    // MergedWorlds four carried inventories (stage 9, PlayerCarriedInventory.cpp).  The address test: bag bytes 91 to 110 are the holders and held bag
+    // places of the inventories that are not selected.  They are NOT world containers for the classifiers (IsWorldContainerAddress is false for them),
+    // GetBagByPos resolves them, and every packet that names a place refuses them (IsValidPos, WorldSession::RefuseWorldContainerPos)
+    static bool IsCarriedHolderAddress(uint8 bag) { return bag >= MW_CARRIED_ADDRESS_FIRST && bag < MW_CARRIED_ADDRESS_END; }
+    // The inventory (0 to 3) an address belongs to, and the bag place (0 to 3) it is, or -1 for the holder
+    static bool GetCarriedAddressInfo(uint8 bag, uint8& inventory, int8& bagPlace);
+    static uint8 GetCarriedHolderAddress(uint8 inventory) { return uint8(MW_CARRIED_ADDRESS_FIRST + MW_CARRIED_ADDRESSES_PER_INVENTORY * inventory); }
+    static uint8 GetCarriedBagAddress(uint8 inventory, uint8 bagPlace) { return uint8(GetCarriedHolderAddress(inventory) + 1 + bagPlace); }
+    // The inventory in the stock carried slots: the SELECTED one (chunk 9.3: Shared, or the inventory of a class in a class slot; research 13 section 4)
+    [[nodiscard]] uint8 GetSelectedCarriedInventory() const { return m_mwSelectedInventory; }
+    // Chunk 9.3 (research 13 section 4.2, D309): the player's choice of which inventory sits in the stock carried slots.  Instant and memory only: the
+    // selected inventory's objects go to its holder and held bag addresses and the asked one's come into the stock slots (pointers and slot fields, as
+    // Player::SetBankBagPage pages the bank's bag slots; no item enters the update queue, no item row is written); the one byte written is
+    // mw_character.active_inventory, with the next save.  Refused with nothing changed and one chat line (refusal: the reason, for a GM command): not
+    // one of the four or its class slot empty, a class switch waiting or running, a trade open, the slots borrowed by a game module
+    // (AreCarriedSlotsBorrowed), looting an item, a spell cast from or at an item, leaving the world, the last change less than a second ago.  Allowed in
+    // combat, dead, and at a vendor, bank, mail or auction window.  Asking for the inventory already selected changes nothing and succeeds.  On success
+    // SMSG_MW_INVENTORY is sent
+    bool SelectCarriedInventory(uint8 inventory, std::string* refusal);
+    // Chunk 9.3 (research 13 section 9.2): SMSG_MW_INVENTORY (0x547), the four inventories and which one is selected
+    void SendCarriedInventories();
+    // Chunk 9.6 (TODO T143 c and l): the message again when the selection's freeze may have started or ended where the core is told: a trade opened or
+    // closed (TradeHandler, Player::TradeCancel), and a module registered with RegisterCarriedSlotsUser whose set went into or out of the stock slots
+    // (the module calls this: mod-rowow since chunk W1, T127).  Nothing before the login's message went, or while leaving the world
+    void OnCarriedFreezeChanged();
+    // Chunk 9.3: the expiry of a held bag's duration (Item::UpdateDuration): a bag held at a held bag address is destroyed there with its contents, never
+    // by its own slot (19 + n is the selected inventory's bag place n).  False when the item is no held bag (the stock destroy then runs)
+    bool DestroyHeldCarriedBagOnExpiry(Item* item);
+    [[nodiscard]] bool IsCarriedInventoryLoaded(uint8 inventory) const { return inventory < MW_CARRIED_INVENTORY_COUNT && m_mwInventories[inventory].loaded; }
+    // The class a loaded class inventory belongs to (false for Shared or an inventory that is not loaded)
+    bool GetCarriedInventoryClass(uint8 inventory, uint8& world, uint32& key) const;
+    // Chunk W2a (research 19 section 5 row W2; the W2 contract W2.2, W2.3, W2.4, W2.7a; scratch\sW2 DESIGN-CHECK.md "Final W2a header").
+    // W2.2: the carried inventory (1-3) LOADED now for this class: m_mwInventories[i].loaded, world == cls.world, m_mwInventories[i].key ==
+    // GetClassInventoryKey's key (not the slot: an inventory can stay loaded under a class that left its slot).  MW_CARRIED_INVENTORY_COUNT when none.
+    // Memory only; the player's own thread
+    [[nodiscard]] uint8 GetCarriedInventoryOfClass(MWClassId cls) const;
+    // The key a class's carried inventory rows are written under: the key of the ONE record (cls.world, classId == cls.id), with no record the class id
+    // (D362); false (key 0) with two or more records of the class.  Memory only
+    bool GetClassInventoryKey(MWClassId cls, uint32& key) const;
+    // W2.3 (D666): a new item into carried inventory `inventory` (0 Shared, 1-3 a loaded class inventory), selected or held.  bagPlace -1: the
+    // inventory's own search, the whole count or nothing.  bagPlace 0-3: that empty, unreserved bag place; the item an INVTYPE_BAG, count 1 (selected:
+    // stored at the stock bag slot with its effects on, as the exchange puts them on; held: held by hand); a BoE bag binds.  Asks the world rule and
+    // MayCarriedBagPlaceHold; no module equip hook.  Refused, nothing created: EQUIP_ERR_* and *refusal.  Nothing mailed.  The player's own thread, in
+    // the world (not while loading or leaving)
+    InventoryResult StoreNewItemInCarriedInventory(uint8 inventory, uint32 itemEntry, uint32 count, int8 bagPlace, Item** stored = nullptr, std::string* refusal = nullptr);
+    // W2.4 (D588 step 2).  The adoption: three steps in ONE call stack on the player's own thread, with no update, packet or item change of this player
+    // between them.
+    // 1. Prepare: decides the mode and every item's place; changes nothing (but Item::LoadFromDB's own fix-ups).  False: plan.refusal and *refusal set,
+    //    one log line.  Blocking: a flush and reads.  W2a: always WAIT "the adoption is not built yet (W2b)"
+    bool PrepareAdoptClassInventoryItems(MWClassId cls, std::vector<MWClassInventoryAdoptItem> const& items, MWClassInventoryAdoptPlan& plan, std::string* refusal);
+    // 2. Into the CALLER's transaction, row lock (AppendCarriedRowLock) first: the rows of the placed items, the no-room mails (LOADED, mail_items by
+    //    value).  The caller then deletes its source rows IN THE SAME transaction and commits, waited for
+    void AppendAdoptClassInventoryItems(MWClassInventoryAdoptPlan& plan, CharacterDatabaseTransaction trans);
+    // 3. Only after that commit returned true: LOADED: every object to its planned place, the mails into memory, one chat line if something was mailed;
+    //    ROWS: the log line.  Commit false: the caller just drops the plan (its objects are deleted; nothing in memory changed)
+    void FinishAdoptClassInventoryItems(MWClassInventoryAdoptPlan& plan);
+    // The switch's row lock (CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK) for a caller's transaction
+    void AppendCarriedRowLock(CharacterDatabaseTransaction trans) const;
+    // W2.7a: a class inventory that is NOT loaded: after a flush, the strict read of its (cls.world, GetClassInventoryKey) rows.  False, nothing read,
+    // *refusal: entering or leaving the world or teleported (fix batch SW2, C-3's gate), loaded, a switch waiting or running, no key, a bad row, an item
+    // of it in memory.  The player's own thread, in the world
+    bool ReadUnloadedClassInventoryRows(MWClassId cls, std::vector<MWClassInventoryRow>& rows, std::string* refusal);
+    // Into the caller's transaction (row lock first): those rows deleted by item guid; the caller moves or deletes each item in the same transaction and
+    // commits, waited for.  Nothing in memory.  Out of the world (the same gate), loaded or no key: nothing appended
+    void AppendDeleteUnloadedClassInventoryRows(MWClassId cls, std::vector<ObjectGuid::LowType> const& itemGuids, CharacterDatabaseTransaction trans);
+    // Stage 10 chunk 10.1 (MWDevNotes research 15 section 5.4, D369): whether class slot classSlot (0 Primary, 1 Secondary, 2 Bonus) has a carried class
+    // inventory: it holds a class and that class's world handler does not say UsesClassInventory false.  The one test of the loaders and the invariant
+    // (C3, C5), so a slot holding such a class is treated as an empty slot is.  True for every class of Azeroth and Norrath
+    [[nodiscard]] bool HasClassSlotInventory(uint8 classSlot) const;
+    // A bag held at a held bag address (not in the stock slots), and which inventory and place
+    bool IsHeldCarriedBag(Item const* item, uint8* inventory = nullptr, uint8* bagPlace = nullptr) const;
+    // Every item of the inventories in inventoryMask (bit i: inventory i), wherever they are (the stock slots for the selected one, else its holder
+    // and held bags): the backpack places first, then each bag place's bag before its contents.  The visitor is visit(Item*, uint8 inventory); when it
+    // returns bool, false stops the walk (and the call returns false)
+    template<class F> bool ForEachCarriedItem(uint8 inventoryMask, F&& visit) const;
+    // Chunk 9.2a (research 13 section 6.2, D302): the inventories that are loaded and NOT selected (bit i: inventory i).  The stock carried slots are the
+    // selected inventory; ForEachCarriedItem over this mask walks the others in the overflow order (Shared, the Primary's, the Secondary's, the Bonus's),
+    // so a primitive that walks the stock slots and then this mask sees all four, the selected one first.  0 for a character with no class inventory
+    [[nodiscard]] uint8 GetHeldCarriedInventoryMask() const;
+    // Chunk 9.2b (research 13 section 5.1, D305): the world rule, in this one function.  The Shared inventory (0) holds anything; a class inventory (1 to
+    // 3) holds only items of its class's world (ItemTemplate::World; a bag is an item like any other), and nothing while it is not loaded.  Asked by
+    // CanStoreItem (a named place by the inventory it belongs to, "anywhere" for the selected inventory and each overflow), CanEquipItem (a bag going
+    // into a stock bag place), SwapItem (a bag with items entering a stock bag place) and MoveItemToCarriedInventory; never at a load (D306), and not for
+    // the stock places while they are borrowed (AreCarriedSlotsBorrowed)
+    [[nodiscard]] bool CanInventoryHoldItem(uint8 inventory, ItemTemplate const* proto) const;
+    // Chunk 9.2b (research 13 section 4.5, D311): a game module has its own set of items in the stock carried slots (mod-rowow's Ragnarok set).  While
+    // true the four inventories are frozen: nothing overflows into an inventory that is not selected, nothing moves between inventories, the world rule
+    // is not asked for the stock places, and the selection cannot change (chunk 9.3); the stock carried slots then behave exactly as before stage 9.
+    // Two tests, either of which freezes: a form is on (ScriptMgr::OnPlayerCanUseClassAbilities false) whose handler borrows the slots (chunk W2a, W2.1,
+    // D582: MWGameFormHandler::BorrowsCarriedSlots; no form world known, a module's own "cannot use abilities" state, borrows as before), a registered
+    // module says its set is in (RegisterCarriedSlotsUser).  An item's world is never asked: chunk W1 (research 19, D581, T127) removed the stand-in that froze on any Midgard item
+    // in the stock carried slots, since the main bags hold every world's items.  which (optional): the test that fired, for the GM tools
+    [[nodiscard]] bool AreCarriedSlotsBorrowed(char const** which = nullptr) const;
+    // Lane Core classset31 step D (D10): AreCarriedSlotsBorrowed without its form test (1) when the form on is the one of the map stood on
+    // (IsInPlaceFormHere): only a registered module's own set (2).  Any other state: AreCarriedSlotsBorrowed itself.  The in-place request's test
+    [[nodiscard]] bool AreCarriedSlotsBorrowedApartFromForm(char const** which = nullptr) const;
+    // The registry of section 4.5: a module that puts its own set into the stock carried slots registers, at startup before any session exists (as
+    // RegisterWorldEquipment), a function that answers true while its set is in them.  Read only after startup (any map thread)
+    typedef bool (*CarriedSlotsUserTest)(Player* player);
+    static void RegisterCarriedSlotsUser(CarriedSlotsUserTest isBorrowing);
+    // Chunk 9.2b (research 13 section 6.3, D256): an inventory as the chat lines name it: "Shared", or the class as the character page names it ("Norrath
+    // Bard"); with possessive true, "Norrath Bard's" (the Shared inventory stays "Shared")
+    [[nodiscard]] std::string GetCarriedInventoryDisplayName(uint8 inventory, bool possessive = false) const;
+    // The chat line of a refusal by the world rule (section 5.2): "Only <world> items can go in your <world> <class>'s bags."
+    void SendCarriedWorldRuleRefusal(uint8 inventory);
+    // Chunk 9.2b (research 13 section 6.1): the inventories CanStoreItem overflows into for an item of that template, bit i inventory i, in the overflow
+    // order (Shared, the Primary's, the Secondary's, the Bonus's): loaded, not selected, allowed by the world rule; none while the stock slots are borrowed.
+    // A template not known yet (nullptr: a random item) overflows into the Shared inventory only.  The store, the trade's test and
+    // GetFreeInventorySpace(proto) all take their order from here
+    [[nodiscard]] uint8 GetCarriedOverflowMask(ItemTemplate const* proto) const { return _GetCarriedOverflowMask(proto); }
+    // Chunk 9.2a (TODO T139 b): a home place of a class inventory (bag 0 and slot 19 to 38, or a bag's guid and a place in it) holding a row the loader
+    // left; nothing may be stored there until the row is gone (MWCarriedInventory::reserved)
+    [[nodiscard]] bool IsCarriedPlaceReserved(uint8 inventory, ObjectGuid::LowType bagGuid, uint8 slot) const;
+    void ListCarriedReservedPlaces(std::vector<std::string>& lines) const;     // .mwinv info and check: one "RESERVED:" line per reserved place
+    // The move of an item to another inventory by hand (research 13 section 6.5, D317; chunk 9.1 built it as the path of the GM tool .mwinv put, chunk
+    // 9.2b made it the real move: .mwinv move, and later CMSG_MW_INVENTORY_MOVE): the item, at a carried place of a loaded inventory (the stock backpack or
+    // a bag in a stock bag place of the selected inventory, a holder or a held bag of another), into inventory toInventory by that inventory's own search
+    // (its stacks, its special bags, its backpack places, its bags: _CanStoreItemInInventory), the whole stack or nothing; or with intoBagPlace 0 to 3
+    // (the GM tool only) into the first free place of that bag place's bag.  An empty bag goes to the first free bag place of an inventory that is not
+    // selected, else by the search.  Refused with nothing changed: not in a carried place, a bag with items in it, in a trade or being looted or cast
+    // from, the target the inventory it is in or not loaded or not allowed by the world rule (with its chat line to the player), no room, a class switch
+    // under way, the stock slots borrowed (AreCarriedSlotsBorrowed).  The move is the stock RemoveItem and StoreItem (no overflow line of section 6.3, no
+    // quest count: the count did not change): the item is queued and the next save writes its new row and deletes its old one in ONE transaction, by
+    // item guid; until that save nothing in the database has changed
+    InventoryResult MoveItemToCarriedInventory(Item* item, uint8 toInventory, uint8 intoBagPlace, std::string* refusal);
+    // T172 (the bulk move; MWDevNotes research 16 section 1): every item of the Shared inventory (its backpack and its bags' contents, wherever it is) whose
+    // world is the world of class inventory toInventory (1 to 3), by MoveItemToCarriedInventory one at a time in the walk's order, the target's own search
+    // each time.  Left where they are: bags (in a bag place or loose), refundable items and bind-on-pickup items still tradeable (a move out of the selected
+    // inventory would end that state), and each item the move refuses (counted: no room, or in use).  Refused as a whole with nothing changed: not one of
+    // the three, not loaded, its world is no longer expectedWorld (the client's popup was for another class), a class switch, a trade or the freeze (the
+    // frozen bit of SMSG_MW_INVENTORY), the last bulk move less than a second ago, not in the world.  The player is told by one chat line either way.  As a
+    // single move, nothing is written now: the next save writes every moved item in its one transaction.  moved and the stayed lists get the item guids
+    struct MWCarriedMoveAllCounts
+    {
+        std::vector<ObjectGuid::LowType> moved;
+        std::vector<ObjectGuid::LowType> noRoom;
+        std::vector<ObjectGuid::LowType> inUse;
+        std::vector<ObjectGuid::LowType> refundable;
+        std::vector<ObjectGuid::LowType> looseBags;
+    };
+    bool MoveWorldItemsToCarriedInventory(uint8 toInventory, uint8 expectedWorld, MWCarriedMoveAllCounts& counts, std::string* refusal);
+    // Chunk 9.7 (research 13 section 7.4), for a caller that takes the character's items into mails in its own transaction (mod-everquest's Adventurer
+    // restore).  TakeCarriedItem: an item of a loaded carried inventory (any of the four: a stock backpack or bag place or a place in a stock bag of the
+    // selected one; a holder place, a held bag or a place in a held bag of another) out of it, as MoveItemFromInventory takes an item out of a stock
+    // place: the quest count, its durations and obtain spells, the refund and trade-back state, out of the save queue, off the world and the client (a
+    // bag in a stock bag place has its equip effects taken off by RemoveItem; a held bag, which has none, is unheld, and SMSG_MW_INVENTORY follows at the
+    // next update); its rows deleted in trans by item guid (Item::DeleteFromInventoryDB).  The caller owns the item.  Null with nothing changed: not at
+    // a carried place, a bag with items in it, a class switch under way.  The player's thread
+    Item* TakeCarriedItem(Item* item, CharacterDatabaseTransaction trans);
+    // Chunk 9.7: items of ONE loaded carried inventory each into an EMPTY place of that same inventory: its backpack's places first, then each bag place's
+    // bag in order, never inside a bag one of the items is in nor a bag mayEnterBag refuses (null: any).  Each place is judged by CanStoreItem as a named
+    // place (the inventory's world rule, the bag's family, a reserved place never, the unique count), and two items never get one place; never a merge
+    // into a stack (each item keeps its guid).  All or nothing: every place is found before anything moves.  The move is the stock RemoveItem and
+    // StoreItem (no overflow line; no quest count: the count does not change), so the item is queued and the next save writes its new row.  False
+    // with nothing changed (the reason in refusal): an item not in that inventory, a bag, being looted, traded or cast from, a class switch under way,
+    // the stock slots borrowed, no place for one of them.  where: the places, for a log line.  The player's thread
+    bool MoveCarriedItemsWithinInventory(std::vector<Item*> const& items, std::function<bool(Item const* bag)> const& mayEnterBag, std::string* refusal,
+        std::string* where = nullptr);
+    // .mwinv info and .mwinv check (the invariants C1 to C6 of research 13 section 3.8: memory, and the rows of items that are saved)
+    void BuildCarriedInventoryInfo(std::vector<std::string>& lines) const;
+    void CheckCarriedInventoryInvariant(std::vector<std::string>& breaches) const;
+    // A GM stand-in for a server crash (.mwinv nosave): from now on this object is never saved, so a server stop leaves the database as the last save left it
+    void SetSaveSuppressedForTest() { m_mwSaveSuppressedForTest = true; }
+
     // A world's sets: the one in use (its equipment container), the one staged (shown, not worn) and the rest put away.  A set is created on
     // first use; the module picks its keys.  All of it is ready once the character is loaded
     [[nodiscard]] bool IsWorldEquipmentLoaded() const { return m_worldEquipmentLoaded; }   // every call below fails cleanly before this
@@ -1452,6 +2135,126 @@ public:
     void HandleClientWorldEquipmentSwap(uint8 srcBag, uint8 srcSlot, uint8 dstBag, uint8 dstSlot);
     void HandleClientWorldEquipmentAutoStore(uint8 srcBag, uint8 srcSlot, uint8 dstBag);
     [[nodiscard]] std::vector<Bag*> _GetWorldContainers() const;
+
+    // MergedWorlds equipment per class (stage 8 chunk 8.1; PlayerClassEquipment.cpp; MWDevNotes research 12 sections 3 to 5; E:\MW\SHARED.md
+    // sections 10 and 11).  Each class has its own set: one item per group.  For each group the ACTIVE item (the chosen class's) is in the stock
+    // slot; every other item of an active class is in that class's container (block 2, bag byte 87 + class slot); a class that is not active has
+    // only rows (character_world_item kind 1).  The choice is per group and per pair (mw_character_combo_equip_choice).  Every function here runs
+    // on the player's map thread (or the world thread for a command while the maps do not update); the world handlers' answers are lookups over
+    // data fixed at startup.
+    // The groups an item fits (bit g): its inventory type's stock slots; 0 for anything that is not class equipment (bags, a light, ammunition of a
+    // world that does not opt in).  MW-DEV R8a-5 (W6): INVTYPE_AMMO gives group 21 only when IsClassAmmunition
+    [[nodiscard]] static uint32 GetEquipGroupMaskOfItem(ItemTemplate const* proto);
+    // MW-DEV R8a-5 (W6, T824): the item is ammunition (INVTYPE_AMMO) of a world whose class world handler opts in (MWClassWorldHandler::
+    // HasAmmunitionGroup): it is group 21's (a class container place, in effect while its class is the chosen one) and never PLAYER_AMMO_ID's
+    // (CanUseAmmo refuses it; CMSG_SET_AMMO places it by the class rules).  False for every other item, so a WoW hunter's ammunition is as on trunk
+    [[nodiscard]] static bool IsClassAmmunition(ItemTemplate const* proto);
+    // Whether the class set is loaded and the item is judged by its class (its world has a class world handler: Azeroth and Norrath today; an
+    // item of any other world, Ragnarok's or City of Heroes', is judged as before stage 8)
+    [[nodiscard]] bool IsItemJudgedByClass(ItemTemplate const* proto) const;
+    // The judge (research 12 section 4.1): the class in classSlot is filled and of the item's world, has the group (when one is given, else any
+    // group the item fits), its world's handler allows it (MWClassWorldHandler::ClassMayWearItem), and unless atLoad the item's required level
+    // is at most that class's effective level.  EQUIP_ERR_OK or the refusal; reason (optional) says why in words
+    // R8a-2 (W2, T809): handlerCode (optional) is set true only when the refusal's code is the world handler's own (GetEquipRefusalResult answered a code
+    // other than the stock one; never with no module), and handlerText (optional) then holds ClassMayWearItem's raw text, for the senders to print
+    [[nodiscard]] InventoryResult CanClassWearItem(uint8 classSlot, ItemTemplate const* proto, bool atLoad, uint8 group = 0xFF, std::string* reason = nullptr,
+        bool* handlerCode = nullptr, std::string* handlerText = nullptr) const;
+    // R8a-2 (W2): the code to send for a refusal of world's (MWClassWorldHandler::GetEquipRefusalResult), clamped: no handler, EQUIP_ERR_OK or
+    // EQUIP_ERR_CANT_EQUIP_LEVEL_I give stockResult, and so does EQUIP_ERR_CANT_DO_RIGHT_NOW on either side (a stockResult of CANT_DO_RIGHT_NOW is never
+    // remapped, and the handler can never produce it: SpellEffects' item conversion treats it as success).  changed (optional) is set to whether the
+    // answer differs from stockResult
+    [[nodiscard]] InventoryResult GetEquipRefusalResult(uint8 world, uint16 classId, MWEquipRefusalSource source, std::string const& reason, InventoryResult stockResult,
+        bool* changed = nullptr) const;
+    // R8a-2 review: drop the kept class refusal text (m_mwClassRefusalText), for a caller that asks CanEquipItem and does not send its answer (SpellEffects)
+    void ClearClassRefusalText() const { _ClearClassRefusalText(); }
+    // R8a-2: true when the last GetEquipRefusalResult remapped a hook refusal (stock CANT_DO_RIGHT_NOW) to another code; cleared with the kept text.  Read before ClearClassRefusalText
+    [[nodiscard]] bool WasEquipHookRefusalRemapped() const { return m_mwEquipHookRemapped; }
+    // The groups the class in a slot has (its world handler's GetEquipmentGroupMask); 0 for an empty slot
+    [[nodiscard]] uint32 GetClassEquipmentGroupMask(uint8 classSlot) const;
+    // MW-DEV R8a-5 review: a class's groups as its world handler gives them (no handler: the stock groups), every read of a handler's group mask
+    // goes through here.  Cut to MW_EQUIP_GROUP_COUNT, and group 21 (Ammunition) only for a handler whose HasAmmunitionGroup is true: a world that
+    // does not opt in never has group 21, even when its mask is built from MW_EQUIP_GROUP_NO_STOCK_MASK (mod-everquest's)
+    [[nodiscard]] static uint32 GetHandlerEquipmentGroupMask(MWClassWorldHandler const* handler, uint16 classId);
+    // MW-DEV R8a-6 (W7, A1): the stock groups (bit g, 0-18) the item covers while worn in a stock slot: its world handler's GetCoveredGroupMask, masked to
+    // MW_EQUIP_GROUP_STOCK_MASK and without the item's own groups (GetEquipGroupMaskOfItem).  0 with no covering handler (MWClassMgr::HasCoveredGroups)
+    [[nodiscard]] static uint32 GetCoveredGroupMaskOfItem(ItemTemplate const* proto);
+    // R8a-6 (W7): the groups the worn stock items cover now (the ACTIVE items only, whichever class owns them; Q3), leaving out the item in stock slot
+    // exceptSlot (NULL_SLOT: none).  0 with no covering handler.  Sent as SMSG_MW_EQUIPMENT's covered-groups mask.  _GetActiveCoverers' mask
+    [[nodiscard]] uint32 _GetActiveCoveredGroups(uint8 exceptSlot = NULL_SLOT) const;
+    // MW-DEV T883: the same mask from the same loop, and for each covered group g coverers[g] = the stock slot of the item covering it (when two
+    // worn items cover one group, the LOWEST slot: the slots are walked in ascending order and the first one wins); NULL_SLOT for every group not in
+    // the mask, so a set bit always has a slot.  exceptSlot as above.  Sent as SMSG_MW_EQUIPMENT version 2's coverer slots
+    uint32 _GetActiveCoverers(MWCovererSlots& coverers, uint8 exceptSlot = NULL_SLOT) const;
+    // A group's choice (MW_EQUIP_CHOICE_NONE, or class slot + 1) and whether it was read from or written to the table (else derived)
+    [[nodiscard]] uint8 GetEquipmentChoice(uint8 group) const;
+    [[nodiscard]] bool IsEquipmentChoiceStored(uint8 group) const;
+    [[nodiscard]] Item* GetClassContainerItem(uint8 classSlot, uint8 group) const;
+    // 29-E2c (research 29 spec D1226): the item the class in classSlot SHOWS at a group, worn or not: the stock slot's item when that class is the
+    // group's choice, else its class container's item, else null.  classSlot 0xFF (or no class set loaded): what the character wears now (the
+    // stock slot; for groups 19 and 20 the container item in effect).  Null for the head under PLAYER_FLAGS_HIDE_HELM and for the back under
+    // PLAYER_FLAGS_HIDE_CLOAK, and for an empty slot.  Memory only; any thread that may read the player's items (its map thread, or the world
+    // thread while no map updates).  The Ability Link apparition's items (core and mod-everquest).  A group whose choice is MW_EQUIP_CHOICE_NONE
+    // (a worn item no seated class owns, e.g. a Ragnarok item, _DeriveMissingEquipChoices) shows the class's container item or nothing for a class
+    // slot, never that worn item
+    [[nodiscard]] Item* GetClassLookItem(uint8 classSlot, uint8 group) const;
+    // Stage 8 chunk 8.5b (research 12 sections 6.3 and 6.4; E:\MW\SHARED.md section 10): the item of group 19 (Face), 20 (Arms) or 21 (Ammunition, R8a-5) whose stats and equip
+    // spells are applied right now, from its class's container (the chosen class's unbroken item there), or null; null for any other group.  The one
+    // record of what is applied: a module's loop over the worn items (focus effects, the orphaned aura sweep, armor tests) adds these two.  The
+    // player's own thread
+    [[nodiscard]] Item* GetClassContainerItemInEffect(uint8 group) const;
+    // MW-DEV R8a-5 (W6, A3): takes up to count from the stack in effect at a group with no stock slot (21 Ammunition: a shot) and returns how many
+    // were taken (0 with none in effect, or count 0).  A stack brought to 0 is destroyed (DestroyItem: its effects come off and OnPlayerUnequip
+    // fires, its rows go at the next save) and what is in effect is brought up to date; a smaller stack is saved at the next save.  No refill.
+    // DestroyItem skips its quest recount for an item in a class container (no quest count ever saw it).  The player's own thread
+    uint32 ConsumeClassContainerItemInEffect(uint8 group, uint32 count);
+    // GetItemByGuid, and failing that an item in effect in a class container.  Only for the spell and aura code (a cast item: an equip spell's aura
+    // names its item).  GetItemByGuid itself never finds an item in a class container, so no handler that finds an item by guid (sell, mail, auction,
+    // socket, refund, repair, the equipment manager) can take one away with its stats applied
+    [[nodiscard]] Item* GetItemInEffectByGuid(ObjectGuid guid) const;
+    // An item in any active class's container (any group, in effect or not) by guid, or null.  For the vendor's single repair only
+    // (CMSG_REPAIR_ITEM names an item by guid; repair all already reaches the containers): nothing that could take the item away asks it
+    [[nodiscard]] Item* GetClassEquipmentItemByGuid(ObjectGuid guid) const;
+    // Stage 8 chunk 8.5u: the item at a class container address (bag 87-89, slot = group) when it IS the item in effect for its group, else null.
+    // The one container address the use handler (CMSG_USE_ITEM) admits: an inactive item, an empty place, any other group and any other world
+    // container stay refused
+    [[nodiscard]] Item* GetClassContainerItemInEffectAt(uint8 bag, uint8 slot) const;
+    // GM .mwequip info and distribute (cs_debug.cpp)
+    void BuildClassEquipmentInfo(std::vector<std::string>& lines) const;
+    bool DistributeEquipInboxNow(std::string& outcome);
+    // Stage 8 chunk 8.3 (research 12 sections 4.3, 4.4, 4.6, 4.7, 5.2 and 7.2; E:\MW\SHARED.md section 11): the player's hand.  Every call below runs
+    // on the player's own thread (its map's while the map updates its sessions, or the world thread's while no map updates) and touches this
+    // character's items only.  Class slots are 0 to 2 here; a choice is 0 (no class) or class slot + 1, as stored, on the wire and in .mwequip.
+    // A group's choice changed by the stock rules (section 4.4): the stock slot's item to its own class's container at the group, the chosen class's
+    // container item at the group into the stock slot; choice 0 takes the active item off and chooses no class.  Nothing is written until the next
+    // save, where both items' rows and the choice rows go in its one transaction.  EQUIP_ERR_OK, or the refusal with nothing changed
+    InventoryResult SetEquipmentChoice(uint8 group, uint8 choice, std::string* reason = nullptr);
+    // Block 2's handler (section 5.2).  Wear: an item from the carried bags (or a stock slot) into class slot classSlot's container at group (a swap
+    // when the place holds an item: it goes where the worn one came from); answered as a stock equip when the class is the chosen one there.
+    // MW-DEV T883 (Lane RO): stockErrorSent, when given, is set false at entry and true only where the stock path has already sent the client its
+    // own error, i.e. the stock swap (SwapItem) refused it: the reason "the stock swap refused it (its own error was sent)", result
+    // EQUIP_ERR_CANT_DO_RIGHT_NOW.  Every other refusal (CanEquipItem's included: it sends nothing) leaves it false, so the caller still sends one
+    InventoryResult WearClassEquipmentItem(uint8 classSlot, uint8 group, Item* item, std::string* reason = nullptr, bool* stockErrorSent = nullptr);
+    // Take off: a container item to the carried bags (one place, a bag, or anywhere: bag NULL_BAG).  stockErrorSent: as Wear's (the swap with a
+    // bag item forwards to Wear); false at entry
+    InventoryResult TakeOffClassEquipmentItem(uint8 classSlot, uint8 group, uint8 bag = NULL_BAG, uint8 bagSlot = NULL_SLOT, std::string* reason = nullptr,
+        bool* stockErrorSent = nullptr);
+    // Move: a container item to another class's container or another group (a swap when the place holds an item)
+    InventoryResult MoveClassEquipmentItem(uint8 fromClassSlot, uint8 fromGroup, uint8 toClassSlot, uint8 toGroup, std::string* reason = nullptr);
+    // CMSG_SWAP_ITEM and CMSG_AUTOSTORE_BAG_ITEM with a class container (block 2) on either side (PlayerWorldEquipment.cpp hands them here)
+    void HandleClientClassEquipmentSwap(uint8 srcBag, uint8 srcSlot, uint8 dstBag, uint8 dstSlot);
+    void HandleClientClassEquipmentAutoStore(uint8 srcBag, uint8 srcSlot, uint8 dstBag);
+    // Section 4.3: where an item from the carried bags goes when no class is named (a right-click: namedSlot NULL_SLOT; a drop on stock slot
+    // namedSlot).  True when it is done (put into a class's container with the chat line, or refused with the error and the chat line); false
+    // when the stock equip is to run into stock slot group, with the choice newChoice (MW_EQUIP_CHOICE_KEEP: unchanged) held by
+    // BeginUnnamedEquipChoice / EndUnnamedEquipChoice around it
+    bool PlaceUnnamedEquipItem(Item* item, uint8 namedSlot, uint8& group, uint8& newChoice);
+    uint8 BeginUnnamedEquipChoice(uint8 group, uint8 newChoice);
+    void EndUnnamedEquipChoice(uint8 group, uint8 oldChoice, uint8 newChoice, Item* item);
+    // Point 2 of chunk 8.3: every breach of the model's invariant in memory (one line each; none when it holds)
+    void CheckClassEquipmentInvariant(std::vector<std::string>& breaches) const;
+    // SMSG_MW_EQUIPMENT (0x545): the class slots' containers and group masks, the choices, the covered-groups mask and (version 2) each covered
+    // group's coverer slot.  Layout at the definition (PlayerClassEquipment.cpp)
+    void SendClassEquipment();
     // EQWOW light source slot: whether an item may go in it, which only the module knows
     typedef bool (*LightSourceItemCheck)(uint32 itemEntry);
     static void SetLightSourceItemCheck(LightSourceItemCheck check) { s_lightSourceItemCheck = check; }
@@ -1514,7 +2317,9 @@ public:
         uint32 count = pItem->GetCount();
         return CanStoreItem(bag, slot, dest, pItem->GetEntry(), count, pItem, swap, nullptr);
     }
-    InventoryResult CanStoreItems(Item** items, int count, uint32* itemLimitedByLimitCategory) const;
+    // leaving (MergedWorlds stage 9 chunk 9.8): an item that leaves its place before the stores the test stands for (Player::RefundItem destroys the
+    // refunded item first): its place counts as free.  Null (the trade, and every stock caller) changes nothing
+    InventoryResult CanStoreItems(Item** items, int count, uint32* itemLimitedByLimitCategory, Item const* leaving = nullptr) const;
     InventoryResult CanEquipNewItem(uint8 slot, uint16& dest, uint32 item, bool swap) const;
     InventoryResult CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool swap, bool not_loading = true) const;
 
@@ -1536,8 +2341,10 @@ public:
     Item* EquipItem(uint16 pos, Item* pItem, bool update);
     void AutoUnequipOffhandIfNeed(bool force = false);
     bool StoreNewItemInBestSlots(uint32 item_id, uint32 item_count);
-    void AutoStoreLoot(uint8 bag, uint8 slot, uint32 loot_id, LootStore const& store, bool broadcast = false);
-    void AutoStoreLoot(uint32 loot_id, LootStore const& store, bool broadcast = false) { AutoStoreLoot(NULL_BAG, NULL_SLOT, loot_id, store, broadcast); }
+    // mailNoRoom (MergedWorlds stage 9 chunk 9.8): what no carried inventory has room for goes by MailItemsWithNoRoom instead of being dropped; only
+    // for a caller whose loot was paid for or earned once (loot-crafting, a random item cast, the disenchant roll, a gas cloud).  False: stock
+    void AutoStoreLoot(uint8 bag, uint8 slot, uint32 loot_id, LootStore const& store, bool broadcast = false, bool mailNoRoom = false);
+    void AutoStoreLoot(uint32 loot_id, LootStore const& store, bool broadcast = false, bool mailNoRoom = false) { AutoStoreLoot(NULL_BAG, NULL_SLOT, loot_id, store, broadcast, mailNoRoom); }
     LootItem* StoreLootItem(uint8 lootSlot, Loot* loot, InventoryResult& msg);
     void UpdateLootAchievements(LootItem* item, Loot* loot);
     void UpdateTitansGrip();
@@ -1624,6 +2431,7 @@ public:
     void RemoveItemDurations(Item* item);
     void SendItemDurations();
     void LoadCorpse(PreparedQueryResult result);
+    bool _ReleaseClosedPlaneCorpse(uint32 corpseMapId); // MergedWorlds (MW-DEV A1a, astral): a corpse on a closed astral plane, PlayerStorage.cpp
     void LoadPet();
 
     bool AddItem(uint32 itemId, uint32 count);
@@ -1762,7 +2570,10 @@ public:
     [[nodiscard]] bool CanShareQuest(uint32 quest_id) const;
 
     void SendQuestComplete(uint32 quest_id);
-    void SendQuestReward(Quest const* quest, uint32 XP);
+    // MergedWorlds research 37 (37-E2 follow-up S, T959): the quest-complete packet shows exactly what RewardQuest paid, never worked out again here:
+    // experiencePaid is what GiveXP credited the Primary (0 when the quest paid money instead, or GiveXP gave nothing), moneyPaid what ModifyMoney
+    // actually changed the money by (the max-level gold, CAIS, OnPlayerMoneyChanged and the gold cap all in it; negative for a quest's required money)
+    void SendQuestReward(Quest const* quest, uint32 experiencePaid, int32 moneyPaid);
     void SendQuestFailed(uint32 questId, InventoryResult reason = EQUIP_ERR_OK);
     void SendQuestTimerFailed(uint32 quest_id);
     void SendCanTakeQuestResponse(QuestFailedReason msg) const;
@@ -1795,12 +2606,588 @@ public:
     // bars, auras, quests, worn equipment, pets) swaps them in the database, then has the character in the world take the new one on without a
     // relog.  The order is: PrepareForProfileSwap, SaveToDB and the module's own statements in one transaction, wait for that to commit, read
     // the holder from CreateProfileSwapQueryHolder, ReloadProfileFromDB, whatever the module itself does at login, then FinishProfileSwap.
-    // See PlayerStorage.cpp
-    void PrepareForProfileSwap();
-    static std::shared_ptr<CharacterDatabaseQueryHolder> CreateProfileSwapQueryHolder(ObjectGuid guid);
+    // See PlayerStorage.cpp.  keptSummons (the class switch engine, stage 4 chunk 4.5): summons other than the pet that stay (a class that stays
+    // made them); with none given, every summon, totem and charmed unit ends, as at a logout
+    void PrepareForProfileSwap(GuidUnorderedSet const* keptSummons = nullptr);
+    // withReputation: the class switch engine's Primary change (stage 4, step 9e): the reload reads character_reputation again when the class
+    // byte changes, since a faction's default flags depend on the class
+    static std::shared_ptr<CharacterDatabaseQueryHolder> CreateProfileSwapQueryHolder(ObjectGuid guid, bool withReputation = false);
+    // Stage 8 chunk 8.1: every worn item goes back on with no level test (it is a class's own gear, D7), so no list of exempt items is passed any more
     bool ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std::unordered_set<uint32> const& keptAuraSpellIds);
     void FinishProfileSwap();
     [[nodiscard]] bool IsProfileSwapReloading() const { return _profileSwapReloading; }
+
+    // MergedWorlds class system (MWClasses.h, PlayerClassSet.cpp; MWDevNotes\DESIGN.md 4).  The Primary, Secondary and Bonus classes, role and
+    // alignment.  Stage 2a: kept in step with the legacy classes and sent to the client; nothing decides gameplay from them yet.  Read and
+    // written on the player's map thread only (or from the world thread while the player is not in a map, or while the maps are not
+    // updating: the login load and GM commands).  Each setter recomputes the Bonus and the cached masks and, when anything changed, writes
+    // mw_character (and a new class's mw_character_class row) at once when in the world, else at the end of the login load; sends
+    // SMSG_MW_CLASS_SET when in the world; and calls OnPlayerClassSetChanged
+    [[nodiscard]] MWClassSet const& GetClassSet() const { return m_mwClassSet; }
+    [[nodiscard]] MWActiveClass const& GetPrimaryClass() const { return m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY]; }
+    [[nodiscard]] MWActiveClass const& GetSecondaryClass() const { return m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY]; }
+    [[nodiscard]] MWActiveClass const& GetBonusClass() const { return m_mwClassSet.slots[MW_CLASS_SLOT_BONUS]; }
+    // Research 31 Revision 2a (31-B22): the slot holds a class of the Primary's world that its handler lends to the Primary's identity
+    // (MWClassWorldHandler::LendsSecondaryClass).  Only the Secondary can be lent.  Depends on the two slots only (no place, no form, no pending
+    // switch); reads the new pair from the moment a switch puts it in memory (step 7).  31-B0's IsClassAtWork is false for any Secondary of the
+    // Primary's world, so for every lent slot.  The player's own state: its thread, or any thread that may read the class set
+    [[nodiscard]] bool IsClassLent(uint8 slot) const { return slot < MAX_MW_CLASS_SLOTS && (m_mwClassSet.lentSlotMask & (1u << slot)) != 0; }
+    // 31-B22: the lent Secondary's class, or unset
+    [[nodiscard]] MWClassId GetLentClass() const { return IsClassLent(MW_CLASS_SLOT_SECONDARY) ? m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY].cls : MWClassId(); }
+    [[nodiscard]] bool HasActiveClass(uint8 world, uint16 classId) const;
+    [[nodiscard]] bool HasActiveWowClass(uint8 wowClass) const { return wowClass > 0 && wowClass <= 32 && (m_mwClassSet.activeWowClassMask & (1u << (wowClass - 1))) != 0; }
+    [[nodiscard]] uint32 GetActiveWowClassMask() const { return m_mwClassSet.activeWowClassMask; }
+    [[nodiscard]] bool HasActiveClassOfWorld(uint8 world) const { return world < 32 && (m_mwClassSet.activeWorldMask & (1u << world)) != 0; }
+    // Stage 5 (chunk 5.1, D51; MWDevNotes research 10, sections 3, 4.1 and 5.1): "what class" has three answers.  The class byte (getClass()):
+    // which column of a table to read.  An active WoW class (GetWowClassRuleMask): may the character have, learn or use this class's things.
+    // The real Primary (IsPrimaryWowClass): what the character is.  The rules read the active WoW classes with the Primary's taken from the class
+    // byte whenever the Primary slot holds a WoW class: the two are equal except inside a Primary change, between the engine putting the new set
+    // in memory and the reload setting the new byte (ReloadProfileFromDB, step 9c), while the old class's items and auras come off and every
+    // stock reader expects the old class.  A stand-in byte (stage 5b: a Primary of another world) never counts.  Before the class set is loaded
+    // (a character being created, the first lines of a login): the class byte alone.  So for a character with one WoW class every one of these
+    // is the class byte's answer.  Reads of the player's own set, on the thread that runs the player, no lock (DESIGN.md invariant I5)
+    // Stage 5b (chunk 5b.1): the class byte counts as the Primary's WoW class unless it is a STAND-IN (IsClassByteStandIn), which never counts, not
+    // even before the class set is loaded.  Whether it is one is fixed where the byte is set (the login, the switch's reload), so inside a Primary
+    // change the rules keep answering for the OUTGOING Primary in both directions: a WoW class's fences while it comes off (WoW to Norrath, its
+    // byte not a stand-in yet), none for a stand-in (Norrath to WoW, its stand-in byte still a stand-in), until the reload sets the new byte
+    [[nodiscard]] uint32 GetWowClassRuleMask() const;                   // Bit (class - 1) of each WoW class the rules answer for
+    [[nodiscard]] bool IsPrimaryWowClass(uint8 wowClass) const;        // The class byte is wowClass and is not a stand-in (byte alone before the set loads)
+    // Stage 5b (chunk 5b.1, research 10 sections 7.1 and 7.4): the class byte stands in for a Primary of another world (MWClassMgr::GetClassByte:
+    // mw_class.standin_wow_class), so it is not a class the character has: no active WoW class, no real Primary, no talents or glyph sockets, no
+    // class quests, no default class lines.  Set by Player::LoadFromDB where the byte is composed (before anything reads it) and by
+    // ReloadProfileFromDB where a class switch sets the byte; false on a character being created.  The player's own field, its own thread
+    [[nodiscard]] bool IsClassByteStandIn() const { return m_mwClassByteIsStandIn; }
+    // Stage 5b (chunk 5b.1; the owner, 2026-12-02: class quests go by the Primary only): a quest's or a quest condition's class mask is met by the
+    // class byte's bit when the byte is the Primary's WoW class; a stand-in meets only a mask that names every playable class
+    [[nodiscard]] bool SatisfiesPrimaryClassMask(uint32 classMask) const;
+    // A class mask (an item's AllowableClass, a quest's) names one of the rule mask's classes, or names every playable class (so a character with
+    // no active WoW class, stage 5b, is not shut out of what is open to all)
+    [[nodiscard]] bool HasWowClassIn(uint32 classMask) const;
+    // The SkillRaceClassInfo row that makes a skill line valid for this character: the class byte's (race, class) row first, then the row of the
+    // first other WoW class of the rule mask that has one; null when none has.  The static form asks it of a race, a class byte and a class set
+    // that are not (yet) the character's: the class switch engine's validity check (its WoW classes other than the byte, in the given order)
+    [[nodiscard]] SkillRaceClassInfoEntry const* GetSkillRaceClassInfoForClasses(uint32 skill) const;
+    [[nodiscard]] static SkillRaceClassInfoEntry const* GetSkillRaceClassInfoForClasses(uint32 skill, uint8 race, uint8 classByte, std::vector<MWClassId> const& classes);
+    // The real level of the slot that holds (Azeroth, wowClass) (GetClassRealLevel); 0 when no slot does
+    [[nodiscard]] uint8 GetWowClassRealLevel(uint8 wowClass) const;
+    // Stage 5 (chunk 5.2): one WoW class of the rule mask (GetWowClassRuleMask), for a caller that must not go through IsClass (a module's own
+    // OnPlayerIsClass answer, which IsClass would ask again)
+    [[nodiscard]] bool IsWowClassActiveForRules(uint8 wowClass) const { return wowClass > 0 && wowClass <= 32 && (GetWowClassRuleMask() & (1u << (wowClass - 1))) != 0; }
+    // Stage 5 (chunk 5.2): the WoW classes of the rule mask as class ids, the class byte's first (when the mask holds it) and then the others by
+    // class id: the order in which the default skill lines, custom spells and trainers of every active WoW class are given.  With one WoW class:
+    // the class byte alone
+    [[nodiscard]] std::vector<uint8> GetWowClassesForRules() const;
+    // Stage 5 (chunk 5.2, D65): the class mask a SkillLineAbility row's class mask is put to when a skill line teaches or a trainer offers its
+    // spells: the rule mask, except on a racial line, where only the class byte's version of a racial ability that differs by class is had
+    [[nodiscard]] uint32 GetWowClassMaskForSkillLine(uint32 skillId) const;
+    // Stage 5 (chunk 5.3, D59) found the class of a glyph; stage 6 chunk 6.4c (research 11a 6.3) keeps the method and drops the interim
+    // Primary-only rule: the classes a glyph is for, as a class mask: castItem's AllowableClass, else the union over every glyph item that applies
+    // glyphId (a GM's .cast or .mwclass glyph).  0 when no item names it.  Startup data (a function-local static built once); any thread
+    [[nodiscard]] static uint32 GetGlyphClassMask(uint32 glyphId, Item const* castItem);
+    [[nodiscard]] uint8 GetRole() const { return m_mwClassSet.role; }                   // The primary role
+    [[nodiscard]] uint8 GetSecondaryRole() const { return m_mwClassSet.secondaryRole; }
+    [[nodiscard]] uint8 GetAlignment() const { return m_mwClassSet.alignment; }
+    void SetPrimaryClass(uint8 world, uint32 key, uint16 classId);
+    void SetSecondaryClass(uint8 world, uint32 key, uint16 classId);
+    void ClearSecondaryClass();
+    // Stage 2c (D44, D47; PlayerClassSwitch.cpp): THE way a character's two roles (both unset, or both set and different) and alignment change
+    // (GM .mwclass role, alignment and attributes; later an in-game event).  Refused (false, the reason in refusal when given, nothing changed):
+    // a value out of range, one role set without the other, two equal roles, a change while another one is under way, and a change that closes
+    // an active class when the switch it needs cannot run now or no class would be open as the Primary.  A change that closes no active class
+    // sets the values at once; one that closes the Secondary drops it, one that closes the Primary switches to FindFallbackPrimaryClass's
+    // class (both: two switches), the values landing with the last switch (at the player's next update).  outcome, when given, says which.
+    // True when the values are set or will land with the switches
+    bool ChangeClassMatrixAttributes(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, std::string* refusal = nullptr, std::string* outcome = nullptr);
+    // Stage 8 chunk 8.6 (research 12 section 8; D44, D48, D49; PlayerClassSwitch.cpp): THE way a class's equipment set leaves the character: every item
+    // of the class's character_world_item kind 1 rows goes, in ONE transaction waited for, into item error mails (the character to itself, the game
+    // master stationery, the "copied" mark, a life of ten years: the dormant mail does not expire) of at most 12 items each, and its
+    // rows and the choice rows of every pair it is in go with them (stage 8 chunk 8.7: Prepare, Append and Finish below, with every item, to the
+    // character itself, its own transaction).  Refused (false, nothing changed, the reason in refusal and one log line): a class
+    // in any of the three slots now, a row whose item is missing, another's or somewhere else, an item loaded anywhere in memory, and, when expected
+    // is given (what the class left a switch with, from memory), a read that does not find every one of those items.  True with mailedItems 0: the
+    // class has no row.  Nothing of any other class is touched.  The player's map thread or a GM command's world thread.
+    // Stage 9 chunk 9.6 (research 13 section 7.3): the class's carried inventory (mw_character_inventory rows) goes with its set, in the same mails and
+    // transaction (spec.withInventory): every item its own mail item, the equipment first, then the backpack, then each bag's contents followed by the
+    // bag, so each bag is empty in its mail; the subject and body say "equipment and bags" when the class had inventory rows
+    bool MailClassEquipment(MWClassId cls, uint32 key, std::vector<uint32> const* expected = nullptr, uint32* mailedItems = nullptr, std::string* refusal = nullptr);
+    // Stage 8 chunk 8.7: MailClassEquipment's body in three steps, so a caller can take SOME of a class's items into mails in its own transaction (the
+    // Adventurer restore of mod-everquest, with the character's live items).  The rules are MailClassEquipment's, for the class whatever the filter:
+    //   1. Prepare: a flush (the row lock, waited), then the reads; refused (false, nothing changed, the reason in refusal and one LOG_ERROR line named
+    //      spec.logName) for a class the registry does not know, a class in any of the three slots now, ANY bad row of the class (a missing item,
+    //      another's, somewhere else), an item of the class loaded anywhere in memory or in effect, the two reads disagreeing, and (expected given)
+    //      a read that does not hold every item the class left its switch with.  The items spec.filter takes are loaded into the plan (the plan owns
+    //      them); a plan with no item needs no transaction.  Blocking reads on the player's thread (its map's, or the world thread for a GM command);
+    //   2. Append: into the caller's transaction, per mail its row, per item its mail_items row taken FROM its class row (INSERT ... SELECT), its owner
+    //      made the receiver when that is another character (only for an item in that mail), and that one row deleted by item guid; with
+    //      spec.classLeaves the choice rows of every pair the class is in (else they stay: they name a class slot, not an item, and a class that
+    //      becomes active again with an empty place leaves its stock slot empty, as for an active class whose item was taken);
+    //   3. Finish, only once that transaction COMMITTED (waited for): the mails into the receiver's memory (the character's, or another online
+    //      character's; an offline receiver reads them at its login), the log line, and the chat line of the dormant mail.  If the commit failed, the
+    //      caller destroys the plan (its items are deleted, nothing changed).
+    // The server stopping at any point leaves each item as its class's row or in a mail, never both and never neither (one transaction).
+    // Stage 9 chunk 9.6: with spec.withInventory the class's carried inventory rows are read and checked as the kind 1 rows are (row for row, plus: a
+    // place that is no carried place, a bag place holding no bag, a row in a bag that is not a bag place row of the same class or past its size, two
+    // rows at one place, a row of anything else inside one of its bags), all before any item is loaded; then taken by their own two statements.  Without
+    // it they are never read, and a class with only inventory rows gives an empty plan, no line, nothing changed.  Chunk 9.7: with a filter too (the
+    // restore), by the bag rule of MWClassEquipmentMailSpec::withInventory; the bags that stay although the filter named them are in plan.keptBags
+    bool PrepareClassEquipmentMail(MWClassId cls, uint32 key, MWClassEquipmentMailSpec const& spec, std::vector<uint32> const* expected, MWClassEquipmentMailPlan& plan,
+        std::string* refusal);
+    void AppendClassEquipmentMail(MWClassEquipmentMailPlan& plan, CharacterDatabaseTransaction trans);
+    void FinishClassEquipmentMail(MWClassEquipmentMailPlan& plan);
+    // MW-DEV stage 10 chunk 10.5 (MWDevNotes research 15 section 5.3): the dormant mail for the things a world's module keeps for a class with no class
+    // container (a Ragnarok class: its identity's worn and carried sets), from the module's OnClassClosed.  The same mail as MailClassEquipment's: from
+    // the character to itself, the game master stationery, MAIL_CHECK_MASK_COPIED, a life of ten years, twelve items a mail, the subject and body by the
+    // class's name ("equipment and bags" when carried things are among them).  The module has checked the items against its own rows (memory and
+    // database agree, nothing unsaved); this plans the mails, refused (false, nothing changed, one LOG_ERROR line, the reason in refusal) for no class
+    // set, a class the registry does not know, a class in a slot, an empty or repeated item, another character's item, a bag with something in it.
+    // AppendClassModuleMailRows puts only the mail rows into the module's transaction (which locks the character's row first and is waited for); the
+    // module adds per item its mail_items row taken FROM its own row (INSERT ... SELECT, mail id GetClassModuleMailId) and that row's delete.  Once that
+    // transaction committed and the module let go of the items, FinishClassEquipmentMail hands them to the mails in memory (its own log line and the
+    // dormant mail's chat line).  The plan never owns a module's item: dropped unfinished it deletes nothing.  The player's own thread
+    bool PrepareClassModuleMail(MWClassId cls, std::vector<MWClassModuleMailItem> const& items, MWClassEquipmentMailPlan& plan, std::string* refusal);
+    void AppendClassModuleMailRows(MWClassEquipmentMailPlan& plan, CharacterDatabaseTransaction trans);
+    static uint32 GetClassModuleMailId(MWClassEquipmentMailPlan const& plan, uint32 itemIndex);  // the mail the plan's item (0-based) goes in
+    // Stage 8 chunk 8.7: every class with character_world_item kind 1 rows that is in no class slot now (world, class key), and the rows in the engine's
+    // inbox (mw_character_combo_inventory, items a placement did not finish with).  After a flush (the row lock, waited); blocking reads; false when a
+    // read failed.  The player's thread.  Stage 9 chunk 9.6 (research 13 section 7.2): also every class in no class slot that has carried inventory rows
+    // (mw_character_inventory), after the equipment's, each class once
+    bool QueryStoredClassEquipment(std::vector<std::pair<uint8, uint32>>& classes, uint32& inboxRows);
+    // Stage 8 chunk 8.7: an ACTIVE class's item out of its class container (class slot 0 to 2, group 0 to 21), for a caller that mails it: its effects
+    // taken off when it was in effect (a Face or Arms item), out of the world and the save queue, its kind 1 row and any inventory row deleted in the
+    // caller's transaction (as RemoveWorldEquipmentSetItem does for a world's set), the in-effect record brought to what is wanted now, the group's
+    // choice unchanged.  The caller owns the item; null when the place is empty.  The player's thread
+    Item* RemoveClassContainerItem(uint8 classSlot, uint8 group, CharacterDatabaseTransaction trans);
+    // Stage 8 chunk 8.7: the own level of a class the character holds a record of and that is in no class slot (the record's level, no experience in it,
+    // its peak level kept as the highest it had: W1), written at once (its own transaction, waited for), the record in memory only after that commit.
+    // Refused (false, nothing changed): no class set, a class the registry does not know, a class in a slot now (the Primary's level is the character's,
+    // GiveLevel; the Secondary's SetClassRealLevel; the Bonus has none of its own), no record, a level outside 1 to GetClassMaxLevel, a failed commit.
+    // The player's thread
+    bool SetHeldClassLevel(MWClassId cls, uint32 key, uint8 level, std::string* refusal = nullptr);
+    // Stage 10 chunk 10.1 (MWDevNotes research 15 section 4.2): THE writer of the level and experience of a record whose world's handler owns its
+    // progress (MWClassWorldHandler::OwnsClassProgress: a Ragnarok or City of Heroes class, whose level is its game character's).  The module calls it
+    // whenever its character's level or experience changed; the core's own writers never move such a record.  level 1 to 255 (not capped by the server's
+    // max player level); the record's key is the class id.  Refused (false, logged, nothing changed): a class whose world does not own its progress, a
+    // class switch pending, level 0.  Since chunk 10.10 also the PRIMARY: its record takes the report and the character's OWN level and experience
+    // follow it by the quiet level path (Player::_ApplyOwnedPrimaryProgress; never GiveLevel): at once with no transaction, else at the next update
+    // (Player::_UpdateOwnedPrimaryLevel), so nothing of the unit moves before the module's commit.  Since chunk 10.3 (mod-rowow's handler):
+    // the record is added if the character has none (flags MW_CHARACTER_CLASS_FLAG_NATIVE), its level and experience set, its peak level raised, and the
+    // row marked (MWClassRecordRow::progressMarked): the character's next save writes it (_SaveClassSet), in a slot or not, in the same transaction as
+    // the module's own rows.  The active Secondary also runs its level seam (_OnClassRealLevelChanged: play levels, the class set sent,
+    // OnClassLevelChanged).  With a transaction (the module's fill, its OnClassActivated), the row's statement is also appended to it at once, and
+    // the record as it was before is kept: a module whose commit failed calls UndoClassProgress right after (chunk 10.10b), which puts the record back
+    // exactly (removes one this call added) and the Secondary's seam with it.  The player's own thread (its map thread, or the world thread while it
+    // is in no map or the maps are not updating)
+    bool SetClassProgress(MWClassId cls, uint8 level, uint32 xp, CharacterDatabaseTransaction trans = CharacterDatabaseTransaction(nullptr));
+    // Stage 10 chunk 10.10b: the last SetClassProgress with a transaction, for this class, undone (its commit failed): false (logged) when that call
+    // kept nothing for this class (refused, no transaction, or already undone).  The player's own thread, right after the failed commit
+    bool UndoClassProgress(MWClassId cls);
+    // Stage 10 chunk 10.10b: whether the character's level is a World of Warcraft level the stock rules give and reward (experience, a quest's
+    // experience, the level achievements' criteria, the level reward mail).  No while the Primary is a class whose world owns its progress (a
+    // Ragnarok or City of Heroes class): its level is its own game's.  THE one test of it (Player::GiveXP, GiveLevel's mail, RewardQuest,
+    // PlayerMenu's quest texts, AchievementMgr's REACH_LEVEL).  The player's own thread, or a thread that reads the player while its map is idle
+    [[nodiscard]] bool IsLevelStockProgress() const;
+    // A change of roles or alignment waiting on its switch (the system's: Player::BeginClassSwitch refuses every other pick meanwhile)
+    [[nodiscard]] bool IsClassMatrixChangePending() const { return m_mwClassSwitch.pending && m_mwClassSwitch.request.matrixChange; }
+    // Stage 2c (D47, U1 to confirm): the ONE place the Primary fallback's order is decided.  The class a change of roles or alignment to these
+    // values makes the Primary when it closes the current one: the first class, in the registry's order, that is open under them and that the
+    // engine can seat as Primary today (_CheckPrimaryClassCandidate), the classes the character holds a record of before the others.  Unset: none.
+    // Stage 5 (chunk 5.1, D61, D82): keptSecondary is the class of the Secondary the change keeps beside the new Primary (unset: none kept); it is
+    // never picked, since a class sits in one slot only
+    // Stage 5b (chunk 5b.1, D82 with the owner's answer of 2026-12-02): nor is a class of another world with a pre-rewrite profile waiting to be
+    // brought over (_IsClassImportWaiting: one blocking read per such candidate, after the gate and the candidate test passed).  Not const: the
+    // world handler's import question takes the Player
+    [[nodiscard]] MWClassId FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, MWClassId keptSecondary = MWClassId());
+    // Stage 2b (D41, D42): the class matrix for this character.  HasClassMatrixAttributes: its two roles and its alignment are all set, the
+    // only case the class switch engine asks the matrix (and the world modules' legacy class lists are not asked).  GetClassClosedReasons:
+    // MWClassMgr::GetClassClosedReasons with its native gender, alignment and two roles (MWClassClosedReason bits, 0 open), whether or not they
+    // are set.  With a switch request (stage 2c): the values that switch is judged by, the ones it lands (a change of roles or alignment), else
+    // the character's
+    // MergedWorlds Meta Progression (research 30 R2 section 4, chunk 30-M2a; PlayerMeta.cpp).  The state is loaded at login and kept through a class
+    // switch reload (never read again there).  GetMetaLiveCombo: the Primary's and the Secondary's records as the ordered pair, Primary first (unset: no Primary).
+    // GetMetaLiveStarts: every start node (kind 0) of the grid whose role is one of the character's two roles; none while the roles are unset
+    // (T505: any number of start nodes per role).  OnMetaLiveLayoutMaybeChanged: at the end of the login load, of a class set change and of a class
+    // switch; a role change empties every layout of every copy, a new pair is announced.  It changes nothing while Meta Progression is off
+    MWMetaState* GetMetaState() const { return m_mwMeta.get(); }
+    [[nodiscard]] MWMetaCombo GetMetaLiveCombo() const;
+    void GetMetaLiveStarts(std::vector<uint16>& starts) const;
+    [[nodiscard]] uint32 GetMetaSpent(MWMetaCombo const& combo, uint8 spec) const;
+    void OnMetaLiveLayoutMaybeChanged(char const* why, bool silent);
+    void SendMetaPendingLines();
+    [[nodiscard]] std::string GetMetaComboText(MWMetaCombo const& combo) const;
+    // 30-M2a-2 (spec 4.2, 5.1-5.6; PlayerMeta.cpp): Meta Points.  MarkMetaPointsDirty: a class's peak or reported level may have moved (every raise of
+    // _RaiseClassPeakLevel, a level change reported by SetClassProgress, the live copy maybe changed, the login); only a flag, worked out by
+    // _UpdateMetaPoints at the next update (never at once: a module's failed commit has undone its report by then).  announce: a rise found then
+    // gets its chat line (only for a copy already worked out since the login or since it became live).  GetMetaPoints: any copy's points as worked
+    // out now (no side effects).  GetMetaWriteBlock: GetSaveBlockReason under its 30-M2a-2 name (66c generalized it; Meta keeps calling it).  The GM
+    // tools (.mwmeta grant, revoke, peak, recompute): AddMetaTestPoints changes test_points (clamped 0-65535); RaiseClassPeakForMetaTest raises the
+    // Primary's or the Secondary's peak_level (never lowers it; capped at the class's max level) and refreshes the spell gate;
+    // RecomputeMetaPointsNow works out the live copy at once (a rise is announced only with announce, or when a level change was waiting to be), or
+    // marks it for the next update while the character is loading, reloading or out of the world (then false).  The player's own thread, or the world thread while the maps are idle
+    void MarkMetaPointsDirty(bool announce);
+    void GetMetaPoints(MWMetaCombo const& combo, MWMetaPoints& points) const;
+    [[nodiscard]] char const* GetMetaWriteBlock() const { return GetSaveBlockReason(); }
+    void AddMetaTestPoints(int32 delta, uint16& oldPoints, uint16& newPoints);
+    bool RaiseClassPeakForMetaTest(uint8 slot, uint8 level, uint8& oldPeak, std::string& refusal);
+    bool RecomputeMetaPointsNow(bool announce, uint16& oldEarned, uint16& newEarned);
+    // 30-M2b-core (spec 3.6, 4.4, 8.4; PlayerMeta.cpp): the apply engine, every edit of the live layout (the current pair's active spec).  Each returns a
+    // MWMetaResult (also kept as the state's lastResult) and, in detail, why; seq and gridVersion are what the edit was staged against (stateSeq, the
+    // grid's version).  ApplyMetaSet (op 0): the resulting set (held - removes + adds) is checked whole (connected to a start, affordable, every
+    // exclusive group within max_held), then committed at once, or nothing changes.  ResetMetaLayout (op 1): every held node refunded, the starts
+    // kept.  StartMetaSpecSwitch (op 2): the live copy's other spec, after a timer or a spell's cast; cancelled by a move, combat, death, a class
+    // switch starting, logout, or CancelMetaSpecSwitch (op 3, true when one was running).  SetMetaSpecNow: .mwmeta spec, at once, no cast, no checks
+    // but a live copy (changed: the spec flipped).  who: for the log (a GM's name, "op 0").  The player's own (map) thread, or the world thread while the maps are idle
+    uint8 ApplyMetaSet(std::vector<uint16> const& adds, std::vector<uint16> const& removes, uint32 seq, uint32 gridVersion, std::string const& who, std::string& detail);
+    uint8 ResetMetaLayout(uint32 seq, uint32 gridVersion, std::string const& who, std::string& detail);
+    uint8 StartMetaSpecSwitch(uint8 spec, uint32 seq, uint32 gridVersion, std::string const& who, std::string& detail);
+    bool CancelMetaSpecSwitch(char const* why, bool interruptCast = true);
+    bool SetMetaSpecNow(uint8 spec, std::string const& who, std::string& detail, bool& changed);
+    [[nodiscard]] bool IsMetaSpecSwitching() const;
+    [[nodiscard]] uint32 GetMetaSpecSwitchMsLeft() const;
+    void OnMetaSpecSwitchCastLanded(uint32 spellId);   // Spell::cast, through OnClassSwitchCastLanded (the map thread)
+    // 30-M3a-core (spec 6.2, 10.1, 10.3; plan Part A "M3a-core", B2, B3; PlayerMeta.cpp): the Meta bonus vector, one total per stat id (percent or
+    // points as spec 6.1 says; 5 means +5%), worked out from the live layout: the effects of the two roles' start nodes (MQ21) and of the held nodes
+    // of the live pair's active spec, world tags filtered (spec 6.5), out-of-combat effects (flag 1) left out while in combat, each total clamped by
+    // its mw_meta_cap row (none: no clamp), then every total times MW.Meta.PvPScale on a battleground or arena map.  All 0 while Meta Progression
+    // is off, the roles are unset or there is no live pair, so every read site is then exactly the stock code.  GetMetaBonus: the total (modules
+    // read it too; 0 for an id past the vector).  GetMetaReadBonus: the same, but 0 while a game form is on when formSkips (the core sites inside
+    // math a form's engine replaces: 3, 4, 5, 6, 7, 8, 9, 41, 42; the form's module owns that number then, spec risk 2).  GetMetaFactor: a read
+    // site's one factor, 1 + total / 100, never below 0 (D1345).  30-M3b-core: 128 slots (MWMeta.h's register).  IsMetaStatLiveHere: the engine
+    // playing now (the game form's world, else WoW and EQ's core) is in the stat's world set (the registry); site 1 reads a slot only then (1 and
+    // 32 outside the Ragnarok and City of Heroes forms, 33 in the City of Heroes form; C3b); the state's inert flag is its opposite.
+    // IsMetaSystemCast: the class switch's or the Meta spec switch's own cast, which 9 and 46 never touch (review Q4; stat 18 owns that cast).  IsMetaStatCapped: a cap row clamped the stat's total (the state's capped flag, M4b NOTES N2).  GetMetaControllerBonus: for a
+    // creature a player controls (a pet, a guardian, a charmed creature; not a vehicle, not a totem's own path), that player's total, else 0 (17,
+    // 48, 49: C3).
+    // RecomputeMetaBonus: works the vector out now; memoryOnly (or loading, a class switch's reload, out of the world) only stores it, else a
+    // change (or one stored earlier and not yet applied) runs UpdateAllStats (with it UpdateMaxHealth and UpdateAllMaxPowers), UpdateSpeed for run
+    // and swim, then OnPlayerMetaBonusChanged; true when the vector changed.  OnMetaCombatStateMaybeChanged: combat entered or left (the
+    // CombatManager's state change, Unit::ClearInCombat); marks it dirty (worked out at the next update, review S1) only when an out-of-combat effect
+    // is in the layout.  The player's map
+    // thread, or the world thread while the maps are idle (the GM commands)
+    static constexpr uint8 MW_META_BONUS_SLOTS = 128;   // MW_META_STAT_COUNT (static_assert in PlayerMeta.cpp; 30-M3b-core, T1176)
+    [[nodiscard]] float GetMetaBonus(MWMetaStat stat) const { return uint8(stat) < MW_META_BONUS_SLOTS ? m_mwMetaBonus[uint8(stat)] : 0.0f; }
+    [[nodiscard]] float GetMetaReadBonus(MWMetaStat stat, bool formSkips) const
+    {
+        return (formSkips && m_mwGameFormWorld != MW_CLASS_WORLD_NONE) ? 0.0f : GetMetaBonus(stat);
+    }
+    [[nodiscard]] static float GetMetaFactor(float bonus) { return bonus > -100.0f ? 1.0f + bonus / 100.0f : 0.0f; }
+    [[nodiscard]] bool IsMetaStatLiveHere(uint16 stat) const;
+    [[nodiscard]] bool IsMetaSystemCast(uint32 spellId) const;
+    void FlushMetaCooldownDeltas(uint32 onlySpellId = 0);     // 30-M3b-core: stat 46's change to the client's cooldown lock, after the go (probe p46); T1249: one spell's only
+    [[nodiscard]] bool IsMetaStatCapped(uint16 stat) const;
+    [[nodiscard]] static float GetMetaControllerBonus(Unit const* unit, MWMetaStat stat);
+    [[nodiscard]] std::array<float, MW_META_BONUS_SLOTS> const& GetMetaBonusVector() const { return m_mwMetaBonus; }
+    bool RecomputeMetaBonus(char const* why, bool memoryOnly = false, bool quiet = false);   // quiet: a change logged at DEBUG (combat)
+    void OnMetaCombatStateMaybeChanged();
+    // 30-M3b-core: a game form started or ended (BeginGameForm, EndGameForm): the numbers that depend on the form are worked out again at the next
+    // update in the world (bonusFormRefresh; only with a vector that is not all 0)
+    void OnMetaGameFormChanged();
+    // 30-M4 (spec 8.1-8.4; PlayerMeta.cpp, Handlers\MetaHandler.cpp): the wire.  IsMetaEditable: Meta on, the state loaded, in the world, the roles
+    // set, a live pair and a start node for its roles (state flag 1 and 0x57C's metaFlags 1; combat, death and the map are left to the op, which
+    // answers 4).  BuildMetaStatePacket: SMSG_MW_META_STATE version 3 (with no state loaded: zeros and lastResult 12); 30-M4b: the echo block at
+    // its end carries echoApplyId, echoResult, echoStateSeq when the state answers a 0x56D (echoApplyId 0: all three 0).  SendMetaState: built and
+    // sent now (clears the pending send).  MarkMetaStateDirty: sent at the next update in the world (_FlushMetaState).  MarkMetaStateOwed: the
+    // outcome of a 0x56D the throttle did not read (8) or could not read (13), kept as lastResult, the state sent at the next update (30-M4b: with
+    // the echo given, when not 0, carried by the next state sent).
+    // BuildMetaViewPacket: SMSG_MW_META_GRID part 3, a read-only layout of a copy this character has (false: none, or a spec other than 1 or 2)
+    [[nodiscard]] bool IsMetaEditable() const;
+    void BuildMetaStatePacket(WorldPacket& data, uint32 echoApplyId = 0, uint8 echoResult = 0, uint32 echoStateSeq = 0) const;
+    void SendMetaState(char const* why, uint32 echoApplyId = 0, uint8 echoResult = 0, uint32 echoStateSeq = 0);
+    void MarkMetaStateDirty();
+    void MarkMetaStateOwed(uint8 lastResult, uint32 echoApplyId = 0, uint32 echoStateSeq = 0);
+    [[nodiscard]] bool BuildMetaViewPacket(MWMetaCombo const& combo, uint8 spec, WorldPacket& data) const;
+    [[nodiscard]] bool HasClassMatrixAttributes() const;
+    [[nodiscard]] uint32 GetClassClosedReasons(MWClassId cls) const;
+    [[nodiscard]] bool IsClassOpen(MWClassId cls) const { return GetClassClosedReasons(cls) == 0; }
+    [[nodiscard]] bool HasClassMatrixAttributes(MWClassSwitchRequest const& request) const;
+    [[nodiscard]] uint32 GetClassClosedReasons(MWClassId cls, MWClassSwitchRequest const& request) const;
+    // Stage 2c (D44): a class the character holds a record of is dormant while its roles and alignment are all set and the class is not open to
+    // it.  Derived, never stored.  A dormant class is left out of the player's listings and rules and every row of it stays as it is, except its
+    // equipment set, which is mailed once a change of roles or alignment is final (stage 8 chunk 8.6, MailClassEquipment); GM tools show it marked.  The Bonus is derived from the Primary and never put to the matrix (D43), so a dormant class can be the active Bonus
+    [[nodiscard]] bool IsClassRecordDormant(MWClassRecordRow const& row) const;
+    void SendClassSet();
+    // Stage 10 chunk 10.7: SMSG_MW_CLASS_LIST with the place the character stands on (the world and plane of its map), when it was not sent since the
+    // login or the place changed since (SendInitialPacketsBeforeAddToMap: a login and every far teleport), or always with force.  The player's own thread
+    void SendClassList(bool force);
+    void UpdateClassSetLevels(); // The character's level changed (Unit::SetLevel): the slots' levels follow, and the client is told
+
+    // MergedWorlds class system, levels per class (PlayerClassSet.cpp; DESIGN.md 4.4, appendix B.5; stage 3b-1).  A slot's real level is its
+    // class's own (the Primary's: the character's own level; a Secondary's: its record's; the Bonus: the Primary's) and its effective level what
+    // it plays at (the Secondary: min(its own, the Primary's)).  0 for an empty slot.  The real XP of the Primary is PLAYER_XP, of a Secondary
+    // its record's.  A class's record (any class the character has held) by (world, class key); null if it has none
+    [[nodiscard]] uint8 GetClassRealLevel(uint8 slot) const;
+    [[nodiscard]] uint32 GetClassRealXP(uint8 slot) const;
+    [[nodiscard]] uint8 GetClassEffectiveLevel(uint8 slot) const;
+    [[nodiscard]] MWClassRecordRow const* GetClassRecord(uint8 world, uint32 key) const;
+    // Stage 3b-2 (MWDevNotes research 14), the world max level clamp of the Primary (PlayerClassSet.cpp).  On a map of a world whose play max
+    // (MWClassMgr::GetWorldPlayMaxLevel) is below the Primary's real level the unit's level (GetLevel()) is that play max: the character plays as
+    // if it were that level, the Secondary and the Bonus follow down.  While it is on, the real level is GetClassRealLevel(MW_CLASS_SLOT_PRIMARY)
+    // and nothing may take GetLevel() as the real level: a real level change goes through GiveLevel (which lifts the clamp first) or calls
+    // LiftWorldLevelClamp before its own SetLevel.  Applied by the character's first update on a map (never at the arrival, where the game identity
+    // forms read the level), lifted before a teleport to a map of another world, at a class switch, at GiveLevel and at logout; never applied,
+    // lifted or cleared while a game identity form is on.  GetUnclampedLevel: GetLevel() unless the clamp is on, then the real level.
+    // GetLevelForMap: the level the character would have on that map (unclamped: GetLevel(), as before).  LiftWorldLevelClamp: the real level put
+    // back on the unit now (announce: the player is told), the next update works the clamp out again
+    [[nodiscard]] bool IsWorldLevelClamped() const { return m_mwClassSet.worldClampLevel != 0; }
+    [[nodiscard]] uint8 GetUnclampedLevel() const { return IsWorldLevelClamped() ? m_mwClassSet.ownLevel : GetLevel(); }
+    [[nodiscard]] uint8 GetLevelForMap(uint32 mapId) const;
+    void RequestWorldLevelClampCheck() { m_mwWorldClampCheck = true; }
+    void LiftWorldLevelClamp(bool announce = false);
+    // The highest level a class's own level can reach: its world's mw_world.max_level (and its mw_class.max_level), never above the configured
+    // max player level.  Stage 10 chunk 10.1: for a class whose world owns its progress the world's and the class's only (the server's max is the
+    // cap of the stock curve, not of Ragnarok's 99)
+    [[nodiscard]] static uint8 GetClassMaxLevel(MWClassId cls);
+    // The level a class the character has never had starts at: the configured start level, the heroic one when cls is the Death Knight (stage 4,
+    // step 0c: by the class being taken on, never by the class byte).  Stage 10 chunk 10.1: 1 for a class whose world owns its progress (a Novice,
+    // a level 1 hero)
+    [[nodiscard]] static uint8 GetNewClassStartLevel(MWClassId cls);
+    // Experience for the Secondary's own record (stage 3b-1; until 37-E4 retires mod-everquest's pool, its spend and, once the gate is on, research
+    // 37's share through AwardBodyExperience).  Raises the record's xp and level on the stock curve (ObjectMgr::GetXPForLevel), stopping at
+    // GetClassMaxLevel; the normal save writes it.  Never touches the character's level, PLAYER_XP, stats or talents.  Sends the class set, and on a
+    // level change tells the class's world handler (OnClassLevelChanged).  perAward (37-E2, PLAN 3.10/Q4; only AwardBodyExperience passes it): an
+    // experience-only change (no level moved) marks the Progression summary dirty and logs DEBUG, with no class-set send and no level seam; a level
+    // change runs the full seam as before.  Returns the experience it took (less than xp at the max level; 0 with no Secondary).  The player's map
+    // thread, or a command
+    uint32 GiveClassXP(uint8 slot, uint32 xp, bool perAward = false);
+    // feed50 (Lane CoH's Live pool spend; the design's atomicity flag): appends the slot's class record row (class, level, experience, flags, peak
+    // level: CHAR_UPS_MW_CHARACTER_CLASS_PROGRESS, an upsert) to trans, so a module that moved a stock-curve Secondary's record (GiveClassXP) can
+    // commit the record in the same transaction as its own rows (mod-everquest's lowered pool), instead of waiting for the character's save.
+    // SetClassProgress refuses a stock class (the one-writer rule), so this is the stock Secondary's way.  Memory is not changed; the character's
+    // next save writes level, xp and peak again.  Only MW_CLASS_SLOT_SECONDARY, with the set loaded, the slot seated, a class whose world does NOT
+    // own its progress (an owned class: SetClassProgress with trans), no class switch pending and its record in memory; false (nothing appended,
+    // DEBUG) otherwise.  A record the database does not hold yet (made in memory since the last save) is inserted here with only these columns,
+    // and the save's upsert (CHAR_UPS_MW_CHARACTER_CLASS_LEVEL) then updates only class, level, xp and peak, so its other columns (rest, health,
+    // powers, talents) keep their defaults: call it for a Secondary whose row is saved (one loaded at login is).  The player's own thread
+    bool AppendClassRecordSave(uint8 slot, CharacterDatabaseTransaction trans);
+    // MergedWorlds research 37 (37-E2; MWExperience.h, PlayerClassSet.cpp), retuned by feed50: THE entry for experience a body earned.  Behind
+    // the gate (MWExperience::AreSharesOn) it feeds the seated Secondary SecondaryShare percent (50) of award.amount and, for a class whose world
+    // owns its progress, of award.jobAmount, when the award's world and the class's are one game (MWExperience::IsSameGame: Azeroth and Norrath
+    // count as one).  A flat percent: no conversion, no level scaling.  Stock curve: GiveClassXP (capped at MaxLevelsPerAward of the bar) and, at
+    // its top, OnPlayerGiveXPToProgression with the slot (EverQuest AA; a WoW Secondary at its top takes nothing); an owned class: its handler's
+    // CreditClassExperience (the module caps).  While the Primary is at its top it hands the Bonus the award's raw amount through
+    // OnPlayerGiveXPToProgression with MW_CLASS_SLOT_BONUS (the module applies its own share, D1999/T920 Q2), only on an award the Primary takes
+    // (T954; O-315 answered T957: a quest at the max or an area discovered at the max that a seated class can use, HasUsableExperienceAtMax,
+    // counts as one), only from the same game, and never while the world clamp holds the Primary (T953).  The Bonus gets no feed of its own.
+    // Returns what the Primary takes: award.amount (clamped to uint32) when award.primaryTakes, else 0; ALWAYS that, gate on or off, guard or not.
+    // Never raises the Primary's level.  Not re-entrant: a nested call is logged and gives no share.  The player's map thread (or the world
+    // thread, as GiveXP's callers).  primaryTakes true means the Primary is paid as experience in its own system (T961: modules pass true for
+    // RO/CoH kills and quests paid as experience, false only for money); stock callers (Player::GiveXP, and the exploration branch at the max
+    // while HasUsableExperienceAtMax) pass world MW_WORLD_AZEROTH; a module passes false only for an award paid in money
+    uint32 AwardBodyExperience(MWXPAward const& award);
+    // MergedWorlds research 37 (37-E2; owner question O-315 answered T957, design T958): at the server's max, can a seated class still use
+    // experience, so a quest pays it (and not the max-level gold) and an area discovered at the max lets the Bonus earn?  False unless
+    // MWExperience::AreSharesOn (no hook is asked while the gate is shut); then OnPlayerCanUseExperienceAtMax (mod-everquest answers in 37-E4: a seated
+    // EverQuest Secondary or Bonus below its level top, or at it and not at its AA top).  A pure query.  The callers ask it only for the max-level
+    // reason: the world clamp, an owned Primary and a module's money rule still pay gold (+ the Secondary's share)
+    [[nodiscard]] bool HasUsableExperienceAtMax() const;
+    // The Primary's talent hold level (MWClassSet::talentHoldLevel; TODO T29).  The setter keeps it in memory for the record's save; while the
+    // character loads (a module's OnPlayerLoadFromDB) it is written with mw_character at the end of the load
+    [[nodiscard]] uint8 GetClassTalentHoldLevel() const { return m_mwClassSet.talentHoldLevel; }
+    void SetClassTalentHoldLevel(uint8 level);
+    // Sets MWCharacterFlags bits on mw_character (written at once in the world, at the end of the load while loading)
+    void AddClassSetFlags(uint32 flags);
+    // Stage 6 chunk 6.1 (D107): a GM's setter of the Secondary's own level (.mwclass level secondary).  The record takes the level with no experience
+    // in it (as the stock .character level leaves PLAYER_XP 0), and the same seam as GiveClassXP follows (the slots' levels worked out again, a WoW
+    // Secondary's powers, held talents, glyph sockets and builds message, the class set sent, the world handler's OnClassLevelChanged).  The level
+    // must be 1 to GetClassMaxLevel; false with refusal set otherwise or with no Secondary.  Nothing is written now: the next save writes the record.
+    // The Primary's level is not set here (.mwclass level primary goes through the stock GiveLevel).  The player's map thread, or a command
+    bool SetClassRealLevel(uint8 slot, uint8 level, std::string* refusal = nullptr);
+
+    // MW-DEV 66c (66e design Rev 2 M1): why SaveToDB would refuse to write this character now, nullptr when it would not: the three refusals of
+    // SaveToDB (PlayerStorage.cpp), in its order: a swapped profile never taken on, 8c1's logout without the save, .mwinv nosave.  Lane Two's
+    // 30-M2a-2 GetMetaWriteBlock, generalized and renamed (that name stays as a wrapper).  Every write of player state outside SaveToDB asks it
+    // first (the Meta writes, the appearance learns and the first-login pass).  Like GetMetaWriteBlock it does not ask SaveToDB's "!create"
+    [[nodiscard]] char const* GetSaveBlockReason() const;
+
+    // MW-DEV 66c, core transmog: learning (MWDevNotes research 20 Revision 1 T.3, D800-D803; 66e design Rev 2 sections 2, 3 and 5.3;
+    // PlayerAppearance.cpp).  Learned appearances are the character's, stored by item entry (E3); the look index answers "already have this look"
+    // (E5, E6).  The player's own thread (its map thread; the world thread while it is in no map or the maps are idle)
+    //
+    // LearnAppearance: learns itemEntry (false: already known by entry, no look in any world, a source that is not an own learn's, or the learned set
+    // not loaded: a character being created).  The row is written at once by its own async insert unless GetSaveBlockReason blocks; then it waits in
+    // memory for the next allowed save (M1).  announce: the chat line (D710) and SMSG_MW_TRANSMOG_LEARNED (0x556), only while in the world and not
+    // loading.  66c2 (O-328): an entry held as source 8 (the account import) is relabeled to source instead, learned_at kept, written the same way,
+    // never announced, and the answer is false
+    bool LearnAppearance(uint32 itemEntry, uint8 source, bool announce);
+    // D801: beside each SetBinding(true) on the player's own item, at every store and equip, and where a loot-trade or refund window ends with the
+    // item kept.  Learns the item (source BOUND, announced) when it is the player's, untradable (soulbound, account-bound, or its world's handler's
+    // IsUntradable) and neither loot-tradeable nor refundable; else nothing.  Silent and skipped while the player loads (the first-login pass has
+    // those items).  While a hold is on (HoldBoundAppearanceLearns) the item is only noted and judged at the release
+    void LearnBoundAppearance(Item* item);
+    // D801's delay where the core binds an item first and sets its loot-trade or refund flag after (StoreNewItem, the vendor's purchase): used only
+    // through the scoped MWBoundLearnHold (MWAppearance.h), so every hold is released.  Inside it LearnBoundAppearance notes the item's guid; at the
+    // last release each noted item is found again by guid (_FindOwnItemForAppearance) and judged against its flags as they are then.  Nested holds count
+    void HoldBoundAppearanceLearns() { ++m_mwBoundLearnHold; }
+    void ReleaseBoundAppearanceLearns();
+    [[nodiscard]] bool HasLearnedAppearance(uint32 itemEntry) const;                         // by entry
+    [[nodiscard]] bool HasLearnedLook(uint8 world, uint8 slot, uint32 lookKey) const;        // by look (E5, E6)
+    [[nodiscard]] bool TeachesNewLook(ItemTemplate const* proto) const;                      // E6: some world's slot the item draws in has no learned look
+    [[nodiscard]] uint32 GetLearnedAppearanceCount() const { return uint32(m_mwLearnedAppearances.size()); }
+    [[nodiscard]] std::unordered_map<uint32, MWLearnedAppearance> const& GetLearnedAppearances() const { return m_mwLearnedAppearances; }
+    [[nodiscard]] bool AreAppearancesBuilt() const { return m_mwClassSet.loaded && (m_mwClassSet.flags & MW_CHARACTER_FLAG_APPEARANCES_BUILT) != 0; }
+    // GM .appearance reset: forgets every learned appearance (memory and rows, at once); withPass also clears the 0x80 marker, so the first-login pass
+    // runs again at the next login.  Refused (false, refusal set) when GetSaveBlockReason blocks.  The world thread while the maps are idle
+    bool ResetLearnedAppearances(bool withPass, std::string& refusal);
+    // D803: at the end of the login load, when the 0x80 marker is not set: asks the database for the bound items the character owns and its parked
+    // classes' rewarded quests (one async query); the answer runs the pass (_RunFirstLoginAppearancePass)
+    void StartFirstLoginAppearancePass();
+
+    // MergedWorlds class system, stage 6 chunk 6.1 (MWDevNotes research 11 sections 3.3, 3.4 and 3.10; PlayerClassSet.cpp): spells learned once for
+    // the character.  The learned record (mw_character_learned_spell) is loaded at login, saved in the character's save and deleted with it; in
+    // chunk 6.1 nothing writes a row, so it is empty for everyone and HasLearnedClassSpell answers false.  The player's own thread
+    //
+    // Whether a gated spell is in the learned record (learned at all, whatever its state)
+    [[nodiscard]] bool HasLearnedClassSpell(uint32 spellId) const;
+    [[nodiscard]] std::unordered_map<uint32, MWLearnedClassSpell> const& GetLearnedClassSpells() const { return m_mwLearnedSpells; }
+    // The level a slot's class is judged at by the gate (research 11 section 3.10 with the owner's W1: once a spell is unlocked for a class it stays
+    // unlocked for that class, so a class never loses a spell because its OWN level went down): a class's own level for the gate is the highest of
+    // its level, its record's peak_level and its talent hold level; the Primary is judged at its own; the Secondary at the lower of its own and the
+    // Primary's gate level (a class HELD by the Primary counts by the level it plays at); the Bonus at the Primary's.  0 for an empty slot
+    [[nodiscard]] uint8 GetClassSpellGateLevel(uint8 slot) const;
+    // The state a spell has, or would have once learned, for the active classes at their gate levels (NOT_GATED for a spell that is not gated).
+    // Read only: chunk 6.1 asks it only for the GM commands
+    [[nodiscard]] MWClassSpellStateInfo GetClassSpellState(uint32 spellId) const;
+
+    // Stage 6 chunk 6.2 (research 11 sections 3.3 to 3.7 and 3.9; the owner's W1, W2, W4, W5, W6, W11, W13; the coordinator's points 1 to 5): the
+    // gate on for Norrath.  A gated spell is learned through the learned record; it is in the spell map, as a TEMPORARY entry the save never writes,
+    // only while an active class has reached its level for it (unlocked), and kept out while none has (locked) or while no active class has a level
+    // row for it at all (dormant).  The player's own thread (its map thread, the login on the world thread, the class switch's reload).
+    //
+    // Whether the gate works for this character now: its class set is loaded, its take-over is done (or being done by this load), and a take-over
+    // that did not commit has not switched it off for this session
+    [[nodiscard]] bool IsClassSpellGateOn() const;
+    // Whether an active class has a level row for the spell (else a learned gated spell is dormant; before chunk 6.5b a learn of it went the stock
+    // way, the fourth case of research 11 section 3.3, which D225 ended: the take-over's count reads it)
+    [[nodiscard]] bool HasActiveClassSpellRow(uint32 spellId) const;
+    // Works out every learned spell's state for the active classes at their gate levels and makes the spell map follow: a live row of a gated
+    // spell that an active class has a row for is taken into the record (adopted); an unlocked spell missing from the map is added (quietly in
+    // the world, with one chat line, W11); a learned spell in the map that is no longer unlocked is taken out (_LockClassSpell: only the
+    // first-login Secondary setter can do that in the world, the coordinator's point 1a).  In the world, when anything changed, the client gets
+    // SMSG_MW_CLASS_SPELLS and the modules OnPlayerClassSpellsChanged.  At a load (the login, the switch's reload) silent.  True when it changed
+    // anything
+    bool UpdateClassSpells();
+    // The level, the class set or the record changed in the world: UpdateClassSpells runs at the next safe point (the end of GiveLevel, of the
+    // Secondary's level seam, of a class set change, of a learn, or the start of the next update)
+    void MarkClassSpellsChanged() { m_mwClassSpellsDirty = true; }
+    void ProcessClassSpellsChange();
+    // SMSG_MW_CLASS_SPELLS (0x541): the learned record's spells that are not dormant, with their level rows, and the abilities to come.  force: the
+    // login and the switch send it whatever was sent before; otherwise only when it differs from the last one sent.  MW-DEV stage 10 chunk 10.5 (TODO
+    // T108 e): while a game form is on (GetGameFormWorld), a locked entry is sent as a dormant one and an entry to come is left out, so the client lists
+    // none of the class spells in the form's spell book; the form's start and end send it again at the next safe point
+    void SendClassSpells(bool force = false);
+    void BuildClassSpellsPacket(WorldPacket& data) const;
+
+    // MergedWorlds class switch engine (PlayerClassSwitch.cpp; DESIGN.md 5 and appendix B.3).  BeginClassSwitch checks the switch, then the
+    // player casts castSpellId (0: no cast); the switch itself is carried out on the player's next update after the cast went through
+    // (_UpdateClassSwitch, on the map thread), never inside the spell.  Every refusal tells the player why, and is also written to refusal when
+    // given (a GM command shows it to the GM).  Called from a command (world thread, maps not updating) or the player's map thread.  One change
+    // at a time: the Secondary (stage 3a-2), or from stage 4 (chunk 4.2) the Primary WoW class to another WoW class with the Secondary kept
+    bool BeginClassSwitch(MWClassSwitchRequest const& request, uint32 castSpellId, std::string* refusal = nullptr);
+    void CancelClassSwitch(bool interruptCast, std::string const& message);
+    void OnClassSwitchCastLanded(uint32 spellId);   // Spell::cast, a cast that went through (the map thread)
+    [[nodiscard]] bool IsClassSwitchPending() const { return m_mwClassSwitch.pending; }
+    [[nodiscard]] MWClassSwitchRequest const& GetPendingClassSwitch() const { return m_mwClassSwitch.request; }
+    // The character's state allows a switch (in the world, alive, out of combat, not in a game identity form ...); reason says why not
+    // Stage 10 chunk 10.11's fix batch (research 15a section 2.4, D384): border, a border request's: the battleground, queue and dungeon finder tests are passed
+    // Lane Core classset31 step D (D10): inPlace, MWClassSwitchRequest::inPlace's: "in another world's form" and "the form borrows the carried slots"
+    // are passed while the form on is the one of the map stood on (IsInPlaceFormHere); a module's own set registered in the slots still refuses
+    bool CanSwitchClassesNow(std::string& reason, bool border = false, bool inPlace = false) const;
+    // Lane Core classset31 step D (D10): a game form is on and it is the form of the world of the map stood on
+    [[nodiscard]] bool IsInPlaceFormHere() const;
+    // Lane Core classset31 step D (D10): an in-place change left the form and it is to be put back (the return mark, _UpdateInPlaceFormReturn): the
+    // world (MW_CLASS_WORLD_NONE: no mark).  For the GM tools and the modules' guards
+    [[nodiscard]] uint8 GetInPlaceFormReturnWorld() const { return m_mwInPlaceFormWorld; }
+
+    // MergedWorlds class system, stage 10 chunk 10.11: the border (PlayerClassSwitch.cpp, the block at its end; MWDevNotes research 15a sections 1.3, 2.3
+    // to 2.5, 3.1, research 15b sections 2.1 to 2.5).  DoesClassSetFitPlace: the Primary is in the place's Primary mask and the Secondary none or in its
+    // Secondary mask (mw_world_rule; a place with no rule binds nobody).  DoesClassPairFitPlace: the same for any pair.  ResolveBorderSet: the one
+    // resolver, the set the character would have on that place and the step that gave it (MWBorderStep); memory only, never the database, so a packet
+    // handler may ask it (GetLevelForMap); skipped: classes not to take as the Primary (the departure's pass over a class with a pre-rewrite profile
+    // waiting).  GetWorldSetRow: the remembered set of a place by its setup key (MWWorlds::SetupKey: Norrath reads Azeroth's; classset31 step C),
+    // nullptr when none.  The player's own thread (or the world thread while the maps are idle)
+    [[nodiscard]] bool DoesClassSetFitPlace(uint8 world, uint8 plane) const;
+    [[nodiscard]] static bool DoesClassPairFitPlace(MWClassId primary, MWClassId secondary, uint8 world, uint8 plane);
+    // Stage 10 chunk 10.12's fix batch (review M2, S3): mapId is the destination map (the one stood on, for the arrival repair): a Primary candidate of
+    // steps (a), (b) and (c) its world handler would not seat there (CanSeatClassOnMap) is passed over, the first one kept in out.seatRefused
+    uint8 ResolveBorderSet(uint8 world, uint8 plane, uint32 mapId, MWBorderResolution& out, std::vector<MWClassId> const* skipped = nullptr) const;
+    [[nodiscard]] MWWorldSetRow const* GetWorldSetRow(uint8 world, uint8 plane) const;
+
+    // MergedWorlds research 18 chunk 18.3 (R.6, as cut by R3.2; D620): the identity of each world, its gender and flags (MWIdentityFlags,
+    // mw_character_identity), loaded at login before the position (PlayerIdentity.cpp).  GetIdentityGender never fails: world 0, or a world with no
+    // row, answers the native gender (memory only).  IsIdentitySetUp: the row's MW_IDENTITY_FLAG_SET_UP; with no row only world 0 is set up.
+    // SetIdentity: memory, written by the next save (creation 18.4, the gender reset 18.20).  World 0's row follows the native gender at every save.
+    // Written on the thread that owns the player (its map thread, or the world thread at login); the getters read on that thread, which includes
+    // another player on the same map reading it (mod-rowow partner skills, viewers)
+    [[nodiscard]] uint8 GetIdentityGender(uint8 world) const;
+    [[nodiscard]] bool IsIdentitySetUp(uint8 world) const;
+    [[nodiscard]] bool HasIdentityRow(uint8 world) const;
+    [[nodiscard]] uint32 GetIdentityFlags(uint8 world) const;
+    void SetIdentity(uint8 world, uint8 gender, uint32 flags);
+
+    // MergedWorlds research 18 chunk 18.14 (R.7.2 D554/D555, R2.6 D604): the last position in each world (mw_character_world_position) and the
+    // last world played (mw_character.last_world).  GetWorldPositionRow: nullptr when none (start at the world's start).  GetWorldPositionSub: the
+    // world handler's sub-key (Primal Earth's side), 0 without one.  WriteWorldPosition: THE writer of a world's row (memory + REPLACE into trans,
+    // or its own async statement without one); WriteLastWorld the same for the column.  Written by every save for the place stood on and at a
+    // world change for the world left (a battleground or arena writes its entry point, under the entry point's world).  The player's own thread
+    [[nodiscard]] MWWorldPositionRow const* GetWorldPositionRow(uint8 world, uint8 sub) const;
+    // The newest row (updatedAt) of any of the worlds, any sub; nullptr when none.  Lane Two 18.19b1: Azeroth and Norrath share one place (O-291), so
+    // a login into either takes GetNewestWorldPositionRow({0, 5}); Primal Earth's Neutral takes GetNewestWorldPositionRow({2}) (both sides)
+    [[nodiscard]] MWWorldPositionRow const* GetNewestWorldPositionRow(std::initializer_list<uint8> worlds) const;
+    [[nodiscard]] uint8 GetWorldPositionSub(uint8 world) const;
+    void WriteWorldPosition(uint8 world, uint8 sub, WorldLocation const& loc, uint16 zone, CharacterDatabaseTransaction trans = nullptr);
+    void WriteLastWorld(uint8 world, CharacterDatabaseTransaction trans = nullptr);
+    // MW-DEV 18.19b (PlayerLoginIdentity.cpp, MWLoginIdentityState.h): login by world identity.  SetMWLoginWorld: the LoginQueryHolder's world,
+    // before LoadFromDB (MW_LOGIN_IDENTITY_PLAIN: a plain login).  GetMWLoginIdentityWorld: the identity this login entered as (a plain
+    // Azeroth/Norrath sibling login's too, O-291), MW_LOGIN_IDENTITY_PLAIN for none, and again once the login was refused, sent back to S*, or
+    // left the world entered before its seat (18.19 review S5).  The player's own thread
+    void SetMWLoginWorld(uint8 world) { m_mwLoginIdentity.requestedWorld = world; }
+    [[nodiscard]] uint8 GetMWLoginIdentityWorld() const { return m_mwLoginIdentity.world; }
+    // MW-DEV 18.19b2 (PLAN Rev 1 S8): the login ward, from the arrival of an identity login whose set does not fit yet to its seat (or the cap's
+    // return).  18.19 review S6/S7: only the client's own commands are refused, at their opcode handlers (cast, use item, attack swing, pet action
+    // and pet cast); server, module and GM casts never are.  RefuseWhileLoginWarded: true while warded, and tells the player why (at most every two
+    // seconds).  The player's own thread
+    [[nodiscard]] bool IsLoginWarded() const { return m_mwLoginWard; }
+    bool RefuseWhileLoginWarded() { return m_mwLoginWard && _TellLoginWardRefusal(); }
+    // Stage 10 chunk 10.12 (research 15a section 9.1 row 10.12, SHARED.md): false only while the character stands on a map whose place its set does not
+    // fit (after an arrival with no departure's switch: a login, a fallback arrival, a border crossed as it was) and the arrival repair has not seated a
+    // set yet.  Memory only, and one member test for a character whose set fits (the arrival repair's flag); true until the arrival's check is asked
+    // (SendInitialPacketsAfterAddToMap).  While false, no experience: Player::GiveXP, Player::GiveClassXP, and mod-everquest's OnPlayerGiveXP neither
+    // fills the Secondary's pool nor banks a capped anchor's.  (No form either, but BeginGameForm asks DoesClassSetFitPlace for the map itself, flag or
+    // not; the Ragnarok and City of Heroes rewards are given only in their forms.)  The player's own thread (or the world thread while the maps are idle)
+    [[nodiscard]] bool DoesClassSetFitHere() const;
+    // The client set its player up after the last arrival (CMSG_SET_ACTIVE_MOVER, the end of its PostInitActivePlayer): the arrival repair's switch
+    // waits for it, since a switch's spell list and action bars that reach a client still setting its player up make it drop, and tell the server to
+    // delete, every button of a spell it does not know yet.  World thread (WorldSession::HandleSetActiveMoverOpcode, PROCESS_THREADUNSAFE: the maps idle)
+    void SetBorderClientReady() { m_mwBorderClientReady = true; }
+    // Stage 10 chunk 10.11's fix batch.  ShouldTellSwitchLine: a chat line of the class switch engine (SendSwitchMessage) goes out, unless a border's
+    // switch (the departure's or the arrival repair's, while IsBorderChatQuiet) already told it since the border began: one line per distinct reason.
+    // LeaveQueuesAfterBorder (D384, research 15a sections 2.4 and 6.4): the battleground, arena and dungeon finder queues the character still holds after
+    // a border are left, with one chat line; the queue of the battleground or arena it is entering or is in stays (its invitation's teleport is the
+    // usual border).  The queue managers are the world thread's: a border only marks it (HasBorderQueueLeave, on the map's thread) and
+    // WorldSession::Update's thread-unsafe part calls it, while the maps are idle.  SetDebugRefuseReentry: GM .mwclass refusereentry (a test tool)
+    bool ShouldTellSwitchLine(std::string const& text);
+    [[nodiscard]] bool IsBorderChatQuiet() const { return m_mwBorderChatQuiet; }
+    void SetBorderChatQuiet(bool quiet) { m_mwBorderChatQuiet = quiet; }
+    [[nodiscard]] bool HasBorderQueueLeave() const { return m_mwBorderLeaveQueues; }
+    void LeaveQueuesAfterBorder();
+    void SetDebugRefuseReentry(bool refuse) { m_mwDebugRefuseReentry = refuse; }
+    // A blocking read of one class's record flags and of its rows in the parked and combination tables (MWClassRecordState)
+    bool QueryClassRecordState(MWClassId cls, uint32 key, MWClassRecordState& state) const;
+    // The legacy import (stage 3a-3): whether a Secondary of cls (unset: no Secondary) under the current Primary would be brought over from a
+    // pre-rewrite profile if it were switched to now (pending), and what its world handler read (import, or the refusal).  Blocking reads, no
+    // write; the class switch engine and GM .mwclass info.  False when a read failed
+    bool QueryClassImport(MWClassId cls, uint32 key, bool& pending, MWClassImport& import, std::string& refusal);
+    // While set, CanUseItem does not check an item's required level (the class switch's restore of a combination's own gear)
+    [[nodiscard]] bool IsEquipLevelCheckSuspended() const { return _equipLevelCheckSuspended; }
+    // Raised by the class switch engine each time a switch commits (the player's map thread).  Player::ActivateSpec's late action bar load takes
+    // it when its query is issued and drops its result if a switch ran in between (spec section 10 risk 6)
+    [[nodiscard]] uint32 GetClassSwitchSerial() const { return m_mwClassSwitchSerial; }
+    // Stage 4 (chunk 4.2): what the Azeroth handler's OnClassActivated gives a WoW class entering the Primary slot after the switch's reload
+    // (PlayerClassSwitch.cpp): the first time, the class's start outfit (equipped, else in the bags, else mailed) and its create cast spells
+    // (D24, D25); whenever the new combination came with no action button at all, the class's create buttons (D21).  Stage 5 (chunk 5.2; the
+    // owner, 2026-12-02: "yes with outfit"): the same for a WoW class entering the Secondary slot (slot MW_CLASS_SLOT_SECONDARY).  "The first
+    // time" is the class's first time in ANY slot (no record, nothing parked: MWClassRecordState::IsNew), so a class gets its outfit once,
+    // in the slot it first enters.  The player's map thread
+    void ApplyWowClassStart(MWClassId cls, uint8 slot, bool firstTime);
 
     void Initialize(ObjectGuid::LowType guid);
     static uint32 GetZoneIdFromDB(ObjectGuid guid);
@@ -1842,6 +3229,12 @@ public:
 
     [[nodiscard]] uint32 GetMoney() const { return GetUInt32Value(PLAYER_FIELD_COINAGE); }
     bool ModifyMoney(int32 amount, bool sendError = true);
+    // Chunk W2a (W2.8, research 19 D585; W4, T252 a).  The own money while a form is on: adds amount to m_mwGameFormOwn.money.  False, nothing changed:
+    // no form on (use ModifyMoney), below 0, above MAX_MONEY_AMOUNT or the trial cap.  Memory only; the caller's SaveGoldToDB(trans) writes it.
+    // OnPlayerMoneyChanged not called; the gold criterion updated when it grows.  The player's own thread
+    bool ModifyGameFormOwnMoney(int32 amount);
+    // m_mwGameFormOwn.money while a form is on or in its put-back window (_ApplyGameFormOwnValues' predicate), else GetMoney().  Memory only
+    [[nodiscard]] uint32 GetCharacterOwnMoney() const;
     [[nodiscard]] bool HasEnoughMoney(uint32 amount) const { return (GetMoney() >= amount); }
     [[nodiscard]] bool HasEnoughMoney(int32 amount) const
     {
@@ -1891,6 +3284,31 @@ public:
     void SendItemRetrievalMail(uint32 itemEntry, uint32 count); // Item retrieval mails sent by The Postmaster (34337)
     void SendItemRetrievalMail(std::vector<std::pair<uint32, uint32>> mailItems); // Item retrieval mails sent by The Postmaster (34337)
     void SendItemRetrievalMail(Item* item); // As above, but for a pre-created item (preserves randomPropertyId)
+    // MergedWorlds stage 9 chunk 9.8 (Nathan's answer Z5, TODO T129; MWDevNotes research 13 section 6.4): the mail for a stock path that would otherwise
+    // create nothing, or drop the excess, when no carried inventory that may hold the item has room.  The contract:
+    //  - The caller asked CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemEntry, owed, &noSpace) ("anywhere", so the selected inventory and then the
+    //    overflow order) and got storeResult; it calls this BEFORE it stores dest, then stores dest exactly as it did (the overflow and its chat line
+    //    unchanged).  notStored: what that call could not place (its no_space_count, or owed for a caller that stores all or nothing).
+    //  - Only a lack of room is mailed: storeResult must be EQUIP_ERR_INVENTORY_FULL, and the part CanTakeMoreSimilarItems refuses (the unique count, a
+    //    limit category) is taken off.  Any other refusal (an item the character may not hold more of, no template, a world container) mails nothing
+    //    and the caller answers as it did.  So stored + mailed <= owed, and nothing is both stored and mailed (dest holds only what fits).
+    //  - Never mailed: a conjured item (the mail would let it outlive the logout that deletes it); an item with a carry limit (MaxCount, or a limit
+    //    category counted in the bags) beyond that limit, counting the copies already in the character's mailbox (the unique test does not see a
+    //    mail, so a path run again could otherwise pile copies up there).
+    //  - The mail is the stock retrieval mail (sender The Postmaster 34337, "Recovered Item"), but it does not expire (a life of ten years; the owner,
+    //    2026-12-05).  Not the stock entry
+    //    overloads themselves: they drop a random property, send nothing at all for a count above MaxCount and put up to 14 items in a mail.  Here
+    //    the items are the character's (created without an owner, which is set after) with the random property kept, one stack an item, twelve
+    //    items a mail, in one transaction.
+    //  - No quest count, achievement or "item obtained" hook for the mailed part, as the quest reward's mail: they run when the mail is taken
+    //    (MoveItemToInventory).  The player is told once, one system line; the caller sends its stock error only for what was not mailed.
+    //  - The freeze (AreCarriedSlotsBorrowed): nothing overflows, so "no room" means the stock slots only while another inventory may have room.  The
+    //    rest is mailed all the same: nothing can be lost, and no more is mailed than the same paid paths mail with every inventory full, so the freeze
+    //    opens no way to pile up mails.  Storing into an inventory that is not selected would break the freeze.  The line then says the other bags
+    //    are put away, not that every bag is full.
+    //  - Opt-in: a caller is a path with a cost, a cooldown or a once-only gain.  A free path a player can repeat at will must not call it (a mailbox
+    //    must not become unlimited storage).  path: a few words for the log line.  Returns the count mailed (0: nothing mailed).  The player's thread
+    uint32 MailItemsWithNoRoom(uint32 itemEntry, uint32 owed, uint32 notStored, InventoryResult storeResult, int32 randomPropertyId = 0, char const* path = "");
 
     /*********************************************************/
     /*** MAILED ITEMS SYSTEM ***/
@@ -1933,7 +3351,9 @@ public:
 
     void SendProficiency(ItemClass itemClass, uint32 itemSubclassMask);
     void SendInitialSpells();
-    void SendLearnPacket(uint32 spellId, bool learn);
+    // MergedWorlds (stage 6 chunk 6.2, research 11 section 2.9): quiet writes the trailing byte 1 the client reads as "no chat line, no action bar
+    // change" (also forced while UpdateClassSpells runs, m_mwQuietSpellPackets)
+    void SendLearnPacket(uint32 spellId, bool learn, bool quiet = false);
     bool addSpell(uint32 spellId, uint8 addSpecMask, bool updateActive, bool temporary = false, bool learnFromSkill = false);
     bool _addSpell(uint32 spellId, uint8 addSpecMask, bool temporary, bool learnFromSkill = false,
         bool sendPacket = true);
@@ -1947,13 +3367,99 @@ public:
     void learnQuestRewardedSpells(Quest const* quest);
     void learnSpellHighRank(uint32 spellid);
     bool CheckSkillLearnedBySpell(uint32 spellId);
+    // CheckSkillLearnedBySpell's question for any race, class byte and active classes, logging nothing (stage 4, step 0h; Player.cpp)
+    [[nodiscard]] bool IsSpellSkillValidFor(uint32 spellId, uint8 race, uint8 classByte, std::vector<MWClassId> const& activeClasses, uint32* errorSkill = nullptr) const;
     void SetReputation(uint32 factionentry, float value);
     [[nodiscard]] uint32 GetReputation(uint32 factionentry) const;
     std::string const& GetGuildName();
     [[nodiscard]] uint32 GetFreeTalentPoints() const { return GetUInt32Value(PLAYER_CHARACTER_POINTS1); }
     void SetFreeTalentPoints(uint32 points);
-    bool resetTalents(bool noResetCost = false);
+    // MergedWorlds stage 5 (chunk 5.3, D53, D54; MWDevNotes research 10 section 5.3): talents by class.  A talent belongs to the WoW class of its
+    // tab (TalentTab.ClassMask, one class per tab).  Each active WoW class has its own spent points and its own allowance: the Primary's are the
+    // stock ones (m_usedTalentCount, PLAYER_CHARACTER_POINTS1, CalculateTalentsPoints' map 609, quest, bonus and module rules, the class taken
+    // from the class byte as every rule takes it, GetWowClassRuleMask), a WoW Secondary's are counted beside them (m_mwSecondaryUsedTalentCount)
+    // and its free points are worked out (allowance from the lower of its own level and the Primary's since stage 6 chunk 6.4a, minus what it
+    // spent, 0 on its Primary version; never stored).  A talent of no active WoW class
+    // counts for nobody and is never learned or loaded (_LoadTalents leaves its row in the table).  With one WoW class every answer is the stock
+    // one.  The player's own thread (its map thread, or the world thread while it is in no map), as the stock talent code
+    //
+    // The slot whose points a talent of this tab counts against: MW_CLASS_SLOT_PRIMARY (the class byte's tab while the Primary is a WoW class;
+    // before the class set is loaded, the class byte's tab), MW_CLASS_SLOT_SECONDARY (the WoW Secondary's tab), else MAX_MW_CLASS_SLOTS (nobody)
+    [[nodiscard]] uint8 GetTalentClassSlot(uint32 talentTabId) const;
+    [[nodiscard]] uint8 GetTalentSpellClassSlot(uint32 talentSpellId) const;   // The same for a talent rank spell (MAX_MW_CLASS_SLOTS when not one)
+    [[nodiscard]] bool HasWowSecondaryForTalents() const;                       // The Secondary slot holds a WoW class (with the class set loaded)
+    [[nodiscard]] uint32 GetUsedTalentPoints(uint8 slot) const;                 // The points spent in the active spec by that slot's class
+    // Primary: PLAYER_CHARACTER_POINTS1; a WoW Secondary: allowance - spent when its live build can be changed (stage 6 chunk 6.4a: its Secondary
+    // version), else 0 (its Primary version, which cannot be changed in the Secondary slot)
+    [[nodiscard]] uint32 GetClassFreeTalentPoints(uint8 slot) const;
+    // A talent reset of the active spec, by D114 (stage 6 chunk 6.4a, research 11a section 5): EVERYTHING CHANGEABLE, for one price.  slotMask
+    // (bits 1 << MW_CLASS_SLOT_*; MW_TALENT_RESET_ALL_CLASSES, the default, is both): the Primary's bit clears the Primary's own build; the
+    // Secondary's bit clears the WoW Secondary's Secondary version under the current Primary, whether it is the one in use (live) or not (cleared
+    // where it rests, in a transaction of its own).  A WoW Secondary's Primary version is never cleared here: it can only be reset with its class
+    // in the Primary slot.  With one WoW class this is the stock reset.  Nothing resets talents automatically any more (D120)
+    bool resetTalents(bool noResetCost = false, uint8 slotMask = MW_TALENT_RESET_ALL_CLASSES);
+    // Stage 6 chunk 6.4a (the owner's X5: a later reset clears only the builds of the combinations it closed): clears the given builds' talents and
+    // their pick rows in the active spec, whichever builds they are (a live one in memory, as the stock reset; one at rest in its own waited
+    // transaction), for one price when anything was cleared.  resetTalents chooses what is changeable and calls it; the forced gender, roles and
+    // alignment selection (not built) passes its own list.  False: nothing was cleared (nothing spent, too little money, or the parked part did
+    // not commit; then nothing at all changed).  The player's own thread
+    bool ResetTalentBuilds(std::vector<MWBuildKey> const& builds, bool noResetCost);
+
+    // MergedWorlds stage 6 chunk 6.4a (MWDevNotes research 11a sections 1, 2, 4, 7; PlayerClassSet.cpp): talent builds.  A WoW class in the
+    // Secondary slot has its Primary version (its own build: in effect, cannot be changed) and a Secondary version per Primary (free to fill), a
+    // toggle between them stored per class and Primary.  The player's own thread (its map thread, or the world thread for a command or the
+    // client's request), as all talent code
+    //
+    // The key of the build that is live for the slot's class (its own for the Primary; for a WoW Secondary the toggle's version under the current
+    // Primary; a pair with no stored toggle is on its own build, research 11a 1.3).  World MW_CLASS_WORLD_NONE when the slot holds no WoW class
+    [[nodiscard]] MWBuildKey GetLiveTalentBuildKey(uint8 slot) const;
+    // The other version's key of a WoW Secondary (the one not in use); world MW_CLASS_WORLD_NONE when there is none
+    [[nodiscard]] MWBuildKey GetOtherTalentBuildKey(uint8 slot) const;
+    [[nodiscard]] MWClassBuildRow const* GetClassBuildRow(uint8 world, uint32 key, uint8 underWorld, uint32 underKey) const;
+    [[nodiscard]] std::vector<MWClassBuildRow> const& GetClassBuildRows() const { return m_mwClassBuilds; }
+    [[nodiscard]] std::vector<MWParkedTalentRow> const& GetParkedTalentRows() const { return m_mwParkedTalents; }
+    [[nodiscard]] std::vector<MWPickList> const& GetTalentPickLists() const { return m_mwPicks; }
+    [[nodiscard]] uint8 GetSecondaryTalentVersion() const;          // The WoW Secondary's toggle: MW_BUILD_VERSION_PRIMARY (also with no row) or _SECONDARY
+    [[nodiscard]] bool HasTwoTalentVersions(uint8 slot) const;      // The slot is the Secondary and holds a WoW class
+    // May the slot's live build be changed now (learned into, reset)?  The Primary's own build: yes; a WoW Secondary: only on its Secondary
+    // version.  reason (optional) gets the text the player is told
+    [[nodiscard]] bool CanChangeTalentsOfSlot(uint8 slot, std::string* reason = nullptr) const;
+    // The level that counts for the slot's talents (research 11a 4.1): the Primary's talent level (its level, or the talent hold level after a
+    // death, when higher); a WoW Secondary's the lower of its own real level and the Primary's talent level.  0 for no WoW class
+    [[nodiscard]] uint8 GetTalentLevelForSlot(uint8 slot) const;
+    // The points of the active spec spent in a build at rest (the read-only copy of the parked rows)
+    [[nodiscard]] uint32 GetParkedBuildPoints(MWBuildKey const& build, uint8 specMask) const;
+    // A toggle flip (CMSG_MW_CLASS_BUILD_SET, .mwclass build): slot must be the Secondary holding a WoW class, version the other one.  Kind
+    // MW_CLASS_BUILD_KIND_TALENTS (research 11a 1.5): refused (reason set, nothing changed) in combat, while casting, dead, in a started battleground
+    // or arena, while a class switch waits, within 2 seconds of the last talent flip, or when rows are already parked under the key it would park
+    // into; database first (save, then one transaction that moves the rows and changes the toggle, waited for), memory after.  Kind
+    // MW_CLASS_BUILD_KIND_GLYPHS (stage 6 chunk 6.4c, research 11a 6.1): the same limits with its own 2 seconds; no row moves: the Secondary page
+    // (if changed) and glyph_version are written in one waited transaction, then the old page's glyphs go out of effect and the other page's come
+    // in.  The two toggles never touch each other.  Both leave the pet, the totems and the power alone (the owner, 2026-12-02)
+    bool SetClassBuildVersion(uint8 slot, uint8 kind, uint8 version, std::string& reason);
+    // SMSG_MW_CLASS_BUILDS (0x543, PlayerClassSet.cpp has its layout)
+    void BuildClassBuildsPacket(WorldPacket& data) const;
+    // Sends the builds message when its content changed since the last one (force: even when it did not), to a character with a WoW class in the
+    // Secondary slot, or one that was sent a builds message before in this session (so a client is told when the second class goes).  Never while
+    // loading or in a class switch's reload: the login and the switch send it after the class set
+    void SendClassBuilds(bool force = false);
+
+    // MergedWorlds Progression summary (research 35 section 4.2, D1821-D1822; CORE-QUEUE 8c, 35-C1 and O-179; MWProgression.h, PlayerProgression.cpp).
+    // The summary as it would be sent now: the core's rows and kinds 1-3, then PlayerScript::OnPlayerProgressionSummary.  The player's own thread
+    void BuildProgressionSummary(MWProgressionSummary& summary) const;
+    static void BuildProgressionSummaryBody(MWProgressionSummary const& summary, WorldPacket& data);
+    // A number the summary shows changed: SMSG_MW_PROGRESSION_SUMMARY goes at the next update a second after the last send.  Modules call it when
+    // a number they report changes; the core calls it for talents, glyphs, pet talents, levels and experience, and at a class set's send
+    void MarkProgressionSummaryDirty();
+    // Sends it now (a 0x57D answer: always, the same seq when nothing changed; otherwise only when the body changed).  Not while loading
+    void SendProgressionSummary(bool always);
+    void UpdateProgressionSummary(uint32 diff);
+    // CMSG_MW_PROGRESSION_REQUEST: what 0 = the summary now; one answer a second (D1822), the rest dropped
+    void HandleProgressionSummaryRequest(uint8 what);
+    [[nodiscard]] uint32 GetProgressionSummarySeq() const { return m_mwProgressionSeq; }
     [[nodiscard]] uint32 resetTalentsCost() const;
+    // MergedWorlds (research 34 D1862): the talent reset schedule for a given last price and last reset time; resetTalentsCost() is this with the talent pair
+    [[nodiscard]] static uint32 GetResetCostFor(uint32 lastCost, time_t lastTime);
     bool IsMaxLevel() const;
     void InitTalentForLevel();
     void BuildPlayerTalentsInfoData(WorldPacket* data);
@@ -1962,14 +3468,74 @@ public:
     void LearnTalent(uint32 talentId, uint32 talentRank, bool command = false);
     void LearnPetTalent(ObjectGuid petGuid, uint32 talentId, uint32 talentRank);
 
-    bool addTalent(uint32 spellId, uint8 addSpecMask, uint8 oldTalentRank);
+    // fromDatabase (MergedWorlds stage 6 chunk 6.4a, research 11a section 12 item 6): the talent's row is already in character_talent (a toggle
+    // flip moved it there), so the entry is added unchanged, as a load adds it, and not marked for a save
+    bool addTalent(uint32 spellId, uint8 addSpecMask, uint8 oldTalentRank, bool fromDatabase = false);
     void _removeTalent(PlayerTalentMap::iterator& itr, uint8 specMask);
     void _removeTalent(uint32 spellId, uint8 specMask);
-    void _removeTalentAurasAndSpells(uint32 spellId);
+    // sendPacket (stage 6 chunk 6.4b): false while the character is being loaded, so the removal of a held talent's taught spells sends nothing
+    // before the client is in the world (the spellbook goes whole after); true, the default, is the stock call
+    void _removeTalentAurasAndSpells(uint32 spellId, bool sendPacket = true);
     void _addTalentAurasAndSpells(uint32 spellId);
+    // "In the build": the talent map holds this rank spell in that spec (learning, SMSG_TALENTS_INFO, the save, the parking, the counters).  Stage 6
+    // chunk 6.4b (research 11a 3.4): code that wants the talent's EFFECT asks HasTalentInEffect instead
     [[nodiscard]] bool HasTalent(uint32 spell_id, uint8 spec) const;
+    // "In effect" (stage 6 chunk 6.4b, research 11a 3.4): this exact rank spell is the rank in effect of its talent (PlayerTalent::effectSpell) in
+    // the active spec; false for another spec.  The same answer as HasTalent while nothing is held (the map holds one rank per talent, the highest;
+    // so with nothing held the rank in effect is that rank).  A held rank, or a rank above the one in effect, answers false
+    [[nodiscard]] bool HasTalentInEffect(uint32 spell_id, uint8 spec) const;
+    // Stage 6 chunk 6.4b (research 11a sections 3 and 4.3; PlayerClassSet.cpp): THE PASS.  For each active WoW class works out each talent's
+    // effective rank (the first allowance-many points of its live build's pick order in the active spec, or every point when the build fits or
+    // the class is the Primary of an account allowed to keep more talents than allowed), applies the differences with the stock calls
+    // (_removeTalentAurasAndSpells / _addTalentAurasAndSpells and the learned / removed spell packets), makes the ability spells of the class's
+    // tabs follow what is in effect (learnSpell / removeSpell with the active spec's mask: rows stay, mask 0 meanwhile), and makes the cleanups a
+    // spec change makes when something went.  Never resets, never changes a talent or pick row, never touches the pet.  Changes nothing while a
+    // game identity form is on (its level is not the character's; the form's module runs InitTalentForLevel when it ends).  Idempotent: with
+    // nothing held and the spells in step it changes and sends nothing.  The player's own thread.  Returns whether anything changed
+    bool UpdateHeldTalents();
+    [[nodiscard]] std::vector<MWHeldTalent> const& GetHeldTalents(uint8 slot) const;   // The held talents of the slot's live build (the last pass)
+    [[nodiscard]] bool HasHeldTalents() const;
 
-    [[nodiscard]] uint32 CalculateTalentsPoints() const;
+    // Stage 6 chunk 6.4c (MWDevNotes research 11a section 6; PlayerClassSet.cpp has the block): glyph pages.  A page slot is a class slot: 0 the
+    // Primary slot's page (m_Glyphs, the update fields), 1 the Secondary slot's SELECTED page (its own or its Secondary page under the Primary)
+    [[nodiscard]] bool HasGlyphPage(uint8 slot) const;                  // The slot holds a WoW class (a stand-in Primary has no page, D79)
+    [[nodiscard]] uint8 GetSecondaryGlyphVersion() const;               // The WoW Secondary's glyph toggle (MW_BUILD_VERSION_PRIMARY also with no row)
+    [[nodiscard]] bool CanChangeGlyphsOfSlot(uint8 slot, std::string* reason = nullptr) const;  // The Secondary's own page cannot be changed there
+    [[nodiscard]] uint8 GetGlyphPageLevel(uint8 slot) const;            // The level that opens the page's sockets (research 11a 6.2)
+    [[nodiscard]] uint8 GetGlyphPageOpenMask(uint8 slot) const { return slot < 2 ? m_mwGlyphOpenMask[slot] : 0; }  // As the last socket pass left it
+    [[nodiscard]] static uint8 GetGlyphSocketMaskForLevel(uint8 level); // Stock: 15 sockets 0 and 1, 30 socket 3, 50 socket 2, 70 socket 4, 80 socket 5
+    [[nodiscard]] static uint8 GetGlyphSocketLevel(uint8 socket);       // The level that opens a socket (0 to 5)
+    // The glyph in a socket of a page (spec: the active one by default); the Primary slot's page is m_Glyphs
+    [[nodiscard]] uint32 GetPageGlyph(uint8 slot, uint8 socket, int8 spec = -1) const;
+    // The Secondary's two pages (own: MW_BUILD_VERSION_PRIMARY, under the Primary: MW_BUILD_VERSION_SECONDARY), loaded beside the current Primary
+    [[nodiscard]] MWGlyphPage const& GetSecondaryGlyphPage(uint8 version) const { return m_mwSecondaryGlyphPages[version ? 1 : 0]; }
+    // The glyph whose effect the character has in a socket of a page, active spec (0 none): what the last pass, load, apply, flip or spec change
+    // put in effect.  The helper every reader of "the glyphs in effect" uses (the shapeshift passives, the initial spells, the builds command)
+    [[nodiscard]] uint32 GetGlyphInEffect(uint8 slot, uint8 socket) const { return slot < 2 && socket < MW_GLYPH_PAGE_SOCKETS ? m_mwGlyphsInEffect[slot][socket] : 0; }
+    template<typename Callback> void ForEachGlyphInEffect(Callback&& callback) const
+    {
+        for (uint8 slot = 0; slot < 2; ++slot)
+            for (uint8 socket = 0; socket < MW_GLYPH_PAGE_SOCKETS; ++socket)
+                if (uint32 glyphId = m_mwGlyphsInEffect[slot][socket])
+                    callback(slot, socket, glyphId);
+    }
+    // THE glyph socket function (research 11a 6.3): socket 0 to 5 the Primary slot's page, 6 to 11 the Secondary slot's selected page; glyphId 0
+    // removes.  CheckGlyphSocket answers why not (SPELL_CAST_OK: allowed; reason, when asked, gets the text): the page's class (two WoW classes),
+    // the Secondary's own page, the socket open for the page (applying), the socket type, the glyph already in that page or its aura on.
+    // SetGlyphInSocket checks, then applies or removes on the page, the aura and the client's fields as stock did; Spell::CheckCast asks the check
+    // before a glyph item is used up, and Spell::EffectApplyGlyph, WorldSession::HandleRemoveGlyph and GM .mwclass glyph call SetGlyphInSocket
+    [[nodiscard]] SpellCastResult CheckGlyphSocket(uint32 socketIndex, uint32 glyphId, Item const* castItem, std::string* reason = nullptr) const;
+    SpellCastResult SetGlyphInSocket(uint32 socketIndex, uint32 glyphId, Item const* castItem, std::string* reason = nullptr);
+    // THE SOCKET PASS (research 11a 6.2): works out each page's open sockets from its level, writes the Primary's into PLAYER_GLYPHS_ENABLED and
+    // puts in or out of effect what changed.  Runs from InitGlyphsForLevel and InitTalentForLevel (so at every level change, after a spec change, at
+    // a game identity form's end), when a WoW Secondary's level or the talent hold level changes.  Changes nothing while a game identity form is on
+    // (its level is not the character's).  Idempotent.  Returns whether anything went in or out of effect
+    bool UpdateGlyphSockets();
+
+    // Stage 5 (chunk 5.3, D53): the allowance of the class in a slot.  The Primary's is the stock rule unchanged; a WoW Secondary's is (its level
+    // - 9, none below 10) times the talent rate with no quest, bonus or module points, its level being (stage 6 chunk 6.4a, D122) the LOWER of its
+    // own real level and the Primary's talent level (GetTalentLevelForSlot); the same for both of its versions; 0 otherwise
+    [[nodiscard]] uint32 CalculateTalentsPoints(uint8 slot = MW_CLASS_SLOT_PRIMARY) const;
     void SetBonusTalentCount(uint32 count) { m_extraBonusTalentCount = count; };
     uint32 GetBonusTalentCount() { return m_extraBonusTalentCount; };
     void AddBonusTalent(uint32 count) { m_extraBonusTalentCount += count; };
@@ -1992,6 +3558,10 @@ public:
     bool HasHealSpec();
     uint32 GetSpec(int8 spec = -1);
 
+    // MergedWorlds stage 6 chunk 6.4c (research 11a 6.3): SetGlyph and GetGlyph are the PRIMARY slot's page only (m_Glyphs and the six glyph fields,
+    // sockets 0 to 5); a socket number 6 to 11 must never reach them (PLAYER_FIELD_GLYPHS_1 + 6 is PLAYER_GLYPHS_ENABLED).  "Every glyph in
+    // effect" is ForEachGlyphInEffect; a glyph is applied or removed through SetGlyphInSocket.  InitGlyphsForLevel sets the socket types and runs
+    // the socket pass (UpdateGlyphSockets), which writes PLAYER_GLYPHS_ENABLED
     void InitGlyphsForLevel();
     void SetGlyphSlot(uint8 slot, uint32 slottype) { SetUInt32Value(PLAYER_FIELD_GLYPH_SLOTS_1 + slot, slottype); }
     [[nodiscard]] uint32 GetGlyphSlot(uint8 slot) const { return GetUInt32Value(PLAYER_FIELD_GLYPH_SLOTS_1 + slot); }
@@ -2024,6 +3594,24 @@ public:
     template <class T>
     void ApplySpellMod(uint32 spellId, SpellModOp op, T& basevalue, Spell* spell = nullptr, bool temporaryPet = false, uint8 effIndex = MAX_SPELL_EFFECTS); // MergedWorlds extended-effects: effIndex
     void RemoveSpellMods(Spell* spell);
+    // MergedWorlds stage 5 (chunk 5.5c): the client is told the spell modifier sums per spell family.  SMSG_SET_FLAT/PCT_SPELL_MODIFIER carry one
+    // sum per operation and class mask bit with no family, which the stock client applies to the spells of its class byte's family alone.  A
+    // modifier of the family of another active WoW class (a Mage Secondary beside a Warrior byte: GetSpellModOtherClientFamilies) is left out of
+    // those sums and told in SMSG_MW_SPELL_MOD_FAMILY (0x542, E:\MW\SHARED.md section 3) with its family; every other modifier (the class
+    // byte's family, family 0, a module's own families, an inactive class's family) stays in the stock sums, and a family 0 modifier is also
+    // counted in each other family's sums, as it is in the stock ones.  With one WoW class the list is empty and the stock packets are what they
+    // always were.  The values the client was last told are kept (m_mwSentSpellMods) so that a change of the class set can put right what
+    // moved between the stock sums and a family's (SyncSpellModsWithClient, from SendClassSet).  All on the thread that runs the player
+    [[nodiscard]] MWSpellModFamilies GetSpellModOtherClientFamilies() const;
+    // 0: the modifier is in the stock packets' sums; else the family it is told under in SMSG_MW_SPELL_MOD_FAMILY
+    [[nodiscard]] static uint32 GetSpellModClientFamily(SpellModifier const* mod, MWSpellModFamilies const& otherFamilies);
+    // The sum the client is told for one family (0: the stock packets), operation, type and mask bit, over the modifiers held now
+    [[nodiscard]] int32 GetSpellModClientSum(uint32 clientFamily, SpellModType type, uint8 op, uint8 bit, MWSpellModFamilies const& otherFamilies) const;
+    void NoteSentSpellMod(uint32 clientFamily, SpellModType type, uint8 op, uint8 bit, int32 value);
+    void ForgetSentSpellMods() { m_mwSentSpellMods.clear(); }    // The client starts from empty tables (a login)
+    // Sends what differs between the sums the client was last told and the ones held now (resendFamilies: every family sum, as a login needs).
+    // Nothing at all while no other family is in play and none was ever told
+    void SyncSpellModsWithClient(bool resendFamilies);
     void RestoreSpellMods(Spell* spell, uint32 ownerAuraId = 0, Aura* aura = nullptr);
     void RestoreAllSpellMods(uint32 ownerAuraId = 0, Aura* aura = nullptr);
     static void ApplyModToSpell(SpellModifier* mod, Spell* spell);
@@ -2052,6 +3640,7 @@ public:
     uint32 GetLastPotionId() { return m_lastPotionId; }
     void SetLastPotionId(uint32 item_id) { m_lastPotionId = item_id; }
     void UpdatePotionCooldown(Spell* spell = nullptr);
+    void AtEnterCombat() override;      // MergedWorlds Meta Progression (30-M3a-core): out-of-combat effects (OnMetaCombatStateMaybeChanged)
     void AtExitCombat() override;
 
     void setResurrectRequestData(ObjectGuid guid, uint32 mapId, float X, float Y, float Z, uint32 health, uint32 mana)
@@ -2081,6 +3670,10 @@ public:
     ActionButton* addActionButton(uint8 button, uint32 action, uint8 type);
     void removeActionButton(uint8 button);
     ActionButton const* GetActionButton(uint8 button);
+    // MergedWorlds 29-E1 (research 29 section 3.3): the Ability Link on a live button (MWAbilityLink.h).  Set returns false when the button is
+    // empty or deleted; it marks the row changed only when the link differs
+    bool SetActionButtonLink(uint8 button, uint32 partner);
+    [[nodiscard]] ActionButtonList const& GetActionButtons() const { return m_actionButtons; }
     void SendInitialActionButtons() const { SendActionButtons(1); }
     void SendActionButtons(uint32 state) const;
     bool IsActionButtonDataValid(uint8 button, uint32 action, uint8 type);
@@ -2318,7 +3911,20 @@ public:
     void UpdateWeaponSkill(Unit* victim, WeaponAttackType attType, Item* item = nullptr);
     void UpdateCombatSkills(Unit* victim, WeaponAttackType attType, bool defence, Item* item = nullptr);
 
-    void SetSkill(uint16 id, uint16 step, uint16 currVal, uint16 maxVal);
+    // MergedWorlds stage 6 chunk 6.5 (W7): newVal is the TRAINED value.  On a line that goes by level a call that is not an explicit change of the
+    // value (explicitValue false: a spell's learn or unlearn, a default grant, a module passing back what a getter returned) never lowers the trained
+    // value; a GM command passes true.  Removing (newVal 0) always removes
+    void SetSkill(uint16 id, uint16 step, uint16 currVal, uint16 maxVal, bool explicitValue = false);
+    // The trained value (character_skills.value): above the maximum on a line held by the level; GetPureSkillValue and the other getters give the
+    // value the line shows and counts (the update field's)
+    [[nodiscard]] uint16 GetSkillTrainedValue(uint32 skill) const;
+    // Stage 6 chunk 6.5b (D221): for a line whose trained value is the character's (MWClassMgr::IsCharacterTrainedSkill), the greatest value any class's
+    // parked row holds for it (read at the login and at the switch's reload, before the skills load); 0 for any other line or none.  _LoadSkills and
+    // SetSkill's add branch raise such a line to it, so it is live with the greatest value the character holds in any row.  The player's own thread
+    [[nodiscard]] uint16 GetParkedSkillBest(uint32 skill) const;
+    // A line whose maximum goes by the level (the test UpdateSkillsForLevel makes: SkillRaceClassInfo range by level) with a maximum above 1: it shows
+    // and counts min(trained, maximum).  Profession, language and one-point lines are never held
+    [[nodiscard]] bool IsSkillHeldToMax(uint32 skill, uint16 maxVal) const;
     [[nodiscard]] uint16 GetMaxSkillValue(uint32 skill) const;        // max + perm. bonus + temp bonus
     [[nodiscard]] uint16 GetPureMaxSkillValue(uint32 skill) const;    // max
     [[nodiscard]] uint16 GetSkillValue(uint32 skill) const;           // skill value + perm. bonus + temp bonus
@@ -2787,6 +4393,12 @@ public:
     bool isAllowedToLoot(Creature const* creature);
 
     [[nodiscard]] DeclinedName const* GetDeclinedNames() const { return m_declinedname; }
+    // Stage 5 (chunk 5.1, D52; replaces chunk 4.4's "the block exists exactly when the class byte is the Death Knight"): every Player has a runes
+    // block from its constructor to its destructor, so no rune accessor below can meet a null block whatever a fence, a hook or a script answers.
+    // HasRunes() means "the Death Knight is an active WoW class" (GetWowClassRuleMask; before the class set is loaded, the class byte): only then
+    // do the runes regenerate, show (PLAYER_RUNE_REGEN, InitRunes) or reach the client.  A path that is not fenced by the Death Knight's
+    // IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_ABILITY) test asks this before it acts on runes
+    [[nodiscard]] bool HasRunes() const;
     [[nodiscard]] uint8 GetRunesState() const { return m_runes->runeState; }
     [[nodiscard]] RuneType GetBaseRune(uint8 index) const { return RuneType(m_runes->runes[index].BaseRune); }
     [[nodiscard]] RuneType GetCurrentRune(uint8 index) const { return RuneType(m_runes->runes[index].CurrentRune); }
@@ -3000,6 +4612,7 @@ protected:
     uint32 m_ingametime;
     uint8 m_createOutfitId = 0;
     std::vector<uint8> m_createModData;
+    MWCreateBlock m_mwCreateBlock;          // MergedWorlds research 18 chunk 18.4a
 
     /*********************************************************/
     /***                   LOAD SYSTEM                     ***/
@@ -3012,19 +4625,430 @@ protected:
     // MergedWorlds live profile swap
     void _UnloadProfileSwapItems();
     void _UnloadProfileSwapAuras(std::unordered_set<uint32> const& keptAuraSpellIds);
-    void _LoadProfileSwapItems(PreparedQueryResult result);
-    static bool IsProfileSwapItemSlot(uint8 slot) { return slot < EQUIPMENT_SLOT_END || slot == LIGHT_SOURCE_SLOT; }
+    void _LoadProfileSwapItems(PreparedQueryResult result, PreparedQueryResult classItems, PreparedQueryResult inbox);
+    // Stage 8 chunk 8.1 (D148, the owner's Y6): the light source slot is the character's own and no class change touches it, so the swap holds
+    // the stock equipment slots only
+    static bool IsProfileSwapItemSlot(uint8 slot) { return slot < EQUIPMENT_SLOT_END; }
+    // MergedWorlds equipment per class (stage 8 chunk 8.1, PlayerClassEquipment.cpp)
+    void _LoadClassEquipChoices(PreparedQueryResult result);
+    void _AppendClassEquipChoices(CharacterDatabaseTransaction trans);
+    void _SaveClassEquipChoices(CharacterDatabaseTransaction trans);
+    // Before an item loaded into stock slot `slot` (0-18) is judged: its owner (the stored choice, else the first class of its world that may wear
+    // it, research 12 section 3.4 rule 1).  False when no active class can be its owner: the caller holds it (_HoldClassEquipItem)
+    bool _ResolveLoadedEquipOwner(uint8 slot, Item* item);
+    void _HoldClassEquipItem(Item* item, uint8 fromSlot, uint8 reason);
+    // The class containers, the class sets of the active classes and the held and inbox items placed (login steps 4 and 5, the switch's reload);
+    // atLogin also runs the changeover (MW_CHARACTER_FLAG_EQUIPMENT_PER_CLASS) when the flag is not set
+    // classItems null: the containers are loaded already (.mwequip distribute).  equippedOut: the items it wore whose effects the caller applies (the
+    // switch's reload); null in the world: applied here; at a login _ApplyAllItemMods applies them
+    void _LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryResult inbox, bool atLogin, uint32 timeDiff, std::vector<Item*>* equippedOut);
+    // The switch's reload: every class container object destroyed (its items are rows the switch's transaction 2 left right)
+    void _UnloadClassEquipment();
+    // An item went into stock slot `slot` by an equip: the group's choice follows it when the chosen class may not wear it (D142, Y11)
+    void _OnStockSlotEquipped(uint8 slot, Item* item);
+    // The choices of groups with no valid stored or derived choice, by rules 2 and 3 of research 12 section 3.4
+    void _DeriveMissingEquipChoices();
+    bool _IsItemGuidLoadedAnywhere(ObjectGuid::LowType itemGuid) const;
+    // MergedWorlds four carried inventories (stage 9 chunk 9.1, PlayerCarriedInventory.cpp; research 13 sections 3.5, 4.4 and 7.1).  The holders are
+    // made at login and kept; the class inventories of the classes in the class slots are loaded after _LoadInventory (login step 2, and the switch's
+    // reload) and unloaded at every class switch's reload.  A row that cannot be placed goes to the item error mail with its row deleted in the same
+    // transaction; a row is never deleted without its item going to a mail, and an item with no template is left where it is
+    void _CreateCarriedHolders();
+    void _LoadCarriedInventories(PreparedQueryResult result, uint32 timeDiff);
+    void _UnloadCarriedInventories();
+    // A class set changed outside the switch engine (a module's setter, _OnClassSetChanged): an empty class inventory whose slot changed is not loaded until
+    // the next login or switch; one with items keeps the class it was loaded for (its rows stay right) and is logged
+    void _SyncCarriedInventoryClasses();
+    void _DeleteCarriedInventories();               // the destructor: the holders and held bags with what they hold
+    std::vector<Bag*> _GetCarriedContainers() const;   // the holders and the held bags (what m_items gets from the world, the client and the destructor)
+    void _GetCarriedItemsInOrder(uint8 inventoryMask, std::vector<std::pair<Item*, uint8>>& items) const;   // ForEachCarriedItem's walk
+    void _HoldCarriedBag(uint8 inventory, uint8 bagPlace, Bag* bag, bool update);
+    Bag* _UnholdCarriedBag(uint8 inventory, uint8 bagPlace, bool update);
+    // Chunk 9.2a: a held bag destroyed with what is in it, as Player::DestroyItem destroys a bag in a stock bag place.  A held bag has no address a stock
+    // path can name (its container is none and its own slot 19 + n is the selected inventory's bag place n), so it is never destroyed by its position
+    void _DestroyHeldCarriedBag(uint8 inventory, uint8 bagPlace, bool update);
+    // Chunk 9.2a: every item of the inventories that are not selected that matches (the conjured and zone-bound removals): the items first, by their own
+    // holder or held bag address, then the held bags that match, with what is left in them
+    void _DestroyHeldCarriedItemsIf(std::function<bool(Item*)> const& match, bool update);
+    // Chunk 9.2a, set by chunk 9.2b: the inventories (bit i) CanStoreItem overflows into for an item of that template, in the overflow order
+    // (GetCarriedOverflowMask).  GetFreeInventorySpace(proto) counts exactly these, so check and store agree
+    [[nodiscard]] uint8 _GetCarriedOverflowMask(ItemTemplate const* proto) const;
+    // Chunk 9.2b (research 13 sections 5 and 6.1): may the selected inventory (the stock carried slots) take an item of that template: the Shared one
+    // always, a class inventory by the world rule, and anything while the stock slots are borrowed (a module's set: the stock behaviour)
+    [[nodiscard]] bool _MaySelectedInventoryHold(ItemTemplate const* proto) const;
+    // Chunk W2a (W2.6, D586): MWClassWorldHandler::MayCarriedBagPlaceHold / MayBagLeaveCarriedBagPlace of the BAG's world's handler for inventory
+    // `inventory` (no handler: allowed).  The caller tests AreCarriedSlotsBorrowed first and sends the reason line where it acts
+    [[nodiscard]] bool _MayCarriedBagPlaceHold(ItemTemplate const* bag, uint8 inventory, std::string* reason) const;
+    [[nodiscard]] bool _MayBagLeaveCarriedBagPlace(Item const* bag, uint8 inventory, std::string* reason) const;
+    // The inventory a place belongs to: a stock backpack place, a stock bag place or a place in a stock bag is the selected inventory's, a holder or held
+    // bag address its inventory's; false for every other place (the keyring, the currency places, the bank, equipment, a world container)
+    [[nodiscard]] bool _GetCarriedInventoryOfPos(uint8 bag, uint8 slot, uint8& inventory) const;
+    // Chunk 9.2b (section 6.1): one inventory's search for "anywhere", in the stock inner order: its stacks (backpack, special bags, plain bags), its
+    // special bags' free places, its backpack's free places, its plain bags' free places.  The selected inventory on the stock slots, any other on its
+    // holder and held bags; places appended to dest, count lowered by what fits; a reserved place is never chosen (CanStoreItem_InBag and
+    // CanStoreItem_InSpecificSlot refuse it).  No keyring or currency place (the character's, searched by CanStoreItem itself)
+    InventoryResult _CanStoreItemInInventory(uint8 inventory, ItemPosCountVec& dest, ItemTemplate const* proto, uint32& count, Item* pItem) const;
+    // Section 6.1 step 3: each inventory of _GetCarriedOverflowMask in the overflow order, until count is 0
+    void _CanStoreItemInOverflow(ItemPosCountVec& dest, ItemTemplate const* proto, uint32& count, Item* pItem) const;
+    // A place in a holder or held bag that holds a reserved row (IsCarriedPlaceReserved by address)
+    [[nodiscard]] bool _IsCarriedAddressPlaceReserved(uint8 bag, uint8 slot) const;
+    // Chunk 9.2b (section 6.3): the overflow lines of one store (counts by target inventory), sent to the player now, or queued while it is loading
+    void _SendCarriedOverflowLines(ItemTemplate const* proto, uint32 const (&counts)[MW_CARRIED_INVENTORY_COUNT]);
+    void _SendCarriedChatLine(std::string const& text);
+    // Chunk 9.2b (research 13 section 7.1): the row of an item stored at a carried place by a caller that writes its rows in its own transaction
+    // (_LoadClassEquipment's placement): character_inventory for the Shared inventory, mw_character_inventory under the class for a class inventory
+    void _AppendCarriedPlaceRow(CharacterDatabaseTransaction trans, uint8 bag, uint8 slot, ObjectGuid::LowType itemGuid) const;
+    // Chunk 9.2b: while > 0, StoreItem writes no overflow line (the move, the loaders: not an item obtained)
+    uint8 m_mwCarriedStoreQuiet = 0;
+    // Chunk 9.2a: the free places of an inventory that is not selected an item of that template may go into (its holder's free places, and the free
+    // places of its held bags the item may enter), reserved places left out
+    [[nodiscard]] uint32 _GetCarriedFreePlaces(uint8 inventory, ItemTemplate const* proto) const;
+    // Where an item of a carried inventory is saved (research 13 section 3.5): its inventory, and its home place there (bag 0 and slot 19 to 38, or its
+    // bag's guid and the place in it).  MW_CARRIED_ROW_NONE: not a carried place (the stock save as before); MW_CARRIED_ROW_BROKEN: a carried place this
+    // character cannot name a class for (never written)
+    uint8 _GetCarriedInventoryDBPosition(Item const* item, uint8& inventory, ObjectGuid::LowType& bagGuid, uint8& slot) const;
+    // Stage 9 (research 13 section 7.1 step 6): every item objective counted again (the switch's reload, after a class inventory with items went or came)
+    void _RecountQuestItemObjectives(char const* why);
+    // Chunk 9.3 (research 13 section 4.2 steps 1 to 4): the exchange itself, with no refusal test (the selection, the login, the class switch and the sync
+    // call it).  Everything is checked first (both holders, the selected inventory's holder empty and no bag held for it, the asked inventory loaded, a
+    // bag in every non-empty stock bag place), so it either changes nothing (false, logged) or runs whole.  live: the bags' equip effects are taken off
+    // and put on (a login's is not live: _ApplyAllItemMods runs after it).  Sets active_inventory (the class set marked for the next save)
+    bool _ExchangeCarriedInventory(uint8 toInventory, bool live, char const* why);
+    // Login step 4 (research 13 section 4.4): the saved selection applied quietly, or Shared when it names an empty class slot or is no inventory
+    void _ApplyLoginCarriedSelection();
+    // Chunk 9.3 (research 13 section 9.2): SMSG_MW_INVENTORY again when a bag entered or left a bag place of any inventory (compared at each update)
+    void _UpdateCarriedInventoryMessage();
+    // Chunk 9.3: a stock carried place (bag 255 slot 19 to 38, or a place in a stock bag) of the selected CLASS inventory that holds a row the loader left
+    // (IsCarriedPlaceReserved): never free (CanStoreItem_InInventorySlots, _InSpecificSlot, _InBag, CanEquipItem, CanStoreItems, the move).  Always false
+    // with the Shared inventory selected (nothing of Shared is ever reserved)
+    [[nodiscard]] bool _IsSelectedStockPlaceReserved(uint8 bag, uint8 slot) const;
+    Bag* _GetOrCreateClassContainer(uint8 classSlot);
+    void _StoreInClassContainer(uint8 classSlot, uint8 group, Item* item, bool rowChanged);
+    void _SendClassEquipChatLine(std::string const& text);
+    // Stage 8 chunk 8.3 (PlayerClassEquipment.cpp)
+    InventoryResult _CanUseClassEquipmentHand(std::string* reason) const;
+    // R8a-3 (W4): askModules false for the core's forced moves (no OnPlayerCanUnequipItem); swap is passed to that hook
+    InventoryResult _CanTakeClassItemOut(Item* item, bool askModules = true, bool swap = true) const;
+    InventoryResult _CanPutClassItemIn(uint8 classSlot, uint8 group, Item* item, std::string* reason) const;
+    // R8a-2 (W2): keep, clear and take the class refusal text (m_mwClassRefusalCode)
+    void _KeepClassRefusalText(InventoryResult code, std::string const& text, uint8 world) const;
+    void _ClearClassRefusalText() const;
+    [[nodiscard]] bool _TakeClassRefusalText(InventoryResult code, std::string& text);
+    void _RequeueItemLast(Item* item);
+    void _OnClassItemLeftStock(Item* item);
+    void _SetEquipChoiceNow(uint8 group, uint8 choice);
+    // MW-DEV R8a-6 (W7): the off hand's _CanOffhandGoHome / _SendOffhandHome for any stock slot 0-18 (a covered item goes home as the off hand does)
+    bool _CanStockItemGoHome(uint8 slot) const;
+    bool _SendStockItemHome(uint8 slot);
+    // R8a-6 (W7): takes every worn stock item whose group another worn stock item covers off (invariant C1): the bags (its choice stays), else its
+    // class's container with the group's choice none (_SendStockItemHome), else the mail.  Forced (no OnPlayerCanUnequipItem).  Called first in
+    // AutoUnequipOffhandIfNeed and by SetEquipmentChoice; at a login (UpdateZone) a move is logged as a migration error
+    void _AutoUnequipCoveredIfNeed();
+    // R8a-6 (W7): resends SMSG_MW_EQUIPMENT when the covered-groups mask differs from the last one sent (m_mwSentCoveredGroups), or (MW-DEV T883)
+    // the mask is the same but a covered group's coverer slot differs (m_mwSentCoverers); in the world only
+    void _SendCoveredGroupsIfChanged();
+    uint32 _GetClassContainerItemCount(uint32 entry, Item* skipItem) const;
+    uint32 _GetClassContainerItemCountWithLimitCategory(uint32 limitCategory, Item* skipItem) const;
+    // Stage 8 chunk 8.5b (research 12 section 6.3): the apply path of groups 19 and 20.  _ApplyClassContainerItemMods is the ONE function that applies or
+    // removes such an item's effects (its bonuses with a stand-in armor slot, its equip spells); it keeps the record m_mwClassItemInEffect and refuses,
+    // with an error in the log, an apply while the group already has an item in effect or a removal of an item that is not in effect.  Everything else
+    // goes through _UpdateClassContainerItemsInEffect, which brings the record to what should be in effect now (removing first), or through
+    // _OnClassContainerItemLeaving, which the primitives that take an item out of a container (RemoveItem, DestroyItem) call before it leaves
+    bool _ApplyClassContainerItemMods(Item* item, uint8 group, bool apply);
+    [[nodiscard]] Item* _GetClassContainerItemWantedInEffect(uint8 group) const;
+    // byHand (chunk 8.5u): the change is the player's hand in the world (a wear, a move, a change of the choice): an item coming into effect gets the
+    // stock 30 second equip cooldown on its use spells (ApplyEquipCooldown), as Player::EquipItem gives a worn item.  Never for a login, a switch's
+    // reload, the walkers, a break or a repair
+    void _UpdateClassContainerItemsInEffect(bool notify, bool byHand = false);
+    void _HoldClassContainerItemEffects(bool hold);
+    void _OnClassContainerItemLeaving(Item* item);
+    void _UpdateClassContainerEquipSpellsAtFormChange();
+    InventoryResult _CanClassItemComeIntoEffect(uint8 group, Item* item) const;
+    InventoryResult _SetNoStockGroupChoice(uint8 group, uint8 choice, std::string* reason);
+    bool _PlaceUnnamedNoStockItem(Item* item, uint8 group);
+    // MW-DEV R8a-5 (W6, Rev 1 item 8): a drop of item (from the carried bags or another class's place) onto stack, the item at a class's place:
+    // true when it is a top-up (same entry, stackable), with result set: merged up to the stack's maximum, or CANT_CARRY_MORE_OF_THIS when full.
+    // False (nothing done) for any other pair: the caller's swap runs
+    bool _TopUpClassContainerStack(Item* stack, Item* item, uint8 classSlot, uint8 group, InventoryResult& result, std::string* reason);
     void _LoadAccountBank(PreparedQueryResult settingsResult, PreparedQueryResult itemsResult, uint32 timeDiff);
     bool _CreateAccountBankVaults();
     // MergedWorlds world equipment (PlayerWorldEquipment.cpp)
     void _LoadWorldEquipment(PreparedQueryResult result, uint32 timeDiff);
     void _SaveWorldEquipment(CharacterDatabaseTransaction trans);
-    bool _GetWorldEquipmentDBPosition(Item const* item, uint8& world, uint32& key, uint8& slot) const;
+    bool _GetWorldEquipmentDBPosition(Item const* item, uint8& kind, uint8& world, uint32& key, uint8& slot) const;
     void _DeleteWorldEquipment();
     Bag* _GetWorldContainer(uint8 block, uint8 world) const;
     Bag* _CreateWorldContainer(uint8 block, uint8 world);
     int8 _GetWorldEquipmentSetBlock(uint8 world, uint32 key) const;
     bool _IsWorldEquipmentSetUsable(uint8 world, uint8 slot) const;
+    // MergedWorlds class system (PlayerClassSet.cpp)
+    // Stage 5b (chunk 5b.1, D74): the login's Primary, worked out from the mw_character row and the class records where LoadFromDB composes the
+    // class byte, before anything reads the byte, and then handed to _LoadClassSet.  A row whose Primary is of another world names the class
+    // byte (its stand-in, MWClassMgr::GetClassByte); one that cannot be resolved refuses the login (false, logged)
+    struct MWLoginPrimary
+    {
+        bool otherWorld = false;        // The row's Primary is of a world other than Azeroth (then cls, key and classByte are set)
+        MWClassId cls;
+        uint32 key = 0;
+        uint8 classByte = 0;
+    };
+    static std::vector<MWClassRecordRow> _ReadClassRecords(PreparedQueryResult classesResult);
+    bool _ResolveLoginPrimary(PreparedQueryResult characterResult, std::vector<MWClassRecordRow> const& records, uint8 race, uint8 characterClass,
+        MWLoginPrimary& loginPrimary) const;
+    void _LoadClassSet(PreparedQueryResult characterResult, std::vector<MWClassRecordRow> const& records, PreparedQueryResult powersResult,
+        MWLoginPrimary const& loginPrimary);
+    // Stage 10 chunk 10.11: the border's private steps (PlayerClassSwitch.cpp).  _LoadClassWorldSets: the login's rows.  _SetWorldSetRow / _AppendWorldSetRow:
+    // a remembered set into memory / into a transaction.  _CanSeatClassAt: "can be seated" of research 15a section 1.3 (offered, the place's rule, the
+    // matrix when in force, the engine's candidate tests; memory only).  _FillBorderSecondary: research 15b's Fill.
+    // _FindFirstAllowedPrimary: step (c)'s Primary (classset31 step C and its amendment: the creation pick, else the handler's GetFirstClassFor, else the list's order; no held level).
+    // _GetSwitchPlace: the place a request is judged by.  _PrepareBorderDeparture: the departure hook's
+    // first part in Player::TeleportTo (MWBorderDeparture).  _BuildBorderRequest: the border request for a place (the pass over a waiting import; blocking
+    // reads).  _CrossBorder: the departure's switch (the re-entry of the delayed teleport, Player::Update's end).  _UpdateBorderArrival: the arrival repair
+    void _LoadClassWorldSets(PreparedQueryResult result);
+    // MergedWorlds Meta Progression (30-M2a): the four tables at login (only when absent from memory: a switch reload keeps the state), the grid-version
+    // refund, and the dirty rows into the character's save
+    void _LoadMetaState(PreparedQueryResult meta, PreparedQueryResult combos, PreparedQueryResult nodes, PreparedQueryResult sources);
+    void _SaveMetaState(CharacterDatabaseTransaction trans);
+    void _RefundMetaForGridChange();
+    void _AddMetaLine(std::string const& line);
+    // 30-M2a-2: the deferred flag's consumer (Player::Update, after the class switch, the world clamp and the owned Primary's level settled; before
+    // the autosave); the live copy worked out (earned raised when computed passes it; true when it rose); whether the character is in a state the
+    // work waits through (loading, a class switch's reload, out of the world); the immediate Meta-only write (async, the save's refusals honored)
+    void _UpdateMetaPoints();
+    bool _RecomputeMetaPoints(bool announce, char const* why);
+    [[nodiscard]] bool _IsMetaPointsWaiting() const;
+    [[nodiscard]] bool _HasMetaDirtyRows() const;
+    void _WriteMetaNow(char const* why);
+    // 30-M2b-core: the gate every op 0-2 passes first (Meta on, roles set, a live pair, in the world and not reloading, then the grid version and
+    // stateSeq); the whole-set check; the commit of a checked set; the rate limit; the spec switch's tick (Player::Update), its landing and the one
+    // spec flip; and _OnMetaStateChanged, the one place a change or an outcome of op 0-3 ends (30-M3a's recompute and 30-M4's state send go there)
+    uint8 _CheckMetaEditGate(uint32 seq, uint32 gridVersion, MWMetaCombo& combo, std::vector<uint16>& starts, std::string& detail) const;
+    uint8 _CheckMetaResultSet(MWMetaCombo const& combo, std::vector<uint16> const& starts, std::vector<uint16> const& adds, std::vector<uint16> const& removes,
+        std::string& detail) const;
+    void _CommitMetaSet(MWMetaCombo const& combo, std::vector<uint16> const& adds, std::vector<uint16> const& removes, std::string const& who, char const* what);
+    [[nodiscard]] bool _IsMetaApplyRateLimited(uint32& waitMs) const;
+    void _UpdateMetaSpecSwitch();
+    void _FlipMetaSpec(MWMetaCombo const& combo, uint8 spec, char const* why);
+    uint8 _EndMetaOp(uint8 result, std::string const& who, char const* what, std::string const& detail);
+    void _OnMetaStateChanged(char const* why, bool layoutChanged);
+    // Review S4 (spec 4.2): free below 0 resets the live layout to its starts, one line (from _UpdateMetaPoints, after its recompute)
+    void _ResetMetaIfOverspent();
+    // 30-M3a-core: _BuildMetaBonus works the vector out from the live layout (no side effects; the build facts in the state's bonus fields);
+    // _ApplyMetaBonus hands the stored vector to the stats, the speeds and OnPlayerMetaBonusChanged (in the world only); _UpdateMetaBonus is Player::Update's
+    // (a dirty vector worked out again, an unapplied one applied); _OnMetaMapArrival marks it dirty when the PvP scale of the new map differs
+    void _BuildMetaBonus(std::array<float, MW_META_BONUS_SLOTS>& bonus, std::bitset<MW_META_BONUS_SLOTS>& cappedMask, bool& hasOutOfCombat, bool& inCombat,
+        float& scale) const;
+    void _ApplyMetaBonus(char const* why, bool notify = true);
+    void _UpdateMetaBonus();
+    void _OnMetaMapArrival();
+    // 30-M3b-core: _ApplyMetaAttackSpeed puts stat 8 on the attack timers as a delta (attackSpeedApplied); _RefreshMetaControlledHealth works out the
+    // max health of the units the player controls (48); _UpdateMetaRegen is Player::Update's 1 s Meta tick (11, 12, 49; only while bonusHasTick)
+    void _ApplyMetaAttackSpeed();
+    void _RefreshMetaControlledHealth();
+    void _UpdateMetaRegen(uint32 diff);
+    // 30-M4: Player::Update's pending SMSG_MW_META_STATE (waits while loading or reloading; dropped while Meta is off)
+    void _FlushMetaState();
+    void _SetWorldSetRow(MWWorldSetRow const& row);
+    void _AppendWorldSetRow(CharacterDatabaseTransaction trans, MWWorldSetRow const& row, bool keepExisting = false) const;
+    // Research 18 chunks 18.3 and 18.14 (PlayerIdentity.cpp).  _LoadIdentities / _LoadWorldPositions: the login's rows.  _FillMissingIdentities: a
+    // character with no world 0 row (made after the backfill SQL and before chunk 18.4) gets the backfill's rows, written at once.  _SaveIdentities:
+    // the dirty rows and world 0's gender.  _GetStoredPlace: the place a save or a departure stores (a battleground's or arena's entry point instead of
+    // the place itself; false: none).  _SaveWorldPlace: the save's position and last world.  _WriteWorldDeparture: TeleportTo's, for the world left
+    void _LoadIdentities(PreparedQueryResult result);
+    void _LoadWorldPositions(PreparedQueryResult result);
+    void _FillMissingIdentities(std::vector<MWClassRecordRow> const& classRecords);
+    void _SaveIdentities(CharacterDatabaseTransaction trans);
+    bool _GetStoredPlace(WorldLocation& loc, uint8& world, uint16& zone) const;
+    void _SaveWorldPlace(CharacterDatabaseTransaction trans);
+    void _WriteWorldDeparture(uint8 destinationWorld);
+    // MW-DEV 18.19b (PlayerLoginIdentity.cpp).  _ApplyLoginIdentity: LoadFromDB's position override, after _LoadEntryPointData (it replaces the
+    // locals the stock fix-ups read; true: the character was moved).  _FindLoginIdentityRow: the stored spot of an identity login (O-291: Azeroth
+    // and Norrath share one).  _CheckLoginIdentityMap: the final-map check after SetMap.  _OnLoginIdentityLoaded: after OnPlayerLoadFromDB.
+    // _SaveLoginIdentityPlace: the first save's S* row and S's pair.  _UpdateLoginIdentity: Player::Update, while m_mwLoginIdentityTick
+    bool _ApplyLoginIdentity(uint16 atLoginFlags, uint32& mapId, uint32& instanceId, int32& transLowGUID, std::string& taxiNodes);
+    [[nodiscard]] MWWorldPositionRow const* _FindLoginIdentityRow(uint8 world) const;
+    void _CheckLoginIdentityMap();
+    void _OnLoginIdentityLoaded();
+    void _SaveLoginIdentityPlace(CharacterDatabaseTransaction trans);
+    void _UpdateLoginIdentity(uint32 diff);
+    void _FailLoginIdentity(char const* tag, std::string const& reason);
+    // MW-DEV 18.19b2.  _OnLoginIdentityArrival: SendInitialPacketsAfterAddToMap (the ward goes on).  _LoginIdentityTakesUnfitHome: the arrival
+    // repair's step (d) during an identity login goes back to S*, not home (true: taken).  _SendLoginIdentityBack: the cap, step (d), the fix-ups
+    // (storeNow: the return is stored in the same call, review S4b; else at the next update).  _StoreLoginIdentityReturn: the return's delayed
+    // teleport.  _EndLoginIdentityDead: dead before the seat, no return (review N9).  _SetLoginWard: on (or re-asserted) / off.
+    // _SettleLoginIdentity: the seat (ward off, OnPlayerLoginIdentitySeated and its corrective teleport)
+    void _OnLoginIdentityArrival();
+    bool _LoginIdentityTakesUnfitHome(std::string const& why);
+    void _SendLoginIdentityBack(char const* tag, std::string const& reason, std::string const& detail, bool storeNow);
+    void _StoreLoginIdentityReturn();
+    void _EndLoginIdentityDead();
+    bool _TellLoginWardRefusal();
+    void _SetLoginWard(bool on);
+    void _SettleLoginIdentity();
+    bool _CanSeatClassAt(MWClassId cls, uint8 slot, uint8 world, uint8 plane, MWClassId other) const;
+    MWClassId _FillBorderSecondary(uint8 world, uint8 plane, MWClassId primary) const;
+    MWClassId _FindFirstAllowedPrimary(uint8 world, uint8 plane, uint32 mapId, std::vector<MWClassId> const* skipped, MWClassId* seatRefused) const;
+    // Stage 10 chunk 10.12's fix batch: the world handler's CanSeatClassOnMap for a Primary candidate bound for mapId (reason: its text when given)
+    bool _CanSeatPrimaryOnMap(MWClassId cls, uint32 mapId, std::string* reason = nullptr) const;
+    void _GetSwitchPlace(MWClassSwitchRequest const& request, uint8& world, uint8& plane) const;
+    uint8 _PrepareBorderDeparture(WorldLocation const& destination, uint32 options, uint8 world, uint8 plane);
+    // Stage 10 chunk 10.12: nothingResolves (when given) is set when the answer is "no class can be the Primary there" and no read failed on the way (a
+    // lasting answer: the arrival repair's step (d)); seatRefused (when given): the first candidate a world handler would not seat on mapId.
+    // _MoveUnfitHome: step (d) at an arrival, the homebind or the race's start by the stock delayed teleport (Player::Update's end); its chat text is
+    // told when the move is taken (_OnUnfitHomeReentry, the arrival).  _StoreDelayedTeleport: the stock delayed path's store (the re-entry at
+    // Player::Update's end)
+    bool _BuildBorderRequest(uint8 world, uint8 plane, uint32 mapId, uint8 leftWorld, uint8 leftPlane, MWClassSwitchRequest& request, std::string& why,
+        bool* nothingResolves = nullptr, MWClassId* seatRefused = nullptr);
+    void _CrossBorder(uint8 world, uint8 plane, uint32 mapId);
+    void _UpdateBorderArrival(uint32 diff);
+    void _MoveUnfitHome(uint8 world, uint8 plane, std::string const& why, MWClassId seatRefused);
+    void _OnUnfitHomeReentry(bool taken);
+    void _StoreDelayedTeleport(WorldLocation const& destination, uint32 options);
+    void _SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues const& saveValues);
+    void _PersistClassSetNow();
+    void _RecomputeClassSet();
+    bool _RecomputeClassLevels();
+    // T799: the own level and experience when a module says the unit's level is borrowed (OnPlayerGetOwnLevel); false (both untouched) otherwise
+    bool _GetPrimaryOwnProgress(uint8& ownLevel, uint32& ownXP) const;
+    MWClassRecordRow& _GetOrAddClassRecord(MWActiveClass const& slot);
+    // Stage 6 chunk 6.1: the seam a Secondary's own level change runs (GiveClassXP and SetClassRealLevel), after the record took the new level.
+    // raisePeak false (30-M2a-2, R-M1): UndoClassProgress's rerun, whose oldLevel is the level that never committed, so the peak is not raised to it
+    void _OnClassRealLevelChanged(uint8 slot, uint8 oldLevel, bool raisePeak = true);
+    // Stage 10 chunk 10.1: SetClassRealLevel and SetHeldClassLevel for a class whose world owns its progress (its handler's SetClassLevelByCore)
+    bool _SetOwnedClassLevelByCore(MWClassId cls, uint8 level, std::string* refusal);
+    // Stage 6 chunk 6.1: a class's own level for the gate (the highest of the level given, the record's peak_level and its talent hold level)
+    [[nodiscard]] uint8 _GetClassOwnLevelForSpells(MWActiveClass const& slot, uint8 level) const;
+    // Stage 6 chunk 6.1: the learned record, read at login and written in the character's save
+    void _LoadLearnedClassSpells(PreparedQueryResult result);
+    void _SaveLearnedClassSpells(CharacterDatabaseTransaction trans);
+    // MW-DEV 66c (PlayerAppearance.cpp): the learned appearances read at login (before _LoadInventory, 66e design 2.4) and their waiting rows written
+    // in the character's save (INSERT IGNORE ... ON DUPLICATE KEY UPDATE of a source 8 only); _LearnAppearance is LearnAppearance in memory only (the
+    // row waits in m_mwPendingAppearances: the caller writes it, at once or in its own transaction as the first-login pass does) and silent (learned
+    // collects the new entries for the announcement; 66c2: a relabel of a held 8 is never put in learned, *relabeled says it happened);
+    // _HoldsOwnAppearance: held with a source other than 8 (what the learn sites skip: a held 8 goes on, to be relabeled);
+    // _WriteLearnedAppearancesNow: the waiting rows in an async transaction of their own, unless GetSaveBlockReason blocks; _AnnounceLearnedAppearances:
+    // the chat lines and one SMSG_MW_TRANSMOG_LEARNED; _LearnQuestRewardAppearances: every reward and choice of a quest; _RunFirstLoginAppearancePass:
+    // D803 with the answer StartFirstLoginAppearancePass asked for
+    void _LoadLearnedAppearances(PreparedQueryResult result);
+    void _SaveLearnedAppearances(CharacterDatabaseTransaction trans);
+    bool _LearnAppearance(uint32 itemEntry, uint8 source, std::vector<uint32>* learned, bool* relabeled = nullptr);
+    [[nodiscard]] bool _HoldsOwnAppearance(uint32 itemEntry) const;
+    void _WriteLearnedAppearancesNow(char const* why);
+    void _AnnounceLearnedAppearances(std::vector<uint32> const& entries);
+    void _LearnQuestRewardAppearances(Quest const* quest, uint8 source, std::vector<uint32>* learned);
+    [[nodiscard]] bool _IsUntradableForAppearance(Item const* item) const;
+    void _RunFirstLoginAppearancePass(PreparedQueryResult result);
+    // 66c review S1: an item of the player's by guid, wherever it is loaded (GetItemByGuid's places, the world and class containers, the carried
+    // inventories not selected); nullptr when it is gone
+    [[nodiscard]] Item* _FindOwnItemForAppearance(ObjectGuid guid) const;
+    // The pass's memory walk (and, review S4, every later login's): each loaded item of the player's that is untradable now and outside its loot-trade
+    // and refund windows, learned silently with source (the stock places, the carried inventories not selected, the world and class containers)
+    void _LearnLoadedUntradableItems(uint8 source, std::vector<uint32>* learned);
+    // Stage 6 chunk 6.5b (D221): m_mwParkedSkillBest from CHAR_SEL_MW_CLASS_SKILLS_BEST (the character's trained lines only), before _LoadSkills
+    void _LoadParkedSkillBest(PreparedQueryResult result);
+    // Stage 6 chunk 6.2: the class set's statements as _PersistClassSetNow writes them, appended to a transaction (the take-over's)
+    void _AppendClassSetPersist(CharacterDatabaseTransaction trans);
+    // Stage 6 chunk 6.2: after _LoadSpells (the login and the switch's reload): the live rows held back from the map (m_mwHeldBackLiveSpells) taken
+    // into the record, at the first login by the take-over (_TakeOverLearnedClassSpells), then the states worked out (UpdateClassSpells)
+    void _LoadClassSpellGate(PreparedQueryResult parkedResult);
+    bool _TakeOverLearnedClassSpells(PreparedQueryResult parkedResult);
+    // A gated spell learned through the record (Player::learnSpell); source MWLearnedClassSpellSource
+    void _LearnClassSpellThroughRecord(uint32 spellId, uint8 source);
+    // The record's row of a spell forgotten (an explicit unlearn); true when it had one
+    bool _ForgetLearnedClassSpell(uint32 spellId);
+    // A learned spell taken out of the spell map in the world (research 11 section 3.5 without its rank handling: point 1b keeps chains out)
+    void _LockClassSpell(uint32 spellId);
+    // A saved spell map entry of a learned spell becomes the gate's own (TEMPORARY), its live row deleted at the next save
+    void _AdoptLiveClassSpell(uint32 spellId);
+    // Stage 6 chunk 6.2 (W1): a record's peak_level raised to the highest of its peak and the levels given
+    void _RaiseClassPeakLevel(uint8 world, uint32 key, uint8 level);
+    void _OnClassSetChanged();
+    // 31-B22: compares each slot's lent class with the one last announced; on a difference calls OnClassLentChanged (old false, then new true) and
+    // logs it.  loginLoad: store it silently (the login load).  Inside a profile-swap reload: an ERROR line, nothing stored (the switch's tail announces)
+    void _NotifyClassLentChanges(char const* why, bool loginLoad);
+    uint8 _GetClassSetLevel();
+    // Stage 10 chunk 10.2: a save's values are the game form's own values while a form is on, or its own level is being put back (the two saves,
+    // after the modules' hook); and Player::Update's net for the hold (a transfer that did not happen) and for a put back level left over
+    void _ApplyGameFormOwnValues(PlayerSaveValues& values) const;
+    void _UpdateGameFormHold();
+    // Lane Core classset31 step D (D10, the in-place change; PlayerClassSwitch.cpp).  _LeaveGameFormInPlace: the commit's leave (sets the hold and the
+    // return mark, the handler's LeaveGameFormNow, the put back level cleared); false (logged) when the form is still on after it.
+    // _UpdateInPlaceFormReturn: Player::Update's return of the form (the mark), before the class switch's own update.  The player's own thread
+    bool _LeaveGameFormInPlace();
+    void _UpdateInPlaceFormReturn(uint32 diff);
+    void _ClearInPlaceFormReturn();
+    void _UpdateActivePowers();
+    // Stage 3b-2: the world clamp's resolver (Player::Update, only when m_mwWorldClampCheck is set) and its "set the play level live" step (the
+    // stats, skills' shown values, talents held, the spell gate, the pet, the guild; never the experience fields, the level-up packet or hooks)
+    void _UpdateWorldLevelClamp();
+    bool _SetPlayLevel(uint8 level);
+    // Stage 10 chunk 10.10: _SetPlayLevel's base values of the level the unit already holds (after a game form's leave put back an own level that
+    // SetClassProgress moved in the form)
+    void _ApplyLevelBaseValues();
+    // Stage 10 chunk 10.10b: an owned Primary's level and experience onto the character's own values (a form's own values, the clamp's real level, else
+    // the unit by the quiet level path); nullptr when they already hold them, else what was done (for the log)
+    char const* _ApplyOwnedPrimaryProgress(uint8 level, uint32 xp);
+    // Stage 10 chunk 10.10b: the character's own level and experience brought to an owned Primary's record (the record wins), at a settled update
+    // after a load (login, a switch's reload) or a report given with a transaction; silent (no chat, no rewards)
+    void _UpdateOwnedPrimaryLevel();
+    void _KeepClassProgressUndo(MWClassId cls);
+    // Stage 6 chunk 6.4a (research 11a sections 1.5 and 2; PlayerClassSet.cpp): the toggles, the parked rows' copy and the pick order, read at
+    // login and in the class switch's reload (after _LoadTalents: the pick repair compares with the live builds); the pick rows written with the
+    // talents (_SaveTalents); the repair (2.3: rows the build does not have dropped, points the order lacks appended in a made-up order that is a
+    // valid build at every prefix); one pick row per point learned
+    void _LoadClassBuilds(PreparedQueryResult buildsResult, PreparedQueryResult parkedResult, PreparedQueryResult picksResult);
+    void _SaveTalentPicks(CharacterDatabaseTransaction trans);
+    void _ReconcileTalentPicks();
+    void _AddTalentPicks(uint8 slot, uint32 talentId, uint32 fromRank, uint32 toRank);
+    MWPickList& _GetTalentPickList(MWBuildKey const& build, uint8 spec);
+    // Stage 6 chunk 6.4b (PlayerClassSet.cpp): the pass's parts.  The ability spells of one active WoW class's tabs follow what is in effect
+    // (research 11a 3.3; removed: the spells taken out of the active spec); the level that counts for a slot at which a build's point at a place
+    // (1-based) in its pick order comes into effect; the cleanups a spec change makes once talent effects or spells went (triggered auras,
+    // Titan's Grip, dual wield, the off hand, single-target auras on others, shapeshift passives; the pet is left alone)
+    bool _ReconcileTalentAbilitySpells(uint8 slot, bool sendPackets, std::unordered_set<uint32>& removed);
+    [[nodiscard]] uint8 _GetLevelForTalentPoint(uint8 slot, uint32 place) const;
+    void _CleanupAfterTalentEffectsRemoved(std::unordered_set<uint32> const& removed);
+    // Stage 6 chunk 6.4c (research 11a section 6; PlayerClassSet.cpp): the WoW Secondary's two pages read at login and in the class switch's reload
+    // (after _LoadGlyphs, before _LoadGlyphAuras), and forgotten by the reload; its Secondary page written to its own key in the character's save
+    // (never its own page); each page's open sockets worked out from its level; what should be in effect (both selected pages, active spec, open
+    // sockets, a glyph its socket's type takes) and the difference put in or out of effect against m_mwGlyphsInEffect
+    void _LoadClassGlyphPages(PreparedQueryResult result);
+    void _ForgetClassGlyphPages();
+    void _SaveSecondaryGlyphPage(CharacterDatabaseTransaction trans);
+    void _ComputeGlyphOpenMasks();
+    void _GetWantedGlyphs(uint32 (&wanted)[2][MW_GLYPH_PAGE_SOCKETS]) const;
+    bool _ApplyGlyphsInEffect(uint32 const (&wanted)[2][MW_GLYPH_PAGE_SOCKETS], bool sendPackets, bool skipStanceGlyphs = false);
+    void _RemoveGlyphEffect(uint32 glyphId, bool sendPacket, std::unordered_set<uint32>* removedSpells = nullptr);
+    bool _SetGlyphVersion(uint8 version, std::string& reason);
+    // MergedWorlds class switch engine (PlayerClassSwitch.cpp)
+    void _UpdateClassSwitch();
+    void _PerformClassSwitch();
+    bool _CanSwitchClassSet(MWClassSwitchRequest const& request, std::string& reason);
+    // Stage 2b (D42): the class matrix put to each class entering the Primary or the Secondary slot, for a character with its two roles and its
+    // alignment set (else true).  Stage 2c: a switch that lands new values is judged by them, and every class of its new Primary and Secondary is
+    // put to it, the kept ones too
+    bool _CheckClassMatrixSwitch(MWClassSwitchRequest const& request, std::string& reason) const;
+    // Stage 4 (chunk 4.2): a request that changes the Primary is put to these at the request and again before it is carried out.  Stage 2c:
+    // _CheckPrimaryClassCandidate is its part about the class alone (no word on the Secondary), which FindFallbackPrimaryClass also asks
+    // Stage 5b (chunk 5b.1): _CheckPrimaryClassRequest also refuses a class of another world with a pre-rewrite profile waiting
+    // (_IsClassImportWaiting, a blocking read through its world handler), so it is not const
+    bool _CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std::string& reason);
+    bool _CheckPrimaryClassCandidate(MWClassId cls, std::string& reason) const;
+    // Stage 5b (chunk 5b.1; the owner's answer of 2026-12-02 replacing D77's text): a class never played under the class system whose world holds a
+    // pre-rewrite profile of it still to bring over (Player::QueryClassImport's pending), which the engine will not seat as the Primary until the
+    // one-time conversion of TODO T1 brings it over.  readFailed: the read did not complete (treated as a refusal by the callers)
+    bool _IsClassImportWaiting(MWClassId cls, uint32 key, bool& readFailed);
+    // Stage 5 (chunk 5.1, D61): every request, the system's own switches of stage 2c included, is put to this at the request and again before it
+    // is carried out: a class cannot be both the Primary and the Secondary, and (until chunk 5.2) a WoW class cannot be the Secondary
+    bool _CheckSecondaryClassRequest(MWClassSwitchRequest const& request, std::string& reason) const;
+    // Stage 2c: the first of two switches of a change of roles or alignment went through; the second (the Primary to its fallback) starts here
+    void _ContinueClassMatrixChange(MWClassSwitchRequest const& done);
+    // Stage 8 chunk 8.6: a change of roles or alignment is final (no switch needed, or its last switch landed the values): every class with an
+    // equipment set (kind 1 rows, or items it left one of the change's switches with) that the values now close and that is in no slot has its set
+    // mailed (MailClassEquipment), whichever slot it had; a closed class still active (only the Bonus can be one) is not, and is logged.  Stage 9 chunk
+    // 9.6: a class with carried inventory rows is a candidate too, and its bags go with its set (its inventory's items count among what it left a switch with)
+    void _MailClosedClassEquipment(std::vector<MWClassDroppedItems> const& dropped);
+    bool _CanChangePrimaryClassNow(std::string& reason, bool border = false) const;
     Item* _DetachWorldEquipmentItem(uint8 world, uint32 key, uint8 slot);
     void _AttachWorldEquipmentItem(uint8 world, uint32 key, uint8 slot, Item* item, bool isRowChanged);
     InventoryResult _CanPutInWorldEquipment(Item* item) const;
@@ -3047,6 +5071,9 @@ protected:
     void _LoadRandomBGStatus(PreparedQueryResult result);
     void _LoadGroup();
     void _LoadSkills(PreparedQueryResult result);
+    // Stage 6 chunk 6.5 (W7): the one writer of a skill line's value field: keeps the trained value in the status entry and puts the shown value
+    // (IsSkillHeldToMax: the lower of trained and max) with max in the field.  Returns the shown value.  Does not change the entry's save state
+    uint16 _SetSkillValueField(SkillStatusData& status, uint32 skill, uint16 trained, uint16 maxVal);
     void _LoadSpells(PreparedQueryResult result);
     void _LoadFriendList(PreparedQueryResult result);
     bool _LoadHomeBind(PreparedQueryResult result);
@@ -3137,6 +5164,44 @@ protected:
     std::map<uint32, WorldEquipmentSet> m_worldEquipmentSets[WORLD_CONTAINER_WORLD_COUNT + 1];  // the sets put away, by world and key
     std::vector<Item*> m_worldEquipmentRemovedItems;        // destroyed while put away: their rows go in the next save
     bool m_worldEquipmentLoaded;
+    // MergedWorlds four carried inventories (stage 9): by inventory number (0 Shared, 1 to 3 the Primary's, Secondary's, Bonus's), and the selected one
+    MWCarriedInventory m_mwInventories[MW_CARRIED_INVENTORY_COUNT];
+    uint8 m_mwSelectedInventory = MW_CARRIED_INVENTORY_SHARED;
+    bool m_mwCarriedReloadMovedItems = false;   // the switch's reload unloaded or loaded a class inventory with items in it (the quest recount)
+    uint32 m_mwCarriedSelectedAtMS = 0;         // chunk 9.3: when the selection last changed by request (getMSTime; 0 never): at most one a second
+    uint32 m_mwCarriedMoveAllAtMS = 0;          // T172: when the last bulk move ran (getMSTime; 0 never): at most one a second
+    bool m_mwCarriedMessageSent = false;        // chunk 9.3: SMSG_MW_INVENTORY was sent this session, with these (the selection and the 16 bag guids)
+    uint8 m_mwCarriedSentSelected = 0;
+    ObjectGuid::LowType m_mwCarriedSentBags[MW_CARRIED_INVENTORY_COUNT][MW_CARRIED_BAG_PLACES] = {};
+    bool m_mwSaveSuppressedForTest = false;     // .mwinv nosave
+    // MergedWorlds equipment per class (stage 8 chunk 8.1): items a load took out of a stock slot because their class may not wear them there,
+    // in no slot and not in the world until _LoadClassEquipment places them (their character_inventory row stays until that placement's
+    // transaction moves it), with the slot each came from and why (MWHeldEquipReason)
+    struct MWHeldEquipItem
+    {
+        Item* item = nullptr;
+        uint8 fromSlot = 0;
+        uint8 reason = 0;
+    };
+    std::vector<MWHeldEquipItem> m_mwHeldEquipItems;
+    std::vector<std::string> m_mwEquipChatLines;            // Stage 8 chunk 8.1: told at the first update in the world (_UpdateClassSwitch)
+    // R8a-2 (W2, T809): the last class-rule refusal whose code is a world handler's own (GetEquipRefusalResult), with ClassMayWearItem's raw text, kept
+    // where the code leaves the judge with no text of its own (CanEquipItem's owner test, _CanPutClassItemIn) and printed by SendEquipError when it sends
+    // that code (whichever item the error names: a choice change names the worn item, not the refused one).  Cleared at each CanEquipItem and
+    // _CanPutClassItemIn and at every SendEquipError, so it lives from the refusal to the next send at most.  Review fixes: also cleared after each
+    // client packet (WorldSession::Update) and after each ask that never sends (the outfit's CanEquipNewItem, SpellEffects' CanEquipItem, the dropped
+    // SetEquipmentChoice results of PlaceUnnamedEquipItem / _PlaceUnnamedNoStockItem), so no stale text reaches a later send of the same code.  Empty
+    // text is kept as the generic "You have no {world} class that can wear that." line.  The player's own thread only
+    mutable InventoryResult m_mwClassRefusalCode = EQUIP_ERR_OK;
+    mutable bool m_mwEquipHookRemapped = false;             // R8a-2: a hook refusal was remapped away from CANT_DO_RIGHT_NOW (see WasEquipHookRefusalRemapped)
+    mutable std::string m_mwClassRefusalText;
+    uint32 m_mwSentCoveredGroups = 0;                       // MW-DEV R8a-6 (W7): the covered-groups mask SendClassEquipment last sent
+    MWCovererSlots m_mwSentCoverers = { };                  // MW-DEV T883: the coverer slots it last sent (only the mask's bits are meaningful)
+    // Stage 8 chunk 8.5b: the item of group 19 / 20 whose effects are applied now (written only by _ApplyClassContainerItemMods), and whether the
+    // effects of every such item are held off: from the object's creation until the login's _ApplyAllItemMods, by the walkers that take every worn
+    // item's effects off (until they put them back), and through a class switch's reload (from _UnloadClassEquipment to the end of _LoadProfileSwapItems)
+    Item* m_mwClassItemInEffect[MW_EQUIP_GROUP_NO_STOCK_COUNT];
+    bool m_mwClassItemEffectsHeld;
 
     uint32 m_ExtraFlags;
 
@@ -3235,7 +5300,72 @@ protected:
     ////////////////////Rest System/////////////////////
     uint32 m_resetTalentsCost;
     time_t m_resetTalentsTime;
-    uint32 m_usedTalentCount;
+    uint32 m_usedTalentCount;                       // MergedWorlds stage 5 (chunk 5.3): the Primary's (the class byte's tabs) spent points of the active spec
+    uint32 m_mwSecondaryUsedTalentCount = 0;        // Stage 5 (chunk 5.3): a WoW Secondary's spent points of the active spec (0 with no WoW Secondary)
+    // Stage 6 chunk 6.4a (talent builds; the player's own thread): the character's toggle rows, a copy of its parked talent rows (the database is
+    // the truth; replaced whenever rows move), the pick order of every build, and the last builds message sent in this session
+    std::vector<MWClassBuildRow> m_mwClassBuilds;
+    std::vector<MWParkedTalentRow> m_mwParkedTalents;
+    std::vector<MWPickList> m_mwPicks;
+    std::vector<uint8> m_mwLastClassBuildsPacket;
+    bool m_mwClassBuildsSent = false;
+    // CORE-QUEUE 8c (the player's own thread): the Progression summary's state (PlayerProgression.cpp)
+    std::vector<uint8> m_mwLastProgressionBody;     // the last sent body, after version and seq
+    uint32 m_mwProgressionSeq = 0;
+    uint32 m_mwProgressionWaitMs = 0;               // until the next send may go (Player::UpdateProgressionSummary)
+    uint32 m_mwProgressionLastRequestMs = 0;        // getMSTime of the last answered 0x57D
+    bool m_mwProgressionDirty = false;
+    bool m_mwProgressionSent = false;
+    bool m_mwProgressionRequestSeen = false;
+    bool m_mwProgressionRequestPending = false;     // a 0x57D not answered yet (review S2)
+    // Stage 6 chunk 6.4b (the player's own thread): the held talents of the Primary's and the Secondary's live builds, as the last pass left them;
+    // and when the last talent version flip began its database work (getMSTime; a flip waits MW_CLASS_BUILD_FLIP_MIN_MS after it, D164; not
+    // saved, a relog clears it)
+    std::vector<MWHeldTalent> m_mwHeldTalents[2];
+    // Stage 6 chunk 6.1 (research 11 section 3.3; the player's own thread): the learned record by spell, with each row's save state
+    std::unordered_map<uint32, MWLearnedClassSpell> m_mwLearnedSpells;
+    // MW-DEV 66c (66e design 2.3; the player's own thread): the learned appearances by item entry (the design's unordered_set, with the row's
+    // learned_at and source kept for the list's "newest first"); the entries whose row is not written yet (M1: a learn the save block held back,
+    // written by the next allowed save); the look index ((world << 40) | (slot << 32) | look key, built at load through each world's handler and
+    // at each learn); whether the set was loaded (never for a character being created); the bound-learn hold and the items noted under it
+    std::unordered_map<uint32, MWLearnedAppearance> m_mwLearnedAppearances;
+    std::vector<uint32> m_mwPendingAppearances;
+    std::unordered_set<uint64> m_mwLearnedLooks;
+    bool m_mwAppearancesLoaded = false;
+    uint32 m_mwBoundLearnHold = 0;
+    std::vector<ObjectGuid> m_mwHeldBoundLearns;
+    // Stage 6 chunk 6.2 (the player's own thread): the gate switched off for this session (a take-over that did not commit: the character plays as
+    // before chunk 6.2 until its next login, which tries again); the states to be worked out again; packets made quiet while the states change;
+    // the live rows _LoadSpells held back from the map (spell, spec mask) for the gate to take over; the live rows of adopted spells still to be
+    // deleted (by the next save, in its transaction with the learned rows); the last SMSG_MW_CLASS_SPELLS sent; a removal that must not forget a
+    // learned spell (a load's clean-up, a skill line's spells)
+    bool m_mwClassSpellGateOff = false;
+    bool m_mwClassSpellsDirty = false;
+    bool m_mwQuietSpellPackets = false;
+    bool m_mwKeepLearnedOnRemove = false;
+    std::vector<std::pair<uint32, uint8>> m_mwHeldBackLiveSpells;
+    // Stage 6 chunk 6.5b (D221): skill line -> its greatest parked value, for the lines whose trained value is the character's (GetParkedSkillBest)
+    std::unordered_map<uint32, uint16> m_mwParkedSkillBest;
+    std::set<uint32> m_mwAdoptedLiveRowDeletes;
+    std::vector<uint8> m_mwLastClassSpellsPacket;
+    bool m_mwClassSpellsSent = false;
+    // MW-DEV stage 10 chunk 10.5 (TODO T108 e): a game form started or ended, so SMSG_MW_CLASS_SPELLS goes again at the next safe point
+    // (ProcessClassSpellsChange), with its locked entries dormant while the form is on (BuildClassSpellsPacket)
+    bool m_mwClassSpellsFormResend = false;
+    uint32 m_mwLastBuildFlipMS = 0;
+    bool m_mwBuildFlipped = false;
+    // Stage 6 chunk 6.4c (glyph pages; the player's own thread): the WoW Secondary's own page and its Secondary page under the current Primary, as
+    // read at login or in the reload (keys empty with no WoW Secondary), whether the Secondary page changed since it was written; each page slot's
+    // open sockets as the last socket pass worked them out; the glyph in effect per page slot and socket (active spec); and when the last glyph
+    // version flip began its database work (its own 2 seconds, D164's rule; memory only)
+    MWGlyphPage m_mwSecondaryGlyphPages[2];
+    bool m_mwSecondaryGlyphPageDirty = false;
+    uint8 m_mwGlyphOpenMask[2] = { };
+    uint32 m_mwGlyphsInEffect[2][MW_GLYPH_PAGE_SOCKETS] = { };
+    uint32 m_mwLastGlyphFlipMS = 0;
+    bool m_mwGlyphFlipped = false;
+    // Stage 5 (chunk 5.5c): the spell modifier sums the client was last told, nonzero only, keyed by MakeSentSpellModKey (family 0: the stock packets)
+    std::unordered_map<uint32, int32> m_mwSentSpellMods;
     uint32 m_questRewardTalentCount;
     uint32 m_extraBonusTalentCount;
 
@@ -3262,7 +5392,9 @@ protected:
     bool   m_summon_asSpectator;
 
     DeclinedName* m_declinedname;
-    Runes* m_runes;
+    Runes* m_runes;                     // Never null from the constructor to the destructor (stage 5 chunk 5.1, D52)
+    bool m_runesActive;                 // HasRunes() as InitRunes last applied it (the PLAYER_RUNE_REGEN fields), so a class change re-inits only on a flip
+    void _ResetRunesBlock();            // The block to its starting state (base and current types, no cooldown, no grace, no conversion)
     EquipmentSets m_EquipmentSets;
 
     bool CanAlwaysSee(WorldObject const* obj) const override;
@@ -3279,7 +5411,19 @@ private:
     InventoryResult CanStoreItem_InBag(uint8 bag, ItemPosCountVec& dest, ItemTemplate const* pProto, uint32& count, bool merge, bool non_specialized, Item* pSrcItem, uint8 skip_bag, uint8 skip_slot) const;
     InventoryResult CanStoreItem_InInventorySlots(uint8 slot_begin, uint8 slot_end, ItemPosCountVec& dest, ItemTemplate const* pProto, uint32& count, bool merge, Item* pSrcItem, uint8 skip_bag, uint8 skip_slot) const;
     Item* _StoreItem(uint16 pos, Item* pItem, uint32 count, bool clone, bool update);
-    Item* _LoadItem(CharacterDatabaseTransaction trans, uint32 zoneId, uint32 timeDiff, Field* fields);
+    // T173 (MWDevNotes research 16 section 2): a conjured bag the stock 15-minute rule removed at a login, by its item guid: its entry and its row's slot
+    // (a bank bag slot or a bag place).  _LoadItem fills it when a loader passes one; the loader mails the bag's contents (its rows come after the bag's)
+    struct MWExpiredConjuredBag
+    {
+        uint32 entry = 0;
+        uint8 slot = 0;
+    };
+    typedef std::map<ObjectGuid::LowType, MWExpiredConjuredBag> MWExpiredConjuredBagMap;
+    Item* _LoadItem(CharacterDatabaseTransaction trans, uint32 zoneId, uint32 timeDiff, Field* fields, MWExpiredConjuredBagMap* expiredConjuredBags = nullptr);
+    // T173: the contents of an expired conjured bag, loaded and out of every place, into mails of their own in the loader's transaction (the one that
+    // deletes the bag and the contents' rows): from The Postmaster, naming the bag and where it was, ten years, twelve items a mail; one chat line.  where:
+    // "your bags", "your bank", "your Norrath Bard bags"
+    void _MailExpiredConjuredBagContents(CharacterDatabaseTransaction trans, ObjectGuid::LowType bagGuid, uint32 bagEntry, std::string const& where, std::vector<Item*> const& items);
 
     CinematicMgr _cinematicMgr;
 
@@ -3310,6 +5454,81 @@ private:
     int32 m_MirrorTimer[MAX_TIMERS];
     bool _profileSwapReloading = false;   // MergedWorlds live profile swap: the spellbook is sent whole afterwards, so nothing is sent per spell
     bool _profileSwapSaveBlocked = false; // MergedWorlds live profile swap: the database is ahead of this object, which must not be written over it
+    MWClassSet m_mwClassSet;              // MergedWorlds class system
+    MWIdentityRow m_mwIdentities[MW_IDENTITY_WORLDS];   // MergedWorlds research 18 chunk 18.3: indexed by world
+    std::vector<MWWorldPositionRow> m_mwWorldPositions; // MergedWorlds research 18 chunk 18.14
+    uint8 m_mwLastWorld = MW_LAST_WORLD_UNKNOWN;        // MergedWorlds research 18 chunk 18.14: mw_character.last_world as last written this session
+    MWLoginIdentityState m_mwLoginIdentity;             // MW-DEV 18.19b: the login by world identity (MWLoginIdentityState.h)
+    bool m_mwLoginIdentityTick = false;                 // ... Player::Update runs _UpdateLoginIdentity (one member test a tick)
+    bool m_mwLoginWard = false;                         // ... 18.19b2: the login ward is on (IsLoginWarded, RefuseWhileLoginWarded)
+    std::unique_ptr<MWMetaState> m_mwMeta; // MergedWorlds Meta Progression (30-M2a), created at login
+    std::array<float, MW_META_BONUS_SLOTS> m_mwMetaBonus = { };   // 30-M3a-core: the Meta bonus vector (GetMetaBonus), all 0 until a compute
+    MWClassId m_mwLentAnnounced[MAX_MW_CLASS_SLOTS];  // 31-B22: the lent class last announced per slot (unset: none)
+    uint16 m_mwClassListPlace = 0xFFFF;   // Stage 10 chunk 10.7: (world << 8 | plane) of the class list last sent in the world, 0xFFFF none (SendClassList)
+    bool m_mwWorldClampCheck = false;     // Stage 3b-2: work the world clamp out at the next update (RequestWorldLevelClampCheck)
+    bool m_mwClassByteIsStandIn = false;  // Stage 5b (chunk 5b.1): the class byte stands in for a Primary of another world (IsClassByteStandIn)
+    uint32 m_mwFormPowerMask = 0;         // MergedWorlds powers: a game identity form's power mask (SetFormPowerMask), 0 outside a form
+    Powers m_mwFormDisplayPower = POWER_MANA; // ... and the power the form shows (GetDefaultDisplayPower)
+    uint8 m_mwGameFormWorld = MW_CLASS_WORLD_NONE;  // Stage 10 chunk 10.2: the world whose game form is on (BeginGameForm .. EndGameForm)
+    MWGameFormOwnValues m_mwGameFormOwn;            // ... the character's own values, taken by BeginGameForm
+    uint8 m_mwGameFormLevelPutBack = 0;             // ... the own level EndGameForm's module is putting back, until the unit holds it (0: none)
+    bool m_mwGameFormOwnLevelMoved = false;         // ... stage 10 chunk 10.10: SetClassProgress moved the own level in the form (_UpdateGameFormHold)
+    bool m_mwOwnedLevelCheck = false;               // Stage 10 chunk 10.10b: bring the own level to an owned Primary's record (_UpdateOwnedPrimaryLevel)
+    bool m_mwClassProgressUndoSet = false;          // ... the last SetClassProgress with a transaction kept the record before it (UndoClassProgress)
+    bool m_mwClassProgressUndoAdded = false;        // ... that call added the record
+    MWClassRecordRow m_mwClassProgressUndoRow;      // ... the record before it (world and key name the class)
+    bool m_mwGameFormHeld = false;                  // ... the hold: set by the forced leave, cleared at the arrival or by Player::Update
+    // Lane Core classset31 step D (D10): the in-place change's return mark (_LeaveGameFormInPlace sets it, _UpdateInPlaceFormReturn clears it once the
+    // form is on again, at a map change, or when the map no longer wants the form): the form's world (MW_CLASS_WORLD_NONE: none) and the map it was
+    // left on, the getMSTime it was set, the retry timer (1 s), and whether its 30 s line was logged.  The player's own thread only
+    uint8 m_mwInPlaceFormWorld = MW_CLASS_WORLD_NONE;
+    uint32 m_mwInPlaceFormMap = 0;
+    uint32 m_mwInPlaceFormSinceMS = 0;
+    uint32 m_mwInPlaceFormRetryTimer = 0;
+    bool m_mwInPlaceFormLate = false;
+    // Stage 10 chunk 10.11, the border (the player's own thread): the delayed teleport's re-entry from Player::Update is under way (the departure's
+    // switch may run); the arrival repair is to look at the set (set at every arrival, SendInitialPacketsAfterAddToMap) and its retry timer, its last
+    // logged wait, whether its switch ran (the map's form then goes on); the place a border crossed unfit left (MW_CLASS_WORLD_NONE: none known);
+    // the getMSTime of the departure's switch (0: none), for the border's time logged at the arrival
+    bool m_mwTeleportReentry = false;
+    bool m_mwBorderArrivalCheck = false;
+    uint32 m_mwBorderRetryTimer = 0;
+    std::string m_mwBorderWait;
+    bool m_mwBorderRepaired = false;
+    uint8 m_mwBorderLeftWorld = MW_CLASS_WORLD_NONE;
+    uint8 m_mwBorderLeftPlane = 0;
+    uint32 m_mwBorderStartMS = 0;
+    bool m_mwBorderClientReady = false;             // ... the client set its player up after the arrival (SetBorderClientReady), and the time the
+    uint32 m_mwBorderClientWaitMS = 0;              // repair has waited for it (it goes on without after 30 seconds)
+    // Stage 10 chunk 10.11's fix batch: the arrival repair's switches since the arrival (its backoff); the chat lines a border's switches told since the
+    // border began, and whether a border's switch runs (ShouldTellSwitchLine); a border marked the queues to leave (LeaveQueuesAfterBorder, the world
+    // thread); the form's leave before the departure's switch, in ms (logged by _CrossBorder); the entry point TeleportToEntryPoint took for a teleport
+    // that waits for its re-entry (put back if that re-entry is refused, review S6); the test tool's refusal of the next re-entry (Player::TeleportTo)
+    uint8 m_mwBorderAttempts = 0;
+    std::unordered_set<std::string> m_mwBorderTold;
+    bool m_mwBorderChatQuiet = false;
+    bool m_mwBorderLeaveQueues = false;
+    uint32 m_mwBorderFormLeaveMS = 0;
+    WorldLocation m_mwEntryPointTaken;
+    bool m_mwDebugRefuseReentry = false;
+    // Stage 10 chunk 10.12 and its fix batch (review S2): the arrival repair's step (d) since the set last fitted: none, its delayed teleport stored
+    // (to m_mwBorderHomeMap from m_mwBorderHomeFromMap, its text told when it is taken), or done (taken, or refused at the homebind and at the race's
+    // start: it waits, with one line); whether the race's start was tried.  Experience withheld while the set does not fit was logged (once a login)
+    uint8 m_mwBorderHome = 0;
+    bool m_mwBorderHomeRaceStart = false;
+    uint32 m_mwBorderHomeMap = 0;
+    // MergedWorlds (MW-DEV A1b, astral; plan A1b item 7): mw_character.flags as the login read them before the class set loads (HasAstralAccess)
+    uint32 m_mwLoginCharacterFlags = 0;
+    uint32 m_mwBorderHomeFromMap = 0;
+    std::string m_mwBorderHomeText;
+    bool m_mwUnfitXpLogged = false;
+    uint32 m_mwLastXPCredited = 0;                  // MergedWorlds (37-E2 follow-up S): what the last GiveXP credited the Primary (RewardQuest's packet)
+    bool m_mwAwardingExperience = false;            // MergedWorlds (37-E2): AwardBodyExperience is running (its re-entry guard)
+    bool m_mwGameFormEnded = false;                 // ... a form ended since the login, at m_mwGameFormEndedAtMS (GameTime::GetGameTimeMS)
+    uint64 m_mwGameFormEndedAtMS = 0;
+    MWClassSwitchState m_mwClassSwitch;   // MergedWorlds class switch engine: the switch waiting on its cast (the player's map thread, or a command)
+    uint32 m_mwClassSwitchSerial = 0;     // MergedWorlds class switch engine: see GetClassSwitchSerial
+    bool _equipLevelCheckSuspended = false; // MergedWorlds class switch engine: see IsEquipLevelCheckSuspended
     float _mapArrivalMovementLeft = 0.0f; // MergedWorlds EQ levitation
     uint32 _ignoredArrivalTriggerID = 0;  // MergedWorlds EQ levitation
     bool _isInAirlessZone = false;        // MergedWorlds airless zones
@@ -3377,5 +5596,25 @@ private:
 
 void AddItemsSetItem(Player* player, Item* item);
 void RemoveItemsSetItem(Player* player, ItemTemplate const* proto);
+
+// MergedWorlds four carried inventories (stage 9): the walk over the items is worked out by _GetCarriedItemsInOrder (PlayerCarriedInventory.cpp), so
+// this header needs nothing of Bag.  A visitor may return void, or bool (false stops the walk)
+template<class F>
+bool Player::ForEachCarriedItem(uint8 inventoryMask, F&& visit) const
+{
+    std::vector<std::pair<Item*, uint8>> items;
+    _GetCarriedItemsInOrder(inventoryMask, items);
+    for (std::pair<Item*, uint8> const& entry : items)
+    {
+        if constexpr (std::is_same_v<decltype(visit(entry.first, entry.second)), bool>)
+        {
+            if (!visit(entry.first, entry.second))
+                return false;
+        }
+        else
+            visit(entry.first, entry.second);
+    }
+    return true;
+}
 
 #endif

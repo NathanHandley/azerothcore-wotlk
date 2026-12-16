@@ -34,6 +34,7 @@
 #include "WorldSession.h"
 #include "WorldSessionMgr.h"
 #include "RBAC.h"
+#include "UpdateFields.h"   // MergedWorlds power extension: MW_CLIENT_FLAG_POWER_EXT_LAYOUT
 #include "zlib.h"
 #include <memory>
 
@@ -696,6 +697,20 @@ void WorldSocket::HandleAuthSessionCallback(std::shared_ptr<ClientAuthSession> a
         {
             SendAuthResponseError(AUTH_UNAVAILABLE);
             LOG_DEBUG("network", "WorldSocket::HandleAuthSession: User tries to login but his security level is not enough");
+            sScriptMgr->OnFailedAccountLogin(account.Id);
+            DelayedCloseSocket();
+            return;
+        }
+
+        // MergedWorlds power extension: a client without this server's unit field layout (UpdateFields.h, MW_CLIENT_FLAG_POWER_EXT_LAYOUT) would
+        // read every player field 200 bytes off, whatever the account: turned away as out of date, GMs too (the data version check below lets
+        // them in).  No expected version follows, so the client shows its own version-mismatch text rather than two version numbers that may
+        // be the same
+        if (!MWClientHasPowerExtLayout(authSession->ClientDataVersion))
+        {
+            SendAuthResponseError(AUTH_VERSION_MISMATCH);
+            LOG_INFO("network", "WorldSocket::HandleAuthSession: Account {} ('{}') from {} refused: its client is older than this server's unit field layout (content flags 0x{:02X}, no 0x{:02X}, the power extension). Update the client.",
+                account.Id, authSession->Account, address, uint8(authSession->ClientDataVersion >> MW_CLIENT_FLAGS_SHIFT), MW_CLIENT_FLAG_POWER_EXT_LAYOUT);
             sScriptMgr->OnFailedAccountLogin(account.Id);
             DelayedCloseSocket();
             return;

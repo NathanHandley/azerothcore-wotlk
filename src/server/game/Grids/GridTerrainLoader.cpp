@@ -27,8 +27,8 @@ void GridTerrainLoader::LoadMap()
         return;
     }
 
-    // map file name
-    std::string const mapFileName = Acore::StringFormat("{}maps/{:03}{:02}{:02}.map", sWorld->GetDataPath(), _map->GetId(), _grid.GetX(), _grid.GetY());
+    // map file name (MergedWorlds MW-DEV A1a, astral: an astral twin reads its physical map's file)
+    std::string const mapFileName = Acore::StringFormat("{}maps/{:03}{:02}{:02}.map", sWorld->GetDataPath(), _map->GetDataId(), _grid.GetX(), _grid.GetY());
 
     // loading data
     LOG_DEBUG("maps", "Loading map {}", mapFileName);
@@ -93,6 +93,7 @@ void GridTerrainLoader::LoadMMap()
 
 bool GridTerrainLoader::ExistMap(uint32 mapid, int gx, int gy)
 {
+    mapid = MapWorlds::GetDataMapId(mapid); // MergedWorlds (MW-DEV A1a, astral): a twin has its physical map's files
     std::string const mapFileName = Acore::StringFormat("{}maps/{:03}{:02}{:02}.map", sWorld->GetDataPath(), mapid, gx, gy);
     std::ifstream fileStream(mapFileName, std::ios::binary);
     if (fileStream.fail())
@@ -120,6 +121,7 @@ bool GridTerrainLoader::ExistMap(uint32 mapid, int gx, int gy)
 
 bool GridTerrainLoader::ExistVMap(uint32 mapid, int gx, int gy)
 {
+    mapid = MapWorlds::GetDataMapId(mapid); // MergedWorlds (MW-DEV A1a, astral): a twin has its physical map's files
     if (VMAP::IVMapMgr* vmgr = VMAP::VMapFactory::createOrGetVMapMgr())
     {
         if (vmgr->isMapLoadingEnabled())

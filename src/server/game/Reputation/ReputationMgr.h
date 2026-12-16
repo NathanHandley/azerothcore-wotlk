@@ -122,6 +122,9 @@ public:                                                 // modifiers
     void SetVisible(FactionTemplateEntry const* factionTemplateEntry);
     void SetVisible(FactionEntry const* factionEntry);
     void SetAtWar(RepListID repListID, bool on);
+    // MergedWorlds class switch (stage 4): at war as the character's class has it by default (the faction's default flags, or a hostile
+    // standing).  For a faction the previous class stood hostile with, whose saved at war flag was that class's and not the player's choice
+    void SetAtWarToDefault(FactionEntry const* factionEntry);
     void SetInactive(RepListID repListID, bool on);
 
     void ApplyForceReaction(uint32 faction_id, ReputationRank rank, bool apply);

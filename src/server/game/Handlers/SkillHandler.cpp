@@ -15,10 +15,17 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "Chat.h"
 #include "Log.h"
+#include "MWClasses.h"
+#include "MWWorlds.h"
+#include "MapWorlds.h"
 #include "Opcodes.h"
 #include "Player.h"
+#include "ScriptMgr.h"
 #include "SpellMgr.h"
+#include "StringFormat.h"
+#include "Timer.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
@@ -88,6 +95,138 @@ void WorldSession::HandleTalentWipeConfirmOpcode(WorldPacket& recvData)
     unit->CastSpell(_player, 14867, true);                  //spell: "Untalent Visual Effect"
 }
 
+// MergedWorlds class system, stage 6 chunk 6.4a (MWDevNotes research 11a section 7.3): CMSG_MW_CLASS_BUILD_SET, uint8 slot (1, the Secondary),
+// uint8 kind (0 talents, 1 glyphs), uint8 version (0 the Primary version, 1 the Secondary version).  The flip is Player::SetClassBuildVersion,
+// which answers with SMSG_TALENTS_INFO and SMSG_MW_CLASS_BUILDS; a refusal is one chat line.  PROCESS_THREADUNSAFE: it runs in the world
+// session update on the world thread while no map updates, since the flip waits for its transactions
+void WorldSession::HandleMWClassBuildSetOpcode(WorldPacket& recvData)
+{
+    uint8 slot = 0;
+    uint8 kind = 0;
+    uint8 version = 0;
+    recvData >> slot >> kind >> version;
+
+    Player* player = GetPlayer();
+    if (!player || !player->IsInWorld())
+        return;
+
+    std::string reason;
+    if (!player->SetClassBuildVersion(slot, kind, version, reason) && !reason.empty())
+        ChatHandler(this).SendSysMessage(reason);
+}
+
+// MergedWorlds class system, stage 10 chunk 10.7 (MWDevNotes research 15 section 6.2 g, research 15b section 6.1): CMSG_MW_CLASS_SWITCH, a player's own
+// request for a Primary and a Secondary: uint8 primaryWorld, uint16 primaryClassId, uint8 secondaryWorld (0xFF: none), uint16 secondaryClassId, uint8
+// placeWorld, uint8 placePlane (the place the pair is for; 0xFF: where the character stands).  What only a GM had stays a GM's: the world setting
+// MW.ClassSwitch.PlayerRequests (0 off, the default until the class selector ships; 1 the Secondary only; 2 the Primary too), and whatever its value a
+// character whose two roles and alignment are not all set is refused (the class matrix does not judge it, D42).  A pair for another place than the one
+// stood on is refused until chunk 10.11 builds the prepared pair.  Everything else is the class switch engine's, with the class change cast
+// (Player::BeginClassSwitch, as mod-everquest's .class change): the matrix, IsClassOffered, the handlers' CanSwitch; since chunk 10.10 a request that
+// changes both slots at setting 2 is one switch (MWClassSwitchRequest::bothSlots); the engine tells the player every refusal.  This handler also refuses a new Primary or Secondary the
+// place's class rule (mw_world_rule) does not allow (review L3), before the cast: since chunk 10.11 the engine refuses it itself too, for every caller
+// (_CheckPrimaryClassRequest, _CheckSecondaryClassRequest).  The T211 Secondary lock of Midgard and Primal Earth was dropped 2026-12-15 (Nathan D10).  One request per session
+// per MW_CLASS_SWITCH_REQUEST_COOLDOWN_MS, the rest dropped unanswered (review L1).  No game master bypass.  PROCESS_THREADUNSAFE: the world thread
+// while no map updates, as the GM class commands.  Lane Core classset31 step D (D10): the setting is the one of the world stood on
+// (MWClassMgr::GetPlayerRequestLevel(world): MW.ClassSwitch.PlayerRequests.<world>, else the global; Midgard and Primal Earth default to 2), and on a
+// map of a world with a game form whose form is on or wanted there the request is flagged MWClassSwitchRequest::inPlace (the in-place change)
+void WorldSession::HandleMWClassSwitchOpcode(WorldPacket& recvData)
+{
+    uint8 primaryWorld = 0;
+    uint16 primaryClassId = 0;
+    uint8 secondaryWorld = 0;
+    uint16 secondaryClassId = 0;
+    uint8 placeWorld = 0;
+    uint8 placePlane = 0;
+    recvData >> primaryWorld >> primaryClassId >> secondaryWorld >> secondaryClassId >> placeWorld >> placePlane;
+
+    // Review L1: one request per session in MW_CLASS_SWITCH_REQUEST_COOLDOWN_MS, before anything else (no log line, no chat line, no database read):
+    // a request inside the window is dropped unanswered
+    uint32 const now = getMSTime();
+    if (_mwClassSwitchRequested && getMSTimeDiff(_mwClassSwitchRequestTime, now) < MW_CLASS_SWITCH_REQUEST_COOLDOWN_MS)
+        return;
+    _mwClassSwitchRequested = true;
+    _mwClassSwitchRequestTime = now;
+
+    HandleMWClassSwitchRequest(primaryWorld, primaryClassId, secondaryWorld, secondaryClassId, placeWorld, placePlane);
+}
+
+void WorldSession::HandleMWClassSwitchRequest(uint8 primaryWorld, uint16 primaryClassId, uint8 secondaryWorld, uint16 secondaryClassId, uint8 placeWorld, uint8 placePlane)
+{
+    Player* player = GetPlayer();
+    if (!player || !player->IsInWorld())
+        return;
+
+    ChatHandler chat(this);
+    uint32 const mapId = player->GetMapId();
+    uint8 const hereWorld = MapWorlds::GetWorldOfMap(mapId);
+    uint8 const herePlane = MapWorlds::GetPlaneOfMap(mapId);
+    // Lane Core classset31 step D (D10, Integrator ruling 2026-12-15): the setting of the world stood on
+    uint8 const level = sMWClassMgr->GetPlayerRequestLevel(hereWorld);
+    auto refuse = [&](char const* why, std::string const& text)
+    {
+        LOG_INFO("server.mwclass", "WorldSession::HandleMWClassSwitchOpcode: player {} ({}) asked for Primary ({}, {}) Secondary ({}, {}) at place ({}, {}): refused, {} (MW.ClassSwitch.PlayerRequests on world {}: {})",
+            player->GetName(), player->GetGUID().ToString(), uint32(primaryWorld), primaryClassId, uint32(secondaryWorld), secondaryClassId, uint32(placeWorld),
+            uint32(placePlane), why, uint32(hereWorld), uint32(level));
+        chat.SendSysMessage(text);
+    };
+
+    if (level == 0)
+        return refuse("player requests are off", "You cannot change your classes yourself yet.");
+    if (!player->HasClassMatrixAttributes())
+        return refuse("roles or alignment unset", "Choose your roles and alignment first.");
+
+    if (placeWorld != MW_CLASS_LIST_PLACE_NONE && (placeWorld != hereWorld || placePlane != herePlane))
+        return refuse("another place", "Classes for another place cannot be chosen yet.");
+
+    MWClassId const primary(primaryWorld, primaryClassId);
+    MWClassId const secondary = secondaryWorld == MW_CLASS_WORLD_NONE ? MWClassId() : MWClassId(secondaryWorld, secondaryClassId);
+    if (!sMWClassMgr->GetClassInfo(primary) || (secondary.IsSet() && !sMWClassMgr->GetClassInfo(secondary)))
+        return refuse("not a class of the registry", "That is not a class.");
+
+    MWActiveClass const& currentPrimary = player->GetPrimaryClass();
+    MWActiveClass const& currentSecondary = player->GetSecondaryClass();
+    bool const primaryChanges = !currentPrimary.IsSet() || currentPrimary.cls != primary;
+    if (primaryChanges && level < 2)
+        return refuse("a Primary change while only the Secondary may be asked for", "Only your Secondary class can be changed this way.");
+
+    // Review L3 (the engine asks it too since chunk 10.11): what the data already forbids for a class that changes, the place's class rule
+    // (mw_world_rule, MWClassMgr::CanClassBeInSlotAt) for a new Primary and a new Secondary.  A class kept is not judged here.  The T211 Secondary
+    // lock of Midgard and Primal Earth asked here before was dropped 2026-12-15 (Nathan D10)
+    bool const secondaryChanges = secondary.IsSet() && (!currentSecondary.IsSet() || currentSecondary.cls != secondary);
+    if (primaryChanges && !sMWClassMgr->CanClassBeInSlotAt(primary, MW_CLASS_SLOT_PRIMARY, hereWorld, herePlane))
+        return refuse("the place's class rule does not allow that Primary", Acore::StringFormat("{} cannot be your Primary class here.", sMWClassMgr->GetClassName(primary)));
+    if (secondaryChanges && !sMWClassMgr->CanClassBeInSlotAt(secondary, MW_CLASS_SLOT_SECONDARY, hereWorld, herePlane))
+        return refuse("the place's class rule does not allow that Secondary", Acore::StringFormat("{} cannot be your Secondary class here.", sMWClassMgr->GetClassName(secondary)));
+
+    // A class's record key is its class id in every world (D75, D362); a class kept keeps its own
+    MWClassSwitchRequest request;
+    request.primary = primary;
+    request.primaryKey = primaryChanges ? uint32(primary.id) : currentPrimary.key;
+    if (secondary.IsSet())
+    {
+        request.secondary = secondary;
+        request.secondaryKey = (currentSecondary.IsSet() && currentSecondary.cls == secondary) ? currentSecondary.key : uint32(secondary.id);
+    }
+    // Stage 10 chunk 10.10 (research 15a section 2.3, D375): at setting 2 a request that changes both slots (a swap included, or a new Primary with the
+    // Secondary dropped) is ONE switch of the engine, with the cast, rather than refused as "one change at a time"
+    bool const secondarySlotChanges = secondary.IsSet() ? (!currentSecondary.IsSet() || currentSecondary.cls != secondary) : currentSecondary.IsSet();
+    request.bothSlots = primaryChanges && secondarySlotChanges;
+    // Lane Core classset31 step D (D10 = A): the in-place change.  Only here, and only on a map of a world with a game form (Midgard, Primal Earth)
+    // whose form is on, or wanted on this map (the form is off for a moment: the return after an earlier in-place change, a module's deferred entry).
+    // A GM's form-off hold (mod-rowow .ro form off: WantsGameForm false) leaves it unset, so the module's own-map refusal stands.  The place rule above
+    // is asked whatever it is (a Ragnarok class only in Midgard, a City of Heroes class only in Primal Earth)
+    if (MWGameFormHandler* formHandler = sMWClassMgr->GetGameFormHandler(hereWorld))
+        request.inPlace = player->GetGameFormWorld() == hereWorld || formHandler->WantsGameForm(player, mapId);
+
+    LOG_INFO("server.mwclass", "WorldSession::HandleMWClassSwitchOpcode: player {} ({}) asked for Primary {} and Secondary {} at place ({}, {}); handed to the class switch engine with cast {}{}",
+        player->GetName(), player->GetGUID().ToString(), sMWClassMgr->GetClassName(primary), secondary.IsSet() ? sMWClassMgr->GetClassName(secondary) : std::string("none"),
+        uint32(hereWorld), uint32(herePlane), sMWClassMgr->GetPlayerRequestSpell(),
+        request.inPlace ? Acore::StringFormat(" (in place: the form of world {} is {})", uint32(hereWorld), player->GetGameFormWorld() == hereWorld ? "on" : "off, wanted") : std::string());
+    std::string refusal;
+    if (!player->BeginClassSwitch(request, sMWClassMgr->GetPlayerRequestSpell(), &refusal))
+        LOG_INFO("server.mwclass", "WorldSession::HandleMWClassSwitchOpcode: player {} ({}): the class switch engine refused: {}", player->GetName(), player->GetGUID().ToString(), refusal);
+}
+
 void WorldSession::HandleUnlearnSkillOpcode(WorldPacket& recvData)
 {
     uint32 skillId;
@@ -97,4 +236,26 @@ void WorldSession::HandleUnlearnSkillOpcode(WorldPacket& recvData)
         return;
 
     GetPlayer()->SetSkill(skillId, 0, 0, 0);
+}
+
+// MergedWorlds (MWDevNotes research 34 D1640, CORE-QUEUE 8a): CMSG_MW_EQ_AA_REQUEST and CMSG_MW_EQ_AA_APPLY.  The core reads nothing: the module that
+// owns the message (mod-everquest) takes it through OnPlayerProgressionPacket, checks and rate-limits it and answers.  PROCESS_THREADUNSAFE (the world
+// thread while no map updates), since a buy learns spells, applies auras and waits for its transaction.  What no module read is dropped
+void WorldSession::HandleMWProgressionPacketOpcode(WorldPacket& recvData)
+{
+    Player* player = GetPlayer();
+    if (player && player->IsInWorld())
+    {
+        // CORE-QUEUE 8c (research 35 D1822): the summary request is the core's own; the modules' hook sees only the AA messages
+        if (recvData.GetOpcode() == CMSG_MW_PROGRESSION_REQUEST)
+        {
+            uint8 what = 0;
+            recvData >> what;
+            player->HandleProgressionSummaryRequest(what);
+        }
+        else
+            sScriptMgr->OnPlayerProgressionPacket(player, recvData);
+    }
+
+    recvData.rfinish();
 }

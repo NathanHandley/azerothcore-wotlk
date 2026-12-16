@@ -492,6 +492,11 @@ namespace lfg
             MapEntry const* mapEntry = sMapStore.LookupEntry(dungeon->map);
             DungeonProgressionRequirements const* ar = sObjectMgr->GetAccessRequirement(dungeon->map, Difficulty(dungeon->difficulty));
 
+            // MergedWorlds stage 3b-2: a character the world level clamp holds is judged by the level it will have in the dungeon's map
+            // (GetLevelForMap), not the clamped one; unclamped, level stays as it was set above (and as a hook below may have left it)
+            if (player->IsWorldLevelClamped())
+                level = player->GetLevelForMap(dungeon->map);
+
             uint32 lockData = 0;
 
             if (!player->GetSession()->HasPermission(rbac::RBAC_PERM_JOIN_DUNGEON_FINDER))
@@ -508,7 +513,8 @@ namespace lfg
                 lockData = LFG_LOCKSTATUS_TOO_HIGH_LEVEL;
             else if (dungeon->seasonal && !IsSeasonActive(dungeon->id))
                 lockData = LFG_LOCKSTATUS_NOT_IN_SEASON;
-            else if (player->IsClass(CLASS_DEATH_KNIGHT) && !player->IsGameMaster() &&!(player->IsQuestRewarded(13188) || player->IsQuestRewarded(13189)))
+            // MergedWorlds stage 5 (chunk 5.1, D51): the Death Knight's dungeon finder lock is a rule about what the character is (the real Primary)
+            else if (player->IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_TELEPORT) && !player->IsGameMaster() &&!(player->IsQuestRewarded(13188) || player->IsQuestRewarded(13189)))
                 lockData = LFG_LOCKSTATUS_QUEST_NOT_COMPLETED;
             else if (ar)
             {

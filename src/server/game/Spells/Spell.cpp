@@ -16,6 +16,7 @@
  */
 
 #include "Spell.h"
+#include "MWInversion.h"
 #include "EQMount.h"
 #include "EQMovementHooks.h"
 #include "ArenaSpectator.h"
@@ -34,11 +35,14 @@
 #include "InstanceScript.h"
 #include "Log.h"
 #include "LootMgr.h"
+#include "MWMeta.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "Pet.h"
 #include "Player.h"
+#include "MWAstralPassage.h"
+#include "MapWorlds.h"
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
 #include "SpellAuraDefines.h"
@@ -1459,7 +1463,7 @@ void Spell::SelectImplicitCasterDestTargets(SpellEffIndex effIndex, SpellImplici
                 /// @todo fix this check
                 if (m_spellInfo->HasEffect(SPELL_EFFECT_TELEPORT_UNITS) || m_spellInfo->HasEffect(SPELL_EFFECT_BIND))
                     dest = SpellDestination(st->target_X, st->target_Y, st->target_Z, st->target_Orientation, (int32)st->target_mapId);
-                else if (st->target_mapId == m_caster->GetMapId())
+                else if (st->target_mapId == m_caster->GetMapId() || st->target_mapId == m_caster->GetDataMapId()) // MergedWorlds (MW-DEV A1a, astral): a twin's spell target rows are its physical map's
                     dest = SpellDestination(st->target_X, st->target_Y, st->target_Z, st->target_Orientation);
             }
             else
@@ -2406,6 +2410,14 @@ void Spell::CleanupTargetList()
 void Spell::AddUnitTarget(Unit* target, uint32 effectMask, bool checkIfValid /*= true*/, bool implicit /*= true*/)
 {
     Unit* unitCaster = m_caster->ToUnit();
+    auto direction = MWInversion::For(unitCaster, target, m_spellInfo);
+    if (direction)
+    {
+        if (!MWInversion::Allows(unitCaster, target, direction))
+            return;
+        // Do not carry e.g. an enemy slow onto a friendly heal.
+        effectMask &= MWInversion::ConvertedEffects(m_spellInfo, direction);
+    }
     for (uint32 effIndex = 0; effIndex < MAX_SPELL_EFFECTS; ++effIndex)
         if (!m_spellInfo->Effects[effIndex].IsEffect() || !CheckEffectTarget(target, effIndex))
             effectMask &= ~(1 << effIndex);
@@ -2453,6 +2465,7 @@ void Spell::AddUnitTarget(Unit* target, uint32 effectMask, bool checkIfValid /*=
     TargetInfo targetInfo;
     targetInfo.targetGUID = targetGUID;                         // Store target GUID
     targetInfo.effectMask = effectMask;                         // Store all effects not immune
+    targetInfo.inversion  = direction;
     targetInfo.processed  = false;                              // Effects not apply on target
     targetInfo.alive      = target->IsAlive();
     targetInfo.damage     = 0;
@@ -2699,8 +2712,12 @@ void Spell::DoAllEffectOnTarget(TargetInfo* target)
     unitTarget = effectUnit;
 
     // Reset damage/healing counter
-    m_damage = target->damage;
-    m_healing = -target->damage;
+    auto direction = MWInversion::For(m_caster->ToUnit(), effectUnit, m_spellInfo);
+    if (direction != target->inversion || (direction &&
+        (missInfo == SPELL_MISS_REFLECT || !MWInversion::Allows(m_caster->ToUnit(), effectUnit, direction))))
+        return;
+    m_damage = direction ? -target->damage : target->damage;
+    m_healing = -m_damage;
 
     m_spellAura = nullptr; // Set aura to null for every target-make sure that pointer is not used for unit without aura applied
 
@@ -2846,7 +2863,7 @@ void Spell::DoAllEffectOnTarget(TargetInfo* target)
             HealInfo healInfo(caster, unitTarget, addhealth, m_spellInfo, m_spellInfo->GetSchoolMask());
 
             // Heal amount before SpellHealingBonusTaken, used by Beacon of Light
-            if (target->damageBeforeTakenMods != 0)
+            if (!direction && target->damageBeforeTakenMods != 0)
             {
                 uint32 healBeforeTakenMods = uint32(-target->damageBeforeTakenMods);
                 if (crit)
@@ -3135,6 +3152,35 @@ SpellMissInfo Spell::DoSpellHitOnUnit(Unit* unit, uint32 effectMask, bool scaleA
     if (!effectMask)
         return returnVal;
 
+    // MergedWorlds Meta Progression (30-M3b-core, read site 45; DebuffResistPts, T8): a player hit by a hostile caster's spell resists its harmful
+    // aura effects with his total as a chance in points, one roll for the hit, before any of its effects or procs.  Only a spell whose auras would
+    // show a debuff icon: not passive and not hidden (review S1: SPELL_ATTR0_DO_NOT_DISPLAY, so a script's marker or mechanic carrier is never
+    // resisted).  Only the aura effects go: the spell's damage still lands; a spell that is nothing but such effects is resisted whole
+    // (SPELL_MISS_RESIST, logged to both sides as a resist).  Only a hostile caster, so reuse limiters a friend or the player puts on (Forbearance,
+    // exhaustion debuffs) never count.  Every form (City of Heroes debuffs are core auras; Ragnarok's statuses are mod-rowow's, 30-M5).  One load
+    // and one branch for a player without it
+    if (Player const* metaVictim = unit->ToPlayer(); metaVictim && unit != m_caster)
+        if (float const metaBonus = metaVictim->GetMetaBonus(MW_META_STAT_DEBUFF_RESIST_PTS); metaBonus > 0.0f && !m_spellInfo->IsPassive() &&
+            !m_spellInfo->HasAttribute(SPELL_ATTR0_DO_NOT_DISPLAY))
+        {
+            Unit const* metaCaster = m_originalCaster ? m_originalCaster : unitCaster;
+            if (metaCaster && metaCaster != unit && metaCaster->IsHostileTo(unit))
+            {
+                uint32 debuffMask = 0;
+                for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+                    if ((effectMask & (1 << i)) && m_spellInfo->Effects[i].IsUnitOwnedAuraEffect() && !m_spellInfo->IsPositiveEffect(i))
+                        debuffMask |= 1 << i;
+                if (debuffMask && roll_chance_f(metaBonus))
+                {
+                    effectMask &= ~debuffMask;
+                    LOG_DEBUG("server.mwmeta", "Spell::DoSpellHitOnUnit: player {} resisted the harmful effects (mask 0x{:X}) of spell {} from {} (DebuffResistPts {}){}",
+                        metaVictim->GetName(), debuffMask, m_spellInfo->Id, metaCaster->GetGUID().ToString(), metaBonus, effectMask ? "" : ": the whole spell");
+                    if (!effectMask)
+                        return SPELL_MISS_RESIST;
+                }
+            }
+        }
+
     if (unit->IsPlayer())
     {
         unit->ToPlayer()->StartTimedAchievement(ACHIEVEMENT_TIMED_TYPE_SPELL_TARGET, m_spellInfo->Id);
@@ -3169,7 +3215,8 @@ SpellMissInfo Spell::DoSpellHitOnUnit(Unit* unit, uint32 effectMask, bool scaleA
         {
             // for delayed spells ignore negative spells (after duel end) for friendly targets
             /// @todo: this cause soul transfer bugged
-            if (!IsTriggered() && m_spellInfo->Speed > 0.0f && unit->IsPlayer() && !m_spellInfo->IsPositive())
+            if (!IsTriggered() && m_spellInfo->Speed > 0.0f && unit->IsPlayer() && !m_spellInfo->IsPositive() &&
+                MWInversion::For(unitCaster, unit, m_spellInfo) != MWInversion::Restore)
                 return SPELL_MISS_EVADE;
 
             // assisting case, healing and resurrection
@@ -3276,6 +3323,19 @@ SpellMissInfo Spell::DoSpellHitOnUnit(Unit* unit, uint32 effectMask, bool scaleA
 
             // Now Reduce spell duration using data received at spell hit
             int32 duration = m_spellAura->GetMaxDuration();
+
+            // MergedWorlds Meta Progression (30-M3b-core, read site 47; TargetedEffectDurationPct, C2, T10): an aura a player casts on a unit other than
+            // himself, positive or negative (buffs, debuffs, heals and damage over time, Crowd Control), lasts his one factor longer; applied here,
+            // before diminishing returns and their PvP limit below (not in WorldObject::ModSpellDuration, which runs after them).  Not a permanent or
+            // passive aura, not one the spell keeps from duration mods (SPELL_ATTR7_NO_TARGET_DURATION_MOD).  Review M1: never a channeled spell's
+            // aura (Mind Flay, Drain Life, Mind Control): the channel is its length, and a channel's end does not remove the target's aura, so a
+            // longer aura would outlive the channel.  A refresh starts again from the spell's own duration (Aura::RefreshTimers), so it never
+            // compounds.  Every form (Ragnarok's statuses are mod-rowow's, 30-M5)
+            if (Player const* metaCaster = m_originalCaster ? m_originalCaster->ToPlayer() : nullptr; metaCaster && unit != m_originalCaster && duration > 0)
+                if (float const metaBonus = metaCaster->GetMetaBonus(MW_META_STAT_TARGETED_EFFECT_DURATION_PCT))
+                    if (!aurSpellInfo->IsPassive() && !aurSpellInfo->IsChanneled() && !aurSpellInfo->HasAttribute(SPELL_ATTR7_NO_TARGET_DURATION_MOD))
+                        duration = std::max(int32(float(duration) * Player::GetMetaFactor(metaBonus)), 1);
+
             int32 limitduration = GetDiminishingReturnsLimitDuration(m_diminishGroup, aurSpellInfo);
 
             // Xinef: if unit == caster - test versus original unit if available
@@ -3695,6 +3755,10 @@ SpellCastResult Spell::prepare(SpellCastTargets const* targets, AuraEffect const
         if (unitCaster->ToPlayer()->GetCommandStatus(CHEAT_CASTTIME))
             m_casttime = 0;
 
+    // Passage always uses the full gather time, even under haste or a module cast-time override.
+    if (m_spellInfo->Id == MWAstralPassage::Passage)
+        m_casttime = 8000;
+
     // don't allow channeled spells / spells with cast time to be casted while moving
     // (even if they are interrupted on moving, spells with almost immediate effect get to have their effect processed before movement interrupter kicks in)
     if ((m_spellInfo->IsChanneled() || m_casttime) && unitCaster && unitCaster->IsPlayer() && unitCaster->isMoving() && m_spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT && !IsTriggered())
@@ -4106,6 +4170,12 @@ void Spell::_cast(bool skipCheck)
     // we must send smsg_spell_go packet before m_castItem delete in TakeCastItem()...
     SendSpellGo();
 
+    // MergedWorlds Meta Progression (30-M3b-core, stat 46, probes p46/p46b): the client adds the spell's full lock at the go just sent, from its own
+    // data; Meta's time for the server's cooldown (SendSpellCooldown, above) replaces it now (clear, then the explicit time)
+    if (unitCaster)
+        if (Player* metaPlayer = unitCaster->ToPlayer())
+            metaPlayer->FlushMetaCooldownDeltas(m_spellInfo->Id);   // T1249: this spell's only (a launch-phase triggered spell flushes here before our go)
+
     bool resetAttackTimers = unitCaster && IsAutoActionResetSpell() && !m_spellInfo->HasAttribute(SPELL_ATTR2_DO_NOT_RESET_COMBAT_TIMERS);
     if (resetAttackTimers)
     {
@@ -4241,6 +4311,10 @@ void Spell::_cast(bool skipCheck)
             unitCaster->ToPlayer()->RemoveSpellCooldown(m_spellInfo->Id, true);
 
     sScriptMgr->OnSpellCast(this, unitCaster, m_spellInfo, skipCheck);
+
+    // MergedWorlds class switch engine: the switch's own cast went through; the switch runs at the player's next update (PlayerClassSwitch.cpp)
+    if (unitCaster && unitCaster->IsPlayer() && !IsTriggered())
+        unitCaster->ToPlayer()->OnClassSwitchCastLanded(m_spellInfo->Id);
 
     SetExecutedCurrently(false);
 
@@ -4961,8 +5035,8 @@ void Spell::SendSpellStart()
 
     m_targets.Write(data);
 
-    if (castFlags & CAST_FLAG_POWER_LEFT_SELF)
-        data << uint32(unitCaster ? unitCaster->GetPower((Powers)m_spellInfo->PowerType) : 0);
+    if (castFlags & CAST_FLAG_POWER_LEFT_SELF)      // MergedWorlds power extension: only a power index (0..31) has a field to read
+        data << uint32(unitCaster && Unit::IsValidPowerIndex(unitCaster->GetSpellPowerType(m_spellInfo)) ? unitCaster->GetPower(unitCaster->GetSpellPowerType(m_spellInfo)) : 0);
 
     if (castFlags & CAST_FLAG_PROJECTILE)
         WriteAmmoToPacket(&data);
@@ -5025,7 +5099,8 @@ void Spell::SendSpellGo()
         castFlags |= CAST_FLAG_RUNE_LIST;                    // rune cooldowns list
     }
 
-    if (m_spellInfo->HasEffect(SPELL_EFFECT_ACTIVATE_RUNE))
+    // MergedWorlds stage 4, step 0f: the rune list below reads the caster's runes, which only a Death Knight has
+    if (m_spellInfo->HasEffect(SPELL_EFFECT_ACTIVATE_RUNE) && unitCaster && unitCaster->IsPlayer() && unitCaster->ToPlayer()->HasRunes())
         castFlags |= CAST_FLAG_RUNE_LIST;                    // rune cooldowns list
 
     if (m_targets.HasTraj())
@@ -5063,8 +5138,8 @@ void Spell::SendSpellGo()
 
     m_targets.Write(data);
 
-    if (castFlags & CAST_FLAG_POWER_LEFT_SELF)
-        data << uint32(unitCaster ? unitCaster->GetPower((Powers)m_spellInfo->PowerType) : 0);
+    if (castFlags & CAST_FLAG_POWER_LEFT_SELF)      // MergedWorlds power extension: only a power index (0..31) has a field to read
+        data << uint32(unitCaster && Unit::IsValidPowerIndex(unitCaster->GetSpellPowerType(m_spellInfo)) ? unitCaster->GetPower(unitCaster->GetSpellPowerType(m_spellInfo)) : 0);
 
     if (castFlags & CAST_FLAG_RUNE_LIST)                   // rune cooldowns list
     {
@@ -5529,7 +5604,7 @@ void Spell::TakePower()
         if (unitCaster->ToPlayer()->GetCommandStatus(CHEAT_POWER))
             return;
 
-    Powers PowerType = Powers(m_spellInfo->PowerType);
+    Powers PowerType = unitCaster->GetSpellPowerType(m_spellInfo); // MergedWorlds power extension: a creature's mana for a game's own power it has none of
     bool hit = true;
     if (unitCaster->IsPlayer())
     {
@@ -5894,6 +5969,20 @@ void Spell::HandleEffects(Unit* pUnitTarget, Item* pItemTarget, GameObject* pGOT
 SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*param2*/)
 {
     Unit* unitCaster = m_caster->ToUnit();
+    if (m_spellInfo->Id == MWAstralPassage::Passage)
+    {
+        Player* traveler = m_caster->ToPlayer();
+        if (!traveler || !traveler->IsInWorld() || traveler->GetMap()->Instanceable()
+            || (!traveler->GetMap()->IsAstral() && (!traveler->HasAstralAccess()
+                || !MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(traveler->GetMapId()), MAP_PLANE_ASTRAL)))
+            || !sSpellMgr->GetSpellInfo(MWAstralPassage::Emergence) || traveler->IsBeingTeleported()
+            || traveler->GetTransport() || traveler->GetVehicle() || traveler->IsInFlight() || traveler->IsMounted()
+            || traveler->IsInCombat() || traveler->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_NON_ATTACKABLE))
+            return SPELL_FAILED_NOT_HERE;
+        if (traveler->IsFalling() || traveler->isMoving())
+            return SPELL_FAILED_MOVING;
+    }
+
     // check death state
     if (unitCaster && !unitCaster->IsAlive() && !m_spellInfo->HasAttribute(SPELL_ATTR0_PASSIVE) && !(m_spellInfo->HasAttribute(SPELL_ATTR0_ALLOW_CAST_WHILE_DEAD) || (IsTriggered() && !m_triggeredByAuraSpell)))
         return SPELL_FAILED_CASTER_DEAD;
@@ -6405,7 +6494,17 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
             case SPELL_EFFECT_APPLY_GLYPH:
                 {
                     uint32 glyphId = m_spellInfo->Effects[i].MiscValue;
-                    if (GlyphPropertiesEntry const* gp = sGlyphPropertiesStore.LookupEntry(glyphId))
+                    // MergedWorlds stage 6 chunk 6.4c (MWDevNotes research 11a 6.3): a player's glyph goes through THE glyph socket check
+                    // (Player::CheckGlyphSocket: the socket number's page, its class, the Secondary's own page, the socket open for the page, the
+                    // socket type, one of each glyph on a page, the stock test of its aura), here, before a glyph item is used up; the effect
+                    // (EffectApplyGlyph) applies it through Player::SetGlyphInSocket.  Replaces chunk 5.3's interim Primary-only rule
+                    if (Player const* glyphPlayer = unitCaster ? unitCaster->ToPlayer() : nullptr)
+                    {
+                        SpellCastResult const glyphResult = glyphPlayer->CheckGlyphSocket(m_glyphIndex, glyphId, m_CastItem);
+                        if (glyphResult != SPELL_CAST_OK)
+                            return glyphResult;
+                    }
+                    else if (GlyphPropertiesEntry const* gp = sGlyphPropertiesStore.LookupEntry(glyphId))
                         if (unitCaster && unitCaster->HasAura(gp->SpellId))
                             return SPELL_FAILED_UNIQUE_GLYPH;
                     break;
@@ -7516,8 +7615,8 @@ SpellCastResult Spell::CheckPower()
             return failReason;
     }
 
-    // Check power amount
-    Powers PowerType = Powers(m_spellInfo->PowerType);
+    // Check power amount.  MergedWorlds power extension: a creature's mana for a game's own power it has none of (Unit::GetSpellPowerType)
+    Powers PowerType = unitCaster->GetSpellPowerType(m_spellInfo);
     if (int32(unitCaster->GetPower(PowerType)) < m_powerCost)
         return SPELL_FAILED_NO_POWER;
     else
@@ -7550,7 +7649,13 @@ SpellCastResult Spell::CheckItems(uint32* param1, uint32* param2)
     else
     {
         uint32 itemid = m_CastItem->GetEntry();
-        if (!player->HasItemCount(itemid))
+        // MergedWorlds stage 8 chunk 8.5b: a Face or Arms item in effect in a class container is worn, though HasItemCount does not count it (no count
+        // sees a class container: quests, reagents and DestroyItemCount must not take it from there).  MW-DEV R8a-5 (W6): every group with no stock
+        // slot (19 Face, 20 Arms, 21 Ammunition)
+        bool inEffectInClassContainer = false;
+        for (uint8 group = MW_EQUIP_GROUP_NO_STOCK_FIRST; group < MW_EQUIP_GROUP_NO_STOCK_FIRST + MW_EQUIP_GROUP_NO_STOCK_COUNT && !inEffectInClassContainer; ++group)
+            inEffectInClassContainer = player->GetClassContainerItemInEffect(group) == m_CastItem;
+        if (!inEffectInClassContainer && !player->HasItemCount(itemid))
             return SPELL_FAILED_ITEM_NOT_READY;
 
         ItemTemplate const* proto = m_CastItem->GetTemplate();
@@ -7729,8 +7834,10 @@ SpellCastResult Spell::CheckItems(uint32* param1, uint32* param2)
                 {
                     // SPELL_EFFECT_CREATE_ITEM_2 differs from SPELL_EFFECT_CREATE_ITEM in that it picks the random item to create from a pool of potential items,
                     // so we need to make sure there is at least one free space in the player's inventory
+                    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2): the free places for the item to be made, as the store
+                    // will look for them (the selected inventory, and from chunk 9.2b each inventory the store overflows into for that item)
                     if (m_spellInfo->Effects[i].Effect == SPELL_EFFECT_CREATE_ITEM_2)
-                        if (target->ToPlayer()->GetFreeInventorySpace() == 0)
+                        if (target->ToPlayer()->GetFreeInventorySpace(sObjectMgr->GetItemTemplate(m_spellInfo->Effects[i].ItemType)) == 0)
                         {
                             player->SendEquipError(EQUIP_ERR_INVENTORY_FULL, nullptr, nullptr, m_spellInfo->Effects[i].ItemType);
                             return SPELL_FAILED_DONT_REPORT;
@@ -7775,10 +7882,14 @@ SpellCastResult Spell::CheckItems(uint32* param1, uint32* param2)
             }
             case SPELL_EFFECT_CREATE_RANDOM_ITEM:
             {
-                if (player->GetFreeInventorySpace() == 0)
+                // MergedWorlds stage 9 chunk 9.2a: an item not known yet (nullptr): the places any item may go (as CREATE_ITEM_2 above)
+                if (player->GetFreeInventorySpace(nullptr) == 0)
                 {
                     player->SendEquipError(EQUIP_ERR_INVENTORY_FULL, nullptr, nullptr, m_spellInfo->Effects[i].ItemType);
-                    return SPELL_FAILED_DONT_REPORT;
+                    // MergedWorlds (MW-DEV CORE-QUEUE GCD-refusal core site, T711): custom error id 0 (m_customError stays NONE) clears the client's
+                    // ~1.5 s start recovery lockout, which DONT_REPORT leaves, and shows no client text, so "Inventory is full" stays the only message
+                    // (as mod-everquest's EQ-GCD-refusal).  Never add SPELL_FAILED_CUSTOM_ERROR_0 to GlobalStrings.lua
+                    return SPELL_FAILED_CUSTOM_ERROR;
                 }
                 break;
             }
@@ -8292,7 +8403,8 @@ bool Spell::UpdatePointers()
 
     if (m_castItemGUID && unitCaster && unitCaster->IsPlayer())
     {
-        m_CastItem = unitCaster->ToPlayer()->GetItemByGuid(m_castItemGUID);
+        // MergedWorlds stage 8 chunk 8.5b: a Face or Arms item in effect in a class container is a cast item too (its equip spells name it)
+        m_CastItem = unitCaster->ToPlayer()->GetItemInEffectByGuid(m_castItemGUID);
         // cast item not found, somehow the item is no longer where we expected
         if (!m_CastItem)
             return false;
@@ -9438,7 +9550,15 @@ namespace Acore
         Unit* refUnit = _referer->ToUnit();
         if (unitTarget)
         {
-            switch (_targetSelectionType)
+            auto check = _targetSelectionType;
+            auto direction = MWInversion::For(_caster->ToUnit(), unitTarget, _spellInfo);
+            if (direction && (check == TARGET_CHECK_ENEMY || check == TARGET_CHECK_ALLY))
+            {
+                if (!MWInversion::Allows(_caster->ToUnit(), unitTarget, direction))
+                    return false;
+                check = direction == MWInversion::Restore ? TARGET_CHECK_ALLY : TARGET_CHECK_ENEMY;
+            }
+            switch (check)
             {
                 case TARGET_CHECK_ENEMY:
                     if (unitTarget->IsTotem())

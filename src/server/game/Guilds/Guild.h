@@ -57,6 +57,7 @@ enum GuildMemberData
 {
     GUILD_MEMBER_DATA_ZONEID,
     GUILD_MEMBER_DATA_LEVEL,
+    GUILD_MEMBER_DATA_CLASS,            // MergedWorlds stage 4 (step 0g): the class byte changed while online (a Primary class change)
 };
 
 enum GuildDefaultRanks
@@ -319,6 +320,7 @@ public: // pussywizard: public class Member
         void SetOfficerNote(std::string_view officerNote);
         void SetZoneID(uint32 id) { m_zoneId = id; }
         void SetLevel(uint8 var) { m_level = var; }
+        void SetClass(uint8 var) { m_class = var; }
 
         void AddFlag(uint8 var) { m_flags |= var; }
         void RemFlag(uint8 var) { m_flags &= ~var; }

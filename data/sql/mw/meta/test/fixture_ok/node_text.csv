@@ -1,0 +1,3 @@
+node|idx|worlds|text
+103|0|0|"Offensive spells become instant, their cooldown becomes (cooldown + (Cast Time * 1.5)); 100% ""melee"" range"
+103|1|33|Successful auto-attacks restore 1% of Max Mana

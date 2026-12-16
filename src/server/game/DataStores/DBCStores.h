@@ -156,6 +156,7 @@ extern DBCStorage <RandomPropertiesPointsEntry>  sRandomPropertiesPointsStore;
 extern DBCStorage <ScalingStatDistributionEntry> sScalingStatDistributionStore;
 extern DBCStorage <ScalingStatValuesEntry>       sScalingStatValuesStore;
 extern DBCStorage <SkillLineEntry>               sSkillLineStore;
+extern DBCStorage <SkillRaceClassInfoEntry>      sSkillRaceClassInfoStore;       // MergedWorlds: class ownership (MWClassOwnership.cpp) reads every row
 extern DBCStorage <SkillLineAbilityEntry>        sSkillLineAbilityStore;
 extern SkillLineAbilityIndexBySkillLine          sSkillLineAbilityIndexBySkillLine;
 extern DBCStorage <SkillTiersEntry>              sSkillTiersStore;
@@ -176,6 +177,8 @@ extern DBCStorage <SpellRuneCostEntry>           sSpellRuneCostStore;
 extern DBCStorage <SpellShapeshiftFormEntry>     sSpellShapeshiftFormStore;
 extern DBCStorage <SpellEntry>                   sSpellStore;
 extern DBCStorage <SpellExtendedEffectsEntry>    sSpellExtendedEffectsStore; // MergedWorlds extended-effects
+extern DBCStorage <MWWorldIDRangeEntry>          sMWWorldIDRangeStore; // MergedWorlds world ranges (read through MWWorlds.h)
+extern DBCStorage <MWPowerTypeEntry>             sMWPowerTypeStore; // MergedWorlds power types (read through MWPowers.h)
 extern DBCStorage <SpellVisualEntry>             sSpellVisualStore;
 extern DBCStorage <StableSlotPricesEntry>        sStableSlotPricesStore;
 extern DBCStorage <SummonPropertiesEntry>        sSummonPropertiesStore;

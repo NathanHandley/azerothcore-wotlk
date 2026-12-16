@@ -18,6 +18,7 @@
 #include "Common.h"
 #include "GameTime.h"
 #include "Log.h"
+#include "MapWorlds.h"
 #include "MapMgr.h"
 #include "NPCHandler.h"
 #include "ObjectMgr.h"
@@ -258,6 +259,13 @@ void WorldSession::HandleCorpseQueryOpcode(WorldPacket& /*recvData*/)
                 }
             }
         }
+    }
+
+    // MW-DEV A1b review M2, UNTIL A2: a client session is never sent a twin id (its login releases a twin corpse; this is the backstop)
+    if (_player->IsAstralClientGuarded())
+    {
+        mapID = MapWorlds::GetDataMapId(mapID);
+        corpseMapID = MapWorlds::GetDataMapId(corpseMapID);
     }
 
     WorldPacket data(MSG_CORPSE_QUERY, 1 + (6 * 4));

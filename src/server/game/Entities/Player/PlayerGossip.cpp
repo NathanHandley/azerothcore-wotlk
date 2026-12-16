@@ -119,7 +119,25 @@ void Player::PrepareGossipMenu(WorldObject* source, uint32 menuId /*= 0*/, bool 
                 case GOSSIP_OPTION_TRAINER:
                 {
                     Trainer::Trainer const* trainer = sObjectMgr->GetTrainer(creature->GetEntry());
-                    if (!trainer || !trainer->IsTrainerValidForPlayer(this))
+                    // MergedWorlds 27-T1 (D1061, D1071): a world-class trainer is hidden from a character without its class seated, the normal
+                    // case and not a data error, so only a debug line
+                    if (trainer && trainer->IsWorldClass() && !trainer->IsTrainerValidForPlayer(this))
+                    {
+                        LOG_DEBUG("entities.player.gossip", "GOSSIP_OPTION_TRAINER: Player {} (GUID: {}) does not have the class of world-class trainer {} "
+                            "(world {}, class {}) at Creature: {} (Entry: {}); option hidden", GetName(), GetGUID().GetCounter(), trainer->GetTrainerId(),
+                            uint32(trainer->GetWorldClassWorld()), uint32(trainer->GetWorldClassId()), creature->GetName(), creature->GetEntry());
+                        canTalk = false;
+                    }
+                    // MergedWorlds FC1 (Integrator T993): a world-class trainer with no spells (an EverQuest guildmaster whose class has nothing to
+                    // train yet, e.g. trainer 178) hides the option, so its own class gets the guild's hail text and not an empty trainer window.
+                    // World-class (type 4) only: stock WoW trainers are untouched
+                    else if (trainer && trainer->IsWorldClass() && trainer->GetSpells().empty())
+                    {
+                        LOG_DEBUG("entities.player.gossip", "GOSSIP_OPTION_TRAINER: world-class trainer {} has no spells at Creature: {} (Entry: {}); option hidden",
+                            trainer->GetTrainerId(), creature->GetName(), creature->GetEntry());
+                        canTalk = false;
+                    }
+                    else if (!trainer || !trainer->IsTrainerValidForPlayer(this))
                     {
                         LOG_ERROR("sql.sql", "GOSSIP_OPTION_TRAINER:: Player {} (GUID: {}) requested wrong gossip menu: {} at Creature: {} (Entry: {})",
                                     GetName(), GetGUID().GetCounter(), menu->GetGossipMenu().GetMenuId(), creature->GetName(), creature->GetEntry());

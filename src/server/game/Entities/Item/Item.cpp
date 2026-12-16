@@ -327,7 +327,10 @@ void Item::UpdateDuration(Player* owner, uint32 diff)
     if (GetUInt32Value(ITEM_FIELD_DURATION) <= diff)
     {
         sScriptMgr->OnItemExpire(owner, GetTemplate());
-        owner->DestroyItem(GetBagSlot(), GetSlot(), true);
+        // MergedWorlds four carried inventories (stage 9 chunk 9.3): a bag held at a held bag address has no position a stock destroy can name (its own
+        // slot 19 + n is the selected inventory's bag place n): it is destroyed where it is held
+        if (!owner->DestroyHeldCarriedBagOnExpiry(this))
+            owner->DestroyItem(GetBagSlot(), GetSlot(), true);
         return;
     }
 
@@ -543,6 +546,11 @@ void Item::DeleteFromInventoryDB(CharacterDatabaseTransaction trans, ObjectGuid:
 
     // MergedWorlds account bank: an item leaving storage (mail, auction, trade, guild bank, destroy...) may have come from it
     stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ACCOUNT_BANK_ITEM_BY_ITEM);
+    stmt->SetData(0, itemGuid);
+    trans->Append(stmt);
+
+    // MergedWorlds stage 9 chunk 9.1: or from a class's carried inventory (mw_character_inventory)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CARRIED_ITEM_BY_ITEM);
     stmt->SetData(0, itemGuid);
     trans->Append(stmt);
 }
@@ -1085,7 +1093,8 @@ uint8 Item::GetGemCountWithLimitCategory(uint32 limitCategory) const
 bool Item::IsLimitedToAnotherMapOrZone(uint32 cur_mapId, uint32 cur_zoneId) const
 {
     ItemTemplate const* proto = GetTemplate();
-    return proto && ((proto->Map && proto->Map != cur_mapId) || (proto->Area && proto->Area != cur_zoneId));
+    // MergedWorlds (MW-DEV A1a, astral)): an item limited to a physical map is usable on its twin
+    return proto && ((proto->Map && proto->Map != cur_mapId && proto->Map != MapWorlds::GetDataMapId(cur_mapId)) || (proto->Area && proto->Area != cur_zoneId));
 }
 
 void Item::SendUpdateSockets()
@@ -1277,6 +1286,8 @@ void Item::UpdatePlayedTime(Player* owner)
     }
     // Yes
     SetNotRefundable(owner);
+    // MW-DEV 66c (research 20 D801): the refund window ended with the item kept: a bound item's look is learned now
+    owner->LearnBoundAppearance(this);
 }
 
 uint32 Item::GetPlayedTime()
@@ -1319,6 +1330,8 @@ bool Item::CheckSoulboundTradeExpire()
     if (GetUInt32Value(ITEM_FIELD_CREATE_PLAYED_TIME) + 2 * HOUR < owner->GetTotalPlayedTime())
     {
         ClearSoulboundTradeable(owner);
+        // MW-DEV 66c (research 20 D801): the loot-trade window ended with the item kept: its look is learned now
+        owner->LearnBoundAppearance(this);
         return true; // remove from tradeable list
     }
 

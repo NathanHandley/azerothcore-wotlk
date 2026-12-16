@@ -21,6 +21,7 @@
 #include "CreatureAISelector.h"
 #include "DisableMgr.h"
 #include "GameObjectAI.h"
+#include "MWAstralVeils.h"
 #include "GameObjectModel.h"
 #include "GameTime.h"
 #include "GridNotifiersImpl.h"
@@ -1131,8 +1132,25 @@ void GameObject::SaveToDB(bool saveAddon /*= false*/)
     SaveToDB(GetMapId(), data->spawnMask, data->phaseMask, saveAddon);
 }
 
+bool GameObject::IsSharedSpawn() const
+{
+    Map const* map = FindMap();
+    if (!m_spawnId || !map || !map->IsAstral())
+        return false;
+    GameObjectData const* data = sObjectMgr->GetGameObjectData(m_spawnId);
+    return data && !MapWorlds::IsAstralMap(data->mapid);
+}
+
 void GameObject::SaveToDB(uint32 mapid, uint8 spawnMask, uint32 phaseMask, bool saveAddon /*= false*/)
 {
+    // MergedWorlds (MW-DEV A1a, astral; research 17b 7.2 guards): a shared spawn on a twin is never saved (it would move the physical row)
+    if (IsSharedSpawn())
+    {
+        LOG_ERROR("server.mwastral", "GameObject::SaveToDB: refused for spawn {} ({}) on astral map {}: its row is physical map {}'s, shared with the twin",
+            m_spawnId, GetEntry(), GetMapId(), MapWorlds::GetDataMapId(GetMapId()));
+        return;
+    }
+
     GameObjectTemplate const* goI = GetGOInfo();
 
     if (!goI)
@@ -1208,6 +1226,10 @@ bool GameObject::LoadGameObjectFromDB(ObjectGuid::LowType spawnId, Map* map, boo
         return false;
     }
 
+    // MergedWorlds (MW-DEV A1a, astral; research 17b 7.1): on an astral twin, a physical row marked physical-only is not loaded
+    if (map->IsAstral() && data->astralExcluded && !MapWorlds::IsAstralMap(data->mapid))
+        return false;
+
     uint32 entry = data->id;
     //uint32 map_id = data->mapid;                          // already used before call
     uint32 phaseMask = data->phaseMask;
@@ -1269,6 +1291,14 @@ bool GameObject::LoadGameObjectFromDB(ObjectGuid::LowType spawnId, Map* map, boo
 
 void GameObject::DeleteFromDB()
 {
+    // MergedWorlds (MW-DEV A1a, astral; research 17b 7.2 guards): a shared spawn is never deleted from a twin (.gobject delete writes the exclusion)
+    if (IsSharedSpawn())
+    {
+        LOG_ERROR("server.mwastral", "GameObject::DeleteFromDB: refused for spawn {} ({}) on astral map {}: its row is physical map {}'s, shared with the twin",
+            m_spawnId, GetEntry(), GetMapId(), MapWorlds::GetDataMapId(GetMapId()));
+        return;
+    }
+
     GetMap()->RemoveGORespawnTime(m_spawnId);
     sObjectMgr->DeleteGOData(m_spawnId);
 
@@ -1279,6 +1309,9 @@ void GameObject::DeleteFromDB()
     stmt = WorldDatabase.GetPreparedStatement(WORLD_DEL_EVENT_GAMEOBJECT);
     stmt->SetData(0, m_spawnId);
     WorldDatabase.Execute(stmt);
+
+    // MergedWorlds (MW-DEV A1a, astral; 17b coordinator note 2): spawn ids are reused, so a deleted row's exclusion goes too
+    WorldDatabase.Execute("DELETE FROM `mw_spawn_astral_exclude` WHERE `type` = 1 AND `guid` = {}", m_spawnId);
 }
 
 /*********************************************************/
@@ -1332,9 +1365,18 @@ void GameObject::SaveRespawnTime(uint32 forceDelay)
     }
 }
 
+namespace
+{
+    bool FishingPoolsHidden(uint32 mapId)
+    {
+        auto veil = MWAstralVeils::ForMap(mapId);
+        return veil == MWAstralVeils::Ember || veil == MWAstralVeils::Aqua;
+    }
+}
+
 bool GameObject::IsNeverVisible() const
 {
-    if (WorldObject::IsNeverVisible())
+    if (WorldObject::IsNeverVisible() || (GetGoType() == GAMEOBJECT_TYPE_FISHINGHOLE && FishingPoolsHidden(GetMapId())))
         return true;
 
     if (GetGoType() == GAMEOBJECT_TYPE_SPELL_FOCUS && GetGOInfo()->spellFocus.serverOnly == 1)
@@ -1505,6 +1547,9 @@ void GameObject::TriggeringLinkedGameObject(uint32 trapEntry, Unit* target)
 
 GameObject* GameObject::LookupFishingHoleAround(float range)
 {
+    if (FishingPoolsHidden(GetMapId()))
+        return nullptr;
+
     GameObject* ok = nullptr;
 
     Acore::NearestGameObjectFishingHole u_check(*this, range);
@@ -1585,6 +1630,9 @@ void GameObject::SwitchDoorOrButton(bool activate, bool alternative /* = false *
 
 void GameObject::Use(Unit* user)
 {
+    if (GetGoType() == GAMEOBJECT_TYPE_FISHINGHOLE && FishingPoolsHidden(GetMapId()))
+        return;
+
     // Xinef: we cannot use go with not selectable flags
     if (HasGameObjectFlag(GO_FLAG_NOT_SELECTABLE))
         return;
@@ -3041,14 +3089,19 @@ public:
     // MergedWorlds: the turn the client draws the model with, which is its rotation, not the orientation column.  A game object's WMO (not a transport's, nor a
     // trap door's) is drawn turned by the rotation's heading alone, level whatever its tilt (CGGameObject_C::CreateWorldObject: CWorld::ObjectCreate with
     // GetFacing(), the heading of the quaternion; CMapObjDef::UpdatePos turns it about up only), and an M2 by the whole rotation (UpdateWorldObject: Translate,
-    // Rotate(quaternion), Scale).  The two agree with the orientation in WoW's own data; City of Heroes pieces keep their facing there, a half turn from their
-    // model's heading, and some are tilted (Pocket D's Winter Event snow: the server's floor was a half turn and a tilt off the snow the client stands on)
+    // Rotate(quaternion), Scale).  On a map whose Map.dbc row carries MAP_FLAG_MW_WMO_GAMEOBJECT_WHOLE_ROTATION (decision 100: the converter's City of Heroes
+    // maps) the client draws such a WMO by its whole rotation too (CGGameObject_C::MWPlaceWorldObject), and so it collides here.
+    // The two agree with the orientation in WoW's own data; City of Heroes pieces keep their facing there, a half turn from their model's heading, and some are tilted (Pocket D's Winter Event snow: the server's floor was a half turn and a tilt off the snow the client stands on)
     bool GetRotation(G3D::Matrix3& rotation, bool isWmo) const override
     {
         if (_owner->IsTransport())
             return false;
         G3D::Quat quat = _owner->GetWorldRotation();
-        if (isWmo && _owner->GetGoType() != GAMEOBJECT_TYPE_TRAPDOOR)
+        // A map whose Map.dbc row carries MAP_FLAG_MW_WMO_GAMEOBJECT_WHOLE_ROTATION (the converter's City of Heroes maps, which place a piece by its whole
+        // matrix) takes the whole rotation for its WMOs too
+        MapEntry const* mapEntry = sMapStore.LookupEntry(_owner->GetMapId());
+        bool wholeRotation = mapEntry && mapEntry->IsWmoGameObjectWholeRotationMap();
+        if (isWmo && _owner->GetGoType() != GAMEOBJECT_TYPE_TRAPDOOR && !wholeRotation)
         {
             float heading = std::atan2(2.0f * (quat.w * quat.z + quat.x * quat.y), 1.0f - 2.0f * (quat.y * quat.y + quat.z * quat.z));
             rotation = G3D::Matrix3::fromEulerAnglesZYX(heading, 0.0f, 0.0f);

@@ -553,6 +553,18 @@ void ReputationMgr::SetAtWar(FactionState* faction, bool atWar) const
     faction->needSave = true;
 }
 
+void ReputationMgr::SetAtWarToDefault(FactionEntry const* factionEntry)
+{
+    if (!factionEntry || factionEntry->reputationListID < 0)
+        return;
+
+    FactionStateList::iterator itr = _factions.find(factionEntry->reputationListID);
+    if (itr == _factions.end())
+        return;
+
+    SetAtWar(&itr->second, (GetDefaultStateFlags(factionEntry) & FACTION_FLAG_AT_WAR) != 0 || GetRank(factionEntry) <= REP_HOSTILE);
+}
+
 void ReputationMgr::SetInactive(RepListID repListID, bool on)
 {
     FactionStateList::iterator itr = _factions.find(repListID);

@@ -705,6 +705,7 @@ Logger.diff=3,Console Server
 Logger.mmaps=4,Server
 Logger.scripts.hotswap=4,Console Server
 Logger.server=4,Console Server
+Logger.server.mwselftest=4,Console Server
 Logger.sql.sql=2,Console Errors
 Logger.sql.updates=4,Console Server Errors
 Logger.sql=4,Console Server
@@ -2042,8 +2043,10 @@ CharactersPerRealm = 10
 #        Description: Limit number of heroic class characters per account on this realm.
 #        Range:       1-10
 #        Default:     1
+#        MergedWorlds: 10, no limit beyond CharactersPerRealm (Nathan O-282: a Death Knight is created
+#                     like any other class)
 
-HeroicCharactersPerRealm = 1
+HeroicCharactersPerRealm = 10
 
 #
 #    CharacterCreating.MinLevelForHeroicCharacter
@@ -2052,8 +2055,9 @@ HeroicCharactersPerRealm = 1
 #        Default:     55 - (Enabled, Requires at least another level 55 character)
 #                     0  - (Disabled)
 #                     1  - (Enabled, Requires at least another level 1 character)
+#        MergedWorlds: 0 (Nathan O-282: a Death Knight is created like any other class)
 
-CharacterCreating.MinLevelForHeroicCharacter = 55
+CharacterCreating.MinLevelForHeroicCharacter = 0
 
 #
 #    StartPlayerLevel
@@ -5049,6 +5053,345 @@ MW.Standby.FastStop = 0
 #        Default:     "" - (The process never goes into sunset)
 
 MW.Rollover.SunsetFile = ""
+
+#
+###################################################################################################
+
+###################################################################################################
+# MERGEDWORLDS CLASS SYSTEM (MW-DEV)
+#
+#    MW.ClassSwitch.KeptAuras
+#        Description: Stock auras that stay on the character through every class switch, Primary
+#                     or Secondary, with their time running, instead of being kept with the class
+#                     combination left behind: a comma list of spell ids, read at startup only (a
+#                     config reload does not change it). An id that is not a spell is left out and
+#                     logged. A world module names its own (MWClassWorldHandler::AddClassSwitchKeptAuras).
+#        Default:     "15007,26013,71041,71328" - (Resurrection Sickness, Deserter, Dungeon Deserter,
+#                                                  Dungeon Cooldown)
+
+MW.ClassSwitch.KeptAuras = "15007,26013,71041,71328"
+
+#
+#    MW.ClassSwitch.PrimaryKeptAuras
+#        Description: Stock penalties that stay with the PRIMARY class (stage 6 chunk 6.5b, D222): on
+#                     through a change of the Secondary, with their time running; at a change of the
+#                     Primary kept with the outgoing Primary alone (remaining time frozen) and given back
+#                     when that Primary returns, whatever the Secondary then is. A comma list of spell
+#                     ids, read at startup only (a config reload does not change it). An id that is not a
+#                     spell is left out and logged; one also in MW.ClassSwitch.KeptAuras is kept through
+#                     every switch.
+#        Default:     "57723,57724,25771,11196,6788,41425" - (Exhaustion, Sated, Forbearance, Recently
+#                                                            Bandaged, Weakened Soul, Hypothermia)
+
+MW.ClassSwitch.PrimaryKeptAuras = "57723,57724,25771,11196,6788,41425"
+
+#
+#    MW.ClassSwitch.PlayerRequests
+#        Description: What a player may ask for with the class switch request (stage 10 chunk 10.7:
+#                     the client's /class and, later, the class selector). Whatever the value, a
+#                     character whose two roles and alignment are not all set is refused, and every
+#                     rule of the class switch engine applies (the class matrix, the classes offered,
+#                     the worlds' handlers, the class change cast). Game masters' commands are not
+#                     affected. Read at startup and at .reload config; any other value is read as 0,
+#                     with an error line.
+#        Default:     0 - (off: players cannot ask; until the class selector ships)
+#                     1 - (a Secondary change only)
+#                     2 - (a Primary change too)
+
+MW.ClassSwitch.PlayerRequests = 0
+
+#
+#    MW.ClassSwitch.PlayerRequests.<world>
+#        Description: MW.ClassSwitch.PlayerRequests for a request made standing on a map of world <world>
+#                     (0 Azeroth, 1 Midgard, 2 Primal Earth, 5 Norrath; 0, 1 or 2 as above). Not set: the
+#                     global value above. D10 step 4 (round 31): Midgard (1) and Primal Earth (2) are 2, the
+#                     modules' in-place support being in (Nathan D13: Azeroth and Norrath stay off). On a
+#                     Midgard or Primal Earth map with the world's form on, a request is an in-place change:
+#                     the class change is cast in the form, the form is left at the change and put back on
+#                     at once after it. Read at startup and at .reload config; any other value is read as 0,
+#                     with an error line.
+#        Default:     (not set) - (the global value)
+
+MW.ClassSwitch.PlayerRequests.1 = 2
+MW.ClassSwitch.PlayerRequests.2 = 2
+
+#
+#    MW.ClassSwitch.PlayerRequestSpell
+#        Description: The class change cast a player's class switch request is made with (the spell
+#                     mod-everquest's .class change casts; 0: no cast, the change is made at the
+#                     character's next update). Read at startup and at .reload config.
+#        Default:     86921
+
+MW.ClassSwitch.PlayerRequestSpell = 86921
+
+#
+#    MW.World.0.MaxLevel
+#    MW.World.1.MaxLevel
+#    MW.World.2.MaxLevel
+#    MW.World.5.MaxLevel
+#        Description: The world clamp's play max of a world (stage 3b-2): on a map of that world a
+#                     character whose Primary is above it plays at it (its level, stats, talents and
+#                     gated spells; it gains no experience there), and is back at its own level on
+#                     a map of a world that does not hold it lower. The saved level is always the
+#                     character's own. 0 uses the world's mw_world.play_max_level. For testing: the
+#                     levelling caps of the world's classes keep mw_world.max_level whatever this is.
+#                     Any world id from 0 to 15 can be given; 0 Azeroth, 1 Midgard, 2 Primal Earth,
+#                     5 Norrath. Read at startup and at .reload config (applied to every character
+#                     at its next update).
+#        Default:     0 - (mw_world.play_max_level)
+
+MW.World.0.MaxLevel = 0
+MW.World.1.MaxLevel = 0
+MW.World.2.MaxLevel = 0
+MW.World.5.MaxLevel = 0
+
+#
+#    MW.Astral.RealClientGuard
+#        Description: Until A2 (Lane Two gives clients the astral twins' Map.dbc rows): a session with
+#                     a client socket never travels to or logs in on an astral map id (10000 and
+#                     up), whatever plane is open or access it has; the id folds to its physical
+#                     map. Headless (self-test) sessions are not guarded. 0 only on a lane env
+#                     proving A2. Read at startup and at .reload config.
+#        Default:     1 - (guard on)
+
+MW.Astral.RealClientGuard = 1
+
+#
+#    MW.Astral.VeilAnchorDays
+#        Local calendar days to delay the twelve-day cycle from January 1, 1970.
+#        Negative values advance it. Zero starts Azeroth on Emberveil at the epoch.
+
+MW.Astral.VeilAnchorDays = 0
+
+#
+#    MW.Experience.Enable
+#        Description: The Secondary feed (Nathan 2026-12-15): the seated Secondary takes SecondaryShare
+#                     percent of each experience (and Ragnarok job) gain of its Primary, same game
+#                     only (WoW and EverQuest count as one). 0 off; 1 on once mod-everquest has
+#                     retired its Secondary experience pool; 2 forced on (TEST RIGS ONLY: one WARN
+#                     at startup and at each reload). Read at startup and at .reload config; a
+#                     reload never undoes the module's declaration.
+#        Default:     1
+#
+#    MW.Experience.SecondaryShare
+#        Description: Percent of the Primary's gain, 0-100.
+#        Default:     50
+#
+#    MW.Experience.MaxLevelsPerAward
+#        Description: At most this much of one level of a WoW or EverQuest Secondary per award, 0-10
+#                     (Ragnarok: mod-rowow's cap); 0 = no cap.
+#        Default:     0.5
+#
+#    MW.Experience.LogAwards
+#        Description: 1 = one INFO line per award on server.mwclass.
+#        Default:     0
+
+MW.Experience.Enable = 1
+MW.Experience.SecondaryShare = 50
+MW.Experience.MaxLevelsPerAward = 0.5
+MW.Experience.LogAwards = 0
+
+#
+#    MW.AbilityLink.*
+#        Description: The Ability Link (research 29, 29-E1): a bar button's trigger spell carries a
+#                     partner spell of a class of another world; pressing it casts both in one joint
+#                     cast (the average of the two cast times) with the Identity Apparition beside
+#                     the player. Read at startup and at .reload config (no restart, no client
+#                     rebuild: the values the client draws ride in SMSG_MW_APPARITION). In game,
+#                     .mwlink tune lists the running values as lines for this file and sets one live
+#                     (lost at a restart or .reload config); .mwlink preview shows the apparition.
+#                     A value out of range is clamped, with an error line.
+#
+#        MW.AbilityLink.Enable                        0/1. 0: every press goes alone and no link
+#                                                     message is sent (old clients are unaffected
+#                                                     either way). Default: 1
+#        MW.AbilityLink.Cooldown                      ms, 0-600000: the link cooldown after a joint
+#                                                     cast went. Default: 10000
+#        MW.AbilityLink.MinFormTime                   ms, 0-30000: the apparition's shortest life from
+#                                                     the press. Default: 2000
+#        MW.AbilityLink.ApparitionEntry               creature entry, 160000-160099. Default: 160000
+#        MW.AbilityLink.Apparition.Mode               0 beside the player, 1 over the player (drawn by
+#                                                     the client). Default: 0
+#        MW.AbilityLink.Apparition.Distance           yards, 0-10 (beside). Default: 1.5
+#        MW.AbilityLink.Apparition.Angle              degrees from the player's facing, -180-180, + =
+#                                                     the player's left (beside). Default: 90
+#        MW.AbilityLink.Apparition.ScalePct           % of the look's own scale, 50-150. Default: 100
+#        MW.AbilityLink.Apparition.OpacityPct         %, 0-100 (client). Default: 80
+#        MW.AbilityLink.Apparition.EntryKit           SpellVisualKit id played at the summon, 0 none.
+#                                                     Default: 0
+#        MW.AbilityLink.Apparition.ExitKit            SpellVisualKit id played at the leave, 0 none.
+#                                                     Default: 0
+#        MW.AbilityLink.Apparition.EntryKitDelayMs    ms after the summon the server plays EntryKit,
+#                                                     0-2000; 65535 = the server plays none and the
+#                                                     client plays it from SMSG_MW_APPARITION.
+#                                                     Default: 200
+#        MW.AbilityLink.Apparition.EntryFadeMs        ms, 0-5000 (client fade in). Default: 250
+#        MW.AbilityLink.Apparition.ExitFadeMs         ms, 0-5000 (client fade out; the server despawns
+#                                                     the apparition after it). Default: 400
+#        MW.AbilityLink.Apparition.Linger             ms after the end of the joint cast or the global
+#                                                     cooldown, 0-10000. Default: 0
+#        MW.AbilityLink.Apparition.ReleaseHoldMs      ms, 0-5000: after the partner's cast the server
+#                                                     keeps the apparition this long for its release
+#                                                     animation, then sends the leave and despawns it
+#                                                     after ExitFadeMs. The MergedWorlds client fades it
+#                                                     out on its own as the animation ends (at most
+#                                                     its own cap, 4000 ms, after the cast), so this
+#                                                     is the backstop: keep it above that cap. A stock
+#                                                     client sees the copy stand, opaque, until about
+#                                                     4.9 s after the cast (hold + ExitFadeMs, then
+#                                                     the despawn). Logout, death,
+#                                                     a class switch and a map change still remove it
+#                                                     at once. Default: 4500
+#        MW.AbilityLink.Apparition.FaceTarget         0/1: the apparition faces the target. Default: 1
+#        MW.AbilityLink.Apparition.MirrorWeapons      0/1: the apparition shows the weapons of the class
+#                                                     whose look it wears. Default: 1
+#        MW.AbilityLink.Apparition.CastEmoteState     emote state held during the joint cast, 0 off
+#                                                     (the client's pre-cast replaces it). Default: 0
+#        MW.AbilityLink.Apparition.CastEmote          one-shot emote when the partner goes, 0 off.
+#                                                     Default: 0
+#        MW.AbilityLink.DebugChat                     0/1: one chat line to the player per press that
+#                                                     goes alone and per finish (turn it on in an env's
+#                                                     own conf for a proof). Default: 0
+
+MW.AbilityLink.Enable = 1
+MW.AbilityLink.Cooldown = 10000
+MW.AbilityLink.MinFormTime = 2000
+MW.AbilityLink.ApparitionEntry = 160000
+MW.AbilityLink.Apparition.Mode = 0
+MW.AbilityLink.Apparition.Distance = 1.5
+MW.AbilityLink.Apparition.Angle = 90
+MW.AbilityLink.Apparition.ScalePct = 100
+MW.AbilityLink.Apparition.OpacityPct = 80
+MW.AbilityLink.Apparition.EntryKit = 0
+MW.AbilityLink.Apparition.ExitKit = 0
+MW.AbilityLink.Apparition.EntryKitDelayMs = 200
+MW.AbilityLink.Apparition.EntryFadeMs = 250
+MW.AbilityLink.Apparition.ExitFadeMs = 400
+MW.AbilityLink.Apparition.Linger = 0
+MW.AbilityLink.Apparition.ReleaseHoldMs = 4500
+MW.AbilityLink.Apparition.FaceTarget = 1
+MW.AbilityLink.Apparition.MirrorWeapons = 1
+MW.AbilityLink.Apparition.CastEmoteState = 0
+MW.AbilityLink.Apparition.CastEmote = 0
+MW.AbilityLink.DebugChat = 0
+
+#
+###################################################################################################
+
+###################################################################################################
+# MERGEDWORLDS META PROGRESSION (research 30 Revision 2; MWMetaMgr.cpp, .mwmeta)
+#
+#    The grid is world data (mw_meta_grid, mw_meta_node, mw_meta_edge, mw_meta_node_effect,
+#    mw_meta_cap, mw_meta_group), read at startup.  With no grid Meta Progression stays off;
+#    a grid with an error turns it off (one error line each), never the server.  .mwmeta tune
+#    lists and sets these live; .reload config reads them again (the grid needs a restart).
+#
+#    MW.Meta.Enable
+#        Description: 0 off, 1 on (only while a valid grid is loaded).  Meta Progression is on only
+#                     where a conf says 1 and a valid grid is loaded; going live is an explicit
+#                     conf change.
+#        Default:     0
+#
+#    MW.Meta.PvPScale
+#        Description: Multiplier of every Meta total on a battleground or arena map (D1894).
+#        Default:     1.0
+#
+#    MW.Meta.TestGrants
+#        Description: 0/1. 1 allows .mwmeta grant and revoke (test realms only, D1770).
+#        Default:     0
+#
+#    MW.Meta.MaxPoints
+#        Description: Meta Points of a copy when its Primary class is at its world's top level
+#                     (1-250).  Only the Primary earns (the Secondary gives none): points =
+#                     floor(MaxPoints x level-ups gained / (top - 1)), level-ups gained =
+#                     max(peak level, level) - 1 capped at top - 1, so the first point comes at
+#                     level 2 and the copy has MaxPoints at the top.  At 80:
+#                     EverQuest and WoW (top 80): 1 point per level, level 80 gives the 80th.
+#                     City of Heroes (top 50): 80 points spread evenly, 1 or 2 per level.
+#                     Ragnarok: by mod-rowow's line totals (base level-ups over the line's whole path).
+#                     Replaces MW.Meta.PointsPerClass (no longer read; the astral caps
+#                     MW.Meta.AstralKillCap and AstralQuestCap are gone too).
+#        Default:     80
+#
+#    MW.Meta.TopLevel.<world>
+#        Description: A world's top level for Meta progress (D1769), e.g. MW.Meta.TopLevel.5 = 60.
+#                     0 or unset: derived (the world's play max level, else its max level, else
+#                     MaxPlayerLevel).  .mwmeta grid prints the levels in use.
+#        Default:     0
+#                     Ragnarok (world 1) does not use it: mod-rowow overrides GetMetaProgress
+#                     with its line totals (round 31; the old TopLevel.1 = 198 stand-in is gone).
+#
+#    MW.Meta.SpecSwitchMs
+#        Description: The Meta spec switch channel, in ms (0-60000).
+#        Default:     5000
+#
+#    MW.Meta.SpecSwitchSpell
+#        Description: Spell cast for the Meta spec switch; 0 none (a timer of SpecSwitchMs).
+#        Default:     0
+#
+#    MW.Meta.ApplyIntervalMs
+#        Description: Shortest time between two applies of one player, in ms (0-60000).
+#        Default:     2000
+
+MW.Meta.Enable = 0
+MW.Meta.PvPScale = 1.0
+MW.Meta.TestGrants = 0
+MW.Meta.MaxPoints = 80
+MW.Meta.SpecSwitchMs = 5000
+MW.Meta.SpecSwitchSpell = 0
+MW.Meta.ApplyIntervalMs = 2000
+
+#
+###################################################################################################
+
+###################################################################################################
+# MERGEDWORLDS CLASS SELFTEST (MWSelfTest/MWSelfTest.cpp, .mwclass selftest)
+#
+#    MW.SelfTest.Enable
+#        Description: The in-server class-system selftest (.mwclass selftest run|status|abort|restore,
+#                     console and SOAP only). With 0 nothing of it is registered but the command,
+#                     which refuses. A run logs the allow-listed character in on a socket-less
+#                     session, changes its classes, and restores every row of it at the end from a
+#                     snapshot file under the logs directory (mwselftest/). It refuses to start
+#                     while any session is open, in MW standby, sunset, a rollover window or with
+#                     MW.Handoff.Enabled, and needs CharacterDatabase.WorkerThreads = 1. Never on a
+#                     realm players use. Read at startup only (.reload config does not change it).
+#        Default:     0 - (Off)
+#                     1 - (On)
+
+MW.SelfTest.Enable = 0
+
+#
+#    MW.SelfTest.Characters
+#        Description: The one character a run may use, as guid:name:account (phase 1: exactly one).
+#                     The name and the account must be the characters table's or nothing runs, and
+#                     the account must hold no other character. While a run is active every
+#                     character-list operation (list, create, delete, rename, login) on that account
+#                     is refused, and the run aborts if any session opens. A run refuses while a
+#                     snapshot marker of an unfinished run is on disk (logs/mwselftest/); only
+#                     `.mwclass selftest restore` applies it. Read at startup only.
+#        Example:     "291:Rigcoh:30"
+#        Default:     "" - (None: every run is refused)
+
+MW.SelfTest.Characters = ""
+
+#
+###################################################################################################
+
+###################################################################################################
+# MERGEDWORLDS MODULE GUARDIANS (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h, .mwpet guardian)
+#
+#    MW.ModuleGuardian.TestConsumer
+#        Description: Rig only, never on a realm players use. 1 registers the core's code-only test
+#                     rows 6998 (kept on owner death) and 6999 (kept through a class switch) for test
+#                     world 254, a bad-shape copy of 6999 that the startup check drops (proof P1), and
+#                     a PlayerScript that answers the pet-command hook for them; .mwpet guardian
+#                     summon|frame|list|clear works only then. With 0 nothing of it is registered and
+#                     .mwpet guardian refuses. Read at startup only (.reload config does not change it).
+#        Default:     0 - (Off)
+#                     1 - (On, rig only)
+
+MW.ModuleGuardian.TestConsumer = 0
 
 #
 ###################################################################################################

@@ -1,0 +1,9 @@
+-- MW-DEV A1b review fixes (Lane Core; REVIEW-A1b M2, N3, N7): the .mwastral help rows after the real-client guard (until A2).  Re-runnable:
+-- DELETE then INSERT of these four help rows only; security as rev_1797110100000000000.sql.
+
+DELETE FROM `command` WHERE `name` IN ('mwastral', 'mwastral go', 'mwastral open', 'mwastral access');
+INSERT INTO `command` (`name`, `security`, `help`) VALUES
+('mwastral', 2, 'Syntax: .mwastral info|load|spawn|go|open|access\r\n\r\nAstral worlds (MergedWorlds planes): each physical map has an astral twin at its id + 10000 that loads the physical spawns minus the physical-only ones. A character stands on a twin only while its world''s astral plane is open and the character has astral access (the access bit, or a GM account). Until A2 (MW.Astral.RealClientGuard = 1) a character played from a game client never has astral access: every astral id it is sent to, or saved on, folds to its physical map.'),
+('mwastral go', 2, 'Syntax: .mwastral go astral|physical\r\n\r\nMoves you to the astral twin of the map you are on, or back to its physical map, at the same place. Refused while that world''s astral plane is closed or you have no astral access (until A2: always, from a game client).'),
+('mwastral open', 3, 'Syntax: .mwastral open <world> 0|1\r\n\r\nOpens (1) or closes (0) a world''s astral plane, at once and in mw_world_astral. Closing is refused while any character is on, or on its way to, an astral map of that world.'),
+('mwastral access', 3, 'Syntax: .mwastral access <name> on|off\r\n\r\nGives or takes a character''s astral access (mw_character.flags 0x20). Online or offline (refused while its account is loading a character in). A character standing on an astral map keeps its place until its next teleport or login; its next teleport, even a short one on the same map, then goes to the physical map.');

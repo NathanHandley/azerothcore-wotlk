@@ -43,6 +43,8 @@
 #include "OutdoorPvPMgr.h"
 #include "Pet.h"
 #include "Player.h"
+#include "MWAstralPassage.h"
+#include "MapWorlds.h"
 #include "RBAC.h"
 #include "ReputationMgr.h"
 #include "ScriptMgr.h"
@@ -1833,6 +1835,14 @@ void Spell::DoCreateItem(uint8 /*effIndex*/, uint32 itemId)
     InventoryResult msg = player->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, newitemid, addNumber, &no_space);
     if (msg != EQUIP_ERR_OK)
     {
+        // MergedWorlds stage 9 chunk 9.8 (Z5): what no inventory has room for was dropped; now mailed, for a player's own cast only.  Its CheckCast
+        // (at the start and again at the end of the cast time) refused a cast whose base count did not fit before anything was paid, so this is
+        // only the excess of a paid cast (a specialization's extra items, a perfect gem, a count rolled above the check), each needing a new cast
+        // whose base count fits.  A triggered cast is not mailed: those include free script and gossip casts and the Drain Soul shard tick.  Never
+        // a loot-crafting stand-in (it is destroyed and replaced by its loot, which AutoStoreLoot mails)
+        if (msg == EQUIP_ERR_INVENTORY_FULL && !IsTriggered() && !m_spellInfo->IsLootCrafting())
+            player->MailItemsWithNoRoom(newitemid, addNumber, no_space, msg, 0, "a spell's created item");
+
         // convert to possible store amount
         if (msg == EQUIP_ERR_INVENTORY_FULL || msg == EQUIP_ERR_CANT_CARRY_MORE_OF_THIS)
             addNumber -= no_space;
@@ -1912,10 +1922,10 @@ void Spell::EffectCreateItem2(SpellEffIndex effIndex)
             player->DestroyItemCount(itemId, count, true);
 
             // create some random items
-            player->AutoStoreLoot(m_spellInfo->Id, LootTemplates_Spell);
+            player->AutoStoreLoot(m_spellInfo->Id, LootTemplates_Spell, false, !IsTriggered());   // MergedWorlds chunk 9.8: a player's own craft mails what has no room
         }
         else
-            player->AutoStoreLoot(m_spellInfo->Id, LootTemplates_Spell);    // create some random items
+            player->AutoStoreLoot(m_spellInfo->Id, LootTemplates_Spell, false, !IsTriggered());    // create some random items
     }
     /// @todo: ExecuteLogEffectCreateItem(i, m_spellInfo->Effects[i].ItemType);
 }
@@ -1934,8 +1944,8 @@ void Spell::EffectCreateRandomItem(SpellEffIndex /*effIndex*/)
         return;
     }
 
-    // create some random items
-    player->AutoStoreLoot(m_spellInfo->Id, LootTemplates_Spell);
+    // create some random items (MergedWorlds chunk 9.8: a player's own cast, which CheckCast let through only with a free place, mails what has no room)
+    player->AutoStoreLoot(m_spellInfo->Id, LootTemplates_Spell, false, !IsTriggered());
     /// @todo: ExecuteLogEffectCreateItem(i, m_spellInfo->Effects[i].ItemType);
 }
 
@@ -2402,6 +2412,9 @@ void Spell::EffectSummonChangeItem(SpellEffIndex effIndex)
         player->DestroyItem(m_CastItem->GetBagSlot(), m_CastItem->GetSlot(), true);
 
         uint8 msg = player->CanEquipItem(m_CastItem->GetSlot(), dest, pNewItem, true);
+        if (msg != EQUIP_ERR_OK && player->WasEquipHookRefusalRemapped())
+            msg = EQUIP_ERR_CANT_DO_RIGHT_NOW;  // MergedWorlds R8a-2: a module remapped a hook refusal; the stock meaning (equip to MAINHAND anyway) stays
+        player->ClearClassRefusalText();    // MergedWorlds R8a-2 review: the answer is not sent, so no kept class refusal text outlives it
 
         if (msg == EQUIP_ERR_OK || msg == EQUIP_ERR_CANT_DO_RIGHT_NOW)
         {
@@ -3082,6 +3095,7 @@ void Spell::EffectEnchantItemPerm(SpellEffIndex effIndex)
 
         item_owner->RemoveTradeableItem(itemTarget);
         itemTarget->ClearSoulboundTradeable(item_owner);
+        item_owner->LearnBoundAppearance(itemTarget);       // MW-DEV 66c (research 20 D801): the loot-trade window ended with the item kept
     }
 }
 
@@ -3150,6 +3164,7 @@ void Spell::EffectEnchantItemPrismatic(SpellEffIndex effIndex)
 
     item_owner->RemoveTradeableItem(itemTarget);
     itemTarget->ClearSoulboundTradeable(item_owner);
+    item_owner->LearnBoundAppearance(itemTarget);           // MW-DEV 66c (research 20 D801): the loot-trade window ended with the item kept
 }
 
 void Spell::EffectEnchantItemTmp(SpellEffIndex effIndex)
@@ -3317,6 +3332,7 @@ void Spell::EffectEnchantItemTmp(SpellEffIndex effIndex)
 
     item_owner->RemoveTradeableItem(itemTarget);
     itemTarget->ClearSoulboundTradeable(item_owner);
+    item_owner->LearnBoundAppearance(itemTarget);           // MW-DEV 66c (research 20 D801): the loot-trade window ended with the item kept
 }
 
 void Spell::EffectTameCreature(SpellEffIndex /*effIndex*/)
@@ -3460,7 +3476,8 @@ void Spell::EffectSummonPet(SpellEffIndex effIndex)
 
     float x, y, z;
     owner->GetClosePoint(x, y, z, owner->GetObjectSize());
-    Pet* pet = owner->SummonPet(petentry, x, y, z, owner->GetOrientation(), SUMMON_PET);
+    // MergedWorlds chunk 24-P1 (D990): the spell, so the pet has it and its owning class before anything is replaced or saved
+    Pet* pet = owner->SummonPet(petentry, x, y, z, owner->GetOrientation(), SUMMON_PET, 0ms, 0, m_spellInfo->Id);
     if (!pet)
         return;
 
@@ -4048,6 +4065,17 @@ void Spell::EffectScriptEffect(SpellEffIndex effIndex)
                 {
                     switch (m_spellInfo->Id)
                     {
+                        case MWAstralPassage::Passage:
+                        {
+                            Player* traveler = unitCaster->ToPlayer();
+                            if (!traveler || traveler != unitTarget)
+                                return;
+                            uint32 here = traveler->GetMapId();
+                            uint32 other = MapWorlds::GetMapOfPlane(here, MapWorlds::IsAstralMap(here) ? MAP_PLANE_PHYSICAL : MAP_PLANE_ASTRAL);
+                            traveler->TeleportTo(other, traveler->GetPositionX(), traveler->GetPositionY(), traveler->GetPositionZ(),
+                                traveler->GetOrientation(), TELE_TO_EXACT_MAP | TELE_TO_SPELL | MWAstralPassage::Crossing);
+                            return;
+                        }
                         // Shadow Flame (All script effects, not just end ones to prevent player from dodging the last triggered spell)
                         case 22539:
                         case 22972:
@@ -4551,83 +4579,21 @@ void Spell::EffectApplyGlyph(SpellEffIndex effIndex)
     if (effectHandleMode != SPELL_EFFECT_HANDLE_HIT)
         return;
 
-    if (!unitCaster->IsPlayer() || m_glyphIndex >= MAX_GLYPH_SLOT_INDEX)
+    // MergedWorlds stage 6 chunk 6.4c (MWDevNotes research 11a 6.3, D128): socket 0 to 5 the Primary slot's page, 6 to 11 the WoW Secondary's
+    // selected page.  Every check (the page's class, the Secondary's own page, the socket open for the page by its level, the socket type, one of each
+    // glyph on a page) and the stock apply (the old glyph's aura and the auras it triggered off, the spell tooltips, the new aura, the page, the
+    // fields and SMSG_TALENTS_INFO for the Primary's page) are Player::SetGlyphInSocket's, the one function GM .mwclass glyph and CMSG_REMOVE_GLYPH
+    // use too.  Spell::CheckCast asked the same checks before the glyph item was used up
+    if (!unitCaster->IsPlayer() || m_glyphIndex >= MW_GLYPH_SOCKET_INDEX_COUNT)
         return;
 
     Player* player = unitCaster->ToPlayer();
-
-    // glyph sockets level requirement
-    uint8 minLevel = 0;
-    switch (m_glyphIndex)
-    {
-        case 0:
-        case 1:
-            minLevel = 15;
-            break;
-        case 2:
-            minLevel = 50;
-            break;
-        case 3:
-            minLevel = 30;
-            break;
-        case 4:
-            minLevel = 70;
-            break;
-        case 5:
-            minLevel = 80;
-            break;
-    }
-    if (minLevel && unitCaster->GetLevel() < minLevel)
-    {
-        SendCastResult(SPELL_FAILED_GLYPH_SOCKET_LOCKED);
+    uint32 const glyph = m_spellInfo->Effects[effIndex].MiscValue;
+    if (!glyph || !sGlyphPropertiesStore.LookupEntry(glyph))
         return;
-    }
-
-    // apply new one
-    if (uint32 glyph = m_spellInfo->Effects[effIndex].MiscValue)
-    {
-        if (GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyph))
-        {
-            if (GlyphSlotEntry const* glyphSlotEntry = sGlyphSlotStore.LookupEntry(player->GetGlyphSlot(m_glyphIndex)))
-            {
-                if (glyphEntry->TypeFlags != glyphSlotEntry->TypeFlags)
-                {
-                    SendCastResult(SPELL_FAILED_INVALID_GLYPH);
-                    return;                                 // glyph slot mismatch
-                }
-            }
-
-            // remove old glyph aura
-            if (uint32 oldGlyph = player->GetGlyph(m_glyphIndex))
-                if (GlyphPropertiesEntry const* oldGlyphEntry = sGlyphPropertiesStore.LookupEntry(oldGlyph))
-                {
-                    player->RemoveAurasDueToSpell(oldGlyphEntry->SpellId);
-
-                    // Removed any triggered auras
-                    Unit::AuraMap& ownedAuras = player->GetOwnedAuras();
-                    for (Unit::AuraMap::iterator iter = ownedAuras.begin(); iter != ownedAuras.end();)
-                    {
-                        Aura* aura = iter->second;
-                        if (SpellInfo const* triggeredByAuraSpellInfo = aura->GetTriggeredByAuraSpellInfo())
-                        {
-                            if (triggeredByAuraSpellInfo->Id == oldGlyphEntry->SpellId)
-                            {
-                                player->RemoveOwnedAura(iter);
-                                continue;
-                            }
-                        }
-                        ++iter;
-                    }
-
-                    player->SendLearnPacket(oldGlyphEntry->SpellId, false); // Send packet to properly handle client-side spell tooltips
-                }
-
-            player->SendLearnPacket(glyphEntry->SpellId, true); // Send packet to properly handle client-side spell tooltips
-            player->CastSpell(unitCaster, glyphEntry->SpellId, TriggerCastFlags(TRIGGERED_FULL_MASK & ~(TRIGGERED_IGNORE_SHAPESHIFT | TRIGGERED_IGNORE_CASTER_AURASTATE)));
-            player->SetGlyph(m_glyphIndex, glyph, !player->GetSession()->PlayerLoading());
-            player->SendTalentsInfoData(false);
-        }
-    }
+    SpellCastResult const glyphResult = player->SetGlyphInSocket(m_glyphIndex, glyph, m_CastItem);
+    if (glyphResult != SPELL_CAST_OK)
+        SendCastResult(glyphResult);
 }
 
 void Spell::EffectEnchantHeldItem(SpellEffIndex effIndex)
@@ -6679,7 +6645,7 @@ void Spell::EffectBind(SpellEffIndex effIndex)
     data << float(homeLoc.GetPositionX());
     data << float(homeLoc.GetPositionY());
     data << float(homeLoc.GetPositionZ());
-    data << uint32(homeLoc.GetMapId());
+    data << uint32(homeLoc.GetDataMapId()); // MergedWorlds (MW-DEV A1a, astral; plan Rev 1 item 5): the bind point is a data id
     data << uint32(areaId);
     player->SendDirectMessage(&data);
 

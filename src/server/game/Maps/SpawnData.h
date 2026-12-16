@@ -77,6 +77,9 @@ struct SpawnData
     bool dbData{true};
     uint32 spawnGroupId{0};
     uint32 poolId{0};
+    // MergedWorlds (MW-DEV A1a, astral; research 17b 7.1): a physical spawn its map's astral twin does not load (a row of
+    // mw_spawn_astral_exclude, or a spawn made on a physical map while the server runs).  Meaningless on an astral row
+    bool astralExcluded{false};
 
 protected:
     SpawnData(SpawnObjectType t) : type(t) {}

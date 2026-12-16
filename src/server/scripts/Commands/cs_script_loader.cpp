@@ -71,6 +71,14 @@ void AddSC_item_commandscript();
 void AddSC_player_settings_commandscript();
 void AddSC_worldstate_commandscript();
 void AddSC_mwdevops_commandscript();       // MergedWorlds devops
+void AddSC_mwclass_selftest_commandscript(); // MergedWorlds class selftest
+void AddSC_mwpet_commandscript();          // MergedWorlds class pets (chunk 24-P1, D996)
+void AddSC_mwtime_commandscript();         // MergedWorlds .mwtime (T334)
+void AddSC_mwlink_commandscript();         // MergedWorlds .mwlink and the Ability Link scripts (29-E1)
+void AddSC_mwb_commandscript();            // MergedWorlds .mwb atwork (31-B22)
+void AddSC_mwmeta_commandscript();         // MergedWorlds .mwmeta, Meta Progression (research 30, 30-M1)
+void AddSC_mwastral_commandscript();       // MergedWorlds .mwastral, astral worlds (MW-DEV A1a)
+void AddSC_mw_appearance_commandscript();  // MergedWorlds .appearance, core transmog (MW-DEV 66c)
 
 // The name of this function should match:
 // void Add${NameOfDirectory}Scripts()
@@ -129,6 +137,14 @@ void AddCommandsScripts()
     AddSC_cache_commandscript();
     AddSC_item_commandscript();
     AddSC_mwdevops_commandscript();        // MergedWorlds devops
+    AddSC_mwclass_selftest_commandscript(); // MergedWorlds class selftest
+    AddSC_mwpet_commandscript();           // MergedWorlds class pets (chunk 24-P1, D996)
+    AddSC_mwtime_commandscript();          // MergedWorlds .mwtime (T334)
+    AddSC_mwlink_commandscript();          // MergedWorlds .mwlink and the Ability Link scripts (29-E1)
+    AddSC_mwb_commandscript();             // MergedWorlds .mwb atwork (31-B22)
+    AddSC_mwmeta_commandscript();          // MergedWorlds .mwmeta, Meta Progression (research 30, 30-M1)
+    AddSC_mwastral_commandscript();        // MergedWorlds .mwastral, astral worlds (MW-DEV A1a)
+    AddSC_mw_appearance_commandscript();   // MergedWorlds .appearance, core transmog (MW-DEV 66c)
     AddSC_player_settings_commandscript();
     AddSC_worldstate_commandscript();
 }

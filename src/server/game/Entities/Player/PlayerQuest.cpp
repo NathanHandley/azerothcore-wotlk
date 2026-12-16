@@ -23,6 +23,7 @@
 #include "GitRevision.h"
 #include "GossipDef.h"
 #include "Group.h"
+#include "MWExperience.h"
 #include "MapMgr.h"
 #include "Player.h"
 #include "PoolMgr.h"
@@ -703,6 +704,16 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
 
     RemoveTimedQuest(quest_id);
 
+    // MW-DEV 66c (research 20 D709, D801): every reward and choice of the quest is learned, chosen or not, and whether it is stored, mailed for
+    // full bags or not given at all.  Before the items are stored, so the chosen one's binding finds it known (source QUEST, not BOUND).  One chat
+    // line per new look (at most 10) and one SMSG_MW_TRANSMOG_LEARNED
+    {
+        std::vector<uint32> learnedAppearances;
+        _LearnQuestRewardAppearances(quest, MW_APPEARANCE_SOURCE_QUEST, &learnedAppearances);
+        _WriteLearnedAppearancesNow("a quest reward");
+        _AnnounceLearnedAppearances(learnedAppearances);
+    }
+
     std::vector<std::pair<uint32, uint32>> problematicItems;
 
     if (quest->GetRewChoiceItemsCount())
@@ -763,14 +774,36 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
 
     sScriptMgr->OnPlayerQuestComputeXP(this, quest, XP);
     int32 moneyRew = 0;
-    if (GetLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL) || sScriptMgr->OnPlayerShouldBeRewardedWithMoneyInsteadOfExp(this))
+    // MergedWorlds research 37 (37-E2; owner question O-315 answered T957, design T958): at the server's max the quest pays its experience, not the
+    // max-level gold, while a seated class can still use it (HasUsableExperienceAtMax: false while the gate is shut, so trunk is as before).  Asked
+    // once, only for the max-level reason; the clamp, an owned Primary and a module's money rule below are unchanged (gold + the Secondary's share).
+    // XP 0 (a repeat completion, or a module's OnPlayerQuestComputeXP) has no experience to use: the gold stays, as before (else the quest would
+    // pay neither).  37-E2 follow-up S (T959): experiencePaid is what GiveXP credited (0 when the quest pays money, below), handed to SendQuestReward
+    bool const atServerMax = GetLevel() >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
+    bool const usableAtMax = atServerMax && XP > 0 && HasUsableExperienceAtMax();
+    uint32 experiencePaid = 0;
+    // MergedWorlds stage 3b-2: under the world level clamp GiveXP gives nothing (it would level from the clamped level), so the quest pays the
+    // money it pays at the server's max level in place of the experience.  Stage 10 chunk 10.10b: so does an owned Primary's (IsLevelStockProgress)
+    if ((atServerMax && !usableAtMax) || IsWorldLevelClamped() || !IsLevelStockProgress()
+        || sScriptMgr->OnPlayerShouldBeRewardedWithMoneyInsteadOfExp(this))
     {
         moneyRew = quest->GetRewMoneyMaxLevel();
+        // MergedWorlds research 37 (37-E2, spec 4.2; T920 Q3 "the spec stands", PLAN Rev 1 M2): the Secondary's share of the experience the Primary is
+        // paid as money, for EVERY reason above (the server's max, the clamp, an owned Primary, a module's money rule): feed50, SecondaryShare percent
+        // of it, world Azeroth (stock rules valued XP), primaryTakes false.  No OnPlayerGiveXP runs here (nothing is given to the body), so a tuner's factor is not in it (S5, accepted).
+        // In-form quests of an owned Primary rely on the module's veto (OnPlayerCanEarnClassShare).  Only while the gate is open (MWExperience::AreSharesOn)
+        if (XP > 0 && sMWExperience->AreSharesOn())
+            AwardBodyExperience({ uint8(MW_WORLD_AZEROTH), GetLevel(), XP, uint8(isLFGReward ? PlayerXPSource::XPSOURCE_QUEST_DF : PlayerXPSource::XPSOURCE_QUEST),
+                nullptr, false });
     }
     else
     {
-        sScriptMgr->OnPlayerGiveXP(this, XP, nullptr, isLFGReward ? PlayerXPSource::XPSOURCE_QUEST_DF : PlayerXPSource::XPSOURCE_QUEST);
-        GiveXP(XP, nullptr, 1.0f, isLFGReward);
+        PlayerXPSource const xpSource = isLFGReward ? PlayerXPSource::XPSOURCE_QUEST_DF : PlayerXPSource::XPSOURCE_QUEST;
+        sScriptMgr->OnPlayerGiveXP(this, XP, nullptr, xpSource);
+        GiveXP(XP, nullptr, 1.0f, isLFGReward, xpSource);
+        // 37-E2 follow-up S: what GiveXP really credited (its guards, the favored bonus, CAIS's halving; at the top the amount handed to the
+        // Primary's top, which O-315's usable case is), read straight after the call
+        experiencePaid = m_mwLastXPCredited;
     }
 
     // Give player extra money if GetRewOrReqMoney > 0 and get ReqMoney if negative
@@ -789,9 +822,14 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
             moneyRew /= 2;
     }
 
+    // 37-E2 follow-up S (T959): moneyPaid is what the money really changed by (OnPlayerMoneyChanged may change the amount, the gold or trial cap
+    // may refuse it, a required amount takes at most what is held), handed to SendQuestReward
+    int32 moneyPaid = 0;
     if (moneyRew)
     {
+        uint32 const moneyBefore = GetMoney();
         ModifyMoney(moneyRew);
+        moneyPaid = int32(int64(GetMoney()) - int64(moneyBefore));
 
         if (moneyRew > 0)
             UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_MONEY_FROM_QUEST_REWARD, uint32(moneyRew));
@@ -849,7 +887,7 @@ void Player::RewardQuest(Quest const* quest, uint32 reward, Object* questGiver, 
     SetRewardedQuest(quest_id);
 
     if (announce)
-        SendQuestReward(quest, XP);
+        SendQuestReward(quest, experiencePaid, moneyPaid);
 
     // cast spells after mark quest complete (some spells have quest completed state requirements in spell_area data)
     if (quest->GetRewSpellCast() > 0)
@@ -1129,7 +1167,11 @@ bool Player::SatisfyQuestClass(Quest const* qInfo, bool msg) const
     if (reqClass == 0)
         return true;
 
-    if ((reqClass & getClassMask()) == 0)
+    // MergedWorlds stage 5 (chunk 5.2; the owner, 2026-12-02: "quest logs used should be the primary only since the primary drives the level in
+    // all cases"): a class quest goes by the Primary's class alone (the class byte), never by a WoW Secondary.  Stage 5b (chunk 5b.1; the owner,
+    // 2026-12-02): a stand-in byte is not the Primary's class, so a Primary of another world is offered no WoW class quest
+    // (Player::SatisfiesPrimaryClassMask: the byte's bit for a WoW Primary, as before; only a mask naming every class for a stand-in)
+    if (!SatisfiesPrimaryClassMask(reqClass))
     {
         if (msg)
             SendCanTakeQuestResponse(INVALIDREASON_DONT_HAVE_REQ);
@@ -2428,21 +2470,19 @@ void Player::SendQuestComplete(uint32 quest_id)
     LOG_DEBUG("network", "WORLD: Sent SMSG_QUESTUPDATE_COMPLETE quest = {}", quest_id);
 }
 
-void Player::SendQuestReward(Quest const* quest, uint32 XP)
+void Player::SendQuestReward(Quest const* quest, uint32 experiencePaid, int32 moneyPaid)
 {
     uint32 questid = quest->GetQuestId();
     LOG_DEBUG("network", "WORLD: Sent SMSG_QUESTGIVER_QUEST_COMPLETE quest = {}", questid);
     sGameEventMgr->HandleQuestComplete(questid);
     WorldPackets::Quest::QuestGiverQuestComplete questGiverQuestComplete;
     questGiverQuestComplete.QuestId = questid;
-    uint32 rewardMoney = quest->GetRewOrReqMoney(GetLevel());
 
-    if (!IsMaxLevel())
-        questGiverQuestComplete.Experience = XP;
-    else
-        rewardMoney += quest->GetRewMoneyMaxLevel();
-
-    questGiverQuestComplete.RewardMoney = rewardMoney;
+    // MergedWorlds stage 3b-2, research 37 (37-E2 and its follow-up S, T959): the client is told what RewardQuest paid, never worked out again here
+    // (it used to re-ask IsMaxLevel and the clamp, which missed an owned Primary, a module's money rule, a quest that levels to the max and CAIS).
+    // A required amount (negative) is sent as its uint32 bits, as stock did
+    questGiverQuestComplete.Experience = experiencePaid;
+    questGiverQuestComplete.RewardMoney = uint32(moneyPaid);
     questGiverQuestComplete.RewardHonor = 10 * quest->CalculateHonorGain(GetQuestLevel(quest));
     questGiverQuestComplete.RewardTalents = quest->GetBonusTalents();
     questGiverQuestComplete.RewardArena = quest->GetRewArenaPoints();

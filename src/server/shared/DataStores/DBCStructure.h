@@ -1409,6 +1409,7 @@ struct MapEntry
     }
 
     [[nodiscard]] bool IsDynamicDifficultyMap() const { return Flags & MAP_FLAG_DYNAMIC_DIFFICULTY; }
+    [[nodiscard]] bool IsWmoGameObjectWholeRotationMap() const { return Flags & MAP_FLAG_MW_WMO_GAMEOBJECT_WHOLE_ROTATION; } // MergedWorlds
 };
 
 struct MapDifficultyEntry
@@ -1814,6 +1815,30 @@ struct SpellExtendedEffectsEntry
     std::array<flag96, MAX_SPELL_EFFECTS_EXTENDED> EffectSpellClassMask;            // 166-192
     std::array<float, MAX_SPELL_EFFECTS_EXTENDED> EffectDamageMultiplier;           // 193-201
     std::array<float, MAX_SPELL_EFFECTS_EXTENDED> EffectBonusMultiplier;            // 202-210
+};
+
+// MergedWorlds world ranges: which game world a range of item template or spell IDs belongs to (MWWorlds.h, E:\MW\SHARED.md section 11)
+struct MWWorldIDRangeEntry
+{
+    uint32    ID;                                           // 0        row ID
+    uint32    Kind;                                         // 1        MWWorldIDKind: 0 item template ID, 1 spell ID
+    uint32    FirstID;                                      // 2
+    uint32    LastID;                                       // 3        included
+    uint32    World;                                        // 4        MWWorld
+};
+
+// MergedWorlds power types: the registry of the power indexes past the stock seven (MWPowers.h, E:\MW\SHARED.md section 11)
+struct MWPowerTypeEntry
+{
+    uint32    ID;                                           // 0        the power index, 8-31
+    uint32    World;                                        // 1        MWWorld
+    uint32    Flags;                                        // 2        reserved, 0
+    uint32    DisplayDivisor;                               // 3        shown values are divided by it
+    uint32    Red;                                          // 4        bar colour, 0-255
+    uint32    Green;                                        // 5
+    uint32    Blue;                                         // 6
+    char const* Token;                                      // 7        the Lua global name ("RO_SP")
+    char const* Name;                                       // 8        English display name ("SP")
 };
 
 typedef std::set<std::pair<bool, uint32>> SpellCategorySet;

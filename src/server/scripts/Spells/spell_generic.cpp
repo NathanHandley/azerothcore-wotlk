@@ -1804,8 +1804,9 @@ class spell_gen_pet_summoned : public SpellScript
         Player* player = GetCaster()->ToPlayer();
         if (player->GetLastPetNumber() && player->CanResummonPet(player->GetLastPetSpell()))
         {
-            PetType newPetType = (player->IsClass(CLASS_HUNTER, CLASS_CONTEXT_PET)) ? HUNTER_PET : SUMMON_PET;
-            Pet* newPet = new Pet(player, newPetType);
+            // MergedWorlds chunk 24-P1 (design check S2): the type comes from the row (LoadPetFromDB), as at login.  Built from the owner's class,
+            // a Hunter and Warlock's Imp got the hunter pet mask, which setPetType does not clear
+            Pet* newPet = new Pet(player);
             if (newPet->LoadPetFromDB(player, 0, player->GetLastPetNumber(), true, 100, true))
             {
                 switch (newPet->GetEntry())

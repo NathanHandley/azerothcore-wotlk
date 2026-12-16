@@ -183,6 +183,13 @@ public:
     void SetPlayerReactState(ReactStates s) { _oldReactState = s; }
     [[nodiscard]] ReactStates GetPlayerReactState() const { return _oldReactState; }
 
+    // MergedWorlds (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h): the stance the pet bar shows, when a module runs its guardian's stance itself
+    // and keeps the core react state passive.  Player::CharmSpellInitialize sends it instead of the react state while it is set
+    void SetShownReactState(ReactStates state) { _shownReactState = state; _hasShownReactState = true; }
+    void ClearShownReactState() { _hasShownReactState = false; }
+    [[nodiscard]] bool HasShownReactState() const { return _hasShownReactState; }
+    [[nodiscard]] ReactStates GetShownReactState() const { return _shownReactState; }
+
 private:
     Unit* _unit;
     UnitActionBarEntry PetActionBar[MAX_UNIT_ACTION_BAR_INDEX];
@@ -203,6 +210,9 @@ private:
     float _stayX;
     float _stayY;
     float _stayZ;
+
+    ReactStates _shownReactState = ReactStates(0);  // MergedWorlds (MW-DEV CORE-QUEUE 8k C1): SetShownReactState
+    bool _hasShownReactState = false;
 
     GlobalCooldownMgr _GlobalCooldownMgr;
 };

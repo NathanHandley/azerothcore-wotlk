@@ -30,6 +30,7 @@ struct GlyphSlotEntry;
 struct ItemRandomPropertiesEntry;
 struct ItemRandomSuffixEntry;
 struct ItemTemplate;
+struct MWMetaNode;
 class SpellInfo;
 class Quest;
 struct TalentEntry;
@@ -191,6 +192,17 @@ namespace Acore::Hyperlinks
             static bool StoreTo(GlyphLinkData& val, std::string_view data);
         };
 
+        // MergedWorlds Meta Progression (30-M4b, plan metagrid 7): |cff<any>|Hmwmeta:<nodeId>:<gridVersion>|h[<name>]|h|r, a node of the running
+        // grid (the Meta window's shift-click).  Valid only while the node exists, gridVersion is the loaded grid's and the text is the node's name,
+        // at every ChatStrictLinkChecking.Severity; the color is never checked.  A failing mwmeta link is never a kick (Integrator T1188): chat
+        // sends it as its plain [text] (StripInvalidMWMetaLinks), and CheckAllLinksDetailed reports it as a quiet failure
+        struct AC_GAME_API mwmeta
+        {
+            using value_type = MWMetaNode const*;
+            static constexpr std::string_view tag() { return "mwmeta"; }
+            static bool StoreTo(MWMetaNode const*& val, std::string_view data);
+        };
+
         struct AC_GAME_API item
         {
             using value_type = ItemLinkData const&;
@@ -262,6 +274,22 @@ namespace Acore::Hyperlinks
 
     HyperlinkInfo AC_GAME_API ParseSingleHyperlink(std::string_view str);
     bool AC_GAME_API CheckAllLinks(std::string_view str);
+
+    // MergedWorlds (30-M4b, Integrator T1188): CheckAllLinks with the reason.  QuietFailure: every link is well formed and every failing link is of a
+    // quiet tag (mwmeta: a node link from another grid version, an unknown node, edited text); the caller drops the message without a kick.  Any
+    // other failure, alone or beside a quiet one, is Invalid (the stock path, kick included).  CheckAllLinks is "== Ok"
+    enum class LinkCheckResult : uint8
+    {
+        Ok,
+        QuietFailure,
+        Invalid
+    };
+    LinkCheckResult AC_GAME_API CheckAllLinksDetailed(std::string_view str);
+
+    // MergedWorlds (30-M4b, T1188): rewrites every well-formed mwmeta link of str that does not validate as its plain bracket text "[<text>]" (the
+    // link's own text, which holds no '|'), so the message goes on as plain text; links of every other tag, valid or not, are left for the check.
+    // Returns how many were rewritten
+    uint32 AC_GAME_API StripInvalidMWMetaLinks(std::string& str);
 }
 
 #endif

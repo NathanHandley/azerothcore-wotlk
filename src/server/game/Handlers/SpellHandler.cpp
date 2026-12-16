@@ -18,6 +18,7 @@
 #include "DBCStores.h"
 #include "GameObjectAI.h"
 #include "Log.h"
+#include "MWAbilityLink.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "Player.h"
@@ -91,18 +92,42 @@ void WorldSession::HandleUseItemOpcode(WorldPacket& recvPacket)
 
     recvPacket >> bagIndex >> slot >> castCount >> spellId >> itemGUID >> glyphIndex >> castFlags;
 
-    if (glyphIndex >= MAX_GLYPH_SLOT_INDEX)
+    // MergedWorlds stage 6 chunk 6.4c (research 11a 6.3, section 12 item 12): 6 to 11 name the WoW Secondary's selected glyph page
+    if (glyphIndex >= MW_GLYPH_SOCKET_INDEX_COUNT)
     {
         pUser->SendEquipError(EQUIP_ERR_ITEM_NOT_FOUND, nullptr, nullptr);
         return;
     }
 
-    if (RefuseWorldContainerPos(bagIndex, slot))     // MergedWorlds world equipment
+    // MergedWorlds equipment per class (stage 8 chunk 8.5u): the one container address a use is admitted at is a class container's Face or Arms place
+    // whose item IS the item in effect for its group (Player::GetClassContainerItemInEffectAt).  It counts as worn for the "only in equipped state"
+    // test below and for nothing else.  Every other world container address (an inactive item, an empty place, a broken item, choice 0, Ragnarok's
+    // blocks) is refused as before.  A use queued below comes back through this handler, so the rule is asked again when it runs.  The log line is
+    // for a class's container only (the client sends no use there for anything but the item in effect); another block's refusal stays quiet
+    Item* inEffectItem = Player::IsWorldContainerAddress(bagIndex) ? pUser->GetClassContainerItemInEffectAt(bagIndex, slot) : nullptr;
+    uint8 useBlock = 0;
+    uint8 useWorld = 0;
+    if (!inEffectItem && Player::GetWorldContainerOfAddress(bagIndex, useBlock, useWorld) && useBlock == WORLD_CONTAINER_CLASS_EQUIPMENT)
+    {
+        Item const* there = pUser->GetItemByPos(bagIndex, slot);
+        LOG_INFO("server.mwclass", "WorldSession::HandleUseItemOpcode: player {} ({}): no use at bag {} slot {}: {} (only a Face or Arms item in effect is used from a "
+            "class's container)", pUser->GetName(), pUser->GetGUID().GetCounter(), uint32(bagIndex), uint32(slot),
+            there ? Acore::StringFormat("item {} (entry {}) is not in effect there", there->GetGUID().GetCounter(), there->GetEntry()) : std::string("no item there"));
+    }
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2, D303): the one packet admitted at a holder or held bag address
+    // (bag bytes 91 to 110, an inventory that is not selected) is the use of an item.  The stock handler then runs unchanged: the item at that place,
+    // the guid the packet carries compared below, the cast; a charge or a stack it uses up is taken from that item where it is.  Every other packet that
+    // names a place still refuses these addresses (IsValidPos, RefuseWorldContainerPos, IsBankPosOutOfReach).  An empty place, the selected inventory's
+    // empty holder, a held bag's own guid: the stock "not found"
+    bool const heldCarriedUse = !inEffectItem && Player::IsCarriedHolderAddress(bagIndex);
+    if (!inEffectItem && !heldCarriedUse && RefuseWorldContainerPos(bagIndex, slot))     // MergedWorlds world equipment
         return;
 
-    Item* pItem = pUser->GetUseableItemByPos(bagIndex, slot);
-    // MergedWorlds account bank: out of reach, or in the account bank (using it there could bind it while it stays shared)
-    if (IsBankPosOutOfReach(bagIndex, slot) || Player::IsAccountBankPos(bagIndex, slot))
+    Item* pItem = inEffectItem ? inEffectItem : pUser->GetUseableItemByPos(bagIndex, slot);
+    // MergedWorlds account bank: out of reach, or in the account bank (using it there could bind it while it stays shared).  An item in effect at its
+    // class container address is neither (IsBankPosOutOfReach answers true for every world container address); nor is an item at a carried holder
+    // address (stage 9: IsBankPosOutOfReach answers true for those too)
+    if (!inEffectItem && !heldCarriedUse && (IsBankPosOutOfReach(bagIndex, slot) || Player::IsAccountBankPos(bagIndex, slot)))
         pItem = nullptr;
     if (!pItem)
     {
@@ -116,6 +141,15 @@ void WorldSession::HandleUseItemOpcode(WorldPacket& recvPacket)
     {
         LOG_ERROR("network.opcode", "WORLD: unknown spell id {}", spellId);
         recvPacket.rfinish(); // prevent spam at ignore packet
+        return;
+    }
+
+    // MW-DEV 18.19b2 (PLAN Rev 1 S8; review S7): a login by world identity not seated yet: the player's own item use waits, before the queue and the
+    // bind on use (one member test).  The item is released at the client
+    if (pUser->RefuseWhileLoginWarded())
+    {
+        pUser->SendEquipError(EQUIP_ERR_NONE, pItem, nullptr);
+        recvPacket.rfinish();
         return;
     }
 
@@ -161,8 +195,8 @@ void WorldSession::HandleUseItemOpcode(WorldPacket& recvPacket)
         return;
     }
 
-    // some item classes can be used only in equipped state
-    if (proto->InventoryType != INVTYPE_NON_EQUIP && !pItem->IsEquipped() && !IsWearableKeyOpeningUse(proto, spellId))
+    // some item classes can be used only in equipped state (MergedWorlds stage 8 chunk 8.5u: a Face or Arms item in effect is worn)
+    if (proto->InventoryType != INVTYPE_NON_EQUIP && !pItem->IsEquipped() && !inEffectItem && !IsWearableKeyOpeningUse(proto, spellId))
     {
         pUser->SendEquipError(EQUIP_ERR_ITEM_NOT_FOUND, pItem, nullptr);
         return;
@@ -211,6 +245,7 @@ void WorldSession::HandleUseItemOpcode(WorldPacket& recvPacket)
         {
             pItem->SetState(ITEM_CHANGED, pUser);
             pItem->SetBinding(true);
+            pUser->LearnBoundAppearance(pItem);             // MW-DEV 66c (research 20 D801): bound on use
         }
     }
 
@@ -443,6 +478,15 @@ void WorldSession::HandleCastSpellOpcode(WorldPacket& recvPacket)
     {
         LOG_ERROR("network.opcode", "WORLD: unknown spell id {}", spellId);
         recvPacket.rfinish(); // prevent spam at ignore packet
+        return;
+    }
+
+    // MW-DEV 18.19b2 (PLAN Rev 1 S8; review S7): a login by world identity not seated yet: the player's own cast (or its charm's) waits, before the
+    // queue (one member test).  Server, module and GM casts are never refused: they do not come through this opcode
+    if (_player->RefuseWhileLoginWarded())
+    {
+        Spell::SendCastResult(_player, spellInfo, castCount, SPELL_FAILED_DONT_REPORT);
+        recvPacket.rfinish();
         return;
     }
 
@@ -787,6 +831,18 @@ void WorldSession::HandleMirrorImageDataRequest(WorldPacket& recvData)
     Unit* unit = ObjectAccessor::GetUnit(*_player, guid);
     if (!unit)
         return;
+
+    // MergedWorlds 29-E2c (research 29 spec D1226; s29e1b PLAN.md 2.1, review R2): an Ability Link apparition wears its partner world's look and
+    // has no clone aura, so it is answered here, for every client in view (world thread, maps idle: PROCESS_THREADUNSAFE)
+    if (Creature const* creature = unit->ToCreature())
+    {
+        WorldPacket apparitionData;
+        if (MWAbilityLink::BuildApparitionMirrorData(creature, apparitionData))
+        {
+            SendPacket(&apparitionData);
+            return;
+        }
+    }
 
     if (!unit->HasCloneCasterAura())
         return;

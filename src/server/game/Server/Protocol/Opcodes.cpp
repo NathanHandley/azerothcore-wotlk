@@ -1448,6 +1448,37 @@ void OpcodeTable::Initialize()
     /*0x525*/ DEFINE_HANDLER(CMSG_COH_SET_COSTUME,                                                  STATUS_LOGGEDIN,   PROCESS_THREADSAFE,   &WorldSession::Handle_NULL); // mod-cityofheroes takes it in CanPacketReceive
     /*0x526*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_COH_MAP_COMPOSITION, STATUS_NEVER);
     /*0x527*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_COH_UNIT_NAME, STATUS_NEVER);
+    /*0x540*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_CLASS_SET, STATUS_NEVER); // MergedWorlds class system
+    /*0x541*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_CLASS_SPELLS, STATUS_NEVER); // MergedWorlds class system (stage 6 chunk 6.2)
+    /*0x542*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_SPELL_MOD_FAMILY, STATUS_NEVER); // MergedWorlds class system (stage 5 chunk 5.5c)
+    /*0x543*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_CLASS_BUILDS, STATUS_NEVER); // MergedWorlds class system (stage 6 chunk 6.4a)
+    /*0x544*/ DEFINE_HANDLER(CMSG_MW_CLASS_BUILD_SET,                                               STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWClassBuildSetOpcode              ); // MergedWorlds class system (stage 6 chunk 6.4a): waits for a transaction, so never inside a map update
+    /*0x545*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_EQUIPMENT, STATUS_NEVER); // MergedWorlds class system (stage 8 chunk 8.3)
+    /*0x546*/ DEFINE_HANDLER(CMSG_MW_EQUIPMENT_CHOICE,                                              STATUS_LOGGEDIN,   PROCESS_INPLACE,        &WorldSession::HandleMWEquipmentChoiceOpcode            ); // MergedWorlds class system (stage 8 chunk 8.3): an item move, processed where the stock item opcodes are
+    /*0x547*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_INVENTORY, STATUS_NEVER); // MergedWorlds class system (stage 9 chunk 9.3)
+    /*0x548*/ DEFINE_HANDLER(CMSG_MW_INVENTORY_SELECT,                                              STATUS_LOGGEDIN,   PROCESS_INPLACE,        &WorldSession::HandleMWInventorySelectOpcode            ); // MergedWorlds class system (stage 9 chunk 9.3): exchanges item pointers, processed where the stock item opcodes are
+    /*0x549*/ DEFINE_HANDLER(CMSG_MW_INVENTORY_MOVE,                                                STATUS_LOGGEDIN,   PROCESS_INPLACE,        &WorldSession::HandleMWInventoryMoveOpcode              ); // MergedWorlds class system (stage 9 chunk 9.3): an item move, processed where the stock item opcodes are
+    /*0x54A*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_CLASS_LIST, STATUS_NEVER); // MergedWorlds class system (stage 10 chunk 10.7)
+    /*0x54B*/ DEFINE_HANDLER(CMSG_MW_CLASS_SWITCH,                                                  STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWClassSwitchOpcode                ); // MergedWorlds class system (stage 10 chunk 10.7): the world thread, as the GM class commands (the handlers' CanSwitch may read the database)
+    /*0x54C*/ DEFINE_HANDLER(CMSG_MW_INVENTORY_MOVE_ALL,                                            STATUS_LOGGEDIN,   PROCESS_INPLACE,        &WorldSession::HandleMWInventoryMoveAllOpcode           ); // MergedWorlds class system (T172): item moves, processed where the stock item opcodes are
+    /*0x556*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_TRANSMOG_LEARNED, STATUS_NEVER); // MW-DEV 66c transmog (66e design 7.2): Player::_AnnounceLearnedAppearances
+    /*0x561*/ DEFINE_HANDLER(CMSG_MW_LINK_CAST_INTENT,                                              STATUS_LOGGEDIN,   PROCESS_THREADSAFE,     &WorldSession::HandleMWLinkCastIntentOpcode             ); // MergedWorlds Ability Link (29-E1): the map thread, as CMSG_CAST_SPELL right after it, so the two stay in order
+    /*0x562*/ DEFINE_HANDLER(CMSG_MW_ACTION_LINK_SET,                                               STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWActionLinkSetOpcode              ); // MergedWorlds Ability Link (29-E1): the world thread, as CMSG_SET_ACTION_BUTTON
+    /*0x563*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_ACTION_LINKS, STATUS_NEVER); // MergedWorlds Ability Link (29-E1)
+    /*0x564*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_ABILITY_LINK_STATE, STATUS_NEVER); // MergedWorlds Ability Link (29-E1)
+    /*0x565*/ DEFINE_HANDLER(CMSG_MW_APPARITION_SETTINGS,                                           STATUS_NEVER,      PROCESS_INPLACE,        &WorldSession::Handle_NULL                              ); // MergedWorlds Ability Link: declared, not handled until 29-L3 full / 29-L10
+    /*0x566*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_APPARITION, STATUS_NEVER); // MergedWorlds Ability Link (29-E1)
+    /*0x56A*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_META_STATE, STATUS_NEVER); // MergedWorlds Meta Progression (research 30 section 8.1, 30-M4)
+    /*0x56B*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_META_GRID, STATUS_NEVER); // MergedWorlds Meta Progression (research 30 section 8.2, 30-M4)
+    /*0x56C*/ DEFINE_HANDLER(CMSG_MW_META_REQUEST,                                                  STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWMetaRequestOpcode                ); // MergedWorlds Meta Progression (research 30 section 8.3, 30-M4): the world thread, as 0x56D (one session state for both)
+    /*0x56D*/ DEFINE_HANDLER(CMSG_MW_META_APPLY,                                                    STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWMetaApplyOpcode                  ); // MergedWorlds Meta Progression (research 30 section 8.4, 30-M4): the world thread, as 0x544 (max health and power change, module hooks run)
+    /*0x570*/ DEFINE_HANDLER(MSG_MW_LOGIN_IDENTITY,                                                 STATUS_AUTHED,     PROCESS_THREADUNSAFE,   &WorldSession::HandleMWLoginIdentityOpcode              ); // MW-DEV 18.19a: at the character list, the world thread (as CMSG_PLAYER_LOGIN); answered both ways on the same number
+    /*0x578*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_EQ_AA_STATE, STATUS_NEVER); // MergedWorlds EverQuest AA (research 34, 34-A1)
+    /*0x579*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_EQ_AA_CATALOG, STATUS_NEVER); // MergedWorlds EverQuest AA (research 34, 34-A1)
+    /*0x57A*/ DEFINE_HANDLER(CMSG_MW_EQ_AA_REQUEST,                                                 STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWProgressionPacketOpcode          ); // MergedWorlds EverQuest AA (research 34 D1640): the world thread, as 0x544 (a buy learns spells and applies auras)
+    /*0x57B*/ DEFINE_HANDLER(CMSG_MW_EQ_AA_APPLY,                                                   STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWProgressionPacketOpcode          ); // MergedWorlds EverQuest AA (research 34 D1640)
+    /*0x57C*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_PROGRESSION_SUMMARY, STATUS_NEVER); // MergedWorlds Progression screen (research 35, 35-C1)
+    /*0x57D*/ DEFINE_HANDLER(CMSG_MW_PROGRESSION_REQUEST,                                           STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWProgressionPacketOpcode          ); // MergedWorlds Progression screen (research 35 D1822): through 34-A1's handler, answered by the core
 
 #undef DEFINE_HANDLER
 #undef DEFINE_SERVER_OPCODE_HANDLER

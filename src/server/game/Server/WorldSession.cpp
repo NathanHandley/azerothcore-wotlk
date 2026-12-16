@@ -136,6 +136,7 @@ WorldSession::WorldSession(uint32 id, std::string&& name, uint32 accountFlags, s
     m_playerLogout(false),
     m_playerRecentlyLogout(false),
     m_playerSave(false),
+    _logoutWithoutSave(false),
     m_sessionDbcLocale(sWorld->GetAvailableDbcLocale(locale)),
     m_sessionDbLocaleIndex(locale),
     m_latency(0),
@@ -415,7 +416,10 @@ bool WorldSession::Update(uint32 diff, PacketFilter& updater)
 
     constexpr uint32 MAX_PROCESSED_PACKETS_IN_SAME_WORLDSESSION_UPDATE = 150;
 
-    while (m_Socket && _recvQueue.next(packet, updater))
+    // MergedWorlds CORE-QUEUE 8c2 (TODO T533): once a session marked to log out without the save (8c1) is kicked, no further packet of it is
+    // handled: a bag move or a chat line queued behind the kick would otherwise still write rows the skipped save was meant to keep out.  The rest
+    // are dropped below.  Stock kicks (no mark) are unchanged
+    while (m_Socket && !(IsKicked() && IsLogoutWithoutSave()) && _recvQueue.next(packet, updater))
     {
         OpcodeClient opcode = static_cast<OpcodeClient>(packet->GetOpcode());
         ClientOpcodeHandler const* opHandle = opcodeTable[opcode];
@@ -562,6 +566,12 @@ bool WorldSession::Update(uint32 diff, PacketFilter& updater)
             }
         }
 
+        // MW-DEV R8a-2 review: the class refusal text a handler kept for its own SendEquipError (Player::m_mwClassRefusalText) never outlives the
+        // packet, so a later unrelated send of the same code cannot print it.  Here, after the try/catch, it covers every handler and the ones that
+        // threw; this is the thread handling this player's packets.  Text kept outside a packet is cleared at its own sites.  No module: nothing is kept
+        if (_player)
+            _player->_ClearClassRefusalText();
+
         if (deletePacket)
             delete packet;
 
@@ -576,6 +586,20 @@ bool WorldSession::Update(uint32 diff, PacketFilter& updater)
     }
 
     _recvQueue.readd(requeuePackets.begin(), requeuePackets.end());
+
+    // MergedWorlds CORE-QUEUE 8c2: the packets left behind such a kick go now, unhandled (the session would delete them with itself anyway)
+    if (IsKicked() && IsLogoutWithoutSave())
+    {
+        uint32 dropped = 0;
+        WorldPacket* leftover = nullptr;
+        while (_recvQueue.next(leftover))
+        {
+            delete leftover;
+            ++dropped;
+        }
+        if (dropped)
+            LOG_INFO("server.mwlogin", "nosavelogout: {} queued packets of {} dropped after the kick", dropped, GetPlayerInfo());
+    }
 
     METRIC_VALUE("processed_packets", processedPackets);
     METRIC_VALUE("addon_messages", _addonMessageReceiveCount.load());
@@ -604,6 +628,11 @@ bool WorldSession::Update(uint32 diff, PacketFilter& updater)
     if (updater.ProcessUnsafe())
     {
         sScriptMgr->OnSessionUpdate(this, diff);
+
+        // MergedWorlds stage 10 chunk 10.11's fix batch (D384): the queues a border left the character in are left here, on the world thread while the maps
+        // are idle (their managers are the world thread's; the border, on its map's thread, only marked it: Player::LeaveQueuesAfterBorder)
+        if (_player && !m_playerLoading && _player->HasBorderQueueLeave())
+            _player->LeaveQueuesAfterBorder();
 
         // MergedWorlds account bank
         ProcessDelayedPlayerLogin();
@@ -701,11 +730,24 @@ void WorldSession::LogoutPlayer(bool save, bool redirecting)
     while (_player && _player->IsBeingTeleportedFar())
         HandleMoveWorldportAck();
 
+    // MergedWorlds 8c1 (T391): a session marked SetLogoutWithoutSave logs its player out without the save, once
+    if (_logoutWithoutSave)
+    {
+        if (_player && save)
+            LOG_INFO("server.mwlogin", "Logout of {} ({}) without the save (SetLogoutWithoutSave)", _player->GetName(), _player->GetGUID().GetCounter());
+        save = false;
+        _logoutWithoutSave = false;
+    }
+
     m_playerLogout = true;
     m_playerSave = save;
 
     if (_player)
     {
+        // MergedWorlds stage 3b-2: the real level goes back on before the logout, so every logout hook, the guild, the character cache and the save
+        // see it (nothing while no world clamp is on)
+        _player->LiftWorldLevelClamp();
+
         //! Call script hook before other logout events
         sScriptMgr->OnPlayerBeforeLogout(_player);
 
@@ -909,8 +951,18 @@ void WorldSession::KickPlayer(std::string const& reason, bool setKicked)
 
 bool WorldSession::ValidateHyperlinksAndMaybeKick(std::string_view str)
 {
-    if (Acore::Hyperlinks::CheckAllLinks(str))
+    Acore::Hyperlinks::LinkCheckResult const check = Acore::Hyperlinks::CheckAllLinksDetailed(str);
+    if (check == Acore::Hyperlinks::LinkCheckResult::Ok)
         return true;
+
+    // MergedWorlds (30-M4b, Integrator T1188): only quiet links failed (a Meta node link of another grid version): the message is dropped, never a
+    // kick, whatever ChatStrictLinkChecking.Kick says.  Only a caller with a read-only view gets here with one (the std::string overload strips them)
+    if (check == Acore::Hyperlinks::LinkCheckResult::QuietFailure)
+    {
+        LOG_DEBUG("network", "Player {} {} sent a message with a stale Meta node link; dropped, no kick:\n{}", GetPlayer()->GetName(),
+            GetPlayer()->GetGUID().ToString(), str);
+        return false;
+    }
 
     LOG_ERROR("network", "Player {} {} sent a message with an invalid link:\n{}", GetPlayer()->GetName(),
         GetPlayer()->GetGUID().ToString(), str);
@@ -919,6 +971,14 @@ bool WorldSession::ValidateHyperlinksAndMaybeKick(std::string_view str)
         KickPlayer("WorldSession::ValidateHyperlinksAndMaybeKick Invalid chat link");
 
     return false;
+}
+
+bool WorldSession::ValidateHyperlinksAndMaybeKick(std::string& str)
+{
+    if (uint32 stripped = Acore::Hyperlinks::StripInvalidMWMetaLinks(str))
+        LOG_DEBUG("network", "Player {} {}: {} Meta node link(s) of another grid version (or unknown) sent as plain text", GetPlayer()->GetName(),
+            GetPlayer()->GetGUID().ToString(), stripped);
+    return ValidateHyperlinksAndMaybeKick(std::string_view(str));
 }
 
 bool WorldSession::DisallowHyperlinksAndMaybeKick(std::string_view str)
@@ -973,8 +1033,9 @@ void WorldSession::SendAuthWaitQueue(uint32 position)
 {
     if (position == 0)
     {
-        WorldPacket packet(SMSG_AUTH_RESPONSE, 1);
+        WorldPacket packet(SMSG_AUTH_RESPONSE, 1 + 1);
         packet << uint8(AUTH_OK);
+        packet << uint8(MW_SERVER_LAYOUT_ID);               // MergedWorlds power extension: this server's field layout (SendAuthResponse)
         SendPacket(&packet);
     }
     else

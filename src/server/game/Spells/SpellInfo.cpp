@@ -16,12 +16,14 @@
  */
 
 #include "SpellInfo.h"
+#include "MWInversion.h"
 #include "Chat.h"
 #include "ConditionMgr.h"
 #include "Corpse.h"
 #include "DBCStores.h"
 #include "EQMovementHooks.h"
 #include "LootMgr.h"
+#include "MWWorlds.h"
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
@@ -813,6 +815,7 @@ std::array<SpellEffectInfo::StaticData, TOTAL_SPELL_EFFECTS> SpellEffectInfo::_d
 SpellInfo::SpellInfo(SpellEntry const* spellEntry)
 {
     Id = spellEntry->Id;
+    World = MWWorlds::GetSpellWorld(Id); // MergedWorlds
     CategoryEntry = spellEntry->Category ? sSpellCategoryStore.LookupEntry(spellEntry->Category) : nullptr;
     Dispel = spellEntry->Dispel;
     Mechanic = spellEntry->Mechanic;
@@ -1603,6 +1606,7 @@ SpellCastResult SpellInfo::CheckShapeshift(uint32 form) const
 
 SpellCastResult SpellInfo::CheckLocation(uint32 map_id, uint32 zone_id, uint32 area_id, Player* player /*= nullptr*/, bool strict /*= true*/) const
 {
+    map_id = MapWorlds::GetDataMapId(map_id); // MergedWorlds (MW-DEV A1a, astral); research 17a 3.3): spell location rules are data, by the physical map
     // normal case
     if (AreaGroupId > 0)
     {
@@ -1962,6 +1966,8 @@ SpellCastResult SpellInfo::CheckExplicitTarget(WorldObject const* caster, WorldO
     Unit const* unitCaster = caster->ToUnit();
     if (Unit const* unitTarget = target->ToUnit())
     {
+        if (auto direction = MWInversion::For(unitCaster, unitTarget, this))
+            return MWInversion::Allows(unitCaster, unitTarget, direction) ? SPELL_CAST_OK : SPELL_FAILED_BAD_TARGETS;
         if (neededTargets & (TARGET_FLAG_UNIT_ENEMY | TARGET_FLAG_UNIT_ALLY | TARGET_FLAG_UNIT_RAID | TARGET_FLAG_UNIT_PARTY | TARGET_FLAG_UNIT_MINIPET | TARGET_FLAG_UNIT_PASSENGER))
         {
             if (neededTargets & TARGET_FLAG_UNIT_ENEMY)
@@ -2920,6 +2926,9 @@ int32 SpellInfo::CalcPowerCost(WorldObject const* caster, SpellSchoolMask school
     if (!unitCaster)
         return 0;
 
+    // MergedWorlds power extension: the power this caster pays (a creature pays a game's own power it has no maximum of from its mana)
+    Powers const power = unitCaster->GetSpellPowerType(this);
+
     // Spell drain all exist power on cast (Only paladin lay of Hands)
     if (AttributesEx & SPELL_ATTR1_USE_ALL_MANA)
     {
@@ -2928,7 +2937,7 @@ int32 SpellInfo::CalcPowerCost(WorldObject const* caster, SpellSchoolMask school
             return unitCaster->GetHealth();
         // Else drain all power
         if (PowerType < MAX_POWERS)
-            return unitCaster->GetPower(Powers(PowerType));
+            return unitCaster->GetPower(power);
         LOG_ERROR("spells", "SpellInfo::CalcPowerCost: Unknown power type '{}' in spell {}", PowerType, Id);
         return 0;
     }
@@ -2938,7 +2947,7 @@ int32 SpellInfo::CalcPowerCost(WorldObject const* caster, SpellSchoolMask school
     // PCT cost from total amount
     if (ManaCostPercentage)
     {
-        switch (PowerType)
+        switch (power)
         {
             // health as power used
             case POWER_HEALTH:
@@ -2957,13 +2966,19 @@ int32 SpellInfo::CalcPowerCost(WorldObject const* caster, SpellSchoolMask school
             case POWER_FOCUS:
             case POWER_ENERGY:
             case POWER_HAPPINESS:
-                powerCost += int32(CalculatePct(unitCaster->GetMaxPower(Powers(PowerType)), ManaCostPercentage));
+                powerCost += int32(CalculatePct(unitCaster->GetMaxPower(power), ManaCostPercentage));
                 break;
             case POWER_RUNE:
             case POWER_RUNIC_POWER:
                 LOG_DEBUG("spells.aura", "CalculateManaCost: Not implemented yet!");
                 break;
             default:
+                // MergedWorlds power extension (research 08 section 2.8): a game's own power's percent cost is of the caster's maximum of it
+                if (uint32(power) >= uint32(POWER_EXT_START) && Unit::IsValidPowerIndex(power))
+                {
+                    powerCost += int32(CalculatePct(unitCaster->GetMaxPower(power), ManaCostPercentage));
+                    break;
+                }
                 LOG_ERROR("spells", "CalculateManaCost: Unknown power type '{}' in spell {}", PowerType, Id);
                 return 0;
         }

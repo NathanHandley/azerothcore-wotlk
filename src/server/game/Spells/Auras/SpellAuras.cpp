@@ -16,6 +16,7 @@
  */
 
 #include "ArenaSpectator.h"
+#include "MWInversion.h"
 #include "CellImpl.h"
 #include "Common.h"
 #include "GameTime.h"
@@ -25,6 +26,7 @@
 #include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "Player.h"
+#include "MWAstralPassage.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
@@ -47,7 +49,7 @@ static constexpr int32 UPDATE_TARGET_MAP_INTERVAL = 500;
 
 AuraApplication::AuraApplication(Unit* target, Unit* caster, Aura* aura, uint32 effMask):
     _target(target), _base(aura), _removeMode(AURA_REMOVE_NONE), _slot(MAX_AURAS),
-    _flags(AFLAG_NONE), _effectMask(0), _effectsToApply(effMask), _needClientUpdate(false), _disableMask(0)
+    _flags(AFLAG_NONE), _effectMask(0), _effectsToApply(effMask), _needClientUpdate(false), _inverted(false), _disableMask(0)
 {
     ASSERT(GetTarget() && GetBase());
 
@@ -149,6 +151,18 @@ void AuraApplication::_InitFlags(Unit* caster, uint32 effMask)
 {
     // mark as selfcasted if needed
     _flags |= (GetBase()->GetCasterGUID() == GetTarget()->GetGUID()) ? AFLAG_CASTER : AFLAG_NONE;
+
+    // Polarity belongs to this application, not to a shared spell record.
+    if (auto direction = MWInversion::For(caster, GetTarget(), GetBase()->GetSpellInfo()))
+    {
+        if ((effMask & MWInversion::ConvertedEffects(GetBase()->GetSpellInfo(), direction)) &&
+            MWInversion::Allows(caster, GetTarget(), direction))
+        {
+            _inverted = true;
+            _flags |= direction == MWInversion::Restore ? AFLAG_POSITIVE : AFLAG_NEGATIVE;
+            return;
+        }
+    }
 
     // aura is casted by self or an enemy
     // one negative effect and we know aura is negative
@@ -890,7 +904,7 @@ void Aura::Update(uint32 diff, Unit* caster)
                 {
                     m_timeCla += 1000 - diff;
 
-                    Powers powertype = Powers(m_spellInfo->PowerType);
+                    Powers powertype = caster->GetSpellPowerType(m_spellInfo); // MergedWorlds power extension: a creature's mana for a game's own power it has none of
                     if (powertype == POWER_HEALTH)
                     {
                         if (int32(caster->GetHealth()) > ManaPerSecond)
@@ -901,7 +915,7 @@ void Aura::Update(uint32 diff, Unit* caster)
                             return;
                         }
                     }
-                    else
+                    else if (Unit::IsValidPowerIndex(powertype))   // MergedWorlds power extension: a power index (0..31) has a field
                     {
                         if (int32(caster->GetPower(powertype)) >= ManaPerSecond)
                             caster->ModifyPower(powertype, -ManaPerSecond);
@@ -1176,6 +1190,12 @@ bool Aura::IsRemovedOnShapeLost(Unit* target) const
 
 bool Aura::CanBeSaved() const
 {
+    if (GetId() == MWAstralPassage::Emergence)
+        return false;
+
+    for (auto const& entry : m_applications)
+        if (entry.second->IsInverted())
+            return false;
     if (m_isClientHidden) // MergedWorlds: put on again by whoever hid it
         return false;
 
@@ -1921,8 +1941,10 @@ void Aura::HandleAuraSpecificMods(AuraApplication const* aurApp, Unit* caster, b
                         break;
                     if (!target->IsPlayer())
                         break;
-                    if (!target->ToPlayer()->IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_ABILITY))
-                        break;
+                    // MergedWorlds stage 5 (chunk 5.1, D52; research 10 section 5.4 item 3): no class fence here.  Every Player has a runes
+                    // block, and a conversion this aura made must be undone whatever the class set says now: a class switch puts the new set in
+                    // memory before its reload takes the auras off, so a Death Knight that is leaving would fail the fence and keep pointers to
+                    // an aura that no longer exists.  Only a rune this aura converted matches (a player without the Death Knight has none)
 
                     // aura removed - remove death runes
                     target->ToPlayer()->RemoveRunesByAuraEffect(GetEffect(0));

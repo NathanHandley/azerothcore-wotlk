@@ -1347,7 +1347,38 @@ enum Opcodes : uint16
     CMSG_COH_SET_COSTUME                            = 0x525,
     SMSG_COH_MAP_COMPOSITION                        = 0x526, // MergedWorlds: the pieces a composed map is made of (ComposedMap.h), for the client to place
     SMSG_COH_UNIT_NAME                              = 0x527, // MergedWorlds: a unit's own name, where it isn't its template's (a mission's named villain)
-    NUM_MSG_TYPES                                   = 0x528
+    SMSG_MW_CLASS_SET                               = 0x540, // MergedWorlds class system: role, alignment and the Primary, Secondary and Bonus classes (0x541-0x547 reserved for it, E:\MW\SHARED.md section 3)
+    SMSG_MW_CLASS_SPELLS                            = 0x541, // MergedWorlds class system (stage 6 chunk 6.2): the learned class spells' states and level rows (Player::BuildClassSpellsPacket)
+    SMSG_MW_SPELL_MOD_FAMILY                        = 0x542, // MergedWorlds class system (stage 5 chunk 5.5c): spell modifier sums of a spell family other than the class byte's (Player::AddSpellMod)
+    SMSG_MW_CLASS_BUILDS                            = 0x543, // MergedWorlds class system (stage 6 chunk 6.4a): each active WoW class's talent versions, allowance and points (Player::BuildClassBuildsPacket)
+    CMSG_MW_CLASS_BUILD_SET                         = 0x544, // MergedWorlds class system (stage 6 chunk 6.4a): uint8 slot, uint8 kind (0 talents, 1 glyphs), uint8 version (0 Primary, 1 Secondary)
+    SMSG_MW_EQUIPMENT                               = 0x545, // MergedWorlds class system (stage 8 chunk 8.3): the class containers, group masks and choices (Player::SendClassEquipment)
+    CMSG_MW_EQUIPMENT_CHOICE                        = 0x546, // MergedWorlds class system (stage 8 chunk 8.3): uint8 group, uint8 choice (0 none, 1 Primary, 2 Secondary, 3 Bonus)
+    SMSG_MW_INVENTORY                               = 0x547, // MergedWorlds class system (stage 9 chunk 9.3): the four carried inventories and the selected one (Player::SendCarriedInventories)
+    CMSG_MW_INVENTORY_SELECT                        = 0x548, // MergedWorlds class system (stage 9 chunk 9.3): uint8 inventory (0 Shared, 1 the Primary's, 2 the Secondary's, 3 the Bonus's)
+    CMSG_MW_INVENTORY_MOVE                          = 0x549, // MergedWorlds class system (stage 9 chunk 9.3): uint8 bag, uint8 slot (a place of the selected inventory), uint8 target inventory
+    SMSG_MW_CLASS_LIST                              = 0x54A, // MergedWorlds class system (stage 10 chunk 10.7): the class registry, worlds, rules and Bonus rules (MWClassMgr::BuildClassListPacket); after SMSG_CHAR_ENUM and after the class set at a login or a change of place
+    CMSG_MW_CLASS_SWITCH                            = 0x54B, // MergedWorlds class system (stage 10 chunk 10.7): uint8 primaryWorld, uint16 primaryClassId, uint8 secondaryWorld (0xFF none), uint16 secondaryClassId, uint8 placeWorld, uint8 placePlane (0xFF: where the character stands)
+    CMSG_MW_INVENTORY_MOVE_ALL                      = 0x54C, // MergedWorlds class system (T172): uint8 target inventory (1 to 3), uint8 its world; the Shared inventory's items of that world move there
+    SMSG_MW_TRANSMOG_LEARNED                        = 0x556, // MW-DEV 66c transmog (research 20; 66e design 7.2): u8 ver 1, u32 learnedCount, u8 count, per item u32 item, u8 source, u8 worlds, per world u8 world + u32 slotMask
+    CMSG_MW_LINK_CAST_INTENT                        = 0x561, // MergedWorlds Ability Link (research 29 section 5, 29-E1): u8 ver, u8 cast count, u32 trigger, u32 partner, u8 source; just before CMSG_CAST_SPELL
+    CMSG_MW_ACTION_LINK_SET                         = 0x562, // MergedWorlds Ability Link (29-E1): u8 ver, u8 button, u32 trigger, u32 partner (0 unlinks)
+    SMSG_MW_ACTION_LINKS                            = 0x563, // MergedWorlds Ability Link (29-E1): u8 ver, u8 spec, u8 count, per link u8 button + u32 partner; after SMSG_ACTION_BUTTONS
+    SMSG_MW_ABILITY_LINK_STATE                      = 0x564, // MergedWorlds Ability Link (29-E1): 30 bytes, MWAbilityLink::SendLinkState
+    CMSG_MW_APPARITION_SETTINGS                     = 0x565, // MergedWorlds Ability Link: declared only, not handled until 29-L3 full / 29-L10
+    SMSG_MW_APPARITION                              = 0x566, // MergedWorlds Ability Link (29-E1): 53 bytes to the owner's set, MWAbilityLink::SendApparition
+    SMSG_MW_META_STATE                              = 0x56A, // MergedWorlds Meta Progression (research 30 section 8.1, 30-M4, 30-M4b): version 3, Player::BuildMetaStatePacket
+    SMSG_MW_META_GRID                               = 0x56B, // MergedWorlds Meta Progression (research 30 section 8.2, 30-M4, 30-M4b): version 3 pages (parts 0-6), MWMetaMgr::BuildGridPages
+    CMSG_MW_META_REQUEST                            = 0x56C, // MergedWorlds Meta Progression (research 30 section 8.3, 30-M4, 30-M4b): uint8 version 3, uint8 what (0 state, 1/2 grid, 3 view, 4 pins)
+    CMSG_MW_META_APPLY                              = 0x56D, // MergedWorlds Meta Progression (research 30 section 8.4, 30-M4, 30-M4b): version 3, ops 0-3, applyId (Handlers\MetaHandler.cpp)
+    MSG_MW_LOGIN_IDENTITY                           = 0x570, // MW-DEV 18.19a (research 18 chunk 18.19; Handlers\MWLoginIdentity.h): both ways; client u8 version 1, u64 guid, u8 world; server the same + u8 result
+    SMSG_MW_EQ_AA_STATE                             = 0x578, // MergedWorlds EverQuest AA (research 34 section 10.1, 34-A1): built and sent by mod-everquest
+    SMSG_MW_EQ_AA_CATALOG                           = 0x579, // MergedWorlds EverQuest AA (research 34 section 10.2): built and sent by mod-everquest
+    CMSG_MW_EQ_AA_REQUEST                           = 0x57A, // MergedWorlds EverQuest AA (research 34 section 10.3): read by mod-everquest (OnPlayerProgressionPacket)
+    CMSG_MW_EQ_AA_APPLY                             = 0x57B, // MergedWorlds EverQuest AA (research 34 section 10.3): read by mod-everquest (OnPlayerProgressionPacket)
+    SMSG_MW_PROGRESSION_SUMMARY                     = 0x57C, // MergedWorlds Progression screen (research 35 section 4.2, 35-C1): Player::SendProgressionSummary
+    CMSG_MW_PROGRESSION_REQUEST                     = 0x57D, // MergedWorlds Progression screen (research 35 D1822): uint8 what (0 the summary now); answered by the core
+    NUM_MSG_TYPES                                   = 0x580     // MergedWorlds: 0x54D-0x54F and 0x571-0x577 reserved for MW-DEV (0x570 MW-DEV 18.19), 0x57C-0x57F for research 35 (E:\MW\SHARED.md section 3)
 };
 
 enum OpcodeMisc : uint16

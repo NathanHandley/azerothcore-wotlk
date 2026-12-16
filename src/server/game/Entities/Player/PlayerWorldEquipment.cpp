@@ -46,16 +46,19 @@ namespace
 
     // Each block of world containers: what kind it is and its first bag address (world W is first + W - 1).  Equipment has two blocks; a later
     // kind, such as a keyring, takes the next block numbers and one of the reserved address blocks of SHARED.md
+    // Stage 8 chunk 8.1: a block has its own size (block 2, the class containers, has four addresses: one per class slot and the viewer kept)
     struct WorldContainerBlockInfo
     {
         uint8 Kind;
         uint8 AddressFirst;
+        uint8 Count;
     };
 
     constexpr WorldContainerBlockInfo WorldContainerBlocks[MAX_WORLD_CONTAINER_BLOCK] =
     {
-        { WORLD_CONTAINER_KIND_EQUIPMENT, WORLD_CONTAINER_ADDRESS_EQUIPMENT },          // WORLD_CONTAINER_EQUIPMENT
-        { WORLD_CONTAINER_KIND_EQUIPMENT, WORLD_CONTAINER_ADDRESS_EQUIPMENT_STAGING },  // WORLD_CONTAINER_EQUIPMENT_STAGING
+        { WORLD_CONTAINER_KIND_EQUIPMENT, WORLD_CONTAINER_ADDRESS_EQUIPMENT, WORLD_CONTAINER_WORLD_COUNT },                 // WORLD_CONTAINER_EQUIPMENT
+        { WORLD_CONTAINER_KIND_EQUIPMENT, WORLD_CONTAINER_ADDRESS_EQUIPMENT_STAGING, WORLD_CONTAINER_WORLD_COUNT },         // WORLD_CONTAINER_EQUIPMENT_STAGING
+        { WORLD_CONTAINER_KIND_CLASS_EQUIPMENT, WORLD_CONTAINER_ADDRESS_CLASS_EQUIPMENT, WORLD_CONTAINER_CLASS_SLOT_COUNT }, // WORLD_CONTAINER_CLASS_EQUIPMENT
     };
 
     // No block may sit on a bag byte that a player slot holding a container has, or a packet naming that bag would mean both
@@ -68,13 +71,40 @@ namespace
     constexpr bool AreWorldContainerAddressesFree()
     {
         for (WorldContainerBlockInfo const& block : WorldContainerBlocks)
-            for (uint32 address = block.AddressFirst; address < uint32(block.AddressFirst) + WORLD_CONTAINER_WORLD_COUNT; ++address)
+            for (uint32 address = block.AddressFirst; address < uint32(block.AddressFirst) + block.Count; ++address)
                 if (address == INVENTORY_SLOT_BAG_0 || address == NULL_BAG || IsBagHolderSlotNumber(address))
+                    return false;
+        // No two blocks share an address
+        for (uint32 i = 0; i < MAX_WORLD_CONTAINER_BLOCK; ++i)
+            for (uint32 j = i + 1; j < MAX_WORLD_CONTAINER_BLOCK; ++j)
+                if (WorldContainerBlocks[i].AddressFirst < WorldContainerBlocks[j].AddressFirst + WorldContainerBlocks[j].Count
+                    && WorldContainerBlocks[j].AddressFirst < WorldContainerBlocks[i].AddressFirst + WorldContainerBlocks[i].Count)
                     return false;
         return true;
     }
 
     static_assert(AreWorldContainerAddressesFree(), "A world container address block overlaps a player slot that holds a container: move the block (E:\\MW\\SHARED.md)");
+
+    // MergedWorlds stage 9 (the four carried inventories, PlayerCarriedInventory.cpp): bag bytes 91-110 are the holders and held bags of the inventories
+    // that are not selected.  The same rule as a world container's (never a player slot that holds a bag, never 0 or 255), and no world container block
+    // may share one of them.  The holders' GUID counters are block 2's formula continued (n = address - 86), which must stay inside block 2's 32
+    constexpr bool AreCarriedAddressesFree()
+    {
+        for (uint32 address = MW_CARRIED_ADDRESS_FIRST; address < MW_CARRIED_ADDRESS_END; ++address)
+        {
+            if (address == INVENTORY_SLOT_BAG_0 || address == NULL_BAG || IsBagHolderSlotNumber(address))
+                return false;
+            for (WorldContainerBlockInfo const& block : WorldContainerBlocks)
+                if (address >= block.AddressFirst && address < uint32(block.AddressFirst) + block.Count)
+                    return false;
+        }
+        return true;
+    }
+
+    static_assert(AreCarriedAddressesFree(), "The carried inventories' bag addresses overlap a player slot that holds a container or a world container block (E:\\MW\\SHARED.md)");
+    static_assert(MW_CARRIED_ADDRESS_END - 1 - MW_CARRIED_HOLDER_GUID_BASE_ADDRESS <= WORLD_CONTAINER_WORLD_COUNT, "A holder's GUID counter must stay inside block 2's 32");
+    static_assert(MW_CARRIED_ADDRESS_FIRST - MW_CARRIED_HOLDER_GUID_BASE_ADDRESS > WORLD_CONTAINER_CLASS_SLOT_COUNT, "A holder's GUID counter must not be a class container's");
+    static_assert(MW_CARRIED_HOLDER_SIZE <= MAX_BAG_SIZE, "A holder is a Bag");
     static_assert(PLAYER_SLOT_END <= WORLD_CONTAINER_OWN_SLOT, "WORLD_CONTAINER_OWN_SLOT must stay a slot number no player slot uses");
     static_assert(WORLD_CONTAINER_SIZE <= MAX_BAG_SIZE, "A world container is a Bag");
 
@@ -89,16 +119,17 @@ namespace
 
 uint8 Player::GetWorldContainerAddress(uint8 block, uint8 world)
 {
-    if (block >= MAX_WORLD_CONTAINER_BLOCK || world == 0 || world > WORLD_CONTAINER_WORLD_COUNT)
+    if (block >= MAX_WORLD_CONTAINER_BLOCK || world == 0 || world > WorldContainerBlocks[block].Count)
         return NULL_BAG;
     return uint8(WorldContainerBlocks[block].AddressFirst + world - 1);
 }
 
+// Block 2 (stage 8, the class containers): "world" is the class slot + 1
 bool Player::GetWorldContainerOfAddress(uint8 bag, uint8& block, uint8& world)
 {
     for (uint8 b = 0; b < MAX_WORLD_CONTAINER_BLOCK; ++b)
     {
-        if (bag >= WorldContainerBlocks[b].AddressFirst && bag < WorldContainerBlocks[b].AddressFirst + WORLD_CONTAINER_WORLD_COUNT)
+        if (bag >= WorldContainerBlocks[b].AddressFirst && bag < WorldContainerBlocks[b].AddressFirst + WorldContainerBlocks[b].Count)
         {
             block = b;
             world = uint8(bag - WorldContainerBlocks[b].AddressFirst + 1);
@@ -154,7 +185,7 @@ WorldEquipmentHandler* Player::GetWorldEquipmentHandler(uint8 world)
 
 Bag* Player::_GetWorldContainer(uint8 block, uint8 world) const
 {
-    if (block >= MAX_WORLD_CONTAINER_BLOCK || world == 0 || world > WORLD_CONTAINER_WORLD_COUNT)
+    if (block >= MAX_WORLD_CONTAINER_BLOCK || world == 0 || world > WorldContainerBlocks[block].Count)
         return nullptr;
     return m_worldContainers[block][world];
 }
@@ -163,7 +194,7 @@ Bag* Player::_CreateWorldContainer(uint8 block, uint8 world)
 {
     if (Bag* existing = _GetWorldContainer(block, world))
         return existing;
-    if (block >= MAX_WORLD_CONTAINER_BLOCK || world == 0 || world > WORLD_CONTAINER_WORLD_COUNT)
+    if (block >= MAX_WORLD_CONTAINER_BLOCK || world == 0 || world > WorldContainerBlocks[block].Count)
         return nullptr;
 
     // As Player::_CreateAccountBankVaults builds a vault: the vault template, which keeps the bag out of every save (Item::IsAccountBankVault)
@@ -204,6 +235,9 @@ std::vector<Bag*> Player::_GetWorldContainers() const
 
 void Player::_DeleteWorldEquipment()
 {
+    // Stage 8 chunk 8.5b: the objects go with their containers (the character is leaving): the record of what was in effect must not outlive them
+    for (uint8 i = 0; i < MW_EQUIP_GROUP_NO_STOCK_COUNT; ++i)
+        m_mwClassItemInEffect[i] = nullptr;
     for (uint8 block = 0; block < MAX_WORLD_CONTAINER_BLOCK; ++block)
     {
         for (uint8 world = 1; world <= WORLD_CONTAINER_WORLD_COUNT; ++world)
@@ -496,6 +530,7 @@ void Player::_TakeFromBagsForWorldEquipment(Item* item)
     ItemRemovedQuestCheck(item->GetEntry(), item->GetCount());
     item->SetNotRefundable(this, false);
     item->ClearSoulboundTradeable(this);
+    LearnBoundAppearance(item);                             // MW-DEV 66c (research 20 D801): the refund and loot-trade windows ended with the item kept
     RemoveItem(item->GetBagSlot(), item->GetSlot(), true);
     UpdateTitansGrip();
     item->RemoveFromUpdateQueueOf(this);
@@ -539,6 +574,13 @@ InventoryResult Player::_CanStoreInCarriedBags(uint8 bag, uint8 bagSlot, ItemPos
             continue;
         dest.clear();
         result = CanStoreItem(bagSlotNumber, NULL_SLOT, dest, item, false);
+    }
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 sections 6.4 and 7.1): the selected inventory (the stock carried slots)
+    // first, exactly as before; when it has no room (or may not hold the item), "anywhere", whose search then goes down the overflow order
+    if (result != EQUIP_ERR_OK)
+    {
+        dest.clear();
+        result = CanStoreItem(NULL_BAG, NULL_SLOT, dest, item, false);
     }
     return result == EQUIP_ERR_OK ? result : EQUIP_ERR_INVENTORY_FULL;
 }
@@ -690,7 +732,11 @@ InventoryResult Player::PutWorldEquipmentItem(uint8 world, uint8 slot, Item* ite
 // The set a world container holds, as its block and key, for a drag the client made on it
 bool Player::_GetWorldContainerDragSet(uint8 bag, uint8 slot, uint8& block, uint8& world, uint32& key) const
 {
-    if (!GetWorldContainerOfAddress(bag, block, world) || !_IsWorldEquipmentSetUsable(world, slot) || !m_worldContainers[block][world]
+    // Stage 8 chunk 8.1: a class container (block 2) is no world's set.  Chunk 8.3: its drags go to the core's own handler before this is asked
+    // (HandleClientWorldEquipmentSwap, HandleClientWorldEquipmentAutoStore); here it stays refused
+    if (!GetWorldContainerOfAddress(bag, block, world) || WorldContainerBlocks[block].Kind != WORLD_CONTAINER_KIND_EQUIPMENT)
+        return false;
+    if (!_IsWorldEquipmentSetUsable(world, slot) || !m_worldContainers[block][world]
         || !m_worldContainerHasSet[block][world] || !GetWorldEquipmentHandler(world))
         return false;
     key = m_worldContainerSetKeys[block][world];
@@ -701,6 +747,18 @@ bool Player::_GetWorldContainerDragSet(uint8 bag, uint8 slot, uint8& block, uint
 void Player::HandleClientWorldEquipmentSwap(uint8 srcBag, uint8 srcSlot, uint8 dstBag, uint8 dstSlot)
 {
     LOG_DEBUG("entities.player.items", "Player::HandleClientWorldEquipmentSwap: {} from ({}, {}) to ({}, {})", GetName(), srcBag, srcSlot, dstBag, dstSlot);
+    // Stage 8 chunk 8.3: a class container (block 2) on either side is the core's own handler (PlayerClassEquipment.cpp); a world's blocks go on below
+    // exactly as before
+    {
+        uint8 classBlock = 0;
+        uint8 classIndex = 0;
+        if ((GetWorldContainerOfAddress(srcBag, classBlock, classIndex) && classBlock == WORLD_CONTAINER_CLASS_EQUIPMENT)
+            || (GetWorldContainerOfAddress(dstBag, classBlock, classIndex) && classBlock == WORLD_CONTAINER_CLASS_EQUIPMENT))
+        {
+            HandleClientClassEquipmentSwap(srcBag, srcSlot, dstBag, dstSlot);
+            return;
+        }
+    }
     Item* srcItem = GetItemByPos(srcBag, srcSlot);
     Item* dstItem = GetItemByPos(dstBag, dstSlot);
     InventoryResult result = EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
@@ -749,6 +807,16 @@ void Player::HandleClientWorldEquipmentSwap(uint8 srcBag, uint8 srcSlot, uint8 d
 void Player::HandleClientWorldEquipmentAutoStore(uint8 srcBag, uint8 srcSlot, uint8 dstBag)
 {
     LOG_DEBUG("entities.player.items", "Player::HandleClientWorldEquipmentAutoStore: {} from ({}, {}) to bag {}", GetName(), srcBag, srcSlot, dstBag);
+    // Stage 8 chunk 8.3: from a class container (block 2), the take-off of the core's own handler
+    {
+        uint8 classBlock = 0;
+        uint8 classIndex = 0;
+        if (GetWorldContainerOfAddress(srcBag, classBlock, classIndex) && classBlock == WORLD_CONTAINER_CLASS_EQUIPMENT)
+        {
+            HandleClientClassEquipmentAutoStore(srcBag, srcSlot, dstBag);
+            return;
+        }
+    }
     Item* srcItem = GetItemByPos(srcBag, srcSlot);
     InventoryResult result = EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
     uint8 block = 0, world = 0;
@@ -856,12 +924,27 @@ void Player::_LoadWorldEquipment(PreparedQueryResult result, uint32 timeDiff)
     m_worldEquipmentLoaded = true;
 }
 
-// Where an item in a world container is saved: its world, the set the container holds, and the slot
-bool Player::_GetWorldEquipmentDBPosition(Item const* item, uint8& world, uint32& key, uint8& slot) const
+// Where an item in a world container is saved: its kind, its world, the set the container holds, and the slot.  Stage 8 chunk 8.1: an item in a
+// class container (block 2) is kind 1, keyed by the class in that slot (its world and class key), its slot the group
+bool Player::_GetWorldEquipmentDBPosition(Item const* item, uint8& kind, uint8& world, uint32& key, uint8& slot) const
 {
     uint8 block;
-    if (!GetWorldContainerOfAddress(item->GetBagSlot(), block, world) || !m_worldContainerHasSet[block][world])
+    if (!GetWorldContainerOfAddress(item->GetBagSlot(), block, world))
         return false;
+    if (block == WORLD_CONTAINER_CLASS_EQUIPMENT)
+    {
+        uint8 const classSlot = uint8(world - 1);
+        if (classSlot >= MAX_MW_CLASS_SLOTS || !m_mwClassSet.slots[classSlot].IsSet())
+            return false;
+        kind = WORLD_CONTAINER_KIND_CLASS_EQUIPMENT;
+        world = m_mwClassSet.slots[classSlot].cls.world;
+        key = m_mwClassSet.slots[classSlot].key;
+        slot = item->GetSlot();
+        return true;
+    }
+    if (!m_worldContainerHasSet[block][world])
+        return false;
+    kind = WorldContainerBlocks[block].Kind;
     key = m_worldContainerSetKeys[block][world];
     slot = item->GetSlot();
     return true;

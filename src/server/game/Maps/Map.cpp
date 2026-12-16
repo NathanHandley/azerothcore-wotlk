@@ -16,6 +16,13 @@
  */
 
 #include "Map.h"
+#include "MWAstralVeils.h"
+#include <optional>
+#include "MWFlood.h"
+#include "MWAstralHazards.h"
+#include "MotionMaster.h"
+#include "CreatureAI.h"
+#include "MWAstralDocks.h"
 #include "EQZoneMap.h"
 #include "Battleground.h"
 #include "CellImpl.h"
@@ -67,11 +74,12 @@ Map::~Map()
 }
 
 Map::Map(uint32 id, uint32 InstanceId, uint8 SpawnMode, Map* _parent) :
-    _mapGridManager(this), i_mapEntry(sMapStore.LookupEntry(id)), _mapCollisionData(*this, _parent), _eqZoneMap(sEQZoneMapMgr->GetZoneMap(id)),
+    _mapGridManager(this), i_mapEntry(sMapStore.LookupEntry(id)), _mapCollisionData(*this, _parent), _eqZoneMap(sEQZoneMapMgr->GetZoneMap(MapWorlds::GetDataMapId(id))),
     i_spawnMode(SpawnMode), i_InstanceId(InstanceId), m_unloadTimer(0),
     m_VisibleDistance(DEFAULT_VISIBILITY_DISTANCE), _instanceResetPeriod(0),
-    _transportsUpdateIter(_transports.end()), i_scriptLock(false), _defaultLight(GetDefaultMapLight(id))
+    _transportsUpdateIter(_transports.end()), i_scriptLock(false), _defaultLight(GetDefaultMapLight(MapWorlds::GetDataMapId(id)))
 {
+    // MergedWorlds (MW-DEV A1a, astral): the zone map and the default light above are data, read by the data id (a twin's physical map's)
     m_parentMap = (_parent ? _parent : this);
 
     _zonePlayerCountMap.clear();
@@ -101,7 +109,7 @@ void Map::InitVisibilityDistance()
     //init visibility for continents
     m_VisibleDistance = World::GetMaxVisibleDistanceOnContinents();
 
-    switch (GetId())
+    switch (GetDataId()) // MergedWorlds (MW-DEV A1a, astral; D448): map constants use the data id
     {
         case MAP_EBON_HOLD: // Scarlet Enclave (DK starting zone)
             m_VisibleDistance = 125.0f;
@@ -434,8 +442,87 @@ void Map::UpdatePlayerZoneStats(uint32 oldZone, uint32 newZone)
         ++_zonePlayerCountMap[newZone];
 }
 
+namespace
+{
+    struct LocalVeil final : DataMap::Base
+    {
+        std::optional<MWAstralVeils::Veil> current;
+    };
+
+    // Collect before moving anything. Relocation can load another grid and
+    // invalidate the object store, and a pool can be a temporary spawn.
+    struct VeilObjects
+    {
+        std::vector<ObjectGuid> creatures, pools;
+
+        void Visit(std::unordered_map<ObjectGuid, Creature*>& entries)
+        {
+            for (auto const& [guid, unit] : entries)
+                if (unit->IsAlive())
+                    creatures.push_back(guid);
+        }
+
+        void Visit(std::unordered_map<ObjectGuid, GameObject*>& entries)
+        {
+            for (auto const& [guid, go] : entries)
+                if (go->GetGoType() == GAMEOBJECT_TYPE_FISHINGHOLE)
+                    pools.push_back(guid);
+        }
+
+        template<class T> void Visit(std::unordered_map<ObjectGuid, T*>&) {}
+    };
+
+    void ApplyMapVeil(Map& map)
+    {
+        auto next = MWAstralVeils::ForMap(map.GetId());
+        auto& current = map.CustomData.GetDefault<LocalVeil>("MW.LocalVeil")->current;
+        if (current == next)
+            return;
+        bool initial = !current;
+        current = next;
+        if (initial)
+            return;
+
+        VeilObjects objects;
+        TypeContainerVisitor<VeilObjects, MapStoredObjectTypesContainer> visitor(objects);
+        visitor.Visit(map.GetObjectsStore());
+        for (ObjectGuid guid : objects.pools)
+            if (GameObject* go = map.GetGameObject(guid))
+                go->UpdateObjectVisibility(true);
+
+        // Only relocate ambient spawns. Never reset an encounter, escort or path.
+        if (map.Instanceable())
+            return;
+        for (ObjectGuid guid : objects.creatures)
+        {
+            Creature* unit = map.GetCreature(guid);
+            if (!unit || !unit->IsInWorld() || !unit->IsAlive() || unit->IsPet() || unit->IsControlledByPlayer() ||
+                unit->GetCharmerOrOwnerGUID() || unit->GetTransport() || unit->GetVehicle() || unit->IsVehicle() ||
+                unit->IsInCombat() || unit->IsInEvadeMode() || unit->IsSummon() || !unit->GetSpawnId() ||
+                (unit->AI() && (unit->AI()->IsEscortNPC() || unit->AI()->IsEscorted())))
+                continue;
+            auto motion = unit->GetMotionMaster()->GetCurrentMovementGeneratorType();
+            if (motion != IDLE_MOTION_TYPE && motion != RANDOM_MOTION_TYPE)
+                continue;
+
+            // Restore the original spawn (including EQ floor correction), not
+            // the last point on a swim path. Preserve health and death timers.
+            float x, y, z, o;
+            unit->GetRespawnPosition(x, y, z, &o);
+            unit->SetHomePosition(x, y, z, o);
+            unit->RemoveUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR | MOVEMENTFLAG_SWIMMING);
+            unit->NearTeleportTo(x, y, z + unit->GetHoverHeight(), o);
+            unit->UpdatePositionData();
+            unit->UpdateMovementFlags();
+        }
+    }
+}
+
 void Map::Update(const uint32 t_diff, const uint32 s_diff, bool  /*thread*/)
 {
+    if (IsAstral())
+        ApplyMapVeil(*this);
+
     if (t_diff)
         _mapCollisionData.GetDynamicTree().update(t_diff);
 
@@ -525,6 +612,11 @@ void Map::Update(const uint32 t_diff, const uint32 s_diff, bool  /*thread*/)
     UpdatePlayersRedirectKickEvent(t_diff);
 
     UpdateWeather(t_diff);
+    if (IsAstral())
+    {
+        MWAstralDocks::Update(this, t_diff);
+        MWAstralHazards::Update(this, t_diff);
+    }
     UpdateExpiredCorpses(t_diff);
 
     sScriptMgr->OnMapUpdate(this, t_diff);
@@ -1066,7 +1158,8 @@ void Map::RemoveAllPlayers()
             {
                 // this is happening for bg
                 LOG_ERROR("maps", "Map::UnloadAll: player {} is still in map {} during unload, this should not happen!", player->GetName(), GetId());
-                player->TeleportTo(player->m_homebindMapId, player->m_homebindX, player->m_homebindY, player->m_homebindZ, player->GetOrientation());
+                // MergedWorlds stage 10 chunk 10.11: the map is unloading, so a border cannot wait for the player's next update (TELE_TO_MW_BORDER_NOW)
+                player->TeleportTo(player->m_homebindMapId, player->m_homebindX, player->m_homebindY, player->m_homebindZ, player->GetOrientation(), TELE_TO_MW_BORDER_NOW);
             }
         }
     }
@@ -1336,6 +1429,36 @@ void Map::GetZoneAndAreaId(uint32 phaseMask, uint32& zoneid, uint32& areaid, flo
 
 // MergedWorlds EQ: liquid on an EverQuest map comes from EQ's regions, since its WMO liquid lives in groups of their own (no floor under
 // it for the vmap lookup to find), just as the EQ server took liquid from the zone's region tree
+static MWFlood::Surface const* FloodSurface(Map const& map)
+{
+    return map.IsAstral() && MWAstralVeils::ForMap(map.GetId()) == MWAstralVeils::Aqua ?
+        MWFlood::Find(map.GetDataId()) : nullptr;
+}
+
+static LiquidData FloodLiquid(MWFlood::Surface const& water, float floor, float z, float collisionHeight, Optional<uint8> requested)
+{
+    LiquidData result;
+    uint32 flags = MAP_LIQUID_TYPE_WATER;
+    if (auto* type = sLiquidTypeStore.LookupEntry(water.liquid))
+        flags = 1u << type->Type;
+    if ((requested && !(*requested & flags)) || floor >= water.level)
+        return result;
+    result.Level = water.level;
+    result.DepthLevel = floor;
+    result.Entry = water.liquid;
+    result.Flags = flags;
+    float depth = water.level - z;
+    result.Status = depth > collisionHeight ? LIQUID_MAP_UNDER_WATER : depth > 0.0f ?
+        LIQUID_MAP_IN_WATER : depth > -0.1f ? LIQUID_MAP_WATER_WALK : LIQUID_MAP_ABOVE_WATER;
+    return result;
+}
+
+static bool EmberEvaporates(Map const& map, LiquidData const& data)
+{
+    return (data.Flags & (MAP_LIQUID_TYPE_WATER | MAP_LIQUID_TYPE_OCEAN)) &&
+        map.IsAstral() && MWAstralVeils::ForMap(map.GetId()) == MWAstralVeils::Ember;
+}
+
 LiquidData Map::GetEverQuestLiquidData(float x, float y, float z, float collisionHeight, Optional<uint8> reqLiquidType) const
 {
     LiquidData liquidData;
@@ -1365,11 +1488,14 @@ LiquidData Map::GetEverQuestLiquidData(float x, float y, float z, float collisio
         liquidData.Status = LIQUID_MAP_WATER_WALK;
     else
         liquidData.Status = LIQUID_MAP_ABOVE_WATER;
-    return liquidData;
+    return EmberEvaporates(*this, liquidData) ? LiquidData{} : liquidData;
 }
 
 LiquidData const Map::GetLiquidData(uint32 phaseMask, float x, float y, float z, float collisionHeight, Optional<uint8> ReqLiquidType)
 {
+    if (auto* water = FloodSurface(*this))
+        return FloodLiquid(*water, GetHeight(phaseMask, x, y, z + 0.5f, true, 50.0f), z, collisionHeight, ReqLiquidType);
+
     if (_eqZoneMap) // MergedWorlds EQ
         return GetEverQuestLiquidData(x, y, z, collisionHeight, ReqLiquidType);
 
@@ -1386,7 +1512,7 @@ LiquidData const Map::GetLiquidData(uint32 phaseMask, float x, float y, float z,
         if (vmapData.liquidInfo->level > vmapData.floorZ && G3D::fuzzyGe(z, vmapData.floorZ - GROUND_HEIGHT_TOLERANCE))
         {
             // hardcoded in client like this
-            if (GetId() == MAP_OUTLAND && vmapData.liquidInfo->type == 2)
+            if (GetDataId() == MAP_OUTLAND && vmapData.liquidInfo->type == 2) // MergedWorlds (MW-DEV A1a, astral): data id
                 vmapData.liquidInfo->type = 15;
 
             uint32 liquidFlagType = 0;
@@ -1442,7 +1568,7 @@ LiquidData const Map::GetLiquidData(uint32 phaseMask, float x, float y, float z,
             {
                 // hardcoded in client like this
                 uint32 liquidEntry = map_data.Entry;
-                if (GetId() == MAP_OUTLAND && liquidEntry == 2)
+                if (GetDataId() == MAP_OUTLAND && liquidEntry == 2) // MergedWorlds (MW-DEV A1a, astral): data id
                     liquidEntry = 15;
 
                 liquidData = map_data;
@@ -1451,7 +1577,7 @@ LiquidData const Map::GetLiquidData(uint32 phaseMask, float x, float y, float z,
         }
     }
 
-   return liquidData;
+    return EmberEvaporates(*this, liquidData) ? LiquidData{} : liquidData;
 }
 
 void Map::GetFullTerrainStatusForPosition(uint32 phaseMask, float x, float y, float z, float collisionHeight, PositionFullTerrainStatus& data, Optional<uint8> reqLiquidType)
@@ -1536,7 +1662,7 @@ void Map::GetFullTerrainStatusForPosition(uint32 phaseMask, float x, float y, fl
     if (wmoData && wmoData->liquidInfo && wmoData->liquidInfo->level > wmoData->floorZ)
     {
         uint32 liquidType = wmoData->liquidInfo->type;
-        if (GetId() == MAP_OUTLAND && liquidType == 2) // gotta love blizzard hacks
+        if (GetDataId() == MAP_OUTLAND && liquidType == 2) // gotta love blizzard hacks (MergedWorlds MW-DEV A1a, astral: data id)
             liquidType = 15;
 
         uint32 liquidFlagType = 0;
@@ -1585,7 +1711,7 @@ void Map::GetFullTerrainStatusForPosition(uint32 phaseMask, float x, float y, fl
         if (gridLiquidData.Status != LIQUID_MAP_NO_WATER && (!wmoData || gridLiquidData.Level > wmoData->floorZ))
         {
             uint32 liquidEntry = gridLiquidData.Entry;
-            if (GetId() == MAP_OUTLAND && liquidEntry == 2)
+            if (GetDataId() == MAP_OUTLAND && liquidEntry == 2) // MergedWorlds (MW-DEV A1a, astral): data id
                 liquidEntry = 15;
 
             data.liquidInfo = gridLiquidData;
@@ -1593,15 +1719,31 @@ void Map::GetFullTerrainStatusForPosition(uint32 phaseMask, float x, float y, fl
         }
     }
 
+    if (auto* water = FloodSurface(*this))
+    {
+        data.liquidInfo = FloodLiquid(*water, data.floorZ, z, collisionHeight, reqLiquidType);
+        return;
+    }
+
     // MergedWorlds EQ: liquid on an EverQuest map comes from EQ's regions
     if (_eqZoneMap)
         data.liquidInfo = GetEverQuestLiquidData(x, y, z, collisionHeight, reqLiquidType);
+    else if (EmberEvaporates(*this, data.liquidInfo))
+        data.liquidInfo = LiquidData{};
 }
 
 float Map::GetWaterLevel(float x, float y) const
 {
+    if (auto* water = FloodSurface(*this))
+        return water->level;
     if (GridTerrainData* gmap = const_cast<Map*>(this)->GetGridTerrainData(x, y))
-        return gmap->getLiquidLevel(x, y);
+    {
+        float level = gmap->getLiquidLevel(x, y);
+        if (level != INVALID_HEIGHT && IsAstral() && MWAstralVeils::ForMap(GetId()) == MWAstralVeils::Ember &&
+            EmberEvaporates(*this, gmap->GetLiquidData(x, y, level, 0.0f, {})))
+            return INVALID_HEIGHT;
+        return level;
+    }
 
     return INVALID_HEIGHT;
 }
@@ -2017,7 +2159,7 @@ void InstanceMap::InitVisibilityDistance()
     m_VisibleDistance = World::GetMaxVisibleDistanceInInstances();
 
     // pussywizard: this CAN NOT exceed MAX_VISIBILITY_DISTANCE
-    switch (GetId())
+    switch (GetDataId()) // MergedWorlds (MW-DEV A1a, astral; D448): map constants use the data id
     {
         case 429: // Dire Maul
         case 550: // The Eye
@@ -2075,7 +2217,7 @@ Map::EnterState InstanceMap::CannotEnter(Player* player, bool loginCheck)
     }
 
     // cannot enter while an encounter is in progress on raids
-    bool checkProgress = (IsRaid() || GetId() == 668 /*HoR*/);
+    bool checkProgress = (IsRaid() || GetDataId() == 668 /*HoR*/); // MergedWorlds (MW-DEV A1a, astral): data id
     if (checkProgress && GetInstanceScript() && GetInstanceScript()->IsEncounterInProgress())
     {
         player->SendTransferAborted(GetId(), TRANSFER_ABORT_ZONE_IN_COMBAT);
@@ -2480,7 +2622,7 @@ void BattlegroundMap::RemoveAllPlayers()
         for (MapRefMgr::iterator itr = m_mapRefMgr.begin(); itr != m_mapRefMgr.end(); ++itr)
             if (Player* player = itr->GetSource())
                 if (!player->IsBeingTeleportedFar())
-                    player->TeleportTo(player->GetEntryPoint());
+                    player->TeleportTo(player->GetEntryPoint(), TELE_TO_MW_BORDER_NOW); // MergedWorlds stage 10 chunk 10.11: an unload cannot wait for a border
 }
 
 Corpse* Map::GetCorpse(ObjectGuid const& guid)
@@ -2548,7 +2690,7 @@ void Map::SaveCreatureRespawnTime(ObjectGuid::LowType spawnId, time_t& respawnTi
     stmt->SetData(0, spawnId);
     stmt->SetData(1, uint32(respawnTime));
     stmt->SetData(2, GetId());
-    stmt->SetData(3, GetInstanceId());
+    stmt->SetData(3, GetRespawnInstanceId()); // MergedWorlds (MW-DEV A1a, astral): 0x7FFFFFFF on a twin continent
     CharacterDatabase.Execute(stmt);
 }
 
@@ -2564,7 +2706,7 @@ void Map::RemoveCreatureRespawnTime(ObjectGuid::LowType spawnId)
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CREATURE_RESPAWN);
     stmt->SetData(0, spawnId);
     stmt->SetData(1, GetId());
-    stmt->SetData(2, GetInstanceId());
+    stmt->SetData(2, GetRespawnInstanceId()); // MergedWorlds (MW-DEV A1a, astral)
     CharacterDatabase.Execute(stmt);
 }
 
@@ -2600,7 +2742,7 @@ void Map::SaveGORespawnTime(ObjectGuid::LowType spawnId, time_t& respawnTime)
     stmt->SetData(0, spawnId);
     stmt->SetData(1, uint32(respawnTime));
     stmt->SetData(2, GetId());
-    stmt->SetData(3, GetInstanceId());
+    stmt->SetData(3, GetRespawnInstanceId()); // MergedWorlds (MW-DEV A1a, astral): 0x7FFFFFFF on a twin continent
     CharacterDatabase.Execute(stmt);
 }
 
@@ -2616,7 +2758,7 @@ void Map::RemoveGORespawnTime(ObjectGuid::LowType spawnId)
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_GO_RESPAWN);
     stmt->SetData(0, spawnId);
     stmt->SetData(1, GetId());
-    stmt->SetData(2, GetInstanceId());
+    stmt->SetData(2, GetRespawnInstanceId()); // MergedWorlds (MW-DEV A1a, astral)
     CharacterDatabase.Execute(stmt);
 }
 
@@ -2624,7 +2766,7 @@ void Map::LoadRespawnTimes()
 {
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_CREATURE_RESPAWNS);
     stmt->SetData(0, GetId());
-    stmt->SetData(1, GetInstanceId());
+    stmt->SetData(1, GetRespawnInstanceId()); // MergedWorlds (MW-DEV A1a, astral)
     if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
     {
         do
@@ -2640,7 +2782,7 @@ void Map::LoadRespawnTimes()
 
     stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_GO_RESPAWNS);
     stmt->SetData(0, GetId());
-    stmt->SetData(1, GetInstanceId());
+    stmt->SetData(1, GetRespawnInstanceId()); // MergedWorlds (MW-DEV A1a, astral)
     if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
     {
         do
@@ -2661,7 +2803,7 @@ void Map::DeleteRespawnTimes()
     _goRespawnTimes.clear();
     _respawnQueue.clear();
 
-    DeleteRespawnTimesInDB(GetId(), GetInstanceId());
+    DeleteRespawnTimesInDB(GetId(), GetRespawnInstanceId()); // MergedWorlds (MW-DEV A1a, astral)
 }
 
 void Map::DeleteRespawnTimesInDB(uint16 mapId, uint32 instanceId)
@@ -2704,7 +2846,8 @@ bool Map::SpawnGroupSpawn(uint32 groupId, bool ignoreRespawn /*= false*/, bool f
         return false;
     }
 
-    if (groupData->mapId != SPAWNGROUP_MAP_UNSET && groupData->mapId != GetId())
+    // MergedWorlds (MW-DEV A1a, astral): a twin toggles its physical map's groups (their spawns load on it minus the physical-only ones)
+    if (groupData->mapId != SPAWNGROUP_MAP_UNSET && groupData->mapId != GetId() && groupData->mapId != GetDataId())
     {
         LOG_ERROR("maps", "Tried to spawn group {} on map {}, but group has map {}. Blocked.",
             groupId, GetId(), groupData->mapId);
@@ -2788,7 +2931,8 @@ bool Map::SpawnGroupDespawn(uint32 groupId, bool deleteRespawnTimes /*= false*/)
         return false;
     }
 
-    if (groupData->mapId != SPAWNGROUP_MAP_UNSET && groupData->mapId != GetId())
+    // MergedWorlds (MW-DEV A1a, astral): a twin toggles its physical map's groups
+    if (groupData->mapId != SPAWNGROUP_MAP_UNSET && groupData->mapId != GetId() && groupData->mapId != GetDataId())
     {
         LOG_ERROR("maps", "Tried to despawn group {} on map {}, but group has map {}. Blocked.",
             groupId, GetId(), groupData->mapId);
@@ -3021,16 +3165,18 @@ void Map::ProcessGameObjectRespawn(ObjectGuid::LowType spawnId)
 
 void Map::UpdateEncounterState(EncounterCreditType type, uint32 creditEntry, Unit* source)
 {
-    Difficulty difficulty_fixed = (IsSharedDifficultyMap(GetId()) ? Difficulty(GetDifficulty() % 2) : GetDifficulty());
+    // MergedWorlds (MW-DEV A1a, astral; D448): the shared-difficulty test, the map constants and the encounter lists are data: the data id
+    uint32 const dataId = GetDataId();
+    Difficulty difficulty_fixed = (IsSharedDifficultyMap(dataId) ? Difficulty(GetDifficulty() % 2) : GetDifficulty());
     DungeonEncounterList const* encounters;
     // 631 : ICC - 724 : Ruby Sanctum --- For heroic difficulties, for some reason, we don't have an encounter list, so we get the encounter list from normal diff. We shouldn't change difficulty_fixed variable.
-    if ((GetId() == 631 || GetId() == 724) && IsHeroic())
+    if ((dataId == 631 || dataId == 724) && IsHeroic())
     {
-        encounters = sObjectMgr->GetDungeonEncounterList(GetId(), !Is25ManRaid() ? RAID_DIFFICULTY_10MAN_NORMAL : RAID_DIFFICULTY_25MAN_NORMAL);
+        encounters = sObjectMgr->GetDungeonEncounterList(dataId, !Is25ManRaid() ? RAID_DIFFICULTY_10MAN_NORMAL : RAID_DIFFICULTY_25MAN_NORMAL);
     }
     else
     {
-        encounters = sObjectMgr->GetDungeonEncounterList(GetId(), difficulty_fixed);
+        encounters = sObjectMgr->GetDungeonEncounterList(dataId, difficulty_fixed);
     }
 
     if (!encounters)
@@ -3178,7 +3324,7 @@ void Map::RemoveCorpse(Corpse* corpse)
         _corpseBones.erase(corpse);
 }
 
-Corpse* Map::ConvertCorpseToBones(ObjectGuid const& ownerGuid, bool insignia /*= false*/)
+Corpse* Map::ConvertCorpseToBones(ObjectGuid const& ownerGuid, bool insignia /*= false*/, bool deleteFromDB /*= true*/)
 {
     Corpse* corpse = GetCorpseByPlayer(ownerGuid);
     if (!corpse)
@@ -3187,9 +3333,12 @@ Corpse* Map::ConvertCorpseToBones(ObjectGuid const& ownerGuid, bool insignia /*=
     RemoveCorpse(corpse);
 
     // remove corpse from DB
-    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
-    corpse->DeleteFromDB(trans);
-    CharacterDatabase.CommitTransaction(trans);
+    if (deleteFromDB)
+    {
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        corpse->DeleteFromDB(trans);
+        CharacterDatabase.CommitTransaction(trans);
+    }
 
     Corpse* bones = NULL;
 

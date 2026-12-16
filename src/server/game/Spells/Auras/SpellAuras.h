@@ -50,6 +50,7 @@ private:
     uint32 _effectMask;                            // MergedWorlds extended-effects: applied effects, which can go past the three AFLAG_EFF_INDEX bits
     uint32 _effectsToApply;                         // Used only at spell hit to determine which effect should be applied
     bool _needClientUpdate: 1;
+    bool _inverted: 1;
 
     // xinef: stacking
     uint32 _disableMask;
@@ -61,6 +62,7 @@ private:
     void _HandleEffect(uint8 effIndex, bool apply);
 public:
     Unit* GetTarget() const { return _target; }
+    bool IsInverted() const { return _inverted; }
     Aura* GetBase() const { return _base; }
 
     uint8 GetSlot() const { return _slot; }

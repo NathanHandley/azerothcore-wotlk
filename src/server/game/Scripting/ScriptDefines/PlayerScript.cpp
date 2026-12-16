@@ -262,6 +262,26 @@ void ScriptMgr::OnPlayerCharEnum(std::vector<ObjectGuid> const& guids, WorldPack
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CHAR_ENUM, script->OnPlayerCharEnum(guids, data));
 }
 
+void ScriptMgr::OnPlayerCharEnumLooksQuery(MWEnumQueryHolder& holder)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CHAR_ENUM_LOOKS_QUERY, script->OnPlayerCharEnumLooksQuery(holder));
+}
+
+void ScriptMgr::OnPlayerCharEnumLooks(MWEnumQueryHolder const& holder, std::vector<ObjectGuid> const& guids, MWEnumLooks& looks)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CHAR_ENUM_LOOKS, script->OnPlayerCharEnumLooks(holder, guids, looks));
+}
+
+void ScriptMgr::OnPlayerLoginIdentityLeft(Player* player, uint8 savedWorld, WorldLocation const& savedSpot, uint8 newWorld)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_LOGIN_IDENTITY_LEFT, script->OnPlayerLoginIdentityLeft(player, savedWorld, savedSpot, newWorld));
+}
+
+void ScriptMgr::OnPlayerLoginIdentitySeated(Player* player, uint8 world, WorldLocation& spot)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_LOGIN_IDENTITY_SEATED, script->OnPlayerLoginIdentitySeated(player, world, spot));
+}
+
 void ScriptMgr::OnPlayerCharCustomize(ObjectGuid guid, uint8 oldGender, uint8 newGender)
 {
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CHAR_CUSTOMIZE, script->OnPlayerCharCustomize(guid, oldGender, newGender));
@@ -737,6 +757,18 @@ bool ScriptMgr::OnPlayerCanUnequipItem(Player* player, uint16 pos, bool swap)
     CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_UNEQUIP_ITEM, !script->OnPlayerCanUnequipItem(player, pos, swap));
 }
 
+// MergedWorlds (MW-DEV R8a-4, W5): no script, false (stock: only Dual Wield allows); any script returning true allows
+bool ScriptMgr::OnPlayerCanHoldOffHandWeapon(Player* player, ItemTemplate const* proto)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS_WITH_DEFAULT_FALSE(PlayerScript, PLAYERHOOK_CAN_HOLD_OFFHAND_WEAPON, script->OnPlayerCanHoldOffHandWeapon(player, proto));
+}
+
+// MergedWorlds (MW-DEV4 S8, Lane RO; Lane Core review): no script, false (stock: a Polearm, Staff or Fishing Pole main hand takes no off hand); any script returning true wins
+bool ScriptMgr::OnPlayerCanHoldOffHandWithMainHand(Player* player, ItemTemplate const* mainHandProto)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS_WITH_DEFAULT_FALSE(PlayerScript, PLAYERHOOK_CAN_HOLD_OFFHAND_WITH_MAINHAND, script->OnPlayerCanHoldOffHandWithMainHand(player, mainHandProto));
+}
+
 bool ScriptMgr::OnPlayerCanUseItem(Player* player, ItemTemplate const* proto, InventoryResult& result)
 {
     CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_USE_ITEM, !script->OnPlayerCanUseItem(player, proto, result));
@@ -1095,6 +1127,12 @@ bool ScriptMgr::OnPlayerCanUseClassAbilities(Player* player)
     CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_USE_CLASS_ABILITIES, !script->OnPlayerCanUseClassAbilities(player));
 }
 
+// MergedWorlds (T799): the first script that answers gives the own level and experience
+bool ScriptMgr::OnPlayerGetOwnLevel(Player const* player, uint8& ownLevel, uint32& ownXP)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS_WITH_DEFAULT_FALSE(PlayerScript, PLAYERHOOK_ON_GET_OWN_LEVEL, script->OnPlayerGetOwnLevel(player, ownLevel, ownXP));
+}
+
 bool ScriptMgr::OnPlayerCanAutoRelease(Player* player)
 {
     CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_AUTO_RELEASE, !script->OnPlayerCanAutoRelease(player));
@@ -1123,6 +1161,87 @@ bool ScriptMgr::OnPlayerGetDestinationInstanceId(Player* player, uint32 mapId, D
 void ScriptMgr::OnPlayerWhoListInfo(Player* player, WhoListWorldInfo& info)
 {
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_WHO_LIST_INFO, script->OnPlayerWhoListInfo(player, info));
+}
+
+void ScriptMgr::OnPlayerClassSetChanged(Player* player)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CLASS_SET_CHANGED, script->OnPlayerClassSetChanged(player));
+}
+
+void ScriptMgr::OnPlayerClassSpellsChanged(Player* player)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CLASS_SPELLS_CHANGED, script->OnPlayerClassSpellsChanged(player));
+}
+
+void ScriptMgr::OnPlayerGiveXPToProgression(Player* player, uint8 slot, uint32 xp, Unit* victim)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_GIVE_XP_TO_PROGRESSION, script->OnPlayerGiveXPToProgression(player, slot, xp, victim));
+}
+
+// MergedWorlds (research 37, 37-E2): true unless a script vetoes
+bool ScriptMgr::OnPlayerCanEarnClassShare(Player* player, uint8 slot, MWXPAward const& award)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_EARN_CLASS_SHARE, !script->OnPlayerCanEarnClassShare(player, slot, award));
+}
+
+// MergedWorlds (research 37, 37-E2, O-315 T957/T958): false unless a script says a seated class can use the experience
+bool ScriptMgr::OnPlayerCanUseExperienceAtMax(Player const* player)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS_WITH_DEFAULT_FALSE(PlayerScript, PLAYERHOOK_CAN_USE_EXPERIENCE_AT_MAX, script->OnPlayerCanUseExperienceAtMax(player));
+}
+
+// MergedWorlds Meta Progression (research 30 D1322, 30-M3a-core)
+void ScriptMgr::OnPlayerMetaBonusChanged(Player* player)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_META_BONUS_CHANGED, script->OnPlayerMetaBonusChanged(player));
+}
+
+void ScriptMgr::OnPlayerBeforeLoadActions(Player* player)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_BEFORE_LOAD_ACTIONS, script->OnPlayerBeforeLoadActions(player));
+}
+
+void ScriptMgr::OnPlayerProgressionPacket(Player* player, WorldPacket& packet)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_PROGRESSION_PACKET, script->OnPlayerProgressionPacket(player, packet));
+}
+
+void ScriptMgr::OnPlayerProgressionSummary(Player* player, MWProgressionSummary& summary)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_PROGRESSION_SUMMARY, script->OnPlayerProgressionSummary(player, summary));
+}
+
+bool ScriptMgr::OnPlayerBeforePetCommand(Player* player, Unit* pet, uint8 flag, uint32 actionOrSpell, ObjectGuid target, Position const* dest)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS_WITH_DEFAULT_FALSE(PlayerScript, PLAYERHOOK_ON_BEFORE_PET_COMMAND,
+        script->OnPlayerBeforePetCommand(player, pet, flag, actionOrSpell, target, dest));
+}
+
+bool ScriptMgr::CanCreateCharacterWithSections(WorldSession* session, CharacterCreateInfo const& info, std::string& reason)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_CREATE_CHARACTER_WITH_SECTIONS, !script->CanCreateCharacterWithSections(session, info, reason));
+}
+
+void ScriptMgr::OnPlayerCreateSave(Player* player, CharacterDatabaseTransaction trans)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CREATE_SAVE, script->OnPlayerCreateSave(player, trans));
+}
+
+bool ScriptMgr::OnPlayerDumpAllocateModuleId(std::string const& kind, std::string const& table, std::string const& column, uint32 oldId, uint32 oldCharGuid,
+    uint32 newCharGuid, bool inDumpSet, uint32& newId)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS_WITH_DEFAULT_FALSE(PlayerScript, PLAYERHOOK_ON_DUMP_ALLOCATE_MODULE_ID,
+        script->OnPlayerDumpAllocateModuleId(kind, table, column, oldId, oldCharGuid, newCharGuid, inDumpSet, newId));
+}
+
+void ScriptMgr::OnPlayerDumpLoaded(uint32 newCharGuid, PlayerDumpIdMaps const& maps, CharacterDatabaseTransaction trans)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_DUMP_LOADED, script->OnPlayerDumpLoaded(newCharGuid, maps, trans));
+}
+
+void ScriptMgr::OnPlayerDumpCollectModuleIds(std::string const& kind, uint32 charGuid, PlayerDumpIdSets const& collected, std::set<uint32>& ids)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_DUMP_COLLECT_MODULE_IDS, script->OnPlayerDumpCollectModuleIds(kind, charGuid, collected, ids));
 }
 
 PlayerScript::PlayerScript(char const* name, std::vector<uint16> enabledHooks)

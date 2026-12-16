@@ -29,7 +29,7 @@ public:
     ~PlayerTaxi() = default;
 
     // Nodes
-    void InitTaxiNodesForLevel(uint32 race, uint32 chrClass, uint8 level);
+    void InitTaxiNodesForLevel(uint32 race, uint32 chrClass, uint8 level, bool atCreation);
     bool LoadTaxiMask(std::string_view data);
 
     [[nodiscard]] bool IsTaximaskNodeKnown(uint32 nodeidx) const

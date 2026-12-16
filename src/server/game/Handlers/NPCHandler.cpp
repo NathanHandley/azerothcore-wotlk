@@ -110,6 +110,15 @@ void WorldSession::SendTrainerList(Creature* npc)
         return;
     }
 
+    // MergedWorlds FC1 (Integrator T993, Lane Core review): a world-class trainer with no spells never sends its (empty) window, on the direct
+    // CMSG_TRAINER_LIST path too, as the gossip menu hides its option (PlayerGossip.cpp).  World-class (type 4) only: stock trainers unchanged
+    if (trainer->IsWorldClass() && trainer->GetSpells().empty())
+    {
+        LOG_DEBUG("network", "WorldSession: SendTrainerList - world-class trainer {} at {} has no spells; nothing sent", trainer->GetTrainerId(),
+            npc->GetGUID().ToString().c_str());
+        return;
+    }
+
     npc->PauseMovementForInteraction();
 
     trainer->SendSpells(npc, _player, GetSessionDbLocaleIndex());
@@ -791,6 +800,10 @@ void WorldSession::HandleRepairItemOpcode(WorldPacket& recvData)
         LOG_DEBUG("network", "ITEM: Repair item, item {}, npc {}", itemGUID.ToString(), npcGUID.ToString());
 
         Item* item = _player->GetItemByGuid(itemGUID);
+        // MergedWorlds equipment per class (stage 8): a class's item in its container is mended where it is, as repair all mends it.
+        // GetItemByGuid never finds such an item, so it is looked for here (DurabilityRepair brings a Face or Arms item back into effect)
+        if (!item)
+            item = _player->GetClassEquipmentItemByGuid(itemGUID);
         if (item)
             _player->DurabilityRepair(item->GetPos(), true, discountMod, guildBank);
     }

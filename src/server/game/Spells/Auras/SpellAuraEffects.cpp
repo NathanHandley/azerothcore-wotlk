@@ -16,6 +16,7 @@
  */
 
 #include "SpellAuraEffects.h"
+#include "MWInversion.h"
 #include "AreaDefines.h"
 #include "BattlefieldMgr.h"
 #include "Battleground.h"
@@ -32,6 +33,8 @@
 #include "OutdoorPvPMgr.h"
 #include "Pet.h"
 #include "Player.h"
+#include "MWMeta.h"
+#include "MWAstralPassage.h"
 #include "ReputationMgr.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
@@ -460,7 +463,7 @@ int32 AuraEffect::CalculateAmount(Unit* caster)
     if (!amount && caster)
         if (ObjectGuid itemGUID = GetBase()->GetCastItemGUID())
             if (Player* playerCaster = caster->ToPlayer())
-                if (Item* castItem = playerCaster->GetItemByGuid(itemGUID))
+                if (Item* castItem = playerCaster->GetItemInEffectByGuid(itemGUID))     // MergedWorlds stage 8 chunk 8.5b: an item in effect in a class container too
                     if (castItem->GetItemSuffixFactor())
                     {
                         ItemRandomSuffixEntry const* item_rand_suffix = sItemRandomSuffixStore.LookupEntry(std::abs(castItem->GetItemRandomPropertyId()));
@@ -1090,6 +1093,23 @@ void AuraEffect::PeriodicTick(AuraApplication* aurApp, Unit* caster) const
 
     Unit* target = aurApp->GetTarget();
 
+    if (aurApp->IsInverted())
+    {
+        auto direction = MWInversion::For(caster, target, GetSpellInfo());
+        if (!direction || !MWInversion::Allows(caster, target, direction))
+            return;
+        if (GetAuraType() == SPELL_AURA_PERIODIC_DAMAGE || GetAuraType() == SPELL_AURA_PERIODIC_DAMAGE_PERCENT)
+        {
+            HandlePeriodicHealAurasTick(target, caster);
+            return;
+        }
+        if (GetAuraType() == SPELL_AURA_PERIODIC_HEAL)
+        {
+            HandlePeriodicDamageAurasTick(target, caster);
+            return;
+        }
+    }
+
     // Update serverside orientation of tracking channeled auras on periodic update ticks
     // exclude players because can turn during channeling and shouldn't desync orientation client/server
     if (caster && !caster->IsPlayer() && m_spellInfo->IsChanneled() && m_spellInfo->HasAttribute(SPELL_ATTR1_TRACK_TARGET_IN_CHANNEL))
@@ -1418,50 +1438,53 @@ void AuraEffect::HandleShapeshiftBoosts(Unit* target, bool apply) const
                     target->CastSpell(target, itr->first, true, nullptr, this, target->GetGUID());
             }
 
-            // xinef: talent stance auras are not on m_spells map, so iterate talents
+            // xinef: talent stance auras are not on m_spells map, so iterate talents.  MergedWorlds stage 6 chunk 6.4b (MWDevNotes research 11a 3.4):
+            // the rank in effect (PlayerTalent::effectSpell, 0 while the talent is wholly held), so a form or stance never casts a held rank
             PlayerTalentMap const& tl_list = player->GetTalentMap();
             for (PlayerTalentMap::const_iterator itr = tl_list.begin(); itr != tl_list.end(); ++itr)
             {
                 if (itr->second->State == PLAYERSPELL_REMOVED || !itr->second->IsInSpec(player->GetActiveSpec()))
                     continue;
 
-                if (itr->first == spellId || itr->first == spellId2)
+                uint32 const talentEffectSpell = itr->second->effectSpell;
+                if (!talentEffectSpell)
+                    continue;
+
+                if (talentEffectSpell == spellId || talentEffectSpell == spellId2)
                     continue;
 
                 // Xinef: skip talents with effect learn spell
-                SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(itr->first);
+                SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(talentEffectSpell);
                 if (!spellInfo || !spellInfo->HasAttribute(SpellAttr0(SPELL_ATTR0_PASSIVE | SPELL_ATTR0_DO_NOT_DISPLAY)) || spellInfo->HasEffect(SPELL_EFFECT_LEARN_SPELL))
                     continue;
 
                 if (spellInfo->Stances & (1 << (GetMiscValue() - 1)))
-                    target->CastSpell(target, itr->first, true, nullptr, this, target->GetGUID());
+                    target->CastSpell(target, talentEffectSpell, true, nullptr, this, target->GetGUID());
             }
 
-            // Also do it for Glyphs
-            for (uint32 i = 0; i < MAX_GLYPH_SLOT_INDEX; ++i)
+            // Also do it for Glyphs.  MergedWorlds stage 6 chunk 6.4c (MWDevNotes research 11a 6.3): the glyphs in effect, both active WoW classes'
+            // selected pages, active spec, open sockets only (with one WoW class whose level opens the sockets it uses: the stock six)
+            player->ForEachGlyphInEffect([&](uint8 /*pageSlot*/, uint8 /*socket*/, uint32 glyphId)
             {
-                if (uint32 glyphId = player->GetGlyph(i))
+                if (GlyphPropertiesEntry const* glyph = sGlyphPropertiesStore.LookupEntry(glyphId))
                 {
-                    if (GlyphPropertiesEntry const* glyph = sGlyphPropertiesStore.LookupEntry(glyphId))
-                    {
-                        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(glyph->SpellId);
-                        if (!spellInfo || !spellInfo->HasAttribute(SpellAttr0(SPELL_ATTR0_PASSIVE | SPELL_ATTR0_DO_NOT_DISPLAY)))
-                            continue;
-                        if (spellInfo->Stances & (1 << (GetMiscValue() - 1)))
-                            target->CastSpell(target, glyph->SpellId, TriggerCastFlags(TRIGGERED_FULL_MASK & ~(TRIGGERED_IGNORE_SHAPESHIFT | TRIGGERED_IGNORE_CASTER_AURASTATE)), nullptr, this, target->GetGUID());
-                    }
+                    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(glyph->SpellId);
+                    if (!spellInfo || !spellInfo->HasAttribute(SpellAttr0(SPELL_ATTR0_PASSIVE | SPELL_ATTR0_DO_NOT_DISPLAY)))
+                        return;
+                    if (spellInfo->Stances & (1 << (GetMiscValue() - 1)))
+                        target->CastSpell(target, glyph->SpellId, TriggerCastFlags(TRIGGERED_FULL_MASK & ~(TRIGGERED_IGNORE_SHAPESHIFT | TRIGGERED_IGNORE_CASTER_AURASTATE)), nullptr, this, target->GetGUID());
                 }
-            }
+            });
 
-            // Leader of the Pack
-            if (player->HasTalent(17007, player->GetActiveSpec()))
+            // Leader of the Pack.  Stage 6 chunk 6.4b: in effect (research 11a 3.4)
+            if (player->HasTalentInEffect(17007, player->GetActiveSpec()))
             {
                 SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(24932);
                 if (spellInfo && spellInfo->Stances & (1 << (GetMiscValue() - 1)))
                     target->CastSpell(target, 24932, true, nullptr, this, target->GetGUID());
             }
-            // Improved Barkskin - apply/remove armor bonus due to shapeshift
-            if (player->HasTalent(63410, player->GetActiveSpec()) || player->HasTalent(63411, player->GetActiveSpec()))
+            // Improved Barkskin - apply/remove armor bonus due to shapeshift.  Stage 6 chunk 6.4b: in effect
+            if (player->HasTalentInEffect(63410, player->GetActiveSpec()) || player->HasTalentInEffect(63411, player->GetActiveSpec()))
             {
                 target->RemoveAurasDueToSpell(66530);
                 if (GetMiscValue() == FORM_TRAVEL || GetMiscValue() == FORM_NONE) // "while in Travel Form or while not shapeshifted"
@@ -1555,10 +1578,10 @@ void AuraEffect::HandleShapeshiftBoosts(Unit* target, bool apply) const
         if (spellId2)
             target->RemoveOwnedAura(spellId2);
 
-        // Improved Barkskin - apply/remove armor bonus due to shapeshift
+        // Improved Barkskin - apply/remove armor bonus due to shapeshift.  Stage 6 chunk 6.4b: in effect
         if (player)
         {
-            if (player->HasTalent(63410, player->GetActiveSpec()) || player->HasTalent(63411, player->GetActiveSpec()))
+            if (player->HasTalentInEffect(63410, player->GetActiveSpec()) || player->HasTalentInEffect(63411, player->GetActiveSpec()))
             {
                 target->RemoveAurasDueToSpell(66530);
                 target->CastSpell(target, 66530, true);
@@ -2164,14 +2187,14 @@ void AuraEffect::HandleAuraModShapeshift(AuraApplication const* aurApp, uint8 mo
                                 Rage_val += target->CalculateSpellDamage(target, spellInfo, 0) * 10;
                         }
 
-                        // Tactical Mastery - talent
+                        // Tactical Mastery - talent.  MergedWorlds stage 6 chunk 6.4b (research 11a 3.4): the rank in effect (none while held)
                         PlayerTalentMap const& tp_list = target->ToPlayer()->GetTalentMap();
                         for (PlayerTalentMap::const_iterator itr = tp_list.begin(); itr != tp_list.end(); ++itr)
                         {
                             if (itr->second->State == PLAYERSPELL_REMOVED || !itr->second->IsInSpec(target->ToPlayer()->GetActiveSpec()))
                                 continue;
 
-                            SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(itr->first);
+                            SpellInfo const* spellInfo = itr->second->effectSpell ? sSpellMgr->GetSpellInfo(itr->second->effectSpell) : nullptr;
                             if (spellInfo && spellInfo->SpellFamilyName == SPELLFAMILY_WARRIOR && spellInfo->SpellIconID == 139)
                                 Rage_val += target->CalculateSpellDamage(target, spellInfo, 0) * 10;
                         }
@@ -3013,6 +3036,9 @@ void AuraEffect::HandleFeignDeath(AuraApplication const* aurApp, uint8 mode, boo
 
 void AuraEffect::HandleModUnattackable(AuraApplication const* aurApp, uint8 mode, bool apply) const
 {
+    if (GetId() == MWAstralPassage::Emergence && (mode & AURA_EFFECT_HANDLE_REAL))
+        aurApp->GetTarget()->ApplyModFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE, apply);
+
     if (!(mode & AURA_EFFECT_HANDLE_SEND_FOR_CLIENT_MASK))
         return;
 
@@ -4489,6 +4515,10 @@ void AuraEffect::HandleAuraModIncreaseEnergy(AuraApplication const* aurApp, uint
     //if (int32(PowerType) != GetMiscValue())
     //    return;
 
+    // MergedWorlds power extension: UNIT_MOD_POWER_START + index is that power's own group for 0..31 only (past it, armor's and on)
+    if (!Unit::IsValidPowerIndex(PowerType))
+        return;
+
     UnitMods unitMod = UnitMods(static_cast<uint16>(UNIT_MOD_POWER_START) + PowerType);
 
     target->HandleStatFlatModifier(unitMod, TOTAL_VALUE, float(GetAmount()), apply);
@@ -4508,6 +4538,10 @@ void AuraEffect::HandleAuraModIncreaseEnergyPercent(AuraApplication const* aurAp
     // inside effect handlers is not a good idea
     //if (int32(PowerType) != GetMiscValue())
     //    return;
+
+    // MergedWorlds power extension: UNIT_MOD_POWER_START + index is that power's own group for 0..31 only (past it, armor's and on)
+    if (!Unit::IsValidPowerIndex(PowerType))
+        return;
 
     UnitMods unitMod = UnitMods(static_cast<uint16>(UNIT_MOD_POWER_START) + PowerType);
 
@@ -5602,8 +5636,13 @@ void AuraEffect::HandleChannelDeathItem(AuraApplication const* aurApp, uint8 mod
     InventoryResult msg = plCaster->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, GetSpellInfo()->Effects[m_effIndex].ItemType, count, &noSpaceForCount);
     if (msg != EQUIP_ERR_OK)
     {
+        // MergedWorlds stage 9 chunk 9.8 (Z5): earned by a kill (the Drain Soul and Shadowburn scripts give it only for an honor or experience
+        // target): what no inventory has room for is mailed (a capped item, the Soul Shard's 32, within its cap with the mailbox counted); the stock
+        // error only when nothing was mailed
+        uint32 const mailed = plCaster->MailItemsWithNoRoom(GetSpellInfo()->Effects[m_effIndex].ItemType, count, noSpaceForCount, msg, 0, "a channel's death item");
         count -= noSpaceForCount;
-        plCaster->SendEquipError(msg, nullptr, nullptr, GetSpellInfo()->Effects[m_effIndex].ItemType);
+        if (!mailed)
+            plCaster->SendEquipError(msg, nullptr, nullptr, GetSpellInfo()->Effects[m_effIndex].ItemType);
         if (count == 0)
             return;
     }
@@ -5750,26 +5789,31 @@ void AuraEffect::HandleAuraConvertRune(AuraApplication const* aurApp, uint8 mode
 
     Player* player = target->ToPlayer();
 
+    // MergedWorlds stage 5 (chunk 5.4, D52; research 10 section 5.4 item 3, as chunk 5.1 did for Aura::HandleAuraSpecificMods): the removal is not
+    // fenced.  Every Player has a runes block, and a class switch puts the new class set in memory before its reload takes the auras off, so a
+    // Death Knight Secondary that is leaving would fail the fence here and keep its runes converted, with pointers to an aura that no longer
+    // exists, until InitRunes.  Only a rune this aura converted matches (a player without the Death Knight has none); the apply stays fenced
+    if (!apply)
+    {
+        player->RemoveRunesByAuraEffect(this);
+        return;
+    }
+
     if (!player->IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_ABILITY))
         return;
 
     uint32 runes = m_amount;
     // convert number of runes specified in aura amount of rune type in miscvalue to runetype in miscvalueb
-    if (apply)
+    for (uint32 i = 0; i < MAX_RUNES && runes; ++i)
     {
-        for (uint32 i = 0; i < MAX_RUNES && runes; ++i)
+        if (GetMiscValue() != player->GetCurrentRune(i))
+            continue;
+        if (!player->GetRuneCooldown(i))
         {
-            if (GetMiscValue() != player->GetCurrentRune(i))
-                continue;
-            if (!player->GetRuneCooldown(i))
-            {
-                player->AddRuneByAuraEffect(i, RuneType(GetMiscValueB()), this);
-                --runes;
-            }
+            player->AddRuneByAuraEffect(i, RuneType(GetMiscValueB()), this);
+            --runes;
         }
     }
-    else
-        player->RemoveRunesByAuraEffect(this);
 }
 
 void AuraEffect::HandleAuraLinked(AuraApplication const* aurApp, uint8 mode, bool apply) const
@@ -6062,7 +6106,7 @@ void AuraEffect::HandlePeriodicTriggerSpellAuraTick(Unit* target, Unit* caster) 
                                     if (!creature->GetCreatureTemplate()->SkinLootId)
                                         return;
 
-                                    player->AutoStoreLoot(creature->GetCreatureTemplate()->SkinLootId, LootTemplates_Skinning, true);
+                                    player->AutoStoreLoot(creature->GetCreatureTemplate()->SkinLootId, LootTemplates_Skinning, true, true);   // MergedWorlds chunk 9.8: the cloud is used up: mailed when no room
 
                                     creature->DespawnOrUnsummon();
                                 }
@@ -6560,7 +6604,7 @@ void AuraEffect::HandlePeriodicHealAurasTick(Unit* target, Unit* caster) const
     // ignore negative values (can be result apply spellmods to aura damage
     int32 damage = std::max(m_amount, 0);
 
-    if (GetAuraType() == SPELL_AURA_OBS_MOD_HEALTH)
+    if (GetAuraType() == SPELL_AURA_OBS_MOD_HEALTH || GetAuraType() == SPELL_AURA_PERIODIC_DAMAGE_PERCENT)
     {
         // Taken mods
         float TakenTotalMod = 1.0f;
@@ -6774,6 +6818,14 @@ void AuraEffect::HandleObsModPowerAuraTick(Unit* target, Unit* caster) const
 
     // ignore negative values (can be result apply spellmods to aura damage
     uint32 amount = std::max(m_amount, 0) * target->GetMaxPower(PowerType) / 100;
+
+    // MergedWorlds Meta Progression (30-M3b-core review S7, read site 40; RestorationPowerPct): a percent-of-max periodic restore (Evocation, Mana Tide
+    // Totem, Hymn of Hope) the factor more, for the player caster, or a totem's owner (T11: a totem takes its owner's); never happiness
+    if (amount > 0 && PowerType != POWER_HAPPINESS && caster)
+        if (Player const* metaPlayer = caster->IsTotem() ? caster->GetCharmerOrOwnerPlayerOrPlayerItself() : caster->ToPlayer())
+            if (float const metaBonus = metaPlayer->GetMetaBonus(MW_META_STAT_RESTORATION_POWER_PCT))
+                amount = uint32(float(amount) * Player::GetMetaFactor(metaBonus));
+
     LOG_DEBUG("spells.aura.effect", "PeriodicTick: {} energize {} for {} dmg inflicted by {}",
                     GetCasterGUID().ToString(), target->GetGUID().ToString(), amount, GetId());
     SpellPeriodicAuraLogInfo pInfo(this, amount, 0, 0, 0, 0.0f, false);
@@ -6808,6 +6860,13 @@ void AuraEffect::HandlePeriodicEnergizeAuraTick(Unit* target, Unit* caster) cons
 
     // ignore negative values (can be result apply spellmods to aura damage
     int32 amount = std::max(m_amount, 0);
+
+    // MergedWorlds Meta Progression (30-M3b-core, read site 40; RestorationPowerPct): a player caster's periodic restore of a resource other than health
+    // (not happiness), the factor more at each tick (the direct restore is Unit::EnergizeBySpell's); a totem's owner holds it (review S7, T11)
+    if (amount > 0 && PowerType != POWER_HAPPINESS && caster)
+        if (Player const* metaPlayer = caster->IsTotem() ? caster->GetCharmerOrOwnerPlayerOrPlayerItself() : caster->ToPlayer())
+            if (float const metaBonus = metaPlayer->GetMetaBonus(MW_META_STAT_RESTORATION_POWER_PCT))
+                amount = int32(float(amount) * Player::GetMetaFactor(metaBonus));
 
     SpellPeriodicAuraLogInfo pInfo(this, amount, 0, 0, 0, 0.0f, false);
     target->SendPeriodicAuraLog(&pInfo);

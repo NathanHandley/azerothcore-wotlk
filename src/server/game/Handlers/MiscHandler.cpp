@@ -35,6 +35,8 @@
 #include "Language.h"
 #include "Log.h"
 #include "LootMgr.h"
+#include "MWAbilityLink.h"
+#include "MWModuleGuardians.h"
 #include "MapMgr.h"
 #include "MiscPackets.h"
 #include "Object.h"
@@ -274,12 +276,13 @@ void WorldSession::HandleWhoOpcode(WorldPacket& recvData)
     // MergedWorlds: a MergedWorlds client ends the packet with its world block (WhoListCacheMgr.h): the world filter (w-), and that it reads
     // the world block of the answer
     bool isWorldBlockClient = false;
+    bool isRoleBlockClient = false;     // MW-DEV chunk 18.31 (D745): it sent WHO_LIST_MERGEDWORLDS_MAGIC_ROLES, the block with the two roles a row
     std::wstring wpacketWorldName;
     if (recvData.rpos() + sizeof(uint32) <= recvData.size())
     {
         uint32 magic = 0;
         recvData >> magic;
-        if (magic == WHO_LIST_MERGEDWORLDS_MAGIC)
+        if (magic == WHO_LIST_MERGEDWORLDS_MAGIC || magic == WHO_LIST_MERGEDWORLDS_MAGIC_ROLES)
         {
             std::string packetWorldName;
             recvData >> packetWorldName;
@@ -287,6 +290,7 @@ void WorldSession::HandleWhoOpcode(WorldPacket& recvData)
                 return;
             wstrToLower(wpacketWorldName);
             isWorldBlockClient = true;
+            isRoleBlockClient = magic == WHO_LIST_MERGEDWORLDS_MAGIC_ROLES;
         }
     }
 
@@ -445,10 +449,10 @@ void WorldSession::HandleWhoOpcode(WorldPacket& recvData)
     data.put(0, displaycount);                            // insert right count, count displayed
     data.put(4, matchCount);                              // insert right count, count of matches
 
-    // MergedWorlds: the world block, after the stock fields, to a client that asked for it
+    // MergedWorlds: the world block, after the stock fields, to a client that asked for it (with its own magic: MWW1, or MWW2 with the roles)
     if (isWorldBlockClient)
     {
-        data << uint32(WHO_LIST_MERGEDWORLDS_MAGIC);
+        data << uint32(isRoleBlockClient ? WHO_LIST_MERGEDWORLDS_MAGIC_ROLES : WHO_LIST_MERGEDWORLDS_MAGIC);
         for (WhoListWorldInfo const* worldInfo : displayedWorldInfos)
         {
             uint8 classFlags = 0;
@@ -460,6 +464,11 @@ void WorldSession::HandleWhoOpcode(WorldPacket& recvData)
             data << uint8(classFlags);
             data << (worldInfo->IsPrimaryClassTheClass ? std::string() : worldInfo->PrimaryClass);
             data << (worldInfo->IsSecondaryClassTheClass ? std::string() : worldInfo->SecondaryClass);
+            if (isRoleBlockClient)
+            {
+                data << uint8(worldInfo->PrimaryRole);      // MW-DEV chunk 18.31: MWClassRole, 0 unset
+                data << uint8(worldInfo->SecondaryRole);
+            }
         }
     }
 
@@ -832,10 +841,17 @@ void WorldSession::HandleAreaTriggerOpcode(WorldPacket& recv_data)
     if (!at)
         return;
 
+    // MergedWorlds (MW-DEV A1b, astral; plan Rev 1 item 1): the trigger's map is resolved once, here, so a trigger touched on an astral twin leads
+    // to the twin of its target (when the character may stand there) for the map test, the enter check, the corpse compare and the teleport,
+    // which then goes EXACT.  On a physical map with no astral target, the target unchanged
+    uint32 triggerOptions = TELE_TO_NOT_LEAVE_TRANSPORT;
+    uint32 const targetMapId = player->ResolveTravelMap(at->target_mapId, triggerOptions);
+    triggerOptions |= TELE_TO_EXACT_MAP;
+
     bool teleported = false;
-    if (player->GetMapId() != at->target_mapId)
+    if (player->GetMapId() != targetMapId)
     {
-       if (Map::EnterState denyReason = sMapMgr->PlayerCannotEnter(at->target_mapId, player, false))
+       if (Map::EnterState denyReason = sMapMgr->PlayerCannotEnter(targetMapId, player, false))
         {
             bool reviveAtTrigger = false; // should we revive the player if he is trying to enter the correct instance?
             switch (denyReason)
@@ -855,7 +871,7 @@ void WorldSession::HandleAreaTriggerOpcode(WorldPacket& recv_data)
             {
                 if (!player->IsAlive() && player->HasCorpse())
                 {
-                    if (player->GetCorpseLocation().GetMapId() == at->target_mapId)
+                    if (player->GetCorpseLocation().GetMapId() == targetMapId)
                     {
                         player->ResurrectPlayer(0.5f);
                         player->SpawnCorpseBones();
@@ -872,7 +888,7 @@ void WorldSession::HandleAreaTriggerOpcode(WorldPacket& recv_data)
     }
 
     if (!teleported)
-        player->TeleportTo(at->target_mapId, at->target_X, at->target_Y, at->target_Z, at->target_Orientation, TELE_TO_NOT_LEAVE_TRANSPORT);
+        player->TeleportTo(targetMapId, at->target_X, at->target_Y, at->target_Z, at->target_Orientation, triggerOptions);
 }
 
 void WorldSession::HandleUpdateAccountData(WorldPacket& recv_data)
@@ -974,6 +990,11 @@ void WorldSession::HandleSetActionButtonOpcode(WorldPacket& recv_data)
     uint8  type   = ACTION_BUTTON_TYPE(packetData);
 
     LOG_DEBUG("network.opcode", "BUTTON: {} ACTION: {} TYPE: {}", button, action, type);
+
+    // MergedWorlds 29-E1 (research 29 section 3.3, PLAN.md contract 2): a stock change that clears the button's Ability Link sends 0x563 again
+    ActionButton const* linkedButton = GetPlayer()->GetActionButton(button);
+    bool const hadLink = linkedButton && linkedButton->linkSpell != 0;
+
     if (!packetData)
     {
         LOG_DEBUG("network.opcode", "MISC: Remove action from button {}", button);
@@ -1002,6 +1023,13 @@ void WorldSession::HandleSetActionButtonOpcode(WorldPacket& recv_data)
                 return;
         }
         GetPlayer()->addActionButton(button, action, type);
+    }
+
+    if (hadLink)
+    {
+        ActionButton const* after = GetPlayer()->GetActionButton(button);
+        if (!after || after->linkSpell == 0)
+            MWAbilityLink::SendActionLinks(GetPlayer());
     }
 }
 
@@ -1643,6 +1671,10 @@ void WorldSession::HandleRequestPetInfo(WorldPackets::Pet::RequestPetInfo& /*pac
         else
             _player->CharmSpellInitialize();
     }
+    // MergedWorlds (MW-DEV CORE-QUEUE 8k C1b, 21a-REVIEW MUST-1): a module guardian holding the pet frame gets its bar again after a UI reload
+    // (CharmSpellInitialize builds for the frame holder, with the module's shown stance).  Every other unit (Feral Spirit, other guardians) as stock
+    else if (Unit* minion = ObjectAccessor::GetUnit(*_player, _player->GetMinionGUID()); minion && MWModuleGuardians::IsOwnedBy(minion, _player))
+        _player->CharmSpellInitialize();
 }
 
 void WorldSession::HandleSetTaxiBenchmarkOpcode(WorldPacket& recv_data)

@@ -20,6 +20,7 @@
 #include "GameGraveyard.h"
 #include "Language.h"
 #include "MapMgr.h"
+#include "MapWorlds.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "RBAC.h"
@@ -341,7 +342,9 @@ public:
         else
             player->SaveRecallPosition();
 
-        Map const* map = sMapMgr->CreateBaseMap(mapId);
+        // MergedWorlds (MW-DEV A1b r1 fix): the height of an astral id comes from its physical map (a twin loads its physical map's terrain,
+        // GridTerrainLoader), so a command never creates the twin Map; TeleportTo resolves or folds the id itself
+        Map const* map = sMapMgr->CreateBaseMap(MapWorlds::GetDataMapId(mapId));
         float z = std::max(map->GetHeight(x, y, MAX_HEIGHT), map->GetWaterLevel(x, y));
 
         player->TeleportTo(mapId, x, y, z, player->GetOrientation());
@@ -477,9 +480,13 @@ public:
             return false;
         }
 
-        Map const* map = sMapMgr->CreateBaseMap(mapId);
-
-        float z = locationValues.size() >= 3 ? locationValues[2] : std::max(map->GetHeight(x, y, MAX_HEIGHT), map->GetWaterLevel(x, y));
+        // MergedWorlds (MW-DEV A1b r1 fix): no twin Map is created for a height (as .go grid); a z given needs no map at all
+        float z = locationValues.size() >= 3 ? locationValues[2] : 0.0f;
+        if (locationValues.size() < 3)
+        {
+            Map const* map = sMapMgr->CreateBaseMap(MapWorlds::GetDataMapId(mapId));
+            z = std::max(map->GetHeight(x, y, MAX_HEIGHT), map->GetWaterLevel(x, y));
+        }
         // map ID (locationValues[3]) already handled above
         float o = locationValues.size() >= 5 ? locationValues[4] : player->GetOrientation();
 

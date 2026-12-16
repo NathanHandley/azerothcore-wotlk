@@ -123,7 +123,10 @@ void WorldSession::HandleBattlemasterJoinOpcode(WorldPacket& recvData)
         return;
 
     // expected bracket entry
-    PvPDifficultyEntry const* bracketEntry = GetBattlegroundBracketByLevel(bg->GetMapId(), _player->GetLevel());
+    // MergedWorlds stage 3b-2: the bracket of the level the character will have on the battleground's map (GetLevelForMap; the world level clamp
+    // of the map it stands on does not hold there), else a real 30 clamped to 20 would queue as 20-29 and play at 30.  For a random battleground
+    // the template's map, the one the bracket is read for (the stock battleground maps are all Azeroth's, so which of them changes nothing)
+    PvPDifficultyEntry const* bracketEntry = GetBattlegroundBracketByLevel(bg->GetMapId(), _player->GetLevelForMap(bg->GetMapId()));
     if (!bracketEntry)
         return;
 
@@ -469,7 +472,9 @@ void WorldSession::HandleBattleFieldPortOpcode(WorldPacket& recvData)
         GetPlayerInfo(), arenaType, unk2, bgTypeId_, action);
 
     // expected bracket entry
-    PvPDifficultyEntry const* bracketEntry = GetBattlegroundBracketByLevel(bg->GetMapId(), _player->GetLevel());
+    // MergedWorlds stage 3b-2: judged by the level the character will have on the battleground's map, as its queue's bracket was (GetLevelForMap)
+    uint8 const levelOnBattlegroundMap = _player->GetLevelForMap(bg->GetMapId());
+    PvPDifficultyEntry const* bracketEntry = GetBattlegroundBracketByLevel(bg->GetMapId(), levelOnBattlegroundMap);
     if (!bracketEntry)
         return;
 
@@ -486,10 +491,10 @@ void WorldSession::HandleBattleFieldPortOpcode(WorldPacket& recvData)
             LOG_DEBUG("bg.battleground", "Player {} {} has a deserter debuff, do not port him to battleground!", _player->GetName(), _player->GetGUID().ToString());
         }
 
-        if (_player->GetLevel() > bg->GetMaxLevel())
+        if (levelOnBattlegroundMap > bg->GetMaxLevel())
         {
             LOG_ERROR("network", "Player {} {} has level ({}) higher than maxlevel ({}) of battleground ({})! Do not port him to battleground!",
-                _player->GetName(), _player->GetGUID().ToString(), _player->GetLevel(), bg->GetMaxLevel(), bg->GetBgTypeID());
+                _player->GetName(), _player->GetGUID().ToString(), levelOnBattlegroundMap, bg->GetMaxLevel(), bg->GetBgTypeID());
             action = 0;
         }
     }
@@ -683,8 +688,8 @@ void WorldSession::HandleBattlefieldStatusOpcode(WorldPacket& /*recvData*/)
             if (!bgt)
                 continue;
 
-            // expected bracket entry
-            PvPDifficultyEntry const* bracketEntry = GetBattlegroundBracketByLevel(bgt->GetMapId(), _player->GetLevel());
+            // expected bracket entry (MergedWorlds stage 3b-2: of the level on the battleground's map, as the queue's was)
+            PvPDifficultyEntry const* bracketEntry = GetBattlegroundBracketByLevel(bgt->GetMapId(), _player->GetLevelForMap(bgt->GetMapId()));
             if (!bracketEntry)
                 continue;
 
@@ -760,7 +765,9 @@ void WorldSession::HandleBattlemasterJoinArena(WorldPacket& recvData)
     BattlegroundTypeId bgTypeId = bgt->GetBgTypeID();
 
     // expected bracket entry
-    PvPDifficultyEntry const* bracketEntry = GetBattlegroundBracketByLevel(bgt->GetMapId(), _player->GetLevel());
+    // MergedWorlds stage 3b-2: of the level the character will have in the arena (GetLevelForMap of the all-arenas template's map, the map the
+    // bracket is read for; the stock arena maps are all Azeroth's, so which of them changes nothing)
+    PvPDifficultyEntry const* bracketEntry = GetBattlegroundBracketByLevel(bgt->GetMapId(), _player->GetLevelForMap(bgt->GetMapId()));
     if (!bracketEntry)
         return;
 

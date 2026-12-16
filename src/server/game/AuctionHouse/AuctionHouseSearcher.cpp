@@ -669,7 +669,11 @@ bool AuctionHouseUsablePlayerInfo::PlayerCanUseItem(ItemTemplate const* proto) c
             return false;
     }
 
-    if ((proto->AllowableClass & classMask) == 0 || (proto->AllowableRace & raceMask) == 0)
+    // MergedWorlds stage 5b (chunk 5b.1): classMask 0 is a character with no active WoW class (a Primary of another world alone): only what every
+    // playable class may use (Player::HasWowClassIn's rule).  Every other character's mask is not 0, so its test is the one it always was
+    bool const classAllowed = classMask != 0 ? (proto->AllowableClass & classMask) != 0
+        : (uint32(proto->AllowableClass) & CLASSMASK_ALL_PLAYABLE) == CLASSMASK_ALL_PLAYABLE;
+    if (!classAllowed || (proto->AllowableRace & raceMask) == 0)
         return false;
 
     if (proto->RequiredSkill != 0)

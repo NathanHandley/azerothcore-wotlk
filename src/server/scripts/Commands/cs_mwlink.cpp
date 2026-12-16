@@ -1,0 +1,317 @@
+/*
+ * MergedWorlds 29-E1 (research 29 section 3.11): the .mwlink GM table, and the core scripts that drive the Ability Link (MWAbilityLink.h).
+ *
+ *   .mwlink info                     your links per button, the link cooldown, the last press, the apparition, your seated classes (or the
+ *                                    selected player's)
+ *   .mwlink set <button> <partner>   links the spell on stock action button <button> (0-119; the Lua slot minus 1) with <partner> (0 unlinks),
+ *                                    by 0x562's rules; 0x563 follows
+ *   .mwlink clear [button]           unlinks one button, or every button
+ *   .mwlink kinds <spell>            target kind, cast time, range, power, owner and why it is (not) linkable in 29-E1 (console too)
+ *   .mwlink cooldown reset           ends your link cooldown (0x564 kind 3)
+ *   .mwlink arm <button>             the next cast of that button's spell within 30 s is a linked press, as if the client had sent 0x561 (the
+ *                                    stock rig client sends none)
+ *   .mwlink tune [key [value]]       lists the running MW.AbilityLink.* values as conf lines, or sets one live and prints the conf line to keep
+ *                                    it (lost at a restart or a .reload config) (console too)
+ *   .mwlink preview [ms]             the apparition beside you for ms (default 3000) with the running values, without a cast
+ *
+ * The scripts: OnAfterConfigLoad reads the settings (startup and .reload config); the spell hooks run the press (calc cast time, prepare, cancel,
+ * cast); the player hooks remove the apparition at logout, death, a class switch and a map change, and send 0x564 kind 1 at login.
+ * The help text is a `command` row (data/sql/updates/pending_db_world, re-runnable).
+ */
+
+#include "Chat.h"
+#include "CommandScript.h"
+#include "MWAbilityLink.h"
+#include "MWClasses.h"
+#include "Player.h"
+#include "ScriptMgr.h"
+#include "Spell.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "StringFormat.h"
+#include <algorithm>
+#include "WorldSession.h"
+
+using namespace Acore::ChatCommands;
+
+class mwlink_commandscript : public CommandScript
+{
+public:
+    mwlink_commandscript() : CommandScript("mwlink_commandscript") { }
+
+    ChatCommandTable GetCommands() const override
+    {
+        static ChatCommandTable mwLinkCooldownTable =
+        {
+            { "reset",      HandleCooldownResetCommand, SEC_GAMEMASTER, Console::No  },
+        };
+        static ChatCommandTable mwLinkCommandTable =
+        {
+            { "info",       HandleInfoCommand,          SEC_GAMEMASTER, Console::No  },
+            { "set",        HandleSetCommand,           SEC_GAMEMASTER, Console::No  },
+            { "clear",      HandleClearCommand,         SEC_GAMEMASTER, Console::No  },
+            { "kinds",      HandleKindsCommand,         SEC_GAMEMASTER, Console::Yes },
+            { "cooldown",   mwLinkCooldownTable },
+            { "arm",        HandleArmCommand,           SEC_GAMEMASTER, Console::No  },
+            { "tune",       HandleTuneCommand,          SEC_GAMEMASTER, Console::Yes },
+            { "preview",    HandlePreviewCommand,       SEC_GAMEMASTER, Console::No  },
+        };
+        static ChatCommandTable commandTable =
+        {
+            { "mwlink",     mwLinkCommandTable },
+        };
+        return commandTable;
+    }
+
+    static Player* SessionPlayer(ChatHandler* handler)
+    {
+        WorldSession* session = handler->GetSession();
+        return session ? session->GetPlayer() : nullptr;
+    }
+
+    static bool Fail(ChatHandler* handler, std::string const& text)
+    {
+        handler->SendSysMessage(text);
+        handler->SetSentErrorMessage(true);
+        return false;
+    }
+
+    static bool HandleInfoCommand(ChatHandler* handler)
+    {
+        Player* target = handler->getSelectedPlayerOrSelf();
+        if (!target)
+            return Fail(handler, "No player.");
+        for (std::string const& line : MWAbilityLink::DescribePlayer(target))
+            handler->SendSysMessage(line);
+        return true;
+    }
+
+    static bool HandleSetCommand(ChatHandler* handler, uint8 button, uint32 partner)
+    {
+        Player* player = SessionPlayer(handler);
+        if (!player)
+            return false;
+        ActionButton const* actionButton = player->GetActionButton(button);
+        uint32 const trigger = actionButton && actionButton->GetType() == ACTION_BUTTON_SPELL ? actionButton->GetAction() : 0;
+        std::string why;
+        bool const done = MWAbilityLink::SetLink(player, button, trigger, partner, false, why);
+        if (player->GetGameFormWorld() == MW_CLASS_WORLD_NONE)     // a form bar shows no links (review S1)
+            MWAbilityLink::SendActionLinks(player);
+        if (!done)
+            return Fail(handler, "Ability Link refused: " + why);
+        if (partner)
+            handler->SendSysMessage(Acore::StringFormat("Button {} (action slot {}): {} is linked with {}. Press it to cast both (the stock client: .mwlink arm {} first).",
+                uint32(button), uint32(button) + 1, trigger, partner, uint32(button)));
+        else
+            handler->SendSysMessage(Acore::StringFormat("Button {} unlinked.", uint32(button)));
+        return true;
+    }
+
+    static bool HandleClearCommand(ChatHandler* handler, Optional<uint8> button)
+    {
+        Player* player = SessionPlayer(handler);
+        if (!player)
+            return false;
+        std::vector<uint8> linked;
+        for (auto const& [slot, actionButton] : player->GetActionButtons())
+            if (actionButton.uState != ACTIONBUTTON_DELETED && actionButton.linkSpell && (!button || *button == slot))
+                linked.push_back(slot);
+        for (uint8 slot : linked)
+            player->SetActionButtonLink(slot, 0);
+        if (player->GetGameFormWorld() == MW_CLASS_WORLD_NONE)     // a form bar shows no links (review S1)
+            MWAbilityLink::SendActionLinks(player);
+        handler->SendSysMessage(Acore::StringFormat("{} link(s) cleared.", linked.size()));
+        return true;
+    }
+
+    static bool HandleKindsCommand(ChatHandler* handler, uint32 spellId)
+    {
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
+        if (!spellInfo)
+            return Fail(handler, Acore::StringFormat("No spell {}.", spellId));
+
+        Player* player = SessionPlayer(handler);
+        char const* name = spellInfo->SpellName[0] ? spellInfo->SpellName[0] : "?";
+        int32 const baseCast = spellInfo->CastTimeEntry ? spellInfo->CastTimeEntry->CastTime : 0;
+        handler->SendSysMessage(Acore::StringFormat("Spell {} '{}': kind {}; cast {} ms (base){}", spellId, name,
+            MWAbilityLink::TargetKindName(MWAbilityLink::GetTargetKind(spellInfo)), baseCast,
+            player ? Acore::StringFormat(", {} ms for you now", spellInfo->CalcCastTime(player)) : std::string()));
+        handler->SendSysMessage(Acore::StringFormat("  range {:.1f} - {:.1f} yd (hostile, base){}; power type {} cost {} (+{}% of base); GCD {} ms; cooldown {} ms, category {} ({} ms)",
+            spellInfo->GetMinRange(false), spellInfo->GetMaxRange(false), player ? Acore::StringFormat(", {:.1f} yd for you", spellInfo->GetMaxRange(false, player)) : std::string(),
+            spellInfo->PowerType, player ? spellInfo->CalcPowerCost(player, spellInfo->GetSchoolMask()) : int32(spellInfo->ManaCost), spellInfo->ManaCostPercentage,
+            spellInfo->StartRecoveryTime, spellInfo->RecoveryTime, spellInfo->GetCategory(), spellInfo->CategoryRecoveryTime));
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+            if (spellInfo->Effects[i].IsEffect())
+                handler->SendSysMessage(Acore::StringFormat("  effect {}: {} targets {} / {}", uint32(i), uint32(spellInfo->Effects[i].Effect),
+                    uint32(spellInfo->Effects[i].TargetA.GetTarget()), uint32(spellInfo->Effects[i].TargetB.GetTarget())));
+
+        std::string why;
+        if (MWAbilityLink::IsExcludedSpell(spellInfo, why))
+            handler->SendSysMessage("  never linkable: " + why);
+        else if (!MWAbilityLink::PassesE1Gate(spellInfo, spellInfo, why))
+            handler->SendSysMessage("  not in 29-E1: " + why);
+        else
+            handler->SendSysMessage("  passes the 29-E1 gate (cast time, one enemy, not channelled)");
+
+        if (player)
+        {
+            uint8 const world = MWAbilityLink::GetOwnerWorld(player, spellId);
+            handler->SendSysMessage(Acore::StringFormat("  for you: owner world {}; known {}, castable now {}, learned class spell {}",
+                world == MW_CLASS_WORLD_NONE ? std::string("none (not a spell of your seated classes)") : std::to_string(world),
+                player->HasSpell(spellId) ? "yes" : "no", player->HasActiveSpell(spellId) ? "yes" : "no",
+                player->HasLearnedClassSpell(spellId) ? "yes" : "no"));
+        }
+        return true;
+    }
+
+    static bool HandleCooldownResetCommand(ChatHandler* handler)
+    {
+        Player* player = SessionPlayer(handler);
+        if (!player)
+            return false;
+        MWAbilityLink::ResetCooldown(player);
+        handler->SendSysMessage("Link cooldown reset.");
+        return true;
+    }
+
+    static bool HandleArmCommand(ChatHandler* handler, uint8 button)
+    {
+        Player* player = SessionPlayer(handler);
+        if (!player)
+            return false;
+        ActionButton const* actionButton = player->GetActionButton(button);
+        if (!actionButton || actionButton->GetType() != ACTION_BUTTON_SPELL || !actionButton->linkSpell)
+            return Fail(handler, Acore::StringFormat("Button {} holds no linked spell (.mwlink info).", uint32(button)));
+        std::string why;
+        if (!MWAbilityLink::StoreIntent(player, 0, actionButton->GetAction(), actionButton->linkSpell, button, true, why))
+            return Fail(handler, "Not armed: " + why);
+        handler->SendSysMessage(Acore::StringFormat("Armed: your next cast of {} within 30 s is a linked press with {} (any other cast drops it).",
+            actionButton->GetAction(), actionButton->linkSpell));
+        return true;
+    }
+
+    static bool HandleTuneCommand(ChatHandler* handler, Optional<std::string> key, Optional<std::string> value)
+    {
+        if (!key || !value)
+        {
+            handler->SendSysMessage("Running Ability Link values (paste a line into worldserver.conf, then .reload config, to keep a change):");
+            for (std::string const& line : MWAbilityLink::DescribeSettings())
+                if (!key || line.find(*key) != std::string::npos)
+                    handler->SendSysMessage("  " + line);
+            handler->SendSysMessage("Change one now: .mwlink tune <key> <value>, e.g. .mwlink tune Apparition.Distance 3");
+            return true;
+        }
+        std::string reply;
+        if (!MWAbilityLink::TuneSetting(*key, *value, reply))
+            return Fail(handler, "Not changed: " + reply);
+        handler->SendSysMessage("Set " + reply + " for the next Link Trigger. It is lost at a restart or .reload config; to keep it, put this line in the env's worldserver.conf, then .reload config:");
+        handler->SendSysMessage(reply);
+        return true;
+    }
+
+    static bool HandlePreviewCommand(ChatHandler* handler, Optional<uint32> ms)
+    {
+        Player* player = SessionPlayer(handler);
+        if (!player)
+            return false;
+        std::string why;
+        if (!MWAbilityLink::Preview(player, ms.value_or(3000), why))
+            return Fail(handler, "No preview: " + why);
+        handler->SendSysMessage(Acore::StringFormat("Apparition preview for {} ms.", std::clamp<uint32>(ms.value_or(3000), 500, 60000)));
+        return true;
+    }
+};
+
+// The settings: at startup and at every .reload config (World::LoadConfigSettings -> OnAfterConfigLoad)
+class mwlink_worldscript : public WorldScript
+{
+public:
+    mwlink_worldscript() : WorldScript("mwlink_worldscript", { WORLDHOOK_ON_AFTER_CONFIG_LOAD }) { }
+
+    void OnAfterConfigLoad(bool reload) override
+    {
+        MWAbilityLink::LoadSettings(reload);
+    }
+};
+
+// The press: OnSpellCalcCastTime decides and sets the joint time; OnSpellPrepare announces it (0x564) and summons the apparition; OnSpellCastCancel
+// ends it (code 11); OnSpellCast casts the partner as the player (code 12 or 10).  Each ignores triggered casts and the player's other casts
+class mwlink_allspellscript : public AllSpellScript
+{
+public:
+    mwlink_allspellscript() : AllSpellScript("mwlink_allspellscript",
+        { ALLSPELLHOOK_ON_CALC_CAST_TIME, ALLSPELLHOOK_ON_PREPARE, ALLSPELLHOOK_ON_CAST_CANCEL, ALLSPELLHOOK_ON_CAST }) { }
+
+    void OnSpellCalcCastTime(Spell* spell, int32& castTime) override
+    {
+        MWAbilityLink::OnCalcCastTime(spell, castTime);
+    }
+
+    void OnSpellPrepare(Spell* spell, Unit* /*caster*/, SpellInfo const* /*spellInfo*/) override
+    {
+        MWAbilityLink::OnPrepare(spell);
+    }
+
+    void OnSpellCastCancel(Spell* spell, Unit* /*caster*/, SpellInfo const* /*spellInfo*/, bool /*bySelf*/) override
+    {
+        MWAbilityLink::OnCancel(spell);
+    }
+
+    void OnSpellCast(Spell* spell, Unit* /*caster*/, SpellInfo const* /*spellInfo*/, bool /*skipCheck*/) override
+    {
+        MWAbilityLink::OnCast(spell);
+    }
+};
+
+// The apparition goes at once at logout (OnPlayerBeforeLogout: OnPlayerLogout is skipped on the MW-DEVOPS handoff path, design check S5), death,
+// a class switch and a far teleport (only a change of map: Blink and Charge keep it, S4); 0x564 kind 1 at login
+class mwlink_playerscript : public PlayerScript
+{
+public:
+    mwlink_playerscript() : PlayerScript("mwlink_playerscript",
+        { PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_BEFORE_LOGOUT, PLAYERHOOK_ON_PLAYER_JUST_DIED, PLAYERHOOK_ON_CLASS_SET_CHANGED, PLAYERHOOK_ON_BEFORE_TELEPORT,
+          PLAYERHOOK_ON_MAP_CHANGED }) { }
+
+    void OnPlayerLogin(Player* player) override
+    {
+        MWAbilityLink::OnLogin(player);
+    }
+
+    void OnPlayerBeforeLogout(Player* player) override
+    {
+        MWAbilityLink::RemoveNow(player, "logout");
+    }
+
+    void OnPlayerJustDied(Player* player) override
+    {
+        MWAbilityLink::RemoveNow(player, "death");
+    }
+
+    // Also fires from mod-everquest's login setter before the player is in the world (design check S11)
+    void OnPlayerClassSetChanged(Player* player) override
+    {
+        if (player->IsInWorld())
+            MWAbilityLink::RemoveNow(player, "class switch");
+    }
+
+    bool OnPlayerBeforeTeleport(Player* player, uint32 mapid, float /*x*/, float /*y*/, float /*z*/, float /*orientation*/, uint32 /*options*/,
+        Unit* /*target*/) override
+    {
+        if (player->IsInWorld() && mapid != player->GetMapId())
+            MWAbilityLink::RemoveNow(player, "map change");
+        return true;
+    }
+
+    void OnPlayerMapChanged(Player* player) override
+    {
+        MWAbilityLink::OnMapChanged(player);
+    }
+};
+
+void AddSC_mwlink_commandscript()
+{
+    new mwlink_commandscript();
+    new mwlink_worldscript();
+    new mwlink_allspellscript();
+    new mwlink_playerscript();
+}

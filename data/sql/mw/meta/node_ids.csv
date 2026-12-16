@@ -1,0 +1,442 @@
+gen_id|type|id|first_version|retired_version
+start-heavy|Heavy Start|1|1|
+start-light|Light Start|2|1|
+start-caster|Caster Start|3|1|
+start-support|Support Start|4|1|
+identity-symbiosis|Identity Symbiosis|101|1|
+identity-sync@light-caster|Identity Sync|102|1|
+caster/center-ring/+0|Cast|103|1|
+identity-sync@caster-support|Identity Sync|104|1|
+support/center-ring/+0|Aid|105|1|
+identity-sync@heavy-support|Identity Sync|106|1|
+heavy/center-ring/+0|Endurance|107|1|
+identity-sync@heavy-light|Identity Sync|108|1|
+light/center-ring/+0|Strike|109|1|
+light-caster/inner-ring/+0|Focus|110|1|
+light-caster/inner-ring/+1|Accuracy|111|1|
+caster/inner-ring/-1|Cast|112|1|
+swift-feet@caster|Swift Feet|113|1|
+caster/inner-ring/+1|Cast|114|1|
+caster-support/inner-ring/-1|Clarity|115|1|
+caster-support/inner-ring/+0|Persistence|116|1|
+caster-support/inner-ring/+1|Clarity|117|1|
+support/inner-ring/-1|Aid|118|1|
+swift-feet@support|Swift Feet|119|1|
+support/inner-ring/+1|Aid|120|1|
+heavy-support/inner-ring/-1|Mana|121|1|
+heavy-support/inner-ring/+0|Regeneration|122|1|
+heavy-support/inner-ring/+1|Mana|123|1|
+heavy/inner-ring/-1|Endurance|124|1|
+swift-feet@heavy|Swift Feet|125|1|
+heavy/inner-ring/+1|Endurance|126|1|
+heavy-light/inner-ring/-1|Energy|127|1|
+heavy-light/inner-ring/+0|Opportunity|128|1|
+heavy-light/inner-ring/+1|Energy|129|1|
+light/inner-ring/-1|Strike|130|1|
+swift-feet@light|Swift Feet|131|1|
+light/inner-ring/+1|Strike|132|1|
+light-caster/inner-ring/-1|Focus|133|1|
+light-caster/middle-ring/+0|Focus|134|1|
+light-caster/middle-ring/+1|Focus|135|1|
+light-caster/middle-ring/+2|Focus|136|1|
+light-caster/middle-ring/+3|Focus|137|1|
+light-caster/middle-ring/+4|Focus|138|1|
+caster/middle-ring/-4|Cast|139|1|
+caster/middle-ring/-3|Cast|140|1|
+caster/middle-ring/-2|Cast|141|1|
+caster/middle-ring/-1|Cast|142|1|
+caster/middle-ring/+1|Cast|143|1|
+caster/middle-ring/+2|Cast|144|1|
+caster/middle-ring/+3|Cast|145|1|
+caster/middle-ring/+4|Cast|146|1|
+caster-support/middle-ring/-4|Clarity|147|1|
+caster-support/middle-ring/-3|Clarity|148|1|
+caster-support/middle-ring/-2|Clarity|149|1|
+caster-support/middle-ring/-1|Clarity|150|1|
+caster-support/middle-ring/+0|Clarity|151|1|
+caster-support/middle-ring/+1|Clarity|152|1|
+caster-support/middle-ring/+2|Clarity|153|1|
+caster-support/middle-ring/+3|Clarity|154|1|
+caster-support/middle-ring/+4|Clarity|155|1|
+support/middle-ring/-4|Aid|156|1|
+support/middle-ring/-3|Aid|157|1|
+support/middle-ring/-2|Aid|158|1|
+support/middle-ring/-1|Aid|159|1|
+support/middle-ring/+1|Aid|160|1|
+support/middle-ring/+2|Aid|161|1|
+support/middle-ring/+3|Aid|162|1|
+support/middle-ring/+4|Aid|163|1|
+heavy-support/middle-ring/-4|Mana|164|1|
+heavy-support/middle-ring/-3|Mana|165|1|
+heavy-support/middle-ring/-2|Mana|166|1|
+heavy-support/middle-ring/-1|Mana|167|1|
+heavy-support/middle-ring/+0|Mana|168|1|
+heavy-support/middle-ring/+1|Mana|169|1|
+heavy-support/middle-ring/+2|Mana|170|1|
+heavy-support/middle-ring/+3|Mana|171|1|
+heavy-support/middle-ring/+4|Mana|172|1|
+heavy/middle-ring/-4|Endurance|173|1|
+heavy/middle-ring/-3|Endurance|174|1|
+heavy/middle-ring/-2|Endurance|175|1|
+heavy/middle-ring/-1|Endurance|176|1|
+heavy/middle-ring/+1|Endurance|177|1|
+heavy/middle-ring/+2|Endurance|178|1|
+heavy/middle-ring/+3|Endurance|179|1|
+heavy/middle-ring/+4|Endurance|180|1|
+heavy-light/middle-ring/-4|Energy|181|1|
+heavy-light/middle-ring/-3|Energy|182|1|
+heavy-light/middle-ring/-2|Energy|183|1|
+heavy-light/middle-ring/-1|Energy|184|1|
+heavy-light/middle-ring/+0|Energy|185|1|
+heavy-light/middle-ring/+1|Energy|186|1|
+heavy-light/middle-ring/+2|Energy|187|1|
+heavy-light/middle-ring/+3|Energy|188|1|
+heavy-light/middle-ring/+4|Energy|189|1|
+light/middle-ring/-4|Strike|190|1|
+light/middle-ring/-3|Strike|191|1|
+light/middle-ring/-2|Strike|192|1|
+light/middle-ring/-1|Strike|193|1|
+light/middle-ring/+1|Strike|194|1|
+light/middle-ring/+2|Strike|195|1|
+light/middle-ring/+3|Strike|196|1|
+light/middle-ring/+4|Strike|197|1|
+light-caster/middle-ring/-4|Focus|198|1|
+light-caster/middle-ring/-3|Focus|199|1|
+light-caster/middle-ring/-2|Focus|200|1|
+light-caster/middle-ring/-1|Focus|201|1|
+light-caster/outer-ring/+0|Accuracy|202|1|
+light-caster/outer-ring/+1|Accuracy|203|1|
+light-caster/outer-ring/+2|Accuracy|204|1|
+light-caster/outer-ring/+3|Accuracy|205|1|
+light-caster/outer-ring/+4|Accuracy|206|1|
+light-caster/outer-ring/+5|Accuracy|207|1|
+light-caster/outer-ring/+6|Accuracy|208|1|
+caster/outer-ring/-6|Recovery|209|1|
+caster/outer-ring/-5|Recovery|210|1|
+caster/outer-ring/-4|Recovery|211|1|
+caster/outer-ring/-3|Recovery|212|1|
+caster/outer-ring/-2|Recovery|213|1|
+caster/outer-ring/-1|Recovery|214|1|
+caster/outer-ring/+0|Recovery|215|1|
+caster/outer-ring/+1|Recovery|216|1|
+caster/outer-ring/+2|Recovery|217|1|
+caster/outer-ring/+3|Recovery|218|1|
+caster/outer-ring/+4|Recovery|219|1|
+caster/outer-ring/+5|Recovery|220|1|
+caster/outer-ring/+6|Recovery|221|1|
+caster-support/outer-ring/-6|Persistence|222|1|
+caster-support/outer-ring/-5|Persistence|223|1|
+caster-support/outer-ring/-4|Persistence|224|1|
+caster-support/outer-ring/-3|Persistence|225|1|
+caster-support/outer-ring/-2|Persistence|226|1|
+caster-support/outer-ring/-1|Persistence|227|1|
+caster-support/outer-ring/+0|Persistence|228|1|
+caster-support/outer-ring/+1|Persistence|229|1|
+caster-support/outer-ring/+2|Persistence|230|1|
+caster-support/outer-ring/+3|Persistence|231|1|
+caster-support/outer-ring/+4|Persistence|232|1|
+caster-support/outer-ring/+5|Persistence|233|1|
+caster-support/outer-ring/+6|Persistence|234|1|
+support/outer-ring/-6|Resilience|235|1|
+support/outer-ring/-5|Resilience|236|1|
+support/outer-ring/-4|Resilience|237|1|
+support/outer-ring/-3|Resilience|238|1|
+support/outer-ring/-2|Resilience|239|1|
+support/outer-ring/-1|Resilience|240|1|
+support/outer-ring/+0|Resilience|241|1|
+support/outer-ring/+1|Resilience|242|1|
+support/outer-ring/+2|Resilience|243|1|
+support/outer-ring/+3|Resilience|244|1|
+support/outer-ring/+4|Resilience|245|1|
+support/outer-ring/+5|Resilience|246|1|
+support/outer-ring/+6|Resilience|247|1|
+heavy-support/outer-ring/-6|Regeneration|248|1|
+heavy-support/outer-ring/-5|Regeneration|249|1|
+heavy-support/outer-ring/-4|Regeneration|250|1|
+heavy-support/outer-ring/-3|Regeneration|251|1|
+heavy-support/outer-ring/-2|Regeneration|252|1|
+heavy-support/outer-ring/-1|Regeneration|253|1|
+heavy-support/outer-ring/+0|Regeneration|254|1|
+heavy-support/outer-ring/+1|Regeneration|255|1|
+heavy-support/outer-ring/+2|Regeneration|256|1|
+heavy-support/outer-ring/+3|Regeneration|257|1|
+heavy-support/outer-ring/+4|Regeneration|258|1|
+heavy-support/outer-ring/+5|Regeneration|259|1|
+heavy-support/outer-ring/+6|Regeneration|260|1|
+heavy/outer-ring/-6|Hardiness|261|1|
+heavy/outer-ring/-5|Hardiness|262|1|
+heavy/outer-ring/-4|Hardiness|263|1|
+heavy/outer-ring/-3|Hardiness|264|1|
+heavy/outer-ring/-2|Hardiness|265|1|
+heavy/outer-ring/-1|Hardiness|266|1|
+heavy/outer-ring/+0|Hardiness|267|1|
+heavy/outer-ring/+1|Hardiness|268|1|
+heavy/outer-ring/+2|Hardiness|269|1|
+heavy/outer-ring/+3|Hardiness|270|1|
+heavy/outer-ring/+4|Hardiness|271|1|
+heavy/outer-ring/+5|Hardiness|272|1|
+heavy/outer-ring/+6|Hardiness|273|1|
+heavy-light/outer-ring/-6|Opportunity|274|1|
+heavy-light/outer-ring/-5|Opportunity|275|1|
+heavy-light/outer-ring/-4|Opportunity|276|1|
+heavy-light/outer-ring/-3|Opportunity|277|1|
+heavy-light/outer-ring/-2|Opportunity|278|1|
+heavy-light/outer-ring/-1|Opportunity|279|1|
+heavy-light/outer-ring/+0|Opportunity|280|1|
+heavy-light/outer-ring/+1|Opportunity|281|1|
+heavy-light/outer-ring/+2|Opportunity|282|1|
+heavy-light/outer-ring/+3|Opportunity|283|1|
+heavy-light/outer-ring/+4|Opportunity|284|1|
+heavy-light/outer-ring/+5|Opportunity|285|1|
+heavy-light/outer-ring/+6|Opportunity|286|1|
+light/outer-ring/-6|Haste|287|1|
+light/outer-ring/-5|Haste|288|1|
+light/outer-ring/-4|Haste|289|1|
+light/outer-ring/-3|Haste|290|1|
+light/outer-ring/-2|Haste|291|1|
+light/outer-ring/-1|Haste|292|1|
+light/outer-ring/+0|Haste|293|1|
+light/outer-ring/+1|Haste|294|1|
+light/outer-ring/+2|Haste|295|1|
+light/outer-ring/+3|Haste|296|1|
+light/outer-ring/+4|Haste|297|1|
+light/outer-ring/+5|Haste|298|1|
+light/outer-ring/+6|Haste|299|1|
+light-caster/outer-ring/-6|Accuracy|300|1|
+light-caster/outer-ring/-5|Accuracy|301|1|
+light-caster/outer-ring/-4|Accuracy|302|1|
+light-caster/outer-ring/-3|Accuracy|303|1|
+light-caster/outer-ring/-2|Accuracy|304|1|
+light-caster/outer-ring/-1|Accuracy|305|1|
+light-caster/spoke-in/1|Accuracy|306|1|
+light-caster/spoke-in/2|Focus|307|1|
+light-caster/spoke-in/3|Accuracy|308|1|
+light-caster/spoke-mid/1|Focus|309|1|
+light-caster/spoke-mid/2|Focus|310|1|
+light-caster/spoke-mid/3|Focus|311|1|
+light-caster/inner-keystone/1|Focus|312|1|
+battlemage|Battlemage|313|1|
+quickstep|Quickstep|314|1|
+hit-and-run|Hit and Run|315|1|
+run-and-gun|Run and Gun|316|1|
+skirmisher|Skirmisher|317|1|
+light-caster/middle-keystone/1|Focus|318|1|
+light-caster/middle-keystone/2|Focus|319|1|
+mindful-steps|Mindful Steps|320|1|
+light-caster/middle-cluster/1|Focus|321|1|
+light-caster/middle-cluster/2|Focus|322|1|
+steady-aim|Steady Aim|323|1|
+quick-draw|Quick Draw|324|1|
+practiced-hand|Practiced Hand|325|1|
+precision|Precision|326|1|
+light-caster/outer-cluster/1|Accuracy|327|1|
+light-caster/outer-cluster/2|Accuracy|328|1|
+keen-eye|Keen Eye|329|1|
+ruthless|Ruthless|330|1|
+overload|Overload|331|1|
+hyper-focus|Hyper Focus|332|1|
+light-caster/outer-keystone/1|Accuracy|333|1|
+light-caster/outer-keystone/2|Accuracy|334|1|
+astral-oscillation|Astral Oscillation|335|1|
+caster/center-spoke/1|Recovery|336|1|
+caster/center-spoke/2|Cast|337|1|
+caster/inner-keystone/1|Cast|338|1|
+caster/inner-keystone/2|Cast|339|1|
+caster/inner-keystone/3|Cast|340|1|
+spreading-misery|Spreading Misery|341|1|
+caster/spoke-mid/1|Cast|342|1|
+caster/spoke-mid/2|Cast|343|1|
+caster/spoke-mid/3|Cast|344|1|
+caster/spoke-out/1|Recovery|345|1|
+caster/spoke-out/2|Recovery|346|1|
+caster/middle-cluster/1|Cast|347|1|
+caster/middle-cluster/2|Cast|348|1|
+alacrity|Alacrity|349|1|
+chain-cast|Chain Cast|350|1|
+second-wind|Second Wind|351|1|
+encore|Encore|352|1|
+caster/outer-cluster/1|Recovery|353|1|
+caster/outer-cluster/2|Recovery|354|1|
+sorcery|Sorcery|355|1|
+spellweaving|Spellweaving|356|1|
+critical-mass|Critical Mass|357|1|
+potent-cast|Potent Cast|358|1|
+caster/outer-keystone/1|Recovery|359|1|
+caster/outer-keystone/2|Recovery|360|1|
+elemental-balance|Elemental Balance|361|1|
+caster-support/spoke-in/1|Persistence|362|1|
+caster-support/spoke-in/2|Clarity|363|1|
+caster-support/spoke-in/3|Persistence|364|1|
+caster-support/spoke-mid/1|Clarity|365|1|
+caster-support/spoke-mid/2|Clarity|366|1|
+caster-support/spoke-mid/3|Clarity|367|1|
+caster-support/inner-keystone/1|Clarity|368|1|
+unstable-companion|Unstable Companion|369|1|
+knit-wounds|Knit Wounds|370|1|
+tender-care|Tender Care|371|1|
+hardy-stock|Hardy Stock|372|1|
+resurgence|Resurgence|373|1|
+caster-support/middle-keystone/1|Clarity|374|1|
+caster-support/middle-keystone/2|Clarity|375|1|
+desperate-casting|Desperate Casting|376|1|
+caster-support/middle-cluster/1|Clarity|377|1|
+caster-support/middle-cluster/2|Clarity|378|1|
+lingering|Lingering|379|1|
+afterimage|Afterimage|380|1|
+abiding-will|Abiding Will|381|1|
+unending|Unending|382|1|
+caster-support/outer-cluster/1|Persistence|383|1|
+caster-support/outer-cluster/2|Persistence|384|1|
+serenity|Serenity|385|1|
+insight|Insight|386|1|
+benevolence|Benevolence|387|1|
+flowing-thought|Flowing Thought|388|1|
+caster-support/outer-keystone/1|Persistence|389|1|
+caster-support/outer-keystone/2|Persistence|390|1|
+continued-suffering|Continued Suffering|391|1|
+support/center-spoke/1|Resilience|392|1|
+support/center-spoke/2|Aid|393|1|
+support/inner-keystone/1|Aid|394|1|
+support/inner-keystone/2|Aid|395|1|
+support/inner-keystone/3|Aid|396|1|
+puppetmaster|Puppetmaster|397|1|
+bent-will|Bent Will|398|1|
+borrowed-strength|Borrowed Strength|399|1|
+tight-leash|Tight Leash|400|1|
+dominion|Dominion|401|1|
+support/spoke-mid/1|Aid|402|1|
+support/spoke-mid/2|Aid|403|1|
+support/spoke-mid/3|Aid|404|1|
+support/spoke-out/1|Resilience|405|1|
+support/spoke-out/2|Resilience|406|1|
+support/middle-cluster/1|Aid|407|1|
+support/middle-cluster/2|Aid|408|1|
+steadfast|Steadfast|409|1|
+purity|Purity|410|1|
+shake-it-off|Shake It Off|411|1|
+unyielding|Unyielding|412|1|
+support/outer-cluster/1|Resilience|413|1|
+support/outer-cluster/2|Resilience|414|1|
+triage|Triage|415|1|
+lasting-grace|Lasting Grace|416|1|
+wellspring|Wellspring|417|1|
+medic|Medic|418|1|
+support/outer-keystone/1|Resilience|419|1|
+support/outer-keystone/2|Resilience|420|1|
+protective-inheritance|Protective Inheritance|421|1|
+heavy-support/spoke-in/1|Regeneration|422|1|
+heavy-support/spoke-in/2|Mana|423|1|
+heavy-support/spoke-in/3|Regeneration|424|1|
+heavy-support/spoke-mid/1|Mana|425|1|
+heavy-support/spoke-mid/2|Mana|426|1|
+heavy-support/spoke-mid/3|Mana|427|1|
+heavy-support/inner-keystone/1|Mana|428|1|
+life-splash|Life Splash|429|1|
+sturdy-frame|Sturdy Frame|430|1|
+shared-mettle|Shared Mettle|431|1|
+battle-scarred|Battle Scarred|432|1|
+guardian-bond|Guardian Bond|433|1|
+heavy-support/middle-keystone/1|Mana|434|1|
+heavy-support/middle-keystone/2|Mana|435|1|
+exchange-suffering|Exchange Suffering|436|1|
+heavy-support/middle-cluster/1|Mana|437|1|
+heavy-support/middle-cluster/2|Mana|438|1|
+renewal|Renewal|439|1|
+scar-tissue|Scar Tissue|440|1|
+hale|Hale|441|1|
+regrowth|Regrowth|442|1|
+heavy-support/outer-cluster/1|Regeneration|443|1|
+heavy-support/outer-cluster/2|Regeneration|444|1|
+deep-well|Deep Well|445|1|
+generous-spirit|Generous Spirit|446|1|
+mind-and-body|Mind and Body|447|1|
+primal-mana|Primal Mana|448|1|
+heavy-support/outer-keystone/1|Regeneration|449|1|
+heavy-support/outer-keystone/2|Regeneration|450|1|
+all-for-others|All for Others|451|1|
+heavy/center-spoke/1|Hardiness|452|1|
+heavy/center-spoke/2|Endurance|453|1|
+heavy/inner-keystone/1|Endurance|454|1|
+heavy/inner-keystone/2|Endurance|455|1|
+heavy/inner-keystone/3|Endurance|456|1|
+blood-pact|Blood Pact|457|1|
+heavy/spoke-mid/1|Endurance|458|1|
+heavy/spoke-mid/2|Endurance|459|1|
+heavy/spoke-mid/3|Endurance|460|1|
+heavy/spoke-out/1|Hardiness|461|1|
+heavy/spoke-out/2|Hardiness|462|1|
+heavy/middle-cluster/1|Endurance|463|1|
+heavy/middle-cluster/2|Endurance|464|1|
+bulwark|Bulwark|465|1|
+ironclad|Ironclad|466|1|
+deflection|Deflection|467|1|
+fortitude|Fortitude|468|1|
+heavy/outer-cluster/1|Hardiness|469|1|
+heavy/outer-cluster/2|Hardiness|470|1|
+stout-heart|Stout Heart|471|1|
+thick-skin|Thick Skin|472|1|
+lifeblood|Lifeblood|473|1|
+vitality|Vitality|474|1|
+heavy/outer-keystone/1|Hardiness|475|1|
+heavy/outer-keystone/2|Hardiness|476|1|
+retributive-block|Retributive Block|477|1|
+heavy-light/spoke-in/1|Opportunity|478|1|
+heavy-light/spoke-in/2|Energy|479|1|
+heavy-light/spoke-in/3|Opportunity|480|1|
+heavy-light/spoke-mid/1|Energy|481|1|
+heavy-light/spoke-mid/2|Energy|482|1|
+heavy-light/spoke-mid/3|Energy|483|1|
+heavy-light/inner-keystone/1|Energy|484|1|
+channeler-s-focus|Channeler's Focus|485|1|
+long-stride|Long Stride|486|1|
+blitz|Blitz|487|1|
+pounce|Pounce|488|1|
+warpath|Warpath|489|1|
+heavy-light/middle-keystone/1|Energy|490|1|
+heavy-light/middle-keystone/2|Energy|491|1|
+reckless-swings|Reckless Swings|492|1|
+heavy-light/middle-cluster/1|Energy|493|1|
+heavy-light/middle-cluster/2|Energy|494|1|
+cunning|Cunning|495|1|
+sudden-strike|Sudden Strike|496|1|
+battle-hardened|Battle Hardened|497|1|
+opportunist|Opportunist|498|1|
+heavy-light/outer-cluster/1|Opportunity|499|1|
+heavy-light/outer-cluster/2|Opportunity|500|1|
+deep-reserves|Deep Reserves|501|1|
+overdrive|Overdrive|502|1|
+powerhouse|Powerhouse|503|1|
+supercharge|Supercharge|504|1|
+heavy-light/outer-keystone/1|Opportunity|505|1|
+heavy-light/outer-keystone/2|Opportunity|506|1|
+focused-commander|Focused Commander|507|1|
+kill-order|Kill Order|508|1|
+war-trained|War Trained|509|1|
+steady-hand|Steady Hand|510|1|
+ferocity|Ferocity|511|1|
+light/center-spoke/1|Haste|512|1|
+light/center-spoke/2|Strike|513|1|
+light/inner-keystone/1|Strike|514|1|
+light/inner-keystone/2|Strike|515|1|
+light/inner-keystone/3|Strike|516|1|
+lucky-strike|Lucky Strike|517|1|
+light/spoke-mid/1|Strike|518|1|
+light/spoke-mid/2|Strike|519|1|
+light/spoke-mid/3|Strike|520|1|
+light/spoke-out/1|Haste|521|1|
+light/spoke-out/2|Haste|522|1|
+light/middle-cluster/1|Strike|523|1|
+light/middle-cluster/2|Strike|524|1|
+quickening|Quickening|525|1|
+momentum|Momentum|526|1|
+adrenaline|Adrenaline|527|1|
+accelerate|Accelerate|528|1|
+light/outer-cluster/1|Haste|529|1|
+light/outer-cluster/2|Haste|530|1|
+brutality|Brutality|531|1|
+flurry|Flurry|532|1|
+killer-instinct|Killer Instinct|533|1|
+slaughter|Slaughter|534|1|
+light/outer-keystone/1|Haste|535|1|
+light/outer-keystone/2|Haste|536|1|
+lock-in|Lock In|537|1|

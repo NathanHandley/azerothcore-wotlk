@@ -22,6 +22,9 @@
 #include "SharedDefines.h"
 #include "DBCStructure.h"
 #include "DatabaseEnvFwd.h"
+#include <map>
+#include <set>
+#include <unordered_map>
 #include <vector>
 
 // TODO to remove
@@ -39,6 +42,17 @@ namespace WorldPackets::NPC
 }
 
 struct WhoListWorldInfo; // MergedWorlds, WhoListCacheMgr.h
+struct MWProgressionSummary; // MergedWorlds (CORE-QUEUE 8c), MWProgression.h
+struct Position; // MergedWorlds (MW-DEV CORE-QUEUE 8k C1), OnPlayerBeforePetCommand
+class CharacterCreateInfo; // MergedWorlds research 18 chunk 18.4a, CanCreateCharacterWithSections
+struct PlayerDumpIdMaps; // MergedWorlds (O-295), PlayerDump.h, OnPlayerDumpLoaded
+struct PlayerDumpIdSets; // MergedWorlds (O-295 Rev 3), PlayerDump.h, OnPlayerDumpCollectModuleIds
+class WorldSession;
+class MWEnumQueryHolder; // MergedWorlds (MW-DEV 18.15a), Handlers/MWCharEnum.h
+class WorldLocation; // MergedWorlds (MW-DEV 18.19b2), OnPlayerLoginIdentityLeft / OnPlayerLoginIdentitySeated
+struct MWXPAward; // MergedWorlds (research 37, 37-E2), MWExperience.h, OnPlayerCanEarnClassShare
+// MergedWorlds (MW-DEV 18.15a): the looks of a framed character list, guid low -> world -> the look bytes (opaque to the core; at most 65535)
+using MWEnumLooks = std::unordered_map<uint32, std::map<uint8, std::vector<uint8>>>;
 
 // MergedWorlds: the values of a character's row that a game identity form (mod-rowow's RO form) changes while it's on
 struct PlayerSaveValues
@@ -47,9 +61,13 @@ struct PlayerSaveValues
     uint32 XP = 0;
     uint32 Money = 0;
     uint32 Health = 0;
-    uint32 Powers[MAX_POWERS] = { };
+    uint32 Powers[MAX_STOCK_POWERS] = { };     // The power1..7 columns: the stock seven only (MergedWorlds power extension)
     bool IsInventorySaved = true; // False for the money alone (Player::SaveGoldToDB outside SaveInventoryAndGoldToDB)
 };
+
+// MergedWorlds (T799): the ownXP OnPlayerGetOwnLevel passes in; a script that answers and leaves it so gives no own experience (the core keeps the
+// Primary record's, and a new record starts at 0)
+constexpr uint32 MW_OWN_XP_UNKNOWN = 0xFFFFFFFF;
 
 enum PlayerHook
 {
@@ -273,6 +291,28 @@ enum PlayerHook
     PLAYERHOOK_ON_WHO_LIST_INFO, // MergedWorlds
     PLAYERHOOK_ON_GET_VENDOR_ITEM_PRICE, // MergedWorlds
     PLAYERHOOK_ON_GET_DESTINATION_INSTANCE_ID, // MergedWorlds
+    PLAYERHOOK_ON_CLASS_SET_CHANGED, // MergedWorlds class system
+    PLAYERHOOK_ON_CLASS_SPELLS_CHANGED, // MergedWorlds class system (stage 6 chunk 6.2: E:\MW\SHARED.md sections 7 and 11)
+    PLAYERHOOK_ON_GIVE_XP_TO_PROGRESSION, // MergedWorlds (research 34, 34-A1; E:\MW\SHARED.md: EverQuest Alternate Advancement)
+    PLAYERHOOK_ON_BEFORE_LOAD_ACTIONS, // MergedWorlds (research 34, 34-A1)
+    PLAYERHOOK_ON_PROGRESSION_PACKET, // MergedWorlds (research 34, 34-A1)
+    PLAYERHOOK_ON_PROGRESSION_SUMMARY, // MergedWorlds (research 35 D1821, CORE-QUEUE 8c)
+    PLAYERHOOK_ON_BEFORE_PET_COMMAND, // MergedWorlds (MW-DEV CORE-QUEUE 8k C1; E:\MW\SHARED.md section 11: module guardians)
+    PLAYERHOOK_CAN_CREATE_CHARACTER_WITH_SECTIONS, // MergedWorlds research 18 chunk 18.4a (E:\MW\SHARED.md: Character create block)
+    PLAYERHOOK_ON_CREATE_SAVE,                     // MergedWorlds research 18 chunk 18.4a
+    PLAYERHOOK_ON_CHAR_ENUM_LOOKS_QUERY, // MergedWorlds (MW-DEV 18.15a: the framed character list, phase 1)
+    PLAYERHOOK_ON_CHAR_ENUM_LOOKS, // MergedWorlds (MW-DEV 18.15a: the framed character list, phase 2)
+    PLAYERHOOK_ON_GET_OWN_LEVEL, // MergedWorlds (T799; E:\MW\SHARED.md: a borrowed unit level)
+    PLAYERHOOK_ON_DUMP_ALLOCATE_MODULE_ID,         // MergedWorlds (O-295; E:\MW\SHARED.md: Player dump module ids)
+    PLAYERHOOK_ON_DUMP_LOADED,                     // MergedWorlds (O-295)
+    PLAYERHOOK_ON_DUMP_COLLECT_MODULE_IDS,         // MergedWorlds (O-295 Rev 3)
+    PLAYERHOOK_CAN_HOLD_OFFHAND_WEAPON, // MergedWorlds (MW-DEV R8a-4, W5: an off hand weapon without Dual Wield)
+    PLAYERHOOK_ON_LOGIN_IDENTITY_LEFT, // MergedWorlds (MW-DEV 18.19b2: login by world identity, the saved world left)
+    PLAYERHOOK_ON_LOGIN_IDENTITY_SEATED, // MergedWorlds (MW-DEV 18.19b2: login by world identity, seated)
+    PLAYERHOOK_CAN_EARN_CLASS_SHARE, // MergedWorlds (research 37, 37-E2; E:\MW\SHARED.md: cross-world experience)
+    PLAYERHOOK_CAN_USE_EXPERIENCE_AT_MAX, // MergedWorlds (research 37, 37-E2, O-315 T957/T958; E:\MW\SHARED.md: cross-world experience)
+    PLAYERHOOK_ON_META_BONUS_CHANGED, // MergedWorlds (research 30 D1322, 30-M3a-core; E:\MW\SHARED.md: Meta progression core)
+    PLAYERHOOK_CAN_HOLD_OFFHAND_WITH_MAINHAND, // MergedWorlds (MW-DEV4 S8, Lane RO; Lane Core review): an off hand item with a one-hand Polearm/Staff/Fishing Pole main hand
     PLAYERHOOK_END
 };
 
@@ -410,6 +450,28 @@ public:
 
     // Called with a finished character list packet and the characters in it, so a module can add to the end of the packet
     virtual void OnPlayerCharEnum(std::vector<ObjectGuid> const& /*guids*/, WorldPacket& /*data*/) { }
+
+    // MergedWorlds (MW-DEV 18.15a, research 18 chunk 18.15; E:\MW\SHARED.md section 11): the framed character list, sent only to a client that
+    // announced it (CMSG_CHAR_ENUM body MW_ENUM_ANNOUNCE_MAGIC).  Phase 1, before the reads run: add this module's prepared statements (by
+    // holder.GetAccountId(), joined to characters.account) with holder.AddModuleQuery(yourWorld, tag, stmt).  World thread
+    virtual void OnPlayerCharEnumLooksQuery(MWEnumQueryHolder& /*holder*/) { }
+    // Phase 2, on the world thread once the reads are back: read them with holder.GetModuleResult(yourWorld, tag) and write looks[guidLow][yourWorld]
+    // for the characters of guids (never another world's entry).  The core frames each look (u16 length) and never reads it; a look over 65535
+    // bytes, or one for a world the character has no listed identity of, is dropped.  OnPlayerCharEnum still runs for the same list (its bytes
+    // ride in the block's legacy field)
+    virtual void OnPlayerCharEnumLooks(MWEnumQueryHolder const& /*holder*/, std::vector<ObjectGuid> const& /*guids*/, MWEnumLooks& /*looks*/) { }
+
+    // MergedWorlds (MW-DEV 18.19b2, research 18 chunk 18.19, PLAN s1815 Rev 1 S7/S10; E:\MW\SHARED.md section 11): login by world identity.
+    // OnPlayerLoginIdentityLeft: once per login that moves the character to another world (not a plain login, not the saved world's
+    // Azeroth/Norrath sibling), in Player::LoadFromDB right after OnPlayerLoadFromDB (the module's own data is loaded; the character is not in a
+    // map yet, its class set is still the saved world's).  savedSpot is S*, where a plain login would have entered (a battleground's entry point,
+    // a flight's last node, else the saved position); set the module's return / last position from it, as OnPlayerBeforeTeleport does.  World thread
+    virtual void OnPlayerLoginIdentityLeft(Player* /*player*/, uint8 /*savedWorld*/, WorldLocation const& /*savedSpot*/, uint8 /*newWorld*/) { }
+    // OnPlayerLoginIdentitySeated: once, when the identity login is settled (the set fits the place entered and the login ward is off), in the
+    // world, on the player's map thread.  spot holds the current position; a module may change it to the seated character's own spot in that
+    // world.  A valid spot of the same world more than 5 yards away (or on another map of it) is taken by a teleport (the corrective teleport,
+    // D558).  Never called when the login was sent back to the saved spot
+    virtual void OnPlayerLoginIdentitySeated(Player* /*player*/, uint8 /*world*/, WorldLocation& /*spot*/) { }
 
     // Called once a paid appearance change has been committed, before the client hears of it, with the gender before and after.  The character isn't in the world.
     virtual void OnPlayerCharCustomize(ObjectGuid /*guid*/, uint8 /*oldGender*/, uint8 /*newGender*/) { }
@@ -599,6 +661,14 @@ public:
 
     [[nodiscard]] virtual bool OnPlayerCanRepopAtGraveyard(Player* /*player*/) { return true; }
 
+    // MergedWorlds (stage 5 chunk 5.1, D51; E:\MW\SHARED.md section 11): Player::IsClass asks this FIRST, for every context, and an answer here
+    // replaces the core's whole answer (the class byte before the class set is loaded; then the table by context: the class byte, an active WoW
+    // class or the real Primary).  Answer only the narrow case a module owns (mod-everquest: the EQ pet's class in CLASS_CONTEXT_PET, the EQ
+    // Rogue's pick pocket in CLASS_CONTEXT_ABILITY) and nullopt for everything else.  NEVER answer "true for every class" in a context:
+    // mod-multi-class's implementation (MultiClass_PlayerScript.cpp) does exactly that in seven contexts, CLASS_CONTEXT_ABILITY among them, and
+    // must stay unregistered (its loader's calls are commented out; TODO T54 asks for the hook to be deleted).  Registered, it would make every
+    // character pass every class's ability fences: every player would regenerate runes in every update (no crash since every Player has a runes
+    // block, D52, but rune spells and runic power for everybody) and use every class's kit
     [[nodiscard]] virtual Optional<bool> OnPlayerIsClass(Player const* /*player*/, Classes /*playerClass*/, ClassContext /*context*/) { return std::nullopt; }
 
     virtual void OnPlayerGetMaxSkillValue(Player* /*player*/, uint32 /*skill*/, int32& /*result*/, bool /*IsPure*/) { }
@@ -665,6 +735,19 @@ public:
     [[nodiscard]] virtual bool OnPlayerCanEquipItem(Player* /*player*/, uint8 /*slot*/, uint16& /*dest*/, Item* /*pItem*/, bool /*swap*/, bool /*not_loading*/) { return true; }
 
     [[nodiscard]] virtual bool OnPlayerCanUnequipItem(Player* /*player*/, uint16 /*pos*/, bool /*swap*/) { return true; }
+
+    // MergedWorlds (MW-DEV R8a-4, W5): may the player hold this one-hand or off-hand weapon (INVTYPE_WEAPON, INVTYPE_WEAPONOFFHAND) in the off
+    // hand without Dual Wield? Asked only when CanDualWield() is false (Player::CanHoldOffHandWeapon); any script returning true allows.
+    // Contract: answer from the player's class set (m_mwClassSet) and the proto only, never module state filled later at login. LoadFromDB loads
+    // the class set before _LoadInventory, and _LoadInventory judges the off hand through CanEquipItem before any module login state exists.
+    [[nodiscard]] virtual bool OnPlayerCanHoldOffHandWeapon(Player* /*player*/, ItemTemplate const* /*proto*/) { return false; }
+
+    // MergedWorlds (MW-DEV4 S8, Lane RO; Lane Core review): a module may let this main-hand weapon, a Polearm, Staff or Fishing Pole by subclass, be held with an off-hand item
+    // (Player::IsMainHandSubclassTwoHanded: CanEquipItem's off hand test and AutoUnequipOffhandIfNeed). It is asked only for those subclasses;
+    // any module's true wins; with none answering, the stock rule stands (those subclasses take the off hand off). A two-hand InventoryType still
+    // takes the off hand off through IsTwoHandUsed (without Titan's Grip) whatever this says. Contract: answer from the proto (and the class set) only, never module state
+    // filled later at login: _LoadInventory judges the off hand through CanEquipItem during LoadFromDB.
+    [[nodiscard]] virtual bool OnPlayerCanHoldOffHandWithMainHand(Player* /*player*/, ItemTemplate const* /*mainHandProto*/) { return false; }
 
     [[nodiscard]] virtual bool OnPlayerCanUseItem(Player* /*player*/, ItemTemplate const* /*proto*/, InventoryResult& /*result*/) { return true; }
 
@@ -953,6 +1036,12 @@ public:
 
     /**
      * @brief This hook is called when XP is calculated for the player, and is used to modify the player level used in the XP formulas.
+     *        MergedWorlds (research 37, 37-E2, review E2 S2): the core may also call it outside GiveXP's own level test, with no experience
+     *        given to the Primary after it: Player::AwardBodyExperience asks it (only while MWExperience::AreSharesOn) whether the Primary is at its
+     *        top for the Bonus.  Under ruling T954 (a) that is on GiveXP's own awards only; under O-315's (b) it would also be the money branch,
+     *        exploration at the max and, from 37-E4, a module's own reports.  A handler must treat it as a query, or guard any state it sets
+     *        (mod-everquest's adds the player to PlayersGainingExperience: 37-E4 must guard that, e.g. with its
+     *        EverQuestRealExperienceLevelReadGuard)
      *
      * @param player Contains information about the Player
      * @param level The level that should be used for XP gain calculations
@@ -1148,6 +1237,23 @@ public:
     [[nodiscard]] virtual bool OnPlayerCanUseClassAbilities(Player* /*player*/) { return true; }
 
     /**
+     * @brief MergedWorlds (T799): the unit's level is borrowed (a tether such as an EverQuest mentorship moved it); these are the player's own level
+     * and experience.
+     *
+     * The core asks it wherever the Primary's own progress is worked out from the unit's (Player::_GetPrimaryOwnProgress: the slots' real levels at
+     * every class level recompute, which every Unit::SetLevel runs, once more right after OnPlayerLoadFromDB, the Primary record's level and
+     * experience at every character save, and a new Primary record's).  Often, on the player's own thread: answer from memory.  The play level stays
+     * the unit's.  The first script that returns true answers; an answer of level 0 is ignored.  A script that answers sets both: ownXP comes in as
+     * MW_OWN_XP_UNKNOWN (0xFFFFFFFF), and one left so keeps the record's experience (a new record starts at 0)
+     *
+     * @param player Contains information about the Player
+     * @param ownLevel The player's own level, set by the script that answers
+     * @param ownXP The player's own experience into ownLevel, set by the script that answers
+     * @return True while the unit's level is borrowed and ownLevel and ownXP hold the own level and experience
+     */
+    [[nodiscard]] virtual bool OnPlayerGetOwnLevel(Player const* /*player*/, uint8& /*ownLevel*/, uint32& /*ownXP*/) { return false; }
+
+    /**
      * @brief MergedWorlds: called before a dead player is released to a ghost by itself (the release timer running out, a logout while dead).
      *
      * @param player Contains information about the Player
@@ -1208,6 +1314,229 @@ public:
      *             module changes what is its own: its world's name and zone on its maps, the classes the player shows in its game
      */
     virtual void OnPlayerWhoListInfo(Player* /*player*/, WhoListWorldInfo& /*info*/) { }
+
+    /**
+     * @brief MergedWorlds class system: called after a player's class set (Primary, Secondary, Bonus class, role or alignment; MWClasses.h) changed,
+     *        on the player's map thread, or on the world thread while the player is being loaded or a GM command runs.  Not called for the
+     *        set the login loads, nor for a level change
+     *
+     * @param player Contains information about the Player
+     */
+    virtual void OnPlayerClassSetChanged(Player* /*player*/) { }
+
+    /**
+     * @brief MergedWorlds class system (stage 6 chunk 6.2, MWDevNotes research 11 section 3.4): the states of the character's learned class spells
+     *        changed in the world (a learned spell unlocked by a level, learned, unlearned, or taken out by a class set change), after the spell map
+     *        and the client were brought up to date.  A module that derives state from known spells refreshes it here.  Not called while a login
+     *        or a class switch's reload loads the spells (the login and the switch's end have their own hooks).  The player's own thread
+     *
+     * @param player Contains information about the Player
+     */
+    virtual void OnPlayerClassSpellsChanged(Player* /*player*/) { }
+
+    /**
+     * @brief MergedWorlds (MWDevNotes research 34 D1855, research 37 D1950; CORE-QUEUE 8a, 34-A1): experience a class at its top would have had.
+     *        For the Primary: called by Player::GiveXP inside its "level >= maxLevel" branch only, just before it returns: after every guard
+     *        (alive, no-XP flags, loot recipient, world clamp, set fit, stock progress), after OnPlayerBeforeGetLevelForXPGain and the favored-zone
+     *        factor.  Below the top GiveXP is unchanged and this is not called for the Primary.  Research 37 (37-E2): Player::AwardBodyExperience
+     *        also calls it, only while MWExperience::AreSharesOn, with MW_CLASS_SLOT_SECONDARY (the part of a stock-curve Secondary's
+     *        feed50 share, SecondaryShare percent of the Primary's gain, its record could not take because it is at its top: EverQuest AA; a WoW
+     *        Secondary at its top takes nothing) and MW_CLASS_SLOT_BONUS (the UNSHARED raw amount, same game only, of an
+     *        award the Primary takes, GiveXP's (and, O-315 T957/T958, exploration at the max while OnPlayerCanUseExperienceAtMax says yes), while the Primary is at GiveXP's top and not world-clamped (T953, T954/O-315); the module applies its own share, e.g. EverQuest.AA.BonusSharePercent).  The core sends no experience
+     *        line here; the module that takes it sends its own.  The trial-account cap also lands in that branch, so the module tests its own
+     *        class top.  The player's map thread (or the world thread, as GiveXP's callers)
+     *
+     * @param player Contains information about the Player
+     * @param slot The class slot whose top it is, MWClassSlot (MWClasses.h): MW_CLASS_SLOT_PRIMARY (0) from GiveXP; MW_CLASS_SLOT_SECONDARY (1)
+     *        and MW_CLASS_SLOT_BONUS (2) from Player::AwardBodyExperience.  The core enum, not the AA packet's slot numbers
+     * @param xp The amount: the Primary's after the favored-zone factor (rest bonus is never used at the top); the Secondary's and the Bonus's
+     *        as the feed worked them out (never a favored-zone or rest factor)
+     * @param victim The kill, or nullptr (exploration, a battleground; a quest only when the top is below the server's maximum level: at the
+     *        server's maximum RewardQuest pays money and never calls GiveXP, unless OnPlayerCanUseExperienceAtMax says a seated class can use
+     *        the experience (O-315, gate on only): then the quest's GiveXP lands here for the Primary with victim nullptr)
+     */
+    virtual void OnPlayerGiveXPToProgression(Player* /*player*/, uint8 /*slot*/, uint32 /*xp*/, Unit* /*victim*/) { }
+
+    /**
+     * @brief MergedWorlds (research 37 D1948/D1956, 37-E2): may this class slot take its cross-world share of this award?  Asked by
+     *        Player::AwardBodyExperience (only while MWExperience::AreSharesOn), after its own guards and the same-game rule (feed50), once for
+     *        the Secondary (slot 1) when it has one and once for the Bonus (slot 2) on an award the Primary takes while the Primary is at its top.  Any script returning false vetoes that slot for this award
+     *        (mod-everquest: a mentorship's level-adjusted character, D1956; mod-rowow: an in-form quest, Rev 1 A5; mod-cityofheroes: E5).
+     *        Never asked for the Primary.  The player's map thread (or the world thread)
+     *
+     * @param player Contains information about the Player
+     * @param slot MW_CLASS_SLOT_SECONDARY or MW_CLASS_SLOT_BONUS
+     * @param award The award (MWExperience.h): world, body level, amount, source (PlayerXPSource), victim, primaryTakes, jobAmount (feed50)
+     * @return False to give that slot nothing from this award; default true
+     */
+    [[nodiscard]] virtual bool OnPlayerCanEarnClassShare(Player* /*player*/, uint8 /*slot*/, MWXPAward const& /*award*/) { return true; }
+
+    /**
+     * @brief MergedWorlds (research 37, 37-E2; owner question O-315 answered T957, design T958): can a seated class still use experience while
+     *        the Primary is at the server's maximum level?  Asked by Player::HasUsableExperienceAtMax, only while MWExperience::AreSharesOn
+     *        (the gate), at most once per quest reward (Player::RewardQuest, when GetLevel() >= MaxPlayerLevel) and once per area
+     *        discovered at the max or at mod-everquest's LevelCap park (the exploration branch).  True from any script wins: the quest then pays
+     *        its experience (Player::GiveXP: the Primary's top branch, the Secondary's share and the Bonus's AA) and not the max-level gold, and the
+     *        exploration award is handed to the entry as one the Primary takes (so the Bonus may earn).  The world clamp, an owned Primary
+     *        (IsLevelStockProgress) and OnPlayerShouldBeRewardedWithMoneyInsteadOfExp still pay gold (+ the Secondary's share), whatever this says.
+     *        Contract: mod-everquest answers it (37-E4): true when a seated EverQuest class, the Secondary (slot 1) or the Bonus (slot 2), can still
+     *        earn from experience: below its level top, or at it and not at its AA top (WillCreditAA / IsClassAtAATop).  Other modules leave it
+     *        alone (T958: a Ragnarok or City of Heroes Secondary keeps gold + share).  A module that answers true must not also answer
+     *        OnPlayerShouldBeRewardedWithMoneyInsteadOfExp true for the same player (that hook is OR'ed in and would pay gold anyway).
+     *        A PURE QUERY (review E2 S2): no state changes, no packets, no log above DEBUG, no OnPlayerBeforeGetLevelForXPGain side effects.
+     *        The player's map thread (or the world thread)
+     *
+     * @param player Contains information about the Player
+     * @return True when a seated class can use the experience; default false (stock: the max-level gold)
+     */
+    [[nodiscard]] virtual bool OnPlayerCanUseExperienceAtMax(Player const* /*player*/) { return false; }
+
+    /**
+     * @brief MergedWorlds Meta Progression (research 30 D1322, 30-M3a-core): the Meta bonus vector changed and the core has applied its own read
+     *        sites (UpdateAllStats with max health, the pools' maximums and the stored crit and hit chances; the run, swim and flight speeds;
+     *        the attack timers; the controlled units' max health).  Read the totals through Player::GetMetaBonus(MWMetaStat) (MWMeta.h's 128-slot
+     *        register: each id's unit kind and world set in GetMWMetaStatInfo; after the caps and the PvP scale, which skips keystones) and work
+     *        out your world's own numbers again (Ragnarok's status calc and its 51-56 points, City of Heroes' attribute totals, the keystone
+     *        handlers).  Read only the ids whose world set names your world.  Never apply max health (1, 32, 33) or a pool's maximum (2, 34-38)
+     *        yourself: the core applies them after OnPlayerAfterUpdateMaxHealth and OnPlayerAfterUpdateMaxPower (30-M3b-core contract, SHARED.md).
+     *        Called only on a real change, in the world: after the login's first update (the vector itself is
+     *        ready before OnPlayerBeforeLoadActions), at the end of a class switch, after an apply, a reset, a spec switch landing, a role change,
+     *        combat entered or left with an out-of-combat effect in the layout (at the next update, never inside the combat state change), a
+     *        battleground or arena map with a PvP scale, a tune.  Not at a game form's start or end: the vector does not change there (the core
+     *        works its own form-dependent numbers out again then, without this hook).  The player's map thread (or the world thread while the maps are idle)
+     *
+     * @param player Contains information about the Player
+     */
+    virtual void OnPlayerMetaBonusChanged(Player* /*player*/) { }
+
+    /**
+     * @brief MergedWorlds (research 34 D1624, 34-A1): just before Player::_LoadActions in the two loads that build a character's action bar: the
+     *        login (Player::LoadFromDB) and a class switch's reload.  A module that grants temporary spells grants them here, so their action
+     *        buttons survive the relog and the switch (_LoadActions drops a button whose spell is not known).  At the switch the class set is
+     *        already the new one.  Not called for a talent spec swap's action load (HandleLoadActionsSwitchSpec, Player::LoadActions): the
+     *        spells learned before stay learned through it
+     *
+     * @param player Contains information about the Player
+     */
+    virtual void OnPlayerBeforeLoadActions(Player* /*player*/) { }
+
+    /**
+     * @brief MergedWorlds (research 34 D1640, 34-A1): a progression message from the client, CMSG_MW_EQ_AA_REQUEST (0x57A) or CMSG_MW_EQ_AA_APPLY
+     *        (0x57B); packet.GetOpcode() tells which.  The core reads nothing of it and answers nothing: the module that owns the opcode reads it
+     *        (from the start), checks it, rate-limits it and answers.  The world thread with no map updating (PROCESS_THREADUNSAFE), so the
+     *        module may learn spells, apply auras and wait for its transactions
+     *
+     * @param player Contains information about the Player
+     * @param packet The message, read position at its first byte
+     */
+    virtual void OnPlayerProgressionPacket(Player* /*player*/, WorldPacket& /*packet*/) { }
+
+    /**
+     * @brief MergedWorlds (research 35 D1821, CORE-QUEUE 8c; MWProgression.h): the Progression summary is being built, after the core's rows (the seated
+     *        classes in slot order, the WoW slots' kinds 1-3, the pet's kind 2, experience of stock-curve classes).  Add your world's system to your
+     *        class's row (summary.FindClass(world, key)->GetOrAddSystem(kind)), fill a world-owned class's xp and xpForNext (and Ragnarok's job
+     *        fields), or append a row (a dormant record: slot MW_PROGRESSION_SLOT_DORMANT, read-only).  A row's slot is the WIRE numbering (1-4).
+     *        Call Player::MarkProgressionSummaryDirty when a number you add changes, never from inside this hook (a mark made here is cleared).
+     *        The player's own thread (the world thread for the GM's .mwinv progression, which builds without sending); called at most once a second,
+     *        and for a 0x57D answer
+     *
+     * @param player Contains information about the Player
+     * @param summary The summary to add to
+     */
+    virtual void OnPlayerProgressionSummary(Player* /*player*/, MWProgressionSummary& /*summary*/) { }
+
+    /**
+     * @brief MergedWorlds (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h): a command from the stock pet frame or bar to a module guardian the player
+     *        owns, called first from HandlePetAction, HandlePetCastSpellOpcode, HandlePetStopAttack and HandlePetSpellAutocastOpcode, and only when
+     *        the unit the client named is a module guardian of the player (MWModuleGuardians::IsOwnedBy); any other unit takes the stock path and
+     *        never comes here.  Answer only for your own world (MWModuleGuardians::GetWorld(pet)); the first script that returns true ends the
+     *        call.  Handled: the core does nothing more, and never fans the command out to other guardians (do it with
+     *        MWModuleGuardians::ForEachOwned).  Not handled by any script: the stock path runs as if the hook were not there.  A handled pet spell
+     *        must be ended: a real cast with the guardian as caster, or MWModuleGuardians::EndPetCast (from CMSG_PET_ACTION, SPELL_CAST_OK may also
+     *        leave the client's cooldown to run).  The player's map thread, or the world thread while every map is idle
+     *
+     * @param player The owner who sent the command
+     * @param pet The unit the client named (normally the pet frame's holder; any module guardian the player owns passes, e.g. from a module's
+     *        own window); called once, never once per controlled unit
+     * @param flag The packet's ActiveStates (ACT_COMMAND, ACT_REACTION, ACT_ENABLED, ACT_DISABLED, ACT_PASSIVE), or MW_PET_COMMAND_STOP_ATTACK,
+     *        MW_PET_COMMAND_AUTOCAST_ON, MW_PET_COMMAND_AUTOCAST_OFF (only from their own sites, never from CMSG_PET_ACTION)
+     * @param actionOrSpell COMMAND_* for ACT_COMMAND, REACT_* for ACT_REACTION, else the spell (0 for MW_PET_COMMAND_STOP_ATTACK)
+     * @param target The unit target, may be empty; not checked by the core
+     * @param dest The ground destination of a pet spell from CMSG_PET_CAST_SPELL (AttributesEx4 0x20), else nullptr; not checked by the core.
+     *        Valid only during the call: copy it, never keep the pointer
+     * @return true when handled
+     */
+    [[nodiscard]] virtual bool OnPlayerBeforePetCommand(Player* /*player*/, Unit* /*pet*/, uint8 /*flag*/, uint32 /*actionOrSpell*/, ObjectGuid /*target*/,
+        Position const* /*dest*/) { return false; }
+
+    /**
+     * @brief MergedWorlds research 18 chunk 18.4a (MWDevNotes research\18-4-PLAN-Rev1.md B.2): a creation that carries the core create block,
+     *        after the core's own checks of sections 1, 4 and 5 passed, before Player::Create.  All or nothing: one false refuses the creation
+     *        (CHAR_CREATE_ERROR; the core logs one INFO line with reason).  A module that is off returns true (and logs its own sections as ignored).
+     *        Called on the world thread (the session's query callback); read only startup-loaded data, take no lock.  Sections: info.GetMWCreate()
+     *        (GetSection(id), GetClass(world), GetIdentity(world)); a not-offered world's entries are already dropped
+     * @return false to refuse, with reason set
+     */
+    [[nodiscard]] virtual bool CanCreateCharacterWithSections(WorldSession* /*session*/, CharacterCreateInfo const& /*info*/, std::string& /*reason*/) { return true; }
+
+    /**
+     * @brief MergedWorlds research 18 chunk 18.4a (plan B.3): right after the new character's SaveToDB, before the creation's transaction commits,
+     *        only for a creation with the core create block.  Rows appended to trans commit (or fail) with the character.  The world thread.
+     *        player->GetMWCreateBlock() holds the block
+     */
+    virtual void OnPlayerCreateSave(Player* /*player*/, CharacterDatabaseTransaction /*trans*/) { }
+
+    /**
+     * @brief MergedWorlds (O-295): a .pdump load needs a new id for a module id column (GUID_TYPE_MODULE_ID in PlayerDump.cpp's DumpTables).  Asked
+     *        once per (kind, oldId) in a load: every table and column of that kind then takes the same new id (oldId 0 is never asked: it stays 0).
+     *        Answer only for your own kinds, from your own counter (never a MAX() query); the id is spent even if the load then fails.  The first
+     *        script that returns true answers.  When none does, the load fails (DUMP_FILE_BROKEN, one server.pdump ERROR line).  The thread that
+     *        runs the .pdump load command; nothing of the load is committed yet
+     *        Contract: the guid key columns of character-keyed tables already take newCharGuid as a character guid, so a kind whose ids
+     *        include the character guid itself (mod-rowow's "rowow_identity", slot 1) must answer newCharGuid when oldId == oldCharGuid.
+     *        Check the kind first: another kind's id ("rowow_pet") can equal the character guid by chance and must get its own new id
+     *
+     * @param kind The id space DumpTables names (mod-rowow: "rowow_identity", "rowow_pet")
+     * @param table The table being loaded, for logs
+     * @param column The column being remapped, for logs
+     * @param oldId The id in the dump
+     * @param oldCharGuid The dumped character's guid
+     * @param newCharGuid The loaded character's guid
+     * @param inDumpSet (Rev 3) true when the dump carries oldId as one of the character's own ids of kind: it is a ModuleIdSources value in the
+     *        dump's rows, or the key of one of the dump's DTT_MODULE_ID_TABLE rows of kind (PlayerDumpIdMaps::DumpModuleIds).  false: a foreign id,
+     *        named by a carried row but not the character's (mod-rowow: the seller's identity owning a traded egg's pet); a module may adopt it,
+     *        e.g. answer newCharGuid, and every foreign id it adopts so maps to that one new id (the map is still per (kind, oldId))
+     * @param newId The new id (not 0)
+     * @return true when newId is set
+     */
+    [[nodiscard]] virtual bool OnPlayerDumpAllocateModuleId(std::string const& /*kind*/, std::string const& /*table*/, std::string const& /*column*/, uint32 /*oldId*/,
+        uint32 /*oldCharGuid*/, uint32 /*newCharGuid*/, bool /*inDumpSet*/, uint32& /*newId*/) { return false; }
+
+    /**
+     * @brief MergedWorlds (O-295): a .pdump load has put every row of the dump into trans, before the commit.  Rows a module appends to trans commit
+     *        (or fail) with the character.  Fix what the core cannot read: maps.Items, maps.Pets and maps.GetNewModuleId(kind, oldId) give the new
+     *        ids (mod-rowow: its pet egg's enchantment, by the egg's new item guid).  Called for every load, also one with none of your tables
+     *
+     * @param newCharGuid The loaded character's guid
+     * @param maps The load's old -> new ids, and maps.OldCharGuid
+     * @param trans The load's transaction
+     */
+    virtual void OnPlayerDumpLoaded(uint32 /*newCharGuid*/, PlayerDumpIdMaps const& /*maps*/, CharacterDatabaseTransaction /*trans*/) { }
+
+    /**
+     * @brief MergedWorlds (O-295 Rev 3): a .pdump write asks for the ids of one module id kind its sources cannot find (ModuleIdSources in
+     *        PlayerDump.cpp).  The dump writes the DTT_MODULE_ID_TABLE rows whose key is in the kind's set: the sources' ids plus every id added here
+     *        (0 is dropped).  Asked once per kind per dump, in ModuleIdKinds order, after the sources pass: collected then holds every earlier kind
+     *        complete (mod-rowow: "rowow_identity" before "rowow_pet") and this kind's source ids.  Add only ids of your own kinds; a kind with no
+     *        answer and no source has no rows.  The thread that runs the .pdump write command; read with synchronous CharacterDatabase queries
+     *        (mod-rowow's "rowow_pet": the PetIDs of the character's eggs, traded ones included, and its hatched pets)
+     *
+     * @param kind The id space DumpTables names (mod-rowow: "rowow_identity", "rowow_pet")
+     * @param charGuid The dumped character's guid
+     * @param collected The ids collected so far: CharGuid, Items, Pets, Mails, ModuleIds (GetModuleIds(kind), Contains(kind, id))
+     * @param ids Add this kind's ids here (starts empty; shared by every script)
+     */
+    virtual void OnPlayerDumpCollectModuleIds(std::string const& /*kind*/, uint32 /*charGuid*/, PlayerDumpIdSets const& /*collected*/, std::set<uint32>& /*ids*/) { }
 };
 
 #endif

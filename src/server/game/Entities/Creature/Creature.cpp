@@ -38,6 +38,7 @@
 #include "Opcodes.h"
 #include "Pet.h"
 #include "Player.h"
+#include "MWAstralVeils.h"
 #include "PoolMgr.h"
 #include "ScriptMgr.h"
 #include "ScriptedGossip.h"
@@ -989,6 +990,8 @@ bool Creature::IsFreeToMove()
 
 void Creature::Regenerate(Powers power)
 {
+    if (IsPet() && GetOwnerGUID().IsPlayer() && MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Grow)
+        return;
     uint32 curValue = GetPower(power);
     uint32 maxValue = GetMaxPower(power);
 
@@ -1055,6 +1058,8 @@ void Creature::Regenerate(Powers power)
 
 void Creature::RegenerateHealth()
 {
+    if (IsPet() && GetOwnerGUID().IsPlayer() && MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Grow)
+        return;
     if (!isRegeneratingHealth())
         return;
 
@@ -1312,6 +1317,12 @@ bool Creature::CanResetTalents(Player* player) const
     if (!trainer)
         return false;
 
+    // MergedWorlds 27-T1 (D1071; corrects spec 27 section 3.1, which took this for a class-trainer-only test): a world-class trainer resets no
+    // WoW talents and sells no dual spec, even to a character with its class seated.  Every reset path comes here, directly (the gossip options,
+    // MSG_TALENT_WIPE_CONFIRM) or through the prepared menu (the dual-spec and pet-talent selects take only its items; review N6)
+    if (trainer->IsWorldClass())
+        return false;
+
     return player->GetLevel() >= 10 && trainer->IsTrainerValidForPlayer(player);
 }
 
@@ -1417,8 +1428,26 @@ void Creature::SaveToDB()
     SaveToDB(mapId, data->spawnMask, GetPhaseMask());
 }
 
+bool Creature::IsSharedSpawn() const
+{
+    Map const* map = FindMap();
+    if (!m_spawnId || !map || !map->IsAstral())
+        return false;
+    CreatureData const* data = sObjectMgr->GetCreatureData(m_spawnId);
+    return data && !MapWorlds::IsAstralMap(data->mapid);
+}
+
 void Creature::SaveToDB(uint32 mapid, uint8 spawnMask, uint32 phaseMask)
 {
+    // MergedWorlds (MW-DEV A1a, astral; research 17b 7.2 guards): a shared spawn on a twin is never saved: that would move the physical row to
+    // the astral map.  No path, present or future, writes a physical row from a twin (detaching a copy is A11e)
+    if (IsSharedSpawn())
+    {
+        LOG_ERROR("server.mwastral", "Creature::SaveToDB: refused for spawn {} ({}) on astral map {}: its row is physical map {}'s, shared with the twin",
+            m_spawnId, GetEntry(), GetMapId(), MapWorlds::GetDataMapId(GetMapId()));
+        return;
+    }
+
     // update in loaded data
     if (!m_spawnId)
         m_spawnId = sObjectMgr->GenerateCreatureSpawnId();
@@ -1701,6 +1730,13 @@ bool Creature::isVendorWithIconSpeak() const
 
 bool Creature::LoadCreatureFromDB(ObjectGuid::LowType spawnId, Map* map, bool addToMap, bool allowDuplicate /*= false*/)
 {
+    // MergedWorlds (MW-DEV A1a, astral; research 17b 7.1): on an astral twin, a physical row marked physical-only is not loaded.  The one test
+    // for every spawn path (grid, pools, game events, respawns, commands)
+    if (map->IsAstral())
+        if (CreatureData const* astralData = sObjectMgr->GetCreatureData(spawnId))
+            if (astralData->astralExcluded && !MapWorlds::IsAstralMap(astralData->mapid))
+                return false;
+
     if (!allowDuplicate)
     {
         // If an alive instance of this spawnId is already found, skip creation
@@ -1868,6 +1904,14 @@ void Creature::DeleteFromDB()
         return;
     }
 
+    // MergedWorlds (MW-DEV A1a, astral; research 17b 7.2 guards): a shared spawn is never deleted from a twin (.npc delete writes the exclusion)
+    if (IsSharedSpawn())
+    {
+        LOG_ERROR("server.mwastral", "Creature::DeleteFromDB: refused for spawn {} ({}) on astral map {}: its row is physical map {}'s, shared with the twin",
+            m_spawnId, GetEntry(), GetMapId(), MapWorlds::GetDataMapId(GetMapId()));
+        return;
+    }
+
     GetMap()->RemoveCreatureRespawnTime(m_spawnId);
     sObjectMgr->DeleteCreatureData(m_spawnId);
 
@@ -1894,6 +1938,11 @@ void Creature::DeleteFromDB()
     trans->Append(stmt);
 
     WorldDatabase.CommitTransaction(trans);
+
+    // MergedWorlds (MW-DEV A1a, astral; 17b coordinator note 2): spawn ids are reused (MAX(guid) + 1), so a deleted row's exclusion goes too.
+    // Its own statement, outside the transaction (as GameObject::DeleteFromDB): a world database without the table (the update not applied)
+    // fails this one statement and never rolls back the spawn's delete
+    WorldDatabase.Execute("DELETE FROM `mw_spawn_astral_exclude` WHERE `type` = 0 AND `guid` = {}", m_spawnId);
 }
 
 bool Creature::IsInvisibleDueToDespawn() const

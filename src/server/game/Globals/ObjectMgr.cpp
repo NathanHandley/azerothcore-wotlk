@@ -35,6 +35,8 @@
 #include "GuildMgr.h"
 #include "LFGMgr.h"
 #include "Log.h"
+#include "MWClasses.h"
+#include "MWWorlds.h"
 #include "MapMgr.h"
 #include "Pet.h"
 #include "PoolMgr.h"
@@ -3918,6 +3920,10 @@ void ObjectMgr::LoadItemTemplates()
         }
     }
 
+    // MergedWorlds: the world of every template, the vault's included
+    for (ItemTemplateContainer::iterator itr = _itemTemplateStore.begin(); itr != _itemTemplateStore.end(); ++itr)
+        itr->second.World = MWWorlds::GetItemWorld(itr->first);
+
     // pussywizard:
     {
         uint32 max = 0;
@@ -4041,7 +4047,7 @@ void ObjectMgr::LoadItemSetNames()
         data.name = fields[1].Get<std::string>();
 
         uint32 invType = fields[2].Get<uint8>();
-        if (invType >= MAX_INVTYPE)
+        if (invType >= MAX_INVTYPE || invType == 30)        // MergedWorlds: 30 is never an inventory type (ItemTemplate.h, INVTYPE_EQ_FACE)
         {
             LOG_ERROR("sql.sql", "Item set name (Entry: {}) has wrong InventoryType value ({})", entry, invType);
             invType = INVTYPE_NON_EQUIP;
@@ -6630,6 +6636,27 @@ void ObjectMgr::LoadInstanceTemplate()
         ++count;
     } while (result->NextRow());
 
+    // MergedWorlds (MW-DEV A1a, astral); research 17a 3.3, plan A1a item 4): each astral twin of a templated map has its physical map's template ("astral row
+    // wins, else data row"), its parent map put on the astral plane.  Filled here at load, so the lookup stays a plain find on every thread.
+    // Not counted, silent
+    {
+        std::vector<std::pair<uint16, InstanceTemplate>> twins;
+        for (auto const& [physicalId, physicalTemplate] : _instanceTemplateStore)
+        {
+            if (physicalId >= MAP_ASTRAL_ID_OFFSET)
+                continue;
+            uint32 twinId = MapWorlds::GetMapOfPlane(physicalId, MAP_PLANE_ASTRAL);
+            if (!sMapStore.LookupEntry(twinId) || _instanceTemplateStore.count(uint16(twinId)))
+                continue;
+            InstanceTemplate twinTemplate = physicalTemplate;
+            // Parent 0 means "no parent" (MapMgr's parent walk ends on 0), so it stays 0 on the twin
+            twinTemplate.Parent = physicalTemplate.Parent ? MapWorlds::GetMapOfPlane(physicalTemplate.Parent, MAP_PLANE_ASTRAL) : 0;
+            twins.emplace_back(uint16(twinId), twinTemplate);
+        }
+        for (auto const& [twinId, twinTemplate] : twins)
+            _instanceTemplateStore[twinId] = twinTemplate;
+    }
+
     LOG_INFO("server.loading", ">> Loaded {} Instance Templates in {} ms", count, GetMSTimeDiffToNow(oldMSTime));
     LOG_INFO("server.loading", " ");
 }
@@ -7182,6 +7209,7 @@ uint32 ObjectMgr::GetNearestTaxiNode(WorldLocation const& loc, uint32 teamId)
 
 uint32 ObjectMgr::GetNearestTaxiNode(float x, float y, float z, uint32 mapid, uint32 teamId)
 {
+    mapid = MapWorlds::GetDataMapId(mapid); // MergedWorlds (MW-DEV A1a, astral): taxi nodes are data (TaxiNodes.dbc names physical maps)
     bool found = false;
     float dist = 10000;
     uint32 id = 0;
@@ -7565,6 +7593,9 @@ void ObjectMgr::LoadAccessRequirements()
  */
 AreaTriggerTeleport const* ObjectMgr::GetGoBackTrigger(uint32 Map) const
 {
+    // MergedWorlds (MW-DEV A1a, astral); research 17a 3.3): area triggers are client data on physical maps, so a twin's go-back trigger is its physical map's
+    // (its target a physical id: the traveller keeps the plane through A1b's resolver, or 18.19 puts it on S*'s plane)
+    Map = MapWorlds::GetDataMapId(Map);
     bool useParentDbValue = false;
     uint32 parentId = 0;
     MapEntry const* mapEntry = sMapStore.LookupEntry(Map);
@@ -7608,6 +7639,9 @@ AreaTriggerTeleport const* ObjectMgr::GetMapEntranceTrigger(uint32 Map) const
             return &itr->second;
         }
     }
+    // MergedWorlds (MW-DEV A1a, astral); research 17a 3.3): a twin with no trigger of its own has its physical map's ("astral row wins, else data row")
+    if (MapWorlds::IsAstralMap(Map))
+        return GetMapEntranceTrigger(MapWorlds::GetDataMapId(Map));
     return nullptr;
 }
 
@@ -7637,6 +7671,8 @@ void ObjectMgr::SetHighestGuids()
 
     // Cleanup other tables from not existed guids ( >= _hiItemGuid)
     CharacterDatabase.Execute("DELETE FROM character_inventory WHERE item >= '{}'", GetGuidSequenceGenerator<HighGuid::Item>().GetNextAfterMaxUsed());     // One-time query
+    // MergedWorlds stage 9 chunk 9.1: the classes' carried inventories, as character_inventory (a row whose item guid is past every item_instance has no item)
+    CharacterDatabase.Execute("DELETE FROM mw_character_inventory WHERE item >= '{}'", GetGuidSequenceGenerator<HighGuid::Item>().GetNextAfterMaxUsed()); // One-time query
     CharacterDatabase.Execute("DELETE FROM mail_items WHERE item_guid >= '{}'", GetGuidSequenceGenerator<HighGuid::Item>().GetNextAfterMaxUsed());         // One-time query
     CharacterDatabase.Execute("DELETE FROM auctionhouse WHERE itemguid >= '{}'", GetGuidSequenceGenerator<HighGuid::Item>().GetNextAfterMaxUsed());        // One-time query
     CharacterDatabase.Execute("DELETE FROM guild_bank_item WHERE item_guid >= '{}'", GetGuidSequenceGenerator<HighGuid::Item>().GetNextAfterMaxUsed());    // One-time query
@@ -10048,6 +10084,7 @@ void ObjectMgr::LoadTrainers()
     // For reload case
     _trainers.clear();
     _classTrainers.clear();
+    _worldClassTrainers.clear();    // MergedWorlds 27-T1 (D1060): points into _trainers, so cleared with it
 
     std::unordered_map<int32, std::vector<Trainer::Spell>> spellsByTrainer;
     if (QueryResult trainerSpellsResult = WorldDatabase.Query("SELECT TrainerId, SpellId, MoneyCost, ReqSkillLine, ReqSkillRank, ReqAbility1, ReqAbility2, ReqAbility3, ReqLevel FROM trainer_spell"))
@@ -10124,18 +10161,44 @@ void ObjectMgr::LoadTrainers()
                 spellsByTrainer.erase(spellsItr);
             }
 
+            // MergedWorlds 27-T1 (D1060): a world-class trainer is checked before it is kept, since a bad one would be open to everyone
+            // (Requirement 0) or name no class.  World 0 (Azeroth) is refused: a WoW class trainer is type 0, and TRAINER level rows for Azeroth
+            // would gate WoW spells (W6).  Its spells were taken out above, so one error per trainer, not one orphan line per spell
+            if (trainerType == Trainer::Type::WorldClass)
+            {
+                uint8 const classWorld = uint8(requirement >> 16);
+                uint16 const classId = uint16(requirement & 0xFFFF);
+                char const* refusal = nullptr;
+                if (!requirement)
+                    refusal = "no class (Requirement 0)";
+                else if (requirement > 0xFFFFFF)
+                    refusal = "bits above the world (Requirement above 0xFFFFFF, not an MWClassId::Packed() value)";    // 27-T1, review N1
+                else if (classWorld == MW_CLASS_WORLD_NONE || classWorld == MW_WORLD_AZEROTH)
+                    refusal = "a world that cannot have world-class trainers (none or Azeroth)";
+                else if (!sMWClassMgr->GetClassInfo(classWorld, classId))
+                    refusal = "a class that is not in mw_class";
+                if (refusal)
+                {
+                    LOG_ERROR("sql.sql", "Table `trainer` has world-class trainer {} (Type 4) with {}: Requirement {} (world {}, class {}); dropped with its {} spells; "
+                        "a creature linked to it in `creature_default_trainer` shows an empty trainer to everyone", trainerId, refusal, requirement, uint32(classWorld), uint32(classId), uint32(spells.size()));
+                    continue;
+                }
+            }
+
             auto [it, isNew] = _trainers.emplace(std::piecewise_construct, std::forward_as_tuple(trainerId), std::forward_as_tuple(trainerId, trainerType, requirement, std::move(greeting), std::move(spells)));
             ASSERT(isNew);
             if (trainerType == Trainer::Type::Class)
             {
                 if (!requirement || requirement >= MAX_CLASSES)
-                    LOG_ERROR("sql.sql", "Table `trainer` has invalid class requirement for trainer {}, ignoring");
+                    LOG_ERROR("sql.sql", "Table `trainer` has invalid class requirement for trainer {}, ignoring", trainerId);
                 else
                 {
                     uint8 classId = static_cast<uint8>(requirement);
                     _classTrainers[classId].push_back(&it->second);
                 }
             }
+            else if (trainerType == Trainer::Type::WorldClass)
+                _worldClassTrainers[requirement].push_back(&it->second);    // MergedWorlds 27-T1 (D1060): never in _classTrainers
         } while (trainersResult->NextRow());
     }
 
@@ -10162,9 +10225,22 @@ void ObjectMgr::LoadTrainers()
             if (Trainer::Trainer* trainer = Acore::Containers::MapGetValuePtr(_trainers, trainerId))
                 trainer->AddGreetingLocale(locale, fields[2].Get<std::string>());
             else
-                LOG_ERROR("sql.sql", "Table `trainer_locale` references non-existing trainer (TrainerId: {}) for locale %s, ignoring",
-                    trainerId, localeName.c_str());
+                LOG_ERROR("sql.sql", "Table `trainer_locale` references non-existing trainer (TrainerId: {}) for locale {}, ignoring",
+                    trainerId, localeName);    // MergedWorlds 27-T1 (review N7): stock format fixed
         } while (trainerLocalesResult->NextRow());
+    }
+
+    // MergedWorlds 27-T1 (D1064): the ownership of world-class trainers' spells and their TRAINER level rows are built once at startup
+    // (MWClassMgr::BuildClassOwnership) and frozen.  A `.reload trainer` after that reloads the trainer lists only: the ownership and the level rows
+    // keep the startup set until a restart, so after editing type-4 rows, restart.  Said here when either set has type-4 rows
+    if (sMWClassMgr->IsClassOwnershipBuilt() && (!_worldClassTrainers.empty() || sMWClassMgr->GetStartupWorldClassTrainerCount() != 0))
+    {
+        uint32 worldClassTrainers = 0;
+        for (auto const& classTrainers : _worldClassTrainers)
+            worldClassTrainers += uint32(classTrainers.second.size());
+        LOG_WARN("server.loading", "Trainers reloaded with world-class (Type 4) trainers: {} now, {} at startup. Their spells' class ownership and TRAINER level rows "
+            "keep the startup set until a restart: a world-class trainer's spell outside it shows unavailable until then", worldClassTrainers,
+            sMWClassMgr->GetStartupWorldClassTrainerCount());
     }
 
     LOG_INFO("server.loading", ">> Loaded {} Trainers in {} ms", _trainers.size(), GetMSTimeDiffToNow(oldMSTime));
@@ -10186,7 +10262,7 @@ void ObjectMgr::LoadCreatureDefaultTrainers()
 
             if (!GetCreatureTemplate(creatureId))
             {
-                LOG_ERROR("sql.sql", "Table `creature_default_trainer` references non-existing creature template (CreatureId: %u), ignoring", creatureId);
+                LOG_ERROR("sql.sql", "Table `creature_default_trainer` references non-existing creature template (CreatureId: {}), ignoring", creatureId);    // 27-T1 (review N7)
                 continue;
             }
 
@@ -11295,4 +11371,90 @@ uint32 ObjectMgr::GetQuestMoneyReward(uint8 level, uint32 questMoneyDifficulty) 
     }
 
     return 0;
+}
+
+// MergedWorlds (MW-DEV A1a, astral; research 17b 7.1, plan Rev 1 items 4 and 11): the physical-only marks.  After the creature and game object
+// loaders, on the world thread (startup).  No line is logged when the table is missing (the update not applied) or empty, so a trunk startup log
+// is unchanged; a row naming no loaded spawn is logged (an error in the data)
+void ObjectMgr::LoadSpawnAstralExclusions()
+{
+    if (!WorldDatabase.Query("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mw_spawn_astral_exclude'"))
+        return;
+
+    QueryResult result = WorldDatabase.Query("SELECT `type`, `guid` FROM `mw_spawn_astral_exclude`");
+    if (!result)
+        return;
+
+    uint32 oldMSTime = getMSTime();
+    _astralExcludedCount[SPAWN_TYPE_CREATURE] = 0;
+    _astralExcludedCount[SPAWN_TYPE_GAMEOBJECT] = 0;
+    do
+    {
+        Field* fields = result->Fetch();
+        uint8 type = fields[0].Get<uint8>();
+        ObjectGuid::LowType spawnId = fields[1].Get<uint32>();
+
+        SpawnData* data = nullptr;
+        if (type == SPAWN_TYPE_CREATURE)
+        {
+            auto itr = _creatureDataStore.find(spawnId);
+            if (itr != _creatureDataStore.end())
+                data = &itr->second;
+        }
+        else if (type == SPAWN_TYPE_GAMEOBJECT)
+        {
+            auto itr = _gameObjectDataStore.find(spawnId);
+            if (itr != _gameObjectDataStore.end())
+                data = &itr->second;
+        }
+        if (!data)
+        {
+            LOG_ERROR("sql.sql", "Table `mw_spawn_astral_exclude` names {} {}, which is not loaded: skipped.", type == SPAWN_TYPE_GAMEOBJECT ? "game object" : (type == SPAWN_TYPE_CREATURE ? "creature" : "an unknown type of spawn"), spawnId);
+            continue;
+        }
+        if (MapWorlds::IsAstralMap(data->mapid))
+        {
+            LOG_ERROR("sql.sql", "Table `mw_spawn_astral_exclude` names spawn {} (type {}), which is on astral map {}: an astral row is never shared, skipped.", spawnId, type, data->mapid);
+            continue;
+        }
+        data->astralExcluded = true;
+        ++_astralExcludedCount[type];
+    } while (result->NextRow());
+
+    LOG_INFO("server.loading", ">> Loaded {} physical-only creature and {} physical-only game object spawns (MergedWorlds planes) in {} ms",
+        _astralExcludedCount[SPAWN_TYPE_CREATURE], _astralExcludedCount[SPAWN_TYPE_GAMEOBJECT], GetMSTimeDiffToNow(oldMSTime));
+}
+
+// MergedWorlds (MW-DEV A1a, astral; research 17b 7.2): a spawn made physical-only (or shared again).  GM commands, world thread
+void ObjectMgr::SetSpawnAstralExcluded(SpawnObjectType type, ObjectGuid::LowType spawnId, bool excluded, std::string const& comment)
+{
+    SpawnData* data = nullptr;
+    if (type == SPAWN_TYPE_CREATURE)
+    {
+        auto itr = _creatureDataStore.find(spawnId);
+        if (itr != _creatureDataStore.end())
+            data = &itr->second;
+    }
+    else
+    {
+        auto itr = _gameObjectDataStore.find(spawnId);
+        if (itr != _gameObjectDataStore.end())
+            data = &itr->second;
+    }
+    if (data)
+        data->astralExcluded = excluded;
+
+    if (excluded)
+    {
+        std::string escaped = comment;
+        WorldDatabase.EscapeString(escaped);
+        WorldDatabase.Execute("REPLACE INTO `mw_spawn_astral_exclude` (`type`, `guid`, `astral_guid`, `comment`) VALUES ({}, {}, 0, '{}')", uint32(type), spawnId, escaped);
+    }
+    else
+        WorldDatabase.Execute("DELETE FROM `mw_spawn_astral_exclude` WHERE `type` = {} AND `guid` = {}", uint32(type), spawnId);
+}
+
+uint32 ObjectMgr::GetAstralExcludedCount(SpawnObjectType type) const
+{
+    return type < SPAWN_TYPE_MAX ? _astralExcludedCount[type] : 0;
 }

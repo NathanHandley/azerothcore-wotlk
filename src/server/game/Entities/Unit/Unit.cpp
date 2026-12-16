@@ -16,6 +16,7 @@
  */
 
 #include "Unit.h"
+#include "MWInversion.h"
 #include "AbstractFollower.h"
 #include "AreaDefines.h"
 #include "ArenaSpectator.h"
@@ -44,6 +45,8 @@
 #include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "Log.h"
+#include "MWMeta.h"
+#include "MWModuleGuardians.h"
 #include "MapMgr.h"
 #include "MoveSpline.h"
 #include "MoveSplineInit.h"
@@ -56,6 +59,7 @@
 #include "PetAI.h"
 #include "PetPackets.h"
 #include "Player.h"
+#include "MWAstralVeils.h"
 #include "ReputationMgr.h"
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
@@ -509,6 +513,216 @@ Unit::~Unit()
     HandleSafeUnitPointersOnDelete(this);
 }
 
+namespace
+{
+    struct SporeClock final : DataMap::Base { uint32 elapsed = 0; };
+    constexpr uint32 SporeLoss(uint32 health)
+    {
+        return health > 1 ? 1 + (health - 1) / 200 : 0;
+    }
+    static_assert(SporeLoss(0) == 0 && SporeLoss(1) == 0 && SporeLoss(2) == 1 &&
+        SporeLoss(200) == 1 && SporeLoss(201) == 2 && SporeLoss(10000) == 50);
+
+    void UpdateSpores(Unit* unit, uint32 diff)
+    {
+        if (!unit->IsPlayer() && !(unit->IsPet() && unit->GetOwnerGUID().IsPlayer()))
+            return;
+        if (!unit->IsAlive() || MWAstralVeils::ForMap(unit->GetMapId()) != MWAstralVeils::Grow)
+        {
+            unit->CustomData.Erase("MW.SporeClock");
+            return;
+        }
+        auto* clock = unit->CustomData.GetDefault<SporeClock>("MW.SporeClock");
+        uint64 elapsed = uint64(clock->elapsed) + diff;
+        clock->elapsed = uint32(elapsed % 3000);
+        for (; elapsed >= 3000 && unit->GetHealth() > 1; elapsed -= 3000)
+            unit->ModifyHealth(-int32(SporeLoss(unit->GetHealth())));
+    }
+}
+
+namespace
+{
+    struct TravelVeilState final : DataMap::Base
+    {
+        MWAstralVeils::Veil veil = MWAstralVeils::Clear;
+        uint32 elapsed = 0;
+        uint8 remainder[MAX_POWERS] = {};
+    };
+
+    bool IsTravelSpeed(UnitMoveType type)
+    {
+        return type != MOVE_TURN_RATE && type != MOVE_PITCH_RATE;
+    }
+
+    void BroadcastSpeed(Unit* unit, UnitMoveType type)
+    {
+        if (unit->IsClientControlled())
+            unit->SendSpeedToController(type, const_cast<Player*>(unit->GetClientControlling()));
+        else
+        {
+            SpeedOpcodePair const& opcodes = SetSpeed2Opc_table[type];
+            WorldPacket data(opcodes[static_cast<size_t>(SpeedOpcodeIndex::NPC)], 12);
+            data << unit->GetPackGUID();
+            data << float(unit->GetSpeed(type));
+            unit->SendMessageToSet(&data, true);
+        }
+    }
+
+    // Accumulate fiftieths so small pools regenerate exactly 2% per second over time.
+    constexpr uint64 LightveilCredit(uint32 maximum, uint32 seconds, uint8 carry)
+    {
+        return uint64(maximum) * seconds + carry;
+    }
+    static_assert(LightveilCredit(1000, 1, 0) / 50 == 20 && LightveilCredit(17, 2, 16) / 50 == 1);
+
+    constexpr bool IsSwimSpeed(UnitMoveType type)
+    {
+        return type == MOVE_SWIM || type == MOVE_SWIM_BACK;
+    }
+
+    // Called from Unit::AddToWorld before the unit is visible, so its create block already carries the veil's speeds and the first
+    // UpdateTravelVeil finds no change to send (REVIEW-CORE S6).  A real veil change of a unit in the world is still sent there.
+    void InitTravelVeil(Unit* unit)
+    {
+        using namespace MWAstralVeils;
+        Veil veil = ForMap(unit->GetMapId());
+        if (veil == Light || veil == Aqua)
+            unit->CustomData.GetDefault<TravelVeilState>("MW.TravelVeil")->veil = veil;
+    }
+
+    void UpdateTravelVeil(Unit* unit, uint32 diff)
+    {
+        using namespace MWAstralVeils;
+        auto* state = unit->CustomData.Get<TravelVeilState>("MW.TravelVeil");
+        Veil previous = state ? state->veil : Clear;
+        Veil next = ForMap(unit->GetMapId());
+        if (next != Light && next != Aqua)
+            next = Clear;
+        if (previous != next)
+        {
+            if (state)
+                unit->CustomData.Erase("MW.TravelVeil");
+            state = nullptr;
+            if (next != Clear)
+            {
+                state = unit->CustomData.GetDefault<TravelVeilState>("MW.TravelVeil");
+                state->veil = next;
+            }
+            unit->propagateSpeedChange();
+            bool all = previous == Light || next == Light;
+            for (uint8 i = 0; i < MAX_MOVE_TYPE; ++i)
+                if (all ? IsTravelSpeed(UnitMoveType(i)) : IsSwimSpeed(UnitMoveType(i)))
+                {
+                    // Off unless Logger.entities.unit.travelveil is set to debug: the S6 proof counts these lines (one per veil speed packet).
+                    LOG_DEBUG("entities.unit.travelveil", "TravelVeil speed packet: {} type {} speed {}", unit->GetGUID().ToString(), uint32(i), unit->GetSpeed(UnitMoveType(i)));
+                    BroadcastSpeed(unit, UnitMoveType(i));
+                }
+        }
+        if (!state || next != Light || !unit->IsAlive())
+            return;
+
+        uint64 elapsed = uint64(state->elapsed) + diff;
+        state->elapsed = uint32(elapsed % 1000);
+        if (elapsed < 1000)
+            return;
+
+        for (uint8 i = 0; i < MAX_POWERS; ++i)
+        {
+            // Runes are cooldowns. Seven is a display alias rather than a resource.
+            if (i == POWER_RUNE || i == POWER_EXT_START)
+                continue;
+            Powers power = Powers(i);
+            uint32 maximum = unit->GetMaxPower(power);
+            uint32 current = unit->GetPower(power);
+            if (current >= maximum)
+            {
+                state->remainder[i] = 0;
+                continue;
+            }
+            uint64 credit = LightveilCredit(maximum, uint32(elapsed / 1000), state->remainder[i]);
+            uint32 gain = uint32(std::min<uint64>(credit / 50, maximum - current));
+            state->remainder[i] = gain == maximum - current ? 0 : uint8(credit % 50);
+            if (gain)
+                unit->ModifyPower(power, int32(std::min<uint32>(gain, INT32_MAX)));
+        }
+    }
+}
+
+namespace
+{
+    // One clock per victim, shared by all attacking creatures. New hits refresh the
+    // expiry but never postpone the next pulse. Carry sub-point damage across ticks.
+    struct EmberBurn final : DataMap::Base
+    {
+        ObjectGuid source;
+        uint32 stacks = 0;
+        uint32 remaining = 0;
+        uint32 tick = 3000;
+        uint32 fraction = 0;
+    };
+
+    constexpr uint64 EmberNumerator(uint32 maximum, uint32 stacks, uint32 fraction)
+    {
+        return uint64(maximum) * stacks + fraction;
+    }
+    static_assert(EmberNumerator(400, 1, 0) / 400 == 1 && EmberNumerator(10000, 3, 0) / 400 == 75);
+    static_assert(EmberNumerator(100, 1, 300) / 400 == 1);
+
+    void Ignite(Unit* attacker, Unit* victim)
+    {
+        if (!attacker || !attacker->IsCreature() || attacker == victim || !victim->IsInWorld() ||
+            !(victim->IsPlayer() || (victim->IsPet() && victim->GetOwnerGUID().IsPlayer())) ||
+            MWAstralVeils::ForMap(victim->GetMapId()) != MWAstralVeils::Ember)
+            return;
+
+        EmberBurn* burn = victim->CustomData.GetDefault<EmberBurn>("MW.EmberBurn");
+        burn->source = attacker->GetGUID();
+        burn->remaining = 9000;
+        if (burn->stacks != UINT32_MAX)
+            ++burn->stacks;
+    }
+
+    void UpdateEmberBurn(Unit* victim, uint32 diff)
+    {
+        if (!victim->IsPlayer() && !victim->IsPet())
+            return;
+        auto* burn = victim->CustomData.Get<EmberBurn>("MW.EmberBurn");
+        if (!burn)
+            return;
+        if (!victim->IsAlive() || MWAstralVeils::ForMap(victim->GetMapId()) != MWAstralVeils::Ember)
+        {
+            victim->CustomData.Erase("MW.EmberBurn");
+            return;
+        }
+        while (diff && burn)
+        {
+            uint32 step = std::min(diff, std::min(burn->tick, burn->remaining));
+            burn->tick -= step;
+            burn->remaining -= step;
+            diff -= step;
+            if (!burn->tick)
+            {
+                burn->tick = 3000;
+                uint64 total = EmberNumerator(victim->GetMaxHealth(), burn->stacks, burn->fraction);
+                burn->fraction = uint32(total % 400);
+                uint32 damage = uint32(std::min<uint64>(total / 400, INT32_MAX));
+                if (damage && !victim->IsImmunedToDamageOrSchool(SPELL_SCHOOL_MASK_FIRE))
+                {
+                    Unit* source = ObjectAccessor::GetUnit(*victim, burn->source);
+                    Unit::DealDamage(source ? source : victim, victim, damage, nullptr, DOT, SPELL_SCHOOL_MASK_FIRE, nullptr, false);
+                    // Damage callbacks can transfer the victim and release the state.
+                    burn = victim->CustomData.Get<EmberBurn>("MW.EmberBurn");
+                }
+            }
+            if (burn && (!burn->remaining || !victim->IsAlive()))
+            {
+                victim->CustomData.Erase("MW.EmberBurn");
+                return;
+            }
+        }
+    }
+}
+
 void Unit::Update(uint32 p_time)
 {
     sScriptMgr->OnUnitUpdate(this, p_time);
@@ -520,6 +734,18 @@ void Unit::Update(uint32 p_time)
 
     if (!IsInWorld())
         return;
+
+    if (GetMap()->IsAstral())
+    {
+        MWInversion::SetVeil(this, MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Gloam);
+        UpdateEmberBurn(this, p_time);
+        if (!IsInWorld())
+            return;
+        UpdateTravelVeil(this, p_time);
+    }
+
+    if (GetMap()->IsAstral())
+        UpdateSpores(this, p_time);
 
     // pussywizard:
     if (!IsPlayer() || (!ToPlayer()->IsBeingTeleported() && !bRequestForcedVisibilityUpdate))
@@ -1653,6 +1879,16 @@ void Unit::CalculateSpellDamageTaken(SpellNonMeleeDamage* damageInfo, int32 dama
     }
 }
 
+static void TerraveilImpact(Unit* source, Unit* target)
+{
+    if (source == target || !target->IsAlive() || !target->IsInWorld() || !source->IsInWorld() ||
+        MWAstralVeils::ForMap(target->GetMapId()) != MWAstralVeils::Terra ||
+        target->GetTransport() || target->GetVehicle() || target->IsInFlight())
+        return;
+
+    target->KnockbackFrom(source->GetPositionX(), source->GetPositionY(), 7.0f, 4.5f);
+}
+
 void Unit::DealSpellDamage(SpellNonMeleeDamage* damageInfo, bool durabilityLoss, Spell const* spell /*= nullptr*/)
 {
     if (damageInfo == 0)
@@ -1675,7 +1911,11 @@ void Unit::DealSpellDamage(SpellNonMeleeDamage* damageInfo, bool durabilityLoss,
 
     // Call default DealDamage
     CleanDamage cleanDamage(damageInfo->cleanDamage, damageInfo->absorb, BASE_ATTACK, MELEE_HIT_NORMAL);
-    Unit::DealDamage(this, victim, damageInfo->damage, &cleanDamage, SPELL_DIRECT_DAMAGE, SpellSchoolMask(damageInfo->schoolMask), spellProto, durabilityLoss, false, spell);
+    uint32 dealt = Unit::DealDamage(this, victim, damageInfo->damage, &cleanDamage, SPELL_DIRECT_DAMAGE, SpellSchoolMask(damageInfo->schoolMask), spellProto, durabilityLoss, false, spell);
+    if (dealt && victim->IsAlive())
+        Ignite(this, victim);
+    if (dealt && !victim->m_spellImmune[IMMUNITY_EFFECT].count(SPELL_EFFECT_KNOCK_BACK) && damageInfo->schoolMask == SPELL_SCHOOL_MASK_NORMAL && (damageInfo->HitInfo & SPELL_HIT_TYPE_CRIT))
+        TerraveilImpact(this, victim);
 }
 
 // @todo for melee need create structure as in
@@ -1836,9 +2076,15 @@ void Unit::CalculateMeleeDamage(Unit* victim, CalcDamageInfo* damageInfo, Weapon
             {
                 damageInfo->HitInfo        |= HITINFO_CRITICALHIT;
                 damageInfo->TargetState     = VICTIMSTATE_HIT;
+                float metaCritFactor = 1.0f;
+                if (Player const* metaPlayer = ToPlayer())
+                    if (float const metaBonus = metaPlayer->GetMetaReadBonus(MW_META_STAT_CRIT_DAMAGE_PCT, true))
+                        metaCritFactor = Player::GetMetaFactor(metaBonus);
+                uint32 metaPreCrit[MAX_ITEM_PROTO_DAMAGES];
                 // Crit bonus calc
                 for (uint8 i = 0; i < MAX_ITEM_PROTO_DAMAGES; ++i)
                 {
+                    metaPreCrit[i] = damageInfo->damages[i].damage;
                     damageInfo->damages[i].damage *= 2;
 
                     float mod = 0.0f;
@@ -1863,6 +2109,11 @@ void Unit::CalculateMeleeDamage(Unit* victim, CalcDamageInfo* damageInfo, Weapon
                     {
                         AddPct(damageInfo->damages[i].damage, mod);
                     }
+
+                    // MergedWorlds Meta Progression (30-M3b-core, read site 41; CritDamagePct): the critical hit's added part (the damage past the
+                    // hit's own, after the stock mods) times the player attacker's one factor; skipped in a game form (as the spell site)
+                    if (metaCritFactor != 1.0f && damageInfo->damages[i].damage > metaPreCrit[i])
+                        damageInfo->damages[i].damage = metaPreCrit[i] + uint32(float(damageInfo->damages[i].damage - metaPreCrit[i]) * metaCritFactor);
                 }
                 break;
             }
@@ -2081,6 +2332,8 @@ void Unit::DealMeleeDamage(CalcDamageInfo* damageInfo, bool durabilityLoss)
         }
     }
 
+    bool landed = false;
+    bool physicalHit = false;
     for (uint8 i = 0; i < MAX_ITEM_PROTO_DAMAGES; ++i)
     {
         if (!canTakeMeleeDamage() || (!damageInfo->damages[i].damage && !damageInfo->damages[i].absorb && !damageInfo->damages[i].resist))
@@ -2090,8 +2343,14 @@ void Unit::DealMeleeDamage(CalcDamageInfo* damageInfo, bool durabilityLoss)
 
         // Call default DealDamage
         CleanDamage cleanDamage(damageInfo->cleanDamage, damageInfo->damages[i].absorb, damageInfo->attackType, damageInfo->hitOutCome);
-        Unit::DealDamage(this, victim, damageInfo->damages[i].damage, &cleanDamage, DIRECT_DAMAGE, SpellSchoolMask(damageInfo->damages[i].damageSchoolMask), nullptr, durabilityLoss);
+        uint32 dealt = Unit::DealDamage(this, victim, damageInfo->damages[i].damage, &cleanDamage, DIRECT_DAMAGE, SpellSchoolMask(damageInfo->damages[i].damageSchoolMask), nullptr, durabilityLoss);
+        landed |= dealt != 0;
+        physicalHit |= dealt && damageInfo->damages[i].damageSchoolMask == SPELL_SCHOOL_MASK_NORMAL;
     }
+    if (landed && victim->IsAlive())
+        Ignite(this, victim);
+    if (physicalHit && (damageInfo->HitInfo & HITINFO_CRITICALHIT) && !victim->m_spellImmune[IMMUNITY_EFFECT].count(SPELL_EFFECT_KNOCK_BACK))
+        TerraveilImpact(this, victim);
 
     // gain rage if attack is fully blocked, dodged or parried
     if (HasActivePowerType(POWER_RAGE) && (damageInfo->TargetState == VICTIMSTATE_BLOCKS || damageInfo->TargetState == VICTIMSTATE_DODGE || damageInfo->TargetState == VICTIMSTATE_PARRY))
@@ -2705,8 +2964,17 @@ void Unit::CalcAbsorbResist(DamageInfo& dmgInfo, bool Splited, uint8 casterLevel
     }
 }
 
+uint32 MWAstralVeils::Healing(Unit const* target, uint32 amount)
+{
+    if (target->IsInWorld() && MWAstralVeils::ForMap(target->GetMapId()) == MWAstralVeils::Grow)
+        return uint32(std::min<uint64>(uint64(amount) * 2, INT32_MAX));
+    return amount;
+}
+
 void Unit::CalcHealAbsorb(HealInfo& healInfo)
 {
+    // Direct and periodic healing share this step. Keep absorbs, procs and overheal logs consistent.
+    healInfo.SetHeal(MWAstralVeils::Healing(healInfo.GetTarget(), healInfo.GetHeal()));
     if (!healInfo.GetHeal())
         return;
 
@@ -3687,6 +3955,12 @@ float Unit::GetUnitCriticalChance(WeaponAttackType attackType, Unit const* victi
 
     // xinef: SPELL_AURA_MOD_ATTACKER_SPELL_AND_WEAPON_CRIT_CHANCE should be calculated at the end
     crit += victim->GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_SPELL_AND_WEAPON_CRIT_CHANCE);
+
+    // MergedWorlds Meta Progression (30-M3b-core, read site 42; CritChanceTakenPts, victim side): the player victim's total in points (a negative total:
+    // attacks crit him less), any attacker.  Skipped in a game form (Ragnarok's crit roll reads it, 30-M5)
+    if (Player const* metaVictim = victim->ToPlayer())
+        if (float const metaBonus = metaVictim->GetMetaReadBonus(MW_META_STAT_CRIT_CHANCE_TAKEN_PTS, true))
+            crit += metaBonus;
 
     if (crit < 0.0f)
         crit = 0.0f;
@@ -6817,7 +7091,9 @@ void Unit::setPowerType(Powers new_powertype)
         if (Creature* creature = ToCreature())
             powerMultiplier = creature->GetCreatureTemplate()->ModMana;
 
-    switch (new_powertype)
+    // MergedWorlds powers (ask 16): a player's power that no active class uses keeps maximum 0 (Player::UpdateMaxPower), so nothing is set for it
+    bool setsMaximum = !IsPlayer() || HasActivePowerType(new_powertype);
+    switch (setsMaximum ? new_powertype : POWER_MANA)
     {
         default:
         case POWER_MANA:
@@ -7607,6 +7883,17 @@ void Unit::SetMinion(Minion* minion, bool apply)
         {
             minion->m_ControlledByPlayer = true;
             minion->SetUnitFlag(UNIT_FLAG_PLAYER_CONTROLLED);
+
+            // MergedWorlds Meta Progression (30-M3b-core review S4, read site 48; PetMaxHealthPct): the factor needs the controlled flag just set, and
+            // a pet loaded or summoned through Pet::LoadPetFromDB / Player::SummonPet worked its stats out before it (InitStatsForLevel ran first), so
+            // its max health is worked out again here; a minion at full health stays full.  Only for an owner holding the stat, never a totem
+            if (!minion->IsTotem() && ToPlayer()->GetMetaBonus(MW_META_STAT_PET_MAX_HEALTH_PCT) != 0.0f)
+            {
+                bool const wasFull = minion->IsFullHealth();
+                minion->UpdateMaxHealth();
+                if (wasFull)
+                    minion->SetFullHealth();
+            }
         }
 
         // Can only have one pet. If a new one is summoned, dismiss the old one.
@@ -7771,8 +8058,10 @@ void Unit::RemoveAllMinionsByEntry(uint32 entry)
     {
         Unit* unit = *itr;
         ++itr;
+        // MergedWorlds (MW-DEV CORE-QUEUE 8k C1, K8S2-PROOF K-2): a stock same-entry eviction never ends a module guardian (its module ends it)
         if (unit->GetEntry() == entry && unit->IsCreature()
-                && unit->ToCreature()->IsSummon()) // minion, actually
+                && unit->ToCreature()->IsSummon() // minion, actually
+                && !MWModuleGuardians::IsModuleGuardian(unit))
             unit->ToTempSummon()->UnSummon();
         // i think this is safe because i have never heard that a despawned minion will trigger a same minion
     }
@@ -7861,6 +8150,9 @@ void Unit::SetCharm(Unit* charm, bool apply)
 
 int32 Unit::DealHeal(Unit* healer, Unit* victim, uint32 addhealth)
 {
+    // Ownerless gameobjects skip HealInfo and absorb processing entirely.
+    if (!healer)
+        addhealth = MWAstralVeils::Healing(victim, addhealth);
     int32 gain = 0;
 
     if (healer)
@@ -7993,7 +8285,7 @@ Unit* Unit::GetFirstControlled() const
     return unit;
 }
 
-void Unit::RemoveAllControlled(bool onDeath /*= false*/)
+void Unit::RemoveAllControlled(bool onDeath /*= false*/, bool keepModuleGuardians /*= false*/)
 {
     // possessed pet and vehicle
     if (IsPlayer())
@@ -8016,6 +8308,16 @@ void Unit::RemoveAllControlled(bool onDeath /*= false*/)
                 if (TempSummon* ts = target->ToTempSummon())
                     if (ts->m_Properties && ts->m_Properties->Type == SUMMON_TYPE_LIGHTWELL)
                         continue;
+
+            // MergedWorlds (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h): a player's module guardian whose row keeps it on its owner's death
+            // stays (its module rules it: Ragnarok's homunculus), and a talent spec swap keeps every module guardian
+            if ((onDeath || keepModuleGuardians) && IsPlayer())
+            {
+                if (keepModuleGuardians && MWModuleGuardians::IsModuleGuardian(target))
+                    continue;
+                if (onDeath && (MWModuleGuardians::GetFlags(target) & MW_MODULE_GUARDIAN_KEEP_ON_OWNER_DEATH))
+                    continue;
+            }
 
             if (!(onDeath && !IsPlayer() && target->IsGuardian()))
                 target->ToTempSummon()->UnSummon();
@@ -8184,6 +8486,16 @@ void Unit::SendEnergizeSpellLog(Unit* victim, uint32 spellID, uint32 damage, Pow
 
 void Unit::EnergizeBySpell(Unit* victim, uint32 spellID, uint32 damage, Powers powerType)
 {
+    // MergedWorlds Meta Progression (30-M3b-core, read site 40; RestorationPowerPct): a player's ability that restores a resource other than health
+    // (mana, SP, City of Heroes endurance, rage, energy, runic power; not a hunter pet's happiness) restores the factor more, on any target (the
+    // caster holds the stat).  Every form (City of Heroes powers are core spells; Ragnarok's own SP skills are mod-rowow's, 30-M5).  The periodic
+    // energize reads it at its tick (AuraEffect::HandlePeriodicEnergizeAuraTick, HandleObsModPowerAuraTick).  A totem's restore (Mana Spring) is its
+    // owner's (review S7, T11)
+    if (damage && powerType != POWER_HAPPINESS)
+        if (Player const* metaPlayer = IsTotem() ? GetCharmerOrOwnerPlayerOrPlayerItself() : ToPlayer())
+            if (float const metaBonus = metaPlayer->GetMetaBonus(MW_META_STAT_RESTORATION_POWER_PCT))
+                damage = uint32(float(damage) * Player::GetMetaFactor(metaBonus));
+
     victim->ModifyPower(powerType, damage, false);
 
     // Happiness is internal hunter pet state, not combat assistance — energizing it must not generate threat
@@ -8543,7 +8855,27 @@ uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uin
         else if (GetEntry() == 27893)
         {
             if (Unit* owner = GetOwner())
-                return owner->SpellDamageBonusDone(victim, spellProto, pdamage, damagetype, TotalMod, stack) / 2;
+            {
+                uint32 damage = owner->SpellDamageBonusDone(victim, spellProto, pdamage, damagetype, TotalMod, stack) / 2;
+                // MergedWorlds Meta Progression (30-M3b-core review S3, read site 17; PetDamagePct, C3, T1150): all of the weapon's damage is pet damage,
+                // so it takes its player's 17 and nothing of the player's own 3/4.  The owner's pass above applied site 4 (3 for a physical spell)
+                // exactly when site 4's rule lets it (damage over time, or a direct hit whose TotalMod, here the stack, is 0): that factor is divided
+                // out again (a factor of 0 left 0 damage, nothing to divide), then 17 multiplies.  One rounding of the owner's pass remains (+-1)
+                if (Player const* metaOwner = owner->ToPlayer())
+                {
+                    float metaFactor = 1.0f;
+                    if (damagetype != SPELL_DIRECT_DAMAGE || stack == 0)
+                        if (float const ownerBonus = metaOwner->GetMetaReadBonus(spellProto->GetSchoolMask() == SPELL_SCHOOL_MASK_NORMAL ?
+                            MW_META_STAT_PHYSICAL_DAMAGE_PCT : MW_META_STAT_MAGIC_DAMAGE_PCT, true))
+                            if (float const ownerFactor = Player::GetMetaFactor(ownerBonus); ownerFactor > 0.0f)
+                                metaFactor /= ownerFactor;
+                    if (float const metaBonus = metaOwner->GetMetaBonus(MW_META_STAT_PET_DAMAGE_PCT))
+                        metaFactor *= Player::GetMetaFactor(metaBonus);
+                    if (metaFactor != 1.0f)
+                        damage = uint32(float(damage) * metaFactor);
+                }
+                return damage;
+            }
         }
     }
 
@@ -8551,6 +8883,27 @@ uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uin
     float ApCoeffMod = 1.0f;
     int32 DoneTotal = 0;
     float DoneTotalMod = TotalMod ? TotalMod : SpellPctDamageModsDone(victim, spellProto, damagetype);
+
+    // MergedWorlds Meta Progression (30-M3a-core, read site 4; research 30 6.1, D1345): one factor with the done percent mods, once per amount: a direct
+    // hit at its hit; a damage over time on a unit when its amount is worked out at application (AuraEffect::CalculateAmount, the ticks then apply only
+    // the taken side), one on a dynamic object at each tick (the two paths never meet).  MagicDamagePct, or PhysicalDamagePct for a spell of the
+    // physical school only (spec 6.1: "weapon and physical damage").  Skipped in a game form: the form's module owns the number (spec risk 2; City of
+    // Heroes replaces the damage in ModifySpellDamageTaken).  A totem's damage came here through its owner (above).  Review M1: not in a direct pass
+    // whose caller hands its own TotalMod (a damage shield's amount, SpellAuraEffects.cpp's SPELL_AURA_DAMAGE_SHIELD case with TotalMod 1: each shield
+    // hit comes here again with TotalMod 0 and takes the factor then, Unit.cpp's damage shield loop), so a shield counts it once.  Dancing Rune
+    // Weapon (30-M3b-core review S3): its branch above divides out whatever this site gives its owner's pass and applies 17 instead, on all of its
+    // damage (direct hits and damage over time alike)
+    if (Player const* metaPlayer = ToPlayer(); metaPlayer && (damagetype != SPELL_DIRECT_DAMAGE || TotalMod == 0.0f))
+        if (float const metaBonus = metaPlayer->GetMetaReadBonus(spellProto->GetSchoolMask() == SPELL_SCHOOL_MASK_NORMAL ? MW_META_STAT_PHYSICAL_DAMAGE_PCT :
+            MW_META_STAT_MAGIC_DAMAGE_PCT, true))
+            DoneTotalMod *= Player::GetMetaFactor(metaBonus);
+    // MergedWorlds Meta Progression (30-M3b-core, read site 17; PetDamagePct, C3, T11): a creature a player controls (a pet, a guardian, a charmed
+    // creature; not a vehicle; a totem went to its owner above) takes that player's one factor, once per amount as site 4.  Read in every form (the
+    // core computes this damage; a form's module reads 17 only for its own pets' engine, 30-M5, 30-M6).  The four pet keystones leave charmed
+    // creatures out in their own handlers, never here.  One load and one branch for any creature no player controls
+    if (IsCreature() && IsControlledByPlayer() && (damagetype != SPELL_DIRECT_DAMAGE || TotalMod == 0.0f))
+        if (float const metaBonus = Player::GetMetaControllerBonus(this, MW_META_STAT_PET_DAMAGE_PCT))
+            DoneTotalMod *= Player::GetMetaFactor(metaBonus);
 
     // Config : RATE_CREATURE_X_SPELLDAMAGE & Do Not Modify Pet/Guardian/Mind Controlled Damage
     if (IsCreature() && (!ToCreature()->IsPet() || !ToCreature()->IsGuardian() || !ToCreature()->IsControlledByPlayer()))
@@ -8751,6 +9104,12 @@ uint32 Unit::SpellDamageBonusTaken(Unit* caster, SpellInfo const* spellProto, ui
         AddPct(TakenTotalMod, modifierMax);
         AddPct(TakenTotalMod, modifierMin);
     }
+
+    // MergedWorlds Meta Progression (30-M3a-core, read site 6; research 30 6.1 DamageTakenPct, D1345): the victim's one factor with the taken percent
+    // mods (so the custom attribute and Sanctified Wrath below treat it as they treat those).  Skipped in a game form (the module resists the damage)
+    if (Player const* metaPlayer = ToPlayer())
+        if (float const metaBonus = metaPlayer->GetMetaReadBonus(MW_META_STAT_DAMAGE_TAKEN_PCT, true))
+            TakenTotalMod *= Player::GetMetaFactor(metaBonus);
 
     int32 TakenAdvertisedBenefit = SpellBaseDamageBonusTaken(spellProto->GetSchoolMask(), damagetype == DOT);
 
@@ -9172,6 +9531,13 @@ float Unit::SpellTakenCritChance(Unit const* caster, SpellInfo const* spellProto
     if (!spellProto->IsPositive())
         crit_chance += GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_SPELL_AND_WEAPON_CRIT_CHANCE);
 
+    // MergedWorlds Meta Progression (30-M3b-core, read site 42; CritChanceTakenPts, victim side): a harmful spell's crit chance against a player victim,
+    // his total in points (not a friendly heal: a positive spell keeps its chance).  Skipped in a game form, as the melee site
+    if (!spellProto->IsPositive())
+        if (Player const* metaVictim = ToPlayer())
+            if (float const metaBonus = metaVictim->GetMetaReadBonus(MW_META_STAT_CRIT_CHANCE_TAKEN_PTS, true))
+                crit_chance += metaBonus;
+
     // xinef: can be negative!
     return crit_chance;
 }
@@ -9208,6 +9574,14 @@ uint32 Unit::SpellCriticalDamageBonus(Unit const* caster, SpellInfo const* spell
         // adds additional damage to critBonus (from talents)
         if (Player* modOwner = caster->GetSpellModOwner())
             modOwner->ApplySpellMod(spellProto->Id, SPELLMOD_CRIT_DAMAGE_BONUS, crit_bonus);
+
+        // MergedWorlds Meta Progression (30-M3b-core, read site 41; CritDamagePct): the critical hit's added part (after the stock mods) times the
+        // player caster's one factor.  Damage only (T5: SpellCriticalHealingBonus never reads it).  Skipped in a game form (City of Heroes sizes its
+        // own crits with 41, 30-M6)
+        if (crit_bonus > 0)
+            if (Player const* metaPlayer = caster->ToPlayer())
+                if (float const metaBonus = metaPlayer->GetMetaReadBonus(MW_META_STAT_CRIT_DAMAGE_PCT, true))
+                    crit_bonus = int32(float(crit_bonus) * Player::GetMetaFactor(metaBonus));
 
         crit_bonus += damage;
     }
@@ -9449,6 +9823,14 @@ uint32 Unit::SpellHealingBonusDone(Unit* victim, SpellInfo const* spellProto, ui
         if (spellProto->Effects[i].Effect == SPELL_EFFECT_HEALTH_LEECH)
             DoneTotal = 0;
     }
+
+    // MergedWorlds Meta Progression (30-M3a-core, read site 5; research 30 6.1 HealingDonePct, D1345): one factor with the done percent mods, once per
+    // amount (a heal over time on a unit at its application, AuraEffect::CalculateAmount; one on a dynamic object at each tick).  Skipped in a game
+    // form: the form's module owns the number (spec risk 2).  Review S3: not for SPELL_ATTR3_IGNORE_CASTER_MODIFIERS (SpellPctHealingModsDone gives such
+    // a heal no done mod either; sites 3 and 4 honor it too)
+    if (Player const* metaPlayer = ToPlayer(); metaPlayer && !spellProto->HasAttribute(SPELL_ATTR3_IGNORE_CASTER_MODIFIERS))
+        if (float const metaBonus = metaPlayer->GetMetaReadBonus(MW_META_STAT_HEALING_DONE_PCT, true))
+            DoneTotalMod *= Player::GetMetaFactor(metaBonus);
 
     // use float as more appropriate for negative values and percent applying
     float heal = float(int32(healamount) + DoneTotal) * DoneTotalMod;
@@ -9951,7 +10333,24 @@ uint32 Unit::MeleeDamageBonusDone(Unit* victim, uint32 pdamage, WeaponAttackType
         if (GetEntry() == 27893)
         {
             if (Unit* owner = GetOwner())
-                return owner->MeleeDamageBonusDone(victim, pdamage, attType, spellProto, damageSchoolMask) / 2;
+            {
+                uint32 damage = owner->MeleeDamageBonusDone(victim, pdamage, attType, spellProto, damageSchoolMask) / 2;
+                // MergedWorlds Meta Progression (30-M3b-core review S3, read site 17; PetDamagePct, C3, T1150): the weapon's strikes are pet damage: its
+                // player's 17, not his 3.  The owner's pass above applied site 3 unless the spell ignores caster modifiers (which drop every done mod,
+                // 17 too: review N8); that factor is divided out again, then 17 multiplies.  One rounding of the owner's pass remains (+-1)
+                if (Player const* metaOwner = owner->ToPlayer(); metaOwner && !(spellProto && spellProto->HasAttribute(SPELL_ATTR3_IGNORE_CASTER_MODIFIERS)))
+                {
+                    float metaFactor = 1.0f;
+                    if (float const ownerBonus = metaOwner->GetMetaReadBonus(MW_META_STAT_PHYSICAL_DAMAGE_PCT, true))
+                        if (float const ownerFactor = Player::GetMetaFactor(ownerBonus); ownerFactor > 0.0f)
+                            metaFactor /= ownerFactor;
+                    if (float const metaBonus = metaOwner->GetMetaBonus(MW_META_STAT_PET_DAMAGE_PCT))
+                        metaFactor *= Player::GetMetaFactor(metaBonus);
+                    if (metaFactor != 1.0f)
+                        damage = uint32(float(damage) * metaFactor);
+                }
+                return damage;
+            }
         }
     }
 
@@ -10111,6 +10510,18 @@ uint32 Unit::MeleeDamageBonusDone(Unit* victim, uint32 pdamage, WeaponAttackType
                 break;
         }
 
+    // MergedWorlds Meta Progression (30-M3a-core, read site 3; research 30 6.1 PhysicalDamagePct, D1345): one factor with the done percent mods on a
+    // weapon hit (auto attack or weapon damage spell), dropped with them below by SPELL_ATTR3_IGNORE_CASTER_MODIFIERS.  Skipped in a game form: the
+    // form's module owns the number (spec risk 2)
+    if (Player const* metaPlayer = ToPlayer())
+        if (float const metaBonus = metaPlayer->GetMetaReadBonus(MW_META_STAT_PHYSICAL_DAMAGE_PCT, true))
+            DoneTotalMod *= Player::GetMetaFactor(metaBonus);
+    // MergedWorlds Meta Progression (30-M3b-core, read site 17; PetDamagePct, C3): a creature a player controls takes that player's one factor on its
+    // weapon hits (as site 4 on its spells; dropped with the done mods below by SPELL_ATTR3_IGNORE_CASTER_MODIFIERS)
+    if (IsCreature() && IsControlledByPlayer())
+        if (float const metaBonus = Player::GetMetaControllerBonus(this, MW_META_STAT_PET_DAMAGE_PCT))
+            DoneTotalMod *= Player::GetMetaFactor(metaBonus);
+
     // Some spells don't benefit from done mods
     if (spellProto)
         if (spellProto->HasAttribute(SPELL_ATTR3_IGNORE_CASTER_MODIFIERS))
@@ -10196,6 +10607,12 @@ uint32 Unit::MeleeDamageBonusTaken(Unit* attacker, uint32 pdamage, WeaponAttackT
     {
         TakenTotalMod *= GetTotalAuraMultiplier(SPELL_AURA_MOD_RANGED_DAMAGE_TAKEN_PCT);
     }
+
+    // MergedWorlds Meta Progression (30-M3a-core, read site 6; research 30 6.1 DamageTakenPct, D1345): the victim's one factor with the taken percent
+    // mods (the custom attribute and Sanctified Wrath below treat it as they treat those).  Skipped in a game form (the module resists the damage)
+    if (Player const* metaPlayer = ToPlayer())
+        if (float const metaBonus = metaPlayer->GetMetaReadBonus(MW_META_STAT_DAMAGE_TAKEN_PCT, true))
+            TakenTotalMod *= Player::GetMetaFactor(metaBonus);
 
     // No positive taken bonus, custom attr
     if (spellProto)
@@ -10333,6 +10750,16 @@ void Unit::Mount(uint32 mount, uint32 VehicleId, uint32 creatureEntry)
         data << player->GetCollisionHeight();
         player->SendDirectMessage(&data);
         player->GetSession()->IncrementOrderCounter();
+
+        // MergedWorlds Meta Progression (30-M3a-core review S4, read site 10): the speeds worked out at once on mounting (only for a player holding the
+        // stat).  30-M3b-core (C1): MoveSpeedPct now applies mounted too, so this is no longer needed for the factor's removal; kept (harmless), so the
+        // mounted rate carries the factor from the first moment, and flight with it
+        if (player->GetMetaBonus(MW_META_STAT_MOVE_SPEED_PCT) != 0.0f)
+        {
+            UpdateSpeed(MOVE_RUN, true);
+            UpdateSpeed(MOVE_SWIM, true);
+            UpdateSpeed(MOVE_FLIGHT, true);
+        }
     }
 
     RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_MOUNT);
@@ -10396,6 +10823,10 @@ void Unit::Dismount()
     }
 
     UpdateSpeed(MOVE_RUN, true);
+    // MergedWorlds Meta Progression (30-M3a-core review S4, read site 10): the swim speed worked out at once on dismounting (only for a player holding
+    // it).  30-M3b-core (C1): the factor no longer depends on the mount; kept (harmless)
+    if (Player* player = ToPlayer(); player && player->GetMetaBonus(MW_META_STAT_MOVE_SPEED_PCT) != 0.0f)
+        UpdateSpeed(MOVE_SWIM, true);
 }
 
 void Unit::SetImmuneToPC(bool apply, bool keepCombat)
@@ -10482,6 +10913,8 @@ void Unit::ClearInCombat(bool keepPvPForOthers)
     if (Player* player = this->ToPlayer())
     {
         sScriptMgr->OnPlayerLeaveCombat(player);
+        // MergedWorlds Meta Progression (30-M3a-core, plan B3 "combat leave"): the flag removed directly above skips AtExitCombat; a repeat is a no-op
+        player->OnMetaCombatStateMaybeChanged();
     }
 }
 
@@ -11020,6 +11453,15 @@ void Unit::UpdateSpeed(UnitMoveType mtype, bool forced)
     if (main_speed_mod)
         AddPct(speed, main_speed_mod);
 
+    // MergedWorlds Meta Progression (30-M3a-core, read site 10; research 30 6.1 MoveSpeedPct, 10.3): a player's speed, one factor with the speed auras
+    // (before the normalizing aura and the slows below, as an aura's increase).  No game form skip (plan B2).  30-M3b-core (C1, approved default):
+    // run, swim and flight, on foot, swimming, mounted and flying (a mounted rate is the mount's x the factor, D1345); never in a vehicle (the vehicle
+    // moves, T7)
+    if ((mtype == MOVE_RUN || mtype == MOVE_SWIM || mtype == MOVE_FLIGHT) && IsPlayer())
+        if (float const metaBonus = ToPlayer()->GetMetaBonus(MW_META_STAT_MOVE_SPEED_PCT))
+            if (!GetVehicle())
+                speed *= Player::GetMetaFactor(metaBonus);
+
     switch (mtype)
     {
         case MOVE_RUN:
@@ -11102,7 +11544,17 @@ void Unit::UpdateSpeed(UnitMoveType mtype, bool forced)
 
 float Unit::GetSpeed(UnitMoveType mtype) const
 {
-    return m_speed_rate[mtype] * (IsControlledByPlayer() ? playerBaseMoveSpeed[mtype] : baseMoveSpeed[mtype]);
+    // Keep the stock rate intact for mounts, slows, charm restoration and repeated updates.
+    float speed = m_speed_rate[mtype] * (IsControlledByPlayer() ? playerBaseMoveSpeed[mtype] : baseMoveSpeed[mtype]);
+    if (IsTravelSpeed(mtype) && IsInWorld() && GetMap()->IsAstral())
+        if (auto* state = CustomData.Get<TravelVeilState>("MW.TravelVeil"))
+        {
+            if (state->veil == MWAstralVeils::Light)
+                speed *= 1.5f;
+            else if (IsSwimSpeed(mtype))
+                speed *= 3.0f;
+        }
+    return speed;
 }
 
 void Unit::SetSpeed(UnitMoveType mtype, float rate, bool forced)
@@ -11118,19 +11570,8 @@ void Unit::SetSpeed(UnitMoveType mtype, float rate, bool forced)
 
     propagateSpeedChange();
 
-    SpeedOpcodePair const& speedOpcodes = SetSpeed2Opc_table[mtype];
-
-    if (forced && IsClientControlled())
-    {
-        SendSpeedToController(mtype, const_cast<Player*>(GetClientControlling()));
-    }
-    else if (forced)
-    {
-        WorldPacket data(speedOpcodes[static_cast<size_t>(SpeedOpcodeIndex::NPC)], 12);
-        data << GetPackGUID();
-        data << float(GetSpeed(mtype));
-        SendMessageToSet(&data, true);
-    }
+    if (forced)
+        BroadcastSpeed(this, mtype);
 
     if (IsPlayer())
     {
@@ -11279,9 +11720,11 @@ void Unit::AtTargetAttacked(Unit* target, bool canInitialAggro)
     }
 
     target->EngageWithTarget(this);
-    if (Unit* targetOwner = target->GetCharmerOrOwner())
+    // MergedWorlds (MW-DEV CORE-QUEUE 8k C1c): a module guardian whose row has NO_OWNER_COMBAT never brings its owner into combat, in either
+    // direction (its own engage above stays; a charmed one as stock).  A non-summon pays one IsSummon() test
+    if (Unit* targetOwner = target->GetCharmerOrOwner(); targetOwner && !MWModuleGuardians::KeepsOwnerOutOfCombat(target))
         targetOwner->EngageWithTarget(this);
-    if (Unit* myOwner = GetCharmerOrOwner())
+    if (Unit* myOwner = GetCharmerOrOwner(); myOwner && !MWModuleGuardians::KeepsOwnerOutOfCombat(this))
         target->EngageWithTarget(myOwner);
 
     // Patch 3.0.8: All player spells which cause a creature to become aggressive
@@ -11697,6 +12140,13 @@ void Unit::UpdateUnitMod(UnitMods unitMod)
         if (!CanModifyStats())
         return;
 
+    // MergedWorlds power extension: one modifier group per power index, MAX_POWERS of them
+    if (unitMod >= UNIT_MOD_POWER_START && unitMod < UNIT_MOD_POWER_END)
+    {
+        UpdateMaxPower(GetPowerTypeByAuraGroup(unitMod));
+        return;
+    }
+
     switch (unitMod)
     {
         case UNIT_MOD_STAT_STRENGTH:
@@ -11714,15 +12164,7 @@ void Unit::UpdateUnitMod(UnitMods unitMod)
             UpdateMaxHealth();
             break;
 
-        case UNIT_MOD_MANA:
-        case UNIT_MOD_RAGE:
-        case UNIT_MOD_FOCUS:
-        case UNIT_MOD_ENERGY:
-        case UNIT_MOD_HAPPINESS:
-        case UNIT_MOD_RUNE:
-        case UNIT_MOD_RUNIC_POWER:
-            UpdateMaxPower(GetPowerTypeByAuraGroup(unitMod));
-            break;
+        // (the powers, UNIT_MOD_POWER_START..UNIT_MOD_POWER_END, are above: MergedWorlds power extension)
 
         case UNIT_MOD_RESISTANCE_HOLY:
         case UNIT_MOD_RESISTANCE_FIRE:
@@ -11953,24 +12395,10 @@ Stats Unit::GetStatByAuraGroup(UnitMods unitMod) const
 
 Powers Unit::GetPowerTypeByAuraGroup(UnitMods unitMod) const
 {
-    switch (unitMod)
-    {
-        case UNIT_MOD_RAGE:
-            return POWER_RAGE;
-        case UNIT_MOD_FOCUS:
-            return POWER_FOCUS;
-        case UNIT_MOD_ENERGY:
-            return POWER_ENERGY;
-        case UNIT_MOD_HAPPINESS:
-            return POWER_HAPPINESS;
-        case UNIT_MOD_RUNE:
-            return POWER_RUNE;
-        case UNIT_MOD_RUNIC_POWER:
-            return POWER_RUNIC_POWER;
-        default:
-        case UNIT_MOD_MANA:
-            return POWER_MANA;
-    }
+    // MergedWorlds power extension: UNIT_MOD_POWER_START + power for every power index (Unit.h); anything else is mana, as before
+    if (unitMod >= UNIT_MOD_POWER_START && unitMod < UNIT_MOD_POWER_END)
+        return Powers(uint32(unitMod) - uint32(UNIT_MOD_POWER_START));
+    return POWER_MANA;
 }
 
 float Unit::GetTotalAttackPowerValue(WeaponAttackType attType, Unit* victim) const
@@ -12020,6 +12448,7 @@ void Unit::SetLevel(uint8 lvl, bool showLevelChange)
     if (IsPlayer())
     {
         sCharacterCache->UpdateCharacterLevel(GetGUID(), lvl);
+        ToPlayer()->UpdateClassSetLevels(); // MergedWorlds class system: the levels are in the class set the client holds
     }
 }
 
@@ -12111,8 +12540,28 @@ void Unit::SetMaxHealth(uint32 val)
         SetHealth(val);
 }
 
+uint32 Unit::RefuseInvalidPowerIndex(Powers power, char const* what) const
+{
+    LOG_ERROR("entities.unit", "Unit::{}: {} has no power index {} (0..{} only); refused", what, GetGUID().ToString(), uint32(power), uint32(MAX_POWERS) - 1);
+    return 0;
+}
+
+Powers Unit::GetSpellPowerType(SpellInfo const* spellInfo) const
+{
+    Powers power = Powers(spellInfo->PowerType);
+    if (uint32(power) >= uint32(POWER_EXT_START) && IsValidPowerIndex(power) && !IsPlayer() && GetMaxPower(power) == 0)
+        return POWER_MANA;
+    return power;
+}
+
 void Unit::SetPower(Powers power, uint32 val, bool withPowerUpdate /*= true*/, bool fromRegenerate /* = false */)
 {
+    if (!IsValidPowerIndex(power))      // MergedWorlds power extension
+    {
+        RefuseInvalidPowerIndex(power, "SetPower");
+        return;
+    }
+
     if (!fromRegenerate && GetPower(power) == val)
         return;
 
@@ -12122,11 +12571,11 @@ void Unit::SetPower(Powers power, uint32 val, bool withPowerUpdate /*= true*/, b
 
     if (fromRegenerate)
     {
-        UpdateUInt32Value(UNIT_FIELD_POWER1 + AsUnderlyingType(power), val);
+        UpdateUInt32Value(GetPowerUpdateField(power), val);
         AddToObjectUpdateIfNeeded();
     }
     else
-        SetStatInt32Value(UNIT_FIELD_POWER1 + AsUnderlyingType(power), val);
+        SetStatInt32Value(GetPowerUpdateField(power), val);
 
     if (withPowerUpdate)
     {
@@ -12164,8 +12613,14 @@ void Unit::SetPower(Powers power, uint32 val, bool withPowerUpdate /*= true*/, b
 
 void Unit::SetMaxPower(Powers power, uint32 val)
 {
+    if (!IsValidPowerIndex(power))      // MergedWorlds power extension
+    {
+        RefuseInvalidPowerIndex(power, "SetMaxPower");
+        return;
+    }
+
     uint32 cur_power = GetPower(power);
-    SetStatInt32Value(static_cast<uint16>(UNIT_FIELD_MAXPOWER1) + power, val);
+    SetStatInt32Value(GetMaxPowerUpdateField(power), val);
 
     // group update
     if (IsPlayer())
@@ -12224,11 +12679,26 @@ void Unit::AddToWorld()
     if (!IsInWorld())
     {
         WorldObject::AddToWorld();
+        if (GetMap()->IsAstral())
+        {
+            MWInversion::SetVeil(this, MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Gloam);
+            InitTravelVeil(this);
+        }
     }
 }
 
 void Unit::RemoveFromWorld()
 {
+    if (IsInWorld() && GetMap()->IsAstral())
+    {
+        CustomData.Erase("MW.Dock");
+        CustomData.Erase("MW.Drain");
+        CustomData.Erase("MW.TravelVeil");
+        CustomData.Erase("MW.EmberBurn");
+        MWInversion::SetVeil(this, false);
+    }
+    if (IsInWorld() && GetMap()->IsAstral())
+        CustomData.Erase("MW.SporeClock");
     // cleanup
     ASSERT(GetGUID());
 
@@ -12479,11 +12949,20 @@ void Unit::ProcSkillsAndReactives(bool isVictim, Unit* target, uint32 procFlag, 
             // for victim
             if (isVictim)
             {
+                // MergedWorlds stage 5 (chunk 5.2, research 10 section 5.5, D64): the states are worked out per active WoW class, since a player can
+                // have two (a Hunter with a Warrior needs both the hunter state and the Defense state).  For a player, besides the class asked about:
+                // whether another WoW class is active (Player::GetWowClassRuleMask; never an EverQuest class, so nothing changes for a WoW class with an
+                // EverQuest Secondary).  A creature, and a player with one WoW class, get exactly the stock answer
+                Player const* reactivePlayer = ToPlayer();
+                auto hasOtherWowClass = [reactivePlayer](Classes cls)
+                {
+                    return reactivePlayer && (reactivePlayer->GetWowClassRuleMask() & ~(1u << (cls - 1))) != 0;
+                };
                 // if victim and dodge attack
                 if (procExtra & PROC_EX_DODGE)
                 {
-                    // Update AURA_STATE on dodge
-                    if (!IsClass(CLASS_ROGUE, CLASS_CONTEXT_ABILITY_REACTIVE)) // skip Rogue Riposte
+                    // Update AURA_STATE on dodge (skip Rogue Riposte: unless another WoW class beside the Rogue needs the Defense state)
+                    if (!IsClass(CLASS_ROGUE, CLASS_CONTEXT_ABILITY_REACTIVE) || hasOtherWowClass(CLASS_ROGUE))
                     {
                         ModifyAuraState(AURA_STATE_DEFENSE, true);
                         StartReactiveTimer(REACTIVE_DEFENSE);
@@ -12492,13 +12971,14 @@ void Unit::ProcSkillsAndReactives(bool isVictim, Unit* target, uint32 procFlag, 
                 // if victim and parry attack
                 if (procExtra & PROC_EX_PARRY)
                 {
-                    // For Hunters only Counterattack (skip Mongoose bite)
-                    if (IsClass(CLASS_HUNTER, CLASS_CONTEXT_ABILITY_REACTIVE))
+                    // For Hunters only Counterattack (skip Mongoose bite), and the Defense state too when another WoW class is active beside it
+                    bool const hunter = IsClass(CLASS_HUNTER, CLASS_CONTEXT_ABILITY_REACTIVE);
+                    if (hunter)
                     {
                         ModifyAuraState(AURA_STATE_HUNTER_PARRY, true);
                         StartReactiveTimer(REACTIVE_HUNTER_PARRY);
                     }
-                    else
+                    if (!hunter || hasOtherWowClass(CLASS_HUNTER))
                     {
                         ModifyAuraState(AURA_STATE_DEFENSE, true);
                         StartReactiveTimer(REACTIVE_DEFENSE);
@@ -14497,6 +14977,12 @@ bool Unit::SetCharmedBy(Unit* charmer, CharmType type, AuraApplication const* au
     if (IsPlayer())
         sScriptMgr->OnPlayerBeingCharmed(ToPlayer(), charmer, _oldFactionId, charmer->GetFaction());
 
+    // MergedWorlds Meta Progression (30-M3b-core, read site 48; PetMaxHealthPct, C3): a creature a player now charms takes his factor at once
+    // (Creature::UpdateMaxHealth reads it while the charm holds); only for a charmer holding the stat, never a vehicle
+    if (IsCreature() && type != CHARM_TYPE_VEHICLE)
+        if (Player const* metaCharmer = charmer->ToPlayer(); metaCharmer && metaCharmer->GetMetaBonus(MW_META_STAT_PET_MAX_HEALTH_PCT) != 0.0f)
+            UpdateMaxHealth();
+
     return true;
 }
 
@@ -14645,6 +15131,11 @@ void Unit::RemoveCharmedBy(Unit* charmer)
             if (m_speed_rate[i] != _charmStartSpeedRate[i])
                 SendSpeedToController(UnitMoveType(i), targetPlayer);
     }
+
+    // MergedWorlds Meta Progression (30-M3b-core, read site 48; PetMaxHealthPct, C3): the charm is over, so the creature's max health is worked out
+    // without the factor (nothing to revert: it is read live); only when the charmer held the stat
+    if (IsCreature() && type != CHARM_TYPE_VEHICLE && playerCharmer && playerCharmer->GetMetaBonus(MW_META_STAT_PET_MAX_HEALTH_PCT) != 0.0f)
+        UpdateMaxHealth();
 
     // a guardian should always have charminfo
     if (playerCharmer && this != charmer->GetFirstControlled())
@@ -15447,6 +15938,15 @@ void Unit::_ExitVehicle(Position const* exitPosition)
     Vehicle* vehicle = m_vehicle;
     Unit* vehicleBase = m_vehicle->GetBase();
     m_vehicle = nullptr;
+
+    // MergedWorlds Meta Progression (30-M3a-core, read site 10): MoveSpeedPct is left out while in a vehicle (Unit::UpdateSpeed), so out of it the run
+    // and swim speeds take it back (no stock path works them out at a vehicle's exit); 30-M3b-core (C1): flight too
+    if (player && player->GetMetaBonus(MW_META_STAT_MOVE_SPEED_PCT) != 0.0f)
+    {
+        player->UpdateSpeed(MOVE_RUN, true);
+        player->UpdateSpeed(MOVE_SWIM, true);
+        player->UpdateSpeed(MOVE_FLIGHT, true);
+    }
 
     if (!vehicleBase)
         return;

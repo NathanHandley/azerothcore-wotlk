@@ -880,12 +880,12 @@ public:
 
                 transport->AddPassenger(_player, false);
 
-                if (_player->TeleportTo(transport->GetMapId(), worldX, worldY, worldZ + 0.25f, worldO, TELE_TO_NOT_LEAVE_TRANSPORT | TELE_TO_GM_MODE, targetPlayer))
+                if (_player->TeleportTo(transport->GetMapId(), worldX, worldY, worldZ + 0.25f, worldO, TELE_TO_NOT_LEAVE_TRANSPORT | TELE_TO_GM_MODE | TELE_TO_EXACT_MAP, targetPlayer))
                     _player->SetPhaseMask(targetPlayer->GetPhaseMask() | 1, false);
             }
             else
             {
-                if (_player->TeleportTo(targetPlayer->GetMapId(), targetPlayer->GetPositionX(), targetPlayer->GetPositionY(), targetPlayer->GetPositionZ() + 0.25f, _player->GetOrientation(), TELE_TO_GM_MODE, targetPlayer))
+                if (_player->TeleportTo(targetPlayer->GetMapId(), targetPlayer->GetPositionX(), targetPlayer->GetPositionY(), targetPlayer->GetPositionZ() + 0.25f, _player->GetOrientation(), TELE_TO_GM_MODE | TELE_TO_EXACT_MAP, targetPlayer))
                     _player->SetPhaseMask(targetPlayer->GetPhaseMask() | 1, false);
             }
         }
@@ -921,7 +921,7 @@ public:
                 _player->SaveRecallPosition();
             }
 
-            _player->TeleportTo(map, x, y, z, _player->GetOrientation());
+            _player->TeleportTo(map, x, y, z, _player->GetOrientation(), TELE_TO_EXACT_MAP); // MW-DEV A1b: the offline target's true map
         }
 
         return true;
@@ -1038,7 +1038,7 @@ public:
             // before GM
             float x, y, z;
             handler->GetSession()->GetPlayer()->GetClosePoint(x, y, z, targetPlayer->GetObjectSize());
-            targetPlayer->TeleportTo(handler->GetSession()->GetPlayer()->GetMapId(), x, y, z, targetPlayer->GetOrientation(), 0, handler->GetSession()->GetPlayer());
+            targetPlayer->TeleportTo(handler->GetSession()->GetPlayer()->GetMapId(), x, y, z, targetPlayer->GetOrientation(), TELE_TO_EXACT_MAP, handler->GetSession()->GetPlayer());
         }
         else
         {
@@ -1163,7 +1163,7 @@ public:
             // before GM
             float x, y, z;
             handler->GetSession()->GetPlayer()->GetClosePoint(x, y, z, player->GetObjectSize());
-            player->TeleportTo(handler->GetSession()->GetPlayer()->GetMapId(), x, y, z, player->GetOrientation(), 0, handler->GetSession()->GetPlayer());
+            player->TeleportTo(handler->GetSession()->GetPlayer()->GetMapId(), x, y, z, player->GetOrientation(), TELE_TO_EXACT_MAP, handler->GetSession()->GetPlayer());
         }
 
         return true;
@@ -1378,7 +1378,8 @@ public:
             targetPlayer->CleanupAfterTaxiFlight();
         }
 
-        targetPlayer->TeleportTo(targetPlayer->m_recallMap, targetPlayer->m_recallX, targetPlayer->m_recallY, targetPlayer->m_recallZ, targetPlayer->m_recallO);
+        targetPlayer->TeleportTo(targetPlayer->m_recallMap, targetPlayer->m_recallX, targetPlayer->m_recallY, targetPlayer->m_recallZ, targetPlayer->m_recallO,
+            TELE_TO_EXACT_MAP); // MW-DEV A1b (plan A1b item 5): the recall place is a true id
         return true;
     }
 
@@ -1908,11 +1909,22 @@ public:
         ItemPosCountVec dest;
         InventoryResult msg = playerTarget->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemId, count, &noSpaceForCount);
 
+        // MergedWorlds stage 9 chunk 9.8 (Z5, "GM gifts"): what no inventory of the target has room for is mailed to it (a GM command: no player can
+        // repeat it); a refusal that is not a lack of room (the unique count, a limit category) is answered as before
+        uint32 const mailedCount = msg != EQUIP_ERR_OK ? playerTarget->MailItemsWithNoRoom(itemId, count, noSpaceForCount, msg, 0, "the GM command .additem") : 0;
+        if (mailedCount)
+        {
+            handler->PSendSysMessage("Item {} x{} had no room in the bags and was mailed.", itemId, mailedCount);
+            noSpaceForCount -= mailedCount;
+        }
+
         if (msg != EQUIP_ERR_OK) // convert to possible store amount
-            count -= noSpaceForCount;
+            count -= noSpaceForCount + mailedCount;
 
         if (!count || dest.empty()) // can't add any
         {
+            if (mailedCount && !noSpaceForCount)
+                return true;
             handler->SendErrorMessage(LANG_ITEM_CANNOT_CREATE, itemId, noSpaceForCount);
             return false;
         }
@@ -2085,7 +2097,8 @@ public:
         // If the player has the skill, we get the current skill step. If they don't have the skill, we
         // add the skill to the player's book with step 1 (which is the first rank, in most cases something
         // like 'Apprentice <skill>'.
-        target->SetSkill(skillID, targetHasSkill ? target->GetSkillStep(skillID) : 1, level, max);
+        // MergedWorlds stage 6 chunk 6.5 (W7): a GM's explicit change of the trained value, which may lower it
+        target->SetSkill(skillID, targetHasSkill ? target->GetSkillStep(skillID) : 1, level, max, true);
         handler->PSendSysMessage(LANG_SET_SKILL, skillID, skillLine->name[handler->GetSessionDbcLocale()], handler->GetNameLink(target), level, max);
         return true;
     }
@@ -2561,7 +2574,7 @@ public:
         if (handler->GetSession())
         {
             Player* player = handler->GetSession()->GetPlayer();
-            if (player->GetMapId() == creData->mapid)
+            if (player->GetMapId() == creData->mapid || player->GetDataMapId() == creData->mapid) // MergedWorlds (MW-DEV A1a, astral): a twin's shared spawn
                 map = player->GetMap();
         }
         if (!map)
@@ -2617,7 +2630,7 @@ public:
         if (handler->GetSession())
         {
             Player* player = handler->GetSession()->GetPlayer();
-            if (player->GetMapId() == goData->mapid)
+            if (player->GetMapId() == goData->mapid || player->GetDataMapId() == goData->mapid) // MergedWorlds (MW-DEV A1a, astral): a twin's shared spawn
                 map = player->GetMap();
         }
         if (!map)

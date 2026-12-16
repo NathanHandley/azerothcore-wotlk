@@ -426,6 +426,7 @@ public:
     std::array<SpellEffectInfo, MAX_SPELL_EFFECTS> Effects;
     uint32 ExplicitTargetMask;
     SpellChainNode const* ChainEntry;
+    uint8 World;    // MergedWorlds: MWWorld the spell belongs to (MWWorlds::GetSpellWorld), fixed when the info is built
 
     // Mine
     AuraStateType _auraState;

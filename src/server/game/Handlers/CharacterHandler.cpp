@@ -17,6 +17,7 @@
 
 #include "MWRollover.h"
 #include "MWStandby.h"
+#include "MWWorlds.h"
 #include "AccountMgr.h"
 #include "AreaDefines.h"
 #include "RBAC.h"
@@ -37,6 +38,8 @@
 #include "InstanceSaveMgr.h"
 #include "Language.h"
 #include "Log.h"
+#include "MWCharEnum.h"
+#include "MWLoginIdentity.h"
 #include "MapWorlds.h"
 #include "MapMgr.h"
 #include "Metric.h"
@@ -230,10 +233,117 @@ bool LoginQueryHolder::Initialize()
     stmt->SetData(0, rawGUID);
     res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_WORLD_ITEMS, stmt);
 
+    // MergedWorlds class system: the class set is read before the skills, spells, talents and inventory (Player::_LoadClassSet)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CHARACTER);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER, stmt);
+
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CHARACTER_CLASSES);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_CLASSES, stmt);
+
+    // MergedWorlds powers, step P7: the stock power values a class switch parked (mw_character_power), read with the class set
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CHARACTER_POWERS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CHARACTER_POWERS, stmt);
+
+    // MergedWorlds class system, stage 6 chunk 6.4a: the talent build toggles, the parked talent rows and the pick order (Player::_LoadClassBuilds)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_BUILDS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_BUILDS, stmt);
+
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_TALENTS_PARKED);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_TALENTS_PARKED, stmt);
+
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_PICKS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_PICKS, stmt);
+
+    // MergedWorlds class system, stage 6 chunk 6.4c: every glyph page at rest (Player::_LoadClassGlyphPages keeps the WoW Secondary's two)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_GLYPH_PAGES);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_GLYPHS, stmt);
+
+    // MergedWorlds class system, stage 6 chunk 6.1: the learned record, the gated spells the character has learned at all (Player::_LoadLearnedClassSpells)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CHARACTER_LEARNED_SPELLS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_LEARNED_SPELLS, stmt);
+
+    // Stage 6 chunk 6.2: every parked spell row, read for the take-over at the first login with chunk 6.2 (Player::_TakeOverLearnedClassSpells; a
+    // character whose take-over is done reads it and leaves it).  In the holder, so it is read after everything queued for the character was written
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_SPELLS_PARKED);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SPELLS_PARKED, stmt);
+
+    // Stage 8 chunk 8.1 (equipment per class): the choices of every pair (Player::_LoadClassEquipChoices keeps the current pair's), the class sets
+    // (character_world_item kind 1) and the inbox (mw_character_combo_inventory), with the item columns (Player::_LoadClassEquipment)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_EQUIP_CHOICES);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_CHOICES, stmt);
+
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_EQUIP_ITEMS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_EQUIP_ITEMS, stmt);
+
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_EQUIP_INBOX_ITEMS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_INBOX, stmt);
+
+    // Stage 6 chunk 6.5b (D221): the greatest parked value of each skill line (Player::_LoadParkedSkillBest, before the skills)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CLASS_SKILLS_BEST);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CLASS_SKILLS_BEST, stmt);
+
+    // Stage 9 chunk 9.1: the classes' carried inventories (mw_character_inventory) with the item columns (Player::_LoadCarriedInventories)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CARRIED_ITEMS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_CARRIED_ITEMS, stmt);
+
+    // Stage 10 chunk 10.11: the remembered class set of each place (Player::_LoadClassWorldSets)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CHARACTER_WORLD_SETS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_WORLD_SETS, stmt);
+
+    // 30-M2a: Meta Progression (Player::_LoadMetaState)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_META);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_META, stmt);
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_META_COMBOS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_META_COMBOS, stmt);
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_META_NODES);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_META_NODES, stmt);
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_META_SOURCES);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_META_SOURCES, stmt);
+
+    // Research 18 chunks 18.3 and 18.14: the identities and the last position in each world (Player::_LoadIdentities, _LoadWorldPositions)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CHARACTER_IDENTITIES);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_IDENTITIES, stmt);
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_CHARACTER_WORLD_POSITIONS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_WORLD_POSITIONS, stmt);
+
+    // MW-DEV 66c (66e design Rev 2 section 2.4): the four transmog tables by guid.  The learned rows are read by 66c (before _LoadInventory); the
+    // applied looks and the outfits are 66e's to read
+    for (std::pair<PlayerLoginQueryIndex, CharacterDatabaseStatements> const& appearanceQuery : {
+        std::make_pair(PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_LEARNED, CHAR_SEL_MW_APPEARANCE_LEARNED),
+        std::make_pair(PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_APPLIED, CHAR_SEL_MW_APPEARANCE_APPLIED),
+        std::make_pair(PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_OUTFITS, CHAR_SEL_MW_OUTFITS),
+        std::make_pair(PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_OUTFIT_SLOTS, CHAR_SEL_MW_OUTFIT_SLOTS) })
+    {
+        stmt = CharacterDatabase.GetPreparedStatement(appearanceQuery.second);
+        stmt->SetData(0, rawGUID);
+        res &= SetPreparedQuery(appearanceQuery.first, stmt);
+    }
+
     return res;
 }
 
-void WorldSession::HandleCharEnum(PreparedQueryResult result)
+void WorldSession::HandleCharEnum(PreparedQueryResult result, MWEnumQueryHolder const* mwHolder)
 {
     WorldPacket data(SMSG_CHAR_ENUM, 100);                  // we guess size
 
@@ -260,13 +370,42 @@ void WorldSession::HandleCharEnum(PreparedQueryResult result)
 
     data.put<uint8>(0, num);
 
-    sScriptMgr->OnPlayerCharEnum(enumGuids, data);
+    // MW-DEV 18.15a (MWCharEnum.h): an announced session's list carries the framed block (the modules' legacy bytes inside it); any other is today's
+    _mwEnumIdentities.clear();
+    if (mwHolder)
+        MWCharEnum::AppendBlock(*mwHolder, enumGuids, data, _mwEnumIdentities);
+    else
+    {
+        sScriptMgr->OnPlayerCharEnum(enumGuids, data);
+        LOG_DEBUG("server.mwclass", "enum: legacy {} chars {} bytes, account {}", uint32(num), data.size(), GetAccountId());
+    }
 
+    SendPacket(&data);
+
+    // MergedWorlds class system (stage 10 chunk 10.7, research 15 section 6.2 a): the class list after every character list, as its own message (a
+    // block appended to the list would be taken for a module's: research 18 K14).  A client that does not know the message drops it
+    SendClassList(MW_CLASS_LIST_PLACE_NONE, MW_CLASS_LIST_PLACE_NONE);
+}
+
+void WorldSession::SendClassList(uint8 placeWorld, uint8 placePlane)
+{
+    WorldPacket data(SMSG_MW_CLASS_LIST, 4096);
+    if (!sMWClassMgr->BuildClassListPacket(data, placeWorld, placePlane))
+        return;
+    LOG_INFO("server.mwclass", "WorldSession::SendClassList: account {}: {} bytes, place ({}, {})", GetAccountId(), data.size(), uint32(placeWorld), uint32(placePlane));
     SendPacket(&data);
 }
 
-void WorldSession::HandleCharEnumOpcode(WorldPacket& /*recvData*/)
+void WorldSession::HandleCharEnumOpcode(WorldPacket& recvData)
 {
+    DropMWLoginIdentity("a new character list");    // MW-DEV 18.19a (MWLoginIdentity.h)
+
+    // MW-DEV 18.15a (MWCharEnum.h): the announce, never cleared in a session; an announced session gets the framed list
+    if (MWCharEnum::ReadAnnounce(recvData))
+        _mwEnumAnnounced = true;
+    if (_mwEnumAnnounced && MWCharEnum::QueueFramedList(this))
+        return;
+
     CharacterDatabasePreparedStatement* stmt = nullptr;
 
     /// get all the data necessary for loading all characters (along with their pets) on the account
@@ -279,7 +418,7 @@ void WorldSession::HandleCharEnumOpcode(WorldPacket& /*recvData*/)
     stmt->SetData(0, PET_SAVE_AS_CURRENT);
     stmt->SetData(1, GetAccountId());
 
-    _queryProcessor.AddCallback(CharacterDatabase.AsyncQuery(stmt).WithPreparedCallback(std::bind(&WorldSession::HandleCharEnum, this, std::placeholders::_1)));
+    _queryProcessor.AddCallback(CharacterDatabase.AsyncQuery(stmt).WithPreparedCallback([this](PreparedQueryResult result) { HandleCharEnum(std::move(result)); }));
 }
 
 // Modules can have the client add data to the end of these packets.  It's unchecked, so anything oversized is dropped
@@ -296,6 +435,109 @@ static void ReadModDataFromPacket(WorldPacket& recvData, std::vector<uint8>& mod
     recvData.read(modDataOut.data(), remainingSize);
 }
 
+// MergedWorlds research 18 chunk 18.4a (MWDevNotes research\18-4-PLAN-Rev1.md B.2): the core's rules for the create block's sections 1, 4 and 5,
+// against the class registry, in the creation's callback before Player::Create.  A class whose module is off (not offered) is dropped with its world's
+// section 4 entry (D515: that world is not set up), unless it was to be the Primary.  False: refused, error says which rule
+static bool CheckMWCreateBlock(MWCreateBlock& block, uint8 race, uint8 packetGender, std::string& error)
+{
+    if (block.role == MW_ROLE_UNSET || block.role >= MAX_MW_ROLES || block.secondaryRole == MW_ROLE_UNSET || block.secondaryRole >= MAX_MW_ROLES
+        || block.role == block.secondaryRole)
+    {
+        error = Acore::StringFormat("roles {} and {} (two set roles that differ)", uint32(block.role), uint32(block.secondaryRole));
+        return false;
+    }
+    if (block.alignment == MW_ALIGNMENT_UNSET || block.alignment >= MAX_MW_ALIGNMENTS)
+    {
+        error = Acore::StringFormat("alignment {} (a set alignment)", uint32(block.alignment));
+        return false;
+    }
+
+    // Not offered (its module off, its world closed): dropped with its world's identity, logged; never the Primary
+    for (auto itr = block.classes.begin(); itr != block.classes.end();)
+    {
+        MWClassId const cls(itr->world, itr->classId);
+        if (!sMWClassMgr->GetClassInfo(cls))
+        {
+            error = Acore::StringFormat("class ({}, {}) is not in the registry", uint32(itr->world), itr->classId);
+            return false;
+        }
+        if (!sMWClassMgr->IsClassOffered(cls))
+        {
+            if (itr->slot == MW_CREATE_SLOT_PRIMARY)
+            {
+                error = Acore::StringFormat("the Primary ({}, {}) is not offered: {}", uint32(itr->world), itr->classId, sMWClassMgr->GetClassNotOfferedReason(cls));
+                return false;
+            }
+            LOG_INFO("server.mwcreate", "Character creation: class ({}, {}) is not offered ({}); world {} is not set up, its entries are ignored",
+                uint32(itr->world), itr->classId, sMWClassMgr->GetClassNotOfferedReason(cls), uint32(itr->world));
+            uint8 const world = itr->world;
+            block.identities.erase(std::remove_if(block.identities.begin(), block.identities.end(), [world](MWCreateIdentity const& id) { return id.world == world; }),
+                block.identities.end());
+            itr = block.classes.erase(itr);
+            continue;
+        }
+        ++itr;
+    }
+
+    // Azeroth is always set up; Norrath whenever one of its classes is offered (D742: screens 2 and 3 always)
+    MWCreateIdentity const* azeroth = block.GetIdentity(MW_WORLD_AZEROTH);
+    if (!azeroth || azeroth->gender != packetGender)
+    {
+        error = azeroth ? Acore::StringFormat("world 0's gender {} differs from the packet's {}", uint32(azeroth->gender), uint32(packetGender))
+                        : std::string("world 0 is not set up");
+        return false;
+    }
+    bool norrathOffered = false;
+    for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+        if (cls.world == MW_WORLD_NORRATH && sMWClassMgr->IsClassOffered(cls))
+            norrathOffered = true;
+    if (norrathOffered && !block.GetIdentity(MW_WORLD_NORRATH))
+    {
+        error = "world 5 is offered but not set up";
+        return false;
+    }
+
+    // Each class is open to its own world's gender, the alignment and the roles
+    for (MWCreateClass const& entry : block.classes)
+    {
+        MWClassId const cls(entry.world, entry.classId);
+        MWCreateIdentity const* identity = block.GetIdentity(entry.world);
+        uint32 const reasons = sMWClassMgr->GetClassClosedReasons(cls, identity ? identity->gender : packetGender, block.alignment, block.role, block.secondaryRole);
+        if (reasons != 0)
+        {
+            error = Acore::StringFormat("class ({}, {}) is closed: {}", uint32(entry.world), entry.classId, MWClassMgr::GetClassClosedReasonText(reasons));
+            return false;
+        }
+    }
+
+    // The pair fits the Primary's world (physical plane); an EverQuest Primary's stand-in byte has a start for the race (a login loads that pair)
+    MWCreateClass const* primary = block.GetSlotClass(MW_CREATE_SLOT_PRIMARY);
+    MWCreateClass const* secondary = block.GetSlotClass(MW_CREATE_SLOT_SECONDARY);
+    if (!primary)
+    {
+        error = "no Primary";
+        return false;
+    }
+    MWClassId const primaryCls(primary->world, primary->classId);
+    MWClassId const secondaryCls = secondary ? MWClassId(secondary->world, secondary->classId) : MWClassId();
+    if (!Player::DoesClassPairFitPlace(primaryCls, secondaryCls, primary->world, MAP_PLANE_PHYSICAL))
+    {
+        error = Acore::StringFormat("the pair ({}, {}) + ({}, {}) does not fit world {}", uint32(primaryCls.world), primaryCls.id, uint32(secondaryCls.world),
+            secondaryCls.id, uint32(primary->world));
+        return false;
+    }
+    if (primary->world != MW_WORLD_AZEROTH)
+    {
+        uint8 const standin = sMWClassMgr->GetClassByte(primaryCls);
+        if (!standin || !sObjectMgr->GetPlayerInfo(race, standin))
+        {
+            error = Acore::StringFormat("the Primary ({}, {})'s class byte {} has no start for race {}", uint32(primaryCls.world), primaryCls.id, uint32(standin), uint32(race));
+            return false;
+        }
+    }
+    return true;
+}
+
 void WorldSession::HandleCharCreateOpcode(WorldPacket& recvData)
 {
     std::shared_ptr<CharacterCreateInfo> createInfo = std::make_shared<CharacterCreateInfo>();
@@ -310,6 +552,32 @@ void WorldSession::HandleCharCreateOpcode(WorldPacket& recvData)
              >> createInfo->HairColor
              >> createInfo->FacialHair
              >> createInfo->OutfitId;
+
+    // MergedWorlds research 18 chunk 18.4a (plan A.3): the core create block, read before the module bytes (ReadModDataFromPacket's 64-byte cap) and
+    // before the stock checks below.  The packet's class byte must be world 0's class (a WoW class id is its byte), so every stock check (the DBC
+    // class, the expansion, the disabled mask, the heroic and level limits) judges the real WoW class.  No block: today's creation, byte for byte
+    {
+        std::string blockError;
+        MWCreateBlock& block = createInfo->MWCreate;
+        bool ok = block.Read(recvData, blockError);
+        if (ok && block.present)
+            ok = block.CheckShape(blockError);
+        if (ok && block.present)
+        {
+            MWCreateClass const* wow = block.GetClass(MW_WORLD_AZEROTH);
+            if (!wow || wow->classId != createInfo->Class)
+            {
+                blockError = Acore::StringFormat("the packet's class byte {} is not world 0's class {}", uint32(createInfo->Class), wow ? uint32(wow->classId) : 0u);
+                ok = false;
+            }
+        }
+        if (!ok)
+        {
+            LOG_INFO("server.mwcreate", "Character creation not made (account {}): create block: {}", GetAccountId(), blockError);
+            SendCharCreate(CHAR_CREATE_FAILED);
+            return;
+        }
+    }
     ReadModDataFromPacket(recvData, createInfo->ModData);
 
     if (!HasPermission(rbac::RBAC_PERM_SKIP_CHECK_CHARACTER_CREATION_TEAMMASK))
@@ -582,6 +850,24 @@ void WorldSession::HandleCharCreateOpcode(WorldPacket& recvData)
                 return;
             }
 
+            // MergedWorlds research 18 chunk 18.4a (plan B.2): the create block's core rules, then the modules' (all or nothing)
+            if (createInfo->MWCreate.present)
+            {
+                std::string reason;
+                if (!CheckMWCreateBlock(createInfo->MWCreate, createInfo->Race, createInfo->Gender, reason))
+                {
+                    LOG_INFO("server.mwcreate", "Character creation not made (account {}, name {}): {}", GetAccountId(), createInfo->Name, reason);
+                    SendCharCreate(CHAR_CREATE_ERROR);
+                    return;
+                }
+                if (!sScriptMgr->CanCreateCharacterWithSections(this, *createInfo, reason))
+                {
+                    LOG_INFO("server.mwcreate", "Character creation stopped by a module (account {}, name {}): {}", GetAccountId(), createInfo->Name, reason);
+                    SendCharCreate(CHAR_CREATE_ERROR);
+                    return;
+                }
+            }
+
             std::shared_ptr<Player> newChar(new Player(this), [](Player* ptr)
             {
                 // Only when player is created correctly do clean
@@ -610,6 +896,12 @@ void WorldSession::HandleCharCreateOpcode(WorldPacket& recvData)
 
             // Player created, save it now
             newChar->SaveToDB(characterTransaction, true, false);
+            // MergedWorlds research 18 chunk 18.4a (plan B.3): the modules' rows of a creation with the create block, in the same transaction
+            if (createInfo->MWCreate.present)
+            {
+                newChar->AppendCreateClassFlags(characterTransaction);
+                sScriptMgr->OnPlayerCreateSave(newChar.get(), characterTransaction);
+            }
             createInfo->CharCount++;
 
             LoginDatabasePreparedStatement* stmt = LoginDatabase.GetPreparedStatement(LOGIN_REP_REALM_CHARACTERS);
@@ -651,6 +943,8 @@ void WorldSession::HandleCharDeleteOpcode(WorldPacket& recvData)
 {
     ObjectGuid guid;
     recvData >> guid;
+
+    DropMWLoginIdentity("a character delete");      // MW-DEV 18.19a (MWLoginIdentity.h)
 
     // Initiating
     uint32 initAccountId = GetAccountId();
@@ -758,6 +1052,9 @@ void WorldSession::HandlePlayerLoginOpcode(WorldPacket& recvData)
         return;
     }
 
+    // MW-DEV 18.19a (MWLoginIdentity.h): an accepted request for this character goes with this login; any other is dropped
+    TakeMWLoginIdentityForLogin(playerGuid);
+
     // pussywizard:
     if (WorldSession* sess = sWorldSessionMgr->FindOfflineSessionForCharacterGUID(playerGuid.GetCounter()))
     {
@@ -831,11 +1128,16 @@ void WorldSession::HandlePlayerLoginOpcode(WorldPacket& recvData)
                 return;
             }
 
+            // MergedWorlds 8c1 (T466): a logout-without-save mark means "this logout, now"; a reconnect drops it (it stays on the old
+            // session, which ends without a player), so the player saves normally from here on
+            if (sess->IsLogoutWithoutSave())
+                LOG_INFO("server.mwlogin", "nosavelogout mark dropped: reconnect of {} ({})", p->GetName(), p->GetGUID().GetCounter());
             sess->SetPlayer(nullptr);
             SetPlayer(p);
             p->SetSession(this);
             delete p->PlayerTalkClass;
             p->PlayerTalkClass = new PlayerMenu(p->GetSession());
+            DropMWLoginIdentityLogin("reconnect: the character resumes where it is");   // MW-DEV 18.19a
             HandlePlayerLoginToCharInWorld(p);
             return;
         }
@@ -912,6 +1214,7 @@ void WorldSession::QueryPlayerLogin(ObjectGuid playerGuid)
     std::shared_ptr<LoginQueryHolder> holder = std::make_shared<LoginQueryHolder>(GetAccountId(), playerGuid);
     if (!holder->Initialize())
         return;
+    holder->SetMWLoginWorld(TakeMWLoginWorld(playerGuid));     // MW-DEV 18.19a: a login by identity (MWLoginIdentity.h)
 
     m_playerLoading = true;
     AddQueryHolderCallback(CharacterDatabase.DelayQueryHolder(holder)).AfterComplete([this](SQLQueryHolderBase const& holder)
@@ -926,6 +1229,13 @@ void WorldSession::HandlePlayerLoginFromDB(LoginQueryHolder const& holder)
     ObjectGuid playerGuid = holder.GetGuid();
 
     Player* pCurrChar = new Player(this);
+    // MW-DEV 18.19a/b1: a login by identity hands its world to the Player; LoadFromDB's position override takes it (PlayerLoginIdentity.cpp)
+    if (holder.GetMWLoginWorld() != MW_LOGIN_IDENTITY_NO_WORLD)
+    {
+        LOG_INFO("server.mwlogin", "login identity: account {} character {}: loads as world {}", GetAccountId(), playerGuid.GetCounter(),
+            uint32(holder.GetMWLoginWorld()));
+        pCurrChar->SetMWLoginWorld(holder.GetMWLoginWorld());
+    }
     // for send server info and strings (config)
     ChatHandler chH = ChatHandler(pCurrChar->GetSession());
 
@@ -1261,6 +1571,9 @@ void WorldSession::HandlePlayerLoginFromDB(LoginQueryHolder const& holder)
     if (pCurrChar->HasAtLoginFlag(AT_LOGIN_FIRST))
     {
         pCurrChar->RemoveAtLoginFlag(AT_LOGIN_FIRST);
+        // MergedWorlds research 18 chunk 18.4a (plan B.3): a set made at creation: each seated class not of Azeroth gets its first activation,
+        // before the modules' first-login hook (mod-everquest skips its own class start for such a set, 18.5)
+        pCurrChar->ActivateClassesMadeAtCreate();
         sScriptMgr->OnPlayerFirstLogin(pCurrChar);
     }
 
@@ -1337,6 +1650,8 @@ void WorldSession::HandlePlayerLoginToCharInWorld(Player* pCurrChar)
             pCurrChar->SendMovementFlagUpdate();
     }
 
+    // MergedWorlds stage 5 (chunk 5.5c): the client starts this login from empty spell modifier tables
+    pCurrChar->ForgetSentSpellMods();
     pCurrChar->SendInitialPacketsBeforeAddToMap();
 
     // necessary actions from AddPlayerToMap:
@@ -1355,7 +1670,9 @@ void WorldSession::HandlePlayerLoginToCharInWorld(Player* pCurrChar)
     pCurrChar->SendInitWorldStates(currZone, currArea);
     pCurrChar->SetInGameTime(GameTime::GetGameTimeMS().count());
 
-    // Xinef: we need to resend all spell mods
+    // Xinef: we need to resend all spell mods.  MergedWorlds stage 5 (chunk 5.5c): the stock sums only (all of them with one WoW class); the
+    // other families' went with the class set in SendInitialPacketsBeforeAddToMap (Player::SyncSpellModsWithClient)
+    MWSpellModFamilies const otherSpellModFamilies = pCurrChar->GetSpellModOtherClientFamilies();
     for (uint16 Opcode = SMSG_SET_FLAT_SPELL_MODIFIER; Opcode <= SMSG_SET_PCT_SPELL_MODIFIER; ++Opcode) // PCT = FLAT+1
     {
         uint32 modType = (Opcode == SMSG_SET_FLAT_SPELL_MODIFIER) ? SPELLMOD_FLAT : SPELLMOD_PCT;
@@ -1375,7 +1692,7 @@ void WorldSession::HandlePlayerLoginToCharInWorld(Player* pCurrChar)
                 _mask[i] = uint32(1) << (eff - (32 * i));
                 int32 val = 0;
                 for (auto const& spellMod : spellMods)
-                    if (spellMod->type == modType && spellMod->mask & _mask)
+                    if (spellMod->type == modType && spellMod->mask & _mask && Player::GetSpellModClientFamily(spellMod, otherSpellModFamilies) == 0)
                         val += spellMod->value;
 
                 if (val == 0)
@@ -1386,6 +1703,7 @@ void WorldSession::HandlePlayerLoginToCharInWorld(Player* pCurrChar)
                 data << uint8(opType);
                 data << int32(val);
                 SendPacket(&data);
+                pCurrChar->NoteSentSpellMod(0, SpellModType(modType), uint8(opType), uint8(eff), val);
             }
         }
     }
@@ -1741,44 +2059,25 @@ void WorldSession::HandleAlterAppearance(WorldPacket& recvData)
     _player->SetStandState(0);                              // stand up
 }
 
+// MergedWorlds class system, stage 6 chunk 6.4c (MWDevNotes research 11a 6.3, D128): the socket number names the page: 0 to 5 the Primary slot's,
+// 6 to 11 the WoW Secondary's selected page.  The removal is Player::SetGlyphInSocket's (the same function as the glyph cast and GM .mwclass glyph):
+// refused on the Secondary's own page (one chat line), allowed on a page that can be changed even from a socket its level does not open; for the
+// Primary's page the stock removal (the aura and the auras it triggered, the spell tooltip, the field, SMSG_TALENTS_INFO).  A client that knows
+// nothing of a second page only ever sends 0 to 5.  The world session update (CMSG_REMOVE_GLYPH is PROCESS_THREADUNSAFE): the player's own state
 void WorldSession::HandleRemoveGlyph(WorldPacket& recvData)
 {
     uint32 slot;
     recvData >> slot;
 
-    if (slot >= MAX_GLYPH_SLOT_INDEX)
+    if (slot >= MW_GLYPH_SOCKET_INDEX_COUNT)
     {
         LOG_DEBUG("network", "Client sent wrong glyph slot number in opcode CMSG_REMOVE_GLYPH {}", slot);
         return;
     }
 
-    if (uint32 glyph = _player->GetGlyph(slot))
-    {
-        if (GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyph))
-        {
-            _player->RemoveAurasDueToSpell(glyphEntry->SpellId);
-
-            // Removed any triggered auras
-            Unit::AuraMap& ownedAuras = _player->GetOwnedAuras();
-            for (Unit::AuraMap::iterator iter = ownedAuras.begin(); iter != ownedAuras.end();)
-            {
-                Aura* aura = iter->second;
-                if (SpellInfo const* triggeredByAuraSpellInfo = aura->GetTriggeredByAuraSpellInfo())
-                {
-                    if (triggeredByAuraSpellInfo->Id == glyphEntry->SpellId)
-                    {
-                        _player->RemoveOwnedAura(iter);
-                        continue;
-                    }
-                }
-                ++iter;
-            }
-
-            _player->SendLearnPacket(glyphEntry->SpellId, false); // Send packet to properly handle client-side spell tooltips
-            _player->SetGlyph(slot, 0, true);
-            _player->SendTalentsInfoData(false);
-        }
-    }
+    std::string reason;
+    if (_player->SetGlyphInSocket(slot, 0, nullptr, &reason) != SPELL_CAST_OK && !reason.empty())
+        ChatHandler(this).SendSysMessage(reason);
 }
 
 void WorldSession::HandleCharCustomize(WorldPacket& recvData)
@@ -2559,6 +2858,13 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
                     continue;
 
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_INVENTORY_FACTION_CHANGE);
+                stmt->SetData(0, new_entry);
+                stmt->SetData(1, old_entry);
+                stmt->SetData(2, lowGuid);
+                trans->Append(stmt);
+
+                // MergedWorlds stage 9 chunk 9.1: and the items of the classes' carried inventories
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CARRIED_FACTION_CHANGE);
                 stmt->SetData(0, new_entry);
                 stmt->SetData(1, old_entry);
                 stmt->SetData(2, lowGuid);

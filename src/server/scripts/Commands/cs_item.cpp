@@ -234,7 +234,22 @@ public:
             {
                 if (reqItem)
                 {
-                    target->AddItem(reqItem, iece->reqitemcount[count]);
+                    // MergedWorlds stage 9 chunk 9.8 (Z5): the item is destroyed below, so what no inventory has room for is mailed (AddItem dropped
+                    // it); with nothing mailed, AddItem as before
+                    uint32 const owed = iece->reqitemcount[count];
+                    uint32 noSpace = 0;
+                    ItemPosCountVec dest;
+                    InventoryResult msg = target->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, reqItem, owed, &noSpace);
+                    uint32 const mailed = msg == EQUIP_ERR_OK ? 0 : target->MailItemsWithNoRoom(reqItem, owed, noSpace, msg, 0, "a GM refund's cost item");
+                    if (mailed == 0)
+                        target->AddItem(reqItem, owed);
+                    else if (noSpace < owed && !dest.empty())
+                    {
+                        if (Item* stored = target->StoreNewItem(dest, reqItem, true))
+                            target->SendNewItem(stored, owed - noSpace, true, false);
+                    }
+                    if (mailed)
+                        handler->PSendSysMessage("{} x{} had no room in {}'s bags and was mailed.", reqItem, mailed, target->GetName());
                 }
 
                 ++count;

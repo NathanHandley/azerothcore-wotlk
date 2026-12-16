@@ -15,9 +15,15 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "MWAbilityLink.h"
+#include "MWExperience.h"
+#include "MWMeta.h"
 #include "MWRollover.h"
 #include "MWStandby.h"
+#include "MWTimeOverride.h"
+#include "MWWorlds.h"
 #include "Player.h"
+#include "MWAstralVeils.h"
 #include "AccountMgr.h"
 #include "AchievementMgr.h"
 #include "AreaDefines.h"
@@ -45,6 +51,7 @@
 #include "CreatureAI.h"
 #include "DatabaseEnv.h"
 #include "DisableMgr.h"
+#include "EQMovementHooks.h"
 #include "Formulas.h"
 #include "GameEventMgr.h"
 #include "GameGraveyard.h"
@@ -61,6 +68,8 @@
 #include "Log.h"
 #include "LootItemStorage.h"
 #include "MapMgr.h"
+#include "MapWorlds.h"
+#include "MWAstralPassage.h"
 #include "MiscPackets.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -97,6 +106,7 @@
 #include "WorldState.h"
 #include "WorldStateDefines.h"
 #include "WorldStatePackets.h"
+#include <algorithm>
 #include <cmath>
 #include <queue>
 
@@ -183,6 +193,7 @@ Player::Player(WorldSession* session): Unit(), m_mover(this), _cinematicMgr(*thi
         SetAcceptWhispers(true);
 
     m_usedTalentCount = 0;
+    m_mwSecondaryUsedTalentCount = 0;
     m_questRewardTalentCount = 0;
     m_extraBonusTalentCount = 0;
 
@@ -309,6 +320,10 @@ Player::Player(WorldSession* session): Unit(), m_mover(this), _cinematicMgr(*thi
         }
     }
     m_worldEquipmentLoaded = false;
+    // Stage 8 chunk 8.5b: nothing of a class container is in effect, and nothing may be until the login's _ApplyAllItemMods
+    for (uint8 i = 0; i < MW_EQUIP_GROUP_NO_STOCK_COUNT; ++i)
+        m_mwClassItemInEffect[i] = nullptr;
+    m_mwClassItemEffectsHeld = true;
 
     for (uint8 i = 0; i < MAX_MOVE_TYPE; ++i)
         m_forced_speed_changes[i] = 0;
@@ -384,7 +399,11 @@ Player::Player(WorldSession* session): Unit(), m_mover(this), _cinematicMgr(*thi
 
     m_isActive = true;
 
-    m_runes = nullptr;
+    // MergedWorlds stage 5 (chunk 5.1, D52): every Player has a runes block until its destructor; InitRunes resets it and sets the rune fields
+    // (the update fields do not exist yet here)
+    m_runes = new Runes;
+    _ResetRunesBlock();
+    m_runesActive = false;
 
     m_lastFallTime = 0;
     m_lastFallZ = 0;
@@ -458,7 +477,10 @@ Player::~Player()
     for (Item* bag : _GetHiddenBankBags()) // MergedWorlds world bank
         delete bag;
 
-    _DeleteWorldEquipment();                // MergedWorlds world equipment: its containers, what they hold and the sets put away
+    _DeleteWorldEquipment();                // MergedWorlds world equipment: its containers, what they hold and the sets put away (stage 8: the class containers too)
+    _DeleteCarriedInventories();            // MergedWorlds stage 9: the holders and held bags, with what they hold
+    for (MWHeldEquipItem const& held : m_mwHeldEquipItems)  // Stage 8 chunk 8.1: items a load held and never placed (a load that stopped half way)
+        delete held.item;
 
     for (PlayerSpellMap::const_iterator itr = m_spells.begin(); itr != m_spells.end(); ++itr)
         delete itr->second;
@@ -510,6 +532,7 @@ bool Player::Create(ObjectGuid::LowType guidlow, CharacterCreateInfo* createInfo
     // The core doesn't use outfitId in player creating, and mod-everquest reads it from OnPlayerCreate
     m_createOutfitId = createInfo->OutfitId;
     m_createModData = createInfo->ModData;
+    m_mwCreateBlock = createInfo->MWCreate;     // MergedWorlds research 18 chunk 18.4a
 
     /// @todo: need more checks against packet modifications
     // should check that skin, face, hair* are valid via DBC per race/class
@@ -596,9 +619,11 @@ bool Player::Create(ObjectGuid::LowType guidlow, CharacterCreateInfo* createInfo
     SetUInt32Value(PLAYER_FIELD_YESTERDAY_CONTRIBUTION, 0);
 
     // set starting level
+    // MergedWorlds 8d (O-144, TODO T319): a Death Knight only ever starts at level 1, a hard rule (StartHeroicPlayerLevel is not read); its start
+    // place is its race's (O-152: the playercreateinfo rows the converter writes), never Acherus
     uint32 start_level = !IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_INIT)
                          ? sWorld->getIntConfig(CONFIG_START_PLAYER_LEVEL)
-                         : sWorld->getIntConfig(CONFIG_START_HEROIC_PLAYER_LEVEL);
+                         : 1;
 
     if (GetSession()->HasPermission(rbac::RBAC_PERM_USE_START_GM_LEVEL))
     {
@@ -611,9 +636,8 @@ bool Player::Create(ObjectGuid::LowType guidlow, CharacterCreateInfo* createInfo
 
     InitRunes();
 
-    SetUInt32Value(PLAYER_FIELD_COINAGE, !IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_INIT)
-                                         ? sWorld->getIntConfig(CONFIG_START_PLAYER_MONEY)
-                                         : sWorld->getIntConfig(CONFIG_START_HEROIC_PLAYER_MONEY));
+    // MergedWorlds 8d (O-144): a Death Knight starts like every class, with the normal start money
+    SetUInt32Value(PLAYER_FIELD_COINAGE, sWorld->getIntConfig(CONFIG_START_PLAYER_MONEY));
     SetHonorPoints(sWorld->getIntConfig(CONFIG_START_HONOR_POINTS));
     SetArenaPoints(sWorld->getIntConfig(CONFIG_START_ARENA_POINTS));
 
@@ -624,7 +648,7 @@ bool Player::Create(ObjectGuid::LowType guidlow, CharacterCreateInfo* createInfo
 
     // base stats and related field values
     InitStatsForLevel();
-    InitTaxiNodesForLevel();
+    InitTaxiNodesForLevel(true);                            // MergedWorlds (D29): the one call that gives a Death Knight its old-world nodes
     InitGlyphsForLevel();
     InitTalentForLevel();
     InitPrimaryProfessions();                               // to max set before any spell added
@@ -779,6 +803,11 @@ bool Player::Create(ObjectGuid::LowType guidlow, CharacterCreateInfo* createInfo
 
     CheckAllAchievementCriteria();
 
+    // MergedWorlds research 18 chunk 18.4a (plan B.3): a creation with the core create block makes its class set, records and identities here, after
+    // the stock setup (the kit is world 0's WoW class's), so the creation's SaveToDB writes them
+    if (m_mwCreateBlock.present)
+        InitClassSetAtCreate(m_mwCreateBlock);
+
     return true;
 }
 
@@ -842,6 +871,9 @@ bool Player::IsImmuneToEnvironmentalDamage()
 
 uint32 Player::EnvironmentalDamage(EnviromentalDamage type, uint32 damage)
 {
+    if (type == DAMAGE_FALL && IsInWorld() && MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Terra)
+        return 0;
+
     // DAMAGE_FALL_TO_VOID bypasses all immunities (e.g. Divine Shield) to prevent
     // players from being stuck infinitely falling below the map
     if (type != DAMAGE_FALL_TO_VOID && IsImmuneToEnvironmentalDamage())
@@ -925,8 +957,13 @@ void Player::HandleDrowning(uint32 time_diff)
     if (!m_MirrorTimerFlags)
         return;
 
+    // A flooded dungeon may have no air pockets at all.
+    bool flooded = MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Aqua;
+    if (flooded && m_MirrorTimer[BREATH_TIMER] != DISABLED_MIRROR_TIMER)
+        StopMirrorTimer(BREATH_TIMER);
+
     // In water
-    if (m_MirrorTimerFlags & UNDERWATER_INWATER)
+    if (!flooded && (m_MirrorTimerFlags & UNDERWATER_INWATER))
     {
         // Breath timer not activated - activate it
         if (m_MirrorTimer[BREATH_TIMER] == DISABLED_MIRROR_TIMER)
@@ -1226,6 +1263,32 @@ bool Player::BuildEnumData(PreparedQueryResult result, WorldPacket* data)
     uint16 atLoginFlags = fields[18].Get<uint16>();
     uint32 zone = (atLoginFlags & AT_LOGIN_FIRST) != 0 ? 0 : fields[11].Get<uint16>(); // if first login do not show the zone
 
+    // MergedWorlds LC-5 (T434): a character on a map missing from this server's Map.dbc (a map a later convert no longer makes) crashes the client
+    // at Enter World, which preloads the listed map before CMSG_PLAYER_LOGIN.  List it at its race and class start place instead; the login's own
+    // check (Player::LoadFromDB, an invalid map) then moves it to its homebind.  Nothing is written here.
+    uint32 enumMap = fields[12].Get<uint16>();
+    float enumX = fields[13].Get<float>();
+    float enumY = fields[14].Get<float>();
+    float enumZ = fields[15].Get<float>();
+    // MW-DEV A1b (Lane Two's A2 design check), UNTIL A2: a character saved on an astral twin is listed on its data (physical) map, as its login
+    // folds it (same place; the zone is the stored one), so a client without the twins' rows does not preload a map it lacks
+    if (enumMap >= MAP_ASTRAL_ID_OFFSET && MWAstralClientGuard() && MapWorlds::IsAstralMap(enumMap))
+        enumMap = MapWorlds::GetDataMapId(enumMap);
+    if (!sMapStore.LookupEntry(enumMap))
+    {
+        // never null here: BuildEnumData returned false above for a race and class without a start place
+        if (PlayerInfo const* startInfo = sObjectMgr->GetPlayerInfo(plrRace, plrClass))
+        {
+            LOG_INFO("server.mwlogin", "Character list: {} ({}) stands on map {}, which this server's Map.dbc lacks: listed at its start place (map {} zone {}); "
+                "its login moves it to its homebind", fields[1].Get<std::string>(), guidLow, enumMap, startInfo->mapId, startInfo->areaId);
+            enumMap = startInfo->mapId;
+            zone = startInfo->areaId;
+            enumX = startInfo->positionX;
+            enumY = startInfo->positionY;
+            enumZ = startInfo->positionZ;
+        }
+    }
+
     *data << uint8(skin);
     *data << uint8(face);
     *data << uint8(hairStyle);
@@ -1234,11 +1297,11 @@ bool Player::BuildEnumData(PreparedQueryResult result, WorldPacket* data)
 
     *data << uint8(fields[10].Get<uint8>());                   // level
     *data << uint32(zone);                                   // zone
-    *data << uint32(fields[12].Get<uint16>());                 // map
+    *data << uint32(enumMap);                                // map (LC-5: the start map for a map this server lacks)
 
-    *data << fields[13].Get<float>();                          // x
-    *data << fields[14].Get<float>();                          // y
-    *data << fields[15].Get<float>();                          // z
+    *data << enumX;                                          // x
+    *data << enumY;                                          // y
+    *data << enumZ;                                          // z
 
     *data << uint32(fields[16].Get<uint32>());                 // guild id
 
@@ -1373,13 +1436,53 @@ bool Player::BuildEnumData(PreparedQueryResult result, WorldPacket* data)
     return true;
 }
 
+// MergedWorlds class system, stage 5 (chunk 5.1, D51; MWDevNotes research 10 section 4.1): the answer by context.  (1) The module hook, first and
+// for every context as before (mod-everquest's EQ pet and EQ Rogue cases; see PlayerScript::OnPlayerIsClass).  (2) Before the class set is loaded
+// (a character being created, the first lines of a login): the class byte.  (3) The table: the class byte for what indexes a table or is shown
+// to others (stat formulas, the armor kind of need rolls, a call with no context: boss scripts, displays); the real Primary for what the
+// character is (creation, the map 609 locks, graveyards, talent points, starting skill values, and since chunk 5.2 class quests: the owner's
+// rule); an active WoW class for the kit, pets, item permissions, taxis and trainers.  With one WoW class (the Primary) all three are the class
+// byte's answer: GetWowClassRuleMask and IsPrimaryWowClass take the Primary from the byte, also inside a Primary change before its reload sets the
+// new byte.  Two chains (the pet's type, the reactive states) cannot be served by two true answers: chunk 5.2 splits them where they are asked
+// (Guardian::InitStatsForLevel, Pet::IsPermanentPetFor, Unit::ProcDamageAndSpellFor).  The player's own thread, no lock
 bool Player::IsClass(Classes unitClass, ClassContext context) const
 {
     Optional<bool> scriptResult = sScriptMgr->OnPlayerIsClass(this, unitClass, context);
     if (scriptResult != std::nullopt)
         return *scriptResult;
-    else
-        return (getClass() == unitClass);
+
+    // Stage 5b (chunk 5b.1): a stand-in byte is answered by the table also before the set is loaded (the first lines of a login, where the
+    // byte is already the stand-in): a class context then answers false, a byte context (stats, tables, displays) the byte
+    if (!m_mwClassSet.loaded && !m_mwClassByteIsStandIn)
+        return getClass() == unitClass;
+
+    switch (context)
+    {
+        case CLASS_CONTEXT_INIT:
+        case CLASS_CONTEXT_TELEPORT:
+        case CLASS_CONTEXT_GRAVEYARD:
+        case CLASS_CONTEXT_TALENT_POINT_CALC:
+        case CLASS_CONTEXT_SKILL:
+        // Stage 5 (chunk 5.2; the owner, 2026-12-02: "quest logs used should be the primary only since the primary drives the level in all
+        // cases"): a class quest is the Primary's alone, never reached through a WoW Secondary (Player::SatisfyQuestClass keeps the class byte)
+        case CLASS_CONTEXT_QUEST:
+            return IsPrimaryWowClass(uint8(unitClass));
+        case CLASS_CONTEXT_ABILITY:
+        case CLASS_CONTEXT_ABILITY_REACTIVE:
+        case CLASS_CONTEXT_PET:
+        case CLASS_CONTEXT_PET_CHARM:
+        case CLASS_CONTEXT_EQUIP_RELIC:
+        case CLASS_CONTEXT_EQUIP_SHIELDS:
+        case CLASS_CONTEXT_WEAPON_SWAP:
+        case CLASS_CONTEXT_TAXI:
+        case CLASS_CONTEXT_CLASS_TRAINER:
+            return unitClass > 0 && unitClass <= 32 && (GetWowClassRuleMask() & (1u << (unitClass - 1))) != 0;
+        case CLASS_CONTEXT_NONE:
+        case CLASS_CONTEXT_STATS:
+        case CLASS_CONTEXT_EQUIP_ARMOR_CLASS:
+        default:
+            return getClass() == unitClass;
+    }
 }
 
 void Player::ToggleAFK()
@@ -1426,6 +1529,37 @@ void Player::SendTeleportAckPacket()
 
 bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientation, uint32 options /*= 0*/, Unit* target /*= nullptr*/, bool newInstance /*= false*/)
 {
+    // MergedWorlds (MW-DEV A1b, astral; plan A1b item 4, D450): the map is resolved first, before every test below, so the far test, both packets,
+    // the delayed store and the border all see the map the character goes to.  Replaces A1a's temporary guard: an astral id the character may
+    // not stand on (a closed plane, no access) folds here to its physical map, so no id >= 10000 reaches a client while every plane is closed
+    mapid = ResolveTravelMap(mapid, options);
+    if ((options & MWAstralPassage::Crossing) && (mapid == GetMapId()
+        || MapWorlds::GetDataMapId(mapid) != MapWorlds::GetDataMapId(GetMapId())
+        || (MapWorlds::IsAstralMap(mapid) && !CanEnterAstralMap(mapid))))
+    {
+        SendTransferAborted(MapWorlds::GetDataMapId(mapid), TRANSFER_ABORT_MAP_NOT_ALLOWED);
+        return false;
+    }
+
+    // MW-DEV A1b review M2, UNTIL A2 (MWAstralClientGuard, the one switch): the backstop behind HasAstralAccess's guard.  A client session's final
+    // map is never an astral id, whatever path asked for it (EXACT included: .appear, .go xyz, .mwastral go, summons, recall): folded to its data
+    // id, or refused (the abort names a physical map) when no data map exists.  The resolver already folds every astral id for such a session,
+    // so this logs only when it changes something itself
+    if (mapid >= MAP_ASTRAL_ID_OFFSET && IsAstralClientGuarded())
+    {
+        uint32 const dataId = MapWorlds::GetDataMapId(mapid);
+        if (!MapWorlds::IsAstralMap(mapid) || !sMapStore.LookupEntry(dataId))
+        {
+            LOG_INFO("server.mwastral", "Player::TeleportTo: client guard (until A2): player {} ({}) refused map {} (no physical map to fold to)", GetName(),
+                GetGUID().GetCounter(), mapid);
+            SendTransferAborted(MapWorlds::GetDataMapId(GetMapId()), TRANSFER_ABORT_MAP_NOT_ALLOWED);
+            return false;
+        }
+        LOG_INFO("server.mwastral", "Player::TeleportTo: client guard (until A2): player {} ({}) map {} -> {}", GetName(), GetGUID().GetCounter(), mapid, dataId);
+        mapid = dataId;
+        options |= TELE_TO_EXACT_MAP;
+    }
+
     if (!MapMgr::IsValidMapCoord(mapid, x, y, z, orientation))
     {
         LOG_ERROR("entities.player", "TeleportTo: invalid map ({}) or invalid coordinates (X: {}, Y: {}, Z: {}, O: {}) given when teleporting player ({}, name: {}, map: {}, X: {}, Y: {}, Z: {}, O: {}).",
@@ -1436,6 +1570,21 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
     if (!GetSession()->HasPermission(rbac::RBAC_PERM_SKIP_CHECK_DISABLE_MAP) && sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, mapid, this))
     {
         LOG_ERROR("entities.player", "Player ({}, name: {}) tried to enter a forbidden map {}", GetGUID().ToString(), GetName(), mapid);
+        SendTransferAborted(mapid, TRANSFER_ABORT_MAP_NOT_ALLOWED);
+        return false;
+    }
+
+    // MergedWorlds stage 5 (chunk 5.4, research 10 section 5.4 item 5; D30 extended): a character whose Secondary is the Death Knight is not let
+    // onto map 609 (Acherus: The Ebon Hold, the Death Knight's start zone), whose scripts, phases and quests assume the character IS a Death
+    // Knight; the class switch engine refuses a Death Knight entering or leaving the Secondary slot there (_CheckSecondaryClassRequest), so no
+    // character is on it with one.  Every teleport, a GM's .go and .tele, a summon, a portal and Death Gate's gate alike (no GM exemption, as the
+    // switch has none); a teleport inside the map is let through.  Before anything is changed.  The player's own thread, its class set
+    if (MapWorlds::GetDataMapId(mapid) == MAP_EBON_HOLD && MapWorlds::GetDataMapId(GetMapId()) != MAP_EBON_HOLD && m_mwClassSet.loaded && GetSecondaryClass().IsSet()
+        && GetSecondaryClass().cls == MWClassId(MW_WORLD_AZEROTH, CLASS_DEATH_KNIGHT))
+    {
+        LOG_INFO("server.mwclass", "Player::TeleportTo: player {} ({}) has the Death Knight as its Secondary class and is not let onto map {} (Acherus: The Ebon Hold)",
+            GetName(), GetGUID().GetCounter(), mapid);
+        ChatHandler(GetSession()).SendSysMessage("You cannot enter Acherus: The Ebon Hold while the Death Knight is your Secondary class.");
         SendTransferAborted(mapid, TRANSFER_ABORT_MAP_NOT_ALLOWED);
         return false;
     }
@@ -1524,6 +1673,17 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
     if (!sScriptMgr->OnPlayerBeforeTeleport(this, mapid, x, y, z, orientation, options, target))
         return false;
 
+    // MergedWorlds stage 10 chunk 10.11's fix batch: the test tool's refusal of a delayed teleport's re-entry (GM .mwclass refusereentry), right after the
+    // hook, where a module's or a map's own refusal comes (Player::Update clears the far flag the first pass set)
+    if (m_mwTeleportReentry && m_mwDebugRefuseReentry)
+    {
+        m_mwDebugRefuseReentry = false;
+        LOG_INFO("server.mwclass", "Player::TeleportTo: player {} ({}) on map {}: the delayed teleport's re-entry to map {} is refused by the test tool", GetName(),
+            GetGUID().GetCounter(), GetMapId(), mapid);
+        SendTransferAborted(mapid, TRANSFER_ABORT_MAP_NOT_ALLOWED);
+        return false;
+    }
+
     // MergedWorlds devops (plan 22): an outgoing process sends nobody to another map.  The player moves to the realm instead
     if (GetMapId() != mapid && !sMWRollover->OnFarTeleport(this, mapid, x, y, z, orientation))
         return false;
@@ -1579,7 +1739,7 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
     }
     else
     {
-        if (IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_TELEPORT) && GetMapId() == MAP_EBON_HOLD && !IsGameMaster() && !HasSpell(50977))
+        if (IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_TELEPORT) && GetDataMapId() == MAP_EBON_HOLD && !IsGameMaster() && !HasSpell(50977))
         {
             SendTransferAborted(mapid, TRANSFER_ABORT_UNIQUE_MESSAGE, 1);
             return false;
@@ -1611,6 +1771,63 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
                 teleportStore_options = options;
                 return true;
             }
+
+            // MergedWorlds stage 10 chunk 10.2: a trade never spans two maps.  Stock leaves a trade open when one side far-teleports, and the trader's
+            // trade data is then written from two map threads (the forced leave below cancels trades from the player's map thread: mod-rowow's
+            // UpdateCarriedSet).  Here every refusal has passed and a delayed teleport has already returned above, so it is cancelled once
+            if (GetTradeData())
+                TradeCancel(true);
+
+            // MergedWorlds stage 10 chunk 10.11 (research 15a section 2.4, research 15b section 2.5): the border.  The destination's place (world and
+            // plane) is judged against the Primary and the Secondary (mw_world_rule); a set that does not fit it changes in one switch on this map,
+            // before the transfer.  The first pass refuses (the character stays) or puts the teleport on the delayed path; the re-entry from
+            // Player::Update's end switches after the form's leave below; a teleport that cannot wait crosses with the set as it is
+            // (_PrepareBorderDeparture).  After every stock refusal and the delayed-teleport block above, before anything else of the transfer
+            uint8 const destinationWorld = MapWorlds::GetWorldOfMap(mapid);
+            uint8 const destinationPlane = MapWorlds::GetPlaneOfMap(mapid);
+            uint8 borderDeparture = MW_BORDER_DEPARTURE_UNFIT;
+            bool const border = m_mwClassSet.loaded && IsInWorld() && !DoesClassSetFitPlace(destinationWorld, destinationPlane);
+            if (border)
+            {
+                borderDeparture = _PrepareBorderDeparture(WorldLocation(mapid, x, y, z, orientation), options, destinationWorld, destinationPlane);
+                if (borderDeparture == MW_BORDER_DEPARTURE_REFUSED)
+                    return false;
+                if (borderDeparture == MW_BORDER_DEPARTURE_DELAYED)
+                    return true;
+            }
+
+            // MergedWorlds stage 10 chunk 10.2 (T24): a game form is left on its own map before a transfer to a map of another world, so the character
+            // departs as itself and no arrival meets another world's form.  Here: after every refusal above (the form is never left for a transfer
+            // that does not start), after the delayed-teleport block (a teleport asked for in Unit::Update comes back here from Player::Update), in
+            // the world on the old map, and before the clamp's lift.  The caller decides "another world"; the leave itself tests no world or map.
+            // Asked for inside a spell being carried out, the teleport is put on the delayed path instead and comes back here from Player::Update.
+            // Stage 10 chunk 10.11 (research 15b section 2.5): also at a border to the form's own world (the switch is refused in a form)
+            uint32 const formLeaveStartMS = getMSTime();
+            if (GetGameFormWorld() != MW_CLASS_WORLD_NONE && IsInWorld() && (destinationWorld != GetGameFormWorld() || border)
+                && !LeaveGameFormForTransfer(WorldLocation(mapid, x, y, z, orientation), options))
+                return true;
+            m_mwBorderFormLeaveMS = getMSTimeDiff(formLeaveStartMS, getMSTime()); // Stage 10 chunk 10.11's fix batch (N7): logged by _CrossBorder
+
+            // MergedWorlds stage 10 chunk 10.11: the border's switch, at the re-entry, on this (the old) map's thread.  The engine lifts the world clamp
+            // itself; whatever it does, the transfer goes on (a set that still does not fit is repaired at the arrival).  A pet the switch brought back
+            // is read again, so the far branch below puts it away with the rest
+            if (border && borderDeparture == MW_BORDER_DEPARTURE_SWITCH)
+            {
+                _CrossBorder(destinationWorld, destinationPlane, mapid);
+                pet = GetPet();
+            }
+
+            // MergedWorlds stage 3b-2: leaving the world clamp's world, the real level goes back on before the character leaves the map, so the
+            // arrival (a game identity form taking the level as the character's own) never sees the play level.  After the delayed-teleport
+            // block above, so it never runs inside a spell effect (a teleport asked for in Unit::Update comes back here from Player::Update)
+            if (IsWorldLevelClamped() && MapWorlds::GetWorldOfMap(mapid) != m_mwClassSet.worldClampWorld)
+                LiftWorldLevelClamp(true);
+
+            // MergedWorlds research 18 chunk 18.14 (D554, D555): a transfer to a map of another world stores the world left's last position and the
+            // last world.  After the border's switch and the form's leave (the class pair is the remembered set, which the border and the save keep;
+            // nothing of it is written here), still on the old map.  Async, no wait; skipped for a session marked to log out without the save (8c1)
+            if (destinationWorld != MapWorlds::GetWorldOfMap(GetMapId()))
+                _WriteWorldDeparture(destinationWorld);
 
             SetSelection(ObjectGuid::Empty);
 
@@ -1650,6 +1867,8 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
                 oldmap->RemovePlayerFromMap(this, false);
 
             teleportStore_dest = WorldLocation(mapid, x, y, z, orientation);
+            // Every accepted far transfer replaces the previous marker, including fallback teleports.
+            teleportStore_options = options;
             SetFallInformation(GameTime::GetGameTime().count(), z);
             // if the player is saved before worldportack (at logout for example)
             // this will be used instead of the current location in SaveToDB
@@ -1676,6 +1895,85 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
     return true;
 }
 
+// MergedWorlds (MW-DEV A1b, astral; plan A1b items 3 and 4, Rev 1 items 2 and 9).  Thread rule T3: the player's map thread or the world thread;
+// reads only this player, its session and MapWorlds (atomic mask, registry shared lock); creates nothing
+bool Player::HasAstralAccess() const
+{
+    // MW-DEV A1b review M2, UNTIL A2 (Lane Two's A2 gives clients the twins' rows): a client session never has access, so the resolver, every
+    // login fold and .mwastral go treat it as without access.  Headless (MWSelfTest) sessions are not guarded
+    if (IsAstralClientGuarded())
+        return false;
+    uint32 const flags = m_mwClassSet.loaded ? m_mwClassSet.flags : m_mwLoginCharacterFlags;
+    if (flags & MW_CHARACTER_FLAG_ASTRAL_ACCESS)
+        return true;
+    return GetSession() && GetSession()->GetSecurity() >= SEC_GAMEMASTER;
+}
+
+bool Player::IsAstralClientGuarded() const
+{
+    return MWAstralClientGuard() && (!GetSession() || !GetSession()->IsHeadless());
+}
+
+bool Player::CanEnterAstralMap(uint32 mapid) const
+{
+    return MapWorlds::IsAstralMap(mapid) && MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(mapid), MAP_PLANE_ASTRAL) && HasAstralAccess();
+}
+
+void Player::SetAstralAccess(bool on)
+{
+    if (on)
+    {
+        AddClassSetFlags(MW_CHARACTER_FLAG_ASTRAL_ACCESS);
+        if (IsInWorld() && HasAstralAccess() && !HasSpell(MWAstralPassage::Passage)
+            && sSpellMgr->GetSpellInfo(MWAstralPassage::Passage) && sSpellMgr->GetSpellInfo(MWAstralPassage::Emergence))
+            learnSpell(MWAstralPassage::Passage, true);
+        return;
+    }
+    if (!m_mwClassSet.loaded || !(m_mwClassSet.flags & MW_CHARACTER_FLAG_ASTRAL_ACCESS))
+        return;
+    m_mwClassSet.flags &= ~uint32(MW_CHARACTER_FLAG_ASTRAL_ACCESS);
+    if (!HasAstralAccess() && HasSpell(MWAstralPassage::Passage))
+        removeSpell(MWAstralPassage::Passage, SPEC_MASK_ALL, true);
+    m_mwClassSet.dirty = true;
+    if (IsInWorld() && !_profileSwapSaveBlocked)
+        _PersistClassSetNow();
+}
+
+uint32 Player::ResolveTravelMap(uint32 mapid, uint32& options) const
+{
+    MapEntry const* entry = sMapStore.LookupEntry(mapid);
+    if (!entry)
+        return mapid;                           // IsValidMapCoord refuses it
+
+    uint32 resolved = mapid;
+    char const* why = nullptr;
+    if (MapWorlds::IsAstralMap(mapid))
+    {
+        if (CanEnterAstralMap(mapid))
+            return mapid;
+        // Review N1: folded even when the data id has no row (IsValidMapCoord then refuses it): never fails open
+        resolved = MapWorlds::GetDataMapId(mapid);
+        why = !MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(mapid), MAP_PLANE_ASTRAL) ? "its plane is closed"
+            : IsAstralClientGuarded() ? "client guard until A2" : "no astral access";
+    }
+    else
+    {
+        // A physical id: kept with TELE_TO_EXACT_MAP, for a battleground or arena (twins of them are A5), and from a physical map
+        if ((options & TELE_TO_EXACT_MAP) || entry->IsBattlegroundOrArena() || !MapWorlds::IsAstralMap(GetMapId()))
+            return mapid;
+        uint32 const twin = MapWorlds::GetMapOfPlane(mapid, MAP_PLANE_ASTRAL);
+        if (!sMapStore.LookupEntry(twin) || !CanEnterAstralMap(twin))
+            return mapid;
+        resolved = twin;
+        why = "the traveller's plane";
+    }
+
+    options |= TELE_TO_EXACT_MAP;
+    LOG_INFO("server.mwastral", "Player::ResolveTravelMap: player {} ({}) on map {}: map {} -> {} ({})", GetName(), GetGUID().GetCounter(), GetMapId(), mapid,
+        resolved, why);
+    return resolved;
+}
+
 bool Player::TeleportToEntryPoint()
 {
     ScheduleDelayedOperation(DELAYED_BG_MOUNT_RESTORE);
@@ -1690,7 +1988,15 @@ bool Player::TeleportToEntryPoint()
         return TeleportTo(m_homebindMapId, m_homebindX, m_homebindY, m_homebindZ, GetOrientation());
     }
 
-    return TeleportTo(loc);
+    // MergedWorlds stage 10 chunk 10.11's fix batch (review S6): the entry point is put back when the trip is refused, at once or at the delayed
+    // re-entry a border puts it on (Player::Update), so a refused trip does not go to the homebind the next time
+    // MW-DEV A1b (plan A1b item 5): the entry point is a true id (SetEntryPoint puts it on the plane it was taken on)
+    bool const teleported = TeleportTo(loc, TELE_TO_EXACT_MAP);
+    if (!teleported)
+        m_entryPointData.joinPos = loc;
+    else if (HasDelayedTeleport())
+        m_mwEntryPointTaken = loc;
+    return teleported;
 }
 
 void Player::ProcessDelayedOperations()
@@ -1790,6 +2096,9 @@ void Player::AddToWorld()
 
     for (Bag* container : _GetWorldContainers()) // MergedWorlds world equipment
         container->AddToWorld();
+
+    for (Bag* container : _GetCarriedContainers()) // MergedWorlds stage 9: the holders and held bags of the inventories that are not selected
+        container->AddToWorld();
 }
 
 void Player::RemoveFromWorld()
@@ -1821,6 +2130,9 @@ void Player::RemoveFromWorld()
         bag->RemoveFromWorld();
 
     for (Bag* container : _GetWorldContainers()) // MergedWorlds world equipment
+        container->RemoveFromWorld();
+
+    for (Bag* container : _GetCarriedContainers()) // MergedWorlds stage 9: the holders and held bags
         container->RemoveFromWorld();
 
     for (ItemMap::iterator iter = mMitems.begin(); iter != mMitems.end(); ++iter)
@@ -1938,7 +2250,7 @@ void Player::Regenerate(Powers power)
             //Set the value to 0 first then set it to max to force resend of packet as for range clients keeps removing rage
             if (power == POWER_RAGE || power == POWER_RUNIC_POWER)
             {
-                UpdateUInt32Value(static_cast<uint16>(UNIT_FIELD_POWER1) + power, 0);
+                UpdateUInt32Value(GetPowerUpdateField(power), 0);
             }
 
             SetPower(power, maxValue);
@@ -2005,7 +2317,8 @@ void Player::Regenerate(Powers power)
         case POWER_HEALTH:
             return;
         default:
-            break;
+            // MergedWorlds power extension: indexes 7..31 have no core regeneration (their game's handler does it, research 08 section 2.7)
+            return;
     }
 
     // Mana regen calculated in Player::UpdateManaRegen(), energy regen calculated in Player::UpdateEnergyRegen()
@@ -2029,6 +2342,10 @@ void Player::Regenerate(Powers power)
             return;
     }
     else
+        return;
+
+    // Preserve resource drains, suppress only positive natural regeneration.
+    if (addvalue > 0 && MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Grow)
         return;
 
     addvalue += m_powerFraction[power];
@@ -2063,11 +2380,13 @@ void Player::Regenerate(Powers power)
     if (m_regenTimerCount >= 2000 || curValue == 0 || curValue == maxValue)
         SetPower(power, curValue, true, true);
     else
-        UpdateUInt32Value(UNIT_FIELD_POWER1 + AsUnderlyingType(power), curValue);
+        UpdateUInt32Value(GetPowerUpdateField(power), curValue);
 }
 
 void Player::RegenerateHealth()
 {
+    if (MWAstralVeils::ForMap(GetMapId()) == MWAstralVeils::Grow)
+        return;
     uint32 curValue = GetHealth();
     uint32 maxValue = GetMaxHealth();
 
@@ -2260,7 +2579,8 @@ void Player::SetInWater(bool apply)
 
 bool Player::IsInAreaTriggerRadius(AreaTrigger const* trigger, float delta) const
 {
-    if (!trigger || GetMapId() != trigger->map)
+    // MergedWorlds (MW-DEV A1a, astral; plan A1a item 4): AreaTrigger.dbc names physical maps, so a twin's triggers are its physical map's
+    if (!trigger || GetDataMapId() != trigger->map)
         return false;
 
     if (trigger->radius > 0)
@@ -2444,8 +2764,12 @@ void Player::SendLogXPGain(uint32 GivenXP, Unit* victim, uint32 BonusXP, bool re
     SendDirectMessage(&data);
 }
 
-void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward)
+void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward, PlayerXPSource source)
 {
+    // MergedWorlds 37-E2 follow-up S (T959): what this call credits the Primary, for RewardQuest's quest-complete packet.  0 on every early return;
+    // set only at the two places the Primary takes the amount (the top's handoff, the bar), after anything there that could re-enter GiveXP
+    m_mwLastXPCredited = 0;
+
     if (xp < 1)
         return;
 
@@ -2456,6 +2780,43 @@ void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward)
         return;
 
     if (victim && victim->IsCreature() && !victim->ToCreature()->hasLootRecipient())
+        return;
+
+    // MergedWorlds research 37 (37-E2, spec 4.2, PLAN 3.7): the one entry, after the guards above and BEFORE the clamp guard (the world clamp stops
+    // the Primary, not the Secondary: research 14 Q2), the set-fit guard (the entry makes its own) and IsLevelStockProgress (an owned Primary out of
+    // form still shares stock awards, Rev 1 M2).  Stock rules valued xp, so world Azeroth (one game with Norrath: feed50's same-game rule), at
+    // GetLevel(), the clamped play level when clamped; the Secondary takes SecondaryShare percent of it (before rest, RaF and the favored zone,
+    // which come below).  It returns xp unchanged, always (the Primary is identity), and does nothing at all until the pool's owner
+    // declares the Secondary pool retired (MWExperience::AreSharesOn).  The source is QUEST_DF whenever isLFGReward, so the entry's dead test (it
+    // derives isLFGReward from QUEST_DF) can never differ from the one above (review E2 N3)
+    xp = AwardBodyExperience({ uint8(MW_WORLD_AZEROTH), GetLevel(), xp, uint8(isLFGReward ? XPSOURCE_QUEST_DF : source), victim, true });
+    m_mwLastXPCredited = 0;   // review S1: a module hook inside the entry (gate on) may re-enter GiveXP; its amount is not this call's
+
+    // MergedWorlds stage 3b-2: no experience while the world clamp holds the level lower (the owner's Q1 default).  Without this the level-up
+    // loop below would count from the play level and GiveLevel(play level + 1) would take the real level DOWN to it
+    if (IsWorldLevelClamped())
+        return;
+
+    // MergedWorlds stage 10 chunk 10.12 (research 15a section 9.1 row 10.12): none while the set does not fit the place stood on (an arrival the repair
+    // has not seated a set for yet): the level it would raise is a class's that cannot be played here.  One member test for a character whose set fits;
+    // logged once a login
+    if (!DoesClassSetFitHere())
+    {
+        if (!m_mwUnfitXpLogged)
+        {
+            m_mwUnfitXpLogged = true;
+            LOG_INFO("server.mwclass", "Player::GiveXP: player {} ({}) on map {}: no experience while its class set does not fit this place ({} xp not given; logged once a login)",
+                GetName(), GetGUID().GetCounter(), GetMapId(), xp);
+        }
+        return;
+    }
+
+    // MergedWorlds stage 10 chunk 10.10 (research 15 section 4.3): a Primary whose world owns its progress (a Ragnarok or City of Heroes class) gains its
+    // own game's experience only (its module reports it, Player::SetClassProgress); stock experience (a kill's, a quest's, exploration's) would level the
+    // character past its game character, so none is given or shown.  The OnPlayerGiveXP hooks run in the callers before this (KillRewarder, exploration,
+    // battlegrounds), so mod-everquest's Secondary experience pool still fills from a kill until 37-E4 retires it; research 37's share (the entry
+    // above) is the Secondary's from then on.  A quest pays money instead (RewardQuest, chunk 10.10b)
+    if (!IsLevelStockProgress())
         return;
 
     uint8 level = GetLevel();
@@ -2472,6 +2833,11 @@ void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward)
 
     // XP to money conversion processed in Player::RewardQuest
     uint32 maxLevel = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
+    // MergedWorlds class system, stage 5b (chunk 5b.1, research 10 section 7.4 item 6, D81): the Primary's own maximum level (its class's, its
+    // world's, never above the server's), so a class or world maximum below the server's stops its own Primary.  With this env's rows
+    // (mw_world Azeroth 80 and Norrath 80, every mw_class.max_level 0) and MaxPlayerLevel 71 it is the server's for every Primary today
+    if (m_mwClassSet.loaded && GetPrimaryClass().IsSet())
+        maxLevel = std::min<uint32>(maxLevel, GetClassMaxLevel(GetPrimaryClass().cls));
 
     // Trial account level cap (0 disables the cap)
     if (uint32 trialLevelCap = sWorld->getIntConfig(CONFIG_TRIAL_LEVEL_CAP))
@@ -2479,7 +2845,13 @@ void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward)
             maxLevel = std::min(maxLevel, trialLevelCap);
 
     if (level >= maxLevel)
+    {
+        // MergedWorlds (research 34 D1855, research 37 D1950; CORE-QUEUE 8a): the Primary at its top.  Stock drops the amount here; a module may
+        // turn it into progress of its own (EverQuest AA).  After every guard above; nothing below the top changes
+        sScriptMgr->OnPlayerGiveXPToProgression(this, MW_CLASS_SLOT_PRIMARY, xp, victim);
+        m_mwLastXPCredited = xp;  // 37-E2 follow-up S: the amount handed to the top (by value, so the hook cannot change it)
         return;
+    }
 
     if (HasPlayerFlag(PLAYER_FLAGS_PARTIAL_PLAY_TIME))
         xp = std::max(1u, xp / 2);
@@ -2516,12 +2888,21 @@ void Player::GiveXP(uint32 xp, Unit* victim, float group_rate, bool isLFGReward)
     }
 
     SetUInt32Value(PLAYER_XP, newXP);
+    MarkProgressionSummaryDirty();  // CORE-QUEUE 8c (O-179): the Primary's experience row
+    // 37-E2 follow-up S: xp, not xp + bonus_xp (a quest's Recruit-a-Friend bonus is worked out by the client, the note above).  After the level
+    // loop, so a GiveXP re-entered from a GiveLevel hook cannot leave its own amount here
+    m_mwLastXPCredited = xp;
 }
 
 // Update player to next level
 // Current player experience not update (must be update by caller)
 void Player::GiveLevel(uint8 level)
 {
+    // MergedWorlds stage 3b-2: level is a REAL level, so the change starts from the real level: the world clamp is lifted first (the next update
+    // holds the new level down again if the world still clamps it)
+    if (IsWorldLevelClamped())
+        LiftWorldLevelClamp();
+
     uint8 oldLevel = GetLevel();
     if (level == oldLevel)
         return;
@@ -2544,7 +2925,8 @@ void Player::GiveLevel(uint8 level)
 
     /// @todo find some better solution
     // for (int i = 0; i < MAX_POWERS; ++i)
-    packet.PowerDelta[0] = int32(classInfo.basemana) - int32(GetCreateMana());
+    uint32 baseMana = GetClassBaseMana(level);              // MergedWorlds powers: 0 while no active class uses mana
+    packet.PowerDelta[0] = int32(baseMana) - int32(GetCreateMana());
     packet.PowerDelta[1] = 0;
     packet.PowerDelta[2] = 0;
     packet.PowerDelta[3] = 0;
@@ -2572,7 +2954,7 @@ void Player::GiveLevel(uint8 level)
         SetCreateStat(Stats(i), info.stats[i]);
 
     SetCreateHealth(classInfo.basehealth);
-    SetCreateMana(classInfo.basemana);
+    SetCreateMana(baseMana);
 
     InitTalentForLevel();
     InitTaxiNodesForLevel();
@@ -2601,8 +2983,9 @@ void Player::GiveLevel(uint8 level)
     if (Pet* pet = GetPet())
         pet->SynchronizeLevelWithOwner();
 
+    // MergedWorlds stage 10 chunk 10.10b: no level reward mail for a level an owned Primary's own game gave (a GM's GiveLevel on it)
     MailLevelReward const* mailReward = sObjectMgr->GetMailLevelReward(level, getRaceMask());
-    if (mailReward && sScriptMgr->OnPlayerCanGiveMailRewardAtGiveLevel(this, level))
+    if (mailReward && IsLevelStockProgress() && sScriptMgr->OnPlayerCanGiveMailRewardAtGiveLevel(this, level))
     {
         //- TODO: Poor design of mail system
         CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
@@ -2625,6 +3008,10 @@ void Player::GiveLevel(uint8 level)
 
     SendQuestGiverStatusMultiple();
 
+    // MergedWorlds class system, stage 6 chunk 6.2 (research 11 section 3.4): the learned class spells follow the new level here, with the stats worked
+    // out again (never inside Unit::SetLevel), before the modules' level hooks see the spell map
+    ProcessClassSpellsChange();
+
     sScriptMgr->OnPlayerLevelChanged(this, oldLevel);
 }
 
@@ -2633,24 +3020,33 @@ bool Player::IsMaxLevel() const
     return GetLevel() >= GetUInt32Value(PLAYER_FIELD_MAX_LEVEL);
 }
 
+// MergedWorlds stage 5 (chunk 5.3, D53, research 10 section 5.3 item 4): per class.  Stage 6 chunk 6.4a (MWDevNotes research 11a sections 4.2,
+// 4.3, D120): NOTHING IS RESET BY A LEVEL ANY MORE, for any class in any slot.  Stage 6 chunk 6.4b (research 11a 4.3): a build over its allowance
+// is HELD by its pick order: the pass (UpdateHeldTalents) puts in effect only the first allowance-many points of each active WoW class's live
+// build (the Primary of an account allowed to keep more talents than allowed is never held, D121), and brings the points back as the level
+// rises.  A held build has 0 free points.  The Primary's free points go to PLAYER_CHARACTER_POINTS1 as stock; a WoW Secondary's are worked out
+// (GetClassFreeTalentPoints) and told in the builds message, sent when its content changed (and to a character with one WoW class only while
+// something of it is held).  With one WoW class and a level that covers the build this is the stock function: the pass finds nothing held and
+// every ability spell in step, and changes and sends nothing
 void Player::InitTalentForLevel()
 {
     uint32 talentPointsForLevel = CalculateTalentsPoints();
 
-    // if used more than have then reset
     if (m_usedTalentCount > talentPointsForLevel)
-    {
-        if (!GetSession()->HasPermission(rbac::RBAC_PERM_SKIP_CHECK_MORE_TALENTS_THAN_ALLOWED))
-            resetTalents(true);
-        else
-            SetFreeTalentPoints(0);
-    }
+        SetFreeTalentPoints(0);
     // else update amount of free points
     else
         SetFreeTalentPoints(talentPointsForLevel - m_usedTalentCount);
 
+    UpdateHeldTalents();
+    // Stage 6 chunk 6.4c (research 11a 6.2): the glyph sockets with the talents (so also at a game identity form's end, where the form's module runs
+    // this with the character's own level back, and after a spec change)
+    UpdateGlyphSockets();
+
     if (!GetSession()->PlayerLoading())
         SendTalentsInfoData(false);                         // update at client
+
+    SendClassBuilds();
 }
 
 void Player::InitStatsForLevel(bool reapplyMods)
@@ -2689,8 +3085,8 @@ void Player::InitStatsForLevel(bool reapplyMods)
 
     SetCreateHealth(classInfo.basehealth);
 
-    //set create powers
-    SetCreateMana(classInfo.basemana);
+    //set create powers.  MergedWorlds powers: the active classes' base mana (0 while none of them uses mana)
+    SetCreateMana(GetClassBaseMana(GetLevel()));
 
     SetArmor(int32(m_createStats[STAT_AGILITY] * 2));
 
@@ -2709,9 +3105,12 @@ void Player::InitStatsForLevel(bool reapplyMods)
     }
 
     //reset attack power, damage and attack speed fields
-    SetFloatValue(UNIT_FIELD_BASEATTACKTIME, 2000.0f);
-    SetFloatValue(UNIT_FIELD_BASEATTACKTIME + 1, 2000.0f); // offhand attack time
-    SetFloatValue(UNIT_FIELD_RANGEDATTACKTIME, 2000.0f);
+    // MergedWorlds Meta Progression (30-M3b-core review N5): the field is the base time times the attack speed percent (SetAttackTime), and that
+    // percent still carries Meta's stat 8 here (a delta kept by Player::_ApplyMetaAttackSpeed; the stock haste auras were removed before a reapply),
+    // so the reset keeps it.  1.0 without Meta: the stock 2000
+    SetFloatValue(UNIT_FIELD_BASEATTACKTIME, 2000.0f * m_modAttackSpeedPct[BASE_ATTACK]);
+    SetFloatValue(UNIT_FIELD_BASEATTACKTIME + 1, 2000.0f * m_modAttackSpeedPct[OFF_ATTACK]); // offhand attack time
+    SetFloatValue(UNIT_FIELD_RANGEDATTACKTIME, 2000.0f * m_modAttackSpeedPct[RANGED_ATTACK]);
 
     SetFloatValue(UNIT_FIELD_MINDAMAGE, 0.0f);
     SetFloatValue(UNIT_FIELD_MAXDAMAGE, 0.0f);
@@ -2768,9 +3167,10 @@ void Player::InitStatsForLevel(bool reapplyMods)
     // Init data for form but skip reapply item mods for form
     InitDataForForm(reapplyMods);
 
-    // save new stats
-    for (uint8 i = POWER_MANA; i < MAX_POWERS; ++i)
-        SetMaxPower(Powers(i),  uint32(GetCreatePowers(Powers(i))));
+    // save new stats.  MergedWorlds power extension: the stock seven only; a later index keeps its maximum (0 at every level would zero its value).
+    // MergedWorlds powers (ask 16): a power no active class uses has no maximum
+    for (uint8 i = POWER_MANA; i < MAX_STOCK_POWERS; ++i)
+        SetMaxPower(Powers(i), HasActivePowerType(Powers(i)) ? uint32(GetCreatePowers(Powers(i))) : 0);
 
     SetMaxHealth(classInfo.basehealth);                     // stamina bonus will applied later
 
@@ -2821,14 +3221,6 @@ void Player::InitStatsForLevel(bool reapplyMods)
         pet->SynchronizeLevelWithOwner();
 }
 
-bool Player::HasActivePowerType(Powers power)
-{
-    if (sScriptMgr->OnPlayerHasActivePowerType(this, power))
-        return true;
-    else
-        return (getPowerType() == power);
-}
-
 void Player::SendInitialSpells()
 {
     uint32 curTime = GameTime::GetGameTimeMS().count();
@@ -2863,20 +3255,18 @@ void Player::SendInitialSpells()
         ++spellCount;
     }
 
-    // Added spells from glyphs too (needed by spell tooltips)
-    for (uint8 i = 0; i < MAX_GLYPH_SLOT_INDEX; ++i)
+    // Added spells from glyphs too (needed by spell tooltips).  MergedWorlds stage 6 chunk 6.4c (research 11a 6.3): the glyphs in effect, both
+    // active WoW classes' selected pages (with one WoW class whose level opens the sockets it uses: the stock six)
+    ForEachGlyphInEffect([&](uint8 /*slot*/, uint8 /*socket*/, uint32 glyph)
     {
-        if (uint32 glyph = GetGlyph(i))
+        if (GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyph))
         {
-            if (GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyph))
-            {
-                data << uint32(glyphEntry->SpellId);
-                data << uint16(0); // it's not slot id
+            data << uint32(glyphEntry->SpellId);
+            data << uint16(0); // it's not slot id
 
-                ++spellCount;
-            }
+            ++spellCount;
         }
-    }
+    });
 
     // xinef: we have to send talents, but not those on m_spells list
     for (PlayerTalentMap::iterator itr = m_talents.begin(); itr != m_talents.end(); ++itr)
@@ -2892,7 +3282,12 @@ void Player::SendInitialSpells()
         if (itr->second->inSpellBook)
             continue;
 
-        data << uint32(itr->first);
+        // MergedWorlds stage 6 chunk 6.4b (research 11a 3.1): the rank in effect, which the client is told of as a spec change tells it (a held
+        // talent's lower rank, or nothing while it is wholly held); with nothing held the entry's own rank spell, as stock
+        if (!itr->second->effectSpell)
+            continue;
+
+        data << uint32(itr->second->effectSpell);
         data << uint16(0);                                  // it's not slot id
 
         ++spellCount;
@@ -3050,7 +3445,7 @@ void Player::AddNewMailDeliverTime(time_t deliver_time)
     }
 }
 
-bool Player::addTalent(uint32 spellId, uint8 addSpecMask, uint8 oldTalentRank)
+bool Player::addTalent(uint32 spellId, uint8 addSpecMask, uint8 oldTalentRank, bool fromDatabase)
 {
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
     if (!SpellMgr::CheckSpellValid(spellInfo, spellId, true))
@@ -3064,17 +3459,35 @@ bool Player::addTalent(uint32 spellId, uint8 addSpecMask, uint8 oldTalentRank)
     if (!talentInfo)
         return false;
 
-    // xinef: remove old talent rank if any
+    // xinef: remove old talent rank if any.  MergedWorlds stage 6 chunk 6.4b (research 11a 3.1): what was in effect of the old rank goes, which is
+    // the old rank itself unless some of its points were held (then a lower rank's, or nothing); with nothing held this is the stock removal
     if (oldTalentRank)
     {
-        _removeTalent(talentInfo->RankID[oldTalentRank - 1], addSpecMask);
-        _removeTalentAurasAndSpells(talentInfo->RankID[oldTalentRank - 1]);
-        SendLearnPacket(talentInfo->RankID[oldTalentRank - 1], false);
+        uint32 const oldRankSpell = talentInfo->RankID[oldTalentRank - 1];
+        uint32 oldEffectSpell = oldRankSpell;
+        PlayerTalentMap::const_iterator oldItr = m_talents.find(oldRankSpell);
+        if (oldItr != m_talents.end() && oldItr->second->State != PLAYERSPELL_REMOVED && (oldItr->second->specMask & GetActiveSpecMask()) != 0)
+            oldEffectSpell = oldItr->second->effectSpell;
+        _removeTalent(oldRankSpell, addSpecMask);
+        _removeTalentAurasAndSpells(oldRankSpell);
+        SendLearnPacket(oldRankSpell, false);
+        if (oldEffectSpell != 0 && oldEffectSpell != oldRankSpell)
+        {
+            _removeTalentAurasAndSpells(oldEffectSpell);
+            SendLearnPacket(oldEffectSpell, false);
+        }
     }
 
-    // xinef: add talent auras and spells
+    // xinef: add talent auras and spells.  Stage 6 chunk 6.4b: the full rank is put in effect, as stock; the pass (UpdateHeldTalents) that follows
+    // every learn and load holds it again when its points are outside the allowance
     if (GetActiveSpecMask() & addSpecMask)
         _addTalentAurasAndSpells(spellId);
+
+    // MergedWorlds stage 5 (chunk 5.3, D53): the points go to the counter of the talent's class (the Primary's is m_usedTalentCount, as stock);
+    // a talent of no active WoW class counts for nobody (the loader and LearnTalent never add one).  With one WoW class every talent here is the
+    // class byte's, so this is the stock count
+    uint8 const pointSlot = GetTalentClassSlot(talentInfo->TalentTab);
+    uint32* usedTalentCount = pointSlot == MW_CLASS_SLOT_PRIMARY ? &m_usedTalentCount : (pointSlot == MW_CLASS_SLOT_SECONDARY ? &m_mwSecondaryUsedTalentCount : nullptr);
 
     // xinef: find the spell on our talent map
     PlayerTalentMap::iterator itr = m_talents.find(spellId);
@@ -3082,16 +3495,17 @@ bool Player::addTalent(uint32 spellId, uint8 addSpecMask, uint8 oldTalentRank)
     // xinef: we do not have such a spell on our talent map
     if (itr == m_talents.end())
     {
-        PlayerSpellState state = isBeingLoaded() ? PLAYERSPELL_UNCHANGED : PLAYERSPELL_NEW;
+        PlayerSpellState state = (isBeingLoaded() || fromDatabase) ? PLAYERSPELL_UNCHANGED : PLAYERSPELL_NEW;
         PlayerTalent* newTalent = new PlayerTalent();
         newTalent->State = state;
         newTalent->specMask = addSpecMask;
         newTalent->talentID = talentInfo->TalentID;
         newTalent->inSpellBook = talentInfo->addToSpellBook && !spellInfo->HasAttribute(SPELL_ATTR0_PASSIVE) && !spellInfo->HasEffect(SPELL_EFFECT_LEARN_SPELL);
+        newTalent->effectSpell = (GetActiveSpecMask() & addSpecMask) ? spellId : 0;   // Stage 6 chunk 6.4b: in effect as applied above
         m_talents[spellId] = newTalent;
 
-        if (GetActiveSpecMask() & addSpecMask)
-            m_usedTalentCount += (talentPos->rank + 1) - oldTalentRank;
+        if ((GetActiveSpecMask() & addSpecMask) && usedTalentCount)
+            *usedTalentCount += (talentPos->rank + 1) - oldTalentRank;
 
         return true;
     }
@@ -3101,9 +3515,11 @@ bool Player::addTalent(uint32 spellId, uint8 addSpecMask, uint8 oldTalentRank)
         itr->second->specMask |= addSpecMask;
         if (itr->second->State != PLAYERSPELL_NEW)
             itr->second->State = PLAYERSPELL_CHANGED;
-
         if (GetActiveSpecMask() & addSpecMask)
-            m_usedTalentCount += (talentPos->rank + 1) - oldTalentRank;
+            itr->second->effectSpell = spellId;     // Stage 6 chunk 6.4b: in effect as applied above
+
+        if ((GetActiveSpecMask() & addSpecMask) && usedTalentCount)
+            *usedTalentCount += (talentPos->rank + 1) - oldTalentRank;
 
         return true;
     }
@@ -3124,6 +3540,9 @@ void Player::_removeTalent(PlayerTalentMap::iterator& itr, uint8 specMask)
 {
     // xinef: remove spec mask from iterator
     itr->second->specMask &= ~specMask;
+    // Stage 6 chunk 6.4b: out of the active spec, nothing of it is in effect (the caller has taken its effect out)
+    if ((itr->second->specMask & GetActiveSpecMask()) == 0)
+        itr->second->effectSpell = 0;
 
     // xinef: if talent is not present in any spec - remove
     if (itr->second->specMask == 0)
@@ -3142,7 +3561,7 @@ void Player::_removeTalent(PlayerTalentMap::iterator& itr, uint8 specMask)
         itr->second->State = PLAYERSPELL_CHANGED;
 }
 
-void Player::_removeTalentAurasAndSpells(uint32 spellId)
+void Player::_removeTalentAurasAndSpells(uint32 spellId, bool sendPacket /*= true*/)
 {
     RemoveOwnedAura(spellId);
 
@@ -3161,8 +3580,8 @@ void Player::_removeTalentAurasAndSpells(uint32 spellId)
         // xinef: recursively remove all learnt spells
         if (spellInfo->Effects[i].TriggerSpell > 0 && spellInfo->Effects[i].Effect == SPELL_EFFECT_LEARN_SPELL)
         {
-            removeSpell(spellInfo->Effects[i].TriggerSpell, SPEC_MASK_ALL, true);
-            _removeTalentAurasAndSpells(spellInfo->Effects[i].TriggerSpell);
+            removeSpell(spellInfo->Effects[i].TriggerSpell, SPEC_MASK_ALL, true, sendPacket);
+            _removeTalentAurasAndSpells(spellInfo->Effects[i].TriggerSpell, sendPacket);
         }
     }
 }
@@ -3184,23 +3603,30 @@ void Player::_addTalentAurasAndSpells(uint32 spellId)
     }
 }
 
-void Player::SendLearnPacket(uint32 spellId, bool learn)
+void Player::SendLearnPacket(uint32 spellId, bool learn, bool quiet /*= false*/)
 {
     // MergedWorlds live profile swap: the whole spellbook follows in one packet
     if (_profileSwapReloading)
         return;
 
+    // MergedWorlds class system (stage 6 chunk 6.2, research 11 section 2.9): the trailing 1 makes the client quiet about it (no chat line, no action
+    // bar change: MergedWorldClient's Packet_SMSG_LEARNED_SPELL/REMOVED_SPELL); a learned spell's unlock and lock are quiet (m_mwQuietSpellPackets)
+    quiet = quiet || m_mwQuietSpellPackets;
     if (learn)
     {
-        WorldPacket data(SMSG_LEARNED_SPELL, 6);
+        WorldPacket data(SMSG_LEARNED_SPELL, 7);
         data << uint32(spellId);
         data << uint16(0);
+        if (quiet)
+            data << uint8(1);
         SendDirectMessage(&data);
     }
     else
     {
-        WorldPacket data(SMSG_REMOVED_SPELL, 4);
+        WorldPacket data(SMSG_REMOVED_SPELL, 5);
         data << uint32(spellId);
+        if (quiet)
+            data << uint8(1);
         SendDirectMessage(&data);
     }
 }
@@ -3263,33 +3689,64 @@ bool Player::addSpell(uint32 spellId, uint8 addSpecMask, bool updateActive, bool
     return true;
 }
 
-bool Player::CheckSkillLearnedBySpell(uint32 spellId)
+// Whether a spell may stay with a character of this race and class byte, which holds these active classes: true when the spell is on no skill
+// line, when one of its skill lines has a SkillRaceClassInfo row for (race, classByte), or (stage 3b-1) when one of the active classes owns it.
+// The question CheckSkillLearnedBySpell asks of the character as it is, split out (stage 4, step 0h) so the class switch engine can ask it of
+// another class byte.  errorSkill (optional) gets the last skill line found invalid.  Logs nothing; with ValidateSkillLearnedBySpells off,
+// every spell may stay
+bool Player::IsSpellSkillValidFor(uint32 spellId, uint8 race, uint8 classByte, std::vector<MWClassId> const& activeClasses, uint32* errorSkill) const
 {
+    if (errorSkill)
+        *errorSkill = 0;
     if (!sWorld->getBoolConfig(CONFIG_VALIDATE_SKILL_LEARNED_BY_SPELLS))
         return true;
 
     SkillLineAbilityMapBounds skill_bounds = sSpellMgr->GetSkillLineAbilityMapBounds(spellId);
-    uint32 errorSkill = 0;
+    uint32 invalidSkill = 0;
     for (SkillLineAbilityMap::const_iterator sla = skill_bounds.first; sla != skill_bounds.second; ++sla)
     {
         SkillLineEntry const* pSkill = sSkillLineStore.LookupEntry(sla->second->SkillLine);
         if (!pSkill)
             continue;
 
-        if (GetSkillRaceClassInfo(pSkill->id, getRace(), getClass()))
+        if (GetSkillRaceClassInfoForClasses(pSkill->id, race, classByte, activeClasses))
             return true;
         else
-            errorSkill = pSkill->id;
+            invalidSkill = pSkill->id;
     }
 
-    if (errorSkill)
+    if (invalidSkill)
     {
-        LOG_ERROR("entities.player", "Player {} (GUID: {}), has spell ({}) that teach skill ({}) which is invalid for the race/class combination (Race: {}, Class: {}). Will be deleted.",
-            GetName(), GetGUID().GetCounter(), spellId, errorSkill, getRace(), getClass());
+        // MergedWorlds class system (stage 3b-1; DESIGN.md invariant I1, rule 5 of stage 3b): a spell one of the character's active classes owns is
+        // the character's, even on a skill line the class byte's race/class pair does not have (an EverQuest Paladin's Lay on Hands rank on the
+        // WoW Paladin line, under a Warrior Primary).  Deleting it here lost it at every login; until stage 3b-1 the class's autolearn gave it back
+        // at the character's level, but a Secondary held below the level it was learned at would never get it back
+        if (!sMWClassMgr->GetOwnersAmong(activeClasses, spellId).empty())
+            return true;
 
+        if (errorSkill)
+            *errorSkill = invalidSkill;
         return false;
     }
     return true;
+}
+
+bool Player::CheckSkillLearnedBySpell(uint32 spellId)
+{
+    // The active classes count only once the class set is loaded (a character being created has none)
+    std::vector<MWClassId> activeClasses;
+    if (m_mwClassSet.loaded)
+        for (MWActiveClass const& slot : m_mwClassSet.slots)
+            if (slot.IsSet())
+                activeClasses.push_back(slot.cls);
+
+    uint32 errorSkill = 0;
+    if (IsSpellSkillValidFor(spellId, getRace(), getClass(), activeClasses, &errorSkill))
+        return true;
+
+    LOG_ERROR("entities.player", "Player {} (GUID: {}), has spell ({}) that teach skill ({}) which is invalid for the race/class combination (Race: {}, Class: {}). Will be deleted.",
+        GetName(), GetGUID().GetCounter(), spellId, errorSkill, getRace(), getClass());
+    return false;
 }
 
 bool Player::_addSpell(uint32 spellId, uint8 addSpecMask, bool temporary, bool learnFromSkill /*= false*/,
@@ -3418,7 +3875,9 @@ bool Player::_addSpell(uint32 spellId, uint8 addSpecMask, bool temporary, bool l
     // xinef: set appropriate skill value
     if (spellLearnSkill)
     {
-        uint32 skill_value = GetPureSkillValue(spellLearnSkill->skill);
+        // MergedWorlds stage 6 chunk 6.5 (W7): from the TRAINED value (this runs for every known spell at each login and switch reload; the shown
+        // value of a held line passed back would be a lowering, which SetSkill would refuse anyway)
+        uint32 skill_value = GetSkillTrainedValue(spellLearnSkill->skill);
         uint32 skill_max_value = GetPureMaxSkillValue(spellLearnSkill->skill);
         uint32 new_skill_max_value = spellLearnSkill->maxvalue == 0 ? maxskill : spellLearnSkill->maxvalue;
 
@@ -3477,6 +3936,19 @@ void Player::learnSpell(uint32 spellId, bool temporary /*= false*/, bool learnFr
 {
     if (!sScriptMgr->OnPlayerCanLearnSpell(this, spellId))
         return;
+
+    // MergedWorlds class system, stage 6 chunk 6.2 (research 11 section 3.3, "What enters the record in play"; W5, W13): a gated spell that an active
+    // class has a level row for is learned through the learned record, once for the character: nothing happens if it is learned already (through
+    // any class); otherwise the record takes it and the character has it now only if an active class has reached its level (else it is locked and
+    // the character is told which class will have it at which level).  A scroll, autolearn, a GM's .learn, a quest and a trainer all end here.  A
+    // temporary learn (a talent's or a skill line's own grant) goes the stock way.  Stage 6 chunk 6.5b (D225, changing D88's fourth case): a gated
+    // spell no active class has a row for is recorded too, and is dormant (hidden, W2) until a class that has it is active and at its level.  A
+    // caller that tests HasSpell straight after this can get false (SHARED.md section 11)
+    if (!temporary && IsClassSpellGateOn() && sMWClassMgr->IsGatedSpell(spellId))
+    {
+        _LearnClassSpellThroughRecord(spellId, MW_LEARNED_SPELL_SOURCE_PLAY);
+        return;
+    }
 
     // Xinef: don't allow to learn active spell once more
     if (HasActiveSpell(spellId))
@@ -3560,6 +4032,12 @@ uint8 Player::GetLearnSpellSpecMask(uint32 spellId) const
 
 void Player::removeSpell(uint32 spell_id, uint8 removeSpecMask, bool onlyTemporary, bool sendPacket /*= true*/)
 {
+    // MergedWorlds class system, stage 6 chunk 6.2 (research 11 section 3.3, "What leaves the record"): an explicit unlearn (GM .unlearn, .reset spells,
+    // an unlearn effect, a script) of a learned class spell forgets the record's row too, also for a spell that is locked or dormant (not in the map).
+    // Never a load's clean-up or a skill line's removal (m_mwKeepLearnedOnRemove), nor a temporary removal (a talent's, a skill line's, a form's)
+    if (!onlyTemporary && !m_mwKeepLearnedOnRemove)
+        _ForgetLearnedClassSpell(spell_id);
+
     PlayerSpellMap::iterator itr = m_spells.find(spell_id);
     if (itr == m_spells.end())
         return;
@@ -3662,7 +4140,8 @@ void Player::removeSpell(uint32 spell_id, uint8 removeSpecMask, bool onlyTempora
                 SetSkill(spellLearnSkill->skill, 0, 0, 0);
             else // pussywizard: set to prev skill setting values
             {
-                uint32 skill_value = GetPureSkillValue(prevSkill->skill);
+                // MergedWorlds stage 6 chunk 6.5 (W7): from the TRAINED value (a rank chain's lines go by rank, never by level, so nothing changes)
+                uint32 skill_value = GetSkillTrainedValue(prevSkill->skill);
                 uint32 skill_max_value = GetPureMaxSkillValue(prevSkill->skill);
                 uint32 new_skill_max_value = prevSkill->maxvalue == 0 ? GetMaxSkillValueForLevel() : prevSkill->maxvalue;
 
@@ -3900,29 +4379,36 @@ void Player::_SaveSpellCooldowns(CharacterDatabaseTransaction trans, bool logout
 
 uint32 Player::resetTalentsCost() const
 {
+    return GetResetCostFor(m_resetTalentsCost, m_resetTalentsTime);
+}
+
+// MergedWorlds (research 34 D1862, CORE-QUEUE 8a): the stock talent reset schedule for any pair of last price and last reset time, so a module's own
+// reset (EverQuest AA's at the guildmaster) charges by the same rule without a copy.  The body is stock resetTalentsCost's, unchanged
+/*static*/ uint32 Player::GetResetCostFor(uint32 lastCost, time_t lastTime)
+{
     // The first time reset costs 1 gold
-    if (m_resetTalentsCost < 1 * GOLD)
+    if (lastCost < 1 * GOLD)
         return 1 * GOLD;
     // then 5 gold
-    else if (m_resetTalentsCost < 5 * GOLD)
+    else if (lastCost < 5 * GOLD)
         return 5 * GOLD;
     // After that it increases in increments of 5 gold
-    else if (m_resetTalentsCost < 10 * GOLD)
+    else if (lastCost < 10 * GOLD)
         return 10 * GOLD;
     else
     {
-        uint64 months = (GameTime::GetGameTime().count() - m_resetTalentsTime) / MONTH;
+        uint64 months = (GameTime::GetGameTime().count() - lastTime) / MONTH;
         if (months > 0)
         {
             // This cost will be reduced by a rate of 5 gold per month
-            int32 new_cost = int32(m_resetTalentsCost - 5 * GOLD * months);
+            int32 new_cost = int32(lastCost - 5 * GOLD * months);
             // to a minimum of 10 gold.
             return (new_cost < 10 * GOLD ? 10 * GOLD : new_cost);
         }
         else
         {
             // After that it increases in increments of 5 gold
-            int32 new_cost = m_resetTalentsCost + 5 * GOLD;
+            int32 new_cost = lastCost + 5 * GOLD;
             // until it hits a cap of 50 gold.
             if (new_cost > 50 * GOLD)
                 new_cost = 50 * GOLD;
@@ -3931,23 +4417,94 @@ uint32 Player::resetTalentsCost() const
     }
 }
 
-bool Player::resetTalents(bool noResetCost)
+// MergedWorlds stage 5 (chunk 5.3, D54) and stage 6 (chunk 6.4a, D114, D124; MWDevNotes research 11a section 5): a talent reset the player or a GM
+// asks for (the trainer's wipe, .reset talents, the at-login flag) clears EVERYTHING CHANGEABLE in the present configuration, of the active spec,
+// for one price: the Primary's own build, and beside a WoW Secondary that class's Secondary version under the current Primary, live or not.  A
+// WoW Secondary's Primary version (its own build) is never cleared here: it cannot be changed while the class is the Secondary, so with the
+// toggle on it the Secondary's trees do not change, and one chat line says why.  slotMask (bits 1 << MW_CLASS_SLOT_*): the Primary's bit, the
+// Secondary's bit; MW_TALENT_RESET_ALL_CLASSES is both.  With one WoW class this is the stock reset: the same talents cleared, free points,
+// price, pet and packets.  ResetTalentBuilds does the clearing; this function only says what is changeable
+bool Player::resetTalents(bool noResetCost, uint8 slotMask)
 {
     sScriptMgr->OnPlayerTalentsReset(this, noResetCost);
 
-    // xinef: remove at login flag upon talents reset
-    if (HasAtLoginFlag(AT_LOGIN_RESET_TALENTS))
+    bool const allClasses = slotMask == MW_TALENT_RESET_ALL_CLASSES;
+
+    // xinef: remove at login flag upon talents reset.  Stage 6 (chunk 6.4a): a reset of everything changeable is what the flag asks for
+    if (allClasses && HasAtLoginFlag(AT_LOGIN_RESET_TALENTS))
         RemoveAtLoginFlag(AT_LOGIN_RESET_TALENTS, true);
+
+    std::vector<MWBuildKey> builds;
+    if ((slotMask & (1u << MW_CLASS_SLOT_PRIMARY)) != 0)
+    {
+        MWBuildKey const primaryBuild = GetLiveTalentBuildKey(MW_CLASS_SLOT_PRIMARY);
+        if (primaryBuild.world != MW_CLASS_WORLD_NONE)
+            builds.push_back(primaryBuild);
+    }
+    bool primaryVersionKept = false;
+    if ((slotMask & (1u << MW_CLASS_SLOT_SECONDARY)) != 0 && HasWowSecondaryForTalents())
+    {
+        // The Secondary version under the current Primary (a Primary of any world), whichever way the toggle stands
+        MWActiveClass const& primary = GetPrimaryClass();
+        MWActiveClass const& secondary = GetSecondaryClass();
+        builds.push_back(MWBuildKey(secondary.cls.world, secondary.key, primary.cls.world, primary.key));
+        primaryVersionKept = GetSecondaryTalentVersion() == MW_BUILD_VERSION_PRIMARY;
+    }
+
+    if (!ResetTalentBuilds(builds, noResetCost))
+        return false;
+
+    if (primaryVersionKept && GetSession())
+    {
+        std::string const className = sMWClassMgr->GetClassName(GetSecondaryClass().cls);
+        ChatHandler(GetSession()).SendSysMessage(Acore::StringFormat("Your {}'s Primary version cannot be reset while it is your Secondary. Its Secondary version was reset.", className));
+    }
+    return true;
+}
+
+// Stage 6 chunk 6.4a (research 11a section 5.2; the owner's X5): the builds given are cleared in the active spec, each where it is.  A live build
+// (the Primary's own, or the WoW Secondary's selected one) is cleared in memory as the stock reset clears talents (effects off, entries marked
+// removed, written by the next save, as stock: a reset does not save); its pick rows of the spec go with that save.  A build at rest is cleared
+// where it rests, in its own transaction, waited for and made FIRST, so that if it does not commit nothing at all has changed: the spec's bit is
+// taken out of each of its rows (a row left with no spec deleted) and its pick rows of the spec deleted.  One price, charged once anything was
+// cleared.  The stock "no talents" answer (false) when none of the builds has a point in the spec
+bool Player::ResetTalentBuilds(std::vector<MWBuildKey> const& builds, bool noResetCost)
+{
+    uint8 const specMask = GetActiveSpecMask();
+    MWBuildKey const livePrimary = GetLiveTalentBuildKey(MW_CLASS_SLOT_PRIMARY);
+    MWBuildKey const liveSecondary = GetLiveTalentBuildKey(MW_CLASS_SLOT_SECONDARY);
+    bool clearPrimary = false;
+    bool clearSecondary = false;
+    std::vector<MWBuildKey> parked;
+    for (MWBuildKey const& build : builds)
+    {
+        if (build.world != MW_WORLD_AZEROTH)
+            continue;
+        if (livePrimary.world != MW_CLASS_WORLD_NONE && build == livePrimary)
+            clearPrimary = true;
+        else if (liveSecondary.world != MW_CLASS_WORLD_NONE && build == liveSecondary)
+            clearSecondary = true;
+        else if (std::find(parked.begin(), parked.end(), build) == parked.end())
+            parked.push_back(build);
+    }
 
     // xinef: get max available talent points amount
     uint32 talentPointsForLevel = CalculateTalentsPoints();
 
-    // xinef: no talent points are used, return
-    if (m_usedTalentCount == 0)
+    // xinef: no talent points are used, return.  Stage 6: the points of the builds asked for, live or at rest
+    uint32 const livePoints = (clearPrimary ? m_usedTalentCount : 0) + (clearSecondary ? m_mwSecondaryUsedTalentCount : 0);
+    uint32 parkedPoints = 0;
+    for (MWBuildKey const& build : parked)
+        parkedPoints += GetParkedBuildPoints(build, specMask);
+    if (livePoints + parkedPoints == 0)
+    {
+        LOG_INFO("server.mwclass", "Player::ResetTalentBuilds: player {} ({}): nothing to reset in spec {} ({} builds asked for)", GetName(), GetGUID().GetCounter(),
+            uint32(GetActiveSpec()), uint32(builds.size()));
         return false;
-    m_usedTalentCount = 0;
+    }
 
-    // xinef: check if we have enough money
+    // xinef: check if we have enough money.  Stage 6: before anything is cleared (stock emptied the Primary's spent count first, so a player who
+    // could not pay kept his talents with a count of 0)
     uint32 resetCost = 0;
     if (!noResetCost && !sWorld->getBoolConfig(CONFIG_NO_RESET_TALENT_COST))
     {
@@ -3959,59 +4516,159 @@ bool Player::resetTalents(bool noResetCost)
         }
     }
 
-    RemovePet(nullptr, PET_SAVE_NOT_IN_SLOT, true);
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    std::string clearedText;
 
-    // xinef: reset talents
-    for (PlayerTalentMap::iterator iter = m_talents.begin(); iter != m_talents.end(); )
+    // The builds at rest: their own transaction, the row lock first (as every class system transaction of the character), waited for
+    if (parkedPoints != 0)
     {
-        PlayerTalentMap::iterator itr = iter++;
-
-        if (itr->second->State == PLAYERSPELL_REMOVED)
-            continue;
-
-        // xinef: talent not in current spec
-        if (!(itr->second->specMask & GetActiveSpecMask()))
-            continue;
-
-        // xinef: remove talent auras
-        _removeTalentAurasAndSpells(itr->first);
-
-        // xinef: check if talent learns spell to spell book
-        TalentEntry const* talentInfo = sTalentStore.LookupEntry(itr->second->talentID);
-        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(itr->first);
-
-        bool removed = false;
-        if (talentInfo->addToSpellBook)
-            if (!spellInfo->HasAttribute(SPELL_ATTR0_PASSIVE) && !spellInfo->HasEffect(SPELL_EFFECT_LEARN_SPELL))
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK);
+        stmt->SetData(0, lowGuid);
+        trans->Append(stmt);
+        for (MWBuildKey const& build : parked)
+        {
+            if (GetParkedBuildPoints(build, specMask) == 0)
+                continue;
+            for (CharacterDatabaseStatements statement : { CHAR_DEL_MW_CLASS_TALENTS_OF_BUILD_SPEC, CHAR_UPD_MW_CLASS_TALENTS_OF_BUILD_SPEC })
             {
-                removeSpell(itr->first, GetActiveSpecMask(), false);
-                removed = true;
+                stmt = CharacterDatabase.GetPreparedStatement(statement);
+                stmt->SetData(0, specMask);
+                stmt->SetData(1, lowGuid);
+                stmt->SetData(2, build.world);
+                stmt->SetData(3, build.key);
+                stmt->SetData(4, build.underWorld);
+                stmt->SetData(5, build.underKey);
+                stmt->SetData(6, specMask);
+                trans->Append(stmt);
             }
-
-        // Xinef: send unlearn spell packet at talent remove
-        if (!removed)
-            SendLearnPacket(itr->first, false);
-
-        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
-            if (spellInfo->Effects[i].Effect == SPELL_EFFECT_LEARN_SPELL)
-                if (sSpellMgr->IsAdditionalTalentSpell(spellInfo->Effects[i].TriggerSpell))
-                    removeSpell(spellInfo->Effects[i].TriggerSpell, GetActiveSpecMask(), false);
-
-        // xinef: remove talent modifies m_talents, move itr to map begin
-        _removeTalent(itr, GetActiveSpecMask());
+            stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CLASS_PICKS_OF_BUILD_SPEC);
+            stmt->SetData(0, lowGuid);
+            stmt->SetData(1, build.world);
+            stmt->SetData(2, build.key);
+            stmt->SetData(3, build.underWorld);
+            stmt->SetData(4, build.underKey);
+            stmt->SetData(5, GetActiveSpec());
+            trans->Append(stmt);
+        }
+        if (!CharacterDatabase.AsyncCommitTransaction(trans).m_future.get())
+        {
+            LOG_ERROR("entities.player", "Player::ResetTalentBuilds: player {} ({}): the reset of the builds at rest did not commit; nothing was reset", GetName(), lowGuid);
+            return false;
+        }
+        // The copy follows the database
+        for (MWBuildKey const& build : parked)
+        {
+            uint32 const points = GetParkedBuildPoints(build, specMask);
+            if (points == 0)
+                continue;
+            for (std::vector<MWParkedTalentRow>::iterator itr = m_mwParkedTalents.begin(); itr != m_mwParkedTalents.end();)
+            {
+                if (itr->build == build && (itr->specMask & specMask) != 0)
+                {
+                    itr->specMask &= ~specMask;
+                    if (itr->specMask == 0)
+                    {
+                        itr = m_mwParkedTalents.erase(itr);
+                        continue;
+                    }
+                }
+                ++itr;
+            }
+            m_mwPicks.erase(std::remove_if(m_mwPicks.begin(), m_mwPicks.end(), [&build, this](MWPickList const& list)
+            {
+                return list.build == build && list.spec == GetActiveSpec();
+            }), m_mwPicks.end());
+            clearedText += Acore::StringFormat(" {} at rest ({} points);", build.ToString(), points);
+        }
     }
 
-    // xinef: remove titan grip if player had it set
-    if (m_canTitanGrip)
-        SetCanTitanGrip(false);
-    // xinef: remove dual wield if player does not have dual wield spell (shamans)
-    if (!HasSpell(674) && CanDualWield())
-        SetCanDualWield(false);
+    if (livePoints != 0)
+    {
+        RemovePet(nullptr, PET_SAVE_NOT_IN_SLOT, true);
 
-    AutoUnequipOffhandIfNeed();
+        // xinef: reset talents
+        for (PlayerTalentMap::iterator iter = m_talents.begin(); iter != m_talents.end(); )
+        {
+            PlayerTalentMap::iterator itr = iter++;
 
-    // pussywizard: removed saving to db, nothing important happens and saving only spells and talents may cause data integrity problems (eg. with skills saved to db)
-    SetFreeTalentPoints(talentPointsForLevel);
+            if (itr->second->State == PLAYERSPELL_REMOVED)
+                continue;
+
+            // xinef: talent not in current spec
+            if (!(itr->second->specMask & GetActiveSpecMask()))
+                continue;
+
+            // xinef: check if talent learns spell to spell book
+            TalentEntry const* talentInfo = sTalentStore.LookupEntry(itr->second->talentID);
+            SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(itr->first);
+
+            // Stage 5 (chunk 5.3), stage 6 (chunk 6.4a): only the live builds asked for (a live Primary version of the Secondary is never one)
+            uint8 const talentSlot = talentInfo ? GetTalentClassSlot(talentInfo->TalentTab) : uint8(MAX_MW_CLASS_SLOTS);
+            if (!((talentSlot == MW_CLASS_SLOT_PRIMARY && clearPrimary) || (talentSlot == MW_CLASS_SLOT_SECONDARY && clearSecondary)))
+                continue;
+
+            // xinef: remove talent auras.  Stage 6 chunk 6.4b: and what was in effect of it when that was a lower rank (some points held)
+            uint32 const effectSpell = itr->second->effectSpell;
+            _removeTalentAurasAndSpells(itr->first);
+            if (effectSpell != 0 && effectSpell != itr->first)
+            {
+                _removeTalentAurasAndSpells(effectSpell);
+                if (!itr->second->inSpellBook)
+                    SendLearnPacket(effectSpell, false);
+            }
+
+            bool removed = false;
+            if (talentInfo->addToSpellBook)
+                if (!spellInfo->HasAttribute(SPELL_ATTR0_PASSIVE) && !spellInfo->HasEffect(SPELL_EFFECT_LEARN_SPELL))
+                {
+                    removeSpell(itr->first, GetActiveSpecMask(), false);
+                    removed = true;
+                }
+
+            // Xinef: send unlearn spell packet at talent remove
+            if (!removed)
+                SendLearnPacket(itr->first, false);
+
+            for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+                if (spellInfo->Effects[i].Effect == SPELL_EFFECT_LEARN_SPELL)
+                    if (sSpellMgr->IsAdditionalTalentSpell(spellInfo->Effects[i].TriggerSpell))
+                        removeSpell(spellInfo->Effects[i].TriggerSpell, GetActiveSpecMask(), false);
+
+            // xinef: remove talent modifies m_talents, move itr to map begin
+            _removeTalent(itr, GetActiveSpecMask());
+        }
+
+        // The spent counts and the pick rows of the spec of each live build cleared (the rows are deleted by the next save, with the talents)
+        for (bool primarySlot : { true, false })
+        {
+            if (!(primarySlot ? clearPrimary : clearSecondary))
+                continue;
+            MWBuildKey const& build = primarySlot ? livePrimary : liveSecondary;
+            clearedText += Acore::StringFormat(" {} live ({} points);", build.ToString(), primarySlot ? m_usedTalentCount : m_mwSecondaryUsedTalentCount);
+            (primarySlot ? m_usedTalentCount : m_mwSecondaryUsedTalentCount) = 0;
+            MWPickList& picks = _GetTalentPickList(build, GetActiveSpec());
+            picks.rows.clear();
+            picks.savedCount = 0;
+            picks.rewrite = true;
+        }
+
+        // xinef: remove titan grip if player had it set.  Stage 6 (chunk 6.4a): when the Titan's Grip talent is no longer in the spec, as a spec change
+        // judges it (with one WoW class the stock reset, which clears the Warrior's talents and with them Titan's Grip).  Stage 6 chunk 6.4b: in effect
+        if (m_canTitanGrip && !HasTalentInEffect(46917, GetActiveSpec()))
+            SetCanTitanGrip(false);
+        // xinef: remove dual wield if player does not have dual wield spell (shamans)
+        if (!HasSpell(674) && CanDualWield())
+            SetCanDualWield(false);
+
+        AutoUnequipOffhandIfNeed();
+
+        // pussywizard: removed saving to db, nothing important happens and saving only spells and talents may cause data integrity problems (eg. with skills saved to db)
+        // Stage 5 (chunk 5.3): the Primary's free points field only when the Primary's talents were reset; the Secondary's free points follow from
+        // its spent count, cleared above
+        if (clearPrimary)
+            SetFreeTalentPoints(talentPointsForLevel);
+    }
 
     if (!noResetCost)
     {
@@ -4023,6 +4680,10 @@ bool Player::resetTalents(bool noResetCost)
         m_resetTalentsTime = GameTime::GetGameTime().count();
     }
 
+    LOG_INFO("server.mwclass", "Player::ResetTalentBuilds: player {} ({}) reset spec {}:{} price {}", GetName(), lowGuid, uint32(GetActiveSpec()), clearedText, resetCost);
+    // Stage 6 chunk 6.4b (research 11a 3.5): the pass after a reset (a build that was not cleared may still be held; the ability spells follow)
+    UpdateHeldTalents();
+    SendClassBuilds();
     return true;
 }
 
@@ -4085,6 +4746,9 @@ void Player::BuildCreateUpdateBlockForPlayer(UpdateData* data, Player* target)
         // MergedWorlds world equipment: the containers (each sends what it holds), found by the client by their fixed GUIDs
         for (Bag* container : _GetWorldContainers())
             container->BuildCreateUpdateBlockForPlayer(data, target);
+        // MergedWorlds stage 9: the holders (fixed GUIDs, block 2's formula continued) and the held bags, each with what it holds
+        for (Bag* container : _GetCarriedContainers())
+            container->BuildCreateUpdateBlockForPlayer(data, target);
     }
 
     Unit::BuildCreateUpdateBlockForPlayer(data, target);
@@ -4130,6 +4794,8 @@ void Player::DestroyForPlayer(Player* target, bool onDeath) const
             bag->DestroyForPlayer(target);
         for (Bag* container : _GetWorldContainers())
             container->DestroyForPlayer(target);
+        for (Bag* container : _GetCarriedContainers())  // MergedWorlds stage 9
+            container->DestroyForPlayer(target);
     }
 }
 
@@ -4143,6 +4809,28 @@ bool Player::HasTalent(uint32 spell, uint8 spec) const
 {
     PlayerTalentMap::const_iterator itr = m_talents.find(spell);
     return (itr != m_talents.end() && itr->second->State != PLAYERSPELL_REMOVED && itr->second->IsInSpec(spec));
+}
+
+// MergedWorlds stage 6 chunk 6.4b (research 11a 3.4; Player.h): the entry of the spell's talent, whichever of its ranks the build holds, has this
+// exact rank in effect.  Exact, not "this rank or higher": the stock callers test one rank spell each, as the talent map holds only the highest
+// rank (Feral Swiftness asks rank 1 before rank 2, and rank 2 must not answer rank 1's test), so with nothing held the answer is HasTalent's
+bool Player::HasTalentInEffect(uint32 spell, uint8 spec) const
+{
+    if (spec != GetActiveSpec() || spell == 0)
+        return false;
+    TalentSpellPos const* talentPos = GetTalentSpellPos(spell);
+    TalentEntry const* talentInfo = talentPos ? sTalentStore.LookupEntry(talentPos->talent_id) : nullptr;
+    if (!talentInfo)
+        return false;
+    for (uint8 rank = 0; rank < MAX_TALENT_RANK; ++rank)
+    {
+        if (!talentInfo->RankID[rank])
+            continue;
+        PlayerTalentMap::const_iterator itr = m_talents.find(talentInfo->RankID[rank]);
+        if (itr != m_talents.end() && itr->second->State != PLAYERSPELL_REMOVED && itr->second->IsInSpec(spec) && itr->second->effectSpell == spell)
+            return true;
+    }
+    return false;
 }
 
 bool Player::HasActiveSpell(uint32 spell) const
@@ -4290,8 +4978,10 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
 
                 // Unsummon and delete for pets in world is not required: player deleted from CLI or character list with not loaded pet.
                 // NOW we can finally clear other DB data related to character
+                // MergedWorlds class system (chunk 4.5): with the pets parked with a class the character does not hold now
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_CHAR_PET_IDS);
                 stmt->SetData(0, lowGuid);
+                stmt->SetData(1, lowGuid);
                 PreparedQueryResult resultPets = CharacterDatabase.Query(stmt);
 
                 if (resultPets)
@@ -4361,6 +5051,112 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
                 stmt->SetData(0, lowGuid);
                 trans->Append(stmt);
 
+                // MergedWorlds stage 9 chunk 9.1: the classes' carried inventories; their items go with CHAR_DEL_ITEM_INSTANCE_BY_OWNER as the bags' do
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CARRIED_ITEMS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                // MergedWorlds class system
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASSES);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                // MergedWorlds powers, step P7: the parked stock power values
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_POWERS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                // MergedWorlds stage 10 chunk 10.11: the remembered class set of each place
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_WORLD_SETS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                // MergedWorlds research 18 chunks 18.3 and 18.14: the identities and the last position in each world
+                for (CharacterDatabaseStatements identityStatement : { CHAR_DEL_MW_CHARACTER_IDENTITIES, CHAR_DEL_MW_CHARACTER_WORLD_POSITIONS })
+                {
+                    stmt = CharacterDatabase.GetPreparedStatement(identityStatement);
+                    stmt->SetData(0, lowGuid);
+                    trans->Append(stmt);
+                }
+
+                // MergedWorlds 30-M2a: Meta Progression (state, copies, held nodes, astral sources done)
+                for (CharacterDatabaseStatements metaStatement : { CHAR_DEL_MW_META, CHAR_DEL_MW_META_COMBOS, CHAR_DEL_MW_META_NODES, CHAR_DEL_MW_META_SOURCES })
+                {
+                    stmt = CharacterDatabase.GetPreparedStatement(metaStatement);
+                    stmt->SetData(0, lowGuid);
+                    trans->Append(stmt);
+                }
+
+                // MW-DEV 66c (66e design Rev 2 section 2.4): the four transmog tables (learned, applied, outfits and their slots)
+                for (CharacterDatabaseStatements appearanceStatement : { CHAR_DEL_MW_APPEARANCES_LEARNED, CHAR_DEL_MW_APPEARANCES_APPLIED, CHAR_DEL_MW_OUTFITS,
+                    CHAR_DEL_MW_OUTFIT_SLOTS })
+                {
+                    stmt = CharacterDatabase.GetPreparedStatement(appearanceStatement);
+                    stmt->SetData(0, lowGuid);
+                    trans->Append(stmt);
+                }
+
+                // MergedWorlds class system: the parked rows of classes and class combinations (the parked worn items go with
+                // CHAR_DEL_ITEM_INSTANCE_BY_OWNER)
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASS_SPELLS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASS_SKILLS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASS_TALENTS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASS_GLYPHS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                // Stage 6 chunk 6.4a: the talent build toggles and the pick order
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASS_BUILDS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASS_PICKS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                // Stage 6 chunk 6.1: the learned record
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_LEARNED_SPELLS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASS_QUESTSTATUS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_CLASS_QUESTSTATUS_REWARDED);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_COMBO_ACTIONS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_COMBO_AURAS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_COMBO_INVENTORY);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
+                // Stage 8 chunk 8.1: the equipment choices of every pair (the class sets are character_world_item kind 1 rows, deleted with that table)
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_CHARACTER_EQUIP_CHOICES);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_QUESTSTATUS);
                 stmt->SetData(0, lowGuid);
                 trans->Append(stmt);
@@ -4416,6 +5212,7 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
 
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_PET_BY_OWNER);
                 stmt->SetData(0, lowGuid);
+                stmt->SetData(1, lowGuid);
                 trans->Append(stmt);
 
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_PET_DECLINEDNAME_BY_OWNER);
@@ -4863,8 +5660,32 @@ void Player::RemoveCorpse()
 
 void Player::SpawnCorpseBones(bool triggerSave /*= true*/)
 {
+    uint32 const corpseMapId = _corpseLocation.GetMapId(); // MergedWorlds (MW-DEV A2b prep, astral): read before the stock reset below
     _corpseLocation.WorldRelocate();
-    if (GetMap()->ConvertCorpseToBones(GetGUID()))
+
+    // MergedWorlds (MW-DEV A2b prep, astral): a ghost resurrected on the other plane of its corpse's map (died on a twin, went to the physical
+    // map by .mwastral go or a teleport, or the reverse) has no corpse on GetMap(): the corpse is on the other plane's Map.  Its row is deleted
+    // here (any thread) and the Corpse object handed to MapWorlds::ReleaseOtherPlaneCorpses, which turns it to bones on its own Map from the
+    // world thread (a map thread, a resurrect spell's, may not touch another Map).  Only that case: a corpse on this map id (every
+    // physical-only death) and a corpse in an instance (the stock dungeon corpse, by the data map's Map.dbc row) go the stock way below
+    MapEntry const* corpseMapEntry = (corpseMapId != MAPID_INVALID && corpseMapId != GetMapId()
+        && MapWorlds::GetDataMapId(corpseMapId) == MapWorlds::GetDataMapId(GetMapId())) ? sMapStore.LookupEntry(MapWorlds::GetDataMapId(corpseMapId)) : nullptr;
+    bool released;
+    if (corpseMapEntry && !corpseMapEntry->Instanceable())
+    {
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CORPSE);
+        stmt->SetData(0, GetGUID().GetCounter());
+        CharacterDatabase.Execute(stmt);
+        MapWorlds::QueueOtherPlaneCorpse(corpseMapId, GetGUID().GetCounter());
+        LOG_INFO("server.mwastral", "Player::SpawnCorpseBones: player {} ({}) {} on map {}, its corpse on map {}: released there", GetName(),
+            GetGUID().GetCounter(), IsAlive() ? "resurrected" : "died again", GetMapId(), corpseMapId);
+        // review S1: CreateCorpse calls this while the player is dying (a stale corpse location): no ghost-clear save mid-repop
+        released = IsAlive();
+    }
+    else
+        released = GetMap()->ConvertCorpseToBones(GetGUID()) != nullptr;
+
+    if (released)
         if (triggerSave && !GetSession()->PlayerLogoutWithSave())   // at logout we will already store the player
         {
             // prevent loading as ghost without corpse
@@ -4897,6 +5718,15 @@ void Player::DurabilityLossAll(double percent, bool inventory)
         if (Item* pItem = GetItemByPos(INVENTORY_SLOT_BAG_0, i))
             DurabilityLoss(pItem, percent);
 
+    // MergedWorlds stage 8 chunk 8.5b (research 12 section 6.3): the Face and Arms items in effect lose durability as worn items do (read first: a break
+    // takes one out of effect)
+    Item* inEffect[MW_EQUIP_GROUP_NO_STOCK_COUNT];
+    for (uint8 i = 0; i < MW_EQUIP_GROUP_NO_STOCK_COUNT; ++i)
+        inEffect[i] = GetClassContainerItemInEffect(uint8(MW_EQUIP_GROUP_NO_STOCK_FIRST + i));
+    for (Item* pItem : inEffect)
+        if (pItem)
+            DurabilityLoss(pItem, percent);
+
     if (inventory)
     {
         // bags not have durability
@@ -4914,6 +5744,14 @@ void Player::DurabilityLossAll(double percent, bool inventory)
                 for (uint32 j = 0; j < pBag->GetBagSize(); j++)
                     if (Item* pItem = GetItemByPos(i, j))
                         DurabilityLoss(pItem, percent);
+
+        // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2, D323): the inventories that are not selected wear as the
+        // backpack and the bags do (bags have no durability)
+        ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* pItem, uint8)
+        {
+            if (!IsHeldCarriedBag(pItem))
+                DurabilityLoss(pItem, percent);
+        });
     }
 }
 
@@ -4941,6 +5779,14 @@ void Player::DurabilityPointsLossAll(int32 points, bool inventory)
         if (Item* pItem = GetItemByPos(INVENTORY_SLOT_BAG_0, i))
             DurabilityPointsLoss(pItem, points);
 
+    // MergedWorlds stage 8 chunk 8.5b: the Face and Arms items in effect too (as DurabilityLossAll)
+    Item* inEffect[MW_EQUIP_GROUP_NO_STOCK_COUNT];
+    for (uint8 i = 0; i < MW_EQUIP_GROUP_NO_STOCK_COUNT; ++i)
+        inEffect[i] = GetClassContainerItemInEffect(uint8(MW_EQUIP_GROUP_NO_STOCK_FIRST + i));
+    for (Item* pItem : inEffect)
+        if (pItem)
+            DurabilityPointsLoss(pItem, points);
+
     if (inventory)
     {
         // bags not have durability
@@ -4958,6 +5804,13 @@ void Player::DurabilityPointsLossAll(int32 points, bool inventory)
                 for (uint32 j = 0; j < pBag->GetBagSize(); j++)
                     if (Item* pItem = GetItemByPos(i, j))
                         DurabilityPointsLoss(pItem, points);
+
+        // MergedWorlds four carried inventories (stage 9 chunk 9.2a, D323): the inventories that are not selected too (as DurabilityLossAll)
+        ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* pItem, uint8)
+        {
+            if (!IsHeldCarriedBag(pItem))
+                DurabilityPointsLoss(pItem, points);
+        });
     }
 }
 
@@ -4988,6 +5841,11 @@ void Player::DurabilityPointsLoss(Item* item, int32 points)
             _ApplyItemMods(item, item->GetSlot(), true);
 
         item->SetState(ITEM_CHANGED, this);
+
+        // MergedWorlds stage 8 chunk 8.5b: a Face or Arms item in a class container goes out of effect when it breaks and back in when it is mended
+        // (IsEquipped is false for anything in a bag, so the two tests above never meet it)
+        if ((pNewDurability == 0) != (pOldDurability == 0) && item->IsInBag() && IsWorldContainerAddress(item->GetBagSlot()))
+            _UpdateClassContainerItemsInEffect(true);
     }
 }
 
@@ -5010,6 +5868,21 @@ uint32 Player::DurabilityRepairAll(bool cost, float discountMod, bool guildBank)
     for (uint8 j = INVENTORY_SLOT_BAG_START; j < INVENTORY_SLOT_BAG_END; j++)
         for (uint8 i = 0; i < MAX_BAG_SIZE; i++)
             TotalCost += DurabilityRepair(((j << 8) | i), cost, discountMod, guildBank);
+
+    // MergedWorlds equipment per class (stage 8 chunk 8.3, research 12 section 4.5): the active classes' containers too.  Today's client sums the
+    // cost it shows (GetRepairAllCost) over the stock slots, the backpack and the four bags only, so what it shows leaves these out
+    for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS; ++n)
+        if (_GetWorldContainer(WORLD_CONTAINER_CLASS_EQUIPMENT, uint8(n + 1)))
+            for (uint8 i = 0; i < WORLD_CONTAINER_SIZE; ++i)
+                TotalCost += DurabilityRepair((uint16(GetWorldContainerAddress(WORLD_CONTAINER_CLASS_EQUIPMENT, uint8(n + 1))) << 8) | i, cost, discountMod, guildBank);
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2, D323): the items of the inventories that are not selected, at
+    // their holder and held bag addresses (the client's repair-all figure includes them from chunk 9.4 on; until then it shows less than this charges)
+    ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* pItem, uint8)
+    {
+        if (!IsHeldCarriedBag(pItem))
+            TotalCost += DurabilityRepair((uint16(pItem->GetBagSlot()) << 8) | pItem->GetSlot(), cost, discountMod, guildBank);
+    });
     return TotalCost;
 }
 
@@ -5090,6 +5963,9 @@ uint32 Player::DurabilityRepair(uint16 pos, bool cost, float discountMod, bool g
     // reapply mods for total broken and repaired item if equipped
     if (IsEquipmentPos(pos) && !curDurability)
         _ApplyItemMods(item, pos & 255, true);
+    // MergedWorlds stage 8 chunk 8.5b: a broken Face or Arms item mended in its class's container is in effect again when its class is chosen
+    else if (!curDurability && IsWorldContainerAddress(uint8(pos >> 8)))
+        _UpdateClassContainerItemsInEffect(true);
     return TotalCost;
 }
 
@@ -5583,7 +6459,64 @@ void Player::ModifySkillBonus(uint32 skillid, int32 val, bool talent)
 
 // This functions sets a skill line value (and adds if doesn't exist yet)
 // To "remove" a skill line, set it's values to zero
-void Player::SetSkill(uint16 id, uint16 step, uint16 newVal, uint16 maxVal)
+// MergedWorlds class system, stage 6 chunk 6.5 (W7, TODO T66): see SkillStatusData::trained.  The field's value is the line's shown and counted
+// value, so every getter, the client's skill window and character sheet, and every roll read the lower of trained and maximum on a held line
+bool Player::IsSkillHeldToMax(uint32 skill, uint16 maxVal) const
+{
+    if (maxVal <= 1)
+        return false;
+    SkillRaceClassInfoEntry const* rcEntry = GetSkillRaceClassInfoForClasses(skill);
+    return rcEntry && GetSkillRangeType(rcEntry) == SKILL_RANGE_LEVEL;
+}
+
+uint16 Player::_SetSkillValueField(SkillStatusData& status, uint32 skill, uint16 trained, uint16 maxVal)
+{
+    status.trained = trained;
+    uint16 const shown = IsSkillHeldToMax(skill, maxVal) ? std::min(trained, maxVal) : trained;
+    SetUInt32Value(PLAYER_SKILL_VALUE_INDEX(status.pos), MAKE_SKILL_VALUE(shown, maxVal));
+    return shown;
+}
+
+uint16 Player::GetSkillTrainedValue(uint32 skill) const
+{
+    if (!skill)
+        return 0;
+
+    SkillStatusMap::const_iterator itr = mSkillStatus.find(skill);
+    if (itr == mSkillStatus.end() || itr->second.uState == SKILL_DELETED)
+        return 0;
+
+    return itr->second.trained;
+}
+
+// MergedWorlds class system, stage 6 chunk 6.5b (D221, TODO T110 a; the owner's words of 2026-12-03: "the trained value of Defense, Unarmed and the
+// weapon skills belongs to the character.  A class that gets such a skill starts from what the character has already trained", held by the level
+// as chunk 6.5 holds every line that goes by level).  The lines stay their classes' (a line no active class owns is parked and absent, D87); only
+// the VALUE is the character's: wherever such a line is live its trained value is at least the greatest value any parked row of it holds.  The
+// parked rows change only in the class switch's transaction 2 (and the legacy import's rows it writes), so this is read with the login and with the
+// switch's reload, and the lines loaded or created after it start from it.  The player's own thread
+void Player::_LoadParkedSkillBest(PreparedQueryResult result)
+{
+    m_mwParkedSkillBest.clear();
+    if (!result)
+        return;
+    do
+    {
+        Field* fields = result->Fetch();
+        uint32 const skill = fields[0].Get<uint16>();
+        uint64 const best = fields[1].Get<uint64>();
+        if (sMWClassMgr->IsCharacterTrainedSkill(skill) && best > 0)
+            m_mwParkedSkillBest[skill] = uint16(std::min<uint64>(best, 0xFFFF));
+    } while (result->NextRow());
+}
+
+uint16 Player::GetParkedSkillBest(uint32 skill) const
+{
+    auto itr = m_mwParkedSkillBest.find(skill);
+    return itr != m_mwParkedSkillBest.end() ? itr->second : 0;
+}
+
+void Player::SetSkill(uint16 id, uint16 step, uint16 newVal, uint16 maxVal, bool explicitValue /*= false*/)
 {
     if (!id)
         return;
@@ -5597,19 +6530,25 @@ void Player::SetSkill(uint16 id, uint16 step, uint16 newVal, uint16 maxVal)
         currVal = SKILL_VALUE(GetUInt32Value(PLAYER_SKILL_VALUE_INDEX(itr->second.pos)));
         if (newVal)
         {
+            // Stage 6 chunk 6.5 (W7): newVal is the trained value.  On a held line a write that is not an explicit change keeps a higher trained
+            // value (a caller that passes back what a getter returned passes the shown value, which is below it); the shown value is what moves
+            uint16 trainedVal = newVal;
+            if (!explicitValue && IsSkillHeldToMax(id, maxVal) && itr->second.trained > trainedVal)
+                trainedVal = itr->second.trained;
+            uint16 const shownVal = IsSkillHeldToMax(id, maxVal) ? std::min(trainedVal, maxVal) : trainedVal;
             // if skill value is going down, update enchantments before setting the new value
-            if (newVal < currVal)
-                UpdateSkillEnchantments(id, currVal, newVal);
+            if (shownVal < currVal)
+                UpdateSkillEnchantments(id, currVal, shownVal);
             // update step
             SetUInt32Value(PLAYER_SKILL_INDEX(itr->second.pos), MAKE_PAIR32(id, step));
             // update value
-            SetUInt32Value(PLAYER_SKILL_VALUE_INDEX(itr->second.pos), MAKE_SKILL_VALUE(newVal, maxVal));
+            _SetSkillValueField(itr->second, id, trainedVal, maxVal);
             if (itr->second.uState != SKILL_NEW)
                 itr->second.uState = SKILL_CHANGED;
-            learnSkillRewardedSpells(id, newVal);
+            learnSkillRewardedSpells(id, shownVal);
             // if skill value is going up, update enchantments after setting the new value
-            if (newVal > currVal)
-                UpdateSkillEnchantments(id, currVal, newVal);
+            if (shownVal > currVal)
+                UpdateSkillEnchantments(id, currVal, shownVal);
             UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_REACH_SKILL_LEVEL, id);
             UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_LEARN_SKILL_LEVEL, id);
         }
@@ -5628,17 +6567,38 @@ void Player::SetSkill(uint16 id, uint16 step, uint16 newVal, uint16 maxVal)
             else
                 mSkillStatus.erase(itr);
 
-            // remove all spells that related to this skill
+            // remove all spells that related to this skill.  MergedWorlds class system, stage 6 chunk 6.2: a learned class spell on the line stays
+            // learned (losing a skill line is not unlearning a spell); its map entry goes, and the gate's next pass puts it back if it is unlocked
+            bool const keepLearned = m_mwKeepLearnedOnRemove;
+            m_mwKeepLearnedOnRemove = true;
             for (SkillLineAbilityEntry const* pAbility : GetSkillLineAbilitiesBySkillLine(id))
             {
                 removeSpell(sSpellMgr->GetFirstSpellInChain(pAbility->Spell), SPEC_MASK_ALL, false);
                 RemoveAurasDueToSpell(pAbility->Spell);
             }
+            m_mwKeepLearnedOnRemove = keepLearned;
+            MarkClassSpellsChanged();   // The gate's next pass (the next update) puts an unlocked learned spell back
         }
         sScriptMgr->OnPlayerSetSkill(this, id, currVal, maxVal, step, newVal);
     }
     else if (newVal)                                        //add
     {
+        // MergedWorlds stage 6 chunk 6.5b (D221): a line whose trained value is the character's is created from the greatest value a class's parked row
+        // holds for it, whoever creates it (the default skills, a spell's line, the switch's start, a module's grant such as mod-everquest's autolearn
+        // 1 of 1).  Raised, it takes the level's maximum as a login gives a line that goes by level (_LoadSkills), so it shows min(trained, maximum)
+        // now as after a relog, never "trained of 1"
+        if (uint16 const parkedBest = GetParkedSkillBest(id); parkedBest > newVal)
+        {
+            SkillRaceClassInfoEntry const* rcEntry = GetSkillRaceClassInfoForClasses(id);
+            if (rcEntry && GetSkillRangeType(rcEntry) == SKILL_RANGE_LEVEL)
+            {
+                LOG_INFO("server.mwclass", "Player::SetSkill: player {} ({}): skill {} is created from the character's trained value {} (asked {} of {}; now of {})", GetName(),
+                    GetGUID().GetCounter(), id, parkedBest, newVal, maxVal, uint32(GetMaxSkillValueForLevel()));
+                newVal = parkedBest;
+                maxVal = uint16(GetMaxSkillValueForLevel());
+            }
+        }
+
         currVal = 0;
         for (int i = 0; i < PLAYER_MAX_SKILLS; ++i)
             if (!GetUInt32Value(PLAYER_SKILL_INDEX(i)))
@@ -5651,8 +6611,6 @@ void Player::SetSkill(uint16 id, uint16 step, uint16 newVal, uint16 maxVal)
                 }
 
                 SetUInt32Value(PLAYER_SKILL_INDEX(i), MAKE_PAIR32(id, step));
-                SetUInt32Value(PLAYER_SKILL_VALUE_INDEX(i), MAKE_SKILL_VALUE(newVal, maxVal));
-                UpdateSkillEnchantments(id, currVal, newVal);
 
                 // insert new entry or update if not deleted old entry yet
                 if (itr != mSkillStatus.end())
@@ -5661,7 +6619,11 @@ void Player::SetSkill(uint16 id, uint16 step, uint16 newVal, uint16 maxVal)
                     itr->second.uState = SKILL_CHANGED;
                 }
                 else
-                    mSkillStatus.insert(SkillStatusMap::value_type(id, SkillStatusData(i, SKILL_NEW)));
+                    itr = mSkillStatus.insert(SkillStatusMap::value_type(id, SkillStatusData(i, SKILL_NEW))).first;
+
+                // Stage 6 chunk 6.5 (W7): newVal is the trained value; the field shows the lower of it and the maximum on a held line
+                uint16 const shownVal = _SetSkillValueField(itr->second, id, newVal, maxVal);
+                UpdateSkillEnchantments(id, currVal, shownVal);
 
                 // apply skill bonuses
                 SetUInt32Value(PLAYER_SKILL_BONUS_INDEX(i), 0);
@@ -5679,7 +6641,7 @@ void Player::SetSkill(uint16 id, uint16 step, uint16 newVal, uint16 maxVal)
                         (*j)->HandleEffect(this, AURA_EFFECT_HANDLE_SKILL, true);
 
                 // Learn all spells for skill
-                learnSkillRewardedSpells(id, newVal);
+                learnSkillRewardedSpells(id, shownVal);
                 UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_REACH_SKILL_LEVEL, id);
                 UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_LEARN_SKILL_LEVEL, id);
                 sScriptMgr->OnPlayerSetSkill(this, id, currVal, maxVal, step, newVal);
@@ -5836,6 +6798,11 @@ void Player::SendActionButtons(uint32 state) const
 
     SendDirectMessage(&data);
     LOG_DEBUG("entities.player", "Action Buttons for {} spec {} Sent", GetGUID().ToString(), m_activeSpec);
+
+    // MergedWorlds 29-E1 (research 29 section 3.3): the client clears its links at each SMSG_ACTION_BUTTONS and takes them from 0x563 right
+    // after; state 2 (the clear before a spec swap) carries no buttons, so no links
+    if (state != 2)
+        MWAbilityLink::SendActionLinks(this);
 }
 
 bool Player::IsActionButtonDataValid(uint8 button, uint32 action, uint8 type)
@@ -5861,7 +6828,8 @@ bool Player::IsActionButtonDataValid(uint8 button, uint32 action, uint8 type)
                 return false;
             }
 
-            if (!HasSpell(action))
+            // MergedWorlds class system, stage 6 chunk 6.2 (D92): a learned class spell's button is kept while the spell is locked or dormant
+            if (!HasSpell(action) && !HasLearnedClassSpell(action))
             {
                 LOG_DEBUG("entities.player.loading", "Player::IsActionButtonDataValid Spell action {} not added into button {} for player {}: player don't known this spell", action, button, GetName());
                 return false;
@@ -5905,7 +6873,10 @@ void Player::removeActionButton(uint8 button)
     if (buttonItr->second.uState == ACTIONBUTTON_NEW)
         m_actionButtons.erase(buttonItr);                   // new and not saved
     else
+    {
         buttonItr->second.uState = ACTIONBUTTON_DELETED;    // saved, will deleted at next save
+        buttonItr->second.linkSpell = 0;                    // MergedWorlds 29-E1: removing the button removes its link (design check S2)
+    }
 
     LOG_DEBUG("entities.player", "Action Button {} Removed from Player {}", button, GetGUID().ToString());
 }
@@ -6051,17 +7022,14 @@ void Player::CheckAreaExploreAndOutdoor()
             uint8 playerLevel = GetLevel();
             sScriptMgr->OnPlayerBeforeGetLevelForXPGain(this, playerLevel);
 
-            if (playerLevel >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
+            // The stock exploration amount for a level (moved into a lambda for research 37's site below; the stock branch is unchanged)
+            auto explorationXP = [areaEntry](uint8 xpLevel) -> uint32
             {
-                SendExplorationExperience(areaId, 0);
-            }
-            else
-            {
-                int32 diff = int32(playerLevel) - areaEntry->area_level;
+                int32 diff = int32(xpLevel) - areaEntry->area_level;
                 uint32 XP = 0;
                 if (diff < -5)
                 {
-                    XP = uint32(sObjectMgr->GetBaseXP(playerLevel + 5) * sWorld->getRate(RATE_XP_EXPLORE));
+                    XP = uint32(sObjectMgr->GetBaseXP(xpLevel + 5) * sWorld->getRate(RATE_XP_EXPLORE));
                 }
                 else if (diff > 5)
                 {
@@ -6077,9 +7045,29 @@ void Player::CheckAreaExploreAndOutdoor()
                 {
                     XP = uint32(sObjectMgr->GetBaseXP(areaEntry->area_level) * sWorld->getRate(RATE_XP_EXPLORE));
                 }
+                return XP;
+            };
+
+            if (playerLevel >= sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL))
+            {
+                SendExplorationExperience(areaId, 0);
+                // MergedWorlds research 37 (37-E2, PLAN Rev 1 M3; spec X4): at the server's max, or at mod-everquest's LevelCap park (the hook above
+                // reports 255), the Primary gets nothing and GiveXP is never reached, so the Secondary's share (feed50: SecondaryShare percent) of the would-be amount is given here:
+                // the stock amount at the unit's level GetLevel() (the play level when clamped, as X7), primaryTakes false.  No OnPlayerGiveXP (as RewardQuest's money branch: nothing is
+                // given to the body).  Only while the gate is open (MWExperience::AreSharesOn).
+                // O-315 (answered T957, design T958): while a seated class can still use the experience (HasUsableExperienceAtMax) the award
+                // counts as taken (primaryTakes true), so the Bonus may earn its AA (the entry's Bonus guard); otherwise false, as built.  The
+                // amount and the 0 sent to the client are unchanged
+                if (sMWExperience->AreSharesOn())
+                    if (uint32 wouldBe = explorationXP(GetLevel()))
+                        AwardBodyExperience({ uint8(MW_WORLD_AZEROTH), GetLevel(), wouldBe, uint8(XPSOURCE_EXPLORE), nullptr, HasUsableExperienceAtMax() });
+            }
+            else
+            {
+                uint32 XP = explorationXP(playerLevel);
 
                 sScriptMgr->OnPlayerGiveXP(this, XP, nullptr, PlayerXPSource::XPSOURCE_EXPLORE);
-                GiveXP(XP, nullptr);
+                GiveXP(XP, nullptr, 1.0f, false, PlayerXPSource::XPSOURCE_EXPLORE);
                 SendExplorationExperience(areaId, XP);
             }
             LOG_DEBUG("entities.player", "Player {} discovered a new area: {}", GetGUID().ToString(), areaId);
@@ -6486,7 +7474,7 @@ bool Player::RewardHonor(Unit* uVictim, uint32 groupsize, int32 honor, bool awar
             {
                 uint32 xp = static_cast<uint32>(honor * (3 + GetLevel() * 0.30f) * sWorld->getRate(RATE_XP_BATTLEGROUND_BONUS));
                 sScriptMgr->OnPlayerGiveXP(this, xp, nullptr, PlayerXPSource::XPSOURCE_BATTLEGROUND);
-                GiveXP(xp, nullptr);
+                GiveXP(xp, nullptr, 1.0f, false, PlayerXPSource::XPSOURCE_BATTLEGROUND);
             }
         }
 
@@ -7279,6 +8267,13 @@ void Player::CastAllObtainSpells()
             if (Item* item = bag->GetItemByPos(slot))
                 ApplyItemObtainSpells(item, true);
     }
+
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2): the items of the inventories that are not selected are carried
+    ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* item, uint8)
+    {
+        if (!IsHeldCarriedBag(item))
+            ApplyItemObtainSpells(item, true);
+    });
 }
 
 void Player::ApplyItemObtainSpells(Item* item, bool apply)
@@ -7308,6 +8303,10 @@ void Player::UpdateItemObtainSpells(Item* item, uint8 bag, uint8 slot)
     if (IsBankPos(bag, slot))
         ApplyItemObtainSpells(item, false);
     else if (bag == INVENTORY_SLOT_BAG_0 || (bag >= INVENTORY_SLOT_BAG_START && bag < INVENTORY_SLOT_BAG_END))
+        ApplyItemObtainSpells(item, true);
+    // MergedWorlds four carried inventories (stage 9 chunk 9.2a): an item stored into an inventory that is not selected is carried (a move between
+    // inventories is RemoveItem, which takes the aura, then StoreItem, which gives it back here)
+    else if (IsCarriedHolderAddress(bag))
         ApplyItemObtainSpells(item, true);
 }
 
@@ -7371,13 +8370,18 @@ void Player::ApplyItemDependentAuras(Item* item, bool apply)
                 AddAura(spellId, this);  // no SMSG_SPELL_GO in sniff found
         }
 
-        // Check talents (they are stored separately from regular spells)
-        for (auto [spellId, playerTalent] : GetTalentMap())
+        // Check talents (they are stored separately from regular spells).  MergedWorlds stage 6 chunk 6.4b (research 11a 3.4): the rank IN EFFECT
+        // (PlayerTalent::effectSpell; none for a talent wholly held), so equipping a fitting item never puts a held rank's passive back
+        for (auto [talentSpellId, playerTalent] : GetTalentMap())
         {
             if (playerTalent->State == PLAYERSPELL_REMOVED)
                 continue;
 
             if (!(playerTalent->IsInSpec(GetActiveSpec())))
+                continue;
+
+            uint32 const spellId = playerTalent->effectSpell;
+            if (!spellId)
                 continue;
 
             SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
@@ -7684,6 +8688,28 @@ void Player::CastItemUseSpell(Item* item, SpellCastTargets const& targets, uint8
         uint32 learn_spell_id = proto->Spells[0].SpellId;
         uint32 learning_spell_id = proto->Spells[1].SpellId;
 
+        // MergedWorlds class system, stage 6 chunk 6.2 (research 11 section 3.9, D93, W5): a learning item of a spell the character has learned
+        // already (through any class: the learned record) or has, is refused here and not used up.  The client refuses a spell it knows, but a
+        // locked or dormant spell is not known to it.  Every world's learning items get it
+        if (HasLearnedClassSpell(learning_spell_id) || HasSpell(learning_spell_id))
+        {
+            Spell::SendCastResult(this, sSpellMgr->GetSpellInfo(learn_spell_id), cast_count, SPELL_FAILED_SPELL_LEARNED);
+            SendEquipError(EQUIP_ERR_NONE, item, nullptr);
+            MWClassSpellStateInfo const state = GetClassSpellState(learning_spell_id);
+            SpellInfo const* learningInfo = sSpellMgr->GetSpellInfo(learning_spell_id);
+            std::string const spellName = learningInfo && learningInfo->SpellName[0] ? std::string(learningInfo->SpellName[0]) : std::to_string(learning_spell_id);
+            // The cast result is the red "You have already learned the spell"; the chat line says only what that line cannot (chunk 6.3, research 11's
+            // 13.3: a spell the character has needs none, as the client refuses it first; a dormant one the client of chunk 6.3 refuses first too)
+            if (state.state == MW_CLASS_SPELL_LOCKED && state.slot < MAX_MW_CLASS_SLOTS)
+                ChatHandler(GetSession()).SendSysMessage(Acore::StringFormat("You have already learned {}. Your {} will have it at level {}.", spellName,
+                    sMWClassMgr->GetClassName(m_mwClassSet.slots[state.slot].cls), uint32(state.rowLevel)));
+            else if (state.state == MW_CLASS_SPELL_DORMANT)
+                ChatHandler(GetSession()).SendSysMessage(Acore::StringFormat("You have already learned {}. None of your active classes has it.", spellName));
+            LOG_INFO("server.mwclass", "Player::CastItemUseSpell: player {} ({}) kept item {} (entry {}): it teaches spell {}, which is learned already (state {})", GetName(),
+                GetGUID().GetCounter(), item->GetGUID().ToString(), proto->ItemId, learning_spell_id, uint32(state.state));
+            return;
+        }
+
         SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(learn_spell_id);
         if (!spellInfo)
         {
@@ -7815,6 +8841,10 @@ void Player::_RemoveAllItemMods()
 {
     LOG_DEBUG("entities.player.items", "_RemoveAllItemMods start.");
 
+    // MergedWorlds stage 8 chunk 8.5b: the Face and Arms items in effect in the class containers come off with the rest, and stay off until
+    // _ApplyAllItemMods (the record says what is applied, so a second walker before that removes nothing twice)
+    _HoldClassContainerItemEffects(true);
+
     for (uint8 i = 0; i < INVENTORY_SLOT_BAG_END; ++i)
     {
         if (m_items[i])
@@ -7903,11 +8933,19 @@ void Player::_ApplyAllItemMods()
         }
     }
 
+    // MergedWorlds stage 8 chunk 8.5b: and the Face and Arms items that should be in effect (the login's first apply ends the hold the object was
+    // created with; a walker's ends the hold _RemoveAllItemMods began).  Each is applied once: the record refuses a second
+    _HoldClassContainerItemEffects(false);
+
     LOG_DEBUG("entities.player.items", "_ApplyAllItemMods complete.");
 }
 
 void Player::_ApplyAllLevelScaleItemMods(bool apply)
 {
+    // MergedWorlds stage 8 chunk 8.5b: the Face and Arms items in effect come off with the worn items and go back on with them (a level change)
+    if (!apply)
+        _HoldClassContainerItemEffects(true);
+
     for (uint8 i = 0; i < INVENTORY_SLOT_BAG_END; ++i)
     {
         if (m_items[i])
@@ -7922,6 +8960,9 @@ void Player::_ApplyAllLevelScaleItemMods(bool apply)
             _ApplyItemMods(m_items[i], i, apply);
         }
     }
+
+    if (apply)
+        _HoldClassContainerItemEffects(false);
 }
 
 void Player::_ApplyAmmoBonuses()
@@ -9258,14 +10299,31 @@ Pet* Player::GetPet() const
     return nullptr;
 }
 
-Pet* Player::SummonPet(uint32 entry, float x, float y, float z, float ang, PetType petType, Milliseconds duration /*= 0ms*/, uint32 healthPct /*= 0*/)
+Pet* Player::SummonPet(uint32 entry, float x, float y, float z, float ang, PetType petType, Milliseconds duration /*= 0ms*/, uint32 healthPct /*= 0*/,
+    uint32 createdBySpellId /*= 0*/)
 {
     PetStable& petStable = GetOrInitPetStable();
 
     Pet* pet = new Pet(this, petType);
 
+    // The pet of this entry the character already has is loaded from its row (the common path for a known pet)
     if (petType == SUMMON_PET && pet->LoadPetFromDB(this, entry, 0, false, healthPct))
     {
+        // MergedWorlds chunk 24-P1 (D990, design check S1): a row saved with no spell (a crash between a pre-P1 summon's first and second save)
+        // takes the summoning spell and its owning class now; the next save writes both.  The pet number field, the spell list and the pet auras
+        // were decided at the load without them, so such a pet is permanent by its class only from its next load.  Review SHOULD 1: never for a
+        // spell with a duration (its row would load as a temporary summon from then on, with no spells and no action bar, and the next save would
+        // empty its pet_spell rows), and only for a pet spell (SPELL_EFFECT_SUMMON_PET) on a SUMMON_PET
+        SpellInfo const* summonSpellInfo = createdBySpellId != 0 ? sSpellMgr->GetSpellInfo(createdBySpellId) : nullptr;
+        if (summonSpellInfo && summonSpellInfo->GetDuration() <= 0 && summonSpellInfo->HasEffect(SPELL_EFFECT_SUMMON_PET) &&
+            pet->getPetType() == SUMMON_PET && pet->GetUInt32Value(UNIT_CREATED_BY_SPELL) == 0)
+        {
+            pet->SetUInt32Value(UNIT_CREATED_BY_SPELL, createdBySpellId);
+            pet->_ResolveMWClassOwner(this);
+            if (IsClass(CLASS_WARLOCK, CLASS_CONTEXT_PET) || pet->IsOwnedBySeatedOtherWorldClass(this))
+                SetLastPetSpell(createdBySpellId);     // What Pet::AddToWorld would have recorded (C6)
+        }
+
         // Remove Demonic Sacrifice auras (known pet)
         Unit::AuraEffectList const& auraClassScripts = GetAuraEffectsByType(SPELL_AURA_OVERRIDE_CLASS_SCRIPTS);
         for (Unit::AuraEffectList::const_iterator itr = auraClassScripts.begin(); itr != auraClassScripts.end();)
@@ -9317,6 +10375,15 @@ Pet* Player::SummonPet(uint32 entry, float x, float y, float z, float ang, PetTy
         return nullptr;
     }
 
+    // MergedWorlds chunk 24-P1 (D990, spec 3.1, C2): the spell and the owning class before the old pet is removed, SetMinion, the pet number,
+    // AddToWorld (last pet spell), FillPetInfo and the first save, which before this all saw spell 0 and no class (the stamp came at the second
+    // save).  Spell::EffectSummonPet sets the same spell again after this returns
+    if (createdBySpellId != 0)
+    {
+        pet->SetUInt32Value(UNIT_CREATED_BY_SPELL, createdBySpellId);
+        pet->_ResolveMWClassOwner(this);
+    }
+
     if (petType == SUMMON_PET && petStable.CurrentPet)
         RemovePet(nullptr, PET_SAVE_NOT_IN_SLOT);
 
@@ -9337,7 +10404,8 @@ Pet* Player::SummonPet(uint32 entry, float x, float y, float z, float ang, PetTy
         }
         else
         {
-            pet->GetCharmInfo()->SetPetNumber(pet_number, false);
+            // MergedWorlds chunk 24-P1 (D990, C4): additive, also a pet owned by a seated non-Azeroth class, whatever its creature type
+            pet->GetCharmInfo()->SetPetNumber(pet_number, pet->IsOwnedBySeatedOtherWorldClass(this));
         }
 
         pet->SetUInt32Value(UNIT_FIELD_PETEXPERIENCE, 0);
@@ -9387,6 +10455,7 @@ Pet* Player::SummonPet(uint32 entry, float x, float y, float z, float ang, PetTy
 
 void Player::RemovePet(Pet* pet, PetSaveMode mode, bool returnreagent)
 {
+    MarkProgressionSummaryDirty();  // CORE-QUEUE 8c (review S1): the pet's talent badge goes with it
     if (!pet)
         pet = GetPet();
 
@@ -9417,6 +10486,11 @@ void Player::RemovePet(Pet* pet, PetSaveMode mode, bool returnreagent)
                         if (IsInWorld())
                             SendNewItem(item, spellInfo->ReagentCount[i], true, false);
                     }
+                    // MergedWorlds stage 9 chunk 9.8 (Z5): the reagent the summon took, given back; with no room in any inventory it went nowhere: now
+                    // by mail (all or nothing, as the store).  It returns what the summon paid, so it cannot be farmed; a capped item (the Soul Shard's
+                    // 32) stays within its cap, the mailbox counted
+                    else if (spellInfo->ReagentCount[i] > 0)
+                        MailItemsWithNoRoom(spellInfo->Reagent[i], uint32(spellInfo->ReagentCount[i]), uint32(spellInfo->ReagentCount[i]), msg, 0, "a pet's reagent given back");
                 }
             }
         }
@@ -10044,7 +11118,13 @@ void Player::CharmSpellInitialize()
     data << uint32(0);
 
     if (!charm->IsPlayer())
-        data << uint8(charm->ToCreature()->GetReactState()) << uint8(charmInfo->GetCommandState()) << uint16(0);
+    {
+        // MergedWorlds (MW-DEV CORE-QUEUE 8k C1): a module's shown stance (CharmInfo::SetShownReactState) instead of the react state, for its owner
+        // only (another player charming the guardian sees the real one)
+        ReactStates const shownReactState = charmInfo->HasShownReactState() && !charm->GetCharmerGUID() ? charmInfo->GetShownReactState() :
+            charm->ToCreature()->GetReactState();
+        data << uint8(shownReactState) << uint8(charmInfo->GetCommandState()) << uint16(0);
+    }
     else
         data << uint32(0);
 
@@ -10193,27 +11273,70 @@ void Player::AddSpellMod(SpellModifier* mod, bool apply)
     LOG_DEBUG("spells.aura", "Player::AddSpellMod {}", mod->spellId);
     uint16 Opcode = (mod->type == SPELLMOD_FLAT) ? SMSG_SET_FLAT_SPELL_MODIFIER : SMSG_SET_PCT_SPELL_MODIFIER;
 
-    int i = 0;
-    flag96 _mask = 0;
-    for (int eff = 0; eff < 96; ++eff)
-    {
-        if (eff != 0 && eff % 32 == 0)
-            _mask[i++] = 0;
+    // MergedWorlds stage 5 (chunk 5.5c): the stock packets carry the sums of the modifiers that stay in them (all of them with one WoW class);
+    // a modifier of another active WoW class's family is told in SMSG_MW_SPELL_MOD_FAMILY below (Player.h, GetSpellModOtherClientFamilies)
+    MWSpellModFamilies const otherFamilies = GetSpellModOtherClientFamilies();
+    uint32 const modClientFamily = GetSpellModClientFamily(mod, otherFamilies);
 
-        _mask[i] = uint32(1) << (eff - (32 * i));
-        if (mod->mask & _mask)
+    if (modClientFamily == 0)
+    {
+        int i = 0;
+        flag96 _mask = 0;
+        for (int eff = 0; eff < 96; ++eff)
         {
-            int32 val = 0;
-            for (SpellModContainer::iterator itr = m_spellMods[mod->op].begin(); itr != m_spellMods[mod->op].end(); ++itr)
+            if (eff != 0 && eff % 32 == 0)
+                _mask[i++] = 0;
+
+            _mask[i] = uint32(1) << (eff - (32 * i));
+            if (mod->mask & _mask)
             {
-                if ((*itr)->type == mod->type && (*itr)->mask & _mask)
-                    val += (*itr)->value;
+                int32 val = 0;
+                for (SpellModContainer::iterator itr = m_spellMods[mod->op].begin(); itr != m_spellMods[mod->op].end(); ++itr)
+                {
+                    if ((*itr)->type == mod->type && (*itr)->mask & _mask && (!otherFamilies.count || GetSpellModClientFamily(*itr, otherFamilies) == 0))
+                        val += (*itr)->value;
+                }
+                val += apply ? mod->value : -(mod->value);
+                WorldPacket data(Opcode, (1 + 1 + 4));
+                data << uint8(eff);
+                data << uint8(mod->op);
+                data << int32(val);
+                SendDirectMessage(&data);
+                NoteSentSpellMod(0, mod->type, uint8(mod->op), uint8(eff), val);
             }
-            val += apply ? mod->value : -(mod->value);
-            WorldPacket data(Opcode, (1 + 1 + 4));
-            data << uint8(eff);
-            data << uint8(mod->op);
-            data << int32(val);
+        }
+    }
+
+    // Each other family whose sums hold this modifier: its own family's, or every one for a family 0 modifier (counted as the stock sums count it)
+    if (otherFamilies.count && mod->mask)
+    {
+        SpellInfo const* modSpellInfo = sSpellMgr->GetSpellInfo(mod->spellId);
+        bool const generic = modClientFamily == 0 && modSpellInfo && modSpellInfo->SpellFamilyName == SPELLFAMILY_GENERIC;
+        for (uint32 f = 0; f < otherFamilies.count; ++f)
+        {
+            uint32 const family = otherFamilies.family[f];
+            if (family != modClientFamily && !generic)
+                continue;
+
+            WorldPacket data(SMSG_MW_SPELL_MOD_FAMILY, 1 + 2 + 96 * 8);
+            data << uint8(0);                       // flags: none yet
+            size_t const countPos = data.wpos();
+            data << uint16(0);
+            uint16 count = 0;
+            for (uint8 bit = 0; bit < 96; ++bit)
+            {
+                if (!(mod->mask[bit / 32] & (uint32(1) << (bit % 32))))
+                    continue;
+                int32 val = GetSpellModClientSum(family, mod->type, uint8(mod->op), bit, otherFamilies) + (apply ? mod->value : -(mod->value));
+                data << uint8(family);
+                data << uint8(mod->type == SPELLMOD_FLAT ? 0 : 1);
+                data << uint8(mod->op);
+                data << uint8(bit);
+                data << int32(val);
+                ++count;
+                NoteSentSpellMod(family, mod->type, uint8(mod->op), bit, val);
+            }
+            data.put<uint16>(countPos, count);
             SendDirectMessage(&data);
         }
     }
@@ -10666,7 +11789,9 @@ bool Player::ActivateTaxiPathTo(std::vector<uint32> const& nodes, Creature* npc 
         m_taxi.ClearTaxiDestinations();
         ModifyMoney(-(int32)totalcost);
         UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_GOLD_SPENT_FOR_TRAVELLING, totalcost);
-        TeleportTo(lastPathNode->map_id, lastPathNode->x, lastPathNode->y, lastPathNode->z, GetOrientation());
+        // MergedWorlds (MW-DEV A1a, astral; plan A1a item 4): the node's map is a physical id; a flight taken on a twin lands on the twin of
+        // the destination's map (the true id; the identity on a physical map)
+        TeleportTo(MapWorlds::GetMapOfPlane(lastPathNode->map_id, MapWorlds::GetPlaneOfMap(GetMapId())), lastPathNode->x, lastPathNode->y, lastPathNode->z, GetOrientation());
         return false;
     }
     else
@@ -10742,7 +11867,8 @@ void Player::ContinueTaxiFlight()
         TaxiPathNodeEntry const* prevNode = nodeList[i - 1];
 
         // skip nodes at another map
-        if (node->mapid != GetMapId())
+        // MergedWorlds (MW-DEV A1a, astral; plan A1a item 4): TaxiPathNode.dbc names physical maps: a twin's nodes are its physical map's
+        if (node->mapid != GetDataMapId())
             continue;
 
         distPrev = distNext;
@@ -10873,11 +11999,20 @@ void Player::InitDataForForm(bool reapplyMods)
             }
         default:                                            // 0, for example
             {
-                ChrClassesEntry const* cEntry = sChrClassesStore.LookupEntry(getClass());
-                if (cEntry && cEntry->powerType < MAX_POWERS && uint32(getPowerType()) != cEntry->powerType)
-                    setPowerType(Powers(cEntry->powerType));
+                // MergedWorlds powers: the classes' displayed power (the Primary's main power when it is active; in a game identity form, the
+                // form's), not the class byte's ChrClasses power type
+                Powers displayPower = GetDefaultDisplayPower();
+                if (getPowerType() != displayPower)
+                    setPowerType(displayPower);
                 break;
             }
+    }
+
+    // MergedWorlds powers: a form with a power of its own has it only while it lasts (GetActivePowerMask), so the two form powers' maxima follow
+    if (CanModifyStats())
+    {
+        UpdateMaxPower(POWER_RAGE);
+        UpdateMaxPower(POWER_ENERGY);
     }
 
     // update auras at form change, ignore this at mods reapply (.reset stats/etc) when form not change.
@@ -10947,30 +12082,36 @@ inline bool Player::_StoreOrEquipNewItem(uint32 vendorslot, uint32 item, uint8 c
 
     sScriptMgr->OnPlayerBeforeStoreOrEquipNewItem(this, vendorslot, item, count, bag, slot, pProto, pVendor, crItem, bStore);
 
-    Item* it = bStore ? StoreNewItem(vDest, item, true) : EquipNewItem(uiDest, item, true);
-    if (it)
+    // MW-DEV 66c (D801): the purchase binds first and the refund flag comes after, so the binding's learn is judged when this scope ends (a
+    // refundable item then waits for its refund window to end)
+    Item* it = nullptr;
     {
-        uint32 new_count = pVendor->UpdateVendorItemCurrentCount(crItem, pProto->BuyCount * count);
-
-        WorldPacket data(SMSG_BUY_ITEM, (8 + 4 + 4 + 4));
-        data << pVendor->GetGUID();
-        data << uint32(vendorslot + 1);                   // numbered from 1 at client
-        data << int32(crItem->maxcount > 0 ? new_count : 0xFFFFFFFF);
-        data << uint32(count);
-        SendDirectMessage(&data);
-        SendNewItem(it, pProto->BuyCount * count, true, false, false);
-
-        if (!bStore)
-            AutoUnequipOffhandIfNeed();
-
-        if (pProto->HasFlag(ITEM_FLAG_ITEM_PURCHASE_RECORD) && crItem->ExtendedCost && pProto->GetMaxStackSize() == 1)
+        MWBoundLearnHold boundLearnHold(this);
+        it = bStore ? StoreNewItem(vDest, item, true) : EquipNewItem(uiDest, item, true);
+        if (it)
         {
-            it->SetFlag(ITEM_FIELD_FLAGS, ITEM_FIELD_FLAG_REFUNDABLE);
-            it->SetRefundRecipient(GetGUID().GetCounter());
-            it->SetPaidMoney(price);
-            it->SetPaidExtendedCost(crItem->ExtendedCost);
-            it->SaveRefundDataToDB();
-            AddRefundReference(it->GetGUID());
+            uint32 new_count = pVendor->UpdateVendorItemCurrentCount(crItem, pProto->BuyCount * count);
+
+            WorldPacket data(SMSG_BUY_ITEM, (8 + 4 + 4 + 4));
+            data << pVendor->GetGUID();
+            data << uint32(vendorslot + 1);                   // numbered from 1 at client
+            data << int32(crItem->maxcount > 0 ? new_count : 0xFFFFFFFF);
+            data << uint32(count);
+            SendDirectMessage(&data);
+            SendNewItem(it, pProto->BuyCount * count, true, false, false);
+
+            if (!bStore)
+                AutoUnequipOffhandIfNeed();
+
+            if (pProto->HasFlag(ITEM_FLAG_ITEM_PURCHASE_RECORD) && crItem->ExtendedCost && pProto->GetMaxStackSize() == 1)
+            {
+                it->SetFlag(ITEM_FIELD_FLAGS, ITEM_FIELD_FLAG_REFUNDABLE);
+                it->SetRefundRecipient(GetGUID().GetCounter());
+                it->SetPaidMoney(price);
+                it->SetPaidExtendedCost(crItem->ExtendedCost);
+                it->SaveRefundDataToDB();
+                AddRefundReference(it->GetGUID());
+            }
         }
     }
 
@@ -11005,7 +12146,8 @@ bool Player::BuyItemFromVendorSlot(ObjectGuid vendorguid, uint32 vendorslot, uin
         return false;
     }
 
-    if (!(pProto->AllowableClass & getClassMask()) && pProto->Bonding == BIND_WHEN_PICKED_UP && !IsGameMaster())
+    // MergedWorlds stage 5 (chunk 5.2, D57): any active WoW class (HasWowClassIn: the class byte's bit alone with one WoW class)
+    if (!HasWowClassIn(pProto->AllowableClass) && pProto->Bonding == BIND_WHEN_PICKED_UP && !IsGameMaster())
     {
         SendBuyError(BUY_ERR_CANT_FIND_ITEM, nullptr, item, 0);
         return false;
@@ -11260,6 +12402,42 @@ void Player::AddSpellAndCategoryCooldowns(SpellInfo const* spellInfo, uint32 ite
             }
         }
 
+        // MergedWorlds Meta Progression (30-M3b-core, read sites 46 and 39; AbilityCooldownPct, CombatSkillCooldownPct; T9): the player's own spell
+        // and power cooldowns (a spell he knows: not an item's, never the global cooldown or the Ability Link's own, stat 50) times one factor,
+        // 1 + (t46 + t39) / 100 (D1345), where 39 counts only for an EverQuest combat skill (mod-everquest's MetaCombatSkillSelector; unset: 39
+        // does nothing).  Both the spell's and its category's time; every form (City of Heroes recharge is a core cooldown; Ragnarok's skill
+        // delays are mod-rowow's, 30-M5).  Two loads and two branches for a player holding neither (once per cast, not per hit).
+        // The client (probes p46, p46b; scratch COOLDOWN-CLIENT.md): it adds its own full-length lock from its spell data at SMSG_SPELL_GO, which
+        // Spell::_cast sends AFTER this cooldown, keeps every entry and reports the one that ends last, so an SMSG_SPELL_COOLDOWN from here is
+        // outranked; SMSG_MODIFY_COOLDOWN after the go did not apply (p46b).  So when Meta changes the locking time, the spell and its NEW time
+        // (ms) are queued in the Meta state, and after the go Player::FlushMetaCooldownDeltas sends SMSG_CLEAR_COOLDOWN (every client entry for the
+        // spell) then SMSG_SPELL_COOLDOWN with that time (Spell::_cast right after SendSpellGo, SendCooldownEvent after its event, Player::Update
+        // as the net).  The GCD flag is decided here, where the cast is in hand: only an instant cast with a GCD, whose client GCD entry the clear
+        // removes.  The server's own time is the one set below, unchanged.  The explicit time leaves the client no category lock (NOTES N3)
+        float metaCooldown = GetMetaBonus(MW_META_STAT_ABILITY_COOLDOWN_PCT);
+        if (float const metaSkill = GetMetaBonus(MW_META_STAT_COMBAT_SKILL_COOLDOWN_PCT); metaSkill != 0.0f && !itemId &&
+            EverQuestMovementHooks::MetaCombatSkillSelector != nullptr && EverQuestMovementHooks::MetaCombatSkillSelector(this, spellInfo))
+            metaCooldown += metaSkill;
+        // Review N3: a category cooldown the spell keeps from mods (SPELL_ATTR6_NO_CATEGORY_COOLDOWN_MODS) keeps it from Meta too; review Q4: never
+        // the class switch's or the Meta spec switch's own cast
+        if (metaCooldown != 0.0f && !itemId && (rec > 0 || catrec > 0) && HasSpell(spellInfo->Id) && !IsMetaSystemCast(spellInfo->Id))
+        {
+            int32 const lockBefore = std::max(rec > 0 ? rec : catrec, 0);
+            float const metaFactor = GetMetaFactor(metaCooldown);
+            if (rec > 0)
+                rec = int32(float(rec) * metaFactor);
+            if (catrec > 0 && !spellInfo->HasAttribute(SPELL_ATTR6_NO_CATEGORY_COOLDOWN_MODS))
+                catrec = int32(float(catrec) * metaFactor);
+            int32 const lockAfter = std::max(rec > 0 ? rec : catrec, 0);
+            if (lockAfter != lockBefore && m_mwMeta)
+            {
+                int32 const castTime = spell ? spell->GetCastTime() : int32(spellInfo->CalcCastTime(this));
+                bool const instantWithGcd = spellInfo->StartRecoveryTime > 0 && castTime <= 0 && !spellInfo->IsChanneled();
+                m_mwMeta->cooldownDeltas.push_back({ spellInfo->Id, uint32(lockAfter),
+                    uint8(instantWithGcd ? SPELL_COOLDOWN_FLAG_INCLUDE_GCD : SPELL_COOLDOWN_FLAG_NONE) });
+            }
+        }
+
         // replace negative cooldowns by 0
         if (rec < 0) rec = 0;
         if (catrec < 0) catrec = 0;
@@ -11394,6 +12572,9 @@ void Player::SendCooldownEvent(SpellInfo const* spellInfo, uint32 itemId /*= 0*/
     data << uint32(spellInfo->Id);
     data << GetGUID();
     SendDirectMessage(&data);
+
+    // MergedWorlds Meta Progression (30-M3b-core, stat 46, probes p46/p46b): the client starts this lock at the event just sent; Meta's reset follows it
+    FlushMetaCooldownDeltas(spellInfo->Id);   // T1249: this spell's only
 }
 
 //slot to be excluded while counting
@@ -11585,15 +12766,17 @@ void Player::SetEntryPoint()
 
         if (GetMap()->IsDungeon())
         {
-            if (GraveyardStruct const* entry = sGraveyard->GetClosestGraveyard(this, GetTeamId()))
-                m_entryPointData.joinPos = WorldLocation(entry->Map, entry->x, entry->y, entry->z, 0.0f);
+            if (GraveyardStruct const* entry = sGraveyard->GetClosestGraveyard(this, GetTeamId()))  // MW-DEV A1b: on this map's plane (a true id)
+                m_entryPointData.joinPos = WorldLocation(MapWorlds::GetMapOfPlane(entry->Map, MapWorlds::GetPlaneOfMap(GetMapId())), entry->x, entry->y, entry->z, 0.0f);
         }
         else if (!GetMap()->IsBattlegroundOrArena())
             m_entryPointData.joinPos = WorldLocation(GetMapId(), GetPositionX(), GetPositionY(), GetPositionZ(), GetOrientation());
     }
 
+    // MW-DEV A1b: the homebind (a data id) on this map's plane, as the hearth keeps the plane (17a Q3); TeleportToEntryPoint passes it EXACT, and
+    // an astral id the character may not stand on still folds in the resolver
     if (m_entryPointData.joinPos.m_mapId == MAPID_INVALID)
-        m_entryPointData.joinPos = WorldLocation(m_homebindMapId, m_homebindX, m_homebindY, m_homebindZ, 0.0f);
+        m_entryPointData.joinPos = WorldLocation(MapWorlds::GetMapOfPlane(m_homebindMapId, MapWorlds::GetPlaneOfMap(GetMapId())), m_homebindX, m_homebindY, m_homebindZ, 0.0f);
 }
 
 void Player::LeaveBattleground(Battleground* bg)
@@ -11861,6 +13044,9 @@ void Player::SetGroup(Group* group, int8 subgroup)
 
 void Player::SendInitialPacketsBeforeAddToMap()
 {
+    // MergedWorlds stage 10 chunk 10.2: the arrival ends a forced leave's hold, before the modules' arrival hooks (the last line) enter a form
+    m_mwGameFormHeld = false;
+
     /// Pass 'this' as argument because we're not stored in ObjectAccessor yet
     GetSocial()->SendSocialList(this, SOCIAL_FLAG_ALL);
 
@@ -11869,7 +13055,7 @@ void Player::SendInitialPacketsBeforeAddToMap()
     // Homebind
     WorldPacket data(SMSG_BINDPOINTUPDATE, 5 * 4);
     data << m_homebindX << m_homebindY << m_homebindZ;
-    data << (uint32) m_homebindMapId;
+    data << (uint32) MapWorlds::GetDataMapId(m_homebindMapId); // MergedWorlds (MW-DEV A1a, astral; plan Rev 1 item 5): the bind point is a data id
     data << (uint32) m_homebindAreaId;
     SendDirectMessage(&data);
 
@@ -11886,6 +13072,17 @@ void Player::SendInitialPacketsBeforeAddToMap()
     data << uint32(GetMap()->GetEntry()->IsDynamicDifficultyMap() && GetMap()->IsHeroic()); // Raid dynamic difficulty
     SendDirectMessage(&data);
 
+    // MergedWorlds class system: after SMSG_LOGIN_VERIFY_WORLD and before the spells, which the client's class set readers come before
+    SendClassSet();
+    // Stage 10 chunk 10.7: the class list after the class set, at the login and again only when the world or plane stood on changed (a far teleport)
+    SendClassList(false);
+    // Stage 6 chunk 6.4a: the talent builds after the class set (only to a character with a WoW class in the Secondary slot)
+    SendClassBuilds(true);
+    // Stage 6 chunk 6.2: the learned class spells' states (SMSG_MW_CLASS_SPELLS), after the class set and before the spell list
+    SendClassSpells(true);
+    // 30-M2a: Meta Progression lines found while loading (a role change made offline, a grid refund), once in the world
+    SendMetaPendingLines();
+
     SendInitialSpells();
     SendUnlearnSpells();
 
@@ -11899,7 +13096,7 @@ void Player::SendInitialPacketsBeforeAddToMap()
     data.AppendPackedTime(GameTime::GetGameTime().count());
     data << float(0.01666667f);                             // game speed
     data << uint32(0);                                      // added in 3.1.2
-    SendDirectMessage(&data);
+    SendDirectMessage(MWTimeOverrideApply(this, &data));    // MergedWorlds T334: a GM's .mwtime override, else this packet as built
 
     GetReputationMgr().SendForceReactions();                // SMSG_SET_FORCED_REACTIONS
 
@@ -11915,6 +13112,48 @@ void Player::SendInitialPacketsBeforeAddToMap()
 
 void Player::SendInitialPacketsAfterAddToMap()
 {
+    MWAstralVeils::SendOnArrival(this);
+    // MergedWorlds stage 3b-2: an arrival (a login, a map change) has the world clamp worked out at the character's first update on the map,
+    // after the game identity forms' arrival hooks and while the live senders work
+    RequestWorldLevelClampCheck();
+    if (teleportStore_options & MWAstralPassage::Crossing)
+    {
+        teleportStore_options &= ~MWAstralPassage::Crossing;
+        if (IsAlive() && teleportStore_dest.GetMapId() == GetMapId())
+            AddAura(MWAstralPassage::Emergence, this);
+    }
+    if (HasAstralAccess() && !HasSpell(MWAstralPassage::Passage) && sSpellMgr->GetSpellInfo(MWAstralPassage::Passage)
+        && sSpellMgr->GetSpellInfo(MWAstralPassage::Emergence))
+        learnSpell(MWAstralPassage::Passage, true);
+
+    // MergedWorlds stage 10 chunk 10.11: and the arrival repair looks at the set (Player::_UpdateBorderArrival); a border's time, from its switch to here
+    m_mwBorderArrivalCheck = true;
+    m_mwBorderRetryTimer = 0;
+    m_mwBorderClientReady = false;
+    m_mwBorderClientWaitMS = 0;
+    // Stage 10 chunk 10.11's fix batch (N6, N1): each arrival's repair starts afresh; the lines a border's switches told are kept from the departure's
+    // switch of this border to its arrival repair (one line per distinct reason), and forgotten at an arrival no departure's switch began (a login)
+    m_mwBorderRepaired = false;
+    m_mwBorderAttempts = 0;
+    if (m_mwBorderStartMS == 0)
+        m_mwBorderTold.clear();
+    // MW-DEV 18.19b2: a login by world identity whose set does not fit the place yet takes the login ward here (PlayerLoginIdentity.cpp)
+    if (m_mwLoginIdentityTick)
+        _OnLoginIdentityArrival();
+    // MW-DEV 30-M3a-core (plan B3 "BG/arena enter/leave"): a map whose PvP scale differs from the Meta vector's has it worked out at the next update
+    _OnMetaMapArrival();
+    // D384 (research 15a section 6.4): the bracket the queue chose (by GetLevelForMap, the level of the set the border seats) against the level seated
+    if (Battleground* bg = GetBattleground(); bg && bg->GetMapId() == GetMapId())
+        LOG_INFO("server.mwclass", "Player::SendInitialPacketsAfterAddToMap: player {} ({}) arrived in battleground {} (type {}, map {}) at level {}, Primary {}: its bracket is {} to {} ({})",
+            GetName(), GetGUID().GetCounter(), bg->GetInstanceID(), uint32(bg->GetBgTypeID()), GetMapId(), uint32(GetLevel()), sMWClassMgr->GetClassName(GetPrimaryClass().cls),
+            uint32(bg->GetMinLevel()), uint32(bg->GetMaxLevel()), (GetLevel() >= bg->GetMinLevel() && GetLevel() <= bg->GetMaxLevel()) ? "inside it" : "OUTSIDE it");
+    if (m_mwBorderStartMS != 0)
+    {
+        LOG_INFO("server.mwclass", "Player::SendInitialPacketsAfterAddToMap: player {} ({}) arrived on map {}: the border took {} ms from its switch to the arrival", GetName(),
+            GetGUID().GetCounter(), GetMapId(), getMSTimeDiff(m_mwBorderStartMS, getMSTime()));
+        m_mwBorderStartMS = 0;
+    }
+
     UpdateVisibilityForPlayer(true);
 
     GetSession()->ResetTimeSync();
@@ -12207,11 +13446,25 @@ void Player::resetSpells()
     for (PlayerSpellMap::const_iterator iter = spellMap.begin(); iter != spellMap.end(); ++iter)
         removeSpell(iter->first, SPEC_MASK_ALL, false);
 
+    // MergedWorlds class system, stage 6 chunk 6.2: every learned class spell is forgotten with them, the locked and dormant ones too (they are not in
+    // the map the loop walks)
+    std::vector<uint32> learnedSpellIds;
+    for (auto const& learnedPair : m_mwLearnedSpells)
+        if (learnedPair.second.saveState != MW_LEARNED_SPELL_REMOVED)
+            learnedSpellIds.push_back(learnedPair.first);
+    for (uint32 learnedSpellId : learnedSpellIds)
+        _ForgetLearnedClassSpell(learnedSpellId);
+    ProcessClassSpellsChange();
+
     LearnDefaultSkills();
     LearnCustomSpells();
     learnQuestRewardedSpells();
 }
 
+// MergedWorlds stage 5 (chunk 5.2; research 10 sections 4.2 and 5.2 step 4): the custom spells of (race, class) for each active WoW class, the class
+// byte's first (Player::GetWowClassesForRules: the class byte alone with one WoW class, and before the class set is loaded).  A class with no
+// create info for the race is skipped and logged (stock asserted on the class byte's; the engine refuses such a class in either slot).  Off in
+// this env (PlayerStart.CustomSpells = 0).  The player's own thread
 void Player::LearnCustomSpells()
 {
     if (!sWorld->getBoolConfig(CONFIG_START_CUSTOM_SPELLS))
@@ -12220,41 +13473,107 @@ void Player::LearnCustomSpells()
     }
 
     // learn default race/class spells
-    PlayerInfo const* info = sObjectMgr->GetPlayerInfo(getRace(), getClass());
-    ASSERT(info);
-    for (PlayerCreateInfoSpells::const_iterator itr = info->customSpells.begin(); itr != info->customSpells.end(); ++itr)
+    for (uint8 wowClass : GetWowClassesForRules())
     {
-        uint32 tspell = *itr;
-        LOG_DEBUG("entities.player.loading", "Player::LearnCustomSpells: Player '{}' ({}, Class: {} Race: {}): Adding initial spell (SpellID: {})",
-            GetName(), GetGUID().ToString(), uint32(getClass()), uint32(getRace()), tspell);
-        if (!IsInWorld())                                   // will send in INITIAL_SPELLS in list anyway at map add
+        PlayerInfo const* info = sObjectMgr->GetPlayerInfo(getRace(), wowClass);
+        if (!info)
         {
-            addSpell(tspell, SPEC_MASK_ALL, true);
+            LOG_ERROR("entities.player", "Player::LearnCustomSpells: player {} ({}) has no create info for race {} and class {}; that class's custom spells are not given",
+                GetName(), GetGUID().ToString(), uint32(getRace()), uint32(wowClass));
+            continue;
         }
-        else                                               // but send in normal spell in game learn case
+        for (PlayerCreateInfoSpells::const_iterator itr = info->customSpells.begin(); itr != info->customSpells.end(); ++itr)
         {
-            learnSpell(tspell);
+            uint32 tspell = *itr;
+            LOG_DEBUG("entities.player.loading", "Player::LearnCustomSpells: Player '{}' ({}, Class: {} Race: {}): Adding initial spell (SpellID: {})",
+                GetName(), GetGUID().ToString(), uint32(wowClass), uint32(getRace()), tspell);
+            if (!IsInWorld())                                   // will send in INITIAL_SPELLS in list anyway at map add
+            {
+                addSpell(tspell, SPEC_MASK_ALL, true);
+            }
+            else                                               // but send in normal spell in game learn case
+            {
+                learnSpell(tspell);
+            }
         }
     }
 }
 
+// MergedWorlds stage 5 (chunk 5.2; research 10 sections 4.2 and 5.2 step 4): the default skill lines of (race, class) for each active WoW class, the
+// class byte's first (Player::GetWowClassesForRules: the class byte alone with one WoW class, and before the class set is loaded, so nothing
+// changes for such a character).  Runs at every login and in every switch's reload, so a WoW Secondary has its default lines (and, through
+// SetSkill and learnSkillRewardedSpells, the spells they teach) after a switch exactly as after a relog (DESIGN.md principle 3).  A line the
+// character holds already is left as it is (HasSkill); LearnDefaultSkill takes a line only when a SkillRaceClassInfo row of the class byte or of
+// another active WoW class makes it valid (GetSkillRaceClassInfoForClasses).  A class with no create info for the race is skipped and logged
+// (stock dereferenced the class byte's unchecked; the engine refuses such a class in either slot).  The player's own thread
 void Player::LearnDefaultSkills()
 {
-    // learn default race/class skills
-    PlayerInfo const* info = sObjectMgr->GetPlayerInfo(getRace(), getClass());
-    for (PlayerCreateInfoSkills::const_iterator itr = info->skills.begin(); itr != info->skills.end(); ++itr)
+    for (uint8 wowClass : GetWowClassesForRules())
     {
-        uint32 skillId = itr->SkillId;
-        if (HasSkill(skillId))
+        // learn default race/class skills
+        PlayerInfo const* info = sObjectMgr->GetPlayerInfo(getRace(), wowClass);
+        if (!info)
+        {
+            LOG_ERROR("entities.player", "Player::LearnDefaultSkills: player {} ({}) has no create info for race {} and class {}; that class's default skills are not given",
+                GetName(), GetGUID().ToString(), uint32(getRace()), uint32(wowClass));
             continue;
+        }
+        for (PlayerCreateInfoSkills::const_iterator itr = info->skills.begin(); itr != info->skills.end(); ++itr)
+        {
+            uint32 skillId = itr->SkillId;
+            if (HasSkill(skillId))
+                continue;
 
-        LearnDefaultSkill(skillId, itr->Rank);
+            // MergedWorlds stage 4 (chunk 4.4, D29): a default profession or riding skill (the Death Knight's First Aid and Riding are the only ones)
+            // is the character's, given at creation only.  A character being created has no class set yet; every later call (a login, the class
+            // switch's reload, .learn all default) has one, so a class taken on by a switch does not hand them out
+            if (m_mwClassSet.loaded && IsProfessionOrRidingSkill(skillId))
+                continue;
+
+            LearnDefaultSkill(skillId, itr->Rank);
+        }
+    }
+
+    // Stage 5b (chunk 5b.1, research 10 section 7.2): a stand-in class byte (a Primary of another world) is not a class the character has, so the
+    // loop above gives it nothing.  Its create rows of (race, byte) are still walked for what belongs to the race and to every class (the race's
+    // languages and racial line, Defense, Unarmed and the like), but a row whose skill line some WoW classes own is skipped unless one of the
+    // active classes owns it too (an EverQuest class's own line): the stand-in's kit (a Rogue's Assassination for an EverQuest Monk) is never
+    // taught.  A line EVERY playable WoW class owns is no class's kit and is taught: Defense and Unarmed are owned by all ten through the stock
+    // SkillRaceClassInfo rows, one for every class but the Death Knight and one for the Death Knight (MWClassOwnership.cpp's rule reads each row
+    // alone).  The spells such a line teaches follow the rule mask (learnSkillRewardedSpells), which holds no stand-in
+    if (m_mwClassSet.loaded && m_mwClassByteIsStandIn)
+    {
+        PlayerInfo const* info = sObjectMgr->GetPlayerInfo(getRace(), getClass());
+        if (!info)
+        {
+            LOG_ERROR("entities.player", "Player::LearnDefaultSkills: player {} ({}) has no create info for race {} and its stand-in class {}; its race's default skills are not given",
+                GetName(), GetGUID().ToString(), uint32(getRace()), uint32(getClass()));
+            return;
+        }
+        std::vector<MWClassId> activeClasses;
+        for (MWActiveClass const& slot : m_mwClassSet.slots)
+            if (slot.IsSet())
+                activeClasses.push_back(slot.cls);
+        for (PlayerCreateInfoSkills::const_iterator itr = info->skills.begin(); itr != info->skills.end(); ++itr)
+        {
+            uint32 const skillId = itr->SkillId;
+            if (HasSkill(skillId) || IsProfessionOrRidingSkill(skillId))
+                continue;
+            uint32 wowOwnerMask = 0;
+            for (MWClassId const& owner : sMWClassMgr->GetSkillOwners(skillId))
+                if (owner.world == MW_WORLD_AZEROTH && owner.id > 0 && owner.id <= 32)
+                    wowOwnerMask |= 1u << (owner.id - 1);
+            bool const standinKitLine = wowOwnerMask != 0 && (wowOwnerMask & CLASSMASK_ALL_PLAYABLE) != CLASSMASK_ALL_PLAYABLE;
+            if (standinKitLine && sMWClassMgr->GetSkillOwnersAmong(activeClasses, skillId).empty())
+                continue;
+            LearnDefaultSkill(skillId, itr->Rank);
+        }
     }
 }
 
 void Player::LearnDefaultSkill(uint32 skillId, uint16 rank)
 {
-    SkillRaceClassInfoEntry const* rcInfo = GetSkillRaceClassInfo(skillId, getRace(), getClass());
+    SkillRaceClassInfoEntry const* rcInfo = GetSkillRaceClassInfoForClasses(skillId);
     if (!rcInfo)
         return;
 
@@ -12373,7 +13692,9 @@ void Player::learnQuestRewardedSpells()
 void Player::learnSkillRewardedSpells(uint32 skill_id, uint32 skill_value)
 {
     uint32 raceMask  = getRaceMask();
-    uint32 classMask = getClassMask();
+    // MergedWorlds stage 5 (chunk 5.2, research 10 section 4.3): an ability row's class mask is put to every active WoW class (the class byte's
+    // bit alone with one WoW class), so a Mage Secondary's lines teach its spells under a Warrior byte; a racial line keeps the class byte's (D65)
+    uint32 classMask = GetWowClassMaskForSkillLine(skill_id);
 
     // Get all abilities for this skill and sort by MinSkillLineRank (lowest to highest)
     auto abilities = GetSkillLineAbilitiesBySkillLine(skill_id);
@@ -12708,7 +14029,9 @@ bool Player::GetBGAccessByLevel(BattlegroundTypeId bgTypeId) const
         return false;
 
     // limit check leel to dbc compatible level range
-    uint32 level = GetLevel();
+    // MergedWorlds stage 3b-2: the level the character will have on the battleground's map (GetLevelForMap), as its queue bracket is; else a
+    // character the world level clamp holds below a battleground's minimum would be refused one it may play in
+    uint32 level = GetLevelForMap(bgt->GetMapId());
     if (level > DEFAULT_MAX_LEVEL)
         level = DEFAULT_MAX_LEVEL;
 
@@ -12752,7 +14075,6 @@ float Player::GetReputationPriceDiscount(FactionTemplateEntry const* factionTemp
 bool Player::IsSpellFitByClassAndRace(uint32 spell_id) const
 {
     uint32 racemask  = getRaceMask();
-    uint32 classmask = getClassMask();
 
     SkillLineAbilityMapBounds bounds = sSpellMgr->GetSkillLineAbilityMapBounds(spell_id);
     if (bounds.first == bounds.second)
@@ -12764,12 +14086,13 @@ bool Player::IsSpellFitByClassAndRace(uint32 spell_id) const
         if (_spell_idx->second->RaceMask && (_spell_idx->second->RaceMask & racemask) == 0)
             continue;
 
-        // skip wrong class skills
-        if (_spell_idx->second->ClassMask && (_spell_idx->second->ClassMask & classmask) == 0)
+        // skip wrong class skills.  MergedWorlds stage 5 (chunk 5.2, research 10 section 4.3): any active WoW class (the class byte's bit alone
+        // with one WoW class), so a trainer offers a WoW Secondary's spells; a racial line keeps the class byte's (D65)
+        if (_spell_idx->second->ClassMask && (_spell_idx->second->ClassMask & GetWowClassMaskForSkillLine(_spell_idx->second->SkillLine)) == 0)
             continue;
 
         // skip wrong class and race skill saved in SkillRaceClassInfo.dbc
-        if (!GetSkillRaceClassInfo(_spell_idx->second->SkillLine, getRace(), getClass()))
+        if (!GetSkillRaceClassInfoForClasses(_spell_idx->second->SkillLine))
             continue;
 
         return true;
@@ -12835,7 +14158,8 @@ void Player::SummonIfPossible(bool agree, ObjectGuid summoner_guid)
 
     UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_ACCEPTED_SUMMONINGS, 1);
 
-    TeleportTo(m_summon_mapid, m_summon_x, m_summon_y, m_summon_z, GetOrientation(), 0, ObjectAccessor::FindPlayer(summoner_guid));
+    // MW-DEV A1b (plan A1b item 5): the summoner's true map (SetSummonPoint)
+    TeleportTo(m_summon_mapid, m_summon_x, m_summon_y, m_summon_z, GetOrientation(), TELE_TO_EXACT_MAP, ObjectAccessor::FindPlayer(summoner_guid));
 }
 
 void Player::RemoveItemDurations(Item* item)
@@ -12861,6 +14185,9 @@ void Player::AddItemDurations(Item* item)
 
 void Player::AutoUnequipOffhandIfNeed(bool force /*= false*/)
 {
+    // MergedWorlds (MW-DEV R8a-6, W7): first the items a worn item covers (a covering item put on, a choice change, a login), whatever the off hand holds
+    _AutoUnequipCoveredIfNeed();
+
     Item* offItem = GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
     if (!offItem)
     {
@@ -12869,15 +14196,15 @@ void Player::AutoUnequipOffhandIfNeed(bool force /*= false*/)
     }
 
     // unequip offhand weapon if player doesn't have dual wield anymore
-    if (!CanDualWield() && (offItem->GetTemplate()->InventoryType == INVTYPE_WEAPONOFFHAND || offItem->GetTemplate()->InventoryType == INVTYPE_WEAPON))
+    // MergedWorlds (MW-DEV R8a-4, W5): or a module allows this weapon in the off hand (the type test first, so a shield never asks)
+    if ((offItem->GetTemplate()->InventoryType == INVTYPE_WEAPONOFFHAND || offItem->GetTemplate()->InventoryType == INVTYPE_WEAPON) && !CanHoldOffHandWeapon(offItem->GetTemplate()))
         force = true;
 
     // unequip offhand weapon if player main hand weapon is a polearm or staff or fishing pole
+    // MergedWorlds (MW-DEV4 S8, Lane RO; Lane Core review): unless a module lets this main hand hold an off hand (IsMainHandSubclassTwoHanded)
     if (Item* mhWeapon = GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND))
         if (ItemTemplate const* mhWeaponProto = mhWeapon->GetTemplate())
-            if (mhWeaponProto->SubClass == ITEM_SUBCLASS_WEAPON_POLEARM ||
-                mhWeaponProto->SubClass == ITEM_SUBCLASS_WEAPON_STAFF ||
-                mhWeaponProto->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE)
+            if (IsMainHandSubclassTwoHanded(mhWeaponProto))
                 force = true;
 
     // need unequip offhand for 2h-weapon without TitanGrip (in any from hands)
@@ -12891,8 +14218,17 @@ void Player::AutoUnequipOffhandIfNeed(bool force /*= false*/)
     uint8 off_msg = CanStoreItem(NULL_BAG, NULL_SLOT, off_dest, offItem, false);
     if (off_msg == EQUIP_ERR_OK)
     {
+        // The bags first, as stock: the item stays where the player, a right-click and the equipment manager find it, and the off hand's choice stays
         RemoveItem(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND, true);
         StoreItem(off_dest, offItem, true);
+    }
+    // MergedWorlds equipment per class (stage 8 chunk 8.3, research 12 section 4.6 as changed by the coordinator, D241): with no room in the bags an
+    // off hand item that has a class goes back to that class's container and the off hand's choice becomes none, in place of the mail.  Otherwise
+    // (no class owns it, or no place there) the mail as before
+    else if (_SendStockItemHome(EQUIPMENT_SLOT_OFFHAND))
+    {
+        UpdateTitansGrip();
+        return;
     }
     else
     {
@@ -13741,22 +15077,12 @@ void Player::InitGlyphsForLevel()
             if (gs->Order)
                 SetGlyphSlot(gs->Order - 1, gs->Id);
 
-    uint8 level = GetLevel();
-    uint32 value = 0;
-
-    // 0x3F = 0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x20 for 80 level
-    if (level >= 15)
-        value |= (0x01 | 0x02);
-    if (level >= 30)
-        value |= 0x08;
-    if (level >= 50)
-        value |= 0x04;
-    if (level >= 70)
-        value |= 0x10;
-    if (level >= 80)
-        value |= 0x20;
-
-    SetUInt32Value(PLAYER_GLYPHS_ENABLED, value);
+    // MergedWorlds stage 6 chunk 6.4c (MWDevNotes research 11a 6.2): the open sockets are the socket pass's.  PLAYER_GLYPHS_ENABLED is the Primary
+    // slot's page's: the stock mask (15 sockets 0 and 1, 30 socket 3, 50 socket 2, 70 socket 4, 80 socket 5) of the Primary's talent level (the
+    // character's level, or the talent hold level after a death, W1), 0 while the class byte stands in for a Primary of another world (stage 5b,
+    // D79: no page).  A glyph in a socket the level no longer opens goes out of effect and stays in its socket; it comes back when the level opens
+    // it.  With one WoW class and no hold level this is the stock mask, and nothing goes in or out of effect while every used socket is open
+    UpdateGlyphSockets();
 }
 
 bool Player::isTotalImmune() const
@@ -13877,6 +15203,9 @@ void Player::ConvertRune(uint8 index, RuneType newType)
 
 void Player::ResyncRunes(uint8 count)
 {
+    if (!HasRunes())                                        // MergedWorlds stage 4, step 0f: only a Death Knight has runes
+        return;
+
     WorldPacket data(SMSG_RESYNC_RUNES, 4 + count * 2);
     data << uint32(count);
     for (uint32 i = 0; i < count; ++i)
@@ -13904,13 +15233,8 @@ static RuneType runeSlotTypes[MAX_RUNES] =
     /*5*/ RUNE_FROST
 };
 
-void Player::InitRunes()
+void Player::_ResetRunesBlock()
 {
-    if (!IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_ABILITY))
-        return;
-
-    m_runes = new Runes;
-
     m_runes->runeState = 0;
     m_runes->lastUsedRune = RUNE_BLOOD;
 
@@ -13923,9 +15247,20 @@ void Player::InitRunes()
         SetRuneConvertAura(i, nullptr);
         m_runes->SetRuneState(i);
     }
+}
 
+// MergedWorlds stage 5 (chunk 5.1, D52; replaces chunk 4.4's allocation by the class byte): the block always exists (the constructor makes it), so
+// this resets it, clearing every conversion pointer, and sets the four rune regeneration fields: 0.1 while the Death Knight is an active WoW class
+// (HasRunes), 0 otherwise.  For a player without the Death Knight the block is never read by a rune path that acts (every fence is false) and
+// costs nothing in an update.  Called when the answer can have changed: Player::Create, the login once the class set is loaded (LoadFromDB),
+// the class switch's reload when the class byte or the answer changed (ReloadProfileFromDB, step 9c), a class setter on a flip
+// (_OnClassSetChanged), and .reset level and stats (stock).  The player's own thread
+void Player::InitRunes()
+{
+    _ResetRunesBlock();
+    m_runesActive = HasRunes();
     for (uint8 i = 0; i < NUM_RUNE_TYPES; ++i)
-        SetFloatValue(PLAYER_RUNE_REGEN_1 + i, 0.1f);
+        SetFloatValue(PLAYER_RUNE_REGEN_1 + i, m_runesActive ? 0.1f : 0.0f);
 }
 
 bool Player::IsBaseRuneSlotsOnCooldown(RuneType runeType) const
@@ -13937,7 +15272,7 @@ bool Player::IsBaseRuneSlotsOnCooldown(RuneType runeType) const
     return true;
 }
 
-void Player::AutoStoreLoot(uint8 bag, uint8 slot, uint32 loot_id, LootStore const& store, bool broadcast)
+void Player::AutoStoreLoot(uint8 bag, uint8 slot, uint32 loot_id, LootStore const& store, bool broadcast, bool mailNoRoom)
 {
     Loot loot;
     loot.FillLoot (loot_id, store, this, true);
@@ -13955,7 +15290,10 @@ void Player::AutoStoreLoot(uint8 bag, uint8 slot, uint32 loot_id, LootStore cons
             msg = CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, lootItem->itemid, lootItem->count);
         if (msg != EQUIP_ERR_OK)
         {
-            SendEquipError(msg, nullptr, nullptr, lootItem->itemid);
+            // MergedWorlds stage 9 chunk 9.8 (Z5): a caller whose loot was paid for or earned once mails what no inventory has room for (all or
+            // nothing, as the store: the last ask was "anywhere"); the stock error for what it did not mail
+            if (!mailNoRoom || MailItemsWithNoRoom(lootItem->itemid, lootItem->count, lootItem->count, msg, lootItem->randomPropertyId, "a loot stored without a window") == 0)
+                SendEquipError(msg, nullptr, nullptr, lootItem->itemid);
             continue;
         }
 
@@ -14067,9 +15405,30 @@ LootItem* Player::StoreLootItem(uint8 lootSlot, Loot* loot, InventoryResult& msg
     return item;
 }
 
-uint32 Player::CalculateTalentsPoints() const
+uint32 Player::CalculateTalentsPoints(uint8 slot) const
 {
-    uint32 base_talent = GetLevel() < 10 ? 0 : GetLevel() - 9;
+    // Stage 5b (chunk 5b.1, research 10 section 7.2, D79): a Primary that is not a WoW class (the class byte a stand-in) has no talent points of
+    // its own: no allowance, so PLAYER_CHARACTER_POINTS1 is 0 and the client's unspent points alert never shows; no module adjustment either
+    if (slot == MW_CLASS_SLOT_PRIMARY && m_mwClassByteIsStandIn)
+        return 0;
+
+    // MergedWorlds stage 5 (chunk 5.3, D53): a WoW Secondary's allowance has no quest, bonus or module points.  Stage 6 chunk 6.4a (research 11a
+    // section 4.1, D122, reversing chunk 5.3's "its own real level"): it comes from the LOWER of its own real level and the Primary's talent level
+    // (the Primary's level, or its talent hold level after a death, W1), the same for both of its versions.  Nothing is reset by it (D120).  The
+    // Primary (the slot asked by every stock caller) goes on below, unchanged
+    if (slot != MW_CLASS_SLOT_PRIMARY)
+    {
+        if (slot != MW_CLASS_SLOT_SECONDARY || !HasWowSecondaryForTalents())
+            return 0;
+        uint8 const secondaryLevel = GetTalentLevelForSlot(MW_CLASS_SLOT_SECONDARY);
+        uint32 const secondaryTalents = secondaryLevel < 10 ? 0 : secondaryLevel - 9;
+        return uint32(secondaryTalents * sWorld->getRate(RATE_TALENT));
+    }
+
+    // MergedWorlds stage 3b-2 (the owner's Q5, default): while the world clamp is on the allowance is the play level's, so the talents above it are
+    // held by pick order until the clamp ends.  To keep every talent in effect instead, this one line takes GetUnclampedLevel()
+    uint8 const talentLevel = GetLevel();
+    uint32 base_talent = talentLevel < 10 ? 0 : talentLevel - 9;
 
     uint32 talentPointsForLevel = 0;
     if (!IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_TALENT_POINT_CALC) || GetMapId() != MAP_EBON_HOLD)
@@ -14088,7 +15447,12 @@ uint32 Player::CalculateTalentsPoints() const
     }
 
     talentPointsForLevel += m_extraBonusTalentCount;
+    uint32 const talentPointsBeforeModules = talentPointsForLevel;
     sScriptMgr->OnPlayerCalculateTalentsPoints(this, talentPointsForLevel);
+    // MergedWorlds stage 3b-2: while the world clamp is on, a module may not raise the allowance above the clamp's (mod-everquest raises it to the
+    // death talent hold level, which is above the play level)
+    if (IsWorldLevelClamped())
+        talentPointsForLevel = std::min(talentPointsForLevel, talentPointsBeforeModules);
     return uint32(talentPointsForLevel * sWorld->getRate(RATE_TALENT));
 }
 
@@ -14100,7 +15464,7 @@ bool Player::canFlyInZone(uint32 mapid, uint32 zone, SpellInfo const* bySpell)
     }
 
     // continent checked in SpellInfo::CheckLocation at cast and area update
-    uint32 v_map = GetVirtualMapForMapAndZone(mapid, zone);
+    uint32 v_map = GetVirtualMapForMapAndZone(MapWorlds::GetDataMapId(mapid), zone); // MergedWorlds (MW-DEV A1a, astral): data id
     if (v_map == MAP_NORTHREND && !bySpell->HasAttribute(SPELL_ATTR7_IGNORES_COLD_WEATHER_FLYING_REQUIREMENT))
     {
         if (!HasSpell(54197)) // 54197 = Cold Weather Flying
@@ -14136,7 +15500,7 @@ void Player::_LoadSkills(PreparedQueryResult result)
             uint16 value    = fields[1].Get<uint16>();
             uint16 max      = fields[2].Get<uint16>();
 
-            SkillRaceClassInfoEntry const* rcEntry = GetSkillRaceClassInfo(skill, getRace(), getClass());
+            SkillRaceClassInfoEntry const* rcEntry = GetSkillRaceClassInfoForClasses(skill);
             if (!rcEntry)
             {
                 LOG_ERROR("entities.player", "Player {} (GUID: {}), has skill ({}) that is invalid for the race/class combination (Race: {}, Class: {}). Will be deleted.",
@@ -14192,12 +15556,25 @@ void Player::_LoadSkills(PreparedQueryResult result)
 
             SetUInt32Value(PLAYER_SKILL_INDEX(count), MAKE_PAIR32(skill, skillStep));
 
-            SetUInt32Value(PLAYER_SKILL_VALUE_INDEX(count), MAKE_SKILL_VALUE(value, max));
+            // MergedWorlds stage 6 chunk 6.5b (D221): a line whose trained value is the character's starts from the greatest value any class's parked
+            // row holds for it (a line a staying class kept live, one a class's restore put back with its own value, one an older build left lower).
+            // Only upwards; the row is written by the next save (the class switch's transaction 2 has already raised it in the database)
+            bool raisedToParked = false;
+            if (uint16 const parkedBest = GetParkedSkillBest(skill); parkedBest > value && GetSkillRangeType(rcEntry) == SKILL_RANGE_LEVEL)
+            {
+                LOG_INFO("server.mwclass", "Player::_LoadSkills: player {} ({}): skill {} starts from the character's trained value {} (its row held {}, a class's parked row {})",
+                    GetName(), GetGUID().GetCounter(), skill, parkedBest, value, parkedBest);
+                value = parkedBest;
+                raisedToParked = true;
+            }
+
+            // MergedWorlds stage 6 chunk 6.5 (W7): the row's value is the trained value; the field shows the lower of it and the maximum on a line
+            // that goes by level (a row may hold a value above the level's maximum: a class played at a lower level, or a level gone down)
+            SkillStatusData& status = mSkillStatus.insert(SkillStatusMap::value_type(skill, SkillStatusData(count, raisedToParked ? SKILL_CHANGED : SKILL_UNCHANGED))).first->second;
+            uint16 const shown = _SetSkillValueField(status, skill, value, max);
             SetUInt32Value(PLAYER_SKILL_BONUS_INDEX(count), 0);
 
-            mSkillStatus.insert(SkillStatusMap::value_type(skill, SkillStatusData(count, SKILL_UNCHANGED)));
-
-            loadedSkillValues[skill] = value;
+            loadedSkillValues[skill] = shown;
 
             ++count;
 
@@ -14314,6 +15691,8 @@ static constexpr uint32  SPELL_DIVINE_PROTECTION    = 498;
 
 void Player::HandleFall(MovementInfo const& movementInfo)
 {
+    if (MWAstralVeils::LandAfterDrain(this, movementInfo.pos.GetPositionZ()))
+        return;
     // calculate total z distance of the fall
     float z_diff = m_lastFallZ - movementInfo.pos.GetPositionZ();
 
@@ -14399,7 +15778,26 @@ void Player::CompletedAchievement(AchievementEntry const* entry)
 
 void Player::LearnTalent(uint32 talentId, uint32 talentRank, bool command /*= false*/)
 {
-    uint32 CurTalentPoints = GetFreeTalentPoints();
+    // MergedWorlds stage 5 (chunk 5.3, D53; research 10 section 5.3 item 3): the talent's tab must be an active WoW class's, and the free points
+    // are that class's: the Primary's (the class byte's tabs, PLAYER_CHARACTER_POINTS1) as stock, or the WoW Secondary's (worked out from its
+    // allowance and spent count).  The lookups below only read the stores, so the checks keep the stock order; with one WoW class the slot is
+    // the Primary exactly when the stock class test passes
+    TalentEntry const* talentInfo = sTalentStore.LookupEntry(talentId);
+    uint8 const pointSlot = talentInfo ? GetTalentClassSlot(talentInfo->TalentTab) : uint8(MW_CLASS_SLOT_PRIMARY);
+    uint32 CurTalentPoints = pointSlot == MW_CLASS_SLOT_SECONDARY ? GetClassFreeTalentPoints(MW_CLASS_SLOT_SECONDARY) : GetFreeTalentPoints();
+
+    // Stage 6 chunk 6.4a (research 11a section 8, D123): a WoW Secondary on its Primary version cannot be changed in any way, also not in command
+    // mode (.learn all my talents): refused with a line saying why (its free points are 0, so the stock check below would refuse it silently)
+    if (talentInfo && pointSlot == MW_CLASS_SLOT_SECONDARY)
+    {
+        std::string reason;
+        if (!CanChangeTalentsOfSlot(pointSlot, &reason))
+        {
+            if (GetSession())
+                ChatHandler(GetSession()).SendSysMessage(reason);
+            return;
+        }
+    }
 
     if (!command)
     {
@@ -14415,7 +15813,6 @@ void Player::LearnTalent(uint32 talentId, uint32 talentRank, bool command /*= fa
         }
     }
 
-    TalentEntry const* talentInfo = sTalentStore.LookupEntry(talentId);
     if (!talentInfo)
         return;
 
@@ -14426,8 +15823,8 @@ void Player::LearnTalent(uint32 talentId, uint32 talentRank, bool command /*= fa
     if (!talentTabInfo)
         return;
 
-    // xinef: prevent learn talent for different class (cheating)
-    if ((getClassMask() & talentTabInfo->ClassMask) == 0)
+    // xinef: prevent learn talent for different class (cheating).  Stage 5 (chunk 5.3): a class that is not an active WoW class
+    if (pointSlot != MW_CLASS_SLOT_PRIMARY && pointSlot != MW_CLASS_SLOT_SECONDARY)
         return;
 
     // xinef: find current talent rank
@@ -14525,10 +15922,21 @@ void Player::LearnTalent(uint32 talentId, uint32 talentRank, bool command /*= fa
 
     addTalent(spellId, GetActiveSpecMask(), currentTalentRank);
 
-    if (!command)
+    // Stage 6 chunk 6.4a (research 11a section 2.2): one pick row per point gained, for the class's live build and the active spec, written with
+    // the talents at the next save
+    _AddTalentPicks(pointSlot, talentId, currentTalentRank, talentRank + 1);
+
+    // Stage 5 (chunk 5.3): the Secondary's free points follow from its spent count, which addTalent raised.  PLAYER_CHARACTER_POINTS1 is the
+    // Primary's alone.  Stage 6 chunk 6.4a: the client hears of the Secondary's through the builds message (the class set is no longer sent
+    // again for a point spent, research 11a section 7.4)
+    if (pointSlot != MW_CLASS_SLOT_SECONDARY && !command)
     {
         SetFreeTalentPoints(CurTalentPoints - talentPointsChange);
     }
+    // Stage 6 chunk 6.4b (research 11a 3.5): the pass (a point learned in command mode beyond the allowance is held at once; the ability spells
+    // follow).  With the point inside the allowance it changes nothing
+    UpdateHeldTalents();
+    SendClassBuilds();
 
     sScriptMgr->OnPlayerLearnTalents(this, talentId, talentRank, spellId);
 }
@@ -14851,6 +16259,10 @@ bool Player::CanSeeVendor(Creature const* creature) const
     return true;
 }
 
+// MergedWorlds 27-T1: a validity reader too (Unit.cpp, the viewer's copy of UNIT_NPC_FLAGS), on the map thread owning both, reading the viewer's own
+// class set: a world-class trainer shows no trainer flag to a character without its class seated (D1071).  TODO (27-T1 S1, for T2 or T4): the flag is
+// not sent again after a class change (PlayerClassSwitch/PlayerClassSet refresh no visible creature), so it stays stale until the trainer leaves view
+// and comes back; gossip and the buy are judged by the server's own flags and are not affected.  The same holds for a WoW Secondary's class trainers
 bool Player::CanSeeTrainer(Creature const* creature) const
 {
     if (!creature->HasNpcFlag(UNIT_NPC_FLAG_TRAINER))
@@ -14971,6 +16383,7 @@ void Player::BuildPetTalentsInfoData(WorldPacket* data)
 
 void Player::SendTalentsInfoData(bool pet)
 {
+    MarkProgressionSummaryDirty();  // CORE-QUEUE 8c: talents and pet talents learned or reset
     WorldPacket data(SMSG_TALENTS_INFO, 50);
     data << uint8(pet ? 1 : 0);
     if (pet)
@@ -15235,15 +16648,25 @@ void Player::_SaveCharacter(bool create, CharacterDatabaseTransaction trans)
 
     auto finiteAlways = [](float f) { return std::isfinite(f) ? f : 0.0f; };
 
-    // MergedWorlds: a game identity form saves the character's own values (see OnPlayerSaveCharacterValues)
+    // MergedWorlds: a game identity form saves the character's own values (_ApplyGameFormOwnValues, below the modules' OnPlayerSaveCharacterValues)
     PlayerSaveValues saveValues;
     saveValues.Level = GetLevel();
     saveValues.XP = GetUInt32Value(PLAYER_XP);
     saveValues.Money = GetMoney();
     saveValues.Health = GetHealth();
-    for (uint32 i = 0; i < MAX_POWERS; ++i)
+    for (uint32 i = 0; i < MAX_STOCK_POWERS; ++i)      // MergedWorlds power extension: the power1..7 columns
         saveValues.Powers[i] = GetPower(Powers(i));
     sScriptMgr->OnPlayerSaveCharacterValues(this, trans, saveValues);
+    // MergedWorlds stage 10 chunk 10.2: a game form's own values are the core's (BeginGameForm); after the hook, where mod-rowow's Midgard Worldwalker
+    // brings the live stock powers into them (SetGameFormOwnPower)
+    _ApplyGameFormOwnValues(saveValues);
+    // MergedWorlds stage 3b-2: the world clamp's play level is never saved: the real level is.  After the game form's own values, which in a
+    // game identity form entered while clamped hold the level the form captured (the play level)
+    if (IsWorldLevelClamped())
+        saveValues.Level = m_mwClassSet.ownLevel;
+
+    // MergedWorlds class system: the active classes' rows hold the character's own values, as `characters` does
+    _SaveClassSet(trans, saveValues);
 
     if (create)
     {
@@ -15325,7 +16748,7 @@ void Player::_SaveCharacter(bool create, CharacterDatabaseTransaction trans)
         stmt->SetData(index++, GetDrunkValue());
         stmt->SetData(index++, saveValues.Health);
 
-        for (uint32 i = 0; i < MAX_POWERS; ++i)
+        for (uint32 i = 0; i < MAX_STOCK_POWERS; ++i)  // MergedWorlds power extension: the power1..7 columns
             stmt->SetData(index++, saveValues.Powers[i]);
 
         stmt->SetData(index++, GetSession()->GetLatency());
@@ -15465,7 +16888,7 @@ void Player::_SaveCharacter(bool create, CharacterDatabaseTransaction trans)
         stmt->SetData(index++, GetDrunkValue());
         stmt->SetData(index++, saveValues.Health);
 
-        for (uint32 i = 0; i < MAX_POWERS; ++i)
+        for (uint32 i = 0; i < MAX_STOCK_POWERS; ++i)  // MergedWorlds power extension: the power1..7 columns
             stmt->SetData(index++, saveValues.Powers[i]);
 
         stmt->SetData(index++, GetSession()->GetLatency());
@@ -15573,6 +16996,23 @@ void Player::_LoadTalents(PreparedQueryResult result)
             // xinef: checked
             uint32 spellId = (*result)[0].Get<uint32>();
             uint8 specMask = (*result)[1].Get<uint8>();
+            // MergedWorlds stage 5 (chunk 5.3, D53; research 10 section 5.3 item 2): a talent of no active WoW class (its class's rows are parked
+            // under it by the class switch engine, so a live one is out of place) is neither learned nor counted, and its row is left where it is:
+            // _SaveTalents writes and deletes only the talents in m_talents, so nothing deletes it (research 10 section 12, checked for this chunk)
+            if (TalentSpellPos const* rowTalentPos = GetTalentSpellPos(spellId))
+            {
+                if (TalentEntry const* rowTalentInfo = sTalentStore.LookupEntry(rowTalentPos->talent_id))
+                {
+                    if (GetTalentClassSlot(rowTalentInfo->TalentTab) == MAX_MW_CLASS_SLOTS)
+                    {
+                        TalentTabEntry const* rowTalentTab = sTalentTabStore.LookupEntry(rowTalentInfo->TalentTab);
+                        LOG_WARN("server.mwclass", "Player::_LoadTalents: player {} ({}) has talent spell {} (talent {}, tab {}, class mask {}) live, of no active World of Warcraft class; "
+                            "the row stays in character_talent, not learned and not counted", GetName(), GetGUID().GetCounter(), spellId, rowTalentPos->talent_id, rowTalentInfo->TalentTab,
+                            rowTalentTab ? rowTalentTab->ClassMask : 0u);
+                        continue;
+                    }
+                }
+            }
             addTalent(spellId, specMask, 0);
             TalentSpellPos const* talentPos = GetTalentSpellPos(spellId);
             ASSERT(talentPos);
@@ -15624,6 +17064,10 @@ void Player::_SaveTalents(CharacterDatabaseTransaction trans)
             ++itr;
         }
     }
+
+    // MergedWorlds stage 6 chunk 6.4a (research 11a section 2.2): the pick order is written by the transaction that writes the talents, so a crash
+    // leaves both or neither
+    _SaveTalentPicks(trans);
 }
 
 void Player::ActivateSpec(uint8 spec)
@@ -15651,7 +17095,7 @@ void Player::ActivateSpec(uint8 spec)
     // xinef: remove other summoned units and clear reactives
     ClearAllReactives();
     UnsummonAllTotems();
-    RemoveAllControlled();
+    RemoveAllControlled(false, true);   // MergedWorlds (MW-DEV CORE-QUEUE 8k C1): a talent spec swap keeps every module guardian (MWModuleGuardians.h)
 
     // xinef: let client clear his current Actions
     SendActionButtons(2);
@@ -15676,20 +17120,41 @@ void Player::ActivateSpec(uint8 spec)
             SendLearnPacket(itr->first, false);
 
         removedSpecAuras.insert(itr->first);
+
+        // MergedWorlds stage 6 chunk 6.4b (research 11a 3.1): a held talent's lower rank in effect goes too, and the client is told (the new spec's
+        // ranks in effect are worked out by the pass in InitTalentForLevel below).  With nothing held effectSpell is the key: the stock code above
+        uint32 const effectSpell = itr->second->effectSpell;
+        if (effectSpell != 0 && effectSpell != itr->first)
+        {
+            _removeTalentAurasAndSpells(effectSpell);
+            if (!itr->second->inSpellBook)
+                SendLearnPacket(effectSpell, false);
+            removedSpecAuras.insert(effectSpell);
+        }
+        itr->second->effectSpell = 0;
     }
 
-    // xinef: remove glyph auras
-    for (uint8 slot = 0; slot < MAX_GLYPH_SLOT_INDEX; ++slot)
-        if (uint32 glyphId = m_Glyphs[GetActiveSpec()][slot])
-            if (GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyphId))
-            {
-                RemoveAurasDueToSpell(glyphEntry->SpellId);
-                removedSpecAuras.insert(glyphEntry->SpellId);
-            }
+    // xinef: remove glyph auras.  MergedWorlds stage 6 chunk 6.4c (research 11a 6.1): of both active WoW classes' selected pages, the glyphs in
+    // effect (a glyph in a socket its page's level does not open has no aura to remove)
+    for (uint8 pageSlot = 0; pageSlot < 2; ++pageSlot)
+    {
+        for (uint8 slot = 0; slot < MAX_GLYPH_SLOT_INDEX; ++slot)
+        {
+            uint32 const glyphId = m_mwGlyphsInEffect[pageSlot][slot];
+            m_mwGlyphsInEffect[pageSlot][slot] = 0;
+            if (glyphId)
+                if (GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyphId))
+                {
+                    RemoveAurasDueToSpell(glyphEntry->SpellId);
+                    removedSpecAuras.insert(glyphEntry->SpellId);
+                }
+        }
+    }
 
     // xinef: set active spec as new one
     SetActiveSpec(spec);
     uint32 spentTalents = 0;
+    uint32 secondarySpentTalents = 0;   // MergedWorlds stage 5 (chunk 5.3): a WoW Secondary's talents of the new spec count for it
 
     // xinef: add talent auras
     for (PlayerTalentMap::iterator itr = m_talents.begin(); itr != m_talents.end(); ++itr)
@@ -15706,8 +17171,15 @@ void Player::ActivateSpec(uint8 spec)
             SendLearnPacket(itr->first, true);
 
         _addTalentAurasAndSpells(itr->first);
+        itr->second->effectSpell = itr->first;  // Stage 6 chunk 6.4b: the full rank, as stock; the pass below holds what is outside the allowance
         TalentSpellPos const* talentPos = GetTalentSpellPos(itr->first);
-        spentTalents += talentPos->rank + 1;
+        // Stage 5 (chunk 5.3, D53): each class's points to its own count (with one WoW class every talent in m_talents is the Primary's, as
+        // _LoadTalents and LearnTalent keep it, so this is the stock count)
+        uint8 const talentSlot = GetTalentSpellClassSlot(itr->first);
+        if (talentSlot == MW_CLASS_SLOT_PRIMARY)
+            spentTalents += talentPos->rank + 1;
+        else if (talentSlot == MW_CLASS_SLOT_SECONDARY)
+            secondarySpentTalents += talentPos->rank + 1;
 
         removedSpecAuras.erase(itr->first);
     }
@@ -15736,23 +17208,21 @@ void Player::ActivateSpec(uint8 spec)
         }
     }
 
-    // xinef: apply glyphs from second spec
+    // xinef: apply glyphs from second spec.  MergedWorlds stage 6 chunk 6.4c (research 11a 6.1): the Primary slot's page of the new spec into the six
+    // glyph fields (stock), and the glyphs in effect of both active WoW classes' selected pages of the new spec put on (open sockets only, research
+    // 11a 6.2; with one WoW class whose level opens the sockets it uses, the stock six)
     if (GetActiveSpec() != oldSpec)
     {
         for (uint8 slot = 0; slot < MAX_GLYPH_SLOT_INDEX; ++slot)
+            SetGlyph(slot, m_Glyphs[GetActiveSpec()][slot], true);
+        uint32 wantedGlyphs[2][MW_GLYPH_PAGE_SOCKETS];
+        _GetWantedGlyphs(wantedGlyphs);
+        _ApplyGlyphsInEffect(wantedGlyphs, false);
+        ForEachGlyphInEffect([&removedSpecAuras](uint8 /*pageSlot*/, uint8 /*slot*/, uint32 glyphId)
         {
-            uint32 glyphId = m_Glyphs[GetActiveSpec()][slot];
-            if (glyphId)
-            {
-                if (GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyphId))
-                {
-                    CastSpell(this, glyphEntry->SpellId, TriggerCastFlags(TRIGGERED_FULL_MASK & ~(TRIGGERED_IGNORE_SHAPESHIFT | TRIGGERED_IGNORE_CASTER_AURASTATE)));
-                    removedSpecAuras.erase(glyphEntry->SpellId);
-                }
-            }
-
-            SetGlyph(slot, glyphId, true);
-        }
+            if (GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyphId))
+                removedSpecAuras.erase(glyphEntry->SpellId);
+        });
     }
 
     // Remove auras triggered/activated by talents/glyphs
@@ -15775,6 +17245,7 @@ void Player::ActivateSpec(uint8 spec)
     }
 
     m_usedTalentCount = spentTalents;
+    m_mwSecondaryUsedTalentCount = secondarySpentTalents;
     InitTalentForLevel();
 
     // load them asynchronously
@@ -15783,14 +17254,26 @@ void Player::ActivateSpec(uint8 spec)
         stmt->SetData(0, GetGUID().GetRawValue());
         stmt->SetData(1, m_activeSpec);
 
+        // MergedWorlds class switch (stage 4, spec section 10 risk 6): a class switch that commits before this result is processed has already
+        // put the new combination's bars live and sent them, and this result is the old combination's spec bars: it is dropped then.  The
+        // serial is the Player's own; the callback runs in the session's update, which never runs at the same time as the player's map update
+        uint32 const classSwitchSerial = GetClassSwitchSerial();
         WorldSession* mySess = GetSession();
         mySess->GetQueryProcessor().AddCallback(CharacterDatabase.AsyncQuery(stmt)
-        .WithPreparedCallback([mySess](PreparedQueryResult result)
+        .WithPreparedCallback([mySess, classSwitchSerial](PreparedQueryResult result)
         {
             // safe callback, we can't pass this pointer directly
             // in case player logs out before db response (player would be deleted in that case)
             if (Player* thisPlayer = mySess->GetPlayer())
+            {
+                if (thisPlayer->GetClassSwitchSerial() != classSwitchSerial)
+                {
+                    LOG_INFO("server.mwclass", "Player::ActivateSpec: player {} ({}) changed class before its spec's action bars were read, so that read is dropped (switch serial {} -> {})",
+                        thisPlayer->GetName(), thisPlayer->GetGUID().GetCounter(), classSwitchSerial, thisPlayer->GetClassSwitchSerial());
+                    return;
+                }
                 thisPlayer->LoadActions(result);
+            }
         }));
     }
 
@@ -15800,8 +17283,8 @@ void Player::ActivateSpec(uint8 spec)
         SetPower(POWER_MANA, 0); // Mana must be 0 even if it isn't the active power type.
     SetPower(pw, 0);
 
-    // xinef: remove titan grip if player had it set and does not have appropriate talent
-    if (!HasTalent(46917, GetActiveSpec()) && m_canTitanGrip)
+    // xinef: remove titan grip if player had it set and does not have appropriate talent.  Stage 6 chunk 6.4b: in effect (research 11a 3.4)
+    if (!HasTalentInEffect(46917, GetActiveSpec()) && m_canTitanGrip)
         SetCanTitanGrip(false);
     // xinef: remove dual wield if player does not have dual wield spell (shamans)
     if (!HasSpell(674) && CanDualWield())
@@ -15813,12 +17296,12 @@ void Player::ActivateSpec(uint8 spec)
     if (IsClass(CLASS_PALADIN, CLASS_CONTEXT_ABILITY))
         RemoveAurasDueToSpell(25780);
 
-    // Xinef: Remove talented single target auras at other targets
+    // Xinef: Remove talented single target auras at other targets.  Stage 6 chunk 6.4b: a talent's rank in effect (research 11a 3.4)
     AuraList& scAuras = GetSingleCastAuras();
     for (AuraList::iterator iter = scAuras.begin(); iter != scAuras.end();)
     {
         Aura* aura = *iter;
-        if (!HasActiveSpell(aura->GetId()) && !HasTalent(aura->GetId(), GetActiveSpec()) && !aura->GetCastItemGUID())
+        if (!HasActiveSpell(aura->GetId()) && !HasTalentInEffect(aura->GetId(), GetActiveSpec()) && !aura->GetCastItemGUID())
         {
             aura->Remove();
             iter = scAuras.begin();
@@ -15854,7 +17337,9 @@ void Player::GetTalentTreePoints(uint8 (&specPoints)[3]) const
         if (itr->second->State != PLAYERSPELL_REMOVED && itr->second->IsInSpec(GetActiveSpec()))
             if (TalentEntry const* talentInfo = sTalentStore.LookupEntry(itr->second->talentID))
                 if (TalentTabEntry const* tab = sTalentTabStore.LookupEntry(talentInfo->TalentTab))
-                    if (tab->tabpage < 3)
+                    // MergedWorlds stage 5 (chunk 5.3): the three trees are the class byte's; a WoW Secondary's talents (tab pages 0 to 2 of
+                    // another class) are not counted into them.  With one WoW class every talent is the byte's: the stock count
+                    if (tab->tabpage < 3 && (tab->ClassMask & getClassMask()) != 0)
                     {
                         // find current talent rank
                         uint8 currentTalentRank = 0;
@@ -15876,7 +17361,9 @@ uint8 Player::GetMostPointsTalentTree() const
         if (itr->second->State != PLAYERSPELL_REMOVED && itr->second->IsInSpec(GetActiveSpec()))
             if (TalentEntry const* talentInfo = sTalentStore.LookupEntry(itr->second->talentID))
                 if (TalentTabEntry const* tab = sTalentTabStore.LookupEntry(talentInfo->TalentTab))
-                    if (tab->tabpage < 3)
+                    // MergedWorlds stage 5 (chunk 5.3): the three trees are the class byte's; a WoW Secondary's talents (tab pages 0 to 2 of
+                    // another class) are not counted into them.  With one WoW class every talent is the byte's: the stock count
+                    if (tab->tabpage < 3 && (tab->ClassMask & getClassMask()) != 0)
                     {
                         // find current talent rank
                         uint8 currentTalentRank = 0;
@@ -16185,6 +17672,7 @@ void Player::RefundItem(Item* item)
     if (item->IsRefundExpired())    // item refund has expired
     {
         item->SetNotRefundable(this);
+        LearnBoundAppearance(item);                         // MW-DEV 66c (D801): the refund window ended with the item kept
         WorldPacket data(SMSG_ITEM_REFUND_RESULT, 8 + 4);
         data << item->GetGUID();                     // Guid
         data << uint32(10);                          // Error!
@@ -16222,6 +17710,55 @@ void Player::RefundItem(Item* item)
                 break;
             }
         }
+    }
+
+    // MergedWorlds stage 9 chunk 9.8 (TODO T129): the cost items are checked above one kind at a time, and the grant below asserted when they did not
+    // fit together (a crash a player could reach: an equipped or banked item, whose place does not free into the bags, refunded for two kinds with
+    // room for one).  So they are now also checked together, as the grant stores them: after the refunded item has left its place (it is destroyed
+    // first), through the four inventories' simulation the trade uses.  Refused whole, before anything changes, with the stock answer; the item
+    // stays refundable.  A refund that passes is unchanged.  A bag with items in it is refused too: its destroy would take its contents with it
+    if (!store_error && item->IsNotEmptyBag())
+        store_error = true;
+    if (!store_error)
+    {
+        std::vector<Item*> costItems;
+        for (uint8 i = 0; i < MAX_ITEM_EXTENDED_COST_REQUIREMENTS && !store_error; ++i)
+        {
+            uint32 count = iece->reqitemcount[i];
+            uint32 itemid = iece->reqitem[i];
+            if (!count || !itemid)
+                continue;
+            ItemTemplate const* costProto = sObjectMgr->GetItemTemplate(itemid);
+            if (!costProto)
+            {
+                store_error = true;
+                break;
+            }
+            // One test item a stack, as the grant's StoreNewItem places them (never stored, never saved, deleted below)
+            uint32 const maxStack = std::max<uint32>(1, costProto->GetMaxStackSize());
+            for (uint32 left = count; left > 0;)
+            {
+                uint32 const part = std::min(left, maxStack);
+                // A clone: no random property is rolled, so the test item never marks itself changed and never enters the save queue, where it
+                // would dangle after the delete below
+                Item* costItem = Item::CreateItem(itemid, part, this, true);
+                if (!costItem)
+                {
+                    store_error = true;
+                    break;
+                }
+                costItems.push_back(costItem);
+                left -= part;
+            }
+        }
+        if (!store_error && !costItems.empty() && CanStoreItems(costItems.data(), int(costItems.size()), nullptr, item) != EQUIP_ERR_OK)
+        {
+            store_error = true;
+            LOG_INFO("server.mwclass", "Player::RefundItem: player {} ({}): the refund of item {} (entry {}) is not made: its {} cost item(s) do not fit together",
+                GetName(), GetGUID().GetCounter(), item->GetGUID().GetCounter(), item->GetEntry(), uint32(costItems.size()));
+        }
+        for (Item* costItem : costItems)
+            delete costItem;
     }
 
     if (store_error)
@@ -16265,8 +17802,19 @@ void Player::RefundItem(Item* item)
         if (count && itemid)
         {
             ItemPosCountVec dest;
-            InventoryResult msg = CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemid, count);
-            ASSERT(msg == EQUIP_ERR_OK); /// Already checked before
+            uint32 noSpace = 0;
+            InventoryResult msg = CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemid, count, &noSpace);
+            // MergedWorlds chunk 9.8: checked together above, so this cannot fail; if it ever does, the item is already destroyed and a refusal is no
+            // longer possible: what does not fit goes by mail (no assert), what fits is stored
+            if (msg != EQUIP_ERR_OK)
+            {
+                LOG_ERROR("server.mwclass", "Player::RefundItem: player {} ({}): cost item {} x{} does not fit after the check ({}, {} without a place)", GetName(),
+                    GetGUID().GetCounter(), itemid, count, uint32(msg), noSpace);
+                MailItemsWithNoRoom(itemid, count, noSpace ? noSpace : count, msg, 0, "a refund's cost item");
+                if (noSpace == 0 || noSpace >= count || dest.empty())
+                    continue;
+                count -= noSpace;
+            }
             Item* it = StoreNewItem(dest, itemid, true, true);
             SendNewItem(it, count, true, false, true);
         }
@@ -16437,7 +17985,7 @@ void Player::_LoadPetStable(uint8 petStableSlots, PreparedQueryResult result)
     }
 
     //         0      1        2      3    4           5     6     7        8          9       10            11      12        13              14       15
-    // SELECT id, entry, modelid, level, exp, Reactstate, slot, name, renamed, curhealth, curmana, curhappiness, abdata, savetime, CreatedBySpell, PetType FROM character_pet WHERE owner = ?
+    // SELECT id, entry, modelid, level, exp, Reactstate, slot, name, renamed, curhealth, curmana, curhappiness, abdata, savetime, CreatedBySpell, PetType, mw_world, mw_class_key FROM character_pet WHERE owner = ?
     if (result)
     {
         do
@@ -16460,6 +18008,8 @@ void Player::_LoadPetStable(uint8 petStableSlots, PreparedQueryResult result)
             petInfo.LastSaveTime = fields[13].Get<uint32>();
             petInfo.CreatedBySpellId = fields[14].Get<uint32>();
             petInfo.Type = PetType(fields[15].Get<uint8>());
+            petInfo.MWWorld = fields[16].Get<uint8>();          // MergedWorlds class system
+            petInfo.MWClassKey = fields[17].Get<uint32>();
 
             if (slot == PET_SAVE_AS_CURRENT)
                 m_petStable->CurrentPet = std::move(petInfo);

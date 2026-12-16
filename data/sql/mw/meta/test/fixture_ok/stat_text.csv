@@ -1,0 +1,6 @@
+stat|worlds|unit|good|name|format
+1|33|0|1|Max HP|{v}% Max HP
+7|37|1|1|Crit Chance|{v}% Crit Chance
+9|0|0|-1|Cast Time|{v}% Cast Time
+28|0|4|1|Battlemage|{v} Battlemage
+32|33|2|1|Max HP|{v} Max HP

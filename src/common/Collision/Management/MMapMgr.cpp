@@ -109,10 +109,21 @@ namespace MMAP
         dtTileRef tileRef = 0;
 
         // memory allocated for data is now managed by detour, and will be deallocated when the tile is removed
-        if (dtStatusSucceed(navMesh->addTile(data, fileHeader.size, DT_TILE_FREE_DATA, 0, &tileRef)))
+        dtStatus const status = navMesh->addTile(data, fileHeader.size, DT_TILE_FREE_DATA, 0, &tileRef);
+        if (dtStatusSucceed(status))
         {
             dtMeshHeader* header = (dtMeshHeader*)data;
             LOG_DEBUG("maps", "MMAP:loadMap: Loaded mmtile {:03}[{:02},{:02}] into {:03}[{:02},{:02}]", mapId, x, y, mapId, header->x, header->y);
+            return true;
+        }
+
+        // MergedWorlds (MW-DEV small fix): nav mesh tiles are never removed when a grid unloads, so a grid created again
+        // (shutdown: Map::UnloadAll) finds its tile still in the nav mesh. addTile then fails with DT_ALREADY_OCCUPIED
+        // before it takes the buffer; the loaded tile (and its tileRef) stays as it is. Free our copy, report loaded.
+        if (dtStatusDetail(status, DT_ALREADY_OCCUPIED))
+        {
+            LOG_DEBUG("maps", "MMAP:loadMap: mmtile {:03}{:02}{:02} is already in the navmesh", mapId, x, y);
+            dtFree(data);
             return true;
         }
 

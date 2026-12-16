@@ -165,6 +165,8 @@ public:
     virtual bool LoadGameObjectFromDB(ObjectGuid::LowType guid, Map* map, bool addToMap = true);
     [[nodiscard]] bool IsRespawnCompatibilityMode() const { return _respawnCompatibilityMode; }
     void DeleteFromDB();
+    // MergedWorlds (MW-DEV A1a, astral; research 17b 7.1): on an astral twin with a physical map's spawn row (shared by both planes)
+    [[nodiscard]] bool IsSharedSpawn() const;
 
     void SetOwnerGUID(ObjectGuid owner)
     {

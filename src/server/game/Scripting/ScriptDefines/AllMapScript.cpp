@@ -73,7 +73,7 @@ namespace
                 continue;
             }
 
-            if (scriptEntry->MapID != map->GetId())
+            if (scriptEntry->MapID != map->GetId() && scriptEntry->MapID != map->GetDataId()) // MergedWorlds (MW-DEV A1a, astral): a twin runs its physical map's script
             {
                 continue;
             }

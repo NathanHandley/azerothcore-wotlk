@@ -159,7 +159,8 @@ uint32 ItemUpdateFieldFlags[CONTAINER_END] =
     UF_FLAG_PUBLIC,                                         // CONTAINER_FIELD_SLOT_1+71
 };
 
-uint32 UnitUpdateFieldFlags[PLAYER_END] =
+// MergedWorlds: sized by its rows, so a row too few or too many is a compile error (the declaration says PLAYER_END) rather than a shifted flag
+uint32 UnitUpdateFieldFlags[] =
 {
     UF_FLAG_PUBLIC,                                         // OBJECT_FIELD_GUID
     UF_FLAG_PUBLIC,                                         // OBJECT_FIELD_GUID+1
@@ -309,6 +310,57 @@ uint32 UnitUpdateFieldFlags[PLAYER_END] =
     UF_FLAG_PRIVATE | UF_FLAG_OWNER,                        // UNIT_FIELD_MAXHEALTHMODIFIER
     UF_FLAG_PUBLIC,                                         // UNIT_FIELD_HOVERHEIGHT
     UF_FLAG_NONE,                                           // UNIT_FIELD_PADDING
+    // MergedWorlds power extension: power indexes 7..31 (UpdateFields.h)
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+1
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+2
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+3
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+4
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+5
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+6
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+7
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+8
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+9
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+10
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+11
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+12
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+13
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+14
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+15
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+16
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+17
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+18
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+19
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+20
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+21
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+22
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+23
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_POWER_EXT+24
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+1
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+2
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+3
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+4
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+5
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+6
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+7
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+8
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+9
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+10
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+11
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+12
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+13
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+14
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+15
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+16
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+17
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+18
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+19
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+20
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+21
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+22
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+23
+    UF_FLAG_PUBLIC,                                         // UNIT_FIELD_MAXPOWER_EXT+24
     UF_FLAG_PUBLIC,                                         // PLAYER_DUEL_ARBITER
     UF_FLAG_PUBLIC,                                         // PLAYER_DUEL_ARBITER+1
     UF_FLAG_PUBLIC,                                         // PLAYER_FLAGS
@@ -1674,6 +1726,7 @@ uint32 UnitUpdateFieldFlags[PLAYER_END] =
     UF_FLAG_PRIVATE,                                        // PLAYER_FIELD_ACCOUNT_BANK_BYTES
     UF_FLAG_NONE,                                           // PLAYER_FIELD_ACCOUNT_BANK_PAD
 };
+static_assert(sizeof(UnitUpdateFieldFlags) / sizeof(UnitUpdateFieldFlags[0]) == PLAYER_END, "UnitUpdateFieldFlags needs one row per unit and player field");
 
 uint32 GameObjectUpdateFieldFlags[GAMEOBJECT_END] =
 {
