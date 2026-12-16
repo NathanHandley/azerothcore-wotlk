@@ -447,6 +447,7 @@ public: /* PlayerScript */
     bool OnPlayerCanUnequipItem(Player* player, uint16 pos, bool swap);
     bool OnPlayerCanHoldOffHandWeapon(Player* player, ItemTemplate const* proto); // MergedWorlds (MW-DEV R8a-4, W5)
     bool OnPlayerCanHoldOffHandWithMainHand(Player* player, ItemTemplate const* mainHandProto); // MergedWorlds (MW-DEV4 S8, Lane RO; Lane Core review)
+    uint8 GetViewerLookWorld(Player const* viewer, Player const* wearer, uint8 fieldWorld); // MergedWorlds (MW-DEV 66e-1, Rev 2a): the lowest answer
     bool OnPlayerCanUseItem(Player* player, ItemTemplate const* proto, InventoryResult& result);
     bool OnPlayerCanSaveEquipNewItem(Player* player, Item* item, uint16 pos, bool update);
     bool OnPlayerCanApplyEnchantment(Player* player, Item* item, EnchantmentSlot slot, bool apply, bool apply_dur, bool ignore_condition);

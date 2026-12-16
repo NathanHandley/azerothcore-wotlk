@@ -3832,17 +3832,19 @@ void Player::QuickEquipItem(uint16 pos, Item* pItem)
 
 void Player::SetVisibleItemSlot(uint8 slot, Item* pItem)
 {
-    if (pItem)
-    {
-        SetUInt32Value(PLAYER_VISIBLE_ITEM_1_ENTRYID + (slot * 2), pItem->GetEntry());
-        SetUInt16Value(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + (slot * 2), 0, pItem->GetEnchantmentId(PERM_ENCHANTMENT_SLOT));
-        SetUInt16Value(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + (slot * 2), 1, pItem->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT));
-    }
-    else
-    {
-        SetUInt32Value(PLAYER_VISIBLE_ITEM_1_ENTRYID + (slot * 2), 0);
-        SetUInt32Value(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + (slot * 2), 0);
-    }
+    // MW-DEV 66e-1 (66e design E16): the field world's look over the worn item (hidden: nothing; an applied look: it, with the worn item's enchants;
+    // an armor look shows with nothing worn, a weapon look needs a worn item; else the worn item, as stock).  With no applied row this is the stock body
+    uint32 entry = 0;
+    uint16 permEnchant = 0;
+    uint16 tempEnchant = 0;
+    _GetLookEntryFor(GetLookFieldWorld(), slot, pItem, entry, permEnchant, tempEnchant);
+    SetUInt32Value(PLAYER_VISIBLE_ITEM_1_ENTRYID + (slot * 2), entry);
+    SetUInt16Value(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + (slot * 2), 0, permEnchant);
+    SetUInt16Value(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + (slot * 2), 1, tempEnchant);
+    // PLAN-66e1 D1.2: while another world's look is in the fields, a viewer shown another world's look (Rev 2a) may need this slot though the stored
+    // value did not move (an equip under an applied look)
+    if (HasViewerPatchableLookFields())
+        MarkLookFieldsForViewers(1u << slot);
 
     sScriptMgr->OnPlayerAfterSetVisibleItemSlot(this, slot, pItem);
 }
@@ -5843,11 +5845,18 @@ void Player::ApplyEnchantment(Item* item, EnchantmentSlot slot, bool apply, bool
     }
 
     // visualize enchantment at player and equipped items
+    // MW-DEV 66e-1 (66e design 6.1, the :5646 guard): a slot hidden in the field world shows no enchant, else a poison or oil on a hidden weapon
+    // leaks a glow; PLAN-66e1 D1.2: while another world's look is in the fields, viewers shown another world's look get the slot again
+    bool const lookHidden = item->GetSlot() < MW_APPEARANCE_SLOTS && GetAppliedLook(GetLookFieldWorld(), item->GetSlot()).hidden &&
+        MWAppearance::GetHandler(GetLookFieldWorld()) && (MWAppearance::GetHandler(GetLookFieldWorld())->GetSlotMask() & (1u << item->GetSlot()));
     if (slot == PERM_ENCHANTMENT_SLOT)
-        SetUInt16Value(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + (item->GetSlot() * 2), 0, apply ? item->GetEnchantmentId(slot) : 0);
+        SetUInt16Value(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + (item->GetSlot() * 2), 0, apply && !lookHidden ? item->GetEnchantmentId(slot) : 0);
 
     if (slot == TEMP_ENCHANTMENT_SLOT)
-        SetUInt16Value(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + (item->GetSlot() * 2), 1, apply ? item->GetEnchantmentId(slot) : 0);
+        SetUInt16Value(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + (item->GetSlot() * 2), 1, apply && !lookHidden ? item->GetEnchantmentId(slot) : 0);
+
+    if ((slot == PERM_ENCHANTMENT_SLOT || slot == TEMP_ENCHANTMENT_SLOT) && item->GetSlot() < MW_APPEARANCE_SLOTS && HasViewerPatchableLookFields())
+        MarkLookFieldsForViewers(1u << item->GetSlot());
 
     if (apply_dur)
     {
@@ -6795,9 +6804,9 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     _LoadClassEquipChoices(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_CHOICES));
 
     // MW-DEV 66c (66e design Rev 2 section 2.4): the learned appearances, before _LoadInventory (its QuickEquipItem reaches VisualizeItem; 66e's
-    // SetVisibleItemSlot reads the looks there).  The applied and outfit rows (PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_APPLIED and the two outfit
-    // indices) are read here too once 66e builds their memory
+    // SetVisibleItemSlot reads the looks there).  MW-DEV 66e-1: the applied looks too (the outfit rows are read by 66e-2)
     _LoadLearnedAppearances(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_LEARNED));
+    _LoadAppliedLooks(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_APPLIED));
 
     _LoadInventory(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY), time_diff);
 
@@ -6824,6 +6833,10 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
 
     // Every worn item's effects in one go (stage 8: moved here from the end of _LoadInventory, so an item the placement above wore is counted too)
     _ApplyAllItemMods();
+
+    // MW-DEV 66e-1 (66e design 2.4, E16): the load writes the visible fields only for filled slots, so an armor look over an empty slot (D805) is drawn
+    // here, once every placement above is done.  The shown world is Azeroth until a module sets it at the arrival
+    RefreshVisibleLooks();
 
     // update items with duration and realtime
     UpdateItemDuration(time_diff, true);
@@ -9688,6 +9701,7 @@ void Player::SaveToDB(CharacterDatabaseTransaction trans, bool create, bool logo
     _SaveSpells(trans);
     _SaveLearnedClassSpells(trans);                         // MergedWorlds stage 6 chunk 6.1: the learned record (chunk 6.2: with the live rows it adopted)
     _SaveLearnedAppearances(trans);                         // MW-DEV 66c: the learned appearances not written yet (a learn the save block held back, M1)
+    _SaveAppliedLooks(trans);                               // MW-DEV 66e-1: the applied looks changed since the last save
     _SaveSpellCooldowns(trans, logout);
     _SaveActions(trans);
     _SaveAuras(trans, logout);

@@ -25,6 +25,7 @@
 #include "MWWorlds.h"
 #include "Player.h"
 #include <array>
+#include <atomic>
 
 static_assert(MW_APPEARANCE_SLOTS == EQUIPMENT_SLOT_END, "a look slot is an EQUIPMENT_SLOT_* (66e design E8)");
 
@@ -209,4 +210,92 @@ char const* MWAppearance::GetSourceName(uint8 source)
     };
     static_assert(MW_APPEARANCE_SOURCE_IMPORTED_ACCOUNT == 8 && MAX_MW_APPEARANCE_SOURCES == 9, "one name per MWAppearanceSource value");
     return source < names.size() ? names[source] : "unknown";
+}
+
+// MW-DEV 66e-1 (PLAN-66e1 D5, Lane Core's ADD 3; rig only): the stand-in handlers of a self-test server.  Stock-slot handlers that count and log their
+// change-hook calls (P10), made only for a world no module registered a handler for by the time World::SetInitialWorldSettings calls this (after every
+// OnAfterConfigLoad), once per process
+namespace
+{
+    class MWSelfTestStandInHandler : public MWStockSlotAppearanceHandler
+    {
+    public:
+        MWSelfTestStandInHandler(uint8 world, uint32 slotMask, bool offersForeignArmor, char const* name)
+            : MWStockSlotAppearanceHandler(world, slotMask, offersForeignArmor), _name(name) { }
+
+        char const* GetName() const override { return _name; }
+
+        // P6's "IsLookOfferedTo false" row: a stand-in never offers a poor-quality (grey) item, so the refusal has a driver before 66g's real rule
+        bool IsLookOfferedTo(Player const* /*player*/, ItemTemplate const* proto, uint8 /*slot*/) const override
+        {
+            return proto && proto->Quality != ITEM_QUALITY_POOR;
+        }
+
+        void OnAppliedLooksChanged(Player* player, uint32 changedSlots, uint8 cause) override
+        {
+            uint32 const calls = ++_calls;
+            LOG_INFO("server.mwtransmog", "MWAppearance stand-in {}: OnAppliedLooksChanged player {} ({}) slots 0x{:05X} cause {} (call {})", _name,
+                player ? player->GetName() : std::string("<none>"), player ? player->GetGUID().ToString() : std::string(), changedSlots, uint32(cause), calls);
+        }
+
+        [[nodiscard]] uint32 GetCalls() const { return _calls.load(); }
+
+    private:
+        char const* _name;
+        std::atomic<uint32> _calls{ 0 };
+    };
+
+    // 66g's Midgard slots (66e design 4: 0, 1, 2, 14, 15, 16) and D705's Norrath slots (no Shoulder, Shirt or Tabard: 11)
+    constexpr uint32 StandInMidgardSlotMask = (1u << EQUIPMENT_SLOT_HEAD) | (1u << EQUIPMENT_SLOT_NECK) | (1u << EQUIPMENT_SLOT_SHOULDERS) |
+        (1u << EQUIPMENT_SLOT_BACK) | (1u << EQUIPMENT_SLOT_MAINHAND) | (1u << EQUIPMENT_SLOT_OFFHAND);
+    constexpr uint32 StandInNorrathSlotMask = AzerothLookSlotMask & ~((1u << EQUIPMENT_SLOT_SHOULDERS) | (1u << EQUIPMENT_SLOT_BODY) | (1u << EQUIPMENT_SLOT_TABARD));
+
+    MWSelfTestStandInHandler& MidgardStandIn()
+    {
+        static MWSelfTestStandInHandler handler(MW_WORLD_MIDGARD, StandInMidgardSlotMask, true, "Midgard stand-in (self-test)");
+        return handler;
+    }
+
+    MWSelfTestStandInHandler& NorrathStandIn()
+    {
+        static MWSelfTestStandInHandler handler(MW_WORLD_NORRATH, StandInNorrathSlotMask, false, "Norrath stand-in (self-test)");
+        return handler;
+    }
+
+    bool s_standInsDone = false;
+    bool s_standInRegistered[MAX_MW_WORLDS] = { };
+}
+
+void MWAppearance::RegisterSelfTestStandIns(bool selfTest)
+{
+    if (s_standInsDone)
+        return;                                                 // once per process (ADD 3)
+    s_standInsDone = true;
+    if (!selfTest)
+    {
+        LOG_INFO("server.loading", "MWAppearance: no stand-in appearance handlers (MW.SelfTest.Enable = 0)");
+        return;
+    }
+    for (MWSelfTestStandInHandler* handler : { &MidgardStandIn(), &NorrathStandIn() })
+    {
+        uint8 const world = handler->GetWorld();
+        if (GetHandler(world))
+        {
+            LOG_INFO("server.loading", "MWAppearance: world {} ({}) keeps its handler {}; no stand-in", uint32(world), MWWorlds::GetWorldName(world),
+                GetHandler(world)->GetName());
+            continue;
+        }
+        // RegisterHandler's own INFO line names it ("... stand-in (self-test)"): the one line per stand-in (Lane Core N5)
+        RegisterHandler(world, handler);
+        s_standInRegistered[world] = GetHandler(world) == handler;
+    }
+}
+
+uint32 MWAppearance::GetStandInHookCalls(uint8 world)
+{
+    if (world == MW_WORLD_MIDGARD && s_standInRegistered[MW_WORLD_MIDGARD])
+        return MidgardStandIn().GetCalls();
+    if (world == MW_WORLD_NORRATH && s_standInRegistered[MW_WORLD_NORRATH])
+        return NorrathStandIn().GetCalls();
+    return 0;
 }

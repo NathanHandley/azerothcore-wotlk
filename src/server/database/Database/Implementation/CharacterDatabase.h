@@ -767,6 +767,8 @@ enum CharacterDatabaseStatements : uint32
     CHAR_DEL_MW_APPEARANCES_LEARNED,
     CHAR_SEL_MW_APPEARANCE_APPLIED,
     CHAR_DEL_MW_APPEARANCES_APPLIED,
+    CHAR_REP_MW_APPEARANCE_APPLIED,                     // MW-DEV 66e-1: one applied look written by the save
+    CHAR_DEL_MW_APPEARANCE_APPLIED_SLOT,                // MW-DEV 66e-1: one cleared slot's row removed by the save
     CHAR_SEL_MW_OUTFITS,
     CHAR_DEL_MW_OUTFITS,
     CHAR_SEL_MW_OUTFIT_SLOTS,

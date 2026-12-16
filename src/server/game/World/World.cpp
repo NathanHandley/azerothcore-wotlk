@@ -64,7 +64,9 @@
 #include "LootMgr.h"
 #include "M2Stores.h"
 #include "MWClasses.h"
+#include "MWAppearance.h"
 #include "MWExperience.h"
+#include "MWSelfTest.h"
 #include "MWMetaMgr.h"
 #include "MWModuleGuardians.h"
 #include "MWPowers.h"
@@ -1130,6 +1132,9 @@ void World::SetInitialWorldSettings()
     // against the summon-properties store (SummonProperties.dbc and summonproperties_dbc, loaded with the DBC stores); frozen from here on
     LOG_INFO("server.loading", "Checking MergedWorlds module guardians...");
     MWModuleGuardians::Freeze();
+    // MW-DEV 66e-1 (PLAN-66e1 D5, ADD 3): a self-test server's stand-in appearance handlers for the worlds no module registered one for (after every
+    // OnAfterConfigLoad above, so a module's handler always wins); once, never on a config reload
+    MWAppearance::RegisterSelfTestStandIns(sMWSelfTest->IsEnabled());
     // Research 37, feed50: the Secondary experience feed's keys and gate (MWExperience.h; the cross-world baseline tables of 37-E1 are gone)
     sMWExperience->LogGate("startup");
 

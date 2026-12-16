@@ -76,6 +76,9 @@ void Player::Update(uint32 p_time)
     // MergedWorlds (CORE-QUEUE 8c, D1821): the Progression summary, at most once a second when something changed
     UpdateProgressionSummary(p_time);
 
+    // MW-DEV 66e-1 (E23, Rev 2 S3): the 0x550 a dropped or refused 0x553 owes at its 250 ms window's end
+    UpdateTransmogStateResync();
+
     // used to implement delayed far teleports
     SetMustDelayTeleport(true);
     ProcessSpellQueue();

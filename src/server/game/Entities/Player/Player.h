@@ -31,6 +31,7 @@
 #include "InstanceSaveMgr.h"
 #include "Item.h"
 #include "MWAppearance.h"
+#include "MWWorlds.h"
 #include "MWClasses.h"
 #include "MWCreateBlock.h"
 #include "MWLoginIdentityState.h"
@@ -3021,12 +3022,71 @@ public:
     [[nodiscard]] bool HasLearnedAppearance(uint32 itemEntry) const;                         // by entry
     [[nodiscard]] bool HasLearnedLook(uint8 world, uint8 slot, uint32 lookKey) const;        // by look (E5, E6)
     [[nodiscard]] bool TeachesNewLook(ItemTemplate const* proto) const;                      // E6: some world's slot the item draws in has no learned look
+    // MW-DEV 66d (research 20 T.4 as amended by 66e design E6, E10, E11; PLAN-66d D1-D9): the Collect slot's consume of the item at (bag, slot), whose
+    // guid must be itemGuid.  Every test first (one chat line and refusal set on the first that fails; nothing changed).  A bound item not learned is
+    // learned in place and kept (source BOUND, D1); an unbound one is consumed: one of it destroyed and its learned row (source CONSUMED) written in
+    // ONE characters transaction with the inventory, then the chat line and 0x556.  The player's own thread (0x557 is PROCESS_INPLACE; the GM command)
+    bool ConsumeAppearanceItem(uint8 bag, uint8 slot, ObjectGuid itemGuid, std::string* refusal);
     [[nodiscard]] uint32 GetLearnedAppearanceCount() const { return uint32(m_mwLearnedAppearances.size()); }
     [[nodiscard]] std::unordered_map<uint32, MWLearnedAppearance> const& GetLearnedAppearances() const { return m_mwLearnedAppearances; }
     [[nodiscard]] bool AreAppearancesBuilt() const { return m_mwClassSet.loaded && (m_mwClassSet.flags & MW_CHARACTER_FLAG_APPEARANCES_BUILT) != 0; }
     // GM .appearance reset: forgets every learned appearance (memory and rows, at once); withPass also clears the 0x80 marker, so the first-login pass
     // runs again at the next login.  Refused (false, refusal set) when GetSaveBlockReason blocks.  The world thread while the maps are idle
     bool ResetLearnedAppearances(bool withPass, std::string& refusal);
+
+    // MW-DEV 66e-1, core transmog: the applied looks and the shown identity (66e design Rev 2 + 2a sections 5.3-5.5, 6.1, 7.1-7.3; PLAN-66e1 D1-D6 with
+    // Lane Core's ADD 1-3; PlayerAppearance.cpp).  slot is an EQUIPMENT_SLOT_* in every world (E8).  The player's own thread unless said
+    //
+    // A world's applied row of slot (66g A4): unset out of range.  Also safe from the world thread while no map updates
+    [[nodiscard]] MWAppliedLook GetAppliedLook(uint8 world, uint8 slot) const;
+    [[nodiscard]] uint32 GetAppearanceItem(uint8 world, uint8 slot) const;                    // the applied item, 0 when none or hidden
+    // What world's slot shows now, for a module that draws from templates (mod-everquest's mirror): the applied template, else the worn item's, else
+    // nullptr; hidden true when the slot is hidden (then nullptr).  A weapon slot never shows a look with nothing worn (D805)
+    [[nodiscard]] ItemTemplate const* GetShownLookTemplate(uint8 world, uint8 slot, bool* hidden = nullptr) const;
+    [[nodiscard]] uint32 GetCoveredLookSlots(uint8 world) const;                             // the OR of GetCoveredSlotMask over world's applied rows
+    // E18, all or nothing (0x553, the GM tool; 0x555 in 66e-2): every change validated first (5.5); on a refusal nothing changes, the player gets one chat
+    // line, refusal gets "<fixed why>[: detail]" and the log one INFO line with the fixed reason first.  On success: memory (written by the next save),
+    // the visible fields when world is the field world (else the D1.2 mark), the world handler's OnAppliedLooksChanged once with the changed slots
+    // (E17), then 0x550.  Never during the login load
+    bool ApplyLooks(uint8 world, std::vector<MWLookChange> const& changes, uint8 cause, std::string* refusal);
+    // E12 (7.1): the world whose identity the character shows now (Azeroth 0, Midgard 1, Primal Earth 2, Norrath 5): set by the module that decides
+    // the look (mod-rowow's RefreshWorldIdentityLook, 66g) and reporting the look that is ON (Rev 2 S1).  Memory only, never saved: Azeroth from the
+    // load until a module sets it.  A no-op when unchanged.  When the field world (GetLookFieldWorld) changes: the 19 visible slots are rewritten,
+    // all 38 fields are marked for every viewer (ADD 1) and the values update cache is dropped; the change hook is not called (5.4).  A world >=
+    // MAX_MW_WORLDS: one error line, nothing set.  The thread that runs the player, the arrival before AddToMap included
+    void SetShownIdentityWorld(uint8 world);
+    [[nodiscard]] uint8 GetShownIdentityWorld() const { return m_mwShownIdentityWorld; }
+    // E13 (Rev 1, Rev 2 S1/S2): the world whose looks the visible fields carry: the shown world when it has a handler; MW_LOOK_FIELD_WORLD_NONE (the
+    // worn items, no look) while Primal Earth is shown (D711, Lane Core's ruling); else Azeroth
+    [[nodiscard]] uint8 GetLookFieldWorld() const;
+    // The fields are patchable (the field world is not Azeroth and not NONE): only then can a viewer be given another world's look (Rev 2a), so
+    // only then does a create carry all 38 fields (D1.1) and are fields marked for the viewers (D1.2)
+    [[nodiscard]] bool HasViewerPatchableLookFields() const;
+    // Rev 1 (T2, T4): the entry and the two enchants slot WOULD carry in the visible fields if world were the field world (E16's steps), changing
+    // nothing.  For the per-viewer look (Rev 2a) and the world-0 list look (E14).  The player's map thread, the values-update build included
+    void GetWorldLookEntry(uint8 world, uint8 slot, uint32& entry, uint16& permEnchant, uint16& tempEnchant) const;
+    // E16: SetVisibleItemSlot again for the slots of slotMask (the worn item of each)
+    void RefreshVisibleLooks(uint32 slotMask = MW_APPEARANCE_ALL_SLOTS);
+    // PLAN-66e1 D1.2 and ADD 2 (public): marks both visible fields of each slot of slotMask changed, so the next values update carries them to every
+    // viewer even when the stored value did not change, and each viewer's look (Rev 2a: GetViewerLookWorld) is worked out again.  The core calls it
+    // where a viewer's answer world may have moved without the stored field (an apply in another world, an equip or enchant, while the field world is
+    // patchable: not Azeroth, not none) and on every field-world change.  A module whose GetViewerLookWorld answer depends on anything but the wearer's visibility and the
+    // viewer's login-fixed facts calls it on the wearer (all slots) when that input changes.  The player's thread
+    void MarkLookFieldsForViewers(uint32 slotMask = MW_APPEARANCE_ALL_SLOTS);
+    // Rev 2a: in the values update built for viewer (its own copy, never the cached buffer), while this player's fields are patchable (HasViewerPatchableLookFields): asks
+    // ScriptMgr::GetViewerLookWorld once (lowest answer wins) and, when that differs from the field world, writes GetWorldLookEntry(answer, ...) into
+    // every visible-item field the update carries.  Called by Unit::PatchValuesUpdate before the modules' OnPatchValuesUpdate.  The wearer's map thread
+    void PatchViewerLookFields(ByteBuffer& valuesUpdateBuf, BuildValuesCachePosPointers const& posPointers, Player* viewer) const;
+    // 0x550 (7.2), why: "login", "apply" or "resync" for its INFO line.  Sent at login (once per session: not again at a far teleport, the client keeps
+    // its Lua state) and after an accepted, dropped or refused request
+    void SendTransmogState(char const* why);
+    // E23, Rev 2 S3: a dropped or refused 0x553 resyncs the client with at most one 0x550 per 250 ms window (now, or when the window ends)
+    void RequestTransmogStateResync();
+    void UpdateTransmogStateResync();                                                        // Player::Update: the window-end resend
+    // PLAN-66e1 D5 (rig only, .appearance viewerworld): this player as a VIEWER answers GetViewerLookWorld with world (MAX_MW_WORLDS: off).  Read in
+    // other players' values builds on the same map; written by the GM command while the maps are idle.  Takes effect for updates built after it
+    void SetSelfTestViewerLookWorld(uint8 world) { m_mwSelfTestViewerLookWorld = world; }
+    [[nodiscard]] uint8 GetSelfTestViewerLookWorld() const { return m_mwSelfTestViewerLookWorld; }
     // D803: at the end of the login load, when the 0x80 marker is not set: asks the database for the bound items the character owns and its parked
     // classes' rewarded quests (one async query); the answer runs the pass (_RunFirstLoginAppearancePass)
     void StartFirstLoginAppearancePass();
@@ -4931,6 +4991,12 @@ protected:
     // D803 with the answer StartFirstLoginAppearancePass asked for
     void _LoadLearnedAppearances(PreparedQueryResult result);
     void _SaveLearnedAppearances(CharacterDatabaseTransaction trans);
+    // MW-DEV 66e-1: the applied looks read at login (query 64, before _LoadInventory: its equips reach SetVisibleItemSlot) and their changed rows
+    // written in the character's save (REPLACE, or DELETE for a cleared slot); _GetLookEntryFor: E16's steps for world and slot with worn as the item
+    // worn there
+    void _LoadAppliedLooks(PreparedQueryResult result);
+    void _SaveAppliedLooks(CharacterDatabaseTransaction trans);
+    void _GetLookEntryFor(uint8 world, uint8 slot, Item const* worn, uint32& entry, uint16& permEnchant, uint16& tempEnchant) const;
     bool _LearnAppearance(uint32 itemEntry, uint8 source, std::vector<uint32>* learned, bool* relabeled = nullptr);
     [[nodiscard]] bool _HoldsOwnAppearance(uint32 itemEntry) const;
     void _WriteLearnedAppearancesNow(char const* why);
@@ -5334,6 +5400,17 @@ protected:
     bool m_mwAppearancesLoaded = false;
     uint32 m_mwBoundLearnHold = 0;
     std::vector<ObjectGuid> m_mwHeldBoundLearns;
+    // MW-DEV 66e-1 (66e design 2.3; the player's own thread): the applied looks per world and slot; the (world, slot) rows changed since the last save
+    // (bit s of [world]); the shown identity's world (E12, never saved); inside a handler's OnAppliedLooksChanged (no re-entry); the last 0x550 sent
+    // (getMSTime) and a resync owed at its window's end (E23, S3); the rig-only viewer answer (.appearance viewerworld, MAX_MW_WORLDS: off)
+    MWAppliedLook m_mwApplied[MAX_MW_WORLDS][MW_APPEARANCE_SLOTS];
+    uint32 m_mwAppliedDirty[MAX_MW_WORLDS] = { };
+    uint32 m_mwAppliedUnheld[MAX_MW_WORLDS] = { };       // N3: (world, slot) rows in the database that the load did not hold (template gone)
+    uint8 m_mwShownIdentityWorld = MW_WORLD_AZEROTH;
+    bool m_mwInLookChangeHook = false;
+    uint32 m_mwTransmogStateSentMS = 0;
+    bool m_mwTransmogResyncPending = false;
+    uint8 m_mwSelfTestViewerLookWorld = MAX_MW_WORLDS;
     // Stage 6 chunk 6.2 (the player's own thread): the gate switched off for this session (a take-over that did not commit: the character plays as
     // before chunk 6.2 until its next login, which tries again); the states to be worked out again; packets made quiet while the states change;
     // the live rows _LoadSpells held back from the map (spell, spec mask) for the gate to take over; the live rows of adopted spells still to be

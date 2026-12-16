@@ -27,17 +27,27 @@
  *   .appearance reset [pass]      forgets every learned appearance (memory and rows, at once); with "pass" the first-login pass runs again at the
  *                                 next login.  Refused while the character's save is refused (Player::GetSaveBlockReason)
  *
- * 66e adds apply, show, outfit and shownworld here.  The world thread while the maps are idle, as every player command.
+ * MW-DEV 66e-1 (66e design 7.3; PLAN-66e1 D5):
+ *   .appearance apply <world> <slot> <item>|hide|clear   one change through Player::ApplyLooks (cause GM: the same validation, hook and 0x550 as 0x553)
+ *   .appearance show [world]      (read only) the applied rows, covered mask, shown world, field world, and the stand-ins' hook calls
+ *   .appearance shownworld <world>    rig only: Player::SetShownIdentityWorld (a module's next refresh overwrites it).  Refused unless
+ *                                 MW.SelfTest.Enable was 1 at startup (Rev 2 M4)
+ *   .appearance viewerworld <world>|off   rig only, same gate: the selected player, as a VIEWER, answers GetViewerLookWorld with world (PLAN-66e1 D5);
+ *                                 for updates built after it (a re-create shows it in full)
+ * 66e-2 adds outfit.  The world thread while the maps are idle, as every player command.
  */
 
 #include "Chat.h"
 #include "CommandScript.h"
+#include "Item.h"
 #include "ItemTemplate.h"
 #include "MWAppearance.h"
+#include "MWSelfTest.h"
 #include "MWWorlds.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "ScriptMgr.h"
+#include "StringConvert.h"
 #include "StringFormat.h"
 #include <algorithm>
 #include <vector>
@@ -56,6 +66,11 @@ public:
             { "learn",  HandleLearnCommand,     SEC_GAMEMASTER, Console::No },
             { "list",   HandleListCommand,      SEC_GAMEMASTER, Console::No },
             { "reset",  HandleResetCommand,     SEC_GAMEMASTER, Console::No },
+            { "consume", HandleConsumeCommand,  SEC_GAMEMASTER, Console::No },
+            { "apply",  HandleApplyCommand,     SEC_GAMEMASTER, Console::No },
+            { "show",   HandleShowCommand,      SEC_GAMEMASTER, Console::No },
+            { "shownworld", HandleShownWorldCommand, SEC_GAMEMASTER, Console::No },
+            { "viewerworld", HandleViewerWorldCommand, SEC_GAMEMASTER, Console::No },
         };
         static ChatCommandTable commandTable =
         {
@@ -69,6 +84,12 @@ public:
         handler->SendSysMessage(text);
         handler->SetSentErrorMessage(true);
         return false;
+    }
+
+    // MW-DEV 66e-1: a field world for the GM lines ("none": MW_LOOK_FIELD_WORLD_NONE, Primal Earth shown)
+    static std::string FieldWorldText(uint8 world)
+    {
+        return world == MW_LOOK_FIELD_WORLD_NONE ? std::string("none") : Acore::StringFormat("{}", uint32(world));
     }
 
     static std::string LookText(ItemTemplate const* proto)
@@ -125,6 +146,150 @@ public:
                 proto->ItemId));
         handler->SendSysMessage(Acore::StringFormat("appearance learn: {} learned item {} ({}): {}; {} learned in all", target->GetName(), proto->ItemId, proto->Name1,
             LookText(proto), target->GetLearnedAppearanceCount()));
+        return true;
+    }
+
+    // MW-DEV 66d: .appearance consume <bag> <slot>: the Collect slot's consume (Player::ConsumeAppearanceItem, the path 0x557 takes) of the item at
+    // (bag, slot) of your own bags, named by its own guid.  The player gets the same line as from the packet; the GM gets the reason
+    static bool HandleConsumeCommand(ChatHandler* handler, uint8 bag, uint8 slot)
+    {
+        Player* player = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+        if (!player)
+            return Fail(handler, "appearance consume: no player");
+        Item* item = player->GetItemByPos(bag, slot);
+        ObjectGuid const itemGuid = item ? item->GetGUID() : ObjectGuid::Empty;
+        uint32 const entry = item ? item->GetEntry() : 0;
+        uint32 const before = player->GetLearnedAppearanceCount();
+        std::string refusal;
+        if (!player->ConsumeAppearanceItem(bag, slot, itemGuid, &refusal))
+            return Fail(handler, Acore::StringFormat("appearance consume: bag {} slot {}: refused: {}", uint32(bag), uint32(slot), refusal));
+        handler->SendSysMessage(Acore::StringFormat("appearance consume: bag {} slot {}: item {} ({}): done; learned {} -> {}", uint32(bag), uint32(slot), entry,
+            itemGuid.ToString(), before, player->GetLearnedAppearanceCount()));
+        return true;
+    }
+
+    // MW-DEV 66e-1: .appearance apply <world> <slot> <item>|hide|clear: one change, all the 0x553 rules (cause GM)
+    static bool HandleApplyCommand(ChatHandler* handler, uint8 world, uint8 slot, std::string what)
+    {
+        Player* target = handler->getSelectedPlayerOrSelf();
+        if (!target)
+            return Fail(handler, "appearance apply: select a player");
+        if (target != handler->GetSession()->GetPlayer() && handler->HasLowerSecurity(target, ObjectGuid::Empty))
+            return false;
+        MWLookChange change;
+        change.slot = slot;
+        if (what == "hide")
+            change.op = MW_LOOK_OP_HIDE;
+        else if (what == "clear")
+            change.op = MW_LOOK_OP_CLEAR;
+        else
+        {
+            Optional<uint32> item = Acore::StringTo<uint32>(what);
+            if (!item || !*item)
+                return Fail(handler, "appearance apply: the last word is an item id, hide or clear");
+            change.op = MW_LOOK_OP_SET;
+            change.item = *item;
+        }
+        std::string refusal;
+        if (!target->ApplyLooks(world, { change }, MW_LOOK_CAUSE_GM, &refusal))
+            return Fail(handler, Acore::StringFormat("appearance apply: {} world {} slot {} {}: refused: {}", target->GetName(), uint32(world), uint32(slot), what, refusal));
+        uint32 entry = 0;
+        uint16 permEnchant = 0;
+        uint16 tempEnchant = 0;
+        target->GetWorldLookEntry(world, slot, entry, permEnchant, tempEnchant);
+        handler->SendSysMessage(Acore::StringFormat("appearance apply: {} world {} slot {} {}: done; world {}'s look there is item {} (enchants {} {}); field world {}",
+            target->GetName(), uint32(world), uint32(slot), what, uint32(world), entry, permEnchant, tempEnchant, FieldWorldText(target->GetLookFieldWorld())));
+        return true;
+    }
+
+    // MW-DEV 66e-1: .appearance show [world]: read only
+    static bool HandleShowCommand(ChatHandler* handler, Optional<uint8> onlyWorld)
+    {
+        Player* target = handler->getSelectedPlayerOrSelf();
+        if (!target)
+            return Fail(handler, "appearance show: select a player");
+        handler->SendSysMessage(Acore::StringFormat("appearance show: {}: shown world {}, field world {}; viewer answer {}", target->GetName(),
+            uint32(target->GetShownIdentityWorld()), FieldWorldText(target->GetLookFieldWorld()),
+            target->GetSelfTestViewerLookWorld() < MAX_MW_WORLDS ? Acore::StringFormat("{}", uint32(target->GetSelfTestViewerLookWorld())) : std::string("off")));
+        // The stored visible fields (entry/perm/temp per filled slot) and, for P20, what Azeroth's look would put there (GetWorldLookEntry(0, ...))
+        std::string fields;
+        std::string azeroth;
+        for (uint8 slot = 0; slot < MW_APPEARANCE_SLOTS; ++slot)
+        {
+            uint32 const entry = target->GetUInt32Value(PLAYER_VISIBLE_ITEM_1_ENTRYID + slot * 2);
+            uint32 const enchants = target->GetUInt32Value(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + slot * 2);
+            if (entry || enchants)
+                fields += Acore::StringFormat(" {}={}/{}/{}", uint32(slot), entry, enchants & 0xFFFF, enchants >> 16);
+            uint32 lookEntry = 0;
+            uint16 permEnchant = 0;
+            uint16 tempEnchant = 0;
+            target->GetWorldLookEntry(MW_WORLD_AZEROTH, slot, lookEntry, permEnchant, tempEnchant);
+            if (lookEntry || permEnchant || tempEnchant)
+                azeroth += Acore::StringFormat(" {}={}/{}/{}", uint32(slot), lookEntry, permEnchant, tempEnchant);
+        }
+        handler->SendSysMessage(Acore::StringFormat("  fields:{}", fields.empty() ? std::string(" none") : fields));
+        handler->SendSysMessage(Acore::StringFormat("  azeroth look:{}", azeroth.empty() ? std::string(" none") : azeroth));
+        for (uint8 world = 0; world < MAX_MW_WORLDS; ++world)
+        {
+            if (onlyWorld && *onlyWorld != world)
+                continue;
+            MWAppearanceHandler const* appearanceHandler = MWAppearance::GetHandler(world);
+            std::string rows;
+            for (uint8 slot = 0; slot < MW_APPEARANCE_SLOTS; ++slot)
+            {
+                MWAppliedLook const look = target->GetAppliedLook(world, slot);
+                if (look.IsSet())
+                    rows += Acore::StringFormat(" {}={}", uint32(slot), look.hidden ? std::string("hidden") : Acore::StringFormat("{}", look.item));
+            }
+            if (!appearanceHandler && rows.empty())
+                continue;
+            handler->SendSysMessage(Acore::StringFormat("  world {} ({}): handler {}, slots 0x{:05X}, covered 0x{:05X}, stand-in hook calls {}; applied:{}", uint32(world),
+                MWWorlds::GetWorldName(world), appearanceHandler ? appearanceHandler->GetName() : "none", appearanceHandler ? appearanceHandler->GetSlotMask() : 0u,
+                target->GetCoveredLookSlots(world), MWAppearance::GetStandInHookCalls(world), rows.empty() ? std::string(" none") : rows));
+        }
+        return true;
+    }
+
+    // MW-DEV 66e-1 (Rev 2 M4): .appearance shownworld <world>: rig only
+    static bool HandleShownWorldCommand(ChatHandler* handler, uint8 world)
+    {
+        if (!sMWSelfTest->IsEnabled())
+            return Fail(handler, "Only on a self-test server.");
+        Player* target = handler->getSelectedPlayerOrSelf();
+        if (!target)
+            return Fail(handler, "appearance shownworld: select a player");
+        if (target != handler->GetSession()->GetPlayer() && handler->HasLowerSecurity(target, ObjectGuid::Empty))
+            return false;
+        if (world >= MAX_MW_WORLDS)
+            return Fail(handler, Acore::StringFormat("appearance shownworld: {} is not a world", uint32(world)));
+        uint8 const before = target->GetLookFieldWorld();
+        target->SetShownIdentityWorld(world);
+        handler->SendSysMessage(Acore::StringFormat("appearance shownworld: {} shows world {}; field world {} -> {}", target->GetName(), uint32(world), FieldWorldText(before),
+            FieldWorldText(target->GetLookFieldWorld())));
+        return true;
+    }
+
+    // MW-DEV 66e-1 (PLAN-66e1 D5): .appearance viewerworld <world>|off: rig only; the selected player as a viewer
+    static bool HandleViewerWorldCommand(ChatHandler* handler, std::string what)
+    {
+        if (!sMWSelfTest->IsEnabled())
+            return Fail(handler, "Only on a self-test server.");
+        Player* target = handler->getSelectedPlayerOrSelf();
+        if (!target)
+            return Fail(handler, "appearance viewerworld: select a player");
+        if (target != handler->GetSession()->GetPlayer() && handler->HasLowerSecurity(target, ObjectGuid::Empty))
+            return false;
+        uint8 world = MAX_MW_WORLDS;
+        if (what != "off")
+        {
+            Optional<uint8> parsed = Acore::StringTo<uint8>(what);
+            if (!parsed || *parsed >= MAX_MW_WORLDS)
+                return Fail(handler, "appearance viewerworld: a world number or off");
+            world = *parsed;
+        }
+        target->SetSelfTestViewerLookWorld(world);
+        handler->SendSysMessage(Acore::StringFormat("appearance viewerworld: {} as a viewer answers {} (for updates built from now on)", target->GetName(),
+            world < MAX_MW_WORLDS ? Acore::StringFormat("world {}", uint32(world)) : std::string("off")));
         return true;
     }
 
