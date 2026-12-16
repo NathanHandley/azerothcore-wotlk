@@ -32,6 +32,10 @@ class Player;
 #define MAIL_BODY_ITEM_TEMPLATE 9311                        // - plain letter, A Dusty Unsent Letter: 889
 #define MAX_MAIL_ITEMS 12
 
+// MergedWorlds C4 (Lane Core): the life of a MAIL_CHECK_MASK_MW_KEPT mail, when sent and each time Player::_LoadMail renews it.  Ten years, the
+// longest system mail life in core (the no-room and dormant class mails'); the mail system has no "never"
+uint32 constexpr MW_KEPT_MAIL_LIFE_DAYS = 3650;
+
 enum MailMessageType
 {
     MAIL_NORMAL         = 0,
@@ -49,6 +53,9 @@ enum MailCheckMask : uint8
     MAIL_CHECK_MASK_COPIED      = 0x04,                     /// This mail was copied. Do not allow making a copy of items in mail.
     MAIL_CHECK_MASK_COD_PAYMENT = 0x08,
     MAIL_CHECK_MASK_HAS_BODY    = 0x10,                     /// This mail has body text.
+    MAIL_CHECK_MASK_MW_KEPT     = 0x40,                     /// MergedWorlds C4 (Lane Core): a system mail holding items kept for a world (the "Kept in Midgard" mail,
+                                                            /// Player::MailItemsKeptForWorld).  While it holds items it never expires (renewed at _LoadMail, skipped by the
+                                                            /// expiry pass) and the player can't delete or return it.  Once empty it is an ordinary mail.  The client ignores the bit
     MAIL_CHECK_MASK_MW_ZENY     = 0x80,                     /// MergedWorlds: mod-rowow's, sent in the RO form, so its money is zeny (the client doesn't read it). Kept when returned
 };
 

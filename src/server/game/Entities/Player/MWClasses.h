@@ -1095,6 +1095,17 @@ public:
     // May this bag LEAVE its HELD bag place by MoveItemToCarriedInventory?  The stock item opcodes and a selected stock bag place stay the module's
     // packet filter's; TakeCarriedItem is not asked
     virtual bool MayBagLeaveCarriedBagPlace(Player const* /*player*/, Item const* /*bag*/, uint8 /*inventory*/, uint8 /*inventoryWorld*/, std::string* /*reason*/) const { return true; }
+    // Lane Core C4 step A (DESIGN-C4.md, Rev 1; SHARED.md): may an item of this world be held, at a place of world placeWorld, by a carried inventory
+    // that is not this world's own class inventory.  Asked of the handler of proto->World (the ITEM's world), only through
+    // MWClassMgr::CanInventoryHoldWorldItem (a world with no handler: allowed).  inventory: MW_CARRIED_INVENTORY_SHARED (the Shared bags), or
+    // MW_CARRIED_INVENTORY_COUNT for the stock carried slots while a module's set borrows them (Player::AreCarriedSlotsBorrowed).  placeWorld: the
+    // world of the character's map (MapWorlds::GetWorldOfMap; at a border, the destination's).  No core exceptions: the core never overrides an
+    // answer.  A false answer does not refuse by itself: Player::CanStoreItem overflows to any loaded inventory that accepts the item.  Memory only,
+    // no database: any thread that runs the player (its map thread, the world thread while the maps are idle).  Default true.
+    // mod-rowow overrides it under #ifdef MW_CLASS_HANDLER_WORLD_ITEM_HOLD (false for a Midgard item when placeWorld is not Midgard), so the define
+    // must stay in this header beside the virtual: renaming either one silently drops the override
+    virtual bool CanInventoryHoldWorldItem(Player const* player, ItemTemplate const* proto, uint8 inventory, uint8 placeWorld) const { return true; }
+#define MW_CLASS_HANDLER_WORLD_ITEM_HOLD
     // Chunk W2a (W2.7).  The legacy import's worn-item check asks this when its SQL found the item in no core place: true and `where` when the module
     // holds it.  A blocking read is allowed.  The player's map thread (the switch).  Default false
     virtual bool IsItemHeldByModule(ObjectGuid::LowType /*characterGuid*/, ObjectGuid::LowType /*itemGuid*/, std::string& /*where*/) const { return false; }
@@ -1333,6 +1344,9 @@ public:
     bool IsClassProgressOwnedByWorld(MWClassId cls) const;
     // The class gets a carried class inventory in a slot (MWClassWorldHandler::UsesClassInventory); true for a world with no handler (today's rule)
     bool DoesClassUseClassInventory(MWClassId cls) const;
+    // Lane Core C4 step A: MWClassWorldHandler::CanInventoryHoldWorldItem of proto->World's handler; true for a null proto or a world with no
+    // handler.  The handlers are frozen at startup (RegisterWorldHandler refuses after BuildClassOwnership): any thread, no lock
+    bool CanInventoryHoldWorldItem(Player const* player, ItemTemplate const* proto, uint8 inventory, uint8 placeWorld) const;
     // Chunk W2a (W2.7): MWClassWorldHandler::IsItemHeldByModule of every registered world handler in world order; the first true wins
     bool IsItemHeldByModule(ObjectGuid::LowType characterGuid, ObjectGuid::LowType itemGuid, std::string& where) const;
     // Rows of mw_class_stage loaded (the startup line and GM .mwclass registry)

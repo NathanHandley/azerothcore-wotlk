@@ -1435,7 +1435,8 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
 
     // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 sections 5.1, 5.2 and 6.1): the world rule.  The stock carried slots are
     // the selected inventory's; a holder or held bag address is its inventory's; the keyring and the currency places are the character's and take
-    // anything as before.  With the Shared inventory selected (always before chunk 9.3) both are true and every search below is the stock one
+    // anything as before.  With the Shared inventory selected (always before chunk 9.3) both are true and every search below is the stock one, unless
+    // the item's world keeps it out of the Shared bags (or the borrowed stock slots) at the character's map (Lane Core C4 step A, _MaySelectedInventoryHold)
     bool const selectedMayHold = _MaySelectedInventoryHold(pProto);
     bool namedBagMayHold = true;
     if (bag != NULL_BAG)
@@ -2188,7 +2189,8 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
             }
 
             // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 section 5.2, D305): a stock bag place is the selected inventory's,
-            // and a class inventory's bag place takes only a bag of its class's world (the Shared inventory's any; anything while the slots are borrowed)
+            // and a class inventory's bag place takes only a bag of its class's world (the Shared inventory's and the borrowed slots' any the bag's world
+            // allows at the character's map: Lane Core C4 step A; before it, any)
             if (eslot >= INVENTORY_SLOT_BAG_START && eslot < INVENTORY_SLOT_BAG_END && !_MaySelectedInventoryHold(pProto))
                 return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
             // Chunk 9.3: nor a stock bag place of the selected class inventory that holds a row the loader left (a reserved place)
@@ -4734,11 +4736,21 @@ void Player::SwapItem(uint16 src, uint16 dst)
     // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 section 5.2, D305): a bag that enters a stock bag place while a class
     // inventory is selected must be of its class's world, and so must everything that will be in it (its own contents, or both bags' in a bag exchange,
     // which moves the full bag's contents into the empty one); else the swap is refused with nothing changed.  An item going into a stock bag or the
-    // backpack is judged by CanStoreItem, a bag by CanEquipItem; this is the contents' test.  Never while the Shared inventory is selected or the slots
-    // are borrowed
-    if (m_mwSelectedInventory != MW_CARRIED_INVENTORY_SHARED && !AreCarriedSlotsBorrowed())
+    // backpack is judged by CanStoreItem, a bag by CanEquipItem; this is the contents' test.  Never while the slots are borrowed.  Lane Core C4 step C
+    // (the step A review): with the Shared inventory selected too, where the contents' worlds keep them out of the Shared bags (CanInventoryHoldItem's
+    // two-argument form: the character's map, in play only; elsewhere and out of play it holds anything, as before C4), with "That item stays in
+    // <world>." for the first item refused
+    if (!AreCarriedSlotsBorrowed())
     {
-        auto mayHold = [this](Item const* item) { return !item || CanInventoryHoldItem(m_mwSelectedInventory, item->GetTemplate()); };
+        ItemTemplate const* refusedProto = nullptr;
+        auto mayHold = [this, &refusedProto](Item const* item)
+        {
+            if (!item || CanInventoryHoldItem(m_mwSelectedInventory, item->GetTemplate()))
+                return true;
+            if (!refusedProto)
+                refusedProto = item->GetTemplate();
+            return false;
+        };
         auto contentsMayStay = [&mayHold](Item* item)
         {
             if (Bag* bag = item ? item->ToBag() : nullptr)
@@ -4755,11 +4767,18 @@ void Player::SwapItem(uint16 src, uint16 dst)
             Item* arriving = side ? pDstItem : pSrcItem;
             if (!arriving || placeBag != INVENTORY_SLOT_BAG_0 || placeSlot < INVENTORY_SLOT_BAG_START || placeSlot >= INVENTORY_SLOT_BAG_END || !arriving->ToBag())
                 continue;
+            // C4 step C fix batch (review N3): with Shared selected, a bag that comes from another Shared bag place (a move or an exchange between them)
+            // brings nothing into the Shared bags: only a bag entering from elsewhere is judged
+            uint8 const fromBag = side ? dstbag : srcbag;
+            uint8 const fromSlot = side ? dstslot : srcslot;
+            if (m_mwSelectedInventory == MW_CARRIED_INVENTORY_SHARED && fromBag == INVENTORY_SLOT_BAG_0 && fromSlot >= INVENTORY_SLOT_BAG_START
+                && fromSlot < INVENTORY_SLOT_BAG_END)
+                continue;
             bool const allowed = mayHold(arriving) && contentsMayStay(arriving) && (!exchange || (contentsMayStay(pSrcItem) && contentsMayStay(pDstItem)));
             if (!allowed)
             {
                 SendEquipError(EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT, pSrcItem, pDstItem);
-                SendCarriedWorldRuleRefusal(m_mwSelectedInventory);
+                SendCarriedWorldRuleRefusal(m_mwSelectedInventory, refusedProto);
                 return;
             }
         }
@@ -8673,6 +8692,18 @@ void Player::_LoadMail(PreparedQueryResult mailsResult, PreparedQueryResult mail
             m->mailTemplateId = fields[12].Get<int16>();
             bool has_items    = fields[13].Get<bool>();
 
+            // MergedWorlds C4 (Lane Core; the Integrator's ruling): a "Kept in Midgard" mail holding items never expires.  The expiry pass leaves it
+            // (MailMgr::ReturnOrDeleteOldMails); here it is loaded and its life renewed (ten years, as when sent), saved by the next _SaveMail, so the
+            // mail list (it hides an expired mail) shows it again
+            bool mwKeptRenewed = false;
+            if (cur_time > m->expire_time && has_items && (m->checked & MAIL_CHECK_MASK_MW_KEPT))
+            {
+                LOG_INFO("entities.player", "Player::_LoadMail: player {} ({}): kept mail {} expired while holding items; its life is renewed", GetName(),
+                    GetGUID().GetCounter(), m->messageID);
+                m->expire_time = cur_time + time_t(MW_KEPT_MAIL_LIFE_DAYS) * DAY;
+                mwKeptRenewed = true;
+            }
+
             if (cur_time > m->expire_time)
             {
                 // Drop empty expired mail now; mail with items or money is left
@@ -8696,6 +8727,11 @@ void Player::_LoadMail(PreparedQueryResult mailsResult, PreparedQueryResult mail
             }
 
             m->state = MAIL_STATE_UNCHANGED;
+            if (mwKeptRenewed)  // MergedWorlds C4: the renewed life is saved
+            {
+                m->state = MAIL_STATE_CHANGED;
+                m_mailsUpdated = true;
+            }
 
             m_mail.push_back(m);
             mailById[m->messageID] = m;

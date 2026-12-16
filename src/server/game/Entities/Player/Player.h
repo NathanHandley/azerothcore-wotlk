@@ -2017,12 +2017,18 @@ public:
     // selected inventory; ForEachCarriedItem over this mask walks the others in the overflow order (Shared, the Primary's, the Secondary's, the Bonus's),
     // so a primitive that walks the stock slots and then this mask sees all four, the selected one first.  0 for a character with no class inventory
     [[nodiscard]] uint8 GetHeldCarriedInventoryMask() const;
-    // Chunk 9.2b (research 13 section 5.1, D305): the world rule, in this one function.  The Shared inventory (0) holds anything; a class inventory (1 to
-    // 3) holds only items of its class's world (ItemTemplate::World; a bag is an item like any other), and nothing while it is not loaded.  Asked by
-    // CanStoreItem (a named place by the inventory it belongs to, "anywhere" for the selected inventory and each overflow), CanEquipItem (a bag going
-    // into a stock bag place), SwapItem (a bag with items entering a stock bag place) and MoveItemToCarriedInventory; never at a load (D306), and not for
-    // the stock places while they are borrowed (AreCarriedSlotsBorrowed)
+    // Chunk 9.2b (research 13 section 5.1, D305): the world rule, in this one function.  A class inventory (1 to 3) holds only items of its class's
+    // world (ItemTemplate::World; a bag is an item like any other), and nothing while it is not loaded.  The Shared inventory (0) holds what the item's
+    // world allows at the place (Lane Core C4 step A: MWClassMgr::CanInventoryHoldWorldItem for MW_CARRIED_INVENTORY_SHARED and placeWorld; a null
+    // proto or a world with no handler: allowed, as before C4).  The two-argument form takes placeWorld from the character's map now
+    // (MapWorlds::GetWorldOfMap(GetMapId()), looked up for Shared only), and asks the item's world only in play (in the world and the session not
+    // loading: never at the login load, a profile-swap or class-switch reload or creation, D306; there Shared holds anything, as before C4); the
+    // three-argument form always asks it (the border walk passes the destination's world).  Asked by CanStoreItem (a named place
+    // by the inventory it belongs to, "anywhere" for the selected inventory and each overflow), CanEquipItem (a bag going into a stock bag place),
+    // SwapItem (a bag with items entering a stock bag place) and MoveItemToCarriedInventory; never at a load (D306), and not for the stock places while
+    // they are borrowed (AreCarriedSlotsBorrowed: _MaySelectedInventoryHold asks the item's world with MW_CARRIED_INVENTORY_COUNT instead)
     [[nodiscard]] bool CanInventoryHoldItem(uint8 inventory, ItemTemplate const* proto) const;
+    [[nodiscard]] bool CanInventoryHoldItem(uint8 inventory, ItemTemplate const* proto, uint8 placeWorld) const;
     // Chunk 9.2b (research 13 section 4.5, D311): a game module has its own set of items in the stock carried slots (mod-rowow's Ragnarok set).  While
     // true the four inventories are frozen: nothing overflows into an inventory that is not selected, nothing moves between inventories, the world rule
     // is not asked for the stock places, and the selection cannot change (chunk 9.3); the stock carried slots then behave exactly as before stage 9.
@@ -2041,8 +2047,10 @@ public:
     // Chunk 9.2b (research 13 section 6.3, D256): an inventory as the chat lines name it: "Shared", or the class as the character page names it ("Norrath
     // Bard"); with possessive true, "Norrath Bard's" (the Shared inventory stays "Shared")
     [[nodiscard]] std::string GetCarriedInventoryDisplayName(uint8 inventory, bool possessive = false) const;
-    // The chat line of a refusal by the world rule (section 5.2): "Only <world> items can go in your <world> <class>'s bags."
-    void SendCarriedWorldRuleRefusal(uint8 inventory);
+    // The chat line of a refusal by the world rule (section 5.2): "Only <world> items can go in your <world> <class>'s bags."  Lane Core C4 step A: for
+    // the Shared inventory (or MW_CARRIED_INVENTORY_COUNT, the borrowed stock slots), refused by the item's world (CanInventoryHoldWorldItem), the line
+    // is "That item stays in <the item's world>." ("That item stays in Midgard." for an RO item); it needs proto, and says nothing without it
+    void SendCarriedWorldRuleRefusal(uint8 inventory, ItemTemplate const* proto = nullptr);
     // Chunk 9.2b (research 13 section 6.1): the inventories CanStoreItem overflows into for an item of that template, bit i inventory i, in the overflow
     // order (Shared, the Primary's, the Secondary's, the Bonus's): loaded, not selected, allowed by the world rule; none while the stock slots are borrowed.
     // A template not known yet (nullptr: a random item) overflows into the Shared inventory only.  The store, the trade's test and
@@ -3372,6 +3380,20 @@ public:
     //  - Opt-in: a caller is a path with a cost, a cooldown or a once-only gain.  A free path a player can repeat at will must not call it (a mailbox
     //    must not become unlimited storage).  path: a few words for the log line.  Returns the count mailed (0: nothing mailed).  The player's thread
     uint32 MailItemsWithNoRoom(uint32 itemEntry, uint32 owed, uint32 notStored, InventoryResult storeResult, int32 randomPropertyId = 0, char const* path = "");
+    // MergedWorlds C4 (Lane Core, design item 4): mails existing items kept for a world to this character, in the system mail "Kept in <world name>"
+    // ("Kept in Midgard" for MW_WORLD_MIDGARD), MAIL_CHECK_MASK_MW_KEPT, sender The Postmaster (34337, MAIL_CREATURE), a life of MW_KEPT_MAIL_LIFE_DAYS,
+    // twelve items a mail.  While it holds items such a mail never expires and the player can't delete or return it.  The contract:
+    //  - The caller has already taken every item out of every place (stock slots, a carried inventory, the world bank) and out of this player's item
+    //    update queue (MoveItemFromInventory does both; a queued mailed item would be judged by a place it no longer has at the next save), and appended
+    //    the deletion of the item's place rows (DeleteFromInventoryDB or the carried inventory's own row) to trans.  Refunds and trade-back loot are
+    //    the caller's to clear before (as HandleSendMail does).  No bag that holds items.
+    //  - It checks all that first and mails nothing (returns false, an ERROR line) if any item breaks it: the caller still holds every item.
+    //  - Else each item's row is saved into trans (owner this character, as HandleSendMail saves a mailed item), the mails are written into trans and,
+    //    as for any mail to an online receiver, put at once into this player's mailbox, which then owns the Item objects (AddMItem).  The caller commits
+    //    trans; if it abandons it, the in-memory mails and items are not undone (so call this only once the caller's move can no longer be refused).
+    //  - No chat line (the caller tells the player); one INFO line a mail.  Returns true when every item was mailed (true for an empty list).  The
+    //    player's thread
+    bool MailItemsKeptForWorld(std::vector<Item*> const& items, uint8 world, CharacterDatabaseTransaction trans);
 
     /*********************************************************/
     /*** MAILED ITEMS SYSTEM ***/
@@ -4736,8 +4758,10 @@ protected:
     // Chunk 9.2a, set by chunk 9.2b: the inventories (bit i) CanStoreItem overflows into for an item of that template, in the overflow order
     // (GetCarriedOverflowMask).  GetFreeInventorySpace(proto) counts exactly these, so check and store agree
     [[nodiscard]] uint8 _GetCarriedOverflowMask(ItemTemplate const* proto) const;
-    // Chunk 9.2b (research 13 sections 5 and 6.1): may the selected inventory (the stock carried slots) take an item of that template: the Shared one
-    // always, a class inventory by the world rule, and anything while the stock slots are borrowed (a module's set: the stock behaviour)
+    // Chunk 9.2b (research 13 sections 5 and 6.1): may the selected inventory (the stock carried slots) take an item of that template: a class inventory
+    // by the world rule.  Lane Core C4 step A: the Shared one and the borrowed stock slots (a module's set: the stock behaviour) by what the item's world
+    // allows at the character's map (CanInventoryHoldWorldItem with MW_CARRIED_INVENTORY_SHARED, or MW_CARRIED_INVENTORY_COUNT while borrowed); before
+    // C4 both took anything, and still do out of play (a load or a reload: D306)
     [[nodiscard]] bool _MaySelectedInventoryHold(ItemTemplate const* proto) const;
     // Chunk W2a (W2.6, D586): MWClassWorldHandler::MayCarriedBagPlaceHold / MayBagLeaveCarriedBagPlace of the BAG's world's handler for inventory
     // `inventory` (no handler: allowed).  The caller tests AreCarriedSlotsBorrowed first and sends the reason line where it acts
@@ -4964,6 +4988,23 @@ protected:
         bool* nothingResolves = nullptr, MWClassId* seatRefused = nullptr);
     void _CrossBorder(uint8 world, uint8 plane, uint32 mapId);
     void _UpdateBorderArrival(uint32 diff);
+    // Lane Core C4 step C (DESIGN-C4.md Rev 1; PlayerCarriedInventory.cpp): the items of the Shared inventory (wherever it is: the stock carried slots
+    // while selected, else its holder and held bags) that their world keeps out of the Shared bags at placeWorld (CanInventoryHoldItem's three-argument
+    // form; for the stock slots while a module borrows them, MWClassMgr::CanInventoryHoldWorldItem with MW_CARRIED_INVENTORY_COUNT) leave them: a Midgard
+    // item into a FREE place of the Ragnarok tab of the world bank (its vault slots, then its bags; no merge, no bag moved; skipped while the tab is
+    // off), else by MailItemsKeptForWorld ("Kept in <world>").  Non-bags first; a bag in a bag place only once it is empty (one still holding items
+    // its world allows stays, logged).  An item being looted, traded or cast from stays (the walk asks to be tried again).  The bank moves are memory
+    // only and written by the next save of the character (its one transaction writes the account_bank_item row and deletes the carried row, as any
+    // deposit); each mail is its own transaction (the items' place rows deleted, item_instance and the mail written), committed and waited for before
+    // this returns.  when: "departure" or "arrival", for the lines.  Returns false when it should be tried again later (not in a state to move items,
+    // the account bank not loaded while the Ragnarok tab is on: nothing moved then; or an item stayed in use); true when nothing is left to move.
+    // _UpdateKeptWorldItems: the arrival's walk (every arrival, the login's included: SendInitialPacketsAfterAddToMap), tried again every 5 seconds
+    // until it returns true.  The player's own thread
+    // Fix batch (review M1, N1, N2): a mail not committed is taken back out of the mailbox and its items put back at their places (an item that
+    // cannot go back kicks the session, so memory never disagrees with the database); a refundable or still tradeable item stays until its window
+    // ends (retried); told (the arrival's): once what stays was told at INFO, a retry tells it at DEBUG
+    bool _MoveKeptWorldItems(uint8 placeWorld, char const* when, std::string* wait = nullptr, bool* told = nullptr);
+    void _UpdateKeptWorldItems(uint32 diff);
     void _MoveUnfitHome(uint8 world, uint8 plane, std::string const& why, MWClassId seatRefused);
     void _OnUnfitHomeReentry(bool taken);
     void _StoreDelayedTeleport(WorldLocation const& destination, uint32 options);
@@ -5571,6 +5612,11 @@ private:
     // logged wait, whether its switch ran (the map's form then goes on); the place a border crossed unfit left (MW_CLASS_WORLD_NONE: none known);
     // the getMSTime of the departure's switch (0: none), for the border's time logged at the arrival
     bool m_mwTeleportReentry = false;
+    // Lane Core C4 step C: the arrival's kept-items walk is due (_UpdateKeptWorldItems), its retry timer and its last logged wait
+    bool m_mwKeptWorldItemsCheck = false;
+    uint32 m_mwKeptWorldItemsTimer = 0;
+    std::string m_mwKeptWorldItemsWait;
+    bool m_mwKeptWorldItemsTold = false;
     bool m_mwBorderArrivalCheck = false;
     uint32 m_mwBorderRetryTimer = 0;
     std::string m_mwBorderWait;

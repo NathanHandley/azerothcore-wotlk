@@ -340,6 +340,11 @@ void Player::Update(uint32 p_time)
     if (m_mwInPlaceFormWorld != MW_CLASS_WORLD_NONE)
         _UpdateInPlaceFormReturn(p_time);
 
+    // Lane Core C4 step C: after an arrival (the login's included), the Shared items the place's world keeps out leave the Shared bags once, before the
+    // arrival repair (its switch would make the walk wait)
+    if (m_mwKeptWorldItemsCheck)
+        _UpdateKeptWorldItems(p_time);
+
     // MergedWorlds stage 10 chunk 10.11: the arrival repair (a set that does not fit the place stood on: a border crossed as it was, or a relog after a
     // stop between a border's switch and its transfer), only after an arrival until the set fits; its switch runs just below
     if (m_mwBorderArrivalCheck)

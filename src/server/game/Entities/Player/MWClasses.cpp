@@ -22,6 +22,7 @@
 #include "DBCEnums.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
+#include "ItemTemplate.h"
 #include "Log.h"
 #include "MWWorlds.h"
 #include "MapWorlds.h"
@@ -297,6 +298,16 @@ bool MWClassMgr::DoesClassUseClassInventory(MWClassId cls) const
         return false;
     MWClassWorldHandler const* handler = _worldHandlers[cls.world];
     return handler == nullptr || handler->UsesClassInventory(cls.id);
+}
+
+// Lane Core C4 step A (DESIGN-C4.md): the item's world decides whether a carried inventory that is not its own class inventory holds it at a place.
+// _worldHandlers is written only before BuildClassOwnership (RegisterWorldHandler refuses after it), so every thread reads it with no lock
+bool MWClassMgr::CanInventoryHoldWorldItem(Player const* player, ItemTemplate const* proto, uint8 inventory, uint8 placeWorld) const
+{
+    if (!proto)
+        return true;
+    MWClassWorldHandler const* handler = _worldHandlers[proto->World];
+    return handler == nullptr || handler->CanInventoryHoldWorldItem(player, proto, inventory, placeWorld);
 }
 
 // Chunk W2a (W2.7, research 19 section 5 row W2): the legacy import's worn-item check asks the modules for an item its SQL found in no core place.  The

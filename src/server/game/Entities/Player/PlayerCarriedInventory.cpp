@@ -28,12 +28,14 @@
 #include "Chat.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
+#include "GameTime.h"
 #include "Item.h"
 #include "Language.h"
 #include "Log.h"
 #include "LootItemStorage.h"
 #include "MWWorlds.h"
 #include "Mail.h"
+#include "MapWorlds.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "ScriptMgr.h"
@@ -57,6 +59,33 @@ namespace
         if (slot >= INVENTORY_SLOT_ITEM_START && slot < INVENTORY_SLOT_ITEM_END)
             return Acore::StringFormat("backpack place {}", uint32(slot - INVENTORY_SLOT_ITEM_START));
         return Acore::StringFormat("slot {} (no carried place)", uint32(slot));
+    }
+
+    // Lane Core C4 step A (DESIGN-C4.md, Q3): the player's line when the item's world keeps it out of the Shared bags or the borrowed stock slots
+    // (MWClassWorldHandler::CanInventoryHoldWorldItem): "That item stays in Midgard." for an RO item, the item's world's name for any other
+    std::string CarriedWorldItemStaysLine(ItemTemplate const* proto)
+    {
+        return Acore::StringFormat("That item stays in {}.", MWWorlds::GetWorldName(proto->World));
+    }
+
+    // Lane Core C4 step A (D306: the world rule is never asked at a load): the item's world is asked by the two-argument CanInventoryHoldItem and by
+    // _MaySelectedInventoryHold only in play, the same test as _SendCarriedChatLine's.  Out of it (the login load: _LoadInventory's named-place stores
+    // and bag places, _LoadClassEquipment; the profile-swap and class-switch reloads, which run under the loading flag; character creation; the
+    // window of a far teleport) the answers are those from before C4, so a load never sends an item of Shared to the item error mail.  The RO items a
+    // load keeps in Shared away from Midgard are the login repair's (step C).  The three-argument CanInventoryHoldItem is never skipped (the border walk)
+    bool IsCarriedWorldItemAsked(Player const* player)
+    {
+        return player->IsInWorld() && player->GetSession() && !player->GetSession()->PlayerLoading();
+    }
+
+    // The GM tools' and the log's reason for a world rule refusal: a class inventory's world, or (C4) the item's world at the place for Shared
+    std::string CarriedWorldRuleReason(ItemTemplate const* proto, uint8 inventory, uint8 inventoryWorld)
+    {
+        if (inventory == MW_CARRIED_INVENTORY_SHARED)
+            return Acore::StringFormat("the item's world: the item is of {}, which keeps it out of the Shared inventory here (CanInventoryHoldWorldItem)",
+                MWWorlds::GetWorldName(proto->World));
+        return Acore::StringFormat("the world rule: the item is of {}, the {} inventory takes only items of {}", MWWorlds::GetWorldName(proto->World),
+            CarriedInventoryNames[inventory], MWWorlds::GetWorldName(inventoryWorld));
     }
 }
 
@@ -152,8 +181,7 @@ InventoryResult Player::StoreNewItemInCarriedInventory(uint8 inventory, uint32 i
         return refuse(EQUIP_ERR_ITEM_NOT_FOUND, "a count of 0");
     // The world rule (section 5.1); no chat line: the caller says what it says
     if (!CanInventoryHoldItem(inventory, proto))
-        return refuse(EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG, Acore::StringFormat("the world rule: the item is of {}, the {} inventory takes only items of {}",
-            MWWorlds::GetWorldName(proto->World), CarriedInventoryNames[inventory], MWWorlds::GetWorldName(m_mwInventories[inventory].world)));
+        return refuse(EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG, CarriedWorldRuleReason(proto, inventory, m_mwInventories[inventory].world));
     // The item's own limits (unique, limit category), as every stock store asks them
     if (InventoryResult limit = CanTakeMoreSimilarItems(itemEntry, count); limit != EQUIP_ERR_OK)
         return refuse(limit, Acore::StringFormat("the character cannot carry {} more of item {} (unique or limit category)", count, itemEntry));
@@ -381,11 +409,21 @@ void Player::_DestroyHeldCarriedItemsIf(std::function<bool(Item*)> const& match,
                         _DestroyHeldCarriedBag(inventory, bagPlace, update);
 }
 
-// Chunk 9.2b (research 13 section 5.1): the world rule
+// Chunk 9.2b (research 13 section 5.1): the world rule.  Lane Core C4 step A: the place's world is the character's map's, looked up only when the item's
+// world is asked (Shared with a known template: MapWorlds takes its registry's lock, and the class inventories' rule never needs it)
 bool Player::CanInventoryHoldItem(uint8 inventory, ItemTemplate const* proto) const
 {
+    if (inventory == MW_CARRIED_INVENTORY_SHARED && proto)
+        return !IsCarriedWorldItemAsked(this) || CanInventoryHoldItem(inventory, proto, MapWorlds::GetWorldOfMap(GetMapId()));
+    return CanInventoryHoldItem(inventory, proto, MAP_WORLD_AZEROTH);     // placeWorld is not read below
+}
+
+// C4 step A: the Shared inventory holds what the item's world allows at placeWorld (no core exceptions; before C4, anything).  A class inventory keeps
+// the world rule, whatever the place
+bool Player::CanInventoryHoldItem(uint8 inventory, ItemTemplate const* proto, uint8 placeWorld) const
+{
     if (inventory == MW_CARRIED_INVENTORY_SHARED)
-        return true;
+        return !proto || sMWClassMgr->CanInventoryHoldWorldItem(this, proto, MW_CARRIED_INVENTORY_SHARED, placeWorld);
     if (inventory >= MW_CARRIED_INVENTORY_COUNT || !proto || !m_mwInventories[inventory].loaded)
         return false;
     return proto->World == m_mwInventories[inventory].world;
@@ -487,9 +525,16 @@ void Player::_SendCarriedChatLine(std::string const& text)
         _SendClassEquipChatLine(text);      // told at the first update in the world, with the class system's other lines
 }
 
-void Player::SendCarriedWorldRuleRefusal(uint8 inventory)
+void Player::SendCarriedWorldRuleRefusal(uint8 inventory, ItemTemplate const* proto)
 {
-    if (inventory == MW_CARRIED_INVENTORY_SHARED || inventory >= MW_CARRIED_INVENTORY_COUNT || !m_mwInventories[inventory].loaded)
+    // C4 step A: the Shared bags or the borrowed stock slots, refused by the item's world
+    if (inventory == MW_CARRIED_INVENTORY_SHARED || inventory == MW_CARRIED_INVENTORY_COUNT)
+    {
+        if (proto)
+            _SendCarriedChatLine(CarriedWorldItemStaysLine(proto));
+        return;
+    }
+    if (inventory >= MW_CARRIED_INVENTORY_COUNT || !m_mwInventories[inventory].loaded)
         return;
     _SendCarriedChatLine(Acore::StringFormat("Only {} items can go in your {} bags.", MWWorlds::GetWorldName(m_mwInventories[inventory].world),
         GetCarriedInventoryDisplayName(inventory, true)));
@@ -513,9 +558,20 @@ uint8 Player::_GetCarriedOverflowMask(ItemTemplate const* proto) const
     return mask;
 }
 
+// Lane Core C4 step A: in play (IsCarriedWorldItemAsked) the borrowed test comes first (before C4 it was asked last, only for a class inventory the
+// world rule refused): while a module's set borrows the stock slots, they are no inventory's, and the item's world is asked for
+// MW_CARRIED_INVENTORY_COUNT whatever inventory is selected.
+// Else the Shared inventory asks the item's world (CanInventoryHoldItem for Shared), a class inventory its world rule.  A null proto keeps the answers
+// from before C4 (borrowed or Shared: yes; a class inventory: no).  A false answer does not refuse by itself: CanStoreItem's "anywhere" overflows to
+// any loaded inventory that accepts the item (_GetCarriedOverflowMask; none while borrowed), and only when none has room is the store refused
 bool Player::_MaySelectedInventoryHold(ItemTemplate const* proto) const
 {
-    return m_mwSelectedInventory == MW_CARRIED_INVENTORY_SHARED || CanInventoryHoldItem(m_mwSelectedInventory, proto) || AreCarriedSlotsBorrowed();
+    // Out of play: exactly the test from before C4, in its order (AreCarriedSlotsBorrowed asks modules: never for Shared at a load, as before)
+    if (!IsCarriedWorldItemAsked(this))
+        return m_mwSelectedInventory == MW_CARRIED_INVENTORY_SHARED || CanInventoryHoldItem(m_mwSelectedInventory, proto) || AreCarriedSlotsBorrowed();
+    if (AreCarriedSlotsBorrowed())
+        return !proto || sMWClassMgr->CanInventoryHoldWorldItem(this, proto, MW_CARRIED_INVENTORY_COUNT, MapWorlds::GetWorldOfMap(GetMapId()));
+    return CanInventoryHoldItem(m_mwSelectedInventory, proto);
 }
 
 // Chunk W2a (W2.6, research 19 D586): the bag-place seam.  Asked of the handler of the BAG's world (ItemTemplate::World), never of the inventory's; a
@@ -642,13 +698,16 @@ void Player::_SendCarriedOverflowLines(ItemTemplate const* proto, uint32 const (
         std::string text;
         if (selectedMayHold)
             text = Acore::StringFormat("Your {} bags are full: {} went to your {} bags.", GetCarriedInventoryDisplayName(selected, true), what, GetCarriedInventoryDisplayName(i, true));
+        else if (selected == MW_CARRIED_INVENTORY_SHARED)
+            // C4 step A: the item's world kept it out of the Shared bags (the borrowed slots never overflow); Shared has no world of its own to name
+            text = Acore::StringFormat("{} went to your {} bags. {}", what, GetCarriedInventoryDisplayName(i, true), CarriedWorldItemStaysLine(proto));
         else
             text = Acore::StringFormat("{} went to your {} bags (your {} bags hold only {} items).", what, GetCarriedInventoryDisplayName(i, true),
                 GetCarriedInventoryDisplayName(selected, true), MWWorlds::GetWorldName(m_mwInventories[selected].world));
         _SendCarriedChatLine(text);
         LOG_INFO("server.mwclass", "Player::StoreItem: player {} ({}): {} x{} (entry {}) went to the {} inventory ({}), not the selected {} ({})", GetName(), GetGUID().GetCounter(),
             proto->Name1, counts[i], proto->ItemId, CarriedInventoryNames[i], GetCarriedInventoryDisplayName(i), CarriedInventoryNames[selected],
-            selectedMayHold ? "it was full" : "its world rule");
+            selectedMayHold ? "it was full" : (selected == MW_CARRIED_INVENTORY_SHARED ? "the item's world (CanInventoryHoldWorldItem)" : "its world rule"));
     }
 }
 
@@ -1370,9 +1429,8 @@ InventoryResult Player::MoveItemToCarriedInventory(Item* item, uint8 toInventory
     // The world rule (section 5.1, C6), with its chat line to the player (section 5.2)
     if (!CanInventoryHoldItem(toInventory, proto))
     {
-        SendCarriedWorldRuleRefusal(toInventory);
-        return refuse(EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG, Acore::StringFormat("the world rule: the item is of {}, the {} inventory takes only items of {}", MWWorlds::GetWorldName(proto->World),
-            CarriedInventoryNames[toInventory], MWWorlds::GetWorldName(m_mwInventories[toInventory].world)));
+        SendCarriedWorldRuleRefusal(toInventory, proto);
+        return refuse(EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG, CarriedWorldRuleReason(proto, toInventory, m_mwInventories[toInventory].world));
     }
 
     // Where it goes
@@ -2541,4 +2599,462 @@ uint32 Player::MailItemsWithNoRoom(uint32 itemEntry, uint32 owed, uint32 notStor
     LOG_INFO("server.mwclass", "Player::MailItemsWithNoRoom: player {} ({}): {} x{} (entry {}, random property {}) mailed in {} mail(s) ({}; owed {}, stored {}, held back by the carry limit {}, frozen {})",
         GetName(), GetGUID().GetCounter(), proto->Name1, mailed, itemEntry, randomPropertyId, mails, path, owed, storedNow, noSimilar, frozen ? "yes" : "no");
     return mailed;
+}
+
+// C4 (design item 4, the Integrator's ruling: never expires while it holds items): the "Kept in Midgard" mail.  The contract is at the declaration
+// (Player.h)
+bool Player::MailItemsKeptForWorld(std::vector<Item*> const& items, uint8 world, CharacterDatabaseTransaction trans)
+{
+    if (items.empty())
+        return true;
+
+    // Everything is checked before anything is written: a refusal leaves every item with the caller
+    for (Item const* item : items)
+    {
+        char const* broken = nullptr;
+        if (!item)
+            broken = "a null item";
+        else if (item->GetState() == ITEM_REMOVED)
+            broken = "an item marked removed (its save would delete it)";
+        else if (item->IsInUpdateQueue())
+            broken = "an item still in the save queue";
+        else if (item->IsInBag() || item->IsInWorld())
+            broken = "an item still in a place";
+        else if (item->IsNotEmptyBag())
+            broken = "a bag that holds items";
+        else if (item->GetOwnerGUID() != GetGUID())
+            broken = "an item of another owner";
+        if (broken)
+        {
+            LOG_ERROR("server.mwclass", "Player::MailItemsKeptForWorld: player {} ({}): {} item(s) kept for world {} NOT mailed: {} (item {}, entry {})", GetName(),
+                GetGUID().GetCounter(), items.size(), uint32(world), broken, item ? item->GetGUID().GetCounter() : 0, item ? item->GetEntry() : 0);
+            return false;
+        }
+    }
+
+    std::string const subject = Acore::StringFormat("Kept in {}", MWWorlds::GetWorldName(world));
+    std::string const body = Acore::StringFormat("These items belong to {} and could not go with you. They are kept here for you; take them in {}.$B$B"
+        "This mail does not expire while it holds them.", MWWorlds::GetWorldName(world), MWWorlds::GetWorldName(world));
+    uint32 const mails = uint32((items.size() + MAX_MAIL_ITEMS - 1) / MAX_MAIL_ITEMS);
+    std::size_t next = 0;
+    for (uint32 mail = 1; mail <= mails; ++mail)
+    {
+        MailDraft draft(subject, body);
+        std::string what;
+        for (uint8 i = 0; i < MAX_MAIL_ITEMS && next < items.size(); ++i)
+        {
+            Item* item = items[next++];
+            // As HandleSendMail saves a mailed item: out of every place, its row written standalone (the owner stays this character)
+            if (item->GetState() == ITEM_UNCHANGED)
+                item->FSetState(ITEM_CHANGED);
+            item->SaveToDB(trans);
+            draft.AddItem(item);
+            what += Acore::StringFormat("{}{} (entry {} x{})", what.empty() ? "" : ", ", item->GetGUID().GetCounter(), item->GetEntry(), item->GetCount());
+        }
+        draft.SendMailTo(trans, MailReceiver(this, GetGUID().GetCounter()), MailSender(MAIL_CREATURE, 34337 /* The Postmaster */), MAIL_CHECK_MASK_MW_KEPT, 0,
+            MW_KEPT_MAIL_LIFE_DAYS);
+        LOG_INFO("server.mwclass", "Player::MailItemsKeptForWorld: player {} ({}): mail {} of {} \"{}\" (world {}): {}", GetName(), GetGUID().GetCounter(), mail, mails,
+            subject, uint32(world), what);
+    }
+    return true;
+}
+
+// =====================================================================================================================================================
+// Lane Core C4 step C (DESIGN-C4.md Rev 1, Lane RO's ruling Q1): the items another world keeps out of the Shared bags at a place leave them, to that
+// world's bank tab (Midgard's: the Ragnarok tab) and else by the "Kept in <world>" mail.  The contract is at the declaration (Player.h).  Called at a
+// departure to another world (Player::TeleportTo's far branch after the form's leave; a border's own in _CrossBorder, before its switch, so the switch's
+// transaction 1 writes the bank moves) and at every arrival (_UpdateKeptWorldItems: the login's repair of rows from before C4, and the backstop of a
+// departure that moved nothing or not everything).
+// The stock carried slots: since chunk W3b no module puts a set of its own into them (mod-rowow's form answers BorrowsCarriedSlots false and registers
+// no RegisterCarriedSlotsUser; mod-cityofheroes' form borrows but swaps nothing in), so they hold the selected inventory's own items, and what is in
+// them before a form's leave is still there after it.  The walk is therefore the Shared inventory's (_GetCarriedItemsInOrder), wherever it is; while
+// the slots are borrowed and Shared is in them, its items there are asked with MW_CARRIED_INVENTORY_COUNT, as the store rule asks them.
+// One place per item at every moment, in memory and in the database:
+//   - to the bank: TakeCarriedItem into a transaction that is NEVER committed (its deletion of the carried row is not wanted on its own: committed
+//     before the bank row is written, a crash between would leave the item with no place at all), then BankItem at a free place.  The item is queued
+//     (ITEM_CHANGED) and the character's next save (the border's: its switch's transaction 1) writes REP account_bank_item and deletes the
+//     character_inventory and mw_character_inventory rows by item guid in its ONE transaction (_SaveInventory), as a deposit at a banker is written.
+//     Until that save the database still holds the item in the Shared bags: a crash relogs it there, and the arrival's walk moves it again.
+//   - by mail: TakeCarriedItem into the mail's transaction (the place rows deleted), MailItemsKeptForWorld into the same one (the item rows, the mail,
+//     mail_items), committed and waited for, one transaction per item world.  Not committed: it rolls back whole, so the database still holds the
+//     items in the Shared bags; memory is made the same (the mails taken back out of the mailbox, each item back at its exact place; one that cannot
+//     go back kicks the session).
+// =====================================================================================================================================================
+
+namespace
+{
+    // C4 step C: an item's place before the walk took it, to put it back if its mail is refused (MailItemsKeptForWorld's contract check)
+    struct KeptItemOrigin
+    {
+        Item* item = nullptr;
+        uint8 bag = 0;
+        uint8 slot = 0;
+        uint8 heldInventory = MW_CARRIED_INVENTORY_COUNT;  // a held bag (a bag place of an inventory that is not selected): its inventory and place
+        uint8 heldPlace = 0;
+    };
+
+    struct KeptMailBatch
+    {
+        CharacterDatabaseTransaction trans;
+        std::vector<KeptItemOrigin> taken;
+    };
+
+    // The world bank tab of an item's world (WORLD_BANK_ACCOUNT: none; only Midgard has a tab of its own, Lane RO's ruling)
+    uint8 KeptBankTab(uint8 itemWorld)
+    {
+        return itemWorld == MW_WORLD_MIDGARD ? uint8(WORLD_BANK_RAGNAROK) : uint8(WORLD_BANK_ACCOUNT);
+    }
+
+    char const* KeptBankTabName(uint8 tab)
+    {
+        return tab == WORLD_BANK_RAGNAROK ? "Ragnarok" : "?";
+    }
+
+    std::string KeptCountText(std::size_t count)
+    {
+        return Acore::StringFormat("{} {}", count, count == 1 ? "item" : "items");
+    }
+}
+
+bool Player::_MoveKeptWorldItems(uint8 placeWorld, char const* when, std::string* wait, bool* told)
+{
+    bool const retry = told && *told;
+    auto waitFor = [wait](std::string const& why)
+    {
+        if (wait)
+            *wait = why;
+        return false;
+    };
+    if (!IsInWorld() || !GetSession() || GetSession()->PlayerLoading() || GetSession()->PlayerLogout())
+        return waitFor("not in play");
+    if (IsClassSwitchPending() || IsProfileSwapReloading())
+        return waitFor("a class switch is under way");
+    if (GetTradeData())
+        return waitFor("a trade is open");
+    if (!m_mwInventories[MW_CARRIED_INVENTORY_SHARED].loaded)
+        return true;
+
+    // Which items may not stay: the Shared bags' rule at placeWorld, or the borrowed stock slots' while a module borrows them with Shared in them
+    bool const stockBorrowed = m_mwSelectedInventory == MW_CARRIED_INVENTORY_SHARED && AreCarriedSlotsBorrowed();
+    auto mayStay = [this, placeWorld, stockBorrowed](Item* item)
+    {
+        ItemTemplate const* proto = item->GetTemplate();
+        if (!proto)
+            return true;
+        // stockBorrowed: Shared is selected, so every item of it is in the stock carried slots
+        return stockBorrowed ? sMWClassMgr->CanInventoryHoldWorldItem(this, proto, MW_CARRIED_INVENTORY_COUNT, placeWorld)
+            : CanInventoryHoldItem(MW_CARRIED_INVENTORY_SHARED, proto, placeWorld);
+    };
+
+    // The walk, taken before anything moves: the items that are no bag in a bag place first, then those bags (each only once it is empty)
+    std::vector<std::pair<Item*, uint8>> walked;
+    _GetCarriedItemsInOrder(1u << MW_CARRIED_INVENTORY_SHARED, walked);
+    std::vector<Item*> items;
+    std::vector<Item*> placeBags;
+    bool bankWanted = false;
+    for (std::pair<Item*, uint8> const& entry : walked)
+    {
+        Item* item = entry.first;
+        if (mayStay(item))
+            continue;
+        bool const atBagPlace = !item->GetContainer() && item->GetSlot() >= INVENTORY_SLOT_BAG_START && item->GetSlot() < INVENTORY_SLOT_BAG_END;
+        (atBagPlace ? placeBags : items).push_back(item);
+        uint8 const tab = KeptBankTab(item->GetTemplate()->World);
+        if (tab != WORLD_BANK_ACCOUNT && IsWorldBankEnabled(tab))
+            bankWanted = true;
+    }
+    if (items.empty() && placeBags.empty())
+        return true;
+    // The tab first (Lane RO's ruling): while the account bank is still loading, nothing moves (no item goes to the mail the tab would have taken)
+    if (bankWanted && !IsAccountBankLoaded())
+        return waitFor("the account bank is not loaded yet");
+
+    std::string const who = Acore::StringFormat("Player::_MoveKeptWorldItems: player {} ({}) at the {} (world {} here or ahead)", GetName(), GetGUID().GetCounter(),
+        when, uint32(placeWorld));
+    uint8 const pageBefore = GetBankBagPage();
+    // Fix batch N1: what stays (in use, refundable) and the summary are told at INFO once per departure or arrival; a retry of the arrival's walk tells
+    // them at DEBUG unless it moved something.  Every item moved has its INFO line (each moves once)
+    auto note = [retry](bool moved, std::string const& text)
+    {
+        if (retry && !moved)
+            LOG_DEBUG("server.mwclass", "{}", text);
+        else
+            LOG_INFO("server.mwclass", "{}", text);
+    };
+
+    // Not now: an item being looted, traded or cast from
+    auto inUse = [this](Item* item)
+    {
+        if (_CanTakeFromWorldEquipment(item) != EQUIP_ERR_OK)
+            return true;
+        for (uint8 i = CURRENT_FIRST_NON_MELEE_SPELL; i < CURRENT_MAX_SPELL; ++i)
+            if (Spell* spell = GetCurrentSpell(CurrentSpellTypes(i)))
+                if (spell->m_CastItem == item)
+                    return true;
+        return false;
+    };
+    // A FREE place of the tab, the whole stack there (no merge: the item keeps its guid; no bag moved or replaced): its vault slots, then its bags, which
+    // are in the account bank bag slots only while its page is (paged in here, the page shown before put back at the end)
+    auto findBankPlace = [this](Item* item, uint8 tab, ItemPosCountVec& dest)
+    {
+        if (!m_items[GetWorldVaultSlotStart(tab)] || item->IsBindedNotWith(this) || CanPlaceItemInBankTab(item, tab) != EQUIP_ERR_OK
+            || CanPlaceItemInAccountBank(item) != EQUIP_ERR_OK)
+            return false;
+        for (uint8 pass = 0; pass < 2; ++pass)
+        {
+            if (pass == 1)
+                SetBankBagPage(tab);
+            uint8 const first = pass == 0 ? GetWorldVaultSlotStart(tab) : uint8(ACCOUNT_BANK_BAG_SLOT_START);
+            uint8 const end = pass == 0 ? GetWorldVaultSlotEnd(tab) : uint8(ACCOUNT_BANK_BAG_SLOT_END);
+            for (uint8 container = first; container < end; ++container)
+            {
+                Bag* bag = m_items[container] ? m_items[container]->ToBag() : nullptr;
+                if (!bag)
+                    continue;
+                for (uint32 j = 0; j < bag->GetBagSize(); ++j)
+                {
+                    if (bag->GetItemByPos(uint8(j)))
+                        continue;
+                    dest.clear();
+                    if (CanAccountBankItem(container, uint8(j), dest, item, false) == EQUIP_ERR_OK && dest.size() == 1 && dest[0].count == item->GetCount())
+                        return true;
+                }
+            }
+        }
+        dest.clear();
+        return false;
+    };
+
+    CharacterDatabaseTransaction neverCommitted = CharacterDatabase.BeginTransaction();    // see the block comment above: the bank's row is the save's
+    std::map<uint8, KeptMailBatch> mails;   // by the item's world
+    std::map<uint8, uint32> bankedByTab;
+    uint32 banked = 0;
+    uint32 stayedInUse = 0;
+    uint32 stayedRefund = 0;
+    uint32 stayedOther = 0;
+    auto moveOne = [&](Item* item)
+    {
+        ItemTemplate const* proto = item->GetTemplate();
+        if (inUse(item))
+        {
+            ++stayedInUse;
+            note(false, Acore::StringFormat("{}: item {} (entry {} x{}) of world {} stays for now: it is being looted, traded or cast from", who,
+                item->GetGUID().GetCounter(), item->GetEntry(), item->GetCount(), uint32(proto->World)));
+            return;
+        }
+        // Fix batch N2: a refundable item, or a bind-on-pickup one still tradeable, stays for now (as MoveWorldItemsToCarriedInventory leaves them):
+        // taking it would end that state (TakeCarriedItem clears the refund and the trade window).  Both windows are timed (the vendor's refund and the
+        // loot trade end within hours, Player::UpdateItemDuration / the tradeable timer), so the arrival's retry moves it once they end
+        if (item->IsRefundable() || item->IsBOPTradable())
+        {
+            ++stayedRefund;
+            note(false, Acore::StringFormat("{}: item {} (entry {} x{}) of world {} stays for now: it can still be refunded or traded", who,
+                item->GetGUID().GetCounter(), item->GetEntry(), item->GetCount(), uint32(proto->World)));
+            return;
+        }
+        KeptItemOrigin origin;
+        origin.item = item;
+        if (!IsHeldCarriedBag(item, &origin.heldInventory, &origin.heldPlace))
+        {
+            origin.heldInventory = MW_CARRIED_INVENTORY_COUNT;
+            origin.bag = item->GetBagSlot();
+            origin.slot = item->GetSlot();
+        }
+        ObjectGuid::LowType const itemGuid = item->GetGUID().GetCounter();
+        uint8 const tab = KeptBankTab(proto->World);
+        ItemPosCountVec dest;
+        if (tab != WORLD_BANK_ACCOUNT && IsWorldBankEnabled(tab) && IsAccountBankLoaded() && findBankPlace(item, tab, dest))
+        {
+            if (!TakeCarriedItem(item, neverCommitted))
+            {
+                ++stayedOther;
+                LOG_ERROR("server.mwclass", "{}: item {} (entry {}) could not be taken out of the Shared bags; it stays", who, itemGuid, item->GetEntry());
+                return;
+            }
+            BankItem(dest, item, true);
+            ++banked;
+            ++bankedByTab[tab];
+            LOG_INFO("server.mwclass", "{}: item {} (entry {} x{}) of world {} left the Shared bags for the {} tab of the world bank (bag {}, slot {}; written by the next save)",
+                who, itemGuid, item->GetEntry(), item->GetCount(), uint32(proto->World), KeptBankTabName(tab), uint32(dest[0].pos >> 8), uint32(dest[0].pos & 255));
+            return;
+        }
+        KeptMailBatch& batch = mails[proto->World];
+        if (!batch.trans)
+            batch.trans = CharacterDatabase.BeginTransaction();
+        if (!TakeCarriedItem(item, batch.trans))
+        {
+            ++stayedOther;
+            LOG_ERROR("server.mwclass", "{}: item {} (entry {}) could not be taken out of the Shared bags; it stays", who, itemGuid, item->GetEntry());
+            return;
+        }
+        batch.taken.push_back(origin);
+    };
+
+    for (Item* item : items)
+        moveOne(item);
+    // A bag in a bag place leaves only empty, after its contents above; one still holding items its world allows here stays (never lost or moved
+    // with it), and so does one its world's handler keeps in its place
+    for (Item* bag : placeBags)
+    {
+        std::string reason;
+        if (bag->IsNotEmptyBag())
+        {
+            ++stayedOther;
+            LOG_INFO("server.mwclass", "{}: bag {} (entry {}) of world {} stays in its Shared bag place: it still holds items (never moved with it)", who,
+                bag->GetGUID().GetCounter(), bag->GetEntry(), uint32(bag->GetTemplate()->World));
+            continue;
+        }
+        if (!_MayBagLeaveCarriedBagPlace(bag, MW_CARRIED_INVENTORY_SHARED, &reason))
+        {
+            ++stayedOther;
+            LOG_INFO("server.mwclass", "{}: bag {} (entry {}) stays in its Shared bag place: its world keeps it there ({})", who, bag->GetGUID().GetCounter(),
+                bag->GetEntry(), reason);
+            continue;
+        }
+        moveOne(bag);
+    }
+    SetBankBagPage(pageBefore);
+
+    // An item taken for a mail that was not written goes back to its exact place, the last taken first (a bag before what was in it).  The database
+    // holds it there (its transaction was dropped or rolled back); its object comes back queued, so the next save writes the same row again.  One that
+    // cannot go back (its place gone or taken: the theoretical case of a bag and its contents of two item worlds) would leave memory and the database
+    // disagreeing (a later save's REPLACE at that place could drop its row), so the session is kicked: the logout's save does not touch the item and
+    // the next login loads it from its row
+    auto putBackAll = [&](std::vector<KeptItemOrigin> const& taken, char const* why)
+    {
+        bool lost = false;
+        for (auto itr = taken.rbegin(); itr != taken.rend(); ++itr)
+        {
+            KeptItemOrigin const& origin = *itr;
+            bool restored = false;
+            if (origin.heldInventory < MW_CARRIED_INVENTORY_COUNT)
+            {
+                if (!m_mwInventories[origin.heldInventory].heldBags[origin.heldPlace] && origin.item->ToBag())
+                {
+                    _HoldCarriedBag(origin.heldInventory, origin.heldPlace, origin.item->ToBag(), true);
+                    origin.item->SetState(ITEM_CHANGED, this);
+                    restored = true;
+                }
+            }
+            else if (!GetItemByPos(origin.bag, origin.slot) && (origin.bag == INVENTORY_SLOT_BAG_0 || GetBagByPos(origin.bag)))
+            {
+                ItemPosCountVec dest;
+                dest.push_back(ItemPosCount((uint16(origin.bag) << 8) | origin.slot, origin.item->GetCount()));
+                StoreItem(dest, origin.item, true);
+                ItemAddedQuestCheck(origin.item->GetEntry(), origin.item->GetCount());
+                restored = true;
+            }
+            if (restored)
+                LOG_INFO("server.mwclass", "{}: item {} (entry {}) is back at its Shared place (bag {}, slot {}): {}", who, origin.item->GetGUID().GetCounter(),
+                    origin.item->GetEntry(), uint32(origin.bag), uint32(origin.slot), why);
+            else
+            {
+                lost = true;
+                LOG_ERROR("server.mwclass", "{}: item {} (entry {}) cannot go back to its Shared place (bag {}, slot {}) after {}; the database keeps it there, and "
+                    "the session is kicked so memory never disagrees with it", who, origin.item->GetGUID().GetCounter(), origin.item->GetEntry(), uint32(origin.bag),
+                    uint32(origin.slot), why);
+            }
+        }
+        if (lost && GetSession())
+            GetSession()->KickPlayer("Player::_MoveKeptWorldItems: an item kept for its world could not go back to its place");
+    };
+
+    // The mails, one transaction each, waited for (so a switch's flush and reload that follow see them)
+    std::map<uint8, uint32> mailedByWorld;
+    uint32 mailed = 0;
+    for (std::pair<uint8 const, KeptMailBatch>& entry : mails)
+    {
+        uint8 const world = entry.first;
+        KeptMailBatch& batch = entry.second;
+        if (batch.taken.empty())
+            continue;
+        std::vector<Item*> list;
+        for (KeptItemOrigin const& origin : batch.taken)
+            list.push_back(origin.item);
+        if (!MailItemsKeptForWorld(list, world, batch.trans))
+        {
+            // Its contract refused (logged there): this transaction is dropped (nothing of it is written) and each item goes back to its place
+            stayedOther += uint32(batch.taken.size());
+            putBackAll(batch.taken, "its mail was refused");
+            continue;
+        }
+        if (!CharacterDatabase.AsyncCommitTransaction(batch.trans).m_future.get())
+        {
+            // Fix batch M1: not committed, so the database still holds every item at its Shared place.  Memory is made the same again: the mails just
+            // put into the mailbox are taken out (nothing of them was saved, nothing is marked for a save) and each item goes back to its exact place
+            LOG_ERROR("server.mwclass", "{}: the mail of {} kept for world {} was not committed; the items go back to their Shared places", who,
+                KeptCountText(batch.taken.size()), uint32(world));
+            std::set<ObjectGuid::LowType> guids;
+            for (KeptItemOrigin const& origin : batch.taken)
+                guids.insert(origin.item->GetGUID().GetCounter());
+            time_t const now = GameTime::GetGameTime().count();
+            for (auto itr = m_mail.begin(); itr != m_mail.end();)
+            {
+                Mail* mail = *itr;
+                bool const ours = std::any_of(mail->items.begin(), mail->items.end(), [&guids](MailItemInfo const& info) { return guids.count(info.item_guid) != 0; });
+                if (!ours)
+                {
+                    ++itr;
+                    continue;
+                }
+                if (mail->deliver_time <= now && !(mail->checked & MAIL_CHECK_MASK_READ) && unReadMails > 0)
+                    --unReadMails;      // AddNewMailDeliverTime counted it
+                itr = m_mail.erase(itr);
+                delete mail;
+            }
+            for (ObjectGuid::LowType guid : guids)
+                RemoveMItem(guid);
+            stayedOther += uint32(batch.taken.size());
+            putBackAll(batch.taken, "its mail was not committed");
+            continue;
+        }
+        for (KeptItemOrigin const& origin : batch.taken)
+            LOG_INFO("server.mwclass", "{}: item {} (entry {} x{}) of world {} left the Shared bags by the mail \"Kept in {}\"", who, origin.item->GetGUID().GetCounter(),
+                origin.item->GetEntry(), origin.item->GetCount(), uint32(world), MWWorlds::GetWorldName(world));
+        mailed += uint32(batch.taken.size());
+        mailedByWorld[world] += uint32(batch.taken.size());
+    }
+
+    note(banked + mailed > 0, Acore::StringFormat("{}: {} of other worlds may not stay in the Shared bags here: {} to a bank tab, {} by mail, {} stayed in use, "
+        "{} stayed refundable or tradeable, {} stayed otherwise", who, KeptCountText(items.size() + placeBags.size()), banked, mailed, stayedInUse, stayedRefund,
+        stayedOther));
+    for (std::pair<uint8 const, uint32> const& entry : bankedByTab)
+        _SendCarriedChatLine(Acore::StringFormat("{} of {} {} put in your {} bank tab.", KeptCountText(entry.second),
+            MWWorlds::GetWorldName(MW_WORLD_MIDGARD), entry.second == 1 ? "was" : "were", KeptBankTabName(entry.first)));
+    for (std::pair<uint8 const, uint32> const& entry : mailedByWorld)
+        _SendCarriedChatLine(Acore::StringFormat("{} of {} {} mailed to you: Kept in {}.", KeptCountText(entry.second), MWWorlds::GetWorldName(entry.first),
+            entry.second == 1 ? "was" : "were", MWWorlds::GetWorldName(entry.first)));
+    if (stayedInUse + stayedRefund == 0)
+        return true;
+    if (told)
+        *told = true;
+    return waitFor(Acore::StringFormat("{} in use, {} refundable or tradeable", KeptCountText(stayedInUse), KeptCountText(stayedRefund)));
+}
+
+// C4 step C: the arrival's walk (Player.h), from Player::Update before the arrival repair; tried again every 5 seconds until it is done
+void Player::_UpdateKeptWorldItems(uint32 diff)
+{
+    if (m_mwKeptWorldItemsTimer > diff)
+    {
+        m_mwKeptWorldItemsTimer -= diff;
+        return;
+    }
+    m_mwKeptWorldItemsTimer = 0;
+    if (!IsInWorld() || IsBeingTeleported() || !GetSession() || GetSession()->PlayerLoading() || GetSession()->PlayerLogout())
+        return;
+    std::string wait;
+    // Once the walk has told what stays at this arrival (m_mwKeptWorldItemsTold), a retry tells it at DEBUG (fix batch N1)
+    if (_MoveKeptWorldItems(MapWorlds::GetWorldOfMap(GetMapId()), "arrival", &wait, &m_mwKeptWorldItemsTold))
+    {
+        m_mwKeptWorldItemsCheck = false;
+        m_mwKeptWorldItemsWait.clear();
+        return;
+    }
+    m_mwKeptWorldItemsTimer = 5000;
+    if (wait != m_mwKeptWorldItemsWait)
+    {
+        LOG_INFO("server.mwclass", "Player::_UpdateKeptWorldItems: player {} ({}) on map {}: the Shared items other worlds keep out wait ({}; looked at again in 5 s)",
+            GetName(), GetGUID().GetCounter(), GetMapId(), wait);
+        m_mwKeptWorldItemsWait = wait;
+    }
 }

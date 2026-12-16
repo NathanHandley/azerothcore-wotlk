@@ -1808,6 +1808,15 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
                 return true;
             m_mwBorderFormLeaveMS = getMSTimeDiff(formLeaveStartMS, getMSTime()); // Stage 10 chunk 10.11's fix batch (N7): logged by _CrossBorder
 
+            // Lane Core C4 step C (DESIGN-C4.md Rev 1): leaving for another world, the Shared items the destination's world keeps out of the Shared
+            // bags go to their world's bank tab or the "Kept in" mail (Player::_MoveKeptWorldItems).  Here every refusal has passed, the form is off
+            // and the character is still in the world on the old map; nothing after this refuses the transfer.  A border's switch does it itself just
+            // before its switch (_CrossBorder), so its transaction 1 writes the bank moves.  Not at a logout's or a map unload's teleport: the
+            // arrival's walk (_UpdateKeptWorldItems) takes whatever is left, as it does for any departure that moved nothing
+            if (!(border && borderDeparture == MW_BORDER_DEPARTURE_SWITCH) && IsInWorld() && destinationWorld != MapWorlds::GetWorldOfMap(GetMapId())
+                && !(options & TELE_TO_MW_BORDER_NOW) && !GetSession()->PlayerLogout())
+                _MoveKeptWorldItems(destinationWorld, "departure");
+
             // MergedWorlds stage 10 chunk 10.11: the border's switch, at the re-entry, on this (the old) map's thread.  The engine lifts the world clamp
             // itself; whatever it does, the transfer goes on (a set that still does not fit is repaired at the arrival).  A pet the switch brought back
             // is read again, so the far branch below puts it away with the rest
@@ -13133,6 +13142,12 @@ void Player::SendInitialPacketsAfterAddToMap()
     // MergedWorlds stage 10 chunk 10.11: and the arrival repair looks at the set (Player::_UpdateBorderArrival); a border's time, from its switch to here
     m_mwBorderArrivalCheck = true;
     m_mwBorderRetryTimer = 0;
+    // Lane Core C4 step C: and the Shared items the place's world keeps out are looked at once (Player::_UpdateKeptWorldItems: the login's repair of
+    // rows from before C4, and the backstop of every departure)
+    m_mwKeptWorldItemsCheck = true;
+    m_mwKeptWorldItemsTimer = 0;
+    m_mwKeptWorldItemsWait.clear();
+    m_mwKeptWorldItemsTold = false;
     m_mwBorderClientReady = false;
     m_mwBorderClientWaitMS = 0;
     // Stage 10 chunk 10.11's fix batch (N6, N1): each arrival's repair starts afresh; the lines a border's switches told are kept from the departure's
