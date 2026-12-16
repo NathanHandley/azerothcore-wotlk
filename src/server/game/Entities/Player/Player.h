@@ -2016,12 +2016,18 @@ public:
     // selected inventory; ForEachCarriedItem over this mask walks the others in the overflow order (Shared, the Primary's, the Secondary's, the Bonus's),
     // so a primitive that walks the stock slots and then this mask sees all four, the selected one first.  0 for a character with no class inventory
     [[nodiscard]] uint8 GetHeldCarriedInventoryMask() const;
-    // Chunk 9.2b (research 13 section 5.1, D305): the world rule, in this one function.  The Shared inventory (0) holds anything; a class inventory (1 to
-    // 3) holds only items of its class's world (ItemTemplate::World; a bag is an item like any other), and nothing while it is not loaded.  Asked by
-    // CanStoreItem (a named place by the inventory it belongs to, "anywhere" for the selected inventory and each overflow), CanEquipItem (a bag going
-    // into a stock bag place), SwapItem (a bag with items entering a stock bag place) and MoveItemToCarriedInventory; never at a load (D306), and not for
-    // the stock places while they are borrowed (AreCarriedSlotsBorrowed)
+    // Chunk 9.2b (research 13 section 5.1, D305): the world rule, in this one function.  A class inventory (1 to 3) holds only items of its class's
+    // world (ItemTemplate::World; a bag is an item like any other), and nothing while it is not loaded.  The Shared inventory (0) holds what the item's
+    // world allows at the place (Lane Core C4 step A: MWClassMgr::CanInventoryHoldWorldItem for MW_CARRIED_INVENTORY_SHARED and placeWorld; a null
+    // proto or a world with no handler: allowed, as before C4).  The two-argument form takes placeWorld from the character's map now
+    // (MapWorlds::GetWorldOfMap(GetMapId()), looked up for Shared only), and asks the item's world only in play (in the world and the session not
+    // loading: never at the login load, a profile-swap or class-switch reload or creation, D306; there Shared holds anything, as before C4); the
+    // three-argument form always asks it (the border walk passes the destination's world).  Asked by CanStoreItem (a named place
+    // by the inventory it belongs to, "anywhere" for the selected inventory and each overflow), CanEquipItem (a bag going into a stock bag place),
+    // SwapItem (a bag with items entering a stock bag place) and MoveItemToCarriedInventory; never at a load (D306), and not for the stock places while
+    // they are borrowed (AreCarriedSlotsBorrowed: _MaySelectedInventoryHold asks the item's world with MW_CARRIED_INVENTORY_COUNT instead)
     [[nodiscard]] bool CanInventoryHoldItem(uint8 inventory, ItemTemplate const* proto) const;
+    [[nodiscard]] bool CanInventoryHoldItem(uint8 inventory, ItemTemplate const* proto, uint8 placeWorld) const;
     // Chunk 9.2b (research 13 section 4.5, D311): a game module has its own set of items in the stock carried slots (mod-rowow's Ragnarok set).  While
     // true the four inventories are frozen: nothing overflows into an inventory that is not selected, nothing moves between inventories, the world rule
     // is not asked for the stock places, and the selection cannot change (chunk 9.3); the stock carried slots then behave exactly as before stage 9.
@@ -2040,8 +2046,10 @@ public:
     // Chunk 9.2b (research 13 section 6.3, D256): an inventory as the chat lines name it: "Shared", or the class as the character page names it ("Norrath
     // Bard"); with possessive true, "Norrath Bard's" (the Shared inventory stays "Shared")
     [[nodiscard]] std::string GetCarriedInventoryDisplayName(uint8 inventory, bool possessive = false) const;
-    // The chat line of a refusal by the world rule (section 5.2): "Only <world> items can go in your <world> <class>'s bags."
-    void SendCarriedWorldRuleRefusal(uint8 inventory);
+    // The chat line of a refusal by the world rule (section 5.2): "Only <world> items can go in your <world> <class>'s bags."  Lane Core C4 step A: for
+    // the Shared inventory (or MW_CARRIED_INVENTORY_COUNT, the borrowed stock slots), refused by the item's world (CanInventoryHoldWorldItem), the line
+    // is "That item stays in <the item's world>." ("That item stays in Midgard." for an RO item); it needs proto, and says nothing without it
+    void SendCarriedWorldRuleRefusal(uint8 inventory, ItemTemplate const* proto = nullptr);
     // Chunk 9.2b (research 13 section 6.1): the inventories CanStoreItem overflows into for an item of that template, bit i inventory i, in the overflow
     // order (Shared, the Primary's, the Secondary's, the Bonus's): loaded, not selected, allowed by the world rule; none while the stock slots are borrowed.
     // A template not known yet (nullptr: a random item) overflows into the Shared inventory only.  The store, the trade's test and
@@ -4673,8 +4681,10 @@ protected:
     // Chunk 9.2a, set by chunk 9.2b: the inventories (bit i) CanStoreItem overflows into for an item of that template, in the overflow order
     // (GetCarriedOverflowMask).  GetFreeInventorySpace(proto) counts exactly these, so check and store agree
     [[nodiscard]] uint8 _GetCarriedOverflowMask(ItemTemplate const* proto) const;
-    // Chunk 9.2b (research 13 sections 5 and 6.1): may the selected inventory (the stock carried slots) take an item of that template: the Shared one
-    // always, a class inventory by the world rule, and anything while the stock slots are borrowed (a module's set: the stock behaviour)
+    // Chunk 9.2b (research 13 sections 5 and 6.1): may the selected inventory (the stock carried slots) take an item of that template: a class inventory
+    // by the world rule.  Lane Core C4 step A: the Shared one and the borrowed stock slots (a module's set: the stock behaviour) by what the item's world
+    // allows at the character's map (CanInventoryHoldWorldItem with MW_CARRIED_INVENTORY_SHARED, or MW_CARRIED_INVENTORY_COUNT while borrowed); before
+    // C4 both took anything, and still do out of play (a load or a reload: D306)
     [[nodiscard]] bool _MaySelectedInventoryHold(ItemTemplate const* proto) const;
     // Chunk W2a (W2.6, D586): MWClassWorldHandler::MayCarriedBagPlaceHold / MayBagLeaveCarriedBagPlace of the BAG's world's handler for inventory
     // `inventory` (no handler: allowed).  The caller tests AreCarriedSlotsBorrowed first and sends the reason line where it acts

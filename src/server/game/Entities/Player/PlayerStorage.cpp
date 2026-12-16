@@ -1435,7 +1435,8 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
 
     // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 sections 5.1, 5.2 and 6.1): the world rule.  The stock carried slots are
     // the selected inventory's; a holder or held bag address is its inventory's; the keyring and the currency places are the character's and take
-    // anything as before.  With the Shared inventory selected (always before chunk 9.3) both are true and every search below is the stock one
+    // anything as before.  With the Shared inventory selected (always before chunk 9.3) both are true and every search below is the stock one, unless
+    // the item's world keeps it out of the Shared bags (or the borrowed stock slots) at the character's map (Lane Core C4 step A, _MaySelectedInventoryHold)
     bool const selectedMayHold = _MaySelectedInventoryHold(pProto);
     bool namedBagMayHold = true;
     if (bag != NULL_BAG)
@@ -2188,7 +2189,8 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
             }
 
             // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 section 5.2, D305): a stock bag place is the selected inventory's,
-            // and a class inventory's bag place takes only a bag of its class's world (the Shared inventory's any; anything while the slots are borrowed)
+            // and a class inventory's bag place takes only a bag of its class's world (the Shared inventory's and the borrowed slots' any the bag's world
+            // allows at the character's map: Lane Core C4 step A; before it, any)
             if (eslot >= INVENTORY_SLOT_BAG_START && eslot < INVENTORY_SLOT_BAG_END && !_MaySelectedInventoryHold(pProto))
                 return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
             // Chunk 9.3: nor a stock bag place of the selected class inventory that holds a row the loader left (a reserved place)

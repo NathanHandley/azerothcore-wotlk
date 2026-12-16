@@ -34,6 +34,7 @@
 #include "LootItemStorage.h"
 #include "MWWorlds.h"
 #include "Mail.h"
+#include "MapWorlds.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "ScriptMgr.h"
@@ -57,6 +58,33 @@ namespace
         if (slot >= INVENTORY_SLOT_ITEM_START && slot < INVENTORY_SLOT_ITEM_END)
             return Acore::StringFormat("backpack place {}", uint32(slot - INVENTORY_SLOT_ITEM_START));
         return Acore::StringFormat("slot {} (no carried place)", uint32(slot));
+    }
+
+    // Lane Core C4 step A (DESIGN-C4.md, Q3): the player's line when the item's world keeps it out of the Shared bags or the borrowed stock slots
+    // (MWClassWorldHandler::CanInventoryHoldWorldItem): "That item stays in Midgard." for an RO item, the item's world's name for any other
+    std::string CarriedWorldItemStaysLine(ItemTemplate const* proto)
+    {
+        return Acore::StringFormat("That item stays in {}.", MWWorlds::GetWorldName(proto->World));
+    }
+
+    // Lane Core C4 step A (D306: the world rule is never asked at a load): the item's world is asked by the two-argument CanInventoryHoldItem and by
+    // _MaySelectedInventoryHold only in play, the same test as _SendCarriedChatLine's.  Out of it (the login load: _LoadInventory's named-place stores
+    // and bag places, _LoadClassEquipment; the profile-swap and class-switch reloads, which run under the loading flag; character creation; the
+    // window of a far teleport) the answers are those from before C4, so a load never sends an item of Shared to the item error mail.  The RO items a
+    // load keeps in Shared away from Midgard are the login repair's (step C).  The three-argument CanInventoryHoldItem is never skipped (the border walk)
+    bool IsCarriedWorldItemAsked(Player const* player)
+    {
+        return player->IsInWorld() && player->GetSession() && !player->GetSession()->PlayerLoading();
+    }
+
+    // The GM tools' and the log's reason for a world rule refusal: a class inventory's world, or (C4) the item's world at the place for Shared
+    std::string CarriedWorldRuleReason(ItemTemplate const* proto, uint8 inventory, uint8 inventoryWorld)
+    {
+        if (inventory == MW_CARRIED_INVENTORY_SHARED)
+            return Acore::StringFormat("the item's world: the item is of {}, which keeps it out of the Shared inventory here (CanInventoryHoldWorldItem)",
+                MWWorlds::GetWorldName(proto->World));
+        return Acore::StringFormat("the world rule: the item is of {}, the {} inventory takes only items of {}", MWWorlds::GetWorldName(proto->World),
+            CarriedInventoryNames[inventory], MWWorlds::GetWorldName(inventoryWorld));
     }
 }
 
@@ -152,8 +180,7 @@ InventoryResult Player::StoreNewItemInCarriedInventory(uint8 inventory, uint32 i
         return refuse(EQUIP_ERR_ITEM_NOT_FOUND, "a count of 0");
     // The world rule (section 5.1); no chat line: the caller says what it says
     if (!CanInventoryHoldItem(inventory, proto))
-        return refuse(EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG, Acore::StringFormat("the world rule: the item is of {}, the {} inventory takes only items of {}",
-            MWWorlds::GetWorldName(proto->World), CarriedInventoryNames[inventory], MWWorlds::GetWorldName(m_mwInventories[inventory].world)));
+        return refuse(EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG, CarriedWorldRuleReason(proto, inventory, m_mwInventories[inventory].world));
     // The item's own limits (unique, limit category), as every stock store asks them
     if (InventoryResult limit = CanTakeMoreSimilarItems(itemEntry, count); limit != EQUIP_ERR_OK)
         return refuse(limit, Acore::StringFormat("the character cannot carry {} more of item {} (unique or limit category)", count, itemEntry));
@@ -381,11 +408,21 @@ void Player::_DestroyHeldCarriedItemsIf(std::function<bool(Item*)> const& match,
                         _DestroyHeldCarriedBag(inventory, bagPlace, update);
 }
 
-// Chunk 9.2b (research 13 section 5.1): the world rule
+// Chunk 9.2b (research 13 section 5.1): the world rule.  Lane Core C4 step A: the place's world is the character's map's, looked up only when the item's
+// world is asked (Shared with a known template: MapWorlds takes its registry's lock, and the class inventories' rule never needs it)
 bool Player::CanInventoryHoldItem(uint8 inventory, ItemTemplate const* proto) const
 {
+    if (inventory == MW_CARRIED_INVENTORY_SHARED && proto)
+        return !IsCarriedWorldItemAsked(this) || CanInventoryHoldItem(inventory, proto, MapWorlds::GetWorldOfMap(GetMapId()));
+    return CanInventoryHoldItem(inventory, proto, MAP_WORLD_AZEROTH);     // placeWorld is not read below
+}
+
+// C4 step A: the Shared inventory holds what the item's world allows at placeWorld (no core exceptions; before C4, anything).  A class inventory keeps
+// the world rule, whatever the place
+bool Player::CanInventoryHoldItem(uint8 inventory, ItemTemplate const* proto, uint8 placeWorld) const
+{
     if (inventory == MW_CARRIED_INVENTORY_SHARED)
-        return true;
+        return !proto || sMWClassMgr->CanInventoryHoldWorldItem(this, proto, MW_CARRIED_INVENTORY_SHARED, placeWorld);
     if (inventory >= MW_CARRIED_INVENTORY_COUNT || !proto || !m_mwInventories[inventory].loaded)
         return false;
     return proto->World == m_mwInventories[inventory].world;
@@ -487,9 +524,16 @@ void Player::_SendCarriedChatLine(std::string const& text)
         _SendClassEquipChatLine(text);      // told at the first update in the world, with the class system's other lines
 }
 
-void Player::SendCarriedWorldRuleRefusal(uint8 inventory)
+void Player::SendCarriedWorldRuleRefusal(uint8 inventory, ItemTemplate const* proto)
 {
-    if (inventory == MW_CARRIED_INVENTORY_SHARED || inventory >= MW_CARRIED_INVENTORY_COUNT || !m_mwInventories[inventory].loaded)
+    // C4 step A: the Shared bags or the borrowed stock slots, refused by the item's world
+    if (inventory == MW_CARRIED_INVENTORY_SHARED || inventory == MW_CARRIED_INVENTORY_COUNT)
+    {
+        if (proto)
+            _SendCarriedChatLine(CarriedWorldItemStaysLine(proto));
+        return;
+    }
+    if (inventory >= MW_CARRIED_INVENTORY_COUNT || !m_mwInventories[inventory].loaded)
         return;
     _SendCarriedChatLine(Acore::StringFormat("Only {} items can go in your {} bags.", MWWorlds::GetWorldName(m_mwInventories[inventory].world),
         GetCarriedInventoryDisplayName(inventory, true)));
@@ -513,9 +557,20 @@ uint8 Player::_GetCarriedOverflowMask(ItemTemplate const* proto) const
     return mask;
 }
 
+// Lane Core C4 step A: in play (IsCarriedWorldItemAsked) the borrowed test comes first (before C4 it was asked last, only for a class inventory the
+// world rule refused): while a module's set borrows the stock slots, they are no inventory's, and the item's world is asked for
+// MW_CARRIED_INVENTORY_COUNT whatever inventory is selected.
+// Else the Shared inventory asks the item's world (CanInventoryHoldItem for Shared), a class inventory its world rule.  A null proto keeps the answers
+// from before C4 (borrowed or Shared: yes; a class inventory: no).  A false answer does not refuse by itself: CanStoreItem's "anywhere" overflows to
+// any loaded inventory that accepts the item (_GetCarriedOverflowMask; none while borrowed), and only when none has room is the store refused
 bool Player::_MaySelectedInventoryHold(ItemTemplate const* proto) const
 {
-    return m_mwSelectedInventory == MW_CARRIED_INVENTORY_SHARED || CanInventoryHoldItem(m_mwSelectedInventory, proto) || AreCarriedSlotsBorrowed();
+    // Out of play: exactly the test from before C4, in its order (AreCarriedSlotsBorrowed asks modules: never for Shared at a load, as before)
+    if (!IsCarriedWorldItemAsked(this))
+        return m_mwSelectedInventory == MW_CARRIED_INVENTORY_SHARED || CanInventoryHoldItem(m_mwSelectedInventory, proto) || AreCarriedSlotsBorrowed();
+    if (AreCarriedSlotsBorrowed())
+        return !proto || sMWClassMgr->CanInventoryHoldWorldItem(this, proto, MW_CARRIED_INVENTORY_COUNT, MapWorlds::GetWorldOfMap(GetMapId()));
+    return CanInventoryHoldItem(m_mwSelectedInventory, proto);
 }
 
 // Chunk W2a (W2.6, research 19 D586): the bag-place seam.  Asked of the handler of the BAG's world (ItemTemplate::World), never of the inventory's; a
@@ -642,13 +697,16 @@ void Player::_SendCarriedOverflowLines(ItemTemplate const* proto, uint32 const (
         std::string text;
         if (selectedMayHold)
             text = Acore::StringFormat("Your {} bags are full: {} went to your {} bags.", GetCarriedInventoryDisplayName(selected, true), what, GetCarriedInventoryDisplayName(i, true));
+        else if (selected == MW_CARRIED_INVENTORY_SHARED)
+            // C4 step A: the item's world kept it out of the Shared bags (the borrowed slots never overflow); Shared has no world of its own to name
+            text = Acore::StringFormat("{} went to your {} bags. {}", what, GetCarriedInventoryDisplayName(i, true), CarriedWorldItemStaysLine(proto));
         else
             text = Acore::StringFormat("{} went to your {} bags (your {} bags hold only {} items).", what, GetCarriedInventoryDisplayName(i, true),
                 GetCarriedInventoryDisplayName(selected, true), MWWorlds::GetWorldName(m_mwInventories[selected].world));
         _SendCarriedChatLine(text);
         LOG_INFO("server.mwclass", "Player::StoreItem: player {} ({}): {} x{} (entry {}) went to the {} inventory ({}), not the selected {} ({})", GetName(), GetGUID().GetCounter(),
             proto->Name1, counts[i], proto->ItemId, CarriedInventoryNames[i], GetCarriedInventoryDisplayName(i), CarriedInventoryNames[selected],
-            selectedMayHold ? "it was full" : "its world rule");
+            selectedMayHold ? "it was full" : (selected == MW_CARRIED_INVENTORY_SHARED ? "the item's world (CanInventoryHoldWorldItem)" : "its world rule"));
     }
 }
 
@@ -1370,9 +1428,8 @@ InventoryResult Player::MoveItemToCarriedInventory(Item* item, uint8 toInventory
     // The world rule (section 5.1, C6), with its chat line to the player (section 5.2)
     if (!CanInventoryHoldItem(toInventory, proto))
     {
-        SendCarriedWorldRuleRefusal(toInventory);
-        return refuse(EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG, Acore::StringFormat("the world rule: the item is of {}, the {} inventory takes only items of {}", MWWorlds::GetWorldName(proto->World),
-            CarriedInventoryNames[toInventory], MWWorlds::GetWorldName(m_mwInventories[toInventory].world)));
+        SendCarriedWorldRuleRefusal(toInventory, proto);
+        return refuse(EQUIP_ERR_ITEM_DOESNT_GO_INTO_BAG, CarriedWorldRuleReason(proto, toInventory, m_mwInventories[toInventory].world));
     }
 
     // Where it goes
