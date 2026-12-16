@@ -5696,6 +5696,13 @@ void Player::_CrossBorder(uint8 world, uint8 plane, uint32 destinationMapId)
         // own tests and its save run (it is set again when the transfer goes on)
         CombatStop();
         SetSemaphoreTeleportFar(0);
+        // Lane Core C4 step C (DESIGN-C4.md Rev 1): leaving for another world, the Shared items the destination's world keeps out of the Shared bags
+        // go to their world's bank tab or the "Kept in" mail, BEFORE the switch, on the old map after the form's leave and the cancel of a class
+        // change being cast (TakeCarriedItem refuses while one waits): the bank moves are memory, written by the switch's transaction 1 (or the next
+        // save if the switch does not run); each mail is committed and waited for here.  Whatever the switch then does, the transfer goes on.  What
+        // this cannot move (a class change of roles still under way, the account bank still loading, an item in use) is the arrival's
+        if (world != hereWorld)
+            _MoveKeptWorldItems(world, "departure");
         std::string why;
         if (!_BuildBorderRequest(world, plane, destinationMapId, hereWorld, herePlane, request, why))
             outcome = why;

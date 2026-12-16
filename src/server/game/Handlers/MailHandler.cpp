@@ -37,6 +37,8 @@
 
 // MergedWorlds (T1274 part 2, DevOps design; Lane Core): why a player's delete or return of a mail holding a kept item is refused
 static constexpr char const* MW_MAIL_KEPT_ITEM_REFUSAL = "This mail holds an item that isn't available yet; it can't be deleted or returned until it is.";
+// MergedWorlds C4 (Lane Core): why a player's delete or return of a "Kept in Midgard" mail (MAIL_CHECK_MASK_MW_KEPT) holding items is refused
+static constexpr char const* MW_MAIL_KEPT_FOR_WORLD_REFUSAL = "This mail holds items kept in Midgard; take them in Midgard.";
 
 #define MAX_INBOX_CLIENT_CAPACITY 50
 
@@ -440,6 +442,15 @@ void WorldSession::HandleMailDelete(WorldPacket& recvData)
             return;
         }
 
+        // MergedWorlds C4 (Lane Core): a "Kept in Midgard" mail is refused while it holds items (deleting it would delete them).  Once its last item is
+        // taken (HandleMailTakeItem removes it from m->items at once) the client's delete-when-empty goes through
+        if ((m->checked & MAIL_CHECK_MASK_MW_KEPT) && m->HasItems())
+        {
+            ChatHandler(this).SendSysMessage(MW_MAIL_KEPT_FOR_WORLD_REFUSAL);
+            player->SendMailResult(mailId, MAIL_DELETED, MAIL_ERR_INTERNAL_ERROR);
+            return;
+        }
+
         m->state = MAIL_STATE_DELETED;
 
         sMailMgr->OnMailDeleted(player->GetGUID().GetCounter());
@@ -471,6 +482,15 @@ void WorldSession::HandleMailReturnToSender(WorldPacket& recvData)
     if (m->mwKeptItems)
     {
         ChatHandler(this).SendSysMessage(MW_MAIL_KEPT_ITEM_REFUSAL);
+        player->SendMailResult(mailId, MAIL_RETURNED_TO_SENDER, MAIL_ERR_INTERNAL_ERROR);
+        return;
+    }
+
+    // MergedWorlds C4 (Lane Core): nor a "Kept in Midgard" mail holding items.  The client offers no return for a system mail, but a return of a mail
+    // that is not MAIL_NORMAL deletes its rows and sends nothing back, so its items would be lost
+    if ((m->checked & MAIL_CHECK_MASK_MW_KEPT) && m->HasItems())
+    {
+        ChatHandler(this).SendSysMessage(MW_MAIL_KEPT_FOR_WORLD_REFUSAL);
         player->SendMailResult(mailId, MAIL_RETURNED_TO_SENDER, MAIL_ERR_INTERNAL_ERROR);
         return;
     }

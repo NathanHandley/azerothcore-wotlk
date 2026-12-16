@@ -313,6 +313,7 @@ enum PlayerHook
     PLAYERHOOK_CAN_USE_EXPERIENCE_AT_MAX, // MergedWorlds (research 37, 37-E2, O-315 T957/T958; E:\MW\SHARED.md: cross-world experience)
     PLAYERHOOK_ON_META_BONUS_CHANGED, // MergedWorlds (research 30 D1322, 30-M3a-core; E:\MW\SHARED.md: Meta progression core)
     PLAYERHOOK_CAN_HOLD_OFFHAND_WITH_MAINHAND, // MergedWorlds (MW-DEV4 S8, Lane RO; Lane Core review): an off hand item with a one-hand Polearm/Staff/Fishing Pole main hand
+    PLAYERHOOK_GET_VIEWER_LOOK_WORLD, // MergedWorlds (MW-DEV 66e-1, 66e design Rev 2a; E:\MW\SHARED.md: Core transmog reservations): the per-viewer look world
     PLAYERHOOK_END
 };
 
@@ -748,6 +749,17 @@ public:
     // takes the off hand off through IsTwoHandUsed (without Titan's Grip) whatever this says. Contract: answer from the proto (and the class set) only, never module state
     // filled later at login: _LoadInventory judges the off hand through CanEquipItem during LoadFromDB.
     [[nodiscard]] virtual bool OnPlayerCanHoldOffHandWithMainHand(Player* /*player*/, ItemTemplate const* /*mainHandProto*/) { return false; }
+
+    // MergedWorlds (MW-DEV 66e-1; 66e design Rev 2a, PLAN-66e1 D3 with Lane Core's ADD 2): the world whose look viewer is sent in wearer's 38 visible-item
+    // fields.  Asked once per values update the core builds for viewer that carries a visible-item field, only while wearer's field world
+    // is patchable (Player::HasViewerPatchableLookFields: not Azeroth, not none); never for the wearer's own client.  Default fieldWorld; the LOWEST answer of all scripts wins.  When it
+    // differs from fieldWorld the core writes wearer->GetWorldLookEntry(answer, ...) into viewer's copy of the fields, BEFORE every module's
+    // OnPatchValuesUpdate.  Runs on the wearer's map thread inside the values build: memory only, no locks, no database, no state change.
+    // Contract (ADD 2): the answer may depend only on (a) inputs whose change already re-creates the wearer for that viewer (visibility, the wearer's
+    // map) and (b) the viewer's per-session facts fixed at login (mod-rowow's HasRagnarokContent).  A module whose answer can change otherwise calls
+    // Player::MarkLookFieldsForViewers() on the wearer when its input changes.  A change on the VIEWER's side (18.32b's option) must re-create every
+    // visible wearer for that viewer (the stock visibility update): that is the module's own work, not the core's
+    [[nodiscard]] virtual uint8 OnPlayerGetViewerLookWorld(Player const* /*viewer*/, Player const* /*wearer*/, uint8 fieldWorld) { return fieldWorld; }
 
     [[nodiscard]] virtual bool OnPlayerCanUseItem(Player* /*player*/, ItemTemplate const* /*proto*/, InventoryResult& /*result*/) { return true; }
 

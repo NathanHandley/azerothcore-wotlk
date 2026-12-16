@@ -31,6 +31,7 @@
 #include "InstanceSaveMgr.h"
 #include "Item.h"
 #include "MWAppearance.h"
+#include "MWWorlds.h"
 #include "MWClasses.h"
 #include "MWCreateBlock.h"
 #include "MWLoginIdentityState.h"
@@ -2016,12 +2017,18 @@ public:
     // selected inventory; ForEachCarriedItem over this mask walks the others in the overflow order (Shared, the Primary's, the Secondary's, the Bonus's),
     // so a primitive that walks the stock slots and then this mask sees all four, the selected one first.  0 for a character with no class inventory
     [[nodiscard]] uint8 GetHeldCarriedInventoryMask() const;
-    // Chunk 9.2b (research 13 section 5.1, D305): the world rule, in this one function.  The Shared inventory (0) holds anything; a class inventory (1 to
-    // 3) holds only items of its class's world (ItemTemplate::World; a bag is an item like any other), and nothing while it is not loaded.  Asked by
-    // CanStoreItem (a named place by the inventory it belongs to, "anywhere" for the selected inventory and each overflow), CanEquipItem (a bag going
-    // into a stock bag place), SwapItem (a bag with items entering a stock bag place) and MoveItemToCarriedInventory; never at a load (D306), and not for
-    // the stock places while they are borrowed (AreCarriedSlotsBorrowed)
+    // Chunk 9.2b (research 13 section 5.1, D305): the world rule, in this one function.  A class inventory (1 to 3) holds only items of its class's
+    // world (ItemTemplate::World; a bag is an item like any other), and nothing while it is not loaded.  The Shared inventory (0) holds what the item's
+    // world allows at the place (Lane Core C4 step A: MWClassMgr::CanInventoryHoldWorldItem for MW_CARRIED_INVENTORY_SHARED and placeWorld; a null
+    // proto or a world with no handler: allowed, as before C4).  The two-argument form takes placeWorld from the character's map now
+    // (MapWorlds::GetWorldOfMap(GetMapId()), looked up for Shared only), and asks the item's world only in play (in the world and the session not
+    // loading: never at the login load, a profile-swap or class-switch reload or creation, D306; there Shared holds anything, as before C4); the
+    // three-argument form always asks it (the border walk passes the destination's world).  Asked by CanStoreItem (a named place
+    // by the inventory it belongs to, "anywhere" for the selected inventory and each overflow), CanEquipItem (a bag going into a stock bag place),
+    // SwapItem (a bag with items entering a stock bag place) and MoveItemToCarriedInventory; never at a load (D306), and not for the stock places while
+    // they are borrowed (AreCarriedSlotsBorrowed: _MaySelectedInventoryHold asks the item's world with MW_CARRIED_INVENTORY_COUNT instead)
     [[nodiscard]] bool CanInventoryHoldItem(uint8 inventory, ItemTemplate const* proto) const;
+    [[nodiscard]] bool CanInventoryHoldItem(uint8 inventory, ItemTemplate const* proto, uint8 placeWorld) const;
     // Chunk 9.2b (research 13 section 4.5, D311): a game module has its own set of items in the stock carried slots (mod-rowow's Ragnarok set).  While
     // true the four inventories are frozen: nothing overflows into an inventory that is not selected, nothing moves between inventories, the world rule
     // is not asked for the stock places, and the selection cannot change (chunk 9.3); the stock carried slots then behave exactly as before stage 9.
@@ -2040,8 +2047,10 @@ public:
     // Chunk 9.2b (research 13 section 6.3, D256): an inventory as the chat lines name it: "Shared", or the class as the character page names it ("Norrath
     // Bard"); with possessive true, "Norrath Bard's" (the Shared inventory stays "Shared")
     [[nodiscard]] std::string GetCarriedInventoryDisplayName(uint8 inventory, bool possessive = false) const;
-    // The chat line of a refusal by the world rule (section 5.2): "Only <world> items can go in your <world> <class>'s bags."
-    void SendCarriedWorldRuleRefusal(uint8 inventory);
+    // The chat line of a refusal by the world rule (section 5.2): "Only <world> items can go in your <world> <class>'s bags."  Lane Core C4 step A: for
+    // the Shared inventory (or MW_CARRIED_INVENTORY_COUNT, the borrowed stock slots), refused by the item's world (CanInventoryHoldWorldItem), the line
+    // is "That item stays in <the item's world>." ("That item stays in Midgard." for an RO item); it needs proto, and says nothing without it
+    void SendCarriedWorldRuleRefusal(uint8 inventory, ItemTemplate const* proto = nullptr);
     // Chunk 9.2b (research 13 section 6.1): the inventories CanStoreItem overflows into for an item of that template, bit i inventory i, in the overflow
     // order (Shared, the Primary's, the Secondary's, the Bonus's): loaded, not selected, allowed by the world rule; none while the stock slots are borrowed.
     // A template not known yet (nullptr: a random item) overflows into the Shared inventory only.  The store, the trade's test and
@@ -3021,12 +3030,74 @@ public:
     [[nodiscard]] bool HasLearnedAppearance(uint32 itemEntry) const;                         // by entry
     [[nodiscard]] bool HasLearnedLook(uint8 world, uint8 slot, uint32 lookKey) const;        // by look (E5, E6)
     [[nodiscard]] bool TeachesNewLook(ItemTemplate const* proto) const;                      // E6: some world's slot the item draws in has no learned look
+    // MW-DEV 66d (research 20 T.4 as amended by 66e design E6, E10, E11; PLAN-66d D1-D9): the Collect slot's consume of the item at (bag, slot), whose
+    // guid must be itemGuid.  Every test first (one chat line and refusal set on the first that fails; nothing changed).  A bound item not learned is
+    // learned in place and kept (source BOUND, D1); an unbound one is consumed: one of it destroyed and its learned row (source CONSUMED) written in
+    // ONE characters transaction with the inventory, then the chat line and 0x556.  The player's own thread (0x557 is PROCESS_INPLACE; the GM command)
+    bool ConsumeAppearanceItem(uint8 bag, uint8 slot, ObjectGuid itemGuid, std::string* refusal);
     [[nodiscard]] uint32 GetLearnedAppearanceCount() const { return uint32(m_mwLearnedAppearances.size()); }
     [[nodiscard]] std::unordered_map<uint32, MWLearnedAppearance> const& GetLearnedAppearances() const { return m_mwLearnedAppearances; }
     [[nodiscard]] bool AreAppearancesBuilt() const { return m_mwClassSet.loaded && (m_mwClassSet.flags & MW_CHARACTER_FLAG_APPEARANCES_BUILT) != 0; }
     // GM .appearance reset: forgets every learned appearance (memory and rows, at once); withPass also clears the 0x80 marker, so the first-login pass
     // runs again at the next login.  Refused (false, refusal set) when GetSaveBlockReason blocks.  The world thread while the maps are idle
     bool ResetLearnedAppearances(bool withPass, std::string& refusal);
+
+    // MW-DEV 66e-1, core transmog: the applied looks and the shown identity (66e design Rev 2 + 2a sections 5.3-5.5, 6.1, 7.1-7.3; PLAN-66e1 D1-D6 with
+    // Lane Core's ADD 1-3; PlayerAppearance.cpp).  slot is an EQUIPMENT_SLOT_* in every world (E8).  The player's own thread unless said
+    //
+    // A world's applied row of slot (66g A4): unset out of range.  Also safe from the world thread while no map updates
+    [[nodiscard]] MWAppliedLook GetAppliedLook(uint8 world, uint8 slot) const;
+    [[nodiscard]] uint32 GetAppearanceItem(uint8 world, uint8 slot) const;                    // the applied item, 0 when none or hidden
+    // What world's slot shows now, for a module that draws from templates (mod-everquest's mirror): the applied template, else the worn item's, else
+    // nullptr; hidden true when the slot is hidden (then nullptr).  A weapon slot never shows a look with nothing worn (D805)
+    [[nodiscard]] ItemTemplate const* GetShownLookTemplate(uint8 world, uint8 slot, bool* hidden = nullptr) const;
+    [[nodiscard]] uint32 GetCoveredLookSlots(uint8 world) const;                             // the OR of GetCoveredSlotMask over world's applied rows
+    // E18, all or nothing (0x553, the GM tool; 0x555 in 66e-2): every change validated first (5.5); on a refusal nothing changes, the player gets one chat
+    // line, refusal gets "<fixed why>[: detail]" and the log one INFO line with the fixed reason first.  On success: memory (written by the next save),
+    // the visible fields when world is the field world (else the D1.2 mark), the world handler's OnAppliedLooksChanged once with the changed slots
+    // (E17), then 0x550.  Never during the login load
+    bool ApplyLooks(uint8 world, std::vector<MWLookChange> const& changes, uint8 cause, std::string* refusal);
+    // E12 (7.1): the world whose identity the character shows now (Azeroth 0, Midgard 1, Primal Earth 2, Norrath 5): set by the module that decides
+    // the look (mod-rowow's RefreshWorldIdentityLook, 66g) and reporting the look that is ON (Rev 2 S1).  Memory only, never saved: Azeroth from the
+    // load until a module sets it.  A no-op when unchanged.  When the field world (GetLookFieldWorld) changes: the 19 visible slots are rewritten,
+    // all 38 fields are marked for every viewer (ADD 1) and the values update cache is dropped; the change hook is not called (5.4).  A world >=
+    // MAX_MW_WORLDS: one error line, nothing set.  The thread that runs the player, the arrival before AddToMap included
+    void SetShownIdentityWorld(uint8 world);
+    [[nodiscard]] uint8 GetShownIdentityWorld() const { return m_mwShownIdentityWorld; }
+    // E13 (Rev 1, Rev 2 S1/S2): the world whose looks the visible fields carry: the shown world when it has a handler; MW_LOOK_FIELD_WORLD_NONE (the
+    // worn items, no look) while Primal Earth is shown (D711, Lane Core's ruling); else Azeroth
+    [[nodiscard]] uint8 GetLookFieldWorld() const;
+    // The fields are patchable (the field world is not Azeroth and not NONE): only then can a viewer be given another world's look (Rev 2a), so
+    // only then does a create carry all 38 fields (D1.1) and are fields marked for the viewers (D1.2)
+    [[nodiscard]] bool HasViewerPatchableLookFields() const;
+    // Rev 1 (T2, T4): the entry and the two enchants slot WOULD carry in the visible fields if world were the field world (E16's steps), changing
+    // nothing.  For the per-viewer look (Rev 2a) and the world-0 list look (E14).  The player's map thread, the values-update build included
+    void GetWorldLookEntry(uint8 world, uint8 slot, uint32& entry, uint16& permEnchant, uint16& tempEnchant) const;
+    // E16: SetVisibleItemSlot again for the slots of slotMask (the worn item of each)
+    void RefreshVisibleLooks(uint32 slotMask = MW_APPEARANCE_ALL_SLOTS);
+    // PLAN-66e1 D1.2 and ADD 2 (public): marks both visible fields of each slot of slotMask changed, so the next values update carries them to every
+    // viewer even when the stored value did not change, and each viewer's look (Rev 2a: GetViewerLookWorld) is worked out again.  The core calls it
+    // where a viewer's answer world may have moved without the stored field (an apply in another world, an equip or enchant, while the field world is
+    // patchable: not Azeroth, not none) and on every field-world change.  A module whose GetViewerLookWorld answer depends on anything but the wearer's visibility and the
+    // viewer's login-fixed facts calls it on the wearer (all slots) when that input changes.  The player's thread
+    void MarkLookFieldsForViewers(uint32 slotMask = MW_APPEARANCE_ALL_SLOTS);
+    // Rev 2a: in the values update built for viewer (its own copy, never the cached buffer), while this player's fields are patchable (HasViewerPatchableLookFields): asks
+    // ScriptMgr::GetViewerLookWorld once (lowest answer wins) and, when that differs from the field world, writes GetWorldLookEntry(answer, ...) into
+    // every visible-item field the update carries.  Called by Unit::PatchValuesUpdate before the modules' OnPatchValuesUpdate.  The wearer's map thread
+    void PatchViewerLookFields(ByteBuffer& valuesUpdateBuf, BuildValuesCachePosPointers const& posPointers, Player* viewer) const;
+    // 0x550 (7.2), why: "login", "apply" or "resync" for its INFO line.  Sent at login (once per session: not again at a far teleport, the client keeps
+    // its Lua state) and after an accepted, dropped or refused request
+    void SendTransmogState(char const* why);
+    // E23, Rev 2 S3: a dropped or refused 0x553 resyncs the client with at most one 0x550 per 250 ms window (now, or when the window ends)
+    void RequestTransmogStateResync();
+    // Lane Core M1: a login to a character still in the world (HandlePlayerLoginToCharInWorld) starts a client with no transmog state, so its login
+    // 0x550 is sent again: the "sent this session" mark is forgotten, as ForgetSentSpellMods does for the spell modifier tables
+    void ForgetSentTransmogState() { m_mwTransmogStateSentMS = 0; m_mwTransmogResyncPending = false; }
+    void UpdateTransmogStateResync();                                                        // Player::Update: the window-end resend
+    // PLAN-66e1 D5 (rig only, .appearance viewerworld): this player as a VIEWER answers GetViewerLookWorld with world (MAX_MW_WORLDS: off).  Read in
+    // other players' values builds on the same map; written by the GM command while the maps are idle.  Takes effect for updates built after it
+    void SetSelfTestViewerLookWorld(uint8 world) { m_mwSelfTestViewerLookWorld = world; }
+    [[nodiscard]] uint8 GetSelfTestViewerLookWorld() const { return m_mwSelfTestViewerLookWorld; }
     // D803: at the end of the login load, when the 0x80 marker is not set: asks the database for the bound items the character owns and its parked
     // classes' rewarded quests (one async query); the answer runs the pass (_RunFirstLoginAppearancePass)
     void StartFirstLoginAppearancePass();
@@ -3309,6 +3380,20 @@ public:
     //  - Opt-in: a caller is a path with a cost, a cooldown or a once-only gain.  A free path a player can repeat at will must not call it (a mailbox
     //    must not become unlimited storage).  path: a few words for the log line.  Returns the count mailed (0: nothing mailed).  The player's thread
     uint32 MailItemsWithNoRoom(uint32 itemEntry, uint32 owed, uint32 notStored, InventoryResult storeResult, int32 randomPropertyId = 0, char const* path = "");
+    // MergedWorlds C4 (Lane Core, design item 4): mails existing items kept for a world to this character, in the system mail "Kept in <world name>"
+    // ("Kept in Midgard" for MW_WORLD_MIDGARD), MAIL_CHECK_MASK_MW_KEPT, sender The Postmaster (34337, MAIL_CREATURE), a life of MW_KEPT_MAIL_LIFE_DAYS,
+    // twelve items a mail.  While it holds items such a mail never expires and the player can't delete or return it.  The contract:
+    //  - The caller has already taken every item out of every place (stock slots, a carried inventory, the world bank) and out of this player's item
+    //    update queue (MoveItemFromInventory does both; a queued mailed item would be judged by a place it no longer has at the next save), and appended
+    //    the deletion of the item's place rows (DeleteFromInventoryDB or the carried inventory's own row) to trans.  Refunds and trade-back loot are
+    //    the caller's to clear before (as HandleSendMail does).  No bag that holds items.
+    //  - It checks all that first and mails nothing (returns false, an ERROR line) if any item breaks it: the caller still holds every item.
+    //  - Else each item's row is saved into trans (owner this character, as HandleSendMail saves a mailed item), the mails are written into trans and,
+    //    as for any mail to an online receiver, put at once into this player's mailbox, which then owns the Item objects (AddMItem).  The caller commits
+    //    trans; if it abandons it, the in-memory mails and items are not undone (so call this only once the caller's move can no longer be refused).
+    //  - No chat line (the caller tells the player); one INFO line a mail.  Returns true when every item was mailed (true for an empty list).  The
+    //    player's thread
+    bool MailItemsKeptForWorld(std::vector<Item*> const& items, uint8 world, CharacterDatabaseTransaction trans);
 
     /*********************************************************/
     /*** MAILED ITEMS SYSTEM ***/
@@ -4673,8 +4758,10 @@ protected:
     // Chunk 9.2a, set by chunk 9.2b: the inventories (bit i) CanStoreItem overflows into for an item of that template, in the overflow order
     // (GetCarriedOverflowMask).  GetFreeInventorySpace(proto) counts exactly these, so check and store agree
     [[nodiscard]] uint8 _GetCarriedOverflowMask(ItemTemplate const* proto) const;
-    // Chunk 9.2b (research 13 sections 5 and 6.1): may the selected inventory (the stock carried slots) take an item of that template: the Shared one
-    // always, a class inventory by the world rule, and anything while the stock slots are borrowed (a module's set: the stock behaviour)
+    // Chunk 9.2b (research 13 sections 5 and 6.1): may the selected inventory (the stock carried slots) take an item of that template: a class inventory
+    // by the world rule.  Lane Core C4 step A: the Shared one and the borrowed stock slots (a module's set: the stock behaviour) by what the item's world
+    // allows at the character's map (CanInventoryHoldWorldItem with MW_CARRIED_INVENTORY_SHARED, or MW_CARRIED_INVENTORY_COUNT while borrowed); before
+    // C4 both took anything, and still do out of play (a load or a reload: D306)
     [[nodiscard]] bool _MaySelectedInventoryHold(ItemTemplate const* proto) const;
     // Chunk W2a (W2.6, D586): MWClassWorldHandler::MayCarriedBagPlaceHold / MayBagLeaveCarriedBagPlace of the BAG's world's handler for inventory
     // `inventory` (no handler: allowed).  The caller tests AreCarriedSlotsBorrowed first and sends the reason line where it acts
@@ -4901,6 +4988,23 @@ protected:
         bool* nothingResolves = nullptr, MWClassId* seatRefused = nullptr);
     void _CrossBorder(uint8 world, uint8 plane, uint32 mapId);
     void _UpdateBorderArrival(uint32 diff);
+    // Lane Core C4 step C (DESIGN-C4.md Rev 1; PlayerCarriedInventory.cpp): the items of the Shared inventory (wherever it is: the stock carried slots
+    // while selected, else its holder and held bags) that their world keeps out of the Shared bags at placeWorld (CanInventoryHoldItem's three-argument
+    // form; for the stock slots while a module borrows them, MWClassMgr::CanInventoryHoldWorldItem with MW_CARRIED_INVENTORY_COUNT) leave them: a Midgard
+    // item into a FREE place of the Ragnarok tab of the world bank (its vault slots, then its bags; no merge, no bag moved; skipped while the tab is
+    // off), else by MailItemsKeptForWorld ("Kept in <world>").  Non-bags first; a bag in a bag place only once it is empty (one still holding items
+    // its world allows stays, logged).  An item being looted, traded or cast from stays (the walk asks to be tried again).  The bank moves are memory
+    // only and written by the next save of the character (its one transaction writes the account_bank_item row and deletes the carried row, as any
+    // deposit); each mail is its own transaction (the items' place rows deleted, item_instance and the mail written), committed and waited for before
+    // this returns.  when: "departure" or "arrival", for the lines.  Returns false when it should be tried again later (not in a state to move items,
+    // the account bank not loaded while the Ragnarok tab is on: nothing moved then; or an item stayed in use); true when nothing is left to move.
+    // _UpdateKeptWorldItems: the arrival's walk (every arrival, the login's included: SendInitialPacketsAfterAddToMap), tried again every 5 seconds
+    // until it returns true.  The player's own thread
+    // Fix batch (review M1, N1, N2): a mail not committed is taken back out of the mailbox and its items put back at their places (an item that
+    // cannot go back kicks the session, so memory never disagrees with the database); a refundable or still tradeable item stays until its window
+    // ends (retried); told (the arrival's): once what stays was told at INFO, a retry tells it at DEBUG
+    bool _MoveKeptWorldItems(uint8 placeWorld, char const* when, std::string* wait = nullptr, bool* told = nullptr);
+    void _UpdateKeptWorldItems(uint32 diff);
     void _MoveUnfitHome(uint8 world, uint8 plane, std::string const& why, MWClassId seatRefused);
     void _OnUnfitHomeReentry(bool taken);
     void _StoreDelayedTeleport(WorldLocation const& destination, uint32 options);
@@ -4931,6 +5035,12 @@ protected:
     // D803 with the answer StartFirstLoginAppearancePass asked for
     void _LoadLearnedAppearances(PreparedQueryResult result);
     void _SaveLearnedAppearances(CharacterDatabaseTransaction trans);
+    // MW-DEV 66e-1: the applied looks read at login (query 64, before _LoadInventory: its equips reach SetVisibleItemSlot) and their changed rows
+    // written in the character's save (REPLACE, or DELETE for a cleared slot); _GetLookEntryFor: E16's steps for world and slot with worn as the item
+    // worn there
+    void _LoadAppliedLooks(PreparedQueryResult result);
+    void _SaveAppliedLooks(CharacterDatabaseTransaction trans);
+    void _GetLookEntryFor(uint8 world, uint8 slot, Item const* worn, uint32& entry, uint16& permEnchant, uint16& tempEnchant) const;
     bool _LearnAppearance(uint32 itemEntry, uint8 source, std::vector<uint32>* learned, bool* relabeled = nullptr);
     [[nodiscard]] bool _HoldsOwnAppearance(uint32 itemEntry) const;
     void _WriteLearnedAppearancesNow(char const* why);
@@ -5334,6 +5444,17 @@ protected:
     bool m_mwAppearancesLoaded = false;
     uint32 m_mwBoundLearnHold = 0;
     std::vector<ObjectGuid> m_mwHeldBoundLearns;
+    // MW-DEV 66e-1 (66e design 2.3; the player's own thread): the applied looks per world and slot; the (world, slot) rows changed since the last save
+    // (bit s of [world]); the shown identity's world (E12, never saved); inside a handler's OnAppliedLooksChanged (no re-entry); the last 0x550 sent
+    // (getMSTime) and a resync owed at its window's end (E23, S3); the rig-only viewer answer (.appearance viewerworld, MAX_MW_WORLDS: off)
+    MWAppliedLook m_mwApplied[MAX_MW_WORLDS][MW_APPEARANCE_SLOTS];
+    uint32 m_mwAppliedDirty[MAX_MW_WORLDS] = { };
+    uint32 m_mwAppliedUnheld[MAX_MW_WORLDS] = { };       // N3: (world, slot) rows in the database that the load did not hold (template gone)
+    uint8 m_mwShownIdentityWorld = MW_WORLD_AZEROTH;
+    bool m_mwInLookChangeHook = false;
+    uint32 m_mwTransmogStateSentMS = 0;
+    bool m_mwTransmogResyncPending = false;
+    uint8 m_mwSelfTestViewerLookWorld = MAX_MW_WORLDS;
     // Stage 6 chunk 6.2 (the player's own thread): the gate switched off for this session (a take-over that did not commit: the character plays as
     // before chunk 6.2 until its next login, which tries again); the states to be worked out again; packets made quiet while the states change;
     // the live rows _LoadSpells held back from the map (spell, spec mask) for the gate to take over; the live rows of adopted spells still to be
@@ -5491,6 +5612,11 @@ private:
     // logged wait, whether its switch ran (the map's form then goes on); the place a border crossed unfit left (MW_CLASS_WORLD_NONE: none known);
     // the getMSTime of the departure's switch (0: none), for the border's time logged at the arrival
     bool m_mwTeleportReentry = false;
+    // Lane Core C4 step C: the arrival's kept-items walk is due (_UpdateKeptWorldItems), its retry timer and its last logged wait
+    bool m_mwKeptWorldItemsCheck = false;
+    uint32 m_mwKeptWorldItemsTimer = 0;
+    std::string m_mwKeptWorldItemsWait;
+    bool m_mwKeptWorldItemsTold = false;
     bool m_mwBorderArrivalCheck = false;
     uint32 m_mwBorderRetryTimer = 0;
     std::string m_mwBorderWait;

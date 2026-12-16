@@ -1435,7 +1435,8 @@ InventoryResult Player::CanStoreItem(uint8 bag, uint8 slot, ItemPosCountVec& des
 
     // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 sections 5.1, 5.2 and 6.1): the world rule.  The stock carried slots are
     // the selected inventory's; a holder or held bag address is its inventory's; the keyring and the currency places are the character's and take
-    // anything as before.  With the Shared inventory selected (always before chunk 9.3) both are true and every search below is the stock one
+    // anything as before.  With the Shared inventory selected (always before chunk 9.3) both are true and every search below is the stock one, unless
+    // the item's world keeps it out of the Shared bags (or the borrowed stock slots) at the character's map (Lane Core C4 step A, _MaySelectedInventoryHold)
     bool const selectedMayHold = _MaySelectedInventoryHold(pProto);
     bool namedBagMayHold = true;
     if (bag != NULL_BAG)
@@ -2188,7 +2189,8 @@ InventoryResult Player::CanEquipItem(uint8 slot, uint16& dest, Item* pItem, bool
             }
 
             // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 section 5.2, D305): a stock bag place is the selected inventory's,
-            // and a class inventory's bag place takes only a bag of its class's world (the Shared inventory's any; anything while the slots are borrowed)
+            // and a class inventory's bag place takes only a bag of its class's world (the Shared inventory's and the borrowed slots' any the bag's world
+            // allows at the character's map: Lane Core C4 step A; before it, any)
             if (eslot >= INVENTORY_SLOT_BAG_START && eslot < INVENTORY_SLOT_BAG_END && !_MaySelectedInventoryHold(pProto))
                 return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
             // Chunk 9.3: nor a stock bag place of the selected class inventory that holds a row the loader left (a reserved place)
@@ -3832,17 +3834,19 @@ void Player::QuickEquipItem(uint16 pos, Item* pItem)
 
 void Player::SetVisibleItemSlot(uint8 slot, Item* pItem)
 {
-    if (pItem)
-    {
-        SetUInt32Value(PLAYER_VISIBLE_ITEM_1_ENTRYID + (slot * 2), pItem->GetEntry());
-        SetUInt16Value(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + (slot * 2), 0, pItem->GetEnchantmentId(PERM_ENCHANTMENT_SLOT));
-        SetUInt16Value(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + (slot * 2), 1, pItem->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT));
-    }
-    else
-    {
-        SetUInt32Value(PLAYER_VISIBLE_ITEM_1_ENTRYID + (slot * 2), 0);
-        SetUInt32Value(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + (slot * 2), 0);
-    }
+    // MW-DEV 66e-1 (66e design E16): the field world's look over the worn item (hidden: nothing; an applied look: it, with the worn item's enchants;
+    // an armor look shows with nothing worn, a weapon look needs a worn item; else the worn item, as stock).  With no applied row this is the stock body
+    uint32 entry = 0;
+    uint16 permEnchant = 0;
+    uint16 tempEnchant = 0;
+    _GetLookEntryFor(GetLookFieldWorld(), slot, pItem, entry, permEnchant, tempEnchant);
+    SetUInt32Value(PLAYER_VISIBLE_ITEM_1_ENTRYID + (slot * 2), entry);
+    SetUInt16Value(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + (slot * 2), 0, permEnchant);
+    SetUInt16Value(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + (slot * 2), 1, tempEnchant);
+    // PLAN-66e1 D1.2: while another world's look is in the fields, a viewer shown another world's look (Rev 2a) may need this slot though the stored
+    // value did not move (an equip under an applied look)
+    if (HasViewerPatchableLookFields())
+        MarkLookFieldsForViewers(1u << slot);
 
     sScriptMgr->OnPlayerAfterSetVisibleItemSlot(this, slot, pItem);
 }
@@ -4732,11 +4736,21 @@ void Player::SwapItem(uint16 src, uint16 dst)
     // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 section 5.2, D305): a bag that enters a stock bag place while a class
     // inventory is selected must be of its class's world, and so must everything that will be in it (its own contents, or both bags' in a bag exchange,
     // which moves the full bag's contents into the empty one); else the swap is refused with nothing changed.  An item going into a stock bag or the
-    // backpack is judged by CanStoreItem, a bag by CanEquipItem; this is the contents' test.  Never while the Shared inventory is selected or the slots
-    // are borrowed
-    if (m_mwSelectedInventory != MW_CARRIED_INVENTORY_SHARED && !AreCarriedSlotsBorrowed())
+    // backpack is judged by CanStoreItem, a bag by CanEquipItem; this is the contents' test.  Never while the slots are borrowed.  Lane Core C4 step C
+    // (the step A review): with the Shared inventory selected too, where the contents' worlds keep them out of the Shared bags (CanInventoryHoldItem's
+    // two-argument form: the character's map, in play only; elsewhere and out of play it holds anything, as before C4), with "That item stays in
+    // <world>." for the first item refused
+    if (!AreCarriedSlotsBorrowed())
     {
-        auto mayHold = [this](Item const* item) { return !item || CanInventoryHoldItem(m_mwSelectedInventory, item->GetTemplate()); };
+        ItemTemplate const* refusedProto = nullptr;
+        auto mayHold = [this, &refusedProto](Item const* item)
+        {
+            if (!item || CanInventoryHoldItem(m_mwSelectedInventory, item->GetTemplate()))
+                return true;
+            if (!refusedProto)
+                refusedProto = item->GetTemplate();
+            return false;
+        };
         auto contentsMayStay = [&mayHold](Item* item)
         {
             if (Bag* bag = item ? item->ToBag() : nullptr)
@@ -4753,11 +4767,18 @@ void Player::SwapItem(uint16 src, uint16 dst)
             Item* arriving = side ? pDstItem : pSrcItem;
             if (!arriving || placeBag != INVENTORY_SLOT_BAG_0 || placeSlot < INVENTORY_SLOT_BAG_START || placeSlot >= INVENTORY_SLOT_BAG_END || !arriving->ToBag())
                 continue;
+            // C4 step C fix batch (review N3): with Shared selected, a bag that comes from another Shared bag place (a move or an exchange between them)
+            // brings nothing into the Shared bags: only a bag entering from elsewhere is judged
+            uint8 const fromBag = side ? dstbag : srcbag;
+            uint8 const fromSlot = side ? dstslot : srcslot;
+            if (m_mwSelectedInventory == MW_CARRIED_INVENTORY_SHARED && fromBag == INVENTORY_SLOT_BAG_0 && fromSlot >= INVENTORY_SLOT_BAG_START
+                && fromSlot < INVENTORY_SLOT_BAG_END)
+                continue;
             bool const allowed = mayHold(arriving) && contentsMayStay(arriving) && (!exchange || (contentsMayStay(pSrcItem) && contentsMayStay(pDstItem)));
             if (!allowed)
             {
                 SendEquipError(EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT, pSrcItem, pDstItem);
-                SendCarriedWorldRuleRefusal(m_mwSelectedInventory);
+                SendCarriedWorldRuleRefusal(m_mwSelectedInventory, refusedProto);
                 return;
             }
         }
@@ -5843,11 +5864,19 @@ void Player::ApplyEnchantment(Item* item, EnchantmentSlot slot, bool apply, bool
     }
 
     // visualize enchantment at player and equipped items
+    // MW-DEV 66e-1 (66e design 6.1, the :5646 guard): a slot hidden in the field world shows no enchant, else a poison or oil on a hidden weapon
+    // leaks a glow; PLAN-66e1 D1.2: while another world's look is in the fields, viewers shown another world's look get the slot again
+    // Lane Core N-b: a broken item shows no enchant here either, so the field and GetWorldLookEntry (_GetLookEntryFor) agree
+    bool const lookHidden = item->IsBroken() || (item->GetSlot() < MW_APPEARANCE_SLOTS && GetAppliedLook(GetLookFieldWorld(), item->GetSlot()).hidden &&
+        MWAppearance::GetHandler(GetLookFieldWorld()) && (MWAppearance::GetHandler(GetLookFieldWorld())->GetSlotMask() & (1u << item->GetSlot())));
     if (slot == PERM_ENCHANTMENT_SLOT)
-        SetUInt16Value(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + (item->GetSlot() * 2), 0, apply ? item->GetEnchantmentId(slot) : 0);
+        SetUInt16Value(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + (item->GetSlot() * 2), 0, apply && !lookHidden ? item->GetEnchantmentId(slot) : 0);
 
     if (slot == TEMP_ENCHANTMENT_SLOT)
-        SetUInt16Value(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + (item->GetSlot() * 2), 1, apply ? item->GetEnchantmentId(slot) : 0);
+        SetUInt16Value(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + (item->GetSlot() * 2), 1, apply && !lookHidden ? item->GetEnchantmentId(slot) : 0);
+
+    if ((slot == PERM_ENCHANTMENT_SLOT || slot == TEMP_ENCHANTMENT_SLOT) && item->GetSlot() < MW_APPEARANCE_SLOTS && HasViewerPatchableLookFields())
+        MarkLookFieldsForViewers(1u << item->GetSlot());
 
     if (apply_dur)
     {
@@ -6795,9 +6824,9 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     _LoadClassEquipChoices(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_CHOICES));
 
     // MW-DEV 66c (66e design Rev 2 section 2.4): the learned appearances, before _LoadInventory (its QuickEquipItem reaches VisualizeItem; 66e's
-    // SetVisibleItemSlot reads the looks there).  The applied and outfit rows (PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_APPLIED and the two outfit
-    // indices) are read here too once 66e builds their memory
+    // SetVisibleItemSlot reads the looks there).  MW-DEV 66e-1: the applied looks too (the outfit rows are read by 66e-2)
     _LoadLearnedAppearances(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_LEARNED));
+    _LoadAppliedLooks(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_APPLIED));
 
     _LoadInventory(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY), time_diff);
 
@@ -6824,6 +6853,10 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
 
     // Every worn item's effects in one go (stage 8: moved here from the end of _LoadInventory, so an item the placement above wore is counted too)
     _ApplyAllItemMods();
+
+    // MW-DEV 66e-1 (66e design 2.4, E16): the load writes the visible fields only for filled slots, so an armor look over an empty slot (D805) is drawn
+    // here, once every placement above is done.  The shown world is Azeroth until a module sets it at the arrival
+    RefreshVisibleLooks();
 
     // update items with duration and realtime
     UpdateItemDuration(time_diff, true);
@@ -8659,6 +8692,18 @@ void Player::_LoadMail(PreparedQueryResult mailsResult, PreparedQueryResult mail
             m->mailTemplateId = fields[12].Get<int16>();
             bool has_items    = fields[13].Get<bool>();
 
+            // MergedWorlds C4 (Lane Core; the Integrator's ruling): a "Kept in Midgard" mail holding items never expires.  The expiry pass leaves it
+            // (MailMgr::ReturnOrDeleteOldMails); here it is loaded and its life renewed (ten years, as when sent), saved by the next _SaveMail, so the
+            // mail list (it hides an expired mail) shows it again
+            bool mwKeptRenewed = false;
+            if (cur_time > m->expire_time && has_items && (m->checked & MAIL_CHECK_MASK_MW_KEPT))
+            {
+                LOG_INFO("entities.player", "Player::_LoadMail: player {} ({}): kept mail {} expired while holding items; its life is renewed", GetName(),
+                    GetGUID().GetCounter(), m->messageID);
+                m->expire_time = cur_time + time_t(MW_KEPT_MAIL_LIFE_DAYS) * DAY;
+                mwKeptRenewed = true;
+            }
+
             if (cur_time > m->expire_time)
             {
                 // Drop empty expired mail now; mail with items or money is left
@@ -8682,6 +8727,11 @@ void Player::_LoadMail(PreparedQueryResult mailsResult, PreparedQueryResult mail
             }
 
             m->state = MAIL_STATE_UNCHANGED;
+            if (mwKeptRenewed)  // MergedWorlds C4: the renewed life is saved
+            {
+                m->state = MAIL_STATE_CHANGED;
+                m_mailsUpdated = true;
+            }
 
             m_mail.push_back(m);
             mailById[m->messageID] = m;
@@ -9688,6 +9738,7 @@ void Player::SaveToDB(CharacterDatabaseTransaction trans, bool create, bool logo
     _SaveSpells(trans);
     _SaveLearnedClassSpells(trans);                         // MergedWorlds stage 6 chunk 6.1: the learned record (chunk 6.2: with the live rows it adopted)
     _SaveLearnedAppearances(trans);                         // MW-DEV 66c: the learned appearances not written yet (a learn the save block held back, M1)
+    _SaveAppliedLooks(trans);                               // MW-DEV 66e-1: the applied looks changed since the last save
     _SaveSpellCooldowns(trans, logout);
     _SaveActions(trans);
     _SaveAuras(trans, logout);

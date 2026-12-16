@@ -1808,6 +1808,15 @@ bool Player::TeleportTo(uint32 mapid, float x, float y, float z, float orientati
                 return true;
             m_mwBorderFormLeaveMS = getMSTimeDiff(formLeaveStartMS, getMSTime()); // Stage 10 chunk 10.11's fix batch (N7): logged by _CrossBorder
 
+            // Lane Core C4 step C (DESIGN-C4.md Rev 1): leaving for another world, the Shared items the destination's world keeps out of the Shared
+            // bags go to their world's bank tab or the "Kept in" mail (Player::_MoveKeptWorldItems).  Here every refusal has passed, the form is off
+            // and the character is still in the world on the old map; nothing after this refuses the transfer.  A border's switch does it itself just
+            // before its switch (_CrossBorder), so its transaction 1 writes the bank moves.  Not at a logout's or a map unload's teleport: the
+            // arrival's walk (_UpdateKeptWorldItems) takes whatever is left, as it does for any departure that moved nothing
+            if (!(border && borderDeparture == MW_BORDER_DEPARTURE_SWITCH) && IsInWorld() && destinationWorld != MapWorlds::GetWorldOfMap(GetMapId())
+                && !(options & TELE_TO_MW_BORDER_NOW) && !GetSession()->PlayerLogout())
+                _MoveKeptWorldItems(destinationWorld, "departure");
+
             // MergedWorlds stage 10 chunk 10.11: the border's switch, at the re-entry, on this (the old) map's thread.  The engine lifts the world clamp
             // itself; whatever it does, the transfer goes on (a set that still does not fit is repaired at the arrival).  A pet the switch brought back
             // is read again, so the far branch below puts it away with the rest
@@ -13082,6 +13091,10 @@ void Player::SendInitialPacketsBeforeAddToMap()
     SendClassSpells(true);
     // 30-M2a: Meta Progression lines found while loading (a role change made offline, a grid refund), once in the world
     SendMetaPendingLines();
+    // MW-DEV 66e-1 (66e design 7.2): the transmog state (SMSG_MW_TRANSMOG_STATE, 0x550) after the class set, at the login only (this is also every
+    // far teleport's: the client keeps its state across one, Lane Core S2)
+    if (!m_mwTransmogStateSentMS)
+        SendTransmogState("login");
 
     SendInitialSpells();
     SendUnlearnSpells();
@@ -13129,6 +13142,12 @@ void Player::SendInitialPacketsAfterAddToMap()
     // MergedWorlds stage 10 chunk 10.11: and the arrival repair looks at the set (Player::_UpdateBorderArrival); a border's time, from its switch to here
     m_mwBorderArrivalCheck = true;
     m_mwBorderRetryTimer = 0;
+    // Lane Core C4 step C: and the Shared items the place's world keeps out are looked at once (Player::_UpdateKeptWorldItems: the login's repair of
+    // rows from before C4, and the backstop of every departure)
+    m_mwKeptWorldItemsCheck = true;
+    m_mwKeptWorldItemsTimer = 0;
+    m_mwKeptWorldItemsWait.clear();
+    m_mwKeptWorldItemsTold = false;
     m_mwBorderClientReady = false;
     m_mwBorderClientWaitMS = 0;
     // Stage 10 chunk 10.11's fix batch (N6, N1): each arrival's repair starts afresh; the lines a border's switches told are kept from the departure's
@@ -16763,8 +16782,16 @@ void Player::_SaveCharacter(bool create, CharacterDatabaseTransaction trans)
 
         ss.str("");
         // cache equipment...
-        for (uint32 i = 0; i < EQUIPMENT_SLOT_END * 2; ++i)
-            ss << GetUInt32Value(PLAYER_VISIBLE_ITEM_1_ENTRYID + i) << ' ';
+        // MW-DEV 66e-1 (66e design E14): world 0's look whatever is shown (the entry and enchant pair the fields would carry with Azeroth in them), so the
+        // character list never draws another world's entries
+        for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
+        {
+            uint32 lookEntry = 0;
+            uint16 lookPermEnchant = 0;
+            uint16 lookTempEnchant = 0;
+            GetWorldLookEntry(MW_WORLD_AZEROTH, slot, lookEntry, lookPermEnchant, lookTempEnchant);
+            ss << lookEntry << ' ' << (uint32(lookPermEnchant) | (uint32(lookTempEnchant) << 16)) << ' ';
+        }
 
         // ...and bags for enum opcode
         for (uint32 i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; ++i)
@@ -16903,8 +16930,16 @@ void Player::_SaveCharacter(bool create, CharacterDatabaseTransaction trans)
 
         ss.str("");
         // cache equipment...
-        for (uint32 i = 0; i < EQUIPMENT_SLOT_END * 2; ++i)
-            ss << GetUInt32Value(PLAYER_VISIBLE_ITEM_1_ENTRYID + i) << ' ';
+        // MW-DEV 66e-1 (66e design E14): world 0's look whatever is shown (the entry and enchant pair the fields would carry with Azeroth in them), so the
+        // character list never draws another world's entries
+        for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
+        {
+            uint32 lookEntry = 0;
+            uint16 lookPermEnchant = 0;
+            uint16 lookTempEnchant = 0;
+            GetWorldLookEntry(MW_WORLD_AZEROTH, slot, lookEntry, lookPermEnchant, lookTempEnchant);
+            ss << lookEntry << ' ' << (uint32(lookPermEnchant) | (uint32(lookTempEnchant) << 16)) << ' ';
+        }
 
         // ...and bags for enum opcode
         for (uint32 i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; ++i)

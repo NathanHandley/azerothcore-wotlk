@@ -293,8 +293,11 @@ enum MWClassListWorldFlags : uint8
 {
     MW_CLASS_LIST_WORLD_OFFERED             = 0x01,     // A class handler is registered: its classes can be offered
     MW_CLASS_LIST_WORLD_GAME_FORM           = 0x02,     // A game form handler is registered
-    MW_CLASS_LIST_WORLD_SECONDARY_LOCKED    = 0x04      // Reserved, never set; T211 dropped 2026-12-15 (Nathan D10).  Was: its classes may not be the Secondary until its unlock
+    MW_CLASS_LIST_WORLD_SECONDARY_LOCKED    = 0x04,     // Reserved, never set; T211 dropped 2026-12-15 (Nathan D10).  Was: its classes may not be the Secondary until its unlock
+    MW_CLASS_LIST_WORLD_REQUEST_LEVEL_MASK  = 0x18      // Round 32: bits 3-4, the world's player request level (GetPlayerRequestLevel(world): 0 off, 1 a Secondary
+                                                        // change, 2 a Primary or Secondary change); read only when serverFeatures has MW_SERVER_FEATURE_REQUEST_LEVELS
 };
+static constexpr uint8 MW_CLASS_LIST_WORLD_REQUEST_LEVEL_SHIFT = 3;
 
 // One Bonus rule, as the class list message carries it (MWClassMgr::GetBonusRules)
 struct MWBonusRuleInfo
@@ -1092,6 +1095,17 @@ public:
     // May this bag LEAVE its HELD bag place by MoveItemToCarriedInventory?  The stock item opcodes and a selected stock bag place stay the module's
     // packet filter's; TakeCarriedItem is not asked
     virtual bool MayBagLeaveCarriedBagPlace(Player const* /*player*/, Item const* /*bag*/, uint8 /*inventory*/, uint8 /*inventoryWorld*/, std::string* /*reason*/) const { return true; }
+    // Lane Core C4 step A (DESIGN-C4.md, Rev 1; SHARED.md): may an item of this world be held, at a place of world placeWorld, by a carried inventory
+    // that is not this world's own class inventory.  Asked of the handler of proto->World (the ITEM's world), only through
+    // MWClassMgr::CanInventoryHoldWorldItem (a world with no handler: allowed).  inventory: MW_CARRIED_INVENTORY_SHARED (the Shared bags), or
+    // MW_CARRIED_INVENTORY_COUNT for the stock carried slots while a module's set borrows them (Player::AreCarriedSlotsBorrowed).  placeWorld: the
+    // world of the character's map (MapWorlds::GetWorldOfMap; at a border, the destination's).  No core exceptions: the core never overrides an
+    // answer.  A false answer does not refuse by itself: Player::CanStoreItem overflows to any loaded inventory that accepts the item.  Memory only,
+    // no database: any thread that runs the player (its map thread, the world thread while the maps are idle).  Default true.
+    // mod-rowow overrides it under #ifdef MW_CLASS_HANDLER_WORLD_ITEM_HOLD (false for a Midgard item when placeWorld is not Midgard), so the define
+    // must stay in this header beside the virtual: renaming either one silently drops the override
+    virtual bool CanInventoryHoldWorldItem(Player const* player, ItemTemplate const* proto, uint8 inventory, uint8 placeWorld) const { return true; }
+#define MW_CLASS_HANDLER_WORLD_ITEM_HOLD
     // Chunk W2a (W2.7).  The legacy import's worn-item check asks this when its SQL found the item in no core place: true and `where` when the module
     // holds it.  A blocking read is allowed.  The player's map thread (the switch).  Default false
     virtual bool IsItemHeldByModule(ObjectGuid::LowType /*characterGuid*/, ObjectGuid::LowType /*itemGuid*/, std::string& /*where*/) const { return false; }
@@ -1230,9 +1244,10 @@ public:
     // startup and at .reload config by World::LoadConfigSettings (the world thread, no map updating); read by the request's handler, which runs on
     // the world thread too (PROCESS_THREADUNSAFE), so no lock
     // Lane Core classset31 step D (D10, Integrator ruling 2026-12-15): MW.ClassSwitch.PlayerRequests.<world> (0, 1 or 2 as the global) overrides the
-    // global for a request made standing on a map of that world (the handler asks GetPlayerRequestLevel(hereWorld)).  Not set: the global, except
-    // Midgard (1) and Primal Earth (2), whose compiled default is 2 (a player changes class freely there, the in-place change).  Read with the global
-    void LoadClassSwitchSettings();
+    // global for a request made standing on a map of that world (the handler asks GetPlayerRequestLevel(hereWorld)).  Not set: the global (fail-closed;
+    // worldserver.conf.dist sets Midgard (1) and Primal Earth (2) to 2, reaching an env through mw conf follow).  Read with the global
+    // Round 32: returns true when any world's resolved level changed, so .reload config re-sends the class list (its world flags carry the levels)
+    bool LoadClassSwitchSettings();
     uint8 GetPlayerRequestLevel() const { return _playerRequestLevel; }
     uint8 GetPlayerRequestLevel(uint8 world) const { return world < MAX_MW_PLAYER_REQUEST_WORLDS ? _playerRequestLevels[world] : _playerRequestLevel; }
     uint32 GetPlayerRequestSpell() const { return _playerRequestSpell; }
@@ -1329,6 +1344,9 @@ public:
     bool IsClassProgressOwnedByWorld(MWClassId cls) const;
     // The class gets a carried class inventory in a slot (MWClassWorldHandler::UsesClassInventory); true for a world with no handler (today's rule)
     bool DoesClassUseClassInventory(MWClassId cls) const;
+    // Lane Core C4 step A: MWClassWorldHandler::CanInventoryHoldWorldItem of proto->World's handler; true for a null proto or a world with no
+    // handler.  The handlers are frozen at startup (RegisterWorldHandler refuses after BuildClassOwnership): any thread, no lock
+    bool CanInventoryHoldWorldItem(Player const* player, ItemTemplate const* proto, uint8 inventory, uint8 placeWorld) const;
     // Chunk W2a (W2.7): MWClassWorldHandler::IsItemHeldByModule of every registered world handler in world order; the first true wins
     bool IsItemHeldByModule(ObjectGuid::LowType characterGuid, ObjectGuid::LowType itemGuid, std::string& where) const;
     // Rows of mw_class_stage loaded (the startup line and GM .mwclass registry)

@@ -38,6 +38,7 @@
 #include "Bag.h"
 #include "Chat.h"
 #include "DatabaseEnv.h"
+#include "Errors.h"
 #include "GameTime.h"
 #include "Item.h"
 #include "Log.h"
@@ -47,10 +48,14 @@
 #include "Player.h"
 #include "QueryCallback.h"
 #include "QuestDef.h"
+#include "ScriptMgr.h"
+#include "Spell.h"
 #include "StringFormat.h"
+#include "Timer.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 #include <algorithm>
+#include <atomic>
 
 namespace
 {
@@ -599,4 +604,600 @@ void Player::_RunFirstLoginAppearancePass(PreparedQueryResult result)
         if (total && player->IsInWorld())
             ChatHandler(session).SendSysMessage(Acore::StringFormat("{} appearances learned from your quests and equipment.", total));
     });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------
+// MW-DEV 66d: the consume (research 20 T.4 as amended by the 66e design E6, E10, E11; PLAN-66d D1-D9, Lane Core's review)
+
+namespace
+{
+    std::atomic<bool> s_consumeCrashArmed{ false };
+}
+
+void MWAppearance::SetConsumeCrashArmed(bool armed)
+{
+    s_consumeCrashArmed = armed;
+}
+
+bool MWAppearance::IsConsumeCrashArmed()
+{
+    return s_consumeCrashArmed;
+}
+
+bool Player::ConsumeAppearanceItem(uint8 bag, uint8 slot, ObjectGuid itemGuid, std::string* refusal)
+{
+    // The first failing test: one chat line, the reason to the caller and the log; nothing has changed by then.  The log line puts the short, fixed
+    // reason first and the variable detail after the player (errgate kinds, the Integrator's ruling B of 2026-12-15: one allow line per reason)
+    auto refuse = [&](std::string const& line, char const* why, std::string const& detail = std::string())
+    {
+        if (refusal)
+            *refusal = detail.empty() ? std::string(why) : Acore::StringFormat("{}: {}", why, detail);
+        if (GetSession())
+            ChatHandler(GetSession()).SendSysMessage(line);
+        LOG_INFO(MW_TRANSMOG_LOG, "Player::ConsumeAppearanceItem refused ({}): player {} ({}) bag {} slot {} item {}{}{}", why, GetName(), GetGUID().ToString(),
+            uint32(bag), uint32(slot), itemGuid.ToString(), detail.empty() ? "" : ": ", detail);
+        return false;
+    };
+    if (refusal)
+        refusal->clear();
+
+    // 0 (Rev 2 M1): the save is blocked, so the transaction below would be one SaveToDB refuses; first, so nothing in memory changes
+    if (char const* block = GetSaveBlockReason())
+        return refuse("You cannot do that right now.", "the save is blocked", block);
+    if (!m_mwAppearancesLoaded || !GetSession())
+        return refuse("You cannot do that right now.", "not loaded");
+
+    // 1a (E10): a held (not selected) carried inventory's place
+    if (IsCarriedHolderAddress(bag))
+    {
+        uint8 inventory = 0;
+        int8 bagPlace = 0;
+        std::string const name = GetCarriedAddressInfo(bag, inventory, bagPlace) ? GetCarriedInventoryDisplayName(inventory) : std::string("other");
+        return refuse(Acore::StringFormat("Select your {} inventory to collect from it.", name), "a held inventory's place", name);
+    }
+    // 1b (T.4 test 1, D6): the selected carried inventory only (the backpack and the bags in the stock bag places): not the keyring, the currency
+    // slots, the light-source slot, an equipped bag's own slot, the bank or a world container
+    bool const inBackpack = bag == INVENTORY_SLOT_BAG_0 && slot >= INVENTORY_SLOT_ITEM_START && slot < INVENTORY_SLOT_ITEM_END;
+    bool const inBag = bag >= INVENTORY_SLOT_BAG_START && bag < INVENTORY_SLOT_BAG_END;
+    Item* item = (inBackpack || inBag) ? GetItemByPos(bag, slot) : nullptr;
+    if (!item || item->GetGUID() != itemGuid)
+        return refuse("That item is not in your bags.", "not in your bags", Acore::StringFormat("{}",
+            item ? Acore::StringFormat("item {} is there", item->GetGUID().ToString()) : std::string(inBackpack || inBag ? "empty" : "not a bag place")));
+    // 1c (E11): not the player's own item (D4: the same line as a forged guid)
+    if (item->GetOwnerGUID() != GetGUID())
+        return refuse("That item is not in your bags.", "not your own", Acore::StringFormat("owner {}", item->GetOwnerGUID().ToString()));
+    ItemTemplate const* proto = item->GetTemplate();
+    if (!proto)
+        return refuse("That item is not in your bags.", "no template");
+    // E11: a class switch waiting or running, or a profile swap reloading (items are in flight)
+    if (IsClassSwitchPending() || IsProfileSwapReloading())
+        return refuse("You cannot collect an appearance while your classes are being changed.", "classes changing");
+    // Lane Core's review (D2 b): in use by a spell being cast from or at it, or being looted (DestroyItem on an item in use is the stock crash class)
+    for (uint8 i = 0; i < CURRENT_MAX_SPELL; ++i)
+        if (Spell* spell = GetCurrentSpell(CurrentSpellTypes(i)))
+            if (spell->m_CastItem == item || spell->m_targets.GetItemTarget() == item || spell->m_targets.GetItemTargetGUID() == itemGuid)
+                return refuse("That item is in use.", "in use", Acore::StringFormat("spell {}", spell->m_spellInfo ? spell->m_spellInfo->Id : 0));
+    if (GetLootGUID() == itemGuid)
+        return refuse("That item is in use.", "in use", "being looted");
+    // 2: trading
+    if (item->IsInTrade() || GetTradeData())
+        return refuse("You cannot collect an appearance while trading.", "a trade is open");
+    // 3: still tradeable to the other looters, or refundable
+    if (item->IsBOPTradable() || item->IsRefundable())
+        return refuse("That item can still be traded or refunded.", "tradeable or refundable", item->IsRefundable() ? "refundable" : "loot-tradeable");
+    // 4: a gift, or a bag with items in it
+    if (item->IsWrapped())
+        return refuse("Unwrap it first.", "wrapped");
+    if (item->IsNotEmptyBag())
+        return refuse("That item holds other items.", "a bag with items");
+    // 6 (before 5, D4): quest items bind and are learned at the bind
+    if (proto->Bonding == BIND_QUEST_ITEM)
+        return refuse("Quest items cannot be collected.", "a quest item");
+    // 5: no look in any world, or (E6) every look it would teach is known; source-8 looks are in the look index from the load (T1124)
+    if (MWAppearance::GetLookWorldMask(proto) == 0)
+        return refuse("That item has no appearance.", "no look", Acore::StringFormat("entry {}", proto->ItemId));
+
+    uint32 const entry = proto->ItemId;
+    // T.4, D1: a bound item is learned in place and kept (source BOUND: nothing is consumed; a binding learn caught late).  One held as 8 is
+    // relabeled silently by LearnAppearance (66c2) and gets the "already have" line (T1124)
+    if (_IsUntradableForAppearance(item))
+    {
+        if (_HoldsOwnAppearance(entry) || !LearnAppearance(entry, MW_APPEARANCE_SOURCE_BOUND, true))
+            return refuse("You already have this appearance.", "already learned", Acore::StringFormat("bound entry {} ({})", entry,
+                _HoldsOwnAppearance(entry) ? "by this character" : "held from the account import: relabeled, silently"));
+        LOG_INFO(MW_TRANSMOG_LOG, "Player::ConsumeAppearanceItem: player {} ({}) learned bound item {} ({}, guid {}) in place; the item is kept", GetName(),
+            GetGUID().ToString(), entry, proto->Name1, itemGuid.ToString());
+        return true;
+    }
+    if (!TeachesNewLook(proto))
+        return refuse("You already have this appearance.", "already learned", Acore::StringFormat("entry {}: no new look", entry));
+
+    // The consume (T.4, D2): the learn in memory, one of the item destroyed by the stock path, then ONE transaction with the inventory and the learned
+    // row; the commit before any line.  A crash before the commit leaves the item and no look; after it, the look and no item
+    std::vector<uint32> learned;
+    bool relabeled = false;
+    if (!_LearnAppearance(entry, MW_APPEARANCE_SOURCE_CONSUMED, &learned, &relabeled) || learned.empty())
+        return refuse("You already have this appearance.", "already learned", Acore::StringFormat("entry {}: not learned (relabeled {})", entry, relabeled));
+    uint32 const countBefore = item->GetCount();
+    if (countBefore > 1)
+    {
+        uint32 one = 1;
+        DestroyItemCount(item, one, true);                      // D3: the rest of the stack stays where it is
+    }
+    else
+        DestroyItem(bag, slot, true);                           // clears a spell, trade or loot reference (Lane Core D2 a)
+    item = nullptr;
+
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    SaveInventoryAndGoldToDB(trans);
+    _SaveLearnedAppearances(trans);
+    if (MWAppearance::IsConsumeCrashArmed())
+    {
+        LOG_FATAL(MW_TRANSMOG_LOG, "Player::ConsumeAppearanceItem: player {} ({}) item {} (guid {}): consumecrash is armed; aborting before the commit (66d D9)",
+            GetName(), GetGUID().ToString(), entry, itemGuid.ToString());
+        ABORT();
+    }
+    CharacterDatabase.CommitTransaction(trans);
+
+    LOG_INFO(MW_TRANSMOG_LOG, "Player::ConsumeAppearanceItem: player {} ({}) consumed item {} ({}, guid {}, bag {} slot {}, {} of {}); learned, source {}", GetName(),
+        GetGUID().ToString(), entry, proto->Name1, itemGuid.ToString(), uint32(bag), uint32(slot), 1, countBefore,
+        MWAppearance::GetSourceName(MW_APPEARANCE_SOURCE_CONSUMED));
+    _AnnounceLearnedAppearances(learned);
+    return true;
+}
+
+// ======================================================================================================================================================
+// MW-DEV 66e-1, core transmog: the applied looks, the visible fields and the shown identity (66e design Rev 2 + 2a sections 2.3, 2.4, 5.3-5.5, 6.1,
+// 7.1-7.3; PLAN-66e1 D1-D6 with Lane Core's ADD 1-3).
+//
+// The visible fields (E13, E16) carry the field world's look: the shown identity's world when it has a handler, else Azeroth.  A viewer that must not
+// see that world gets another world's look written into its own copy of the update (Rev 2a, PatchViewerLookFields).  Because a values update carries
+// only the fields that changed (and a create only the non-zero ones), the core marks the fields whose look may have moved for some viewer without the
+// stored value moving (D1.2 and ADD 1: MarkLookFieldsForViewers), and a create carries all 38 while the fields are patchable: not Azeroth, not none (D1.1, Unit.cpp).
+// ======================================================================================================================================================
+
+namespace
+{
+    constexpr uint8 MW_TRANSMOG_STATE_VERSION = 1;              // SMSG_MW_TRANSMOG_STATE (0x550), 66e design 7.2
+    constexpr uint32 MW_TRANSMOG_PREVIEW_BODY_MAX = 32;         // E19
+
+    char const* LookCauseName(uint8 cause)
+    {
+        switch (cause)
+        {
+            case MW_LOOK_CAUSE_APPLY:   return "apply";
+            case MW_LOOK_CAUSE_OUTFIT:  return "outfit";
+            case MW_LOOK_CAUSE_GM:      return "GM";
+            default:                    return "unknown";
+        }
+    }
+}
+
+void Player::_LoadAppliedLooks(PreparedQueryResult result)
+{
+    for (uint8 world = 0; world < MAX_MW_WORLDS; ++world)
+    {
+        for (uint8 slot = 0; slot < MW_APPEARANCE_SLOTS; ++slot)
+            m_mwApplied[world][slot] = MWAppliedLook();
+        m_mwAppliedDirty[world] = 0;
+        m_mwAppliedUnheld[world] = 0;
+    }
+    if (!result)
+        return;
+    uint32 rows = 0;
+    do
+    {
+        Field* fields = result->Fetch();
+        uint8 const world = fields[0].Get<uint8>();
+        uint8 const slot = fields[1].Get<uint8>();
+        uint32 const item = fields[2].Get<uint32>();
+        bool const hidden = fields[3].Get<uint8>() != 0;
+        // A row this server cannot draw stays in the database untouched (never dirty: the save leaves it) and is not held: a world or slot out of
+        // range, or an item whose template is gone (it may come back).  A row of a world with no handler now (its module off) is held, not drawn
+        if (world >= MAX_MW_WORLDS || slot >= MW_APPEARANCE_SLOTS || (!hidden && (item == 0 || !sObjectMgr->GetItemTemplate(item))))
+        {
+            LOG_INFO(MW_TRANSMOG_LOG, "Player::_LoadAppliedLooks: player {} ({}): row world {} slot {} item {} hidden {} not held (out of range or no template)",
+                GetName(), GetGUID().ToString(), uint32(world), uint32(slot), item, uint32(hidden));
+            // Lane Core N3: an in-range row is remembered, so a later change of that slot (a clear included) rewrites or deletes it; otherwise a template
+            // that comes back would bring back a look the player cleared
+            if (world < MAX_MW_WORLDS && slot < MW_APPEARANCE_SLOTS)
+                m_mwAppliedUnheld[world] |= 1u << slot;
+            continue;
+        }
+        m_mwApplied[world][slot].item = hidden ? 0 : item;
+        m_mwApplied[world][slot].hidden = hidden;
+        ++rows;
+    } while (result->NextRow());
+    LOG_DEBUG(MW_TRANSMOG_LOG, "Player::_LoadAppliedLooks: player {} ({}) has {} applied looks", GetName(), GetGUID().ToString(), rows);
+}
+
+// In SaveToDB's transaction: the (world, slot) rows changed since the last save; a set row by REPLACE, a cleared one by DELETE.  SaveToDB refuses
+// before this while GetSaveBlockReason blocks, so the rows stay dirty for the next allowed save
+void Player::_SaveAppliedLooks(CharacterDatabaseTransaction trans)
+{
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    for (uint8 world = 0; world < MAX_MW_WORLDS; ++world)
+    {
+        uint32 const dirty = m_mwAppliedDirty[world];
+        if (!dirty)
+            continue;
+        for (uint8 slot = 0; slot < MW_APPEARANCE_SLOTS; ++slot)
+        {
+            if (!(dirty & (1u << slot)))
+                continue;
+            MWAppliedLook const& look = m_mwApplied[world][slot];
+            CharacterDatabasePreparedStatement* stmt;
+            if (look.IsSet())
+            {
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_REP_MW_APPEARANCE_APPLIED);
+                stmt->SetData(0, lowGuid);
+                stmt->SetData(1, world);
+                stmt->SetData(2, slot);
+                stmt->SetData(3, look.hidden ? 0u : look.item);
+                stmt->SetData(4, uint8(look.hidden ? 1 : 0));
+            }
+            else
+            {
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_APPEARANCE_APPLIED_SLOT);
+                stmt->SetData(0, lowGuid);
+                stmt->SetData(1, world);
+                stmt->SetData(2, slot);
+            }
+            trans->Append(stmt);
+        }
+        m_mwAppliedDirty[world] = 0;
+    }
+}
+
+MWAppliedLook Player::GetAppliedLook(uint8 world, uint8 slot) const
+{
+    if (world >= MAX_MW_WORLDS || slot >= MW_APPEARANCE_SLOTS)
+        return MWAppliedLook();
+    return m_mwApplied[world][slot];
+}
+
+uint32 Player::GetAppearanceItem(uint8 world, uint8 slot) const
+{
+    MWAppliedLook const look = GetAppliedLook(world, slot);
+    return look.hidden ? 0 : look.item;
+}
+
+ItemTemplate const* Player::GetShownLookTemplate(uint8 world, uint8 slot, bool* hidden) const
+{
+    if (hidden)
+        *hidden = false;
+    if (slot >= MW_APPEARANCE_SLOTS)
+        return nullptr;
+    Item const* worn = GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+    MWAppearanceHandler const* handler = MWAppearance::GetHandler(world);
+    MWAppliedLook const look = handler && (handler->GetSlotMask() & (1u << slot)) ? GetAppliedLook(world, slot) : MWAppliedLook();
+    if (look.hidden)
+    {
+        if (hidden)
+            *hidden = true;
+        return nullptr;
+    }
+    if (look.item && (worn || !(MW_LOOK_WEAPON_SLOTS & (1u << slot))))
+        if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(look.item))
+            return proto;
+    return worn ? worn->GetTemplate() : nullptr;
+}
+
+uint32 Player::GetCoveredLookSlots(uint8 world) const
+{
+    MWAppearanceHandler const* handler = MWAppearance::GetHandler(world);
+    if (!handler)
+        return 0;
+    uint32 covered = 0;
+    for (uint8 slot = 0; slot < MW_APPEARANCE_SLOTS; ++slot)
+        if (uint32 const item = GetAppearanceItem(world, slot))
+            covered |= handler->GetCoveredSlotMask(sObjectMgr->GetItemTemplate(item), slot) & ~(1u << slot);
+    return covered;
+}
+
+uint8 Player::GetLookFieldWorld() const
+{
+    uint8 const world = m_mwShownIdentityWorld;
+    // D711 (Lane Core's ruling): Primal Earth has no transmog by design; its hero draws the worn items, never another world's applied look
+    if (world == MW_WORLD_PRIMAL_EARTH)
+        return MW_LOOK_FIELD_WORLD_NONE;
+    // Rev 2 S2: R11's fallback switch
+    if (world == MW_WORLD_MIDGARD && !MW_LOOK_FIELDS_FOLLOW_MIDGARD)
+        return MW_WORLD_AZEROTH;
+    return MWAppearance::GetHandler(world) ? world : MW_WORLD_AZEROTH;
+}
+
+// E16's steps for one world and slot: hidden -> nothing; an applied look over a worn item, or an armor look with nothing worn (D805) -> the look with
+// the worn item's enchants (D714); a worn item -> it; else nothing.  A slot not in the world's slot mask (or a world with no handler) has no look
+void Player::_GetLookEntryFor(uint8 world, uint8 slot, Item const* worn, uint32& entry, uint16& permEnchant, uint16& tempEnchant) const
+{
+    entry = 0;
+    permEnchant = 0;
+    tempEnchant = 0;
+    if (slot >= MW_APPEARANCE_SLOTS)
+        return;
+    MWAppearanceHandler const* handler = MWAppearance::GetHandler(world);
+    MWAppliedLook const look = handler && (handler->GetSlotMask() & (1u << slot)) ? GetAppliedLook(world, slot) : MWAppliedLook();
+    if (look.hidden)
+        return;
+    if (worn && !worn->IsBroken())                              // a broken item shows no enchant (as _ApplyItemMods(false) leaves the stored field)
+    {
+        permEnchant = uint16(worn->GetEnchantmentId(PERM_ENCHANTMENT_SLOT));
+        tempEnchant = uint16(worn->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT));
+    }
+    if (look.item && (worn || !(MW_LOOK_WEAPON_SLOTS & (1u << slot))))
+        entry = look.item;
+    else if (worn)
+        entry = worn->GetEntry();
+}
+
+bool Player::HasViewerPatchableLookFields() const
+{
+    uint8 const fieldWorld = GetLookFieldWorld();
+    return fieldWorld != MW_WORLD_AZEROTH && fieldWorld != MW_LOOK_FIELD_WORLD_NONE;
+}
+
+void Player::GetWorldLookEntry(uint8 world, uint8 slot, uint32& entry, uint16& permEnchant, uint16& tempEnchant) const
+{
+    _GetLookEntryFor(world, slot, slot < MW_APPEARANCE_SLOTS ? GetItemByPos(INVENTORY_SLOT_BAG_0, slot) : nullptr, entry, permEnchant, tempEnchant);
+}
+
+void Player::RefreshVisibleLooks(uint32 slotMask)
+{
+    for (uint8 slot = 0; slot < MW_APPEARANCE_SLOTS; ++slot)
+        if (slotMask & (1u << slot))
+            SetVisibleItemSlot(slot, GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
+}
+
+void Player::MarkLookFieldsForViewers(uint32 slotMask)
+{
+    for (uint8 slot = 0; slot < MW_APPEARANCE_SLOTS; ++slot)
+    {
+        if (!(slotMask & (1u << slot)))
+            continue;
+        ForceValuesUpdateAtIndex(PLAYER_VISIBLE_ITEM_1_ENTRYID + slot * 2);
+        ForceValuesUpdateAtIndex(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + slot * 2);
+    }
+}
+
+void Player::SetShownIdentityWorld(uint8 world)
+{
+    if (world >= MAX_MW_WORLDS)
+    {
+        LOG_ERROR(MW_TRANSMOG_LOG, "Player::SetShownIdentityWorld: player {} ({}): world {} is not a world; nothing set", GetName(), GetGUID().ToString(), uint32(world));
+        return;
+    }
+    if (world == m_mwShownIdentityWorld)
+        return;                                                 // the combat flip calls it often
+    uint8 const oldFieldWorld = GetLookFieldWorld();
+    m_mwShownIdentityWorld = world;
+    uint8 const fieldWorld = GetLookFieldWorld();
+    if (fieldWorld == oldFieldWorld)
+        return;
+    // The 19 slots in the new world's look, every field marked for every viewer whatever its stored value did (ADD 1: a viewer patched to another
+    // world may hold a value the stored field never had), and the cached update dropped: a create built earlier this tick lacks D1.1's zero fields
+    RefreshVisibleLooks();
+    MarkLookFieldsForViewers();
+    InvalidateValuesUpdateCache();
+    LOG_DEBUG(MW_TRANSMOG_LOG, "Player::SetShownIdentityWorld: player {} ({}) shows world {}: the visible fields carry world {} (were {})", GetName(),
+        GetGUID().ToString(), uint32(world), uint32(fieldWorld), uint32(oldFieldWorld));
+}
+
+void Player::PatchViewerLookFields(ByteBuffer& valuesUpdateBuf, BuildValuesCachePosPointers const& posPointers, Player* viewer) const
+{
+    if (!viewer || viewer == this || posPointers.other.empty())
+        return;
+    if (!HasViewerPatchableLookFields())
+        return;                                                 // Azeroth: 0 is the lowest answer, nothing can differ; NONE: no look to swap
+    uint8 const fieldWorld = GetLookFieldWorld();
+    // The positions this update carries (D2: the core tracks all 38 for every player)
+    int32 positions[MW_APPEARANCE_SLOTS][2];
+    bool any = false;
+    for (uint8 slot = 0; slot < MW_APPEARANCE_SLOTS; ++slot)
+    {
+        for (uint8 field = 0; field < 2; ++field)
+        {
+            auto const itr = posPointers.other.find(uint16(PLAYER_VISIBLE_ITEM_1_ENTRYID + slot * 2 + field));
+            positions[slot][field] = itr != posPointers.other.end() ? int32(itr->second) : -1;
+            any = any || positions[slot][field] >= 0;
+        }
+    }
+    if (!any)
+        return;
+    uint8 answer = sScriptMgr->GetViewerLookWorld(viewer, this, fieldWorld);
+    // PLAN-66e1 D5 (rig only): .appearance viewerworld's answer for this viewer takes part like a module's (lowest wins)
+    if (viewer->GetSelfTestViewerLookWorld() < answer)
+        answer = viewer->GetSelfTestViewerLookWorld();
+    if (answer == fieldWorld || answer >= MAX_MW_WORLDS)
+        return;
+    for (uint8 slot = 0; slot < MW_APPEARANCE_SLOTS; ++slot)
+    {
+        if (positions[slot][0] < 0 && positions[slot][1] < 0)
+            continue;
+        uint32 entry = 0;
+        uint16 permEnchant = 0;
+        uint16 tempEnchant = 0;
+        GetWorldLookEntry(answer, slot, entry, permEnchant, tempEnchant);
+        if (positions[slot][0] >= 0)
+            valuesUpdateBuf.put<uint32>(uint32(positions[slot][0]), entry);
+        if (positions[slot][1] >= 0)
+            valuesUpdateBuf.put<uint32>(uint32(positions[slot][1]), uint32(permEnchant) | (uint32(tempEnchant) << 16));
+    }
+}
+
+bool Player::ApplyLooks(uint8 world, std::vector<MWLookChange> const& changes, uint8 cause, std::string* refusal)
+{
+    // Every refusal: one chat line for the player, the fixed reason first in refusal and the log line (errgate kinds)
+    auto refuse = [&](char const* line, char const* why, std::string const& detail = std::string()) -> bool
+    {
+        if (cause != MW_LOOK_CAUSE_GM)                          // Lane Core N-c: a GM's refused apply answers the GM (the command's line), not the target
+            ChatHandler(GetSession()).SendSysMessage(line);
+        if (refusal)
+            *refusal = detail.empty() ? std::string(why) : Acore::StringFormat("{}: {}", why, detail);
+        LOG_INFO(MW_TRANSMOG_LOG, "Player::ApplyLooks refused ({}): player {} ({}) world {} cause {} changes {}{}{}", why, GetName(), GetGUID().ToString(),
+            uint32(world), LookCauseName(cause), uint32(changes.size()), detail.empty() ? "" : ": ", detail);
+        return false;
+    };
+
+    if (!m_mwAppearancesLoaded || m_mwInLookChangeHook)
+        return refuse("You cannot do that right now.", m_mwInLookChangeHook ? "inside the change hook" : "not loaded");
+    if (world >= MAX_MW_WORLDS)
+        return refuse("That world has no appearances.", "no transmog in that world", Acore::StringFormat("world {}", uint32(world)));
+    MWAppearanceHandler* handler = MWAppearance::GetHandler(world);
+    if (!handler)
+        return refuse("That world has no appearances.", "no transmog in that world", MWWorlds::GetWorldName(world));
+    if (changes.size() > MW_APPEARANCE_SLOTS)
+        return refuse("Too many changes.", "too many changes", Acore::StringFormat("{}", uint32(changes.size())));
+
+    // E18 (5.5): validate every change first
+    uint32 seen = 0;
+    for (MWLookChange const& change : changes)
+    {
+        if (change.slot >= MW_APPEARANCE_SLOTS || !(handler->GetSlotMask() & (1u << change.slot)))
+            return refuse("That world has no such appearance slot.", "not a slot of that world", Acore::StringFormat("slot {}", uint32(change.slot)));
+        if (seen & (1u << change.slot))
+            return refuse("Each slot can change only once.", "a slot twice", Acore::StringFormat("slot {}", uint32(change.slot)));
+        seen |= 1u << change.slot;
+        if (change.op == MW_LOOK_OP_HIDE || change.op == MW_LOOK_OP_CLEAR)
+            continue;                                           // D804, Q20: always allowed in a valid slot, weapons too
+        if (change.op != MW_LOOK_OP_SET)
+            return refuse("You cannot do that right now.", "an unknown change", Acore::StringFormat("slot {} op {}", uint32(change.slot), uint32(change.op)));
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(change.item);
+        if (!proto)
+            return refuse("You have not collected that appearance.", "no such item", Acore::StringFormat("slot {} item {}", uint32(change.slot), change.item));
+        if (!HasLearnedAppearance(change.item))
+            return refuse("You have not collected that appearance.", "not learned", Acore::StringFormat("slot {} item {}", uint32(change.slot), change.item));
+        if (!(handler->GetItemSlotMask(proto) & (1u << change.slot)))
+            return refuse("That appearance does not fit that slot.", "does not fit the slot", Acore::StringFormat("slot {} item {}", uint32(change.slot), change.item));
+        if (!handler->IsLookOfferedTo(this, proto, change.slot))
+            return refuse("That appearance is not offered to you.", "not offered", Acore::StringFormat("slot {} item {}", uint32(change.slot), change.item));
+    }
+
+    // All valid: memory, then the rows' dirty bits.  changedSlots: the rows whose value changed, and the slots a covering look was added to or taken from
+    uint32 const coveredBefore = GetCoveredLookSlots(world);
+    uint32 changedSlots = 0;
+    for (MWLookChange const& change : changes)
+    {
+        MWAppliedLook next;
+        if (change.op == MW_LOOK_OP_SET)
+            next.item = change.item;
+        else if (change.op == MW_LOOK_OP_HIDE)
+            next.hidden = true;
+        MWAppliedLook& row = m_mwApplied[world][change.slot];
+        if (m_mwAppliedUnheld[world] & (1u << change.slot))
+        {
+            m_mwAppliedUnheld[world] &= ~(1u << change.slot);   // N3: the save rewrites or deletes the row the load did not hold
+            m_mwAppliedDirty[world] |= 1u << change.slot;
+        }
+        if (row.item == next.item && row.hidden == next.hidden)
+            continue;
+        row = next;
+        m_mwAppliedDirty[world] |= 1u << change.slot;
+        changedSlots |= 1u << change.slot;
+    }
+    uint32 const rowSlots = changedSlots;
+    changedSlots |= coveredBefore ^ GetCoveredLookSlots(world);
+
+    if (rowSlots)
+    {
+        uint8 const fieldWorld = GetLookFieldWorld();
+        if (world == fieldWorld)
+            RefreshVisibleLooks(rowSlots);                      // SetVisibleItemSlot marks for the viewers itself (D1.2)
+        else if (HasViewerPatchableLookFields())
+            MarkLookFieldsForViewers(rowSlots);                 // D1.2: a viewer whose answer is this world needs these slots again
+    }
+
+    // E17: once per request and world, never with changedSlots 0; memory only (no re-entry: m_mwInLookChangeHook refuses an ApplyLooks inside it)
+    if (changedSlots)
+    {
+        m_mwInLookChangeHook = true;
+        handler->OnAppliedLooksChanged(this, changedSlots, cause);
+        m_mwInLookChangeHook = false;
+    }
+
+    LOG_INFO(MW_TRANSMOG_LOG, "Player::ApplyLooks: player {} ({}) world {} cause {}: {} changes, rows changed 0x{:05X}, hook {} (slots 0x{:05X})", GetName(),
+        GetGUID().ToString(), uint32(world), LookCauseName(cause), uint32(changes.size()), rowSlots, changedSlots ? "called" : "not called", changedSlots);
+    SendTransmogState("apply");                                 // clears any resync owed (S3): this one carries the state
+    return true;
+}
+
+// 0x550 (7.2): u8 version, u32 learnedCount, u8 shownWorld, u8 worldCount; per world with a handler: u8 world, u32 slotMask, u32 coveredMask, u8 bodyLength,
+// body, u8 appliedCount, per row u8 slot, u32 item, u8 flags (1 hidden), u32 preview; then u8 outfitCount (0 until 66e-2)
+void Player::SendTransmogState(char const* why)
+{
+    WorldPacket data(SMSG_MW_TRANSMOG_STATE, 64);
+    data << uint8(MW_TRANSMOG_STATE_VERSION);
+    data << uint32(GetLearnedAppearanceCount());
+    data << uint8(m_mwShownIdentityWorld);
+    size_t const worldCountPos = data.wpos();
+    data << uint8(0);
+    uint8 worldCount = 0;
+    for (uint8 world = 0; world < MAX_MW_WORLDS; ++world)
+    {
+        MWAppearanceHandler const* handler = MWAppearance::GetHandler(world);
+        if (!handler)
+            continue;
+        ++worldCount;
+        data << uint8(world);
+        data << uint32(handler->GetSlotMask());
+        data << uint32(GetCoveredLookSlots(world));
+        ByteBuffer body;
+        handler->BuildPreviewBody(this, body);
+        if (body.size() > MW_TRANSMOG_PREVIEW_BODY_MAX)
+        {
+            LOG_ERROR(MW_TRANSMOG_LOG, "Player::SendTransmogState: player {} ({}): world {}'s preview body is {} bytes; cut to {}", GetName(), GetGUID().ToString(),
+                uint32(world), uint32(body.size()), MW_TRANSMOG_PREVIEW_BODY_MAX);
+        }
+        uint8 const bodyLength = uint8(std::min<size_t>(body.size(), MW_TRANSMOG_PREVIEW_BODY_MAX));
+        data << bodyLength;
+        if (bodyLength)
+            data.append(body.contents(), bodyLength);
+        size_t const appliedCountPos = data.wpos();
+        data << uint8(0);
+        uint8 applied = 0;
+        for (uint8 slot = 0; slot < MW_APPEARANCE_SLOTS; ++slot)
+        {
+            MWAppliedLook const& look = m_mwApplied[world][slot];
+            if (!look.IsSet())
+                continue;
+            ItemTemplate const* proto = look.item ? sObjectMgr->GetItemTemplate(look.item) : nullptr;
+            data << uint8(slot);
+            data << uint32(look.hidden ? 0u : look.item);
+            data << uint8(look.hidden ? 1 : 0);
+            data << uint32(proto ? handler->GetPreviewValue(this, proto, slot) : 0u);
+            ++applied;
+        }
+        data.put<uint8>(appliedCountPos, applied);
+    }
+    data.put<uint8>(worldCountPos, worldCount);
+    data << uint8(0);                                           // outfitCount: 66e-2
+    // The proof's read of what the client got (the client reads it from 66h on): one INFO line; the body as hex at DEBUG (Lane Core S2)
+    LOG_INFO(MW_TRANSMOG_LOG, "Player::SendTransmogState: player {} ({}) sent SMSG_MW_TRANSMOG_STATE ({}), {} bytes, shown world {}, {} worlds", GetName(),
+        GetGUID().ToString(), why, uint32(data.size()), uint32(m_mwShownIdentityWorld), uint32(worldCount));
+    if (sLog->ShouldLog(MW_TRANSMOG_LOG, LogLevel::LOG_LEVEL_DEBUG))
+    {
+        std::string hex;
+        hex.reserve(data.size() * 2);
+        for (size_t i = 0; i < data.size(); ++i)
+            hex += Acore::StringFormat("{:02X}", data.contents()[i]);
+        LOG_DEBUG(MW_TRANSMOG_LOG, "Player::SendTransmogState: player {} ({}) SMSG_MW_TRANSMOG_STATE body: {}", GetName(), GetGUID().ToString(), hex);
+    }
+    SendDirectMessage(&data);
+    uint32 const now = getMSTime();
+    m_mwTransmogStateSentMS = now ? now : 1;
+    m_mwTransmogResyncPending = false;
+}
+
+void Player::RequestTransmogStateResync()
+{
+    if (!m_mwTransmogStateSentMS || getMSTimeDiff(m_mwTransmogStateSentMS, getMSTime()) >= MW_TRANSMOG_STATE_RESYNC_MS)
+        SendTransmogState("resync");
+    else
+        m_mwTransmogResyncPending = true;
+}
+
+void Player::UpdateTransmogStateResync()
+{
+    if (m_mwTransmogResyncPending && getMSTimeDiff(m_mwTransmogStateSentMS, getMSTime()) >= MW_TRANSMOG_STATE_RESYNC_MS)
+        SendTransmogState("resync");
 }

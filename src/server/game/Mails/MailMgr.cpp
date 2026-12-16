@@ -109,6 +109,7 @@ void MailMgr::ReturnOrDeleteOldMails(bool serverUp)
 
     uint32 deletedCount = 0;
     uint32 returnedCount = 0;
+    uint32 keptCount = 0;   // MergedWorlds C4: "Kept in Midgard" mails left as they are
     do
     {
         Field* fields = result->Fetch();
@@ -131,6 +132,18 @@ void MailMgr::ReturnOrDeleteOldMails(bool serverUp)
         if (player) // don't modify mails of a logged in player
         {
             delete m;
+            continue;
+        }
+
+        // MergedWorlds C4 (Lane Core; the Integrator's ruling: never expires while it holds items): a "Kept in Midgard" mail that still holds items is
+        // neither deleted (it is not a player's mail, so the stock rule would delete its items) nor returned.  It is left as it is: Player::_LoadMail
+        // loads it all the same and renews its expire_time, so the player sees it again.  Such a mail is only re-read here while its receiver stays
+        // away (the mail's life is ten years): their number can't grow by this pass, and nothing is logged per mail.  Keyed on the mail row's
+        // has_items, not on the items read above (that query joins item_instance).  Empty, it expires as any system mail does
+        if (has_items && (m->checked & MAIL_CHECK_MASK_MW_KEPT))
+        {
+            delete m;
+            ++keptCount;
             continue;
         }
 
@@ -204,6 +217,7 @@ void MailMgr::ReturnOrDeleteOldMails(bool serverUp)
         ++deletedCount;
     } while (result->NextRow());
 
-    LOG_INFO("server.loading", ">> Processed {} expired mails: {} deleted and {} returned in {} ms", deletedCount + returnedCount, deletedCount, returnedCount, GetMSTimeDiffToNow(oldMSTime));
+    LOG_INFO("server.loading", ">> Processed {} expired mails: {} deleted and {} returned in {} ms ({} kept mails holding items left as they are)", deletedCount + returnedCount,
+        deletedCount, returnedCount, GetMSTimeDiffToNow(oldMSTime), keptCount);
     LOG_INFO("server.loading", " ");
 }

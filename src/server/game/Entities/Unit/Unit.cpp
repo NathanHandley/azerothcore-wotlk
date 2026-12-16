@@ -16994,11 +16994,19 @@ void Unit::BuildValuesUpdate(uint8 updateType, ByteBuffer* data, Player* target)
     UpdateMask updateMask;
     updateMask.SetCount(m_valuesCount);
 
+    // MW-DEV 66e-1 (PLAN-66e1 D1.1, D2; 66e design Rev 2a): while a player's visible fields are patchable (its field world is not Azeroth and not
+    // none), the positions of its 38 visible-item fields are recorded (the per-viewer look in PatchValuesUpdate writes them) and a create carries all
+    // 38, zeros too, so a viewer shown another world's look has a place for each.  The same bytes for every viewer; a field-world change drops the cache
+    Player const* lookWearer = ToPlayer();
+    bool const lookFieldsPatchable = lookWearer && lookWearer->HasViewerPatchableLookFields();
+    bool const createAllLookFields = lookFieldsPatchable && updateType != UPDATETYPE_VALUES;
+
     for (uint16 index = 0; index < m_valuesCount; ++index)
     {
+        bool const isLookField = lookFieldsPatchable && index >= PLAYER_VISIBLE_ITEM_1_ENTRYID && index <= PLAYER_VISIBLE_ITEM_19_ENCHANTMENT;
         if (_fieldNotifyFlags & flags[index] ||
                 ((flags[index] & visibleFlag) & UF_FLAG_SPECIAL_INFO) ||
-                ((updateType == UPDATETYPE_VALUES ? _changesMask.GetBit(index) : m_uint32Values[index]) && (flags[index] & visibleFlag)) ||
+                ((updateType == UPDATETYPE_VALUES ? _changesMask.GetBit(index) : (m_uint32Values[index] || (isLookField && createAllLookFields))) && (flags[index] & visibleFlag)) ||
                 (index == UNIT_FIELD_AURASTATE && HasFlag(UNIT_FIELD_AURASTATE, PER_CASTER_AURA_STATE_MASK)))
         {
             updateMask.SetBit(index);
@@ -17057,7 +17065,7 @@ void Unit::BuildValuesUpdate(uint8 updateType, ByteBuffer* data, Player* target)
             }
             else
             {
-                if (sScriptMgr->ShouldTrackValuesUpdatePosByIndex(this, updateType, index))
+                if (isLookField || sScriptMgr->ShouldTrackValuesUpdatePosByIndex(this, updateType, index))
                     cacheValue.posPointers.other[index] = static_cast<uint32>(fieldBuffer.wpos());
 
                 // send in current format (float as float, uint32 as uint32)
@@ -17222,6 +17230,11 @@ void Unit::PatchValuesUpdate(ByteBuffer& valuesUpdateBuf, BuildValuesCachePosPoi
             valuesUpdateBuf.put(posPointers.UnitFieldFactionTemplatePos, uint32(target->GetFaction()));
         }
     }
+
+    // MW-DEV 66e-1 (66e design Rev 2a): the core's per-viewer look first, on this viewer's copy, then the modules' rewrites (mod-everquest's
+    // .eqhidewowgear swap reads the entries as this left them), so the order is the core's, never the module load order's
+    if (Player const* wearer = ToPlayer())
+        wearer->PatchViewerLookFields(valuesUpdateBuf, posPointers, target);
 
     sScriptMgr->OnPatchValuesUpdate(this, valuesUpdateBuf, posPointers, target);
 }
