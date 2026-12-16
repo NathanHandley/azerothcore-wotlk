@@ -2736,7 +2736,8 @@ bool Player::PlaceUnnamedEquipItem(Item* item, uint8 namedSlot, uint8& group, ui
         ChatHandler(GetSession()).PSendSysMessage("{}", levelRefusal != EQUIP_ERR_OK ? Acore::StringFormat("You cannot wear that yet: {}.", levelReason)
             : byHandler && !handlerReason.empty() ? handlerReason
             : Acore::StringFormat("You have no {} class that can wear that.", MWWorlds::GetWorldName(proto->World)));
-        LOG_INFO("server.mwclass", "Player::PlaceUnnamedEquipItem: player {} ({}): {} not placed (equip result {}): no active class may wear it in a fitting group", GetName(),
+        // Round 33: the reason first (errgate's kind holds it, so a designed refusal gets an allow line); the old text follows unchanged
+        LOG_INFO("server.mwclass", "Player::PlaceUnnamedEquipItem not placed (no active class may wear it): player {} ({}): {} not placed (equip result {}): no active class may wear it in a fitting group", GetName(),
             GetGUID().GetCounter(), DescribeItem(item), uint32(result));
         return true;
     }
@@ -2795,7 +2796,8 @@ bool Player::PlaceUnnamedEquipItem(Item* item, uint8 namedSlot, uint8& group, ui
             ChatHandler(GetSession()).PSendSysMessage("{}", handlerText);
         else if (!reason.empty() && reason != MW_CLASS_REFUSED_BY_MODULE)   // R8a proof r1 (T2c): the module sent its own line; one line only
             ChatHandler(GetSession()).PSendSysMessage("You cannot put that into a class's slot now: {}.", reason);
-        LOG_INFO("server.mwclass", "Player::PlaceUnnamedEquipItem: player {} ({}): {} for the {} class's container at group {} not placed (equip result {}): {}", GetName(),
+        // Round 33: the reason first (errgate's kind holds it, so a designed refusal gets an allow line); the old text follows unchanged
+        LOG_INFO("server.mwclass", "Player::PlaceUnnamedEquipItem not placed ({}): player {} ({}): {} for the {} class's container at group {} not placed (equip result {}): {}", reason.empty() ? std::string("-") : reason, GetName(),
             GetGUID().GetCounter(), DescribeItem(item), GetClassSlotName(n1), uint32(target), uint32(result), reason.empty() ? std::string("-") : reason);
         return true;
     }
@@ -3477,7 +3479,8 @@ bool Player::_PlaceUnnamedNoStockItem(Item* item, uint8 group)
         ChatHandler(GetSession()).PSendSysMessage("{}", levelRefusal != EQUIP_ERR_OK ? Acore::StringFormat("You cannot wear that yet: {}.", levelReason)
             : byHandler && !handlerReason.empty() ? handlerReason
             : Acore::StringFormat("You have no {} class that can wear that.", MWWorlds::GetWorldName(proto->World)));
-        LOG_INFO("server.mwclass", "Player::PlaceUnnamedEquipItem: player {} ({}): {} not placed (equip result {}): no active class may wear it at group {} ({})", GetName(),
+        // Round 33: the reason first (errgate's kind holds it, so a designed refusal gets an allow line); the old text follows unchanged
+        LOG_INFO("server.mwclass", "Player::PlaceUnnamedEquipItem not placed (no active class may wear it): player {} ({}): {} not placed (equip result {}): no active class may wear it at group {} ({})", GetName(),
             GetGUID().GetCounter(), DescribeItem(item), uint32(result), uint32(group), GetEquipGroupName(group));
         return true;
     }
@@ -3511,7 +3514,8 @@ bool Player::_PlaceUnnamedNoStockItem(Item* item, uint8 group)
             ChatHandler(GetSession()).PSendSysMessage("{}", handlerText);
         else if (!reason.empty() && reason != MW_CLASS_REFUSED_BY_MODULE)   // R8a proof r1 (T2c): the module sent its own line; one line only
             ChatHandler(GetSession()).PSendSysMessage("You cannot put that into a class's slot now: {}.", reason);
-        LOG_INFO("server.mwclass", "Player::PlaceUnnamedEquipItem: player {} ({}): {} for the {} class's {} place not placed (equip result {}): {}", GetName(), GetGUID().GetCounter(),
+        // Round 33: the reason first (errgate's kind holds it, so a designed refusal gets an allow line); the old text follows unchanged
+        LOG_INFO("server.mwclass", "Player::PlaceUnnamedEquipItem not placed ({}): player {} ({}): {} for the {} class's {} place not placed (equip result {}): {}", reason.empty() ? std::string("-") : reason, GetName(), GetGUID().GetCounter(),
             DescribeItem(item), GetClassSlotName(target), GetEquipGroupName(group), uint32(result), reason.empty() ? std::string("-") : reason);
         return true;
     }
