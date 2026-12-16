@@ -29,6 +29,7 @@
 #include "Player.h"
 #include "QueryResult.h"
 #include "Realm.h"
+#include "ScriptMgr.h"
 #include "StringFormat.h"
 #include "Timer.h"
 #include "World.h"
@@ -2670,6 +2671,7 @@ private:
             uint32 backMoney = 0;
             uint32 backOther = 0;
             bool usableForced = false;
+            bool usableHook = false;
             uint8 levelOther = 0;
             uint32 xpOther = 0;
             bool otherUnchanged = false;
@@ -2678,6 +2680,7 @@ private:
                 backTakes = player->AwardBodyExperience({ uint8(MW_WORLD_AZEROTH), bodyLevel, amount, uint8(XPSOURCE_QUEST), nullptr, true });
                 backMoney = player->AwardBodyExperience({ uint8(MW_WORLD_AZEROTH), bodyLevel, amount, uint8(XPSOURCE_QUEST), nullptr, false });
                 usableForced = player->HasUsableExperienceAtMax();
+                usableHook = sScriptMgr->OnPlayerCanUseExperienceAtMax(player);
                 MWClassRecordRow const* beforeOther = player->GetClassRecord(secondary.cls.world, secondary.key);
                 levelOther = beforeOther ? beforeOther->level : 0;
                 xpOther = beforeOther ? beforeOther->xp : 0;
@@ -2685,11 +2688,11 @@ private:
                 MWClassRecordRow const* afterOther = player->GetClassRecord(secondary.cls.world, secondary.key);
                 otherUnchanged = afterOther && afterOther->level == levelOther && afterOther->xp == xpOther;
             }
-            // O-315 (T957/T958): the default.  With the gate forced on and NO module answering OnPlayerCanUseExperienceAtMax the predicate is false,
-            // so a quest at the max still pays gold.  mod-everquest answers true for Rigcoh (a Norrath Secondary at L30, below its top) once it
-            // builds its listener, which flips the want to 1
-            Record("usable.default", !usableForced, Acore::StringFormat("HasUsableExperienceAtMax {} with the gate forced on (want 0: no module answers "
-                "OnPlayerCanUseExperienceAtMax)", usableForced ? 1 : 0));
+            // O-315 (T957/T958): with the gate forced on the predicate is exactly the modules' answer to OnPlayerCanUseExperienceAtMax (no module: false,
+            // so a quest at the max pays gold).  Round 31 (feed50-eq f88f6297): mod-everquest answers (true for Rigcoh, a Norrath Secondary below its top),
+            // so the want follows the hook rather than a fixed 0 (Lane Core 2026-12-15, the Integrator's go for 31c)
+            Record("usable.default", usableForced == usableHook, Acore::StringFormat("HasUsableExperienceAtMax {} with the gate forced on (want {}: the "
+                "modules' OnPlayerCanUseExperienceAtMax answer)", usableForced ? 1 : 0, usableHook ? 1 : 0));
             Record("return", backTakes == amount && backMoney == 0, Acore::StringFormat("primaryTakes: {} (want {}); money branch: {} (want 0)", backTakes,
                 amount, backMoney));
             Record("samegame", backOther == amount && otherUnchanged, Acore::StringFormat("a Midgard award: returned {} (want {}), record level {} xp {} "
