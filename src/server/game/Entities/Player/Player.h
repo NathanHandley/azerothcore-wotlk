@@ -4925,6 +4925,23 @@ protected:
         bool* nothingResolves = nullptr, MWClassId* seatRefused = nullptr);
     void _CrossBorder(uint8 world, uint8 plane, uint32 mapId);
     void _UpdateBorderArrival(uint32 diff);
+    // Lane Core C4 step C (DESIGN-C4.md Rev 1; PlayerCarriedInventory.cpp): the items of the Shared inventory (wherever it is: the stock carried slots
+    // while selected, else its holder and held bags) that their world keeps out of the Shared bags at placeWorld (CanInventoryHoldItem's three-argument
+    // form; for the stock slots while a module borrows them, MWClassMgr::CanInventoryHoldWorldItem with MW_CARRIED_INVENTORY_COUNT) leave them: a Midgard
+    // item into a FREE place of the Ragnarok tab of the world bank (its vault slots, then its bags; no merge, no bag moved; skipped while the tab is
+    // off), else by MailItemsKeptForWorld ("Kept in <world>").  Non-bags first; a bag in a bag place only once it is empty (one still holding items
+    // its world allows stays, logged).  An item being looted, traded or cast from stays (the walk asks to be tried again).  The bank moves are memory
+    // only and written by the next save of the character (its one transaction writes the account_bank_item row and deletes the carried row, as any
+    // deposit); each mail is its own transaction (the items' place rows deleted, item_instance and the mail written), committed and waited for before
+    // this returns.  when: "departure" or "arrival", for the lines.  Returns false when it should be tried again later (not in a state to move items,
+    // the account bank not loaded while the Ragnarok tab is on: nothing moved then; or an item stayed in use); true when nothing is left to move.
+    // _UpdateKeptWorldItems: the arrival's walk (every arrival, the login's included: SendInitialPacketsAfterAddToMap), tried again every 5 seconds
+    // until it returns true.  The player's own thread
+    // Fix batch (review M1, N1, N2): a mail not committed is taken back out of the mailbox and its items put back at their places (an item that
+    // cannot go back kicks the session, so memory never disagrees with the database); a refundable or still tradeable item stays until its window
+    // ends (retried); told (the arrival's): once what stays was told at INFO, a retry tells it at DEBUG
+    bool _MoveKeptWorldItems(uint8 placeWorld, char const* when, std::string* wait = nullptr, bool* told = nullptr);
+    void _UpdateKeptWorldItems(uint32 diff);
     void _MoveUnfitHome(uint8 world, uint8 plane, std::string const& why, MWClassId seatRefused);
     void _OnUnfitHomeReentry(bool taken);
     void _StoreDelayedTeleport(WorldLocation const& destination, uint32 options);
@@ -5515,6 +5532,11 @@ private:
     // logged wait, whether its switch ran (the map's form then goes on); the place a border crossed unfit left (MW_CLASS_WORLD_NONE: none known);
     // the getMSTime of the departure's switch (0: none), for the border's time logged at the arrival
     bool m_mwTeleportReentry = false;
+    // Lane Core C4 step C: the arrival's kept-items walk is due (_UpdateKeptWorldItems), its retry timer and its last logged wait
+    bool m_mwKeptWorldItemsCheck = false;
+    uint32 m_mwKeptWorldItemsTimer = 0;
+    std::string m_mwKeptWorldItemsWait;
+    bool m_mwKeptWorldItemsTold = false;
     bool m_mwBorderArrivalCheck = false;
     uint32 m_mwBorderRetryTimer = 0;
     std::string m_mwBorderWait;

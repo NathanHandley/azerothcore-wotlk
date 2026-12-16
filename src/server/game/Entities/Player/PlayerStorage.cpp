@@ -4734,11 +4734,21 @@ void Player::SwapItem(uint16 src, uint16 dst)
     // MergedWorlds four carried inventories (stage 9 chunk 9.2b, research 13 section 5.2, D305): a bag that enters a stock bag place while a class
     // inventory is selected must be of its class's world, and so must everything that will be in it (its own contents, or both bags' in a bag exchange,
     // which moves the full bag's contents into the empty one); else the swap is refused with nothing changed.  An item going into a stock bag or the
-    // backpack is judged by CanStoreItem, a bag by CanEquipItem; this is the contents' test.  Never while the Shared inventory is selected or the slots
-    // are borrowed
-    if (m_mwSelectedInventory != MW_CARRIED_INVENTORY_SHARED && !AreCarriedSlotsBorrowed())
+    // backpack is judged by CanStoreItem, a bag by CanEquipItem; this is the contents' test.  Never while the slots are borrowed.  Lane Core C4 step C
+    // (the step A review): with the Shared inventory selected too, where the contents' worlds keep them out of the Shared bags (CanInventoryHoldItem's
+    // two-argument form: the character's map, in play only; elsewhere and out of play it holds anything, as before C4), with "That item stays in
+    // <world>." for the first item refused
+    if (!AreCarriedSlotsBorrowed())
     {
-        auto mayHold = [this](Item const* item) { return !item || CanInventoryHoldItem(m_mwSelectedInventory, item->GetTemplate()); };
+        ItemTemplate const* refusedProto = nullptr;
+        auto mayHold = [this, &refusedProto](Item const* item)
+        {
+            if (!item || CanInventoryHoldItem(m_mwSelectedInventory, item->GetTemplate()))
+                return true;
+            if (!refusedProto)
+                refusedProto = item->GetTemplate();
+            return false;
+        };
         auto contentsMayStay = [&mayHold](Item* item)
         {
             if (Bag* bag = item ? item->ToBag() : nullptr)
@@ -4755,11 +4765,18 @@ void Player::SwapItem(uint16 src, uint16 dst)
             Item* arriving = side ? pDstItem : pSrcItem;
             if (!arriving || placeBag != INVENTORY_SLOT_BAG_0 || placeSlot < INVENTORY_SLOT_BAG_START || placeSlot >= INVENTORY_SLOT_BAG_END || !arriving->ToBag())
                 continue;
+            // C4 step C fix batch (review N3): with Shared selected, a bag that comes from another Shared bag place (a move or an exchange between them)
+            // brings nothing into the Shared bags: only a bag entering from elsewhere is judged
+            uint8 const fromBag = side ? dstbag : srcbag;
+            uint8 const fromSlot = side ? dstslot : srcslot;
+            if (m_mwSelectedInventory == MW_CARRIED_INVENTORY_SHARED && fromBag == INVENTORY_SLOT_BAG_0 && fromSlot >= INVENTORY_SLOT_BAG_START
+                && fromSlot < INVENTORY_SLOT_BAG_END)
+                continue;
             bool const allowed = mayHold(arriving) && contentsMayStay(arriving) && (!exchange || (contentsMayStay(pSrcItem) && contentsMayStay(pDstItem)));
             if (!allowed)
             {
                 SendEquipError(EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT, pSrcItem, pDstItem);
-                SendCarriedWorldRuleRefusal(m_mwSelectedInventory);
+                SendCarriedWorldRuleRefusal(m_mwSelectedInventory, refusedProto);
                 return;
             }
         }
