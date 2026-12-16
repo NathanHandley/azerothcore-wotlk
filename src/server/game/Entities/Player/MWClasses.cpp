@@ -487,8 +487,9 @@ void MWClassMgr::RegisterInfoLineProvider(InfoLineProvider provider)
 }
 
 // Stage 10 chunk 10.7 (MWClasses.h).  No log for a missing key: both are optional and their defaults are the shipped behaviour
-void MWClassMgr::LoadClassSwitchSettings()
+bool MWClassMgr::LoadClassSwitchSettings()
 {
+    bool levelsChanged = false;
     uint32 level = sConfigMgr->GetOption<uint32>("MW.ClassSwitch.PlayerRequests", 0, false);
     if (level > 2)
     {
@@ -522,8 +523,11 @@ void MWClassMgr::LoadClassSwitchSettings()
         if (worldLevel != _playerRequestLevels[world] || worldLevel != level)
             LOG_INFO("server.loading", "MW.ClassSwitch.PlayerRequests.{} = {} on world {}'s maps ({})", uint32(world), worldLevel, uint32(world),
                 worldLevel == 0 ? "players may not ask for a class change" : (worldLevel == 1 ? "a player may ask for a Secondary change" : "a player may ask for a Primary or Secondary change"));
+        if (worldLevel != _playerRequestLevels[world])
+            levelsChanged = true;
         _playerRequestLevels[world] = uint8(worldLevel);
     }
+    return levelsChanged;
 }
 
 std::vector<MWBonusRuleInfo> MWClassMgr::GetBonusRules() const
@@ -637,6 +641,8 @@ bool MWClassMgr::BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8
         if (_gameFormHandlers[world])
             flags |= MW_CLASS_LIST_WORLD_GAME_FORM;
         // MW_CLASS_LIST_WORLD_SECONDARY_LOCKED (0x04) stays reserved and is never set: T211 dropped 2026-12-15 (Nathan D10)
+        // Round 32 (Lane UI, Integrator option A): the world's player request level, for every world entry (MW_SERVER_FEATURE_REQUEST_LEVELS)
+        flags |= uint8((GetPlayerRequestLevel(world) << MW_CLASS_LIST_WORLD_REQUEST_LEVEL_SHIFT) & MW_CLASS_LIST_WORLD_REQUEST_LEVEL_MASK);
         data << uint8(world);
         data << fit(worldInfo.Name, MW_CLASS_LIST_SHORT_STRING_MAX_BYTES);
         data << uint8(worldInfo.MaxLevel);
@@ -723,6 +729,7 @@ bool MWClassMgr::BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8
     uint32 serverFeatures = MW_SERVER_FEATURE_CREATE_BLOCK;
     serverFeatures |= MW_SERVER_FEATURE_FRAMED_ENUM;
     serverFeatures |= MW_SERVER_FEATURE_LOGIN_IDENTITY;        // MW-DEV 18.19a: MSG_MW_LOGIN_IDENTITY (Handlers\MWLoginIdentity.h)
+    serverFeatures |= MW_SERVER_FEATURE_REQUEST_LEVELS;        // Round 32: the world flags carry the player request level (bits 3-4)
     data << uint32(serverFeatures);
     return true;
 }
