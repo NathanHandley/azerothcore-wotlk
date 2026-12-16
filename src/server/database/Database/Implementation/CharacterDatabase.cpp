@@ -1157,6 +1157,8 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_DEL_MW_APPEARANCES_LEARNED, "DELETE FROM mw_character_appearance_learned WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_MW_APPEARANCE_APPLIED, "SELECT world, slot, item, hidden FROM mw_character_appearance_applied WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_APPEARANCES_APPLIED, "DELETE FROM mw_character_appearance_applied WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_REP_MW_APPEARANCE_APPLIED, "REPLACE INTO mw_character_appearance_applied (guid, world, slot, item, hidden) VALUES (?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_APPEARANCE_APPLIED_SLOT, "DELETE FROM mw_character_appearance_applied WHERE guid = ? AND world = ? AND slot = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_MW_OUTFITS, "SELECT world, outfit, name, icon FROM mw_character_outfit WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_OUTFITS, "DELETE FROM mw_character_outfit WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_MW_OUTFIT_SLOTS, "SELECT world, outfit, slot, item, hidden FROM mw_character_outfit_slot WHERE guid = ?", CONNECTION_ASYNC);

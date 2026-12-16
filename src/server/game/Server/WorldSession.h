@@ -1068,6 +1068,7 @@ public:                                                 // opcodes handlers
     void HandleMWLinkCastIntentOpcode(WorldPacket& recvPacket);   // MergedWorlds Ability Link (research 29, 29-E1): CMSG_MW_LINK_CAST_INTENT
     void HandleMWActionLinkSetOpcode(WorldPacket& recvPacket);    // MergedWorlds Ability Link (research 29, 29-E1): CMSG_MW_ACTION_LINK_SET
     void HandleMWTransmogConsumeOpcode(WorldPacket& recvPacket);  // MW-DEV 66d transmog (research 20 T.4): CMSG_MW_TRANSMOG_CONSUME (Handlers\MWTransmogHandler.cpp)
+    void HandleMWTransmogApplyOpcode(WorldPacket& recvPacket);    // MW-DEV 66e-1 transmog (66e design 7.2, E18): CMSG_MW_TRANSMOG_APPLY (Handlers\MWTransmogHandler.cpp)
     void HandleMWLoginIdentityOpcode(WorldPacket& recvPacket);    // MW-DEV 18.19a (Handlers\MWLoginIdentity.cpp): MSG_MW_LOGIN_IDENTITY
     void HandleMWMetaRequestOpcode(WorldPacket& recvPacket);      // MergedWorlds Meta Progression (research 30 section 8.3, 30-M4; Handlers\MetaHandler.cpp): CMSG_MW_META_REQUEST
     void HandleMWMetaApplyOpcode(WorldPacket& recvPacket);        // MergedWorlds Meta Progression (research 30 section 8.4, 30-M4): CMSG_MW_META_APPLY
@@ -1430,6 +1431,7 @@ private:
     MWLoginIdentityStash _mwLoginIdentity;
     MWLoginIdentityStash _mwLoginIdentityLogin;
     uint32 _mwTransmogConsumeMS = 0;                    // MW-DEV 66d: the last accepted CMSG_MW_TRANSMOG_CONSUME (getMSTime), for its 200 ms limit
+    uint32 _mwTransmogApplyMS = 0;                      // MW-DEV 66e-1 (E23): the last accepted CMSG_MW_TRANSMOG_APPLY (getMSTime; 0: none), one per 250 ms
 
     ObjectGuid::LowType m_GUIDLow;                     // set logined or recently logout player (while m_playerRecentlyLogout set)
     Player* _player;

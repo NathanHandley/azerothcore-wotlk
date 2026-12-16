@@ -34,6 +34,19 @@ struct ItemTemplate;
 #define MW_OUTFITS_PER_WORLD                20                   // Q15
 #define MW_OUTFIT_NAME_MAX                  31                   // Q15 (letters; the column is VARCHAR(31) utf8mb4)
 #define MW_LOOK_KEY_ROBE                    0x80000000u          // the default key's robe bit (E4)
+#define MW_APPEARANCE_ALL_SLOTS             ((1u << MW_APPEARANCE_SLOTS) - 1)
+// MW-DEV 66e-1 (E16, D805): the slots whose look needs a worn item to show (main hand, off hand, ranged); every other look slot shows with nothing worn
+#define MW_LOOK_WEAPON_SLOTS                ((1u << 15) | (1u << 16) | (1u << 17))
+#define MW_TRANSMOG_STATE_RESYNC_MS         250                  // E23, Rev 2 S3: at most one 0x550 per 250 ms window after a dropped or refused request
+
+// MW-DEV 66e-1 (66e design Rev 2 S2, R11): the visible fields follow a shown Midgard identity (E13).  If P19 finds the client hangs a WoW item model on the
+// sprite from those fields, set this to false: the fields then carry Azeroth's looks under a sprite (Rev 0), with no other change
+constexpr bool MW_LOOK_FIELDS_FOLLOW_MIDGARD = true;
+
+// MW-DEV 66e-1 (Lane Core's ruling on E13 vs P8; D711): Player::GetLookFieldWorld's answer while a world with no transmog BY DESIGN is shown (Primal Earth,
+// the hero's costume only): the visible fields carry the worn items with no look of any world, and no viewer is given another world's look (nothing
+// to swap: 18.32b's "hide" must not paint Azeroth's applied looks on a hero).  Midgard with mod-rowow off is not this: it stays Azeroth (E13)
+#define MW_LOOK_FIELD_WORLD_NONE            0xFF
 
 // mw_character_appearance_learned.source (E2; research 20 section 5)
 enum MWAppearanceSource : uint8
@@ -171,6 +184,15 @@ namespace MWAppearance
     AC_GAME_API MWAppearanceHandler* GetHandler(uint8 world);                 // nullptr: no transmog in this world
     AC_GAME_API uint32 GetLookWorldMask(ItemTemplate const* proto);           // bit w: a look in world w (some handler's GetItemSlotMask != 0)
     AC_GAME_API std::string GetSlotName(uint8 world, uint8 slot);             // the handler's, else the stock name ("Chest")
+    // MW-DEV 66e-1 (PLAN-66e1 D5, ADD 3; rig only): on a self-test server (MW.SelfTest.Enable = 1 at startup), stock-slot stand-in handlers for Midgard
+    // (slots 0, 1, 2, 14, 15, 16) and Norrath (D705's 11 slots) where no module registered one, so the core's apply, shown world and per-viewer look can
+    // be proven with mod-rowow and mod-everquest's handlers not built yet.  Each never offers a poor-quality item (P6's IsLookOfferedTo row), logs
+    // its OnAppliedLooksChanged calls (P10's counter) and is named in
+    // one INFO line at registration.  Called once at startup (World::SetInitialWorldSettings), after every module's OnAfterConfigLoad, so a real
+    // handler always wins and none is ever refused; a config reload never calls it again.  selfTest false: nothing registered, one INFO line says so
+    AC_GAME_API void RegisterSelfTestStandIns(bool selfTest);
+    // The OnAppliedLooksChanged calls the stand-ins counted (P10), for .appearance show; 0 on a server without them
+    AC_GAME_API uint32 GetStandInHookCalls(uint8 world);
     // 66c2: the source's name for logs and .appearance list ("bound", ..., "reserved" for 7, "account import" for 8; "unknown" past MAX)
     AC_GAME_API char const* GetSourceName(uint8 source);
     // 66c2 (O-328): a character's own learn, the sources 66c and 66d write as a learn (0, 1, 3, 4, 5, 6); only these replace a held 8.  Not 2

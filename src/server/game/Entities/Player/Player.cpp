@@ -13082,6 +13082,10 @@ void Player::SendInitialPacketsBeforeAddToMap()
     SendClassSpells(true);
     // 30-M2a: Meta Progression lines found while loading (a role change made offline, a grid refund), once in the world
     SendMetaPendingLines();
+    // MW-DEV 66e-1 (66e design 7.2): the transmog state (SMSG_MW_TRANSMOG_STATE, 0x550) after the class set, at the login only (this is also every
+    // far teleport's: the client keeps its state across one, Lane Core S2)
+    if (!m_mwTransmogStateSentMS)
+        SendTransmogState("login");
 
     SendInitialSpells();
     SendUnlearnSpells();
@@ -16763,8 +16767,16 @@ void Player::_SaveCharacter(bool create, CharacterDatabaseTransaction trans)
 
         ss.str("");
         // cache equipment...
-        for (uint32 i = 0; i < EQUIPMENT_SLOT_END * 2; ++i)
-            ss << GetUInt32Value(PLAYER_VISIBLE_ITEM_1_ENTRYID + i) << ' ';
+        // MW-DEV 66e-1 (66e design E14): world 0's look whatever is shown (the entry and enchant pair the fields would carry with Azeroth in them), so the
+        // character list never draws another world's entries
+        for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
+        {
+            uint32 lookEntry = 0;
+            uint16 lookPermEnchant = 0;
+            uint16 lookTempEnchant = 0;
+            GetWorldLookEntry(MW_WORLD_AZEROTH, slot, lookEntry, lookPermEnchant, lookTempEnchant);
+            ss << lookEntry << ' ' << (uint32(lookPermEnchant) | (uint32(lookTempEnchant) << 16)) << ' ';
+        }
 
         // ...and bags for enum opcode
         for (uint32 i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; ++i)
@@ -16903,8 +16915,16 @@ void Player::_SaveCharacter(bool create, CharacterDatabaseTransaction trans)
 
         ss.str("");
         // cache equipment...
-        for (uint32 i = 0; i < EQUIPMENT_SLOT_END * 2; ++i)
-            ss << GetUInt32Value(PLAYER_VISIBLE_ITEM_1_ENTRYID + i) << ' ';
+        // MW-DEV 66e-1 (66e design E14): world 0's look whatever is shown (the entry and enchant pair the fields would carry with Azeroth in them), so the
+        // character list never draws another world's entries
+        for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
+        {
+            uint32 lookEntry = 0;
+            uint16 lookPermEnchant = 0;
+            uint16 lookTempEnchant = 0;
+            GetWorldLookEntry(MW_WORLD_AZEROTH, slot, lookEntry, lookPermEnchant, lookTempEnchant);
+            ss << lookEntry << ' ' << (uint32(lookPermEnchant) | (uint32(lookTempEnchant) << 16)) << ' ';
+        }
 
         // ...and bags for enum opcode
         for (uint32 i = INVENTORY_SLOT_BAG_START; i < INVENTORY_SLOT_BAG_END; ++i)

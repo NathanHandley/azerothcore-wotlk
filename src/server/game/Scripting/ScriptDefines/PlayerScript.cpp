@@ -769,6 +769,19 @@ bool ScriptMgr::OnPlayerCanHoldOffHandWithMainHand(Player* player, ItemTemplate 
     CALL_ENABLED_BOOLEAN_HOOKS_WITH_DEFAULT_FALSE(PlayerScript, PLAYERHOOK_CAN_HOLD_OFFHAND_WITH_MAINHAND, script->OnPlayerCanHoldOffHandWithMainHand(player, mainHandProto));
 }
 
+// MergedWorlds (MW-DEV 66e-1, 66e design Rev 2a): no script, fieldWorld; else the lowest answer (never above fieldWorld)
+uint8 ScriptMgr::GetViewerLookWorld(Player const* viewer, Player const* wearer, uint8 fieldWorld)
+{
+    uint8 answer = fieldWorld;
+    for (auto const& script : ScriptRegistry<PlayerScript>::EnabledHooks[PLAYERHOOK_GET_VIEWER_LOOK_WORLD])
+    {
+        uint8 const scriptAnswer = script->OnPlayerGetViewerLookWorld(viewer, wearer, fieldWorld);
+        if (scriptAnswer < answer)
+            answer = scriptAnswer;
+    }
+    return answer;
+}
+
 bool ScriptMgr::OnPlayerCanUseItem(Player* player, ItemTemplate const* proto, InventoryResult& result)
 {
     CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_USE_ITEM, !script->OnPlayerCanUseItem(player, proto, result));
