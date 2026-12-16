@@ -227,6 +227,7 @@ namespace
         { "mod_rowow_identity_worn_migration",                  "guid = {G}",                                       true  },
         { "mod_rowow_world_identity",                           "guid IN ({K})",                                    true  },
         { "mod_rowow_world_identity_mode",                      "guid = {G}",                                       true  }, // merge round 8: 18.32 (mod-rowow 6480d8f), keyed by the character's guid
+        { "mod_rowow_look_snapshot",                            "guid = {G}",                                       true  }, // round 32: 18.16 (mod-rowow cb4c69a), the character select look
         { "mod_rowow_homunculus",                               "CharacterGUID IN ({K})",                           true  },
         { "mod_rowow_mercenary",                                "CharacterGUID IN ({K})",                           true  },
         { "mod_rowow_mercenary_owner",                          "CharacterGUID IN ({K})",                           true  },
