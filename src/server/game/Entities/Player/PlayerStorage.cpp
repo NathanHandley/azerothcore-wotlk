@@ -8661,6 +8661,18 @@ void Player::_LoadMail(PreparedQueryResult mailsResult, PreparedQueryResult mail
             m->mailTemplateId = fields[12].Get<int16>();
             bool has_items    = fields[13].Get<bool>();
 
+            // MergedWorlds C4 (Lane Core; the Integrator's ruling): a "Kept in Midgard" mail holding items never expires.  The expiry pass leaves it
+            // (MailMgr::ReturnOrDeleteOldMails); here it is loaded and its life renewed (ten years, as when sent), saved by the next _SaveMail, so the
+            // mail list (it hides an expired mail) shows it again
+            bool mwKeptRenewed = false;
+            if (cur_time > m->expire_time && has_items && (m->checked & MAIL_CHECK_MASK_MW_KEPT))
+            {
+                LOG_INFO("entities.player", "Player::_LoadMail: player {} ({}): kept mail {} expired while holding items; its life is renewed", GetName(),
+                    GetGUID().GetCounter(), m->messageID);
+                m->expire_time = cur_time + time_t(MW_KEPT_MAIL_LIFE_DAYS) * DAY;
+                mwKeptRenewed = true;
+            }
+
             if (cur_time > m->expire_time)
             {
                 // Drop empty expired mail now; mail with items or money is left
@@ -8684,6 +8696,11 @@ void Player::_LoadMail(PreparedQueryResult mailsResult, PreparedQueryResult mail
             }
 
             m->state = MAIL_STATE_UNCHANGED;
+            if (mwKeptRenewed)  // MergedWorlds C4: the renewed life is saved
+            {
+                m->state = MAIL_STATE_CHANGED;
+                m_mailsUpdated = true;
+            }
 
             m_mail.push_back(m);
             mailById[m->messageID] = m;

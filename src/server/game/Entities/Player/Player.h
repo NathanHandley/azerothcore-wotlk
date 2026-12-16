@@ -3317,6 +3317,20 @@ public:
     //  - Opt-in: a caller is a path with a cost, a cooldown or a once-only gain.  A free path a player can repeat at will must not call it (a mailbox
     //    must not become unlimited storage).  path: a few words for the log line.  Returns the count mailed (0: nothing mailed).  The player's thread
     uint32 MailItemsWithNoRoom(uint32 itemEntry, uint32 owed, uint32 notStored, InventoryResult storeResult, int32 randomPropertyId = 0, char const* path = "");
+    // MergedWorlds C4 (Lane Core, design item 4): mails existing items kept for a world to this character, in the system mail "Kept in <world name>"
+    // ("Kept in Midgard" for MW_WORLD_MIDGARD), MAIL_CHECK_MASK_MW_KEPT, sender The Postmaster (34337, MAIL_CREATURE), a life of MW_KEPT_MAIL_LIFE_DAYS,
+    // twelve items a mail.  While it holds items such a mail never expires and the player can't delete or return it.  The contract:
+    //  - The caller has already taken every item out of every place (stock slots, a carried inventory, the world bank) and out of this player's item
+    //    update queue (MoveItemFromInventory does both; a queued mailed item would be judged by a place it no longer has at the next save), and appended
+    //    the deletion of the item's place rows (DeleteFromInventoryDB or the carried inventory's own row) to trans.  Refunds and trade-back loot are
+    //    the caller's to clear before (as HandleSendMail does).  No bag that holds items.
+    //  - It checks all that first and mails nothing (returns false, an ERROR line) if any item breaks it: the caller still holds every item.
+    //  - Else each item's row is saved into trans (owner this character, as HandleSendMail saves a mailed item), the mails are written into trans and,
+    //    as for any mail to an online receiver, put at once into this player's mailbox, which then owns the Item objects (AddMItem).  The caller commits
+    //    trans; if it abandons it, the in-memory mails and items are not undone (so call this only once the caller's move can no longer be refused).
+    //  - No chat line (the caller tells the player); one INFO line a mail.  Returns true when every item was mailed (true for an empty list).  The
+    //    player's thread
+    bool MailItemsKeptForWorld(std::vector<Item*> const& items, uint8 world, CharacterDatabaseTransaction trans);
 
     /*********************************************************/
     /*** MAILED ITEMS SYSTEM ***/

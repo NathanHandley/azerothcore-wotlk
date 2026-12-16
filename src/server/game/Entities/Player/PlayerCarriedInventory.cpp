@@ -2599,3 +2599,61 @@ uint32 Player::MailItemsWithNoRoom(uint32 itemEntry, uint32 owed, uint32 notStor
         GetName(), GetGUID().GetCounter(), proto->Name1, mailed, itemEntry, randomPropertyId, mails, path, owed, storedNow, noSimilar, frozen ? "yes" : "no");
     return mailed;
 }
+
+// C4 (design item 4, the Integrator's ruling: never expires while it holds items): the "Kept in Midgard" mail.  The contract is at the declaration
+// (Player.h)
+bool Player::MailItemsKeptForWorld(std::vector<Item*> const& items, uint8 world, CharacterDatabaseTransaction trans)
+{
+    if (items.empty())
+        return true;
+
+    // Everything is checked before anything is written: a refusal leaves every item with the caller
+    for (Item const* item : items)
+    {
+        char const* broken = nullptr;
+        if (!item)
+            broken = "a null item";
+        else if (item->GetState() == ITEM_REMOVED)
+            broken = "an item marked removed (its save would delete it)";
+        else if (item->IsInUpdateQueue())
+            broken = "an item still in the save queue";
+        else if (item->IsInBag() || item->IsInWorld())
+            broken = "an item still in a place";
+        else if (item->IsNotEmptyBag())
+            broken = "a bag that holds items";
+        else if (item->GetOwnerGUID() != GetGUID())
+            broken = "an item of another owner";
+        if (broken)
+        {
+            LOG_ERROR("server.mwclass", "Player::MailItemsKeptForWorld: player {} ({}): {} item(s) kept for world {} NOT mailed: {} (item {}, entry {})", GetName(),
+                GetGUID().GetCounter(), items.size(), uint32(world), broken, item ? item->GetGUID().GetCounter() : 0, item ? item->GetEntry() : 0);
+            return false;
+        }
+    }
+
+    std::string const subject = Acore::StringFormat("Kept in {}", MWWorlds::GetWorldName(world));
+    std::string const body = Acore::StringFormat("These items belong to {} and could not go with you. They are kept here for you; take them in {}.$B$B"
+        "This mail does not expire while it holds them.", MWWorlds::GetWorldName(world), MWWorlds::GetWorldName(world));
+    uint32 const mails = uint32((items.size() + MAX_MAIL_ITEMS - 1) / MAX_MAIL_ITEMS);
+    std::size_t next = 0;
+    for (uint32 mail = 1; mail <= mails; ++mail)
+    {
+        MailDraft draft(subject, body);
+        std::string what;
+        for (uint8 i = 0; i < MAX_MAIL_ITEMS && next < items.size(); ++i)
+        {
+            Item* item = items[next++];
+            // As HandleSendMail saves a mailed item: out of every place, its row written standalone (the owner stays this character)
+            if (item->GetState() == ITEM_UNCHANGED)
+                item->FSetState(ITEM_CHANGED);
+            item->SaveToDB(trans);
+            draft.AddItem(item);
+            what += Acore::StringFormat("{}{} (entry {} x{})", what.empty() ? "" : ", ", item->GetGUID().GetCounter(), item->GetEntry(), item->GetCount());
+        }
+        draft.SendMailTo(trans, MailReceiver(this, GetGUID().GetCounter()), MailSender(MAIL_CREATURE, 34337 /* The Postmaster */), MAIL_CHECK_MASK_MW_KEPT, 0,
+            MW_KEPT_MAIL_LIFE_DAYS);
+        LOG_INFO("server.mwclass", "Player::MailItemsKeptForWorld: player {} ({}): mail {} of {} \"{}\" (world {}): {}", GetName(), GetGUID().GetCounter(), mail, mails,
+            subject, uint32(world), what);
+    }
+    return true;
+}
