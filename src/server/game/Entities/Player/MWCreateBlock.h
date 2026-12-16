@@ -63,7 +63,9 @@ enum MWServerFeatures : uint32
 {
     MW_SERVER_FEATURE_CREATE_BLOCK      = 0x00000001,   // 18.4: this server reads the create block v1
     MW_SERVER_FEATURE_FRAMED_ENUM       = 0x00000002,   // 18.15
-    MW_SERVER_FEATURE_LOGIN_IDENTITY    = 0x00000004    // 18.19
+    MW_SERVER_FEATURE_LOGIN_IDENTITY    = 0x00000004,   // 18.19
+    MW_SERVER_FEATURE_REQUEST_LEVELS    = 0x00000008    // Round 32 (Lane UI, Integrator option A): each world entry's flags carry its player request
+                                                        // level (MW_CLASS_LIST_WORLD_REQUEST_LEVEL_MASK); without this bit a client reads no level
 };
 
 struct MWCreateIdentity

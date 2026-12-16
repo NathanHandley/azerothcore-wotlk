@@ -293,8 +293,11 @@ enum MWClassListWorldFlags : uint8
 {
     MW_CLASS_LIST_WORLD_OFFERED             = 0x01,     // A class handler is registered: its classes can be offered
     MW_CLASS_LIST_WORLD_GAME_FORM           = 0x02,     // A game form handler is registered
-    MW_CLASS_LIST_WORLD_SECONDARY_LOCKED    = 0x04      // Reserved, never set; T211 dropped 2026-12-15 (Nathan D10).  Was: its classes may not be the Secondary until its unlock
+    MW_CLASS_LIST_WORLD_SECONDARY_LOCKED    = 0x04,     // Reserved, never set; T211 dropped 2026-12-15 (Nathan D10).  Was: its classes may not be the Secondary until its unlock
+    MW_CLASS_LIST_WORLD_REQUEST_LEVEL_MASK  = 0x18      // Round 32: bits 3-4, the world's player request level (GetPlayerRequestLevel(world): 0 off, 1 a Secondary
+                                                        // change, 2 a Primary or Secondary change); read only when serverFeatures has MW_SERVER_FEATURE_REQUEST_LEVELS
 };
+static constexpr uint8 MW_CLASS_LIST_WORLD_REQUEST_LEVEL_SHIFT = 3;
 
 // One Bonus rule, as the class list message carries it (MWClassMgr::GetBonusRules)
 struct MWBonusRuleInfo
@@ -1230,9 +1233,10 @@ public:
     // startup and at .reload config by World::LoadConfigSettings (the world thread, no map updating); read by the request's handler, which runs on
     // the world thread too (PROCESS_THREADUNSAFE), so no lock
     // Lane Core classset31 step D (D10, Integrator ruling 2026-12-15): MW.ClassSwitch.PlayerRequests.<world> (0, 1 or 2 as the global) overrides the
-    // global for a request made standing on a map of that world (the handler asks GetPlayerRequestLevel(hereWorld)).  Not set: the global, except
-    // Midgard (1) and Primal Earth (2), whose compiled default is 2 (a player changes class freely there, the in-place change).  Read with the global
-    void LoadClassSwitchSettings();
+    // global for a request made standing on a map of that world (the handler asks GetPlayerRequestLevel(hereWorld)).  Not set: the global (fail-closed;
+    // worldserver.conf.dist sets Midgard (1) and Primal Earth (2) to 2, reaching an env through mw conf follow).  Read with the global
+    // Round 32: returns true when any world's resolved level changed, so .reload config re-sends the class list (its world flags carry the levels)
+    bool LoadClassSwitchSettings();
     uint8 GetPlayerRequestLevel() const { return _playerRequestLevel; }
     uint8 GetPlayerRequestLevel(uint8 world) const { return world < MAX_MW_PLAYER_REQUEST_WORLDS ? _playerRequestLevels[world] : _playerRequestLevel; }
     uint32 GetPlayerRequestSpell() const { return _playerRequestSpell; }

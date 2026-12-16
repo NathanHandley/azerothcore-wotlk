@@ -209,7 +209,8 @@ void World::LoadConfigSettings(bool reload)
     // is applied or lifted at its next update with no relog (the world thread, no map updating: a command)
     sMWClassMgr->LoadWorldPlayMaxLevels();
     // Stage 10 chunk 10.7: whether players may ask for a class change (MW.ClassSwitch.PlayerRequests) and its cast
-    sMWClassMgr->LoadClassSwitchSettings();
+    // Round 32: the levels ride in the class list's world flags, so a changed level is sent again to every player in the world (below)
+    bool const requestLevelsChanged = sMWClassMgr->LoadClassSwitchSettings();
     // MW-DEV A1b review M2 (UNTIL A2): the real-client astral guard's switch (MW.Astral.RealClientGuard)
     MapWorlds::LoadAstralClientGuard();
     // Research 37 (feed50): MW.Experience.* (the config struct only; 37-E2's runtime interlock is kept apart, so a reload never clears it)
@@ -219,7 +220,14 @@ void World::LoadConfigSettings(bool reload)
         WorldSessionMgr::SessionMap const& clampSessions = sWorldSessionMgr->GetAllSessions();
         for (WorldSessionMgr::SessionMap::const_iterator itr = clampSessions.begin(); itr != clampSessions.end(); ++itr)
             if (Player* player = itr->second->GetPlayer())
+            {
                 player->RequestWorldLevelClampCheck();
+                // Round 32: .reload config with a changed player request level re-sends the class list (the world thread, no map updating)
+                if (requestLevelsChanged && player->IsInWorld())
+                    player->SendClassList(true);
+            }
+        if (requestLevelsChanged)
+            LOG_INFO("server.loading", "MW.ClassSwitch.PlayerRequests changed at reload: the class list was sent again to the players in the world");
     }
 
     for (uint8 i = 0; i < MAX_MOVE_TYPE; ++i)
