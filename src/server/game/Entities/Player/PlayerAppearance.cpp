@@ -1030,7 +1030,8 @@ bool Player::ApplyLooks(uint8 world, std::vector<MWLookChange> const& changes, u
     // Every refusal: one chat line for the player, the fixed reason first in refusal and the log line (errgate kinds)
     auto refuse = [&](char const* line, char const* why, std::string const& detail = std::string()) -> bool
     {
-        ChatHandler(GetSession()).SendSysMessage(line);
+        if (cause != MW_LOOK_CAUSE_GM)                          // Lane Core N-c: a GM's refused apply answers the GM (the command's line), not the target
+            ChatHandler(GetSession()).SendSysMessage(line);
         if (refusal)
             *refusal = detail.empty() ? std::string(why) : Acore::StringFormat("{}: {}", why, detail);
         LOG_INFO(MW_TRANSMOG_LOG, "Player::ApplyLooks refused ({}): player {} ({}) world {} cause {} changes {}{}{}", why, GetName(), GetGUID().ToString(),

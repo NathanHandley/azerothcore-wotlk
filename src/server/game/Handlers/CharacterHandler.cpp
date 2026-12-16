@@ -1652,6 +1652,8 @@ void WorldSession::HandlePlayerLoginToCharInWorld(Player* pCurrChar)
 
     // MergedWorlds stage 5 (chunk 5.5c): the client starts this login from empty spell modifier tables
     pCurrChar->ForgetSentSpellMods();
+    // MW-DEV 66e-1 (Lane Core M1): nor has it the transmog state: the reconnect gets the login 0x550 again
+    pCurrChar->ForgetSentTransmogState();
     pCurrChar->SendInitialPacketsBeforeAddToMap();
 
     // necessary actions from AddPlayerToMap:

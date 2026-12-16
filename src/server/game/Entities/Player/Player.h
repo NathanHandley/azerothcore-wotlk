@@ -3082,6 +3082,9 @@ public:
     void SendTransmogState(char const* why);
     // E23, Rev 2 S3: a dropped or refused 0x553 resyncs the client with at most one 0x550 per 250 ms window (now, or when the window ends)
     void RequestTransmogStateResync();
+    // Lane Core M1: a login to a character still in the world (HandlePlayerLoginToCharInWorld) starts a client with no transmog state, so its login
+    // 0x550 is sent again: the "sent this session" mark is forgotten, as ForgetSentSpellMods does for the spell modifier tables
+    void ForgetSentTransmogState() { m_mwTransmogStateSentMS = 0; m_mwTransmogResyncPending = false; }
     void UpdateTransmogStateResync();                                                        // Player::Update: the window-end resend
     // PLAN-66e1 D5 (rig only, .appearance viewerworld): this player as a VIEWER answers GetViewerLookWorld with world (MAX_MW_WORLDS: off).  Read in
     // other players' values builds on the same map; written by the GM command while the maps are idle.  Takes effect for updates built after it
