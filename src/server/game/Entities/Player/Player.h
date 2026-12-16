@@ -3021,6 +3021,11 @@ public:
     [[nodiscard]] bool HasLearnedAppearance(uint32 itemEntry) const;                         // by entry
     [[nodiscard]] bool HasLearnedLook(uint8 world, uint8 slot, uint32 lookKey) const;        // by look (E5, E6)
     [[nodiscard]] bool TeachesNewLook(ItemTemplate const* proto) const;                      // E6: some world's slot the item draws in has no learned look
+    // MW-DEV 66d (research 20 T.4 as amended by 66e design E6, E10, E11; PLAN-66d D1-D9): the Collect slot's consume of the item at (bag, slot), whose
+    // guid must be itemGuid.  Every test first (one chat line and refusal set on the first that fails; nothing changed).  A bound item not learned is
+    // learned in place and kept (source BOUND, D1); an unbound one is consumed: one of it destroyed and its learned row (source CONSUMED) written in
+    // ONE characters transaction with the inventory, then the chat line and 0x556.  The player's own thread (0x557 is PROCESS_INPLACE; the GM command)
+    bool ConsumeAppearanceItem(uint8 bag, uint8 slot, ObjectGuid itemGuid, std::string* refusal);
     [[nodiscard]] uint32 GetLearnedAppearanceCount() const { return uint32(m_mwLearnedAppearances.size()); }
     [[nodiscard]] std::unordered_map<uint32, MWLearnedAppearance> const& GetLearnedAppearances() const { return m_mwLearnedAppearances; }
     [[nodiscard]] bool AreAppearancesBuilt() const { return m_mwClassSet.loaded && (m_mwClassSet.flags & MW_CHARACTER_FLAG_APPEARANCES_BUILT) != 0; }

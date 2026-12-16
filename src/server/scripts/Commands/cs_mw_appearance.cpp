@@ -32,6 +32,7 @@
 
 #include "Chat.h"
 #include "CommandScript.h"
+#include "Item.h"
 #include "ItemTemplate.h"
 #include "MWAppearance.h"
 #include "MWWorlds.h"
@@ -56,6 +57,7 @@ public:
             { "learn",  HandleLearnCommand,     SEC_GAMEMASTER, Console::No },
             { "list",   HandleListCommand,      SEC_GAMEMASTER, Console::No },
             { "reset",  HandleResetCommand,     SEC_GAMEMASTER, Console::No },
+            { "consume", HandleConsumeCommand,  SEC_GAMEMASTER, Console::No },
         };
         static ChatCommandTable commandTable =
         {
@@ -125,6 +127,25 @@ public:
                 proto->ItemId));
         handler->SendSysMessage(Acore::StringFormat("appearance learn: {} learned item {} ({}): {}; {} learned in all", target->GetName(), proto->ItemId, proto->Name1,
             LookText(proto), target->GetLearnedAppearanceCount()));
+        return true;
+    }
+
+    // MW-DEV 66d: .appearance consume <bag> <slot>: the Collect slot's consume (Player::ConsumeAppearanceItem, the path 0x557 takes) of the item at
+    // (bag, slot) of your own bags, named by its own guid.  The player gets the same line as from the packet; the GM gets the reason
+    static bool HandleConsumeCommand(ChatHandler* handler, uint8 bag, uint8 slot)
+    {
+        Player* player = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+        if (!player)
+            return Fail(handler, "appearance consume: no player");
+        Item* item = player->GetItemByPos(bag, slot);
+        ObjectGuid const itemGuid = item ? item->GetGUID() : ObjectGuid::Empty;
+        uint32 const entry = item ? item->GetEntry() : 0;
+        uint32 const before = player->GetLearnedAppearanceCount();
+        std::string refusal;
+        if (!player->ConsumeAppearanceItem(bag, slot, itemGuid, &refusal))
+            return Fail(handler, Acore::StringFormat("appearance consume: bag {} slot {}: refused: {}", uint32(bag), uint32(slot), refusal));
+        handler->SendSysMessage(Acore::StringFormat("appearance consume: bag {} slot {}: item {} ({}): done; learned {} -> {}", uint32(bag), uint32(slot), entry,
+            itemGuid.ToString(), before, player->GetLearnedAppearanceCount()));
         return true;
     }
 

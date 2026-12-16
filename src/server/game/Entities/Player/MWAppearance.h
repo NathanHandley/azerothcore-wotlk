@@ -160,6 +160,10 @@ private:
 
 namespace MWAppearance
 {
+    // MW-DEV 66d D9 (rig only): .mwdebug consumecrash arms the next consume to abort the process after the item is destroyed and the transaction is
+    // built, before the commit (the crash test of research 20.10).  Armed only on a self-test server (the command checks MW.SelfTest.Enable)
+    void SetConsumeCrashArmed(bool armed);
+    bool IsConsumeCrashArmed();
     // Startup only, before any session exists (OnAfterConfigLoad; a config reload calls it again with the same pointer: a no-op).  A second,
     // different handler for a world is refused with an error line, and so is any handler for Primal Earth (D711).  Read only after: any thread.
     // World 0 (Azeroth) is the core's own and always registered

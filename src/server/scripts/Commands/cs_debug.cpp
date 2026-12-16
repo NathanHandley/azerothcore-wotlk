@@ -41,6 +41,7 @@
 #include "MWExperience.h"
 #include "MWPowers.h"
 #include "MWProgression.h"
+#include "MWAppearance.h"
 #include "MWSelfTest.h"
 #include "MWWorlds.h"
 #include "Mail.h"
@@ -261,7 +262,10 @@ public:
             { "nosavelogout",   HandleMWDebugNoSaveLogoutCommand,      rbac::RBAC_PERM_COMMAND_DEBUG,          Console::No },
             // 30-M2a-2 (R-M1): a module's failed commit of a class report, by hand (SetClassProgress with a transaction never committed, then
             // UndoClassProgress), on a Secondary whose world owns its progress; refused unless MW.SelfTest.Enable = 1 at startup (never on Live)
-            { "progressfail",   HandleMWDebugProgressFailCommand,      rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
+            { "progressfail",   HandleMWDebugProgressFailCommand,      rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            // MW-DEV 66d D9: the next transmog consume aborts the process before its commit (the crash test); refused unless MW.SelfTest.Enable = 1
+            // at startup (never on Live)
+            { "consumecrash",   HandleMWDebugConsumeCrashCommand,      rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
         static ChatCommandTable commandTable =
         {
@@ -5598,6 +5602,25 @@ public:
     // 8c1 (T391): .mwdebug nosavelogout: marks your own session so its next logout skips the save (SetLogoutWithoutSave)
     // 8c2 (T533): ".mwdebug nosavelogout kick" also kicks the session at once, from inside its own packet handling, so a rig can queue packets behind
     // the kick in the same client frame (a self .kick is refused) and see them dropped
+    // MW-DEV 66d D9: .mwdebug consumecrash on|off: arms (or disarms) the abort of the next transmog consume after its item is destroyed and its
+    // transaction built, before the commit.  The proof restarts the server and reads the database: the item row is there, no learned row
+    static bool HandleMWDebugConsumeCrashCommand(ChatHandler* handler, std::string_view mode)
+    {
+        if (!sMWSelfTest->IsEnabled())
+        {
+            handler->SendErrorMessage("consumecrash: off (MW.SelfTest.Enable = 0 at startup)");
+            return false;
+        }
+        if (mode != "on" && mode != "off")
+        {
+            handler->SendErrorMessage("consumecrash: on or off");
+            return false;
+        }
+        MWAppearance::SetConsumeCrashArmed(mode == "on");
+        handler->SendSysMessage(Acore::StringFormat("consumecrash: {}", MWAppearance::IsConsumeCrashArmed() ? "ARMED: the next consume aborts the server before its commit" : "off"));
+        return true;
+    }
+
     static bool HandleMWDebugNoSaveLogoutCommand(ChatHandler* handler, Optional<std::string_view> mode)
     {
         WorldSession* session = handler->GetSession();

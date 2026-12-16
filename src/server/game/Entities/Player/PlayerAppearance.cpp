@@ -38,6 +38,7 @@
 #include "Bag.h"
 #include "Chat.h"
 #include "DatabaseEnv.h"
+#include "Errors.h"
 #include "GameTime.h"
 #include "Item.h"
 #include "Log.h"
@@ -47,10 +48,12 @@
 #include "Player.h"
 #include "QueryCallback.h"
 #include "QuestDef.h"
+#include "Spell.h"
 #include "StringFormat.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 #include <algorithm>
+#include <atomic>
 
 namespace
 {
@@ -599,4 +602,144 @@ void Player::_RunFirstLoginAppearancePass(PreparedQueryResult result)
         if (total && player->IsInWorld())
             ChatHandler(session).SendSysMessage(Acore::StringFormat("{} appearances learned from your quests and equipment.", total));
     });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------
+// MW-DEV 66d: the consume (research 20 T.4 as amended by the 66e design E6, E10, E11; PLAN-66d D1-D9, Lane Core's review)
+
+namespace
+{
+    std::atomic<bool> s_consumeCrashArmed{ false };
+}
+
+void MWAppearance::SetConsumeCrashArmed(bool armed)
+{
+    s_consumeCrashArmed = armed;
+}
+
+bool MWAppearance::IsConsumeCrashArmed()
+{
+    return s_consumeCrashArmed;
+}
+
+bool Player::ConsumeAppearanceItem(uint8 bag, uint8 slot, ObjectGuid itemGuid, std::string* refusal)
+{
+    // The first failing test: one chat line, the reason to the caller and the log; nothing has changed by then.  The log line puts the short, fixed
+    // reason first and the variable detail after the player (errgate kinds, the Integrator's ruling B of 2026-12-15: one allow line per reason)
+    auto refuse = [&](std::string const& line, char const* why, std::string const& detail = std::string())
+    {
+        if (refusal)
+            *refusal = detail.empty() ? std::string(why) : Acore::StringFormat("{}: {}", why, detail);
+        if (GetSession())
+            ChatHandler(GetSession()).SendSysMessage(line);
+        LOG_INFO(MW_TRANSMOG_LOG, "Player::ConsumeAppearanceItem refused ({}): player {} ({}) bag {} slot {} item {}{}{}", why, GetName(), GetGUID().ToString(),
+            uint32(bag), uint32(slot), itemGuid.ToString(), detail.empty() ? "" : ": ", detail);
+        return false;
+    };
+    if (refusal)
+        refusal->clear();
+
+    // 0 (Rev 2 M1): the save is blocked, so the transaction below would be one SaveToDB refuses; first, so nothing in memory changes
+    if (char const* block = GetSaveBlockReason())
+        return refuse("You cannot do that right now.", "the save is blocked", block);
+    if (!m_mwAppearancesLoaded || !GetSession())
+        return refuse("You cannot do that right now.", "not loaded");
+
+    // 1a (E10): a held (not selected) carried inventory's place
+    if (IsCarriedHolderAddress(bag))
+    {
+        uint8 inventory = 0;
+        int8 bagPlace = 0;
+        std::string const name = GetCarriedAddressInfo(bag, inventory, bagPlace) ? GetCarriedInventoryDisplayName(inventory) : std::string("other");
+        return refuse(Acore::StringFormat("Select your {} inventory to collect from it.", name), "a held inventory's place", name);
+    }
+    // 1b (T.4 test 1, D6): the selected carried inventory only (the backpack and the bags in the stock bag places): not the keyring, the currency
+    // slots, the light-source slot, an equipped bag's own slot, the bank or a world container
+    bool const inBackpack = bag == INVENTORY_SLOT_BAG_0 && slot >= INVENTORY_SLOT_ITEM_START && slot < INVENTORY_SLOT_ITEM_END;
+    bool const inBag = bag >= INVENTORY_SLOT_BAG_START && bag < INVENTORY_SLOT_BAG_END;
+    Item* item = (inBackpack || inBag) ? GetItemByPos(bag, slot) : nullptr;
+    if (!item || item->GetGUID() != itemGuid)
+        return refuse("That item is not in your bags.", "not in your bags", Acore::StringFormat("{}",
+            item ? Acore::StringFormat("item {} is there", item->GetGUID().ToString()) : std::string(inBackpack || inBag ? "empty" : "not a bag place")));
+    // 1c (E11): not the player's own item (D4: the same line as a forged guid)
+    if (item->GetOwnerGUID() != GetGUID())
+        return refuse("That item is not in your bags.", "not your own", Acore::StringFormat("owner {}", item->GetOwnerGUID().ToString()));
+    ItemTemplate const* proto = item->GetTemplate();
+    if (!proto)
+        return refuse("That item is not in your bags.", "no template");
+    // E11: a class switch waiting or running, or a profile swap reloading (items are in flight)
+    if (IsClassSwitchPending() || IsProfileSwapReloading())
+        return refuse("You cannot collect an appearance while your classes are being changed.", "classes changing");
+    // Lane Core's review (D2 b): in use by a spell being cast from or at it, or being looted (DestroyItem on an item in use is the stock crash class)
+    for (uint8 i = 0; i < CURRENT_MAX_SPELL; ++i)
+        if (Spell* spell = GetCurrentSpell(CurrentSpellTypes(i)))
+            if (spell->m_CastItem == item || spell->m_targets.GetItemTarget() == item || spell->m_targets.GetItemTargetGUID() == itemGuid)
+                return refuse("That item is in use.", "in use", Acore::StringFormat("spell {}", spell->m_spellInfo ? spell->m_spellInfo->Id : 0));
+    if (GetLootGUID() == itemGuid)
+        return refuse("That item is in use.", "in use", "being looted");
+    // 2: trading
+    if (item->IsInTrade() || GetTradeData())
+        return refuse("You cannot collect an appearance while trading.", "a trade is open");
+    // 3: still tradeable to the other looters, or refundable
+    if (item->IsBOPTradable() || item->IsRefundable())
+        return refuse("That item can still be traded or refunded.", "tradeable or refundable", item->IsRefundable() ? "refundable" : "loot-tradeable");
+    // 4: a gift, or a bag with items in it
+    if (item->IsWrapped())
+        return refuse("Unwrap it first.", "wrapped");
+    if (item->IsNotEmptyBag())
+        return refuse("That item holds other items.", "a bag with items");
+    // 6 (before 5, D4): quest items bind and are learned at the bind
+    if (proto->Bonding == BIND_QUEST_ITEM)
+        return refuse("Quest items cannot be collected.", "a quest item");
+    // 5: no look in any world, or (E6) every look it would teach is known; source-8 looks are in the look index from the load (T1124)
+    if (MWAppearance::GetLookWorldMask(proto) == 0)
+        return refuse("That item has no appearance.", "no look", Acore::StringFormat("entry {}", proto->ItemId));
+
+    uint32 const entry = proto->ItemId;
+    // T.4, D1: a bound item is learned in place and kept (source BOUND: nothing is consumed; a binding learn caught late).  One held as 8 is
+    // relabeled silently by LearnAppearance (66c2) and gets the "already have" line (T1124)
+    if (_IsUntradableForAppearance(item))
+    {
+        if (_HoldsOwnAppearance(entry) || !LearnAppearance(entry, MW_APPEARANCE_SOURCE_BOUND, true))
+            return refuse("You already have this appearance.", "already learned", Acore::StringFormat("bound entry {} ({})", entry,
+                _HoldsOwnAppearance(entry) ? "by this character" : "held from the account import: relabeled, silently"));
+        LOG_INFO(MW_TRANSMOG_LOG, "Player::ConsumeAppearanceItem: player {} ({}) learned bound item {} ({}, guid {}) in place; the item is kept", GetName(),
+            GetGUID().ToString(), entry, proto->Name1, itemGuid.ToString());
+        return true;
+    }
+    if (!TeachesNewLook(proto))
+        return refuse("You already have this appearance.", "already learned", Acore::StringFormat("entry {}: no new look", entry));
+
+    // The consume (T.4, D2): the learn in memory, one of the item destroyed by the stock path, then ONE transaction with the inventory and the learned
+    // row; the commit before any line.  A crash before the commit leaves the item and no look; after it, the look and no item
+    std::vector<uint32> learned;
+    bool relabeled = false;
+    if (!_LearnAppearance(entry, MW_APPEARANCE_SOURCE_CONSUMED, &learned, &relabeled) || learned.empty())
+        return refuse("You already have this appearance.", "already learned", Acore::StringFormat("entry {}: not learned (relabeled {})", entry, relabeled));
+    uint32 const countBefore = item->GetCount();
+    if (countBefore > 1)
+    {
+        uint32 one = 1;
+        DestroyItemCount(item, one, true);                      // D3: the rest of the stack stays where it is
+    }
+    else
+        DestroyItem(bag, slot, true);                           // clears a spell, trade or loot reference (Lane Core D2 a)
+    item = nullptr;
+
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    SaveInventoryAndGoldToDB(trans);
+    _SaveLearnedAppearances(trans);
+    if (MWAppearance::IsConsumeCrashArmed())
+    {
+        LOG_FATAL(MW_TRANSMOG_LOG, "Player::ConsumeAppearanceItem: player {} ({}) item {} (guid {}): consumecrash is armed; aborting before the commit (66d D9)",
+            GetName(), GetGUID().ToString(), entry, itemGuid.ToString());
+        ABORT();
+    }
+    CharacterDatabase.CommitTransaction(trans);
+
+    LOG_INFO(MW_TRANSMOG_LOG, "Player::ConsumeAppearanceItem: player {} ({}) consumed item {} ({}, guid {}, bag {} slot {}, {} of {}); learned, source {}", GetName(),
+        GetGUID().ToString(), entry, proto->Name1, itemGuid.ToString(), uint32(bag), uint32(slot), 1, countBefore,
+        MWAppearance::GetSourceName(MW_APPEARANCE_SOURCE_CONSUMED));
+    _AnnounceLearnedAppearances(learned);
+    return true;
 }
