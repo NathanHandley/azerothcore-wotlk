@@ -6829,6 +6829,8 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     // SetVisibleItemSlot reads the looks there).  MW-DEV 66e-1: the applied looks too (the outfit rows are read by 66e-2)
     _LoadLearnedAppearances(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_LEARNED));
     _LoadAppliedLooks(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_APPLIED));
+    // MW-DEV 66e-2: the outfits (66c's queries 65 and 66)
+    _LoadOutfits(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_OUTFITS), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_OUTFIT_SLOTS));
 
     _LoadInventory(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY), time_diff);
 
@@ -7781,6 +7783,16 @@ void Player::_LoadActions(PreparedQueryResult result)
                         ab->uState = ACTIONBUTTON_CHANGED;
                     }
                 }
+            }
+            else if (type == ACTION_BUTTON_MW_OUTFIT && button < MAX_ACTION_BUTTONS && IsWellFormedOutfitAction(action))
+            {
+                // MW-DEV 66e-2 (Lane Core's ruling 2, design 7.2): an outfit button of a world with no transmog now (its module off) is kept as it is: not
+                // deleted, not changed, so it is saved unchanged and comes back with the module; the client's login filter hides it meanwhile
+                ActionButton& kept = m_actionButtons[button];
+                kept.SetActionAndType(action, ACTION_BUTTON_MW_OUTFIT);
+                kept.uState = ACTIONBUTTON_UNCHANGED;
+                LOG_DEBUG("entities.player.loading", "Player::_LoadActions: {} ({}) button {}: transmog outfit action {} (world {}, index {}) kept; its world has no transmog now",
+                    GetName(), GetGUID().GetCounter(), button, action, action >> 8, action & 0xFF);
             }
             else
             {
@@ -9741,6 +9753,7 @@ void Player::SaveToDB(CharacterDatabaseTransaction trans, bool create, bool logo
     _SaveLearnedClassSpells(trans);                         // MergedWorlds stage 6 chunk 6.1: the learned record (chunk 6.2: with the live rows it adopted)
     _SaveLearnedAppearances(trans);                         // MW-DEV 66c: the learned appearances not written yet (a learn the save block held back, M1)
     _SaveAppliedLooks(trans);                               // MW-DEV 66e-1: the applied looks changed since the last save
+    _SaveOutfits(trans);                                    // MW-DEV 66e-2: the outfits changed or deleted since the last save
     _SaveSpellCooldowns(trans, logout);
     _SaveActions(trans);
     _SaveAuras(trans, logout);

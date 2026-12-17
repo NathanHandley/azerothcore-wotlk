@@ -1163,6 +1163,11 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_DEL_MW_OUTFITS, "DELETE FROM mw_character_outfit WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_MW_OUTFIT_SLOTS, "SELECT world, outfit, slot, item, hidden FROM mw_character_outfit_slot WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_OUTFIT_SLOTS, "DELETE FROM mw_character_outfit_slot WHERE guid = ?", CONNECTION_ASYNC);
+    // MW-DEV 66e-2 (PLAN-66e2 D4): the save's per-outfit rewrite (a changed or deleted (world, outfit): its rows go, then come back when it still exists)
+    PrepareStatement(CHAR_DEL_MW_OUTFIT_ONE, "DELETE FROM mw_character_outfit WHERE guid = ? AND world = ? AND outfit = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_OUTFIT_SLOTS_ONE, "DELETE FROM mw_character_outfit_slot WHERE guid = ? AND world = ? AND outfit = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_OUTFIT, "INSERT INTO mw_character_outfit (guid, world, outfit, name, icon) VALUES (?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_OUTFIT_SLOT, "INSERT INTO mw_character_outfit_slot (guid, world, outfit, slot, item, hidden) VALUES (?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
     // D803, the first-login pass (one query, kind 0 or 1 in the first column): 0, the entry of every soulbound item the character owns wherever it is
     // (item_instance by owner: equipped, bags, bank, class and world containers, carried inventories, parked worn rows), neither loot-tradeable
     // (ITEM_FIELD_FLAG_BOP_TRADEABLE 0x100) nor refundable (ITEM_FIELD_FLAG_REFUNDABLE 0x1000); 1, every quest its parked classes have rewarded (any active)

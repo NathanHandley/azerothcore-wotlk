@@ -34,7 +34,13 @@
  *                                 MW.SelfTest.Enable was 1 at startup (Rev 2 M4)
  *   .appearance viewerworld <world>|off   rig only, same gate: the selected player, as a VIEWER, answers GetViewerLookWorld with world (PLAN-66e1 D5);
  *                                 for updates built after it (a re-create shows it in full)
- * 66e-2 adds outfit.  The world thread while the maps are idle, as every player command.
+ * MW-DEV 66e-2 (66e design 7.3; PLAN-66e2 D8), cause GM (the same validation as 0x554/0x555; a refusal answers the GM, not the target):
+ *   .appearance outfit list <world>                   the target's outfits of that world (index, name, icon, named slots)
+ *   .appearance outfit use <world> <index>            wears it (source 0, the window's: any world)
+ *   .appearance outfit delete <world> <index>         deletes it
+ *   .appearance outfit save <world> <index>|new <name>  saves the target's applied rows of that world as an outfit (hidden slots kept); refused for
+ *                                                     a world with no transmog
+ * The world thread while the maps are idle, as every player command.
  */
 
 #include "Chat.h"
@@ -61,6 +67,13 @@ public:
 
     ChatCommandTable GetCommands() const override
     {
+        static ChatCommandTable appearanceOutfitCommandTable =
+        {
+            { "list",   HandleOutfitListCommand,   SEC_GAMEMASTER, Console::No },
+            { "use",    HandleOutfitUseCommand,    SEC_GAMEMASTER, Console::No },
+            { "delete", HandleOutfitDeleteCommand, SEC_GAMEMASTER, Console::No },
+            { "save",   HandleOutfitSaveCommand,   SEC_GAMEMASTER, Console::No },
+        };
         static ChatCommandTable appearanceCommandTable =
         {
             { "learn",  HandleLearnCommand,     SEC_GAMEMASTER, Console::No },
@@ -71,6 +84,7 @@ public:
             { "show",   HandleShowCommand,      SEC_GAMEMASTER, Console::No },
             { "shownworld", HandleShownWorldCommand, SEC_GAMEMASTER, Console::No },
             { "viewerworld", HandleViewerWorldCommand, SEC_GAMEMASTER, Console::No },
+            { "outfit", appearanceOutfitCommandTable },
         };
         static ChatCommandTable commandTable =
         {
@@ -199,6 +213,111 @@ public:
         target->GetWorldLookEntry(world, slot, entry, permEnchant, tempEnchant);
         handler->SendSysMessage(Acore::StringFormat("appearance apply: {} world {} slot {} {}: done; world {}'s look there is item {} (enchants {} {}); field world {}",
             target->GetName(), uint32(world), uint32(slot), what, uint32(world), entry, permEnchant, tempEnchant, FieldWorldText(target->GetLookFieldWorld())));
+        return true;
+    }
+
+    // MW-DEV 66e-2: the target of an outfit command: the selected player or you, in the world, not of a higher security
+    static Player* OutfitTarget(ChatHandler* handler, char const* what)
+    {
+        Player* target = handler->getSelectedPlayerOrSelf();
+        if (!target || !target->IsInWorld())
+        {
+            Fail(handler, Acore::StringFormat("appearance outfit {}: select a player in the world", what));
+            return nullptr;
+        }
+        if (target != handler->GetSession()->GetPlayer() && handler->HasLowerSecurity(target, ObjectGuid::Empty))
+            return nullptr;
+        return target;
+    }
+
+    static std::string OutfitSlotsText(MWOutfit const& outfit)
+    {
+        std::string text;
+        for (uint8 slot = 0; slot < MW_APPEARANCE_SLOTS; ++slot)
+            if (outfit.namedMask & (1u << slot))
+                text += outfit.slots[slot].hidden ? Acore::StringFormat(" {}=hide", uint32(slot)) : Acore::StringFormat(" {}={}", uint32(slot), outfit.slots[slot].item);
+        return text.empty() ? std::string(" none") : text;
+    }
+
+    // MW-DEV 66e-2: .appearance outfit list <world> (read only)
+    static bool HandleOutfitListCommand(ChatHandler* handler, uint8 world)
+    {
+        Player* target = OutfitTarget(handler, "list");
+        if (!target)
+            return false;
+        uint32 count = 0;
+        for (MWOutfit const& outfit : target->GetOutfits())
+        {
+            if (outfit.world != world)
+                continue;
+            ++count;
+            handler->SendSysMessage(Acore::StringFormat("  outfit {} '{}' icon {}: slots{}", uint32(outfit.index), outfit.name, outfit.icon, OutfitSlotsText(outfit)));
+        }
+        handler->SendSysMessage(Acore::StringFormat("appearance outfit list: {} world {}: {} outfits", target->GetName(), uint32(world), count));
+        return true;
+    }
+
+    // MW-DEV 66e-2: .appearance outfit use <world> <index> (source 0)
+    static bool HandleOutfitUseCommand(ChatHandler* handler, uint8 world, uint8 index)
+    {
+        Player* target = OutfitTarget(handler, "use");
+        if (!target)
+            return false;
+        std::string refusal;
+        if (!target->UseOutfit(world, index, MW_OUTFIT_SOURCE_WINDOW, MW_LOOK_CAUSE_GM, &refusal))
+            return Fail(handler, Acore::StringFormat("appearance outfit use: {} world {} index {}: refused: {}", target->GetName(), uint32(world), uint32(index), refusal));
+        handler->SendSysMessage(Acore::StringFormat("appearance outfit use: {} world {} index {}: done; field world {}", target->GetName(), uint32(world),
+            uint32(index), FieldWorldText(target->GetLookFieldWorld())));
+        return true;
+    }
+
+    // MW-DEV 66e-2: .appearance outfit delete <world> <index>
+    static bool HandleOutfitDeleteCommand(ChatHandler* handler, uint8 world, uint8 index)
+    {
+        Player* target = OutfitTarget(handler, "delete");
+        if (!target)
+            return false;
+        std::string refusal;
+        if (!target->DeleteOutfit(world, index, MW_LOOK_CAUSE_GM, &refusal))
+            return Fail(handler, Acore::StringFormat("appearance outfit delete: {} world {} index {}: refused: {}", target->GetName(), uint32(world), uint32(index), refusal));
+        handler->SendSysMessage(Acore::StringFormat("appearance outfit delete: {} world {} index {}: done", target->GetName(), uint32(world), uint32(index)));
+        return true;
+    }
+
+    // MW-DEV 66e-2 (PLAN-66e2 D8, Lane Core's note): .appearance outfit save <world> <index>|new <name>: the target's applied rows of that world
+    static bool HandleOutfitSaveCommand(ChatHandler* handler, uint8 world, std::string index, Tail name)
+    {
+        Player* target = OutfitTarget(handler, "save");
+        if (!target)
+            return false;
+        if (world >= MAX_MW_WORLDS || !MWAppearance::GetHandler(world))
+            return Fail(handler, Acore::StringFormat("appearance outfit save: world {} has no transmog", uint32(world)));
+        uint8 at = MW_OUTFIT_INDEX_FIRST_FREE;
+        if (index != "new")
+        {
+            Optional<uint8> number = Acore::StringTo<uint8>(index);
+            if (!number)
+                return Fail(handler, "appearance outfit save: the index is a number or new");
+            at = *number;
+        }
+        std::vector<MWLookChange> slots;
+        for (uint8 slot = 0; slot < MW_APPEARANCE_SLOTS; ++slot)
+        {
+            MWAppliedLook const look = target->GetAppliedLook(world, slot);
+            if (!look.IsSet())
+                continue;
+            MWLookChange change;
+            change.slot = slot;
+            change.op = look.hidden ? MW_LOOK_OP_HIDE : MW_LOOK_OP_SET;
+            change.item = look.hidden ? 0 : look.item;
+            slots.push_back(change);
+        }
+        std::string refusal;
+        uint8 saved = 0;
+        if (!target->SaveOutfit(world, at, std::string(name), 0, slots, MW_LOOK_CAUSE_GM, &refusal, &saved))
+            return Fail(handler, Acore::StringFormat("appearance outfit save: {} world {} index {}: refused: {}", target->GetName(), uint32(world), index, refusal));
+        handler->SendSysMessage(Acore::StringFormat("appearance outfit save: {} world {}: saved as index {} with {} named slots", target->GetName(), uint32(world),
+            uint32(saved), uint32(slots.size())));
         return true;
     }
 
