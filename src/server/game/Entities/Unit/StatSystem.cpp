@@ -1395,9 +1395,12 @@ void Guardian::UpdateMaxHealth()
     value *= GetPctModifierValue(unitMod, TOTAL_PCT);
 
     // MergedWorlds Meta Progression (30-M3b-core, read site 48; PetMaxHealthPct, C3): a pet's or guardian's max health, its player's one factor
-    // (Player::_RefreshMetaControlledHealth works it out again when the total changes).  Never below 1 inside the Meta branch
-    if (float const metaBonus = Player::GetMetaControllerBonus(this, MW_META_STAT_PET_MAX_HEALTH_PCT))
-        value = std::max(value * Player::GetMetaFactor(metaBonus), 1.0f);
+    // (Player::_RefreshMetaControlledHealth works it out again when the total changes).  Never below 1 inside the Meta branch.
+    // LC-1 (round 35, SHARED LC-2): a guardian marked !CanModifyStats() takes 48 from the module that computes its maxima, so the core leaves the
+    // factor out (no early return: the stock formula still runs; InitStatsForLevel sets the flag true first, and a module clears it afterwards)
+    if (CanModifyStats())
+        if (float const metaBonus = Player::GetMetaControllerBonus(this, MW_META_STAT_PET_MAX_HEALTH_PCT))
+            value = std::max(value * Player::GetMetaFactor(metaBonus), 1.0f);
 
     SetMaxHealth((uint32)value);
 }

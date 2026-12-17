@@ -90,6 +90,10 @@ enum MWClassSlot : uint8
     MAX_MW_CLASS_SLOTS          = 3
 };
 
+// SMSG_MW_CLASS_SET per-slot uint32 flags (E:\MW\SHARED.md section 3).  Round 35 (D23): bit 0 marks a lent slot (Player::IsClassLent; only the
+// Secondary can be lent).  Bits 1-31 are reserved and written 0.  No packet version bump: every client so far reads the flags and never tests them
+#define MW_CLASS_SLOT_FLAG_LENT     0x00000001u
+
 enum MWClassRole : uint8
 {
     MW_ROLE_UNSET               = 0,
