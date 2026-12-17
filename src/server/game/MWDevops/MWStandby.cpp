@@ -209,6 +209,27 @@ namespace
         return text.rfind(prefix, 0) == 0;
     }
 
+    // A read of the schema, not of rows: whether a table or a column exists.  Modules ask this at load, in many shapes
+    // (mod-rowow, mod-everquest, mod-cityofheroes, mod-gunbound, mod-meridian59: "select 1 / count(*) / exists (select 1 ...) /
+    // table_name ... from information_schema.tables|columns", "show tables like", "show columns from ... like").  Like `desc `
+    // below, only a database update changes the answer, and updates are applied before a standby process starts.  Every FROM of
+    // the statement must name information_schema, and it joins nothing, so no row of a realm table is read through it
+    bool IsSchemaRead(std::string const& text)
+    {
+        if (StartsWith(text, "show tables like ") || StartsWith(text, "show columns from "))
+            return true;
+        if (!StartsWith(text, "select ") || text.find(" join ") != std::string::npos || text.size() >= 400)        // 400: Normalized cut it
+            return false;
+        bool any = false;
+        for (std::size_t at = text.find(" from "); at != std::string::npos; at = text.find(" from ", at + 6))
+        {
+            if (text.compare(at + 6, 19, "information_schema.") != 0)
+                return false;
+            any = true;
+        }
+        return any;
+    }
+
     Kind KindOf(std::string const& sql)
     {
         std::size_t at = sql.find_first_not_of("( ");
@@ -489,6 +510,8 @@ namespace
         else
         {
             ++(db == Db::Characters ? d.SeenCharacters : d.SeenAuth);
+            if (kind == Kind::Read && IsSchemaRead(text))
+                return true;
             if (kind == Kind::Read)
                 for (Listed const& listed : ListedStatements)
                     if (listed.Database == db && StartsWith(text, listed.Prefix))

@@ -164,8 +164,10 @@ void WorldSession::HandleMWClassSwitchRequest(uint8 primaryWorld, uint16 primary
     uint8 const level = sMWClassMgr->GetPlayerRequestLevel(hereWorld);
     auto refuse = [&](char const* why, std::string const& text)
     {
-        LOG_INFO("server.mwclass", "WorldSession::HandleMWClassSwitchOpcode: player {} ({}) asked for Primary ({}, {}) Secondary ({}, {}) at place ({}, {}): refused, {} (MW.ClassSwitch.PlayerRequests on world {}: {})",
-            player->GetName(), player->GetGUID().ToString(), uint32(primaryWorld), primaryClassId, uint32(secondaryWorld), secondaryClassId, uint32(placeWorld),
+        // Round 33 (Integrator ruling B, round 31): the reason comes first, so errgate's 90-character kind holds it and a designed refusal gets an
+        // allow line per reason; the old text follows unchanged (the lanes' cases match "refused, <why>")
+        LOG_INFO("server.mwclass", "WorldSession::HandleMWClassSwitchOpcode refused ({}): player {} ({}) asked for Primary ({}, {}) Secondary ({}, {}) at place ({}, {}): refused, {} (MW.ClassSwitch.PlayerRequests on world {}: {})",
+            why, player->GetName(), player->GetGUID().ToString(), uint32(primaryWorld), primaryClassId, uint32(secondaryWorld), secondaryClassId, uint32(placeWorld),
             uint32(placePlane), why, uint32(hereWorld), uint32(level));
         chat.SendSysMessage(text);
     };
@@ -224,7 +226,9 @@ void WorldSession::HandleMWClassSwitchRequest(uint8 primaryWorld, uint16 primary
         request.inPlace ? Acore::StringFormat(" (in place: the form of world {} is {})", uint32(hereWorld), player->GetGameFormWorld() == hereWorld ? "on" : "off, wanted") : std::string());
     std::string refusal;
     if (!player->BeginClassSwitch(request, sMWClassMgr->GetPlayerRequestSpell(), &refusal))
-        LOG_INFO("server.mwclass", "WorldSession::HandleMWClassSwitchOpcode: player {} ({}): the class switch engine refused: {}", player->GetName(), player->GetGUID().ToString(), refusal);
+        // Round 33: the reason first (errgate's kind holds it); the old text follows unchanged (the lanes' cases match "the class switch engine refused: <why>")
+        LOG_INFO("server.mwclass", "WorldSession::HandleMWClassSwitchOpcode engine refused ({}): player {} ({}): the class switch engine refused: {}", refusal, player->GetName(),
+            player->GetGUID().ToString(), refusal);
 }
 
 void WorldSession::HandleUnlearnSkillOpcode(WorldPacket& recvData)

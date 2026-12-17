@@ -2745,8 +2745,9 @@ bool Player::BeginClassSwitch(MWClassSwitchRequest const& request, uint32 castSp
         if (castResult != SPELL_CAST_OK)
         {
             m_mwClassSwitch = MWClassSwitchState();
-            LOG_INFO("server.mwclass", "Player::BeginClassSwitch: player {} ({}) could not start the class change cast {} to {}: cast result {}", GetName(), GetGUID().ToString(),
-                castSpellId, targetName, uint32(castResult));
+            // Round 33: the reason first (errgate's kind holds it; the cast result's number alone is masked to N); the old text follows unchanged
+            LOG_INFO("server.mwclass", "Player::BeginClassSwitch cast failed ({}): player {} ({}) could not start the class change cast {} to {}: cast result {}",
+                GetSwitchCastFailureText(castResult), GetName(), GetGUID().ToString(), castSpellId, targetName, uint32(castResult));
             return refuse(GetSwitchCastFailureText(castResult));
         }
     }
