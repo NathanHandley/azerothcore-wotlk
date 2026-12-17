@@ -1457,6 +1457,9 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
         trans->Append(stmt);
     }
 
+    // MW-DEV round 34 (Lane RO's find, rderived.r1): every "out of where it is now" delete is appended before any insert.  Interleaved, an insert
+    // into a place another placement is about to leave (a stock slot, a class row's (world, key, group)) ran first and hit the unique key (1062), so
+    // the whole placement did not commit, and every later login and class switch failed the same way
     for (EquipPlacement const& placement : placements)
     {
         ObjectGuid::LowType const itemGuid = placement.item->GetGUID().GetCounter();
@@ -1483,6 +1486,12 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
             }
             trans->Append(stmt);
         }
+    }
+
+    for (EquipPlacement const& placement : placements)
+    {
+        ObjectGuid::LowType const itemGuid = placement.item->GetGUID().GetCounter();
+        bool const staysInStockRow = placement.from == EQUIP_FROM_STOCK_ROW && placement.to == EQUIP_TO_STOCK && placement.toGroup == placement.fromSlot;
         // Into its new place (plain inserts)
         switch (placement.to)
         {
