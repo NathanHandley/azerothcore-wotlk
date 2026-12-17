@@ -1011,6 +1011,9 @@ void WorldSession::HandleSetActionButtonOpcode(WorldPacket& recv_data)
             case ACTION_BUTTON_EQSET:
                 LOG_DEBUG("network.opcode", "MISC: Added EquipmentSet {} into button {}", action, button);
                 break;
+            case ACTION_BUTTON_MW_OUTFIT:                   // MW-DEV 66e-2 (66e design 7.2, D717): addActionButton's IsActionButtonDataValid is the gate
+                LOG_DEBUG("network.opcode", "MISC: Added transmog outfit {} (world {}, index {}) into button {}", action, action >> 8, action & 0xFF, button);
+                break;
             case ACTION_BUTTON_SPELL:
                 LOG_DEBUG("network.opcode", "MISC: Added Spell {} into button {}", action, button);
                 break;

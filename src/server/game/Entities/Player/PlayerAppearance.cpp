@@ -1049,28 +1049,14 @@ bool Player::ApplyLooks(uint8 world, std::vector<MWLookChange> const& changes, u
     if (changes.size() > MW_APPEARANCE_SLOTS)
         return refuse("Too many changes.", "too many changes", Acore::StringFormat("{}", uint32(changes.size())));
 
-    // E18 (5.5): validate every change first
+    // E18 (5.5): validate every change first (66e-2: _CheckLookChange, shared with SaveOutfit)
     uint32 seen = 0;
     for (MWLookChange const& change : changes)
     {
-        if (change.slot >= MW_APPEARANCE_SLOTS || !(handler->GetSlotMask() & (1u << change.slot)))
-            return refuse("That world has no such appearance slot.", "not a slot of that world", Acore::StringFormat("slot {}", uint32(change.slot)));
-        if (seen & (1u << change.slot))
-            return refuse("Each slot can change only once.", "a slot twice", Acore::StringFormat("slot {}", uint32(change.slot)));
-        seen |= 1u << change.slot;
-        if (change.op == MW_LOOK_OP_HIDE || change.op == MW_LOOK_OP_CLEAR)
-            continue;                                           // D804, Q20: always allowed in a valid slot, weapons too
-        if (change.op != MW_LOOK_OP_SET)
-            return refuse("You cannot do that right now.", "an unknown change", Acore::StringFormat("slot {} op {}", uint32(change.slot), uint32(change.op)));
-        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(change.item);
-        if (!proto)
-            return refuse("You have not collected that appearance.", "no such item", Acore::StringFormat("slot {} item {}", uint32(change.slot), change.item));
-        if (!HasLearnedAppearance(change.item))
-            return refuse("You have not collected that appearance.", "not learned", Acore::StringFormat("slot {} item {}", uint32(change.slot), change.item));
-        if (!(handler->GetItemSlotMask(proto) & (1u << change.slot)))
-            return refuse("That appearance does not fit that slot.", "does not fit the slot", Acore::StringFormat("slot {} item {}", uint32(change.slot), change.item));
-        if (!handler->IsLookOfferedTo(this, proto, change.slot))
-            return refuse("That appearance is not offered to you.", "not offered", Acore::StringFormat("slot {} item {}", uint32(change.slot), change.item));
+        char const* line = nullptr;
+        std::string detail;
+        if (char const* why = _CheckLookChange(handler, change, seen, line, detail))
+            return refuse(line, why, detail);
     }
 
     // All valid: memory, then the rows' dirty bits.  changedSlots: the rows whose value changed, and the slots a covering look was added to or taken from
@@ -1117,12 +1103,62 @@ bool Player::ApplyLooks(uint8 world, std::vector<MWLookChange> const& changes, u
 
     LOG_INFO(MW_TRANSMOG_LOG, "Player::ApplyLooks: player {} ({}) world {} cause {}: {} changes, rows changed 0x{:05X}, hook {} (slots 0x{:05X})", GetName(),
         GetGUID().ToString(), uint32(world), LookCauseName(cause), uint32(changes.size()), rowSlots, changedSlots ? "called" : "not called", changedSlots);
-    SendTransmogState("apply");                                 // clears any resync owed (S3): this one carries the state
+    SendTransmogState(cause == MW_LOOK_CAUSE_OUTFIT ? "outfit use" : "apply"); // clears any resync owed (S3): this one carries the state
     return true;
 }
 
+// E18 for one change (ApplyLooks' rules, 66e-1; SaveOutfit's, 66e-2): nullptr when valid
+char const* Player::_CheckLookChange(MWAppearanceHandler const* handler, MWLookChange const& change, uint32& seen, char const*& line, std::string& detail) const
+{
+    if (change.slot >= MW_APPEARANCE_SLOTS || !(handler->GetSlotMask() & (1u << change.slot)))
+    {
+        line = "That world has no such appearance slot.";
+        detail = Acore::StringFormat("slot {}", uint32(change.slot));
+        return "not a slot of that world";
+    }
+    if (seen & (1u << change.slot))
+    {
+        line = "Each slot can change only once.";
+        detail = Acore::StringFormat("slot {}", uint32(change.slot));
+        return "a slot twice";
+    }
+    seen |= 1u << change.slot;
+    if (change.op == MW_LOOK_OP_HIDE || change.op == MW_LOOK_OP_CLEAR)
+        return nullptr;                                         // D804, Q20: always allowed in a valid slot, weapons too
+    if (change.op != MW_LOOK_OP_SET)
+    {
+        line = "You cannot do that right now.";
+        detail = Acore::StringFormat("slot {} op {}", uint32(change.slot), uint32(change.op));
+        return "an unknown change";
+    }
+    detail = Acore::StringFormat("slot {} item {}", uint32(change.slot), change.item);
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(change.item);
+    if (!proto)
+    {
+        line = "You have not collected that appearance.";
+        return "no such item";
+    }
+    if (!HasLearnedAppearance(change.item))
+    {
+        line = "You have not collected that appearance.";
+        return "not learned";
+    }
+    if (!(handler->GetItemSlotMask(proto) & (1u << change.slot)))
+    {
+        line = "That appearance does not fit that slot.";
+        return "does not fit the slot";
+    }
+    if (!handler->IsLookOfferedTo(this, proto, change.slot))
+    {
+        line = "That appearance is not offered to you.";
+        return "not offered";
+    }
+    detail.clear();
+    return nullptr;
+}
+
 // 0x550 (7.2): u8 version, u32 learnedCount, u8 shownWorld, u8 worldCount; per world with a handler: u8 world, u32 slotMask, u32 coveredMask, u8 bodyLength,
-// body, u8 appliedCount, per row u8 slot, u32 item, u8 flags (1 hidden), u32 preview; then u8 outfitCount (0 until 66e-2)
+// body, u8 appliedCount, per row u8 slot, u32 item, u8 flags (1 hidden), u32 preview; then u16 outfitCount and the outfits (66e-2, PLAN-66e2 D1, NIT 6)
 void Player::SendTransmogState(char const* why)
 {
     WorldPacket data(SMSG_MW_TRANSMOG_STATE, 64);
@@ -1170,7 +1206,39 @@ void Player::SendTransmogState(char const* why)
         data.put<uint8>(appliedCountPos, applied);
     }
     data.put<uint8>(worldCountPos, worldCount);
-    data << uint8(0);                                           // outfitCount: 66e-2
+    // 66e-2 (PLAN-66e2 D1; Lane Core NIT 6: u16, since 16 worlds x 20 outfits would wrap a u8): u16 outfitCount; per outfit u8 world, u8 index, cstring name, u32 icon, u8 slotCount, per named slot u8 slot, u32 item,
+    // u8 flags (1 hidden), u32 preview.  An outfit of a world with no handler now (its module off) is kept but not sent
+    size_t const outfitCountPos = data.wpos();
+    data << uint16(0);
+    uint16 outfitCount = 0;
+    for (MWOutfit const& outfit : m_mwOutfits)
+    {
+        MWAppearanceHandler const* handler = MWAppearance::GetHandler(outfit.world);
+        if (!handler)
+            continue;
+        ++outfitCount;
+        data << uint8(outfit.world);
+        data << uint8(outfit.index);
+        data << outfit.name;
+        data << uint32(outfit.icon);
+        size_t const slotCountPos = data.wpos();
+        data << uint8(0);
+        uint8 slotCount = 0;
+        for (uint8 slot = 0; slot < MW_APPEARANCE_SLOTS; ++slot)
+        {
+            if (!(outfit.namedMask & (1u << slot)))
+                continue;
+            MWAppliedLook const& look = outfit.slots[slot];
+            ItemTemplate const* proto = look.item ? sObjectMgr->GetItemTemplate(look.item) : nullptr;
+            data << uint8(slot);
+            data << uint32(look.hidden ? 0u : look.item);
+            data << uint8(look.hidden ? 1 : 0);
+            data << uint32(proto ? handler->GetPreviewValue(this, proto, slot) : 0u);
+            ++slotCount;
+        }
+        data.put<uint8>(slotCountPos, slotCount);
+    }
+    data.put<uint16>(outfitCountPos, outfitCount);
     // The proof's read of what the client got (the client reads it from 66h on): one INFO line; the body as hex at DEBUG (Lane Core S2)
     LOG_INFO(MW_TRANSMOG_LOG, "Player::SendTransmogState: player {} ({}) sent SMSG_MW_TRANSMOG_STATE ({}), {} bytes, shown world {}, {} worlds", GetName(),
         GetGUID().ToString(), why, uint32(data.size()), uint32(m_mwShownIdentityWorld), uint32(worldCount));
@@ -1200,4 +1268,485 @@ void Player::UpdateTransmogStateResync()
 {
     if (m_mwTransmogResyncPending && getMSTimeDiff(m_mwTransmogStateSentMS, getMSTime()) >= MW_TRANSMOG_STATE_RESYNC_MS)
         SendTransmogState("resync");
+}
+
+// ======================================================================================================================================================
+// MW-DEV 66e-2 (66e design 7.2 E7, E20, E21, D707, D717; PLAN-66e2 D1-D9 with Lane Core's notes): the outfits and the list.  An outfit is the
+// character's, per world (20 each), never a class's: the class switch parks and restores 0x30 buttons with the rest of the bar (D2 (a)) and never
+// touches an outfit.  The list is built per request from the learned map (no cache; 0x551 is one per 100 ms per session)
+// ======================================================================================================================================================
+
+namespace
+{
+    constexpr uint8 MW_TRANSMOG_LIST_VERSION = 1;               // SMSG_MW_TRANSMOG_LIST (0x552)
+    constexpr uint8 MW_TRANSMOG_LIST_MODE_PAGE = 0;
+    constexpr uint8 MW_TRANSMOG_LIST_MODE_STATUS = 1;
+    constexpr uint8 MW_TRANSMOG_LIST_SORT_NAME = 0;
+
+    enum MWTransmogItemStatus : uint8                           // 0x552 mode 1 (E20)
+    {
+        MW_TRANSMOG_STATUS_NO_LOOK      = 0,                    // no world offers a look of it
+        MW_TRANSMOG_STATUS_COLLECTED    = 1,
+        MW_TRANSMOG_STATUS_NEW_LOOK     = 2,                    // not collected, and consuming it would teach a look (E6)
+        MW_TRANSMOG_STATUS_ALL_KNOWN    = 3                     // not collected, but every look of it is known: consume refused
+    };
+
+    uint16 OutfitKey(uint8 world, uint8 index) { return uint16((uint16(world) << 8) | index); }
+
+    // A name as the player sees it in lowercase (Lane Core D5: characters, not bytes); false when it is not valid UTF-8
+    bool LowerName(std::string const& name, std::wstring& lowered)
+    {
+        if (!Utf8toWStr(name, lowered))
+            return false;
+        wstrToLower(lowered);
+        return true;
+    }
+
+    void LogBodyHex(char const* what, Player const* player, WorldPacket const& data)
+    {
+        if (!sLog->ShouldLog(MW_TRANSMOG_LOG, LogLevel::LOG_LEVEL_DEBUG))
+            return;
+        std::string hex;
+        hex.reserve(data.size() * 2);
+        for (size_t i = 0; i < data.size(); ++i)
+            hex += Acore::StringFormat("{:02X}", data.contents()[i]);
+        LOG_DEBUG(MW_TRANSMOG_LOG, "Player::{}: player {} ({}) SMSG_MW_TRANSMOG_LIST body: {}", what, player->GetName(), player->GetGUID().ToString(), hex);
+    }
+}
+
+void Player::_LoadOutfits(PreparedQueryResult outfits, PreparedQueryResult slots)
+{
+    m_mwOutfits.clear();
+    m_mwOutfitsDirty.clear();
+    if (outfits)
+    {
+        do
+        {
+            Field* fields = outfits->Fetch();
+            MWOutfit outfit;
+            outfit.world = fields[0].Get<uint8>();
+            outfit.index = fields[1].Get<uint8>();
+            outfit.name = fields[2].Get<std::string>();
+            outfit.icon = fields[3].Get<uint32>();
+            // A row out of range stays in the database untouched (never dirty).  An outfit of a world with no handler now is held, not offered (N3's rule)
+            if (outfit.world >= MAX_MW_WORLDS || outfit.index >= MW_OUTFITS_PER_WORLD)
+            {
+                LOG_INFO(MW_TRANSMOG_LOG, "Player::_LoadOutfits: player {} ({}): outfit world {} index {} not held (out of range)", GetName(), GetGUID().ToString(),
+                    uint32(outfit.world), uint32(outfit.index));
+                continue;
+            }
+            m_mwOutfits.push_back(std::move(outfit));
+        } while (outfits->NextRow());
+    }
+    std::sort(m_mwOutfits.begin(), m_mwOutfits.end(), [](MWOutfit const& a, MWOutfit const& b) { return OutfitKey(a.world, a.index) < OutfitKey(b.world, b.index); });
+    uint32 slotRows = 0;
+    if (slots)
+    {
+        do
+        {
+            Field* fields = slots->Fetch();
+            uint8 const world = fields[0].Get<uint8>();
+            uint8 const index = fields[1].Get<uint8>();
+            uint8 const slot = fields[2].Get<uint8>();
+            uint32 const item = fields[3].Get<uint32>();
+            bool const hidden = fields[4].Get<uint8>() != 0;
+            MWOutfit* outfit = const_cast<MWOutfit*>(FindOutfit(world, index));
+            MWAppearanceHandler const* handler = MWAppearance::GetHandler(world);
+            // A slot row outside the world's slot mask, of an outfit not held, or a set row with no item is skipped (DEBUG); a held outfit of a world with
+            // no handler keeps its slots as they are
+            if (!outfit || slot >= MW_APPEARANCE_SLOTS || (handler && !(handler->GetSlotMask() & (1u << slot))) || (!hidden && item == 0))
+            {
+                LOG_DEBUG(MW_TRANSMOG_LOG, "Player::_LoadOutfits: player {} ({}): outfit world {} index {} slot {} item {} hidden {} skipped", GetName(),
+                    GetGUID().ToString(), uint32(world), uint32(index), uint32(slot), item, uint32(hidden));
+                continue;
+            }
+            outfit->slots[slot].item = hidden ? 0 : item;
+            outfit->slots[slot].hidden = hidden;
+            outfit->namedMask |= 1u << slot;
+            ++slotRows;
+        } while (slots->NextRow());
+    }
+    LOG_DEBUG(MW_TRANSMOG_LOG, "Player::_LoadOutfits: player {} ({}) has {} outfits, {} named slots", GetName(), GetGUID().ToString(), uint32(m_mwOutfits.size()), slotRows);
+}
+
+// In SaveToDB's transaction: each (world, index) changed since the last save, a delete included (Lane Core D4): its rows go, then come back when it
+// still exists.  SaveToDB refuses before this while GetSaveBlockReason blocks, so the pairs stay dirty for the next allowed save
+void Player::_SaveOutfits(CharacterDatabaseTransaction trans)
+{
+    if (m_mwOutfitsDirty.empty())
+        return;
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    for (uint16 const key : m_mwOutfitsDirty)
+    {
+        uint8 const world = uint8(key >> 8);
+        uint8 const index = uint8(key & 0xFF);
+        for (CharacterDatabaseStatements const which : { CHAR_DEL_MW_OUTFIT_ONE, CHAR_DEL_MW_OUTFIT_SLOTS_ONE })
+        {
+            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(which);
+            stmt->SetData(0, lowGuid);
+            stmt->SetData(1, world);
+            stmt->SetData(2, index);
+            trans->Append(stmt);
+        }
+        MWOutfit const* outfit = FindOutfit(world, index);
+        if (!outfit)
+            continue;
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_OUTFIT);
+        stmt->SetData(0, lowGuid);
+        stmt->SetData(1, world);
+        stmt->SetData(2, index);
+        stmt->SetData(3, outfit->name);
+        stmt->SetData(4, outfit->icon);
+        trans->Append(stmt);
+        for (uint8 slot = 0; slot < MW_APPEARANCE_SLOTS; ++slot)
+        {
+            if (!(outfit->namedMask & (1u << slot)))
+                continue;
+            stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_OUTFIT_SLOT);
+            stmt->SetData(0, lowGuid);
+            stmt->SetData(1, world);
+            stmt->SetData(2, index);
+            stmt->SetData(3, slot);
+            stmt->SetData(4, outfit->slots[slot].hidden ? 0u : outfit->slots[slot].item);
+            stmt->SetData(5, uint8(outfit->slots[slot].hidden ? 1 : 0));
+            trans->Append(stmt);
+        }
+    }
+    m_mwOutfitsDirty.clear();
+}
+
+MWOutfit const* Player::FindOutfit(uint8 world, uint8 index) const
+{
+    for (MWOutfit const& outfit : m_mwOutfits)
+        if (outfit.world == world && outfit.index == index)
+            return &outfit;
+    return nullptr;
+}
+
+bool Player::SaveOutfit(uint8 world, uint8 index, std::string const& name, uint32 icon, std::vector<MWLookChange> const& slots, uint8 cause,
+    std::string* refusal, uint8* savedIndex)
+{
+    auto refuse = [&](std::string const& line, char const* why, std::string const& detail = std::string()) -> bool
+    {
+        if (cause != MW_LOOK_CAUSE_GM)
+            ChatHandler(GetSession()).SendSysMessage(line);
+        if (refusal)
+            *refusal = detail.empty() ? std::string(why) : Acore::StringFormat("{}: {}", why, detail);
+        LOG_INFO(MW_TRANSMOG_LOG, "Player::SaveOutfit refused ({}): player {} ({}) world {} index {} cause {}{}{}", why, GetName(), GetGUID().ToString(),
+            uint32(world), uint32(index), LookCauseName(cause), detail.empty() ? "" : ": ", detail);
+        return false;
+    };
+
+    if (!m_mwAppearancesLoaded || m_mwInLookChangeHook)
+        return refuse("You cannot do that right now.", m_mwInLookChangeHook ? "inside the change hook" : "not loaded");
+    MWAppearanceHandler const* handler = world < MAX_MW_WORLDS ? MWAppearance::GetHandler(world) : nullptr;
+    if (!handler)
+        return refuse("That world has no appearances.", "no transmog in that world", Acore::StringFormat("world {}", uint32(world)));
+    if (index >= MW_OUTFITS_PER_WORLD && index != MW_OUTFIT_INDEX_FIRST_FREE)
+        return refuse("You have no such outfit.", "no such outfit index");
+    if (slots.size() > MW_APPEARANCE_SLOTS)
+        return refuse("Too many changes.", "too many changes", Acore::StringFormat("{}", uint32(slots.size())));
+
+    // The name (Lane Core D5): trimmed, valid UTF-8, 1-31 characters, no control character, unique in the world without case
+    std::string trimmed = name;
+    while (!trimmed.empty() && (trimmed.back() == ' ' || trimmed.back() == '\t'))
+        trimmed.pop_back();
+    size_t const first = trimmed.find_first_not_of(" \t");
+    trimmed = first == std::string::npos ? std::string() : trimmed.substr(first);
+    std::wstring lowered;
+    if (!LowerName(trimmed, lowered))
+        return refuse("That name can't be used.", "a bad name", "not UTF-8");
+    if (lowered.empty() || lowered.size() > MW_OUTFIT_NAME_MAX)
+        return refuse("That name can't be used.", "a bad name", Acore::StringFormat("{} characters", uint32(lowered.size())));
+    // C0 and C1 controls (Lane Core NIT 4).  The length counts UTF-16 units on Windows (a character outside the BMP counts 2): accepted
+    for (wchar_t const c : lowered)
+        if (c < 0x20 || (c >= 0x7F && c <= 0x9F))
+            return refuse("That name can't be used.", "a bad name", "a control character");
+
+    uint32 inWorld = 0;
+    uint8 firstFree = MW_OUTFIT_INDEX_FIRST_FREE;
+    bool used[MW_OUTFITS_PER_WORLD] = { };
+    for (MWOutfit const& outfit : m_mwOutfits)
+    {
+        if (outfit.world != world)
+            continue;
+        ++inWorld;
+        if (outfit.index < MW_OUTFITS_PER_WORLD)
+            used[outfit.index] = true;
+    }
+    for (uint8 i = 0; i < MW_OUTFITS_PER_WORLD && firstFree == MW_OUTFIT_INDEX_FIRST_FREE; ++i)
+        if (!used[i])
+            firstFree = i;
+    uint8 const target = index == MW_OUTFIT_INDEX_FIRST_FREE ? firstFree : index;
+    if (target == MW_OUTFIT_INDEX_FIRST_FREE)
+        return refuse(Acore::StringFormat("You have {} outfits for {}.", uint32(MW_OUTFITS_PER_WORLD), MWWorlds::GetWorldName(world)), "too many outfits",
+            Acore::StringFormat("{} held", inWorld));
+    for (MWOutfit const& outfit : m_mwOutfits)
+    {
+        if (outfit.world != world || outfit.index == target)
+            continue;
+        std::wstring other;
+        if (LowerName(outfit.name, other) && other == lowered)
+            return refuse("You already have an outfit with that name.", "a name twice", Acore::StringFormat("index {}", uint32(outfit.index)));
+    }
+    if (icon && !sObjectMgr->GetItemTemplate(icon))
+        return refuse("That icon can't be used.", "no such icon", Acore::StringFormat("item {}", icon));
+
+    // The slots, as an apply (E18); a CLEAR slot is the same as one not named, so it is not stored
+    MWOutfit outfit;
+    outfit.world = world;
+    outfit.index = target;
+    outfit.name = trimmed;
+    outfit.icon = icon;
+    uint32 seen = 0;
+    for (MWLookChange const& change : slots)
+    {
+        char const* line = nullptr;
+        std::string detail;
+        if (char const* why = _CheckLookChange(handler, change, seen, line, detail))
+            return refuse(line, why, detail);
+        if (change.op == MW_LOOK_OP_CLEAR)
+            continue;
+        outfit.slots[change.slot].item = change.op == MW_LOOK_OP_SET ? change.item : 0;
+        outfit.slots[change.slot].hidden = change.op == MW_LOOK_OP_HIDE;
+        outfit.namedMask |= 1u << change.slot;
+    }
+
+    bool const replaced = FindOutfit(world, target) != nullptr;
+    m_mwOutfits.erase(std::remove_if(m_mwOutfits.begin(), m_mwOutfits.end(), [&](MWOutfit const& o) { return o.world == world && o.index == target; }),
+        m_mwOutfits.end());
+    m_mwOutfits.push_back(outfit);
+    std::sort(m_mwOutfits.begin(), m_mwOutfits.end(), [](MWOutfit const& a, MWOutfit const& b) { return OutfitKey(a.world, a.index) < OutfitKey(b.world, b.index); });
+    m_mwOutfitsDirty.insert(OutfitKey(world, target));
+    if (savedIndex)
+        *savedIndex = target;
+    LOG_INFO(MW_TRANSMOG_LOG, "Player::SaveOutfit: player {} ({}) world {} index {} cause {}: {} '{}', icon {}, named slots 0x{:05X}", GetName(), GetGUID().ToString(),
+        uint32(world), uint32(target), LookCauseName(cause), replaced ? "replaced as" : "saved as", trimmed, icon, outfit.namedMask);
+    SendTransmogState("outfit save");
+    return true;
+}
+
+bool Player::DeleteOutfit(uint8 world, uint8 index, uint8 cause, std::string* refusal)
+{
+    auto refuse = [&](char const* line, char const* why) -> bool
+    {
+        if (cause != MW_LOOK_CAUSE_GM)
+            ChatHandler(GetSession()).SendSysMessage(line);
+        if (refusal)
+            *refusal = why;
+        LOG_INFO(MW_TRANSMOG_LOG, "Player::DeleteOutfit refused ({}): player {} ({}) world {} index {} cause {}", why, GetName(), GetGUID().ToString(),
+            uint32(world), uint32(index), LookCauseName(cause));
+        return false;
+    };
+    if (!m_mwAppearancesLoaded || m_mwInLookChangeHook)
+        return refuse("You cannot do that right now.", m_mwInLookChangeHook ? "inside the change hook" : "not loaded");
+    if (world >= MAX_MW_WORLDS || !MWAppearance::GetHandler(world))                   // Lane Core NIT 7: as D4, a world with no transmog is not offered
+        return refuse("That world has no appearances.", "no transmog in that world");
+    if (!FindOutfit(world, index))
+        return refuse("You have no such outfit.", "no such outfit");
+    m_mwOutfits.erase(std::remove_if(m_mwOutfits.begin(), m_mwOutfits.end(), [&](MWOutfit const& o) { return o.world == world && o.index == index; }),
+        m_mwOutfits.end());
+    m_mwOutfitsDirty.insert(OutfitKey(world, index));
+    LOG_INFO(MW_TRANSMOG_LOG, "Player::DeleteOutfit: player {} ({}) world {} index {} cause {}: deleted", GetName(), GetGUID().ToString(), uint32(world),
+        uint32(index), LookCauseName(cause));
+    SendTransmogState("outfit delete");
+    return true;
+}
+
+bool Player::UseOutfit(uint8 world, uint8 index, uint8 source, uint8 cause, std::string* refusal)
+{
+    auto refuse = [&](std::string const& line, char const* why, std::string const& detail = std::string()) -> bool
+    {
+        if (cause != MW_LOOK_CAUSE_GM)
+            ChatHandler(GetSession()).SendSysMessage(line);
+        if (refusal)
+            *refusal = detail.empty() ? std::string(why) : Acore::StringFormat("{}: {}", why, detail);
+        LOG_INFO(MW_TRANSMOG_LOG, "Player::UseOutfit refused ({}): player {} ({}) world {} index {} source {} cause {}{}{}", why, GetName(), GetGUID().ToString(),
+            uint32(world), uint32(index), uint32(source), LookCauseName(cause), detail.empty() ? "" : ": ", detail);
+        return false;
+    };
+    if (!m_mwAppearancesLoaded || m_mwInLookChangeHook)
+        return refuse("You cannot do that right now.", m_mwInLookChangeHook ? "inside the change hook" : "not loaded");
+    MWAppearanceHandler const* handler = world < MAX_MW_WORLDS ? MWAppearance::GetHandler(world) : nullptr;
+    if (!handler)
+        return refuse("That world has no appearances.", "no transmog in that world", Acore::StringFormat("world {}", uint32(world)));
+    MWOutfit const* outfit = FindOutfit(world, index);
+    if (!outfit)
+        return refuse("You have no such outfit.", "no such outfit");
+    // E21 (Q10): a button or macro wears only the shown world's outfits; the window (source 0) any world's (D810)
+    if (source == MW_OUTFIT_SOURCE_ACTION && world != GetShownIdentityWorld())
+        return refuse(Acore::StringFormat("That outfit belongs to {}.", MWWorlds::GetWorldName(world)), "not the shown world",
+            Acore::StringFormat("shown world {}", uint32(GetShownIdentityWorld())));
+
+    // Every slot of the world: named ones set or hidden, the rest cleared (D707); a named item no longer learned is left as it is (E21)
+    std::vector<MWLookChange> changes;
+    uint32 skipped = 0;
+    uint32 skippedSlots = 0;
+    for (uint8 slot = 0; slot < MW_APPEARANCE_SLOTS; ++slot)
+    {
+        if (!(handler->GetSlotMask() & (1u << slot)))
+            continue;
+        MWLookChange change;
+        change.slot = slot;
+        if (outfit->namedMask & (1u << slot))
+        {
+            MWAppliedLook const& look = outfit->slots[slot];
+            if (look.hidden)
+                change.op = MW_LOOK_OP_HIDE;
+            else if (!HasLearnedAppearance(look.item) || !sObjectMgr->GetItemTemplate(look.item)   // NIT 5: a template gone is skipped the same way
+                || !handler->IsLookOfferedTo(this, sObjectMgr->GetItemTemplate(look.item), slot))   // Lane RO (66g-2 Q5): no longer offered, e.g. a job change
+            {
+                ++skipped;
+                skippedSlots |= 1u << slot;
+                continue;
+            }
+            else
+            {
+                change.op = MW_LOOK_OP_SET;
+                change.item = look.item;
+            }
+        }
+        else
+            change.op = MW_LOOK_OP_CLEAR;
+        changes.push_back(change);
+    }
+    if (skipped)
+        LOG_INFO(MW_TRANSMOG_LOG, "Player::UseOutfit: player {} ({}) world {} index {} '{}': {} named slots skipped, not learned, no template or not offered (slots 0x{:05X})", GetName(),
+            GetGUID().ToString(), uint32(world), uint32(index), outfit->name, skipped, skippedSlots);
+    std::string applyRefusal;
+    if (!ApplyLooks(world, changes, cause == MW_LOOK_CAUSE_GM ? MW_LOOK_CAUSE_GM : MW_LOOK_CAUSE_OUTFIT, &applyRefusal))
+    {
+        if (refusal)
+            *refusal = applyRefusal;
+        return false;                                           // ApplyLooks sent its line and logged its reason
+    }
+    LOG_INFO(MW_TRANSMOG_LOG, "Player::UseOutfit: player {} ({}) world {} index {} '{}' worn (source {}, cause {})", GetName(), GetGUID().ToString(),
+        uint32(world), uint32(index), outfit->name, uint32(source), LookCauseName(cause));
+    return true;
+}
+
+// 0x552 mode 0 (E7, PLAN-66e2 D7): the learned items of world's slot that its handler offers, folded by look key, searched, sorted (stable, entry
+// tiebreak) and paged: u8 version, u8 mode 0, u8 world, u8 slot, u16 offset, u16 total, u8 rows; per row u32 item, u32 lookKey, u8 source,
+// u32 preview, cstring name, u8 more, more x cstring
+void Player::SendTransmogListPage(uint8 world, uint8 slot, uint16 offset, uint8 count, uint8 sort, std::string const& search)
+{
+    struct Fold
+    {
+        uint32 lookKey = 0;
+        std::vector<uint32> entries;                            // ascending
+        uint32 newest = 0;
+        uint32 shown = 0;                                       // the representative
+        std::wstring sortName;
+    };
+    std::vector<Fold> folds;
+    MWAppearanceHandler const* handler = world < MAX_MW_WORLDS ? MWAppearance::GetHandler(world) : nullptr;
+    if (handler && slot < MW_APPEARANCE_SLOTS && (handler->GetSlotMask() & (1u << slot)))
+    {
+        std::unordered_map<uint32, size_t> byKey;
+        std::vector<uint32> entries;
+        entries.reserve(m_mwLearnedAppearances.size());
+        for (auto const& [entry, row] : m_mwLearnedAppearances)     // source 8 (66c2's held import) included: learned for every reader (Lane Core's ruling 1)
+            entries.push_back(entry);
+        std::sort(entries.begin(), entries.end());
+        for (uint32 const entry : entries)
+        {
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
+            if (!proto || !(handler->GetItemSlotMask(proto) & (1u << slot)) || !handler->IsLookOfferedTo(this, proto, slot))
+                continue;
+            uint32 const lookKey = handler->GetLookKey(proto, slot);
+            auto [itr, added] = byKey.emplace(lookKey, folds.size());
+            if (added)
+            {
+                folds.emplace_back();
+                folds.back().lookKey = lookKey;
+            }
+            Fold& fold = folds[itr->second];
+            fold.entries.push_back(entry);
+            fold.newest = std::max(fold.newest, m_mwLearnedAppearances.at(entry).learnedAt);
+        }
+        // The search: a case-insensitive substring of any member's name (the fold matches as a whole)
+        std::wstring needle;
+        if (!search.empty() && LowerName(search, needle) && !needle.empty())
+        {
+            folds.erase(std::remove_if(folds.begin(), folds.end(), [&](Fold const& fold)
+            {
+                for (uint32 const entry : fold.entries)
+                {
+                    std::wstring name;
+                    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
+                    if (proto && LowerName(proto->Name1, name) && name.find(needle) != std::wstring::npos)
+                        return false;
+                }
+                return true;
+            }), folds.end());
+        }
+        uint32 const applied = GetAppearanceItem(world, slot);
+        for (Fold& fold : folds)
+        {
+            fold.shown = std::find(fold.entries.begin(), fold.entries.end(), applied) != fold.entries.end() ? applied : fold.entries.front();
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(fold.shown);
+            if (!proto || !LowerName(proto->Name1, fold.sortName))
+                fold.sortName.clear();
+        }
+        if (sort == MW_TRANSMOG_LIST_SORT_NAME)
+            std::stable_sort(folds.begin(), folds.end(), [](Fold const& a, Fold const& b) { return a.sortName != b.sortName ? a.sortName < b.sortName : a.shown < b.shown; });
+        else
+            std::stable_sort(folds.begin(), folds.end(), [](Fold const& a, Fold const& b) { return a.newest != b.newest ? a.newest > b.newest : a.shown < b.shown; });
+    }
+
+    uint16 const total = uint16(std::min<size_t>(folds.size(), 0xFFFF));
+    uint8 const rows = offset >= total ? 0 : uint8(std::min<uint32>(std::min<uint32>(count, MW_TRANSMOG_LIST_PAGE_MAX), uint32(total - offset)));
+    WorldPacket data(SMSG_MW_TRANSMOG_LIST, 16 + rows * 64);
+    data << uint8(MW_TRANSMOG_LIST_VERSION);
+    data << uint8(MW_TRANSMOG_LIST_MODE_PAGE);
+    data << uint8(world);
+    data << uint8(slot);
+    data << uint16(offset);
+    data << uint16(total);
+    data << uint8(rows);
+    for (uint8 i = 0; i < rows; ++i)
+    {
+        Fold const& fold = folds[offset + i];
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(fold.shown);
+        data << uint32(fold.shown);
+        data << uint32(fold.lookKey);
+        data << uint8(m_mwLearnedAppearances.at(fold.shown).source);
+        data << uint32(proto && handler ? handler->GetPreviewValue(this, proto, slot) : 0u);
+        data << (proto ? proto->Name1 : std::string());
+        std::vector<uint32> more;
+        for (uint32 const entry : fold.entries)
+            if (entry != fold.shown && more.size() < MW_TRANSMOG_LIST_MORE_MAX)
+                more.push_back(entry);
+        data << uint8(more.size());
+        for (uint32 const entry : more)
+        {
+            ItemTemplate const* other = sObjectMgr->GetItemTemplate(entry);
+            data << (other ? other->Name1 : std::string());
+        }
+    }
+    LOG_DEBUG(MW_TRANSMOG_LOG, "Player::SendTransmogListPage: player {} ({}) world {} slot {} offset {} count {} sort {} search '{}': total {}, rows {}, {} bytes",
+        GetName(), GetGUID().ToString(), uint32(world), uint32(slot), uint32(offset), uint32(count), uint32(sort), search, uint32(total), uint32(rows), uint32(data.size()));
+    LogBodyHex("SendTransmogListPage", this, data);
+    SendDirectMessage(&data);
+}
+
+// 0x552 mode 1 (E20): u8 version, u8 mode 1, u8 n; per item u32 item, u8 status (MWTransmogItemStatus)
+void Player::SendTransmogItemStatus(std::vector<uint32> const& items)
+{
+    WorldPacket data(SMSG_MW_TRANSMOG_LIST, 3 + items.size() * 5);
+    data << uint8(MW_TRANSMOG_LIST_VERSION);
+    data << uint8(MW_TRANSMOG_LIST_MODE_STATUS);
+    data << uint8(items.size());
+    for (uint32 const entry : items)
+    {
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
+        uint8 status = MW_TRANSMOG_STATUS_NO_LOOK;
+        if (proto && MWAppearance::GetLookWorldMask(proto) != 0)
+            status = HasLearnedAppearance(entry) ? MW_TRANSMOG_STATUS_COLLECTED : TeachesNewLook(proto) ? MW_TRANSMOG_STATUS_NEW_LOOK : MW_TRANSMOG_STATUS_ALL_KNOWN;
+        data << uint32(entry);
+        data << uint8(status);
+    }
+    LOG_DEBUG(MW_TRANSMOG_LOG, "Player::SendTransmogItemStatus: player {} ({}): {} items, {} bytes", GetName(), GetGUID().ToString(), uint32(items.size()), uint32(data.size()));
+    LogBodyHex("SendTransmogItemStatus", this, data);
+    SendDirectMessage(&data);
 }

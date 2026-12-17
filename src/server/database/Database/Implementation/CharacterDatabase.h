@@ -773,6 +773,10 @@ enum CharacterDatabaseStatements : uint32
     CHAR_DEL_MW_OUTFITS,
     CHAR_SEL_MW_OUTFIT_SLOTS,
     CHAR_DEL_MW_OUTFIT_SLOTS,
+    CHAR_DEL_MW_OUTFIT_ONE,                             // MW-DEV 66e-2: one outfit's row, by the save (PLAN-66e2 D4)
+    CHAR_DEL_MW_OUTFIT_SLOTS_ONE,                       // MW-DEV 66e-2: one outfit's slot rows, by the save
+    CHAR_INS_MW_OUTFIT,                                 // MW-DEV 66e-2: one outfit's row, by the save
+    CHAR_INS_MW_OUTFIT_SLOT,                            // MW-DEV 66e-2: one named slot of an outfit, by the save
     CHAR_SEL_MW_APPEARANCE_FIRST_LOGIN,
     CHAR_UPD_MW_CHARACTER_FLAG_BITS,
 

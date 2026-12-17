@@ -33,6 +33,11 @@ struct ItemTemplate;
 #define MW_APPEARANCE_SLOTS                 19                   // EQUIPMENT_SLOT_END (static_assert in MWAppearance.cpp): a look slot is an EQUIPMENT_SLOT_* (E8)
 #define MW_OUTFITS_PER_WORLD                20                   // Q15
 #define MW_OUTFIT_NAME_MAX                  31                   // Q15 (letters; the column is VARCHAR(31) utf8mb4)
+#define MW_OUTFIT_INDEX_FIRST_FREE          255                  // 0x554's index: the lowest free one (66e design 7.2)
+#define MW_TRANSMOG_LIST_PAGE_MAX           60                   // 0x551 mode 0's count (7.2)
+#define MW_TRANSMOG_LIST_SEARCH_MAX         40                   // 0x551 mode 0's search, characters (7.2); a longer one is cut
+#define MW_TRANSMOG_LIST_MORE_MAX           4                    // 0x552's more names per folded row (E7, D807)
+#define MW_TRANSMOG_STATUS_MAX              32                   // 0x551 mode 1's n (E20)
 #define MW_LOOK_KEY_ROBE                    0x80000000u          // the default key's robe bit (E4)
 #define MW_APPEARANCE_ALL_SLOTS             ((1u << MW_APPEARANCE_SLOTS) - 1)
 // MW-DEV 66e-1 (E16, D805): the slots whose look needs a worn item to show (main hand, off hand, ranged); every other look slot shows with nothing worn
@@ -92,6 +97,24 @@ struct MWLookChange { uint8 slot = 0; uint8 op = MW_LOOK_OP_CLEAR; uint32 item =
 enum MWLookChangeCause : uint8                                   // for the hook and the log
 {
     MW_LOOK_CAUSE_APPLY = 0, MW_LOOK_CAUSE_OUTFIT = 1, MW_LOOK_CAUSE_GM = 2
+};
+
+// MW-DEV 66e-2 (66e design 7.2 E21, D707; PLAN-66e2 D4-D6): one saved outfit of one world.  slots[s] is the look of a slot the outfit NAMES (namedMask
+// bit s: set or hidden); every other slot of the world's slot mask is cleared when the outfit is worn (D707)
+struct MWOutfit
+{
+    uint8 world = 0;
+    uint8 index = 0;                    // 0 .. MW_OUTFITS_PER_WORLD - 1
+    std::string name;                   // 1-31 characters (Q15), unique per world without case
+    uint32 icon = 0;                    // an item entry; 0: the first named slot's
+    MWAppliedLook slots[MW_APPEARANCE_SLOTS];
+    uint32 namedMask = 0;
+};
+
+enum MWOutfitUseSource : uint8                                   // 0x555's source (E21)
+{
+    MW_OUTFIT_SOURCE_WINDOW = 0,        // the window, any world's tab (D810): an apply
+    MW_OUTFIT_SOURCE_ACTION = 1         // an action button or macro: refused for a world that is not the shown one
 };
 
 // Research 20 (D806, D807, D801; 66e design E15): what a world's transmog is.  One per world, registered with MWAppearance::RegisterHandler from

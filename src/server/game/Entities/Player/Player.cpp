@@ -6851,6 +6851,22 @@ bool Player::IsActionButtonDataValid(uint8 button, uint32 action, uint8 type)
                 return false;
             }
             break;
+        case ACTION_BUTTON_MW_OUTFIT:
+        {
+            // MW-DEV 66e-2 (66e design 7.2, D717; PLAN-66e2 D3): world << 8 | index, the world one with appearance slots and the index under 20.  The outfit
+            // need not exist (a deleted one's button stays; its use is refused).  DEBUG, not ERROR: a module turned off leaves dead buttons, and the
+            // client's login filter removes them.  The one gate for the opcode (addActionButton) and the bar's load
+            uint32 const world = action >> 8;
+            uint32 const index = action & 0xFF;
+            MWAppearanceHandler const* handler = world < MAX_MW_WORLDS ? MWAppearance::GetHandler(uint8(world)) : nullptr;
+            if (!handler || !handler->GetSlotMask() || index >= MW_OUTFITS_PER_WORLD)
+            {
+                LOG_DEBUG("entities.player", "Player::IsActionButtonDataValid: transmog outfit action {} (world {}, index {}) not added into button {} for player {}: "
+                    "no appearance slots in that world, or no such outfit index", action, world, index, button, GetName());
+                return false;
+            }
+            break;
+        }
         default:
             break;                                          // other cases not checked at this moment
     }

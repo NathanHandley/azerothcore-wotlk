@@ -259,6 +259,8 @@ enum ActionButtonType
     ACTION_BUTTON_SPELL     = 0x00,
     ACTION_BUTTON_C         = 0x01,                         // click?
     ACTION_BUTTON_EQSET     = 0x20,
+    ACTION_BUTTON_MW_OUTFIT = 0x30,                         // MW-DEV 66e-2 (66e design 7.2, D717, Q-I1): a transmog outfit, action = world << 8 | index.  Lane UI's
+                                                            // client check: every type test compares the whole top nibble, so 0x30 is safe; never use 0x31-0x3F
     ACTION_BUTTON_MACRO     = 0x40,
     ACTION_BUTTON_CMACRO    = ACTION_BUTTON_C | ACTION_BUTTON_MACRO,
     ACTION_BUTTON_ITEM      = 0x80
@@ -3057,6 +3059,22 @@ public:
     // the visible fields when world is the field world (else the D1.2 mark), the world handler's OnAppliedLooksChanged once with the changed slots
     // (E17), then 0x550.  Never during the login load
     bool ApplyLooks(uint8 world, std::vector<MWLookChange> const& changes, uint8 cause, std::string* refusal);
+    // MW-DEV 66e-2 outfits (66e design 7.2 E21, D707; PLAN-66e2 D4-D6), the player's own thread.  Each refusal as ApplyLooks': one chat line (none for
+    // cause GM: the command answers), refusal "<fixed why>[: detail]", one INFO line reason first.  SaveOutfit: index MW_OUTFIT_INDEX_FIRST_FREE takes
+    // the lowest free index; an existing index is replaced (a rename); slots validated as an apply (E18), CLEAR slots not stored; savedIndex gets the
+    // index; 0x550 after.  The change hook is not called (no applied look changes).  UseOutfit: source MW_OUTFIT_SOURCE_ACTION for a world that is
+    // not the shown one is refused; else ApplyLooks(world, every slot of the world, cause outfit): named slots set or hidden, the rest cleared, a named
+    // slot whose item is no longer learned left as it is (one INFO line per use counting them)
+    [[nodiscard]] std::vector<MWOutfit> const& GetOutfits() const { return m_mwOutfits; }
+    [[nodiscard]] MWOutfit const* FindOutfit(uint8 world, uint8 index) const;
+    bool SaveOutfit(uint8 world, uint8 index, std::string const& name, uint32 icon, std::vector<MWLookChange> const& slots, uint8 cause,
+        std::string* refusal, uint8* savedIndex = nullptr);
+    bool DeleteOutfit(uint8 world, uint8 index, uint8 cause, std::string* refusal);
+    bool UseOutfit(uint8 world, uint8 index, uint8 source, uint8 cause, std::string* refusal);
+    // MW-DEV 66e-2 the list (0x551/0x552; 66e design 7.2, E7, E20; PLAN-66e2 D7): one page of world's slot, folded by look key; the status of up to
+    // MW_TRANSMOG_STATUS_MAX items
+    void SendTransmogListPage(uint8 world, uint8 slot, uint16 offset, uint8 count, uint8 sort, std::string const& search);
+    void SendTransmogItemStatus(std::vector<uint32> const& items);
     // E12 (7.1): the world whose identity the character shows now (Azeroth 0, Midgard 1, Primal Earth 2, Norrath 5): set by the module that decides
     // the look (mod-rowow's RefreshWorldIdentityLook, 66g) and reporting the look that is ON (Rev 2 S1).  Memory only, never saved: Azeroth from the
     // load until a module sets it.  A no-op when unchanged.  When the field world (GetLookFieldWorld) changes: the 19 visible slots are rewritten,
@@ -3762,6 +3780,10 @@ public:
     void SendInitialActionButtons() const { SendActionButtons(1); }
     void SendActionButtons(uint32 state) const;
     bool IsActionButtonDataValid(uint8 button, uint32 action, uint8 type);
+    // MW-DEV 66e-2 (Lane Core's ruling 2): a type 0x30 action whose world and index are in range (world < MAX_MW_WORLDS, index < MW_OUTFITS_PER_WORLD),
+    // whatever the world's handler.  _LoadActions keeps such a row as it is when its world has no handler now (a module off): not deleted, saved
+    // unchanged, hidden by the client's login filter, live again when the module is
+    static bool IsWellFormedOutfitAction(uint32 action) { return (action >> 8) < MAX_MW_WORLDS && (action & 0xFF) < MW_OUTFITS_PER_WORLD; }
 
     PvPInfo pvpInfo;
     void UpdatePvPState();
@@ -5041,6 +5063,12 @@ protected:
     void _LoadAppliedLooks(PreparedQueryResult result);
     void _SaveAppliedLooks(CharacterDatabaseTransaction trans);
     void _GetLookEntryFor(uint8 world, uint8 slot, Item const* worn, uint32& entry, uint16& permEnchant, uint16& tempEnchant) const;
+    // MW-DEV 66e-2: the outfits read at login (queries 65 and 66) and their changed (world, index) pairs written in the save (DELETE, then INSERT when the
+    // outfit still exists); _CheckLookChange: E18 for one change of world's handler (ApplyLooks' and SaveOutfit's), nullptr when valid, else the fixed
+    // reason with line the chat line and detail the log detail
+    void _LoadOutfits(PreparedQueryResult outfits, PreparedQueryResult slots);
+    void _SaveOutfits(CharacterDatabaseTransaction trans);
+    char const* _CheckLookChange(MWAppearanceHandler const* handler, MWLookChange const& change, uint32& seen, char const*& line, std::string& detail) const;
     bool _LearnAppearance(uint32 itemEntry, uint8 source, std::vector<uint32>* learned, bool* relabeled = nullptr);
     [[nodiscard]] bool _HoldsOwnAppearance(uint32 itemEntry) const;
     void _WriteLearnedAppearancesNow(char const* why);
@@ -5455,6 +5483,10 @@ protected:
     uint32 m_mwTransmogStateSentMS = 0;
     bool m_mwTransmogResyncPending = false;
     uint8 m_mwSelfTestViewerLookWorld = MAX_MW_WORLDS;
+    // MW-DEV 66e-2: the outfits (at most MW_OUTFITS_PER_WORLD per world, kept sorted by world then index); the (world << 8 | index) pairs changed since
+    // the last save, deletes included (Lane Core D4)
+    std::vector<MWOutfit> m_mwOutfits;
+    std::set<uint16> m_mwOutfitsDirty;
     // Stage 6 chunk 6.2 (the player's own thread): the gate switched off for this session (a take-over that did not commit: the character plays as
     // before chunk 6.2 until its next login, which tries again); the states to be worked out again; packets made quiet while the states change;
     // the live rows _LoadSpells held back from the map (spell, spec mask) for the gate to take over; the live rows of adopted spells still to be
