@@ -99,6 +99,14 @@ namespace EverQuestMovementHooks
     typedef bool (*MetaCombatSkillSelectorFunction)(Player const* player, SpellInfo const* spellInfo);
 
     AC_GAME_API extern MetaCombatSkillSelectorFunction MetaCombatSkillSelector;
+
+    // MergedWorlds EverQuest AA (MW-DEV 34-A5 group C, 263 Bandage Wound, DIRECTION D32): asked by Unit::RemoveAurasWithInterruptFlags only when the
+    // flags are AURA_INTERRUPT_FLAG_TAKE_DAMAGE alone, once for each aura that damage would remove and once for the channeled spell damage would
+    // interrupt, on the unit taking the damage.  True means damage leaves that aura or channel alone (any other interrupt flag still applies).
+    // Unset: damage interrupts as it always has.  mod-everquest sets it; a second user has to chain
+    typedef bool (*DamageInterruptExemptFunction)(Unit const* unit, SpellInfo const* spellInfo);
+
+    AC_GAME_API extern DamageInterruptExemptFunction DamageInterruptExempt;
 }
 
 #endif
