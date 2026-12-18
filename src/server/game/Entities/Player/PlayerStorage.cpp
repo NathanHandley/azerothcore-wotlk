@@ -3849,6 +3849,9 @@ void Player::SetVisibleItemSlot(uint8 slot, Item* pItem)
     // value did not move (an equip under an applied look)
     if (HasViewerPatchableLookFields())
         MarkLookFieldsForViewers(1u << slot);
+    // MW-DEV 66i-Q1 (round 36): a worn change on a look slot owes the client's worn rows one 0x550 through the resync window (a refresh with the same
+    // worn item owes nothing)
+    NoteWornLookChange(slot, pItem);
 
     sScriptMgr->OnPlayerAfterSetVisibleItemSlot(this, slot, pItem);
 }
