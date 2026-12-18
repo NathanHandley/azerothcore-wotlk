@@ -2643,6 +2643,11 @@ public:
     // switch); reads the new pair from the moment a switch puts it in memory (step 7).  31-B0's IsClassAtWork is false for any Secondary of the
     // Primary's world, so for every lent slot.  The player's own state: its thread, or any thread that may read the class set
     [[nodiscard]] bool IsClassLent(uint8 slot) const { return slot < MAX_MW_CLASS_SLOTS && (m_mwClassSet.lentSlotMask & (1u << slot)) != 0; }
+    // MW-DEV 36-X4 (research 36 D1735): creature is a module's pet of this player for the Meta mechanics: a creature this player summoned or owns,
+    // about which some world handler's IsModulePet answers true.  The player's map thread
+    [[nodiscard]] bool IsModulePet(Creature const* creature) const;
+    // MW-DEV 36-X4 (D1734): after Shadow Exchange moved the core auras, every world handler's MoveEnemyEffectsToPet.  The player's map thread
+    void MoveModuleEnemyEffectsToPet(Unit* pet);
     // 31-B22: the lent Secondary's class, or unset
     [[nodiscard]] MWClassId GetLentClass() const { return IsClassLent(MW_CLASS_SLOT_SECONDARY) ? m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY].cls : MWClassId(); }
     [[nodiscard]] bool HasActiveClass(uint8 world, uint16 classId) const;

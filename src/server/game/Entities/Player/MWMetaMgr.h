@@ -42,8 +42,10 @@
 
 #include "MWMeta.h"
 #include "WorldPacket.h"
+#include <functional>
 #include <map>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -143,5 +145,25 @@ private:
 };
 
 #define sMWMetaMgr MWMetaMgr::instance()
+
+// MW-DEV 36-X4 (research 36 D1707, round 36): the Meta keystone mechanics' numbers and spell ids, one source for every module.  mod-everquest fills it
+// (36-X3: its MetaMech* systemconfigs rows, the converter's METAMECH_* values, and the mechanic carrier and blast spells); mod-rowow (36-X10) and
+// mod-cityofheroes (36-X11) read it.  Empty (IsFilled false: mod-everquest off) means the other modules treat every mechanic as not held.  The holder
+// test is not here: it stays Player::GetMetaBonus(stat) > 0.  Written only on the world thread while the maps are idle (startup, .reload config:
+// Clear, then the setters); read from any thread after that.  Memory only: no table, opcode or SQL
+namespace MWMetaMechanics
+{
+    AC_GAME_API void Clear();
+    AC_GAME_API void SetParam(uint8 stat, std::string const& name, int32 value);
+    AC_GAME_API bool HasMechanicParam(uint8 stat, std::string_view name);
+    AC_GAME_API int32 GetMechanicParam(uint8 stat, std::string_view name, int32 fallback = 0);
+    AC_GAME_API void AddMechanicSpell(uint32 spellId, uint8 stat);
+    AC_GAME_API bool IsMechanicSpell(uint32 spellId);               // D1708: the forms keep these auras
+    AC_GAME_API uint8 GetMechanicSpellStat(uint32 spellId);         // 0: not a mechanic spell
+    AC_GAME_API bool IsFilled();
+    AC_GAME_API uint32 GetParamCount();
+    AC_GAME_API uint32 GetSpellCount();
+    AC_GAME_API void ForEachParam(std::function<void(uint8 stat, std::string const& name, int32 value)> const& fn);   // .mwmeta mech
+}
 
 #endif

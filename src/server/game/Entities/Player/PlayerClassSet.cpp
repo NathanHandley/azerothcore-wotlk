@@ -35,6 +35,7 @@
 #include "ScriptMgr.h"
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
+#include "TemporarySummon.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -5567,4 +5568,31 @@ void Player::SendClassSpells(bool force)
     // The bytes at DEBUG only (Logger.server.mwclass=1 in the environment's configuration to read them): a line of up to 8 KB at every login otherwise
     LOG_DEBUG("server.mwclass", "Player::SendClassSpells: player {} ({}) sent SMSG_MW_CLASS_SPELLS, {} bytes{}: {}", GetName(), GetGUID().GetCounter(), uint32(bytes.size()),
         bytes.size() > 4096 ? " (the first 4096 shown)" : "", hex);
+}
+
+// MW-DEV 36-X4 (research 36 D1735): a module's pet of this player for the Meta mechanics.  Only a creature this player summoned or owns is asked about;
+// each world handler answers for its own (mod-rowow, mod-cityofheroes); a core pet is not a module pet
+bool Player::IsModulePet(Creature const* creature) const
+{
+    if (!creature)
+        return false;
+    bool const ours = creature->GetOwnerGUID() == GetGUID() || creature->GetCreatorGUID() == GetGUID()
+        || (creature->IsSummon() && creature->ToTempSummon()->GetSummonerGUID() == GetGUID());
+    if (!ours)
+        return false;
+    for (uint8 world = 0; world < MAX_MW_WORLDS; ++world)
+        if (MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(world))
+            if (handler->IsModulePet(this, creature))
+                return true;
+    return false;
+}
+
+// MW-DEV 36-X4 (D1734): called by Shadow Exchange after the core auras moved; every world handler moves its own enemy-applied effects
+void Player::MoveModuleEnemyEffectsToPet(Unit* pet)
+{
+    if (!pet)
+        return;
+    for (uint8 world = 0; world < MAX_MW_WORLDS; ++world)
+        if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(world))
+            handler->MoveEnemyEffectsToPet(this, pet);
 }

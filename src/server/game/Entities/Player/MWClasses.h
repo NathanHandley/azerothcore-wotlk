@@ -32,6 +32,7 @@
 class Creature;
 class Item;
 class Player;
+class Unit;
 class WorldLocation;
 class WorldPacket;
 struct ItemTemplate;
@@ -1130,6 +1131,15 @@ public:
     // OnClassDeactivated and a switch's save or reload, never for a refused, called-off or failed switch, never at logout.  Memory only: no
     // database, no class switch, no class set setter, no packet
     virtual void OnClassLentChanged(Player* /*player*/, uint8 /*slot*/, MWClassId /*cls*/, bool /*lent*/) { }
+    // MW-DEV 36-X4 (research 36 D1735, round 36): whether this module counts creature as one of player's pets for the Meta keystone mechanics (Unstable
+    // Companion, Shadow Exchange): mod-rowow the homunculus, mercenary and taming pet; mod-cityofheroes its henchmen and pets.  Asked through
+    // Player::IsModulePet only for a creature the player summoned or owns; core pets (GetPet, the class pet list) are not asked.  The player's map
+    // thread; memory only.  Default false
+    virtual bool IsModulePet(Player const* /*player*/, Creature const* /*creature*/) const { return false; }
+    // MW-DEV 36-X4 (D1734): mod-everquest's Shadow Exchange has moved the player's enemy-applied core auras onto pet; move this module's own
+    // enemy-applied effects of the player there too (mod-rowow: the RO status entries whose SourceGUID is an enemy).  Called through
+    // Player::MoveModuleEnemyEffectsToPet for every world's handler; one with nothing of the player's does nothing.  The player's map thread
+    virtual void MoveEnemyEffectsToPet(Player* /*player*/, Unit* /*pet*/) { }
 
     // 29-E2c (research 29 spec D1226, s29e1b PLAN.md 2.1, agreed with Lane CoH and reviewed by Lane Core R1, 2026-12-09): the Ability Link's
     // apparition wears the look of the world that owns the linked partner spell.  The core asks these two only of that world's handler, never of
