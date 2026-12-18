@@ -2378,7 +2378,7 @@ bool Player::_SetPlayLevel(uint8 level)
 // SMSG_MW_CLASS_SET (E:\MW\SHARED.md section 3), read by the client as written here, little endian:
 //   uint8 version (2), uint8 role (the primary role), uint8 alignment, uint8 slotCount (3), then per slot (Primary, Secondary, Bonus):
 //   uint8 world (0xFF: empty, the rest still written as zeros and an empty name), uint16 classId, uint32 classKey, uint8 realLevel,
-//   uint8 level (effective, never above realLevel), uint32 flags (0), cstring name (mw_class.name, at most 127 bytes);
+//   uint8 level (effective, never above realLevel), uint32 flags (bit 0 MW_CLASS_SLOT_FLAG_LENT, round 35; the rest 0), cstring name (mw_class.name, at most 127 bytes);
 //   then, since version 2 (stage 2b), uint8 secondaryRole;
 //   then, since version 3 (stage 5 chunk 5.3), per slot (Primary, Secondary, Bonus) uint32 freeTalentPoints: the free talent points of the slot's
 //   WoW class (Player::GetClassFreeTalentPoints; 0 for an empty slot or a class of another world).  The Primary's is its value when the set was
@@ -2399,8 +2399,9 @@ void Player::SendClassSet()
     data << uint8(m_mwClassSet.role);
     data << uint8(m_mwClassSet.alignment);
     data << uint8(MAX_MW_CLASS_SLOTS);
-    for (MWActiveClass const& slot : m_mwClassSet.slots)
+    for (uint8 slotIndex = 0; slotIndex < MAX_MW_CLASS_SLOTS; ++slotIndex)
     {
+        MWActiveClass const& slot = m_mwClassSet.slots[slotIndex];
         if (!slot.IsSet())
         {
             data << uint8(MW_CLASS_WORLD_NONE);
@@ -2421,9 +2422,14 @@ void Player::SendClassSet()
         data << uint32(slot.key);
         data << uint8(slot.realLevel);
         data << uint8(std::min(slot.level, slot.realLevel));
-        data << uint32(0);
+        // Round 35 (D23): the lent bit, from the state _RecomputeClassSet caches (every in-world change of it is followed by this send)
+        data << uint32(IsClassLent(slotIndex) ? MW_CLASS_SLOT_FLAG_LENT : 0u);
         data << name;
     }
+    // Round 35 (D23): the proof's read of the lent bit; one line only when a slot is sent lent (no line for every other set)
+    if (m_mwClassSet.lentSlotMask)
+        LOG_INFO("server.mwclass", "Player::SendClassSet: player {} ({}) sent SMSG_MW_CLASS_SET with lent slot mask 0x{:X} (flag 0x{:X})", GetName(),
+            GetGUID().ToString(), uint32(m_mwClassSet.lentSlotMask), uint32(MW_CLASS_SLOT_FLAG_LENT));
     data << uint8(m_mwClassSet.secondaryRole);
     uint32 freeTalentPoints[MAX_MW_CLASS_SLOTS] = { };
     for (uint8 i = 0; i < MAX_MW_CLASS_SLOTS; ++i)

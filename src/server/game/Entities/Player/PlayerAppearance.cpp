@@ -551,6 +551,10 @@ void Player::_RunFirstLoginAppearancePass(PreparedQueryResult result)
     uint32 const total = uint32(fromItems.size() + fromQuests.size());
     std::size_t const added = m_mwPendingAppearances.size() >= pendingBefore ? m_mwPendingAppearances.size() - pendingBefore : 0;
     uint32 const relabeled = added > total ? uint32(added - total) : 0;
+    // 66h-Q2 (round 35): the pass runs after the login's 0x550 (its answer is async), whose learnedCount is then stale and the pass sends no 0x556;
+    // one 0x550 through the resync window when it learned anything (in memory: also when the save block below holds the rows back)
+    if (total && m_mwTransmogStateSentMS)
+        m_mwTransmogResyncPending = true;
     if (char const* block = GetSaveBlockReason())
     {
         LOG_INFO(MW_TRANSMOG_LOG, "Player::_RunFirstLoginAppearancePass: player {} ({}): {} appearances learned in memory ({} owned, {} from quests) and {} "
@@ -971,6 +975,10 @@ void Player::SetShownIdentityWorld(uint8 world)
         return;                                                 // the combat flip calls it often
     uint8 const oldFieldWorld = GetLookFieldWorld();
     m_mwShownIdentityWorld = world;
+    // 66h-Q1 (round 35): 0x550 carries the shown world, so a change owes the client one; the resync window sends it at most once per 250 ms (the
+    // combat flip can call this often).  Not before the login's 0x550, which carries the world as it is then
+    if (m_mwTransmogStateSentMS)
+        m_mwTransmogResyncPending = true;
     uint8 const fieldWorld = GetLookFieldWorld();
     if (fieldWorld == oldFieldWorld)
         return;

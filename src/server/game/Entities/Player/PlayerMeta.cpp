@@ -1927,11 +1927,13 @@ void Player::_ApplyMetaAttackSpeed()
 
 // 30-M3b-core (48, PetMaxHealthPct): the max health of every creature the player controls is worked out again; the read is in Guardian::UpdateMaxHealth
 // (pets, guardians) and Creature::UpdateMaxHealth (a charmed creature), each through GetMetaControllerBonus, so nothing is stored per unit and the
-// end of a charm needs no revert beyond working it out once more (Unit::RemoveCharmedBy)
+// end of a charm needs no revert beyond working it out once more (Unit::RemoveCharmedBy).
+// LC-1 (round 35, SHARED LC-2): a unit marked !CanModifyStats() has its maxima computed by a module's engine (Ragnarok's followers and homunculi),
+// which applies 48 itself; the core never recomputes it here (UpdateMaxHealth would overwrite the module's value with the stock formula)
 void Player::_RefreshMetaControlledHealth()
 {
     for (Unit* unit : m_Controlled)
-        if (unit && unit->IsCreature() && !unit->IsTotem() && !unit->IsVehicle())
+        if (unit && unit->IsCreature() && !unit->IsTotem() && !unit->IsVehicle() && unit->CanModifyStats())
             unit->UpdateMaxHealth();
 }
 

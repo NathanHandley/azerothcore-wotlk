@@ -3104,7 +3104,8 @@ public:
     // every visible-item field the update carries.  Called by Unit::PatchValuesUpdate before the modules' OnPatchValuesUpdate.  The wearer's map thread
     void PatchViewerLookFields(ByteBuffer& valuesUpdateBuf, BuildValuesCachePosPointers const& posPointers, Player* viewer) const;
     // 0x550 (7.2), why: "login", "apply" or "resync" for its INFO line.  Sent at login (once per session: not again at a far teleport, the client keeps
-    // its Lua state) and after an accepted, dropped or refused request
+    // its Lua state) and after an accepted, dropped or refused request; round 35 (66h-Q1, Q2): also through the resync window after a change of the
+    // shown world and after a first-login appearance pass that learned anything
     void SendTransmogState(char const* why);
     // E23, Rev 2 S3: a dropped or refused 0x553 resyncs the client with at most one 0x550 per 250 ms window (now, or when the window ends)
     void RequestTransmogStateResync();
