@@ -49,6 +49,11 @@
  *                               (applyId 0, bytes after it); else the last 4 bytes when the length is exactly a version 3 frame for its op and
  *                               counts (a count past the limits, with the bytes all there); else 0.
  *                               Op 3 does not test gridVersion or stateSeq (a cancel is always safe); with no switch under way it answers 11 too.
+ *                               META-35 (D1829): version 4 (0x56D only; MW_META_APPLY_VERSION_SPEC) adds uint8 targetSpec after applyId.  Ops 0 and
+ *                               1: 0 the active spec (version 3's meaning), 1 or 2 that spec of the live copy, checked and written the same way; an
+ *                               edit of the spec not in effect leaves the vector, 0x57C and the state's held list (the active spec's) alone.  Ops
+ *                               2 and 3: 0.  Malformed (13, applyId echoed): the byte missing, above 2 on op 0 or 1, not 0 on op 2 or 3, bytes after
+ *                               it.  A later version's bytes after targetSpec are skipped.  The state says the server reads it: flag 0x40.
  *
  * Node ids from the client are only ever looked up in the grid (the engine's sets); nothing is allocated before the byte count is checked.
  * Both handlers are PROCESS_THREADUNSAFE (the world thread while the maps are idle), so the session's windows need no lock; .mwmeta packet calls them
@@ -82,6 +87,7 @@ namespace
         uint8 op = 0;
         uint8 spec = 0;
         uint32 applyId = 0;             // 30-M4b, version 3: echoed in the answering state
+        uint8 targetSpec = 0;           // META-35, version 4: ops 0 and 1, the spec aimed at (0: the active one)
         bool applyIdRead = false;       // review S1: applyId was read (a later refusal still echoes it)
         std::vector<uint16> adds;
         std::vector<uint16> removes;
@@ -175,20 +181,46 @@ namespace
             why = Acore::StringFormat("{} bytes after a version 3 op {} and its applyId", MetaBytesLeft(packet), request.op);
             return false;
         }
+        // META-35 (D1829): version 4, the target spec after applyId (ops 0 and 1: 0, 1 or 2; ops 2 and 3: 0), and version 4 ends there
+        if (request.version >= MW_META_APPLY_VERSION_SPEC)
+        {
+            if (MetaBytesLeft(packet) < MW_META_APPLY_SPEC_BYTES)
+            {
+                why = Acore::StringFormat("the target spec cut off (version {} op {})", request.version, request.op);
+                return false;
+            }
+            packet >> request.targetSpec;
+            bool const aimed = request.op == MW_META_APPLY_OP_SET || request.op == MW_META_APPLY_OP_RESET;
+            if (aimed ? request.targetSpec > MW_META_SPEC_COUNT : request.targetSpec != 0)
+            {
+                why = Acore::StringFormat("target spec {} on op {} ({})", request.targetSpec, request.op, aimed ? "0, 1 or 2" : "0");
+                return false;
+            }
+            if (request.version == MW_META_APPLY_VERSION_SPEC && MetaBytesLeft(packet) != 0)
+            {
+                why = Acore::StringFormat("{} bytes after a version 4 op {} and its target spec", MetaBytesLeft(packet), request.op);
+                return false;
+            }
+        }
         return true;
     }
 
     // 30-M4b (review S1): the applyId (and stateSeq) of a 0x56D that was not parsed to its applyId (the flood's excess, or a malformed message that
     // failed before it), peeked without parsing, and only when the message's length is exactly a version 3 frame for its op and its counts:
     // header 10 + body + applyId 4 (op 0: 2 + 2 x adds + 2 + 2 x removes, each count read in bounds; op 2: 1; ops 1, 3: 0).  Then the last 4 bytes
-    // really are the client's applyId.  Anything else (another version, an unknown op, a count past the bytes, a cut or padded frame): 0, 0
+    // really are the client's applyId.  META-35: or exactly a version 4 frame, one byte longer (targetSpec after applyId).  Anything else (another
+    // version, an unknown op, a count past the bytes, a cut or padded frame): 0, 0
     void PeekMetaApplyEcho(WorldPacket const& packet, std::size_t start, uint32& applyId, uint32& stateSeq)
     {
         applyId = 0;
         stateSeq = 0;
         std::size_t const length = packet.size() > start ? packet.size() - start : 0;
-        if (length < MW_META_APPLY_HEADER_BYTES + MW_META_APPLY_ID_BYTES || packet.read<uint8>(start) != MW_META_WIRE_VERSION)
+        if (length < MW_META_APPLY_HEADER_BYTES + MW_META_APPLY_ID_BYTES)
             return;
+        uint8 const version = packet.read<uint8>(start);
+        if (version != MW_META_WIRE_VERSION && version != MW_META_APPLY_VERSION_SPEC)
+            return;
+        std::size_t const tail = version == MW_META_APPLY_VERSION_SPEC ? MW_META_APPLY_SPEC_BYTES : 0;
         std::size_t expected = MW_META_APPLY_HEADER_BYTES;
         switch (packet.read<uint8>(start + 9))
         {
@@ -212,9 +244,9 @@ namespace
             default:
                 return;
         }
-        if (length != expected + MW_META_APPLY_ID_BYTES)
+        if (length != expected + MW_META_APPLY_ID_BYTES + tail)
             return;
-        applyId = packet.read<uint32>(packet.size() - MW_META_APPLY_ID_BYTES);
+        applyId = packet.read<uint32>(start + expected);
         stateSeq = packet.read<uint32>(start + 5);      // after u8 version, u32 gridVersion
     }
 }
@@ -399,10 +431,10 @@ void WorldSession::HandleMWMetaApplyOpcode(WorldPacket& recvData)
     switch (request.op)
     {
         case MW_META_APPLY_OP_SET:
-            result = player->ApplyMetaSet(request.adds, request.removes, request.stateSeq, request.gridVersion, who, detail);
+            result = player->ApplyMetaSet(request.adds, request.removes, request.stateSeq, request.gridVersion, who, detail, request.targetSpec);
             break;
         case MW_META_APPLY_OP_RESET:
-            result = player->ResetMetaLayout(request.stateSeq, request.gridVersion, who, detail);
+            result = player->ResetMetaLayout(request.stateSeq, request.gridVersion, who, detail, request.targetSpec);
             break;
         case MW_META_APPLY_OP_SWITCH:
             result = player->StartMetaSpecSwitch(request.spec, request.stateSeq, request.gridVersion, who, detail);

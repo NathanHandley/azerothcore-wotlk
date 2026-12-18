@@ -991,18 +991,33 @@ bool Player::_IsMetaApplyRateLimited(uint32& waitMs) const
     return true;
 }
 
-// The resulting set (D1308), checked whole against the live copy's active spec: what is named first (every node in the grid, no start, nothing named
+// META-35 (D1829): the spec an edit is aimed at.  0: the live copy's active spec (1 with no copy yet: a new copy starts on spec 1); 1 or 2: that
+// spec.  Anything else is a malformed set (13; the handler refuses it first, this guards the other callers)
+uint8 Player::_ResolveMetaTargetSpec(MWMetaCombo const& combo, uint8 spec, uint8& target, std::string& detail) const
+{
+    auto copyItr = m_mwMeta->copies.find(combo);
+    uint8 const active = copyItr != m_mwMeta->copies.end() ? copyItr->second.activeSpec : 1;
+    if (spec > MW_META_SPEC_COUNT)
+    {
+        detail = Acore::StringFormat("spec {}: 0 (the active one), 1 or 2", spec);
+        return MW_META_RESULT_BAD_SET;
+    }
+    target = spec ? spec : active;
+    return MW_META_RESULT_OK;
+}
+
+// The resulting set (D1308), checked whole against the live copy's spec named (META-35: the active one unless the edit is aimed at the other): what is named first (every node in the grid, no start, nothing named
 // twice, a buy not held, a refund held), then the set held - removes + adds: joined to the starts, affordable, within every group's limit.  A result
 // that breaks a limit is accepted only as a pure refund (no buy), which can never make a limit worse (review S3): so a layout already over one (a grid
 // change lowered a max_held or raised a cost) can always be refunded back under it, and nothing can be bought or swapped while it is over
-uint8 Player::_CheckMetaResultSet(MWMetaCombo const& combo, std::vector<uint16> const& starts, std::vector<uint16> const& adds, std::vector<uint16> const& removes,
-    std::string& detail) const
+uint8 Player::_CheckMetaResultSet(MWMetaCombo const& combo, uint8 spec, std::vector<uint16> const& starts, std::vector<uint16> const& adds,
+    std::vector<uint16> const& removes, std::string& detail) const
 {
     MWMetaState const& state = *m_mwMeta;
     MWMetaGrid const& grid = sMWMetaMgr->GetGrid();
     static std::map<uint16, MWMetaHeldNode> const noneHeld;
     auto copyItr = state.copies.find(combo);
-    std::map<uint16, MWMetaHeldNode> const& held = copyItr != state.copies.end() ? copyItr->second.held[copyItr->second.activeSpec - 1] : noneHeld;
+    std::map<uint16, MWMetaHeldNode> const& held = copyItr != state.copies.end() ? copyItr->second.held[spec - 1] : noneHeld;
 
     if (adds.empty() && removes.empty())
     {
@@ -1096,7 +1111,8 @@ uint8 Player::_CheckMetaResultSet(MWMetaCombo const& combo, std::vector<uint16> 
         return MW_META_RESULT_NOT_ADJACENT;
     }
 
-    // Affordable (D1307 (c)): the cost of the set (GetMetaSpent's rule) within the copy's total (levelling + astral + test while counted)
+    // Affordable (D1307 (c)): the cost of the set (GetMetaSpent's rule) within the copy's total (levelling + astral + test while counted), the same for
+    // both specs (META-35: free is the total less the aimed spec's spend)
     MWMetaPoints points;
     GetMetaPoints(combo, points);
     uint32 newSpent = 0;
@@ -1107,7 +1123,7 @@ uint8 Player::_CheckMetaResultSet(MWMetaCombo const& combo, std::vector<uint16> 
     }
     if (newSpent > points.total && !addSet.empty())
     {
-        detail = Acore::StringFormat("the set costs {} of {} points ({} spent now)", newSpent, points.total, points.spent);
+        detail = Acore::StringFormat("the set costs {} of {} points ({} spent now in spec {})", newSpent, points.total, GetMetaSpent(combo, spec), spec);
         return MW_META_RESULT_NO_POINTS;
     }
 
@@ -1132,13 +1148,14 @@ uint8 Player::_CheckMetaResultSet(MWMetaCombo const& combo, std::vector<uint16> 
     return MW_META_RESULT_OK;
 }
 
-// A checked set into the live copy's active spec, all of it: the refunds out, the buys in (seq in the order named, taken_at now), stateSeq raised, the
+// A checked set into the live copy's spec named (META-35: the active one, or the other, which leaves the vector alone), all of it: the refunds out, the buys in (seq in the order named, taken_at now), stateSeq raised, the
 // rate stamped, the rows dirty and written at the next update (_WriteMetaNow), one server.mwmeta line (spec 8.4)
-void Player::_CommitMetaSet(MWMetaCombo const& combo, std::vector<uint16> const& adds, std::vector<uint16> const& removes, std::string const& who, char const* what)
+void Player::_CommitMetaSet(MWMetaCombo const& combo, uint8 spec, std::vector<uint16> const& adds, std::vector<uint16> const& removes, std::string const& who,
+    char const* what)
 {
     MWMetaState& state = *m_mwMeta;
     MWMetaCopy& copy = state.copies[combo];
-    uint8 const spec = copy.activeSpec;
+    bool const inEffect = spec == copy.activeSpec;
     std::map<uint16, MWMetaHeldNode>& held = copy.held[spec - 1];
     uint16 nextSeq = 0;
     for (auto const& [id, heldNode] : held)
@@ -1168,11 +1185,14 @@ void Player::_CommitMetaSet(MWMetaCombo const& combo, std::vector<uint16> const&
 
     MWMetaPoints points;
     GetMetaPoints(combo, points);
-    LOG_INFO(LOG_NAME, "Player::{}: player {} ({}) by {}: {} ({} {} {} {}) spec {}, roles {} {}: bought [{}], refunded [{}]; {} held; earned {} (levelling {}, astral {} not counted, test {}{}), "
+    // META-35: spent and free are the aimed spec's (GetMetaPoints counts the active one)
+    uint32 const specSpent = GetMetaSpent(combo, spec);
+    LOG_INFO(LOG_NAME, "Player::{}: player {} ({}) by {}: {} ({} {} {} {}) spec {} ({}), roles {} {}: bought [{}], refunded [{}]; {} held; earned {} (levelling {}, astral {} not counted, test {}{}), "
         "spent {}, free {}; state {}", what, GetName(), GetGUID().GetCounter(), who, GetMetaComboText(combo), combo.aWorld, combo.aKey, combo.bWorld, combo.bKey, spec,
-        m_mwClassSet.role, m_mwClassSet.secondaryRole, NodeListText(adds), NodeListText(removes), held.size(), points.total, points.earned, points.astral, points.test,
-        points.testCounted ? "" : " not counted", points.spent, points.free, state.stateSeq);
-    _OnMetaStateChanged(what, true);
+        inEffect ? "in effect" : "not in effect", m_mwClassSet.role, m_mwClassSet.secondaryRole, NodeListText(adds), NodeListText(removes), held.size(), points.total,
+        points.earned, points.astral, points.test, points.testCounted ? "" : " not counted", specSpent, int32(points.total) - int32(specSpent), state.stateSeq);
+    // META-35: only the spec in effect is the live layout (the vector, the 0x57C summary); the other spec's change still raises stateSeq and sends the state
+    _OnMetaStateChanged(what, inEffect);
 }
 
 // The outcome of an op kept for the state message (lastResult); a refusal logged at DEBUG (a client may send many) and handed on like a change
@@ -1210,7 +1230,8 @@ void Player::_OnMetaStateChanged(char const* why, bool layoutChanged)
     LOG_DEBUG(LOG_NAME, "Player::_OnMetaStateChanged: player {} ({}): {}{}", GetName(), GetGUID().GetCounter(), why, layoutChanged ? " (the live layout)" : "");
 }
 
-uint8 Player::ApplyMetaSet(std::vector<uint16> const& adds, std::vector<uint16> const& removes, uint32 seq, uint32 gridVersion, std::string const& who, std::string& detail)
+uint8 Player::ApplyMetaSet(std::vector<uint16> const& adds, std::vector<uint16> const& removes, uint32 seq, uint32 gridVersion, std::string const& who, std::string& detail,
+    uint8 spec)
 {
     detail.clear();
     MWMetaCombo combo;
@@ -1230,18 +1251,21 @@ uint8 Player::ApplyMetaSet(std::vector<uint16> const& adds, std::vector<uint16> 
         detail = Acore::StringFormat("one change per {} ms: {} ms to wait", sMWMetaMgr->GetInt(MWMetaMgr::SETTING_APPLY_INTERVAL_MS), waitMs);
         result = MW_META_RESULT_BUSY;
     }
+    uint8 target = 0;
     if (result == MW_META_RESULT_OK)
-        result = _CheckMetaResultSet(combo, starts, adds, removes, detail);
+        result = _ResolveMetaTargetSpec(combo, spec, target, detail);
+    if (result == MW_META_RESULT_OK)
+        result = _CheckMetaResultSet(combo, target, starts, adds, removes, detail);
     if (result != MW_META_RESULT_OK)
         return _EndMetaOp(result, who, "ApplyMetaSet", detail);
 
-    _CommitMetaSet(combo, adds, removes, who, "ApplyMetaSet");
+    _CommitMetaSet(combo, target, adds, removes, who, "ApplyMetaSet");
     detail = Acore::StringFormat("bought {}, refunded {}", adds.size(), removes.size());
     return _EndMetaOp(MW_META_RESULT_OK, who, "ApplyMetaSet", detail);
 }
 
-// Op 1, "Reset all" (D1308, 5.7): every held node of the live layout refunded, the starts kept; free, under the same conditions as a buy
-uint8 Player::ResetMetaLayout(uint32 seq, uint32 gridVersion, std::string const& who, std::string& detail)
+// Op 1, "Reset all" (D1308, 5.7): every held node of the live layout (META-35: or of the spec named) refunded, the starts kept; free, under the same conditions as a buy
+uint8 Player::ResetMetaLayout(uint32 seq, uint32 gridVersion, std::string const& who, std::string& detail, uint8 spec)
 {
     detail.clear();
     MWMetaCombo combo;
@@ -1261,13 +1285,16 @@ uint8 Player::ResetMetaLayout(uint32 seq, uint32 gridVersion, std::string const&
         detail = Acore::StringFormat("one change per {} ms: {} ms to wait", sMWMetaMgr->GetInt(MWMetaMgr::SETTING_APPLY_INTERVAL_MS), waitMs);
         result = MW_META_RESULT_BUSY;
     }
+    uint8 target = 0;
+    if (result == MW_META_RESULT_OK)
+        result = _ResolveMetaTargetSpec(combo, spec, target, detail);
     if (result != MW_META_RESULT_OK)
         return _EndMetaOp(result, who, "ResetMetaLayout", detail);
 
     std::vector<uint16> removes;
     auto copyItr = m_mwMeta->copies.find(combo);
     if (copyItr != m_mwMeta->copies.end())
-        for (auto const& [id, heldNode] : copyItr->second.held[copyItr->second.activeSpec - 1])
+        for (auto const& [id, heldNode] : copyItr->second.held[target - 1])
             removes.push_back(id);
     if (removes.empty())
     {
@@ -1278,7 +1305,7 @@ uint8 Player::ResetMetaLayout(uint32 seq, uint32 gridVersion, std::string const&
         return MW_META_RESULT_OK;
     }
     // An empty set is joined, affordable and within every limit: nothing to check
-    _CommitMetaSet(combo, std::vector<uint16>(), removes, who, "ResetMetaLayout");
+    _CommitMetaSet(combo, target, std::vector<uint16>(), removes, who, "ResetMetaLayout");
     detail = Acore::StringFormat("refunded {}", removes.size());
     return _EndMetaOp(MW_META_RESULT_OK, who, "ResetMetaLayout", detail);
 }
@@ -2161,6 +2188,7 @@ void Player::BuildMetaStatePacket(WorldPacket& data, uint32 echoApplyId, uint8 e
         flags |= MW_META_STATE_FLAG_SPEC_SWITCHING;
     if (sMWMetaMgr->GetInt(MWMetaMgr::SETTING_TEST_GRANTS) != 0)
         flags |= MW_META_STATE_FLAG_TEST_COUNTED;
+    flags |= MW_META_STATE_FLAG_APPLY_SPEC;     // META-35: 0x56D version 4 is read (a capability, whatever the state)
 
     // Spec 8.1, Nathan 2026-12-15: MW.Meta.MaxPoints (whatever the Secondary) plus test points while counted; the astral caps are out
     uint64 const maxEarnable = uint64(points.levelMax) + (points.testCounted ? points.test : 0);

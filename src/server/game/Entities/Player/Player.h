@@ -2852,8 +2852,11 @@ public:
     // kept.  StartMetaSpecSwitch (op 2): the live copy's other spec, after a timer or a spell's cast; cancelled by a move, combat, death, a class
     // switch starting, logout, or CancelMetaSpecSwitch (op 3, true when one was running).  SetMetaSpecNow: .mwmeta spec, at once, no cast, no checks
     // but a live copy (changed: the spec flipped).  who: for the log (a GM's name, "op 0").  The player's own (map) thread, or the world thread while the maps are idle
-    uint8 ApplyMetaSet(std::vector<uint16> const& adds, std::vector<uint16> const& removes, uint32 seq, uint32 gridVersion, std::string const& who, std::string& detail);
-    uint8 ResetMetaLayout(uint32 seq, uint32 gridVersion, std::string const& who, std::string& detail);
+    // META-35 (D1829): spec, the live copy's spec the edit is aimed at (0x56D version 4's targetSpec): 0 the active one; the other one is checked
+    // and written the same way, and leaves the vector, the 0x57C summary and the state's held list (the active spec's) alone
+    uint8 ApplyMetaSet(std::vector<uint16> const& adds, std::vector<uint16> const& removes, uint32 seq, uint32 gridVersion, std::string const& who, std::string& detail,
+        uint8 spec = 0);
+    uint8 ResetMetaLayout(uint32 seq, uint32 gridVersion, std::string const& who, std::string& detail, uint8 spec = 0);
     uint8 StartMetaSpecSwitch(uint8 spec, uint32 seq, uint32 gridVersion, std::string const& who, std::string& detail);
     bool CancelMetaSpecSwitch(char const* why, bool interruptCast = true);
     bool SetMetaSpecNow(uint8 spec, std::string const& who, std::string& detail, bool& changed);
@@ -4943,9 +4946,10 @@ protected:
     // stateSeq); the whole-set check; the commit of a checked set; the rate limit; the spec switch's tick (Player::Update), its landing and the one
     // spec flip; and _OnMetaStateChanged, the one place a change or an outcome of op 0-3 ends (30-M3a's recompute and 30-M4's state send go there)
     uint8 _CheckMetaEditGate(uint32 seq, uint32 gridVersion, MWMetaCombo& combo, std::vector<uint16>& starts, std::string& detail) const;
-    uint8 _CheckMetaResultSet(MWMetaCombo const& combo, std::vector<uint16> const& starts, std::vector<uint16> const& adds, std::vector<uint16> const& removes,
+    uint8 _ResolveMetaTargetSpec(MWMetaCombo const& combo, uint8 spec, uint8& target, std::string& detail) const;
+    uint8 _CheckMetaResultSet(MWMetaCombo const& combo, uint8 spec, std::vector<uint16> const& starts, std::vector<uint16> const& adds, std::vector<uint16> const& removes,
         std::string& detail) const;
-    void _CommitMetaSet(MWMetaCombo const& combo, std::vector<uint16> const& adds, std::vector<uint16> const& removes, std::string const& who, char const* what);
+    void _CommitMetaSet(MWMetaCombo const& combo, uint8 spec, std::vector<uint16> const& adds, std::vector<uint16> const& removes, std::string const& who, char const* what);
     [[nodiscard]] bool _IsMetaApplyRateLimited(uint32& waitMs) const;
     void _UpdateMetaSpecSwitch();
     void _FlipMetaSpec(MWMetaCombo const& combo, uint8 spec, char const* why);
