@@ -67,6 +67,7 @@ EverQuestMovementHooks::HealTickThreatlessFunction EverQuestMovementHooks::HealT
 EverQuestMovementHooks::ExclusiveAuraAmountFunction EverQuestMovementHooks::ExclusiveAuraAmount = nullptr;
 EverQuestMovementHooks::SpellBaseManaFunction EverQuestMovementHooks::SpellBaseMana = nullptr;
 EverQuestMovementHooks::MetaCombatSkillSelectorFunction EverQuestMovementHooks::MetaCombatSkillSelector = nullptr;     // 30-M3b-core (stat 39)
+EverQuestMovementHooks::DamageInterruptExemptFunction EverQuestMovementHooks::DamageInterruptExempt = nullptr;         // 34-A5 group C (263)
 
 bool EQPathBuilder::CanFly(WorldObject const* source)
 {

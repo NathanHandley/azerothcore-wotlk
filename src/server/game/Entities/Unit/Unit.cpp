@@ -5514,12 +5514,17 @@ void Unit::RemoveAurasWithInterruptFlags(uint32 flag, uint32 except, bool isAuto
     if (!(m_interruptMask & flag))
         return;
 
+    // MergedWorlds (34-A5 group C, 263 Bandage Wound): on damage alone, a module may keep an aura or channel damage would end (EQMovementHooks.h).
+    // Only when the flags are TAKE_DAMAGE and nothing else, so an exempt aura never outlasts another interrupt passed with it
+    EverQuestMovementHooks::DamageInterruptExemptFunction const damageExempt = (flag == AURA_INTERRUPT_FLAG_TAKE_DAMAGE) ? EverQuestMovementHooks::DamageInterruptExempt : nullptr;
+
     // interrupt auras
     for (AuraApplicationList::iterator iter = m_interruptableAuras.begin(); iter != m_interruptableAuras.end();)
     {
         Aura* aura = (*iter)->GetBase();
         ++iter;
-        if ((aura->GetSpellInfo()->AuraInterruptFlags & flag) && (!except || aura->GetId() != except))
+        if ((aura->GetSpellInfo()->AuraInterruptFlags & flag) && (!except || aura->GetId() != except)
+            && (damageExempt == nullptr || !damageExempt(this, aura->GetSpellInfo())))
         {
             uint32 removedAuras = m_removedAurasCount;
             RemoveAura(aura);
@@ -5531,7 +5536,8 @@ void Unit::RemoveAurasWithInterruptFlags(uint32 flag, uint32 except, bool isAuto
     // interrupt channeled spell
     if (Spell* spell = m_currentSpells[CURRENT_CHANNELED_SPELL])
     {
-        if (spell->getState() == SPELL_STATE_CASTING && (spell->m_spellInfo->ChannelInterruptFlags & flag) && spell->m_spellInfo->Id != except)
+        if (spell->getState() == SPELL_STATE_CASTING && (spell->m_spellInfo->ChannelInterruptFlags & flag) && spell->m_spellInfo->Id != except
+            && (damageExempt == nullptr || !damageExempt(this, spell->m_spellInfo)))
         {
             // Do not interrupt if auto shot
             if (!(isAutoshot && spell->m_spellInfo->HasAttribute(SPELL_ATTR2_DO_NOT_RESET_COMBAT_TIMERS)))
