@@ -1697,8 +1697,8 @@ bool Player::UseOutfit(uint8 world, uint8 index, uint8 source, uint8 cause, std:
         changes.push_back(change);
     }
     if (skipped)
-        LOG_INFO(MW_TRANSMOG_LOG, "Player::UseOutfit: player {} ({}) world {} index {} '{}': {} named slots skipped, not learned, no template or not offered (slots 0x{:05X})", GetName(),
-            GetGUID().ToString(), uint32(world), uint32(index), outfit->name, skipped, skippedSlots);
+        LOG_INFO(MW_TRANSMOG_LOG, "Player::UseOutfit skipped {} named slots (not learned, no template or not offered; slots 0x{:05X}): player {} ({}) world {} index {} '{}'",
+            skipped, skippedSlots, GetName(), GetGUID().ToString(), uint32(world), uint32(index), outfit->name);
     std::string applyRefusal;
     if (!ApplyLooks(world, changes, cause == MW_LOOK_CAUSE_GM ? MW_LOOK_CAUSE_GM : MW_LOOK_CAUSE_OUTFIT, &applyRefusal))
     {
@@ -1706,8 +1706,8 @@ bool Player::UseOutfit(uint8 world, uint8 index, uint8 source, uint8 cause, std:
             *refusal = applyRefusal;
         return false;                                           // ApplyLooks sent its line and logged its reason
     }
-    LOG_INFO(MW_TRANSMOG_LOG, "Player::UseOutfit: player {} ({}) world {} index {} '{}' worn (source {}, cause {})", GetName(), GetGUID().ToString(),
-        uint32(world), uint32(index), outfit->name, uint32(source), LookCauseName(cause));
+    LOG_INFO(MW_TRANSMOG_LOG, "Player::UseOutfit worn (source {}, cause {}): player {} ({}) world {} index {} '{}'", uint32(source), LookCauseName(cause),
+        GetName(), GetGUID().ToString(), uint32(world), uint32(index), outfit->name);
     return true;
 }
 
