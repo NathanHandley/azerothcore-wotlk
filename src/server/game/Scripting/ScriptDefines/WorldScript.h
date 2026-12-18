@@ -37,6 +37,7 @@ enum WorldHook
     WORLDHOOK_ON_AFTER_UNLOAD_ALL_MAPS,
     WORLDHOOK_ON_BEFORE_FINALIZE_PLAYER_WORLD_SESSION,
     WORLDHOOK_ON_BEFORE_WORLD_INITIALIZED,
+    WORLDHOOK_ON_WORLD_DATA_LOADED,             // MergedWorlds (COH-TAKEOVER)
     WORLDHOOK_END
 };
 
@@ -92,6 +93,22 @@ public:
      * @brief This hook runs after all scripts loading and before itialized
      */
     virtual void OnBeforeWorldInitialized() { }
+
+    /**
+     * @brief MergedWorlds (COH-TAKEOVER, SHARED.md): runs once the world data has loaded (DBC, sObjectMgr templates, spawns, GameTele,
+     * scripts), right before a standby process waits for its takeover (World.cpp, sMWStandby->WaitForTakeover), in every process.  In a
+     * standby process it runs before the realm is claimed, so what a module loads here costs players no downtime at a takeover.
+     * World data only, into the module's own memory: WorldDatabase READS (a standby shares the world database with the realm's live
+     * process, and the guard does not watch world statements, so no world write either), DBC, sObjectMgr, files under DataDir.  Not here:
+     * - any characters or auth statement (the standby guard counts it and refuses a write), a map, a thread that writes;
+     * - what core builds after this point: active game events and WorldState, MapMgr, transports, battlegrounds, game time and timers (no
+     *   timestamp taken here: in a standby process it would be the standby's time), and the MergedWorlds registries built after it
+     *   (MWClassMgr::BuildClassOwnership and BuildClassSpellLevels, MWModuleGuardians::Freeze): registering into them is fine, reading
+     *   what they build is not.  MWClassMgr's class rows (LoadFromDB) are loaded before it;
+     * - a hard stop on bad data: this also runs in a dry run, which ends right after it.
+     * Anything that touches characters or auth stays in OnStartup
+     */
+    virtual void OnWorldDataLoaded() { }
 };
 
 #endif

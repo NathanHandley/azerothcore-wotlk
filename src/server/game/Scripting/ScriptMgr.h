@@ -184,6 +184,7 @@ public: /* WorldScript */
     void OnStartup();
     void OnShutdown();
     void OnBeforeWorldInitialized();
+    void OnWorldDataLoaded();         // MergedWorlds (COH-TAKEOVER)
     void OnAfterUnloadAllMaps();
 
 public: /* FormulaScript */
