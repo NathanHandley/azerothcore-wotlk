@@ -57,6 +57,9 @@
 #include "StringFormat.h"
 #include "Tokenize.h"
 #include "WorldPacket.h"
+#include "Spell.h"
+#include "SpellInfo.h"
+#include <atomic>
 #include <map>
 
 using namespace Acore::ChatCommands;
@@ -87,6 +90,7 @@ public:
             { "send",       HandleSendCommand,      SEC_GAMEMASTER, Console::No },
             { "packet",     HandlePacketCommand,    SEC_GAMEMASTER, Console::No },
             { "link",       HandleLinkCommand,      SEC_GAMEMASTER, Console::Yes },
+            { "mech",       HandleMechCommand,      SEC_GAMEMASTER, Console::Yes },
         };
         static ChatCommandTable commandTable =
         {
@@ -860,6 +864,81 @@ public:
         return true;
     }
 
+    // MW-DEV 36-X4 (round 36), the rig's view of the keystone hooks (no player-facing change):
+    //   .mwmeta mech                          the MWMetaMechanics registry: filled or not, its params and spell count
+    //   .mwmeta mech set <stat> <name> <v>    | spell <spellId> <stat> | clear   rig-only writes; send them through the console or SOAP (the world thread,
+    //                                           maps idle: the registry's rule), never from a player's chat while maps run
+    //   .mwmeta mech runefree <name> on|off   the core test hook: that player's rune costs are skipped (OnSpellIgnoreRuneCost); off: stock
+    //   .mwmeta mech pet                      Player::IsModulePet for your selected creature (false with no module answering)
+    static bool HandleMechCommand(ChatHandler* handler, Optional<std::string> what, Optional<std::string> a, Optional<std::string> b, Optional<std::string> c)
+    {
+        std::string const w = what ? *what : "list";
+        if (w == "list")
+        {
+            handler->SendSysMessage(Acore::StringFormat("Meta mechanics registry: {}, {} params, {} mechanic spells", MWMetaMechanics::IsFilled() ? "filled" : "empty",
+                MWMetaMechanics::GetParamCount(), MWMetaMechanics::GetSpellCount()));
+            MWMetaMechanics::ForEachParam([handler](uint8 stat, std::string const& name, int32 value)
+            {
+                handler->SendSysMessage(Acore::StringFormat("  stat {} {} = {}", uint32(stat), name, value));
+            });
+            return true;
+        }
+        if (w == "clear")
+        {
+            MWMetaMechanics::Clear();
+            handler->SendSysMessage("Meta mechanics registry cleared");
+            return true;
+        }
+        if (w == "set" && a && b && c)
+        {
+            Optional<uint8> stat = Acore::StringTo<uint8>(*a);
+            Optional<int32> value = Acore::StringTo<int32>(*c);
+            if (!stat || !value)
+                return Fail(handler, "Usage: .mwmeta mech set <stat> <name> <value>");
+            MWMetaMechanics::SetParam(*stat, *b, *value);
+            handler->SendSysMessage(Acore::StringFormat("Meta mechanics: stat {} {} = {} (read back {})", uint32(*stat), *b, *value,
+                MWMetaMechanics::GetMechanicParam(*stat, *b, -1)));
+            return true;
+        }
+        if (w == "spell" && a && b)
+        {
+            Optional<uint32> spellId = Acore::StringTo<uint32>(*a);
+            Optional<uint8> stat = Acore::StringTo<uint8>(*b);
+            if (!spellId || !stat)
+                return Fail(handler, "Usage: .mwmeta mech spell <spellId> <stat>");
+            MWMetaMechanics::AddMechanicSpell(*spellId, *stat);
+            handler->SendSysMessage(Acore::StringFormat("Meta mechanics: spell {} is a mechanic spell: {}, stat {}", *spellId,
+                MWMetaMechanics::IsMechanicSpell(*spellId) ? "yes" : "no", uint32(MWMetaMechanics::GetMechanicSpellStat(*spellId))));
+            return true;
+        }
+        if (w == "runefree" && a && b)
+        {
+            Player* target = ObjectAccessor::FindPlayerByName(*a, false);
+            if (!target)
+                return Fail(handler, "No online player " + *a);
+            bool const on = *b == "on";
+            s_mechTestRuneFreeGuid.store(on ? target->GetGUID().GetRawValue() : 0);
+            handler->SendSysMessage(Acore::StringFormat("Meta mechanics test: {}'s rune costs {}", target->GetName(), on ? "skipped (OnSpellIgnoreRuneCost)" : "stock"));
+            LOG_INFO("server.mwmeta", "mwmeta mech: the core test rune-cost hook is {} for {} ({})", on ? "on" : "off", target->GetName(), target->GetGUID().ToString());
+            return true;
+        }
+        if (w == "pet")
+        {
+            Player* player = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+            Creature* creature = handler->getSelectedCreature();
+            if (!player || !creature)
+                return Fail(handler, "Select a creature in game");
+            handler->SendSysMessage(Acore::StringFormat("Player::IsModulePet({} {}): {}", creature->GetEntry(), creature->GetName(), player->IsModulePet(creature) ? "true" : "false"));
+            return true;
+        }
+        return Fail(handler, "Usage: .mwmeta mech [list | set <stat> <name> <value> | spell <spellId> <stat> | clear | runefree <name> on|off | pet]");
+    }
+
+public:
+    // 36-X4: the player whose rune costs the core test hook skips (0: none); written by the command, read in casts on map threads
+    static std::atomic<uint64> s_mechTestRuneFreeGuid;
+
+private:
     static bool HandleTuneCommand(ChatHandler* handler, Optional<std::string> key, Optional<std::string> value)
     {
         if (!key || !value)
@@ -909,8 +988,28 @@ public:
     }
 };
 
+std::atomic<uint64> mwmeta_commandscript::s_mechTestRuneFreeGuid{ 0 };
+
+// MW-DEV 36-X4: the core's test reader of OnSpellIgnoreRuneCost (.mwmeta mech runefree): only for the one player the command named; nobody by default
+class mwmeta_mech_test_allspellscript : public AllSpellScript
+{
+public:
+    mwmeta_mech_test_allspellscript() : AllSpellScript("mwmeta_mech_test_allspellscript", { ALLSPELLHOOK_ON_SPELL_IGNORE_RUNE_COST }) { }
+
+    void OnSpellIgnoreRuneCost(Spell* spell, bool& ignore) override
+    {
+        uint64 const guid = mwmeta_commandscript::s_mechTestRuneFreeGuid.load();
+        if (guid && spell->GetCaster() && spell->GetCaster()->GetGUID().GetRawValue() == guid)
+        {
+            ignore = true;
+            LOG_INFO("server.mwmeta", "mwmeta mech: test rune-cost skip for spell {} ({})", spell->GetSpellInfo()->Id, spell->GetCaster()->GetName());
+        }
+    }
+};
+
 void AddSC_mwmeta_commandscript()
 {
     new mwmeta_commandscript();
     new mwmeta_worldscript();
+    new mwmeta_mech_test_allspellscript();
 }

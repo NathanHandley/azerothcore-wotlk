@@ -5714,6 +5714,12 @@ SpellCastResult Spell::CheckRuneCost(uint32 RuneCostID)
     if (!player->IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_ABILITY))
         return SPELL_CAST_OK;
 
+    // MergedWorlds (MW-DEV 36-X4, research 36 D1729): a module may make this cast cost no runes (Desperate Casting); then there is nothing to check
+    bool ignoreRuneCost = false;
+    sScriptMgr->OnSpellIgnoreRuneCost(this, ignoreRuneCost);
+    if (ignoreRuneCost)
+        return SPELL_CAST_OK;
+
     SpellRuneCostEntry const* src = sSpellRuneCostStore.LookupEntry(RuneCostID);
 
     if (!src)
@@ -5750,6 +5756,10 @@ SpellCastResult Spell::CheckRuneCost(uint32 RuneCostID)
     return SPELL_CAST_OK;
 }
 
+// MergedWorlds (MW-DEV 36-X4): when OnSpellIgnoreRuneCost skips a spell's rune cost, the runic power it gives is still given (a gain, not a cost; research 36
+// CQ26 / O-240 name costs only).  The Integrator's default, not an owner ruling: false here makes a skipped rune cost give no runic power either
+static constexpr bool MW_RUNE_COST_SKIP_KEEPS_RUNIC_GAIN = true;
+
 void Spell::TakeRunePower(bool didHit)
 {
     Unit* unitCaster = m_caster->ToUnit();
@@ -5765,6 +5775,17 @@ void Spell::TakeRunePower(bool didHit)
 
     Player* player = unitCaster->ToPlayer();
     m_runesState = player->GetRunesState();                 // store previous state
+
+    // MergedWorlds (MW-DEV 36-X4, D1729): no rune is spent when a module skips the cost; the runic power gain follows MW_RUNE_COST_SKIP_KEEPS_RUNIC_GAIN
+    bool ignoreRuneCost = false;
+    sScriptMgr->OnSpellIgnoreRuneCost(this, ignoreRuneCost);
+    if (ignoreRuneCost)
+    {
+        if (MW_RUNE_COST_SKIP_KEEPS_RUNIC_GAIN && didHit)
+            if (int32 rp = int32(runeCostData->runePowerGain * sWorld->getRate(RATE_POWER_RUNICPOWER_INCOME)))
+                player->ModifyPower(POWER_RUNIC_POWER, int32(rp));
+        return;
+    }
 
     int32 runeCost[NUM_RUNE_TYPES];                         // blood, frost, unholy, death
 
