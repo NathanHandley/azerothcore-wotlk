@@ -762,7 +762,18 @@ bool Player::ConsumeAppearanceItem(uint8 bag, uint8 slot, ObjectGuid itemGuid, s
 
 namespace
 {
-    constexpr uint8 MW_TRANSMOG_STATE_VERSION = 1;              // SMSG_MW_TRANSMOG_STATE (0x550), 66e design 7.2
+    constexpr uint8 MW_TRANSMOG_STATE_VERSION = 2;              // SMSG_MW_TRANSMOG_STATE (0x550), 66e design 7.2; 2: the worn rows (66i-Q1, round 36)
+
+    // 66i-Q1: the look slots that have worn rows: every slot of a handler's mask, over the worlds other than Azeroth (Azeroth's body is the worn item)
+    uint32 WornRowSlotMask()
+    {
+        uint32 mask = 0;
+        for (uint8 world = 0; world < MAX_MW_WORLDS; ++world)
+            if (world != MW_WORLD_AZEROTH)
+                if (MWAppearanceHandler const* handler = MWAppearance::GetHandler(world))
+                    mask |= handler->GetSlotMask();
+        return mask & MW_APPEARANCE_ALL_SLOTS;
+    }
     constexpr uint32 MW_TRANSMOG_PREVIEW_BODY_MAX = 32;         // E19
 
     char const* LookCauseName(uint8 cause)
@@ -1166,9 +1177,22 @@ char const* Player::_CheckLookChange(MWAppearanceHandler const* handler, MWLookC
 }
 
 // 0x550 (7.2): u8 version, u32 learnedCount, u8 shownWorld, u8 worldCount; per world with a handler: u8 world, u32 slotMask, u32 coveredMask, u8 bodyLength,
-// body, u8 appliedCount, per row u8 slot, u32 item, u8 flags (1 hidden), u32 preview; then u16 outfitCount and the outfits (66e-2, PLAN-66e2 D1, NIT 6)
+// body, u8 appliedCount, per row u8 slot, u32 item, u8 flags (1 hidden), u32 preview; then u16 outfitCount and the outfits (66e-2, PLAN-66e2 D1, NIT 6);
+// version 2 (66i-Q1, round 36): then the worn rows (below).  Every byte before the worn rows is version 1's, so a version 1 reader that stops after the
+// outfits reads version 2 unchanged
 void Player::SendTransmogState(char const* why)
 {
+    // 66i-Q1: MW_TRANSMOG_PREVIEW_NONE belongs to worn rows only; an applied or outfit row with it is sent as 0 (Item.dbc) and logged
+    auto offeredPreview = [this](MWAppearanceHandler const* handler, ItemTemplate const* proto, uint8 world, uint8 slot, char const* row) -> uint32
+    {
+        uint32 const value = proto ? handler->GetPreviewValue(this, proto, slot) : 0u;
+        if (value != MW_TRANSMOG_PREVIEW_NONE)
+            return value;
+        LOG_ERROR(MW_TRANSMOG_LOG, "Player::SendTransmogState: player {} ({}): world {}'s handler answered MW_TRANSMOG_PREVIEW_NONE for an {} row (slot {}, item {}); sent 0",
+            GetName(), GetGUID().ToString(), uint32(world), row, uint32(slot), proto->ItemId);
+        return 0u;
+    };
+
     WorldPacket data(SMSG_MW_TRANSMOG_STATE, 64);
     data << uint8(MW_TRANSMOG_STATE_VERSION);
     data << uint32(GetLearnedAppearanceCount());
@@ -1208,7 +1232,7 @@ void Player::SendTransmogState(char const* why)
             data << uint8(slot);
             data << uint32(look.hidden ? 0u : look.item);
             data << uint8(look.hidden ? 1 : 0);
-            data << uint32(proto ? handler->GetPreviewValue(this, proto, slot) : 0u);
+            data << uint32(offeredPreview(handler, proto, world, slot, "applied"));
             ++applied;
         }
         data.put<uint8>(appliedCountPos, applied);
@@ -1241,15 +1265,56 @@ void Player::SendTransmogState(char const* why)
             data << uint8(slot);
             data << uint32(look.hidden ? 0u : look.item);
             data << uint8(look.hidden ? 1 : 0);
-            data << uint32(proto ? handler->GetPreviewValue(this, proto, slot) : 0u);
+            data << uint32(offeredPreview(handler, proto, outfit.world, slot, "outfit"));
             ++slotCount;
         }
         data.put<uint8>(slotCountPos, slotCount);
     }
     data.put<uint16>(outfitCountPos, outfitCount);
+    // 66i-Q1 (version 2): u8 wornWorldCount; per world with a handler, Azeroth excepted (its body is the worn item): u8 world, u8 wornCount; per row u8 slot,
+    // u32 item (the WORN item, GetItemByPos: the wardrobe's "worn item" cell, not the shown look; the hide flags are not applied), u32 preview (the handler's
+    // GetPreviewValue on it; MW_TRANSMOG_PREVIEW_NONE: this body draws nothing there).  Rows only for the world's look slots that hold a worn item
+    size_t const wornWorldCountPos = data.wpos();
+    data << uint8(0);
+    uint8 wornWorlds = 0;
+    uint32 wornRows = 0;
+    for (uint8 world = 0; world < MAX_MW_WORLDS; ++world)
+    {
+        if (world == MW_WORLD_AZEROTH)
+            continue;
+        MWAppearanceHandler const* handler = MWAppearance::GetHandler(world);
+        if (!handler)
+            continue;
+        ++wornWorlds;
+        data << uint8(world);
+        size_t const wornCountPos = data.wpos();
+        data << uint8(0);
+        uint8 worn = 0;
+        uint32 const slotMask = handler->GetSlotMask();
+        for (uint8 slot = 0; slot < MW_APPEARANCE_SLOTS; ++slot)
+        {
+            if (!(slotMask & (1u << slot)))
+                continue;
+            Item const* item = GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+            if (!item)
+                continue;
+            data << uint8(slot);
+            data << uint32(item->GetEntry());
+            data << uint32(handler->GetPreviewValue(this, item->GetTemplate(), slot));
+            ++worn;
+        }
+        data.put<uint8>(wornCountPos, worn);
+        wornRows += worn;
+    }
+    data.put<uint8>(wornWorldCountPos, wornWorlds);
+    for (uint8 slot = 0; slot < MW_APPEARANCE_SLOTS; ++slot)
+    {
+        Item const* item = GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        m_mwSentWornEntry[slot] = item ? item->GetEntry() : 0;
+    }
     // The proof's read of what the client got (the client reads it from 66h on): one INFO line; the body as hex at DEBUG (Lane Core S2)
-    LOG_INFO(MW_TRANSMOG_LOG, "Player::SendTransmogState: player {} ({}) sent SMSG_MW_TRANSMOG_STATE ({}), {} bytes, shown world {}, {} worlds", GetName(),
-        GetGUID().ToString(), why, uint32(data.size()), uint32(m_mwShownIdentityWorld), uint32(worldCount));
+    LOG_INFO(MW_TRANSMOG_LOG, "Player::SendTransmogState: player {} ({}) sent SMSG_MW_TRANSMOG_STATE ({}), {} bytes, shown world {}, {} worlds, {} worn rows", GetName(),
+        GetGUID().ToString(), why, uint32(data.size()), uint32(m_mwShownIdentityWorld), uint32(worldCount), wornRows);
     if (sLog->ShouldLog(MW_TRANSMOG_LOG, LogLevel::LOG_LEVEL_DEBUG))
     {
         std::string hex;
@@ -1262,6 +1327,19 @@ void Player::SendTransmogState(char const* why)
     uint32 const now = getMSTime();
     m_mwTransmogStateSentMS = now ? now : 1;
     m_mwTransmogResyncPending = false;
+    m_mwTransmogResyncWhy = "resync";
+}
+
+void Player::NoteWornLookChange(uint8 slot, Item const* worn)
+{
+    if (!m_mwTransmogStateSentMS || slot >= MW_APPEARANCE_SLOTS)
+        return;                                         // before the login 0x550 (which carries the worn rows), or not a look slot
+    uint32 const entry = worn ? worn->GetEntry() : 0;
+    if (m_mwSentWornEntry[slot] == entry || !(WornRowSlotMask() & (1u << slot)))
+        return;                                         // the same item as sent (an apply's refresh, a swap of twins), or no worn row shows the slot
+    if (!m_mwTransmogResyncPending)
+        m_mwTransmogResyncWhy = "worn";
+    m_mwTransmogResyncPending = true;                   // never sent here: the setter runs mid-swap and in the login load (UpdateTransmogStateResync sends)
 }
 
 void Player::RequestTransmogStateResync()
@@ -1275,7 +1353,7 @@ void Player::RequestTransmogStateResync()
 void Player::UpdateTransmogStateResync()
 {
     if (m_mwTransmogResyncPending && getMSTimeDiff(m_mwTransmogStateSentMS, getMSTime()) >= MW_TRANSMOG_STATE_RESYNC_MS)
-        SendTransmogState("resync");
+        SendTransmogState(m_mwTransmogResyncWhy);
 }
 
 // ======================================================================================================================================================
