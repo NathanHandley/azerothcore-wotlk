@@ -76,12 +76,14 @@ namespace
     constexpr uint32 BACKSTOP_EXTRA_MS = 5000;      // PLAN.md: the summon's backstop is the life + 5000 ms
     constexpr uint8 LOOK_WORN_ITEMS = 0xFF;         // 29-E2c: no seated class owns the shown spell: the look's items are the worn ones
     constexpr uint32 APPARITION_FACTION = 35;       // friendly to all
-    // 29-L T3 (D1227, Q8): a melee partner (DmgClass MELEE, or a range above 0 and at most MELEE_RANGE_YD) stands at the target's combat reach +
+    // 29-L T3 (D1227, Q8): a melee partner (DmgClass MELEE, a SPELL_RANGE_MELEE range row, or a range above 0 and at most MELEE_RANGE_YD) stands
+    // at the target's combat reach +
     // MELEE_SPOT_EXTRA_YD, 45 degrees off the target-to-player line; refused (beside the player instead) when the spot is more than
     // MELEE_SPOT_MAX_DZ off the target's height or out of sight of the target or the player
     constexpr float MELEE_RANGE_YD = 5.0f;
     constexpr float MELEE_SPOT_EXTRA_YD = 1.0f;
     constexpr float MELEE_SPOT_MAX_DZ = 3.0f;
+    constexpr float MELEE_SPOT_MIN_YD = 0.5f;      // a collision at once leaves the spot on the target: refused
 
     // 29-L T3 (D1229, GAP N4): the flares, index 1-5.  Kits read from the env's deployed DBC (Build\bin\RelWithDebInfo\data\dbc, Spell.dbc
     // SpellVisual field, SpellVisual.dbc precast/cast/impact kits; 2026-12-19).  Which kit looks right on a creature is not confirmed (Nathan's eyes)
@@ -326,20 +328,27 @@ namespace
             return false;
         if (info->DmgClass == SPELL_DAMAGE_CLASS_MELEE)
             return true;
+        // Lane Core (29-L departure 5): a stock melee range row counts whatever its max is
+        if (info->RangeEntry && (info->RangeEntry->Flags & SPELL_RANGE_MELEE))
+            return true;
         float const range = info->GetMaxRange(false);
         return range > 0.0f && range <= MELEE_RANGE_YD;
     }
 
     // 29-L T3 (D1227, Q8 with Lane Core's correction): beside the target on the player's side, at its combat reach + 1 yd, 45 degrees off the
-    // target-to-player line.  GetNearPosition's MovePosition puts the spot on the ground (map height, backing off a steep step, then
-    // UpdateGroundPositionZ); the sight check here (from the target and from the player) and the height check refuse a spot inside geometry or
-    // off the floor.  False: beside the player as before
+    // target-to-player line (the angle from the target toward the player, never a fixed one).  Lane Core (departure 4): the point comes from
+    // MovePositionToFirstCollision from the target, which stops at the first vmap or object collision and puts it on the ground, so it is never
+    // inside geometry or under the floor; then the sight check (from the target and from the player) and the height check, and a spot the
+    // collision left on the target is refused too.  False: beside the player as before.  Map thread only (the cast path, .mwlink preview)
     bool MeleeSpot(Player* player, Unit* target, Position& pos)
     {
         if (!target->IsInWorld() || !target->IsAlive() || target->GetMap() != player->GetMap())
             return false;
-        pos = target->GetNearPosition(target->GetCombatReach() + MELEE_SPOT_EXTRA_YD, target->GetRelativeAngle(player) + float(M_PI) / 4.0f);
-        if (std::fabs(pos.GetPositionZ() - target->GetPositionZ()) > MELEE_SPOT_MAX_DZ ||
+        pos = target->GetPosition();
+        // MovePositionToFirstCollision adds the target's orientation to the angle: the relative angle to the player + 45 degrees
+        target->MovePositionToFirstCollision(pos, target->GetCombatReach() + MELEE_SPOT_EXTRA_YD, target->GetRelativeAngle(player) + float(M_PI) / 4.0f);
+        if (target->GetExactDist2d(pos.GetPositionX(), pos.GetPositionY()) < MELEE_SPOT_MIN_YD ||
+            std::fabs(pos.GetPositionZ() - target->GetPositionZ()) > MELEE_SPOT_MAX_DZ ||
             !target->IsWithinLOS(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ()) ||
             !player->IsWithinLOS(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ()))
         {
