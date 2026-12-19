@@ -1364,7 +1364,8 @@ void Player::UpdateTransmogStateResync()
 
 namespace
 {
-    constexpr uint8 MW_TRANSMOG_LIST_VERSION = 1;               // SMSG_MW_TRANSMOG_LIST (0x552)
+    constexpr uint8 MW_TRANSMOG_LIST_VERSION = 1;               // SMSG_MW_TRANSMOG_LIST (0x552) mode 0, the page
+    constexpr uint8 MW_TRANSMOG_STATUS_VERSION = 2;             // 0x552 mode 1, the status answer: 2 adds the world mask tail (66i-Q2)
     constexpr uint8 MW_TRANSMOG_LIST_MODE_PAGE = 0;
     constexpr uint8 MW_TRANSMOG_LIST_MODE_STATUS = 1;
     constexpr uint8 MW_TRANSMOG_LIST_SORT_NAME = 0;
@@ -1816,22 +1817,31 @@ void Player::SendTransmogListPage(uint8 world, uint8 slot, uint16 offset, uint8 
     SendDirectMessage(&data);
 }
 
-// 0x552 mode 1 (E20): u8 version, u8 mode 1, u8 n; per item u32 item, u8 status (MWTransmogItemStatus)
+// 0x552 mode 1 (E20; version 2, 66i-Q2): u8 version 2, u8 mode 1, u8 n; per item u32 item, u8 status (MWTransmogItemStatus); then the tail, n x u32
+// worldMask in the same order (bit w: a look in world w; MWAppearance::GetLookWorldMask).  The mask is 0 exactly when the status is NO_LOOK (both
+// come from the one mask).  A version 1 reader reads the entries and ignores the tail
 void Player::SendTransmogItemStatus(std::vector<uint32> const& items)
 {
-    WorldPacket data(SMSG_MW_TRANSMOG_LIST, 3 + items.size() * 5);
-    data << uint8(MW_TRANSMOG_LIST_VERSION);
+    WorldPacket data(SMSG_MW_TRANSMOG_LIST, 3 + items.size() * 9);
+    data << uint8(MW_TRANSMOG_STATUS_VERSION);
     data << uint8(MW_TRANSMOG_LIST_MODE_STATUS);
     data << uint8(items.size());
+    std::vector<uint32> masks;
+    masks.reserve(items.size());
     for (uint32 const entry : items)
     {
         ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
+        // 66i-Q2 N3: when 18.30c's play filter (D905) lands, drop the worlds this client does not play from the mask, as 21.1's list does
+        uint32 const worldMask = proto ? MWAppearance::GetLookWorldMask(proto) : 0;
         uint8 status = MW_TRANSMOG_STATUS_NO_LOOK;
-        if (proto && MWAppearance::GetLookWorldMask(proto) != 0)
+        if (worldMask != 0)
             status = HasLearnedAppearance(entry) ? MW_TRANSMOG_STATUS_COLLECTED : TeachesNewLook(proto) ? MW_TRANSMOG_STATUS_NEW_LOOK : MW_TRANSMOG_STATUS_ALL_KNOWN;
         data << uint32(entry);
         data << uint8(status);
+        masks.push_back(worldMask);
     }
+    for (uint32 const worldMask : masks)
+        data << uint32(worldMask);
     LOG_DEBUG(MW_TRANSMOG_LOG, "Player::SendTransmogItemStatus: player {} ({}): {} items, {} bytes", GetName(), GetGUID().ToString(), uint32(items.size()), uint32(data.size()));
     LogBodyHex("SendTransmogItemStatus", this, data);
     SendDirectMessage(&data);
