@@ -184,6 +184,7 @@ public: /* WorldScript */
     void OnStartup();
     void OnShutdown();
     void OnBeforeWorldInitialized();
+    void OnWorldDataLoaded();         // MergedWorlds (COH-TAKEOVER)
     void OnAfterUnloadAllMaps();
 
 public: /* FormulaScript */
@@ -714,6 +715,7 @@ public: /* SpellSC */
     void OnDispelSelection(Spell* spell, Unit* target, DispelChargesList& dispelList, bool& inListOrder); // MergedWorlds
     void OnSpellCalcCastTime(Spell* spell, int32& castTime); // MergedWorlds
     void OnSpellIgnoreMinRange(Spell* spell, bool& ignoreMinRange); // MergedWorlds
+    void OnSpellIgnoreRuneCost(Spell* spell, bool& ignore); // MergedWorlds (36-X4)
     void OnSpellMaxRange(Spell* spell, float& maxRange); // MergedWorlds
     void OnSpellCalcPowerCost(Spell* spell, int32& powerCost); // MergedWorlds
     void OnSpellModifyRange(WorldObject const* caster, SpellInfo const* spellInfo, float& range); // MergedWorlds

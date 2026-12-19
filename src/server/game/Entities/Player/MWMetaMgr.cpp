@@ -1037,3 +1037,73 @@ bool MWMetaMgr::TuneSetting(std::string const& key, std::string const& value, st
     reply = Acore::StringFormat("no setting '{}' (.mwmeta tune lists them)", key);
     return false;
 }
+
+// ======================================================================================================================================================
+// MW-DEV 36-X4 (research 36 D1707): the mechanic registry (MWMetaMgr.h).  Written on the world thread with the maps idle, read after: no lock
+// ======================================================================================================================================================
+
+namespace
+{
+    std::map<std::pair<uint8, std::string>, int32, std::less<>> s_mechanicParams;
+    std::unordered_map<uint32, uint8> s_mechanicSpells;
+}
+
+void MWMetaMechanics::Clear()
+{
+    s_mechanicParams.clear();
+    s_mechanicSpells.clear();
+}
+
+void MWMetaMechanics::SetParam(uint8 stat, std::string const& name, int32 value)
+{
+    s_mechanicParams[std::make_pair(stat, name)] = value;
+}
+
+bool MWMetaMechanics::HasMechanicParam(uint8 stat, std::string_view name)
+{
+    return s_mechanicParams.find(std::make_pair(stat, std::string(name))) != s_mechanicParams.end();
+}
+
+int32 MWMetaMechanics::GetMechanicParam(uint8 stat, std::string_view name, int32 fallback)
+{
+    auto const itr = s_mechanicParams.find(std::make_pair(stat, std::string(name)));
+    return itr != s_mechanicParams.end() ? itr->second : fallback;
+}
+
+void MWMetaMechanics::AddMechanicSpell(uint32 spellId, uint8 stat)
+{
+    if (spellId)
+        s_mechanicSpells[spellId] = stat;
+}
+
+bool MWMetaMechanics::IsMechanicSpell(uint32 spellId)
+{
+    return s_mechanicSpells.find(spellId) != s_mechanicSpells.end();
+}
+
+uint8 MWMetaMechanics::GetMechanicSpellStat(uint32 spellId)
+{
+    auto const itr = s_mechanicSpells.find(spellId);
+    return itr != s_mechanicSpells.end() ? itr->second : 0;
+}
+
+bool MWMetaMechanics::IsFilled()
+{
+    return !s_mechanicParams.empty() || !s_mechanicSpells.empty();
+}
+
+uint32 MWMetaMechanics::GetParamCount()
+{
+    return uint32(s_mechanicParams.size());
+}
+
+uint32 MWMetaMechanics::GetSpellCount()
+{
+    return uint32(s_mechanicSpells.size());
+}
+
+void MWMetaMechanics::ForEachParam(std::function<void(uint8 stat, std::string const& name, int32 value)> const& fn)
+{
+    for (auto const& [key, value] : s_mechanicParams)
+        fn(key.first, key.second, value);
+}

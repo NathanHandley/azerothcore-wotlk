@@ -700,6 +700,15 @@ namespace VMAP
                 }
             }
 
+            // MergedWorlds (COH-NANWMO): a model with no collision vertices (a City of Heroes mission piece that only places a doodad without
+            // collision) has no bounds: AABox() is NaN, which the worldserver rejects at load ("has invalid v1(nan...)").  It is left out of the
+            // list instead, so its GameObject has no collision model, as before
+            if (boundEmpty)
+            {
+                std::cout << "\nModel " << model_name << " has no collision, skipped" << std::endl;
+                continue;
+            }
+
             fwrite(&displayId, sizeof(uint32), 1, model_list_copy);
             fwrite(&isWmo, sizeof(uint8), 1, model_list_copy);
             fwrite(&name_length, sizeof(uint32), 1, model_list_copy);

@@ -95,6 +95,11 @@ void ScriptMgr::OnSpellIgnoreMinRange(Spell* spell, bool& ignoreMinRange)
     CALL_ENABLED_HOOKS(AllSpellScript, ALLSPELLHOOK_ON_SPELL_IGNORE_MIN_RANGE, script->OnSpellIgnoreMinRange(spell, ignoreMinRange));
 }
 
+void ScriptMgr::OnSpellIgnoreRuneCost(Spell* spell, bool& ignore)
+{
+    CALL_ENABLED_HOOKS(AllSpellScript, ALLSPELLHOOK_ON_SPELL_IGNORE_RUNE_COST, script->OnSpellIgnoreRuneCost(spell, ignore));
+}
+
 void ScriptMgr::OnSpellMaxRange(Spell* spell, float& maxRange)
 {
     CALL_ENABLED_HOOKS(AllSpellScript, ALLSPELLHOOK_ON_SPELL_MAX_RANGE, script->OnSpellMaxRange(spell, maxRange));

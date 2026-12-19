@@ -43,6 +43,9 @@ struct ItemTemplate;
 // MW-DEV 66e-1 (E16, D805): the slots whose look needs a worn item to show (main hand, off hand, ranged); every other look slot shows with nothing worn
 #define MW_LOOK_WEAPON_SLOTS                ((1u << 15) | (1u << 16) | (1u << 17))
 #define MW_TRANSMOG_STATE_RESYNC_MS         250                  // E23, Rev 2 S3: at most one 0x550 per 250 ms window after a dropped or refused request
+// MW-DEV 66i-Q1 (round 36): a GetPreviewValue answer meaning "this world's body draws nothing in this slot for this item" (0 still means "use Item.dbc").
+// Sent only in 0x550's worn rows: an applied or outfit row answered with it is sent as 0, with an ERROR line (applied looks are offered looks)
+#define MW_TRANSMOG_PREVIEW_NONE            0xFFFFFFFFu
 
 // MW-DEV 66e-1 (66e design Rev 2 S2, R11): the visible fields follow a shown Midgard identity (E13).  If P19 finds the client hangs a WoW item model on the
 // sprite from those fields, set this to false: the fields then carry Azeroth's looks under a sprite (Rev 0), with no other change
@@ -147,7 +150,8 @@ public:
     // The slot's name in the chat line and the list ("Upper Headgear").  nullptr: the stock slot name.  A constant
     virtual char const* GetSlotName(uint8 /*slot*/) const { return nullptr; }
     // 66b P7/P8 (E19): what a client cell needs to preview this look on this world's body.  0: none (the client uses Item.dbc).  The player's
-    // thread; memory only
+    // thread; memory only.  66i-Q1: also asked for the WORN item of each of the world's look slots (0x550 v2's worn rows), where the item may be one
+    // the world never offers as a look; MW_TRANSMOG_PREVIEW_NONE there means this body draws nothing for it (allowed in worn rows only)
     virtual uint32 GetPreviewValue(Player const* /*player*/, ItemTemplate const* /*proto*/, uint8 /*slot*/) const { return 0; }
     // E19: the body this world's previews dress.  Appended to 0x550 as a length-prefixed blob, at most 32 bytes (more is cut and logged).  Nothing:
     // the client shows "Shown when you are in <world>" (D815 step 3).  The player's thread; memory only
