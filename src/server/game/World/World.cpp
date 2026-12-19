@@ -992,6 +992,8 @@ void World::SetInitialWorldSettings()
     // MergedWorlds devops: everything above that needs the characters or auth database was put off (MW_STANDBY_DEFER); everything
     // below belongs to being the realm.  A standby process waits here for its takeover, then runs what was put off and goes on.
     // In any other process this returns at once
+    // MergedWorlds (COH-TAKEOVER): the modules' world-data loads first, so a standby process has them done before it is the realm
+    sScriptMgr->OnWorldDataLoaded();
     sMWStandby->WaitForTakeover();
 
     ///- Initialize game time and timers
