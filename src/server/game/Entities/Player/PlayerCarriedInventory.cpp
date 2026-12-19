@@ -2621,7 +2621,15 @@ uint32 Player::MailItemsWithNoRoom(uint32 itemEntry, uint32 owed, uint32 notStor
         proto->ItemId, proto->Name1);
     std::string const what = mailed > 1 ? Acore::StringFormat("{} x{}", link, mailed) : link;
     bool const frozen = AreCarriedSlotsBorrowed();
-    if (frozen)
+    // C4 step A2 (DESIGN-C4 K2/K3): no loaded inventory may hold the item here (the item's world keeps it out of Shared and no inventory of its world
+    // is loaded: an RO item away from Midgard), so it is no lack of room and the line says why
+    bool worldKept = !frozen && IsCarriedWorldItemAsked(this);
+    for (uint8 i = 0; i < MW_CARRIED_INVENTORY_COUNT && worldKept; ++i)
+        if ((i == MW_CARRIED_INVENTORY_SHARED || m_mwInventories[i].loaded) && CanInventoryHoldItem(i, proto))
+            worldKept = false;
+    if (worldKept)
+        _SendCarriedChatLine(Acore::StringFormat("{} stays in {}: it was sent to your mailbox.", what, MWWorlds::GetWorldName(proto->World)));
+    else if (frozen)
         _SendCarriedChatLine(Acore::StringFormat("Your bags in use have no room for {}, and your other bags are put away for now: it was sent to your mailbox.", what));
     else
         _SendCarriedChatLine(Acore::StringFormat("None of your bags has room for {}: it was sent to your mailbox.", what));
