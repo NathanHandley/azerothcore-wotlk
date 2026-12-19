@@ -2749,6 +2749,9 @@ bool Player::BeginClassSwitch(MWClassSwitchRequest const& request, uint32 castSp
         if (castResult != SPELL_CAST_OK)
         {
             m_mwClassSwitch = MWClassSwitchState();
+            // MW-DEV 68a (Lane Core nit, owed before 68c): this refusal ends no switch (no NotifyClassSwitchEnded), so the player's flag set above
+            // goes with it; today the next BeginClassSwitch overwrites it before any end, so nothing could read it stale, but nothing should rely on that
+            m_mwSwitchFromPlayer = false;
             // Round 33: the reason first (errgate's kind holds it; the cast result's number alone is masked to N); the old text follows unchanged
             LOG_INFO("server.mwclass", "Player::BeginClassSwitch cast failed ({}): player {} ({}) could not start the class change cast {} to {}: cast result {}",
                 GetSwitchCastFailureText(castResult), GetName(), GetGUID().ToString(), castSpellId, targetName, uint32(castResult));
