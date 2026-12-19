@@ -69,6 +69,15 @@ namespace MWWorlds
     // group as MWCharEnum::SharesPlace (a static_assert in MWCharEnum.h holds them together).  Rule checks (mw_world_rule) keep the raw world
     constexpr uint8 SetupKey(uint8 world) { return world == MW_WORLD_NORRATH ? uint8(MW_WORLD_AZEROTH) : world; }
 
+    // MW-DEV W7 (Nathan 2026-12-18 "Only use in its own world"; PLAN-W7 Rev 1): an item's use group.  Azeroth and Norrath are one group (Nathan: no
+    // cross-world use outside EverQuest + WoW in this release); every other world is its own.  A player uses an item only on a map of its group
+    constexpr uint8 GetItemUseGroup(uint8 world) { return world == MW_WORLD_NORRATH ? uint8(MW_WORLD_AZEROTH) : world; }
+    // "Azeroth or Norrath" for that group, else the world's name (GetWorldName)
+    char const* GetItemUseGroupName(uint8 world);
+    // W7's exemptions: an item usable in every world.  The list is empty (the Integrator, 2026-12-18): an item that is meant to be used across
+    // worlds is added here in the change that makes it.  Lock free, any thread
+    bool IsItemUsableAnywhere(uint32 itemEntry);
+
     // The equivalence sweep (GM .mwworld sweep, MW-DEV stage 1c): each world module registers the ID band test it used before the core knew
     // worlds, and the command compares it, ID by ID, with GetItemWorld / GetSpellWorld.  Registered from a module's script loader (startup, one
     // thread) and only read after, so no lock

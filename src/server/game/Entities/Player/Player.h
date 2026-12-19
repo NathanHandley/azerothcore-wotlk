@@ -2065,6 +2065,11 @@ public:
     // SwapItem (a bag with items entering a stock bag place) and MoveItemToCarriedInventory; never at a load (D306), and not for the stock places while
     // they are borrowed (AreCarriedSlotsBorrowed: _MaySelectedInventoryHold asks the item's world with MW_CARRIED_INVENTORY_COUNT instead)
     [[nodiscard]] bool CanInventoryHoldItem(uint8 inventory, ItemTemplate const* proto) const;
+    // MW-DEV W7 (PLAN-W7 Rev 1): a player's use (CMSG_USE_ITEM) or open (CMSG_OPEN_ITEM, isOpen) of item is allowed only on a map of the item's use
+    // group (MWWorlds::GetItemUseGroup).  False when refused, the refusal sent: the equip error that frees the client's lock, a cast result without
+    // text for an item with an on-use spell (no global cooldown left), the loot release for an open, and one chat line.  Asked by the two handlers
+    // only, before the bind on use and the item scripts (OnItemUse); GM, script and CastItemUseSpell paths are not asked
+    bool CheckItemWorldUse(Item* item, uint8 castCount, bool isOpen);
     [[nodiscard]] bool CanInventoryHoldItem(uint8 inventory, ItemTemplate const* proto, uint8 placeWorld) const;
     // Chunk 9.2b (research 13 section 4.5, D311): a game module has its own set of items in the stock carried slots (mod-rowow's Ragnarok set).  While
     // true the four inventories are frozen: nothing overflows into an inventory that is not selected, nothing moves between inventories, the world rule

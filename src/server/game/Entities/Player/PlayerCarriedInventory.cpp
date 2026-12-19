@@ -40,6 +40,7 @@
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
+#include "SpellMgr.h"
 #include "WorldSession.h"
 #include <algorithm>
 #include <map>
@@ -87,6 +88,34 @@ namespace
         return Acore::StringFormat("the world rule: the item is of {}, the {} inventory takes only items of {}", MWWorlds::GetWorldName(proto->World),
             CarriedInventoryNames[inventory], MWWorlds::GetWorldName(inventoryWorld));
     }
+}
+
+bool Player::CheckItemWorldUse(Item* item, uint8 castCount, bool isOpen)
+{
+    ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
+    if (!proto || MWWorlds::IsItemUsableAnywhere(proto->ItemId))
+        return true;
+    uint8 const placeWorld = MapWorlds::GetWorldOfMap(GetMapId());
+    if (MWWorlds::GetItemUseGroup(proto->World) == MWWorlds::GetItemUseGroup(placeWorld))
+        return true;
+
+    // The refusal: never SPELL_FAILED_DONT_REPORT (it leaves the client's global cooldown, T515/T519); SPELL_FAILED_CUSTOM_ERROR with custom error 0
+    // clears it and shows no text (its string isn't in GlobalStrings.lua), so the chat line is the only message.  The equip error frees the item's
+    // grey lock, as every other refusal of the use handler; an open's lock is freed only by a loot release for the item
+    SpellInfo const* useSpell = nullptr;
+    for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS && !isOpen && !useSpell; ++i)
+        if (proto->Spells[i].SpellId > 0 && proto->Spells[i].SpellTrigger == ITEM_SPELLTRIGGER_ON_USE)
+            useSpell = sSpellMgr->GetSpellInfo(proto->Spells[i].SpellId);
+    if (useSpell)
+        Spell::SendCastResult(this, useSpell, castCount, SPELL_FAILED_CUSTOM_ERROR);
+    SendEquipError(EQUIP_ERR_NONE, item, nullptr);
+    if (isOpen)
+        SendLootRelease(item->GetGUID());
+    ChatHandler(GetSession()).SendSysMessage(Acore::StringFormat("That item can only be used in {}.", MWWorlds::GetItemUseGroupName(proto->World)));
+    LOG_INFO("server.mwclass", "item world use refused: player {} ({}) {} item {} (entry {}, world {}) on map {} (world {})", GetName(),
+        GetGUID().GetCounter(), isOpen ? "opened" : "used", item->GetGUID().ToString(), proto->ItemId, MWWorlds::GetWorldName(proto->World), GetMapId(),
+        MWWorlds::GetWorldName(placeWorld));
+    return false;
 }
 
 bool Player::GetCarriedAddressInfo(uint8 bag, uint8& inventory, int8& bagPlace)

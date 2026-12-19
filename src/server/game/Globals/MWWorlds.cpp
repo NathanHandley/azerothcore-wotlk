@@ -164,6 +164,16 @@ char const* MWWorlds::GetWorldName(uint8 world)
     }
 }
 
+char const* MWWorlds::GetItemUseGroupName(uint8 world)
+{
+    return GetItemUseGroup(world) == MW_WORLD_AZEROTH ? "Azeroth or Norrath" : GetWorldName(world);
+}
+
+bool MWWorlds::IsItemUsableAnywhere(uint32 /*itemEntry*/)
+{
+    return false;
+}
+
 uint8 MWWorlds::GetBankWorld(uint8 world)
 {
     return world == MW_WORLD_NORRATH ? uint8(MW_WORLD_AZEROTH) : world;
