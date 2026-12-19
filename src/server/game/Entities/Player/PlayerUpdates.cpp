@@ -60,15 +60,26 @@ void Player::Update(uint32 p_time)
 
     sScriptMgr->OnPlayerBeforeUpdate(this, p_time);
 
-    // MW-DEV 21.1 (research 21 D903): the currency list one update after the update that saw the mark, sent only when its bytes differ.  A mark made
-    // by this tick's session packets (a GM command, a vendor) comes before this Update and before the tick's update fields leave at the end of the
-    // map's update, so the send waits one more update: the list then always leaves after the money field's own update (the proof's C2 found the
-    // same-tick send arriving first)
-    bool const currenciesDue = m_mwCurrenciesDue;
-    m_mwCurrenciesDue = m_mwCurrenciesDirty;
-    m_mwCurrenciesDirty = false;
-    if (currenciesDue)
+    // MW-DEV 21.1 (research 21 D903): the currency list after the map's next object update pass following the mark, sent only when its bytes
+    // differ.  Player::Update also runs on the map's zero-diff sub-ticks, which send no update fields (Map::Update returns before
+    // SendObjectUpdates), so counting Updates is not enough: the proof's C2 found the list arriving before the money field.  The first Update that
+    // sees a mark notes the map's pass; the list goes at the first Update after that pass has moved on (the send is checked first, so marks on every
+    // Update never hold it back; a change marked in the same Update as a send is in that send's bytes, and its own pass then finds them equal)
+    uint32 const objectUpdatePass = GetMap()->GetObjectUpdatePass();
+    if (m_mwCurrenciesDue && objectUpdatePass != m_mwCurrenciesDuePass)
+    {
+        m_mwCurrenciesDue = false;
         SendCurrenciesIfChanged();
+    }
+    if (m_mwCurrenciesDirty)
+    {
+        m_mwCurrenciesDirty = false;
+        if (!m_mwCurrenciesDue)
+        {
+            m_mwCurrenciesDue = true;
+            m_mwCurrenciesDuePass = objectUpdatePass;
+        }
+    }
 
     // undelivered mail
     if (m_nextMailDelivereTime && m_nextMailDelivereTime <= GameTime::GetGameTime().count())

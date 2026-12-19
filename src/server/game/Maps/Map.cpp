@@ -1913,6 +1913,7 @@ void Map::SendRemoveTransports(Player* player)
 
 void Map::SendObjectUpdates()
 {
+    ++_objectUpdatePass; // MW-DEV 21.1
     UpdateDataMapType update_players;
 
     while (!_updateObjects.empty())

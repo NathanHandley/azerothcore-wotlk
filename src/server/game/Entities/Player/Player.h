@@ -5625,7 +5625,8 @@ protected:
     // MW-DEV 21.1: the currency list's change mark, the bytes last sent (reserved to the largest message at the first send), whether any was sent,
     // the count sent this login (the GM line and the rig), and the once-a-login log of a list past MW_CURRENCIES_MAX
     bool m_mwCurrenciesDirty = true;
-    bool m_mwCurrenciesDue = false; // marked at the last Update: sent at this one
+    bool m_mwCurrenciesDue = false; // a mark seen: sent once the map's object update pass moves past m_mwCurrenciesDuePass
+    uint32 m_mwCurrenciesDuePass = 0;
     bool m_mwCurrenciesSent = false;
     bool m_mwCurrenciesOverLogged = false;
     uint32 m_mwCurrenciesSentCount = 0;

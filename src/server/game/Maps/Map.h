@@ -548,6 +548,10 @@ public:
         return GetGuidSequenceGenerator<high>().Generate();
     }
 
+    // MW-DEV 21.1: counts SendObjectUpdates passes (map thread); Player::Update sends the currency list once this has moved past the pass that
+    // follows its mark, so the list leaves after the update fields of the change
+    [[nodiscard]] uint32 GetObjectUpdatePass() const { return _objectUpdatePass; }
+
     void AddUpdateObject(Object* obj)
     {
         _updateObjects.insert(obj);
@@ -615,6 +619,7 @@ private:
     void ScriptsProcess();
 
     void SendObjectUpdates();
+    uint32 _objectUpdatePass = 0; // MW-DEV 21.1: GetObjectUpdatePass
 
     void UpdatePlayersRedirectKickEvent(uint32 diff);
 
