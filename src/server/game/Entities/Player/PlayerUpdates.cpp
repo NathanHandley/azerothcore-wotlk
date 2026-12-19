@@ -65,13 +65,14 @@ void Player::Update(uint32 p_time)
     // SendObjectUpdates), so counting Updates is not enough: the proof's C2 found the list arriving before the money field.  The first Update that
     // sees a mark notes the map's pass; the list goes at the first Update after that pass has moved on (the send is checked first, so marks on every
     // Update never hold it back; a change marked in the same Update as a send is in that send's bytes, and its own pass then finds them equal)
-    uint32 const objectUpdatePass = GetMap()->GetObjectUpdatePass();
-    if (m_mwCurrenciesDue && objectUpdatePass != m_mwCurrenciesDuePass)
+    Map* const currenciesMap = FindMap();
+    uint32 const objectUpdatePass = currenciesMap ? currenciesMap->GetObjectUpdatePass() : 0;
+    if (currenciesMap && m_mwCurrenciesDue && objectUpdatePass != m_mwCurrenciesDuePass)
     {
         m_mwCurrenciesDue = false;
         SendCurrenciesIfChanged();
     }
-    if (m_mwCurrenciesDirty)
+    if (currenciesMap && m_mwCurrenciesDirty) // with no map the mark waits
     {
         m_mwCurrenciesDirty = false;
         if (!m_mwCurrenciesDue)
