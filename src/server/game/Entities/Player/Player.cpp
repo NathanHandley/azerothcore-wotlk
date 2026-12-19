@@ -5101,8 +5101,9 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
                 }
 
                 // MW-DEV 66c (66e design Rev 2 section 2.4): the four transmog tables (learned, applied, outfits and their slots)
+                // MW-DEV 67a: and the equipment sets
                 for (CharacterDatabaseStatements appearanceStatement : { CHAR_DEL_MW_APPEARANCES_LEARNED, CHAR_DEL_MW_APPEARANCES_APPLIED, CHAR_DEL_MW_OUTFITS,
-                    CHAR_DEL_MW_OUTFIT_SLOTS })
+                    CHAR_DEL_MW_OUTFIT_SLOTS, CHAR_DEL_MW_EQUIP_SETS })
                 {
                     stmt = CharacterDatabase.GetPreparedStatement(appearanceStatement);
                     stmt->SetData(0, lowGuid);

@@ -2447,6 +2447,8 @@ void Player::SendClassSet()
     }
     // Stage 8 chunk 8.3: the equipment message after the class set (its containers and group masks follow the set)
     SendClassEquipment();
+    // MW-DEV 67a: the equipment sets after it (a set's "worn" mark follows the pair and the choices)
+    SendEquipSets();
     // Stage 9 chunk 9.3 (research 13 section 9.2): the carried inventories after the equipment message (the login and every class switch)
     SendCarriedInventories();
 

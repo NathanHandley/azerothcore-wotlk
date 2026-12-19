@@ -1368,6 +1368,8 @@ enum Opcodes : uint16
     CMSG_MW_TRANSMOG_OUTFIT_USE                     = 0x555, // MW-DEV 66e-2 transmog (66e design 7.2, E21): u8 ver 1, u8 world, u8 index, u8 source (0 window, 1 action bar or macro); one per 250 ms per session
     SMSG_MW_TRANSMOG_LEARNED                        = 0x556, // MW-DEV 66c transmog (research 20; 66e design 7.2): u8 ver 1, u32 learnedCount, u8 count, per item u32 item, u8 source, u8 worlds, per world u8 world + u32 slotMask
     CMSG_MW_TRANSMOG_CONSUME                        = 0x557, // MW-DEV 66d transmog (research 20 T.4; 66e design 7.2): u8 ver 1, u8 bag, u8 slot, u64 itemGuid; one per 200 ms per session
+    SMSG_MW_EQUIP_SETS                              = 0x55C, // MW-DEV 67a (research 22 5.4; PLAN-67a68a Rev 1 2.1): u8 ver 1, u8 groupCount, u8 count, per set u8 index, cstring name, cstring icon, u8 pWorld, u16 pClassId, u8 sWorld (0xFF none), u16 sClassId, u8 choice[groupCount] (0xFF not named)
+    CMSG_MW_EQUIP_SET                               = 0x55D, // MW-DEV 67a (PLAN-67a68a Rev 1 2.1): u8 ver 1, u8 action (1 save, 2 rename, 3 delete, 4 wear), u8 index (0-3), cstring name, cstring icon; one per 250 ms per session
     CMSG_MW_LINK_CAST_INTENT                        = 0x561, // MergedWorlds Ability Link (research 29 section 5, 29-E1): u8 ver, u8 cast count, u32 trigger, u32 partner, u8 source; just before CMSG_CAST_SPELL
     CMSG_MW_ACTION_LINK_SET                         = 0x562, // MergedWorlds Ability Link (29-E1): u8 ver, u8 button, u32 trigger, u32 partner (0 unlinks)
     SMSG_MW_ACTION_LINKS                            = 0x563, // MergedWorlds Ability Link (29-E1): u8 ver, u8 spec, u8 count, per link u8 button + u32 partner; after SMSG_ACTION_BUTTONS

@@ -214,6 +214,8 @@ public:
             { "takeoff",        HandleMWEquipTakeoffCommand,           rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "move",           HandleMWEquipMoveCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "check",          HandleMWEquipCheckCommand,             rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            // MW-DEV 67a: the equipment sets in memory (index, name, icon, saved pair, choices per group id)
+            { "sets",           HandleMWEquipSetsCommand,              rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             // Stage 8 chunk 8.5b: a class's item loses (or, with a negative number, regains) durability through the stock path, to break one and see it mended
             { "damage",         HandleMWEquipDamageCommand,            rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             // MW-DEV R8a-5 (W6, A3): Player::ConsumeClassContainerItemInEffect by hand; refused unless MW.SelfTest.Enable = 1 at startup (never on Live)
@@ -2576,6 +2578,29 @@ public:
         return true;
     }
 
+    // MW-DEV 67a: .mwequip sets [player]: the equipment sets as memory holds them, and the current choices for comparison
+    static bool HandleMWEquipSetsCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        std::string choices;
+        for (uint8 g = 0; g < MW_EQUIP_GROUP_COUNT; ++g)
+            choices += char('0' + player->GetEquipmentChoice(g));
+        uint32 count = 0;
+        for (uint8 i = 0; i < MW_EQUIP_SETS_MAX; ++i)
+        {
+            MWEquipSet const* set = player->GetEquipSet(i);
+            if (!set)
+                continue;
+            ++count;
+            handler->PSendSysMessage("mwequip sets: {}: set {} \"{}\" icon {} saved as ({}, {}) / ({}, {}) choices {}{}", player->GetName(), uint32(i), set->name, set->icon,
+                uint32(set->primaryWorld), set->primaryClassId, uint32(set->secondaryWorld), set->secondaryClassId, set->choices, set->choices.compare(0, choices.size(), choices) == 0 ? " (all as now)" : "");
+        }
+        handler->PSendSysMessage("mwequip sets: {}: {} sets; choices now {}; send hold {}", player->GetName(), count, choices, player->GetClassEquipmentSendHold());
+        return true;
+    }
+
     // Stage 9 chunk 9.1: .mwinv info [player]: the four inventories, which is selected, each one's class and items with their places; the rows of the
     // classes in no slot (stored: rows only)
     static bool HandleMWInvInfoCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
@@ -3210,6 +3235,7 @@ public:
             CMSG_MW_INVENTORY_MOVE_ALL,     // T172: the bulk move (two in a second, a stale world byte)
             CMSG_MW_EQ_AA_REQUEST, CMSG_MW_EQ_AA_APPLY,   // CORE-QUEUE 8a (research 34 D1640): the progression messages, as the AA screen will send them
             CMSG_MW_PROGRESSION_REQUEST,                  // CORE-QUEUE 8c (research 35 D1822): the summary request, as the Progression screen will send it
+            CMSG_MW_EQUIP_SET,                            // MW-DEV 67a: the equipment set request, as C12's set bar will send it (67b, 67c)
             CMSG_ITEM_REFUND,       // chunk 9.8: a refund of an item the client will not refund (a banked one), the way a modified client would send it
             // Stage 10 chunk 10.11's fix batch: a battleground queue joined, its invitation answered and the battleground left, as the client's PvP
             // frame sends them (the border's queue proofs, D384), where its protected calls cannot be made from the test rig

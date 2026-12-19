@@ -1401,7 +1401,42 @@ enum PlayerLoginQueryIndex
     PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_APPLIED        = 64,      // 66c (read by 66e): the applied looks (mw_character_appearance_applied)
     PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_OUTFITS        = 65,      // 66c (read by 66e-2): the outfits (mw_character_outfit)
     PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_OUTFIT_SLOTS   = 66,      // 66c (read by 66e-2): the outfits' slots (mw_character_outfit_slot)
+    PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_SETS                = 67,      // MW-DEV 67a: the equipment sets (mw_character_equip_set)
     MAX_PLAYER_LOGIN_QUERY
+};
+
+// MW-DEV 67a (research 22 sections 3.4 and 5.4, D932 to D934; PLAN-67a68a Rev 1 section 2): an equipment set, a named record of the group choices
+// (never of items), four per character.  choices: position i is equipment group id i (M10: keyed by group id, so a group added later appends and an
+// older set reads it as not named); '0' to '3' a choice (0 none, 1 the Primary, 2 the Secondary, 3 the Bonus), '-' not named.  The pair is the one
+// seated when it was saved, for the client's tooltip only (D933: a set is worn by slot under any pair)
+#define MW_EQUIP_SETS_MAX                   4
+#define MW_EQUIP_SET_NAME_MAX               16
+#define MW_EQUIP_SET_ICON_MAX               100
+#define MW_EQUIP_SET_CHOICES_MAX            64              // mw_character_equip_set.choices VARCHAR(64): room for 64 groups without a migration
+#define MW_EQUIP_SET_NOT_NAMED              '-'
+#define MW_EQUIP_SETS_PACKET_VERSION        1               // SMSG_MW_EQUIP_SETS (0x55C)
+#define MW_EQUIP_SET_REQUEST_VERSION        1               // CMSG_MW_EQUIP_SET (0x55D)
+#define MW_EQUIP_SET_REQUEST_INTERVAL_MS    250             // CMSG_MW_EQUIP_SET: one per 250 ms per session, the rest dropped
+static_assert(MW_EQUIP_GROUP_COUNT <= MW_EQUIP_SET_CHOICES_MAX, "a set's choices string holds one digit per equipment group");
+
+enum MWEquipSetAction : uint8
+{
+    MW_EQUIP_SET_ACTION_SAVE    = 1,                        // from the server's current choices (the client never sends choices, D958)
+    MW_EQUIP_SET_ACTION_RENAME  = 2,                        // name and icon
+    MW_EQUIP_SET_ACTION_DELETE  = 3,
+    MW_EQUIP_SET_ACTION_WEAR    = 4,
+};
+
+struct MWEquipSet
+{
+    bool used = false;
+    std::string name;
+    std::string icon;
+    uint8 primaryWorld = MW_CLASS_WORLD_NONE;
+    uint16 primaryClassId = 0;
+    uint8 secondaryWorld = MW_CLASS_WORLD_NONE;                     // MW_CLASS_WORLD_NONE: saved with no Secondary
+    uint16 secondaryClassId = 0;
+    std::string choices;
 };
 
 enum PlayerDelayedOperations
@@ -2266,6 +2301,20 @@ public:
     // SMSG_MW_EQUIPMENT (0x545): the class slots' containers and group masks, the choices, the covered-groups mask and (version 2) each covered
     // group's coverer slot.  Layout at the definition (PlayerClassEquipment.cpp)
     void SendClassEquipment();
+    // MW-DEV 67a (PLAN-67a68a Rev 1 section 2.3): the equipment sets.  Save takes the current choices of the groups any seated class has; Wear sets
+    // each named group whose class slot has the group, through SetEquipmentChoice, a refused group not stopping the others (D934), with one
+    // SMSG_MW_EQUIPMENT at the end (the send hold) and one chat line naming what was not changed; Rename and Delete change memory.  Each answers with
+    // SMSG_MW_EQUIP_SETS; nothing is written until the next save.  false with the reason (nothing changed) when refused.  The player's own thread
+    bool SaveEquipSet(uint8 index, std::string const& name, std::string const& icon, std::string* reason = nullptr);
+    bool RenameEquipSet(uint8 index, std::string const& name, std::string const& icon, std::string* reason = nullptr);
+    bool DeleteEquipSet(uint8 index, std::string* reason = nullptr);
+    bool WearEquipSet(uint8 index, std::string* reason = nullptr, uint32* changed = nullptr, uint32* refused = nullptr);
+    void SendEquipSets();
+    [[nodiscard]] MWEquipSet const* GetEquipSet(uint8 index) const { return index < MW_EQUIP_SETS_MAX && m_mwEquipSets[index].used ? &m_mwEquipSets[index] : nullptr; }
+    // The send hold (Lane Core Q-67-3: a counter, RAII): while held, SendClassEquipment only marks a send owed; the last release sends it once
+    void HoldClassEquipmentSend() { ++m_mwEquipSendHold; }
+    void ReleaseClassEquipmentSend();
+    [[nodiscard]] uint32 GetClassEquipmentSendHold() const { return m_mwEquipSendHold; }
     // EQWOW light source slot: whether an item may go in it, which only the module knows
     typedef bool (*LightSourceItemCheck)(uint32 itemEntry);
     static void SetLightSourceItemCheck(LightSourceItemCheck check) { s_lightSourceItemCheck = check; }
@@ -5083,6 +5132,9 @@ protected:
     // reason with line the chat line and detail the log detail
     void _LoadOutfits(PreparedQueryResult outfits, PreparedQueryResult slots);
     void _SaveOutfits(CharacterDatabaseTransaction trans);
+    // MW-DEV 67a: the equipment sets read at login (query 67) and written in the save when changed (DELETE, then one INSERT per set)
+    void _LoadEquipSets(PreparedQueryResult result);
+    void _SaveEquipSets(CharacterDatabaseTransaction trans);
     char const* _CheckLookChange(MWAppearanceHandler const* handler, MWLookChange const& change, uint32& seen, char const*& line, std::string& detail) const;
     bool _LearnAppearance(uint32 itemEntry, uint8 source, std::vector<uint32>* learned, bool* relabeled = nullptr);
     [[nodiscard]] bool _HoldsOwnAppearance(uint32 itemEntry) const;
@@ -5504,6 +5556,11 @@ protected:
     // the last save, deletes included (Lane Core D4)
     std::vector<MWOutfit> m_mwOutfits;
     std::set<uint16> m_mwOutfitsDirty;
+    // MW-DEV 67a: the equipment sets, changed since the last save; the send hold (HoldClassEquipmentSend) and whether a send is owed
+    MWEquipSet m_mwEquipSets[MW_EQUIP_SETS_MAX];
+    bool m_mwEquipSetsDirty = false;
+    uint32 m_mwEquipSendHold = 0;
+    bool m_mwEquipSendPending = false;
     // Stage 6 chunk 6.2 (the player's own thread): the gate switched off for this session (a take-over that did not commit: the character plays as
     // before chunk 6.2 until its next login, which tries again); the states to be worked out again; packets made quiet while the states change;
     // the live rows _LoadSpells held back from the map (spell, spec mask) for the gate to take over; the live rows of adopted spells still to be

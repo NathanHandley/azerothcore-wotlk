@@ -1161,6 +1161,10 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_DEL_MW_APPEARANCE_APPLIED_SLOT, "DELETE FROM mw_character_appearance_applied WHERE guid = ? AND world = ? AND slot = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_MW_OUTFITS, "SELECT world, outfit, name, icon FROM mw_character_outfit WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_OUTFITS, "DELETE FROM mw_character_outfit WHERE guid = ?", CONNECTION_ASYNC);
+    // MW-DEV 67a (PLAN-67a68a Rev 1 section 2.2): the equipment sets (choices: position i = equipment group id i)
+    PrepareStatement(CHAR_SEL_MW_EQUIP_SETS, "SELECT idx, name, icon, p_world, p_class, s_world, s_class, choices FROM mw_character_equip_set WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_EQUIP_SETS, "DELETE FROM mw_character_equip_set WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_EQUIP_SET, "INSERT INTO mw_character_equip_set (guid, idx, name, icon, p_world, p_class, s_world, s_class, choices) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_MW_OUTFIT_SLOTS, "SELECT world, outfit, slot, item, hidden FROM mw_character_outfit_slot WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_OUTFIT_SLOTS, "DELETE FROM mw_character_outfit_slot WHERE guid = ?", CONNECTION_ASYNC);
     // MW-DEV 66e-2 (PLAN-66e2 D4): the save's per-outfit rewrite (a changed or deleted (world, outfit): its rows go, then come back when it still exists)

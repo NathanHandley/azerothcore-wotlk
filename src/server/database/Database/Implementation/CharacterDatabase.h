@@ -771,6 +771,9 @@ enum CharacterDatabaseStatements : uint32
     CHAR_DEL_MW_APPEARANCE_APPLIED_SLOT,                // MW-DEV 66e-1: one cleared slot's row removed by the save
     CHAR_SEL_MW_OUTFITS,
     CHAR_DEL_MW_OUTFITS,
+    CHAR_SEL_MW_EQUIP_SETS,                             // MW-DEV 67a: the equipment sets at login
+    CHAR_DEL_MW_EQUIP_SETS,                             // MW-DEV 67a: the save's rewrite and the character's delete
+    CHAR_INS_MW_EQUIP_SET,                              // MW-DEV 67a: one set, by the save
     CHAR_SEL_MW_OUTFIT_SLOTS,
     CHAR_DEL_MW_OUTFIT_SLOTS,
     CHAR_DEL_MW_OUTFIT_ONE,                             // MW-DEV 66e-2: one outfit's row, by the save (PLAN-66e2 D4)
