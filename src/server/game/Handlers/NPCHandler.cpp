@@ -462,8 +462,11 @@ void WorldSession::HandleStablePet(WorldPacket& recvData)
     Pet* pet = _player->GetPet();
 
     // can't place in stable dead pet
+    // MergedWorlds chunk 24-P3 row 13 (Q-E): with no pet out, the unslotted hunter pet (the one HUNTER_PET row), not the only unslotted row: a
+    // Hunter and Warlock keeps its dismissed demon's slot-100 row beside it
+    PetStable::PetInfo const* unslottedHunterPet = petStable->GetUnslottedHunterPet();
     if ((pet && (!pet->IsAlive() || pet->getPetType() != HUNTER_PET))
-        || (!pet && (petStable->UnslottedPets.size() != 1 || !petStable->UnslottedPets[0].Health || petStable->UnslottedPets[0].Type != HUNTER_PET)))
+        || (!pet && (!unslottedHunterPet || !unslottedHunterPet->Health)))
     {
         SendStableResult(STABLE_ERR_STABLE);
         return;
@@ -485,12 +488,11 @@ void WorldSession::HandleStablePet(WorldPacket& recvData)
             CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_PET_SLOT_BY_ID);
             stmt->SetData(0, PetSaveMode(PET_SAVE_FIRST_STABLE_SLOT + freeSlot));
             stmt->SetData(1, _player->GetGUID().GetCounter());
-            stmt->SetData(2, petStable->UnslottedPets[0].PetNumber);
+            stmt->SetData(2, unslottedHunterPet->PetNumber);
             CharacterDatabase.Execute(stmt);
 
-            // stable unsummoned pet
-            petStable->StabledPets[freeSlot] = std::move(petStable->UnslottedPets.back());
-            petStable->UnslottedPets.pop_back();
+            // stable unsummoned pet (MergedWorlds 24-P3 row 13: the hunter pet's row, the other unslotted rows stay)
+            petStable->StabledPets[freeSlot] = petStable->TakeUnslottedHunterPet();
             SendStableResult(STABLE_SUCCESS_STABLE);
             return;
         }
@@ -560,9 +562,11 @@ void WorldSession::HandleUnstablePet(WorldPacket& recvData)
 
         _player->RemovePet(oldPet, PetSaveMode(PET_SAVE_FIRST_STABLE_SLOT + std::distance(petStable->StabledPets.begin(), stabledPet)));
     }
-    else if (petStable->UnslottedPets.size() == 1)
+    // MergedWorlds chunk 24-P3 row 13 (Q-E): the unslotted hunter pet (the one HUNTER_PET row), not the only unslotted row, and only hunter
+    // rows refuse below: a Hunter and Warlock keeps its dismissed demon's slot-100 row, which is never moved here
+    else if (PetStable::PetInfo const* unslottedHunterPet = petStable->GetUnslottedHunterPet())
     {
-        if (petStable->CurrentPet || !petStable->UnslottedPets[0].Health || petStable->UnslottedPets[0].Type != HUNTER_PET)
+        if (petStable->CurrentPet || !unslottedHunterPet->Health)
         {
             SendStableResult(STABLE_ERR_STABLE);
             return;
@@ -571,14 +575,13 @@ void WorldSession::HandleUnstablePet(WorldPacket& recvData)
         CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_PET_SLOT_BY_ID);
         stmt->SetData(0, PetSaveMode(PET_SAVE_FIRST_STABLE_SLOT + std::distance(petStable->StabledPets.begin(), stabledPet)));
         stmt->SetData(1, _player->GetGUID().GetCounter());
-        stmt->SetData(2, petStable->UnslottedPets[0].PetNumber);
+        stmt->SetData(2, unslottedHunterPet->PetNumber);
         CharacterDatabase.Execute(stmt);
 
         // move unsummoned pet into CurrentPet slot so that it gets moved into stable slot later
-        petStable->CurrentPet = std::move(petStable->UnslottedPets.back());
-        petStable->UnslottedPets.pop_back();
+        petStable->CurrentPet = petStable->TakeUnslottedHunterPet();
     }
-    else if (petStable->CurrentPet || !petStable->UnslottedPets.empty())
+    else if (petStable->CurrentPet || petStable->HasUnslottedHunterPets())
     {
         SendStableResult(STABLE_ERR_STABLE);
         return;
@@ -712,9 +715,11 @@ void WorldSession::HandleStableSwapPet(WorldPacket& recvData)
 
         _player->RemovePet(oldPet, PetSaveMode(PET_SAVE_FIRST_STABLE_SLOT + std::distance(petStable->StabledPets.begin(), stabledPet)));
     }
-    else if (petStable->UnslottedPets.size() == 1)
+    // MergedWorlds chunk 24-P3 row 13 (Q-E): the unslotted hunter pet (the one HUNTER_PET row), not the only unslotted row, and only hunter
+    // rows refuse below: a Hunter and Warlock keeps its dismissed demon's slot-100 row, which is never moved here
+    else if (PetStable::PetInfo const* unslottedHunterPet = petStable->GetUnslottedHunterPet())
     {
-        if (petStable->CurrentPet || !petStable->UnslottedPets[0].Health || petStable->UnslottedPets[0].Type != HUNTER_PET)
+        if (petStable->CurrentPet || !unslottedHunterPet->Health)
         {
             SendStableResult(STABLE_ERR_STABLE);
             return;
@@ -723,14 +728,13 @@ void WorldSession::HandleStableSwapPet(WorldPacket& recvData)
         CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_PET_SLOT_BY_ID);
         stmt->SetData(0, PetSaveMode(PET_SAVE_FIRST_STABLE_SLOT + std::distance(petStable->StabledPets.begin(), stabledPet)));
         stmt->SetData(1, _player->GetGUID().GetCounter());
-        stmt->SetData(2, petStable->UnslottedPets[0].PetNumber);
+        stmt->SetData(2, unslottedHunterPet->PetNumber);
         CharacterDatabase.Execute(stmt);
 
         // move unsummoned pet into CurrentPet slot so that it gets moved into stable slot later
-        petStable->CurrentPet = std::move(petStable->UnslottedPets.back());
-        petStable->UnslottedPets.pop_back();
+        petStable->CurrentPet = petStable->TakeUnslottedHunterPet();
     }
-    else if (petStable->CurrentPet || !petStable->UnslottedPets.empty())
+    else if (petStable->CurrentPet || petStable->HasUnslottedHunterPets())
     {
         SendStableResult(STABLE_ERR_STABLE);
         return;

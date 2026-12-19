@@ -6797,7 +6797,10 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                     else if (Player* playerCaster = unitCaster->ToPlayer())
                     {
                         PetStable& petStable = playerCaster->GetOrInitPetStable();
-                        if (!petStable.CurrentPet && petStable.UnslottedPets.empty())
+                        // MergedWorlds chunk 24-P3 row 13 (Q-E): the unslotted hunter pet, not any unslotted row.  With no pet out the effect
+                        // loads by Pet::GetLoadPetInfo's entry-0 branch, which never takes a non-hunter unslotted row (a Hunter and Warlock's
+                        // dismissed demon), so such a row alone is no pet to revive
+                        if (!petStable.CurrentPet && !petStable.GetUnslottedHunterPet())
                         {
                             return SPELL_FAILED_NO_PET;
                         }

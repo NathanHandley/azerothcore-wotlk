@@ -239,9 +239,46 @@ public:
     uint32 MaxStabledPets = 0;
     std::vector<PetInfo> UnslottedPets;                             // PET_SAVE_NOT_IN_SLOT
 
+    // MergedWorlds chunk 24-P3 row 13 (Q-E): the one HUNTER_PET among the unslotted rows, when exactly one exists.  Stock asked for exactly one
+    // unslotted row of any type, but a character seated Hunter and Warlock (or with an EQ pet class) keeps its dismissed demon's slot-100 row
+    // beside the hunter pet's, and then the hunter lost Call Pet and the stable.  Two or more hunter rows still give none, as stock's test did
     [[nodiscard]] PetInfo const* GetUnslottedHunterPet() const
     {
-        return UnslottedPets.size() == 1 && UnslottedPets[0].Type == HUNTER_PET ? &UnslottedPets[0] : nullptr;
+        PetInfo const* hunterPet = nullptr;
+        for (PetInfo const& pet : UnslottedPets)
+        {
+            if (pet.Type != HUNTER_PET)
+                continue;
+
+            if (hunterPet)
+                return nullptr;
+
+            hunterPet = &pet;
+        }
+
+        return hunterPet;
+    }
+
+    // MergedWorlds chunk 24-P3 row 13 (Q-E): any unslotted HUNTER_PET row (the stable handlers' refusal when GetUnslottedHunterPet gives none:
+    // a non-hunter row no longer blocks the hunter's stable)
+    [[nodiscard]] bool HasUnslottedHunterPets() const
+    {
+        for (PetInfo const& pet : UnslottedPets)
+            if (pet.Type == HUNTER_PET)
+                return true;
+
+        return false;
+    }
+
+    // MergedWorlds chunk 24-P3 row 13 (Q-E): moves the unslotted hunter pet (GetUnslottedHunterPet, which the caller has found set) out of
+    // UnslottedPets.  Stock moved UnslottedPets.back(), its only row; beside a demon's row that could be the demon
+    PetInfo TakeUnslottedHunterPet()
+    {
+        PetInfo const* hunterPet = GetUnslottedHunterPet();
+        auto itr = UnslottedPets.begin() + (hunterPet - UnslottedPets.data());
+        PetInfo taken = std::move(*itr);
+        UnslottedPets.erase(itr);
+        return taken;
     }
 };
 

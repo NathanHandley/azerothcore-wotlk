@@ -210,8 +210,10 @@ std::pair<PetStable::PetInfo const*, PetSaveMode> Pet::GetLoadPetInfo(PetStable 
         if (stable.CurrentPet)
             return { &stable.CurrentPet.value(), PET_SAVE_AS_CURRENT };
 
-        if (!stable.UnslottedPets.empty())
-            return { &stable.UnslottedPets.front(), PET_SAVE_NOT_IN_SLOT };
+        // MergedWorlds chunk 24-P3 row 13 (Q-E): the unslotted hunter pet (the one HUNTER_PET row), never another unslotted row: stock took
+        // the first, which beside a Hunter and Warlock's dismissed demon could be the demon
+        if (PetStable::PetInfo const* unslottedHunterPet = stable.GetUnslottedHunterPet())
+            return { unslottedHunterPet, PET_SAVE_NOT_IN_SLOT };
     }
 
     return { nullptr, PET_SAVE_AS_DELETED };
