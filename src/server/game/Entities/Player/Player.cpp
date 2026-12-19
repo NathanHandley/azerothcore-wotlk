@@ -5104,7 +5104,7 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
                 // MW-DEV 67a: and the equipment sets
                 for (CharacterDatabaseStatements appearanceStatement : { CHAR_DEL_MW_APPEARANCES_LEARNED, CHAR_DEL_MW_APPEARANCES_APPLIED, CHAR_DEL_MW_OUTFITS,
                     CHAR_DEL_MW_OUTFIT_SLOTS, CHAR_DEL_MW_EQUIP_SETS,
-                    CHAR_DEL_MW_SAVED_PAIRS })
+                    CHAR_DEL_MW_SAVED_PAIRS, CHAR_DEL_MW_APPARITION })   // MergedWorlds 29-L T2: the apparition settings
                 {
                     stmt = CharacterDatabase.GetPreparedStatement(appearanceStatement);
                     stmt->SetData(0, lowGuid);

@@ -1069,6 +1069,7 @@ public:                                                 // opcodes handlers
     void HandleMWProgressionPacketOpcode(WorldPacket& recvPacket); // MergedWorlds (research 34 D1640, 34-A1; research 35 D1822, 8c): CMSG_MW_EQ_AA_REQUEST, CMSG_MW_EQ_AA_APPLY, CMSG_MW_PROGRESSION_REQUEST
     void HandleMWLinkCastIntentOpcode(WorldPacket& recvPacket);   // MergedWorlds Ability Link (research 29, 29-E1): CMSG_MW_LINK_CAST_INTENT
     void HandleMWActionLinkSetOpcode(WorldPacket& recvPacket);    // MergedWorlds Ability Link (research 29, 29-E1): CMSG_MW_ACTION_LINK_SET
+    void HandleMWApparitionSettingsOpcode(WorldPacket& recvPacket); // MergedWorlds 29-L T2: CMSG_MW_APPARITION_SETTINGS (Handlers\AbilityLinkHandler.cpp)
     void HandleMWTransmogConsumeOpcode(WorldPacket& recvPacket);  // MW-DEV 66d transmog (research 20 T.4): CMSG_MW_TRANSMOG_CONSUME (Handlers\MWTransmogHandler.cpp)
     void HandleMWTransmogApplyOpcode(WorldPacket& recvPacket);    // MW-DEV 66e-1 transmog (66e design 7.2, E18): CMSG_MW_TRANSMOG_APPLY (Handlers\MWTransmogHandler.cpp)
     void HandleMWTransmogListOpcode(WorldPacket& recvPacket);     // MW-DEV 66e-2 transmog (66e design 7.2, E7, E20): CMSG_MW_TRANSMOG_LIST (Handlers\MWTransmogHandler.cpp)

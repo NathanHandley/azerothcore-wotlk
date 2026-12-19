@@ -1479,7 +1479,7 @@ void OpcodeTable::Initialize()
     /*0x562*/ DEFINE_HANDLER(CMSG_MW_ACTION_LINK_SET,                                               STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWActionLinkSetOpcode              ); // MergedWorlds Ability Link (29-E1): the world thread, as CMSG_SET_ACTION_BUTTON
     /*0x563*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_ACTION_LINKS, STATUS_NEVER); // MergedWorlds Ability Link (29-E1)
     /*0x564*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_ABILITY_LINK_STATE, STATUS_NEVER); // MergedWorlds Ability Link (29-E1)
-    /*0x565*/ DEFINE_HANDLER(CMSG_MW_APPARITION_SETTINGS,                                           STATUS_NEVER,      PROCESS_INPLACE,        &WorldSession::Handle_NULL                              ); // MergedWorlds Ability Link: declared, not handled until 29-L3 full / 29-L10
+    /*0x565*/ DEFINE_HANDLER(CMSG_MW_APPARITION_SETTINGS,                                           STATUS_LOGGEDIN,   PROCESS_THREADSAFE,     &WorldSession::HandleMWApparitionSettingsOpcode         ); // MergedWorlds 29-L T2: the map thread, where the apparition and the per-player link state live
     /*0x566*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_APPARITION, STATUS_NEVER); // MergedWorlds Ability Link (29-E1)
     /*0x56A*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_META_STATE, STATUS_NEVER); // MergedWorlds Meta Progression (research 30 section 8.1, 30-M4)
     /*0x56B*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_META_GRID, STATUS_NEVER); // MergedWorlds Meta Progression (research 30 section 8.2, 30-M4)

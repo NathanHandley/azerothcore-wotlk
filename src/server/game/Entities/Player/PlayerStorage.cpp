@@ -6838,6 +6838,8 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     _LoadEquipSets(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_SETS));
     // MW-DEV 68a: the saved class pairs (sent in SMSG_MW_CLASS_BOOK with the class set: Player::SendClassSet)
     _LoadSavedPairs(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_SAVED_PAIRS));
+    // MergedWorlds 29-L T2: the Identity Apparition settings (no row: the world settings; 0x564 kind 1 at login carries them)
+    MWAbilityLink::LoadApparitionRow(this, holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_APPARITION));
 
     _LoadInventory(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY), time_diff);
 

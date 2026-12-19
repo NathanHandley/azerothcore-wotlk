@@ -1404,6 +1404,7 @@ enum PlayerLoginQueryIndex
     PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_OUTFIT_SLOTS   = 66,      // 66c (read by 66e-2): the outfits' slots (mw_character_outfit_slot)
     PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_SETS                = 67,      // MW-DEV 67a: the equipment sets (mw_character_equip_set)
     PLAYER_LOGIN_QUERY_LOAD_MW_SAVED_PAIRS               = 68,      // MW-DEV 68a: the saved class pairs (mw_character_saved_pair)
+    PLAYER_LOGIN_QUERY_LOAD_MW_APPARITION                = 69,      // MergedWorlds 29-L T2: the Identity Apparition settings (mw_character_apparition)
     MAX_PLAYER_LOGIN_QUERY
 };
 

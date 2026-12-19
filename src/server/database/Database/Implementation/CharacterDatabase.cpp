@@ -1169,6 +1169,10 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_DEL_MW_SAVED_PAIRS, "DELETE FROM mw_character_saved_pair WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_SAVED_PAIR, "INSERT INTO mw_character_saved_pair (guid, idx, name, p_world, p_class, s_world, s_class) VALUES (?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_EQUIP_SET, "INSERT INTO mw_character_equip_set (guid, idx, name, icon, p_world, p_class, s_world, s_class, choices) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    // MergedWorlds 29-L T2 (research 29 sections 3.9 and 6): the Identity Apparition settings, one row per character or none (the world settings)
+    PrepareStatement(CHAR_SEL_MW_APPARITION, "SELECT mode, entry_flare, exit_flare, scale_pct, opacity_pct FROM mw_character_apparition WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_REP_MW_APPARITION, "REPLACE INTO mw_character_apparition (guid, mode, entry_flare, exit_flare, scale_pct, opacity_pct) VALUES (?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_APPARITION, "DELETE FROM mw_character_apparition WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_MW_OUTFIT_SLOTS, "SELECT world, outfit, slot, item, hidden FROM mw_character_outfit_slot WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_OUTFIT_SLOTS, "DELETE FROM mw_character_outfit_slot WHERE guid = ?", CONNECTION_ASYNC);
     // MW-DEV 66e-2 (PLAN-66e2 D4): the save's per-outfit rewrite (a changed or deleted (world, outfit): its rows go, then come back when it still exists)

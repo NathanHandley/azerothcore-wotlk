@@ -12,6 +12,10 @@
  *     UNIT_FLAG2_MIRROR_IMAGE are field writes, MWClassWorldHandler::ApparitionDisplay or the WoW native look), is dressed before it is added to
  *     the map, faces the target from its create and follows only after the partner's cast, answers CMSG_GET_MIRRORIMAGE_DATA itself
  *     (BuildApparitionMirrorData), and stays Apparition.ReleaseHoldMs after the partner's cast for its release animation.
+ *   - 29-L T2 (E:\MW\mw-dev\scratch\lane\29L\PLAN-29L.md Rev 1a; mw-dev2 scratch\lane\29L\BRIEF-T1-T3.md section 6): the per-character apparition
+ *     settings (mw_character_apparition, login query 69; no row: the world settings Apparition.Mode/ScalePct/OpacityPct and flares 1/1), 0x565
+ *     CMSG_MW_APPARITION_SETTINGS (save: clamped, rate-limited, written at once, echoed in 0x564 kind 4; preview: the packet's values for 2 s, out
+ *     of combat, out of a game form, no joint cast, once per 5 s).
  *
  * Kept out of Player.h on purpose: the per-player state lives in Player::CustomData (key "MWAbilityLink"), nothing of it is saved but the link
  * on the button.  The spell hooks, the player hooks and the .mwlink GM table are in scripts/Commands/cs_mwlink.cpp; the opcode handlers in
@@ -21,6 +25,7 @@
 #ifndef MW_ABILITY_LINK_H
 #define MW_ABILITY_LINK_H
 
+#include "DatabaseEnvFwd.h"
 #include "Define.h"
 #include <string>
 #include <vector>
@@ -60,7 +65,7 @@ namespace MWAbilityLink
     };
 
     // 0x564 kinds and 0x566 kinds
-    enum StateKind : uint8 { STATE_LOGIN = 1, STATE_PRESS = 2, STATE_COOLDOWN_RESET = 3 };
+    enum StateKind : uint8 { STATE_LOGIN = 1, STATE_PRESS = 2, STATE_COOLDOWN_RESET = 3, STATE_SETTINGS_SAVED = 4 };    // 4: 29-L T2
     enum ApparitionKind : uint8 { APPARITION_APPEAR = 1, APPARITION_LEAVE = 2, APPARITION_PARTNER_CAST = 3 };
 
     // Spec 3.2's target kinds (MWLinkTargetKind, one function for every rule)
@@ -104,6 +109,23 @@ namespace MWAbilityLink
 
     constexpr int32 ENTRY_KIT_DELAY_CLIENT = 65535;     // EntryKitDelayMs: the server sends no entry kit, 0x566 carries it for the client
 
+    // MergedWorlds 29-L T2: the Identity Apparition settings of one character (mw_character_apparition), or the world settings when it has no row
+    // (mode Apparition.Mode, flares 1/1, Apparition.ScalePct, Apparition.OpacityPct, read at each use so .mwlink tune still moves them, Q7)
+    struct ApparitionValues
+    {
+        uint8 mode = 0;             // 0 beside the player, 1 over the player
+        uint8 entryFlare = 1;       // 1-5 (spec D1229; 29-L T3's kits)
+        uint8 exitFlare = 1;        // 1-5
+        uint8 scalePct = 100;       // 50-150, step 5
+        uint8 opacityPct = 80;      // 0-100
+    };
+    constexpr uint8 FLARE_FIRST = 1;
+    constexpr uint8 FLARE_LAST = 5;
+    constexpr uint32 SETTINGS_PREVIEW_MS = 2000;       // 0x565 preview: the apparition shows the packet's values this long (spec 3.9)
+    constexpr uint32 SETTINGS_PREVIEW_RATE_MS = 5000;  // ... at most once per 5 s (Q6: "too soon (5 s)")
+    // 0x565 save refused by its token bucket (the 0x562 numbers, its own bucket: 8 saves, then one per 125 ms; Q4): DEBUG only, no echo
+    constexpr char const* SAVE_REFUSED_TOO_FAST = "too fast (8 saves, then one per 125 ms)";
+
     // Settings
     void LoadSettings(bool reload);
     int32 GetInt(Setting setting);
@@ -142,6 +164,18 @@ namespace MWAbilityLink
 
     // The apparition (29-L3 slice)
     bool Preview(Player* player, uint32 ms, std::string& why);
+
+    // 29-L T2: the apparition settings.  Clamp, never refuse: mode above 1 -> 0; flares to 1-5; scale to 50-150, then to the nearest step of 5 (52 -> 50,
+    // 53 -> 55); opacity to 0-100
+    ApparitionValues ClampApparitionValues(uint8 mode, uint8 entryFlare, uint8 exitFlare, uint8 scalePct, uint8 opacityPct);
+    // The character's row (login query 69; null or empty: no row, the world settings)
+    void LoadApparitionRow(Player* player, PreparedQueryResult result);
+    // The row if the character has one, else the world settings now; fromRow says which
+    ApparitionValues GetApparitionValues(Player const* player, bool* fromRow = nullptr);
+    // 0x565 action 0: writes the row at once (REPLACE, its own async write), keeps it, sends 0x564 kind 4.  False with SAVE_REFUSED_TOO_FAST
+    bool SaveApparitionSettings(Player* player, ApparitionValues const& values, std::string& why);
+    // 0x565 action 1: the apparition with these values for SETTINGS_PREVIEW_MS, nothing saved.  False with the refusal reason (Q6's words)
+    bool PreviewApparitionSettings(Player* player, ApparitionValues const& values, std::string& why);
     // Logout, death, class switch, a map change: the apparition goes at once and the press state is cleared
     void RemoveNow(Player* player, char const* reason);
     void OnMapChanged(Player* player);
