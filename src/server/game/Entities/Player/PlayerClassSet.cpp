@@ -706,6 +706,7 @@ void Player::SetFormPowerMask(uint32 mask, Powers displayPower /*= POWER_MANA*/)
 // thread that saves; no other player reads them
 bool Player::BeginGameForm(uint8 world)
 {
+    MarkCurrenciesChanged(); // MW-DEV 21.1: gold leaves the money field (a refused begin changes nothing, and the bytes compare)
     MWGameFormHandler* handler = sMWClassMgr->GetGameFormHandler(world);
     // Stage 10 chunk 10.11 (research 15a D382): a form plays the Primary's own game character, so it goes on only while the Primary is of the form's
     // world.  A character that crossed a border with its set as it was (dead, or a switch that could not run) stays as itself until the arrival repair
@@ -766,6 +767,7 @@ bool Player::BeginGameForm(uint8 world)
 
 void Player::EndGameForm(uint8 world)
 {
+    MarkCurrenciesChanged(); // MW-DEV 21.1: gold comes back to the money field
     if (m_mwGameFormWorld != world)
     {
         LOG_ERROR("server.mwclass", "Player::EndGameForm: player {} ({}): the form of world {} ends, but the form on is world {}; nothing changed", GetName(),
@@ -853,6 +855,7 @@ void Player::_ApplyGameFormOwnValues(PlayerSaveValues& values) const
 // which is inside the module's own leave
 bool Player::ModifyGameFormOwnMoney(int32 amount)
 {
+    MarkCurrenciesChanged(); // MW-DEV 21.1 (research 21 3.3: W2's writer marks the list): the own gold while a form shows the form's money
     if (m_mwGameFormWorld == MW_CLASS_WORLD_NONE)
         return false;
     if (!amount)
@@ -2389,6 +2392,7 @@ bool Player::_SetPlayLevel(uint8 level)
 // A later field goes after all the slots, never inside one.  The client reads the fields of the versions it knows and leaves the rest unread
 void Player::SendClassSet()
 {
+    MarkCurrenciesChanged(); // MW-DEV 21.1: the login (SendInitialPacketsBeforeAddToMap) and every class change (the hero in use can change)
     // CORE-QUEUE 8c (D1821): the summary follows the class set, at the login and a class switch's end (the next update sends it: a module's data
     // settles first)
     MarkProgressionSummaryDirty();

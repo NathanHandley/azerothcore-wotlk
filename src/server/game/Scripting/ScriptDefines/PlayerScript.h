@@ -44,6 +44,7 @@ namespace WorldPackets::NPC
 struct WhoListWorldInfo; // MergedWorlds, WhoListCacheMgr.h
 struct MWProgressionSummary; // MergedWorlds (CORE-QUEUE 8c), MWProgression.h
 struct MWClassBook;          // MW-DEV 68a, MWClasses.h
+struct MWCurrencyEntry; // MergedWorlds (MW-DEV 21.1), MWCurrencies.h
 struct Position; // MergedWorlds (MW-DEV CORE-QUEUE 8k C1), OnPlayerBeforePetCommand
 class CharacterCreateInfo; // MergedWorlds research 18 chunk 18.4a, CanCreateCharacterWithSections
 struct PlayerDumpIdMaps; // MergedWorlds (O-295), PlayerDump.h, OnPlayerDumpLoaded
@@ -316,6 +317,7 @@ enum PlayerHook
     PLAYERHOOK_CAN_HOLD_OFFHAND_WITH_MAINHAND, // MergedWorlds (MW-DEV4 S8, Lane RO; Lane Core review): an off hand item with a one-hand Polearm/Staff/Fishing Pole main hand
     PLAYERHOOK_GET_VIEWER_LOOK_WORLD, // MergedWorlds (MW-DEV 66e-1, 66e design Rev 2a; E:\MW\SHARED.md: Core transmog reservations): the per-viewer look world
     PLAYERHOOK_ON_BUILD_CLASS_BOOK, // MergedWorlds (MW-DEV 68a; E:\MW\SHARED.md section 11): SMSG_MW_CLASS_BOOK's module part (68b: mod-rowow)
+    PLAYERHOOK_ON_COLLECT_WORLD_CURRENCIES, // MergedWorlds (MW-DEV 21.1, research 21 D904; E:\MW\SHARED.md: the currency list 0x558)
     PLAYERHOOK_END
 };
 
@@ -1370,6 +1372,17 @@ public:
      *        the experience (O-315, gate on only): then the quest's GiveXP lands here for the Primary with victim nullptr)
      */
     virtual void OnPlayerGiveXPToProgression(Player* /*player*/, uint8 /*slot*/, uint32 /*xp*/, Unit* /*victim*/) { }
+
+    /**
+     * @brief MergedWorlds (MW-DEV 21.1, research 21 D904): a world's module appends its own currency entries to the list SMSG_MW_CURRENCIES
+     *        (0x558) sends.  The core has put Azeroth's gold first.  Called from Player::Update after a change mark (Player::MarkCurrenciesChanged),
+     *        on the player's MAP THREAD: read the player's own state only (its own memory and module data loaded for it), never world-thread data
+     *        or another player's.  Append in the world's order (research 21 Q11); at most MW_CURRENCIES_MAX entries go out in all
+     *
+     * @param player Contains information about the Player
+     * @param entries The list so far (MWCurrencies.h)
+     */
+    virtual void OnPlayerCollectWorldCurrencies(Player* /*player*/, std::vector<MWCurrencyEntry>& /*entries*/) { }
 
     /**
      * @brief MergedWorlds (research 37 D1948/D1956, 37-E2): may this class slot take its cross-world share of this award?  Asked by

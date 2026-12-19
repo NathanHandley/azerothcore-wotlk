@@ -33,6 +33,7 @@
 #include "MWAppearance.h"
 #include "MWWorlds.h"
 #include "MWClasses.h"
+#include "MWCurrencies.h"
 #include "MWCreateBlock.h"
 #include "MWLoginIdentityState.h"
 #include "MapReference.h"
@@ -3034,6 +3035,16 @@ public:
     // equipment set, which is mailed once a change of roles or alignment is final (stage 8 chunk 8.6, MailClassEquipment); GM tools show it marked.  The Bonus is derived from the Primary and never put to the matrix (D43), so a dormant class can be the active Bonus
     [[nodiscard]] bool IsClassRecordDormant(MWClassRecordRow const& row) const;
     void SendClassSet();
+    // MW-DEV 21.1 (research 21 3.1-3.3, D902-D904): the currency list SMSG_MW_CURRENCIES 0x558 (PlayerCurrencies.cpp, MWCurrencies.h).  A module
+    // whose amount changes outside the money field calls MarkCurrenciesChanged; the list is built and sent at the player's next Update, only when its
+    // bytes differ from the last sent.  MarkCurrenciesChanged sets a flag only (any thread); the build and the send run on the player's map thread
+    void MarkCurrenciesChanged() { m_mwCurrenciesDirty = true; }
+    // Azeroth's gold first, then each module's entries (PlayerScript::OnPlayerCollectWorldCurrencies), at most MW_CURRENCIES_MAX
+    void BuildCurrencies(std::vector<MWCurrencyEntry>& entries);
+    void SendCurrenciesIfChanged();
+    [[nodiscard]] bool AreCurrenciesMarked() const { return m_mwCurrenciesDirty; }
+    [[nodiscard]] uint32 GetCurrenciesSentCount() const { return m_mwCurrenciesSentCount; }
+    [[nodiscard]] std::vector<uint8> const& GetCurrenciesLastSent() const { return m_mwCurrenciesLastSent; }
     // Stage 10 chunk 10.7: SMSG_MW_CLASS_LIST with the place the character stands on (the world and plane of its map), when it was not sent since the
     // login or the place changed since (SendInitialPacketsBeforeAddToMap: a login and every far teleport), or always with force.  The player's own thread
     void SendClassList(bool force);
@@ -3458,6 +3469,7 @@ public:
 
     void SetMoney(uint32 value)
     {
+        m_mwCurrenciesDirty = true; // MW-DEV 21.1: a mark only (any thread); the list is built and sent at the next Update
         SetUInt32Value(PLAYER_FIELD_COINAGE, value);
         MoneyChanged(value);
         UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_HIGHEST_GOLD_VALUE_OWNED);
@@ -5610,6 +5622,13 @@ protected:
     uint32 m_mwAppliedDirty[MAX_MW_WORLDS] = { };
     uint32 m_mwAppliedUnheld[MAX_MW_WORLDS] = { };       // N3: (world, slot) rows in the database that the load did not hold (template gone)
     uint8 m_mwShownIdentityWorld = MW_WORLD_AZEROTH;
+    // MW-DEV 21.1: the currency list's change mark, the bytes last sent (reserved to the largest message at the first send), whether any was sent,
+    // the count sent this login (the GM line and the rig), and the once-a-login log of a list past MW_CURRENCIES_MAX
+    bool m_mwCurrenciesDirty = true;
+    bool m_mwCurrenciesSent = false;
+    bool m_mwCurrenciesOverLogged = false;
+    uint32 m_mwCurrenciesSentCount = 0;
+    std::vector<uint8> m_mwCurrenciesLastSent;
     bool m_mwInLookChangeHook = false;
     uint32 m_mwTransmogStateSentMS = 0;
     bool m_mwTransmogResyncPending = false;

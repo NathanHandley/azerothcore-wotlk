@@ -1469,6 +1469,7 @@ void OpcodeTable::Initialize()
     /*0x555*/ DEFINE_HANDLER(CMSG_MW_TRANSMOG_OUTFIT_USE,                                           STATUS_LOGGEDIN,   PROCESS_INPLACE,        &WorldSession::HandleMWTransmogOutfitUseOpcode);
     /*0x556*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_TRANSMOG_LEARNED, STATUS_NEVER); // MW-DEV 66c transmog (66e design 7.2): Player::_AnnounceLearnedAppearances
     /*0x557*/ DEFINE_HANDLER(CMSG_MW_TRANSMOG_CONSUME,                                              STATUS_LOGGEDIN,   PROCESS_INPLACE,        &WorldSession::HandleMWTransmogConsumeOpcode            ); // MW-DEV 66d transmog (research 20 T.4): destroys an item, processed where the stock item opcodes are
+    /*0x558*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_CURRENCIES, STATUS_NEVER); // MW-DEV 21.1 (research 21 D902)
     /*0x559*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_CLASS_BOOK, STATUS_NEVER); // MW-DEV 68a: Player::SendClassBook
     /*0x55A*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_CLASS_SWITCH_RESULT, STATUS_NEVER); // MW-DEV 68a: Player::SendClassSwitchResult
     /*0x55B*/ DEFINE_HANDLER(CMSG_MW_CLASS_PAIR,                                                    STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWClassPairOpcode                  );

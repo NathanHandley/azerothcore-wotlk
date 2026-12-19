@@ -281,6 +281,8 @@ public:
             { "mwequip", mwEquipCommandTable },
             { "mwinv", mwInvCommandTable },
             { "mwdebug", mwDebugCommandTable },
+            // MW-DEV 21.1 (research 21 row 76): the currency list as the server would send it now (read only)
+            { "mwcurrency", HandleMWCurrencyCommand, rbac::RBAC_PERM_COMMAND_DEBUG, Console::No },
             { "wpgps", HandleWPGPSCommand, rbac::RBAC_PERM_COMMAND_DEBUG_COSMETIC, Console::No }
         };
         return commandTable;
@@ -3084,6 +3086,30 @@ public:
         handler->PSendSysMessage("mwinv rows {} {}: {}: key {}: {} rows", uint32(world), uint32(classId), player->GetName(), key, uint32(rows.size()));
         for (MWClassInventoryRow const& row : rows)
             handler->PSendSysMessage("  item {} (entry {}) bag {} slot {}", row.itemGuid, row.itemEntry, row.bagGuid, uint32(row.slot));
+        return true;
+    }
+
+    // MW-DEV 21.1 (research 21 row 76): .mwcurrency [player]: the currency list built now (Player::BuildCurrencies: the core's gold and each module's
+    // entries), and whether it is what was last sent (SMSG_MW_CURRENCIES 0x558).  Read only: nothing is marked or sent
+    static bool HandleMWCurrencyCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+        std::vector<MWCurrencyEntry> entries;
+        player->BuildCurrencies(entries);
+        std::vector<uint8> bytes = { uint8(MW_CURRENCIES_VERSION), uint8(MW_CURRENCIES_ENTRY_SIZE), uint8(entries.size()) };
+        for (MWCurrencyEntry const& entry : entries)
+        {
+            uint8 const row[MW_CURRENCIES_ENTRY_SIZE] = { entry.world, entry.currency, entry.flags, uint8(entry.classId & 0xFF), uint8(entry.classId >> 8),
+                uint8(entry.amount & 0xFF), uint8((entry.amount >> 8) & 0xFF), uint8((entry.amount >> 16) & 0xFF), uint8(entry.amount >> 24) };
+            bytes.insert(bytes.end(), row, row + MW_CURRENCIES_ENTRY_SIZE);
+        }
+        handler->PSendSysMessage("mwcurrency {}: {} entries; sent {} this login; marked {}; equals the last sent: {}", player->GetName(), uint32(entries.size()),
+            player->GetCurrenciesSentCount(), player->AreCurrenciesMarked() ? "yes" : "no", bytes == player->GetCurrenciesLastSent() ? "yes" : "no");
+        for (MWCurrencyEntry const& entry : entries)
+            handler->PSendSysMessage("  world {} currency {} flags {} class {} amount {}", uint32(entry.world), uint32(entry.currency), uint32(entry.flags),
+                uint32(entry.classId), entry.amount);
         return true;
     }
 

@@ -60,6 +60,11 @@ void Player::Update(uint32 p_time)
 
     sScriptMgr->OnPlayerBeforeUpdate(this, p_time);
 
+    // MW-DEV 21.1 (research 21 D903): the currency list at the next update after a change mark, sent only when its bytes differ.  One tick after the
+    // money's own change, so the list leaves after that tick's update fields
+    if (m_mwCurrenciesDirty)
+        SendCurrenciesIfChanged();
+
     // undelivered mail
     if (m_nextMailDelivereTime && m_nextMailDelivereTime <= GameTime::GetGameTime().count())
     {

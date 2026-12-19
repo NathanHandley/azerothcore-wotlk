@@ -79,6 +79,7 @@ class Vehicle;
 class WorldObject;
 class WorldPacket;
 struct MWProgressionSummary; // MergedWorlds (CORE-QUEUE 8c), MWProgression.h
+struct MWCurrencyEntry; // MergedWorlds (MW-DEV 21.1), MWCurrencies.h
 struct PlayerDumpIdMaps; // MergedWorlds (O-295), PlayerDump.h
 struct MWXPAward; // MergedWorlds (research 37, 37-E2), MWExperience.h
 struct PlayerDumpIdSets; // MergedWorlds (O-295 Rev 3), PlayerDump.h
@@ -527,6 +528,7 @@ public: /* PlayerScript */
     void OnPlayerClassSetChanged(Player* player); // MergedWorlds class system
     void OnPlayerClassSpellsChanged(Player* player); // MergedWorlds class system (stage 6 chunk 6.2)
     void OnPlayerGiveXPToProgression(Player* player, uint8 slot, uint32 xp, Unit* victim); // MergedWorlds (research 34, 34-A1)
+    void OnPlayerCollectWorldCurrencies(Player* player, std::vector<MWCurrencyEntry>& entries); // MergedWorlds (MW-DEV 21.1): the player's map thread, its own state only
     bool OnPlayerCanEarnClassShare(Player* player, uint8 slot, MWXPAward const& award); // MergedWorlds (research 37, 37-E2)
     bool OnPlayerCanUseExperienceAtMax(Player const* player); // MergedWorlds (research 37, 37-E2, O-315)
     void OnPlayerMetaBonusChanged(Player* player); // MergedWorlds Meta Progression (research 30 D1322, 30-M3a-core)

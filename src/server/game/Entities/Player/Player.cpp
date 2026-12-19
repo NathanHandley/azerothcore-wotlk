@@ -13143,6 +13143,7 @@ void Player::SendInitialPacketsBeforeAddToMap()
 
 void Player::SendInitialPacketsAfterAddToMap()
 {
+    MarkCurrenciesChanged(); // MW-DEV 21.1: a map change
     MWAstralVeils::SendOnArrival(this);
     // MergedWorlds stage 3b-2: an arrival (a login, a map change) has the world clamp worked out at the character's first update on the map,
     // after the game identity forms' arrival hooks and while the live senders work
