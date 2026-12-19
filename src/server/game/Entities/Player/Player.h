@@ -3042,7 +3042,7 @@ public:
     // Azeroth's gold first, then each module's entries (PlayerScript::OnPlayerCollectWorldCurrencies), at most MW_CURRENCIES_MAX
     void BuildCurrencies(std::vector<MWCurrencyEntry>& entries);
     void SendCurrenciesIfChanged();
-    [[nodiscard]] bool AreCurrenciesMarked() const { return m_mwCurrenciesDirty; }
+    [[nodiscard]] bool AreCurrenciesMarked() const { return m_mwCurrenciesDirty || m_mwCurrenciesDue; }
     [[nodiscard]] uint32 GetCurrenciesSentCount() const { return m_mwCurrenciesSentCount; }
     [[nodiscard]] std::vector<uint8> const& GetCurrenciesLastSent() const { return m_mwCurrenciesLastSent; }
     // Stage 10 chunk 10.7: SMSG_MW_CLASS_LIST with the place the character stands on (the world and plane of its map), when it was not sent since the
@@ -5625,6 +5625,7 @@ protected:
     // MW-DEV 21.1: the currency list's change mark, the bytes last sent (reserved to the largest message at the first send), whether any was sent,
     // the count sent this login (the GM line and the rig), and the once-a-login log of a list past MW_CURRENCIES_MAX
     bool m_mwCurrenciesDirty = true;
+    bool m_mwCurrenciesDue = false; // marked at the last Update: sent at this one
     bool m_mwCurrenciesSent = false;
     bool m_mwCurrenciesOverLogged = false;
     uint32 m_mwCurrenciesSentCount = 0;

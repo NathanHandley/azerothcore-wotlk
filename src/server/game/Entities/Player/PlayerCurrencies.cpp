@@ -45,7 +45,6 @@ void Player::BuildCurrencies(std::vector<MWCurrencyEntry>& entries)
 
 void Player::SendCurrenciesIfChanged()
 {
-    m_mwCurrenciesDirty = false;
     std::vector<MWCurrencyEntry> entries;
     entries.reserve(8);
     BuildCurrencies(entries);

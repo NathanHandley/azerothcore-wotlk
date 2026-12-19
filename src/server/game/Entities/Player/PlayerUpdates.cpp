@@ -60,9 +60,14 @@ void Player::Update(uint32 p_time)
 
     sScriptMgr->OnPlayerBeforeUpdate(this, p_time);
 
-    // MW-DEV 21.1 (research 21 D903): the currency list at the next update after a change mark, sent only when its bytes differ.  One tick after the
-    // money's own change, so the list leaves after that tick's update fields
-    if (m_mwCurrenciesDirty)
+    // MW-DEV 21.1 (research 21 D903): the currency list one update after the update that saw the mark, sent only when its bytes differ.  A mark made
+    // by this tick's session packets (a GM command, a vendor) comes before this Update and before the tick's update fields leave at the end of the
+    // map's update, so the send waits one more update: the list then always leaves after the money field's own update (the proof's C2 found the
+    // same-tick send arriving first)
+    bool const currenciesDue = m_mwCurrenciesDue;
+    m_mwCurrenciesDue = m_mwCurrenciesDirty;
+    m_mwCurrenciesDirty = false;
+    if (currenciesDue)
         SendCurrenciesIfChanged();
 
     // undelivered mail
