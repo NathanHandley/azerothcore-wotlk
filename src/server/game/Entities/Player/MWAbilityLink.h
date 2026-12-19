@@ -16,6 +16,9 @@
  *     settings (mw_character_apparition, login query 69; no row: the world settings Apparition.Mode/ScalePct/OpacityPct and flares 1/1), 0x565
  *     CMSG_MW_APPARITION_SETTINGS (save: clamped, rate-limited, written at once, echoed in 0x564 kind 4; preview: the packet's values for 2 s, out
  *     of combat, out of a game form, no joint cast, once per 5 s).
+ *   - 29-L T3: the five named entry and exit flares (D1229, their kits in PlayerAbilityLink.cpp; .mwlink flares), melee placement beside the
+ *     target (D1227), the area target search's guard (D1224, IsApparitionEntry in Spell.cpp's WorldObjectSpellTargetCheck), removal when a game
+ *     form starts (Player::BeginGameForm).
  *
  * Kept out of Player.h on purpose: the per-player state lives in Player::CustomData (key "MWAbilityLink"), nothing of it is saved but the link
  * on the button.  The spell hooks, the player hooks and the .mwlink GM table are in scripts/Commands/cs_mwlink.cpp; the opcode handlers in
@@ -109,6 +112,18 @@ namespace MWAbilityLink
 
     constexpr int32 ENTRY_KIT_DELAY_CLIENT = 65535;     // EntryKitDelayMs: the server sends no entry kit, 0x566 carries it for the client
 
+    // The apparition entry band (MW.AbilityLink.ApparitionEntry's range; SHARED.md's 160000-160099).  29-L T3 (D1224, Q9): no creature flag, the band
+    // is the apparition's identity.  IsApparitionEntry runs on map threads for every area, cone, nearby and chain target candidate: a plain compare
+    constexpr uint32 APPARITION_ENTRY_FIRST = 160000;
+    constexpr uint32 APPARITION_ENTRY_LAST = 160099;
+    inline bool IsApparitionEntry(uint32 entry)
+    {
+        return entry >= APPARITION_ENTRY_FIRST && entry <= APPARITION_ENTRY_LAST;
+    }
+    // The guard's hit counter (a relaxed atomic, counted only on a hit; read by .mwlink info)
+    void CountAreaGuardHit();
+    uint32 GetAreaGuardHits();
+
     // MergedWorlds 29-L T2: the Identity Apparition settings of one character (mw_character_apparition), or the world settings when it has no row
     // (mode Apparition.Mode, flares 1/1, Apparition.ScalePct, Apparition.OpacityPct, read at each use so .mwlink tune still moves them, Q7)
     struct ApparitionValues
@@ -163,7 +178,10 @@ namespace MWAbilityLink
     void ResetCooldown(Player* player);
 
     // The apparition (29-L3 slice)
-    bool Preview(Player* player, uint32 ms, std::string& why);
+    // 29-L T3: placeSpell (.mwlink preview <ms> <spell>, 0 none) places it as that spell's partner would stand (a melee one: beside the selection)
+    bool Preview(Player* player, uint32 ms, uint32 placeSpell, std::string& why);
+    // 29-L T3: .mwlink flares, one line per flare (name, kit, source) and the world keys that override them
+    std::vector<std::string> DescribeFlares();
 
     // 29-L T2: the apparition settings.  Clamp, never refuse: mode above 1 -> 0; flares to 1-5; scale to 50-150, then to the nearest step of 5 (52 -> 50,
     // 53 -> 55); opacity to 0-100

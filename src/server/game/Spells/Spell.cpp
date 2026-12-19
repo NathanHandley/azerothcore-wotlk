@@ -35,6 +35,7 @@
 #include "InstanceScript.h"
 #include "Log.h"
 #include "LootMgr.h"
+#include "MWAbilityLink.h"
 #include "MWMeta.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -9560,6 +9561,14 @@ namespace Acore
 
     bool WorldObjectSpellTargetCheck::operator()(WorldObject* target)
     {
+        // MergedWorlds 29-L T3 (D1224, Q9): an Identity Apparition is never an area, cone, nearby or chain target.  Its flags already keep it out of
+        // the stock ally and enemy checks; this is the last guard, by its entry band (a plain compare: every candidate passes here), counted for
+        // .mwlink info
+        if (Creature const* creature = target->ToCreature(); creature && MWAbilityLink::IsApparitionEntry(creature->GetEntry()))
+        {
+            MWAbilityLink::CountAreaGuardHit();
+            return false;
+        }
         if (_spellInfo->CheckTarget(_caster, target, true) != SPELL_CAST_OK)
             return false;
         Unit* unitTarget = target->ToUnit();

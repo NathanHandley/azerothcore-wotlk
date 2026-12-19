@@ -24,6 +24,7 @@
 #include "Guild.h"
 #include "Item.h"
 #include "Log.h"
+#include "MWAbilityLink.h"
 #include "MWClasses.h"
 #include "MWExperience.h"
 #include "MWWorlds.h"
@@ -760,6 +761,10 @@ bool Player::BeginGameForm(uint8 world)
     // 30-M3b-core: the numbers that depend on the form (site 1's world rule, 7's crit chance, 8's attack timers) are worked out again then too
     MarkMetaStateDirty();
     OnMetaGameFormChanged();
+    // MergedWorlds 29-L T3 (spec 3.8): the Identity Apparition goes at once when a game form starts (there is no player hook for a form start; the
+    // player's own thread runs this, see above).  Not before the player is in the world (a form begun during the login has no apparition)
+    if (IsInWorld())
+        MWAbilityLink::RemoveNow(this, "game form");
     LOG_DEBUG("server.mwclass", "Player::BeginGameForm: player {} ({}) on map {} takes the form of world {} ({}); own level {}, money {}, health {}", GetName(),
         GetGUID().GetCounter(), GetMapId(), uint32(world), handler->GetName(), uint32(own.level), own.money, own.health);
     return true;
