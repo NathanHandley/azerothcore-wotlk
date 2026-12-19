@@ -13,7 +13,7 @@
 #include "Define.h"
 
 #define MW_CURRENCIES_VERSION       1
-#define MW_CURRENCIES_ENTRY_SIZE    10
+#define MW_CURRENCIES_ENTRY_SIZE    10      // world, currency, flags (u8 each), classId u16, amount u32 = 9 bytes, then 1 reserved byte (0)
 #define MW_CURRENCIES_MAX           64      // entries a message carries at most; more are dropped (logged once a login)
 
 // flags

@@ -61,6 +61,7 @@ void Player::SendCurrenciesIfChanged()
         data << uint8(entry.flags);
         data << uint16(entry.classId);
         data << uint32(entry.amount);
+        data << uint8(0); // reserved: the spec's fields are 9 bytes and its entry size is 10 (round 21.1 proof)
     }
 
     if (m_mwCurrenciesSent && data.size() == m_mwCurrenciesLastSent.size() && std::equal(m_mwCurrenciesLastSent.begin(), m_mwCurrenciesLastSent.end(), data.contents()))
