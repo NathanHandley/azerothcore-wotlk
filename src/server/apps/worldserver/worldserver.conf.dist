@@ -5362,6 +5362,19 @@ MW.Meta.ApplyIntervalMs = 2000
 MW.SelfTest.Enable = 0
 
 #
+#    MW.TestTools.Enable
+#        Description: The rig's test tools .mwinv packet (a client packet built from hex, handled as if
+#                     the client sent it) and .mwinv nosave (drops the character's next saves): the
+#                     case scripts' own tools. With 0 both refuse ("off (MW.TestTools.Enable = 0 at
+#                     startup)"). Separate from MW.SelfTest.Enable, which also registers the selftest
+#                     scripts and stand-in handlers. NEVER on Live or any realm players use.
+#                     Read at startup only (.reload config does not change it).
+#        Default:     0 - (Off)
+#                     1 - (On: MW-DEV envs and the rig only)
+
+MW.TestTools.Enable = 0
+
+#
 #    MW.SelfTest.Characters
 #        Description: The one character a run may use, as guid:name:account (phase 1: exactly one).
 #                     The name and the account must be the characters table's or nothing runs, and

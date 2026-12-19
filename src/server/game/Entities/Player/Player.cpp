@@ -16296,9 +16296,9 @@ bool Player::CanSeeVendor(Creature const* creature) const
 }
 
 // MergedWorlds 27-T1: a validity reader too (Unit.cpp, the viewer's copy of UNIT_NPC_FLAGS), on the map thread owning both, reading the viewer's own
-// class set: a world-class trainer shows no trainer flag to a character without its class seated (D1071).  TODO (27-T1 S1, for T2 or T4): the flag is
-// not sent again after a class change (PlayerClassSwitch/PlayerClassSet refresh no visible creature), so it stays stale until the trainer leaves view
-// and comes back; gossip and the buy are judged by the server's own flags and are not affected.  The same holds for a WoW Secondary's class trainers
+// class set: a world-class trainer shows no trainer flag to a character without its class seated (D1071).  MW-DEV T318 a: a class switch sends the
+// visible trainers' flags again (RefreshVisibleTrainerFlags, from _PerformClassSwitch); gossip and the buy are judged by the server's own flags.  The
+// same holds for a WoW Secondary's class trainers
 bool Player::CanSeeTrainer(Creature const* creature) const
 {
     if (!creature->HasNpcFlag(UNIT_NPC_FLAG_TRAINER))
@@ -16309,6 +16309,31 @@ bool Player::CanSeeTrainer(Creature const* creature) const
             return false;
 
     return true;
+}
+
+// MW-DEV T318 a (27-T1 S1): after a class switch, every trainer this client has in view gets UNIT_NPC_FLAGS marked changed, so each viewer is sent its
+// own copy again (Unit.cpp's per-receiver patch asks CanSeeTrainer).  The player's map thread, which owns the creatures in its view.  Other viewers get
+// an unchanged value: harmless, and only near a trainer
+void Player::RefreshVisibleTrainerFlags()
+{
+    if (!IsInWorld())
+        return;
+    std::list<Unit*> units;
+    float const range = GetVisibilityRange();
+    Acore::AnyUnitInObjectRangeCheck check(this, range);
+    Acore::UnitListSearcher<Acore::AnyUnitInObjectRangeCheck> searcher(this, units, check);
+    Cell::VisitObjects(this, searcher, range);
+    uint32 count = 0;
+    for (Unit* unit : units)
+    {
+        Creature* creature = unit->ToCreature();
+        if (!creature || !creature->HasNpcFlag(UNIT_NPC_FLAG_TRAINER) || !HaveAtClient(creature))
+            continue;
+        creature->ForceValuesUpdateAtIndex(UNIT_NPC_FLAGS);
+        ++count;
+    }
+    if (count)
+        LOG_DEBUG("server.mwclass", "Player::RefreshVisibleTrainerFlags: player {} ({}): {} trainers in view sent their flags again", GetName(), GetGUID().GetCounter(), count);
 }
 
 void Player::BuildPlayerTalentsInfoData(WorldPacket* data)

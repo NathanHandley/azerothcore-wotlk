@@ -4620,6 +4620,7 @@ public:
     [[nodiscard]] bool CanSeeObjectByVisibilityConditions(WorldObject const* object) const;
     [[nodiscard]] bool CanSeeVendor(Creature const* creature) const;
     [[nodiscard]] bool CanSeeTrainer(Creature const* creature) const;
+    void RefreshVisibleTrainerFlags(); // MW-DEV T318 a: the visible trainers' UNIT_NPC_FLAGS sent again after a class switch (CanSeeTrainer's answer changed)
 
 private:
     [[nodiscard]] bool AnyVendorOptionAvailable(uint32 menuId, Creature const* creature) const;

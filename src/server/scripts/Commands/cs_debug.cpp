@@ -234,6 +234,7 @@ public:
             { "moveall",        HandleMWInvMoveAllCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "overflow",       HandleMWInvOverflowCommand,            rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "trade",          HandleMWInvTradeCommand,               rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            // MW-DEV G-TOOLS: nosave and packet are refused unless MW.TestTools.Enable = 1 at startup (never on Live; IsMWTestToolAllowed)
             { "nosave",         HandleMWInvNoSaveCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "select",         HandleMWInvSelectCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             { "packet",         HandleMWInvPacketCommand,              rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
@@ -2949,6 +2950,16 @@ public:
 
     // Chunk W2a (design check M3): the W2 GM subcommands create items or money, or flush and read on the world thread; only on a server started with
     // MW.SelfTest.Enable = 1 (read once at startup, code default 0, 0 in every Live conf)
+    // MW-DEV G-TOOLS (Lane Core ruling (b)): the rig's packet and no-save tools, refused unless MW.TestTools.Enable = 1 at startup (never on Live).
+    // Shaped as IsMWInvW2Allowed; the W2, R8a-5 and consumecrash locks stay on MW.SelfTest.Enable (no double key)
+    static bool IsMWTestToolAllowed(ChatHandler* handler, char const* what)
+    {
+        if (sMWSelfTest->IsTestToolsEnabled())
+            return true;
+        handler->SendErrorMessage("mwinv {}: off (MW.TestTools.Enable = 0 at startup)", what);
+        return false;
+    }
+
     static bool IsMWInvW2Allowed(ChatHandler* handler, char const* what)
     {
         if (sMWSelfTest->IsEnabled())
@@ -3212,6 +3223,8 @@ public:
     // the database as the last save left it: a stand-in for a crash between a change and its save (research 13 section 10.3, 9.1 (c))
     static bool HandleMWInvNoSaveCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
     {
+        if (!IsMWTestToolAllowed(handler, "nosave"))
+            return false;
         Player* player = GetMWClassCommandPlayer(handler, playerTarget);
         if (!player)
             return false;
@@ -3225,6 +3238,8 @@ public:
     // bytes 91 to 110 must be refused with nothing changed
     static bool HandleMWInvPacketCommand(ChatHandler* handler, uint32 opcode, std::string hex, Optional<PlayerIdentifier> playerTarget)
     {
+        if (!IsMWTestToolAllowed(handler, "packet"))
+            return false;
         Player* player = GetMWClassCommandPlayer(handler, playerTarget);
         if (!player)
             return false;
