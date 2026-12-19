@@ -372,7 +372,9 @@ enum : uint8
     MW_META_STATE_FLAG_GRID_REFUND      = 0x04,     // a grid change refunded nodes at this login
     MW_META_STATE_FLAG_SPEC_SWITCHING   = 0x08,
     MW_META_STATE_FLAG_TEST_COUNTED     = 0x10,     // MW.Meta.TestGrants 1
-    MW_META_STATE_FLAG_ASTRAL_VIEW      = 0x20      // spec 9.2a (D1888): not sent until the astral sources are built (30-M13)
+    MW_META_STATE_FLAG_ASTRAL_VIEW      = 0x20,     // spec 9.2a (D1888): not sent until the astral sources are built (30-M13)
+    MW_META_STATE_FLAG_APPLY_SPEC       = 0x40      // META-35 (D1829): this server reads 0x56D version 4 (targetSpec); set on every state.  A client sends
+                                                    // version 4 only when it is set (an older server skips the byte and applies to the active spec)
 };
 
 // The state's stat block flags (spec 8.1)
@@ -436,6 +438,10 @@ uint32 constexpr MW_META_APPLY_FLOOD_MAX         = 4;        // the excess is no
 uint32 constexpr MW_META_APPLY_MAX_NODES         = 1024;     // 0x56D op 0: adds + removes at most this many (and at most the grid's node count)
 uint32 constexpr MW_META_APPLY_HEADER_BYTES      = 10;       // 0x56D: version, gridVersion, stateSeq, op
 uint32 constexpr MW_META_APPLY_ID_BYTES          = 4;        // 30-M4b: 0x56D version 3 ends with uint32 applyId (client-chosen, never 0)
+// META-35 (D1829): 0x56D alone has a version 4 (MW_META_WIRE_VERSION, the first byte of all four messages, stays 3): after applyId, uint8 targetSpec
+// (ops 0 and 1: 0 the active spec, else 1 or 2; ops 2 and 3: 0)
+uint8 constexpr MW_META_APPLY_VERSION_SPEC      = 4;
+uint32 constexpr MW_META_APPLY_SPEC_BYTES        = 1;
 uint32 constexpr MW_META_STATE_ECHO_BYTES        = 9;        // 30-M4b: 0x56A version 3 ends with uint32 echoApplyId, uint8 echoResult,
                                                              // uint32 echoStateSeq (all 0: this state answers no 0x56D)
 
