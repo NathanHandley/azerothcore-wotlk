@@ -807,7 +807,7 @@ void AchievementMgr::CheckAllAchievementCriteria()
     if (_player->GetNonEQWOWAchievementWorld() != MW_CLASS_WORLD_NONE)
     {
         _player->SetAtLoginFlag(AT_LOGIN_CHECK_ACHIEVS);
-        LOG_INFO("achievement", "AchievementMgr::CheckAllAchievementCriteria: player {} ({}) is outside the EQWOW world (held by world {}): the full check is deferred to its next login there",
+        LOG_INFO("server.mwachievement", "AchievementMgr::CheckAllAchievementCriteria: player {} ({}) is outside the EQWOW world (held by world {}): the full check is deferred to its next login there",
             _player->GetName(), _player->GetGUID().ToString(), uint32(_player->GetNonEQWOWAchievementWorld()));
     }
 
