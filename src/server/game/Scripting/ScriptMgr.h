@@ -533,6 +533,7 @@ public: /* PlayerScript */
     void OnPlayerBeforeLoadActions(Player* player); // MergedWorlds (research 34, 34-A1)
     void OnPlayerProgressionPacket(Player* player, WorldPacket& packet); // MergedWorlds (research 34, 34-A1)
     void OnPlayerProgressionSummary(Player* player, MWProgressionSummary& summary); // MergedWorlds (research 35, CORE-QUEUE 8c)
+    void OnPlayerBuildClassBook(Player* player, MWClassBook& book); // MW-DEV 68a: SMSG_MW_CLASS_BOOK's module part
     bool OnPlayerBeforePetCommand(Player* player, Unit* pet, uint8 flag, uint32 actionOrSpell, ObjectGuid target, Position const* dest); // MergedWorlds (MW-DEV CORE-QUEUE 8k C1)
     bool CanCreateCharacterWithSections(WorldSession* session, CharacterCreateInfo const& info, std::string& reason); // MergedWorlds research 18 chunk 18.4a
     void OnPlayerCreateSave(Player* player, CharacterDatabaseTransaction trans);                                      // MergedWorlds research 18 chunk 18.4a

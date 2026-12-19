@@ -1057,6 +1057,7 @@ public:                                                 // opcodes handlers
     void HandleTalentWipeConfirmOpcode(WorldPacket& recvPacket);
     void HandleMWClassBuildSetOpcode(WorldPacket& recvPacket);    // MergedWorlds class system (stage 6 chunk 6.4a): CMSG_MW_CLASS_BUILD_SET
     void HandleMWEquipSetOpcode(WorldPacket& recvPacket);         // MW-DEV 67a: CMSG_MW_EQUIP_SET (Handlers\ItemHandler.cpp)
+    void HandleMWClassPairOpcode(WorldPacket& recvPacket);        // MW-DEV 68a: CMSG_MW_CLASS_PAIR (Handlers\SkillHandler.cpp)
     void HandleMWEquipmentChoiceOpcode(WorldPacket& recvPacket);  // MergedWorlds class system (stage 8 chunk 8.3): CMSG_MW_EQUIPMENT_CHOICE
     void HandleMWInventorySelectOpcode(WorldPacket& recvPacket);  // MergedWorlds class system (stage 9 chunk 9.3): CMSG_MW_INVENTORY_SELECT
     void HandleMWInventoryMoveOpcode(WorldPacket& recvPacket);    // MergedWorlds class system (stage 9 chunk 9.3): CMSG_MW_INVENTORY_MOVE
@@ -1438,6 +1439,7 @@ private:
     uint32 _mwTransmogApplyMS = 0;                      // MW-DEV 66e-1 (E23): the last accepted CMSG_MW_TRANSMOG_APPLY (getMSTime; 0: none), one per 250 ms
     uint32 _mwTransmogListMS = 0;                       // MW-DEV 66e-2 (7.2): the last accepted CMSG_MW_TRANSMOG_LIST (getMSTime; 0: none), one per 100 ms
     uint32 _mwTransmogOutfitSaveMS = 0;                 // MW-DEV 66e-2 (E23): the last accepted CMSG_MW_TRANSMOG_OUTFIT_SAVE, one per 250 ms
+    uint32 _mwClassPairMS = 0;                          // MW-DEV 68a: the last accepted CMSG_MW_CLASS_PAIR (getMSTime; 0: none), one per 250 ms
     uint32 _mwEquipSetMS = 0;                           // MW-DEV 67a: the last accepted CMSG_MW_EQUIP_SET (getMSTime; 0: none), one per 250 ms
     uint32 _mwTransmogOutfitUseMS = 0;                  // MW-DEV 66e-2 (E23): the last accepted CMSG_MW_TRANSMOG_OUTFIT_USE, one per 250 ms
 

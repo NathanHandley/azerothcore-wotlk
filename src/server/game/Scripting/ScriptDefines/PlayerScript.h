@@ -43,6 +43,7 @@ namespace WorldPackets::NPC
 
 struct WhoListWorldInfo; // MergedWorlds, WhoListCacheMgr.h
 struct MWProgressionSummary; // MergedWorlds (CORE-QUEUE 8c), MWProgression.h
+struct MWClassBook;          // MW-DEV 68a, MWClasses.h
 struct Position; // MergedWorlds (MW-DEV CORE-QUEUE 8k C1), OnPlayerBeforePetCommand
 class CharacterCreateInfo; // MergedWorlds research 18 chunk 18.4a, CanCreateCharacterWithSections
 struct PlayerDumpIdMaps; // MergedWorlds (O-295), PlayerDump.h, OnPlayerDumpLoaded
@@ -314,6 +315,7 @@ enum PlayerHook
     PLAYERHOOK_ON_META_BONUS_CHANGED, // MergedWorlds (research 30 D1322, 30-M3a-core; E:\MW\SHARED.md: Meta progression core)
     PLAYERHOOK_CAN_HOLD_OFFHAND_WITH_MAINHAND, // MergedWorlds (MW-DEV4 S8, Lane RO; Lane Core review): an off hand item with a one-hand Polearm/Staff/Fishing Pole main hand
     PLAYERHOOK_GET_VIEWER_LOOK_WORLD, // MergedWorlds (MW-DEV 66e-1, 66e design Rev 2a; E:\MW\SHARED.md: Core transmog reservations): the per-viewer look world
+    PLAYERHOOK_ON_BUILD_CLASS_BOOK, // MergedWorlds (MW-DEV 68a; E:\MW\SHARED.md section 11): SMSG_MW_CLASS_BOOK's module part (68b: mod-rowow)
     PLAYERHOOK_END
 };
 
@@ -1456,6 +1458,16 @@ public:
      * @param summary The summary to add to
      */
     virtual void OnPlayerProgressionSummary(Player* /*player*/, MWProgressionSummary& /*summary*/) { }
+
+    /**
+     * @brief MW-DEV 68a (PLAN-67a68a Rev 2 section 3.2; MWClasses.h MWClassBook): SMSG_MW_CLASS_BOOK is being built.  Set the stage of your world's
+     *        held classes and add the identities waiting to be imported; the core sends what you filled (waiting capped at 32).  Memory only: called
+     *        on the player's own thread or on the world thread while the maps are idle, so never query the database here
+     *
+     * @param player Contains information about the Player
+     * @param book The book to fill
+     */
+    virtual void OnPlayerBuildClassBook(Player* /*player*/, MWClassBook& /*book*/) { }
 
     /**
      * @brief MergedWorlds (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h): a command from the stock pet frame or bar to a module guardian the player

@@ -1402,6 +1402,7 @@ enum PlayerLoginQueryIndex
     PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_OUTFITS        = 65,      // 66c (read by 66e-2): the outfits (mw_character_outfit)
     PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_OUTFIT_SLOTS   = 66,      // 66c (read by 66e-2): the outfits' slots (mw_character_outfit_slot)
     PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_SETS                = 67,      // MW-DEV 67a: the equipment sets (mw_character_equip_set)
+    PLAYER_LOGIN_QUERY_LOAD_MW_SAVED_PAIRS               = 68,      // MW-DEV 68a: the saved class pairs (mw_character_saved_pair)
     MAX_PLAYER_LOGIN_QUERY
 };
 
@@ -1437,6 +1438,41 @@ struct MWEquipSet
     uint8 secondaryWorld = MW_CLASS_WORLD_NONE;                     // MW_CLASS_WORLD_NONE: saved with no Secondary
     uint16 secondaryClassId = 0;
     std::string choices;
+};
+
+// MW-DEV 68a (research 22 sections 5.1-5.3; PLAN-67a68a Rev 2 section 3): the class book (SMSG_MW_CLASS_BOOK 0x559), the switch result
+// (SMSG_MW_CLASS_SWITCH_RESULT 0x55A), the saved pairs (CMSG_MW_CLASS_PAIR 0x55B, mw_character_saved_pair) and the prepared pairs (0x54B for another
+// place, a mw_character_world_set row written at once)
+#define MW_SAVED_PAIRS_MAX                  8
+#define MW_SAVED_PAIR_NAME_MAX              16
+#define MW_CLASS_BOOK_HELD_MAX              128
+#define MW_CLASS_BOOK_PREPARED_MAX          16
+#define MW_CLASS_BOOK_WAITING_MAX           32
+#define MW_CLASS_BOOK_PACKET_VERSION        1               // SMSG_MW_CLASS_BOOK (0x559)
+#define MW_CLASS_SWITCH_RESULT_VERSION      1               // SMSG_MW_CLASS_SWITCH_RESULT (0x55A)
+#define MW_CLASS_PAIR_REQUEST_VERSION       1               // CMSG_MW_CLASS_PAIR (0x55B)
+#define MW_CLASS_PAIR_REQUEST_INTERVAL_MS   250             // CMSG_MW_CLASS_PAIR: one per 250 ms per session, the rest dropped
+
+enum MWClassSwitchResult : uint8
+{
+    MW_CLASS_SWITCH_RESULT_REFUSED      = 1,                // the request was refused (the text says why)
+    MW_CLASS_SWITCH_RESULT_PREPARED     = 4,                // a pair for another place was remembered for it (no class changed)
+};
+
+enum MWClassPairAction : uint8
+{
+    MW_CLASS_PAIR_ACTION_SAVE   = 1,
+    MW_CLASS_PAIR_ACTION_RENAME = 2,
+    MW_CLASS_PAIR_ACTION_DELETE = 3,
+};
+
+// A saved pair names classes, not records: it may name a class never held, or one closed now (the client shows it grey)
+struct MWSavedPair
+{
+    bool used = false;
+    std::string name;
+    MWClassId primary;
+    MWClassId secondary;                                            // Not set: no Secondary
 };
 
 enum PlayerDelayedOperations
@@ -2316,6 +2352,21 @@ public:
     bool WearEquipSet(uint8 index, std::string* reason = nullptr, uint32* changed = nullptr, uint32* refused = nullptr);
     void SendEquipSets();
     [[nodiscard]] MWEquipSet const* GetEquipSet(uint8 index) const { return index < MW_EQUIP_SETS_MAX && m_mwEquipSets[index].used ? &m_mwEquipSets[index] : nullptr; }
+    // MW-DEV 68a (PlayerClassBook.cpp): the class book and the saved and prepared pairs.  BuildClassBook: the book's data (the module hook
+    // OnPlayerBuildClassBook fills the stages and the waiting identities; memory only).  SendClassBook: SMSG_MW_CLASS_BOOK.  SendClassSwitchResult:
+    // SMSG_MW_CLASS_SWITCH_RESULT.  Save/Rename/DeleteClassPair: a saved pair in memory (written by the next save).  PrepareClassPair: a pair for
+    // another place, judged by that place's world, written at once.  false with the reason when refused (nothing changed).  The player's own thread,
+    // or the world thread while the maps are idle (0x54B and 0x55B are PROCESS_THREADUNSAFE)
+    void BuildClassBook(MWClassBook& book) const;
+    void SendClassBook();
+    void SendClassSwitchResult(uint8 result, std::string const& text);
+    bool SaveClassPair(uint8 index, std::string const& name, MWClassId primary, MWClassId secondary, std::string* reason = nullptr);
+    bool RenameClassPair(uint8 index, std::string const& name, std::string* reason = nullptr);
+    bool DeleteClassPair(uint8 index, std::string* reason = nullptr);
+    bool PrepareClassPair(MWClassId primary, MWClassId secondary, uint8 world, uint8 plane, std::string* reason = nullptr, char const** code = nullptr);
+    [[nodiscard]] std::vector<MWWorldSetRow> const& GetClassWorldSets() const { return m_mwClassSet.worldSets; }   // the remembered sets (.mwclass book)
+    [[nodiscard]] std::vector<MWClassRecordRow> const& GetClassRecords() const { return m_mwClassSet.records; }   // the held class records (.mwclass book)
+    [[nodiscard]] MWSavedPair const* GetSavedPair(uint8 index) const { return index < MW_SAVED_PAIRS_MAX && m_mwSavedPairs[index].used ? &m_mwSavedPairs[index] : nullptr; }
     // The send hold (Lane Core Q-67-3: a counter, RAII): while held, SendClassEquipment only marks a send owed; the last release sends it once
     void HoldClassEquipmentSend() { ++m_mwEquipSendHold; }
     void ReleaseClassEquipmentSend();
@@ -5141,6 +5192,8 @@ protected:
     // MW-DEV 67a: the equipment sets read at login (query 67) and written in the save when changed (DELETE, then one INSERT per set)
     void _LoadEquipSets(PreparedQueryResult result);
     void _SaveEquipSets(CharacterDatabaseTransaction trans);
+    void _LoadSavedPairs(PreparedQueryResult result);         // MW-DEV 68a
+    void _SaveSavedPairs(CharacterDatabaseTransaction trans);  // MW-DEV 68a
     char const* _CheckLookChange(MWAppearanceHandler const* handler, MWLookChange const& change, uint32& seen, char const*& line, std::string& detail) const;
     bool _LearnAppearance(uint32 itemEntry, uint8 source, std::vector<uint32>* learned, bool* relabeled = nullptr);
     [[nodiscard]] bool _HoldsOwnAppearance(uint32 itemEntry) const;
@@ -5567,6 +5620,8 @@ protected:
     bool m_mwEquipSetsDirty = false;
     uint32 m_mwEquipSendHold = 0;
     bool m_mwEquipSendPending = false;
+    MWSavedPair m_mwSavedPairs[MW_SAVED_PAIRS_MAX];          // MW-DEV 68a: the saved pairs
+    bool m_mwSavedPairsDirty = false;
     // Stage 6 chunk 6.2 (the player's own thread): the gate switched off for this session (a take-over that did not commit: the character plays as
     // before chunk 6.2 until its next login, which tries again); the states to be worked out again; packets made quiet while the states change;
     // the live rows _LoadSpells held back from the map (spell, spec mask) for the gate to take over; the live rows of adopted spells still to be

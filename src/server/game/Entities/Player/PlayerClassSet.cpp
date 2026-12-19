@@ -2449,6 +2449,7 @@ void Player::SendClassSet()
     SendClassEquipment();
     // MW-DEV 67a: the equipment sets after it (a set's "worn" mark follows the pair and the choices)
     SendEquipSets();
+    SendClassBook();                                        // MW-DEV 68a: the class book follows the class set (login, every switch's end)
     // Stage 9 chunk 9.3 (research 13 section 9.2): the carried inventories after the equipment message (the login and every class switch)
     SendCarriedInventories();
 
@@ -2467,8 +2468,13 @@ void Player::SendClassList(bool force)
     uint16 const place = uint16((uint32(world) << 8) | plane);
     if (!force && place == m_mwClassListPlace)
         return;
+    bool const atLogin = m_mwClassListPlace == 0xFFFF;
     m_mwClassListPlace = place;
     GetSession()->SendClassList(world, plane);
+    // MW-DEV 68a: the class book's request level is the world stood on's, so the book follows the list (a far teleport to another world, a
+    // .reload config that changed a level); at the login SendClassSet has just sent it
+    if (!atLogin)
+        SendClassBook();
 }
 
 // Stage 5 (chunk 5.5c): spell modifier sums per spell family (Player.h, GetSpellModOtherClientFamilies)

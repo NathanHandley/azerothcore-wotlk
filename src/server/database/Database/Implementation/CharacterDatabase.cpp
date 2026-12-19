@@ -1164,6 +1164,10 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     // MW-DEV 67a (PLAN-67a68a Rev 1 section 2.2): the equipment sets (choices: position i = equipment group id i)
     PrepareStatement(CHAR_SEL_MW_EQUIP_SETS, "SELECT idx, name, icon, p_world, p_class, s_world, s_class, choices FROM mw_character_equip_set WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_EQUIP_SETS, "DELETE FROM mw_character_equip_set WHERE guid = ?", CONNECTION_ASYNC);
+    // MW-DEV 68a (PLAN-67a68a Rev 2 section 3.5): the saved class pairs (names classes, not records)
+    PrepareStatement(CHAR_SEL_MW_SAVED_PAIRS, "SELECT idx, name, p_world, p_class, s_world, s_class FROM mw_character_saved_pair WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_SAVED_PAIRS, "DELETE FROM mw_character_saved_pair WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_SAVED_PAIR, "INSERT INTO mw_character_saved_pair (guid, idx, name, p_world, p_class, s_world, s_class) VALUES (?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_EQUIP_SET, "INSERT INTO mw_character_equip_set (guid, idx, name, icon, p_world, p_class, s_world, s_class, choices) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_MW_OUTFIT_SLOTS, "SELECT world, outfit, slot, item, hidden FROM mw_character_outfit_slot WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_OUTFIT_SLOTS, "DELETE FROM mw_character_outfit_slot WHERE guid = ?", CONNECTION_ASYNC);

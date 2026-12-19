@@ -1469,6 +1469,9 @@ void OpcodeTable::Initialize()
     /*0x555*/ DEFINE_HANDLER(CMSG_MW_TRANSMOG_OUTFIT_USE,                                           STATUS_LOGGEDIN,   PROCESS_INPLACE,        &WorldSession::HandleMWTransmogOutfitUseOpcode);
     /*0x556*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_TRANSMOG_LEARNED, STATUS_NEVER); // MW-DEV 66c transmog (66e design 7.2): Player::_AnnounceLearnedAppearances
     /*0x557*/ DEFINE_HANDLER(CMSG_MW_TRANSMOG_CONSUME,                                              STATUS_LOGGEDIN,   PROCESS_INPLACE,        &WorldSession::HandleMWTransmogConsumeOpcode            ); // MW-DEV 66d transmog (research 20 T.4): destroys an item, processed where the stock item opcodes are
+    /*0x559*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_CLASS_BOOK, STATUS_NEVER); // MW-DEV 68a: Player::SendClassBook
+    /*0x55A*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_CLASS_SWITCH_RESULT, STATUS_NEVER); // MW-DEV 68a: Player::SendClassSwitchResult
+    /*0x55B*/ DEFINE_HANDLER(CMSG_MW_CLASS_PAIR,                                                    STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWClassPairOpcode                  );
     /*0x55C*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_EQUIP_SETS, STATUS_NEVER); // MW-DEV 67a: Player::SendEquipSets
     /*0x55D*/ DEFINE_HANDLER(CMSG_MW_EQUIP_SET,                                                     STATUS_LOGGEDIN,   PROCESS_INPLACE,        &WorldSession::HandleMWEquipSetOpcode                   ); // MW-DEV 67a: wearing a set moves items, so where the stock item opcodes and 0x546 run
     /*0x561*/ DEFINE_HANDLER(CMSG_MW_LINK_CAST_INTENT,                                              STATUS_LOGGEDIN,   PROCESS_THREADSAFE,     &WorldSession::HandleMWLinkCastIntentOpcode             ); // MergedWorlds Ability Link (29-E1): the map thread, as CMSG_CAST_SPELL right after it, so the two stay in order

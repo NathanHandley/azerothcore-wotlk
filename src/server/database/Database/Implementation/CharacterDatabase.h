@@ -773,6 +773,9 @@ enum CharacterDatabaseStatements : uint32
     CHAR_DEL_MW_OUTFITS,
     CHAR_SEL_MW_EQUIP_SETS,                             // MW-DEV 67a: the equipment sets at login
     CHAR_DEL_MW_EQUIP_SETS,                             // MW-DEV 67a: the save's rewrite and the character's delete
+    CHAR_SEL_MW_SAVED_PAIRS,                            // MW-DEV 68a: the saved pairs at login
+    CHAR_DEL_MW_SAVED_PAIRS,                            // MW-DEV 68a: the save's rewrite and the character's delete
+    CHAR_INS_MW_SAVED_PAIR,                             // MW-DEV 68a: one saved pair, by the save
     CHAR_INS_MW_EQUIP_SET,                              // MW-DEV 67a: one set, by the save
     CHAR_SEL_MW_OUTFIT_SLOTS,
     CHAR_DEL_MW_OUTFIT_SLOTS,

@@ -1219,6 +1219,11 @@ void ScriptMgr::OnPlayerProgressionPacket(Player* player, WorldPacket& packet)
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_PROGRESSION_PACKET, script->OnPlayerProgressionPacket(player, packet));
 }
 
+void ScriptMgr::OnPlayerBuildClassBook(Player* player, MWClassBook& book)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_BUILD_CLASS_BOOK, script->OnPlayerBuildClassBook(player, book));
+}
+
 void ScriptMgr::OnPlayerProgressionSummary(Player* player, MWProgressionSummary& summary)
 {
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_PROGRESSION_SUMMARY, script->OnPlayerProgressionSummary(player, summary));
