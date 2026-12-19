@@ -217,6 +217,7 @@ void WorldSession::HandleMWClassSwitchRequest(uint8 primaryWorld, uint16 primary
 
     // A class's record key is its class id in every world (D75, D362); a class kept keeps its own
     MWClassSwitchRequest request;
+    request.fromPlayer = true;                          // MW-DEV 68a S1: answered with 0x55A if called off later
     request.primary = primary;
     request.primaryKey = primaryChanges ? uint32(primary.id) : currentPrimary.key;
     if (secondary.IsSet())

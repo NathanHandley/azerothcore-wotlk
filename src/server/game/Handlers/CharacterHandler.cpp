@@ -335,7 +335,7 @@ bool LoginQueryHolder::Initialize()
         std::make_pair(PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_OUTFITS, CHAR_SEL_MW_OUTFITS),
         std::make_pair(PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_OUTFIT_SLOTS, CHAR_SEL_MW_OUTFIT_SLOTS),
         std::make_pair(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_SETS, CHAR_SEL_MW_EQUIP_SETS),
-        std::make_pair(PLAYER_LOGIN_QUERY_LOAD_MW_SAVED_PAIRS, CHAR_SEL_MW_SAVED_PAIRS) })   // MW-DEV 67a: the equipment sets (Player::_LoadEquipSets)
+        std::make_pair(PLAYER_LOGIN_QUERY_LOAD_MW_SAVED_PAIRS, CHAR_SEL_MW_SAVED_PAIRS) })   // MW-DEV 67a: the equipment sets (Player::_LoadEquipSets); 68a: the saved pairs (_LoadSavedPairs)
     {
         stmt = CharacterDatabase.GetPreparedStatement(appearanceQuery.second);
         stmt->SetData(0, rawGUID);

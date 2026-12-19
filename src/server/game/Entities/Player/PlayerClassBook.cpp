@@ -89,6 +89,16 @@ void Player::BuildClassBook(MWClassBook& book) const
     }
     if (book.waiting.size() > MW_CLASS_BOOK_WAITING_MAX)
         book.waiting.resize(MW_CLASS_BOOK_WAITING_MAX);
+    // Lane Core N1: a module's name is capped at 32 bytes, cut on a UTF-8 character boundary, so 0x559 stays bounded
+    for (MWClassBook::Waiting& waiting : book.waiting)
+    {
+        if (waiting.name.size() <= 32)
+            continue;
+        std::size_t cut = 32;
+        while (cut > 0 && (static_cast<unsigned char>(waiting.name[cut]) & 0xC0) == 0x80)
+            --cut;
+        waiting.name.resize(cut);
+    }
 }
 
 void Player::SendClassBook()
@@ -191,9 +201,21 @@ void Player::SendClassSwitchResult(uint8 result, std::string const& text)
 {
     if (!GetSession())
         return;
+    // The text is the chat line already told (refusal wording varies), so only its size is logged: one fixed line per result
+    LOG_INFO("server.mwclass", "Player::SendClassSwitchResult: player {} ({}): result {} ({} bytes of text)", GetName(), GetGUID().GetCounter(), uint32(result), text.size());
     WorldPacket data(SMSG_MW_CLASS_SWITCH_RESULT, 3 + text.size());
     data << uint8(MW_CLASS_SWITCH_RESULT_VERSION) << uint8(result) << text;
     GetSession()->SendPacket(&data);
+}
+
+// Lane Core S1 (68a review, Δ7): every NotifyClassSwitchEnded.  A player's own request called off after it was accepted (the cast lost, a refusal at
+// the commit) gets result 1 with the last line the switch told; a GM's or the system's switch never does (fromPlayer unset)
+void Player::OnClassSwitchEnded(bool calledOff)
+{
+    bool const fromPlayer = m_mwSwitchFromPlayer;
+    m_mwSwitchFromPlayer = false;
+    if (calledOff && fromPlayer)
+        SendClassSwitchResult(MW_CLASS_SWITCH_RESULT_REFUSED, m_mwSwitchLastLine.empty() ? std::string("Your classes are as they were.") : m_mwSwitchLastLine);
 }
 
 bool Player::SaveClassPair(uint8 index, std::string const& name, MWClassId primary, MWClassId secondary, std::string* reason)

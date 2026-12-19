@@ -457,6 +457,7 @@ struct MWClassSwitchRequest
     uint32 secondaryKey = 0;
 
     bool matrixChange = false;          // Stage 2c: the system's switch for a change of roles or alignment
+    bool fromPlayer = false;            // MW-DEV 68a: the player's own request (CMSG_MW_CLASS_SWITCH, .mwclass request): its end is answered with 0x55A
     bool landsMatrixValues = false;     // It writes role, secondaryRole and alignment with its classes and is judged by them
     bool primaryFallbackFollows = false;    // The first of two: the Primary falls back in a second switch, which lands the values
     uint8 role = MW_ROLE_UNSET;         // The new values (a matrix change only)

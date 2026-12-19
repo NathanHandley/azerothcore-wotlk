@@ -2360,6 +2360,11 @@ public:
     void BuildClassBook(MWClassBook& book) const;
     void SendClassBook();
     void SendClassSwitchResult(uint8 result, std::string const& text);
+    // MW-DEV 68a (Lane Core S1, Δ7): a player's own switch that is called off after it was accepted (the cast lost, a refusal at the commit) is answered
+    // with result 1 and the last line the switch told; GM and system switches never are.  NoteClassSwitchLine: every switch line (the anonymous
+    // SendSwitchMessage); OnClassSwitchEnded: every NotifyClassSwitchEnded
+    void NoteClassSwitchLine(std::string const& text) { m_mwSwitchLastLine = text; }
+    void OnClassSwitchEnded(bool calledOff);
     bool SaveClassPair(uint8 index, std::string const& name, MWClassId primary, MWClassId secondary, std::string* reason = nullptr);
     bool RenameClassPair(uint8 index, std::string const& name, std::string* reason = nullptr);
     bool DeleteClassPair(uint8 index, std::string* reason = nullptr);
@@ -5621,6 +5626,8 @@ protected:
     uint32 m_mwEquipSendHold = 0;
     bool m_mwEquipSendPending = false;
     MWSavedPair m_mwSavedPairs[MW_SAVED_PAIRS_MAX];          // MW-DEV 68a: the saved pairs
+    bool m_mwSwitchFromPlayer = false;                      // MW-DEV 68a S1: the pending switch is the player's own request
+    std::string m_mwSwitchLastLine;                         // MW-DEV 68a S1: the last switch line told (0x55A's text for a late refusal)
     bool m_mwSavedPairsDirty = false;
     // Stage 6 chunk 6.2 (the player's own thread): the gate switched off for this session (a take-over that did not commit: the character plays as
     // before chunk 6.2 until its next login, which tries again); the states to be worked out again; packets made quiet while the states change;
