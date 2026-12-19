@@ -25,6 +25,7 @@
 #include "ObjectGuid.h"
 #include <map>
 #include <string>
+#include <unordered_map>
 
 typedef std::list<AchievementCriteriaEntry const*> AchievementCriteriaEntryList;
 typedef std::list<AchievementEntry const*>         AchievementEntryList;

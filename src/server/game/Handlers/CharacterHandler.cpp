@@ -1440,7 +1440,8 @@ void WorldSession::HandlePlayerLoginFromDB(LoginQueryHolder const& holder)
         pCurrChar->m_Events.AddEventAtOffset([pCurrChar]
         {
             // MergedWorlds 8i (Lane Core S1): out of the EQWOW world the legacy gate would skip most of the check, so the flag is kept for the
-            // first login in the EQWOW world
+            // first login in the EQWOW world.  Decided once, 1 s after the login: a held login (a form, its put-back, a map of another world)
+            // defers the whole check, the exempt types too, to the next login, even if the character walks into the EQWOW world meanwhile
             if (pCurrChar->GetNonEQWOWAchievementWorld() != MW_CLASS_WORLD_NONE)
                 return;
             pCurrChar->RemoveAtLoginFlag(AT_LOGIN_CHECK_ACHIEVS, true);
