@@ -1439,6 +1439,10 @@ void WorldSession::HandlePlayerLoginFromDB(LoginQueryHolder const& holder)
         // If we process the check while players are loading they won't be notified of the changes.
         pCurrChar->m_Events.AddEventAtOffset([pCurrChar]
         {
+            // MergedWorlds 8i (Lane Core S1): out of the EQWOW world the legacy gate would skip most of the check, so the flag is kept for the
+            // first login in the EQWOW world
+            if (pCurrChar->GetNonEQWOWAchievementWorld() != MW_CLASS_WORLD_NONE)
+                return;
             pCurrChar->RemoveAtLoginFlag(AT_LOGIN_CHECK_ACHIEVS, true);
             pCurrChar->CheckAllAchievementCriteria();
         }, 1s);

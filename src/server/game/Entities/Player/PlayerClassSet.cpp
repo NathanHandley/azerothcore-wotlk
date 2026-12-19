@@ -889,6 +889,20 @@ uint32 Player::GetCharacterOwnMoney() const
     return m_mwGameFormOwn.money;
 }
 
+// MergedWorlds 8i (O-160, O-217, O-219): the form first (no lock; it can still read on for a while after its world's map is left), then W2.8's
+// put-back window (the unit still holds the form's values), then the map, which decides out of a form
+uint8 Player::GetNonEQWOWAchievementWorld() const
+{
+    if (m_mwGameFormWorld != MW_CLASS_WORLD_NONE && !MWWorlds::IsEQWOWWorld(m_mwGameFormWorld))
+        return m_mwGameFormWorld;
+    if (m_mwGameFormLevelPutBack != 0)
+        return MAX_MW_WORLDS;       // held, and no world: matches no world-owned criterion
+    uint8 const world = MapWorlds::GetWorldOfMap(GetMapId());
+    if (!MWWorlds::IsEQWOWWorld(world))
+        return world;
+    return MW_CLASS_WORLD_NONE;
+}
+
 void Player::_UpdateGameFormHold()
 {
     // A put back level is cleared by the module's own SetLevel at once (_GetClassSetLevel); one still here at the next update was never put back

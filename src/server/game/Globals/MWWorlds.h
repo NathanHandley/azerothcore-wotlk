@@ -77,6 +77,9 @@ namespace MWWorlds
     // W7's exemptions: an item usable in every world.  The list is empty (the Integrator, 2026-12-18): an item that is meant to be used across
     // worlds is added here in the change that makes it.  Lock free, any thread
     bool IsItemUsableAnywhere(uint32 itemEntry);
+    // MergedWorlds 8i (Nathan O-160, O-217: an allow-list, so GunBound and Meridian 59 are out): the EQWOW world, the only one where legacy (stock)
+    // achievement criteria and statistics advance.  Azeroth and Norrath; every other world's achievements are its own (AchievementMgr.cpp)
+    constexpr bool IsEQWOWWorld(uint8 world) { return world == MW_WORLD_AZEROTH || world == MW_WORLD_NORRATH; }
 
     // The equivalence sweep (GM .mwworld sweep, MW-DEV stage 1c): each world module registers the ID band test it used before the core knew
     // worlds, and the command compares it, ID by ID, with GetItemWorld / GetSpellWorld.  Registered from a module's script loader (startup, one

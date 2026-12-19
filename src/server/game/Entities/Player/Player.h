@@ -3459,6 +3459,10 @@ public:
     bool ModifyGameFormOwnMoney(int32 amount);
     // m_mwGameFormOwn.money while a form is on or in its put-back window (_ApplyGameFormOwnValues' predicate), else GetMoney().  Memory only
     [[nodiscard]] uint32 GetCharacterOwnMoney() const;
+    // MergedWorlds 8i (O-160, O-217, O-219): the world that holds legacy achievement progress back, MW_CLASS_WORLD_NONE in the EQWOW world
+    // (MWWorlds::IsEQWOWWorld).  A form of another world gives its world; the form's put-back window gives MAX_MW_WORLDS (held, no world); else
+    // the map's world when it is not the EQWOW one.  The player's own thread, or the world thread with the maps idle (the form seam's rule)
+    [[nodiscard]] uint8 GetNonEQWOWAchievementWorld() const;
     [[nodiscard]] bool HasEnoughMoney(uint32 amount) const { return (GetMoney() >= amount); }
     [[nodiscard]] bool HasEnoughMoney(int32 amount) const
     {
