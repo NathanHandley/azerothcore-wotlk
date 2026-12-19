@@ -2084,6 +2084,20 @@ void WorldSession::HandleRemoveGlyph(WorldPacket& recvData)
         ChatHandler(this).SendSysMessage(reason);
 }
 
+// MW-DEV 18.20 (Nathan 2026-12-19: "Disable gender change capability (as well as specifically faction change). If a player wants to change gender or
+// faction, we'll require them to do the full alignment/role/creation reset"; PLAN-1820 Rev 2): the answer to a refused customize, faction change or race
+// change.  The first value past the stock ResponseCodes (the last is 0x67), reserved in SHARED; the MW client shows it as GlueStrings
+// CHAR_MW_CHANGE_REFUSED, an older one its stock failure text
+static constexpr ResponseCodes MW_CHAR_CHANGE_REFUSED = ResponseCodes(0x70);
+
+// 18.20: the refusal's INFO line (server.mwclass)
+static void LogMWCharChangeRefused(WorldSession const* session, ObjectGuid guid, char const* what)
+{
+    std::string name;
+    sCharacterCache->GetCharacterNameByGuid(guid, name);
+    LOG_INFO("server.mwclass", "character change refused: account {} character {} ({}): {}", session->GetAccountId(), guid.GetCounter(), name, what);
+}
+
 void WorldSession::HandleCharCustomize(WorldPacket& recvData)
 {
     std::shared_ptr<CharacterCustomizeInfo> customizeInfo = std::make_shared<CharacterCustomizeInfo>();
@@ -2150,6 +2164,14 @@ void WorldSession::HandleCharCustomizeCallback(std::shared_ptr<CharacterCustomiz
     if (!(atLoginFlags & AT_LOGIN_CUSTOMIZE))
     {
         SendCharCustomize(CHAR_CREATE_ERROR, customizeInfo.get());
+        return;
+    }
+
+    // MW-DEV 18.20 (G1): a customize keeps the gender.  Refused with the flag left set, so the appearance alone can still be customized
+    if (customizeInfo->Gender != plrGender)
+    {
+        LogMWCharChangeRefused(this, customizeInfo->Guid, "gender change");
+        SendCharCustomize(MW_CHAR_CHANGE_REFUSED, customizeInfo.get());
         return;
     }
 
@@ -2429,6 +2451,19 @@ void WorldSession::HandleCharFactionOrRaceChange(WorldPacket& recvData)
 
     factionChangeInfo->FactionChange = (recvData.GetOpcode() == CMSG_CHAR_FACTION_CHANGE);
 
+    // MW-DEV 18.20 (G2, G2b: Lane Core's M1): no faction change.  The character is offline (above); its faction change flag, which can never be used now
+    // and would keep it from logging in as another world (MW_ENUM_SERVICE_PENDING_MASK, reason 5), is cleared
+    if (factionChangeInfo->FactionChange)
+    {
+        CharacterDatabasePreparedStatement* remFlag = CharacterDatabase.GetPreparedStatement(CHAR_UPD_REM_AT_LOGIN_FLAG);
+        remFlag->SetData(0, uint16(AT_LOGIN_CHANGE_FACTION));
+        remFlag->SetData(1, factionChangeInfo->Guid.GetCounter());
+        CharacterDatabase.Execute(remFlag);
+        LogMWCharChangeRefused(this, factionChangeInfo->Guid, "faction change (its flag cleared)");
+        SendCharFactionChange(MW_CHAR_CHANGE_REFUSED, factionChangeInfo.get());
+        return;
+    }
+
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_CHAR_RACE_OR_FACTION_CHANGE_INFOS);
     stmt->SetData(0, factionChangeInfo->Guid.GetCounter());
 
@@ -2473,6 +2508,15 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
     if (!(atLoginFlags & usedLoginFlag))
     {
         SendCharFactionChange(CHAR_CREATE_ERROR, factionChangeInfo.get());
+        return;
+    }
+
+    // MW-DEV 18.20 (G3): a race change keeps the faction and the gender (the flag stays, for a race change that does)
+    if (Player::TeamIdForRace(factionChangeInfo->Race) != Player::TeamIdForRace(oldRace) || factionChangeInfo->Gender != playerData->Sex)
+    {
+        LogMWCharChangeRefused(this, factionChangeInfo->Guid, factionChangeInfo->Gender != playerData->Sex ? "gender change at a race change" :
+            "race change across factions");
+        SendCharFactionChange(MW_CHAR_CHANGE_REFUSED, factionChangeInfo.get());
         return;
     }
 
