@@ -19,6 +19,7 @@
 #define AZEROTHCORE_PET_DEFINES_H
 
 #include "Define.h"
+#include "Errors.h"
 #include "Optional.h"
 #include <array>
 #include <string>
@@ -275,6 +276,7 @@ public:
     PetInfo TakeUnslottedHunterPet()
     {
         PetInfo const* hunterPet = GetUnslottedHunterPet();
+        ASSERT(hunterPet);
         auto itr = UnslottedPets.begin() + (hunterPet - UnslottedPets.data());
         PetInfo taken = std::move(*itr);
         UnslottedPets.erase(itr);

@@ -592,15 +592,25 @@ void WorldSession::HandleUnstablePet(WorldPacket& recvData)
     {
         delete newPet;
 
-        petStable->UnslottedPets.push_back(std::move(*petStable->CurrentPet));
-        petStable->CurrentPet.reset();
+        // MergedWorlds 24-P3 XS (review S1, S2): stock bug, reachable more often since 24-P3 XS (a Hunter with only a demon's slot-100 row now
+        // gets here).  Pet::LoadPetFromDB fails before it touches the stable (every false return is ahead of its stabled-slot swap), so memory
+        // is as left above: CurrentPet holds the removed live pet or the unslotted hunter pet when one was taken out, else nothing.  Stock
+        // dereferenced CurrentPet when empty (UB) and set the wanted pet's row (still stabled in memory) to slot 100, so a later hunter save's
+        // CHAR_DEL_CHAR_PET_BY_SLOT deleted it.  Now only the pet taken out goes back to slot 100, keyed on its own number; with nothing taken
+        // out, memory and the database already agree (the wanted pet's row stays in its stable slot)
+        if (petStable->CurrentPet)
+        {
+            uint32 const movedPetNumber = petStable->CurrentPet->PetNumber;
+            petStable->UnslottedPets.push_back(std::move(*petStable->CurrentPet));
+            petStable->CurrentPet.reset();
 
-        // update current pet slot in db immediately to maintain slot consistency, dismissed pet was already saved
-        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_PET_SLOT_BY_ID);
-        stmt->SetData(0, PET_SAVE_NOT_IN_SLOT);
-        stmt->SetData(1, _player->GetGUID().GetCounter());
-        stmt->SetData(2, petnumber);
-        CharacterDatabase.Execute(stmt);
+            // update current pet slot in db immediately to maintain slot consistency, dismissed pet was already saved
+            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_PET_SLOT_BY_ID);
+            stmt->SetData(0, PET_SAVE_NOT_IN_SLOT);
+            stmt->SetData(1, _player->GetGUID().GetCounter());
+            stmt->SetData(2, movedPetNumber);
+            CharacterDatabase.Execute(stmt);
+        }
 
         SendStableResult(STABLE_ERR_STABLE);
     }
@@ -747,15 +757,25 @@ void WorldSession::HandleStableSwapPet(WorldPacket& recvData)
         delete newPet;
         SendStableResult(STABLE_ERR_STABLE);
 
-        petStable->UnslottedPets.push_back(std::move(*petStable->CurrentPet));
-        petStable->CurrentPet.reset();
+        // MergedWorlds 24-P3 XS (review S1, S2): stock bug, reachable more often since 24-P3 XS (a Hunter with only a demon's slot-100 row now
+        // gets here).  Pet::LoadPetFromDB fails before it touches the stable (every false return is ahead of its stabled-slot swap), so memory
+        // is as left above: CurrentPet holds the removed live pet or the unslotted hunter pet when one was taken out, else nothing.  Stock
+        // dereferenced CurrentPet when empty (UB) and set the wanted pet's row (still stabled in memory) to slot 100, so a later hunter save's
+        // CHAR_DEL_CHAR_PET_BY_SLOT deleted it.  Now only the pet taken out goes back to slot 100, keyed on its own number; with nothing taken
+        // out, memory and the database already agree (the wanted pet's row stays in its stable slot)
+        if (petStable->CurrentPet)
+        {
+            uint32 const movedPetNumber = petStable->CurrentPet->PetNumber;
+            petStable->UnslottedPets.push_back(std::move(*petStable->CurrentPet));
+            petStable->CurrentPet.reset();
 
-        // update current pet slot in db immediately to maintain slot consistency, dismissed pet was already saved
-        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_PET_SLOT_BY_ID);
-        stmt->SetData(0, PET_SAVE_NOT_IN_SLOT);
-        stmt->SetData(1, _player->GetGUID().GetCounter());
-        stmt->SetData(2, petId);
-        CharacterDatabase.Execute(stmt);
+            // update current pet slot in db immediately to maintain slot consistency, dismissed pet was already saved
+            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_PET_SLOT_BY_ID);
+            stmt->SetData(0, PET_SAVE_NOT_IN_SLOT);
+            stmt->SetData(1, _player->GetGUID().GetCounter());
+            stmt->SetData(2, movedPetNumber);
+            CharacterDatabase.Execute(stmt);
+        }
     }
     else
     {
