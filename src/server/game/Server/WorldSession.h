@@ -58,6 +58,7 @@ class WorldSocket;
 class AsynchPetSummon;
 struct AreaTableEntry;
 struct AuctionEntry;
+struct CharacterCacheEntry;
 struct DeclinedName;
 struct ItemTemplate;
 struct MovementInfo;
@@ -466,6 +467,15 @@ protected:
     std::vector<uint8> ModData; // Anything the client sent after the standard fields, for modules
 };
 
+// MW-DEV 18.27 1B (BUILD-PLAN-1B): how the character service's run of the stock race and faction conversion (WorldSession::_AppendRaceFactionChange)
+// differs from the stock one.  The defaults are the stock callback's: its writes are unchanged
+struct MWRaceChangeOptions
+{
+    bool moveSavedPosition = true;      // PLAN-1827-1 Q5: the faction part moves the saved position to the capital (the service: only when saved in Azeroth)
+    bool resetAzerothPosition = false;  // Q5: the faction part makes world 0's mw_character_world_position row (sub 0) the capital
+    bool convertKeptMail = false;       // Q3 ruling: the faction part converts the items in the character's MW kept mails (IsMWKeptMail)
+};
+
 struct PacketCounter
 {
     time_t lastReceiveTime;
@@ -814,6 +824,9 @@ public:                                                 // opcodes handlers
     void HandlePlayerLoginToCharOutOfWorld(Player* pCurrChar);
     void HandleCharFactionOrRaceChange(WorldPacket& recvData);
     void HandleCharFactionOrRaceChangeCallback(std::shared_ptr<CharacterFactionChangeInfo> factionChangeInfo, PreparedQueryResult result);
+    // MW-DEV 18.27 1B: the stock conversion's writes, shared by the stock callback and the character service (CharacterHandler.cpp)
+    void _AppendRaceFactionChange(CharacterFactionChangeInfo const& info, CharacterCacheEntry const& playerData, uint8 oldRace, uint8 playerClass, uint8 level,
+        std::string const& knownTitlesStr, CharacterDatabaseTransaction trans, MWRaceChangeOptions const& mw = {});
 
     void SendCharCreate(ResponseCodes result);
     void SendCharDelete(ResponseCodes result);
@@ -1103,6 +1116,7 @@ public:                                                 // opcodes handlers
     void HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServiceRequest> request, MWCharacterServiceQueryHolder const& holder);
     void SendMWCharacterServiceAnswer(uint8 op, ObjectGuid guid, uint8 result, uint8 mwReason);
     void RefuseMWCharacterService(uint8 op, ObjectGuid guid, uint8 mwReason, std::string const& why);
+    void RefuseMWCharacterServiceStock(uint8 op, ObjectGuid guid, ResponseCodes code, std::string const& why);
     void HandleMWMetaRequestOpcode(WorldPacket& recvPacket);      // MergedWorlds Meta Progression (research 30 section 8.3, 30-M4; Handlers\MetaHandler.cpp): CMSG_MW_META_REQUEST
     void HandleMWMetaApplyOpcode(WorldPacket& recvPacket);        // MergedWorlds Meta Progression (research 30 section 8.4, 30-M4): CMSG_MW_META_APPLY
     // 30-M4: the session's Meta request and apply windows (Handlers\MetaHandler.cpp; the world thread only, both handlers are PROCESS_THREADUNSAFE)

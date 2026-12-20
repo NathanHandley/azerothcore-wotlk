@@ -20,6 +20,8 @@
 // BUILD-PLAN-1A "File 4 in detail" the order of the checks)
 
 #include "MWCharacterService.h"
+#include "ArenaTeamMgr.h"
+#include "AuctionHouseMgr.h"
 #include "CharacterCache.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
@@ -28,15 +30,19 @@
 #include "MWCharEnum.h"
 #include "MWClasses.h"
 #include "MWCreateBlock.h"
+#include "MapWorlds.h"
 #include "MWWorlds.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "Player.h"
 #include "QueryHolder.h"
+#include "RaceMgr.h"
 #include "ScriptMgr.h"
 #include "StringFormat.h"
+#include "Tokenize.h"
 #include "WorldPacket.h"
+#include "World.h"
 #include "WorldSession.h"
 #include "WorldSessionMgr.h"
 #include <set>
@@ -48,9 +54,11 @@ class MWCharacterServiceQueryHolder : public CharacterDatabaseQueryHolder
 public:
     enum Query : uint8
     {
-        QUERY_INFO = 0,             // CHAR_SEL_MW_SERVICE_INFO: at_login, race, gender, class, money, knownTitles
+        QUERY_INFO = 0,             // CHAR_SEL_MW_SERVICE_INFO: at_login, race, gender, class, money, knownTitles, map
         QUERY_IDENTITY,             // CHAR_SEL_MW_CHARACTER_IDENTITIES: world, gender, flags
         QUERY_CLASS,                // CHAR_SEL_MW_CHARACTER_CLASSES: world, class_key, class_id, level, ...
+        QUERY_MAIL,                 // 1B: CHAR_SEL_MW_SERVICE_FOREIGN_MAILS: the mails that are not the character's own kept mails (Q3)
+        QUERY_CHARACTER,            // 1B: CHAR_SEL_MW_CHARACTER: role, alignment, primary_world, primary_key, secondary_world, secondary_key, ... (the gate)
         MAX_QUERY
     };
 
@@ -65,6 +73,8 @@ public:
             { QUERY_INFO,       CHAR_SEL_MW_SERVICE_INFO },
             { QUERY_IDENTITY,   CHAR_SEL_MW_CHARACTER_IDENTITIES },
             { QUERY_CLASS,      CHAR_SEL_MW_CHARACTER_CLASSES },
+            { QUERY_MAIL,       CHAR_SEL_MW_SERVICE_FOREIGN_MAILS },
+            { QUERY_CHARACTER,  CHAR_SEL_MW_CHARACTER },
         };
         for (auto const& [index, statement] : queries)
         {
@@ -118,6 +128,14 @@ void WorldSession::RefuseMWCharacterService(uint8 op, ObjectGuid guid, uint8 mwR
     LOG_INFO("server.mwclass", "character service: account {} character {} refused: {} (0x{:02X}/{})", GetAccountId(), guid.GetCounter(), why,
         uint32(MW_CHAR_CHANGE_REFUSED), uint32(mwReason));
     SendMWCharacterServiceAnswer(op, guid, uint8(MW_CHAR_CHANGE_REFUSED), mwReason);
+}
+
+// 18.27 1B: a stock rule's refusal of a race or faction change (PLAN-1827-1 Q4): the stock code as the result, mwReason 0, one INFO line
+void WorldSession::RefuseMWCharacterServiceStock(uint8 op, ObjectGuid guid, ResponseCodes code, std::string const& why)
+{
+    LOG_INFO("server.mwclass", "character service: account {} character {} refused: {} (stock code 0x{:02X})", GetAccountId(), guid.GetCounter(), why,
+        uint32(code));
+    SendMWCharacterServiceAnswer(op, guid, uint8(code), MW_CHARACTER_SERVICE_REASON_NONE);
 }
 
 void WorldSession::HandleMWCharacterServiceOpcode(WorldPacket& recvData)
@@ -298,18 +316,13 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
     uint8 const storedRace = fields[1].Get<uint8>();
     uint8 const storedGender = fields[2].Get<uint8>();
     uint8 const storedClass = fields[3].Get<uint8>();
+    uint32 const storedMoney = fields[4].Get<uint32>();
+    std::string const knownTitlesStr = fields[5].Get<std::string>();
+    uint32 const storedMap = fields[6].Get<uint16>();
 
     if (!(atLoginFlags & MW_AT_LOGIN_FULL_RESET))
     {
         RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_NOT_FLAGGED, "no Full reset is pending");
-        return;
-    }
-
-    // 1A: the race stays the stored one; the race and faction change is 1B's (the stock conversion factored out)
-    if (info.Race != storedRace)
-    {
-        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_NOT_SUPPORTED, Acore::StringFormat("a changed WoW race ({} to {}) is not supported yet",
-            uint32(storedRace), uint32(info.Race)));
         return;
     }
 
@@ -328,6 +341,110 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
         RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_CLASS_CLOSED, Acore::StringFormat("the WoW class {} has no start for race {}",
             uint32(info.Class), uint32(info.Race)));
         return;
+    }
+
+    // 18.27 1B (BUILD-PLAN-1B "The service's race path"): a changed WoW race.  The race is valid here (the class's start for it was found above)
+    bool const raceChanged = info.Race != storedRace;
+    bool const factionChange = raceChanged && Player::TeamIdForRace(info.Race) != Player::TeamIdForRace(storedRace);
+    if (raceChanged)
+    {
+        // The stock checks, in the stock callback's order and with its codes (Q4); no name check (the name is kept) and no stock flag test (the
+        // service's flag was tested above)
+        if (factionChange)
+        {
+            if (cached->GuildId && !sWorld->getBoolConfig(CONFIG_ALLOW_TWO_SIDE_INTERACTION_GUILD))
+            {
+                RefuseMWCharacterServiceStock(op, guid, CHAR_CREATE_CHARACTER_IN_GUILD, Acore::StringFormat("a faction change in guild {}", cached->GuildId));
+                return;
+            }
+            if (sArenaTeamMgr->GetArenaTeamByCaptain(guid))
+            {
+                RefuseMWCharacterServiceStock(op, guid, CHAR_CREATE_CHARACTER_ARENA_LEADER, "a faction change of an arena team captain");
+                return;
+            }
+            // Q3 ruling: the character's own MW kept mails (IsMWKeptMail) don't count; any other mail does
+            uint64 foreignMails = 0;
+            if (PreparedQueryResult mails = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_MAIL))
+                foreignMails = mails->Fetch()[0].Get<uint64>();
+            if (foreignMails)
+            {
+                RefuseMWCharacterServiceStock(op, guid, CHAR_CREATE_CHARACTER_DELETE_MAIL, Acore::StringFormat("a faction change with {} mails that are not kept mails",
+                    foreignMails));
+                return;
+            }
+            bool hasAuctions = false;
+            for (uint8 i = 0; i < 2 && !hasAuctions; ++i) // both the neutral and the faction's house, as stock
+            {
+                AuctionHouseObject* auctionHouse = sAuctionMgr->GetAuctionsMap(i == 0 ? 0 : (((1 << (cached->Race - 1)) & sRaceMgr->GetAllianceRaceMask()) ? 12 : 29));
+                for (auto const& [auctionId, auction] : auctionHouse->GetAuctions())
+                    if (auction && (auction->owner == guid || auction->bidder == guid))
+                    {
+                        hasAuctions = true;
+                        break;
+                    }
+            }
+            if (hasAuctions)
+            {
+                RefuseMWCharacterServiceStock(op, guid, CHAR_CREATE_ERROR, "a faction change with an auction or a bid");
+                return;
+            }
+        }
+        uint32 const maxMoney = sWorld->getIntConfig(CONFIG_CHANGE_FACTION_MAX_MONEY);
+        if (maxMoney && storedMoney > maxMoney)
+        {
+            RefuseMWCharacterServiceStock(op, guid, CHAR_CREATE_CHARACTER_GOLD_LIMIT, Acore::StringFormat("money {} over the cap {}", storedMoney, maxMoney));
+            return;
+        }
+        if (factionChange && Acore::Tokenize(knownTitlesStr, ' ', false).size() != KNOWN_TITLES_SIZE * 2)
+        {
+            RefuseMWCharacterServiceStock(op, guid, CHAR_CREATE_ERROR, "the stored titles are not a full list");
+            return;
+        }
+        if (!HasPermission(rbac::RBAC_PERM_SKIP_CHECK_CHARACTER_CREATION_RACEMASK)
+            && ((1 << (info.Race - 1)) & sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_RACEMASK)))
+        {
+            RefuseMWCharacterServiceStock(op, guid, CHAR_CREATE_ERROR, Acore::StringFormat("race {} is disabled (the race mask)", uint32(info.Race)));
+            return;
+        }
+
+        // The interim gate until 1C (Q-B1; Lane Core 2026-12-20): the class part lands only with 1C, so the character must load as it stands under the
+        // new race.  The class byte (characters.class for a WoW Primary; a Primary of another world's stand-in, as Player::_ResolveLoginPrimary) and a
+        // WoW Secondary each need a start for the new race.  1C removes this in the same change as the MF1 class write
+        uint8 primaryWorld = MW_WORLD_AZEROTH, secondaryWorld = MW_CLASS_WORLD_NONE;
+        uint32 primaryKey = storedClass, secondaryKey = 0;
+        if (PreparedQueryResult row = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_CHARACTER))
+        {
+            Field* f = row->Fetch();
+            primaryWorld = f[2].Get<uint8>();
+            primaryKey = f[3].Get<uint32>();
+            secondaryWorld = f[4].Get<uint8>();
+            secondaryKey = f[5].Get<uint32>();
+        }
+        std::vector<std::pair<MWClassId, uint8>> seated;     // (class, the byte it loads as)
+        if (primaryWorld == MW_WORLD_AZEROTH || primaryWorld == MW_CLASS_WORLD_NONE)
+            seated.emplace_back(MWClassId(MW_WORLD_AZEROTH, storedClass), storedClass);
+        else
+        {
+            uint16 classId = uint16(primaryKey);
+            if (PreparedQueryResult classes = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_CLASS))
+                do
+                {
+                    Field* row = classes->Fetch();
+                    if (row[0].Get<uint8>() == primaryWorld && row[1].Get<uint32>() == primaryKey)
+                        classId = row[2].Get<uint16>();
+                } while (classes->NextRow());
+            MWClassId const cls(primaryWorld, classId);
+            seated.emplace_back(cls, sMWClassMgr->GetClassByte(cls));
+        }
+        if (secondaryWorld == MW_WORLD_AZEROTH)
+            seated.emplace_back(MWClassId(MW_WORLD_AZEROTH, uint16(secondaryKey)), uint8(secondaryKey));
+        for (auto const& [cls, classByte] : seated)
+            if (!classByte || !sObjectMgr->GetPlayerInfo(info.Race, classByte))
+            {
+                RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_CLASS_CLOSED, Acore::StringFormat("the seated class ({}, {}; class byte {}) can't be race {} "
+                    "(from race {}) until the picks land (1C)", uint32(cls.world), uint32(cls.id), uint32(classByte), uint32(info.Race), uint32(storedRace)));
+                return;
+            }
     }
 
     // Q12: a set-up world (MW_IDENTITY_FLAG_SET_UP) may not be un-set-up, so each must be in section 4 as sent.  A world CheckMWCreateBlock dropped
@@ -395,6 +512,29 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
         Player::Customize(&customize, trans);
     }
 
+    // 18.27 1B: the race, then the stock conversion's writes (CharacterHandler.cpp, _AppendRaceFactionChange) in this transaction.  characters.class
+    // keeps its value (Q-B1: the gate above keeps the pair loadable; 1C's landing seats the picks).  Q5: the saved position moves to the capital
+    // only when saved in Azeroth, and Azeroth's position row becomes the capital either way; Q3: the kept mails' items are converted
+    if (raceChanged)
+    {
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_RACE);
+        stmt->SetData(0, info.Race);
+        stmt->SetData(1, lowGuid);
+        trans->Append(stmt);
+
+        CharacterFactionChangeInfo change;
+        change.Guid = guid;
+        change.Name = cached->Name;
+        change.Gender = info.Gender;
+        change.Race = info.Race;
+        change.FactionChange = factionChange;
+        MWRaceChangeOptions options;
+        options.moveSavedPosition = MapWorlds::GetWorldOfMap(storedMap) == MW_WORLD_AZEROTH;
+        options.resetAzerothPosition = true;
+        options.convertKeptMail = true;
+        _AppendRaceFactionChange(change, *cached, storedRace, storedClass, cached->Level, knownTitlesStr, trans, options);
+    }
+
     // Each section-4 world: the new gender, set up; an existing row keeps its other flag bits
     std::string worldsText;
     for (MWCreateIdentity const& identity : block.identities)
@@ -446,11 +586,12 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
         trans->Append(stmt);
     }
 
-    std::string const summary = Acore::StringFormat("role {} and {}, alignment {}, gender {} to {}; worlds {}; picks {}", uint32(block.role),
-        uint32(block.secondaryRole), uint32(block.alignment), GenderText(storedGender), GenderText(info.Gender), worldsText, picksText);
+    std::string const summary = Acore::StringFormat("role {} and {}, alignment {}, gender {} to {}, race {} to {}{}; worlds {}; picks {}", uint32(block.role),
+        uint32(block.secondaryRole), uint32(block.alignment), GenderText(storedGender), GenderText(info.Gender), uint32(storedRace), uint32(info.Race),
+        !raceChanged ? "" : factionChange ? " (a faction change)" : " (the same faction)", worldsText, picksText);
 
     _mwServiceInFlight = true;
-    AddTransactionCallback(CharacterDatabase.AsyncCommitTransaction(trans)).AfterComplete([this, guid, op, gender = info.Gender, summary](bool success)
+    AddTransactionCallback(CharacterDatabase.AsyncCommitTransaction(trans)).AfterComplete([this, guid, op, gender = info.Gender, race = info.Race, summary](bool success)
     {
         _mwServiceInFlight = false;
         if (!success)
@@ -463,7 +604,7 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
         if (CharacterCacheEntry const* cached = sCharacterCache->GetCharacterCacheByGuid(guid))
         {
             std::string const name = cached->Name;
-            sCharacterCache->UpdateCharacterData(guid, name, gender);
+            sCharacterCache->UpdateCharacterData(guid, name, gender, race);
         }
 
         SendMWCharacterServiceAnswer(op, guid, uint8(RESPONSE_SUCCESS), MW_CHARACTER_SERVICE_REASON_NONE);

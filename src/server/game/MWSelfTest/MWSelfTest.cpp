@@ -1869,11 +1869,12 @@ private:
             uint32(now.owned.size()), placeText, nowhere, lost, unplaced, twice, examples));
     }
 
-    // The mails a case made: from the character to itself, stationery 61, checked 4, 3650 days (merge2\new-c1.out:94-95)
+    // The mails a case made: from the character to itself, stationery 61, checked 4, 3650 days (merge2\new-c1.out:94-95).  MW-DEV 18.27 1B: tested by
+    // IsMWKeptMail (Mail.h), the self-mail form, with the sender still the character
     void CheckNewMails(std::string const& check, uint32 wantMails, uint32 wantItems, std::string const& note)
     {
         std::string const sql = Acore::StringFormat("SELECT m.id, m.sender, m.stationery, m.checked, CAST(ROUND((m.expire_time - m.deliver_time) / 86400) AS SIGNED), m.subject, "
-            "(SELECT COUNT(*) FROM mail_items mi WHERE mi.mail_id = m.id) FROM mail m WHERE m.receiver = {} AND m.id NOT IN ({}) ORDER BY m.id",
+            "(SELECT COUNT(*) FROM mail_items mi WHERE mi.mail_id = m.id), m.deliver_time, m.expire_time FROM mail m WHERE m.receiver = {} AND m.id NOT IN ({}) ORDER BY m.id",
             // not JoinIds: its "NULL" for no ids would make NOT IN (NULL) match nothing, so a new mail would never be seen (mail ids start at 1)
             _target.guid, _mails0.empty() ? std::string("0") : JoinIds(_mails0));
         uint32 count = 0, bad = 0;
@@ -1886,7 +1887,8 @@ private:
                 Field* f = result->Fetch();
                 ++count;
                 items += f[6].Get<uint64>();
-                bool const ok = f[1].Get<uint64>() == _target.guid && f[2].Get<uint32>() == 61 && f[3].Get<uint32>() == 4 && f[4].Get<int64>() == 3650;
+                bool const ok = f[1].Get<uint64>() == _target.guid && IsMWKeptMail(ObjectGuid::LowType(_target.guid), ObjectGuid::LowType(f[1].Get<uint64>()),
+                    uint8(f[2].Get<uint32>()), uint8(f[3].Get<uint32>()), time_t(f[7].Get<uint32>()), time_t(f[8].Get<uint32>()));
                 bad += ok ? 0 : 1;
                 text += Acore::StringFormat("{}\"{}\" {} items (sender {}, stationery {}, checked {}, {} days){}", text.empty() ? "" : "; ", f[5].Get<std::string>(),
                     f[6].Get<uint64>(), f[1].Get<uint64>(), f[2].Get<uint32>(), f[3].Get<uint32>(), f[4].Get<int64>(), ok ? "" : " BAD");

@@ -2788,7 +2788,35 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
     // xinef: update global data
     sCharacterCache->UpdateCharacterData(factionChangeInfo->Guid, factionChangeInfo->Name, factionChangeInfo->Gender, factionChangeInfo->Race);
 
-    if (oldRace != factionChangeInfo->Race)
+    // MW-DEV 18.27 1B: the conversion, moved to _AppendRaceFactionChange (the character service runs it too)
+    _AppendRaceFactionChange(*factionChangeInfo, *playerData, oldRace, playerClass, level, knownTitlesStr, trans);
+
+    CharacterDatabase.CommitTransaction(trans);
+
+    LOG_DEBUG("entities.player", "{} (IP: {}) changed race from {} to {}", GetPlayerInfo(), GetRemoteAddress(), oldRace, factionChangeInfo->Race);
+
+    sScriptMgr->OnPlayerCharFactionOrRaceChange(factionChangeInfo->Guid, factionChangeInfo->FactionChange, factionChangeInfo->ModData);
+
+    SendCharFactionChange(RESPONSE_SUCCESS, factionChangeInfo.get());
+}
+
+// MW-DEV 18.27 1B (PLAN-1827-1 sections 1.5 and 2; BUILD-PLAN-1B): the stock race and faction conversion, moved here verbatim from
+// HandleCharFactionOrRaceChangeCallback so the character service (MWCharacterService.cpp) runs the same writes in its own transaction.  It is
+// everything after the race statement and the cache update up to and including the achievement recheck flag: languages, then for a faction change
+// the taxi, the guild and arena teams (immediate, not transactional, as stock), the homebind and position, achievements, items, quests, spells,
+// reputations and titles.  The stock callback calls it with the default options, so its writes are unchanged; the commit, the stock hook
+// OnPlayerCharFactionOrRaceChange and the answer stay in the callback (the service fires no stock hook: its modules get OnMWCharacterService).
+// playerData is the character's cache entry before the change (its guild); oldRace, playerClass and level as stored; knownTitlesStr as read
+void WorldSession::_AppendRaceFactionChange(CharacterFactionChangeInfo const& info, CharacterCacheEntry const& playerData, uint8 oldRace, uint8 playerClass,
+    uint8 level, std::string const& knownTitlesStr, CharacterDatabaseTransaction trans, MWRaceChangeOptions const& mw)
+{
+    ObjectGuid::LowType lowGuid = info.Guid.GetCounter();
+    TeamId newTeam = Player::TeamIdForRace(info.Race);
+    std::vector<std::string_view> tokens = Acore::Tokenize(knownTitlesStr, ' ', false);
+    CharacterDatabasePreparedStatement* stmt = nullptr;
+    Field* fields = nullptr;    // the reputation conversion reads into it, as the callback's own did
+
+    if (oldRace != info.Race)
     {
         // Switch Languages
         // delete all languages first
@@ -2809,12 +2837,12 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
         trans->Append(stmt);
 
         // Race specific languages
-        if (factionChangeInfo->Race != RACE_ORC && factionChangeInfo->Race != RACE_HUMAN)
+        if (info.Race != RACE_ORC && info.Race != RACE_HUMAN)
         {
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_CHAR_SKILL_LANGUAGE);
             stmt->SetData(0, lowGuid);
 
-            switch (factionChangeInfo->Race)
+            switch (info.Race)
             {
             case RACE_DWARF:
                 stmt->SetData(1, 111);
@@ -2845,7 +2873,7 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
             trans->Append(stmt);
         }
 
-        if (factionChangeInfo->FactionChange)
+        if (info.FactionChange)
         {
             {
                 // Delete all Flypaths
@@ -2945,12 +2973,12 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
                 trans->Append(stmt);
             }
 
-            // Reset guild
+            // Reset guild.  MW-DEV 18.27 1B: unreachable on the character service path, which refuses a faction change in a guild first (the stock check)
             if (!sWorld->getBoolConfig(CONFIG_ALLOW_TWO_SIDE_INTERACTION_GUILD))
             {
-                if (uint32 guildId = playerData->GuildId)
+                if (uint32 guildId = playerData.GuildId)
                     if (Guild* guild = sGuildMgr->GetGuildById(guildId))
-                        guild->DeleteMember(factionChangeInfo->Guid, false, false, true);
+                        guild->DeleteMember(info.Guid, false, false, true);
             }
 
             if (!HasPermission(rbac::RBAC_PERM_TWO_SIDE_ADD_FRIEND))
@@ -2966,7 +2994,7 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
             }
 
             // Leave Arena Teams
-            Player::LeaveAllArenaTeams(factionChangeInfo->Guid);
+            Player::LeaveAllArenaTeams(info.Guid);
 
             // Reset homebind and position
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_PLAYER_HOMEBIND);
@@ -2997,7 +3025,23 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
             stmt->SetData(5, loc.GetPositionZ());
             trans->Append(stmt);
 
-            Player::SavePositionInDB(loc, zoneId, factionChangeInfo->Guid, trans);
+            // MW-DEV 18.27 1B (PLAN-1827-1 Q5): the character service moves the saved position only when it is in Azeroth; a character saved in another
+            // world stays there, and its Azeroth position (world 0's mw_character_world_position row, sub 0) becomes the capital, so its next return to
+            // Azeroth lands there.  The stock path writes neither option (defaults: move, no row)
+            if (mw.moveSavedPosition)
+                Player::SavePositionInDB(loc, zoneId, info.Guid, trans);
+            if (mw.resetAzerothPosition)
+            {
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPS_MW_WORLD_POSITION_AZEROTH_CAPITAL);
+                stmt->SetData(0, lowGuid);
+                stmt->SetData(1, uint16(loc.GetMapId()));
+                stmt->SetData(2, loc.GetPositionX());
+                stmt->SetData(3, loc.GetPositionY());
+                stmt->SetData(4, loc.GetPositionZ());
+                stmt->SetData(5, loc.GetOrientation());
+                stmt->SetData(6, zoneId);
+                trans->Append(stmt);
+            }
 
             // Achievement conversion
             for (auto const& [achiev_alliance, achiev_horde] : sObjectMgr->FactionChangeAchievements)
@@ -3035,6 +3079,17 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
                 stmt->SetData(1, old_entry);
                 stmt->SetData(2, lowGuid);
                 trans->Append(stmt);
+
+                // MW-DEV 18.27 1B (PLAN-1827-1 section 12, the Q3 ruling): and the items in the character's MW kept mails (IsMWKeptMail), which the no-mail
+                // check let through.  Only the character service asks for it
+                if (mw.convertKeptMail)
+                {
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_KEPT_MAIL_FACTION_CHANGE);
+                    stmt->SetData(0, new_entry);
+                    stmt->SetData(1, old_entry);
+                    stmt->SetData(2, lowGuid);
+                    trans->Append(stmt);
+                }
             }
 
             // Delete all current quests
@@ -3114,7 +3169,7 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
                 int32 oldBaseRep = sObjectMgr->GetBaseReputationOf(factionEntry, oldRace, playerClass);
 
                 // new base reputation
-                int32 newBaseRep = sObjectMgr->GetBaseReputationOf(sFactionStore.LookupEntry(newReputation), factionChangeInfo->Race, playerClass);
+                int32 newBaseRep = sObjectMgr->GetBaseReputationOf(sFactionStore.LookupEntry(newReputation), info.Race, playerClass);
 
                 // final reputation shouldnt change
                 int32 FinalRep = oldDBRep + oldBaseRep;
@@ -3213,14 +3268,6 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
     stmt->SetData(0, uint16(AT_LOGIN_CHECK_ACHIEVS));
     stmt->SetData(1, lowGuid);
     trans->Append(stmt);
-
-    CharacterDatabase.CommitTransaction(trans);
-
-    LOG_DEBUG("entities.player", "{} (IP: {}) changed race from {} to {}", GetPlayerInfo(), GetRemoteAddress(), oldRace, factionChangeInfo->Race);
-
-    sScriptMgr->OnPlayerCharFactionOrRaceChange(factionChangeInfo->Guid, factionChangeInfo->FactionChange, factionChangeInfo->ModData);
-
-    SendCharFactionChange(RESPONSE_SUCCESS, factionChangeInfo.get());
 }
 
 void WorldSession::SendCharCreate(ResponseCodes result)

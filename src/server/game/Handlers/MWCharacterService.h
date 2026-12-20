@@ -35,7 +35,10 @@
 //     sends the character list again.  op 0's success fields are 1D's
 // 1A applies a Full reset whose WoW race is the stored one: the look and the gender, each section-4 world's identity (gender, set up), the
 // picks as mw_character_service_pick rows (landed by the class switch at the next login, 1C), and at_login loses MW_AT_LOGIN_FULL_RESET and gains
-// AT_LOGIN_CHECK_ACHIEVS | AT_LOGIN_RESURRECT.  A changed race (1B) is refused with 0x70/7.  Every refusal writes one INFO line on server.mwclass
+// AT_LOGIN_CHECK_ACHIEVS | AT_LOGIN_RESURRECT.  MW-DEV 18.27 1B (BUILD-PLAN-1B): a changed WoW race passes the stock race and faction checks (a stock
+// code with mwReason 0; MW kept mails don't count as mail) and an interim gate until 1C (0x70/4: the seated classes must have a start for the new
+// race), then writes the race and runs the stock conversion (WorldSession::_AppendRaceFactionChange) in the same transaction; characters.class keeps
+// its value.  Every refusal writes one INFO line on server.mwclass
 // "character service: account A character G refused: <reason text> (0x70/N)"
 
 constexpr uint8 MW_CHARACTER_SERVICE_VERSION        = 1;
@@ -74,7 +77,7 @@ enum MWCharacterServiceReason : uint8
                                                         // the race, or a Death Knight pick without a held Death Knight record (Q8)
     MW_CHARACTER_SERVICE_REASON_MODULE          = 5,    // PlayerScript::CanMWCharacterService returned false
     MW_CHARACTER_SERVICE_REASON_NOT_YOURS       = 6,    // Not one of the account's characters: the session is kicked, as stock (no answer is sent)
-    MW_CHARACTER_SERVICE_REASON_NOT_SUPPORTED   = 7,    // A version, op or type this server does not take yet, or (1A) a changed WoW race
+    MW_CHARACTER_SERVICE_REASON_NOT_SUPPORTED   = 7,    // A version, op or type this server does not take yet
     MW_CHARACTER_SERVICE_REASON_DB_FAILURE      = 8     // The read found no character, or the transaction did not commit: nothing changed
 };
 

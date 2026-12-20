@@ -2164,6 +2164,7 @@ bool Player::PrepareClassEquipmentMail(MWClassId cls, uint32 key, MWClassEquipme
     // The dormant mail (the class leaves the character) does not expire (the owner, 2026-12-04, his answer Z6: one class's inventory can be many mails,
     // the mailbox shows fifty, and an expired mail is deleted with its items).  The mail system has no "never", so its life is ten years.  Any other
     // caller: its own days, else the item error mail's 30 (90 on a game master's account)
+    // MW-DEV 18.27 1B: a kept mail by IsMWKeptMail (Mail.h), which this life, the GM stationery, MAIL_CHECK_MASK_COPIED and the self-sender make; keep them in step
     uint32 const dormantMailLifeDays = 3650;
     uint32 const expireDays = spec.expireDays ? spec.expireDays : (spec.classLeaves ? dormantMailLifeDays : (GetSession() && GetSession()->GetSecurity() ? 90 : 30));
     plan.expireTime = plan.deliverTime + expireDays * DAY;
@@ -2465,6 +2466,7 @@ bool Player::PrepareClassModuleMail(MWClassId cls, std::vector<MWClassModuleMail
     for (uint32& mailId : plan.mailIds)
         mailId = sObjectMgr->GenerateMailID();
     plan.deliverTime = GameTime::GetGameTime().count();
+    // MW-DEV 18.27 1B: a kept mail by IsMWKeptMail (Mail.h), which this life, the GM stationery, MAIL_CHECK_MASK_COPIED and the self-sender make; keep them in step
     uint32 const dormantMailLifeDays = 3650;
     plan.expireTime = plan.deliverTime + dormantMailLifeDays * DAY;
     plan.subjects.assign(mailCount, std::string());
