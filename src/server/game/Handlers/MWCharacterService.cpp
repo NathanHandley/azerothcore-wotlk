@@ -195,11 +195,31 @@ void WorldSession::HandleMWCharacterServiceOpcode(WorldPacket& recvData)
         RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_NOT_SUPPORTED, Acore::StringFormat("version {} is not supported", uint32(version)));
         return;
     }
+    // 18.27 1D: op 0, the state answer.  Nothing more is read (a later version's tail is skipped); answered for any of the account's characters,
+    // flagged or not (Lane Core Q-D3: read-only; pendingType says whether a Full reset is pending)
+    if (op == MW_CHARACTER_SERVICE_OP_STATE)
+    {
+        recvData.rfinish();
+        std::shared_ptr<MWCharacterServiceStateHolder> stateHolder = std::make_shared<MWCharacterServiceStateHolder>(guid);
+        if (!stateHolder->Initialize())
+        {
+            LOG_ERROR("server.mwclass", "character service: account {} character {}: the state read could not be set up", GetAccountId(), guid.GetCounter());
+            RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_DB_FAILURE, "the state read could not be set up");
+            return;
+        }
+        sScriptMgr->OnMWCharacterServiceStateQuery(*stateHolder, guid);
+        // In flight as op 1's read, so a state request and an apply never overlap on one session
+        _mwServiceInFlight = true;
+        AddQueryHolderCallback(CharacterDatabase.DelayQueryHolder(stateHolder)).AfterComplete([this, guid](SQLQueryHolderBase const& baseHolder)
+        {
+            HandleMWCharacterServiceState(guid, static_cast<MWCharacterServiceStateHolder const&>(baseHolder));
+        });
+        return;
+    }
     if (op != MW_CHARACTER_SERVICE_OP_APPLY)
     {
         recvData.rfinish();
-        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_NOT_SUPPORTED, op == MW_CHARACTER_SERVICE_OP_STATE
-            ? std::string("op 0 (the state answer) is not supported yet") : Acore::StringFormat("op {} is not supported", uint32(op)));
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_NOT_SUPPORTED, Acore::StringFormat("op {} is not supported", uint32(op)));
         return;
     }
 
@@ -619,4 +639,258 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
             HandleCharEnumOpcode(empty);
         }
     });
+}
+
+// MW-DEV 18.27 1D: op 0's read
+bool MWCharacterServiceStateHolder::Initialize()
+{
+    SetSize(MAX_CORE_QUERY);
+    _size = MAX_CORE_QUERY;
+    bool res = true;
+    static constexpr std::pair<CoreQuery, CharacterDatabaseStatements> queries[] =
+    {
+        { QUERY_INFO,       CHAR_SEL_MW_SERVICE_INFO },
+        { QUERY_CHARACTER,  CHAR_SEL_MW_CHARACTER },
+        { QUERY_IDENTITY,   CHAR_SEL_MW_CHARACTER_IDENTITIES },
+        { QUERY_CLASS,      CHAR_SEL_MW_CHARACTER_CLASSES },
+        { QUERY_PICKS,      CHAR_SEL_MW_SERVICE_PICKS },
+        { QUERY_WORLD_SET,  CHAR_SEL_MW_CHARACTER_WORLD_SETS },
+    };
+    for (auto const& [index, statement] : queries)
+    {
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(statement);
+        stmt->SetData(0, _guid.GetCounter());
+        res &= SetPreparedQuery(index, stmt);
+    }
+    return res;
+}
+
+bool MWCharacterServiceStateHolder::AddModuleQuery(uint8 world, uint8 tag, CharacterDatabasePreparedStatement* stmt)
+{
+    if (!stmt)
+        return false;
+    uint16 const key = uint16((uint32(world) << 8) | tag);
+    if (_moduleQueries.count(key))
+    {
+        LOG_ERROR("server.mwclass", "MWCharacterServiceStateHolder::AddModuleQuery: world {} tag {} added twice for character {}; the second is dropped",
+            uint32(world), uint32(tag), _guid.GetCounter());
+        delete stmt;
+        return false;
+    }
+    SetSize(_size + 1);
+    if (!SetPreparedQuery(_size, stmt))
+    {
+        delete stmt;
+        return false;
+    }
+    _moduleQueries[key] = _size;
+    ++_size;
+    return true;
+}
+
+PreparedQueryResult MWCharacterServiceStateHolder::GetModuleResult(uint8 world, uint8 tag) const
+{
+    auto itr = _moduleQueries.find(uint16((uint32(world) << 8) | tag));
+    if (itr == _moduleQueries.end())
+        return PreparedQueryResult();
+    return GetPreparedResult(itr->second);
+}
+
+// MW-DEV 18.27 1D: op 0's answer (PLAN-1827-1 Rev 1 section 3; BUILD-PLAN-1D).  A failed read (no character row: deleted, or the read failed)
+// answers 0x70/8 with one ERROR line, never a part of the body (Lane Core N1)
+void WorldSession::HandleMWCharacterServiceState(ObjectGuid guid, MWCharacterServiceStateHolder const& holder)
+{
+    _mwServiceInFlight = false;
+    uint8 const op = MW_CHARACTER_SERVICE_OP_STATE;
+
+    PreparedQueryResult infoResult = holder.GetPreparedResult(MWCharacterServiceStateHolder::QUERY_INFO);
+    CharacterCacheEntry const* cached = sCharacterCache->GetCharacterCacheByGuid(guid);
+    if (!infoResult || !cached || cached->AccountId != GetAccountId())
+    {
+        LOG_ERROR("server.mwclass", "character service: account {} character {}: the state read found no character row (deleted during the read, or the read failed)",
+            GetAccountId(), guid.GetCounter());
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_DB_FAILURE, "the state read found no character row");
+        return;
+    }
+    Field* fields = infoResult->Fetch();
+    uint32 const atLoginFlags = fields[0].Get<uint16>();
+    uint8 const storedGender = fields[2].Get<uint8>();
+    uint32 const mapId = fields[6].Get<uint16>();
+    uint8 const pendingType = (atLoginFlags & MW_AT_LOGIN_FULL_RESET) ? uint8(MW_CHARACTER_SERVICE_FULL_RESET) : uint8(0);
+
+    struct WorldState
+    {
+        bool hasIdentity = false;
+        uint8 gender = 0;
+        uint8 flags = 0;
+        uint8 pickSlot = 0;
+        uint16 pickClassId = 0;
+        struct Held { uint32 key; uint16 classId; uint8 level; };
+        std::vector<Held> held;
+    };
+    std::map<uint8, WorldState> worlds;
+
+    if (PreparedQueryResult identities = holder.GetPreparedResult(MWCharacterServiceStateHolder::QUERY_IDENTITY))
+    {
+        do
+        {
+            Field* row = identities->Fetch();
+            WorldState& state = worlds[row[0].Get<uint8>()];
+            state.hasIdentity = true;
+            state.gender = row[1].Get<uint8>();
+            state.flags = uint8(row[2].Get<uint32>() & 0xFF);
+        } while (identities->NextRow());
+    }
+    if (PreparedQueryResult classes = holder.GetPreparedResult(MWCharacterServiceStateHolder::QUERY_CLASS))
+    {
+        do
+        {
+            Field* row = classes->Fetch();
+            worlds[row[0].Get<uint8>()].held.push_back({ row[1].Get<uint32>(), row[2].Get<uint16>(), row[3].Get<uint8>() });
+        } while (classes->NextRow());
+    }
+    // A pair's key is the class id for WoW and EverQuest; for the others, the held record's (its class id), else the key itself
+    auto classIdOf = [&worlds](uint8 world, uint32 key) -> uint16
+    {
+        auto itr = worlds.find(world);
+        if (itr != worlds.end())
+            for (WorldState::Held const& held : itr->second.held)
+                if (held.key == key)
+                    return held.classId;
+        return uint16(key);
+    };
+    // Lane Core Q-D4: one pick per world.  A world is at most once in section 5 (MWCreateBlock.cpp, "world W is twice in section 5"), so the
+    // prefill can only offer what the screens can send back: the first slot set wins, and the Primary is set first.  A world's other class
+    // still shows in its held list
+    auto setPick = [&worlds](uint8 world, uint8 slot, uint16 classId)
+    {
+        WorldState& state = worlds[world];
+        if (!state.pickSlot)
+        {
+            state.pickSlot = slot;
+            state.pickClassId = classId;
+        }
+    };
+
+    uint8 role = MW_ROLE_UNSET, secondaryRole = MW_ROLE_UNSET, alignment = MW_ALIGNMENT_UNSET;
+    uint8 primaryWorld = MW_CLASS_WORLD_NONE, secondaryWorld = MW_CLASS_WORLD_NONE;
+    uint32 primaryKey = 0, secondaryKey = 0;
+    if (PreparedQueryResult character = holder.GetPreparedResult(MWCharacterServiceStateHolder::QUERY_CHARACTER))
+    {
+        Field* row = character->Fetch();
+        role = row[0].Get<uint8>();
+        alignment = row[1].Get<uint8>();
+        primaryWorld = row[2].Get<uint8>();
+        primaryKey = row[3].Get<uint32>();
+        secondaryWorld = row[4].Get<uint8>();
+        secondaryKey = row[5].Get<uint32>();
+        secondaryRole = row[8].Get<uint8>();
+    }
+
+    // The prefill (BUILD-PLAN-1D): (1) picks waiting (applied, not landed): they are the whole new setup, a world without one sends 0/0; else
+    // (2) the seated pair, for the setup key stood on; (3) each other setup key's physical-plane remembered set (1C lands the picks of the places
+    // not stood on there); (4) 0/0
+    PreparedQueryResult picks = holder.GetPreparedResult(MWCharacterServiceStateHolder::QUERY_PICKS);
+    if (picks)
+    {
+        do
+        {
+            Field* row = picks->Fetch();
+            setPick(row[0].Get<uint8>(), row[2].Get<uint8>(), row[1].Get<uint16>());
+        } while (picks->NextRow());
+    }
+    else
+    {
+        uint8 const standingKey = MWWorlds::SetupKey(MapWorlds::GetWorldOfMap(mapId));
+        if (primaryWorld != MW_CLASS_WORLD_NONE)
+            setPick(primaryWorld, 1, classIdOf(primaryWorld, primaryKey));
+        if (secondaryWorld != MW_CLASS_WORLD_NONE)
+            setPick(secondaryWorld, 2, classIdOf(secondaryWorld, secondaryKey));
+        if (PreparedQueryResult sets = holder.GetPreparedResult(MWCharacterServiceStateHolder::QUERY_WORLD_SET))
+        {
+            do
+            {
+                Field* row = sets->Fetch();
+                if (row[0].Get<uint8>() == standingKey || row[1].Get<uint8>() != MAP_PLANE_PHYSICAL)
+                    continue;
+                uint8 const setPrimaryWorld = row[2].Get<uint8>();
+                uint8 const setSecondaryWorld = row[4].Get<uint8>();
+                if (setPrimaryWorld != MW_CLASS_WORLD_NONE)
+                    setPick(setPrimaryWorld, 1, classIdOf(setPrimaryWorld, row[3].Get<uint32>()));
+                if (setSecondaryWorld != MW_CLASS_WORLD_NONE)
+                    setPick(setSecondaryWorld, 2, classIdOf(setSecondaryWorld, row[5].Get<uint32>()));
+            } while (sets->NextRow());
+        }
+    }
+
+    // The modules' sections (the 18.27a2 seam), checked before anything is written
+    std::vector<MWStateSection> sections;
+    sScriptMgr->OnMWCharacterServiceState(holder, guid, sections);
+    std::vector<MWStateSection const*> kept;
+    std::set<uint8> ids;
+    uint32 moduleLen = 0;
+    for (MWStateSection const& section : sections)
+    {
+        char const* why = nullptr;
+        if (section.id < 2 || section.id > 63)
+            why = "its id is outside 2-63";
+        else if (ids.count(section.id))
+            why = "its id is already in the answer";
+        else if (moduleLen + 3 + section.bytes.size() > MW_CHARACTER_SERVICE_STATE_MODULE_MAX)
+            why = "it would take the sections past 1024 bytes";
+        if (why)
+        {
+            LOG_WARN("server.mwclass", "character service: account {} character {}: the state section id {} ({} bytes) is dropped: {}", GetAccountId(),
+                guid.GetCounter(), uint32(section.id), uint32(section.bytes.size()), why);
+            continue;
+        }
+        ids.insert(section.id);
+        moduleLen += 3 + uint32(section.bytes.size());
+        kept.push_back(&section);
+    }
+
+    // closedNow: the closed-reasons mask (Lane Core Q-D1), only with the values in force: GetClassClosedReasons has no unset test of its own, so
+    // the caller's (Player::ChangeClassMatrixAttributes, inForce) is applied here: nothing is closed (or mailed) while a value is unset
+    bool const inForce = role != MW_ROLE_UNSET && secondaryRole != MW_ROLE_UNSET && alignment != MW_ALIGNMENT_UNSET;
+    WorldPacket data(MSG_MW_CHARACTER_SERVICE, 64);
+    data << uint8(MW_CHARACTER_SERVICE_VERSION);
+    data << uint8(op);
+    data << uint64(guid.GetRawValue());
+    data << uint8(RESPONSE_SUCCESS);
+    data << uint8(MW_CHARACTER_SERVICE_REASON_NONE);
+    data << uint8(pendingType);
+    data << uint8(role);
+    data << uint8(secondaryRole);
+    data << uint8(alignment);
+    data << uint8(worlds.size());
+    uint32 heldTotal = 0;
+    for (auto const& [world, state] : worlds)
+    {
+        uint8 const gender = state.hasIdentity ? state.gender : storedGender;
+        data << uint8(world);
+        data << uint8(gender);
+        data << uint8(state.flags);
+        data << uint8(state.pickSlot);
+        data << uint16(state.pickClassId);
+        data << uint8(state.held.size());
+        for (WorldState::Held const& held : state.held)
+        {
+            uint32 const closed = inForce ? sMWClassMgr->GetClassClosedReasons(MWClassId(world, held.classId), gender, alignment, role, secondaryRole) : 0;
+            data << uint16(held.classId);
+            data << uint8(held.level);
+            data << uint8(closed);
+        }
+        heldTotal += uint32(state.held.size());
+    }
+    data << uint16(moduleLen);
+    for (MWStateSection const* section : kept)
+    {
+        data << uint8(section->id);
+        data << uint16(section->bytes.size());
+        if (!section->bytes.empty())
+            data.append(section->bytes.data(), section->bytes.size());
+    }
+    SendPacket(&data);
+    LOG_INFO("server.mwclass", "character service: account {} character {} state answered (pending {}, {} worlds, {} held, {} picks waiting, {} module bytes)",
+        GetAccountId(), guid.GetCounter(), uint32(pendingType), uint32(worlds.size()), heldTotal, picks ? "with" : "no", moduleLen);
 }

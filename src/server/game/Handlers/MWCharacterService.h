@@ -19,20 +19,29 @@
 #ifndef _MW_CHARACTER_SERVICE_H
 #define _MW_CHARACTER_SERVICE_H
 
+#include "DatabaseEnv.h"
 #include "Define.h"
+#include "ObjectGuid.h"
+#include "QueryHolder.h"
 #include "SharedDefines.h"
+#include <map>
+#include <vector>
 
 // MW-DEV 18.27 1A (PLAN-1827-1 Rev 1 sections 3, 4.1 and 11; BUILD-PLAN-1A; E:\MW\SHARED.md: the 0x570-0x577 row): the character service at the
 // character list.  MSG_MW_CHARACTER_SERVICE (0x573), one number both ways as 0x570 (STATUS_AUTHED, the world thread), little endian:
 //   client -> server: u8 version 1, u8 op, u64 guid
-//     op 0 (the state request): nothing more.  Refused with 0x70/7 until 1D
+//     op 0 (the state request): nothing more (a longer tail is skipped).  Answered by 1D for any of the account's characters
 //     op 1 (apply): u8 type (1 Full reset; 2 reserved for the Race change, piece 2), then the WoW part as CMSG_CHAR_CREATE minus the name, the
 //       class and the outfit, in create's order: u8 race, u8 gender, u8 skin, u8 face, u8 hairStyle, u8 hairColor, u8 facialHair; then the create
 //       block (MWCreateBlock.h; REQUIRED for type 1: there is no class byte, section 5's world 0 class is the WoW class); then the module bytes
 //       (the rest, at most 64, as at create: mod-everquest's 9)
 //   server -> client: u8 version 1, u8 op, u64 guid, u8 result, u8 mwReason
 //     result: 0 RESPONSE_SUCCESS, MW_CHAR_CHANGE_REFUSED (0x70) for an MW rule (mwReason below).  op 1: nothing more; on success the server then
-//     sends the character list again.  op 0's success fields are 1D's
+//     sends the character list again.
+//     op 0, result 0 only (1D): u8 pendingType (1 a Full reset is pending, else 0), u8 role, u8 role2, u8 alignment, u8 worldCount, then per world
+//       (ascending) u8 world, u8 gender, u8 identityFlags (the low byte), u8 pickSlot (1 Primary, 2 Secondary, 0 none), u16 pickClassId,
+//       u8 heldCount, heldCount x { u16 classId, u8 level, u8 closedMask (MWClassClosedReason; 0 while a value is unset) }; then u16 moduleLen
+//       and the module sections as TLV (u8 id, u16 len, bytes).  A failed read answers 0x70/8, never a part of the body
 // 1A applies a Full reset whose WoW race is the stored one: the look and the gender, each section-4 world's identity (gender, set up), the
 // picks as mw_character_service_pick rows (landed by the class switch at the next login, 1C), and at_login loses MW_AT_LOGIN_FULL_RESET and gains
 // AT_LOGIN_CHECK_ACHIEVS | AT_LOGIN_RESURRECT.  MW-DEV 18.27 1B (BUILD-PLAN-1B): a changed WoW race passes the stock race and faction checks (a stock
@@ -54,7 +63,7 @@ constexpr ResponseCodes MW_CHAR_CHANGE_REFUSED = ResponseCodes(0x70);
 
 enum MWCharacterServiceOp : uint8
 {
-    MW_CHARACTER_SERVICE_OP_STATE       = 0,    // 1D: the state answer (refused with 0x70/7 in 1A)
+    MW_CHARACTER_SERVICE_OP_STATE       = 0,    // 1D: the state answer (BUILD-PLAN-1D; 1A-1C refused it with 0x70/7)
     MW_CHARACTER_SERVICE_OP_APPLY       = 1
 };
 
@@ -80,5 +89,50 @@ enum MWCharacterServiceReason : uint8
     MW_CHARACTER_SERVICE_REASON_NOT_SUPPORTED   = 7,    // A version, op or type this server does not take yet
     MW_CHARACTER_SERVICE_REASON_DB_FAILURE      = 8     // The read found no character, or the transaction did not commit: nothing changed
 };
+
+// MW-DEV 18.27 1D (BUILD-PLAN-1D, Lane Core APPROVED): op 0's one async read, as MWEnumQueryHolder: the core's statements, then the modules'
+// (PlayerScript::OnMWCharacterServiceStateQuery adds them with AddModuleQuery; OnMWCharacterServiceState reads them back with GetModuleResult by
+// the same world and tag and appends its state section)
+class AC_GAME_API MWCharacterServiceStateHolder : public CharacterDatabaseQueryHolder
+{
+public:
+    enum CoreQuery : uint8
+    {
+        QUERY_INFO = 0,             // CHAR_SEL_MW_SERVICE_INFO: at_login, race, gender, class, money, knownTitles, map
+        QUERY_CHARACTER,            // CHAR_SEL_MW_CHARACTER: role, alignment, primary_world, primary_key, secondary_world, secondary_key, ..., secondary_role
+        QUERY_IDENTITY,             // CHAR_SEL_MW_CHARACTER_IDENTITIES: world, gender, flags
+        QUERY_CLASS,                // CHAR_SEL_MW_CHARACTER_CLASSES: world, class_key, class_id, level, ... (ordered by world, class_key)
+        QUERY_PICKS,                // CHAR_SEL_MW_SERVICE_PICKS: world, class_id, slot, role, role2, alignment, made_at
+        QUERY_WORLD_SET,            // CHAR_SEL_MW_CHARACTER_WORLD_SETS: world (a setup key), plane, primary_world, primary_key, secondary_world, secondary_key
+        MAX_CORE_QUERY
+    };
+
+    explicit MWCharacterServiceStateHolder(ObjectGuid guid) : _guid(guid) { }
+    ObjectGuid GetGuid() const { return _guid; }
+    bool Initialize();
+
+    // A module's statement, keyed by its own world and a tag of its choosing (one statement per key).  The holder takes the statement WHATEVER
+    // the result: on false (a second statement for a key, logged) it is already deleted.  Never touch stmt after the call.  Only from
+    // OnMWCharacterServiceStateQuery
+    bool AddModuleQuery(uint8 world, uint8 tag, CharacterDatabasePreparedStatement* stmt);
+    // Null for a key never added and for a query with no rows
+    PreparedQueryResult GetModuleResult(uint8 world, uint8 tag) const;
+
+private:
+    ObjectGuid _guid;
+    std::size_t _size = 0;
+    std::map<uint16, std::size_t> _moduleQueries;   // (world << 8 | tag) -> index
+};
+
+// MW-DEV 18.27 1D: one module section of op 0's answer, TLV on the wire (u8 id, u16 len, bytes).  Ids as the create block's: 2 RO, 3 CoH,
+// 16-63 modules (SHARED registers them); the core drops a duplicate id, an id outside 2-63, and any section that would take the sections past
+// MW_CHARACTER_SERVICE_STATE_MODULE_MAX bytes (headers included), one WARN each
+struct MWStateSection
+{
+    uint8 id = 0;
+    std::vector<uint8> bytes;
+};
+
+constexpr uint32 MW_CHARACTER_SERVICE_STATE_MODULE_MAX = 1024;
 
 #endif

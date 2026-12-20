@@ -51,6 +51,8 @@ struct PlayerDumpIdMaps; // MergedWorlds (O-295), PlayerDump.h, OnPlayerDumpLoad
 struct PlayerDumpIdSets; // MergedWorlds (O-295 Rev 3), PlayerDump.h, OnPlayerDumpCollectModuleIds
 class WorldSession;
 class MWEnumQueryHolder; // MergedWorlds (MW-DEV 18.15a), Handlers/MWCharEnum.h
+class MWCharacterServiceStateHolder; // MergedWorlds (MW-DEV 18.27 1D), Handlers/MWCharacterService.h
+struct MWStateSection;               // MergedWorlds (MW-DEV 18.27 1D), Handlers/MWCharacterService.h
 class WorldLocation; // MergedWorlds (MW-DEV 18.19b2), OnPlayerLoginIdentityLeft / OnPlayerLoginIdentitySeated
 struct MWXPAward; // MergedWorlds (research 37, 37-E2), MWExperience.h, OnPlayerCanEarnClassShare
 // MergedWorlds (MW-DEV 18.15a): the looks of a framed character list, guid low -> world -> the look bytes (opaque to the core; at most 65535)
@@ -320,6 +322,8 @@ enum PlayerHook
     PLAYERHOOK_ON_COLLECT_WORLD_CURRENCIES, // MergedWorlds (MW-DEV 21.1, research 21 D904; E:\MW\SHARED.md: the currency list 0x558)
     PLAYERHOOK_CAN_MW_CHARACTER_SERVICE, // MergedWorlds (MW-DEV 18.27 1A; E:\MW\SHARED.md: the character service hooks): a Full reset's module checks
     PLAYERHOOK_ON_MW_CHARACTER_SERVICE,  // MergedWorlds (MW-DEV 18.27 1A): a Full reset's module rows, in its transaction
+    PLAYERHOOK_ON_MW_CHARACTER_SERVICE_STATE_QUERY, // MergedWorlds (MW-DEV 18.27 1D): a module's statements for op 0's read
+    PLAYERHOOK_ON_MW_CHARACTER_SERVICE_STATE,       // MergedWorlds (MW-DEV 18.27 1D): a module's state section in op 0's answer
     PLAYERHOOK_END
 };
 
@@ -1545,6 +1549,20 @@ public:
      *        offline, so there is no Player.  The world thread; no blocking reads
      */
     virtual void OnMWCharacterService(ObjectGuid /*guid*/, uint8 /*type*/, CharacterCreateInfo const& /*info*/, CharacterDatabaseTransaction /*trans*/) { }
+
+    /**
+     * @brief MergedWorlds MW-DEV 18.27 1D: phase 1 of op 0's module seam (the state answer of MSG_MW_CHARACTER_SERVICE), as the framed list's
+     *        looks seam: add your statements to the state read with holder.AddModuleQuery(world, tag, stmt).  The character is offline (or at
+     *        least not this session's); the world thread; no blocking reads
+     */
+    virtual void OnMWCharacterServiceStateQuery(MWCharacterServiceStateHolder& /*holder*/, ObjectGuid /*guid*/) { }
+
+    /**
+     * @brief MergedWorlds MW-DEV 18.27 1D: phase 2: read your results back (holder.GetModuleResult(world, tag)) and append your section to
+     *        sections ({ id, bytes }; ids as the create block's: 2 RO, 3 CoH, 16-63 modules, registered in SHARED).  The core drops a duplicate
+     *        id, an id outside 2-63 and what would take the sections past 1024 bytes (headers included), one WARN each.  The world thread
+     */
+    virtual void OnMWCharacterServiceState(MWCharacterServiceStateHolder const& /*holder*/, ObjectGuid /*guid*/, std::vector<MWStateSection>& /*sections*/) { }
 
     /**
      * @brief MergedWorlds (O-295): a .pdump load needs a new id for a module id column (GUID_TYPE_MODULE_ID in PlayerDump.cpp's DumpTables).  Asked

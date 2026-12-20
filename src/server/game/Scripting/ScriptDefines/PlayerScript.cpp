@@ -1261,6 +1261,16 @@ void ScriptMgr::OnMWCharacterService(ObjectGuid guid, uint8 type, CharacterCreat
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_MW_CHARACTER_SERVICE, script->OnMWCharacterService(guid, type, info, trans));
 }
 
+void ScriptMgr::OnMWCharacterServiceStateQuery(MWCharacterServiceStateHolder& holder, ObjectGuid guid)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_MW_CHARACTER_SERVICE_STATE_QUERY, script->OnMWCharacterServiceStateQuery(holder, guid));
+}
+
+void ScriptMgr::OnMWCharacterServiceState(MWCharacterServiceStateHolder const& holder, ObjectGuid guid, std::vector<MWStateSection>& sections)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_MW_CHARACTER_SERVICE_STATE, script->OnMWCharacterServiceState(holder, guid, sections));
+}
+
 bool ScriptMgr::OnPlayerDumpAllocateModuleId(std::string const& kind, std::string const& table, std::string const& column, uint32 oldId, uint32 oldCharGuid,
     uint32 newCharGuid, bool inDumpSet, uint32& newId)
 {
