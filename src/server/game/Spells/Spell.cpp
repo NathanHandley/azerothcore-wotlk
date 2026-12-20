@@ -4054,10 +4054,23 @@ void Spell::_cast(bool skipCheck)
                     pet = playerCaster->GetClassPet(bucket);
                     // Review r1 (M1-k): a guardian this spell summons (Summon Water Elemental: no guardian pet by its summon properties, so
                     // SetMinion's one-pet rule never sees it) gets the pet slot only through this dismiss.  Another bucket's focused pet is held
-                    // here instead (Q-D, as SetMinion holds it for a Pet summon); one that cannot be held is dismissed as stock.  A summon effect
-                    // or a dummy: 31687's own effect is a dummy, its script casts the summon (70907 / 70908) triggered, after this point.  Not for
-                    // a charm or another effect (Mind Control, Enslave Demon, Ritual of Doom, Heart of the Phoenix keep P3a's bucket rule)
-                    if (!pet && (m_spellInfo->HasEffect(SPELL_EFFECT_SUMMON) || m_spellInfo->HasEffect(SPELL_EFFECT_DUMMY)))
+                    // here instead (Q-D, as SetMinion holds it for a Pet summon); one that cannot be held is dismissed as stock.  A summon effect,
+                    // or a scripted spell whose every effect is a dummy: 31687's script casts the summon (70907 / 70908) triggered, after this
+                    // point.  A charm or another effect (Mind Control, Enslave Demon, Ritual of Doom, Heart of the Phoenix 54114:
+                    // resurrect pet + dummy) keeps P3a's bucket rule
+                    bool mwScriptedOnly = false;
+                    for (SpellEffectInfo const& effect : m_spellInfo->GetEffects())
+                    {
+                        if (!effect.Effect)
+                            continue;
+                        if (effect.Effect != SPELL_EFFECT_DUMMY)
+                        {
+                            mwScriptedOnly = false;
+                            break;
+                        }
+                        mwScriptedOnly = true;
+                    }
+                    if (!pet && (m_spellInfo->HasEffect(SPELL_EFFECT_SUMMON) || mwScriptedOnly))
                         if (Pet* focused = playerCaster->GetPet())
                         {
                             playerCaster->_HoldFocusedPetFor(bucket);
