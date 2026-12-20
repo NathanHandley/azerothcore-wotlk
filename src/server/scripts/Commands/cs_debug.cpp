@@ -276,7 +276,7 @@ public:
             { "consumecrash",   HandleMWDebugConsumeCrashCommand,      rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
         // MW-DEV 18.30c (PLAN-1830c Q9, approved as written): a session's play set by hand (inject: as if its next list request had carried the block,
-        // through the same validation; show: the stored set and the played worlds).  Refused unless MW.SelfTest.Enable = 1 at startup (never on Live)
+        // through the same validation; show: the stored set and the played worlds).  Refused unless MW.TestTools.Enable = 1 at startup (never on Live)
         static ChatCommandTable mwPlayCommandTable =
         {
             { "inject",         HandleMWPlayInjectCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
@@ -5753,9 +5753,10 @@ public:
     // the set, so the session is read and written with no lock
     static WorldSession* GetMWPlayCommandSession(ChatHandler* handler, AccountIdentifier const& account, char const* what)
     {
-        if (!sMWSelfTest->IsEnabled())
+        // Lane Core M1 (G-TOOLS ruling (b)): gated on MW.TestTools.Enable, the rig tools' key, not MW.SelfTest.Enable
+        if (!sMWSelfTest->IsTestToolsEnabled())
         {
-            handler->SendErrorMessage("mwplay {}: off (MW.SelfTest.Enable = 0 at startup)", what);
+            handler->SendErrorMessage("mwplay {}: off (MW.TestTools.Enable = 0 at startup)", what);
             return nullptr;
         }
         if (handler->HasLowerSecurityAccount(nullptr, account.GetID(), true))
