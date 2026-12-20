@@ -223,6 +223,11 @@ void WorldSession::HandleUseItemOpcode(WorldPacket& recvPacket)
         return;
     }
 
+    // MW-DEV W7 (Nathan 2026-12-18 "Only use in its own world"): an item is used only in its own world's use group, refused before the bind on use and
+    // the item scripts (OnItemUse), so a refused item is never bound and no module script sees it
+    if (!pUser->CheckItemWorldUse(pItem, castCount, false))
+        return;
+
     if (pUser->IsInCombat())
     {
         for (int i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
@@ -289,6 +294,10 @@ void WorldSession::HandleOpenItemOpcode(WorldPacket& recvPacket)
         pUser->SendEquipError(EQUIP_ERR_ITEM_NOT_FOUND, nullptr, nullptr);
         return;
     }
+
+    // MW-DEV W7: opening is a use (the Integrator, 2026-12-18): only in the item's own world's use group
+    if (!pUser->CheckItemWorldUse(item, 0, true))
+        return;
 
     // The client locks the item when it sends CMSG_OPEN_ITEM and only unlocks it on a loot
     // response for that item's guid, so a plain equip error would leave it grayed out until /reload.

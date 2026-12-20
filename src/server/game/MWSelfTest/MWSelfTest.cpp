@@ -165,6 +165,7 @@ namespace
         { "mw_character_appearance_learned",                    "guid = {G}",                                       true  },   // MW-DEV 66c (transmog, M3)
         { "mw_character_appearance_applied",                    "guid = {G}",                                       true  },
         { "mw_character_outfit",                                "guid = {G}",                                       true  },
+        { "mw_character_equip_set",                             "guid = {G}",                                       true  },   // MW-DEV 67a
         { "mw_character_outfit_slot",                           "guid = {G}",                                       true  },
         // the account's (every character of it shares them; the run refuses an account that holds another character)
         { "account_bank",                                       "account = {A}",                                    true  },
@@ -4647,6 +4648,9 @@ MWSelfTestMgr* MWSelfTestMgr::instance()
 void MWSelfTestMgr::LoadConfig()
 {
     _enabled = sConfigMgr->GetOption<bool>("MW.SelfTest.Enable", false, false);
+    _testToolsEnabled = sConfigMgr->GetOption<bool>("MW.TestTools.Enable", false, false);
+    if (_testToolsEnabled)
+        LOG_INFO("server.loading", "MWSelfTest: MW.TestTools.Enable = 1: the rig's test tools (.mwinv packet, .mwinv nosave) are on (never on a realm players use)");
     _configError.clear();
     _target = Target();
     std::string const list = sConfigMgr->GetOption<std::string>("MW.SelfTest.Characters", "", false);

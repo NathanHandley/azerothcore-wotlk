@@ -39,6 +39,11 @@
 static constexpr char const* MW_MAIL_KEPT_ITEM_REFUSAL = "This mail holds an item that isn't available yet; it can't be deleted or returned until it is.";
 // MergedWorlds C4 (Lane Core): why a player's delete or return of a "Kept in Midgard" mail (MAIL_CHECK_MASK_MW_KEPT) holding items is refused
 static constexpr char const* MW_MAIL_KEPT_FOR_WORLD_REFUSAL = "This mail holds items kept in Midgard; take them in Midgard.";
+// MergedWorlds LC-4 (Lane RO W4-REVIEW S3, TODO T253): the mail result the client shows no text for (MergedWorldClient MailInfo.cpp,
+// Packet_SMSG_SEND_MAIL_RESULT: 20 clears the pending command and signals MAIL_FAILED; mod-rowow's ROWOW_MAIL_RESULT_SILENT).  Sent after a refusal whose
+// line the player already has: this handler's MW lines, and an OnPlayerCanSendMail refusal, whose module tells the player why (the hook's contract),
+// so no "Internal mail database error." follows the module's line
+static constexpr MailResponseResult MW_MAIL_RESULT_SILENT = MailResponseResult(20);
 
 #define MAX_INBOX_CLIENT_CAPACITY 50
 
@@ -286,7 +291,7 @@ void WorldSession::HandleSendMail(WorldPacket& recvData)
 
         if (!sScriptMgr->OnPlayerCanSendMail(player, receiverGuid, mailbox, subject, body, money, COD, item))
         {
-            player->SendMailResult(0, MAIL_SEND, MAIL_ERR_INTERNAL_ERROR);
+            player->SendMailResult(0, MAIL_SEND, MW_MAIL_RESULT_SILENT);
             return;
         }
 
@@ -295,7 +300,7 @@ void WorldSession::HandleSendMail(WorldPacket& recvData)
 
     if (!items_count && !sScriptMgr->OnPlayerCanSendMail(player, receiverGuid, mailbox, subject, body, money, COD, nullptr))
     {
-        player->SendMailResult(0, MAIL_SEND, MAIL_ERR_INTERNAL_ERROR);
+        player->SendMailResult(0, MAIL_SEND, MW_MAIL_RESULT_SILENT);
         return;
     }
 
@@ -438,7 +443,7 @@ void WorldSession::HandleMailDelete(WorldPacket& recvData)
         if (m->mwKeptItems)
         {
             ChatHandler(this).SendSysMessage(MW_MAIL_KEPT_ITEM_REFUSAL);
-            player->SendMailResult(mailId, MAIL_DELETED, MAIL_ERR_INTERNAL_ERROR);
+            player->SendMailResult(mailId, MAIL_DELETED, MW_MAIL_RESULT_SILENT);
             return;
         }
 
@@ -447,7 +452,7 @@ void WorldSession::HandleMailDelete(WorldPacket& recvData)
         if ((m->checked & MAIL_CHECK_MASK_MW_KEPT) && m->HasItems())
         {
             ChatHandler(this).SendSysMessage(MW_MAIL_KEPT_FOR_WORLD_REFUSAL);
-            player->SendMailResult(mailId, MAIL_DELETED, MAIL_ERR_INTERNAL_ERROR);
+            player->SendMailResult(mailId, MAIL_DELETED, MW_MAIL_RESULT_SILENT);
             return;
         }
 
@@ -482,7 +487,7 @@ void WorldSession::HandleMailReturnToSender(WorldPacket& recvData)
     if (m->mwKeptItems)
     {
         ChatHandler(this).SendSysMessage(MW_MAIL_KEPT_ITEM_REFUSAL);
-        player->SendMailResult(mailId, MAIL_RETURNED_TO_SENDER, MAIL_ERR_INTERNAL_ERROR);
+        player->SendMailResult(mailId, MAIL_RETURNED_TO_SENDER, MW_MAIL_RESULT_SILENT);
         return;
     }
 
@@ -491,7 +496,7 @@ void WorldSession::HandleMailReturnToSender(WorldPacket& recvData)
     if ((m->checked & MAIL_CHECK_MASK_MW_KEPT) && m->HasItems())
     {
         ChatHandler(this).SendSysMessage(MW_MAIL_KEPT_FOR_WORLD_REFUSAL);
-        player->SendMailResult(mailId, MAIL_RETURNED_TO_SENDER, MAIL_ERR_INTERNAL_ERROR);
+        player->SendMailResult(mailId, MAIL_RETURNED_TO_SENDER, MW_MAIL_RESULT_SILENT);
         return;
     }
 
@@ -502,14 +507,14 @@ void WorldSession::HandleMailReturnToSender(WorldPacket& recvData)
             Item* item = player->GetMItem(itr->item_guid);
             if (item && !sScriptMgr->OnPlayerCanSendMail(player, ObjectGuid(HighGuid::Player, m->sender), mailbox, m->subject, m->body, m->money, m->COD, item))
             {
-                player->SendMailResult(mailId, MAIL_RETURNED_TO_SENDER, MAIL_ERR_INTERNAL_ERROR);
+                player->SendMailResult(mailId, MAIL_RETURNED_TO_SENDER, MW_MAIL_RESULT_SILENT);
                 return;
             }
         }
     }
     else if (!sScriptMgr->OnPlayerCanSendMail(player, ObjectGuid(HighGuid::Player, m->sender), mailbox, m->subject, m->body, m->money, m->COD, nullptr))
     {
-        player->SendMailResult(mailId, MAIL_RETURNED_TO_SENDER, MAIL_ERR_INTERNAL_ERROR);
+        player->SendMailResult(mailId, MAIL_RETURNED_TO_SENDER, MW_MAIL_RESULT_SILENT);
         return;
     }
 

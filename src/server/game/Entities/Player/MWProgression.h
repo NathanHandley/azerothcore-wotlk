@@ -39,7 +39,7 @@ enum MWProgressionKind : uint8
 enum MWProgressionFlags : uint8
 {
     MW_PROGRESSION_FLAG_CAN_SPEND       = 0x01, // the player can spend it now
-    MW_PROGRESSION_FLAG_READ_ONLY       = 0x02, // shown, never spent here (a Bonus's AA, a dormant record)
+    MW_PROGRESSION_FLAG_READ_ONLY       = 0x02, // shown, never spent here (a dormant record).  T708: not a Bonus's AA any more (O-079: the Bonus earns and spends AA like a Secondary)
     MW_PROGRESSION_FLAG_TRAINER_ONLY    = 0x04, // spent at a trainer only (City of Heroes)
     MW_PROGRESSION_FLAG_ADDS_TO_TOTAL   = 0x08  // a green badge: added to the rail's total and the micro button (D1805)
 };

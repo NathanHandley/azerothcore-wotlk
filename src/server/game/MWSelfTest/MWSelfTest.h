@@ -48,6 +48,10 @@ public:
     // AddSC of the command file, once, at startup: MW.SelfTest.Enable and MW.SelfTest.Characters.  Never read again (.reload config does not)
     void LoadConfig();
     [[nodiscard]] bool IsEnabled() const { return _enabled; }
+    // MW-DEV G-TOOLS (Lane Core ruling (b), 2026-12-19): MW.TestTools.Enable, read with MW.SelfTest.* at startup only: the rig's packet and no-save
+    // tools (.mwinv packet, .mwinv nosave).  Its own key, so the case stage keeps MW.SelfTest.Enable at 0 (that key also registers the selftest
+    // scripts and the stand-in appearance handlers).  Never on Live
+    [[nodiscard]] bool IsTestToolsEnabled() const { return _testToolsEnabled; }
     // Why the configuration refuses every run (empty: it does not)
     [[nodiscard]] std::string const& GetConfigError() const { return _configError; }
 
@@ -79,6 +83,7 @@ private:
     ~MWSelfTestMgr();
 
     bool _enabled = false;
+    bool _testToolsEnabled = false;
     std::string _configError;
     Target _target;
     uint32 _nextRunId = 1;

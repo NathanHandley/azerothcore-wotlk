@@ -82,6 +82,7 @@
 #include <algorithm>
 #include <iterator>
 #include <set>
+#include <utf8.h>
 
 namespace
 {
@@ -3101,6 +3102,13 @@ void Player::SendClassEquipment()
 {
     if (!m_mwClassSet.loaded || !GetSession())
         return;
+    // MW-DEV 67a (Lane Core Q-67-3): while a set is worn the sends are held and one is owed; the last release sends it (ReleaseClassEquipmentSend)
+    if (m_mwEquipSendHold)
+    {
+        m_mwEquipSendPending = true;
+        return;
+    }
+    m_mwEquipSendPending = false;
     WorldPacket data(SMSG_MW_EQUIPMENT, 1 + MAX_MW_CLASS_SLOTS * 8 + 1 + MW_EQUIP_GROUP_COUNT + 4 + EQUIPMENT_SLOT_END);
     data << uint8(MW_EQUIPMENT_PACKET_VERSION);
     std::string classes;
@@ -3543,4 +3551,339 @@ bool Player::_PlaceUnnamedNoStockItem(Item* item, uint8 group)
     ChatHandler(GetSession()).PSendSysMessage("{} is now in your {}'s {} slot, which is not the active one.", name, sMWClassMgr->GetClassName(m_mwClassSet.slots[target].cls),
         GetEquipGroupName(group));
     return true;
+}
+
+// ------------------------------------------------------------------------------------------------------------------------------------------------
+// MW-DEV 67a: equipment sets (MWDevNotes research 22 sections 3.4 and 5.4, D932 to D935; E:\MW\mw-dev2\scratch\lane\67a68a\PLAN-67a68a.md Rev 1
+// section 2).  A set records which class slot's item is the active one per equipment group, never items, so wearing one can only change choices
+// through SetEquipmentChoice, which moves nothing when it refuses (K1)
+// ------------------------------------------------------------------------------------------------------------------------------------------------
+namespace
+{
+    // The chat words of a refusal SetEquipmentChoice returns without a reason of its own (the client's own error strings are not sent for a set)
+    std::string EquipSetRefusalText(InventoryResult result, std::string const& reason)
+    {
+        switch (result)
+        {
+            case EQUIP_ERR_NOT_IN_COMBAT:               return "You can't do that while in combat";
+            case EQUIP_ERR_NOT_DURING_ARENA_MATCH:      return "You can't do that during an arena match";
+            case EQUIP_ERR_CANT_DO_RIGHT_NOW:           return "You can't do that right now";
+            case EQUIP_ERR_CANT_EQUIP_LEVEL_I:          return "You must reach a higher level to use that item";
+            case EQUIP_ERR_CANT_EQUIP_SKILL:            return "You aren't skilled enough to use that item";
+            case EQUIP_ERR_ITEM_UNIQUE_EQUIPABLE:       return "You can only have one of those equipped";
+            case EQUIP_ERR_CANT_EQUIP_WITH_TWOHANDED:   return "You can't equip that with a two-handed weapon";
+            case EQUIP_ERR_NO_EQUIPMENT_SLOT_AVAILABLE: return "There is no place for the item it replaces";
+            default: break;
+        }
+        return reason.empty() ? Acore::StringFormat("not possible now (error {})", uint32(result)) : reason;
+    }
+
+    bool IsValidEquipSetName(std::string const& name)
+    {
+        if (name.empty() || name.find('|') != std::string::npos || !utf8::is_valid(name.begin(), name.end()))
+            return false;
+        // Lane Core S1: no control byte (below 0x20, or 0x7F): the name goes into a chat line and the client's set bar
+        for (char c : name)
+            if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) == 0x7F)
+                return false;
+        if (utf8::distance(name.begin(), name.end()) > MW_EQUIP_SET_NAME_MAX)
+            return false;
+        return name.find_first_not_of(' ') != std::string::npos;
+    }
+
+    // Lane Core Q-67-3: the send hold as RAII, so every path out of a wear releases it
+    struct EquipSendHoldGuard
+    {
+        explicit EquipSendHoldGuard(Player* player) : _player(player) { _player->HoldClassEquipmentSend(); }
+        ~EquipSendHoldGuard() { _player->ReleaseClassEquipmentSend(); }
+        EquipSendHoldGuard(EquipSendHoldGuard const&) = delete;
+        EquipSendHoldGuard& operator=(EquipSendHoldGuard const&) = delete;
+        Player* _player;
+    };
+
+    bool IsValidEquipSetIcon(std::string const& icon)
+    {
+        if (icon.empty() || icon.size() > MW_EQUIP_SET_ICON_MAX)
+            return false;
+        for (char c : icon)
+            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '\\'))
+                return false;
+        return true;
+    }
+}
+
+void Player::ReleaseClassEquipmentSend()
+{
+    if (!m_mwEquipSendHold)
+    {
+        LOG_ERROR("server.mwclass", "Player::ReleaseClassEquipmentSend: player {} ({}): released with no hold", GetName(), GetGUID().GetCounter());
+        return;
+    }
+    if (--m_mwEquipSendHold == 0 && m_mwEquipSendPending)
+        SendClassEquipment();
+}
+
+bool Player::SaveEquipSet(uint8 index, std::string const& name, std::string const& icon, std::string* reason)
+{
+    if (!m_mwClassSet.loaded || index >= MW_EQUIP_SETS_MAX)
+    {
+        SetReason(reason, "no such set");
+        return false;
+    }
+    if (!IsValidEquipSetName(name) || !IsValidEquipSetIcon(icon))
+    {
+        SetReason(reason, "a name of 1 to 16 characters without '|' and an icon name are needed");
+        return false;
+    }
+    // Only the groups a seated class has are named: a group no class has now is not this set's to set (it reads as not named under any pair)
+    uint32 seatedGroups = 0;
+    for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS; ++n)
+        if (m_mwClassSet.slots[n].IsSet())
+            seatedGroups |= GetClassEquipmentGroupMask(n);
+    MWEquipSet set;
+    set.used = true;
+    set.name = name;
+    set.icon = icon;
+    MWActiveClass const& primary = m_mwClassSet.slots[MW_CLASS_SLOT_PRIMARY];
+    MWActiveClass const& secondary = m_mwClassSet.slots[MW_CLASS_SLOT_SECONDARY];
+    set.primaryWorld = primary.IsSet() ? primary.cls.world : uint8(MW_CLASS_WORLD_NONE);
+    set.primaryClassId = primary.IsSet() ? primary.cls.id : uint16(0);
+    set.secondaryWorld = secondary.IsSet() ? secondary.cls.world : uint8(MW_CLASS_WORLD_NONE);
+    set.secondaryClassId = secondary.IsSet() ? secondary.cls.id : uint16(0);
+    set.choices.assign(MW_EQUIP_GROUP_COUNT, MW_EQUIP_SET_NOT_NAMED);
+    for (uint8 g = 0; g < MW_EQUIP_GROUP_COUNT; ++g)
+        if (seatedGroups & (1u << g))
+            set.choices[g] = char('0' + std::min<uint8>(m_mwClassSet.equipChoice[g], MAX_MW_CLASS_SLOTS));
+    m_mwEquipSets[index] = set;
+    m_mwEquipSetsDirty = true;
+    LOG_INFO("server.mwclass", "Player::SaveEquipSet: player {} ({}): set {} \"{}\" saved: choices {}", GetName(), GetGUID().GetCounter(), uint32(index), name, set.choices);
+    SendEquipSets();
+    return true;
+}
+
+bool Player::RenameEquipSet(uint8 index, std::string const& name, std::string const& icon, std::string* reason)
+{
+    if (index >= MW_EQUIP_SETS_MAX || !m_mwEquipSets[index].used)
+    {
+        SetReason(reason, "no such set");
+        return false;
+    }
+    if (!IsValidEquipSetName(name) || !IsValidEquipSetIcon(icon))
+    {
+        SetReason(reason, "a name of 1 to 16 characters without '|' and an icon name are needed");
+        return false;
+    }
+    m_mwEquipSets[index].name = name;
+    m_mwEquipSets[index].icon = icon;
+    m_mwEquipSetsDirty = true;
+    LOG_INFO("server.mwclass", "Player::RenameEquipSet: player {} ({}): set {} is now \"{}\" ({})", GetName(), GetGUID().GetCounter(), uint32(index), name, icon);
+    SendEquipSets();
+    return true;
+}
+
+bool Player::DeleteEquipSet(uint8 index, std::string* reason)
+{
+    if (index >= MW_EQUIP_SETS_MAX || !m_mwEquipSets[index].used)
+    {
+        SetReason(reason, "no such set");
+        return false;
+    }
+    LOG_INFO("server.mwclass", "Player::DeleteEquipSet: player {} ({}): set {} \"{}\" deleted", GetName(), GetGUID().GetCounter(), uint32(index), m_mwEquipSets[index].name);
+    m_mwEquipSets[index] = MWEquipSet();
+    m_mwEquipSetsDirty = true;
+    SendEquipSets();
+    return true;
+}
+
+bool Player::WearEquipSet(uint8 index, std::string* reason, uint32* changedOut, uint32* refusedOut)
+{
+    if (!m_mwClassSet.loaded || index >= MW_EQUIP_SETS_MAX || !m_mwEquipSets[index].used)
+    {
+        SetReason(reason, "no such set");
+        return false;
+    }
+    if (InventoryResult result = _CanUseClassEquipmentHand(reason); result != EQUIP_ERR_OK)
+        return false;
+    MWEquipSet const set = m_mwEquipSets[index];
+
+    // The target of each group the set names, read by slot under the pair seated now (D933): skipped when not named, when its class slot is empty or
+    // its class has no such group, or when it is already the choice
+    uint8 target[MW_EQUIP_GROUP_COUNT] = { };
+    bool wanted[MW_EQUIP_GROUP_COUNT] = { };
+    uint32 coveredByTargets = 0;
+    for (uint8 g = 0; g < MW_EQUIP_GROUP_COUNT && g < set.choices.size(); ++g)
+    {
+        char const c = set.choices[g];
+        if (c < '0' || c > char('0' + MAX_MW_CLASS_SLOTS))
+            continue;
+        uint8 const choice = uint8(c - '0');
+        if (choice != MW_EQUIP_CHOICE_NONE && (GetClassEquipmentGroupMask(uint8(choice - 1)) & (1u << g)) == 0)
+            continue;
+        target[g] = choice;
+        // R8a-6 (W7): what the target item of a covering group covers is not set by this set (the covering item takes it off itself)
+        if (choice != MW_EQUIP_CHOICE_NONE && g < EQUIPMENT_SLOT_END)
+        {
+            Item const* item = m_mwClassSet.equipChoice[g] == choice ? m_items[g] : GetClassContainerItem(uint8(choice - 1), g);
+            if (item)
+                coveredByTargets |= GetCoveredGroupMaskOfItem(item->GetTemplate());
+        }
+        if (m_mwClassSet.equipChoice[g] != choice)
+            wanted[g] = true;
+    }
+
+    // The order (D934, re-derived for R8a-6): every group that is not a hand and whose target covers nothing, then the covering ones, then Ranged,
+    // Main Hand and Off Hand, so the two-hander's off hand rule (AutoUnequipOffhandIfNeed) has the final word
+    std::vector<uint8> order;
+    std::vector<uint8> covering;
+    for (uint8 g = 0; g < MW_EQUIP_GROUP_COUNT; ++g)
+    {
+        if (!wanted[g] || IsHandGroup(g))
+            continue;
+        if (coveredByTargets & (1u << g))
+            continue;
+        Item const* item = (target[g] != MW_EQUIP_CHOICE_NONE && g < EQUIPMENT_SLOT_END) ? GetClassContainerItem(uint8(target[g] - 1), g) : nullptr;
+        if (item && GetCoveredGroupMaskOfItem(item->GetTemplate()))
+            covering.push_back(g);
+        else
+            order.push_back(g);
+    }
+    order.insert(order.end(), covering.begin(), covering.end());
+    for (uint8 g : { uint8(EQUIPMENT_SLOT_RANGED), uint8(EQUIPMENT_SLOT_MAINHAND), uint8(EQUIPMENT_SLOT_OFFHAND) })
+        if (wanted[g] && !(coveredByTargets & (1u << g)))
+            order.push_back(g);
+
+    uint32 changed = 0;
+    std::vector<std::string> notChanged;
+    std::string detail;
+    {
+        // K2: one SMSG_MW_EQUIPMENT at the end on every path, refused or not (released when the block ends)
+        EquipSendHoldGuard const hold(this);
+        for (uint8 g : order)
+        {
+            if (m_mwClassSet.equipChoice[g] == target[g])
+                continue;       // an earlier change (a two-hander's off hand, a covering item) already settled it
+            std::string why;
+            InventoryResult result = SetEquipmentChoice(g, target[g], &why);
+            if (result == EQUIP_ERR_OK)
+            {
+                ++changed;
+                continue;
+            }
+            notChanged.push_back(Acore::StringFormat("{} ({})", GetEquipGroupName(g), EquipSetRefusalText(result, why)));
+            detail += Acore::StringFormat("; {} -> {}: equip result {}{}", GetEquipGroupName(g), uint32(target[g]), uint32(result), why.empty() ? std::string() : " " + why);
+        }
+    }
+
+    LOG_INFO("server.mwclass", "Player::WearEquipSet: player {} ({}): set {} \"{}\": {} groups changed, {} not changed{}", GetName(), GetGUID().GetCounter(),
+        uint32(index), set.name, changed, uint32(notChanged.size()), detail);
+    if (!notChanged.empty())
+    {
+        std::string line = Acore::StringFormat("{}: {} slots changed. Not changed: ", set.name, changed);
+        for (std::size_t i = 0; i < notChanged.size(); ++i)
+            line += (i ? ", " : "") + notChanged[i];
+        ChatHandler(GetSession()).SendSysMessage(line);
+    }
+    if (changedOut)
+        *changedOut = changed;
+    if (refusedOut)
+        *refusedOut = uint32(notChanged.size());
+    SendEquipSets();
+    return true;
+}
+
+// SMSG_MW_EQUIP_SETS (0x55C), PLAN-67a68a Rev 1 section 2.1: u8 version 1, u8 groupCount, u8 count, per set u8 index, cstring name, cstring icon, u8
+// pWorld, u16 pClassId, u8 sWorld (0xFF none), u16 sClassId, u8 choice[groupCount] (0xFF not named)
+void Player::SendEquipSets()
+{
+    if (!m_mwClassSet.loaded || !GetSession())
+        return;
+    uint8 count = 0;
+    for (MWEquipSet const& set : m_mwEquipSets)
+        count += set.used ? 1 : 0;
+    WorldPacket data(SMSG_MW_EQUIP_SETS, 3 + count * (1 + MW_EQUIP_SET_NAME_MAX + 1 + MW_EQUIP_SET_ICON_MAX + 1 + 6 + MW_EQUIP_GROUP_COUNT));
+    data << uint8(MW_EQUIP_SETS_PACKET_VERSION) << uint8(MW_EQUIP_GROUP_COUNT) << count;
+    for (uint8 i = 0; i < MW_EQUIP_SETS_MAX; ++i)
+    {
+        MWEquipSet const& set = m_mwEquipSets[i];
+        if (!set.used)
+            continue;
+        data << i << set.name << set.icon << set.primaryWorld << set.primaryClassId << set.secondaryWorld << set.secondaryClassId;
+        for (uint8 g = 0; g < MW_EQUIP_GROUP_COUNT; ++g)
+        {
+            char const c = g < set.choices.size() ? set.choices[g] : MW_EQUIP_SET_NOT_NAMED;
+            data << uint8(c >= '0' && c <= char('0' + MAX_MW_CLASS_SLOTS) ? uint8(c - '0') : 0xFF);
+        }
+    }
+    SendDirectMessage(&data);
+}
+
+void Player::_LoadEquipSets(PreparedQueryResult result)
+{
+    for (MWEquipSet& set : m_mwEquipSets)
+        set = MWEquipSet();
+    m_mwEquipSetsDirty = false;
+    if (!result)
+        return;
+    do
+    {
+        Field* fields = result->Fetch();
+        uint8 const index = fields[0].Get<uint8>();
+        std::string choices = fields[7].Get<std::string>();
+        bool goodChoices = choices.size() <= MW_EQUIP_SET_CHOICES_MAX;
+        for (char c : choices)
+            goodChoices = goodChoices && (c == MW_EQUIP_SET_NOT_NAMED || (c >= '0' && c <= char('0' + MAX_MW_CLASS_SLOTS)));
+        if (index >= MW_EQUIP_SETS_MAX || !goodChoices)
+        {
+            LOG_ERROR("server.mwclass", "Player::_LoadEquipSets: player {} ({}): mw_character_equip_set row idx {} choices '{}' skipped (index 0 to {}, choices '0'-'3' or '-')",
+                GetName(), GetGUID().GetCounter(), uint32(index), choices, MW_EQUIP_SETS_MAX - 1);
+            continue;
+        }
+        MWEquipSet& set = m_mwEquipSets[index];
+        set.used = true;
+        set.name = fields[1].Get<std::string>();
+        set.icon = fields[2].Get<std::string>();
+        set.primaryWorld = fields[3].Get<uint8>();
+        set.primaryClassId = fields[4].Get<uint16>();
+        set.secondaryWorld = fields[5].Get<uint8>();
+        set.secondaryClassId = fields[6].Get<uint16>();
+        set.choices = choices;
+    } while (result->NextRow());
+}
+
+// In SaveToDB's transaction, only when a set changed: the character's rows go, then one row per set (K13: a set saved before a crash is lost as the
+// stock sets are).  A send hold still raised here is a leak (Lane Core): logged, never left to block the next sends
+void Player::_SaveEquipSets(CharacterDatabaseTransaction trans)
+{
+    if (m_mwEquipSendHold)
+    {
+        LOG_ERROR("server.mwclass", "Player::_SaveEquipSets: player {} ({}): the SMSG_MW_EQUIPMENT send hold is {} at a save (a leak); cleared", GetName(),
+            GetGUID().GetCounter(), m_mwEquipSendHold);
+        m_mwEquipSendHold = 0;
+        if (m_mwEquipSendPending)
+            SendClassEquipment();
+    }
+    if (!m_mwEquipSetsDirty)
+        return;
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_EQUIP_SETS);
+    stmt->SetData(0, lowGuid);
+    trans->Append(stmt);
+    for (uint8 i = 0; i < MW_EQUIP_SETS_MAX; ++i)
+    {
+        MWEquipSet const& set = m_mwEquipSets[i];
+        if (!set.used)
+            continue;
+        stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_EQUIP_SET);
+        stmt->SetData(0, lowGuid);
+        stmt->SetData(1, i);
+        stmt->SetData(2, set.name);
+        stmt->SetData(3, set.icon);
+        stmt->SetData(4, set.primaryWorld);
+        stmt->SetData(5, set.primaryClassId);
+        stmt->SetData(6, set.secondaryWorld);
+        stmt->SetData(7, set.secondaryClassId);
+        stmt->SetData(8, set.choices);
+        trans->Append(stmt);
+    }
+    m_mwEquipSetsDirty = false;
 }

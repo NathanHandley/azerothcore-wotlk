@@ -4894,6 +4894,9 @@ void Player::_PerformClassSwitch()
         getMSTimeDiff(saveBuiltMS, saveDoneMS), getMSTimeDiff(saveDoneMS, petsPlannedMS), getMSTimeDiff(petsPlannedMS, trans2StartMS), getMSTimeDiff(trans2StartMS, trans2DoneMS),
         getMSTimeDiff(holderStartMS, holderDoneMS), getMSTimeDiff(holderDoneMS, aurasDoneMS), getMSTimeDiff(aurasDoneMS, reloadDoneMS), getMSTimeDiff(reloadDoneMS, getMSTime()));
 
+    // MW-DEV T318 a: the seated classes changed, so a world-class trainer in view may show or hide its trainer flag for this player now
+    RefreshVisibleTrainerFlags();
+
     // Stage 2c: a change of roles or alignment: the values this switch landed, or the second switch it needs
     if (request.landsMatrixValues)
     {

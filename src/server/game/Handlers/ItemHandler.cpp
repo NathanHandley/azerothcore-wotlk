@@ -16,6 +16,7 @@
  */
 
 #include "Common.h"
+#include "Chat.h"
 #include "Item.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
@@ -1715,6 +1716,82 @@ void WorldSession::HandleMWEquipmentChoiceOpcode(WorldPacket& recvData)
         LOG_INFO("server.mwclass", "WorldSession::HandleMWEquipmentChoiceOpcode: player {} ({}) group {} choice {}: not changed (equip result {}){}", player->GetName(),
             player->GetGUID().GetCounter(), uint32(group), uint32(choice), uint32(result), reason.empty() ? std::string() : ": " + reason);
         player->SendEquipError(result, group < EQUIPMENT_SLOT_END ? player->GetItemByPos(INVENTORY_SLOT_BAG_0, group) : nullptr, nullptr);
+    }
+}
+
+// MW-DEV 67a (research 22 sections 3.4 and 5.4; E:\MW\mw-dev2\scratch\lane\67a68a\PLAN-67a68a.md Rev 1 section 2.1): CMSG_MW_EQUIP_SET, u8 version 1,
+// u8 action (1 save from the server's own current choices, 2 rename and icon, 3 delete, 4 wear), u8 index (0-3), cstring name, cstring icon (read for 1
+// and 2; empty for 3 and 4).  The client never sends choices (D958).  One per MW_EQUIP_SET_REQUEST_INTERVAL_MS per session, the rest dropped
+// unanswered.  A malformed message or a refusal changes nothing: one INFO line, the reason in chat for a refusal, and SMSG_MW_EQUIP_SETS again so the
+// client draws the server's state.  PROCESS_INPLACE (as 0x546): a wear moves items on the one thread that touches this player's items
+void WorldSession::HandleMWEquipSetOpcode(WorldPacket& recvData)
+{
+    Player* player = GetPlayer();
+    if (!player || !player->IsInWorld())
+    {
+        recvData.rfinish();
+        return;
+    }
+    uint32 const now = getMSTime();
+    if (_mwEquipSetMS && getMSTimeDiff(_mwEquipSetMS, now) < MW_EQUIP_SET_REQUEST_INTERVAL_MS)
+    {
+        recvData.rfinish();
+        return;
+    }
+    _mwEquipSetMS = now ? now : 1;
+
+    auto readCString = [&recvData](std::string& value)
+    {
+        size_t const start = recvData.rpos();
+        for (size_t i = start; i < recvData.size(); ++i)
+        {
+            if (recvData.contents()[i] != 0)
+                continue;
+            value.assign(reinterpret_cast<char const*>(recvData.contents()) + start, i - start);
+            recvData.rpos(i + 1);
+            return true;
+        }
+        return false;
+    };
+    auto drop = [&](std::string const& why)
+    {
+        // Reason first, so errgate's kind holds it (round 33 ruling B)
+        LOG_INFO("server.mwclass", "WorldSession::HandleMWEquipSetOpcode dropped ({}): player {} ({}): nothing changed", why, player->GetName(), player->GetGUID().GetCounter());
+        recvData.rfinish();
+        player->SendEquipSets();
+    };
+
+    if (recvData.size() - recvData.rpos() < 3)
+        return drop("short");
+    uint8 version = 0, action = 0, index = 0;
+    recvData >> version >> action >> index;
+    if (version != MW_EQUIP_SET_REQUEST_VERSION)
+        return drop(Acore::StringFormat("version {}", uint32(version)));
+    if (action < MW_EQUIP_SET_ACTION_SAVE || action > MW_EQUIP_SET_ACTION_WEAR)
+        return drop(Acore::StringFormat("action {}", uint32(action)));
+    if (index >= MW_EQUIP_SETS_MAX)
+        return drop(Acore::StringFormat("index {}", uint32(index)));
+    std::string name, icon;
+    if (!readCString(name) || !readCString(icon))
+        return drop("no end to the name or the icon");
+    recvData.rfinish();
+
+    std::string reason;
+    bool done = false;
+    switch (action)
+    {
+        case MW_EQUIP_SET_ACTION_SAVE:   done = player->SaveEquipSet(index, name, icon, &reason); break;
+        case MW_EQUIP_SET_ACTION_RENAME: done = player->RenameEquipSet(index, name, icon, &reason); break;
+        case MW_EQUIP_SET_ACTION_DELETE: done = player->DeleteEquipSet(index, &reason); break;
+        case MW_EQUIP_SET_ACTION_WEAR:   done = player->WearEquipSet(index, &reason); break;
+        default: break;
+    }
+    if (!done)
+    {
+        LOG_INFO("server.mwclass", "WorldSession::HandleMWEquipSetOpcode refused ({}): player {} ({}) action {} set {}: nothing changed", reason.empty() ? std::string("refused") : reason,
+            player->GetName(), player->GetGUID().GetCounter(), uint32(action), uint32(index));
+        ChatHandler(this).SendSysMessage(Acore::StringFormat("Equipment set not changed: {}.", reason.empty() ? std::string("not possible now") : reason));
+        player->SendEquipSets();
     }
 }
 
