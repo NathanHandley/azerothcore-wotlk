@@ -344,6 +344,11 @@ bool LoginQueryHolder::Initialize()
         res &= SetPreparedQuery(appearanceQuery.first, stmt);
     }
 
+    // MW-DEV 18.27 1C: the character service's picks to land (Player::_LoadServicePicks; 1A's statement)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_SERVICE_PICKS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_SERVICE_PICKS, stmt);
+
     return res;
 }
 

@@ -1416,6 +1416,7 @@ enum PlayerLoginQueryIndex
     PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_SETS                = 67,      // MW-DEV 67a: the equipment sets (mw_character_equip_set)
     PLAYER_LOGIN_QUERY_LOAD_MW_SAVED_PAIRS               = 68,      // MW-DEV 68a: the saved class pairs (mw_character_saved_pair)
     PLAYER_LOGIN_QUERY_LOAD_MW_APPARITION                = 69,      // MergedWorlds 29-L T2: the Identity Apparition settings (mw_character_apparition)
+    PLAYER_LOGIN_QUERY_LOAD_MW_SERVICE_PICKS             = 70,      // MW-DEV 18.27 1C: the character service's picks to land (mw_character_service_pick)
     MAX_PLAYER_LOGIN_QUERY
 };
 
@@ -2836,7 +2837,12 @@ public:
     // sets the values at once; one that closes the Secondary drops it, one that closes the Primary switches to FindFallbackPrimaryClass's
     // class (both: two switches), the values landing with the last switch (at the player's next update).  outcome, when given, says which.
     // True when the values are set or will land with the switches
-    bool ChangeClassMatrixAttributes(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, std::string* refusal = nullptr, std::string* outcome = nullptr);
+    // MW-DEV 18.27 1C: servicePick (MWServicePickMode) is the service landing's: the values, the landing's extras and the pick rows' delete commit in
+    // one transaction (no switch: here; a switch: its transaction 2).  Anything else is refused while picks are pending (review N1)
+    bool ChangeClassMatrixAttributes(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, std::string* refusal = nullptr, std::string* outcome = nullptr,
+        uint8 servicePick = MW_SERVICE_PICK_NONE);
+    // MW-DEV 18.27 1C: the character service's picks wait to land (read at login; landed on the arrival flow)
+    [[nodiscard]] bool HasPendingServicePicks() const { return !m_mwServicePicks.empty(); }
     // Stage 8 chunk 8.6 (research 12 section 8; D44, D48, D49; PlayerClassSwitch.cpp): THE way a class's equipment set leaves the character: every item
     // of the class's character_world_item kind 1 rows goes, in ONE transaction waited for, into item error mails (the character to itself, the game
     // master stationery, the "copied" mark, a life of ten years: the dormant mail does not expire) of at most 12 items each, and its
@@ -5191,6 +5197,12 @@ protected:
     // first part in Player::TeleportTo (MWBorderDeparture).  _BuildBorderRequest: the border request for a place (the pass over a waiting import; blocking
     // reads).  _CrossBorder: the departure's switch (the re-entry of the delayed teleport, Player::Update's end).  _UpdateBorderArrival: the arrival repair
     void _LoadClassWorldSets(PreparedQueryResult result);
+    // MW-DEV 18.27 1C (BUILD-PLAN-1C): the character service's picks: read at login, landed by _UpdateServicePickLanding (the arrival flow, MF3),
+    // their extras appended to the landing's one transaction and taken into memory after its commit (Lane Core M1)
+    void _LoadServicePicks(PreparedQueryResult result);
+    void _UpdateServicePickLanding(uint32 diff, uint8 world, uint8 plane, uint32 mapId);
+    void _AppendServicePickLanding(CharacterDatabaseTransaction trans, uint8 servicePick);
+    void _OnServicePickLanded(uint8 servicePick, char const* path);
     // MergedWorlds Meta Progression (30-M2a): the four tables at login (only when absent from memory: a switch reload keeps the state), the grid-version
     // refund, and the dirty rows into the character's save
     void _LoadMetaState(PreparedQueryResult meta, PreparedQueryResult combos, PreparedQueryResult nodes, PreparedQueryResult sources);
@@ -5961,6 +5973,13 @@ private:
     std::string m_mwKeptWorldItemsWait;
     bool m_mwKeptWorldItemsTold = false;
     bool m_mwBorderArrivalCheck = false;
+    // MW-DEV 18.27 1C: the picks to land, the session's first try (review N2: the one-hour cap is per session), the last refusal (quoted by MF2's
+    // WARN line), and what _AppendServicePickLanding wrote, for memory after the commit
+    std::vector<MWServicePick> m_mwServicePicks;
+    uint32 m_mwServicePickFirstTryMS = 0;
+    std::string m_mwServicePickLastRefusal;
+    std::vector<MWWorldSetRow> m_mwServicePickRows;
+    std::vector<MWActiveClass> m_mwServicePickRecords;
     uint32 m_mwBorderRetryTimer = 0;
     std::string m_mwBorderWait;
     bool m_mwBorderRepaired = false;

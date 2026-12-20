@@ -1512,7 +1512,7 @@ MWClassId Player::FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRol
 // DATA, is not acted on then (TODO T79 c): its rows stay until the next change of roles or alignment, which mails them.
 //
 // The thread that runs the player: a GM command's (the world thread while the maps are not updating), an event's (the player's map thread)
-bool Player::ChangeClassMatrixAttributes(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, std::string* refusal, std::string* outcome)
+bool Player::ChangeClassMatrixAttributes(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, std::string* refusal, std::string* outcome, uint8 servicePick)
 {
     auto refuse = [refusal](std::string const& text)
     {
@@ -1533,10 +1533,21 @@ bool Player::ChangeClassMatrixAttributes(uint8 primaryRole, uint8 secondaryRole,
         return refuse("Your primary and secondary roles must be different.");
     if (IsClassMatrixChangePending())
         return refuse("A change of your roles or alignment is already under way.");
+    // MW-DEV 18.27 1C (review N1): the character service's picks land first
+    if (servicePick == MW_SERVICE_PICK_NONE && HasPendingServicePicks())
+        return refuse("Your roles and alignment cannot change until your character service choices are applied.");
 
     MWClassSet& classSet = m_mwClassSet;
     if (classSet.role == primaryRole && classSet.secondaryRole == secondaryRole && classSet.alignment == alignment)
     {
+        // MW-DEV 18.27 1C (M1): the service landing's extras and the pick rows' delete still commit, in their one transaction
+        if (servicePick != MW_SERVICE_PICK_NONE)
+        {
+            CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+            _AppendServicePickLanding(trans, servicePick);
+            CharacterDatabase.CommitTransaction(trans);
+            _OnServicePickLanded(servicePick, servicePick == MW_SERVICE_PICK_LAND ? "matrix-only (the values were already the picks')" : "give-up (the values were already the picks')");
+        }
         if (outcome)
             *outcome = "nothing to change";
         return true;
@@ -1559,6 +1570,15 @@ bool Player::ChangeClassMatrixAttributes(uint8 primaryRole, uint8 secondaryRole,
         classSet.secondaryRole = secondaryRole;
         classSet.alignment = alignment;
         _OnClassSetChanged();
+        // MW-DEV 18.27 1C (M1): for the service landing the values are saved now, in one transaction with the landing's extras and the pick rows' delete
+        if (servicePick != MW_SERVICE_PICK_NONE)
+        {
+            CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+            SaveToDB(trans, false, false);
+            _AppendServicePickLanding(trans, servicePick);
+            CharacterDatabase.CommitTransaction(trans);
+            _OnServicePickLanded(servicePick, servicePick == MW_SERVICE_PICK_LAND ? "matrix-only" : "give-up (no active class closes)");
+        }
         std::string const dormant = GetDormantClassesText(this);
         LOG_INFO("server.mwclass", "Player::ChangeClassMatrixAttributes: player {} ({}) {} to {}: no active class closes, the values are set; dormant classes now: {}", GetName(),
             lowGuid, fromText, toText, dormant);
@@ -1591,6 +1611,7 @@ bool Player::ChangeClassMatrixAttributes(uint8 primaryRole, uint8 secondaryRole,
     request.role = primaryRole;
     request.secondaryRole = secondaryRole;
     request.alignment = alignment;
+    request.servicePick = servicePick;      // MW-DEV 18.27 1C: appended by the switch that lands the values
     std::string plan;
     std::string fallbackText;
     if (fallback.IsSet())
@@ -1678,6 +1699,7 @@ void Player::_ContinueClassMatrixChange(MWClassSwitchRequest const& done)
         next.alignment = done.alignment;
         // Stage 8 chunk 8.6: what switch 1 dropped, for the mail at the end of switch 2
         next.matrixDroppedItems = done.matrixDroppedItems;
+        next.servicePick = done.servicePick;    // MW-DEV 18.27 1C: switch 2 lands the values, so it carries the service landing
         if (BeginClassSwitch(next, 0, &reason))
         {
             LOG_INFO("server.mwclass", "Player::_ContinueClassMatrixChange: player {} ({}): switch 2 of 2 asked for: Primary {} to {}, at the next update", GetName(), lowGuid,
@@ -2675,6 +2697,10 @@ bool Player::BeginClassSwitch(MWClassSwitchRequest const& request, uint32 castSp
     // update, so this lasts a moment)
     if (m_mwClassSwitch.pending && m_mwClassSwitch.request.matrixChange)
         return refuse("Your classes are being changed for your new roles or alignment. Try again in a moment.");
+    // MW-DEV 18.27 1C (review N1): while the character service's picks wait to land, only their landing switches (the player's request, GM .mwclass
+    // set and the border wait; the arrival flow lands the picks first)
+    if (request.servicePick == MW_SERVICE_PICK_NONE && HasPendingServicePicks())
+        return refuse("Your classes cannot change until your character service choices are applied.");
 
     MWActiveClass const& primary = GetPrimaryClass();
     MWActiveClass const& secondary = GetSecondaryClass();
@@ -4362,6 +4388,10 @@ void Player::_PerformClassSwitch()
                 trans->Append(stmt);
             }
 
+            // MW-DEV 18.27 1C (M1): the service landing's extras and the pick rows' delete, in this transaction, on the switch that lands the values
+            if (request.servicePick != MW_SERVICE_PICK_NONE && request.landsMatrixValues)
+                _AppendServicePickLanding(trans, request.servicePick);
+
             trans2StartMS = getMSTime();
             committed = CharacterDatabase.AsyncCommitTransaction(trans).m_future.get();
             trans2DoneMS = getMSTime();
@@ -4393,6 +4423,8 @@ void Player::_PerformClassSwitch()
         return;
     }
     uint32 switchCommittedMS = getMSTime();
+    if (request.servicePick != MW_SERVICE_PICK_NONE && request.landsMatrixValues)
+        _OnServicePickLanded(request.servicePick, request.servicePick == MW_SERVICE_PICK_LAND ? "a class switch" : "give-up (the fallback switch)");
     if (writeLeftRow)
         _SetWorldSetRow(leftRow);
     if (!keptRows.empty())
@@ -5774,6 +5806,12 @@ void Player::_UpdateBorderArrival(uint32 diff)
     uint32 const mapId = GetMapId();
     uint8 const world = MapWorlds::GetWorldOfMap(mapId);
     uint8 const plane = MapWorlds::GetPlaneOfMap(mapId);
+    // MW-DEV 18.27 1C (BUILD-PLAN-1C, MF3): the character service's picks land on this flow, whatever the place's fit, with its client wait and timers
+    if (!m_mwServicePicks.empty())
+    {
+        _UpdateServicePickLanding(diff, world, plane, mapId);
+        return;
+    }
     if (DoesClassSetFitPlace(world, plane))
     {
         // The repair's switch went through: the map's form goes on now (the arrival hooks met a set that did not fit and left the character as itself)
@@ -6056,4 +6094,289 @@ void Player::LeaveQueuesAfterBorder()
         left.empty() ? std::string(" none") : left, kept.empty() ? std::string(" none") : kept);
     if (!left.empty() && GetSession())
         ChatHandler(GetSession()).SendSysMessage("You left the battleground, arena and dungeon finder queues you were in: your classes changed at the border, and your level and role with them.");
+}
+
+// MW-DEV 18.27 1C (PLAN-1827-1 Rev 1 4.2 with MF2 and MF3; BUILD-PLAN-1C, Lane Core APPROVED with M1, N1-N3): the character service's picks
+// (mw_character_service_pick, written by WorldSession's Full reset apply) land at the next login, on the arrival flow.  Read here at login
+void Player::_LoadServicePicks(PreparedQueryResult result)
+{
+    m_mwServicePicks.clear();
+    m_mwServicePickFirstTryMS = 0;
+    m_mwServicePickLastRefusal.clear();
+    if (!result)
+        return;
+    do
+    {
+        Field* fields = result->Fetch();
+        MWServicePick pick;
+        pick.world = fields[0].Get<uint8>();
+        pick.classId = fields[1].Get<uint16>();
+        pick.slot = fields[2].Get<uint8>();
+        pick.role = fields[3].Get<uint8>();
+        pick.secondaryRole = fields[4].Get<uint8>();
+        pick.alignment = fields[5].Get<uint8>();
+        m_mwServicePicks.push_back(pick);
+    } while (result->NextRow());
+    LOG_INFO("server.mwclass", "Player::_LoadServicePicks: player {} ({}) has {} character service picks to land at its arrival", GetName(), GetGUID().GetCounter(),
+        uint32(m_mwServicePicks.size()));
+}
+
+// MW-DEV 18.27 1C: one step of the landing, from _UpdateBorderArrival while picks wait.  The same client wait as the arrival repair, then:
+//  - permanent (the landing's own pre-checks, Lane Core Q-C2): a pick's class unknown to the registry, its world not loaded, or closed under the new
+//    values; or the session's ladder past one hour (review N2: per session; the picks stay for the next login).  It gives up (MF2): the values land
+//    with the stock fallback (ChangeClassMatrixAttributes), one WARN line quoting the reason and the last refusal, the pick rows deleted with them;
+//  - else the place stood on's picks (slot 1 the Primary, 2 the Secondary, of the place's setup key) are seated by one switch that lands the values
+//    (matrixChange, landsMatrixValues, bothSlots), or, when the pair already is the picks or the place has none, the values land matrix-only.  The
+//    landing's extras (held records, the other places' remembered sets) and the delete ride the same transaction (M1).  Engine and module refusals
+//    are transient: the border's ladder (5 s, 30 s, 2 min, then 10 min)
+void Player::_UpdateServicePickLanding(uint32 diff, uint8 world, uint8 plane, uint32 mapId)
+{
+    if (m_mwBorderRetryTimer > diff)
+    {
+        m_mwBorderRetryTimer -= diff;
+        return;
+    }
+    m_mwBorderRetryTimer = 0;
+    if (m_mwBorderClientWaitMS != MW_BORDER_CLIENT_SETTLED)
+    {
+        if (!m_mwBorderClientReady)
+        {
+            m_mwBorderClientWaitMS += diff;
+            if (m_mwBorderClientWaitMS < 30000)
+                return;
+            m_mwBorderClientReady = true;
+        }
+        m_mwBorderClientWaitMS = MW_BORDER_CLIENT_SETTLED;
+        m_mwBorderRetryTimer = 3000;
+        return;
+    }
+
+    static constexpr uint32 MW_SERVICE_PICK_BACKOFF_MS[] = { 5000, 30000, 120000, 600000 };
+    auto backOff = [this](std::string const& why)
+    {
+        m_mwBorderRetryTimer = MW_SERVICE_PICK_BACKOFF_MS[std::min<uint8>(m_mwBorderAttempts, 3)];
+        if (m_mwBorderAttempts < 255)
+            ++m_mwBorderAttempts;
+        if (why != m_mwServicePickLastRefusal)
+            LOG_INFO("server.mwclass", "Player::_UpdateBorderArrival: player {} ({}): the service pick waits ({}; looked at again in {} s)", GetName(),
+                GetGUID().GetCounter(), why, m_mwBorderRetryTimer / 1000);
+        m_mwServicePickLastRefusal = why;
+    };
+    if (!m_mwServicePickFirstTryMS)
+        m_mwServicePickFirstTryMS = std::max<uint32>(getMSTime(), 1);
+
+    MWServicePick const values = m_mwServicePicks.front();
+    std::string const valuesText = GetMatrixValuesText(values.role, values.secondaryRole, values.alignment);
+
+    // The landing's own pre-checks: a lasting answer gives up at once
+    std::string permanent;
+    for (MWServicePick const& pick : m_mwServicePicks)
+    {
+        MWClassId const cls(pick.world, pick.classId);
+        if (!sMWClassMgr->GetClassInfo(cls))
+            permanent = Acore::StringFormat("class ({}, {}) is not in the class registry", uint32(pick.world), uint32(pick.classId));
+        else if (!sMWClassMgr->GetWorldHandler(pick.world))
+            permanent = Acore::StringFormat("class ({}, {}): its world is not loaded", uint32(pick.world), uint32(pick.classId));
+        else if (uint32 const reasons = sMWClassMgr->GetClassClosedReasons(cls, GetIdentityGender(pick.world), values.alignment, values.role, values.secondaryRole))
+            permanent = Acore::StringFormat("class ({}, {}) is closed under the new values ({})", uint32(pick.world), uint32(pick.classId),
+                MWClassMgr::GetClassClosedReasonText(reasons));
+        if (!permanent.empty())
+            break;
+    }
+    if (permanent.empty() && getMSTimeDiff(m_mwServicePickFirstTryMS, getMSTime()) > 3600000)
+        permanent = Acore::StringFormat("the tries ran past one hour this session (the last refusal: {})", m_mwServicePickLastRefusal);
+    if (!permanent.empty())
+    {
+        std::string refusal, outcome;
+        if (ChangeClassMatrixAttributes(values.role, values.secondaryRole, values.alignment, &refusal, &outcome, MW_SERVICE_PICK_GIVE_UP))
+        {
+            LOG_WARN("server.mwclass", "character service: player {} ({}): the service picks could not land ({}); the values {} land with the fallback pair ({})",
+                GetName(), GetGUID().GetCounter(), permanent, valuesText, outcome);
+            return;
+        }
+        backOff(Acore::StringFormat("the give-up ({}) was refused: {}", permanent, refusal));
+        return;
+    }
+
+    std::string reason;
+    if (!CanSwitchClassesNow(reason, true))
+    {
+        backOff(reason);
+        return;
+    }
+
+    // The place stood on's picks
+    uint8 const placeKey = MWWorlds::SetupKey(world);
+    MWServicePick const* primaryPick = nullptr;
+    MWServicePick const* secondaryPick = nullptr;
+    for (MWServicePick const& pick : m_mwServicePicks)
+        if (MWWorlds::SetupKey(pick.world) == placeKey)
+        {
+            if (pick.slot == 1)
+                primaryPick = &pick;
+            else if (pick.slot == 2)
+                secondaryPick = &pick;
+        }
+    MWActiveClass const& primary = GetPrimaryClass();
+    MWActiveClass const& secondary = GetSecondaryClass();
+    MWClassId const primaryCls = primaryPick ? MWClassId(primaryPick->world, primaryPick->classId) : MWClassId();
+    MWClassId const secondaryCls = secondaryPick ? MWClassId(secondaryPick->world, secondaryPick->classId) : MWClassId();
+    bool const seated = primaryPick && primary.cls == primaryCls && (secondaryPick ? (secondary.IsSet() && secondary.cls == secondaryCls) : !secondary.IsSet());
+
+    if (!primaryPick || seated)
+    {
+        std::string refusal, outcome;
+        if (ChangeClassMatrixAttributes(values.role, values.secondaryRole, values.alignment, &refusal, &outcome, MW_SERVICE_PICK_LAND))
+            return;
+        backOff(Acore::StringFormat("the values were refused: {}", refusal));
+        return;
+    }
+
+    // A record's key (the class id for WoW and EverQuest; a held record's own for the others)
+    auto keyOf = [this](MWClassId cls)
+    {
+        for (MWClassRecordRow const& row : m_mwClassSet.records)
+            if (row.world == cls.world && row.classId == cls.id)
+                return row.key;
+        return uint32(cls.id);
+    };
+    MWClassSwitchRequest request;
+    request.primary = primaryCls;
+    request.primaryKey = keyOf(primaryCls);
+    if (secondaryPick)
+    {
+        request.secondary = secondaryCls;
+        request.secondaryKey = keyOf(secondaryCls);
+    }
+    request.matrixChange = true;
+    request.landsMatrixValues = true;
+    request.bothSlots = true;
+    request.role = values.role;
+    request.secondaryRole = values.secondaryRole;
+    request.alignment = values.alignment;
+    request.placeWorld = world;
+    request.placePlane = plane;
+    request.servicePick = MW_SERVICE_PICK_LAND;
+    if (RequestChangesPrimary(request, primary) && !_CanChangePrimaryClassNow(reason, true))
+    {
+        backOff(reason);
+        return;
+    }
+    std::string refusal;
+    bool begun = false;
+    {
+        BorderChatQuietScope const borderChat(this, true);
+        begun = BeginClassSwitch(request, 0, &refusal);
+    }
+    if (begun)
+    {
+        LOG_INFO("server.mwclass", "Player::_UpdateBorderArrival: player {} ({}) on map {}: the service pick lands by a class switch: Primary {}, Secondary {}, values {}",
+            GetName(), GetGUID().GetCounter(), mapId, GetSwitchClassText(primaryCls), secondaryPick ? GetSwitchClassText(secondaryCls) : std::string("none"), valuesText);
+        m_mwBorderRetryTimer = MW_SERVICE_PICK_BACKOFF_MS[std::min<uint8>(m_mwBorderAttempts, 3)];
+        if (m_mwBorderAttempts < 255)
+            ++m_mwBorderAttempts;
+        return;
+    }
+    backOff(Acore::StringFormat("the engine said no: {}", refusal));
+}
+
+// MW-DEV 18.27 1C (M1): the landing's extras, in the transaction that lands the values (a switch's transaction 2, or ChangeClassMatrixAttributes's):
+// MW_SERVICE_PICK_LAND writes a record for each picked class not held (as InitClassSetAtCreate's new records), and each place not stood on gets its
+// picks as its remembered set (mw_character_world_set, the physical plane; the border seats it on arrival).  Both modes delete the pick rows.  What is
+// written is kept for _OnServicePickLanded, which takes it into memory after the commit
+void Player::_AppendServicePickLanding(CharacterDatabaseTransaction trans, uint8 servicePick)
+{
+    ObjectGuid::LowType const lowGuid = GetGUID().GetCounter();
+    m_mwServicePickRows.clear();
+    m_mwServicePickRecords.clear();
+    if (servicePick == MW_SERVICE_PICK_LAND)
+    {
+        uint32 const createdAt = uint32(GameTime::GetGameTime().count());   // as PlayerClassSet.cpp's GetClassRecordCreationTime
+        for (MWServicePick const& pick : m_mwServicePicks)
+        {
+            MWClassId const cls(pick.world, pick.classId);
+            bool held = false;
+            for (MWClassRecordRow const& row : m_mwClassSet.records)
+                if (row.world == cls.world && row.classId == cls.id)
+                    held = true;
+            if (held)
+                continue;
+            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_CHARACTER_CLASS_NEW);
+            stmt->SetData(0, lowGuid);
+            stmt->SetData(1, cls.world);
+            stmt->SetData(2, uint32(cls.id));
+            stmt->SetData(3, cls.id);
+            stmt->SetData(4, GetNewClassStartLevel(cls));
+            stmt->SetData(5, createdAt);
+            trans->Append(stmt);
+            MWActiveClass slot;
+            slot.cls = cls;
+            slot.key = cls.id;
+            m_mwServicePickRecords.push_back(slot);
+        }
+        uint8 const placeKey = MWWorlds::SetupKey(MapWorlds::GetWorldOfMap(GetMapId()));
+        std::vector<uint8> keys;
+        for (MWServicePick const& pick : m_mwServicePicks)
+        {
+            uint8 const key = MWWorlds::SetupKey(pick.world);
+            if (key != placeKey && std::find(keys.begin(), keys.end(), key) == keys.end())
+                keys.push_back(key);
+        }
+        for (uint8 key : keys)
+        {
+            MWWorldSetRow row;
+            row.world = key;
+            row.plane = MAP_PLANE_PHYSICAL;
+            for (MWServicePick const& pick : m_mwServicePicks)
+            {
+                if (MWWorlds::SetupKey(pick.world) != key)
+                    continue;
+                if (pick.slot == 1)
+                {
+                    row.primary = MWClassId(pick.world, pick.classId);
+                    row.primaryKey = pick.classId;
+                }
+                else if (pick.slot == 2)
+                {
+                    row.secondary = MWClassId(pick.world, pick.classId);
+                    row.secondaryKey = pick.classId;
+                }
+            }
+            if (!row.primary.IsSet())
+                continue;   // held-only picks of that place: their records above, no set
+            _AppendWorldSetRow(trans, row);
+            m_mwServicePickRows.push_back(row);
+        }
+    }
+    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_SERVICE_PICKS);
+    stmt->SetData(0, lowGuid);
+    trans->Append(stmt);
+}
+
+// MW-DEV 18.27 1C: the landing's transaction committed (or, matrix-only, was queued with the save): memory takes the records and the remembered
+// sets, the picks are gone, and one line names the path taken (review N3)
+void Player::_OnServicePickLanded(uint8 servicePick, char const* path)
+{
+    std::string rowsText;
+    for (MWWorldSetRow const& row : m_mwServicePickRows)
+    {
+        _SetWorldSetRow(row);
+        rowsText += Acore::StringFormat(" ({}: {}{})", uint32(row.world), GetSwitchClassText(row.primary), row.secondary.IsSet() ? " + " + GetSwitchClassText(row.secondary) : "");
+    }
+    std::string recordsText;
+    for (MWActiveClass const& slot : m_mwServicePickRecords)
+    {
+        _GetOrAddClassRecord(slot);
+        recordsText += " " + GetSwitchClassText(slot.cls);
+    }
+    LOG_INFO("server.mwclass", "Player::_UpdateBorderArrival: player {} ({}): the service picks {} by {}; values {}; records made:{}; remembered sets:{}", GetName(),
+        GetGUID().GetCounter(), servicePick == MW_SERVICE_PICK_LAND ? "landed" : "were given up", path, GetMatrixValuesText(m_mwClassSet.role, m_mwClassSet.secondaryRole,
+        m_mwClassSet.alignment), recordsText.empty() ? " none" : recordsText, rowsText.empty() ? " none" : rowsText);
+    m_mwServicePicks.clear();
+    m_mwServicePickRows.clear();
+    m_mwServicePickRecords.clear();
+    m_mwServicePickFirstTryMS = 0;
+    m_mwServicePickLastRefusal.clear();
+    m_mwBorderAttempts = 0;
+    m_mwBorderRetryTimer = 0;
 }

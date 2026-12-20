@@ -407,9 +407,11 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
             return;
         }
 
-        // The interim gate until 1C (Q-B1; Lane Core 2026-12-20): the class part lands only with 1C, so the character must load as it stands under the
-        // new race.  The class byte (characters.class for a WoW Primary; a Primary of another world's stand-in, as Player::_ResolveLoginPrimary) and a
-        // WoW Secondary each need a start for the new race.  1C removes this in the same change as the MF1 class write
+        // The seated classes' rule (1B's Q-B1; made permanent by 1C, Lane Core's Q-C1 = (B), in place of MF1's class write): the character must load
+        // as it stands under the new race until its picks land at the next login (1C's landing), and characters.class is never written here (it is the
+        // Primary at load: PlayerClassSet.cpp _LoadClassSet).  The class byte (characters.class for a WoW Primary; a Primary of another world's
+        // stand-in, as Player::_ResolveLoginPrimary) and a WoW Secondary each need a start for the new race.  On today's data every playable race has
+        // every class (1B's case B6), so this refuses nothing yet
         uint8 primaryWorld = MW_WORLD_AZEROTH, secondaryWorld = MW_CLASS_WORLD_NONE;
         uint32 primaryKey = storedClass, secondaryKey = 0;
         if (PreparedQueryResult row = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_CHARACTER))
@@ -442,7 +444,7 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
             if (!classByte || !sObjectMgr->GetPlayerInfo(info.Race, classByte))
             {
                 RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_CLASS_CLOSED, Acore::StringFormat("the seated class ({}, {}; class byte {}) can't be race {} "
-                    "(from race {}) until the picks land (1C)", uint32(cls.world), uint32(cls.id), uint32(classByte), uint32(info.Race), uint32(storedRace)));
+                    "(from race {}): a seated class must have a start for the new race", uint32(cls.world), uint32(cls.id), uint32(classByte), uint32(info.Race), uint32(storedRace)));
                 return;
             }
     }

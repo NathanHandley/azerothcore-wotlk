@@ -36,8 +36,8 @@
 // 1A applies a Full reset whose WoW race is the stored one: the look and the gender, each section-4 world's identity (gender, set up), the
 // picks as mw_character_service_pick rows (landed by the class switch at the next login, 1C), and at_login loses MW_AT_LOGIN_FULL_RESET and gains
 // AT_LOGIN_CHECK_ACHIEVS | AT_LOGIN_RESURRECT.  MW-DEV 18.27 1B (BUILD-PLAN-1B): a changed WoW race passes the stock race and faction checks (a stock
-// code with mwReason 0; MW kept mails don't count as mail) and an interim gate until 1C (0x70/4: the seated classes must have a start for the new
-// race), then writes the race and runs the stock conversion (WorldSession::_AppendRaceFactionChange) in the same transaction; characters.class keeps
+// code with mwReason 0; MW kept mails don't count as mail) and the seated classes' rule (0x70/4: each must have a start for the new race; made
+// permanent by 1C), then writes the race and runs the stock conversion (WorldSession::_AppendRaceFactionChange) in the same transaction; characters.class keeps
 // its value.  Every refusal writes one INFO line on server.mwclass
 // "character service: account A character G refused: <reason text> (0x70/N)"
 

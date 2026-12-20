@@ -6707,6 +6707,8 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
         loginPrimary);
     // Stage 10 chunk 10.11: the remembered class set of each place, with the set (memory only after this; written by a border and the save)
     _LoadClassWorldSets(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_WORLD_SETS));
+    // MW-DEV 18.27 1C: the character service's picks, landed on the arrival flow (_UpdateBorderArrival)
+    _LoadServicePicks(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_SERVICE_PICKS));
     // Research 18 chunk 18.3: a character with no identity rows (made after the backfill and before chunk 18.4) gets the backfill's, written at once
     _FillMissingIdentities(classRecords);
     // 30-M2a: Meta Progression, once the class set and the roles are in place (memory; a change found here is announced once in the world)

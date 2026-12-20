@@ -509,6 +509,31 @@ struct MWClassSwitchRequest
     //  - at the commit (Player::_PerformClassSwitch) the request is checked again in the form, the form is left under the transfer hold, and a return
     //    mark puts it back on at a later Player::Update (_UpdateInPlaceFormReturn), after the module's identity or hero swap
     bool inPlace = false;
+    // MW-DEV 18.27 1C (BUILD-PLAN-1C, Lane Core M1): the character service's picks ride the switch that lands the values: MW_SERVICE_PICK_LAND seats
+    // them (the held records, the remembered sets of the places not stood on and the pick rows' delete go into this switch's transaction 2,
+    // Player::_AppendServicePickLanding); MW_SERVICE_PICK_GIVE_UP is MF2's fallback (only the delete rides).  Carried from switch 1 to switch 2 of a
+    // matrix change; appended only by the switch that lands the values.  Never set by anything else
+    uint8 servicePick = 0;
+};
+
+// MW-DEV 18.27 1C: MWClassSwitchRequest::servicePick and Player::ChangeClassMatrixAttributes's servicePick
+enum MWServicePickMode : uint8
+{
+    MW_SERVICE_PICK_NONE    = 0,
+    MW_SERVICE_PICK_LAND    = 1,
+    MW_SERVICE_PICK_GIVE_UP = 2
+};
+
+// MW-DEV 18.27 1C: one mw_character_service_pick row as the login reads it (1A writes them; the landing seats and deletes them).  Slot 1 is the
+// Primary of its place (MWWorlds::SetupKey of its world), 2 the Secondary, 0 a held-only pick.  The values are the same on every row
+struct MWServicePick
+{
+    uint8 world = 0;
+    uint16 classId = 0;
+    uint8 slot = 0;
+    uint8 role = 0;
+    uint8 secondaryRole = 0;
+    uint8 alignment = 0;
 };
 
 // Stage 10 chunk 10.11 (research 15a section 3.1, research 15b section 2.3, D377, D389): one mw_character_world_set row, the remembered set of a place
