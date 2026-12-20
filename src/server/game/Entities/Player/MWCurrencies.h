@@ -27,6 +27,15 @@
 #define MW_CURRENCY_PRIMAL_EARTH_INFLUENCE  1
 #define MW_CURRENCY_PRIMAL_EARTH_INFAMY     2
 #define MW_CURRENCY_PRIMAL_EARTH_INFORMATION 3
+// Primal Earth's item counts (MW-DEV 78b, flag ITEM_COUNT; mod-cityofheroes's salvage items, the character's bags and bank): the client's names and
+// icons key on world + currency
+#define MW_CURRENCY_PRIMAL_EARTH_REWARD_MERIT    4
+#define MW_CURRENCY_PRIMAL_EARTH_HERO_MERIT      5
+#define MW_CURRENCY_PRIMAL_EARTH_VILLAIN_MERIT   6
+#define MW_CURRENCY_PRIMAL_EARTH_VANGUARD_MERIT  7
+#define MW_CURRENCY_PRIMAL_EARTH_ASTRAL_MERIT    8
+#define MW_CURRENCY_PRIMAL_EARTH_EMPYREAN_MERIT  9
+#define MW_CURRENCY_PRIMAL_EARTH_INCARNATE_THREAD 10
 
 struct MWCurrencyEntry
 {
@@ -36,5 +45,17 @@ struct MWCurrencyEntry
     uint16 classId = 0;     // the MW class id that keeps it, with MW_CURRENCY_FLAG_CLASS; 0 for the character's own
     uint32 amount = 0;
 };
+
+// MW-DEV 78b: the item entries whose count is a currency row.  A module registers each from WorldScript::OnWorldDataLoaded (the world thread,
+// startup, after the item store); World::SetInitialWorldSettings freezes the set beside the module guardians' check (an entry with no item_template
+// row is dropped with an ERROR).  A call after Freeze is ignored with an ERROR.  Read without a lock from any thread after.  Player's
+// ItemAddedQuestCheck and ItemRemovedQuestCheck (every item path that changes a count) mark the currency list for a registered entry; nothing is
+// marked while none is registered
+namespace MWCurrencyItems
+{
+    void Register(uint32 itemEntry, char const* owner);
+    void Freeze();
+    bool IsCurrencyItem(uint32 itemEntry);
+}
 
 #endif

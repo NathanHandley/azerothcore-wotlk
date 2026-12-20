@@ -23,6 +23,7 @@
 #include "GitRevision.h"
 #include "GossipDef.h"
 #include "Group.h"
+#include "MWCurrencies.h"
 #include "MWExperience.h"
 #include "MapMgr.h"
 #include "Player.h"
@@ -1950,6 +1951,9 @@ void Player::GroupEventHappens(uint32 questId, WorldObject const* pEventObject)
 
 void Player::ItemAddedQuestCheck(uint32 entry, uint32 count)
 {
+    // MergedWorlds (MW-DEV 78b): a currency item's count is a row of the currency list (MWCurrencies.h)
+    if (MWCurrencyItems::IsCurrencyItem(entry))
+        MarkCurrenciesChanged();
     for (uint8 i = 0; i < MAX_QUEST_LOG_SIZE; ++i)
     {
         uint32 questid = GetQuestSlotQuestId(i);
@@ -1989,6 +1993,9 @@ void Player::ItemAddedQuestCheck(uint32 entry, uint32 count)
 
 void Player::ItemRemovedQuestCheck(uint32 entry, uint32 count)
 {
+    // MergedWorlds (MW-DEV 78b): as ItemAddedQuestCheck
+    if (MWCurrencyItems::IsCurrencyItem(entry))
+        MarkCurrenciesChanged();
     for (uint8 i = 0; i < MAX_QUEST_LOG_SIZE; ++i)
     {
         uint32 questid = GetQuestSlotQuestId(i);
