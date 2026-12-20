@@ -16764,14 +16764,16 @@ bool Player::SetFocusedPet(ObjectGuid guid)
     else if (Guardian* guardian = GetGuardianPet())
         guardian->UnSummon();                   // Q-D: a guardian pet (no Pet) is never held; the newcomer replaces it as stock's one-pet rule does
     else
-        _UnsummonSlotGuardian();                // review r1: a dismiss-first guardian on the frame only (a Water Elemental), the same
-    else if (petStable.CurrentPet && GetTemporaryUnsummonedPetNumber() == petStable.CurrentPet->PetNumber)
     {
-        petStable.ClassPets.push_back(std::move(*petStable.CurrentPet));   // the focused bucket's put-away pet: held from now on (its entry kept)
-        petStable.CurrentPet.reset();
+        _UnsummonSlotGuardian();                // review r1: a dismiss-first guardian on the frame only (a Water Elemental), the same
+        if (petStable.CurrentPet && GetTemporaryUnsummonedPetNumber() == petStable.CurrentPet->PetNumber)
+        {
+            petStable.ClassPets.push_back(std::move(*petStable.CurrentPet));   // the focused bucket's put-away pet: held from now on (its entry kept)
+            petStable.CurrentPet.reset();
+        }
+        else if (petStable.CurrentPet)
+            RemovePet(nullptr, PET_SAVE_NOT_IN_SLOT);   // a current row with no live pet and no entry: slot 100, as stock's summon does
     }
-    else if (petStable.CurrentPet)
-        RemovePet(nullptr, PET_SAVE_NOT_IN_SLOT);   // a current row with no live pet and no entry: slot 100, as stock's summon does
 
     uint32 const petNumber = newPet->GetCharmInfo()->GetPetNumber();
     auto classPet = std::find_if(petStable.ClassPets.begin(), petStable.ClassPets.end(), [petNumber](PetStable::PetInfo const& info)
