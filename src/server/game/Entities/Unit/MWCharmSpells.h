@@ -38,7 +38,10 @@
 //   - autocast through PetAI (Creature::GetPetAutoSpellOnPos), on or off or never by stock's rule (CharmInfo::InitCharmCreateSpells)
 //   - a cooldown floor after each cast, the provider's (its own AI's rationing), sent to the charmer
 //   - the area gate of the pet action path (area-enemy spells refused) skipped
-// A passive listed spell is cast on the creature at build, as stock does for the authored ones, and is not on the bar or in the spell section.
+// A passive listed spell is cast on the creature at build, as stock does for the authored ones, and is not on the bar or in the spell section; as for
+// the authored ones nothing removes it at the charm's end, so a provider lists a passive only if the creature has it uncharmed too.
+// Under possess the bar's clicks come as CMSG_PET_ACTION (HandleCastSpellOpcode refuses every cast while the player possesses), so the pet path's
+// cooldown and floor cover them.
 
 #include "Define.h"
 #include <vector>
