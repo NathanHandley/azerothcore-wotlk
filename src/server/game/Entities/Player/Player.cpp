@@ -16763,6 +16763,8 @@ bool Player::SetFocusedPet(ObjectGuid guid)
     }
     else if (Guardian* guardian = GetGuardianPet())
         guardian->UnSummon();                   // Q-D: a guardian pet (no Pet) is never held; the newcomer replaces it as stock's one-pet rule does
+    else
+        _UnsummonSlotGuardian();                // review r1: a dismiss-first guardian on the frame only (a Water Elemental), the same
     else if (petStable.CurrentPet && GetTemporaryUnsummonedPetNumber() == petStable.CurrentPet->PetNumber)
     {
         petStable.ClassPets.push_back(std::move(*petStable.CurrentPet));   // the focused bucket's put-away pet: held from now on (its entry kept)
@@ -16912,6 +16914,29 @@ void Player::_MarkClassPetHandover()
         m_mwFocusHandoverPending = true;
         LOG_DEBUG("entities.pet", "MergedWorlds 24-P3: {} focused guardian pet gone: handover pending", GetName());
     }
+}
+
+// Review r1 (M1-k): a guardian that took the pet's frame through a dismiss-pet-first spell over another bucket's held pet (Spell::_cast; Summon Water
+// Elemental, no guardian pet by its summon properties) holds the frame but not the pet slot, so stock's one-pet rule never replaces it.  A pet
+// taking the focus or the frame replaces it here, as stock's dismiss-first would have.  Only such a guardian: a module guardian handed the frame
+// by the SetMinion remove loop (X4) is left alone.  True when one was unsummoned (its removal is deferred: the caller writes the frame itself)
+bool Player::_UnsummonSlotGuardian()
+{
+    ObjectGuid const framed = GetMinionGUID();
+    if (!s_mwClassPetsEnabled || !framed || framed == GetPetGUID() || !IsInWorld())
+        return false;
+
+    Creature* creature = ObjectAccessor::GetCreatureOrPetOrVehicle(*this, framed);
+    if (!creature || creature->IsPet() || !creature->IsSummon() || creature->GetOwnerGUID() != GetGUID())
+        return false;
+    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(creature->GetUInt32Value(UNIT_CREATED_BY_SPELL));
+    if (!spellInfo || !spellInfo->HasAttribute(SPELL_ATTR1_DISMISS_PET_FIRST))
+        return false;
+
+    LOG_DEBUG("entities.pet", "MergedWorlds 24-P3: {} dismiss-first guardian {} (spell {}) replaced on the frame", GetName(), creature->GetEntry(),
+        spellInfo->Id);
+    creature->ToTempSummon()->UnSummon();
+    return true;
 }
 
 // Rev 1 A.5 (Lane Core Q-B): the deferred handover, consumed here on the map thread.  Nothing when a pet holds the slot again, and it waits while

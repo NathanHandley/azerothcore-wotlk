@@ -4039,7 +4039,19 @@ void Spell::_cast(bool skipCheck)
             {
                 uint8 const bucket = playerCaster->BucketForSpell(m_spellInfo->Id);
                 if (bucket != MW_PET_BUCKET_CHARACTER)
+                {
                     pet = playerCaster->GetClassPet(bucket);
+                    // Review r1 (M1-k): a guardian this spell summons (Summon Water Elemental: no guardian pet by its summon properties, so
+                    // SetMinion's one-pet rule never sees it) gets the pet slot only through this dismiss.  Another bucket's focused pet is held
+                    // here instead (Q-D, as SetMinion holds it for a Pet summon); one that cannot be held is dismissed as stock
+                    if (!pet && m_spellInfo->HasEffect(SPELL_EFFECT_SUMMON))
+                        if (Pet* focused = playerCaster->GetPet())
+                        {
+                            playerCaster->_HoldFocusedPetFor(bucket);
+                            if (!focused->IsMWHeld())
+                                pet = focused;
+                        }
+                }
             }
             if (pet)
                 playerCaster->RemovePet(pet, PET_SAVE_AS_CURRENT);

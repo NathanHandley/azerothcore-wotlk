@@ -7956,6 +7956,9 @@ void Unit::SetMinion(Minion* minion, bool apply)
 
         if (minion->HasUnitTypeMask(UNIT_MASK_CONTROLLABLE_GUARDIAN) && !mwHeld)
         {
+            // MergedWorlds 24-P3 (review r1): a new Pet replaces a dismiss-first guardian on the frame (Player::_UnsummonSlotGuardian)
+            if (IsPlayer() && minion->IsPet() && ToPlayer()->_UnsummonSlotGuardian())
+                SetMinionGUID(ObjectGuid::Empty);
             AddGuidValue(UNIT_FIELD_SUMMON, minion->GetGUID());
         }
 
@@ -8085,6 +8088,11 @@ void Unit::SetMinion(Minion* minion, bool apply)
                     }
                     break;
                 }
+
+                // MergedWorlds 24-P3 (review r1, M1-k): a guardian with no Pet that held the frame but not the pet slot (a Water Elemental summoned
+                // over another bucket's held pet, Spell::_cast) left it and nothing took it: a held pet takes the focus by the deferred handover
+                if (IsPlayer() && !minion->IsPet() && !GetMinionGUID())
+                    ToPlayer()->_MarkClassPetHandover();
             }
         }
     }
