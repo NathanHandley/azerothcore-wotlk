@@ -7928,7 +7928,10 @@ void Unit::SetMinion(Minion* minion, bool apply)
                     uint8 const mwBucket = mwOwner ? mwOwner->BucketForMinion(minion) : MW_PET_BUCKET_CHARACTER;
                     if (mwOwner && oldPet->IsPet() && mwOwner->BucketForMinion(oldPet) != mwBucket)
                     {
+                        // Review P3a-3: a pet that cannot be listed in its bucket is not held; it is removed as stock's one-pet rule removes it
                         mwOwner->_HoldFocusedPetFor(mwBucket);
+                        if (!oldPet->ToPet()->IsMWHeld())
+                            oldPet->ToPet()->Remove(PET_SAVE_NOT_IN_SLOT);
                     }
                     // remove existing minion pet
                     else if (Pet* oldPetAsPet = oldPet->ToPet())

@@ -10370,9 +10370,11 @@ Pet* Player::SummonPet(uint32 entry, float x, float y, float z, float ang, PetTy
     // MergedWorlds 24-P3 (Rev 1 A.8 row 4, X2): another bucket's focused pet (live, or put away with its entry) is held first, before the
     // known-pet load below: beside a focused pet that load refuses (Pet::LoadPetFromDB's GetPet test) and a new pet with a new number would be
     // made, and its slot-100 branch would dismiss the other bucket's put-away pet.  After the hold, the stock removal further down meets only
-    // this bucket's CurrentPet.  A call with no spell keeps stock; while MW.ClassPets.Enable is 0 nothing is held
+    // this bucket's CurrentPet.  A call with no spell keeps stock; while MW.ClassPets.Enable is 0 nothing is held.  Review P3a-1: every failure
+    // return below gives the held pet the focus back (_UndoHoldFocusedPet), so a failed summon never leaves a held pet with nothing focused
+    MWFocusHold mwHold;
     if (IsClassPetsEnabled() && createdBySpellId != 0)
-        _HoldFocusedPetFor(BucketForSpell(createdBySpellId, entry, entry ? petType : HUNTER_PET));
+        mwHold = _HoldFocusedPetFor(BucketForSpell(createdBySpellId, entry, entry ? petType : HUNTER_PET));
 
     Pet* pet = new Pet(this, petType);
 
@@ -10425,6 +10427,7 @@ Pet* Player::SummonPet(uint32 entry, float x, float y, float z, float ang, PetTy
     if (!entry)
     {
         delete pet;
+        _UndoHoldFocusedPet(mwHold);
         return nullptr;
     }
 
@@ -10433,6 +10436,7 @@ Pet* Player::SummonPet(uint32 entry, float x, float y, float z, float ang, PetTy
     {
         LOG_ERROR("misc", "Player::SummonPet: Pet ({}, Entry: {}) not summoned. Suggested coordinates aren't valid (X: {} Y: {})", pet->GetGUID().ToString(), pet->GetEntry(), pet->GetPositionX(), pet->GetPositionY());
         delete pet;
+        _UndoHoldFocusedPet(mwHold);
         return nullptr;
     }
 
@@ -10442,6 +10446,7 @@ Pet* Player::SummonPet(uint32 entry, float x, float y, float z, float ang, PetTy
     {
         LOG_ERROR("misc", "Player::SummonPet: No such creature entry {}", entry);
         delete pet;
+        _UndoHoldFocusedPet(mwHold);
         return nullptr;
     }
 
@@ -16335,7 +16340,13 @@ void Player::_ResummonClassPets()
         m_mwTempUnsummoned[bucket].petNumber = 0;       // cleared as its load starts (stock clears it with the load)
         Pet* newPet = new Pet(this);
         if (!newPet->LoadPetFromDB(this, 0, entry.petNumber, true, 0, false, held))
+        {
             delete newPet;
+            // Review P3a-2: the focused bucket's own load failed (an exotic pet no longer tameable, no valid position): refused as the checks
+            // above refuse it, so the other buckets come back held and none of them loads as current over the focused bucket's CurrentPet
+            if (isFocusedBucket && !held)
+                focusedBucketRefused = true;
+        }
     }
 }
 
@@ -16561,11 +16572,13 @@ void Player::_ClearClassPetState()
     m_mwFocusHandoverPending = false;
 }
 
-uint8 Player::_PetInfoBucket(PetStable::PetInfo const& info, bool& seated) const
+uint8 Player::_PetInfoBucket(PetStable::PetInfo const& info, bool& seated, uint8* resolvedWorld /*= nullptr*/) const
 {
     uint8 world = info.MWWorld;
     uint32 key = info.MWClassKey;
     Pet::ResolveMWClassOwner(this, info.CreatedBySpellId, info.CreatureId, info.Type, world, key);
+    if (resolvedWorld)
+        *resolvedWorld = world;
     if (world == MW_CLASS_WORLD_NONE)
     {
         seated = true;                          // no owning class: the character bucket, as stock's one pet
@@ -16632,10 +16645,25 @@ void Player::_OnClassPetMinion(Pet* pet, bool apply)
 
 // M1 row 4 steps (a)-(d): the focused pet is held.  It stays in m_Controlled and on the map (it is not SetMinion'd again); its PetInfo moves
 // CurrentPet -> ClassPets; the pet slot and (when it holds it) UNIT_FIELD_SUMMON are emptied for the newcomer.  Its row is saved at once (slot 101)
-void Player::_DemoteFocusedPet(Pet* pet, CharacterDatabaseTransaction trans)
+bool Player::_DemoteFocusedPet(Pet* pet, CharacterDatabaseTransaction trans)
 {
     if (!pet || pet->m_removed)
-        return;
+        return false;
+
+    // Review P3a-3: a held pet is always listed in its bucket (SetFocusedPet, the handover and the resummon find it there).  A focused pet that
+    // _OnClassPetMinion could not list (its bucket lists another live pet) is listed now if that place is free, else it is not held at all
+    uint8 const bucket = BucketForMinion(pet);
+    if (m_mwClassPets[bucket] != pet->GetGUID())
+    {
+        Pet* other = GetClassPet(bucket);
+        if (other && other != pet)
+        {
+            LOG_DEBUG("entities.pet", "MergedWorlds 24-P3: {} pet {} not held: bucket {} already lists pet {}", GetName(), pet->GetEntry(),
+                uint32(bucket), other->GetEntry());
+            return false;
+        }
+        m_mwClassPets[bucket] = pet->GetGUID();
+    }
 
     pet->SetMWHeld(true);
     uint32 const petNumber = pet->GetCharmInfo() ? pet->GetCharmInfo()->GetPetNumber() : 0;
@@ -16650,24 +16678,31 @@ void Player::_DemoteFocusedPet(Pet* pet, CharacterDatabaseTransaction trans)
     if (GetMinionGUID() == pet->GetGUID())
         SetMinionGUID(ObjectGuid::Empty);
 
+    // Review P3a-5: the empty pet bar stock's RemovePet sends, so no click reaches the held pet's bar before the newcomer's arrives (a charm bar
+    // shown instead is left alone: the held pet's bar is not on screen)
+    if (pet->isControlled() && !GetCharmGUID())
+        SendRemoveControlBar();
+
     if (trans)
         pet->SavePetToDB(PET_SAVE_AS_CURRENT, trans);
     else
         pet->SavePetToDB(PET_SAVE_AS_CURRENT);
 
     LOG_DEBUG("entities.pet", "MergedWorlds 24-P3: {} pet {} (number {}) held", GetName(), pet->GetEntry(), petNumber);
+    return true;
 }
 
-void Player::_HoldFocusedPetFor(uint8 bucket)
+Player::MWFocusHold Player::_HoldFocusedPetFor(uint8 bucket)
 {
+    MWFocusHold hold;
     if (!s_mwClassPetsEnabled)
-        return;
+        return hold;
 
     if (Pet* focused = GetPet())
     {
-        if (BucketForMinion(focused) != bucket)
-            _DemoteFocusedPet(focused, nullptr);
-        return;
+        if (BucketForMinion(focused) != bucket && _DemoteFocusedPet(focused, nullptr))
+            hold.demoted = focused->GetGUID();
+        return hold;
     }
 
     // The focused bucket's pet is put away (a mount, a teleport): only its PetInfo moves to ClassPets (row 4's (b)); its entry stays, so it comes
@@ -16676,8 +16711,36 @@ void Player::_HoldFocusedPetFor(uint8 bucket)
     {
         LOG_DEBUG("entities.pet", "MergedWorlds 24-P3: {} put-away pet number {} (bucket {}) held for bucket {}", GetName(),
             m_petStable->CurrentPet->PetNumber, uint32(m_mwFocusedBucket), uint32(bucket));
+        hold.putAwayNumber = m_petStable->CurrentPet->PetNumber;
         m_petStable->ClassPets.push_back(std::move(*m_petStable->CurrentPet));
         m_petStable->CurrentPet.reset();
+    }
+    return hold;
+}
+
+// Review P3a-1: Player::SummonPet failed after its hold (a call pet with no hunter pet, no valid position, no such creature): what the hold did is
+// undone.  A live pet it held takes the focus back (SetFocusedPet: its row 0 again, its bar); a put-away pet's PetInfo goes back to CurrentPet
+void Player::_UndoHoldFocusedPet(MWFocusHold const& hold)
+{
+    if (hold.demoted && !GetPetGUID())
+    {
+        if (SetFocusedPet(hold.demoted))
+            LOG_DEBUG("entities.pet", "MergedWorlds 24-P3: {} summon failed: pet {} focused again", GetName(), hold.demoted.ToString());
+        else
+            _MarkClassPetHandover();            // not live any more: any other held pet takes the focus
+    }
+
+    if (hold.putAwayNumber && m_petStable && !m_petStable->CurrentPet)
+    {
+        auto classPet = std::find_if(m_petStable->ClassPets.begin(), m_petStable->ClassPets.end(), [&hold](PetStable::PetInfo const& info)
+        {
+            return info.PetNumber == hold.putAwayNumber;
+        });
+        if (classPet != m_petStable->ClassPets.end())
+        {
+            m_petStable->CurrentPet = std::move(*classPet);
+            m_petStable->ClassPets.erase(classPet);
+        }
     }
 }
 
@@ -16694,7 +16757,10 @@ bool Player::SetFocusedPet(ObjectGuid guid)
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
 
     if (Pet* oldPet = GetPet())
-        _DemoteFocusedPet(oldPet, trans);
+    {
+        if (!_DemoteFocusedPet(oldPet, trans))
+            return false;                       // the focused pet cannot be held (review P3a-3): the focus stays with it
+    }
     else if (Guardian* guardian = GetGuardianPet())
         guardian->UnSummon();                   // Q-D: a guardian pet (no Pet) is never held; the newcomer replaces it as stock's one-pet rule does
     else if (petStable.CurrentPet && GetTemporaryUnsummonedPetNumber() == petStable.CurrentPet->PetNumber)
@@ -16737,7 +16803,9 @@ bool Player::SetFocusedPet(ObjectGuid guid)
     newPet->SavePetToDB(PET_SAVE_AS_CURRENT, trans);
     CharacterDatabase.CommitTransaction(trans);
 
-    PetSpellInitialize();
+    // Review P3a-7: as stock's pet bars, never over a charm bar (the charm's end shows the focused pet's bar: Unit::RemoveCharmedBy)
+    if (!GetCharmGUID())
+        PetSpellInitialize();
     if (GetGroup())
         SetGroupUpdateFlag(GROUP_UPDATE_PET);
 
@@ -16852,7 +16920,8 @@ void Player::_UpdateClassPetHandover()
 {
     if (!m_mwFocusHandoverPending)
         return;
-    if (!IsInWorld() || IsBeingTeleported())
+    // Review P3a-7: also while the player charms a creature (its bar is on screen; the handover runs after the charm ends)
+    if (!IsInWorld() || IsBeingTeleported() || GetCharmGUID())
         return;
 
     m_mwFocusHandoverPending = false;
@@ -18795,8 +18864,13 @@ void Player::_LoadPetStable(uint8 petStableSlots, PreparedQueryResult result)
                 m_petStable->StabledPets[slot - 1] = std::move(petInfo);
             else if (slot == PET_SAVE_NOT_IN_SLOT)
                 m_petStable->UnslottedPets.push_back(std::move(petInfo));
+            else if (slot == PET_SAVE_AS_CLASS_CURRENT && IsClassPetsEnabled())
+                m_petStable->ClassPets.push_back(std::move(petInfo));       // MergedWorlds 24-P3: a held class pet
+            // MergedWorlds 24-P3 (review P3a-4): with MW.ClassPets.Enable 0 (a DB that ran with it on) a held pet's row is read as an unslotted one,
+            // so Call Pet, the tame check, IsExistPet and the summon by entry all see it as stock sees slot 100, and no stock path deletes it
+            // unseen (CHAR_DEL_CHAR_PET_BY_SLOT).  The row keeps 101 until a stock save writes it
             else if (slot == PET_SAVE_AS_CLASS_CURRENT)
-                m_petStable->ClassPets.push_back(std::move(petInfo));       // MergedWorlds 24-P3: a held class pet (read whatever the gate)
+                m_petStable->UnslottedPets.push_back(std::move(petInfo));
 
         } while (result->NextRow());
     }

@@ -6881,7 +6881,9 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                     Player* playerCaster = unitCaster ? unitCaster->ToPlayer() : nullptr;
                     if (playerCaster && playerCaster->GetPetStable())
                     {
-                        std::pair<PetStable::PetInfo const*, PetSaveMode> info = Pet::GetLoadPetInfo(*playerCaster->GetPetStable(), m_spellInfo->Effects[i].MiscValue, 0, false);
+                        // MergedWorlds 24-P3 (review P3a-1): a call pet is looked for in its own bucket (another class's focused pet is not it)
+                        std::pair<PetStable::PetInfo const*, PetSaveMode> info = Pet::GetLoadPetInfo(*playerCaster->GetPetStable(), m_spellInfo->Effects[i].MiscValue, 0, false,
+                            playerCaster, m_spellInfo->Id);
                         if (info.first)
                         {
                             if (info.first->Type == HUNTER_PET)

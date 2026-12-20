@@ -61,7 +61,10 @@ public:
     bool CreateBaseAtCreature(Creature* creature);
     bool CreateBaseAtCreatureInfo(CreatureTemplate const* cinfo, Unit* owner);
     bool CreateBaseAtTamed(CreatureTemplate const* cinfo, Map* map, uint32 phaseMask);
-    static std::pair<PetStable::PetInfo const*, PetSaveMode> GetLoadPetInfo(PetStable const& stable, uint32 petEntry, uint32 petnumber, bool current);
+    // MergedWorlds 24-P3 (review P3a-1): classPetOwner given (and MW.ClassPets.Enable on), a call pet (no entry, no number) is looked for in the
+    // bucket callPetSpellId takes only
+    static std::pair<PetStable::PetInfo const*, PetSaveMode> GetLoadPetInfo(PetStable const& stable, uint32 petEntry, uint32 petnumber, bool current,
+        Player const* classPetOwner = nullptr, uint32 callPetSpellId = 0);
     // MergedWorlds 24-P3 (Rev 1 C.3): held loads the pet as a held class pet (a slot-101 row at login or at a resummon): it never takes the pet slot,
     // UNIT_FIELD_SUMMON or the bar, and its PetInfo stays in PetStable::ClassPets.  Pass current = true with it
     bool LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool current, uint32 healthPct = 0, bool fullMana = false, bool held = false);

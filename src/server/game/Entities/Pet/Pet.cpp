@@ -173,7 +173,8 @@ public:
     }
 };
 
-std::pair<PetStable::PetInfo const*, PetSaveMode> Pet::GetLoadPetInfo(PetStable const& stable, uint32 petEntry, uint32 petnumber, bool current)
+std::pair<PetStable::PetInfo const*, PetSaveMode> Pet::GetLoadPetInfo(PetStable const& stable, uint32 petEntry, uint32 petnumber, bool current,
+    Player const* classPetOwner /*= nullptr*/, uint32 callPetSpellId /*= 0*/)
 {
     if (petnumber)
     {
@@ -218,7 +219,15 @@ std::pair<PetStable::PetInfo const*, PetSaveMode> Pet::GetLoadPetInfo(PetStable 
     else
     {
         // Any current or other non-stabled pet (for hunter "call pet")
-        if (stable.CurrentPet)
+        // MergedWorlds 24-P3 (review P3a-1): with MW.ClassPets.Enable on and an owner given, only the call pet's own bucket's current pet: another
+        // class's focused pet (a Hunter and Warlock's Imp) is not the hunter pet to call
+        bool currentInBucket = true;
+        if (stable.CurrentPet && classPetOwner && Player::IsClassPetsEnabled())
+        {
+            bool seated = false;
+            currentInBucket = classPetOwner->_PetInfoBucket(*stable.CurrentPet, seated) == classPetOwner->BucketForSpell(callPetSpellId, 0, HUNTER_PET);
+        }
+        if (stable.CurrentPet && currentInBucket)
             return { &stable.CurrentPet.value(), PET_SAVE_AS_CURRENT };
 
         // MergedWorlds chunk 24-P3 row 13 (Q-E): the unslotted hunter pet (the one HUNTER_PET row), never another unslotted row: stock took
@@ -238,7 +247,8 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
     PetStable* petStable = ASSERT_NOTNULL(owner->GetPetStable());
 
     ObjectGuid::LowType ownerid = owner->GetGUID().GetCounter();
-    std::pair<PetStable::PetInfo const*, PetSaveMode> info = GetLoadPetInfo(*petStable, petEntry, petnumber, current);
+    // MergedWorlds 24-P3 (review P3a-1): a call pet (no entry, no number) looks in its own bucket only, as the cast check did
+    std::pair<PetStable::PetInfo const*, PetSaveMode> info = GetLoadPetInfo(*petStable, petEntry, petnumber, current, owner);
     PetStable::PetInfo const* petInfo = info.first;
     PetSaveMode slot = info.second;
     if (!petInfo)
@@ -280,6 +290,14 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
     uint8 mwClassWorld = petInfo->MWWorld;
     uint32 mwClassKey = petInfo->MWClassKey;
     ResolveMWClassOwner(owner, petInfo->CreatedBySpellId, petInfo->CreatureId, petInfo->Type, mwClassWorld, mwClassKey);
+
+    // MergedWorlds 24-P3 (review P3a-3): a held load into a bucket that already has a live class pet is refused here, before anything is made:
+    // the newcomer could not be listed, and an unlisted held pet is found by none of the multi-pet paths
+    if (held && owner->GetClassPet(owner->BucketForClass(mwClassWorld, mwClassKey)))
+    {
+        m_loading = false;
+        return false;
+    }
 
     // DK Pet exception: a Death Knight's ghoul comes back only while it is a permanent pet (Master of Ghouls).  MergedWorlds stage 5 (chunk 5.4):
     // for the Death Knight's own kind of pet only, a summoned undead (the pairing Pet::IsPermanentPetFor makes), so a Hunter's or a Warlock's pet
@@ -541,7 +559,7 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
 
         // MergedWorlds 24-P3 (THREAD 2, Rev 1 C.4): a held class pet (or one that lost the focus before this landed) gets its auras, spells and
         // cooldowns too.  'this' may already be gone here, so it is never read before the owner's map gives the same pointer back by its guid
-        if (owner->GetPet() != this && (!Player::IsClassPetsEnabled() || !owner->IsClassPet(petGuid) || ObjectAccessor::GetPet(*owner, petGuid) != this))
+        if (owner->GetPet() != this && (!Player::IsClassPetsEnabled() || ObjectAccessor::GetPet(*owner, petGuid) != this))
             return;
 
         // passing previous checks ensure that 'this' is still valid
@@ -846,7 +864,8 @@ void Pet::Update(uint32 diff)
                 // from the "no pet in the slot" arm below and from the whole "not pet of owner" block (no log line, no ASSERT, no Remove).  Out of
                 // visibility range it is put away temporarily, its entry recorded (THREAD R-T3, Q-I), never removed NOT_IN_SLOT.  Every pet that is
                 // not held keeps stock's path; while MW.ClassPets.Enable is 0 no pet is held
-                bool const mwHeld = owner && owner->IsHeldClassPet(this);
+                // Review P3a-3: keyed on the held flag and the owner, not on the bucket list (a held pet the list could not take is still exempt)
+                bool const mwHeld = owner && IsMWHeld() && GetOwnerGUID() == owner->GetGUID();
                 if (mwHeld && !IsWithinDistInMap(owner, GetMap()->GetVisibilityRange()) && !isPossessed())
                 {
                     owner->_TempUnsummonClassPet(this);

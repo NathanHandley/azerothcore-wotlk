@@ -8804,11 +8804,17 @@ void Player::_LoadClassPets()
 {
     PetStable& petStable = *m_petStable;
 
+    // Review P3a-6: pets already out (a class switch that kept held pets, a focused pet out) are never chosen, moved or loaded again; a live
+    // focused pet keeps the focus, and every live class pet's bucket counts as out in step 2
+    bool const focusLive = GetPet() != nullptr || (petStable.CurrentPet && _IsPetNumberLive(petStable.CurrentPet->PetNumber));
+
     // 1. the focus
     int32 chosen = -2;                  // -2 none, -1 CurrentPet, else the ClassPets index
     uint8 chosenBucket = MAX_MW_PET_BUCKETS;
     bool seated = false;
-    if (petStable.CurrentPet)
+    if (focusLive)
+        chosen = -3;                    // -3: the focus is out already (nothing below chooses or loads one)
+    else if (petStable.CurrentPet)
     {
         uint8 const bucket = _PetInfoBucket(*petStable.CurrentPet, seated);
         if (seated)
@@ -8817,9 +8823,9 @@ void Player::_LoadClassPets()
             chosenBucket = bucket;
         }
     }
-    for (int32 i = 0; i < int32(petStable.ClassPets.size()); ++i)
+    for (int32 i = 0; chosen != -3 && i < int32(petStable.ClassPets.size()); ++i)
     {
-        if (!petStable.ClassPets[i].WasCurrent)
+        if (!petStable.ClassPets[i].WasCurrent || _IsPetNumberLive(petStable.ClassPets[i].PetNumber))
             continue;
         uint8 const bucket = _PetInfoBucket(petStable.ClassPets[i], seated);
         if (seated && bucket < chosenBucket)
@@ -8832,6 +8838,8 @@ void Player::_LoadClassPets()
     {
         for (int32 i = 0; i < int32(petStable.ClassPets.size()); ++i)
         {
+            if (_IsPetNumberLive(petStable.ClassPets[i].PetNumber))
+                continue;
             uint8 const bucket = _PetInfoBucket(petStable.ClassPets[i], seated);
             if (seated && bucket < chosenBucket)
             {
@@ -8861,7 +8869,7 @@ void Player::_LoadClassPets()
     if (chosen == -2 && petStable.CurrentPet)
         chosenBucket = _PetInfoBucket(*petStable.CurrentPet, seated);
 
-    uint32 const focusedNumber = petStable.CurrentPet ? petStable.CurrentPet->PetNumber : 0;
+    uint32 const focusedNumber = (petStable.CurrentPet && !focusLive) ? petStable.CurrentPet->PetNumber : 0;
     if (focusedNumber)
     {
         m_mwFocusedBucket = chosenBucket < MAX_MW_PET_BUCKETS ? chosenBucket : MW_PET_BUCKET_CHARACTER;
@@ -8874,14 +8882,23 @@ void Player::_LoadClassPets()
     bool bucketOut[MAX_MW_PET_BUCKETS] = { };
     if (focusedNumber && chosenBucket < MAX_MW_PET_BUCKETS)
         bucketOut[chosenBucket] = true;
+    for (Pet* live : GetClassPets())
+    {
+        uint8 const bucket = _ClassPetBucket(live->GetGUID());
+        bucketOut[bucket < MAX_MW_PET_BUCKETS ? bucket : BucketForPet(live)] = true;
+    }
 
     std::vector<uint32> heldNumbers;
     std::vector<uint32> extraNumbers;
     for (PetStable::PetInfo& info : petStable.ClassPets)
     {
         info.WasCurrent = false;
-        uint8 const bucket = _PetInfoBucket(info, seated);
-        if (!seated || !_IsClassPetPlaceUsable(bucket, info.MWWorld))
+        if (_IsPetNumberLive(info.PetNumber))
+            continue;                           // out already (review P3a-6)
+        // Review P3a-8: the place test takes the world the bucket was resolved from (an unstamped row's raw MWWorld is MW_CLASS_WORLD_NONE)
+        uint8 world = MW_CLASS_WORLD_NONE;
+        uint8 const bucket = _PetInfoBucket(info, seated, &world);
+        if (!seated || !_IsClassPetPlaceUsable(bucket, world))
             continue;
         if (bucketOut[bucket])
         {
