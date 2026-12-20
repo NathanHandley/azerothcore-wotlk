@@ -702,6 +702,9 @@ public:
     void Update(uint32 time) override;
 
     UnitAI* GetAI() { return i_AI; }
+    // MergedWorlds (MW-DEV CORE-QUEUE 8m-A; PLAN-8M Q5): the creature's own AI while a charm AI (PetAI, PossessedAI) runs in its place (Unit::UpdateCharmAI),
+    // else nullptr.  Read-only use by a world module that keeps a charmed creature's own upkeep going (CoH pulse powers); never deleted or replaced here
+    [[nodiscard]] UnitAI* GetDisabledAI() const { return i_disabledAI; }
     void SetAI(UnitAI* newAI) { i_AI = newAI; }
 
     void AddToWorld() override;
