@@ -18,6 +18,7 @@
 #include "MWAbilityLink.h"
 #include "MWExperience.h"
 #include "MWMeta.h"
+#include "MWModuleGuardians.h"
 #include "MWRollover.h"
 #include "MWStandby.h"
 #include "MWTimeOverride.h"
@@ -16920,23 +16921,31 @@ void Player::_MarkClassPetHandover()
 
 // Review r1 (M1-k): a guardian that took the pet's frame through a dismiss-pet-first spell over another bucket's held pet (Spell::_cast; Summon Water
 // Elemental, no guardian pet by its summon properties) holds the frame but not the pet slot, so stock's one-pet rule never replaces it.  A pet
-// taking the focus or the frame replaces it here, as stock's dismiss-first would have.  Only such a guardian: a module guardian handed the frame
-// by the SetMinion remove loop (X4) is left alone.  True when one was unsummoned (its removal is deferred: the caller writes the frame itself)
+// taking the focus or the frame replaces it here, as stock's dismiss-first would have.  Only the guardian noted taking the frame inside a key-on
+// dismiss-first cast (_NoteSlotGuardian): not tested by the creating spell, since the Water Elemental is created by 70907 / 70908 (cast triggered
+// by 31687's script), which lack DISMISS_PET_FIRST.  Guardians that coexist with a pet in stock (totems, Force of Nature, Army of the Dead,
+// trinket guardians, a module guardian handed the frame by the SetMinion remove loop, X4) are never noted, so never replaced.  True when one was
+// unsummoned (its removal is deferred: the caller writes the frame itself)
+void Player::_NoteSlotGuardian(Unit const* minion)
+{
+    if (s_mwClassPetsEnabled && m_mwDismissFirstCast && minion && !minion->IsPet())
+        m_mwSlotGuardian = minion->GetGUID();
+}
+
 bool Player::_UnsummonSlotGuardian()
 {
     ObjectGuid const framed = GetMinionGUID();
-    if (!s_mwClassPetsEnabled || !framed || framed == GetPetGUID() || !IsInWorld())
+    if (!s_mwClassPetsEnabled || !framed || framed != m_mwSlotGuardian || framed == GetPetGUID() || !IsInWorld())
         return false;
 
     Creature* creature = ObjectAccessor::GetCreatureOrPetOrVehicle(*this, framed);
-    if (!creature || creature->IsPet() || !creature->IsSummon() || creature->GetOwnerGUID() != GetGUID())
-        return false;
-    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(creature->GetUInt32Value(UNIT_CREATED_BY_SPELL));
-    if (!spellInfo || !spellInfo->HasAttribute(SPELL_ATTR1_DISMISS_PET_FIRST))
+    if (!creature || creature->IsPet() || !creature->IsSummon() || creature->GetOwnerGUID() != GetGUID()
+        || !creature->HasUnitTypeMask(UNIT_MASK_CONTROLLABLE_GUARDIAN) || MWModuleGuardians::IsModuleGuardian(creature))
         return false;
 
-    LOG_DEBUG("entities.pet", "MergedWorlds 24-P3: {} dismiss-first guardian {} (spell {}) replaced on the frame", GetName(), creature->GetEntry(),
-        spellInfo->Id);
+    LOG_DEBUG("entities.pet", "MergedWorlds 24-P3: {} slot guardian {} (spell {}) replaced on the frame", GetName(), creature->GetEntry(),
+        creature->GetUInt32Value(UNIT_CREATED_BY_SPELL));
+    m_mwSlotGuardian.Clear();
     creature->ToTempSummon()->UnSummon();
     return true;
 }

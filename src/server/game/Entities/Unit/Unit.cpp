@@ -7956,10 +7956,12 @@ void Unit::SetMinion(Minion* minion, bool apply)
 
         if (minion->HasUnitTypeMask(UNIT_MASK_CONTROLLABLE_GUARDIAN) && !mwHeld)
         {
-            // MergedWorlds 24-P3 (review r1): a new Pet replaces a dismiss-first guardian on the frame (Player::_UnsummonSlotGuardian)
+            // MergedWorlds 24-P3 (review r1): a new Pet replaces a dismiss-first guardian on the frame (Player::_UnsummonSlotGuardian); a non-Pet
+            // guardian that takes the frame inside a dismiss-first cast is noted as one (both nothing while MW.ClassPets.Enable is 0)
             if (IsPlayer() && minion->IsPet() && ToPlayer()->_UnsummonSlotGuardian())
                 SetMinionGUID(ObjectGuid::Empty);
-            AddGuidValue(UNIT_FIELD_SUMMON, minion->GetGUID());
+            if (AddGuidValue(UNIT_FIELD_SUMMON, minion->GetGUID()) && IsPlayer() && !minion->IsPet())
+                ToPlayer()->_NoteSlotGuardian(minion);
         }
 
         if (minion->m_Properties && minion->m_Properties->Type == SUMMON_TYPE_MINIPET)

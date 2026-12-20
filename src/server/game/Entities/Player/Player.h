@@ -4654,6 +4654,8 @@ public:
     void _UpdateClassPetHandover();             // Player::Update: the deferred handover (Rev 1 A.5)
     void _MarkClassPetHandover();               // the focused guardian pet (no Pet) left the slot: the handover, if a held pet is out
     bool _UnsummonSlotGuardian();               // review r1: a dismiss-first guardian on the frame (no pet slot) replaced; true if one was
+    bool _SetDismissFirstCast(bool on) { bool const was = m_mwDismissFirstCast; m_mwDismissFirstCast = on; return was; }   // review r1 (Spell::_cast)
+    void _NoteSlotGuardian(Unit const* minion);  // review r1: a non-Pet guardian took the frame inside a dismiss-first cast (SetMinion)
     void _ResummonClassPets();                  // ResummonPetTemporaryUnSummonedIfAny with MW.ClassPets.Enable on (Rev 1 A.4)
     void _LoadClassPets();                      // LoadPet with MW.ClassPets.Enable on (Rev 1 C.5)
     void _ClearClassPetState();                 // the temporary list, the focus bucket and the handover (ReloadProfileFromDB)
@@ -6013,6 +6015,8 @@ private:
     MWTempUnsummonedPet m_mwTempUnsummoned[MAX_MW_PET_BUCKETS];
     uint8 m_mwFocusedBucket = MW_PET_BUCKET_CHARACTER;
     bool m_mwFocusHandoverPending = false;
+    bool m_mwDismissFirstCast = false;           // review r1: a key-on dismiss-pet-first cast is running (Spell::_cast, its scope only)
+    ObjectGuid m_mwSlotGuardian;                 // review r1: the guardian that took the frame inside one (the only one _UnsummonSlotGuardian replaces)
 
     AchievementMgr* m_achievementMgr;
     ReputationMgr*  m_reputationMgr;

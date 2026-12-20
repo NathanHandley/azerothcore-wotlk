@@ -4026,6 +4026,15 @@ void Spell::_cast(bool skipCheck)
         if (WorldObject* target = m_targets.GetObjectTarget())
             m_targets.SetDst(*target);
 
+    // MergedWorlds 24-P3 (review r1): while a key-on dismiss-pet-first cast runs (to the end of _cast, so through handle_immediate and the summons
+    // its effects or scripts cast triggered), a non-Pet guardian taking the frame is noted (Unit::SetMinion, Player::_NoteSlotGuardian)
+    struct MWDismissFirstScope
+    {
+        Player* player = nullptr;
+        bool was = false;
+        ~MWDismissFirstScope() { if (player) player->_SetDismissFirstCast(was); }
+    } mwDismissFirstScope;
+
     // Xinef: implement attribute SPELL_ATTR1_DISMISS_PET_FIRST, on spell cast current pet is dismissed and charms are removed
     if (unitCaster && m_spellInfo->HasAttribute(SPELL_ATTR1_DISMISS_PET_FIRST))
     {
@@ -4037,14 +4046,18 @@ void Spell::_cast(bool skipCheck)
             // stock's focused pet.  While MW.ClassPets.Enable is 0 every bucket is the character bucket
             if (Player::IsClassPetsEnabled())
             {
+                mwDismissFirstScope.player = playerCaster;
+                mwDismissFirstScope.was = playerCaster->_SetDismissFirstCast(true);
                 uint8 const bucket = playerCaster->BucketForSpell(m_spellInfo->Id);
                 if (bucket != MW_PET_BUCKET_CHARACTER)
                 {
                     pet = playerCaster->GetClassPet(bucket);
                     // Review r1 (M1-k): a guardian this spell summons (Summon Water Elemental: no guardian pet by its summon properties, so
                     // SetMinion's one-pet rule never sees it) gets the pet slot only through this dismiss.  Another bucket's focused pet is held
-                    // here instead (Q-D, as SetMinion holds it for a Pet summon); one that cannot be held is dismissed as stock
-                    if (!pet && m_spellInfo->HasEffect(SPELL_EFFECT_SUMMON))
+                    // here instead (Q-D, as SetMinion holds it for a Pet summon); one that cannot be held is dismissed as stock.  A summon effect
+                    // or a dummy: 31687's own effect is a dummy, its script casts the summon (70907 / 70908) triggered, after this point.  Not for
+                    // a charm or another effect (Mind Control, Enslave Demon, Ritual of Doom, Heart of the Phoenix keep P3a's bucket rule)
+                    if (!pet && (m_spellInfo->HasEffect(SPELL_EFFECT_SUMMON) || m_spellInfo->HasEffect(SPELL_EFFECT_DUMMY)))
                         if (Pet* focused = playerCaster->GetPet())
                         {
                             playerCaster->_HoldFocusedPetFor(bucket);
