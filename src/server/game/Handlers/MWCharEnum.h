@@ -186,7 +186,7 @@ namespace MWCharEnum
     // MW-DEV 18.30c: the play set block's one validation, from data's read position to its end, for the list request and for GM .mwplay inject.
     // Never reads past the end; what follows the N bytes is left for a later version.  Malformed: version 0, no N, N 0 or past 32, fewer than N
     // bytes.  Pure: no log, no session (WorldSession::ApplyMWPlaySet logs and stores)
-    MWPlaySetBlock ReadPlaySetBlock(ByteBuffer& data);
+    AC_GAME_API MWPlaySetBlock ReadPlaySetBlock(ByteBuffer& data);
 
     // Queues the framed list's reads for an announced session; the session's HandleCharEnum(stock result, &holder) runs when they are back.
     // False (logged) when the reads could not be set up: the caller sends the legacy list

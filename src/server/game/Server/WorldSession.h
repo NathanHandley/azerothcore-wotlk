@@ -775,8 +775,10 @@ public:                                                 // opcodes handlers
     // world".  The account's and server's answer (MWClassMgr::IsWorldPlayedBy, the world modules' handlers) narrowed by the session's play set
     // (D625a: the set narrows, never widens); Azeroth (0) and Norrath (5) are never narrowed (Nathan Q56); a session that never stored a set gets
     // the account's answer alone (the fallback: today's client); a world at or past MAX_MW_WORLDS is not played.  Every reader goes through it:
-    // the framed list, LoadFromDB's re-check, the class list's played flag and the modules' in-world gates (18.30d/e).  Any thread: the set is
-    // frozen once a player loads (see the members), and IsWorldPlayedBy's handlers allow any thread
+    // the framed list, LoadFromDB's re-check, the class list's played flag and the modules' in-world gates (18.30d/e).  Threads: at the glue the
+    // set may still change, so only the world thread reads it there (the list, the login's re-check before the player is added); once a player
+    // loads it is frozen (see the members), so the player's map thread may read it too.  Never from a network thread (the auth session runs
+    // before any list request: mod-rowow's RecordClientContent keeps its own content flag, PLAN Q10).  IsWorldPlayedBy's handlers allow any thread
     bool PlaysWorld(uint8 world) const;
     // MW-DEV 18.30c: the session's stored play set (worlds 0-15, Azeroth and Norrath always set); nullopt: none stored (the fallback)
     Optional<uint16> GetMWPlaySet() const;
