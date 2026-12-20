@@ -5196,6 +5196,15 @@ MW.Experience.MaxLevelsPerAward = 0.5
 MW.Experience.LogAwards = 0
 
 #
+#    MW.Transmog.ImportLegacy
+#        Description: MW-DEV 66j: at start, import mod-transmog's tables (custom_unlocked_appearances, custom_transmogrification,
+#                     custom_transmogrification_sets) into the core transmog tables, once per realm (mw_release_marker
+#                     'g10-transmog-import'). 1 only on the release realm at go-live (MW-DEVOPS release conf); 0 everywhere else.
+#        Default:     0
+
+MW.Transmog.ImportLegacy = 0
+
+#
 #    MW.AbilityLink.*
 #        Description: The Ability Link (research 29, 29-E1): a bar button's trigger spell carries a
 #                     partner spell of a class of another world; pressing it casts both in one joint

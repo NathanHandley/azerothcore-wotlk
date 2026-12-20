@@ -67,6 +67,7 @@
 #include "MWAppearance.h"
 #include "MWExperience.h"
 #include "MWSelfTest.h"
+#include "MWTransmogImport.h"        // MW-DEV 66j
 #include "MWMetaMgr.h"
 #include "MWModuleGuardians.h"
 #include "MWPowers.h"
@@ -1145,6 +1146,10 @@ void World::SetInitialWorldSettings()
     // MW-DEV 66e-1 (PLAN-66e1 D5, ADD 3): a self-test server's stand-in appearance handlers for the worlds no module registered one for (after every
     // OnAfterConfigLoad above, so a module's handler always wins); once, never on a config reload
     MWAppearance::RegisterSelfTestStandIns(sMWSelfTest->IsEnabled());
+    // MW-DEV 66j (G10, PLAN-66j Rev 2): the one-time mod-transmog import, off unless MW.Transmog.ImportLegacy = 1 (the go-live realm's release conf).
+    // After every appearance handler is registered (just above) and after the takeover (WaitForTakeover, above), before any login; synchronous.
+    // Skipped beside an outgoing process (BeginStep false): no marker then, so the next ordinary start imports
+    MW_STANDBY_DEFER("core: mod-transmog import", MWTransmogImport::Run());
     // Research 37, feed50: the Secondary experience feed's keys and gate (MWExperience.h; the cross-world baseline tables of 37-E1 are gone)
     sMWExperience->LogGate("startup");
 
