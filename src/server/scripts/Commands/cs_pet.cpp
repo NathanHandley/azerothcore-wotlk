@@ -76,7 +76,8 @@ public:
             return false;
         }
 
-        if (player->IsExistPet())
+        // MergedWorlds 24-P3b (row 7, Q-4): the tame rule, as in Player::CreatePet (which holds another class's pet)
+        if (player->IsTameRefused(0, player->IsExistPet()))
         {
             handler->SendErrorMessage(LANG_YOU_ALREADY_HAVE_PET);
             return false;
