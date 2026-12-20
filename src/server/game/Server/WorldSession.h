@@ -31,6 +31,7 @@
 #include "Duration.h"
 #include "GossipDef.h"
 #include "MWCreateBlock.h"
+#include "Optional.h"
 #include "Packet.h"
 #include "QueryHolder.h"
 #include "SharedDefines.h"
@@ -315,6 +316,7 @@ private:
 // session for 18.19's request (memory only): the saved world and, per LISTED world, its reason (0: loginable).  A world not in the map is not
 // listed.  The saved world is always listed (reason 3 when its module is off)
 class MWEnumQueryHolder;
+struct MWPlaySetBlock;                 // MWCharEnum.h (18.30c)
 struct MWEnumCharacterCache
 {
     uint8 SavedWorld = 0;
@@ -769,6 +771,22 @@ public:                                                 // opcodes handlers
     void HandleCharEnum(PreparedQueryResult result, MWEnumQueryHolder const* mwHolder = nullptr);
     // MW-DEV 18.15a: the session announced the framed list (CMSG_CHAR_ENUM's body was MW_ENUM_ANNOUNCE_MAGIC, MWCharEnum.h); never cleared
     bool MWEnumAnnounced() const { return _mwEnumAnnounced; }
+    // MW-DEV 18.30c (PLAN-1830c sections 2, 3 and 8; DESIGN.md D625a; MWCharEnum.h has the wire): THE one reader of "does this session play
+    // world".  The account's and server's answer (MWClassMgr::IsWorldPlayedBy, the world modules' handlers) narrowed by the session's play set
+    // (D625a: the set narrows, never widens); Azeroth (0) and Norrath (5) are never narrowed (Nathan Q56); a session that never stored a set gets
+    // the account's answer alone (the fallback: today's client); a world at or past MAX_MW_WORLDS is not played.  Every reader goes through it:
+    // the framed list, LoadFromDB's re-check, the class list's played flag and the modules' in-world gates (18.30d/e).  Any thread: the set is
+    // frozen once a player loads (see the members), and IsWorldPlayedBy's handlers allow any thread
+    bool PlaysWorld(uint8 world) const;
+    // MW-DEV 18.30c: the session's stored play set (worlds 0-15, Azeroth and Norrath always set); nullopt: none stored (the fallback)
+    Optional<uint16> GetMWPlaySet() const;
+    // MW-DEV 18.30c: PlaysWorld for worlds 0 to MAX_MW_WORLDS - 1 as a mask (the class list's flag, its INFO line and GM .mwplay show)
+    uint16 GetMWPlayedMask() const;
+    // MW-DEV 18.30c: stores a read block (MWCharEnum::ReadPlaySetBlock) as the session's play set: the list request and GM .mwplay inject (source
+    // names it in the lines).  None: nothing.  Malformed, or a player loading or in the world (a list request is STATUS_AUTHED, so a modified client
+    // can send one in the world): a WARN line, the stored set kept.  Set: stored, with an INFO line when the stored set changed (the first store
+    // included).  True when stored.  The world thread only (the session's own packets and GM commands)
+    bool ApplyMWPlaySet(MWPlaySetBlock const& block, char const* source);
     // MW-DEV 18.15a: a character of the last framed list (null: not in it, or the last list was legacy).  For 18.19's request
     MWEnumCharacterCache const* GetMWEnumCharacter(ObjectGuid::LowType guidLow) const
     {
@@ -1432,6 +1450,11 @@ private:
 
     // MW-DEV 18.15a: the framed character list (Handlers\MWCharEnum.h)
     bool _mwEnumAnnounced = false;
+    // MW-DEV 18.30c: the session play set (PlaysWorld; review N2).  Session memory only: it describes the client's install, not the account, so
+    // nothing is saved and a new session starts with none (the fallback).  Written at the glue only (ApplyMWPlaySet: the world thread, never while a
+    // player is loading or in the world); read-only once a player loads, when map threads may read it through PlaysWorld.  So no lock, no atomics
+    bool _mwPlaySetStored = false;
+    uint16 _mwPlaySetMask = 0;                          // Worlds 0-15; Azeroth and Norrath always set when stored
     std::unordered_map<ObjectGuid::LowType, MWEnumCharacterCache> _mwEnumIdentities;   // Cleared by every list, refilled by a framed one
     // MW-DEV 18.19a: the accepted request, and the login it was moved into (the session's world thread only)
     MWLoginIdentityStash _mwLoginIdentity;

@@ -376,7 +376,7 @@ void WorldSession::HandleCharEnum(PreparedQueryResult result, MWEnumQueryHolder 
     // MW-DEV 18.15a (MWCharEnum.h): an announced session's list carries the framed block (the modules' legacy bytes inside it); any other is today's
     _mwEnumIdentities.clear();
     if (mwHolder)
-        MWCharEnum::AppendBlock(*mwHolder, enumGuids, data, _mwEnumIdentities);
+        MWCharEnum::AppendBlock(*this, *mwHolder, enumGuids, data, _mwEnumIdentities);
     else
     {
         sScriptMgr->OnPlayerCharEnum(enumGuids, data);
@@ -393,19 +393,77 @@ void WorldSession::HandleCharEnum(PreparedQueryResult result, MWEnumQueryHolder 
 void WorldSession::SendClassList(uint8 placeWorld, uint8 placePlane)
 {
     WorldPacket data(SMSG_MW_CLASS_LIST, 4096);
-    if (!sMWClassMgr->BuildClassListPacket(data, placeWorld, placePlane))
+    // MW-DEV 18.30c: this session's played worlds (the world flag MW_CLASS_LIST_WORLD_PLAYED); in the world the set is frozen, so the value is too
+    uint16 const playedMask = GetMWPlayedMask();
+    if (!sMWClassMgr->BuildClassListPacket(data, placeWorld, placePlane, playedMask))
         return;
-    LOG_INFO("server.mwclass", "WorldSession::SendClassList: account {}: {} bytes, place ({}, {})", GetAccountId(), data.size(), uint32(placeWorld), uint32(placePlane));
+    LOG_INFO("server.mwclass", "WorldSession::SendClassList: account {}: {} bytes, place ({}, {}), played 0x{:04X} ({})", GetAccountId(), data.size(),
+        uint32(placeWorld), uint32(placePlane), playedMask, _mwPlaySetStored ? "set" : "fallback");
     SendPacket(&data);
+}
+
+// MW-DEV 18.30c (WorldSession.h; DESIGN.md D625a): the account's answer, narrowed by the session's play set, never widened
+bool WorldSession::PlaysWorld(uint8 world) const
+{
+    if (world >= MAX_MW_WORLDS)
+        return false;
+    bool const base = sMWClassMgr->IsWorldPlayedBy(world, GetAccountId());
+    if (!_mwPlaySetStored || world == MW_WORLD_AZEROTH || world == MW_WORLD_NORRATH)
+        return base;
+    return base && (_mwPlaySetMask & (1u << world)) != 0;
+}
+
+Optional<uint16> WorldSession::GetMWPlaySet() const
+{
+    if (!_mwPlaySetStored)
+        return std::nullopt;
+    return _mwPlaySetMask;
+}
+
+uint16 WorldSession::GetMWPlayedMask() const
+{
+    uint16 mask = 0;
+    for (uint8 world = 0; world < MAX_MW_WORLDS; ++world)
+        if (PlaysWorld(world))
+            mask |= uint16(1u << world);
+    return mask;
+}
+
+bool WorldSession::ApplyMWPlaySet(MWPlaySetBlock const& block, char const* source)
+{
+    if (block.Result == MWPlaySetRead::None)
+        return false;
+    if (block.Result == MWPlaySetRead::Malformed)
+    {
+        LOG_WARN("server.mwclass", "play set: account {}: {}; ignored, the stored set is kept ({})", GetAccountId(), block.Why, source);
+        return false;
+    }
+    // Review N2: the set is frozen once a player loads (map threads read it through PlaysWorld)
+    if (GetPlayer() || PlayerLoading())
+    {
+        LOG_WARN("server.mwclass", "play set: account {}: a player is loading or in the world; ignored, the stored set is kept ({})", GetAccountId(), source);
+        return false;
+    }
+    bool const changed = !_mwPlaySetStored || _mwPlaySetMask != block.Mask;
+    _mwPlaySetStored = true;
+    _mwPlaySetMask = block.Mask;
+    // Review N1: only a change is logged (a list request already drops a pending identity login: HandleCharEnumOpcode)
+    if (changed)
+        LOG_INFO("server.mwclass", "play set: account {} v{} mask 0x{:04X} -> 0x{:04X}{} ({})", GetAccountId(), uint32(block.Version), block.SentMask, block.Mask,
+            (block.SentMask & MW_PLAY_SET_FORCED_MASK) != MW_PLAY_SET_FORCED_MASK ? ", worlds 0 and 5 forced" : "", source);
+    return true;
 }
 
 void WorldSession::HandleCharEnumOpcode(WorldPacket& recvData)
 {
     DropMWLoginIdentity("a new character list");    // MW-DEV 18.19a (MWLoginIdentity.h)
 
-    // MW-DEV 18.15a (MWCharEnum.h): the announce, never cleared in a session; an announced session gets the framed list
-    if (MWCharEnum::ReadAnnounce(recvData))
+    // MW-DEV 18.15a (MWCharEnum.h): the announce, never cleared in a session; an announced session gets the framed list.  MW-DEV 18.30c: the
+    // play set block after the magic, stored before the list below is built (no block: the session keeps what it has)
+    MWPlaySetBlock playSet;
+    if (MWCharEnum::ReadAnnounce(recvData, &playSet))
         _mwEnumAnnounced = true;
+    ApplyMWPlaySet(playSet, "list");
     if (_mwEnumAnnounced && MWCharEnum::QueueFramedList(this))
         return;
 

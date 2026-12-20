@@ -299,8 +299,10 @@ enum MWClassListWorldFlags : uint8
     MW_CLASS_LIST_WORLD_OFFERED             = 0x01,     // A class handler is registered: its classes can be offered
     MW_CLASS_LIST_WORLD_GAME_FORM           = 0x02,     // A game form handler is registered
     MW_CLASS_LIST_WORLD_SECONDARY_LOCKED    = 0x04,     // Reserved, never set; T211 dropped 2026-12-15 (Nathan D10).  Was: its classes may not be the Secondary until its unlock
-    MW_CLASS_LIST_WORLD_REQUEST_LEVEL_MASK  = 0x18      // Round 32: bits 3-4, the world's player request level (GetPlayerRequestLevel(world): 0 off, 1 a Secondary
+    MW_CLASS_LIST_WORLD_REQUEST_LEVEL_MASK  = 0x18,     // Round 32: bits 3-4, the world's player request level (GetPlayerRequestLevel(world): 0 off, 1 a Secondary
                                                         // change, 2 a Primary or Secondary change); read only when serverFeatures has MW_SERVER_FEATURE_REQUEST_LEVELS
+    MW_CLASS_LIST_WORLD_PLAYED              = 0x20      // MW-DEV 18.30c: this session plays the world (WorldSession::PlaysWorld); read only when serverFeatures has
+                                                        // MW_SERVER_FEATURE_PLAY_SET.  0x40-0x80 free
 };
 static constexpr uint8 MW_CLASS_LIST_WORLD_REQUEST_LEVEL_SHIFT = 3;
 
@@ -1076,9 +1078,11 @@ public:
     // Azeroth and Norrath, which stay open in the core (Norrath since stage 5b.2: mod-everquest's handler keeps this default and is not edited by the
     // class system's stream).  mod-rowow and mod-cityofheroes say true.  A constant answer: any thread
     virtual bool CanBePrimary() const { return false; }
-    // MW-DEV 18.15a (PLAN Rev 1 M3, the tri-state): whether the account plays this world (mod-rowow: its Ragnarok content flag; mod-everquest:
-    // its Enabled setting; mod-cityofheroes: enabled, until 18.30c's play bit).  Asked only through MWClassMgr::IsWorldPlayedBy, never directly.
-    // Called on the world thread (the character list callback; from 18.19 the login request and LoadFromDB's re-check): a module that keeps a
+    // MW-DEV 18.15a (PLAN Rev 1 M3, the tri-state): whether the account plays this world (mod-rowow: its Ragnarok content flag and .ro content;
+    // mod-cityofheroes: Played while enabled; mod-everquest keeps NoAnswer, so Norrath is played by the core's default).  Since 18.30c this is the
+    // account's and server's half: WorldSession::PlaysWorld narrows it by the session's play set (DESIGN.md D625a), and it is asked only through
+    // MWClassMgr::IsWorldPlayedBy from PlaysWorld, never directly.  18.30c (PLAN-1830c Q8): called on ANY thread (the world thread for the
+    // character list, the login request and LoadFromDB's re-check; map threads for the in-world gates of 18.30d/e): a module that keeps a
     // per-account answer reads it under its own lock.  NoAnswer: the core decides (see MWWorldPlayed)
     virtual MWWorldPlayed IsWorldPlayedBy(uint32 /*accountId*/) const { return MWWorldPlayed::NoAnswer; }
     // MW-DEV 18.19b1 (research 18 chunk 18.19, PLAN "Lane RO's 18.6 Q-T1", decided (b)): the world start of this world for a character's FIRST
@@ -1328,9 +1332,9 @@ public:
     // module is off: no rule binds anyone there) or a plane past MAX_MAP_PLANES.  Rows loaded at startup with the registry: any thread, no lock
     bool GetWorldRule(uint8 world, uint8 plane, MWWorldRule& rule) const;
     // MW-DEV 18.15a (PLAN Rev 1 M3, the tri-state): the one dispatcher for "does this account play the world".  The world's handler answers
-    // (MWClassWorldHandler::IsWorldPlayedBy); NoAnswer or no handler: Azeroth (0) and Norrath (5) played, every other world not.  Asked by
-    // the framed character list (idFlags bit 4, reason 3) and, from 18.19, the login request and its re-check.  Any thread the handlers allow
-    // (the world thread today)
+    // (MWClassWorldHandler::IsWorldPlayedBy); NoAnswer or no handler: Azeroth (0) and Norrath (5) played, every other world not.  MW-DEV 18.30c:
+    // asked only by WorldSession::PlaysWorld (the one reader, which narrows it by the session's play set): the framed list, the login re-check,
+    // the class list and the modules' in-world gates all go through PlaysWorld.  Any thread (the handlers' contract since 18.30c)
     bool IsWorldPlayedBy(uint8 world, uint32 accountId) const;
     // Whether the place's rule lets the class sit in the slot (MW_CLASS_SLOT_PRIMARY or MW_CLASS_SLOT_SECONDARY; the Bonus is never judged by it).
     // A place with no rule binds nobody: true.  Asked by nothing but GM output until chunk 10.11 (the matrix, IsClassOffered and the handlers'
@@ -1352,10 +1356,11 @@ public:
     std::vector<MWClassId> const& GetClassIds() const { return _classIds; }
 
     // Stage 10 chunk 10.7: SMSG_MW_CLASS_LIST's body (the layout is at the definition, MWClasses.cpp; E:\MW\SHARED.md section 3).  The same for every
-    // receiver but the place, the world and plane the character stands on (MW_CLASS_LIST_PLACE_NONE for a list sent to the character list).  Reads
-    // startup data and takes the Bonus rules' lock: any thread
+    // receiver but the place, the world and plane the character stands on (MW_CLASS_LIST_PLACE_NONE for a list sent to the character list), and
+    // (18.30c) playedMask, the receiving session's played worlds (WorldSession::GetMWPlayedMask; bit w: world w) for MW_CLASS_LIST_WORLD_PLAYED.
+    // Reads startup data and takes the Bonus rules' lock: any thread
     // False (with an error line, nothing to send) when a count does not fit its field: a list is never sent out of step with its layout
-    [[nodiscard]] bool BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8 placePlane) const;
+    [[nodiscard]] bool BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8 placePlane, uint16 playedMask) const;
 
     // The class matrix (stage 2b, D41): whether a class is open to a character of this gender (GENDER_MALE 0, GENDER_FEMALE 1: its native one),
     // alignment and two roles, from mw_class's gender_mask, alignment_mask and role_mask: the gender's bit, the alignment's bit, and the bit of

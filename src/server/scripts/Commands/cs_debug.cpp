@@ -42,6 +42,7 @@
 #include "MWPowers.h"
 #include "MWProgression.h"
 #include "MWAppearance.h"
+#include "MWCharEnum.h"
 #include "MWSelfTest.h"
 #include "MWWorlds.h"
 #include "Mail.h"
@@ -61,6 +62,8 @@
 #include "Transport.h"
 #include "Warden.h"
 #include "WorldPacket.h"
+#include "WorldSession.h"
+#include "WorldSessionMgr.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -272,6 +275,13 @@ public:
             // at startup (never on Live)
             { "consumecrash",   HandleMWDebugConsumeCrashCommand,      rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
         };
+        // MW-DEV 18.30c (PLAN-1830c Q9, approved as written): a session's play set by hand (inject: as if its next list request had carried the block,
+        // through the same validation; show: the stored set and the played worlds).  Refused unless MW.SelfTest.Enable = 1 at startup (never on Live)
+        static ChatCommandTable mwPlayCommandTable =
+        {
+            { "inject",         HandleMWPlayInjectCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            { "show",           HandleMWPlayShowCommand,               rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
+        };
         static ChatCommandTable commandTable =
         {
             { "debug", debugCommandTable },
@@ -283,6 +293,7 @@ public:
             { "mwdebug", mwDebugCommandTable },
             // MW-DEV 21.1 (research 21 row 76): the currency list as the server would send it now (read only)
             { "mwcurrency", HandleMWCurrencyCommand, rbac::RBAC_PERM_COMMAND_DEBUG, Console::No },
+            { "mwplay", mwPlayCommandTable },
             { "wpgps", HandleWPGPSCommand, rbac::RBAC_PERM_COMMAND_DEBUG_COSMETIC, Console::No }
         };
         return commandTable;
@@ -5734,6 +5745,90 @@ public:
         }
         MWAppearance::SetConsumeCrashArmed(mode == "on");
         handler->SendSysMessage(Acore::StringFormat("consumecrash: {}", MWAppearance::IsConsumeCrashArmed() ? "ARMED: the next consume aborts the server before its commit" : "off"));
+        return true;
+    }
+
+    // MW-DEV 18.30c: the target of .mwplay: the account's session on this process (sWorldSessionMgr->FindSession), at the glue or in the world.
+    // GM commands run on the world thread (the console, SOAP and an in-game GM's CMSG_MESSAGECHAT, PROCESS_THREADUNSAFE), the thread that writes
+    // the set, so the session is read and written with no lock
+    static WorldSession* GetMWPlayCommandSession(ChatHandler* handler, AccountIdentifier const& account, char const* what)
+    {
+        if (!sMWSelfTest->IsEnabled())
+        {
+            handler->SendErrorMessage("mwplay {}: off (MW.SelfTest.Enable = 0 at startup)", what);
+            return nullptr;
+        }
+        if (handler->HasLowerSecurityAccount(nullptr, account.GetID(), true))
+            return nullptr;
+        WorldSession* session = sWorldSessionMgr->FindSession(account.GetID());
+        if (!session)
+            handler->SendErrorMessage("mwplay {}: account {} ({}) has no session on this server", what, account.GetID(), account.GetName());
+        return session;
+    }
+
+    static std::string GetMWPlaySetText(WorldSession const* session)
+    {
+        Optional<uint16> const set = session->GetMWPlaySet();
+        return Acore::StringFormat("{}; played 0x{:04X}", set ? Acore::StringFormat("set 0x{:04X}", *set) : std::string("no set: fallback"),
+            session->GetMWPlayedMask());
+    }
+
+    // MW-DEV 18.30c (PLAN-1830c section 8, cases Y2-Y8): .mwplay inject <account> [hex]: the bytes of a play set block (u8 version, u8 N, N bytes;
+    // MWCharEnum.h) given to the account's session as if its next list request had carried them after the magic: the same validation
+    // (MWCharEnum::ReadPlaySetBlock) and the same store and lines (WorldSession::ApplyMWPlaySet, source ".mwplay inject").  No hex: no block (the
+    // stored set is kept, as a list request without one).  Not taken while the session has a player loading or in the world (the set is frozen
+    // then; review N2).  Nothing is sent to the client: its next list carries the answer
+    static bool HandleMWPlayInjectCommand(ChatHandler* handler, AccountIdentifier account, Optional<std::string> hex)
+    {
+        WorldSession* session = GetMWPlayCommandSession(handler, account, "inject");
+        if (!session)
+            return false;
+        if (session->GetPlayer() || session->PlayerLoading())
+        {
+            handler->SendErrorMessage("mwplay inject: account {} has a player loading or in the world; not taken, the set is frozen ({})", account.GetID(),
+                GetMWPlaySetText(session));
+            return false;
+        }
+        std::string const digits = hex ? *hex : std::string();
+        if (digits.size() % 2 != 0 || digits.size() > 2 * 64)
+        {
+            handler->SendErrorMessage("mwplay inject: an even number of hex digits, at most 64 bytes");
+            return false;
+        }
+        ByteBuffer bytes;
+        for (std::size_t i = 0; i < digits.size(); i += 2)
+        {
+            Optional<uint32> value = Acore::StringTo<uint32>(digits.substr(i, 2), 16);
+            if (!value)
+            {
+                handler->SendErrorMessage("mwplay inject: '{}' is not hex", digits.substr(i, 2));
+                return false;
+            }
+            bytes << uint8(*value);
+        }
+        MWPlaySetBlock const block = MWCharEnum::ReadPlaySetBlock(bytes);
+        bool const stored = session->ApplyMWPlaySet(block, ".mwplay inject");
+        char const* outcome = "no block: the stored set is kept";
+        if (block.Result == MWPlaySetRead::Malformed)
+            outcome = "ignored, the stored set is kept";
+        else if (block.Result == MWPlaySetRead::Set)
+            outcome = stored ? "stored" : "not stored";
+        handler->PSendSysMessage("mwplay inject: account {}: {} bytes: {}{}{} -> {}", account.GetID(), uint32(bytes.size()), outcome,
+            block.Result == MWPlaySetRead::Malformed ? Acore::StringFormat(" ({})", block.Why) : std::string(),
+            block.Result == MWPlaySetRead::Set ? Acore::StringFormat(" (v{} N {} sent 0x{:04X})", uint32(block.Version), uint32(block.Count), block.SentMask) : std::string(),
+            GetMWPlaySetText(session));
+        return true;
+    }
+
+    // MW-DEV 18.30c: .mwplay show <account>: the session's stored play set ("no set: fallback" when none) and its played worlds (PlaysWorld, worlds
+    // 0-15 as a mask), at the glue or in the world.  Reads only
+    static bool HandleMWPlayShowCommand(ChatHandler* handler, AccountIdentifier account)
+    {
+        WorldSession* session = GetMWPlayCommandSession(handler, account, "show");
+        if (!session)
+            return false;
+        handler->PSendSysMessage("mwplay show: account {} ({}): {}{}", account.GetID(), account.GetName(), GetMWPlaySetText(session),
+            session->GetPlayer() ? " (a player in the world: frozen)" : (session->PlayerLoading() ? " (a player loading: frozen)" : ""));
         return true;
     }
 

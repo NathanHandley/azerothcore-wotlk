@@ -25,9 +25,11 @@
 #include "ObjectGuid.h"
 #include "QueryHolder.h"
 #include <map>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
+class ByteBuffer;
 class WorldPacket;
 class WorldSession;
 struct MWEnumCharacterCache;    // WorldSession.h
@@ -81,7 +83,36 @@ enum MWEnumIdentityFlags : uint8
     MW_ENUM_ID_HAS_POSITION         = 0x02,     // mapId / zoneId are a stored spot (the saved world's own, or 18.14's row)
     MW_ENUM_ID_SAVED_WORLD          = 0x04,     // The world a plain login enters
     MW_ENUM_ID_HAS_PAIR             = 0x08,     // The pair fields are filled (the live pair for the saved world, else the remembered row)
-    MW_ENUM_ID_NOT_PLAYED           = 0x10      // MWClassMgr::IsWorldPlayedBy said no for this account
+    MW_ENUM_ID_NOT_PLAYED           = 0x10      // WorldSession::PlaysWorld said no for this session (18.30c: the account's answer narrowed by the play set)
+};
+
+// MW-DEV 18.30c (PLAN-1830c section 8, Lane Core's approval; DESIGN.md D625 with D625a; E:\MW\SHARED.md sections 3 and 11): the session play set.
+// It rides in CMSG_CHAR_ENUM's tail as a framed block right after MW_ENUM_ANNOUNCE_MAGIC (little endian):
+//   u8 blockVersion (1; a later version adds fields only after the bytes), u8 N (1-32), N bytes: bit w of the bytes (byte w / 8, bit w % 8) =
+//   core MWWorld w is played by this install.
+// The server keeps worlds 0 to MAX_MW_WORLDS - 1 and drops the higher bits; Azeroth (0) and Norrath (5) are always set (Nathan Q56).  A server
+// without 18.30c reads the magic and rfinish()es, so the block never reaches it.  No block (today's client, the handoff's rebuild): the session
+// keeps what it has, which for a session that never sent a block is the fallback (WorldSession::PlaysWorld, the account's answer alone)
+constexpr uint8 MW_PLAY_SET_BLOCK_VERSION       = 1;
+constexpr uint8 MW_PLAY_SET_MAX_BYTES           = 32;
+constexpr uint16 MW_PLAY_SET_FORCED_MASK        = (1u << MW_WORLD_AZEROTH) | (1u << MW_WORLD_NORRATH);
+
+enum class MWPlaySetRead : uint8
+{
+    None,           // No byte after the magic: no block
+    Set,            // A well-formed block: SentMask and Mask are filled
+    Malformed       // Why says what was wrong; the session's stored set is kept
+};
+
+// What MWCharEnum::ReadPlaySetBlock read
+struct MWPlaySetBlock
+{
+    MWPlaySetRead Result = MWPlaySetRead::None;
+    uint8 Version = 0;
+    uint8 Count = 0;                // N
+    uint16 SentMask = 0;            // Worlds 0-15 as sent (higher bits dropped)
+    uint16 Mask = 0;                // SentMask with Azeroth and Norrath forced on: what the session stores
+    std::string Why;                // Malformed only
 };
 
 // The list's reason and, from 18.19a, MSG_MW_LOGIN_IDENTITY's result (PLAN Rev 1 C2).  254 is the client's own timeout
@@ -148,15 +179,22 @@ namespace MWCharEnum
     // in the shared group (same spot, same pair).  Only a move is refused for a ghost (4) or on a transport (9) (coordinator's ruling on O-291)
     constexpr bool LoginMoves(uint8 world, uint8 savedWorld) { return world != savedWorld && !(SharesPlace(world) && SharesPlace(savedWorld)); }
 
-    // CMSG_CHAR_ENUM's body: true when it is the announce.  Reads 4 bytes when there are at least 4, then finishes the packet
-    bool ReadAnnounce(WorldPacket& recvData);
+    // CMSG_CHAR_ENUM's body: true when it is the announce.  Reads 4 bytes when there are at least 4, then (18.30c) with playSet given and the
+    // announce read, the play set block after it (ReadPlaySetBlock; playSet is left None without the announce), then finishes the packet
+    bool ReadAnnounce(WorldPacket& recvData, MWPlaySetBlock* playSet = nullptr);
+
+    // MW-DEV 18.30c: the play set block's one validation, from data's read position to its end, for the list request and for GM .mwplay inject.
+    // Never reads past the end; what follows the N bytes is left for a later version.  Malformed: version 0, no N, N 0 or past 32, fewer than N
+    // bytes.  Pure: no log, no session (WorldSession::ApplyMWPlaySet logs and stores)
+    MWPlaySetBlock ReadPlaySetBlock(ByteBuffer& data);
 
     // Queues the framed list's reads for an announced session; the session's HandleCharEnum(stock result, &holder) runs when they are back.
     // False (logged) when the reads could not be set up: the caller sends the legacy list
     bool QueueFramedList(WorldSession* session);
 
-    // Appends the block to a finished stock list (guids: the characters BuildEnumData accepted, in order) and refills the session's cache
-    void AppendBlock(MWEnumQueryHolder const& holder, std::vector<ObjectGuid> const& guids, WorldPacket& data,
+    // Appends the block to a finished stock list (guids: the characters BuildEnumData accepted, in order) and refills the session's cache.
+    // 18.30c: session answers "played" (WorldSession::PlaysWorld: the account's answer narrowed by the session's play set)
+    void AppendBlock(WorldSession const& session, MWEnumQueryHolder const& holder, std::vector<ObjectGuid> const& guids, WorldPacket& data,
         std::unordered_map<ObjectGuid::LowType, MWEnumCharacterCache>& cache);
 
     // One identity's reason (MWLoginIdentityResult): the single rule of the list, for 18.19's request and LoadFromDB's re-check too.  The saved
