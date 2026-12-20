@@ -4645,6 +4645,7 @@ public:
     void _TempUnsummonClassPet(Pet* pet);       // one live class pet put away temporarily (its entry recorded), as UnsummonPetTemporaryIfAny
     void _RecordTempUnsummonedPet(uint8 bucket, uint32 petNumber, uint32 spellId, uint8 world, uint32 key);
     void _UpdateClassPetHandover();             // Player::Update: the deferred handover (Rev 1 A.5)
+    void _MarkClassPetHandover();               // the focused guardian pet (no Pet) left the slot: the handover, if a held pet is out
     void _ResummonClassPets();                  // ResummonPetTemporaryUnSummonedIfAny with MW.ClassPets.Enable on (Rev 1 A.4)
     void _LoadClassPets();                      // LoadPet with MW.ClassPets.Enable on (Rev 1 C.5)
     void _ClearClassPetState();                 // the temporary list, the focus bucket and the handover (ReloadProfileFromDB)

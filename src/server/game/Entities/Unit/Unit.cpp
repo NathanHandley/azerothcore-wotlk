@@ -8005,7 +8005,13 @@ void Unit::SetMinion(Minion* minion, bool apply)
         if (minion->IsGuardianPet())
         {
             if (GetPetGUID() == minion->GetGUID())
+            {
                 SetPetGUID(ObjectGuid::Empty);
+                // MergedWorlds 24-P3 (Rev 1 A.5): a focused guardian pet with no Pet (a Water Elemental's end) leaves the slot as a permanent
+                // removal does; a held pet takes the focus by the same deferred handover (Player::RemovePet covers every Pet)
+                if (!minion->IsPet() && IsPlayer())
+                    ToPlayer()->_MarkClassPetHandover();
+            }
         }
         else if (minion->IsTotem())
         {

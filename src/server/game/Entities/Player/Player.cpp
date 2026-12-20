@@ -16837,6 +16837,15 @@ void Player::RemoveAllClassPets(PetSaveMode mode, bool returnreagent /*= false*/
     m_mwFocusHandoverPending = false;
 }
 
+void Player::_MarkClassPetHandover()
+{
+    if (s_mwClassPetsEnabled && HasAnyLiveClassPet())
+    {
+        m_mwFocusHandoverPending = true;
+        LOG_DEBUG("entities.pet", "MergedWorlds 24-P3: {} focused guardian pet gone: handover pending", GetName());
+    }
+}
+
 // Rev 1 A.5 (Lane Core Q-B): the deferred handover, consumed here on the map thread.  Nothing when a pet holds the slot again, and it waits while
 // the player is not in world or in a teleport.  The held pet is found again by guid on the player's map; none found, nothing happens
 void Player::_UpdateClassPetHandover()
