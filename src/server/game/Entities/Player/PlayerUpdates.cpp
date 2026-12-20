@@ -187,7 +187,8 @@ void Player::Update(uint32 p_time)
 
     m_achievementMgr->Update(p_time);
 
-    if (HasUnitState(UNIT_STATE_MELEE_ATTACKING) && !HasUnitState(UNIT_STATE_CASTING) && !HasUnitState(UNIT_STATE_CHARGING))
+    // MergedWorlds (CORE-QUEUE 8g): a cast a module says keeps full combat (an EverQuest Bard song) keeps the swings going
+    if (HasUnitState(UNIT_STATE_MELEE_ATTACKING) && (!HasUnitState(UNIT_STATE_CASTING) || IsKeepingCombatWhileCasting()) && !HasUnitState(UNIT_STATE_CHARGING))
     {
         if (Unit* victim = GetVictim())
         {

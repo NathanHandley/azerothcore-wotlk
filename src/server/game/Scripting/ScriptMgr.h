@@ -649,6 +649,7 @@ public: /* UnitScript */
     bool IfNormalAttackTarget(Unit const* attacker, Unit const* target, SpellInfo const* bySpell, bool& isValid); // MergedWorlds
     void OnUnitKnockBack(Unit* target, Spell* spell, uint8 effIndex, float& speedXY, float& speedZ); // MergedWorlds
     bool IfNormalAssistTarget(Unit const* assister, Unit const* target, SpellInfo const* bySpell, bool& isValid); // MergedWorlds
+    bool IsUnitKeepingCombatWhileCasting(Unit const* unit); // MergedWorlds (CORE-QUEUE 8g)
 
 public: /* MovementHandlerScript */
     void OnPlayerMove(Player* player, MovementInfo movementInfo, uint32 opcode);
