@@ -6105,6 +6105,7 @@ void Player::_LoadServicePicks(PreparedQueryResult result)
     m_mwServicePicks.clear();
     m_mwServicePickFirstTryMS = 0;
     m_mwServicePickLastRefusal.clear();
+    m_mwServicePickGiveUpRefusals = 0;
     if (!result)
         return;
     do
@@ -6189,14 +6190,56 @@ void Player::_UpdateServicePickLanding(uint32 diff, uint8 world, uint8 plane, ui
         permanent = Acore::StringFormat("the tries ran past one hour this session (the last refusal: {})", m_mwServicePickLastRefusal);
     if (!permanent.empty())
     {
-        std::string refusal, outcome;
-        if (ChangeClassMatrixAttributes(values.role, values.secondaryRole, values.alignment, &refusal, &outcome, MW_SERVICE_PICK_GIVE_UP))
+        // Lane Core M2: the give-up itself can have no way through.  When the new values close the Primary and no class would be open as the
+        // Primary (FindFallbackPrimaryClass, as ChangeClassMatrixAttributes asks it), or after 3 refused give-ups in the session, the picks end:
+        // their rows are deleted in their own transaction, the old values and pair stay (a consistent state), one ERROR line gives both reasons.
+        // Without this the rows would wait forever and N1 would refuse every switch and change of values
+        std::string terminal;
+        MWActiveClass const& seatedPrimary = GetPrimaryClass();
+        MWActiveClass const& seatedSecondary = GetSecondaryClass();
+        uint32 const primaryReasons = seatedPrimary.IsSet() ? sMWClassMgr->GetClassClosedReasons(seatedPrimary.cls, GetIdentityGender(seatedPrimary.cls.world),
+            values.alignment, values.role, values.secondaryRole) : 0;
+        if (primaryReasons)
         {
-            LOG_WARN("server.mwclass", "character service: player {} ({}): the service picks could not land ({}); the values {} land with the fallback pair ({})",
-                GetName(), GetGUID().GetCounter(), permanent, valuesText, outcome);
-            return;
+            uint32 const secondaryReasons = seatedSecondary.IsSet() ? sMWClassMgr->GetClassClosedReasons(seatedSecondary.cls,
+                GetIdentityGender(seatedSecondary.cls.world), values.alignment, values.role, values.secondaryRole) : 0;
+            if (!FindFallbackPrimaryClass(values.role, values.secondaryRole, values.alignment, secondaryReasons == 0 && seatedSecondary.IsSet() ? seatedSecondary.cls
+                : MWClassId()).IsSet())
+                terminal = Acore::StringFormat("the values close the Primary {} ({}) and no class would be open as the Primary", GetSwitchClassText(seatedPrimary.cls),
+                    MWClassMgr::GetClassClosedReasonText(primaryReasons));
         }
-        backOff(Acore::StringFormat("the give-up ({}) was refused: {}", permanent, refusal));
+        if (terminal.empty())
+        {
+            std::string refusal, outcome;
+            if (ChangeClassMatrixAttributes(values.role, values.secondaryRole, values.alignment, &refusal, &outcome, MW_SERVICE_PICK_GIVE_UP))
+            {
+                LOG_WARN("server.mwclass", "character service: player {} ({}): the service picks could not land ({}); the values {} land with the fallback pair ({})",
+                    GetName(), GetGUID().GetCounter(), permanent, valuesText, outcome);
+                return;
+            }
+            if (++m_mwServicePickGiveUpRefusals < 3)
+            {
+                backOff(Acore::StringFormat("the give-up ({}) was refused: {}", permanent, refusal));
+                return;
+            }
+            terminal = Acore::StringFormat("the give-up was refused 3 times this session (the last: {})", refusal);
+        }
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_SERVICE_PICKS);
+        stmt->SetData(0, GetGUID().GetCounter());
+        trans->Append(stmt);
+        CharacterDatabase.CommitTransaction(trans);
+        LOG_ERROR("server.mwclass", "character service: player {} ({}): the service picks are dropped: they could not land ({}) and could not be given up ({}); the "
+            "values {} are not applied, the classes and values stay as they were ({})", GetName(), GetGUID().GetCounter(), permanent, terminal, valuesText,
+            GetMatrixValuesText(m_mwClassSet.role, m_mwClassSet.secondaryRole, m_mwClassSet.alignment));
+        m_mwServicePicks.clear();
+        m_mwServicePickRows.clear();
+        m_mwServicePickRecords.clear();
+        m_mwServicePickFirstTryMS = 0;
+        m_mwServicePickLastRefusal.clear();
+        m_mwServicePickGiveUpRefusals = 0;
+        m_mwBorderAttempts = 0;
+        m_mwBorderRetryTimer = 0;
         return;
     }
 
@@ -6378,6 +6421,7 @@ void Player::_OnServicePickLanded(uint8 servicePick, char const* path, std::stri
     m_mwServicePickRecords.clear();
     m_mwServicePickFirstTryMS = 0;
     m_mwServicePickLastRefusal.clear();
+    m_mwServicePickGiveUpRefusals = 0;
     m_mwBorderAttempts = 0;
     m_mwBorderRetryTimer = 0;
 }

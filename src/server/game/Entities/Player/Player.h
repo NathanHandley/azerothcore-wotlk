@@ -5978,6 +5978,7 @@ private:
     std::vector<MWServicePick> m_mwServicePicks;
     uint32 m_mwServicePickFirstTryMS = 0;
     std::string m_mwServicePickLastRefusal;
+    uint8 m_mwServicePickGiveUpRefusals = 0;    // MW-DEV 18.27 1C M2: refused give-ups this session (3 end the picks)
     std::vector<MWWorldSetRow> m_mwServicePickRows;
     std::vector<MWActiveClass> m_mwServicePickRecords;
     uint32 m_mwBorderRetryTimer = 0;
