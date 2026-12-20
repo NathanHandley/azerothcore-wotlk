@@ -435,7 +435,18 @@ bool WorldSession::ApplyMWPlaySet(MWPlaySetBlock const& block, char const* sourc
         return false;
     if (block.Result == MWPlaySetRead::Malformed)
     {
-        LOG_WARN("server.mwclass", "play set: account {}: {}; ignored, the stored set is kept ({})", GetAccountId(), block.Why, source);
+        // Lane Core's review nit: a malformed block from the client (the list request) WARNs once per session, then DEBUG, like the frozen store;
+        // the GM's .mwplay inject (an explicit tool, cases Y5) WARNs every time
+        bool const fromClient = std::string_view(source) == "list";
+        if (!fromClient || !_mwPlaySetMalformedWarned)
+        {
+            if (fromClient)
+                _mwPlaySetMalformedWarned = true;
+            LOG_WARN("server.mwclass", "play set: account {}: {}; ignored, the stored set is kept ({}{})", GetAccountId(), block.Why, source,
+                fromClient ? "; later ones DEBUG" : "");
+        }
+        else
+            LOG_DEBUG("server.mwclass", "play set: account {}: {}; ignored, the stored set is kept ({})", GetAccountId(), block.Why, source);
         return false;
     }
     // Review N2: the set is frozen once a player loads (map threads read it through PlaysWorld)
