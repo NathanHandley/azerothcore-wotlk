@@ -5,7 +5,8 @@
  *                           (Player::IsClassLent: a Secondary of the Primary's world that its handler lends) reads "lent", any other "not lent".
  *                           31-B0 later adds its at-work state to the same lines and replaces the last one
  *   .mwb charmspells        (MW-DEV CORE-QUEUE 8m-A) the targeted charmed creature's spell list (MWCharmSpells.h): one line per entry, each
- *                           starting "mwb charmspells", with its source, floor, autocast state and bar slot, then the bar and the totals
+ *                           starting "mwb charmspells", with its source, floor, autocast state, bar slot and running cooldown, then the bar, the
+ *                           totals and whether its own AI authors the charm
  *
  * Read-only, so no HasLowerSecurity test (as .mwclass info and .mwpet list).  From chat it runs in the world session update, from the console
  * after the maps have updated, so it may read a player on another map as long as it writes nothing.  The help text is a `command` table row
@@ -153,9 +154,9 @@ public:
             }
             if (entry.Source <= MW_CHARM_SPELL_DEFAULT)
                 ++counts[entry.Source];
-            handler->PSendSysMessage("mwb charmspells {} {}: floor {} ms, {}{}, bar {}, data {}", entry.SpellId, CharmSpellSourceName(entry.Source),
+            handler->PSendSysMessage("mwb charmspells {} {}: floor {} ms, {}{}, bar {}, data {}, cd {} ms", entry.SpellId, CharmSpellSourceName(entry.Source),
                 entry.CooldownFloorMs, entry.IsListed() ? CharmSpellStateName(entry.State) : "stock", entry.Passive ? ", passive" : "",
-                barSlot < 0 ? std::string("-") : std::to_string(barSlot), entry.ModuleData);
+                barSlot < 0 ? std::string("-") : std::to_string(barSlot), entry.ModuleData, creature->GetSpellCooldown(entry.SpellId));
         }
 
         std::string bar;
