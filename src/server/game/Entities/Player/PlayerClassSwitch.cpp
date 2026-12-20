@@ -4823,6 +4823,8 @@ void Player::_PerformClassSwitch()
     // OnPlayerMetaBonusChanged) when it differs from what the stats last saw, the compute before the reload included
     RecomputeMetaBonus(request.border ? "a border" : "a class switch");
     sScriptMgr->OnPlayerClassSetChanged(this);
+    // MW-DEV 75a (PLAN-75a section 3 item 3): the spell owners' list for the new set, after the spell list (FinishProfileSwap) and 0x540, forced
+    SendSpellOwners(true, "switch");
     if (request.border)
     {
         // Stage 10 chunk 10.11 (research 15b sections 2.4 and 5.2): a border says what the character enters as, and names the classes that rest (held, not

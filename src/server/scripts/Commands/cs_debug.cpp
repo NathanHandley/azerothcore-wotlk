@@ -201,6 +201,8 @@ public:
             // Stage 6 chunk 6.1: the class-spell registry seen from a character and over the database, and a class's own level (D107)
             { "spells",         HandleMWClassSpellsCommand,            rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "spellcoverage",  HandleMWClassSpellCoverageCommand,     rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            // MW-DEV 75a (PLAN-75a section 5, Rev 1 MF1): SMSG_MW_SPELL_OWNERS as it would be built now, against the last one sent; read only
+            { "spellowners",    HandleMWClassSpellOwnersCommand,       rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             // Stage 6 chunk 6.5 (W7): each skill line's trained, shown and counted value and maximum, and whether the level holds it
             { "skills",         HandleMWClassSkillsCommand,            rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "level",          HandleMWClassLevelCommand,             rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
@@ -4908,6 +4910,107 @@ public:
     // "would"): a gated spell in the spell map that an active class has a row for would be taken into the learned record at the first login and then
     // be unlocked or locked; one no active class has a row for stays a live row (the fourth case, D88).  Spells of the map with no level row are listed
     // by id at the end.  Read only.  The world thread while no map updates (a command)
+    // MW-DEV 75a (PLAN-75a section 5, Rev 1 MF1): .mwclass spellowners [name], an online player.  Reads only: builds through CollectSpellOwners and the
+    // shared serializer (the same bytes SendSpellOwners would send), and never sends nor touches the cache or the mark.  The world thread, maps idle
+    static bool HandleMWClassSpellOwnersCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
+    {
+        Player* player = GetMWClassCommandPlayer(handler, playerTarget);
+        if (!player)
+            return false;
+
+        std::vector<MWSpellOwnerEntry> entries;
+        std::array<MWSeatedAbilities, MAX_MW_CLASS_SLOTS> seated;
+        player->CollectSpellOwners(entries, &seated);
+        WorldPacket data(SMSG_MW_SPELL_OWNERS, 4 + 8 * entries.size());
+        uint32 const written = Player::SerializeSpellOwners(entries, data);
+        std::vector<uint8> bytes(data.contents(), data.contents() + data.size());
+        uint32 const hash = Player::GetSpellOwnersHash(bytes);
+
+        std::string countText = Acore::StringFormat("{} entries", written);
+        if (entries.size() > written)
+            countText += Acore::StringFormat(" (of {}: cut at {}, {} dropped)", uint32(entries.size()), uint32(MW_SPELL_OWNERS_MAX_ENTRIES), uint32(entries.size()) - written);
+        std::string sentText = "last sent none";
+        if (player->WasSpellOwnersSent())
+        {
+            std::vector<uint8> const& last = player->GetLastSpellOwnersPacket();
+            sentText = Acore::StringFormat("last sent {} bytes hash {:08X} ({})", uint32(last.size()), Player::GetSpellOwnersHash(last), last == bytes ? "same" : "differs");
+        }
+        handler->PSendSysMessage("mwclass spellowners {} ({}): v{}, {}, {} bytes, hash {:08X}; {}, sends {}, dirty {}", player->GetName(), player->GetGUID().GetCounter(),
+            uint32(MW_SPELL_OWNERS_PACKET_VERSION), countText, uint32(bytes.size()), hash, sentText, player->GetSpellOwnersSendCount(),
+            player->IsSpellOwnersDirty() ? "yes" : "no");
+
+        // Up to 20 "id name" items of a list, then "+N more"
+        auto listText = [](std::vector<std::string> const& items) -> std::string
+        {
+            std::string text;
+            for (std::size_t i = 0; i < items.size() && i < 20; ++i)
+                text += (i ? ", " : "") + items[i];
+            if (items.size() > 20)
+                text += Acore::StringFormat(", +{} more", uint32(items.size() - 20));
+            return text;
+        };
+
+        MWClassSet const& classSet = player->GetClassSet();
+        std::array<std::vector<std::string>, MAX_MW_CLASS_SLOTS> slotItems;
+        std::vector<std::string> charWideItems;
+        std::vector<std::string> severalItems;
+        std::vector<std::string> noOwnerItems;
+        for (MWSpellOwnerEntry const& entry : entries)
+        {
+            std::string const item = Acore::StringFormat("{} {}", entry.spellId, GetMWClassSpellName(entry.spellId));
+            uint32 owners = 0;
+            for (uint8 slot = 0; slot < MAX_MW_CLASS_SLOTS; ++slot)
+                if (entry.ownerMask & (1u << slot))
+                {
+                    slotItems[slot].push_back(item);
+                    ++owners;
+                }
+            if (entry.charWide != 0)
+                charWideItems.push_back(item);
+            else if (owners >= 2)
+                severalItems.push_back(Acore::StringFormat("{} (mask {})", item, uint32(entry.ownerMask)));
+            else if (owners == 0)
+                noOwnerItems.push_back(Acore::StringFormat("{} (world {})", item, MWWorlds::GetWorldName(entry.world)));
+        }
+
+        // Each slot line counts the entries with its bit set
+        for (uint8 slot = 0; slot < MAX_MW_CLASS_SLOTS; ++slot)
+        {
+            MWActiveClass const& active = classSet.slots[slot];
+            if (!active.IsSet())
+            {
+                handler->PSendSysMessage("  slot {} {}: none", uint32(slot) + 1, GetMWClassSlotName(slot));
+                continue;
+            }
+            handler->PSendSysMessage("  slot {} {} {} {}: {} entries{}{}", uint32(slot) + 1, GetMWClassSlotName(slot), MWWorlds::GetWorldName(active.cls.world),
+                sMWClassMgr->GetClassName(active.cls), uint32(slotItems[slot].size()), slotItems[slot].empty() ? "" : ": ", listText(slotItems[slot]));
+        }
+        handler->PSendSysMessage("  character-wide {}{}{}", uint32(charWideItems.size()), charWideItems.empty() ? "" : ": ", listText(charWideItems));
+        handler->PSendSysMessage("  several slots {}{}{}", uint32(severalItems.size()), severalItems.empty() ? "" : ": ", listText(severalItems));
+        handler->PSendSysMessage("  no seated owner {}{}{}", uint32(noOwnerItems.size()), noOwnerItems.empty() ? "" : ": ", listText(noOwnerItems));
+
+        // The handlers' notUsable lists (GetSeatedAbilities): not on the v1 wire
+        std::string elsewhereText;
+        for (uint8 slot = 0; slot < MAX_MW_CLASS_SLOTS; ++slot)
+        {
+            MWActiveClass const& active = classSet.slots[slot];
+            if (!active.IsSet())
+                continue;
+            MWSeatedAbilities const& abilities = seated[slot];
+            std::vector<std::string> items;
+            for (std::size_t i = 0; i < abilities.notUsable.size(); ++i)
+            {
+                uint8 const reason = i < abilities.reason.size() ? abilities.reason[i] : 0;
+                items.push_back(Acore::StringFormat("{} {} (reason {})", abilities.notUsable[i], GetMWClassSpellName(abilities.notUsable[i]),
+                    reason == 1 ? "another world" : (reason == 2 ? "not the class in use" : "unknown")));
+            }
+            elsewhereText += Acore::StringFormat("{}slot {} {} {}: {}{}{}", elsewhereText.empty() ? "" : "; ", uint32(slot) + 1, MWWorlds::GetWorldName(active.cls.world),
+                sMWClassMgr->GetClassName(active.cls), uint32(items.size()), items.empty() ? "" : ": ", listText(items));
+        }
+        handler->PSendSysMessage("  seated elsewhere (module, not on the wire): {}", elsewhereText.empty() ? "no seated class" : elsewhereText);
+        return true;
+    }
+
     static bool HandleMWClassSpellsCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
     {
         Player* player = GetMWClassCommandPlayer(handler, playerTarget);

@@ -3230,6 +3230,23 @@ void Player::InitStatsForLevel(bool reapplyMods)
         pet->SynchronizeLevelWithOwner();
 }
 
+// MW-DEV 75a (PLAN-75a section 2 (a)): SendInitialSpells' filter of the spell map, as it was inline there; SMSG_MW_SPELL_OWNERS lists the same spells
+bool Player::IsInitialSpellsEntry(uint32 spellId, PlayerSpell const* spell, SpellShapeshiftFormEntry const* shapeInfo) const
+{
+    if (!spell || spell->State == PLAYERSPELL_REMOVED)
+        return false;
+
+    if (!spell->Active || !spell->IsInSpec(GetActiveSpec()))
+        return false;
+
+    // Form spells are shown by the client from its own SpellShapeshiftForm.dbc and never sent as learned
+    if (shapeInfo && spell->State == PLAYERSPELL_TEMPORARY &&
+        std::ranges::find(shapeInfo->stanceSpell, spellId) != std::ranges::end(shapeInfo->stanceSpell))
+        return false;
+
+    return true;
+}
+
 void Player::SendInitialSpells()
 {
     uint32 curTime = GameTime::GetGameTimeMS().count();
@@ -3248,14 +3265,8 @@ void Player::SendInitialSpells()
 
     for (PlayerSpellMap::const_iterator itr = m_spells.begin(); itr != m_spells.end(); ++itr)
     {
-        if (itr->second->State == PLAYERSPELL_REMOVED)
-            continue;
-
-        if (!itr->second->Active || !itr->second->IsInSpec(GetActiveSpec()))
-            continue;
-
-        if (shapeInfo && itr->second->State == PLAYERSPELL_TEMPORARY &&
-            std::ranges::find(shapeInfo->stanceSpell, itr->first) != std::ranges::end(shapeInfo->stanceSpell))
+        // MW-DEV 75a: the filter is shared with SMSG_MW_SPELL_OWNERS (IsInitialSpellsEntry), unchanged
+        if (!IsInitialSpellsEntry(itr->first, itr->second, shapeInfo))
             continue;
 
         data << uint32(itr->first);
@@ -3819,6 +3830,8 @@ bool Player::_addSpell(uint32 spellId, uint8 addSpecMask, bool temporary, bool l
             itr->second->State = PLAYERSPELL_CHANGED;
         itr->second->Active = true;
         itr->second->specMask |= addSpecMask;
+        // MW-DEV 75a (PLAN-75a section 3 "Marks"): the spell map changed; SMSG_MW_SPELL_OWNERS is built again at the next update
+        MarkSpellOwnersChanged();
 
         if (!spellIsNew)
             return true;
@@ -3831,6 +3844,8 @@ bool Player::_addSpell(uint32 spellId, uint8 addSpecMask, bool temporary, bool l
         newspell->specMask = addSpecMask;
 
         m_spells[spellId] = newspell;
+        // MW-DEV 75a: the spell map changed (also when a return below leaves the new entry in it)
+        MarkSpellOwnersChanged();
     }
 
     // pussywizard: return if spell not in current spec
@@ -4041,6 +4056,10 @@ uint8 Player::GetLearnSpellSpecMask(uint32 spellId) const
 
 void Player::removeSpell(uint32 spell_id, uint8 removeSpecMask, bool onlyTemporary, bool sendPacket /*= true*/)
 {
+    // MW-DEV 75a (PLAN-75a Rev 1 nits): SMSG_MW_SPELL_OWNERS is built again at the next update, marked before every early return below (the learned
+    // record's row may go even when the map has no entry): a false mark costs one rebuild and no send
+    MarkSpellOwnersChanged();
+
     // MergedWorlds class system, stage 6 chunk 6.2 (research 11 section 3.3, "What leaves the record"): an explicit unlearn (GM .unlearn, .reset spells,
     // an unlearn effect, a script) of a learned class spell forgets the record's row too, also for a spell that is locked or dormant (not in the map).
     // Never a load's clean-up or a skill line's removal (m_mwKeepLearnedOnRemove), nor a temporary removal (a talent's, a skill line's, a form's)
@@ -13074,7 +13093,7 @@ void Player::SetGroup(Group* group, int8 subgroup)
     UpdateObjectVisibility(false);
 }
 
-void Player::SendInitialPacketsBeforeAddToMap()
+void Player::SendInitialPacketsBeforeAddToMap(MWInitialPacketsReason reason)
 {
     // MergedWorlds stage 10 chunk 10.2: the arrival ends a forced leave's hold, before the modules' arrival hooks (the last line) enter a form
     m_mwGameFormHeld = false;
@@ -13121,6 +13140,21 @@ void Player::SendInitialPacketsBeforeAddToMap()
 
     SendInitialSpells();
     SendUnlearnSpells();
+    // MW-DEV 75a (PLAN-75a section 3 item 1, Rev 1 MF2): SMSG_MW_SPELL_OWNERS after the spell list, before the modules' arrival hook (the last line: a
+    // form it begins marks the list, so one follow-up send at the first update is expected).  The login and a reconnect forced; a far teleport only
+    // when the list differs from the last one sent
+    switch (reason)
+    {
+        case MW_INITIAL_PACKETS_LOGIN:
+            SendSpellOwners(true, "login");
+            break;
+        case MW_INITIAL_PACKETS_RECONNECT:
+            SendSpellOwners(true, "reconnect");
+            break;
+        default:
+            SendSpellOwners(false, "teleport");
+            break;
+    }
 
     SendInitialActionButtons();
     m_reputationMgr->SendInitialReputations();
@@ -17404,6 +17438,9 @@ void Player::ActivateSpec(uint8 spec)
     }
 
     sScriptMgr->OnPlayerAfterSpecSlotChanged(this, GetActiveSpec());
+
+    // MW-DEV 75a (PLAN-75a section 3 "Marks"): another spec lists other spells (IsInSpec); SMSG_MW_SPELL_OWNERS is built again at the next update
+    MarkSpellOwnersChanged();
 }
 
 void Player::LoadActions(PreparedQueryResult result)

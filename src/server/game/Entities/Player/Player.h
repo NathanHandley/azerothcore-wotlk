@@ -48,6 +48,8 @@
 #include "TradeData.h"
 #include "Unit.h"
 #include "WorldSession.h"
+#include <array>
+#include <atomic>
 #include <bitset>
 #include <functional>
 #include <map>
@@ -146,7 +148,7 @@ struct PlayerSpell
     PlayerSpellState State : 7; // UPPER CASE TO CAUSE CONSOLE ERRORS (CHECK EVERY USAGE)!
     bool Active            : 1; // UPPER CASE TO CAUSE CONSOLE ERRORS (CHECK EVERY USAGE)! lower rank of a spell are not useable, but learnt
     uint8 specMask         : 8;
-    bool IsInSpec(uint8 spec) { return (specMask & (1 << spec)); }
+    bool IsInSpec(uint8 spec) const { return (specMask & (1 << spec)); }   // MW-DEV 75a: const (Player::IsInitialSpellsEntry)
 };
 
 struct PlayerTalent
@@ -404,6 +406,15 @@ struct PvPInfo
     bool IsInFFAPvPArea{false};                ///> Marks if player is in an FFAPvP area (such as Gurubashi Arena)
     time_t EndTimer{0};                        ///> Time when player unflags himself for PvP (flag removed after 5 minutes)
     time_t FFAPvPEndTimer{0};                  ///> Time when player unflags himself for FFA PvP (flag removed after 30 sec)
+};
+
+// MW-DEV 75a (PLAN-75a Rev 1 MF2): which arrival Player::SendInitialPacketsBeforeAddToMap serves, so SMSG_MW_SPELL_OWNERS (0x560) goes with the right
+// why: the login and a reconnect forced, a far teleport only when the list differs from the last one sent.  No default: every caller names its own
+enum MWInitialPacketsReason : uint8
+{
+    MW_INITIAL_PACKETS_LOGIN        = 0,    // CharacterHandler: HandlePlayerLogin
+    MW_INITIAL_PACKETS_RECONNECT    = 1,    // CharacterHandler: a reconnect to a character still in the world
+    MW_INITIAL_PACKETS_TELEPORT     = 2     // MovementHandler: every far teleport (MSG_MOVE_WORLDPORT_ACK)
 };
 
 enum DuelState
@@ -1758,7 +1769,7 @@ public:
     [[nodiscard]] bool IsFalling() const;
     bool IsInAreaTriggerRadius(AreaTrigger const* trigger, float delta = 0.f) const;
 
-    void SendInitialPacketsBeforeAddToMap();
+    void SendInitialPacketsBeforeAddToMap(MWInitialPacketsReason reason);   // MW-DEV 75a: reason, for SMSG_MW_SPELL_OWNERS (no default)
     void SendInitialPacketsAfterAddToMap();
     void SendTransferAborted(uint32 mapid, TransferAbortReason reason, uint8 arg = 0);
     void SendInstanceResetWarning(uint32 mapid, Difficulty difficulty, uint32 time, bool onEnterMap);
@@ -3301,6 +3312,37 @@ public:
     void SendClassSpells(bool force = false);
     void BuildClassSpellsPacket(WorldPacket& data) const;
 
+    // MW-DEV 75a (PLAN-75a Rev 1; research 23 3.10; PlayerSpellOwners.cpp): SMSG_MW_SPELL_OWNERS (0x560), for every spell the client lists, which seated
+    // slots own it (1 Primary, 2 Secondary, 4 Bonus), its world and its character-wide reasons.  Sent to every character: at the login after
+    // SMSG_INITIAL_SPELLS (forced), at a reconnect (forced), at a far teleport (only when it differs), at the end of a class switch after 0x540
+    // (forced), and from Player::Update when marked (only when it differs, at most once per update).  Built and sent only on the player's own thread
+    // (its map thread, or the world thread at the login, a reconnect and a far teleport, while the player is on no map), as 0x541 is.
+    //
+    // The list's entries, sorted by spellId and not capped: the spells SMSG_INITIAL_SPELLS lists (under its filter, IsInitialSpellsEntry), the
+    // learned record's locked entries not in the spell map (0x541's locked spells; none in a game form), and every id a world handler put in a seated slot's inUse
+    // (MWClassWorldHandler::GetSeatedAbilities); each once.  seated: when given, each slot's handler answer (the GM command).  Reads only
+    void CollectSpellOwners(std::vector<MWSpellOwnerEntry>& entries, std::array<MWSeatedAbilities, MAX_MW_CLASS_SLOTS>* seated = nullptr) const;
+    // The v1 packet of these entries (the first MW_SPELL_OWNERS_MAX_ENTRIES); the number written
+    static uint32 SerializeSpellOwners(std::vector<MWSpellOwnerEntry> const& entries, WorldPacket& data);
+    // CollectSpellOwners and SerializeSpellOwners; the full count (above MW_SPELL_OWNERS_MAX_ENTRIES when the packet was cut).  Reads only
+    uint32 BuildSpellOwnersPacket(WorldPacket& data) const;
+    // FNV-1a 32 over the packet's bytes (the log line's and the GM command's hash)
+    static uint32 GetSpellOwnersHash(std::vector<uint8> const& bytes);
+    // force: sent whatever was sent before; otherwise only when nothing was sent yet or the bytes differ from the last ones sent.  why: the log line's
+    // (login, reconnect, teleport, switch, update).  Every build clears the mark first.  The player's own thread only
+    void SendSpellOwners(bool force, char const* why);
+    // Asks for a rebuild at the next update (the dirty path sends only when the bytes differ).  The one call any thread may make (an atomic store)
+    void MarkSpellOwnersChanged() { m_mwSpellOwnersDirty.store(true, std::memory_order_relaxed); }
+    // The dirty path, from Player::Update only: in the world, not loading, not in a switch's reload, with a session; else the mark waits
+    void ProcessSpellOwnersChange();
+    // A reconnect: the client holds no list (the next send is compared with nothing)
+    void ForgetSentSpellOwners() { m_mwLastSpellOwnersPacket.clear(); m_mwSpellOwnersSent = false; }
+    // For .mwclass spellowners (the world thread, the maps idle)
+    [[nodiscard]] std::vector<uint8> const& GetLastSpellOwnersPacket() const { return m_mwLastSpellOwnersPacket; }
+    [[nodiscard]] bool WasSpellOwnersSent() const { return m_mwSpellOwnersSent; }
+    [[nodiscard]] uint32 GetSpellOwnersSendCount() const { return m_mwSpellOwnersSendCount; }
+    [[nodiscard]] bool IsSpellOwnersDirty() const { return m_mwSpellOwnersDirty.load(std::memory_order_relaxed); }
+
     // MergedWorlds class switch engine (PlayerClassSwitch.cpp; DESIGN.md 5 and appendix B.3).  BeginClassSwitch checks the switch, then the
     // player casts castSpellId (0: no cast); the switch itself is carried out on the player's next update after the cast went through
     // (_UpdateClassSwitch, on the map thread), never inside the spell.  Every refusal tells the player why, and is also written to refusal when
@@ -3595,6 +3637,9 @@ public:
 
     void SendProficiency(ItemClass itemClass, uint32 itemSubclassMask);
     void SendInitialSpells();
+    // MW-DEV 75a (PLAN-75a section 2 (a)): whether SMSG_INITIAL_SPELLS lists this spell map entry (not removed, active, in the active spec, not a
+    // temporary stance spell of the current form, shapeInfo: GetShapeshiftForm's entry or null).  SendInitialSpells and CollectSpellOwners share it
+    [[nodiscard]] bool IsInitialSpellsEntry(uint32 spellId, PlayerSpell const* spell, SpellShapeshiftFormEntry const* shapeInfo) const;
     // MergedWorlds (stage 6 chunk 6.2, research 11 section 2.9): quiet writes the trailing byte 1 the client reads as "no chat line, no action bar
     // change" (also forced while UpdateClassSpells runs, m_mwQuietSpellPackets)
     void SendLearnPacket(uint32 spellId, bool learn, bool quiet = false);
@@ -5673,6 +5718,14 @@ protected:
     // MW-DEV stage 10 chunk 10.5 (TODO T108 e): a game form started or ended, so SMSG_MW_CLASS_SPELLS goes again at the next safe point
     // (ProcessClassSpellsChange), with its locked entries dormant while the form is on (BuildClassSpellsPacket)
     bool m_mwClassSpellsFormResend = false;
+    // MW-DEV 75a (PLAN-75a section 3, Rev 1 nits): SMSG_MW_SPELL_OWNERS.  The mark is the one member another thread may write (relaxed store and
+    // exchange); the rest is the player's own thread's: the last bytes sent, whether any were sent (ForgetSentSpellOwners clears both), the sends
+    // this session (the GM command) and whether the cap's error line was written this session (MF3)
+    std::atomic<bool> m_mwSpellOwnersDirty{false};
+    std::vector<uint8> m_mwLastSpellOwnersPacket;
+    bool m_mwSpellOwnersSent = false;
+    uint32 m_mwSpellOwnersSendCount = 0;
+    bool m_mwSpellOwnersCapLogged = false;
     uint32 m_mwLastBuildFlipMS = 0;
     bool m_mwBuildFlipped = false;
     // Stage 6 chunk 6.4c (glyph pages; the player's own thread): the WoW Secondary's own page and its Secondary page under the current Primary, as

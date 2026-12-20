@@ -395,6 +395,10 @@ void Player::Update(uint32 p_time)
     // skill line lost with a learned spell on it) has the learned spells' states worked out here
     ProcessClassSpellsChange();
 
+    // MW-DEV 75a (PLAN-75a section 3 item 4): SMSG_MW_SPELL_OWNERS built again when marked (a learn, an unlearn, a spec, a class set change, a form, a
+    // module's answer), after the class spells' states above; sent only when the bytes differ.  At most once per update
+    ProcessSpellOwnersChange();
+
     // MergedWorlds Meta Progression, 30-M2b-core: a Meta spec switch under way, cancelled (a move, combat, death, a class switch, logout) or landed here;
     // before the block below, so a landing's rows are written in this update
     if (m_mwMeta && m_mwMeta->specSwitch.active)

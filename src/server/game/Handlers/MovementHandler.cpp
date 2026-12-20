@@ -116,7 +116,7 @@ void WorldSession::HandleMoveWorldportAck()
 
     GetPlayer()->UpdatePositionData();
 
-    GetPlayer()->SendInitialPacketsBeforeAddToMap();
+    GetPlayer()->SendInitialPacketsBeforeAddToMap(MW_INITIAL_PACKETS_TELEPORT);   // MW-DEV 75a: SMSG_MW_SPELL_OWNERS only when it differs, why teleport
 
     if (GetPlayer()->GetPendingFlightChange() <= GetPlayer()->GetMapChangeOrderCounter())
     {

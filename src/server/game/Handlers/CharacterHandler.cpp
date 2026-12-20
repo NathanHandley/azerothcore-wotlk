@@ -1431,7 +1431,7 @@ void WorldSession::HandlePlayerLoginFromDB(LoginQueryHolder const& holder)
     data << uint32(0);
     SendPacket(&data);
 
-    pCurrChar->SendInitialPacketsBeforeAddToMap();
+    pCurrChar->SendInitialPacketsBeforeAddToMap(MW_INITIAL_PACKETS_LOGIN);   // MW-DEV 75a: SMSG_MW_SPELL_OWNERS forced, why login
 
     //Show cinematic at the first time that player login
     if (!pCurrChar->getCinematic())
@@ -1775,7 +1775,9 @@ void WorldSession::HandlePlayerLoginToCharInWorld(Player* pCurrChar)
     pCurrChar->ForgetSentSpellMods();
     // MW-DEV 66e-1 (Lane Core M1): nor has it the transmog state: the reconnect gets the login 0x550 again
     pCurrChar->ForgetSentTransmogState();
-    pCurrChar->SendInitialPacketsBeforeAddToMap();
+    // MW-DEV 75a (PLAN-75a section 3 item 2, Rev 1 MF2): nor the spell owners' list: the cache starts empty, and the send below is forced (why reconnect)
+    pCurrChar->ForgetSentSpellOwners();
+    pCurrChar->SendInitialPacketsBeforeAddToMap(MW_INITIAL_PACKETS_RECONNECT);
 
     // necessary actions from AddPlayerToMap:
     pCurrChar->GetMap()->SendInitTransports(pCurrChar);

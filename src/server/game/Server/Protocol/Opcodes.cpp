@@ -1475,6 +1475,7 @@ void OpcodeTable::Initialize()
     /*0x55B*/ DEFINE_HANDLER(CMSG_MW_CLASS_PAIR,                                                    STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWClassPairOpcode                  );
     /*0x55C*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_EQUIP_SETS, STATUS_NEVER); // MW-DEV 67a: Player::SendEquipSets
     /*0x55D*/ DEFINE_HANDLER(CMSG_MW_EQUIP_SET,                                                     STATUS_LOGGEDIN,   PROCESS_INPLACE,        &WorldSession::HandleMWEquipSetOpcode                   ); // MW-DEV 67a: wearing a set moves items, so where the stock item opcodes and 0x546 run
+    /*0x560*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_SPELL_OWNERS, STATUS_NEVER); // MW-DEV 75a: Player::SendSpellOwners (the player's own thread)
     /*0x561*/ DEFINE_HANDLER(CMSG_MW_LINK_CAST_INTENT,                                              STATUS_LOGGEDIN,   PROCESS_THREADSAFE,     &WorldSession::HandleMWLinkCastIntentOpcode             ); // MergedWorlds Ability Link (29-E1): the map thread, as CMSG_CAST_SPELL right after it, so the two stay in order
     /*0x562*/ DEFINE_HANDLER(CMSG_MW_ACTION_LINK_SET,                                               STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWActionLinkSetOpcode              ); // MergedWorlds Ability Link (29-E1): the world thread, as CMSG_SET_ACTION_BUTTON
     /*0x563*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_ACTION_LINKS, STATUS_NEVER); // MergedWorlds Ability Link (29-E1)
