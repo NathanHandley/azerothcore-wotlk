@@ -8780,8 +8780,136 @@ void Player::LoadPet()
     // just not added to the map
     if (m_petStable && IsInWorld())
     {
+        // MergedWorlds 24-P3 (Rev 1 C.5): the focused pet and every held one
+        if (IsClassPetsEnabled())
+        {
+            _LoadClassPets();
+            return;
+        }
+
         Pet* pet = new Pet(this);
         if (!pet->LoadPetFromDB(this, 0, 0, true))
+            delete pet;
+    }
+}
+
+// MergedWorlds 24-P3 (Rev 1 C.5, C.7, Q-T): run with the class set loaded (login, FinishProfileSwap, a switch that did not commit).
+//  1. The focused pet: of CurrentPet and the second slot-0 row (ClassPets, WasCurrent), the one whose class is seated first (Primary, Secondary,
+//     Bonus, then none).  When neither is seated (a stale row) or there is no slot-0 row, the first seated class's ClassPets row is promoted.
+//     A slot-0 row that is not chosen waits in ClassPets: held if its class is seated, else left alone.
+//  2. Every other ClassPets row whose class is seated and usable at the place loads held, one per bucket.  A second row of a bucket already out
+//     (bad data) stays in memory as an unslotted row (logged once); its row is not touched.
+//  Nothing is deleted; the next save writes each row's slot from its held flag.  A mounted login records each into its bucket (LoadPetFromDB)
+void Player::_LoadClassPets()
+{
+    PetStable& petStable = *m_petStable;
+
+    // 1. the focus
+    int32 chosen = -2;                  // -2 none, -1 CurrentPet, else the ClassPets index
+    uint8 chosenBucket = MAX_MW_PET_BUCKETS;
+    bool seated = false;
+    if (petStable.CurrentPet)
+    {
+        uint8 const bucket = _PetInfoBucket(*petStable.CurrentPet, seated);
+        if (seated)
+        {
+            chosen = -1;
+            chosenBucket = bucket;
+        }
+    }
+    for (int32 i = 0; i < int32(petStable.ClassPets.size()); ++i)
+    {
+        if (!petStable.ClassPets[i].WasCurrent)
+            continue;
+        uint8 const bucket = _PetInfoBucket(petStable.ClassPets[i], seated);
+        if (seated && bucket < chosenBucket)
+        {
+            chosen = i;
+            chosenBucket = bucket;
+        }
+    }
+    if (chosen == -2)
+    {
+        for (int32 i = 0; i < int32(petStable.ClassPets.size()); ++i)
+        {
+            uint8 const bucket = _PetInfoBucket(petStable.ClassPets[i], seated);
+            if (seated && bucket < chosenBucket)
+            {
+                chosen = i;
+                chosenBucket = bucket;
+            }
+        }
+    }
+
+    if (chosen >= 0)
+    {
+        // The chosen row takes CurrentPet; a slot-0 row there (lower in the seat order, or stale) waits in ClassPets
+        PetStable::PetInfo chosenInfo = std::move(petStable.ClassPets[chosen]);
+        petStable.ClassPets.erase(petStable.ClassPets.begin() + chosen);
+        chosenInfo.WasCurrent = false;
+        if (petStable.CurrentPet)
+        {
+            petStable.CurrentPet->WasCurrent = true;
+            petStable.ClassPets.push_back(std::move(*petStable.CurrentPet));
+        }
+        petStable.CurrentPet = std::move(chosenInfo);
+        LOG_DEBUG("entities.pet", "MergedWorlds 24-P3: {} login: pet number {} (bucket {}) takes the focus", GetName(), petStable.CurrentPet->PetNumber,
+            uint32(chosenBucket));
+    }
+
+    // No row of a seated class at all: CurrentPet still loads as stock (its own class or none decides nothing more here)
+    if (chosen == -2 && petStable.CurrentPet)
+        chosenBucket = _PetInfoBucket(*petStable.CurrentPet, seated);
+
+    uint32 const focusedNumber = petStable.CurrentPet ? petStable.CurrentPet->PetNumber : 0;
+    if (focusedNumber)
+    {
+        m_mwFocusedBucket = chosenBucket < MAX_MW_PET_BUCKETS ? chosenBucket : MW_PET_BUCKET_CHARACTER;
+        Pet* pet = new Pet(this);
+        if (!pet->LoadPetFromDB(this, 0, 0, true))
+            delete pet;
+    }
+
+    // 2. the held pets
+    bool bucketOut[MAX_MW_PET_BUCKETS] = { };
+    if (focusedNumber && chosenBucket < MAX_MW_PET_BUCKETS)
+        bucketOut[chosenBucket] = true;
+
+    std::vector<uint32> heldNumbers;
+    std::vector<uint32> extraNumbers;
+    for (PetStable::PetInfo& info : petStable.ClassPets)
+    {
+        info.WasCurrent = false;
+        uint8 const bucket = _PetInfoBucket(info, seated);
+        if (!seated || !_IsClassPetPlaceUsable(bucket, info.MWWorld))
+            continue;
+        if (bucketOut[bucket])
+        {
+            extraNumbers.push_back(info.PetNumber);
+            continue;
+        }
+        bucketOut[bucket] = true;
+        heldNumbers.push_back(info.PetNumber);
+    }
+
+    for (uint32 petNumber : extraNumbers)
+    {
+        auto itr = std::find_if(petStable.ClassPets.begin(), petStable.ClassPets.end(), [petNumber](PetStable::PetInfo const& info)
+        {
+            return info.PetNumber == petNumber;
+        });
+        if (itr == petStable.ClassPets.end())
+            continue;
+        LOG_INFO("entities.pet", "MergedWorlds 24-P3: {} pet number {}: a second pet row of a bucket already out, kept unslotted in memory (row not touched)",
+            GetName(), petNumber);
+        petStable.UnslottedPets.push_back(std::move(*itr));
+        petStable.ClassPets.erase(itr);
+    }
+
+    for (uint32 petNumber : heldNumbers)
+    {
+        Pet* pet = new Pet(this);
+        if (!pet->LoadPetFromDB(this, 0, petNumber, true, 0, false, true))
             delete pet;
     }
 }

@@ -188,6 +188,11 @@ std::pair<PetStable::PetInfo const*, PetSaveMode> Pet::GetLoadPetInfo(PetStable 
         for (PetStable::PetInfo const& pet : stable.UnslottedPets)
             if (pet.PetNumber == petnumber)
                 return { &pet, PET_SAVE_NOT_IN_SLOT };
+
+        // MergedWorlds 24-P3 (Rev 1 C.2): a held class pet's row (slot 101; "found in", never a save mode)
+        for (PetStable::PetInfo const& pet : stable.ClassPets)
+            if (pet.PetNumber == petnumber)
+                return { &pet, PET_SAVE_AS_CLASS_CURRENT };
     }
     else if (current)
     {
@@ -200,6 +205,11 @@ std::pair<PetStable::PetInfo const*, PetSaveMode> Pet::GetLoadPetInfo(PetStable 
         // known petEntry entry (unique for summoned pet, but non unique for hunter pet (only from current or not stabled pets)
         if (stable.CurrentPet && stable.CurrentPet->CreatureId == petEntry)
             return { &stable.CurrentPet.value(), PET_SAVE_AS_CURRENT };
+
+        // MergedWorlds 24-P3 (Rev 1 C.2): then a held class pet's row (Player::SummonPet's known-pet load, after its hold)
+        for (PetStable::PetInfo const& pet : stable.ClassPets)
+            if (pet.CreatureId == petEntry)
+                return { &pet, PET_SAVE_AS_CLASS_CURRENT };
 
         for (PetStable::PetInfo const& pet : stable.UnslottedPets)
             if (pet.CreatureId == petEntry)
@@ -221,7 +231,7 @@ std::pair<PetStable::PetInfo const*, PetSaveMode> Pet::GetLoadPetInfo(PetStable 
 }
 
 bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool current, uint32 healthPct /*= 0*/, bool fullMana /*= false*/,
-    bool /*held = false*/)
+    bool held /*= false*/)
 {
     m_loading = true;
 
@@ -237,12 +247,28 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
         return false;
     }
 
+    // MergedWorlds 24-P3 (Rev 1 C.3): never a second copy of a number that is live (focused or held): a held load, and any load with
+    // MW.ClassPets.Enable on (a pet a stray path kept out).  Held is only ever passed with the gate on
+    if ((held || Player::IsClassPetsEnabled()) && owner->_IsPetNumberLive(petInfo->PetNumber))
+    {
+        m_loading = false;
+        return false;
+    }
+
+    // MergedWorlds 24-P3: a stabled pet never loads held (the stable is the hunter's, focused only)
+    if (held && slot >= PET_SAVE_FIRST_STABLE_SLOT && slot <= PET_SAVE_LAST_STABLE_SLOT)
+    {
+        m_loading = false;
+        return false;
+    }
+
     // Don't try to reload the current pet
-    if (petStable->CurrentPet && owner->GetPet() && petStable->CurrentPet.value().PetNumber == petInfo->PetNumber)
+    if (!held && petStable->CurrentPet && owner->GetPet() && petStable->CurrentPet.value().PetNumber == petInfo->PetNumber)
         return false;
 
     // we are loading pet at that moment
-    if (owner->IsSpectator() || owner->GetPet() || !owner->IsInWorld() || !owner->FindMap())
+    // MergedWorlds 24-P3 (Rev 1 C.3): a held load expects a focused pet beside it
+    if (owner->IsSpectator() || (owner->GetPet() && !held) || !owner->IsInWorld() || !owner->FindMap())
         return false;
 
     bool forceLoadFromDB = false;
@@ -283,8 +309,16 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
 
     if (current && owner->IsPetNeedBeTemporaryUnsummoned())
     {
-        owner->SetLastPetSpell(petInfo->CreatedBySpellId);
-        owner->SetTemporaryUnsummonedPetNumber(petInfo->PetNumber);
+        // MergedWorlds 24-P3 (Rev 1 A.3, C.5 step 6): into the loading pet's own bucket's entry (a mounted login, a logout); the focused bucket's
+        // is stock's number and last pet spell.  While MW.ClassPets.Enable is 0 the bucket is always the focused (character) one
+        uint8 const bucket = owner->BucketForClass(mwClassWorld, mwClassKey);
+        if (bucket == owner->GetFocusedPetBucket())
+        {
+            owner->SetLastPetSpell(petInfo->CreatedBySpellId);
+            owner->SetTemporaryUnsummonedPetNumber(petInfo->PetNumber);
+        }
+        if (Player::IsClassPetsEnabled())
+            owner->_RecordTempUnsummonedPet(bucket, petInfo->PetNumber, petInfo->CreatedBySpellId, mwClassWorld, mwClassKey);
         return false;
     }
 
@@ -299,6 +333,7 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
     SetUInt32Value(UNIT_CREATED_BY_SPELL, petInfo->CreatedBySpellId);
     m_mwClassWorld = mwClassWorld;     // MergedWorlds class system: the row's stamp, or chunk 24-P1's answer for a row with none (above)
     m_mwClassKey = mwClassKey;
+    m_mwHeld = held;                    // MergedWorlds 24-P3 (Rev 1 C.3): before SetMinion and AddToMap (Unit::SetMinion, Pet::AddToWorld read it)
 
     if (IsCritter())
     {
@@ -386,7 +421,32 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
     // 0=current
     // 1..MAX_PET_STABLES in stable slot
     // PET_SAVE_NOT_IN_SLOT(100) = not stable slot (summoning))
-    if (slot == PET_SAVE_NOT_IN_SLOT)
+    // MergedWorlds 24-P3 (Rev 1 C.3): a held load keeps its PetInfo in ClassPets (101), or puts it there from the slot it was found in (a current
+    // or unslotted row loaded held); nothing is removed for it
+    if (held)
+    {
+        if (slot == PET_SAVE_AS_CURRENT && petStable->CurrentPet && petStable->CurrentPet->PetNumber == petInfo->PetNumber)
+        {
+            petStable->ClassPets.push_back(std::move(*petStable->CurrentPet));
+            petStable->CurrentPet.reset();
+            petInfo = &petStable->ClassPets.back();
+        }
+        else if (slot == PET_SAVE_NOT_IN_SLOT)
+        {
+            uint32 petInfoNumber = petInfo->PetNumber;
+            auto unslottedPetItr = std::find_if(petStable->UnslottedPets.begin(), petStable->UnslottedPets.end(), [&](PetStable::PetInfo const& unslottedPet)
+            {
+                return unslottedPet.PetNumber == petInfoNumber;
+            });
+            if (unslottedPetItr != petStable->UnslottedPets.end())
+            {
+                petStable->ClassPets.push_back(std::move(*unslottedPetItr));
+                petStable->UnslottedPets.erase(unslottedPetItr);
+                petInfo = &petStable->ClassPets.back();
+            }
+        }
+    }
+    else if (slot == PET_SAVE_NOT_IN_SLOT)
     {
         uint32 petInfoNumber = petInfo->PetNumber;
         if (petStable->CurrentPet)
@@ -420,6 +480,30 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
         // old petInfo pointer is no longer valid, refresh it
         petInfo = &petStable->CurrentPet.value();
     }
+    // MergedWorlds 24-P3 (Rev 1 C.3, C.5): a held pet's row loaded as the focused pet (the first bucket back at a resummon, LoadPet promoting it,
+    // a known-pet summon after the hold): its PetInfo moves ClassPets -> CurrentPet as slot 100's does.  Loaded held, it stays in ClassPets (no
+    // RemovePet, no ASSERT: THREAD 3)
+    else if (slot == PET_SAVE_AS_CLASS_CURRENT && !held)
+    {
+        uint32 petInfoNumber = petInfo->PetNumber;
+        if (petStable->CurrentPet)
+            owner->RemovePet(nullptr, PET_SAVE_NOT_IN_SLOT);
+
+        auto classPetItr = std::find_if(petStable->ClassPets.begin(), petStable->ClassPets.end(), [&](PetStable::PetInfo const& classPet)
+        {
+            return classPet.PetNumber == petInfoNumber;
+        });
+
+        ASSERT(!petStable->CurrentPet);
+        ASSERT(classPetItr != petStable->ClassPets.end());
+
+        petStable->CurrentPet = std::move(*classPetItr);
+        petStable->ClassPets.erase(classPetItr);
+        petStable->CurrentPet->WasCurrent = false;
+
+        // old petInfo pointer is no longer valid, refresh it
+        petInfo = &petStable->CurrentPet.value();
+    }
 
     // Send fake summon spell cast - this is needed for correct cooldown application for spells
     // Example: 46584 - without this cooldown (which should be set always when pet is loaded) isn't set clientside
@@ -444,19 +528,31 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
     map->AddToMap(ToCreature(), true);
 
     //set last used pet number (for use in BG's)
-    if (owner->IsPlayer() && isControlled() && !isTemporarySummoned() && (getPetType() == SUMMON_PET || getPetType() == HUNTER_PET))
+    // MergedWorlds 24-P3 (Rev 1 C.3): the focused pet's only
+    if (!held && owner->IsPlayer() && isControlled() && !isTemporarySummoned() && (getPetType() == SUMMON_PET || getPetType() == HUNTER_PET))
         owner->ToPlayer()->SetLastPetNumber(petInfo->PetNumber);
 
     owner->GetSession()->AddQueryHolderCallback(CharacterDatabase.DelayQueryHolder(std::make_shared<PetLoadQueryHolder>(ownerid, petInfo->PetNumber)))
-        .AfterComplete([this, owner, session = owner->GetSession(), isTemporarySummon, current, lastSaveTime = petInfo->LastSaveTime, savedhealth = petInfo->Health, savedmana = petInfo->Mana, healthPct, fullMana]
+        .AfterComplete([this, owner, session = owner->GetSession(), isTemporarySummon, current, lastSaveTime = petInfo->LastSaveTime, savedhealth = petInfo->Health, savedmana = petInfo->Mana, healthPct, fullMana, petGuid = GetGUID()]
         (SQLQueryHolderBase const& holder)
     {
-        if (session->GetPlayer() != owner || owner->GetPet() != this)
+        if (session->GetPlayer() != owner)
+            return;
+
+        // MergedWorlds 24-P3 (THREAD 2, Rev 1 C.4): a held class pet (or one that lost the focus before this landed) gets its auras, spells and
+        // cooldowns too.  'this' may already be gone here, so it is never read before the owner's map gives the same pointer back by its guid
+        if (owner->GetPet() != this && (!Player::IsClassPetsEnabled() || !owner->IsClassPet(petGuid) || ObjectAccessor::GetPet(*owner, petGuid) != this))
             return;
 
         // passing previous checks ensure that 'this' is still valid
         if (m_removed)
+        {
+            // MergedWorlds 24-P3 (Lane Core C2): a held pet's early return clears m_loading, as the end of this callback would (stock left the
+            // focused pet's as it was: a removed pet is saved and updated by nothing either way)
+            if (m_mwHeld)
+                m_loading = false;
             return;
+        }
 
         InitTalentForLevel(); // set original talents points before spell loading
 
@@ -481,8 +577,12 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
 
         LOG_DEBUG("entities.pet", "New Pet has {}", GetGUID().ToString());
 
-        owner->PetSpellInitialize();
-        owner->SendTalentsInfoData(true);
+        // MergedWorlds 24-P3 (Rev 1 C.4): the bar and the pet talents are the focused pet's (a held pet gets them when it takes the focus)
+        if (owner->GetPet() == this)
+        {
+            owner->PetSpellInitialize();
+            owner->SendTalentsInfoData(true);
+        }
 
         if (owner->GetGroup())
             owner->SetGroupUpdateFlag(GROUP_UPDATE_PET);

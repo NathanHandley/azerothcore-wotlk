@@ -4646,6 +4646,7 @@ public:
     void _RecordTempUnsummonedPet(uint8 bucket, uint32 petNumber, uint32 spellId, uint8 world, uint32 key);
     void _UpdateClassPetHandover();             // Player::Update: the deferred handover (Rev 1 A.5)
     void _ResummonClassPets();                  // ResummonPetTemporaryUnSummonedIfAny with MW.ClassPets.Enable on (Rev 1 A.4)
+    void _LoadClassPets();                      // LoadPet with MW.ClassPets.Enable on (Rev 1 C.5)
     void _ClearClassPetState();                 // the temporary list, the focus bucket and the handover (ReloadProfileFromDB)
     [[nodiscard]] uint8 _ClassPetBucket(ObjectGuid guid) const;   // the bucket that lists the guid, MAX_MW_PET_BUCKETS for none
     [[nodiscard]] bool _IsPetNumberLive(uint32 petNumber) const;  // a live class pet (focused or held) has the number (Rev 1 C.3)
