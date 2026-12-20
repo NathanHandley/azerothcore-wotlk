@@ -496,7 +496,9 @@ public:
     // [name] [clear].  Sets MW_AT_LOGIN_FULL_RESET (MWCharEnum.h): the character list then offers the Full reset (the list's MW_ENUM_CHAR_FULL_RESET)
     // and the login is refused until it is applied.  "clear" removes the flag (a GM repair).  Offline: one at_login update (CHAR_UPD_ADD_AT_LOGIN_FLAG
     // / CHAR_UPD_REM_AT_LOGIN_FLAG).  Online: the flag is set in memory and saved with the character (Player::SetAtLoginFlag takes the stock enum, so
-    // the MW bit is cast); it takes effect at character select.  An online clear is written at once
+    // the MW bit is cast); it takes effect at character select.  An online clear is written at once.  (Lane Core N2) A flag set online is not seen by
+    // a reconnect to the character still in the world (a combat logout's offline session takes the in-world path, not HandlePlayerLoginFromDB):
+    // the refusal applies from the next login after the character has left the world
     static bool HandleCharacterFullResetCommand(ChatHandler* handler, Optional<PlayerIdentifier> player, Optional<EXACT_SEQUENCE("clear")> clear)
     {
         if (!player)

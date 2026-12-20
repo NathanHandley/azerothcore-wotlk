@@ -2468,6 +2468,7 @@ private:
             _failDetail = "the character's name or account is no longer the allow list's";
             return StepState::Fail;
         }
+        // MW-DEV 18.27 1A: a target with a Full reset pending (at_login 0x2000) is refused at HandlePlayerLoginFromDB like any login
         _session->QueryPlayerLogin(ObjectGuid::Create<HighGuid::Player>(_target.guid));
         return StepState::Done;
     }

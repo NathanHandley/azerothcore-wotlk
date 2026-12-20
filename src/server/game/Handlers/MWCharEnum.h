@@ -83,7 +83,7 @@ enum MWEnumCharFlags : uint8
 
 enum MWEnumIdentityFlags : uint8
 {
-    MW_ENUM_ID_LOGINABLE            = 0x01,     // Reason 0.  The saved world has it even when bit 4 is set: a plain login is never refused
+    MW_ENUM_ID_LOGINABLE            = 0x01,     // Reason 0.  The saved world has it even when bit 4 is set: a plain login is refused only by a pending Full reset (18.27 1A: MW_ENUM_CHAR_FULL_RESET, HandlePlayerLoginFromDB)
     MW_ENUM_ID_HAS_POSITION         = 0x02,     // mapId / zoneId are a stored spot (the saved world's own, or 18.14's row)
     MW_ENUM_ID_SAVED_WORLD          = 0x04,     // The world a plain login enters
     MW_ENUM_ID_HAS_PAIR             = 0x08,     // The pair fields are filled (the live pair for the saved world, else the remembered row)
