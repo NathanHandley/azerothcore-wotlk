@@ -86,7 +86,7 @@ void MWCharmSpells::Build(Creature* charmed, Unit* charmer, CharmType type)
         return;
     // Q7 / Rev 1 Q6: an AI that authors its charm (a SMART_EVENT_CHARMED script) keeps only its authored spells.  The AI asked is the creature's
     // own: the charm AI replaces it at the creature's next update
-    if (charmed->AI() && charmed->AI()->IsCharmAuthored())
+    if (IsCharmAuthored(charmed))
         return;
 
     // 2. A world module, for its own creatures; 3. the core default (8m-B, round 42: nothing yet) when no module answered
@@ -172,6 +172,27 @@ void MWCharmSpells::Build(Creature* charmed, Unit* charmer, CharmType type)
     for (uint32 spellId : passiveSpells)
         if (SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId))
             charmed->CastSpell(charmed, spellInfo, true);
+}
+
+bool MWCharmSpells::IsCharmAuthored(Creature const* creature)
+{
+    // A creature's AIs are CreatureAIs (Creature::AIM_Initialize, Unit::UpdateCharmAI)
+    if (UnitAI* disabledAI = creature->GetDisabledAI())
+        return static_cast<CreatureAI*>(disabledAI)->IsCharmAuthored();
+    return creature->AI() && creature->AI()->IsCharmAuthored();
+}
+
+bool MWCharmSpells::HasListed(Unit const* unit)
+{
+    if (!unit || !unit->IsCreature() || unit->IsPet() || !unit->IsCharmed())
+        return false;
+    CharmInfo* charmInfo = const_cast<Unit*>(unit)->GetCharmInfo();
+    if (!charmInfo)
+        return false;
+    for (MWCharmSpell const& entry : charmInfo->GetMWCharmSpells())
+        if (entry.IsListed())
+            return true;
+    return false;
 }
 
 MWCharmSpell const* MWCharmSpells::GetListed(Unit const* unit, uint32 spellId)

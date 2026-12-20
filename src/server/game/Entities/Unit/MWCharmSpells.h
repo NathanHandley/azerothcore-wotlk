@@ -81,6 +81,13 @@ namespace MWCharmSpells
     // CHARM_TYPE_CHARM and CHARM_TYPE_POSSESS of a creature that isn't a Pet, by a player
     void Build(Creature* charmed, Unit* charmer, CharmType type);
 
+    // Whether the creature's own AI authors its charm (CreatureAI::IsCharmAuthored).  Its own AI: the one a charm AI replaced (Unit::GetDisabledAI)
+    // when one runs, else the current one (at a charm's build, before the swap)
+    [[nodiscard]] bool IsCharmAuthored(Creature const* creature);
+
+    // Whether the charmed creature's list holds any listed (non-authored) entry: a provider or the core default answered for this charm
+    [[nodiscard]] bool HasListed(Unit const* unit);
+
     // The listed (non-authored) entry of a charmed, non-Pet creature, else nullptr
     [[nodiscard]] MWCharmSpell const* GetListed(Unit const* unit, uint32 spellId);
 

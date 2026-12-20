@@ -165,9 +165,11 @@ public:
             bar += Acore::StringFormat("{}{}:{:02X}", slot ? " " : "", barEntry->GetAction(), uint32(barEntry->GetType()));
         }
         handler->PSendSysMessage("mwb charmspells bar {}", bar);
-        handler->PSendSysMessage("mwb charmspells {} (entry {}) {} by {}: {} authored, {} module, {} default; world {} switch {}", creature->GetGUID().ToString(),
-            creature->GetEntry(), creature->isPossessed() ? "possessed" : "charmed", creature->GetCharmerGUID().ToString(), counts[0], counts[1], counts[2],
-            uint32(MapWorlds::GetWorldOfMap(creature->GetMapId())), MWCharmSpells::IsEnabledForWorld(MapWorlds::GetWorldOfMap(creature->GetMapId())) ? 1 : 0);
+        uint8 const world = MapWorlds::GetWorldOfMap(creature->GetMapId());
+        handler->PSendSysMessage("mwb charmspells {} (entry {}) {} by {}: {} authored, {} module, {} default; world {} switch {}; charm authored {}",
+            creature->GetGUID().ToString(), creature->GetEntry(), creature->isPossessed() ? "possessed" : "charmed", creature->GetCharmerGUID().ToString(),
+            counts[0], counts[1], counts[2], uint32(world), MWCharmSpells::IsEnabledForWorld(world) ? 1 : 0,
+            MWCharmSpells::IsCharmAuthored(creature) ? "yes" : "no");
         return true;
     }
 };
