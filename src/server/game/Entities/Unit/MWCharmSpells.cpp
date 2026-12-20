@@ -37,7 +37,8 @@ namespace
     // Per world id; written at startup and at .reload config (the world thread, no map updating: a command), read at a charm's build
     bool CharmOwnAbilitiesEnabled[MAX_MAP_WORLDS] = { true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true };
 
-    // MW-DEV CORE-QUEUE 8m-B (PLAN-8M-B Rev 1 M1): an event's own repeatMin (the SmartEvent union keeps it at a different place per kind); a kind not
+    // MW-DEV CORE-QUEUE 8m-B (PLAN-8M-B Rev 1 M1): an event's own repeatMin (the SmartEvent union keeps it at a different place per kind, as
+    // SmartScript::ProcessEvent reads it: the health events go by minMaxRepeat, SmartScript.cpp:4339; minMax is the passenger events'); a kind not
     // read here has none (0: the spell's own recovery is the floor)
     uint32 RepeatMinOf(SmartEvent const& event)
     {
@@ -46,10 +47,9 @@ namespace
             case SMART_EVENT_UPDATE_IC:
             case SMART_EVENT_UPDATE_OOC:
             case SMART_EVENT_RANGE:
-                return event.minMaxRepeat.repeatMin;
             case SMART_EVENT_HEALTH_PCT:
             case SMART_EVENT_TARGET_HEALTH_PCT:
-                return event.minMax.repeatMin;
+                return event.minMaxRepeat.repeatMin;
             case SMART_EVENT_VICTIM_CASTING:
                 return event.targetCasting.repeatMin;
             case SMART_EVENT_FRIENDLY_HEALTH:
@@ -96,7 +96,7 @@ namespace
                 return true;
             case SMART_EVENT_HEALTH_PCT:
             case SMART_EVENT_TARGET_HEALTH_PCT:
-                return event.minMax.repeatMin == 0 && event.minMax.repeatMax == 0;
+                return event.minMaxRepeat.repeatMin == 0 && event.minMaxRepeat.repeatMax == 0;
             default:
                 return false;
         }
