@@ -206,6 +206,37 @@ DumpTable const DumpTables[] =
     { "mod_rowow_identity_variable",          DTT_MODULE_ID_TABLE, true, nullptr,    "rowow_identity" },
     { "mod_rowow_identity_stowed_item",       DTT_MODULE_ID_TABLE, true, nullptr,    "rowow_identity", { { "item_guid", GUID_TYPE_ITEM } } },
     { "mod_rowow_identity_carried_pending",   DTT_MODULE_ID_TABLE, true, "identity", "rowow_identity", { { "item", GUID_TYPE_ITEM } } },
+    // MW-DEV COH-PDUMP (PLAN-COH-PDUMP Rev 0): mod-cityofheroes' character tables.  A hero id is a module id of kind "coh_hero": the character's
+    // first hero is its guid, a later one is mod-cityofheroes' own (its counter, from 0x40000000, below 0x80000000).  First those keyed by the
+    // character guid; a task force reward still owed gets a new row id (the task force id is kept: owed rewards are matched by it at login).
+    // A task force's membership and the task force itself are not carried (a loaded character is on no team; PLAN Q2)
+    { "mod_cityofheroes_character",           DTT_CHAR_TABLE, true, nullptr, nullptr, { { "hero_in_use", GUID_TYPE_MODULE_ID, "coh_hero" } } },
+    { "mod_cityofheroes_character_money",     DTT_CHAR_TABLE, true },
+    { "mod_cityofheroes_hero",                DTT_CHAR_TABLE, true, nullptr, nullptr, { { "hero_id", GUID_TYPE_MODULE_ID, "coh_hero" } } },
+    { "mod_cityofheroes_identity_costume",    DTT_CHAR_TABLE, true },
+    { "mod_cityofheroes_identity_pet",        DTT_CHAR_TABLE, true },
+    { "mod_cityofheroes_mission_return",      DTT_CHAR_TABLE, true },
+    { "mod_cityofheroes_taskforce_reward",    DTT_CHAR_TABLE, true, nullptr, nullptr, { { "id", GUID_TYPE_NULL } } },
+    // MW-DEV COH-PDUMP: those keyed by a hero id (a story key too is a hero id here; a task force's key, from 0x80000000, is never collected)
+    { "mod_cityofheroes_identity",            DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_action",     DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_badge",      DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_badge_stat", DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_boost",      DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_form",       DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_incarnate",  DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_power",      DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_power_cust", DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_reward_choice", DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_slot",       DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_temp_power", DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_story_arc",           DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_story_clue",          DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_story_contact",       DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_story_issued",        DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_story_souvenir",      DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_story_task",          DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_story_token",         DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
     { "mail",                           DTT_MAIL         },
     { "mail_items",                     DTT_MAIL_ITEM    }, // must be after mail
     { "pet_aura",                       DTT_PET_TABLE    }, // must be after character_pet
@@ -222,7 +253,8 @@ uint32 const DUMP_TABLE_COUNT = std::extent<decltype(DumpTables)>::value;
 char const* const ModuleIdKinds[] =
 {
     "rowow_identity",
-    "rowow_pet"
+    "rowow_pet",
+    "coh_hero" // MW-DEV COH-PDUMP: mod-cityofheroes' hero ids
 };
 
 // MergedWorlds (O-295): where a dump finds a character's module ids of a kind, for the DTT_MODULE_ID_TABLE rows of that kind: the values of Column
@@ -242,7 +274,9 @@ ModuleIdSource const ModuleIdSources[] =
     { "rowow_identity", "mod_rowow_identity_slot",      "identity", "guid" },
     { "rowow_identity", "mod_rowow_class_identity",     "identity", "guid" },
     { "rowow_identity", "mod_rowow_identity_placement", "identity", "guid" },
-    { "rowow_identity", "mod_rowow_identity_carried_migration", "identity", "guid" } // a cut marker can name an identity no other source does
+    { "rowow_identity", "mod_rowow_identity_carried_migration", "identity", "guid" }, // a cut marker can name an identity no other source does
+    { "coh_hero",       "characters",                   "guid",     "guid" }, // MW-DEV COH-PDUMP: the first hero is the character guid
+    { "coh_hero",       "mod_cityofheroes_hero",        "hero_id",  "guid" }  // MW-DEV COH-PDUMP: and its later heroes
 };
 
 // helper class to dump sql queries to a printable string
