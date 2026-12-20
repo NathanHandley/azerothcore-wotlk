@@ -187,6 +187,18 @@ namespace
             std::size_t Order;
         };
         std::vector<Candidate> candidates;
+        // Lane Core's 8m-B review N1: a spell a WHILE_CHARMED row casts is the charm script's, so the list doesn't cast it as well
+        std::vector<uint32> charmScriptSpells;
+        for (SmartScriptHolder const& holder : smartAI->GetScript()->GetEvents())
+        {
+            if (!(holder.event.event_flags & SMART_EVENT_FLAG_WHILE_CHARMED))
+                continue;
+            if (holder.GetActionType() == SMART_ACTION_CAST || holder.GetActionType() == SMART_ACTION_SELF_CAST ||
+                holder.GetActionType() == SMART_ACTION_INVOKER_CAST)
+                charmScriptSpells.push_back(holder.action.cast.spell);
+            else if (holder.GetActionType() == SMART_ACTION_CROSS_CAST)
+                charmScriptSpells.push_back(holder.action.crossCast.spell);
+        }
         for (SmartScriptHolder const& holder : smartAI->GetScript()->GetEvents())
         {
             if (holder.source_type != SMART_SCRIPT_TYPE_CREATURE || !IsAbilityEvent(holder.event) || (holder.event.event_flags & SMART_EVENT_FLAG_WHILE_CHARMED))
@@ -206,7 +218,8 @@ namespace
                 default:
                     break;
             }
-            if (!spellId || std::any_of(candidates.begin(), candidates.end(), [spellId](Candidate const& c) { return c.Entry.SpellId == spellId; }) ||
+            if (!spellId || std::find(charmScriptSpells.begin(), charmScriptSpells.end(), spellId) != charmScriptSpells.end() ||
+                std::any_of(candidates.begin(), candidates.end(), [spellId](Candidate const& c) { return c.Entry.SpellId == spellId; }) ||
                 std::any_of(proposed.begin(), proposed.end(), [spellId](MWCharmSpell const& e) { return e.SpellId == spellId; }))
                 continue;
             SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
