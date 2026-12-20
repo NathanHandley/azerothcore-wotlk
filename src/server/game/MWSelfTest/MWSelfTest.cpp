@@ -280,6 +280,8 @@ namespace
         "world_state", "worldstates",
         // MergedWorlds devops (MWDevops: the release's own rows)
         "mw_handoff_spike", "mw_release_held", "mw_release_ids", "mw_release_owner",
+        // MW-DEV 66j: the one-time release steps (realm-wide) and the import's scratch tables (empty outside the import)
+        "mw_release_marker", "mw_g10_import_valid", "mw_g10_import_set_entry",
         // modules: the realm's
         "mod_rowow_global_variable", "mod_rowow_map_layout", "mod_rowow_party", "mod_cityofheroes_taskforce",
     };

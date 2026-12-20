@@ -269,7 +269,7 @@ void MWTransmogImport::Run()
 {
     uint32 const startMs = getMSTime();
 
-    if (!sConfigMgr->GetOption<bool>("MW.Transmog.ImportLegacy", false))
+    if (!sConfigMgr->GetOption<bool>("MW.Transmog.ImportLegacy", false, false))
     {
         s_lastStatus = "66j import: off (MW.Transmog.ImportLegacy = 0)";
         LOG_INFO("server.loading", "MW transmog import (66j): off (MW.Transmog.ImportLegacy = 0)");
@@ -442,7 +442,7 @@ void MWTransmogImport::Run()
     }
 
     uint32 const validateMs = GetMSTimeDiffToNow(startMs);
-    LOG_INFO("server.loading", "MW transmog import (66j): validated {} distinct entries in {} ms: {} valid ({} remapped), skipped {} {}, {} {}, {} {}, {} {}",
+    LOG_INFO("server.loading", "MW transmog import (66j): validated {} distinct entries in {} ms: {} usable ({} remapped), left out {} {}, {} {}, {} {}, {} {}",
         totals.entriesSeen, validateMs, totals.entriesValid, totals.entriesRemapped, totals.skips[SKIP_REMAP_DROP], SKIP_NAMES[SKIP_REMAP_DROP],
         totals.skips[SKIP_NO_TEMPLATE], SKIP_NAMES[SKIP_NO_TEMPLATE], totals.skips[SKIP_MIDGARD], SKIP_NAMES[SKIP_MIDGARD],
         totals.skips[SKIP_NO_LOOK], SKIP_NAMES[SKIP_NO_LOOK]);
@@ -793,8 +793,8 @@ void MWTransmogImport::Run()
 
     uint32 const totalMs = GetMSTimeDiffToNow(startMs);
     s_lastStatus = Acore::StringFormat("66j import: done in {} ms at {}: accounts {} ({} with no character, {} unlock rows lost), characters receiving {} ({} soft-deleted); "
-        "learned 2={} 8={}; applied {} ({} Norrath); outfits {} ({} slots); entries {} valid {} remapped {}; skips remap-drop {} no-template {} midgard {} no-look {}; "
-        "orphan shown {} sets {}; outfits kept {} over-cap {}; pairs dropped slot {} invalid {} parse {}; worn rejects slot {} invalid {}",
+        "learned 2={} 8={}; applied {} ({} Norrath); outfits {} ({} slots); entries {} usable {} remapped {}; left out remap-drop {} no-template {} midgard {} no-look {}; "
+        "orphan shown {} sets {}; outfits kept {} over-cap {}; pairs dropped slot {} unusable {} parse {}; worn rejects slot {} unusable {}",
         totalMs, importTime, totals.accounts, totals.accountsNoCharacters, totals.accountEntriesLost, totals.charactersReceiving, totals.softDeletedReceiving,
         totals.learned[MW_APPEARANCE_SOURCE_IMPORTED], totals.learned[MW_APPEARANCE_SOURCE_IMPORTED_ACCOUNT], totals.applied, totals.appliedNorrath,
         totals.outfits, totals.outfitSlots, totals.entriesSeen, totals.entriesValid, totals.entriesRemapped, totals.skips[SKIP_REMAP_DROP],
