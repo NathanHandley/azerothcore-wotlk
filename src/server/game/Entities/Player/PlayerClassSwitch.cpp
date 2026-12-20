@@ -1546,7 +1546,8 @@ bool Player::ChangeClassMatrixAttributes(uint8 primaryRole, uint8 secondaryRole,
             CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
             _AppendServicePickLanding(trans, servicePick);
             CharacterDatabase.CommitTransaction(trans);
-            _OnServicePickLanded(servicePick, servicePick == MW_SERVICE_PICK_LAND ? "matrix-only (the values were already the picks')" : "give-up (the values were already the picks')");
+            _OnServicePickLanded(servicePick, servicePick == MW_SERVICE_PICK_LAND ? "matrix-only (the values were already the picks')" : "give-up (the values were already the picks')",
+                GetMatrixValuesText(primaryRole, secondaryRole, alignment));
         }
         if (outcome)
             *outcome = "nothing to change";
@@ -1577,7 +1578,7 @@ bool Player::ChangeClassMatrixAttributes(uint8 primaryRole, uint8 secondaryRole,
             SaveToDB(trans, false, false);
             _AppendServicePickLanding(trans, servicePick);
             CharacterDatabase.CommitTransaction(trans);
-            _OnServicePickLanded(servicePick, servicePick == MW_SERVICE_PICK_LAND ? "matrix-only" : "give-up (no active class closes)");
+            _OnServicePickLanded(servicePick, servicePick == MW_SERVICE_PICK_LAND ? "matrix-only" : "give-up (no active class closes)", toText);
         }
         std::string const dormant = GetDormantClassesText(this);
         LOG_INFO("server.mwclass", "Player::ChangeClassMatrixAttributes: player {} ({}) {} to {}: no active class closes, the values are set; dormant classes now: {}", GetName(),
@@ -4424,7 +4425,8 @@ void Player::_PerformClassSwitch()
     }
     uint32 switchCommittedMS = getMSTime();
     if (request.servicePick != MW_SERVICE_PICK_NONE && request.landsMatrixValues)
-        _OnServicePickLanded(request.servicePick, request.servicePick == MW_SERVICE_PICK_LAND ? "a class switch" : "give-up (the fallback switch)");
+        _OnServicePickLanded(request.servicePick, request.servicePick == MW_SERVICE_PICK_LAND ? "a class switch" : "give-up (the fallback switch)",
+            GetMatrixValuesText(request.role, request.secondaryRole, request.alignment));
     if (writeLeftRow)
         _SetWorldSetRow(leftRow);
     if (!keptRows.empty())
@@ -6355,7 +6357,7 @@ void Player::_AppendServicePickLanding(CharacterDatabaseTransaction trans, uint8
 
 // MW-DEV 18.27 1C: the landing's transaction committed (or, matrix-only, was queued with the save): memory takes the records and the remembered
 // sets, the picks are gone, and one line names the path taken (review N3)
-void Player::_OnServicePickLanded(uint8 servicePick, char const* path)
+void Player::_OnServicePickLanded(uint8 servicePick, char const* path, std::string const& valuesText)
 {
     std::string rowsText;
     for (MWWorldSetRow const& row : m_mwServicePickRows)
@@ -6370,8 +6372,7 @@ void Player::_OnServicePickLanded(uint8 servicePick, char const* path)
         recordsText += " " + GetSwitchClassText(slot.cls);
     }
     LOG_INFO("server.mwclass", "Player::_UpdateBorderArrival: player {} ({}): the service picks {} by {}; values {}; records made:{}; remembered sets:{}", GetName(),
-        GetGUID().GetCounter(), servicePick == MW_SERVICE_PICK_LAND ? "landed" : "were given up", path, GetMatrixValuesText(m_mwClassSet.role, m_mwClassSet.secondaryRole,
-        m_mwClassSet.alignment), recordsText.empty() ? " none" : recordsText, rowsText.empty() ? " none" : rowsText);
+        GetGUID().GetCounter(), servicePick == MW_SERVICE_PICK_LAND ? "landed" : "were given up", path, valuesText, recordsText.empty() ? " none" : recordsText, rowsText.empty() ? " none" : rowsText);
     m_mwServicePicks.clear();
     m_mwServicePickRows.clear();
     m_mwServicePickRecords.clear();

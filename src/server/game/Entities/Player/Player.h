@@ -5202,7 +5202,7 @@ protected:
     void _LoadServicePicks(PreparedQueryResult result);
     void _UpdateServicePickLanding(uint32 diff, uint8 world, uint8 plane, uint32 mapId);
     void _AppendServicePickLanding(CharacterDatabaseTransaction trans, uint8 servicePick);
-    void _OnServicePickLanded(uint8 servicePick, char const* path);
+    void _OnServicePickLanded(uint8 servicePick, char const* path, std::string const& valuesText);
     // MergedWorlds Meta Progression (30-M2a): the four tables at login (only when absent from memory: a switch reload keeps the state), the grid-version
     // refund, and the dirty rows into the character's save
     void _LoadMetaState(PreparedQueryResult meta, PreparedQueryResult combos, PreparedQueryResult nodes, PreparedQueryResult sources);
