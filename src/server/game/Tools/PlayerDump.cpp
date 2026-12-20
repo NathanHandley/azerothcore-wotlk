@@ -174,6 +174,26 @@ DumpTable const DumpTables[] =
     { "mw_character_inventory",         DTT_INVENTORY    }, // MergedWorlds class system (stage 9 chunk 9.1): the classes' carried inventories; guid, bag and item remapped as character_inventory's, the items come with item_instance (by owner)
     { "mod_everquest_character_aa",      DTT_CHAR_TABLE, true }, // MergedWorlds EverQuest AA (research 34 section 9.1, 34-A1): mod-everquest's, per class record
     { "mod_everquest_character_aa_rank", DTT_CHAR_TABLE, true }, // MergedWorlds EverQuest AA (research 34 section 9.1, 34-A1): mod-everquest's, the ranks bought
+    // MW-DEV F1 (PLAN-F1-EQPDUMP Rev 0): mod-everquest's other character tables.  mod-everquest has no id of its own: every table is keyed by the
+    // character guid (and eqclass, spell, ...), so no module id kind.  Its two per-account tables (mod_everquest_account_settings,
+    // custom_unlocked_appearances) stay with the account.  The tether instance ids are copied as characters.instance_id is (only ever compared with
+    // the player's own destination instance); class aura caster and item guids are copied as character_aura's are
+    { "mod_everquest_character_settings",        DTT_CHAR_TABLE, true, nullptr, nullptr, { { "mentorshipPetNumber", GUID_TYPE_PET } } }, // 0 = no mentorship pet
+    { "mod_everquest_characters",                DTT_CHAR_TABLE, true },
+    { "mod_everquest_character_adventurer_loss", DTT_CHAR_TABLE, true },
+    { "mod_everquest_character_class_action",    DTT_CHAR_TABLE, true },
+    { "mod_everquest_character_class_aura",      DTT_CHAR_TABLE, true },
+    { "mod_everquest_character_class_glyphs",    DTT_CHAR_TABLE, true },
+    { "mod_everquest_character_class_inventory", DTT_INVENTORY,  true }, // guid, bag and item as character_inventory's; the items come with item_instance (by owner)
+    { "mod_everquest_character_class_queststatus", DTT_CHAR_TABLE, true },
+    { "mod_everquest_character_class_queststatus_rewarded", DTT_CHAR_TABLE, true },
+    { "mod_everquest_character_class_skills",    DTT_CHAR_TABLE, true },
+    { "mod_everquest_character_class_spell",     DTT_CHAR_TABLE, true },
+    { "mod_everquest_character_class_talent",    DTT_CHAR_TABLE, true },
+    { "mod_everquest_character_death_talent_level", DTT_CHAR_TABLE, true },
+    { "mod_everquest_character_item_enchant_memory", DTT_CHAR_TABLE, true }, // itemEntry is a template
+    { "mod_everquest_character_light_source",    DTT_CHAR_TABLE, true },     // itemEntry is a template
+    { "mod_everquest_pet_death_talent_level",    DTT_CHAR_TABLE, true, "owner", nullptr, { { "petNumber", GUID_TYPE_PET } } }, // petNumber shares character_pet.id's map
     // MergedWorlds (O-295): mod-rowow's character tables.  First those keyed by the character guid; an identity column is a module id of kind
     // "rowow_identity" (slot 1's identity id is the character guid, the others mod-rowow's own); mod_rowow_world_identity.identity is a world code
     { "mod_rowow_identity_character",         DTT_CHAR_TABLE, true },
@@ -1285,7 +1305,10 @@ DumpReturn PlayerDumpReader::LoadDump(std::istream& input, uint32 account, std::
                     return DUMP_FILE_BROKEN;
                 break;
             case GUID_TYPE_PET:
-                if (!ChangeGuid(ts, line, field.FieldName, petIds, petLowGuidOffset))
+                // MW-DEV F1: 0 stays 0.  No stock pet column is ever 0 (character_pet.id is from GeneratePetNumber, which pre-increments, and the pet_*
+                // tables copy it); a module pet column uses 0 for none (mod_everquest_character_settings.mentorshipPetNumber), which must not be given a
+                // fresh pet number
+                if (!ChangeGuid(ts, line, field.FieldName, petIds, petLowGuidOffset, true))
                     return DUMP_FILE_BROKEN;
                 break;
             case GUID_TYPE_MAIL:
