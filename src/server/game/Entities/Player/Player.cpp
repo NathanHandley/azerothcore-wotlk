@@ -4626,7 +4626,13 @@ bool Player::ResetTalentBuilds(std::vector<MWBuildKey> const& builds, bool noRes
 
     if (livePoints != 0)
     {
-        RemovePet(nullptr, PET_SAVE_NOT_IN_SLOT, true);
+        // MergedWorlds 24-P3b (Rev 1 A.6, T1, Q-H, Q-3): with class pets on, only the pets of the seats whose live build is reset; an EQ pet, the
+        // character bucket's item pet and a Bonus seat's pet stay (stock removed any pet).  Bucket = seat (BucketForClass)
+        if (IsClassPetsEnabled())
+            RemoveClassPetsOfBuckets(uint8((clearPrimary ? 1 << MW_CLASS_SLOT_PRIMARY : 0) | (clearSecondary ? 1 << MW_CLASS_SLOT_SECONDARY : 0)),
+                PET_SAVE_NOT_IN_SLOT, true, false);
+        else
+            RemovePet(nullptr, PET_SAVE_NOT_IN_SLOT, true);
 
         // xinef: reset talents
         for (PlayerTalentMap::iterator iter = m_talents.begin(); iter != m_talents.end(); )
@@ -10712,7 +10718,8 @@ bool Player::IsExistPet()
 
 Pet* Player::CreatePet(Creature* creatureTarget, uint32 spellID /*= 0*/)
 {
-    if (IsExistPet())
+    // MergedWorlds 24-P3b (Rev 0 2.2 row 7, Q-4): the tame rule (refused only while the hunter bucket has a pet; another class's pet held below)
+    if (IsTameRefused(spellID, IsExistPet()))
     {
         return nullptr;
     }
@@ -10730,9 +10737,11 @@ Pet* Player::CreatePet(Creature* creatureTarget, uint32 spellID /*= 0*/)
     }
 
     // Everything looks OK, create new pet
+    MWFocusHold const mwHold = _HoldForTame(spellID);
     Pet* pet = CreateTamedPetFrom(creatureTarget, spellID);
     if (!pet)
     {
+        _UndoHoldFocusedPet(mwHold);
         return nullptr;
     }
 
@@ -10764,7 +10773,8 @@ Pet* Player::CreatePet(Creature* creatureTarget, uint32 spellID /*= 0*/)
 
 Pet* Player::CreatePet(uint32 creatureEntry, uint32 spellID /*= 0*/)
 {
-    if (IsExistPet())
+    // MergedWorlds 24-P3b (Rev 0 2.2 row 7, Q-4): the tame rule, as above
+    if (IsTameRefused(spellID, IsExistPet()))
     {
         return nullptr;
     }
@@ -10777,9 +10787,11 @@ Pet* Player::CreatePet(uint32 creatureEntry, uint32 spellID /*= 0*/)
     }
 
     // Everything looks OK, create new pet
+    MWFocusHold const mwHold = _HoldForTame(spellID);
     Pet* pet = CreateTamedPetFrom(creatureEntry, spellID);
     if (!pet)
     {
+        _UndoHoldFocusedPet(mwHold);
         return nullptr;
     }
 
@@ -16481,6 +16493,66 @@ bool Player::HasPetBlockingSummon(uint32 spellId, uint32 creatureEntry /*= 0*/) 
     return HasClassPetInBucket(bucket);
 }
 
+// MergedWorlds 24-P3b (Rev 0 2.2 rows 2-5, 7, 8): the hunter bucket's pet as the stable and the tame see it.  With MW.ClassPets.Enable 0
+// ClassPets is always empty, so these are stock's tests (CurrentPet, then the one unslotted hunter pet)
+PetStable::PetInfo const* Player::GetHeldHunterPetInfo() const
+{
+    if (!m_petStable)
+        return nullptr;
+    for (PetStable::PetInfo const& info : m_petStable->ClassPets)
+        if (info.Type == HUNTER_PET)
+            return &info;
+    return nullptr;
+}
+
+PetStable::PetInfo const* Player::FindHunterPetInfo() const
+{
+    if (!m_petStable)
+        return nullptr;
+    if (m_petStable->CurrentPet && m_petStable->CurrentPet->Type == HUNTER_PET)
+        return &*m_petStable->CurrentPet;
+    if (PetStable::PetInfo const* held = GetHeldHunterPetInfo())
+        return held;
+    return m_petStable->GetUnslottedHunterPet();
+}
+
+bool Player::HasHunterPetBucket() const
+{
+    return s_mwClassPetsEnabled && BucketForSpell(0, 0, HUNTER_PET) != MW_PET_BUCKET_CHARACTER;
+}
+
+bool Player::IsTameRefused(uint32 spellId, bool stockRefused) const
+{
+    if (!s_mwClassPetsEnabled)
+        return stockRefused;
+    uint8 const bucket = BucketForSpell(spellId, 0, HUNTER_PET);
+    if (bucket == MW_PET_BUCKET_CHARACTER)
+        return stockRefused;                    // no Hunter seated: stock's test
+    return FindHunterPetInfo() || HasClassPetInBucket(bucket);
+}
+
+Player::MWFocusHold Player::_HoldForTame(uint32 spellId)
+{
+    if (!s_mwClassPetsEnabled)
+        return MWFocusHold();
+    uint8 const bucket = BucketForSpell(spellId, 0, HUNTER_PET);
+    if (bucket == MW_PET_BUCKET_CHARACTER)
+        return MWFocusHold();
+    return _HoldFocusedPetFor(bucket);
+}
+
+void Player::ForgetClassPetNumber(uint32 petNumber)
+{
+    if (!petNumber)
+        return;
+    if (m_petStable)
+        m_petStable->ClassPets.erase(std::remove_if(m_petStable->ClassPets.begin(), m_petStable->ClassPets.end(),
+            [petNumber](PetStable::PetInfo const& info) { return info.PetNumber == petNumber; }), m_petStable->ClassPets.end());
+    for (MWTempUnsummonedPet& entry : m_mwTempUnsummoned)
+        if (entry.petNumber == petNumber)
+            entry = MWTempUnsummonedPet();
+}
+
 bool Player::IsClassPet(ObjectGuid guid) const
 {
     return _ClassPetBucket(guid) < MAX_MW_PET_BUCKETS;
@@ -16844,13 +16916,39 @@ void Player::_TempUnsummonClassPet(Pet* pet)
 
 void Player::RemoveAllClassPets(PetSaveMode mode, bool returnreagent /*= false*/)
 {
-    // The focused pet (or the focused bucket's put-away pet) exactly as stock's one call
-    RemovePet(nullptr, mode, returnreagent);
+    RemoveClassPetsOfBuckets(MW_PET_BUCKET_MASK_ALL, mode, returnreagent, false);
+}
+
+void Player::RemoveClassPetsOfBuckets(uint8 bucketMask, PetSaveMode mode, bool returnreagent, bool liveOnly)
+{
+    // MergedWorlds 24-P3b (A.6, T1, T2, Q-H): the mask names the buckets whose pets go; MW_PET_BUCKET_MASK_ALL is RemoveAllClassPets
+    bool const all = (bucketMask & MW_PET_BUCKET_MASK_ALL) == MW_PET_BUCKET_MASK_ALL;
+    auto inMask = [bucketMask, all](uint8 bucket)
+    {
+        return all || (bucket < MAX_MW_PET_BUCKETS && (bucketMask & (1 << bucket)) != 0);
+    };
+
+    // The focused pet (or the focused bucket's put-away pet) exactly as stock's one call; liveOnly: only a live focused pet, as stock's
+    // ActivateSpec (RemovePet(GetPet(), ...))
+    Pet* const focused = GetPet();
+    if (!s_mwClassPetsEnabled || inMask(focused ? BucketForPet(focused) : m_mwFocusedBucket))
+    {
+        if (!liveOnly)
+            RemovePet(nullptr, mode, returnreagent);
+        else if (focused)
+            RemovePet(focused, mode, returnreagent);
+    }
     if (!s_mwClassPetsEnabled)
         return;
 
     for (Pet* pet : GetClassPets())
-        RemovePet(pet, mode, returnreagent);
+    {
+        uint8 const bucket = _ClassPetBucket(pet->GetGUID());
+        if (inMask(bucket < MAX_MW_PET_BUCKETS ? bucket : BucketForPet(pet)))
+            RemovePet(pet, mode, returnreagent);
+    }
+    if (liveOnly)
+        return;
 
     // Rev 1 A.7 (Q-V): every other bucket's put-away pet, as stock's call above treats the focused bucket's: its reagent and the entry cleared
     // under the same test as stock's reagent block (so in a battleground the entry stays, as stock's number does); for NOT_IN_SLOT its row to
@@ -16859,7 +16957,7 @@ void Player::RemoveAllClassPets(PetSaveMode mode, bool returnreagent /*= false*/
     for (uint8 bucket = 0; bucket < MAX_MW_PET_BUCKETS; ++bucket)
     {
         MWTempUnsummonedPet const entry = m_mwTempUnsummoned[bucket];
-        if (bucket == m_mwFocusedBucket || !entry.petNumber)
+        if (bucket == m_mwFocusedBucket || !entry.petNumber || !inMask(bucket))
             continue;
 
         if (clearEntries)
@@ -16903,6 +17001,11 @@ void Player::RemoveAllClassPets(PetSaveMode mode, bool returnreagent /*= false*/
         if (clearEntries)
             m_mwTempUnsummoned[bucket] = MWTempUnsummonedPet();
     }
+    // Only the buckets of the mask went: a held pet of another bucket may still take the focus (the handover a permanent removal of the focused
+    // pet marked stays)
+    if (!all)
+        return;
+
     if (!HasAnyTempUnsummonedPet())
         m_mwFocusedBucket = MW_PET_BUCKET_CHARACTER;
 
@@ -17961,8 +18064,17 @@ void Player::ActivateSpec(uint8 spec)
     _SaveActions(trans);
     CharacterDatabase.CommitTransaction(trans);
 
-    // xinef: remove pet, it will be resummoned later
-    if (Pet* pet = GetPet())
+    // xinef: remove pet, it will be resummoned later.  MergedWorlds 24-P3b (Rev 1 A.6, T2, Q-H, Q-3): with class pets on, only the live pets of
+    // the seats with a live WoW talent build (Primary, Secondary); the others stay, and RemoveAllControlled below skips them
+    if (IsClassPetsEnabled())
+    {
+        uint8 wowTalentBuckets = 0;
+        for (uint8 seat : { uint8(MW_CLASS_SLOT_PRIMARY), uint8(MW_CLASS_SLOT_SECONDARY) })
+            if (GetLiveTalentBuildKey(seat).world != MW_CLASS_WORLD_NONE)
+                wowTalentBuckets |= uint8(1 << seat);
+        RemoveClassPetsOfBuckets(wowTalentBuckets, PET_SAVE_NOT_IN_SLOT, false, true);
+    }
+    else if (Pet* pet = GetPet())
         RemovePet(pet, PET_SAVE_NOT_IN_SLOT);
 
     // xinef: remove other summoned units and clear reactives

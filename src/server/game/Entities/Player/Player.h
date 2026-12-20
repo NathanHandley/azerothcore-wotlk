@@ -4631,6 +4631,19 @@ public:
     // Every live class pet removed with mode (held ones save slot 101 at PET_SAVE_AS_CURRENT), then, for NOT_IN_SLOT, every bucket's put-away entry
     // goes to slot 100 (Rev 1 A.6, A.7).  The callers that mean "all": death, repop, logout
     void RemoveAllClassPets(PetSaveMode mode, bool returnreagent = false);
+    // 24-P3b (A.6, T1, T2): only the buckets of bucketMask (1 << bucket); liveOnly: live pets only, no put-away entry touched (the spec swap).
+    // With the mask short of MW_PET_BUCKET_MASK_ALL a handover marked by the focused pet's removal stays
+    void RemoveClassPetsOfBuckets(uint8 bucketMask, PetSaveMode mode, bool returnreagent, bool liveOnly);
+    // 24-P3b (Rev 0 2.2 rows 2-5, 7, 8): the HUNTER_PET row in ClassPets (a held hunter pet, live or put away); the hunter bucket's pet as the
+    // stable sees it (CurrentPet if a hunter pet, else the held one, else the one unslotted hunter pet); a WoW Hunter is seated (gate on)
+    [[nodiscard]] PetStable::PetInfo const* GetHeldHunterPetInfo() const;
+    [[nodiscard]] PetStable::PetInfo const* FindHunterPetInfo() const;
+    [[nodiscard]] bool HasHunterPetBucket() const;
+    // 24-P3b (row 7, Q-4): a tame (Tame Beast, EffectCreateTamedPet, GM .pet create) is refused while the hunter bucket has a pet; stockRefused
+    // with the gate off or no Hunter seated
+    [[nodiscard]] bool IsTameRefused(uint32 spellId, bool stockRefused) const;
+    // 24-P3b (row 12): a deleted pet number leaves ClassPets and the put-away entries
+    void ForgetClassPetNumber(uint32 petNumber);
     // The held pet takes the focus; the focused one (if any) is held.  Both rows saved in one transaction (THREAD 3, Q-J).  False: not a live
     // held class pet of this player
     bool SetFocusedPet(ObjectGuid guid);
@@ -4648,6 +4661,7 @@ public:
     };
     MWFocusHold _HoldFocusedPetFor(uint8 bucket);
     void _UndoHoldFocusedPet(MWFocusHold const& hold);   // a summon that failed after the hold: the held pet takes the focus back
+    MWFocusHold _HoldForTame(uint32 spellId);   // 24-P3b (row 7): another bucket's focused pet held before a tame; undone by _UndoHoldFocusedPet
     void _OnClassPetMinion(Pet* pet, bool apply);   // Unit::SetMinion: the live class pet list
     void _TempUnsummonClassPet(Pet* pet);       // one live class pet put away temporarily (its entry recorded), as UnsummonPetTemporaryIfAny
     void _RecordTempUnsummonedPet(uint8 bucket, uint32 petNumber, uint32 spellId, uint8 world, uint32 key);

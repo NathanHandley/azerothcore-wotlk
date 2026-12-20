@@ -41,6 +41,7 @@ constexpr auto MAX_PET_STABLES = 4;
 // character bucket (no seated class owns it).  Player::m_mwClassPets holds one live class pet per bucket
 constexpr uint8 MW_PET_BUCKET_CHARACTER = 3;
 constexpr uint8 MAX_MW_PET_BUCKETS = 4;
+constexpr uint8 MW_PET_BUCKET_MASK_ALL = (1 << MAX_MW_PET_BUCKETS) - 1;    // 24-P3b: every bucket (RemoveClassPetsOfBuckets)
 
 // stored in character_pet.slot
 enum PetSaveMode : int8

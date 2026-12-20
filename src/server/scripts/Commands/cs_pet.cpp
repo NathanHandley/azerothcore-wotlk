@@ -159,6 +159,16 @@ public:
                 }
             }
 
+            // MergedWorlds 24-P3b (Rev 0 2.2 row 12): a held class pet with that number goes too (no handover: it is not the focused one), and
+            // the number leaves ClassPets and any put-away entry, so no dismount loads the deleted row
+            if (Player::IsClassPetsEnabled())
+            {
+                for (Pet* classPet : online->GetClassPets())
+                    if (classPet != online->GetPet() && classPet->GetCharmInfo() && classPet->GetCharmInfo()->GetPetNumber() == petNumber)
+                        online->RemovePet(classPet, PET_SAVE_AS_DELETED);
+                online->ForgetClassPetNumber(petNumber);
+            }
+
             // Drop the pet from the in-memory PetStable so the stable UI / call-pet
             // logic does not reference a row that no longer exists in the database.
             if (PetStable* stable = online->GetPetStable())
@@ -258,7 +268,14 @@ public:
 
         if (Player* online = owner.GetConnectedPlayer())
         {
-            if (Pet* activePet = online->GetPet())
+            // MergedWorlds 24-P3b (Rev 0 2.2 row 12): with class pets on, a held class pet with that number is renamed too (the group's pet name
+            // flag only for the focused one)
+            std::vector<Pet*> livePets;
+            if (Player::IsClassPetsEnabled())
+                livePets = online->GetClassPets();
+            else if (Pet* activePet = online->GetPet())
+                livePets.push_back(activePet);
+            for (Pet* activePet : livePets)
             {
                 if (activePet->GetCharmInfo() && activePet->GetCharmInfo()->GetPetNumber() == petNumber)
                 {
@@ -266,7 +283,7 @@ public:
                     // Bump the name timestamp so nearby clients re-query and drop their cached pet name.
                     activePet->SetUInt32Value(UNIT_FIELD_PET_NAME_TIMESTAMP, uint32(GameTime::GetGameTime().count()));
                     activePet->RemoveByteFlag(UNIT_FIELD_BYTES_2, 2, UNIT_CAN_BE_RENAMED);
-                    if (online->GetGroup())
+                    if (online->GetGroup() && activePet == online->GetPet())
                         online->SetGroupUpdateFlag(GROUP_UPDATE_FLAG_PET_NAME);
                 }
             }
@@ -294,6 +311,15 @@ public:
                     {
                         unslotted.Name = newName;
                         unslotted.WasRenamed = true;
+                    }
+                }
+
+                for (PetStable::PetInfo& classPet : stable->ClassPets)
+                {
+                    if (classPet.PetNumber == petNumber)
+                    {
+                        classPet.Name = newName;
+                        classPet.WasRenamed = true;
                     }
                 }
             }

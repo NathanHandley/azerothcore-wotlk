@@ -8375,6 +8375,9 @@ void Unit::RemoveAllControlled(bool onDeath /*= false*/, bool keepModuleGuardian
             {
                 if (keepModuleGuardians && MWModuleGuardians::IsModuleGuardian(target))
                     continue;
+                // MergedWorlds 24-P3b (T2, Q-H): the class pets the spec swap left out (seats with no live WoW talent build) stay too (X6)
+                if (keepModuleGuardians && Player::IsClassPetsEnabled() && target->IsPet() && ToPlayer()->IsClassPet(target->GetGUID()))
+                    continue;
                 if (onDeath && (MWModuleGuardians::GetFlags(target) & MW_MODULE_GUARDIAN_KEEP_ON_OWNER_DEATH))
                     continue;
             }

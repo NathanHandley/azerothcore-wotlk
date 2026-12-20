@@ -7067,8 +7067,12 @@ void Player::PrepareForProfileSwap(GuidUnorderedSet const* keptSummons)
     if (duel)
         DuelComplete(DUEL_INTERRUPTED);
 
-    // The pet is saved as the profile's current pet, as a logout leaves it, so it comes back with the profile
-    if (Pet* pet = GetPet())
+    // The pet is saved as the profile's current pet, as a logout leaves it, so it comes back with the profile.  MergedWorlds 24-P3b (Rev 1 B.2,
+    // S2): with class pets on, every class pet: the focused one at slot 0, each held one at 101, their PetInfos kept (CurrentPet, ClassPets), so a
+    // switch that does not commit brings them all back from memory (LoadPet).  No handover (AS_CURRENT); put-away entries are left to the reload
+    if (IsClassPetsEnabled())
+        RemoveAllClassPets(PET_SAVE_AS_CURRENT);
+    else if (Pet* pet = GetPet())
         RemovePet(pet, PET_SAVE_AS_CURRENT);
 
     ClearAllReactives();
@@ -7373,10 +7377,12 @@ void Player::_LoadProfileSwapItems(PreparedQueryResult result, PreparedQueryResu
 bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std::unordered_set<uint32> const& keptAuraSpellIds)
 {
     PreparedQueryResult result = holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_FROM);
-    if (!result || !IsInWorld() || !IsAlive() || GetPet())
+    // MergedWorlds 24-P3b (Rev 1 B.2, S3): any live class pet refuses too (PrepareForProfileSwap left none; this guards a stray path)
+    bool const petOut = GetPet() || (IsClassPetsEnabled() && HasAnyLiveClassPet());
+    if (!result || !IsInWorld() || !IsAlive() || petOut)
     {
         LOG_ERROR("entities.player", "Player::ReloadProfileFromDB: player ({}, name: '{}') can't take on a swapped profile (row found: {}, in world: {}, alive: {}, pet out: {})",
-                  GetGUID().ToString(), GetName(), result ? 1 : 0, IsInWorld() ? 1 : 0, IsAlive() ? 1 : 0, GetPet() ? 1 : 0);
+                  GetGUID().ToString(), GetName(), result ? 1 : 0, IsInWorld() ? 1 : 0, IsAlive() ? 1 : 0, petOut ? 1 : 0);
 
         // The database holds the swapped profile and this object the one before it.  Saving would write the old profile over the new one, so
         // this object never saves again: the caller has to disconnect the player, and the next login loads what the database holds
@@ -8834,7 +8840,16 @@ void Player::_LoadClassPets()
             chosenBucket = bucket;
         }
     }
-    if (chosen == -2)
+    // MergedWorlds 24-P3b (S5, Q-1): no promote while the frame holds the dismiss-first guardian noted at its cast (one a class switch kept:
+    // Feral Spirit, Shadowfiend); the rows load held, as before the switch, and the handover promotes one when the guardian ends (Unit::SetMinion)
+    ObjectGuid const framedGuardian = (chosen == -2 && GetMinionGUID() && GetMinionGUID() == m_mwSlotGuardian) ? m_mwSlotGuardian : ObjectGuid::Empty;
+    if (framedGuardian)
+    {
+        Creature const* guardian = IsInWorld() ? GetMap()->GetCreature(framedGuardian) : nullptr;
+        LOG_DEBUG("entities.pet", "MergedWorlds 24-P3b: {}: no held pet takes the focus: slot guardian {} (entry {}, spell {}) holds the frame", GetName(),
+            framedGuardian.ToString(), guardian ? guardian->GetEntry() : 0, guardian ? guardian->GetUInt32Value(UNIT_CREATED_BY_SPELL) : 0);
+    }
+    else if (chosen == -2)
     {
         for (int32 i = 0; i < int32(petStable.ClassPets.size()); ++i)
         {

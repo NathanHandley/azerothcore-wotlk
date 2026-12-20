@@ -3344,7 +3344,13 @@ void Spell::EffectTameCreature(SpellEffIndex /*effIndex*/)
     if (effectHandleMode != SPELL_EFFECT_HANDLE_HIT_TARGET)
         return;
 
-    if (unitCaster->GetPetGUID())
+    // MergedWorlds 24-P3b (Rev 0 2.2 row 7): a player is refused only while the hunter bucket has a pet; another class's focused pet is held below
+    if (Player* player = unitCaster->ToPlayer())
+    {
+        if (player->IsTameRefused(m_spellInfo->Id, !player->GetPetGUID().IsEmpty()))
+            return;
+    }
+    else if (unitCaster->GetPetGUID())
         return;
 
     if (!unitTarget)
@@ -3365,9 +3371,18 @@ void Spell::EffectTameCreature(SpellEffIndex /*effIndex*/)
     //SendChannelUpdate(0);
     finish();
 
+    // MergedWorlds 24-P3b (row 7): another bucket's focused pet is held first, so the tamed pet's CurrentPet overwrites nothing; undone on failure
+    Player::MWFocusHold mwHold;
+    if (Player* player = unitCaster->ToPlayer())
+        mwHold = player->_HoldForTame(m_spellInfo->Id);
+
     Pet* pet = unitCaster->CreateTamedPetFrom(creatureTarget, m_spellInfo->Id);
     if (!pet)                                               // in very specific state like near world end/etc.
+    {
+        if (Player* player = unitCaster->ToPlayer())
+            player->_UndoHoldFocusedPet(mwHold);
         return;
+    }
 
     // "kill" original creature
     creatureTarget->DespawnOrUnsummon();
@@ -6154,13 +6169,19 @@ void Spell::EffectCreateTamedPet(SpellEffIndex effIndex)
     if (effectHandleMode != SPELL_EFFECT_HANDLE_HIT_TARGET)
         return;
 
-    if (!unitTarget || !unitTarget->IsPlayer() || unitTarget->GetPetGUID() || !unitTarget->IsClass(CLASS_HUNTER, CLASS_CONTEXT_PET))
+    // MergedWorlds 24-P3b (Rev 0 2.2 row 7): refused only while the hunter bucket has a pet; another class's focused pet is held, undone on failure
+    if (!unitTarget || !unitTarget->IsPlayer() || unitTarget->ToPlayer()->IsTameRefused(m_spellInfo->Id, !unitTarget->GetPetGUID().IsEmpty()) ||
+        !unitTarget->IsClass(CLASS_HUNTER, CLASS_CONTEXT_PET))
         return;
 
+    Player::MWFocusHold const mwHold = unitTarget->ToPlayer()->_HoldForTame(m_spellInfo->Id);
     uint32 creatureEntry = m_spellInfo->Effects[effIndex].MiscValue;
     Pet* pet = unitTarget->CreateTamedPetFrom(creatureEntry, m_spellInfo->Id);
     if (!pet)
+    {
+        unitTarget->ToPlayer()->_UndoHoldFocusedPet(mwHold);
         return;
+    }
 
     // add to world
     pet->GetMap()->AddToMap(pet->ToCreature(), true);

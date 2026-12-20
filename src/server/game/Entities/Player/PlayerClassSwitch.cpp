@@ -879,8 +879,9 @@ namespace
             uint8 slot = pet->slot;
             if (slot == PET_SAVE_AS_CURRENT)
             {
+                // MergedWorlds 24-P3b (Rev 1 B.3, S4): with class pets on, a second returning current pet comes back out, held (slot 101)
                 if (currentTaken)
-                    slot = PET_SAVE_NOT_IN_SLOT;
+                    slot = Player::IsClassPetsEnabled() ? uint8(PET_SAVE_AS_CLASS_CURRENT) : uint8(PET_SAVE_NOT_IN_SLOT);
             }
             else if (slot >= PET_SAVE_FIRST_STABLE_SLOT && slot <= PET_SAVE_LAST_STABLE_SLOT && stableTaken.count(slot) != 0)
             {
@@ -3672,6 +3673,10 @@ void Player::_PerformClassSwitch()
         auto judgeSummon = [&](Unit* summon)
         {
             if (!summon || summon->GetGUID() == petGuid || !summon->IsSummon() || summon->GetOwnerGUID() != GetGUID() || summon->GetCharmerGUID() == GetGUID())
+                return;
+            // MergedWorlds 24-P3b (Rev 1 B.2, S1): a class pet is never kept; PrepareForProfileSwap saves every one (focused at slot 0, held at 101)
+            // and LoadPet brings back those whose class is seated.  A guardian pet (no Pet) is still judged by its spell
+            if (IsClassPetsEnabled() && summon->IsPet())
                 return;
             if (!judgedSummons.insert(summon->GetGUID()).second)
                 return;
