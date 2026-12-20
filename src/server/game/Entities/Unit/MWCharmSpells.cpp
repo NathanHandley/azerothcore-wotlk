@@ -105,7 +105,7 @@ void MWCharmSpells::Build(Creature* charmed, Unit* charmer, CharmType type)
         SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(proposal.SpellId);
         if (!spellInfo)
         {
-            LOG_ERROR("entities.unit", "MW charm spells: a provider listed unknown spell {} for {} (entry {}): not listed", proposal.SpellId,
+            LOG_ERROR("server.mwcharm", "MW charm spells: a provider listed unknown spell {} for {} (entry {}): not listed", proposal.SpellId,
                 charmed->GetGUID().ToString(), charmed->GetEntry());
             continue;
         }
@@ -135,7 +135,7 @@ void MWCharmSpells::Build(Creature* charmed, Unit* charmer, CharmType type)
     if (list.size() == authoredCount)
     {
         if (cut)
-            LOG_INFO("entities.unit", "MW charm spells: {} (entry {}): {} proposals cut at the cap of {}", charmed->GetGUID().ToString(), charmed->GetEntry(),
+            LOG_INFO("server.mwcharm", "MW charm spells: {} (entry {}): {} proposals cut at the cap of {}", charmed->GetGUID().ToString(), charmed->GetEntry(),
                 cut, MW_CHARM_SPELLS_MAX);
         return;
     }
@@ -160,7 +160,7 @@ void MWCharmSpells::Build(Creature* charmed, Unit* charmer, CharmType type)
         ++onBar;
     }
 
-    LOG_INFO("entities.unit", "MW charm spells: {} (entry {}) {} by {}: {} authored, {} module, {} default, {} on the bar{}", charmed->GetGUID().ToString(),
+    LOG_INFO("server.mwcharm", "MW charm spells: {} (entry {}) {} by {}: {} authored, {} module, {} default, {} on the bar{}", charmed->GetGUID().ToString(),
         charmed->GetEntry(), type == CHARM_TYPE_POSSESS ? "possessed" : "charmed", charmer->GetName(), authoredCount, moduleCount, defaultCount, onBar,
         cut ? Acore::StringFormat(" ({} cut at the cap of {})", cut, MW_CHARM_SPELLS_MAX) : std::string());
 
