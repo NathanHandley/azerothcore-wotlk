@@ -95,7 +95,7 @@ namespace
     };
     constexpr FlareDef ENTRY_FLARES[MWAbilityLink::FLARE_LAST + 1] =
     {
-        { "none",         0,     "" },
+        { "none",         0,     "" },          // index 0: padding, unreachable after the 1-5 clamp (D1229; review N3)
         { "Flash",        267,   "Blink 1953, visual 263's cast kit" },
         { "Shadow step",  10123, "36563, visual 8262's cast kit" },
         { "Mirror",       420,   "Mirror Image 36847 (the creature version), visual 2046's impact kit; the player's 55342 and 58831-58836 have no visual" },
@@ -104,7 +104,7 @@ namespace
     };
     constexpr FlareDef EXIT_FLARES[MWAbilityLink::FLARE_LAST + 1] =
     {
-        { "none",         0,     "" },
+        { "none",         0,     "" },          // index 0: padding, unreachable after the 1-5 clamp (D1229; review N3)
         { "Fade",         0,     "the client's fade only (ExitFadeMs), no kit" },
         { "Flash",        267,   "Blink 1953, visual 263's cast kit" },
         { "Smoke",        404,   "Vanish 1856, visual 255's cast kit" },
@@ -339,7 +339,8 @@ namespace
     // target-to-player line (the angle from the target toward the player, never a fixed one).  Lane Core (departure 4): the point comes from
     // MovePositionToFirstCollision from the target, which stops at the first vmap or object collision and puts it on the ground, so it is never
     // inside geometry or under the floor; then the sight check (from the target and from the player) and the height check, and a spot the
-    // collision left on the target is refused too.  False: beside the player as before.  Map thread only (the cast path, .mwlink preview)
+    // collision left on the target is refused too.  False: beside the player as before.  Threads (review N1): the cast path runs on the map
+    // thread; .mwlink preview and the 0x565 preview run on the world thread while no map updates (World::UpdateSessions before sMapMgr->Update)
     bool MeleeSpot(Player* player, Unit* target, Position& pos)
     {
         if (!target->IsInWorld() || !target->IsAlive() || target->GetMap() != player->GetMap())
@@ -1921,6 +1922,12 @@ namespace
             why = "not in the world";
             return false;
         }
+        // Review S1: a dead player (corpse or ghost) summons no living-looking copy that everyone around sees
+        if (!player->IsAlive())
+        {
+            why = "dead";
+            return false;
+        }
         LinkState* st = GetState(player);
         if (st->activeValid && st->activeAnnounced && st->activeResult == MWAbilityLink::RESULT_LINKED)
         {
@@ -2064,6 +2071,8 @@ bool MWAbilityLink::PreviewApparitionSettings(Player* player, ApparitionValues c
     // Q6's words, in its order
     if (player->IsInCombat())
         why = "in combat";
+    else if (!player->IsAlive())                            // review S1: right after "in combat" in Q6's list
+        why = "dead";
     else if (st && st->lastPreviewMs && now < st->lastPreviewMs + SETTINGS_PREVIEW_RATE_MS)
         why = "too soon (5 s)";
     else if (player->GetGameFormWorld() != MW_CLASS_WORLD_NONE)

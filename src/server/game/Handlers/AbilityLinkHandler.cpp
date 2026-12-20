@@ -95,6 +95,15 @@ void WorldSession::HandleMWApparitionSettingsOpcode(WorldPacket& recvData)
     if (!player || version == 0)
         return;
 
+    // Review S2 (Lane Core's ruling): Ability Links off means inert: 0x565 is refused before anything is written (no row, no echo, no preview),
+    // one DEBUG line like the rate refusal (SendLinkState sends nothing while off, so a save would otherwise be written with no kind 4 echo)
+    if (!MWAbilityLink::IsEnabled())
+    {
+        LOG_DEBUG("server.mwlink", "0x565 from {} ({}): action {}: Ability Links are off (MW.AbilityLink.Enable = 0): ignored", player->GetName(),
+            player->GetGUID().GetCounter(), action);
+        return;
+    }
+
     MWAbilityLink::ApparitionValues const values = MWAbilityLink::ClampApparitionValues(mode, entryFlare, exitFlare, scalePct, opacityPct);
     std::string why;
     if (action == 0)
