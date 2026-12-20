@@ -39,6 +39,7 @@
 #include "Language.h"
 #include "Log.h"
 #include "MWCharEnum.h"
+#include "MWCharacterService.h"
 #include "MWLoginIdentity.h"
 #include "MapWorlds.h"
 #include "MapMgr.h"
@@ -503,7 +504,8 @@ void WorldSession::HandleCharEnumOpcode(WorldPacket& recvData)
 }
 
 // Modules can have the client add data to the end of these packets.  It's unchecked, so anything oversized is dropped
-static void ReadModDataFromPacket(WorldPacket& recvData, std::vector<uint8>& modDataOut)
+// MW-DEV 18.27 1A (MWCreateBlock.h): not static, so the character service reads its module bytes as create does; the body is unchanged
+void ReadModDataFromPacket(ByteBuffer& recvData, std::vector<uint8>& modDataOut)
 {
     constexpr size_t MAX_MOD_DATA_SIZE = 64;
     size_t remainingSize = recvData.size() - recvData.rpos();
@@ -519,7 +521,9 @@ static void ReadModDataFromPacket(WorldPacket& recvData, std::vector<uint8>& mod
 // MergedWorlds research 18 chunk 18.4a (MWDevNotes research\18-4-PLAN-Rev1.md B.2): the core's rules for the create block's sections 1, 4 and 5,
 // against the class registry, in the creation's callback before Player::Create.  A class whose module is off (not offered) is dropped with its world's
 // section 4 entry (D515: that world is not set up), unless it was to be the Primary.  False: refused, error says which rule
-static bool CheckMWCreateBlock(MWCreateBlock& block, uint8 race, uint8 packetGender, std::string& error)
+// MW-DEV 18.27 1A (Lane Core review (1)): declared in MWCreateBlock.h and no longer static, so the character service's Full reset runs the same
+// section checks as Create (D514); the body is unchanged
+bool CheckMWCreateBlock(MWCreateBlock& block, uint8 race, uint8 packetGender, std::string& error)
 {
     if (block.role == MW_ROLE_UNSET || block.role >= MAX_MW_ROLES || block.secondaryRole == MW_ROLE_UNSET || block.secondaryRole >= MAX_MW_ROLES
         || block.role == block.secondaryRole)
@@ -1308,6 +1312,26 @@ void WorldSession::HandlePlayerLoginFromDB(LoginQueryHolder const& holder)
 {
     m_playerLoading = true; // Set here for direct callers.
     ObjectGuid playerGuid = holder.GetGuid();
+
+    // MW-DEV 18.27 1A (PLAN-1827-1 section 4.3, Q2; BUILD-PLAN-1A Lane Core review, row 6 corrected): a character with a Full reset pending
+    // (MW_AT_LOGIN_FULL_RESET, MWCharEnum.h) does not enter the world until the reset is applied at the character list, so "Enter World
+    // disabled" is not only the client's.  at_login is read from the login's own character row (CHAR_SEL_CHARACTER's column 38, as
+    // Player::LoadFromDB reads it), before any Player is made: no new query, nothing to tear down.  The session goes back to the character
+    // list as stock's other refused logins leave it (ProcessDelayedPlayerLogin's): m_playerLoading cleared, SMSG_CHARACTER_LOGIN_FAILED with
+    // LoginFailureReason::Failed, which the client shows as CHAR_LOGIN_FAILED.  A GM clears the flag with .character fullreset <name> clear.
+    // No row: the stock path below refuses it as before
+    if (PreparedQueryResult characterRow = holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_FROM))
+    {
+        uint32 const atLoginFlags = (*characterRow)[38].Get<uint16>();
+        if (atLoginFlags & MW_AT_LOGIN_FULL_RESET)
+        {
+            LOG_INFO("server.mwclass", "character service: login refused: account {} character {} has a Full reset pending", GetAccountId(),
+                playerGuid.GetCounter());
+            m_playerLoading = false;
+            SendCharLoginFailed(LoginFailureReason::Failed);
+            return;
+        }
+    }
 
     Player* pCurrChar = new Player(this);
     // MW-DEV 18.19a/b1: a login by identity hands its world to the Player; LoadFromDB's position override takes it (PlayerLoginIdentity.cpp)
@@ -2168,11 +2192,8 @@ void WorldSession::HandleRemoveGlyph(WorldPacket& recvData)
         ChatHandler(this).SendSysMessage(reason);
 }
 
-// MW-DEV 18.20 (Nathan 2026-12-19: "Disable gender change capability (as well as specifically faction change). If a player wants to change gender or
-// faction, we'll require them to do the full alignment/role/creation reset"; PLAN-1820 Rev 2): the answer to a refused customize, faction change or race
-// change.  The first value past the stock ResponseCodes (the last is 0x67), reserved in SHARED; the MW client shows it as GlueStrings
-// CHAR_MW_CHANGE_REFUSED, an older one its stock failure text
-static constexpr ResponseCodes MW_CHAR_CHANGE_REFUSED = ResponseCodes(0x70);
+// MW-DEV 18.20: MW_CHAR_CHANGE_REFUSED (0x70), the answer to a refused customize, faction change or race change, is in MWCharacterService.h since
+// MW-DEV 18.27 1A (the character service answers its MW refusals with the same value); 18.20's refusals below are unchanged
 
 // 18.20: the refusal's INFO line (server.mwclass)
 static void LogMWCharChangeRefused(WorldSession const* session, ObjectGuid guid, char const* what)

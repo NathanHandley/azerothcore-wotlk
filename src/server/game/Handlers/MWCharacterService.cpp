@@ -1,0 +1,479 @@
+/*
+ * Author: Nathan Handley (nathanhandley@protonmail.com)
+ * Copyright (c) 2026 Nathan Handley + Automation
+ *
+ * This program is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by the
+ * Free Software Foundation; either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for
+ * more details.
+ *
+ * You should have received a copy of the GNU General Public License along
+ * with this program. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+// MW-DEV 18.27 1A: MSG_MW_CHARACTER_SERVICE, the Full reset apply path (MWCharacterService.h has the wire; PLAN-1827-1 Rev 1 section 4.1 and
+// BUILD-PLAN-1A "File 4 in detail" the order of the checks)
+
+#include "MWCharacterService.h"
+#include "CharacterCache.h"
+#include "DBCStores.h"
+#include "DatabaseEnv.h"
+#include "GameTime.h"
+#include "Log.h"
+#include "MWCharEnum.h"
+#include "MWClasses.h"
+#include "MWCreateBlock.h"
+#include "MWWorlds.h"
+#include "ObjectAccessor.h"
+#include "ObjectMgr.h"
+#include "Opcodes.h"
+#include "Player.h"
+#include "QueryHolder.h"
+#include "ScriptMgr.h"
+#include "StringFormat.h"
+#include "WorldPacket.h"
+#include "WorldSession.h"
+#include "WorldSessionMgr.h"
+#include <set>
+
+// MW-DEV 18.27 1A: the service's one async read (as MWEnumQueryHolder): the character's row, its identities and its held class records.
+// CheckMWCreateBlock reads only the class registry, so mw_character itself is not read (nothing in 1A uses it)
+class MWCharacterServiceQueryHolder : public CharacterDatabaseQueryHolder
+{
+public:
+    enum Query : uint8
+    {
+        QUERY_INFO = 0,             // CHAR_SEL_MW_SERVICE_INFO: at_login, race, gender, class, money, knownTitles
+        QUERY_IDENTITY,             // CHAR_SEL_MW_CHARACTER_IDENTITIES: world, gender, flags
+        QUERY_CLASS,                // CHAR_SEL_MW_CHARACTER_CLASSES: world, class_key, class_id, level, ...
+        MAX_QUERY
+    };
+
+    explicit MWCharacterServiceQueryHolder(ObjectGuid guid) : _guid(guid) { }
+
+    bool Initialize()
+    {
+        SetSize(MAX_QUERY);
+        bool res = true;
+        static constexpr std::pair<Query, CharacterDatabaseStatements> queries[] =
+        {
+            { QUERY_INFO,       CHAR_SEL_MW_SERVICE_INFO },
+            { QUERY_IDENTITY,   CHAR_SEL_MW_CHARACTER_IDENTITIES },
+            { QUERY_CLASS,      CHAR_SEL_MW_CHARACTER_CLASSES },
+        };
+        for (auto const& [index, statement] : queries)
+        {
+            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(statement);
+            stmt->SetData(0, _guid.GetCounter());
+            res &= SetPreparedQuery(index, stmt);
+        }
+        return res;
+    }
+
+private:
+    ObjectGuid _guid;
+};
+
+// MW-DEV 18.27 1A: one request, from the packet to the commit's answer
+struct MWCharacterServiceRequest
+{
+    uint8 op = MW_CHARACTER_SERVICE_OP_APPLY;
+    uint8 type = 0;
+    ObjectGuid guid;
+    CharacterCreateInfo info;           // Filled as a creation's (no name, no outfit): the WoW part, Class = section 5's world 0 class, the block,
+                                        // the module bytes
+    std::set<uint8> sentWorlds;         // Section 4's worlds as sent, before CheckMWCreateBlock drops a not-offered world (Q12 is judged on these)
+};
+
+namespace
+{
+    constexpr uint8 MW_CHARACTER_SERVICE_NO_OP = 0xFF;     // The answer's op when the packet was too short to carry one
+
+    char const* GenderText(uint8 gender)
+    {
+        return gender == GENDER_MALE ? "m" : gender == GENDER_FEMALE ? "f" : "?";
+    }
+}
+
+void WorldSession::SendMWCharacterServiceAnswer(uint8 op, ObjectGuid guid, uint8 result, uint8 mwReason)
+{
+    WorldPacket data(MSG_MW_CHARACTER_SERVICE, 12);
+    data << uint8(MW_CHARACTER_SERVICE_VERSION);
+    data << uint8(op);
+    data << uint64(guid.GetRawValue());
+    data << uint8(result);
+    data << uint8(mwReason);
+    SendPacket(&data);
+}
+
+// 18.27 1A: every refusal is one INFO line and the answer 0x70/N.  It leaves _mwServiceInFlight alone: the busy refusal must not end another
+// request, and the read's callback clears the flag itself before it can refuse
+void WorldSession::RefuseMWCharacterService(uint8 op, ObjectGuid guid, uint8 mwReason, std::string const& why)
+{
+    LOG_INFO("server.mwclass", "character service: account {} character {} refused: {} (0x{:02X}/{})", GetAccountId(), guid.GetCounter(), why,
+        uint32(MW_CHAR_CHANGE_REFUSED), uint32(mwReason));
+    SendMWCharacterServiceAnswer(op, guid, uint8(MW_CHAR_CHANGE_REFUSED), mwReason);
+}
+
+void WorldSession::HandleMWCharacterServiceOpcode(WorldPacket& recvData)
+{
+    // A ByteBuffer underflow would be an ERROR line for a client's packet: every read is length-checked first and answered 0x70/3
+    if (recvData.size() - recvData.rpos() < MW_CHARACTER_SERVICE_HEADER_BYTES)
+    {
+        recvData.rfinish();
+        RefuseMWCharacterService(MW_CHARACTER_SERVICE_NO_OP, ObjectGuid::Empty, MW_CHARACTER_SERVICE_REASON_MALFORMED, "the packet is shorter than its header");
+        return;
+    }
+
+    std::shared_ptr<MWCharacterServiceRequest> request = std::make_shared<MWCharacterServiceRequest>();
+    uint8 version = 0;
+    uint64 rawGuid = 0;
+    recvData >> version >> request->op >> rawGuid;
+    request->guid = ObjectGuid(rawGuid);
+    ObjectGuid const guid = request->guid;
+    uint8 const op = request->op;
+
+    // Not one of the account's characters: kicked, as the stock customize and faction change do (their cheat log line); no answer
+    if (!guid.IsPlayer() || !IsLegitCharacterForAccount(guid))
+    {
+        LOG_ERROR("entities.player.cheat", "Account {}, IP: {} tried to use the character service on {}, but it does not belong to their account!",
+            GetAccountId(), GetRemoteAddress(), guid.ToString());
+        LOG_INFO("server.mwclass", "character service: account {} character {} refused: not one of the account's characters (0x{:02X}/{}, kicked)",
+            GetAccountId(), guid.GetCounter(), uint32(MW_CHAR_CHANGE_REFUSED), uint32(MW_CHARACTER_SERVICE_REASON_NOT_YOURS));
+        recvData.rfinish();
+        KickPlayer("WorldSession::HandleMWCharacterServiceOpcode Trying to change a character of another account");
+        return;
+    }
+
+    // Busy: the session is in the world or logging in (STATUS_AUTHED does not stop an in-world session, and a success resends the list), the
+    // character is online (pussywizard's test, as the stock customize), or this session's earlier request is still in flight
+    if (GetPlayer() || PlayerLoading())
+    {
+        recvData.rfinish();
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_BUSY, "the session is in the world or logging in");
+        return;
+    }
+    if (ObjectAccessor::FindConnectedPlayer(guid) || sWorldSessionMgr->FindOfflineSessionForCharacterGUID(guid.GetCounter()))
+    {
+        recvData.rfinish();
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_BUSY, "the character is online");
+        return;
+    }
+    if (_mwServiceInFlight)
+    {
+        recvData.rfinish();
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_BUSY, "a request is already in flight");
+        return;
+    }
+
+    if (version != MW_CHARACTER_SERVICE_VERSION)
+    {
+        recvData.rfinish();
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_NOT_SUPPORTED, Acore::StringFormat("version {} is not supported", uint32(version)));
+        return;
+    }
+    if (op != MW_CHARACTER_SERVICE_OP_APPLY)
+    {
+        recvData.rfinish();
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_NOT_SUPPORTED, op == MW_CHARACTER_SERVICE_OP_STATE
+            ? std::string("op 0 (the state answer) is not supported yet") : Acore::StringFormat("op {} is not supported", uint32(op)));
+        return;
+    }
+
+    if (recvData.size() - recvData.rpos() < 1)
+    {
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_MALFORMED, "no type");
+        return;
+    }
+    recvData >> request->type;
+    if (request->type != MW_CHARACTER_SERVICE_FULL_RESET)
+    {
+        recvData.rfinish();
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_NOT_SUPPORTED, Acore::StringFormat("type {} is not supported", uint32(request->type)));
+        return;
+    }
+
+    // The WoW part, in CMSG_CHAR_CREATE's order (not the customize packet's)
+    if (recvData.size() - recvData.rpos() < MW_CHARACTER_SERVICE_APPLY_BYTES - 1)
+    {
+        recvData.rfinish();
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_MALFORMED, "the WoW part is cut");
+        return;
+    }
+    CharacterCreateInfo& info = request->info;
+    recvData >> info.Race >> info.Gender >> info.Skin >> info.Face >> info.HairStyle >> info.HairColor >> info.FacialHair;
+
+    // The create block, required for a Full reset (Read takes no block, present false, as success), then its shape.  There is no class byte on
+    // this wire: section 5's world 0 class is the WoW class (the create rule "the packet's class byte is world 0's class" holds by construction),
+    // so it must be there and be a WoW class
+    {
+        std::string blockError;
+        MWCreateBlock& block = info.MWCreate;
+        bool ok = block.Read(recvData, blockError);
+        if (ok && !block.present)
+        {
+            blockError = "no create block";
+            ok = false;
+        }
+        if (ok)
+            ok = block.CheckShape(blockError);
+        if (ok)
+        {
+            MWCreateClass const* wow = block.GetClass(MW_WORLD_AZEROTH);
+            if (!wow || wow->classId > 0xFF || !sChrClassesStore.LookupEntry(wow->classId))
+            {
+                blockError = wow ? Acore::StringFormat("world 0's class {} is not a WoW class", uint32(wow->classId)) : std::string("no world 0 class");
+                ok = false;
+            }
+            else
+                info.Class = uint8(wow->classId);
+        }
+        if (!ok)
+        {
+            recvData.rfinish();
+            RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_MALFORMED, "create block: " + blockError);
+            return;
+        }
+        for (MWCreateIdentity const& identity : block.identities)
+            request->sentWorlds.insert(identity.world);
+    }
+    ReadModDataFromPacket(recvData, info.ModData);
+
+    std::shared_ptr<MWCharacterServiceQueryHolder> holder = std::make_shared<MWCharacterServiceQueryHolder>(guid);
+    if (!holder->Initialize())
+    {
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_DB_FAILURE, "the read could not be set up");
+        return;
+    }
+
+    // In flight from here: the callback clears it on every exit.  The callback lives in the session's holder processor and dies with it
+    _mwServiceInFlight = true;
+    AddQueryHolderCallback(CharacterDatabase.DelayQueryHolder(holder)).AfterComplete([this, request](SQLQueryHolderBase const& baseHolder)
+    {
+        HandleMWCharacterServiceRead(request, static_cast<MWCharacterServiceQueryHolder const&>(baseHolder));
+    });
+}
+
+void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServiceRequest> request, MWCharacterServiceQueryHolder const& holder)
+{
+    // Every refusal below ends the request; a commit sets the flag again until its answer
+    _mwServiceInFlight = false;
+
+    ObjectGuid const guid = request->guid;
+    uint8 const op = request->op;
+    uint8 const type = request->type;
+    CharacterCreateInfo& info = request->info;
+    MWCreateBlock& block = info.MWCreate;
+
+    PreparedQueryResult infoResult = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_INFO);
+    if (!infoResult)
+    {
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_DB_FAILURE, "the character's row was not read");
+        return;
+    }
+
+    // The world went on while the read ran: the same busy tests again (a login of the character is refused while it is flagged, but another
+    // session's connected player or this session entering the world with another character must not meet the list resend)
+    if (GetPlayer() || PlayerLoading() || ObjectAccessor::FindConnectedPlayer(guid) || sWorldSessionMgr->FindOfflineSessionForCharacterGUID(guid.GetCounter()))
+    {
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_BUSY, "the character or the session went online during the read");
+        return;
+    }
+    // A delete during the read (CMSG_CHAR_DELETE drops the cache entry at once; its rows go in its own transaction): nothing is written for a
+    // character that is gone, so no identity or pick row outlives it
+    CharacterCacheEntry const* cached = sCharacterCache->GetCharacterCacheByGuid(guid);
+    if (!cached || cached->AccountId != GetAccountId())
+    {
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_DB_FAILURE, "the character was deleted during the read");
+        return;
+    }
+
+    Field* fields = infoResult->Fetch();
+    uint32 const atLoginFlags = fields[0].Get<uint16>();
+    uint8 const storedRace = fields[1].Get<uint8>();
+    uint8 const storedGender = fields[2].Get<uint8>();
+    uint8 const storedClass = fields[3].Get<uint8>();
+
+    if (!(atLoginFlags & MW_AT_LOGIN_FULL_RESET))
+    {
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_NOT_FLAGGED, "no Full reset is pending");
+        return;
+    }
+
+    // 1A: the race stays the stored one; the race and faction change is 1B's (the stock conversion factored out)
+    if (info.Race != storedRace)
+    {
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_NOT_SUPPORTED, Acore::StringFormat("a changed WoW race ({} to {}) is not supported yet",
+            uint32(storedRace), uint32(info.Race)));
+        return;
+    }
+
+    // D514: the same section checks as Create, with the packet's race and gender (drops a not-offered world's entries, never the Primary)
+    std::string error;
+    if (!CheckMWCreateBlock(block, info.Race, info.Gender, error))
+    {
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_CLASS_CLOSED, error);
+        return;
+    }
+
+    // The WoW class must have a start for the race (create's Player::Create refuses it there; MF1: the class 1C seats loads).  CheckMWCreateBlock
+    // tests that only for a Primary of another world's stand-in byte
+    if (block.GetClass(MW_WORLD_AZEROTH) && !sObjectMgr->GetPlayerInfo(info.Race, info.Class))
+    {
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_CLASS_CLOSED, Acore::StringFormat("the WoW class {} has no start for race {}",
+            uint32(info.Class), uint32(info.Race)));
+        return;
+    }
+
+    // Q12: a set-up world (MW_IDENTITY_FLAG_SET_UP) may not be un-set-up, so each must be in section 4 as sent.  A world CheckMWCreateBlock dropped
+    // (its class not offered: its module is off) was sent, so it passes; its identity row is then left as it is
+    if (PreparedQueryResult identities = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_IDENTITY))
+    {
+        do
+        {
+            Field* row = identities->Fetch();
+            uint8 const world = row[0].Get<uint8>();
+            uint32 const flags = row[2].Get<uint32>();
+            if ((flags & MW_IDENTITY_FLAG_SET_UP) && !request->sentWorlds.count(world))
+            {
+                RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_MALFORMED, Acore::StringFormat("world {} is set up but not in section 4", uint32(world)));
+                return;
+            }
+        } while (identities->NextRow());
+    }
+
+    // Q8: a Death Knight pick only for a character that already holds a Death Knight record.  Held: a mw_character_class row (world 0, class 6),
+    // or characters.class 6 (the stock stand-in: a character with no class rows yet is its stock class)
+    bool deathKnightPicked = false;
+    for (MWCreateClass const& entry : block.classes)
+        if (entry.world == MW_WORLD_AZEROTH && entry.classId == CLASS_DEATH_KNIGHT)
+            deathKnightPicked = true;
+    if (deathKnightPicked)
+    {
+        bool deathKnightHeld = storedClass == CLASS_DEATH_KNIGHT;
+        if (PreparedQueryResult classes = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_CLASS))
+        {
+            do
+            {
+                Field* row = classes->Fetch();
+                if (row[0].Get<uint8>() == MW_WORLD_AZEROTH && row[2].Get<uint16>() == CLASS_DEATH_KNIGHT)
+                    deathKnightHeld = true;
+            } while (!deathKnightHeld && classes->NextRow());
+        }
+        if (!deathKnightHeld)
+        {
+            RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_CLASS_CLOSED, "a Death Knight pick without a held Death Knight record");
+            return;
+        }
+    }
+
+    // The modules, all or nothing (no blocking reads: Rev 1 note)
+    std::string reason;
+    if (!sScriptMgr->CanMWCharacterService(GetAccountId(), guid, type, info, reason))
+    {
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_MODULE, "a module refused: " + reason);
+        return;
+    }
+
+    // One transaction (4.1 step 4).  The look and the gender by the stock customize writer (CHAR_UPD_GENDER_AND_APPEARANCE)
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    ObjectGuid::LowType const lowGuid = guid.GetCounter();
+    {
+        CharacterCustomizeInfo customize;
+        customize.Guid = guid;
+        customize.Gender = info.Gender;
+        customize.Skin = info.Skin;
+        customize.Face = info.Face;
+        customize.HairStyle = info.HairStyle;
+        customize.HairColor = info.HairColor;
+        customize.FacialHair = info.FacialHair;
+        Player::Customize(&customize, trans);
+    }
+
+    // Each section-4 world: the new gender, set up; an existing row keeps its other flag bits
+    std::string worldsText;
+    for (MWCreateIdentity const& identity : block.identities)
+    {
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPS_MW_CHARACTER_IDENTITY_SETUP);
+        stmt->SetData(0, lowGuid);
+        stmt->SetData(1, identity.world);
+        stmt->SetData(2, identity.gender);
+        stmt->SetData(3, uint32(MW_IDENTITY_FLAG_SET_UP));
+        trans->Append(stmt);
+        worldsText += Acore::StringFormat("{}{}:{}", worldsText.empty() ? "" : " ", uint32(identity.world), GenderText(identity.gender));
+    }
+
+    // The service picks (sections 1 and 5), rewritten: 1C's landing seats them at the next login
+    {
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_SERVICE_PICKS);
+        stmt->SetData(0, lowGuid);
+        trans->Append(stmt);
+    }
+    std::string picksText;
+    uint32 const now = uint32(GameTime::GetGameTime().count());
+    for (MWCreateClass const& entry : block.classes)
+    {
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_SERVICE_PICK);
+        stmt->SetData(0, lowGuid);
+        stmt->SetData(1, entry.world);
+        stmt->SetData(2, entry.classId);
+        stmt->SetData(3, entry.slot);
+        stmt->SetData(4, block.role);
+        stmt->SetData(5, block.secondaryRole);
+        stmt->SetData(6, block.alignment);
+        stmt->SetData(7, now);
+        trans->Append(stmt);
+        picksText += Acore::StringFormat("{}({}, {}) slot {}", picksText.empty() ? "" : ", ", uint32(entry.world), entry.classId, uint32(entry.slot));
+    }
+
+    sScriptMgr->OnMWCharacterService(guid, type, info, trans);
+
+    // at_login: the Full reset done; the achievement recheck and the resurrect as the stock faction change (relative updates, so a flag set
+    // meanwhile is kept).  AT_LOGIN_RESURRECT: the login's LoadCorpse spawns the bones
+    {
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_REM_AT_LOGIN_FLAG);
+        stmt->SetData(0, uint16(MW_AT_LOGIN_FULL_RESET));
+        stmt->SetData(1, lowGuid);
+        trans->Append(stmt);
+        stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_ADD_AT_LOGIN_FLAG);
+        stmt->SetData(0, uint16(AT_LOGIN_CHECK_ACHIEVS | AT_LOGIN_RESURRECT));
+        stmt->SetData(1, lowGuid);
+        trans->Append(stmt);
+    }
+
+    std::string const summary = Acore::StringFormat("role {} and {}, alignment {}, gender {} to {}; worlds {}; picks {}", uint32(block.role),
+        uint32(block.secondaryRole), uint32(block.alignment), GenderText(storedGender), GenderText(info.Gender), worldsText, picksText);
+
+    _mwServiceInFlight = true;
+    AddTransactionCallback(CharacterDatabase.AsyncCommitTransaction(trans)).AfterComplete([this, guid, op, gender = info.Gender, summary](bool success)
+    {
+        _mwServiceInFlight = false;
+        if (!success)
+        {
+            RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_DB_FAILURE, "the transaction did not commit; nothing changed");
+            return;
+        }
+
+        // The cache after the commit (Rev 1 note); UpdateCharacterData writes the name too, so the cached one is passed back
+        if (CharacterCacheEntry const* cached = sCharacterCache->GetCharacterCacheByGuid(guid))
+        {
+            std::string const name = cached->Name;
+            sCharacterCache->UpdateCharacterData(guid, name, gender);
+        }
+
+        SendMWCharacterServiceAnswer(op, guid, uint8(RESPONSE_SUCCESS), MW_CHARACTER_SERVICE_REASON_NONE);
+        LOG_INFO("server.mwclass", "character service: account {} character {} Full reset applied ({})", GetAccountId(), guid.GetCounter(), summary);
+
+        // The list again, as MW-DEVOPS's handoff asks for it (an announced session gets the framed list, now without MW_ENUM_CHAR_FULL_RESET)
+        if (!GetPlayer() && !PlayerLoading())
+        {
+            WorldPacket empty(CMSG_CHAR_ENUM, 0);
+            HandleCharEnumOpcode(empty);
+        }
+    });
+}

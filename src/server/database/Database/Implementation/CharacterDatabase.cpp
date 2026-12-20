@@ -1205,6 +1205,18 @@ void CharacterDatabaseConnection::DoPrepareStatements()
         "FROM mw_character_world_set AS s JOIN characters AS c ON c.guid = s.guid WHERE c.account = ? AND c.deleteInfos_Name IS NULL", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_MW_ENUM_CLASS, "SELECT c.guid, k.world, k.class_key, k.class_id, k.level "
         "FROM mw_character_class AS k JOIN characters AS c ON c.guid = k.guid WHERE c.account = ? AND c.deleteInfos_Name IS NULL", CONNECTION_ASYNC);
+
+    // MW-DEV 18.27 1A (PLAN-1827-1 section 4.1): the character service's read of the character (money and knownTitles for 1B's faction checks)
+    PrepareStatement(CHAR_SEL_MW_SERVICE_INFO, "SELECT at_login, race, gender, class, money, knownTitles FROM characters WHERE guid = ?", CONNECTION_ASYNC);
+    // 18.27 1A (4.1 step 4): a section-4 world's identity takes the new gender and the set up bit (MW_IDENTITY_FLAG_SET_UP, 4); an existing row keeps
+    // its other bits (1 made at creation, 2 backfilled), which CHAR_REP_MW_CHARACTER_IDENTITY's REPLACE would drop.  VALUES(col): the house pattern
+    PrepareStatement(CHAR_UPS_MW_CHARACTER_IDENTITY_SETUP, "INSERT INTO mw_character_identity (guid, world, gender, flags) VALUES (?, ?, ?, ?) "
+        "ON DUPLICATE KEY UPDATE gender = VALUES(gender), flags = flags | VALUES(flags)", CONNECTION_ASYNC);
+    // 18.27 1A (Rev 1 MF3): the service picks, keyed (guid, world); the apply rewrites them, 1C's landing reads and deletes them
+    PrepareStatement(CHAR_DEL_MW_SERVICE_PICKS, "DELETE FROM mw_character_service_pick WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_SERVICE_PICK, "INSERT INTO mw_character_service_pick (guid, world, class_id, slot, role, role2, alignment, made_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_MW_SERVICE_PICKS, "SELECT world, class_id, slot, role, role2, alignment, made_at FROM mw_character_service_pick WHERE guid = ?", CONNECTION_ASYNC);
 }
 
 CharacterDatabaseConnection::CharacterDatabaseConnection(MySQLConnectionInfo& connInfo) : MySQLConnection(connInfo)

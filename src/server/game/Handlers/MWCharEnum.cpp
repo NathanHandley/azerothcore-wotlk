@@ -506,6 +506,8 @@ void MWCharEnum::AppendBlock(WorldSession const& session, MWEnumQueryHolder cons
         uint8 charFlags = 0;
         if (ghost)
             charFlags |= MW_ENUM_CHAR_GHOST;
+        if (charRow.AtLogin & MW_AT_LOGIN_FULL_RESET)     // MW-DEV 18.27 1A
+            charFlags |= MW_ENUM_CHAR_FULL_RESET;
 
         std::map<uint8, IdentityRow> const* charIdentities = nullptr;
         if (auto itr = identities.find(guidLow); itr != identities.end())

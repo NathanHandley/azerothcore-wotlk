@@ -317,6 +317,8 @@ private:
 // listed.  The saved world is always listed (reason 3 when its module is off)
 class MWEnumQueryHolder;
 struct MWPlaySetBlock;                 // MWCharEnum.h (18.30c)
+class MWCharacterServiceQueryHolder;    // MW-DEV 18.27 1A (Handlers\MWCharacterService.cpp)
+struct MWCharacterServiceRequest;
 struct MWEnumCharacterCache
 {
     uint8 SavedWorld = 0;
@@ -1096,6 +1098,11 @@ public:                                                 // opcodes handlers
     void HandleMWTransmogOutfitSaveOpcode(WorldPacket& recvPacket); // MW-DEV 66e-2 transmog (66e design 7.2, E21): CMSG_MW_TRANSMOG_OUTFIT_SAVE
     void HandleMWTransmogOutfitUseOpcode(WorldPacket& recvPacket);  // MW-DEV 66e-2 transmog (66e design 7.2, E21): CMSG_MW_TRANSMOG_OUTFIT_USE
     void HandleMWLoginIdentityOpcode(WorldPacket& recvPacket);    // MW-DEV 18.19a (Handlers\MWLoginIdentity.cpp): MSG_MW_LOGIN_IDENTITY
+    void HandleMWCharacterServiceOpcode(WorldPacket& recvPacket); // MW-DEV 18.27 1A (Handlers\MWCharacterService.cpp): MSG_MW_CHARACTER_SERVICE
+    // 18.27 1A: the read's callback (the checks, then the one transaction), the answer, and the refusal (one INFO line, the answer)
+    void HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServiceRequest> request, MWCharacterServiceQueryHolder const& holder);
+    void SendMWCharacterServiceAnswer(uint8 op, ObjectGuid guid, uint8 result, uint8 mwReason);
+    void RefuseMWCharacterService(uint8 op, ObjectGuid guid, uint8 mwReason, std::string const& why);
     void HandleMWMetaRequestOpcode(WorldPacket& recvPacket);      // MergedWorlds Meta Progression (research 30 section 8.3, 30-M4; Handlers\MetaHandler.cpp): CMSG_MW_META_REQUEST
     void HandleMWMetaApplyOpcode(WorldPacket& recvPacket);        // MergedWorlds Meta Progression (research 30 section 8.4, 30-M4): CMSG_MW_META_APPLY
     // 30-M4: the session's Meta request and apply windows (Handlers\MetaHandler.cpp; the world thread only, both handlers are PROCESS_THREADUNSAFE)
@@ -1463,6 +1470,9 @@ private:
     // MW-DEV 18.19a: the accepted request, and the login it was moved into (the session's world thread only)
     MWLoginIdentityStash _mwLoginIdentity;
     MWLoginIdentityStash _mwLoginIdentityLogin;
+    // MW-DEV 18.27 1A (Handlers\MWCharacterService.cpp): one character service request per session.  Set when its read is queued, cleared on every
+    // exit after that (each refusal, the database failure, the commit's answer); the session's world thread only
+    bool _mwServiceInFlight = false;
     uint32 _mwTransmogConsumeMS = 0;                    // MW-DEV 66d: the last accepted CMSG_MW_TRANSMOG_CONSUME (getMSTime), for its 200 ms limit
     uint32 _mwTransmogApplyMS = 0;                      // MW-DEV 66e-1 (E23): the last accepted CMSG_MW_TRANSMOG_APPLY (getMSTime; 0: none), one per 250 ms
     uint32 _mwTransmogListMS = 0;                       // MW-DEV 66e-2 (7.2): the last accepted CMSG_MW_TRANSMOG_LIST (getMSTime; 0: none), one per 100 ms

@@ -152,6 +152,7 @@ DumpTable const DumpTables[] =
     { "mw_character_combo_aura",        DTT_CHAR_TABLE   }, // MergedWorlds class system
     { "mw_character_power",             DTT_CHAR_TABLE   }, // MergedWorlds powers (step P7): parked stock power values
     { "mw_character_world_set",         DTT_CHAR_TABLE   }, // MergedWorlds class system (stage 10 chunk 10.11): the remembered class set of each place
+    { "mw_character_service_pick",      DTT_CHAR_TABLE   }, // MW-DEV 18.27 1A: the character service picks, landed at the next login (1C)
     { "mw_character_meta",              DTT_CHAR_TABLE   }, // MergedWorlds Meta Progression (30-M2a): state
     { "mw_character_meta_combo",        DTT_CHAR_TABLE   }, // MergedWorlds Meta Progression (30-M2a): one row per class combination copy
     { "mw_character_meta_node",         DTT_CHAR_TABLE   }, // MergedWorlds Meta Progression (30-M2a): held nodes per copy and spec

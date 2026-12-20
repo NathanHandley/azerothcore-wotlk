@@ -156,6 +156,7 @@ namespace
         { "mw_character_learned_spell",                         "guid = {G}",                                       true  },
         { "mw_character_power",                                 "guid = {G}",                                       true  },
         { "mw_character_world_set",                             "guid = {G}",                                       true  },
+        { "mw_character_service_pick",                          "guid = {G}",                                       true  },   // MW-DEV 18.27 1A
         { "mw_character_meta",                                  "guid = {G}",                                       true  },
         { "mw_character_meta_combo",                            "guid = {G}",                                       true  },
         { "mw_character_meta_node",                             "guid = {G}",                                       true  },

@@ -5084,6 +5084,11 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
                 stmt->SetData(0, lowGuid);
                 trans->Append(stmt);
 
+                // MW-DEV 18.27 1A: the character service picks not yet landed
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_SERVICE_PICKS);
+                stmt->SetData(0, lowGuid);
+                trans->Append(stmt);
+
                 // MergedWorlds research 18 chunks 18.3 and 18.14: the identities and the last position in each world
                 for (CharacterDatabaseStatements identityStatement : { CHAR_DEL_MW_CHARACTER_IDENTITIES, CHAR_DEL_MW_CHARACTER_WORLD_POSITIONS })
                 {

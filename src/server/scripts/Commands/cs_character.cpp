@@ -22,6 +22,7 @@
 #include "CommandScript.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
+#include "MWCharEnum.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
@@ -72,6 +73,7 @@ public:
             { "changerace",     HandleCharacterChangeRaceCommand,       rbac::RBAC_PERM_COMMAND_CHARACTER_CHANGERACE,     Console::Yes },
             { "changeraceall",  HandleCharacterChangeRaceAllCommand,    SEC_ADMINISTRATOR,                                Console::Yes },
             { "changeaccount",  HandleCharacterChangeAccountCommand,    rbac::RBAC_PERM_COMMAND_CHARACTER_CHANGEACCOUNT,  Console::Yes },
+            { "fullreset",      HandleCharacterFullResetCommand,        SEC_GAMEMASTER,                                   Console::Yes }, // MW-DEV 18.27 1A
             { "check",          characterCheckCommandTable },
             { "erase",          HandleCharacterEraseCommand,            rbac::RBAC_PERM_COMMAND_CHARACTER_ERASE,          Console::Yes },
             { "deleted",        characterDeletedCommandTable },
@@ -487,6 +489,47 @@ public:
             CharacterDatabase.Execute(stmt);
         }
 
+        return true;
+    }
+
+    // MW-DEV 18.27 1A (PLAN-1827-1 section 4.4, Q10, Q42: GM only; no new RBAC id, a plain security level as changeraceall): .character fullreset
+    // [name] [clear].  Sets MW_AT_LOGIN_FULL_RESET (MWCharEnum.h): the character list then offers the Full reset (the list's MW_ENUM_CHAR_FULL_RESET)
+    // and the login is refused until it is applied.  "clear" removes the flag (a GM repair).  Offline: one at_login update (CHAR_UPD_ADD_AT_LOGIN_FLAG
+    // / CHAR_UPD_REM_AT_LOGIN_FLAG).  Online: the flag is set in memory and saved with the character (Player::SetAtLoginFlag takes the stock enum, so
+    // the MW bit is cast); it takes effect at character select.  An online clear is written at once
+    static bool HandleCharacterFullResetCommand(ChatHandler* handler, Optional<PlayerIdentifier> player, Optional<EXACT_SEQUENCE("clear")> clear)
+    {
+        if (!player)
+            player = PlayerIdentifier::FromTarget(handler);
+        if (!player)
+            return false;
+
+        AtLoginFlags const flag = static_cast<AtLoginFlags>(MW_AT_LOGIN_FULL_RESET);
+        if (Player* target = player->GetConnectedPlayer())
+        {
+            if (clear)
+            {
+                target->RemoveAtLoginFlag(flag, true);
+                handler->PSendSysMessage("Full reset cleared for {}.", handler->GetNameLink(target));
+            }
+            else
+            {
+                target->SetAtLoginFlag(flag);
+                handler->PSendSysMessage("Full reset set for {}; it takes effect at character select.", handler->GetNameLink(target));
+            }
+        }
+        else
+        {
+            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(clear ? CHAR_UPD_REM_AT_LOGIN_FLAG : CHAR_UPD_ADD_AT_LOGIN_FLAG);
+            stmt->SetData(0, static_cast<uint16>(MW_AT_LOGIN_FULL_RESET));
+            stmt->SetData(1, player->GetGUID().GetCounter());
+            CharacterDatabase.Execute(stmt);
+            handler->PSendSysMessage(clear ? "Full reset cleared for {} ({})." : "Full reset set for {} ({}).", handler->playerLink(*player),
+                player->GetGUID().ToString());
+        }
+
+        LOG_INFO("server.mwclass", "character service: .character fullreset{}: character {} ({}) by {}", clear ? " clear" : "", player->GetGUID().GetCounter(),
+            player->GetConnectedPlayer() ? "online" : "offline", handler->GetSession() ? std::to_string(handler->GetSession()->GetAccountId()) : std::string("the console"));
         return true;
     }
 

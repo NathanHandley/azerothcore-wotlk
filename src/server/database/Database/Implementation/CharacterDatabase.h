@@ -796,6 +796,14 @@ enum CharacterDatabaseStatements : uint32
     CHAR_SEL_MW_ENUM_WORLD_SET,
     CHAR_SEL_MW_ENUM_CLASS,
 
+    // MW-DEV 18.27 1A (PLAN-1827-1 sections 4.1 and 11, BUILD-PLAN-1A row 8): the character service's read, the identity upsert that keeps the old
+    // flag bits, and the service picks (mw_character_service_pick, landed at the next login by 1C)
+    CHAR_SEL_MW_SERVICE_INFO,
+    CHAR_UPS_MW_CHARACTER_IDENTITY_SETUP,
+    CHAR_DEL_MW_SERVICE_PICKS,
+    CHAR_INS_MW_SERVICE_PICK,
+    CHAR_SEL_MW_SERVICE_PICKS,
+
     MAX_CHARACTERDATABASE_STATEMENTS
 };
 
