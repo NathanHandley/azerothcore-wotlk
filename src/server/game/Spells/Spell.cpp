@@ -4027,12 +4027,22 @@ void Spell::_cast(bool skipCheck)
             m_targets.SetDst(*target);
 
     // MergedWorlds 24-P3 (review r1): while a key-on dismiss-pet-first cast runs (to the end of _cast, so through handle_immediate and the summons
-    // its effects or scripts cast triggered), a non-Pet guardian taking the frame is noted (Unit::SetMinion, Player::_NoteSlotGuardian)
+    // its effects or scripts cast triggered), a non-Pet guardian taking the frame is noted (Unit::SetMinion, Player::_NoteSlotGuardian).  Review r3
+    // (Lane Core M1): when the cast held the focused pet and at its end nothing took the frame (no minion, no live pet: the summon failed, or it
+    // lands later), the handover is marked, so the held pet takes the focus back at the next update (Player::_UpdateClassPetHandover)
     struct MWDismissFirstScope
     {
         Player* player = nullptr;
         bool was = false;
-        ~MWDismissFirstScope() { if (player) player->_SetDismissFirstCast(was); }
+        bool held = false;
+        ~MWDismissFirstScope()
+        {
+            if (!player)
+                return;
+            player->_SetDismissFirstCast(was);
+            if (held && !player->GetMinionGUID() && !player->GetPet())
+                player->_MarkClassPetHandover();
+        }
     } mwDismissFirstScope;
 
     // Xinef: implement attribute SPELL_ATTR1_DISMISS_PET_FIRST, on spell cast current pet is dismissed and charms are removed
@@ -4055,26 +4065,18 @@ void Spell::_cast(bool skipCheck)
                     // Review r1 (M1-k): a guardian this spell summons (Summon Water Elemental: no guardian pet by its summon properties, so
                     // SetMinion's one-pet rule never sees it) gets the pet slot only through this dismiss.  Another bucket's focused pet is held
                     // here instead (Q-D, as SetMinion holds it for a Pet summon); one that cannot be held is dismissed as stock.  A summon effect,
-                    // or a scripted spell whose every effect is a dummy: 31687's script casts the summon (70907 / 70908) triggered, after this
-                    // point.  A charm or another effect (Mind Control, Enslave Demon, Ritual of Doom, Heart of the Phoenix 54114:
-                    // resurrect pet + dummy) keeps P3a's bucket rule
-                    bool mwScriptedOnly = false;
-                    for (SpellEffectInfo const& effect : m_spellInfo->GetEffects())
-                    {
-                        if (!effect.Effect)
-                            continue;
-                        if (effect.Effect != SPELL_EFFECT_DUMMY)
-                        {
-                            mwScriptedOnly = false;
-                            break;
-                        }
-                        mwScriptedOnly = true;
-                    }
-                    if (!pet && (m_spellInfo->HasEffect(SPELL_EFFECT_SUMMON) || mwScriptedOnly))
+                    // or one of the scripted summons (review r3, Lane Core C1: an explicit list, since the other dismiss-first spells with only
+                    // dummy effects are quest controls and a teleport): 31687 Summon Water Elemental and 70909 its prototype, whose scripts cast
+                    // the summon (70907 / 70908) triggered, after this point.  A charm or another effect (Mind Control, Enslave Demon, Ritual of
+                    // Doom, Heart of the Phoenix 54114) keeps P3a's bucket rule
+                    bool const mwScriptedSummon = m_spellInfo->Id == 31687 || m_spellInfo->Id == 70909;
+                    if (!pet && (m_spellInfo->HasEffect(SPELL_EFFECT_SUMMON) || mwScriptedSummon))
                         if (Pet* focused = playerCaster->GetPet())
                         {
                             playerCaster->_HoldFocusedPetFor(bucket);
-                            if (!focused->IsMWHeld())
+                            if (focused->IsMWHeld())
+                                mwDismissFirstScope.held = true;
+                            else
                                 pet = focused;
                         }
                 }
