@@ -339,8 +339,9 @@ namespace
     // target-to-player line (the angle from the target toward the player, never a fixed one).  Lane Core (departure 4): the point comes from
     // MovePositionToFirstCollision from the target, which stops at the first vmap or object collision and puts it on the ground, so it is never
     // inside geometry or under the floor; then the sight check (from the target and from the player) and the height check, and a spot the
-    // collision left on the target is refused too.  False: beside the player as before.  Threads (review N1): the cast path runs on the map
-    // thread; .mwlink preview and the 0x565 preview run on the world thread while no map updates (World::UpdateSessions before sMapMgr->Update)
+    // collision left on the target is refused too.  False: beside the player as before.  Threads (review N1, Lane RO's check): the cast path and
+    // the 0x565 preview (a THREADSAFE opcode) run on the player's map thread, and 0x565 out of a map is refused; only .mwlink preview (chat) runs
+    // on the world thread, while no map updates (World::UpdateSessions before sMapMgr->Update)
     bool MeleeSpot(Player* player, Unit* target, Position& pos)
     {
         if (!target->IsInWorld() || !target->IsAlive() || target->GetMap() != player->GetMap())
