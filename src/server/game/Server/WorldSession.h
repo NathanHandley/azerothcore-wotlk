@@ -1457,6 +1457,7 @@ private:
     // player is loading or in the world); read-only once a player loads, when map threads may read it through PlaysWorld.  So no lock, no atomics
     bool _mwPlaySetStored = false;
     uint16 _mwPlaySetMask = 0;                          // Worlds 0-15; Azeroth and Norrath always set when stored
+    bool _mwPlaySetFrozenWarned = false;                // A store refused in the world WARNs once per session, then DEBUG (Lane Core, 18.30c)
     std::unordered_map<ObjectGuid::LowType, MWEnumCharacterCache> _mwEnumIdentities;   // Cleared by every list, refilled by a framed one
     // MW-DEV 18.19a: the accepted request, and the login it was moved into (the session's world thread only)
     MWLoginIdentityStash _mwLoginIdentity;

@@ -441,7 +441,16 @@ bool WorldSession::ApplyMWPlaySet(MWPlaySetBlock const& block, char const* sourc
     // Review N2: the set is frozen once a player loads (map threads read it through PlaysWorld)
     if (GetPlayer() || PlayerLoading())
     {
-        LOG_WARN("server.mwclass", "play set: account {}: a player is loading or in the world; ignored, the stored set is kept ({})", GetAccountId(), source);
+        // Lane Core (18.30c departure 2): the client sends this packet at will, so WARN once per session, then DEBUG
+        if (!_mwPlaySetFrozenWarned)
+        {
+            _mwPlaySetFrozenWarned = true;
+            LOG_WARN("server.mwclass", "play set: account {}: a player is loading or in the world; ignored, the stored set is kept ({}; later ones DEBUG)",
+                GetAccountId(), source);
+        }
+        else
+            LOG_DEBUG("server.mwclass", "play set: account {}: a player is loading or in the world; ignored, the stored set is kept ({})", GetAccountId(),
+                source);
         return false;
     }
     bool const changed = !_mwPlaySetStored || _mwPlaySetMask != block.Mask;
