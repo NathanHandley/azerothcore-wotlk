@@ -113,7 +113,8 @@ void Pet::AddToWorld()
         {
             // MergedWorlds chunk 24-P1 (D990, C6): also a pet owned by a seated non-Azeroth class, so it resummons after a mount or a teleport
             // (Player::ResummonPetTemporaryUnSummonedIfAny) without mod-everquest's own line.  Not widened to the Death Knight or the Mage
-            if (getPetType() == SUMMON_PET && (owner->IsClass(CLASS_WARLOCK, CLASS_CONTEXT_PET) || IsOwnedBySeatedOtherWorldClass(owner)))
+            // MergedWorlds 24-P3 (spec 3.6, Rev 1 A.3): the stock last pet spell is the focused pet's; a held pet's spell is in its bucket's entry
+            if (getPetType() == SUMMON_PET && !m_mwHeld && (owner->IsClass(CLASS_WARLOCK, CLASS_CONTEXT_PET) || IsOwnedBySeatedOtherWorldClass(owner)))
             {
                 owner->SetLastPetSpell(GetUInt32Value(UNIT_CREATED_BY_SPELL));
             }
@@ -741,14 +742,25 @@ void Pet::Update(uint32 diff)
             {
                 // unsummon pet that lost owner
                 Player* owner = GetOwner();
-                if (!owner || (!IsWithinDistInMap(owner, GetMap()->GetVisibilityRange()) && !isPossessed()) || (isControlled() && !owner->GetPetGUID()))
+                // MergedWorlds 24-P3 (Rev 1 A.8 row 7, X1; Lane Core C1): a HELD class pet is never the owner's GetPetGUID, by design.  It is exempt
+                // from the "no pet in the slot" arm below and from the whole "not pet of owner" block (no log line, no ASSERT, no Remove).  Out of
+                // visibility range it is put away temporarily, its entry recorded (THREAD R-T3, Q-I), never removed NOT_IN_SLOT.  Every pet that is
+                // not held keeps stock's path; while MW.ClassPets.Enable is 0 no pet is held
+                bool const mwHeld = owner && owner->IsHeldClassPet(this);
+                if (mwHeld && !IsWithinDistInMap(owner, GetMap()->GetVisibilityRange()) && !isPossessed())
+                {
+                    owner->_TempUnsummonClassPet(this);
+                    return;
+                }
+
+                if (!owner || (!IsWithinDistInMap(owner, GetMap()->GetVisibilityRange()) && !isPossessed()) || (isControlled() && !owner->GetPetGUID() && !mwHeld))
                     //if (!owner || (!IsWithinDistInMap(owner, GetMap()->GetVisibilityDistance()) && (owner->GetCharmGUID() && (owner->GetCharmGUID() != GetGUID()))) || (isControlled() && !owner->GetPetGUID()))
                 {
                     Remove(PET_SAVE_NOT_IN_SLOT, true);
                     return;
                 }
 
-                if (isControlled())
+                if (isControlled() && !mwHeld)
                 {
                     if (owner->GetPetGUID() != GetGUID())
                     {

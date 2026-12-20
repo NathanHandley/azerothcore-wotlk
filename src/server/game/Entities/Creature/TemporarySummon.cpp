@@ -306,6 +306,11 @@ void TempSummon::UnSummon(Milliseconds msTime)
     //ASSERT(!IsPet());
     if (IsPet())
     {
+        // MergedWorlds 24-P3 (Rev 0 1.3): the paths that remove every pet (death, logout, the temporary unsummon) remove held class pets through
+        // Player::RemoveAllClassPets / UnsummonPetTemporaryIfAny first; one reaching here is still removed consistently (its PetInfo and row go
+        // to 100 together), logged to catch the path
+        if (ToPet()->IsMWHeld())
+            LOG_DEBUG("entities.pet", "MergedWorlds 24-P3: held pet {} removed outside ForEachClassPet (UnSummon)", GetEntry());
         ToPet()->Remove(PET_SAVE_NOT_IN_SLOT);
         ASSERT(!IsInWorld());
         return;

@@ -7911,15 +7911,27 @@ void Unit::SetMinion(Minion* minion, bool apply)
             }
         }
 
+        // MergedWorlds 24-P3 (M1 row 5, Rev 0 1.1, I1): a held class pet (loaded held: slot 101) only joins m_Controlled: no one-pet rule, and it never
+        // takes UNIT_FIELD_SUMMON.  Never true while MW.ClassPets.Enable is 0
+        bool const mwHeld = minion->IsPet() && minion->ToPet()->IsMWHeld();
+
         // Can only have one pet. If a new one is summoned, dismiss the old one.
-        if (minion->IsGuardianPet())
+        if (minion->IsGuardianPet() && !mwHeld)
         {
             if (Guardian* oldPet = GetGuardianPet())
             {
                 if (oldPet != minion && (oldPet->IsPet() || minion->IsPet() || oldPet->GetEntry() != minion->GetEntry()))
                 {
+                    // MergedWorlds 24-P3 (M1 row 5): one pet per bucket.  Another bucket's focused Pet is held (it stays out), not dismissed; a
+                    // guardian pet (no Pet: a Water Elemental, a ghoul without Master of Ghouls) is dismissed as stock even across buckets (Q-D)
+                    Player* mwOwner = Player::IsClassPetsEnabled() ? ToPlayer() : nullptr;
+                    uint8 const mwBucket = mwOwner ? mwOwner->BucketForMinion(minion) : MW_PET_BUCKET_CHARACTER;
+                    if (mwOwner && oldPet->IsPet() && mwOwner->BucketForMinion(oldPet) != mwBucket)
+                    {
+                        mwOwner->_HoldFocusedPetFor(mwBucket);
+                    }
                     // remove existing minion pet
-                    if (Pet* oldPetAsPet = oldPet->ToPet())
+                    else if (Pet* oldPetAsPet = oldPet->ToPet())
                     {
                         oldPetAsPet->Remove(PET_SAVE_NOT_IN_SLOT);
                     }
@@ -7939,7 +7951,7 @@ void Unit::SetMinion(Minion* minion, bool apply)
             }
         }
 
-        if (minion->HasUnitTypeMask(UNIT_MASK_CONTROLLABLE_GUARDIAN))
+        if (minion->HasUnitTypeMask(UNIT_MASK_CONTROLLABLE_GUARDIAN) && !mwHeld)
         {
             AddGuidValue(UNIT_FIELD_SUMMON, minion->GetGUID());
         }
@@ -8044,6 +8056,11 @@ void Unit::SetMinion(Minion* minion, bool apply)
                     ASSERT((*itr)->IsCreature());
 
                     if (!(*itr)->HasUnitTypeMask(UNIT_MASK_CONTROLLABLE_GUARDIAN))
+                        continue;
+
+                    // MergedWorlds 24-P3 (M1 row 6, Rev 0 1.2): never a held class pet (it would show on the frame while GetPet() says none);
+                    // the deferred handover gives the focus to one (Player::_UpdateClassPetHandover)
+                    if ((*itr)->IsPet() && (*itr)->ToPet()->IsMWHeld())
                         continue;
 
                     if (AddGuidValue(UNIT_FIELD_SUMMON, (*itr)->GetGUID()))
@@ -10753,12 +10770,20 @@ void Unit::Mount(uint32 mount, uint32 VehicleId, uint32 creatureEntry)
 
         // unsummon pet
         Pet* pet = player->GetPet();
-        if (pet && EQMount::IsRidingEQHorse(this) == false)
+        // MergedWorlds 24-P3 (Rev 1 A.2 U1, row 8, X9): any live class pet, a held one too (gated on GetPet() stock would leave a held pet out
+        // with nothing focused, between a dismiss and the handover)
+        bool const mwClassPets = Player::IsClassPetsEnabled();
+        if ((pet || (mwClassPets && player->HasAnyLiveClassPet())) && EQMount::IsRidingEQHorse(this) == false)
         {
             Battleground* bg = ToPlayer()->GetBattleground();
             // don't unsummon pet in arena but SetFlag UNIT_FLAG_STUNNED to disable pet's interface
             if (bg && bg->isArena())
-                pet->SetUnitFlag(UNIT_FLAG_STUNNED);
+            {
+                if (mwClassPets)
+                    player->ForEachClassPet([](Pet* classPet) { classPet->SetUnitFlag(UNIT_FLAG_STUNNED); });
+                else
+                    pet->SetUnitFlag(UNIT_FLAG_STUNNED);
+            }
             else
                 player->UnsummonPetTemporaryIfAny();
         }
@@ -10832,7 +10857,20 @@ void Unit::Dismount()
     {
         sScriptMgr->AnticheatSetUnderACKmount(player);
 
-        if (Pet* pPet = player->GetPet())
+        // MergedWorlds 24-P3 (Rev 1 A.2 R1, row 8): every live class pet unstunned; the put-away pets come back when no class pet is live
+        if (Player::IsClassPetsEnabled())
+        {
+            bool anyClassPet = false;
+            player->ForEachClassPet([&anyClassPet](Pet* classPet)
+            {
+                anyClassPet = true;
+                if (classPet->HasUnitFlag(UNIT_FLAG_STUNNED) && !classPet->HasUnitState(UNIT_STATE_STUNNED))
+                    classPet->RemoveUnitFlag(UNIT_FLAG_STUNNED);
+            });
+            if (!anyClassPet)
+                player->ResummonPetTemporaryUnSummonedIfAny();
+        }
+        else if (Pet* pPet = player->GetPet())
         {
             if (pPet->HasUnitFlag(UNIT_FLAG_STUNNED) && !pPet->HasUnitState(UNIT_STATE_STUNNED))
                 pPet->RemoveUnitFlag(UNIT_FLAG_STUNNED);

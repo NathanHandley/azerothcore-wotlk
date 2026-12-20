@@ -3428,6 +3428,10 @@ void Spell::EffectSummonPet(SpellEffIndex effIndex)
     }
 
     Pet* OldSummon = owner->GetPet();
+    // MergedWorlds 24-P3 (M1 row 3): the summoning spell's bucket's live pet (focused or held); another bucket's pet is never touched here (the
+    // summon holds it, Player::SummonPet).  While MW.ClassPets.Enable is 0 this is stock's GetPet()
+    if (Player::IsClassPetsEnabled())
+        OldSummon = owner->GetClassPet(owner->BucketForSpell(m_spellInfo->Id, petentry, petentry ? SUMMON_PET : HUNTER_PET));
 
     // if pet requested type already exist
     if (OldSummon)
@@ -3465,6 +3469,10 @@ void Spell::EffectSummonPet(SpellEffIndex effIndex)
                 else
                     ++i;
             }
+
+            // MergedWorlds 24-P3 (M1 row 3): a held pet summoned again also takes the focus, as a new summon would
+            if (OldSummon->IsMWHeld())
+                owner->SetFocusedPet(OldSummon->GetGUID());
             return;
         }
 

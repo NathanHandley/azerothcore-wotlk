@@ -9788,7 +9788,13 @@ void Player::SaveToDB(CharacterDatabaseTransaction trans, bool create, bool logo
         _SaveStats(trans);
 
     // save pet (hunter pet level and experience and all type pets health/mana).
-    if (Pet* pet = GetPet())
+    // MergedWorlds 24-P3 (Rev 1 A.6): every live class pet (a held one writes slot 101)
+    if (IsClassPetsEnabled())
+    {
+        if (IsInWorld())        // (GetPet() finds no pet out of world either)
+            ForEachClassPet([](Pet* classPet) { classPet->SavePetToDB(PET_SAVE_AS_CURRENT); });
+    }
+    else if (Pet* pet = GetPet())
         pet->SavePetToDB(PET_SAVE_AS_CURRENT);
 }
 

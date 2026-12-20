@@ -4030,8 +4030,20 @@ void Spell::_cast(bool skipCheck)
     if (unitCaster && m_spellInfo->HasAttribute(SPELL_ATTR1_DISMISS_PET_FIRST))
     {
         if (unitCaster->IsPlayer() && !m_spellInfo->HasEffect(SPELL_EFFECT_SUMMON_PET))
-            if (Pet* pet = unitCaster->ToPlayer()->GetPet())
-                unitCaster->ToPlayer()->RemovePet(pet, PET_SAVE_AS_CURRENT);
+        {
+            Player* playerCaster = unitCaster->ToPlayer();
+            Pet* pet = playerCaster->GetPet();
+            // MergedWorlds 24-P3 (M1 row 2): the spell's bucket's pet (focused or held), never another bucket's; a spell of no seated class keeps
+            // stock's focused pet.  While MW.ClassPets.Enable is 0 every bucket is the character bucket
+            if (Player::IsClassPetsEnabled())
+            {
+                uint8 const bucket = playerCaster->BucketForSpell(m_spellInfo->Id);
+                if (bucket != MW_PET_BUCKET_CHARACTER)
+                    pet = playerCaster->GetClassPet(bucket);
+            }
+            if (pet)
+                playerCaster->RemovePet(pet, PET_SAVE_AS_CURRENT);
+        }
 
         if (Unit* charm = unitCaster->GetCharm())
             charm->RemoveAurasByType(SPELL_AURA_MOD_CHARM, unitCaster->GetGUID());
@@ -6818,7 +6830,9 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                     switch (SummonProperties->Category)
                     {
                         case SUMMON_CATEGORY_PET:
-                            if (unitCaster && unitCaster->GetPetGUID())
+                            // MergedWorlds 24-P3 (M1 row 1): a player is refused only while the spell's bucket has a pet out
+                            if (unitCaster && (unitCaster->IsPlayer() ? unitCaster->ToPlayer()->HasPetBlockingSummon(m_spellInfo->Id, m_spellInfo->Effects[i].MiscValue)
+                                : !unitCaster->GetPetGUID().IsEmpty()))
                                 return SPELL_FAILED_ALREADY_HAVE_SUMMON;
                             [[fallthrough]];
                         case SUMMON_CATEGORY_PUPPET:
@@ -6847,7 +6861,10 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
 
                     if (!m_spellInfo->HasAttribute(SPELL_ATTR1_DISMISS_PET_FIRST))
                     {
-                        if (unitCaster && unitCaster->GetPetGUID())
+                        // MergedWorlds 24-P3 (M1 row 1): a player is refused only while the spell's bucket has a pet out (a call pet, entry 0:
+                        // the hunter pet's bucket); stock for every other caster
+                        if (unitCaster && (unitCaster->IsPlayer() ? unitCaster->ToPlayer()->HasPetBlockingSummon(m_spellInfo->Id, m_spellInfo->Effects[i].MiscValue)
+                            : !unitCaster->GetPetGUID().IsEmpty()))
                             return SPELL_FAILED_ALREADY_HAVE_SUMMON;
                         if (unitCaster && unitCaster->GetCharmGUID())
                             return SPELL_FAILED_ALREADY_HAVE_CHARM;
@@ -6855,7 +6872,11 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
 
                     if (unitCaster && unitCaster->IsPlayer() && unitCaster->IsClass(CLASS_WARLOCK, CLASS_CONTEXT_PET) && strict)
                         if (Pet* pet = unitCaster->ToPlayer()->GetPet())
-                            pet->CastSpell(pet, 32752, true, nullptr, nullptr, pet->GetGUID()); //starting cast, trigger pet stun (cast by pet so it doesn't attack player)
+                            // MergedWorlds 24-P3 (Rev 1 E, Spell.cpp:6856): only the pet this summon replaces (the spell's bucket's); another
+                            // bucket's focused pet stays out, held, and is not stunned
+                            if (!Player::IsClassPetsEnabled() || unitCaster->ToPlayer()->BucketForMinion(pet) ==
+                                unitCaster->ToPlayer()->BucketForSpell(m_spellInfo->Id, m_spellInfo->Effects[i].MiscValue))
+                                pet->CastSpell(pet, 32752, true, nullptr, nullptr, pet->GetGUID()); //starting cast, trigger pet stun (cast by pet so it doesn't attack player)
 
                     Player* playerCaster = unitCaster ? unitCaster->ToPlayer() : nullptr;
                     if (playerCaster && playerCaster->GetPetStable())
