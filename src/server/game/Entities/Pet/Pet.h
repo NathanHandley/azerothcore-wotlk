@@ -62,9 +62,14 @@ public:
     bool CreateBaseAtCreatureInfo(CreatureTemplate const* cinfo, Unit* owner);
     bool CreateBaseAtTamed(CreatureTemplate const* cinfo, Map* map, uint32 phaseMask);
     static std::pair<PetStable::PetInfo const*, PetSaveMode> GetLoadPetInfo(PetStable const& stable, uint32 petEntry, uint32 petnumber, bool current);
-    bool LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool current, uint32 healthPct = 0, bool fullMana = false);
+    // MergedWorlds 24-P3 (Rev 1 C.3): held loads the pet as a held class pet (a slot-101 row at login or at a resummon): it never takes the pet slot,
+    // UNIT_FIELD_SUMMON or the bar, and its PetInfo stays in PetStable::ClassPets.  Pass current = true with it
+    bool LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool current, uint32 healthPct = 0, bool fullMana = false, bool held = false);
     bool isBeingLoaded() const override { return m_loading; }
     void SavePetToDB(PetSaveMode mode);
+    // MergedWorlds 24-P3 (Rev 1 D.5, Q-J): the same save, its statements appended to the caller's transaction (one commit for a focus change's two
+    // saves).  The one-argument form keeps stock's own two commits
+    void SavePetToDB(PetSaveMode mode, CharacterDatabaseTransaction trans);
     void FillPetInfo(PetStable::PetInfo* petInfo) const;
     void Remove(PetSaveMode mode, bool returnreagent = false);
     static void DeleteFromDB(ObjectGuid::LowType guidlow);
@@ -166,6 +171,10 @@ public:
     // Chunk 24-P1 (D990, C3/C4/C6): the pet's owning class is seated now (a slot of the same world and key) and is not of Azeroth.  The part of
     // permanence by owning class that P1 adds; a WoW class's pet keeps the stock tests (the Azeroth guard)
     [[nodiscard]] bool IsOwnedBySeatedOtherWorldClass(Player const* owner) const;
+    // MergedWorlds 24-P3 (Rev 0 section 3, I1): a held class pet: live, in m_Controlled and Player::m_mwClassPets, never in SUMMON_SLOT_PET,
+    // UNIT_FIELD_SUMMON or PetStable::CurrentPet.  Memory only; the save writes the row's slot from it (101 held, 0 focused).  The map thread
+    [[nodiscard]] bool IsMWHeld() const { return m_mwHeld; }
+    void SetMWHeld(bool held) { m_mwHeld = held; }
 protected:
     Player* m_owner;
     int32   m_happinessTimer;
@@ -184,6 +193,10 @@ protected:
 
     uint8      m_mwClassWorld = 0xFF;
     uint32     m_mwClassKey = 0;
+    bool       m_mwHeld = false;        // MergedWorlds 24-P3: IsMWHeld
+
+    // MergedWorlds 24-P3 (Q-J): the body of both SavePetToDB forms; trans null: stock's own two commits
+    void _SavePetToDB(PetSaveMode mode, CharacterDatabaseTransaction trans);
 
 private:
     void SaveToDB(uint32, uint8, uint32) override                // override of Creature::SaveToDB     - must not be called

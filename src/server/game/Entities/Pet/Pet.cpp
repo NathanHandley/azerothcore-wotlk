@@ -219,7 +219,8 @@ std::pair<PetStable::PetInfo const*, PetSaveMode> Pet::GetLoadPetInfo(PetStable 
     return { nullptr, PET_SAVE_AS_DELETED };
 }
 
-bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool current, uint32 healthPct /*= 0*/, bool fullMana /*= false*/)
+bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool current, uint32 healthPct /*= 0*/, bool fullMana /*= false*/,
+    bool /*held = false*/)
 {
     m_loading = true;
 
@@ -533,6 +534,21 @@ bool Pet::LoadPetFromDB(Player* owner, uint32 petEntry, uint32 petnumber, bool c
 
 void Pet::SavePetToDB(PetSaveMode mode)
 {
+    _SavePetToDB(mode, nullptr);
+}
+
+void Pet::SavePetToDB(PetSaveMode mode, CharacterDatabaseTransaction trans)
+{
+    _SavePetToDB(mode, trans);
+}
+
+// MergedWorlds 24-P3 (THREAD 3, Lane Core answer 2, N2; Q-J, Q-V): a class pet's row (slot 0 focused, 101 held) is written only by its own save, here,
+// with the slot taken from its held flag.  The one exception kept from stock: Player::RemovePet's no-live-pet branch, and (A.7) its per-bucket
+// copy in Player::RemoveAllClassPets, move a put-away pet's row to slot 100 by CHAR_UPD_CHAR_PET_SLOT_BY_ID (the pet has no live object to save
+// it).  The stable statements touch only the hunter pet when it is focused or unslotted.  No other statement may write character_pet.slot for a
+// class pet.  outerTrans: the caller's transaction (both statements groups appended, nothing committed here); null: stock's own two commits
+void Pet::_SavePetToDB(PetSaveMode mode, CharacterDatabaseTransaction outerTrans)
+{
     // not save not player pets
     if (!GetOwnerGUID().IsPlayer())
         return;
@@ -543,8 +559,11 @@ void Pet::SavePetToDB(PetSaveMode mode)
         return;
 
     // not save pet as current if another pet temporary unsummoned
-    if (mode == PET_SAVE_AS_CURRENT && owner->GetTemporaryUnsummonedPetNumber() &&
-            owner->GetTemporaryUnsummonedPetNumber() != m_charmInfo->GetPetNumber())
+    // MergedWorlds 24-P3 (THREAD 3): another pet of this pet's own bucket only; two buckets never demote each other.  While MW.ClassPets.Enable
+    // is 0 this is stock's one number
+    uint32 const temporaryUnsummonedPetNumber = owner->GetTempUnsummonedPetNumberFor(this);
+    if (mode == PET_SAVE_AS_CURRENT && temporaryUnsummonedPetNumber &&
+            temporaryUnsummonedPetNumber != m_charmInfo->GetPetNumber())
     {
         // pet will lost anyway at restore temporary unsummoned
         if (getPetType() == HUNTER_PET)
@@ -557,7 +576,7 @@ void Pet::SavePetToDB(PetSaveMode mode)
     uint32 curhealth = GetHealth();
     uint32 curmana = GetPower(POWER_MANA);
 
-    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    CharacterDatabaseTransaction trans = outerTrans ? outerTrans : CharacterDatabase.BeginTransaction();
     // save auras before possibly removing them
     _SaveAuras(trans);
 
@@ -567,13 +586,15 @@ void Pet::SavePetToDB(PetSaveMode mode)
 
     _SaveSpells(trans);
     _SaveSpellCooldowns(trans);
-    CharacterDatabase.CommitTransaction(trans);
+    if (!outerTrans)
+        CharacterDatabase.CommitTransaction(trans);
 
     // current/stable/not_in_slot
     if (mode >= PET_SAVE_AS_CURRENT)
     {
         ObjectGuid::LowType ownerLowGUID = GetOwnerGUID().GetCounter();
-        trans = CharacterDatabase.BeginTransaction();
+        if (!outerTrans)
+            trans = CharacterDatabase.BeginTransaction();
         // remove current data
 
         CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_PET_BY_ID);
@@ -599,6 +620,11 @@ void Pet::SavePetToDB(PetSaveMode mode)
         {
             FillPetInfo(&owner->GetPetStable()->CurrentPet.value());
         }
+        // MergedWorlds 24-P3 (Rev 1 E, Pet.cpp:598-600): a held pet's PetInfo is in ClassPets
+        else if (PetStable::PetInfo* classPetInfo = owner->GetPetStable()->FindClassPet(m_charmInfo->GetPetNumber()))
+        {
+            FillPetInfo(classPetInfo);
+        }
 
         stmt = CharacterDatabase.GetPreparedStatement(CHAR_REP_CHAR_PET);
         stmt->SetData(0, m_charmInfo->GetPetNumber());
@@ -612,7 +638,8 @@ void Pet::SavePetToDB(PetSaveMode mode)
         stmt->SetData(8, uint8(GetReactState()));
         stmt->SetData(9, GetName());
         stmt->SetData(10, uint8(HasByteFlag(UNIT_FIELD_BYTES_2, 2, UNIT_CAN_BE_RENAMED) ? 0 : 1));
-        stmt->SetData(11, uint8(mode));
+        // MergedWorlds 24-P3 (spec 3.2): a held pet saved as current writes slot 101 (the mode stays PET_SAVE_AS_CURRENT: auras and health kept)
+        stmt->SetData(11, uint8((mode == PET_SAVE_AS_CURRENT && m_mwHeld) ? PET_SAVE_AS_CLASS_CURRENT : mode));
         stmt->SetData(12, curhealth);
         stmt->SetData(13, curmana);
         stmt->SetData(14, GetPower(POWER_HAPPINESS));
@@ -625,9 +652,10 @@ void Pet::SavePetToDB(PetSaveMode mode)
         stmt->SetData(19, ownerLowGUID);
 
         trans->Append(stmt);
-        CharacterDatabase.CommitTransaction(trans);
+        if (!outerTrans)
+            CharacterDatabase.CommitTransaction(trans);
     }
-    // delete
+    // delete (its own transaction, as stock, also with outerTrans: no caller passes one for a delete)
     else
     {
         RemoveAllAuras();

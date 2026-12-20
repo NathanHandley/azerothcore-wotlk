@@ -222,6 +222,9 @@ void World::LoadConfigSettings(bool reload)
     MapWorlds::LoadAstralClientGuard();
     // Research 37 (feed50): MW.Experience.* (the config struct only; 37-E2's runtime interlock is kept apart, so a reload never clears it)
     sMWExperience->LoadConfig();
+    // MergedWorlds 24-P3 (Q-G): MW.ClassPets.Enable, at startup only (a reload with pets held has no defined meaning)
+    if (!reload)
+        Player::LoadClassPetsConfig();
     if (reload)
     {
         WorldSessionMgr::SessionMap const& clampSessions = sWorldSessionMgr->GetAllSessions();

@@ -7949,6 +7949,11 @@ void Unit::SetMinion(Minion* minion, bool apply)
             SetCritterGUID(minion->GetGUID());
         }
 
+        // MergedWorlds 24-P3 (Rev 0 section 3): a Pet the player owns joins the live class pet list (after the one-pet rule above removed the
+        // bucket's old pet, so the bucket is free)
+        if (IsPlayer() && minion->IsPet())
+            ToPlayer()->_OnClassPetMinion(minion->ToPet(), true);
+
         // PvP, FFAPvP
         minion->SetByteValue(UNIT_FIELD_BYTES_2, 1, GetByteValue(UNIT_FIELD_BYTES_2, 1));
 
@@ -7974,6 +7979,10 @@ void Unit::SetMinion(Minion* minion, bool apply)
         }
 
         m_Controlled.erase(minion);
+
+        // MergedWorlds 24-P3: and leaves the live class pet list
+        if (IsPlayer() && minion->IsPet())
+            ToPlayer()->_OnClassPetMinion(minion->ToPet(), false);
 
         if (minion->m_Properties && minion->m_Properties->Type == SUMMON_TYPE_MINIPET)
         {

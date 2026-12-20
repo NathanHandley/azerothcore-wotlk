@@ -285,7 +285,7 @@ Player::Player(WorldSession* session): Unit(), m_mover(this), _cinematicMgr(*thi
     m_canTitanGrip = false;
     m_ammoDPS = 0.0f;
 
-    m_temporaryUnsummonedPetNumber = 0;
+    // (the temporary number: m_mwTempUnsummoned, MergedWorlds 24-P3, initialised in the class)
     //cache for UNIT_CREATED_BY_SPELL to allow
     //returning reagents for temporarily removed pets
     //when dying/logging out
@@ -10517,7 +10517,7 @@ void Player::RemovePet(Pet* pet, PetSaveMode mode, bool returnreagent)
             return;
     }
 
-    if (returnreagent && (pet || (m_temporaryUnsummonedPetNumber && (!m_session || !m_session->PlayerLogout()))) && !InBattleground())
+    if (returnreagent && (pet || (GetTemporaryUnsummonedPetNumber() && (!m_session || !m_session->PlayerLogout()))) && !InBattleground())
     {
         //returning of reagents only for players, so best done here
         uint32 spellId = pet ? pet->GetUInt32Value(UNIT_CREATED_BY_SPELL) : m_oldpetspell;
@@ -10545,7 +10545,7 @@ void Player::RemovePet(Pet* pet, PetSaveMode mode, bool returnreagent)
                 }
             }
         }
-        m_temporaryUnsummonedPetNumber = 0;
+        SetTemporaryUnsummonedPetNumber(0);
     }
 
     if (!pet)
@@ -16184,9 +16184,9 @@ void Player::UnsummonPetTemporaryIfAny()
     if (!pet)
         return;
 
-    if (!m_temporaryUnsummonedPetNumber && pet->isControlled() && !pet->isTemporarySummoned())
+    if (!GetTemporaryUnsummonedPetNumber() && pet->isControlled() && !pet->isTemporarySummoned())
     {
-        m_temporaryUnsummonedPetNumber = pet->GetCharmInfo()->GetPetNumber();
+        SetTemporaryUnsummonedPetNumber(pet->GetCharmInfo()->GetPetNumber());
         SetLastPetSpell(pet->GetUInt32Value(UNIT_CREATED_BY_SPELL));
     }
 
@@ -16195,7 +16195,7 @@ void Player::UnsummonPetTemporaryIfAny()
 
 void Player::ResummonPetTemporaryUnSummonedIfAny()
 {
-    if (!m_temporaryUnsummonedPetNumber || IsSpectator())
+    if (!GetTemporaryUnsummonedPetNumber() || IsSpectator())
         return;
 
     // not resummon in not appropriate state
@@ -16209,10 +16209,10 @@ void Player::ResummonPetTemporaryUnSummonedIfAny()
         return;
 
     Pet* newPet = new Pet(this);
-    if (!newPet->LoadPetFromDB(this, 0, m_temporaryUnsummonedPetNumber, true))
+    if (!newPet->LoadPetFromDB(this, 0, GetTemporaryUnsummonedPetNumber(), true))
         delete newPet;
 
-    m_temporaryUnsummonedPetNumber = 0;
+    SetTemporaryUnsummonedPetNumber(0);
 }
 
 bool Player::CanResummonPet(uint32 spellid)
@@ -16237,6 +16237,504 @@ bool Player::CanResummonPet(uint32 spellid)
     }
 
     return HasSpell(spellid);
+}
+
+// ---- MergedWorlds 24-P3 multi-pet: state and calls (BUILD-PLAN-24P3 Rev 0 section 3, Rev 1 A.1-A.8; SHARED "Class pets (24-P3)") ------------
+// Every call below runs on the player's map thread, or on the world thread while every map is idle (THREAD R-T1 as amended).  Live pets are
+// found by guid on the player's map (R-T4), never through a stored pointer.
+
+bool Player::s_mwClassPetsEnabled = false;
+
+void Player::LoadClassPetsConfig()
+{
+    s_mwClassPetsEnabled = sConfigMgr->GetOption<bool>("MW.ClassPets.Enable", false, false);
+    LOG_INFO("server.loading", "MergedWorlds 24-P3: class pets {} (MW.ClassPets.Enable = {})",
+        s_mwClassPetsEnabled ? "on: one pet out per seated class" : "off: one pet out (stock)", s_mwClassPetsEnabled ? 1 : 0);
+}
+
+uint8 Player::BucketForClass(uint8 world, uint32 key) const
+{
+    // The gate (Q-G): while it is off every answer is the character bucket, so every bucket test below is stock's "the one pet"
+    if (!s_mwClassPetsEnabled || world == MW_CLASS_WORLD_NONE || !m_mwClassSet.loaded)
+        return MW_PET_BUCKET_CHARACTER;
+
+    for (uint8 seat = 0; seat < MAX_MW_CLASS_SLOTS; ++seat)
+    {
+        MWActiveClass const& slot = m_mwClassSet.slots[seat];
+        if (slot.IsSet() && slot.cls.world == world && slot.key == key)
+            return seat;
+    }
+    return MW_PET_BUCKET_CHARACTER;
+}
+
+uint8 Player::BucketForSpell(uint32 spellId, uint32 creatureEntry /*= 0*/, PetType type /*= SUMMON_PET*/) const
+{
+    if (!s_mwClassPetsEnabled)
+        return MW_PET_BUCKET_CHARACTER;
+
+    uint8 world = MW_CLASS_WORLD_NONE;
+    uint32 key = 0;
+    Pet::ResolveMWClassOwner(this, spellId, creatureEntry, type, world, key);
+    return BucketForClass(world, key);
+}
+
+uint8 Player::BucketForPet(Pet const* pet) const
+{
+    if (!s_mwClassPetsEnabled || !pet)
+        return MW_PET_BUCKET_CHARACTER;
+
+    uint8 world = pet->GetMWClassWorld();
+    uint32 key = pet->GetMWClassKey();
+    Pet::ResolveMWClassOwner(this, pet->GetUInt32Value(UNIT_CREATED_BY_SPELL), pet->GetEntry(), pet->getPetType(), world, key);   // a no-op once stamped
+    return BucketForClass(world, key);
+}
+
+uint8 Player::BucketForMinion(Minion* minion) const
+{
+    if (!s_mwClassPetsEnabled || !minion)
+        return MW_PET_BUCKET_CHARACTER;
+
+    if (Pet* pet = minion->ToPet())
+    {
+        // A live class pet keeps the bucket it was listed under
+        uint8 const listed = _ClassPetBucket(pet->GetGUID());
+        return listed < MAX_MW_PET_BUCKETS ? listed : BucketForPet(pet);
+    }
+    return BucketForSpell(minion->GetUInt32Value(UNIT_CREATED_BY_SPELL), minion->GetEntry(), SUMMON_PET);
+}
+
+uint8 Player::_ClassPetBucket(ObjectGuid guid) const
+{
+    if (guid)
+        for (uint8 bucket = 0; bucket < MAX_MW_PET_BUCKETS; ++bucket)
+            if (m_mwClassPets[bucket] == guid)
+                return bucket;
+    return MAX_MW_PET_BUCKETS;
+}
+
+Pet* Player::GetClassPet(uint8 bucket) const
+{
+    if (bucket >= MAX_MW_PET_BUCKETS || !m_mwClassPets[bucket] || !IsInWorld())
+        return nullptr;
+
+    Pet* pet = ObjectAccessor::GetPet(*this, m_mwClassPets[bucket]);
+    return (pet && !pet->m_removed) ? pet : nullptr;
+}
+
+bool Player::HasClassPetInBucket(uint8 bucket) const
+{
+    if (GetClassPet(bucket))
+        return true;
+
+    // A guardian pet (no Pet: a Water Elemental, a ghoul without Master of Ghouls) is never listed; it holds the pet slot as stock
+    if (Guardian* guardian = GetGuardianPet())
+        if (!guardian->IsPet() && BucketForMinion(guardian) == bucket)
+            return true;
+    return false;
+}
+
+bool Player::HasPetBlockingSummon(uint32 spellId, uint32 creatureEntry /*= 0*/) const
+{
+    if (!s_mwClassPetsEnabled)
+        return !GetPetGUID().IsEmpty();
+
+    // A call pet (no entry) loads the hunter pet: the Hunter step of the owner rule
+    uint8 const bucket = BucketForSpell(spellId, creatureEntry, creatureEntry ? SUMMON_PET : HUNTER_PET);
+    if (bucket == MW_PET_BUCKET_CHARACTER)
+        return !GetPetGUID().IsEmpty();         // M1 row 1: a spell of no seated class keeps stock's "a pet is out"
+    return HasClassPetInBucket(bucket);
+}
+
+bool Player::IsClassPet(ObjectGuid guid) const
+{
+    return _ClassPetBucket(guid) < MAX_MW_PET_BUCKETS;
+}
+
+bool Player::IsHeldClassPet(Pet const* pet) const
+{
+    return pet && pet->IsMWHeld() && IsClassPet(pet->GetGUID());
+}
+
+bool Player::HasAnyLiveClassPet() const
+{
+    for (uint8 bucket = 0; bucket < MAX_MW_PET_BUCKETS; ++bucket)
+        if (GetClassPet(bucket))
+            return true;
+    return false;
+}
+
+bool Player::_IsPetNumberLive(uint32 petNumber) const
+{
+    if (!petNumber)
+        return false;
+
+    for (Pet* pet : GetClassPets())
+        if (pet->GetCharmInfo() && pet->GetCharmInfo()->GetPetNumber() == petNumber)
+            return true;
+    return false;
+}
+
+std::vector<Pet*> Player::GetClassPets() const
+{
+    std::vector<Pet*> pets;
+    Pet* focused = GetPet();
+    if (focused && !focused->m_removed)
+        pets.push_back(focused);
+
+    for (uint8 bucket = 0; bucket < MAX_MW_PET_BUCKETS; ++bucket)
+        if (Pet* pet = GetClassPet(bucket))
+            if (pet != focused)
+                pets.push_back(pet);
+    return pets;
+}
+
+void Player::ForEachClassPet(std::function<void(Pet*)> const& fn)
+{
+    // THREAD R-T2: a caller while not in world finds no pet (GetPet and the map lookups answer none); logged to catch a stray caller
+    if (!IsInWorld())
+        LOG_DEBUG("entities.pet", "MergedWorlds 24-P3: ForEachClassPet called while {} is not in world", GetName());
+
+    for (Pet* pet : GetClassPets())
+        fn(pet);
+}
+
+bool Player::HasAnyTempUnsummonedPet() const
+{
+    for (MWTempUnsummonedPet const& entry : m_mwTempUnsummoned)
+        if (entry.petNumber)
+            return true;
+    return false;
+}
+
+uint32 Player::GetTempUnsummonedPetNumberFor(Pet const* pet) const
+{
+    if (!s_mwClassPetsEnabled || !pet)
+        return GetTemporaryUnsummonedPetNumber();
+
+    uint8 bucket = _ClassPetBucket(pet->GetGUID());
+    if (bucket >= MAX_MW_PET_BUCKETS)
+        bucket = BucketForPet(pet);
+    return m_mwTempUnsummoned[bucket].petNumber;
+}
+
+void Player::_RecordTempUnsummonedPet(uint8 bucket, uint32 petNumber, uint32 spellId, uint8 world, uint32 key)
+{
+    if (bucket >= MAX_MW_PET_BUCKETS)
+        bucket = MW_PET_BUCKET_CHARACTER;
+
+    MWTempUnsummonedPet& entry = m_mwTempUnsummoned[bucket];
+    entry.petNumber = petNumber;
+    entry.spellId = spellId;
+    entry.world = world;
+    entry.key = key;
+}
+
+void Player::_ClearClassPetState()
+{
+    for (MWTempUnsummonedPet& entry : m_mwTempUnsummoned)
+        entry = MWTempUnsummonedPet();
+    m_mwFocusedBucket = MW_PET_BUCKET_CHARACTER;
+    m_mwFocusHandoverPending = false;
+}
+
+uint8 Player::_PetInfoBucket(PetStable::PetInfo const& info, bool& seated) const
+{
+    uint8 world = info.MWWorld;
+    uint32 key = info.MWClassKey;
+    Pet::ResolveMWClassOwner(this, info.CreatedBySpellId, info.CreatureId, info.Type, world, key);
+    if (world == MW_CLASS_WORLD_NONE)
+    {
+        seated = true;                          // no owning class: the character bucket, as stock's one pet
+        return MW_PET_BUCKET_CHARACTER;
+    }
+    uint8 const bucket = BucketForClass(world, key);
+    seated = bucket != MW_PET_BUCKET_CHARACTER;
+    return bucket;
+}
+
+bool Player::_IsClassPetPlaceUsable(uint8 bucket, uint8 world) const
+{
+    // The character bucket, and an entry whose class is not known (a number a module set through SetTemporaryUnsummonedPetNumber), always
+    if (bucket == MW_PET_BUCKET_CHARACTER || world == MW_CLASS_WORLD_NONE)
+        return true;
+
+    uint8 const formWorld = GetGameFormWorld();
+    if (formWorld != MW_CLASS_WORLD_NONE)
+        return world == formWorld;
+    return world == MW_WORLD_AZEROTH || world == MW_WORLD_NORRATH;
+}
+
+// Unit::SetMinion (both branches), for every Pet this player owns: the live class pet list.  A held pet is listed by its load (Pet::IsMWHeld set
+// before SetMinion); a focused one also names the focused bucket (the stock temporary number is that bucket's entry from then on)
+void Player::_OnClassPetMinion(Pet* pet, bool apply)
+{
+    if (!pet)
+        return;
+
+    ObjectGuid const guid = pet->GetGUID();
+    if (!apply)
+    {
+        for (ObjectGuid& listed : m_mwClassPets)
+            if (listed == guid)
+                listed.Clear();
+        return;
+    }
+
+    uint8 const bucket = BucketForPet(pet);
+    if (m_mwClassPets[bucket] && m_mwClassPets[bucket] != guid)
+    {
+        // One live class pet per bucket.  The paths that bring a pet out replace the bucket's own pet first (rows 3, 4, 5); a second one can
+        // only come from a stray path: the live one keeps the place and the newcomer stays unlisted (as stock's one pet), never a crash
+        Pet* other = ObjectAccessor::GetPet(*this, m_mwClassPets[bucket]);
+        if (other && !other->m_removed && other != pet)
+        {
+            LOG_DEBUG("entities.pet", "MergedWorlds 24-P3: {} pet {} not listed: bucket {} already lists pet {}", GetName(), pet->GetEntry(),
+                uint32(bucket), other->GetEntry());
+            return;
+        }
+    }
+    m_mwClassPets[bucket] = guid;
+
+    if (!pet->IsMWHeld() && GetPetGUID() == guid)
+    {
+        m_mwFocusedBucket = bucket;
+        // A put-away pet that came back by another path (a summon of the same pet) has no entry left to resummon
+        if (s_mwClassPetsEnabled && pet->GetCharmInfo() && m_mwTempUnsummoned[bucket].petNumber == pet->GetCharmInfo()->GetPetNumber())
+            m_mwTempUnsummoned[bucket] = MWTempUnsummonedPet();
+    }
+    else if (s_mwClassPetsEnabled && pet->GetCharmInfo() && m_mwTempUnsummoned[bucket].petNumber == pet->GetCharmInfo()->GetPetNumber())
+        m_mwTempUnsummoned[bucket] = MWTempUnsummonedPet();
+}
+
+// M1 row 4 steps (a)-(d): the focused pet is held.  It stays in m_Controlled and on the map (it is not SetMinion'd again); its PetInfo moves
+// CurrentPet -> ClassPets; the pet slot and (when it holds it) UNIT_FIELD_SUMMON are emptied for the newcomer.  Its row is saved at once (slot 101)
+void Player::_DemoteFocusedPet(Pet* pet, CharacterDatabaseTransaction trans)
+{
+    if (!pet || pet->m_removed)
+        return;
+
+    pet->SetMWHeld(true);
+    uint32 const petNumber = pet->GetCharmInfo() ? pet->GetCharmInfo()->GetPetNumber() : 0;
+    if (m_petStable && m_petStable->CurrentPet && m_petStable->CurrentPet->PetNumber == petNumber)
+    {
+        m_petStable->ClassPets.push_back(std::move(*m_petStable->CurrentPet));
+        m_petStable->CurrentPet.reset();
+    }
+
+    if (GetPetGUID() == pet->GetGUID())
+        SetPetGUID(ObjectGuid::Empty);
+    if (GetMinionGUID() == pet->GetGUID())
+        SetMinionGUID(ObjectGuid::Empty);
+
+    if (trans)
+        pet->SavePetToDB(PET_SAVE_AS_CURRENT, trans);
+    else
+        pet->SavePetToDB(PET_SAVE_AS_CURRENT);
+
+    LOG_DEBUG("entities.pet", "MergedWorlds 24-P3: {} pet {} (number {}) held", GetName(), pet->GetEntry(), petNumber);
+}
+
+void Player::_HoldFocusedPetFor(uint8 bucket)
+{
+    if (!s_mwClassPetsEnabled)
+        return;
+
+    if (Pet* focused = GetPet())
+    {
+        if (BucketForMinion(focused) != bucket)
+            _DemoteFocusedPet(focused, nullptr);
+        return;
+    }
+
+    // The focused bucket's pet is put away (a mount, a teleport): only its PetInfo moves to ClassPets (row 4's (b)); its entry stays, so it comes
+    // back held at the resummon.  A CurrentPet with no entry (dismissed as current, no live pet) is left to stock's RemovePet(nullptr) at the summon
+    if (m_mwFocusedBucket != bucket && m_petStable && m_petStable->CurrentPet && GetTemporaryUnsummonedPetNumber() == m_petStable->CurrentPet->PetNumber)
+    {
+        LOG_DEBUG("entities.pet", "MergedWorlds 24-P3: {} put-away pet number {} (bucket {}) held for bucket {}", GetName(),
+            m_petStable->CurrentPet->PetNumber, uint32(m_mwFocusedBucket), uint32(bucket));
+        m_petStable->ClassPets.push_back(std::move(*m_petStable->CurrentPet));
+        m_petStable->CurrentPet.reset();
+    }
+}
+
+bool Player::SetFocusedPet(ObjectGuid guid)
+{
+    if (!s_mwClassPetsEnabled || !IsInWorld())
+        return false;
+
+    Pet* newPet = ObjectAccessor::GetPet(*this, guid);
+    if (!newPet || newPet->m_removed || !IsHeldClassPet(newPet) || !newPet->GetCharmInfo())
+        return false;
+
+    PetStable& petStable = GetOrInitPetStable();
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+
+    if (Pet* oldPet = GetPet())
+        _DemoteFocusedPet(oldPet, trans);
+    else if (Guardian* guardian = GetGuardianPet())
+        guardian->UnSummon();                   // Q-D: a guardian pet (no Pet) is never held; the newcomer replaces it as stock's one-pet rule does
+    else if (petStable.CurrentPet && GetTemporaryUnsummonedPetNumber() == petStable.CurrentPet->PetNumber)
+    {
+        petStable.ClassPets.push_back(std::move(*petStable.CurrentPet));   // the focused bucket's put-away pet: held from now on (its entry kept)
+        petStable.CurrentPet.reset();
+    }
+    else if (petStable.CurrentPet)
+        RemovePet(nullptr, PET_SAVE_NOT_IN_SLOT);   // a current row with no live pet and no entry: slot 100, as stock's summon does
+
+    uint32 const petNumber = newPet->GetCharmInfo()->GetPetNumber();
+    auto classPet = std::find_if(petStable.ClassPets.begin(), petStable.ClassPets.end(), [petNumber](PetStable::PetInfo const& info)
+    {
+        return info.PetNumber == petNumber;
+    });
+    if (classPet != petStable.ClassPets.end())
+    {
+        petStable.CurrentPet = std::move(*classPet);
+        petStable.ClassPets.erase(classPet);
+        petStable.CurrentPet->WasCurrent = false;
+    }
+    else
+        newPet->FillPetInfo(&petStable.CurrentPet.emplace());
+
+    newPet->SetMWHeld(false);
+    // The pet slot and the frame, written directly: the frame may be held by a module guardian the SetMinion remove loop handed it to (X4)
+    SetPetGUID(guid);
+    SetMinionGUID(guid);
+    uint8 const bucket = _ClassPetBucket(guid);
+    m_mwFocusedBucket = bucket < MAX_MW_PET_BUCKETS ? bucket : MW_PET_BUCKET_CHARACTER;
+    m_mwFocusHandoverPending = false;
+
+    // What Pet::AddToWorld and LoadPetFromDB record for the focused pet
+    if (newPet->getPetType() == SUMMON_PET && (IsClass(CLASS_WARLOCK, CLASS_CONTEXT_PET) || newPet->IsOwnedBySeatedOtherWorldClass(this)))
+        SetLastPetSpell(newPet->GetUInt32Value(UNIT_CREATED_BY_SPELL));
+    if (newPet->isControlled() && !newPet->isTemporarySummoned() && (newPet->getPetType() == SUMMON_PET || newPet->getPetType() == HUNTER_PET))
+        SetLastPetNumber(petNumber);
+
+    // THREAD 3, Q-J: both rows in one transaction, each slot from its held flag (the old one 101 above, this one 0)
+    newPet->SavePetToDB(PET_SAVE_AS_CURRENT, trans);
+    CharacterDatabase.CommitTransaction(trans);
+
+    PetSpellInitialize();
+    if (GetGroup())
+        SetGroupUpdateFlag(GROUP_UPDATE_PET);
+
+    LOG_DEBUG("entities.pet", "MergedWorlds 24-P3: {} focused pet {} (number {}, bucket {})", GetName(), newPet->GetEntry(), petNumber,
+        uint32(m_mwFocusedBucket));
+    return true;
+}
+
+// One live class pet put away temporarily (UnsummonPetTemporaryIfAny for each, the near teleport per pet, R-T3 out of range): its bucket's entry
+// recorded unless one is there (stock's "first number wins"), then removed as current (a held pet saves slot 101; its PetInfo stays in ClassPets).
+// No handover: PET_SAVE_AS_CURRENT is not a permanent removal (MF1 must 1)
+void Player::_TempUnsummonClassPet(Pet* pet)
+{
+    if (!pet || pet->m_removed)
+        return;
+
+    uint8 bucket = _ClassPetBucket(pet->GetGUID());
+    if (bucket >= MAX_MW_PET_BUCKETS)
+        bucket = s_mwClassPetsEnabled ? BucketForPet(pet) : MW_PET_BUCKET_CHARACTER;
+
+    if (!m_mwTempUnsummoned[bucket].petNumber && pet->isControlled() && !pet->isTemporarySummoned() && pet->GetCharmInfo())
+    {
+        _RecordTempUnsummonedPet(bucket, pet->GetCharmInfo()->GetPetNumber(), pet->GetUInt32Value(UNIT_CREATED_BY_SPELL), pet->GetMWClassWorld(),
+            pet->GetMWClassKey());
+        if (!pet->IsMWHeld())
+            SetLastPetSpell(pet->GetUInt32Value(UNIT_CREATED_BY_SPELL));   // the focused pet, as stock
+    }
+
+    RemovePet(pet, PET_SAVE_AS_CURRENT);
+}
+
+void Player::RemoveAllClassPets(PetSaveMode mode, bool returnreagent /*= false*/)
+{
+    // The focused pet (or the focused bucket's put-away pet) exactly as stock's one call
+    RemovePet(nullptr, mode, returnreagent);
+    if (!s_mwClassPetsEnabled)
+        return;
+
+    for (Pet* pet : GetClassPets())
+        RemovePet(pet, mode, returnreagent);
+
+    // Rev 1 A.7 (Q-V): every other bucket's put-away pet, as stock's call above treats the focused bucket's: its reagent and the entry cleared
+    // under the same test as stock's reagent block (so in a battleground the entry stays, as stock's number does); for NOT_IN_SLOT its row to
+    // slot 100 (CHAR_UPD_CHAR_PET_SLOT_BY_ID by its own number: the pet has no live object to save it) and its PetInfo ClassPets -> UnslottedPets
+    bool const clearEntries = returnreagent && (!m_session || !m_session->PlayerLogout()) && !InBattleground();
+    for (uint8 bucket = 0; bucket < MAX_MW_PET_BUCKETS; ++bucket)
+    {
+        MWTempUnsummonedPet const entry = m_mwTempUnsummoned[bucket];
+        if (bucket == m_mwFocusedBucket || !entry.petNumber)
+            continue;
+
+        if (clearEntries)
+            if (SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(entry.spellId))
+                for (uint32 i = 0; i < MAX_SPELL_REAGENTS; ++i)
+                    if (spellInfo->Reagent[i] > 0)
+                    {
+                        ItemPosCountVec dest;
+                        InventoryResult msg = CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, spellInfo->Reagent[i], spellInfo->ReagentCount[i]);
+                        if (msg == EQUIP_ERR_OK)
+                        {
+                            Item* item = StoreNewItem(dest, spellInfo->Reagent[i], true);
+                            if (IsInWorld())
+                                SendNewItem(item, spellInfo->ReagentCount[i], true, false);
+                        }
+                        else if (spellInfo->ReagentCount[i] > 0)
+                            MailItemsWithNoRoom(spellInfo->Reagent[i], uint32(spellInfo->ReagentCount[i]), uint32(spellInfo->ReagentCount[i]), msg, 0,
+                                "a pet's reagent given back");
+                    }
+
+        if (mode == PET_SAVE_NOT_IN_SLOT && m_petStable)
+        {
+            auto classPet = std::find_if(m_petStable->ClassPets.begin(), m_petStable->ClassPets.end(), [&entry](PetStable::PetInfo const& info)
+            {
+                return info.PetNumber == entry.petNumber;
+            });
+            if (classPet != m_petStable->ClassPets.end())
+            {
+                CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_PET_SLOT_BY_ID);
+                stmt->SetData(0, PET_SAVE_NOT_IN_SLOT);
+                stmt->SetData(1, GetGUID().GetRawValue());
+                stmt->SetData(2, entry.petNumber);
+                CharacterDatabase.Execute(stmt);
+
+                classPet->WasCurrent = false;
+                m_petStable->UnslottedPets.push_back(std::move(*classPet));
+                m_petStable->ClassPets.erase(classPet);
+            }
+        }
+
+        if (clearEntries)
+            m_mwTempUnsummoned[bucket] = MWTempUnsummonedPet();
+    }
+    if (!HasAnyTempUnsummonedPet())
+        m_mwFocusedBucket = MW_PET_BUCKET_CHARACTER;
+
+    // Nothing is left to hand the focus to
+    m_mwFocusHandoverPending = false;
+}
+
+// Rev 1 A.5 (Lane Core Q-B): the deferred handover, consumed here on the map thread.  Nothing when a pet holds the slot again, and it waits while
+// the player is not in world or in a teleport.  The held pet is found again by guid on the player's map; none found, nothing happens
+void Player::_UpdateClassPetHandover()
+{
+    if (!m_mwFocusHandoverPending)
+        return;
+    if (!IsInWorld() || IsBeingTeleported())
+        return;
+
+    m_mwFocusHandoverPending = false;
+    if (!s_mwClassPetsEnabled || GetPetGUID())
+        return;
+
+    for (uint8 bucket = 0; bucket < MAX_MW_PET_BUCKETS; ++bucket)
+    {
+        Pet* pet = GetClassPet(bucket);
+        if (pet && pet->IsMWHeld() && SetFocusedPet(pet->GetGUID()))
+        {
+            LOG_DEBUG("entities.pet", "MergedWorlds 24-P3: {} handover: pet {} (bucket {}) focused", GetName(), pet->GetEntry(), uint32(bucket));
+            return;
+        }
+    }
 }
 
 bool Player::CanSeeSpellClickOn(Creature const* c) const
@@ -18151,12 +18649,21 @@ void Player::_LoadPetStable(uint8 petStableSlots, PreparedQueryResult result)
             petInfo.MWWorld = fields[16].Get<uint8>();          // MergedWorlds class system
             petInfo.MWClassKey = fields[17].Get<uint32>();
 
-            if (slot == PET_SAVE_AS_CURRENT)
+            // MergedWorlds 24-P3 (Rev 1 C.1, Q-T; rows read in slot, id order): with MW.ClassPets.Enable on, a second slot-0 row (a crash between
+            // two saves) waits in ClassPets for Player::LoadPet, which focuses the first seated class's; off, the last read replaces the first (stock)
+            if (slot == PET_SAVE_AS_CURRENT && m_petStable->CurrentPet && IsClassPetsEnabled())
+            {
+                petInfo.WasCurrent = true;
+                m_petStable->ClassPets.push_back(std::move(petInfo));
+            }
+            else if (slot == PET_SAVE_AS_CURRENT)
                 m_petStable->CurrentPet = std::move(petInfo);
             else if (slot >= PET_SAVE_FIRST_STABLE_SLOT && slot <= PET_SAVE_LAST_STABLE_SLOT)
                 m_petStable->StabledPets[slot - 1] = std::move(petInfo);
             else if (slot == PET_SAVE_NOT_IN_SLOT)
                 m_petStable->UnslottedPets.push_back(std::move(petInfo));
+            else if (slot == PET_SAVE_AS_CLASS_CURRENT)
+                m_petStable->ClassPets.push_back(std::move(petInfo));       // MergedWorlds 24-P3: a held class pet (read whatever the gate)
 
         } while (result->NextRow());
     }

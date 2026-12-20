@@ -5440,3 +5440,22 @@ MW.ModuleGuardian.TestConsumer = 0
 
 #
 ###################################################################################################
+
+###################################################################################################
+# MERGEDWORLDS CLASS PETS (24-P3 multi-pet; BUILD-PLAN-24P3 section K, Q-G)
+#
+#    MW.ClassPets.Enable
+#        Description: 1 lets a character keep one pet out per seated class: a summon of another
+#                     class's pet holds the pet out (it stays, slot 101 in character_pet) instead
+#                     of dismissing it, and the newest summon takes the pet bar. 0 is stock: every
+#                     summon replaces the pet out. Rows at slot 101 are read and written either way
+#                     (a characters DB that has them is never served by a core older than 24-P3a;
+#                     a rollback past it restores a pre-P3a characters backup). Default 0 until
+#                     chunk 24-P3d. Read at startup only (.reload config does not change it).
+#        Default:     0 - (Off: stock, one pet)
+#                     1 - (On)
+
+MW.ClassPets.Enable = 0
+
+#
+###################################################################################################

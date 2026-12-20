@@ -7479,7 +7479,7 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
     SetDivider();
 
     m_petStable.reset();
-    m_temporaryUnsummonedPetNumber = 0;
+    _ClearClassPetState();      // MergedWorlds 24-P3 (Rev 1 A.3): all four temporary entries (the stock number is the focused bucket's), the focus bucket
     m_oldpetspell = 0;
 
     // MergedWorlds class switch (stage 4, step 9c): the new class byte, once everything of the old class is off (the aura and item removal above

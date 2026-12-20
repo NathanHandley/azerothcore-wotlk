@@ -4587,12 +4587,72 @@ public:
     DFQuestsDoneList m_DFQuests;
 
     // Temporarily removed pet cache
-    [[nodiscard]] uint32 GetTemporaryUnsummonedPetNumber() const { return m_temporaryUnsummonedPetNumber; }
-    void SetTemporaryUnsummonedPetNumber(uint32 petnumber) { m_temporaryUnsummonedPetNumber = petnumber; }
+    // MergedWorlds 24-P3 (THREAD 4, Rev 1 Must A1): the stock number is the focused bucket's entry of the temporary-unsummon list, so every stock
+    // and module caller keeps "the pet the player gets back on the bar".  While MW.ClassPets.Enable is 0 the focused bucket is always the
+    // character bucket and this is stock's one number
+    [[nodiscard]] uint32 GetTemporaryUnsummonedPetNumber() const { return m_mwTempUnsummoned[m_mwFocusedBucket].petNumber; }
+    void SetTemporaryUnsummonedPetNumber(uint32 petnumber) { m_mwTempUnsummoned[m_mwFocusedBucket].petNumber = petnumber; }
     void UnsummonPetTemporaryIfAny();
     void ResummonPetTemporaryUnSummonedIfAny();
     [[nodiscard]] bool IsPetNeedBeTemporaryUnsummoned() const { return GetSession()->PlayerLogout() || !IsInWorld() || !IsAlive() || (IsMounted() && EQMount::IsRidingEQHorse(this) == false)/*+in flight*/ || GetVehicle() || IsBeingTeleported(); }
     bool CanResummonPet(uint32 spellid);
+
+    // MergedWorlds 24-P3 multi-pet (BUILD-PLAN-24P3 Rev 0 section 3, Rev 1 A.1; SHARED "Class pets (24-P3)").  A bucket is a pet's owning class:
+    // 0-2 the seat (Primary, Secondary, Bonus) whose class owns it, 3 the character bucket (no seated owner).  One live class pet (a Pet the player
+    // owns) per bucket: the focused one (GetPet(), SUMMON_SLOT_PET, UNIT_FIELD_SUMMON, PetStable::CurrentPet) and the held ones (Pet::IsMWHeld,
+    // PetStable::ClassPets, slot 101).  Every call here runs on the player's map thread, or on the world thread while every map is idle (THREAD
+    // R-T1 as amended: the stable opcodes, CMSG_PET_ABANDON, rename, set action, request pet info, LogoutPlayer, GM commands).  Lookups are by
+    // guid on the player's map (R-T4).  While MW.ClassPets.Enable is 0 every bucket answer is the character bucket, so a summon replaces as stock
+    // and no pet is ever held
+    struct MWTempUnsummonedPet
+    {
+        uint32 petNumber = 0;           // 0: no entry
+        uint32 spellId = 0;             // UNIT_CREATED_BY_SPELL at the put-away (the focused bucket's resummon asks GetLastPetSpell, as stock)
+        uint8 world = MW_CLASS_WORLD_NONE;  // the bucket's class at the put-away (the resummon brings it back only while it is still seated)
+        uint32 key = 0;
+    };
+    [[nodiscard]] static bool IsClassPetsEnabled() { return s_mwClassPetsEnabled; }
+    static void LoadClassPetsConfig();          // MW.ClassPets.Enable, at startup only (World::LoadConfigSettings)
+    [[nodiscard]] uint8 BucketForClass(uint8 world, uint32 key) const;
+    // The bucket a pet made by spellId would take now (Pet::ResolveMWClassOwner's rule, so it agrees with the stamp the summon gives)
+    [[nodiscard]] uint8 BucketForSpell(uint32 spellId, uint32 creatureEntry = 0, PetType type = SUMMON_PET) const;
+    [[nodiscard]] uint8 BucketForPet(Pet const* pet) const;       // its stamp, else resolved now
+    [[nodiscard]] uint8 BucketForMinion(Minion* minion) const;    // a Pet by BucketForPet; a guardian pet by its UNIT_CREATED_BY_SPELL
+    [[nodiscard]] Pet* GetClassPet(uint8 bucket) const;           // the live class pet of the bucket (focused or held), or null
+    // A pet of the bucket is out: its live class pet, or the focused guardian pet (a Water Elemental: no Pet, never held) of that bucket
+    [[nodiscard]] bool HasClassPetInBucket(uint8 bucket) const;
+    // The cast checks' ALREADY_HAVE_SUMMON test (M1 row 1): the spell's bucket has a pet out; the character bucket keeps stock's "a pet is out"
+    [[nodiscard]] bool HasPetBlockingSummon(uint32 spellId, uint32 creatureEntry = 0) const;
+    [[nodiscard]] bool IsClassPet(ObjectGuid guid) const;         // the guid is a live class pet of this player (no dereference)
+    [[nodiscard]] bool IsHeldClassPet(Pet const* pet) const;      // a held class pet of this player (C1)
+    [[nodiscard]] bool HasAnyLiveClassPet() const;
+    [[nodiscard]] std::vector<Pet*> GetClassPets() const;         // focused first, then the held ones by seat
+    void ForEachClassPet(std::function<void(Pet*)> const& fn);   // over a copy (fn may remove the pet)
+    // Every live class pet removed with mode (held ones save slot 101 at PET_SAVE_AS_CURRENT), then, for NOT_IN_SLOT, every bucket's put-away entry
+    // goes to slot 100 (Rev 1 A.6, A.7).  The callers that mean "all": death, repop, logout
+    void RemoveAllClassPets(PetSaveMode mode, bool returnreagent = false);
+    // The held pet takes the focus; the focused one (if any) is held.  Both rows saved in one transaction (THREAD 3, Q-J).  False: not a live
+    // held class pet of this player
+    bool SetFocusedPet(ObjectGuid guid);
+    [[nodiscard]] MWTempUnsummonedPet const& GetTempUnsummonedPet(uint8 bucket) const { return m_mwTempUnsummoned[bucket < MAX_MW_PET_BUCKETS ? bucket : MW_PET_BUCKET_CHARACTER]; }
+    [[nodiscard]] bool HasAnyTempUnsummonedPet() const;
+    [[nodiscard]] uint8 GetFocusedPetBucket() const { return m_mwFocusedBucket; }
+    [[nodiscard]] bool IsClassPetHandoverPending() const { return m_mwFocusHandoverPending; }
+    // The put-away entry of the pet's bucket (SavePetToDB's demotion, THREAD 3: two buckets never demote each other)
+    [[nodiscard]] uint32 GetTempUnsummonedPetNumberFor(Pet const* pet) const;
+    void _HoldFocusedPetFor(uint8 bucket);      // M1 row 4: another bucket's focused pet is held before this bucket's summon
+    void _OnClassPetMinion(Pet* pet, bool apply);   // Unit::SetMinion: the live class pet list
+    void _TempUnsummonClassPet(Pet* pet);       // one live class pet put away temporarily (its entry recorded), as UnsummonPetTemporaryIfAny
+    void _RecordTempUnsummonedPet(uint8 bucket, uint32 petNumber, uint32 spellId, uint8 world, uint32 key);
+    void _UpdateClassPetHandover();             // Player::Update: the deferred handover (Rev 1 A.5)
+    void _ClearClassPetState();                 // the temporary list, the focus bucket and the handover (ReloadProfileFromDB)
+    [[nodiscard]] uint8 _ClassPetBucket(ObjectGuid guid) const;   // the bucket that lists the guid, MAX_MW_PET_BUCKETS for none
+    [[nodiscard]] bool _IsPetNumberLive(uint32 petNumber) const;  // a live class pet (focused or held) has the number (Rev 1 C.3)
+    // A stable row's bucket by its stamp (resolved now when it has none); seated: its class is seated, or it has no class (the character bucket)
+    [[nodiscard]] uint8 _PetInfoBucket(PetStable::PetInfo const& info, bool& seated) const;
+    // The interim place rule (spec 3.7, Rev 1 A.4 step 3): in a game form only that form world's class pets; outside a form worlds 0 and 5
+    [[nodiscard]] bool _IsClassPetPlaceUsable(uint8 bucket, uint8 world) const;
+    void _DemoteFocusedPet(Pet* pet, CharacterDatabaseTransaction trans);  // row 4 (a)-(d); the pet saved (slot 101) into trans, or alone
 
     void SendCinematicStart(uint32 CinematicSequenceId) const;
     void SendMovieStart(uint32 MovieId);
@@ -5930,8 +5990,15 @@ private:
     std::unique_ptr<PetStable> m_petStable;
 
     // Temporary removed pet cache
-    uint32 m_temporaryUnsummonedPetNumber;
     uint32 m_oldpetspell;
+
+    // MergedWorlds 24-P3 (Rev 0 section 3, Rev 1 A.1): the live class pet of each bucket (guid; focused or held), the temporary-unsummon list
+    // (the focused bucket's entry is stock's m_temporaryUnsummonedPetNumber), the bucket that holds or last held the focus, the deferred handover
+    static bool s_mwClassPetsEnabled;
+    ObjectGuid m_mwClassPets[MAX_MW_PET_BUCKETS];
+    MWTempUnsummonedPet m_mwTempUnsummoned[MAX_MW_PET_BUCKETS];
+    uint8 m_mwFocusedBucket = MW_PET_BUCKET_CHARACTER;
+    bool m_mwFocusHandoverPending = false;
 
     AchievementMgr* m_achievementMgr;
     ReputationMgr*  m_reputationMgr;
