@@ -49,6 +49,20 @@ void ScriptMgr::OnCreatureSaveToDB(Creature* creature)
     });
 }
 
+// MergedWorlds (MW-DEV CORE-QUEUE 8m-A): every script is asked (two worlds never claim one creature); true when any answered "mine"
+bool ScriptMgr::OnCreatureBuildCharmSpells(Creature* charmed, Unit* charmer, CharmType type, MWCharmSpellList& list)
+{
+    ASSERT(charmed);
+
+    bool answered = false;
+    ExecuteScript<AllCreatureScript>([&](AllCreatureScript* script)
+    {
+        if (script->OnCreatureBuildCharmSpells(charmed, charmer, type, list))
+            answered = true;
+    });
+    return answered;
+}
+
 void ScriptMgr::OnBeforeCreatureSelectLevel(CreatureTemplate const* cinfo, Creature* creature, uint8& level)
 {
     ExecuteScript<AllCreatureScript>([&](AllCreatureScript* script)

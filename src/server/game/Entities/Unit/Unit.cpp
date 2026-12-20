@@ -45,6 +45,7 @@
 #include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "Log.h"
+#include "MWCharmSpells.h"
 #include "MWMeta.h"
 #include "MWModuleGuardians.h"
 #include "MapMgr.h"
@@ -14933,6 +14934,11 @@ bool Unit::SetCharmedBy(Unit* charmer, CharmType type, AuraApplication const* au
             if (type == CHARM_TYPE_CONVERT && IsCreature())
                 ToCreature()->SetReactState(REACT_DEFENSIVE);
         }
+
+        // MergedWorlds (MW-DEV CORE-QUEUE 8m-A; MWCharmSpells.h): a creature a player charms or possesses keeps its own abilities (O-190).  Not a
+        // Pet (its own spell book), a vehicle or a convert (no bar); the bar is sent below (CharmSpellInitialize / PossessSpellInitialize)
+        if (playerCharmer && IsCreature() && !IsPet() && (type == CHARM_TYPE_CHARM || type == CHARM_TYPE_POSSESS))
+            MWCharmSpells::Build(ToCreature(), charmer, type);
     }
 
     if (playerCharmer)
@@ -15014,6 +15020,10 @@ void Unit::RemoveCharmedBy(Unit* charmer)
         //        ABORT();
         return;
     }
+
+    // MergedWorlds (MW-DEV CORE-QUEUE 8m-A): the charm's spells end with it (a guardian keeps its CharmInfo below, never its list)
+    if (CharmInfo* charmInfo = GetCharmInfo())
+        charmInfo->ClearMWCharmSpells();
 
     CharmType type;
     if (HasUnitState(UNIT_STATE_POSSESSED))

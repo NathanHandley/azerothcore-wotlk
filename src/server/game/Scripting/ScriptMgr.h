@@ -662,6 +662,7 @@ public: /* AllCreatureScript */
     void OnBeforeCreatureSelectLevel(CreatureTemplate const* cinfo, Creature* creature, uint8& level);
     void OnCreatureSelectLevel(CreatureTemplate const* cinfo, Creature* creature);
     void OnCreatureSaveToDB(Creature* creature);
+    bool OnCreatureBuildCharmSpells(Creature* charmed, Unit* charmer, CharmType type, MWCharmSpellList& list);     // MergedWorlds 8m-A
 
 public: /* AllGameobjectScript */
     void OnGameObjectSaveToDB(GameObject* go);

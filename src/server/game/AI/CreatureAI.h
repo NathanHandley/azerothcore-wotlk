@@ -198,6 +198,12 @@ public:
 
     void OnCharmed(bool apply) override;
 
+    // MergedWorlds (MW-DEV CORE-QUEUE 8m-A; PLAN-8M Q7 / Rev 1 Q6): true when this AI authors its own charm, so a player's charm keeps only its
+    // authored spells (m_spells) and no provider or core default adds to them (MWCharmSpells.h).  SmartAI answers from its event list (a
+    // SMART_EVENT_CHARMED script).  A C++ AI that overrides OnCharmed gets no extra entries anyway (the core default, 8m-B, reads only SmartAI
+    // rows, and a module answers only for its own creatures), so it needs no override unless a module provider covers its creature
+    [[nodiscard]] virtual bool IsCharmAuthored() const { return false; }
+
     // Called at reaching home after evade
     virtual void JustReachedHome() {}
 

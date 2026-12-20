@@ -5150,6 +5150,25 @@ MW.World.2.MaxLevel = 0
 MW.World.5.MaxLevel = 0
 
 #
+#    MW.World.0.CharmOwnAbilities
+#    MW.World.1.CharmOwnAbilities
+#    MW.World.2.CharmOwnAbilities
+#    MW.World.5.CharmOwnAbilities
+#        Description: Whether a creature a player charms or possesses on a map of that world keeps
+#                     the abilities it has when not charmed (O-190, MW-DEV 8m): its world's module
+#                     lists them (or, from 8m-B, the core reads its SmartAI casts), the pet bar shows
+#                     the first ones and the pet spellbook all of them. 0: only its template spells,
+#                     as stock. A real pet, a vehicle and a quest charm with its own script are never
+#                     changed. Any world id from 0 to 15 can be given. Read at startup and at .reload
+#                     config (applied at the next charm).
+#        Default:     1 - (keeps its own abilities)
+
+MW.World.0.CharmOwnAbilities = 1
+MW.World.1.CharmOwnAbilities = 1
+MW.World.2.CharmOwnAbilities = 1
+MW.World.5.CharmOwnAbilities = 1
+
+#
 #    MW.Astral.RealClientGuard
 #        Description: Until A2 (Lane Two gives clients the astral twins' Map.dbc rows): a session with
 #                     a client socket never travels to or logs in on an astral map id (10000 and

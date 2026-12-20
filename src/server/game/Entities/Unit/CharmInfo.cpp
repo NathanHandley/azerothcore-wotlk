@@ -235,6 +235,12 @@ void CharmInfo::ToggleCreatureAutocast(SpellInfo const* spellInfo, bool apply)
     for (uint32 i = 0; i < MAX_SPELL_CHARM; ++i)
         if (spellInfo->Id == _charmspells[i].GetAction())
             _charmspells[i].SetType(apply ? ACT_ENABLED : ACT_DISABLED);
+
+    // MergedWorlds (MW-DEV CORE-QUEUE 8m-A): a listed entry's autocast (PetAI reads it through Creature::GetPetAutoSpellOnPos); never an authored
+    // one (stock's _charmspells above) or one that can't autocast
+    for (MWCharmSpell& entry : _mwCharmSpells)
+        if (entry.SpellId == spellInfo->Id && entry.IsListed() && entry.State != ACT_PASSIVE)
+            entry.State = apply ? ACT_ENABLED : ACT_DISABLED;
 }
 
 void CharmInfo::SetPetNumber(uint32 petnumber, bool statwindow)

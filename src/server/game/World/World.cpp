@@ -63,6 +63,7 @@
 #include "LootItemStorage.h"
 #include "LootMgr.h"
 #include "M2Stores.h"
+#include "MWCharmSpells.h"
 #include "MWClasses.h"
 #include "MWAppearance.h"
 #include "MWExperience.h"
@@ -212,6 +213,8 @@ void World::LoadConfigSettings(bool reload)
     // MergedWorlds stage 3b-2: the world clamp's testing overrides (MW.World.<id>.MaxLevel).  A reload flags every character, so a changed value
     // is applied or lifted at its next update with no relog (the world thread, no map updating: a command)
     sMWClassMgr->LoadWorldPlayMaxLevels();
+    // MW-DEV CORE-QUEUE 8m-A: whether a creature charmed in a world keeps its own abilities (MW.World.<id>.CharmOwnAbilities), read at the next charm
+    MWCharmSpells::LoadConfig();
     // Stage 10 chunk 10.7: whether players may ask for a class change (MW.ClassSwitch.PlayerRequests) and its cast
     // Round 32: the levels ride in the class list's world flags, so a changed level is sent again to every player in the world (below)
     bool const requestLevelsChanged = sMWClassMgr->LoadClassSwitchSettings();

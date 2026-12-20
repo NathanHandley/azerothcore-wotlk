@@ -22,6 +22,7 @@
 #include "GameTime.h"
 #include "Group.h"
 #include "Log.h"
+#include "MWCharmSpells.h"
 #include "MWModuleGuardians.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -368,7 +369,10 @@ void WorldSession::HandlePetActionHelper(Unit* pet, ObjectGuid guid1, uint32 spe
                 else if (!spellInfo->IsPositive())
                     return;
 
-                for (uint32 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+                // MergedWorlds (MW-DEV CORE-QUEUE 8m-A): a charmed creature's listed spell (its own, MWCharmSpells.h) is not gated here; a Pet's and an
+                // authored spell are, as stock (Rev 1 M1)
+                bool const mwListed = MWCharmSpells::GetListed(pet, spellId) != nullptr;
+                for (uint32 i = 0; i < MAX_SPELL_EFFECTS && !mwListed; ++i)
                 {
                     if (spellInfo->Effects[i].TargetA.GetTarget() == TARGET_UNIT_SRC_AREA_ENEMY || spellInfo->Effects[i].TargetA.GetTarget() == TARGET_UNIT_DEST_AREA_ENEMY || spellInfo->Effects[i].TargetA.GetTarget() == TARGET_DEST_DYNOBJ_ENEMY)
                         return;
@@ -427,6 +431,7 @@ void WorldSession::HandlePetActionHelper(Unit* pet, ObjectGuid guid1, uint32 spe
                     if (!spellInfo->IsCooldownStartedOnEvent())
                     {
                         pet->ToCreature()->AddSpellCooldown(spellId, 0, 0);
+                        MWCharmSpells::ApplyCooldownFloor(pet->ToCreature(), spellId);     // MergedWorlds 8m-A: a listed spell's floor
                     }
 
                     unit_target = spell->m_targets.GetUnitTarget();
@@ -1147,6 +1152,7 @@ void WorldSession::HandlePetCastSpellOpcode(WorldPacket& recvPacket)
         if (Creature* creature = caster->ToCreature())
         {
             creature->AddSpellCooldown(spellId, 0, 0);
+            MWCharmSpells::ApplyCooldownFloor(creature, spellId);                           // MergedWorlds 8m-A: a listed spell's floor
             if (Pet* pet = creature->ToPet())
             {
                 // 10% chance to play special pet attack talk, else growl

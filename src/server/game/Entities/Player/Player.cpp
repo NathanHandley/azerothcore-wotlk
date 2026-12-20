@@ -11049,7 +11049,14 @@ void Player::PossessSpellInitialize()
         return;
     }
 
-    WorldPacket data(SMSG_PET_SPELLS, 8 + 2 + 4 + 4 + 4 * MAX_UNIT_ACTION_BAR_INDEX + 1 + 1);
+    // MergedWorlds (MW-DEV CORE-QUEUE 8m-A; PLAN-8M Rev 1 Q4): the possessed creature's listed castable spells in the spell section (stock sends
+    // none), for the client's pet spellbook.  None listed: the packet is stock's
+    std::vector<uint32> mwSpells;
+    for (MWCharmSpell const& entry : charmInfo->GetMWCharmSpells())
+        if (entry.IsListed() && !entry.Passive)
+            mwSpells.push_back(MAKE_UNIT_ACTION_BUTTON(entry.SpellId, ACT_PASSIVE));
+
+    WorldPacket data(SMSG_PET_SPELLS, 8 + 2 + 4 + 4 + 4 * MAX_UNIT_ACTION_BAR_INDEX + 1 + 4 * mwSpells.size() + 1);
     data << charm->GetGUID();
     data << uint16(0);
     data << uint32(0);
@@ -11057,7 +11064,9 @@ void Player::PossessSpellInitialize()
 
     charmInfo->BuildActionBar(&data);
 
-    data << uint8(0);                                       // spells count
+    data << uint8(mwSpells.size());                         // spells count
+    for (uint32 packed : mwSpells)
+        data << uint32(packed);
     data << uint8(0);                                       // cooldowns count
 
     SendDirectMessage(&data);
@@ -11163,6 +11172,14 @@ void Player::CharmSpellInitialize()
         }
     }
 
+    // MergedWorlds (MW-DEV CORE-QUEUE 8m-A; O-247): the charmed creature's listed castable spells after stock's 4, with their autocast state, so
+    // the client's pet spellbook holds them all (the loadout).  None listed: the packet is stock's
+    std::vector<uint32> mwSpells;
+    for (MWCharmSpell const& entry : charmInfo->GetMWCharmSpells())
+        if (entry.IsListed() && !entry.Passive)
+            mwSpells.push_back(MAKE_UNIT_ACTION_BUTTON(entry.SpellId, entry.State));
+    addlist += uint8(mwSpells.size());
+
     WorldPacket data(SMSG_PET_SPELLS, 8 + 2 + 4 + 4 + 4 * MAX_UNIT_ACTION_BAR_INDEX + 1 + 4 * addlist + 1);
     data << charm->GetGUID();
     data << uint16(0);
@@ -11191,6 +11208,8 @@ void Player::CharmSpellInitialize()
             if (cspell->GetAction())
                 data << uint32(cspell->packedData);
         }
+        for (uint32 packed : mwSpells)
+            data << uint32(packed);
     }
 
     data << uint8(0);                                       // cooldowns count

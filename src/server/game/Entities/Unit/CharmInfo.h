@@ -19,6 +19,7 @@
 #define _CHARMINFO_H
 
 #include "Define.h"
+#include "MWCharmSpells.h"
 #include "ObjectGuid.h"
 
 #define MAX_SPELL_CHARM         4
@@ -190,10 +191,17 @@ public:
     [[nodiscard]] bool HasShownReactState() const { return _hasShownReactState; }
     [[nodiscard]] ReactStates GetShownReactState() const { return _shownReactState; }
 
+    // MergedWorlds (MW-DEV CORE-QUEUE 8m-A; MWCharmSpells.h): the charmed creature's spells, built in Unit::SetCharmedBy (MWCharmSpells::Build),
+    // cleared in Unit::RemoveCharmedBy (a guardian keeps its CharmInfo after a charm)
+    [[nodiscard]] MWCharmSpellList& GetMWCharmSpells() { return _mwCharmSpells; }
+    [[nodiscard]] MWCharmSpellList const& GetMWCharmSpells() const { return _mwCharmSpells; }
+    void ClearMWCharmSpells() { _mwCharmSpells.clear(); }
+
 private:
     Unit* _unit;
     UnitActionBarEntry PetActionBar[MAX_UNIT_ACTION_BAR_INDEX];
     CharmSpellInfo _charmspells[4];
+    MWCharmSpellList _mwCharmSpells;                        // MergedWorlds 8m-A
     CommandStates _CommandState;
     uint32 _petnumber;
 

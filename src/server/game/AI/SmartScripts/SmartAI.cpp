@@ -1109,6 +1109,14 @@ void SmartAI::InitializeAI()
     }
 }
 
+bool SmartAI::IsCharmAuthored() const
+{
+    for (SmartScriptHolder const& holder : mScript.GetEvents())
+        if (holder.GetEventType() == SMART_EVENT_CHARMED)
+            return true;
+    return false;
+}
+
 void SmartAI::OnCharmed(bool /* apply */)
 {
     bool const charmed = me->IsCharmed();

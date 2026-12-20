@@ -357,6 +357,7 @@ void PetAI::UpdateAI(uint32 diff)
             }
 
             me->AddSpellCooldown(spell->m_spellInfo->Id, 0, 0);
+            MWCharmSpells::ApplyCooldownFloor(me, spell->m_spellInfo->Id);     // MergedWorlds (MW-DEV CORE-QUEUE 8m-A): a listed spell's floor
 
             spell->prepare(&targets);
 
