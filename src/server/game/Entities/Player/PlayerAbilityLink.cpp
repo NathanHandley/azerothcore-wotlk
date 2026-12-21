@@ -3137,6 +3137,33 @@ bool MWAbilityLink::IsStretchedInstant(Spell const* spell)
         st->activeJointMs > 0;
 }
 
+// MergedWorlds 29-L C5 (D1217; the delay as D1248 (4) gives it for channels)
+void MWAbilityLink::OnJointPushback(Spell* spell, int32& delayMs)
+{
+    SpellInfo const* partner = GetJointPartner(spell);
+    if (!partner)
+        return;
+    Player* player = PlayerCaster(spell);
+    SpellInfo const* trigger = spell->GetSpellInfo();
+    int32 const triggerDelay = std::max(delayMs, 0);
+    int32 partnerDelay = 0;
+    if ((partner->InterruptFlags & SPELL_INTERRUPT_FLAG_PUSH_BACK) && !partner->HasAttribute(SPELL_ATTR6_NO_PUSHBACK))
+    {
+        // Spell::Delayed's arithmetic for the partner.  No Spell is given to ApplySpellMod, so no modifier charge is taken for it here
+        int32 reduce = 100;
+        player->ApplySpellMod(partner->Id, SPELLMOD_NOT_LOSE_CASTING_TIME, reduce);
+        reduce += player->GetTotalAuraModifier(SPELL_AURA_REDUCE_PUSHBACK) - 100;
+        if (reduce < 100)
+        {
+            partnerDelay = 500;
+            AddPct(partnerDelay, -reduce);
+        }
+    }
+    delayMs = std::max(triggerDelay, partnerDelay);
+    LOG_INFO(LOG_NAME, "Joint cast of {} ({}): {} + {} is hit: pushback {} ms (trigger {}, partner {}), {} ms were left", player->GetName(),
+        player->GetGUID().GetCounter(), trigger->Id, partner->Id, delayMs, triggerDelay, partnerDelay, spell->GetCastTimeRemaining());
+}
+
 void MWAbilityLink::OnCast(Spell* spell)
 {
     Player* player = PlayerCaster(spell);

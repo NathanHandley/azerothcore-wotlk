@@ -40,6 +40,10 @@
  *     stock tests while it is cast for the joint time.
  *     A silence (AuraEffect::HandleAuraModSilence, by PreventionType) stops it when either spell is a SILENCE spell.
  *     The interrupt itself is the stock cancel of the trigger, so OnCancel ends the press as before (result 11, nothing paid, no link cooldown).
+ *   - 29-L C5 (D1217, D1248 (5); BRIEF-C4C5C7 C5): pushback and the lock-out.  A hit moves the joint cast when either spell takes pushback, by the
+ *     larger of the two spells' own delays (OnJointPushback, from Spell::Delayed; the gate in Unit::DealDamage), counted and sent once, for the
+ *     trigger; an aligned partner's start follows by itself (its start tick reads the trigger's time left).  An interrupt effect locks both
+ *     spells' schools, each only when that spell can be silenced.
  *
  * Kept out of Player.h on purpose: the per-player state lives in Player::CustomData (key "MWAbilityLink"), nothing of it is saved but the link
  * on the button.  The spell hooks, the player hooks and the .mwlink GM table are in scripts/Commands/cs_mwlink.cpp; the opcode handlers in
@@ -383,6 +387,11 @@ namespace MWAbilityLink
     // have it) then means nothing, as when it is cast alone: the partner decides.  From the cast-time hook on, so Spell::prepare may ask it before
     // the press is announced
     bool IsStretchedInstant(Spell const* spell);
+    // MergedWorlds 29-L C5 (D1217).  From Spell::Delayed, once the trigger's own delay is known (0: it takes none, for no
+    // SPELL_INTERRUPT_FLAG_PUSH_BACK, SPELL_ATTR6_NO_PUSHBACK or a full reduction): for a linked joint cast delayMs becomes the larger of the
+    // trigger's delay and the partner's, worked out the same way from its own flag, attribute and modifiers, so neither spell shields the other.
+    // Any other spell: delayMs is left alone.  The name is binding (PLAN-29L 2.15)
+    void OnJointPushback(Spell* spell, int32& delayMs);
     void ResetCooldown(Player* player);
 
     // The apparition (29-L3 slice)

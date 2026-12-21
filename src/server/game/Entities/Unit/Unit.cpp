@@ -1551,7 +1551,9 @@ uint32 Unit::DealDamage(Unit* attacker, Unit* victim, uint32 damage, CleanDamage
                             {
                                 victim->InterruptNonMeleeSpells(false);
                             }
-                            else if (interruptFlags & SPELL_INTERRUPT_FLAG_PUSH_BACK)
+                            // MergedWorlds 29-L C5 (D1217): or the partner takes pushback (Spell::Delayed takes the larger delay)
+                            else if ((interruptFlags & SPELL_INTERRUPT_FLAG_PUSH_BACK) ||
+                                MWAbilityLink::ShouldInterruptJointCast(spell, SPELL_INTERRUPT_FLAG_PUSH_BACK))
                             {
                                 spell->Delayed();
                             }

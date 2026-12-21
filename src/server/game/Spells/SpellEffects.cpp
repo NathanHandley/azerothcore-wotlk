@@ -4014,10 +4014,15 @@ void Spell::EffectInterruptCast(SpellEffIndex effIndex)
                     && ((i == CURRENT_GENERIC_SPELL && curSpellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_INTERRUPT)
                         || (i == CURRENT_CHANNELED_SPELL && curSpellInfo->ChannelInterruptFlags & CHANNEL_INTERRUPT_FLAG_INTERRUPT)))))
             {
-                if (m_originalCaster && curSpellInfo->PreventionType == SPELL_PREVENTION_TYPE_SILENCE)    // always so without a partner
+                // MergedWorlds 29-L C5 (D1248 (5)): one interrupt locks the schools of both spells of a linked joint cast, each only when that spell can be
+                // silenced (the trigger always can without a partner: the test above)
+                uint32 lockMask = curSpellInfo->PreventionType == SPELL_PREVENTION_TYPE_SILENCE ? uint32(curSpellInfo->GetSchoolMask()) : 0;
+                if (jointPartner && jointPartner->PreventionType == SPELL_PREVENTION_TYPE_SILENCE)
+                    lockMask |= uint32(jointPartner->GetSchoolMask());
+                if (m_originalCaster && lockMask)
                 {
                     int32 duration = m_originalCaster->ModSpellDuration(m_spellInfo, unitTarget, m_originalCaster->CalcSpellDuration(m_spellInfo), false, 1 << effIndex);
-                    unitTarget->ProhibitSpellSchool(curSpellInfo->GetSchoolMask(), duration/*spellInfo->GetDuration()*/);
+                    unitTarget->ProhibitSpellSchool(SpellSchoolMask(lockMask), duration/*spellInfo->GetDuration()*/);
                 }
                 ExecuteLogEffectInterruptCast(effIndex, unitTarget, curSpellInfo->Id);
                 unitTarget->InterruptSpell(CurrentSpellTypes(i), false);

@@ -8387,22 +8387,28 @@ void Spell::Delayed() // only called in DealDamage()
     if (isDelayableNoMore())                                 // Spells may only be delayed twice
         return;
 
-    if (m_spellInfo->HasAttribute(SPELL_ATTR6_NO_PUSHBACK))
-        return;
-
     // spells not loosing casting time (slam, dynamites, bombs..)
     //if (!(m_spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_DAMAGE))
     //    return;
 
-    //check pushback reduce
-    int32 delaytime = 500;                                  // spellcasting delay is normally 500ms
-    int32 delayReduce = 100;                                // must be initialized to 100 for percent modifiers
-    unitCaster->ToPlayer()->ApplySpellMod(m_spellInfo->Id, SPELLMOD_NOT_LOSE_CASTING_TIME, delayReduce, this);
-    delayReduce += unitCaster->GetTotalAuraModifier(SPELL_AURA_REDUCE_PUSHBACK) - 100;
-    if (delayReduce >= 100)
+    // MergedWorlds 29-L C5 (D1217): the spell's own delay, 0 when it takes none (stock returned here); a linked joint cast's partner may still have one
+    // (the flag is tested here too: brought here by the partner alone, the trigger's modifiers and their charges must not be used)
+    int32 delaytime = 0;
+    if ((m_spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_PUSH_BACK) && !m_spellInfo->HasAttribute(SPELL_ATTR6_NO_PUSHBACK))
+    {
+        //check pushback reduce
+        int32 delayReduce = 100;                            // must be initialized to 100 for percent modifiers
+        unitCaster->ToPlayer()->ApplySpellMod(m_spellInfo->Id, SPELLMOD_NOT_LOSE_CASTING_TIME, delayReduce, this);
+        delayReduce += unitCaster->GetTotalAuraModifier(SPELL_AURA_REDUCE_PUSHBACK) - 100;
+        if (delayReduce < 100)
+        {
+            delaytime = 500;                                // spellcasting delay is normally 500ms
+            AddPct(delaytime, -delayReduce);
+        }
+    }
+    MWAbilityLink::OnJointPushback(this, delaytime);
+    if (delaytime <= 0)
         return;
-
-    AddPct(delaytime, -delayReduce);
 
     if (m_timer + delaytime > m_casttime)
     {
