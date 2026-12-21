@@ -944,7 +944,7 @@ enum WorldContainerBlock : uint8
 // stays PLAYER_AMMO_ID's, as on trunk.  MW-DEV T1174-C (SPEC-T1174 option A; E:\MW\SHARED.md "EverQuest Bard instrument slot"): group 22 Instrument
 // has no stock slot and no inventory type of its own.  An instrument (Player::IsClassInstrument: TotemCategory 215-219, its world's handler opts in
 // with MWClassWorldHandler::HasInstrumentGroup, default false) keeps its hand groups and ALSO fits 22: the only items with both kinds of group.  Such
-// an item goes to the place only when it is named (a drop on the place, a set's choice); every unnamed placement takes its stock groups only
+// an item goes to the place only when it is named (a drop on the place); every unnamed placement takes its stock groups only
 // (Lane Core M1: Player::GetAutoPlaceGroupMaskOfItem).  An item with only no-stock groups never lands in a stock slot.  MW_EQUIP_GROUP_COUNT (23) is
 // defined in MWClasses.h (MWClassSet::equipChoice is sized by it)
 #define MW_EQUIP_GROUP_STOCK_MASK           0x0007FFFFu     // groups 0-18
@@ -2268,12 +2268,12 @@ public:
     [[nodiscard]] static uint32 GetEquipGroupMaskOfItem(ItemTemplate const* proto);
     // MW-DEV T1174-C (Lane Core M1): the groups an UNNAMED placement may put the item in (a right-click, a drop on a stock slot, a load's or a start
     // item's fallback, .mwequip wear): its stock groups when it has any, else its groups.  So an instrument is placed by its hand groups only and
-    // reaches group 22 only when that place is named (a drop on it, a set's choice); every other item's answer is GetEquipGroupMaskOfItem's
+    // reaches group 22 only when that place is named (a drop on it); every other item's answer is GetEquipGroupMaskOfItem's
     [[nodiscard]] static uint32 GetAutoPlaceGroupMaskOfItem(ItemTemplate const* proto);
-    // MW-DEV T1174-C (SPEC-T1174 2.1 option A, Lane Core M2, the one predicate): the item has an instrument TotemCategory (215 to 219) and its world's
-    // class world handler opts in (MWClassWorldHandler::HasInstrumentGroup; EverQuest's).  It fits group 22 as well as its own hand groups.  The
-    // converter writes those categories only on its instrument set (focus > 0, not a weapon, Horn of Shadows included); the client's drop target
-    // uses the same test
+    // MW-DEV T1174-C (SPEC-T1174 2.1 option A, Lane Core M2, the one predicate): the item has an instrument TotemCategory (215 to 219), is held in a
+    // hand or ranged (groups 15 to 17), and its world's class world handler opts in (MWClassWorldHandler::HasInstrumentGroup; EverQuest's).  It
+    // fits group 22 as well as its own hand groups.  The converter writes those categories only on its instrument set (focus > 0, not a weapon,
+    // Horn of Shadows included); the client's drop target uses the same test
     [[nodiscard]] static bool IsClassInstrument(ItemTemplate const* proto);
     // MW-DEV R8a-5 (W6, T824): the item is ammunition (INVTYPE_AMMO) of a world whose class world handler opts in (MWClassWorldHandler::
     // HasAmmunitionGroup): it is group 21's (a class container place, in effect while its class is the chosen one) and never PLAYER_AMMO_ID's

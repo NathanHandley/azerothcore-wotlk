@@ -299,6 +299,10 @@ static uint32 GetInventoryTypeEquipGroupMask(ItemTemplate const* proto)
 {
     if (!proto || proto->TotemCategory < MW_EQUIP_TOTEM_CATEGORY_INSTRUMENT_FIRST || proto->TotemCategory > MW_EQUIP_TOTEM_CATEGORY_INSTRUMENT_LAST)
         return false;
+    // Held in a hand or ranged only: a ring or shoulders with a song bonus (Tear Shaped Ring, Sharkbone Plated Shoulderpads) are worn, not played
+    uint32 constexpr handGroups = (1u << EQUIPMENT_SLOT_MAINHAND) | (1u << EQUIPMENT_SLOT_OFFHAND) | (1u << EQUIPMENT_SLOT_RANGED);
+    if ((GetInventoryTypeEquipGroupMask(proto) & handGroups) == 0)
+        return false;
     MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(proto->World);
     return handler && handler->HasInstrumentGroup();
 }
@@ -2586,6 +2590,7 @@ InventoryResult Player::_MoveClassPlaceItemToStockSlot(uint8 classSlot, uint8 gr
         _AutoUnequipCoveredIfNeed();
         UpdateTitansGrip();
     }
+    RemoveItemDependentAurasAndCasts((Item*)nullptr);       // Lane Core S1: as SetEquipmentChoice; what the item at the place allowed may end here
     _UpdateClassContainerItemsInEffect(true);
     LOG_INFO("server.mwclass", "Player::_MoveClassPlaceItemToStockSlot: player {} ({}): {} from the {} class's container at group {} ({}){} to stock slot {} ({})", GetName(),
         GetGUID().GetCounter(), DescribeItem(item), GetClassSlotName(classSlot), uint32(group), GetEquipGroupName(group), wasInEffect ? ", where it was in effect," : "",
@@ -2762,7 +2767,7 @@ bool Player::PlaceUnnamedEquipItem(Item* item, uint8 namedSlot, uint8& group, ui
     // the class the rules below pick (always done here: group 19, 20, 21 or 22 must never reach the stock equip, whose slot of that number is a bag slot).
     // R8a-5 (W6): the lowest no-stock group the item fits (each such type fits one; Ammunition, 21, is the opted-in INVTYPE_AMMO).  MW-DEV T1174-C
     // (Lane Core M1): only for an item with NO stock group.  An instrument (hand groups and 22) takes the stock path below like any hand item, and
-    // reaches the Instrument place only by a drop on it (HandleClientClassEquipmentSwap) or a set's choice
+    // reaches the Instrument place only by a drop on it (HandleClientClassEquipmentSwap)
     if (uint32 const noStock = GetAutoPlaceGroupMaskOfItem(proto) & MW_EQUIP_GROUP_NO_STOCK_MASK)
     {
         uint8 noStockGroup = MW_EQUIP_GROUP_NO_STOCK_FIRST;

@@ -952,7 +952,7 @@ bool Player::HasItemOrGemWithIdEquipped(uint32 item, uint32 count, uint8 except_
     }
 
     // MergedWorlds stage 8 chunk 8.5b (research 12 section 4.7): an item in effect in a class container (Face, Arms) is worn: it counts for
-    // unique-equipped; except_slot 19 or 20 leaves out the one of that group (it is the one being replaced)
+    // unique-equipped; except_slot 19 to 22 leaves out the one of that group (it is the one being replaced)
     for (uint8 g = MW_EQUIP_GROUP_NO_STOCK_FIRST; g < MW_EQUIP_GROUP_NO_STOCK_FIRST + MW_EQUIP_GROUP_NO_STOCK_COUNT; ++g)
     {
         if (g == except_slot)
@@ -1019,7 +1019,7 @@ bool Player::HasItemOrGemWithLimitCategoryEquipped(uint32 limitCategory, uint32 
     }
 
     // MergedWorlds stage 8 chunk 8.5b (research 12 section 4.7): an item in effect in a class container counts for a limit category; one that is not in
-    // effect does not.  except_slot 19 or 20 leaves out the one of that group
+    // effect does not.  except_slot 19 to 22 leaves out the one of that group
     for (uint8 g = MW_EQUIP_GROUP_NO_STOCK_FIRST; g < MW_EQUIP_GROUP_NO_STOCK_FIRST + MW_EQUIP_GROUP_NO_STOCK_COUNT; ++g)
     {
         if (g == except_slot)
