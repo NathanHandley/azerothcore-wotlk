@@ -2377,6 +2377,41 @@ namespace
     }
 }
 
+std::vector<std::string> MWAbilityLink::KindList(uint8 world)
+{
+    constexpr uint32 KIND_LIST_PER_LINE = 40;
+    std::vector<MWClassId> classes;
+    for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+        if (cls.world == world)
+            classes.push_back(cls);
+
+    std::vector<std::string> lines;
+    std::string line;
+    uint32 count = 0;
+    for (uint32 id = 1; id < sSpellMgr->GetSpellInfoStoreSize(); ++id)
+    {
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(id);
+        if (!info || std::none_of(classes.begin(), classes.end(), [id](MWClassId const& cls) { return sMWClassMgr->ClassOwnsSpell(cls, id); }))
+            continue;
+        std::string why;
+        Reason reason = REASON_NONE;
+        IsExcludedSpell(info, why, &reason);
+        TargetKind const kind = KindFromExplicitMask(info);
+        if (reason == REASON_NONE && kind == KIND_NONE)
+            reason = REASON_NO_KIND;
+        line += Acore::StringFormat(" {}:{}.{}.{}", id, uint32(reason), uint32(GetLinkSide(info)), uint32(kind));
+        if (++count % KIND_LIST_PER_LINE == 0)
+        {
+            lines.push_back("k" + line);
+            line.clear();
+        }
+    }
+    if (!line.empty())
+        lines.push_back("k" + line);
+    lines.push_back(Acore::StringFormat("MWLink kind list world {} total {}", uint32(world), count));
+    return lines;
+}
+
 std::vector<std::string> MWAbilityLink::UtilityCensus(uint8 world)
 {
     std::vector<std::string> lines;

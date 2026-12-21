@@ -226,10 +226,13 @@ public:
         return true;
     }
 
-    // 29-L C1 (PLAN-29L 2.10): the utility census of one world's class spells (worlds 0 and 5 link; any world may be read)
-    static bool HandleUtilityCommand(ChatHandler* handler, uint8 world)
+    // 29-L C1 (PLAN-29L 2.10): the utility census of one world's class spells (worlds 0 and 5 link; any world may be read); "kinds" (29-L 2.2b):
+    // each class spell's reason, side and kind as numbers, for the parity sweep against the client
+    static bool HandleUtilityCommand(ChatHandler* handler, uint8 world, Optional<std::string> list)
     {
-        for (std::string const& line : MWAbilityLink::UtilityCensus(world))
+        if (list && *list != "kinds")
+            return Fail(handler, "Syntax: .mwlink utility <world> [kinds]");
+        for (std::string const& line : list ? MWAbilityLink::KindList(world) : MWAbilityLink::UtilityCensus(world))
             handler->SendSysMessage(line);
         return true;
     }
