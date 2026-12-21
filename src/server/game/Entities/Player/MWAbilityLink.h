@@ -32,6 +32,14 @@
  *     the mode exists (Prevent Cast refuses the trigger in the CheckCast hook, code 15; Ignore goes alone, code 13), the partner's start picks
  *     the target (Self, Same Target, the HP modes, Focus from 0x561's tail, Follow the Trigger) and runs the crowd-control test (Skip on CC,
  *     code 14; MWClassWorldHandler::IsBreakableControl is the world seam).  The offering rule (GetOfferedModes) is the client mirror's too.
+ *   - 29-L C4 (D1216, spec 3.5; BRIEF-C4C5C7 C4): the joint cast's interrupts.  ShouldInterruptJointCast is asked beside each stock test of the
+ *     trigger's own InterruptFlags (movement in Spell::update, the damage abort in Unit::DealDamage for a hit and for a fully absorbed one, an
+ *     interrupt effect in Spell::EffectInterruptCast): the partner's flags count too.  Movement follows the two spells (Nathan 2026-12-21): it stops
+ *     the joint cast, and keeps a press made while moving from linking, only when either spell has the movement flag and a cast time of its own
+ *     above 0.  An instant never stops on movement alone, so its flag counts for nothing: IsStretchedInstant takes an instant trigger's out of the
+ *     stock tests while it is cast for the joint time.
+ *     A silence (AuraEffect::HandleAuraModSilence, by PreventionType) stops it when either spell is a SILENCE spell.
+ *     The interrupt itself is the stock cancel of the trigger, so OnCancel ends the press as before (result 11, nothing paid, no link cooldown).
  *
  * Kept out of Player.h on purpose: the per-player state lives in Player::CustomData (key "MWAbilityLink"), nothing of it is saved but the link
  * on the button.  The spell hooks, the player hooks and the .mwlink GM table are in scripts/Commands/cs_mwlink.cpp; the opcode handlers in
@@ -363,6 +371,18 @@ namespace MWAbilityLink
     void OnPrepare(Spell* spell);
     void OnCancel(Spell* spell);
     void OnCast(Spell* spell);
+
+    // MergedWorlds 29-L C4 (D1216).  The partner's SpellInfo when spell is a player's announced, linked joint cast still being cast (the trigger's own
+    // Spell of the press: activeSpell, its id and cast count, RESULT_LINKED); null for every other spell.  The caster's own map thread; memory only
+    SpellInfo const* GetJointPartner(Spell const* spell);
+    // True when spell is such a joint cast and the partner's InterruptFlags have interruptFlag (one SPELL_INTERRUPT_FLAG_*); for MOVEMENT the partner
+    // must have a cast time of its own too.  Only ever adds: the caller ORs it with the trigger's own test, so any other spell keeps the stock rule.
+    // The name is binding (PLAN-29L 2.15: the release gate looks for it here and in Spell.cpp)
+    bool ShouldInterruptJointCast(Spell const* spell, uint32 interruptFlag);
+    // True when spell is a linked trigger, instant by itself, that is cast for the joint time.  Its own movement flag (Ice Lance and Arcane Explosion
+    // have it) then means nothing, as when it is cast alone: the partner decides.  From the cast-time hook on, so Spell::prepare may ask it before
+    // the press is announced
+    bool IsStretchedInstant(Spell const* spell);
     void ResetCooldown(Player* player);
 
     // The apparition (29-L3 slice)

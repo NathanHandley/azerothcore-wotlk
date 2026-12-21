@@ -3767,7 +3767,8 @@ SpellCastResult Spell::prepare(SpellCastTargets const* targets, AuraEffect const
 
     // don't allow channeled spells / spells with cast time to be casted while moving
     // (even if they are interrupted on moving, spells with almost immediate effect get to have their effect processed before movement interrupter kicks in)
-    if ((m_spellInfo->IsChanneled() || m_casttime) && unitCaster && unitCaster->IsPlayer() && unitCaster->isMoving() && m_spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT && !IsTriggered())
+    if ((m_spellInfo->IsChanneled() || m_casttime) && unitCaster && unitCaster->IsPlayer() && unitCaster->isMoving() && m_spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT && !IsTriggered() &&
+        !MWAbilityLink::IsStretchedInstant(this)) // MergedWorlds 29-L C4: an instant trigger cast for the joint time may start on the move, as alone
     {
         // 1. Has casttime, 2. Or doesn't have flag to allow action during channel
         if (m_casttime || !m_spellInfo->IsActionAllowedChannel())
@@ -4711,7 +4712,10 @@ void Spell::update(uint32 difftime)
     // check if the player caster has moved before the spell finished
     // xinef: added preparing state (real cast, skip channels as they have other flags for this)
     if ((unitCaster && unitCaster->IsPlayer() && m_timer != 0) &&
-            unitCaster->isMoving() && (m_spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT) && m_spellState == SPELL_STATE_PREPARING &&
+            unitCaster->isMoving() && m_spellState == SPELL_STATE_PREPARING &&
+            // MergedWorlds 29-L C4 (D1216): a linked joint cast stops when either spell would by itself (an instant trigger wouldn't)
+            (((m_spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT) && !MWAbilityLink::IsStretchedInstant(this)) ||
+                MWAbilityLink::ShouldInterruptJointCast(this, SPELL_INTERRUPT_FLAG_MOVEMENT)) &&
             (m_spellInfo->Effects[0].Effect != SPELL_EFFECT_STUCK || !unitCaster->HasUnitMovementFlag(MOVEMENTFLAG_FALLING_FAR)))
     {
         // don't cancel for melee, autorepeat, triggered and instant spells

@@ -413,7 +413,7 @@ namespace
         return true;
     }
 
-    Player* PlayerCaster(Spell* spell)
+    Player* PlayerCaster(Spell const* spell)
     {
         if (!spell || spell->IsTriggered())
             return nullptr;
@@ -1543,9 +1543,15 @@ namespace
         return MWAbilityLink::RESULT_NONE;
     }
 
+    // MergedWorlds 29-L C4 (D1216): the stock rule for a spell by itself (Spell::prepare and Spell::update): the movement flag and a cast time
+    bool StopsOnMovement(SpellInfo const* info, uint32 ownCastMs)
+    {
+        return ownCastMs > 0 && (info->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT) != 0;
+    }
+
     // Spec 3.4's order, steps 1-7 (step 8, the dry CheckCast, waits for 29-L2).  Returns the code; why for a go-alone.  MergedWorlds 29-L C2
     // (PLAN-29L 2.3): timing is the press's plan (PlanTiming), filled once the pair has passed the target and range steps; the cost step checks
-    // it (the surcharge included, Q-R4) and the moving step applies only when its joint time is above 0 (an instant pair goes while moving).
+    // it (the surcharge included, Q-R4) and the moving step asks each spell with its own cast time (C4: StopsOnMovement; an instant pair goes).
     // MergedWorlds 29-L C3 (PLAN-29L 2.2, 2.4): the target step is PressTargetStep (the link's mode; If no target: Ignore Triggered goes alone with
     // code 13 here, Prevent Cast was refused before, in OnCheckCast).  A pair whose partner starts at the press (a blend, an align with no delay,
     // the instant pair) keeps the pick and runs the crowd-control test here, before its cast time is changed: a skip leaves the trigger its own
@@ -1576,10 +1582,17 @@ namespace
             uint32(player->GetSpellPowerType(trigger)), triggerCost, uint32(player->GetSpellPowerType(partnerInfo)), partnerCost);
         if (!HasCosts(player, plan, false, why))
             return MWAbilityLink::RESULT_COSTS;
-        if (plan.jointMs > 0 && player->isMoving())
+        // MergedWorlds 29-L C4 (D1216; Nathan 2026-12-21: movement follows the spells): only a spell that can't be cast on the move by itself
+        // keeps the press from linking
+        if (player->isMoving())
         {
-            why = "moving";
-            return MWAbilityLink::RESULT_MOVING;
+            bool const byTrigger = StopsOnMovement(trigger, plan.triggerMs);
+            if (byTrigger || StopsOnMovement(partnerInfo, plan.partnerMs))
+            {
+                why = Acore::StringFormat("moving, and the {} ({}) can't be cast on the move", byTrigger ? "trigger" : "partner",
+                    byTrigger ? trigger->Id : partner);
+                return MWAbilityLink::RESULT_MOVING;
+            }
         }
 
         // MergedWorlds 29-L C3: a start at the press is picked now (the same tick as OnPrepare's StartPartner)
@@ -3083,6 +3096,45 @@ void MWAbilityLink::OnCancel(Spell* spell)
     }
     // Spec 3.5: an interrupt stops both, nothing of the partner is paid, the link cooldown does not start
     FinishActive(player, st, RESULT_INTERRUPTED, "the joint cast was interrupted");
+}
+
+// MergedWorlds 29-L C4 (D1216, spec 3.5): the joint cast's interrupts
+SpellInfo const* MWAbilityLink::GetJointPartner(Spell const* spell)
+{
+    Player* player = PlayerCaster(spell);
+    if (!player)
+        return nullptr;
+    LinkState const* st = FindState(player);
+    if (!st || st->castingPartner || !st->activeValid || !st->activeAnnounced || st->activeResult != RESULT_LINKED || st->activeSpell != spell ||
+        spell->GetSpellInfo()->Id != st->activeTrigger || spell->m_cast_count != st->activeCastCount)
+        return nullptr;
+    return sSpellMgr->GetSpellInfo(st->activePartner);
+}
+
+bool MWAbilityLink::ShouldInterruptJointCast(Spell const* spell, uint32 interruptFlag)
+{
+    SpellInfo const* partner = GetJointPartner(spell);
+    if (!partner)
+        return false;
+    Player* player = PlayerCaster(spell);
+    LinkState const* st = FindState(player);
+    if (interruptFlag == SPELL_INTERRUPT_FLAG_MOVEMENT ? !StopsOnMovement(partner, st->activeTiming.partnerMs) : !(partner->InterruptFlags & interruptFlag))
+        return false;
+    if (interruptFlag != SPELL_INTERRUPT_FLAG_PUSH_BACK)        // asked at every hit, also past the two-delay limit
+        LOG_INFO(LOG_NAME, "Joint cast of {} ({}): {} + {}: interrupt flag 0x{:X} counts by the partner's flags", player->GetName(), player->GetGUID().GetCounter(),
+            st->activeTrigger, st->activePartner, interruptFlag);
+    return true;
+}
+
+bool MWAbilityLink::IsStretchedInstant(Spell const* spell)
+{
+    Player* player = PlayerCaster(spell);
+    if (!player)
+        return false;
+    LinkState const* st = FindState(player);
+    return st && !st->castingPartner && st->activeValid && st->activeResult == RESULT_LINKED && st->activeSpell == spell &&
+        spell->GetSpellInfo()->Id == st->activeTrigger && spell->m_cast_count == st->activeCastCount && st->activeTiming.triggerMs == 0 &&
+        st->activeJointMs > 0;
 }
 
 void MWAbilityLink::OnCast(Spell* spell)

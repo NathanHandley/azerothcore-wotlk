@@ -33,6 +33,7 @@
 #include "OutdoorPvPMgr.h"
 #include "Pet.h"
 #include "Player.h"
+#include "MWAbilityLink.h"
 #include "MWMeta.h"
 #include "MWAstralPassage.h"
 #include "ReputationMgr.h"
@@ -3143,9 +3144,14 @@ void AuraEffect::HandleAuraModSilence(AuraApplication const* aurApp, uint8 mode,
         // Stop cast only spells vs PreventionType == SPELL_PREVENTION_TYPE_SILENCE
         for (uint32 i = CURRENT_MELEE_SPELL; i < CURRENT_MAX_SPELL; ++i)
             if (Spell* spell = target->GetCurrentSpell(CurrentSpellTypes(i)))
-                if (spell->m_spellInfo->PreventionType == SPELL_PREVENTION_TYPE_SILENCE)
+            {
+                // MergedWorlds 29-L C4 (D1216): a linked joint cast whose partner can be silenced stops too
+                SpellInfo const* jointPartner = i == CURRENT_GENERIC_SPELL ? MWAbilityLink::GetJointPartner(spell) : nullptr;
+                if (spell->m_spellInfo->PreventionType == SPELL_PREVENTION_TYPE_SILENCE ||
+                    (jointPartner && jointPartner->PreventionType == SPELL_PREVENTION_TYPE_SILENCE))
                     // Stop spells on prepare or casting state
                     target->InterruptSpell(CurrentSpellTypes(i), false);
+            }
     }
     else
     {

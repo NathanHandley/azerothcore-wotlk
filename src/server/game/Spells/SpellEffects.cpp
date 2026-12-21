@@ -43,6 +43,7 @@
 #include "OutdoorPvPMgr.h"
 #include "Pet.h"
 #include "Player.h"
+#include "MWAbilityLink.h"
 #include "MWAstralPassage.h"
 #include "MapWorlds.h"
 #include "RBAC.h"
@@ -4002,14 +4003,18 @@ void Spell::EffectInterruptCast(SpellEffIndex effIndex)
         if (Spell* spell = unitTarget->GetCurrentSpell(CurrentSpellTypes(i)))
         {
             SpellInfo const* curSpellInfo = spell->m_spellInfo;
+            // MergedWorlds 29-L C4 (D1216): a linked joint cast is interruptible by its partner's own flag and prevention type too
+            SpellInfo const* jointPartner = i == CURRENT_GENERIC_SPELL ? MWAbilityLink::GetJointPartner(spell) : nullptr;
+            bool const byPartner = jointPartner && jointPartner->PreventionType == SPELL_PREVENTION_TYPE_SILENCE &&
+                MWAbilityLink::ShouldInterruptJointCast(spell, SPELL_INTERRUPT_FLAG_INTERRUPT);
             // check if we can interrupt spell
             if ((spell->getState() == SPELL_STATE_CASTING
                     || (spell->getState() == SPELL_STATE_PREPARING && spell->GetCastTime() > 0.0f))
-                    && curSpellInfo->PreventionType == SPELL_PREVENTION_TYPE_SILENCE
+                    && (byPartner || (curSpellInfo->PreventionType == SPELL_PREVENTION_TYPE_SILENCE
                     && ((i == CURRENT_GENERIC_SPELL && curSpellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_INTERRUPT)
-                        || (i == CURRENT_CHANNELED_SPELL && curSpellInfo->ChannelInterruptFlags & CHANNEL_INTERRUPT_FLAG_INTERRUPT)))
+                        || (i == CURRENT_CHANNELED_SPELL && curSpellInfo->ChannelInterruptFlags & CHANNEL_INTERRUPT_FLAG_INTERRUPT)))))
             {
-                if (m_originalCaster)
+                if (m_originalCaster && curSpellInfo->PreventionType == SPELL_PREVENTION_TYPE_SILENCE)    // always so without a partner
                 {
                     int32 duration = m_originalCaster->ModSpellDuration(m_spellInfo, unitTarget, m_originalCaster->CalcSpellDuration(m_spellInfo), false, 1 << effIndex);
                     unitTarget->ProhibitSpellSchool(curSpellInfo->GetSchoolMask(), duration/*spellInfo->GetDuration()*/);
