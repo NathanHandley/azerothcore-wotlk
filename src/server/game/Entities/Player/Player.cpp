@@ -16403,8 +16403,12 @@ bool Player::ResummonTempUnsummonedPet(uint8 bucket, bool askCanResummon /*= tru
     if (IsPetNeedBeTemporaryUnsummoned())
         return false;
 
-    bool focusedBucketRefused = bucket != m_mwFocusedBucket && m_mwTempUnsummoned[m_mwFocusedBucket].petNumber != 0
-        && !GetClassPet(m_mwFocusedBucket);
+    // Its entry is cleared as its load starts, so a load that failed in an earlier pass (review P3a-2) shows only in CurrentPet, still its row:
+    // refused too, or this bucket would load as current over it.  A CurrentPet that is this bucket's own pet may load as the focused one
+    bool focusedBucketRefused = false;
+    if (bucket != m_mwFocusedBucket && !GetClassPet(m_mwFocusedBucket))
+        focusedBucketRefused = m_mwTempUnsummoned[m_mwFocusedBucket].petNumber != 0
+            || (m_petStable && m_petStable->CurrentPet && m_petStable->CurrentPet->PetNumber != m_mwTempUnsummoned[bucket].petNumber);
     return _ResummonTempUnsummonedPet(bucket, askCanResummon, focusedBucketRefused);
 }
 
