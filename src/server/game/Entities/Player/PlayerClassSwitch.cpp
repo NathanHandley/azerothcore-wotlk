@@ -3669,7 +3669,9 @@ void Player::_PerformClassSwitch()
     GuidUnorderedSet keptSummons;
     {
         GuidUnorderedSet judgedSummons;     // A totem is in its summon slot and among the controlled units
-        ObjectGuid const petGuid = GetPetGUID();
+        // MergedWorlds 24-P3b (r24p3b-b5, S1/S5): with class pets on, a guardian pet in the pet slot (a Spirit Wolf, a Water Elemental: no Pet)
+        // is judged by its spell below as any other summon; only a Pet there is skipped (as before, and as stock when they are off)
+        ObjectGuid const petGuid = (IsClassPetsEnabled() && GetGuardianPet() && !GetGuardianPet()->IsPet()) ? ObjectGuid::Empty : GetPetGUID();
         auto judgeSummon = [&](Unit* summon)
         {
             if (!summon || summon->GetGUID() == petGuid || !summon->IsSummon() || summon->GetOwnerGUID() != GetGUID() || summon->GetCharmerGUID() == GetGUID())
