@@ -1743,10 +1743,11 @@ namespace
         return MWAbilityLink::RESULT_NONE;
     }
 
-    // MergedWorlds 29-L C4 (D1216): the stock rule for a spell by itself (Spell::prepare and Spell::update): the movement flag and a cast time
-    bool StopsOnMovement(SpellInfo const* info, uint32 ownCastMs)
+    // MergedWorlds 29-L C4 (D1216): whether moving stops the player's cast of a spell by itself: a cast time, and the movement flag (the stock rule,
+    // Spell::prepare and Spell::update) or, C4b, a module's own rule (MWClassWorldHandler::IsCastStoppedByMovement)
+    bool StopsOnMovement(Player const* player, SpellInfo const* info, uint32 ownCastMs)
     {
-        return ownCastMs > 0 && (info->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT) != 0;
+        return ownCastMs > 0 && ((info->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT) != 0 || sMWClassMgr->IsCastStoppedByMovement(player, info));
     }
 
     // MergedWorlds 29-L C6 (spec 3.4 step 8): would the partner's own CheckCast pass now, on the press-time pick?  RESULT_LINKED, or the go-alone code
@@ -1811,8 +1812,8 @@ namespace
         // keeps the press from linking
         if (player->isMoving())
         {
-            bool const byTrigger = StopsOnMovement(trigger, plan.triggerMs);
-            if (byTrigger || StopsOnMovement(partnerInfo, plan.partnerMs))
+            bool const byTrigger = StopsOnMovement(player, trigger, plan.triggerMs);
+            if (byTrigger || StopsOnMovement(player, partnerInfo, plan.partnerMs))
             {
                 why = Acore::StringFormat("moving, and the {} ({}) can't be cast on the move", byTrigger ? "trigger" : "partner",
                     byTrigger ? trigger->Id : partner);
@@ -3394,8 +3395,10 @@ void MWAbilityLink::OnCancel(Spell* spell)
 }
 
 // MergedWorlds 29-L C4 (D1216, spec 3.5): the joint cast's interrupts
-SpellInfo const* MWAbilityLink::GetJointPartner(Spell const* spell)
+SpellInfo const* MWAbilityLink::GetJointPartner(Spell const* spell, uint32* partnerCastMs /*= nullptr*/)
 {
+    if (partnerCastMs)
+        *partnerCastMs = 0;
     Player* player = PlayerCaster(spell);
     if (!player)
         return nullptr;
@@ -3405,7 +3408,11 @@ SpellInfo const* MWAbilityLink::GetJointPartner(Spell const* spell)
         return nullptr;
     // 29-L C7 (R3): a song partner starts when the trigger finishes, so until then the cast is the trigger's own: its interrupts, pushback, school
     SpellInfo const* partner = sSpellMgr->GetSpellInfo(st->activePartner);
-    return IsLinkFree(partner) ? nullptr : partner;
+    if (IsLinkFree(partner))
+        return nullptr;
+    if (partnerCastMs)
+        *partnerCastMs = st->activeTiming.partnerMs;
+    return partner;
 }
 
 bool MWAbilityLink::ShouldInterruptJointCast(Spell const* spell, uint32 interruptFlag)
@@ -3415,11 +3422,11 @@ bool MWAbilityLink::ShouldInterruptJointCast(Spell const* spell, uint32 interrup
         return false;
     Player* player = PlayerCaster(spell);
     LinkState const* st = FindState(player);
-    if (interruptFlag == SPELL_INTERRUPT_FLAG_MOVEMENT ? !StopsOnMovement(partner, st->activeTiming.partnerMs) : !(partner->InterruptFlags & interruptFlag))
+    if (interruptFlag == SPELL_INTERRUPT_FLAG_MOVEMENT ? !StopsOnMovement(player, partner, st->activeTiming.partnerMs) : !(partner->InterruptFlags & interruptFlag))
         return false;
     if (interruptFlag != SPELL_INTERRUPT_FLAG_PUSH_BACK)        // asked at every hit, also past the two-delay limit
-        LOG_INFO(LOG_NAME, "Joint cast of {} ({}): {} + {}: interrupt flag 0x{:X} counts by the partner's flags", player->GetName(), player->GetGUID().GetCounter(),
-            st->activeTrigger, st->activePartner, interruptFlag);
+        LOG_INFO(LOG_NAME, "Joint cast of {} ({}): {} + {}: interrupt flag 0x{:X} counts by the partner's {}", player->GetName(), player->GetGUID().GetCounter(),
+            st->activeTrigger, st->activePartner, interruptFlag, (partner->InterruptFlags & interruptFlag) ? "flags" : "module's movement rule");
     return true;
 }
 

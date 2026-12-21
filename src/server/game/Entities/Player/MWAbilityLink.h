@@ -37,7 +37,8 @@
  *     interrupt effect in Spell::EffectInterruptCast): the partner's flags count too.  Movement follows the two spells (Nathan 2026-12-21): it stops
  *     the joint cast, and keeps a press made while moving from linking, only when either spell has the movement flag and a cast time of its own
  *     above 0.  An instant never stops on movement alone, so its flag counts for nothing: IsStretchedInstant takes an instant trigger's out of the
- *     stock tests while it is cast for the joint time.
+ *     stock tests while it is cast for the joint time.  C4b: a module's own movement rule counts as the flag
+ *     (MWClassWorldHandler::IsCastStoppedByMovement; mod-everquest's .eqmovecast).
  *     A silence (AuraEffect::HandleAuraModSilence, by PreventionType) stops it when either spell is a SILENCE spell.
  *     The interrupt itself is the stock cancel of the trigger, so OnCancel ends the press as before (result 11, nothing paid, no link cooldown).
  *   - 29-L C5 (D1217, D1248 (5); BRIEF-C4C5C7 C5): pushback and the lock-out.  A hit moves the joint cast when either spell takes pushback, by the
@@ -410,8 +411,9 @@ namespace MWAbilityLink
     void OnCast(Spell* spell);
 
     // MergedWorlds 29-L C4 (D1216).  The partner's SpellInfo when spell is a player's announced, linked joint cast still being cast (the trigger's own
-    // Spell of the press: activeSpell, its id and cast count, RESULT_LINKED); null for every other spell.  The caster's own map thread; memory only
-    SpellInfo const* GetJointPartner(Spell const* spell);
+    // Spell of the press: activeSpell, its id and cast count, RESULT_LINKED); null for every other spell.  The caster's own map thread; memory only.
+    // partnerCastMs (C4b): the partner's own cast time from the press's plan (0: an instant or a song, which moving or jumping never stops)
+    SpellInfo const* GetJointPartner(Spell const* spell, uint32* partnerCastMs = nullptr);
     // True when spell is such a joint cast and the partner's InterruptFlags have interruptFlag (one SPELL_INTERRUPT_FLAG_*); for MOVEMENT the partner
     // must have a cast time of its own too.  Only ever adds: the caller ORs it with the trigger's own test, so any other spell keeps the stock rule.
     // The name is binding (PLAN-29L 2.15: the release gate looks for it here and in Spell.cpp)

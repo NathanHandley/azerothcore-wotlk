@@ -1275,6 +1275,14 @@ public:
     // cast time is left out; as the trigger it does not link.  Answer for this world's spells only.  Constant after startup, memory only, any thread
     virtual bool IsLinkFreeSpell(uint32 /*spellId*/) const { return false; }
 
+    // MergedWorlds 29-L C4b (D1216, PLAN-29L 2.17; Nathan 2026-12-21: movement follows the spells): true when this module stops the player's own cast
+    // of spell on movement by a rule that is not SPELL_INTERRUPT_FLAG_MOVEMENT (mod-everquest: a listed cast with .eqmovecast off).  The Ability
+    // Link then treats the spell as one with the flag: a press made while moving goes alone (code 6), and moving stops the joint cast.  Asked of
+    // every registered world's handler in world order, for any world's spell (MWClassMgr::IsCastStoppedByMovement: the EverQuest rule is for stock
+    // class casts too), and only for a spell with a cast time of its own above 0.  Read-only, memory only: the player's map thread, at the press
+    // and in each update of a joint cast while the player moves
+    virtual bool IsCastStoppedByMovement(Player const* /*player*/, SpellInfo const* /*spell*/) const { return false; }
+
     // Research 18 chunk 18.14 (R2.6 D604): the sub-key of this world's last position (mw_character_world_position.sub) for the character now.
     // Default 0 (one position per world).  Primal Earth's handler answers the side (0 Hero, 1 Villain; chunk 18.25).  Memory only, any thread
     // that runs the player
@@ -1481,6 +1489,8 @@ public:
     // MergedWorlds 29-L C7: MWClassWorldHandler::IsLinkFreeSpell of every registered world handler in world order (each answers for its own spells
     // only, so this is the owner world's answer); false with no handler
     bool IsLinkFreeSpell(uint32 spellId) const;
+    // MergedWorlds 29-L C4b: MWClassWorldHandler::IsCastStoppedByMovement of every registered world handler in world order; the first true wins
+    bool IsCastStoppedByMovement(Player const* player, SpellInfo const* spell) const;
     // Rows of mw_class_stage loaded (the startup line and GM .mwclass registry)
     uint32 GetClassStageRowCount() const { return _classStageRows; }
 
