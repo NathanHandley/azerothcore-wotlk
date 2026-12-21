@@ -1206,9 +1206,15 @@ void MWFollow::RefreshRates(Creature* unit)
 
     Unit* owner = IsEnabled() ? GetFollowOwner(unit) : nullptr;
     bool const follower = owner && IsFollower(unit, owner);
+    [[maybe_unused]] float const runRate = unit->GetSpeedRate(MOVE_RUN);
     for (UnitMoveType type : MW_FOLLOW_RATE_TYPES)
         if (follower || (raised & (1 << type)))
             unit->UpdateSpeed(type, true);
+
+    // The proof of a give-back in combat too, where no follow end prints (Lane Core M3's attacking case)
+    if (raised)
+        LOG_DEBUG("movement.mwfollow", "MWFollow refresh {}: raised={} follower={} controlled={} run rate {:.3f} -> {:.3f}", unit->GetGUID().ToString(),
+            raised, follower ? 1 : 0, unit->IsControlledByPlayer() ? 1 : 0, runRate, unit->GetSpeedRate(MOVE_RUN));
 }
 
 void MWFollow::SetClassPetAngle(Minion* pet, Player* owner, float angle)
