@@ -1152,8 +1152,9 @@ public:
     // per-character state.  sub is the position sub-key (mw_character_world_position.sub: Primal Earth's side, else 0).  True with loc set (map
     // id, x, y, z, orientation) when the world has a start for the character.  The core validates the answer (the map is one of this world:
     // MapWorlds::GetWorldOfMap(map) == world; a known, non-instanced map; MapMgr::IsValidMapCoord); false or a refused answer falls back to the
-    // core's starts (the homebind; the race's start; the first start point of the world; else no place, reason 7).  The world thread.  Default
-    // false: mod-rowow answers Midgard (world 1) beside 18.19r
+    // core's starts (the homebind; the race's start; the first start point of the world; else no place, reason 7).  The world thread, or
+    // since 18.26 a player's map thread (the world teleports' cast check, MWWorldTeleport.h).  Default false: mod-rowow answers Midgard (world 1)
+    // beside 18.19r
     virtual bool GetWorldStartPosition(ObjectGuid /*guid*/, uint8 /*sub*/, WorldLocation& /*loc*/) const { return false; }
     // Stage 10 chunk 10.10: the class of this world the character already has a claim to here (mod-rowow: a Live-era player's deepest existing RO
     // character, read from its loaded identity data only; mod-cityofheroes: the made hero's archetype).  Not set: none (or not known yet).  Asked by
@@ -1287,6 +1288,21 @@ public:
     // Default 0 (one position per world).  Primal Earth's handler answers the side (0 Hero, 1 Villain; chunk 18.25).  Memory only, any thread
     // that runs the player
     virtual uint8 GetWorldPositionSub(Player const* /*player*/) const { return 0; }
+
+    // MW-DEV 18.26 (MWWorldTeleport.h, the per-world teleport spells): three questions.
+    //
+    // HasWorldSides: this world keeps a last position per side for a Neutral character too: GetWorldPositionSub answers the side the character stands
+    // on.  Only then does a Neutral get both of the world's teleports, and an Evil one lose the hero side's (Primal Earth: chunk 18.25).  A constant:
+    // any thread.  Default false
+    virtual bool HasWorldSides() const { return false; }
+    // CanTeleportToWorld: the world's own reason to refuse a teleport into it (sub: the position sub-key bound for), asked at the start and at the end
+    // of the cast, after the core's own tests (played, set up).  False with reason, the player's text.  It runs on the player's map thread: memory
+    // only, changes nothing and sends nothing (the check may be a dry one, Spell::IsMWDryCheck).  Default true
+    virtual bool CanTeleportToWorld(Player const* /*player*/, uint8 /*sub*/, std::string& /*reason*/) const { return true; }
+    // GetWorldTeleportStart: this character's own spot in the world when it has no stored position there (Norrath: the EverQuest bind).  Asked once,
+    // when the cast went through, on the player's map thread: may read the database.  The core checks the answer (MWWorldStart::IsValidStart); false
+    // or a bad answer goes on to the world's start (MWWorldStart::Resolve).  Default false
+    virtual bool GetWorldTeleportStart(Player const* /*player*/, uint8 /*sub*/, WorldLocation& /*loc*/) const { return false; }
 
     // 30-M2a-2 (research 30 section 5.2, D1752; reserved in SHARED.md's Meta row): a class record's progress for Meta Points, num / den in [0, 1].
     // Since 2026-12-15 (Nathan: points from the Primary only) it is asked only for a copy's Primary record, and num / den are level-ups gained /
@@ -1424,7 +1440,8 @@ public:
     // MW-DEV 18.15a (PLAN Rev 1 M3, the tri-state): the one dispatcher for "does this account play the world".  The world's handler answers
     // (MWClassWorldHandler::IsWorldPlayedBy); NoAnswer or no handler: Azeroth (0) and Norrath (5) played, every other world not.  MW-DEV 18.30c:
     // asked only by WorldSession::PlaysWorld (the one reader, which narrows it by the session's play set): the framed list, the login re-check,
-    // the class list and the modules' in-world gates all go through PlaysWorld.  Any thread (the handlers' contract since 18.30c)
+    // the class list, the world teleports' cast check (18.26, a player's map thread) and the modules' in-world gates all go through PlaysWorld.
+    // Any thread (the handlers' contract since 18.30c)
     bool IsWorldPlayedBy(uint8 world, uint32 accountId) const;
     // Whether the place's rule lets the class sit in the slot (MW_CLASS_SLOT_PRIMARY or MW_CLASS_SLOT_SECONDARY; the Bonus is never judged by it).
     // A place with no rule binds nobody: true.  Asked by nothing but GM output until chunk 10.11 (the matrix, IsClassOffered and the handlers'
