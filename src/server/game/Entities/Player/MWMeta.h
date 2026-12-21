@@ -461,6 +461,7 @@ enum MWMetaLine : uint8
     MW_META_LINE_OVERSPENT,             // spec 4.2 (review S4)
     MW_META_LINE_REFUSED,               // {reason}: GetMWMetaRefusalReason
     MW_META_LINE_CHOOSE_ROLES,          // spec 9.4's own line: a 0x56D refused 12 while the roles are unset (review S5)
+    MW_META_LINE_GM_RESET,              // T1192: .mwmeta resetall (live, or at the next login through MW_META_ROW_FLAG_RESET_NOTICE)
     MW_META_LINE_COUNT
 };
 
@@ -495,12 +496,17 @@ struct MWMetaSpecSwitch
     uint8 secondaryRole = 0;
 };
 
+// mw_character_meta.flags (MWMetaState::flags; the schema's comment still says "Reserved": applied files are not edited).  T1192: RESET_NOTICE,
+// .mwmeta resetall emptied this character's layouts while it was offline or while Meta Progression was off; the next login with Meta on sends
+// MW_META_LINE_GM_RESET once and clears the bit (Player::_LoadMetaState)
+uint32 constexpr MW_META_ROW_FLAG_RESET_NOTICE = 0x01;
+
 struct MWMetaState
 {
     bool loaded = false;
     bool hasRow = false;                                    // a mw_character_meta row exists
     bool dirty = false;                                     // the mw_character_meta row
-    bool wipeAllNodes = false;                              // a role change: every node row goes first, in the next save
+    bool wipeAllNodes = false;                              // a role change or .mwmeta resetall: every node row goes first, in the next save
     MWMetaCombo seenCombo;
     uint8 seenRole = 0;
     uint8 seenSecondaryRole = 0;
@@ -510,7 +516,7 @@ struct MWMetaState
     uint32 gridVersion = 0;
     uint32 stateSeq = 0;
     uint32 lastApplyAt = 0;
-    uint32 flags = 0;
+    uint32 flags = 0;                                       // mw_character_meta.flags: MW_META_ROW_FLAG_* (T1192)
     uint32 refundedThisLogin = 0;                           // nodes a grid change refunded at this login (state flag 4)
     std::map<MWMetaCombo, MWMetaCopy> copies;
     std::set<uint16> sourcesDone;                           // mw_character_meta_source (M13 pays them)

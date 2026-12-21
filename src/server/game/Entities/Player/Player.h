@@ -2992,6 +2992,9 @@ public:
     [[nodiscard]] bool IsMetaSpecSwitching() const;
     [[nodiscard]] uint32 GetMetaSpecSwitchMsLeft() const;
     void OnMetaSpecSwitchCastLanded(uint32 spellId);   // Spell::cast, through OnClassSwitchCastLanded (the map thread)
+    // T1192 (.mwmeta resetall; the world thread, maps idle): every layout of every copy emptied, no gate and no rate stamp; marks only (the next
+    // update writes, recomputes and sends).  False, nothing changed: no state loaded, or nothing held.  The out values: held nodes and layouts freed
+    bool ResetAllMetaLayoutsByGM(std::string const& who, uint32& nodesFreed, uint32& layoutsEmptied);
     // 30-M3a-core (spec 6.2, 10.1, 10.3; plan Part A "M3a-core", B2, B3; PlayerMeta.cpp): the Meta bonus vector, one total per stat id (percent or
     // points as spec 6.1 says; 5 means +5%), worked out from the live layout: the effects of the two roles' start nodes (MQ21) and of the held nodes
     // of the live pair's active spec, world tags filtered (spec 6.5), out-of-combat effects (flag 1) left out while in combat, each total clamped by
@@ -5209,6 +5212,9 @@ protected:
     void _SaveMetaState(CharacterDatabaseTransaction trans);
     void _RefundMetaForGridChange();
     void _AddMetaLine(std::string const& line);
+    // The role change's wipe, shared with ResetAllMetaLayoutsByGM (T1192): every layout of every copy emptied, every node row deleted in the next
+    // save, stateSeq raised; returns the held nodes freed
+    uint32 _WipeAllMetaLayouts();
     // 30-M2a-2: the deferred flag's consumer (Player::Update, after the class switch, the world clamp and the owned Primary's level settled; before
     // the autosave); the live copy worked out (earned raised when computed passes it; true when it rose); whether the character is in a state the
     // work waits through (loading, a class switch's reload, out of the world); the immediate Meta-only write (async, the save's refusals honored)
