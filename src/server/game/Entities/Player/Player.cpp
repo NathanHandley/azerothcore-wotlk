@@ -17299,18 +17299,7 @@ uint8 Player::_SeatsOwningSpell(SpellInfo const* spellInfo) const
     if (mask)
         return mask;
 
-    uint32 wowClass = 0;
-    switch (spellInfo->SpellFamilyName)
-    {
-        case SPELLFAMILY_MAGE:          wowClass = CLASS_MAGE;          break;
-        case SPELLFAMILY_WARLOCK:       wowClass = CLASS_WARLOCK;       break;
-        case SPELLFAMILY_PRIEST:        wowClass = CLASS_PRIEST;        break;
-        case SPELLFAMILY_DRUID:         wowClass = CLASS_DRUID;         break;
-        case SPELLFAMILY_HUNTER:        wowClass = CLASS_HUNTER;        break;
-        case SPELLFAMILY_SHAMAN:        wowClass = CLASS_SHAMAN;        break;
-        case SPELLFAMILY_DEATHKNIGHT:   wowClass = CLASS_DEATH_KNIGHT;  break;
-        default:                                                        break;
-    }
+    uint32 const wowClass = Pet::GetWowPetClassOfFamily(spellInfo->SpellFamilyName);
     if (!wowClass)
         return 0;
     for (uint8 seat = 0; seat < MAX_MW_CLASS_SLOTS; ++seat)

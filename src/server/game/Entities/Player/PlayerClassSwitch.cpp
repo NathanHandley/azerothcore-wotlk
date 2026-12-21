@@ -814,6 +814,9 @@ namespace
                     }
                 }
             }
+            // 24-P3c (r24p3c-c3t F-f): the rule's last step, a triggered pet summon's own family (the Death Knight's ghoul)
+            if (!pet.stamp)
+                pet.stamp = Pet::ResolveOwnerBySpellFamily(player, pet.createdBySpell, pet.world, pet.key);
             if (!pet.stamp)
                 LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): pet {} (spell {}) belongs to no class of the character and stays with it",
                     player->GetName(), lowGuid, pet.id, pet.createdBySpell);

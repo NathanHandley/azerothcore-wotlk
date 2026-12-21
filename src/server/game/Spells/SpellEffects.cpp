@@ -5536,6 +5536,11 @@ void Spell::EffectResurrectPet(SpellEffIndex /*effIndex*/)
         ci->SetIsFollowing(false);
     }
 
+    // MergedWorlds 24-P3c (r24p3c-c3t F-g): a held corpse revived takes the focus, as the put-away pet does above and as a summon does; the pet
+    // focused before is held.  SetFocusedPet saves both rows.  Refused (that pet cannot be held): it stays held, and is saved as such
+    if (Player::IsClassPetsEnabled() && pet->IsMWHeld() && player->SetFocusedPet(pet->GetGUID()))
+        return;
+
     pet->SavePetToDB(PET_SAVE_AS_CURRENT);
 }
 

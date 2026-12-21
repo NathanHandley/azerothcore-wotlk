@@ -168,6 +168,9 @@ public:
     // (MWClassMgr::GetPetOwnerClass, by spellId and creatureEntry: an item's pet), else none (world MW_CLASS_WORLD_NONE).  A no-op when world is
     // already set
     static void ResolveMWClassOwner(Player const* owner, uint32 spellId, uint32 creatureEntry, PetType type, uint8& world, uint32& key);
+    // MergedWorlds 24-P3c (r24p3c-c3t F-f): the WoW class of a spell family that owns pets (0: none), and the owner rule's last step by it
+    static uint32 GetWowPetClassOfFamily(uint32 spellFamily);
+    static bool ResolveOwnerBySpellFamily(Player const* owner, uint32 spellId, uint8& world, uint32& key);
     // Stamps this pet with ResolveMWClassOwner's answer for its UNIT_CREATED_BY_SPELL and its entry (kept once set).  Chunk 24-P1: public, so
     // Player::SummonPet stamps a fresh pet before its first save
     void _ResolveMWClassOwner(Player const* owner);
