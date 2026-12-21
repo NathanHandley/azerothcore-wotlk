@@ -19,6 +19,7 @@
 #include "GameObject.h"
 #include "GameObjectAI.h"
 #include "Log.h"
+#include "MWModuleGuardians.h"
 #include "ObjectAccessor.h"
 #include "Pet.h"
 #include "Player.h"
@@ -405,6 +406,11 @@ bool Minion::IsGuardianPet() const
 void Minion::setDeathState(DeathState s, bool despawn)
 {
     Creature::setDeathState(s, despawn);
+    // MergedWorlds 24-P3c (G, 8k C2): a listed module guardian's dead flag in 0x568 (kind 2; nothing while MW.ClassPets.Enable is 0)
+    if (MWModuleGuardians::GetFlags(this) & MW_MODULE_GUARDIAN_LISTED)
+        if (Unit* owner = GetOwner())
+            if (Player* player = owner->ToPlayer())
+                player->MarkClassPetsDirty();
     if (s == DeathState::JustDied && IsGuardianPet())
         if (Unit* owner = GetOwner())
             if (owner->IsPlayer() && owner->GetMinionGUID() == GetGUID())

@@ -192,7 +192,9 @@ public:
     void OnAfterConfigLoad(bool /*reload*/) override
     {
         MWModuleGuardians::RegisterTestEntry(&MWTestGuardianBadRow, MW_MODULE_GUARDIAN_TEST_WORLD, MW_MODULE_GUARDIAN_KEEP_THROUGH_SWITCH);
-        MWModuleGuardians::RegisterTestEntry(&MWTestGuardianDeathRow, MW_MODULE_GUARDIAN_TEST_WORLD, MW_MODULE_GUARDIAN_KEEP_ON_OWNER_DEATH);
+        // MergedWorlds 24-P3c (G, 8k C2; Lane Core Q-M): 6998 is also listed in 0x568 (kind 2); 6999 is not, so the rig sees both kinds
+        MWModuleGuardians::RegisterTestEntry(&MWTestGuardianDeathRow, MW_MODULE_GUARDIAN_TEST_WORLD,
+            MW_MODULE_GUARDIAN_KEEP_ON_OWNER_DEATH | MW_MODULE_GUARDIAN_LISTED);
         MWModuleGuardians::RegisterTestEntry(&MWTestGuardianSwitchRow, MW_MODULE_GUARDIAN_TEST_WORLD, MW_MODULE_GUARDIAN_KEEP_THROUGH_SWITCH);
     }
 };

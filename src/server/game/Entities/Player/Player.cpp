@@ -17149,6 +17149,35 @@ void Player::BuildClassPetsEntries(std::vector<MWClassPetWireEntry>& entries)
         entry.entry = pet->GetEntry();
         entries.push_back(entry);
     }
+
+    // MergedWorlds 24-P3c (G, 8k C2): kind 2, every module guardian the player owns whose row has MW_MODULE_GUARDIAN_LISTED, in guid order
+    // (MWModuleGuardians::ForEachListed), at most MW_CLASS_PETS_MAX_LISTED_GUARDIANS.  Never held, never focused (RequestClassPetFocus refuses)
+    uint32 listedGuardians = 0;
+    uint32 overCap = 0;
+    MWModuleGuardians::ForEachListed(this, [&](Guardian* guardian)
+    {
+        if (listedGuardians >= MW_CLASS_PETS_MAX_LISTED_GUARDIANS)
+        {
+            ++overCap;
+            return;
+        }
+        MWClassPetWireEntry entry;
+        entry.guid = guardian->GetGUID();
+        entry.kind = MW_CLASS_PETS_KIND_MODULE_GUARDIAN;
+        if (!guardian->IsAlive())
+            entry.flags |= MW_CLASS_PETS_FLAG_DEAD;
+        if (guardian->GetTimer() > 0)
+            entry.flags |= MW_CLASS_PETS_FLAG_TEMPORARY;
+        entry.seat = MW_CLASS_PETS_SEAT_NONE;
+        entry.world = MWModuleGuardians::GetWorld(guardian);
+        entry.classKey = 0;
+        entry.entry = guardian->GetEntry();
+        entries.push_back(entry);
+        ++listedGuardians;
+    });
+    if (overCap)
+        LOG_DEBUG("entities.pet", "MergedWorlds 24-P3c (G): {} has {} listed module guardian(s) past the {} 0x568 lists", GetName(), overCap,
+            uint32(MW_CLASS_PETS_MAX_LISTED_GUARDIANS));
 }
 
 void Player::BuildClassPetsPacket(WorldPacket& data, std::vector<MWClassPetWireEntry> const& entries)
@@ -17222,7 +17251,11 @@ MWClassPetFocusResult Player::RequestClassPetFocus(ObjectGuid guid)
 
     Pet* pet = guid.IsPet() && IsClassPet(guid) ? ObjectAccessor::GetPet(*this, guid) : nullptr;
     if (!pet || pet->m_removed)
-        return MW_CLASS_PET_FOCUS_NOT_CLASS_PET;
+    {
+        // MergedWorlds 24-P3c (G, 8k C2): a module guardian (kind 2) is listed, never focused
+        Unit* unit = guid ? ObjectAccessor::GetUnit(*this, guid) : nullptr;
+        return (unit && MWModuleGuardians::IsOwnedBy(unit, this)) ? MW_CLASS_PET_FOCUS_MODULE_GUARDIAN : MW_CLASS_PET_FOCUS_NOT_CLASS_PET;
+    }
     if (GetCharmGUID())
         return MW_CLASS_PET_FOCUS_CHARMED;
     if (GetPetGUID() == guid)

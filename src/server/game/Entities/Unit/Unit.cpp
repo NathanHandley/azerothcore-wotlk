@@ -7995,6 +7995,9 @@ void Unit::SetMinion(Minion* minion, bool apply)
         // bucket's old pet, so the bucket is free)
         if (IsPlayer() && minion->IsPet())
             ToPlayer()->_OnClassPetMinion(minion->ToPet(), true);
+        // MergedWorlds 24-P3c (G, 8k C2): a listed module guardian joins 0x568 (kind 2; nothing while MW.ClassPets.Enable is 0)
+        else if (IsPlayer() && (MWModuleGuardians::GetFlags(minion) & MW_MODULE_GUARDIAN_LISTED))
+            ToPlayer()->MarkClassPetsDirty();
 
         // PvP, FFAPvP
         minion->SetByteValue(UNIT_FIELD_BYTES_2, 1, GetByteValue(UNIT_FIELD_BYTES_2, 1));
@@ -8025,6 +8028,9 @@ void Unit::SetMinion(Minion* minion, bool apply)
         // MergedWorlds 24-P3: and leaves the live class pet list
         if (IsPlayer() && minion->IsPet())
             ToPlayer()->_OnClassPetMinion(minion->ToPet(), false);
+        // MergedWorlds 24-P3c (G, 8k C2): and a listed module guardian leaves it
+        else if (IsPlayer() && (MWModuleGuardians::GetFlags(minion) & MW_MODULE_GUARDIAN_LISTED))
+            ToPlayer()->MarkClassPetsDirty();
 
         if (minion->m_Properties && minion->m_Properties->Type == SUMMON_TYPE_MINIPET)
         {
