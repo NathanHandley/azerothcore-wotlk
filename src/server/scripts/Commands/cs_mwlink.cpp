@@ -233,9 +233,10 @@ public:
     // each class spell's reason, side and kind as numbers, for the parity sweep against the client
     static bool HandleUtilityCommand(ChatHandler* handler, uint8 world, Optional<std::string> list)
     {
-        if (list && *list != "kinds")
-            return Fail(handler, "Syntax: .mwlink utility <world> [kinds]");
-        for (std::string const& line : list ? MWAbilityLink::KindList(world) : MWAbilityLink::UtilityCensus(world))
+        if (list && *list != "kinds" && *list != "songs")
+            return Fail(handler, "Syntax: .mwlink utility <world> [kinds|songs]");
+        for (std::string const& line : !list ? MWAbilityLink::UtilityCensus(world) : *list == "kinds" ? MWAbilityLink::KindList(world) :
+            MWAbilityLink::SongList(world))
             handler->SendSysMessage(line);
         return true;
     }

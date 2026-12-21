@@ -328,6 +328,8 @@ namespace MWAbilityLink
     // 29-L 2.2b (T6c's parity sweep): .mwlink utility <world> kinds, every class spell of the world as "<id>:<Reason>.<LinkSide>.<TargetKind>", numbers,
     // KIND_LIST_PER_LINE to a line after "k ".  Reason: why the spell alone never links (IsExcludedSpell, then NO_KIND), 0 when it can
     std::vector<std::string> KindList(uint8 world);
+    // 29-L C7: .mwlink utility <world> songs, the ids of the world's class spells that are songs (IsLinkFree), in the same form after "s "
+    std::vector<std::string> SongList(uint8 world);
 
     // MergedWorlds 29-L C2 (PLAN-29L 2.3, 2.8): a press's timing and cost.  An instant counts as 0 ms.
     //   - BLEND: both spells have a power cost above 0 of the same power type (any type, Q-R3; health is not a power, so a health cost never

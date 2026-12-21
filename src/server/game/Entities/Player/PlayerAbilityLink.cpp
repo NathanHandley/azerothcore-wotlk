@@ -2408,6 +2408,35 @@ namespace
     }
 }
 
+std::vector<std::string> MWAbilityLink::SongList(uint8 world)
+{
+    constexpr uint32 SONG_LIST_PER_LINE = 100;
+    std::vector<MWClassId> classes;
+    for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+        if (cls.world == world)
+            classes.push_back(cls);
+
+    std::vector<std::string> lines;
+    std::string line;
+    uint32 count = 0;
+    for (uint32 id = 1; id < sSpellMgr->GetSpellInfoStoreSize(); ++id)
+    {
+        if (!IsLinkFree(sSpellMgr->GetSpellInfo(id)) ||
+            std::none_of(classes.begin(), classes.end(), [id](MWClassId const& cls) { return sMWClassMgr->ClassOwnsSpell(cls, id); }))
+            continue;
+        line += Acore::StringFormat(" {}", id);
+        if (++count % SONG_LIST_PER_LINE == 0)
+        {
+            lines.push_back("s" + line);
+            line.clear();
+        }
+    }
+    if (!line.empty())
+        lines.push_back("s" + line);
+    lines.push_back(Acore::StringFormat("MWLink song list world {} total {}", uint32(world), count));
+    return lines;
+}
+
 std::vector<std::string> MWAbilityLink::KindList(uint8 world)
 {
     constexpr uint32 KIND_LIST_PER_LINE = 40;
