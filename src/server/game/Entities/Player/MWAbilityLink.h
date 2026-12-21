@@ -44,6 +44,11 @@
  *     larger of the two spells' own delays (OnJointPushback, from Spell::Delayed; the gate in Unit::DealDamage), counted and sent once, for the
  *     trigger; an aligned partner's start follows by itself (its start tick reads the trigger's time left).  An interrupt effect locks both
  *     spells' schools, each only when that spell can be silenced.
+ *   - 29-L C8 (D1219-D1223, spec 3.7; PLAN-C8 Rev 1): the look at a Link Trigger.  The player shows the trigger's identity, through the one
+ *     MWIdentityLookProvider (MWIdentityLook.h, mod-rowow), and the apparition the pair's other one, so one identity never shows twice.  A held
+ *     look is left alone (a physical battleground or arena, a game form, a shapeshift's own model, and what the provider holds); the apparition then
+ *     shows the identity the player isn't showing.  The look returns when the apparition is gone, never before the later of the cast's and the
+ *     GCD's end nor MinFormTime after the press.  No provider: no look change, the apparition wears the partner's identity.
  *
  * Kept out of Player.h on purpose: the per-player state lives in Player::CustomData (key "MWAbilityLink"), nothing of it is saved but the link
  * on the button.  The spell hooks, the player hooks and the .mwlink GM table are in scripts/Commands/cs_mwlink.cpp; the opcode handlers in
@@ -69,6 +74,7 @@
 #include <vector>
 
 class Creature;
+class MWIdentityLookProvider;       // MWIdentityLook.h (29-L C8)
 class Player;
 class Spell;
 class SpellInfo;
@@ -438,7 +444,12 @@ namespace MWAbilityLink
     bool SaveApparitionSettings(Player* player, ApparitionValues const& values, std::string& why);
     // 0x565 action 1: the apparition with these values for SETTINGS_PREVIEW_MS, nothing saved.  False with the refusal reason (Q6's words)
     bool PreviewApparitionSettings(Player* player, ApparitionValues const& values, std::string& why);
-    // Logout, death, class switch, a map change: the apparition goes at once and the press state is cleared
+    // MergedWorlds 29-L C8: the look provider (one; a second is refused with an error line), registered from OnAfterConfigLoad, before
+    // FreezeLookProvider (World::SetInitialWorldSettings, beside the module guardians' freeze).  owner: the module's name, for the log
+    bool RegisterLookProvider(MWIdentityLookProvider* provider, char const* owner);
+    void FreezeLookProvider();
+
+    // Logout, death, class switch, a map change: the apparition goes at once and the press state is cleared; 29-L C8: so does an assumed look
     void RemoveNow(Player* player, char const* reason);
     void OnMapChanged(Player* player);
     void OnLogin(Player* player);

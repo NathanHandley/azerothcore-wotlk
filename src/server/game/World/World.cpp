@@ -65,6 +65,7 @@
 #include "M2Stores.h"
 #include "MWCharmSpells.h"
 #include "MWClasses.h"
+#include "MWAbilityLink.h"
 #include "MWAppearance.h"
 #include "MWExperience.h"
 #include "MWSelfTest.h"
@@ -1152,6 +1153,7 @@ void World::SetInitialWorldSettings()
     MWModuleGuardians::Freeze();
     // MergedWorlds (MW-DEV 78b): the currency items the modules registered from OnWorldDataLoaded, checked against the item store; frozen from here on
     MWCurrencyItems::Freeze();
+    MWAbilityLink::FreezeLookProvider();    // MergedWorlds 29-L C8
     // MW-DEV 66e-1 (PLAN-66e1 D5, ADD 3): a self-test server's stand-in appearance handlers for the worlds no module registered one for (after every
     // OnAfterConfigLoad above, so a module's handler always wins); once, never on a config reload
     MWAppearance::RegisterSelfTestStandIns(sMWSelfTest->IsEnabled());
