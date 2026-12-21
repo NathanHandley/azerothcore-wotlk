@@ -2126,7 +2126,8 @@ class spell_dk_raise_dead : public SpellScript
 
                 if (!player->HasItemCount(reagentSpell->Reagent[i], reagentSpell->ReagentCount[i]))
                 {
-                    Spell::SendCastResult(player, reagentSpell, 0, SPELL_FAILED_REAGENTS);
+                    if (!GetSpell()->IsMWDryCheck()) // MergedWorlds 29-L C6
+                        Spell::SendCastResult(player, reagentSpell, 0, SPELL_FAILED_REAGENTS);
                     return SPELL_FAILED_DONT_REPORT;
                 }
             }

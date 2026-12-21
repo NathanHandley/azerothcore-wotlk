@@ -1559,6 +1559,12 @@ namespace
     uint8 PartnerCheckStep(Player* player, uint32 trigger, SpellInfo const* partner, PartnerPick const& found, std::string& why)
     {
         Unit* target = found.unit.IsEmpty() ? nullptr : ObjectAccessor::GetUnit(*player, found.unit);
+        // Without a unit or a place the check would take the player's selection (InitExplicitTargets), while the real cast (OnCast) refuses
+        if (!target && !found.hasDest)
+        {
+            why = Acore::StringFormat("no target left for the partner's own check, on {}", found.what);
+            return MWAbilityLink::RESULT_PARTNER_REFUSED;
+        }
         uint32 custom = 0;
         SpellCastResult const result = MWAbilityLink::DryCheckPartner(player, partner, target, found.hasDest ? &found.dest : nullptr, custom);
         if (result == SPELL_CAST_OK)
