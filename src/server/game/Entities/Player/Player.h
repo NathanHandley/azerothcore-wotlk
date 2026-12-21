@@ -4640,8 +4640,8 @@ public:
     // buckets' put-away pets come back (not while teleporting: the ack's resummon does it on the new map).  Never before the player is in world.
     // The count put away
     uint32 ApplyClassPetPlaceRule();
-    // C1: the bucket's class (its seat's, else its put-away entry's, else its live pet's) is usable at the place (_IsClassPetPlaceUsable).  Key 0:
-    // always true
+    // C1: the seated class's place: the bucket's class (its seat's, else its put-away entry's, else its live pet's) is usable here
+    // (_IsClassPetPlaceUsable).  Not a promise that a put-away pet comes back: the resummon judges its own entry.  Key 0: always true
     [[nodiscard]] bool IsClassPetBucketUsableHere(uint8 bucket) const;
     // C2 (Lane Core M3, Q-N): one bucket's put-away pet brought back by _ResummonClassPets' own rule (its per-bucket body): seated, usable here,
     // not IsPetNeedBeTemporaryUnsummoned, a live bucket skipped, the entry cleared as its load starts, focused when the pet slot is free and the
