@@ -38,6 +38,10 @@
  * itself, before the trigger's cast time is changed, so a skip there leaves the trigger its own time.  Everything runs on the player's map thread:
  * the candidates are the units of the player's own map (a grid search and the player's combat references), read and never kept past the call;
  * the pick keeps guids only.
+ *
+ * MergedWorlds 29-L C6 (PLAN-C6; spec 3.4 step 8): the partner's own CheckCast is the last step of Decide (PartnerCheckStep, DryCheckPartner), after the
+ * crowd-control test and before the trigger's cast time is changed.  An aligned or health-picked partner is checked on the press-time pick; its
+ * start picks again, and its real cast's CheckCast still decides at the finish (code 10).
  */
 
 #include "MWAbilityLink.h"
@@ -1549,13 +1553,31 @@ namespace
         return ownCastMs > 0 && (info->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT) != 0;
     }
 
-    // Spec 3.4's order, steps 1-7 (step 8, the dry CheckCast, waits for 29-L2).  Returns the code; why for a go-alone.  MergedWorlds 29-L C2
+    // MergedWorlds 29-L C6 (spec 3.4 step 8): would the partner's own CheckCast pass now, on the press-time pick?  RESULT_LINKED, or the go-alone code
+    // (why filled): RESULT_COSTS when it lacks power (its runes: HasCosts does not count them), else RESULT_PARTNER_REFUSED.  The results are numbers
+    // on purpose: errgate reads the log
+    uint8 PartnerCheckStep(Player* player, uint32 trigger, SpellInfo const* partner, PartnerPick const& found, std::string& why)
+    {
+        Unit* target = found.unit.IsEmpty() ? nullptr : ObjectAccessor::GetUnit(*player, found.unit);
+        uint32 custom = 0;
+        SpellCastResult const result = MWAbilityLink::DryCheckPartner(player, partner, target, found.hasDest ? &found.dest : nullptr, custom);
+        if (result == SPELL_CAST_OK)
+        {
+            LOG_DEBUG(LOG_NAME, "Press of {} ({}): {} + {}: the partner's own check passes on {}", player->GetName(), player->GetGUID().GetCounter(),
+                trigger, partner->Id, found.what);
+            return MWAbilityLink::RESULT_LINKED;
+        }
+        why = Acore::StringFormat("SpellCastResult {}, custom {}, on {}", uint32(result), custom, found.what);
+        return result == SPELL_FAILED_NO_POWER ? MWAbilityLink::RESULT_COSTS : MWAbilityLink::RESULT_PARTNER_REFUSED;
+    }
+
+    // Spec 3.4's order, steps 1-8 (step 8, the partner's own CheckCast: 29-L C6).  Returns the code; why for a go-alone.  MergedWorlds 29-L C2
     // (PLAN-29L 2.3): timing is the press's plan (PlanTiming), filled once the pair has passed the target and range steps; the cost step checks
     // it (the surcharge included, Q-R4) and the moving step asks each spell with its own cast time (C4: StopsOnMovement; an instant pair goes).
     // MergedWorlds 29-L C3 (PLAN-29L 2.2, 2.4): the target step is PressTargetStep (the link's mode; If no target: Ignore Triggered goes alone with
     // code 13 here, Prevent Cast was refused before, in OnCheckCast).  A pair whose partner starts at the press (a blend, an align with no delay,
     // the instant pair) keeps the pick and runs the crowd-control test here, before its cast time is changed: a skip leaves the trigger its own
-    // time (no free shortened cast) and starts no link cooldown
+    // time (no free shortened cast) and starts no link cooldown.  MergedWorlds 29-L C6: PartnerCheckStep comes last, for every timing mode
     uint8 Decide(Player* player, Spell* spell, uint32 partner, int32 castTime, uint8 storedMode, uint8 flags, PressTargets const& press,
         MWAbilityLink::Timing& timing, uint8& mode, PartnerPick& pick, std::string& why)
     {
@@ -1597,12 +1619,17 @@ namespace
         }
 
         // MergedWorlds 29-L C3: a start at the press is picked now (the same tick as OnPrepare's StartPartner)
-        if (plan.mode != MWAbilityLink::TIMING_ALIGN || plan.startDelayMs == 0)
-        {
-            if (SkipForControl(player, flags, partnerInfo, found, why))
-                return MWAbilityLink::RESULT_SKIPPED_CONTROL;
+        bool const startsNow = plan.mode != MWAbilityLink::TIMING_ALIGN || plan.startDelayMs == 0;
+        if (startsNow && SkipForControl(player, flags, partnerInfo, found, why))
+            return MWAbilityLink::RESULT_SKIPPED_CONTROL;
+
+        // MergedWorlds 29-L C6: step 8
+        uint8 const check = PartnerCheckStep(player, trigger->Id, partnerInfo, found, why);
+        if (check != MWAbilityLink::RESULT_LINKED)
+            return check;
+
+        if (startsNow)
             pick = found;
-        }
         timing = plan;
         return MWAbilityLink::RESULT_LINKED;
     }
@@ -2967,6 +2994,8 @@ namespace
 // dropped and 0x564 kind 2 code 15 is sent.  A press that would go alone for another reason (cooldowns, the pair now) is left to Decide
 void MWAbilityLink::OnCheckCast(Spell* spell, bool strict, SpellCastResult& res)
 {
+    if (spell->IsMWDryCheck())                      // 29-L C6: a dry check is no press
+        return;
     if (!strict || res != SPELL_CAST_OK)
         return;
     Player* player = PlayerCaster(spell);
@@ -3004,6 +3033,20 @@ void MWAbilityLink::OnCheckCast(Spell* spell, bool strict, SpellCastResult& res)
         st->intentTrigger, st->intentPartner, uint32(RESULT_REFUSED_NO_TARGET), ResultName(RESULT_REFUSED_NO_TARGET), why, uint32(res));
     DebugChat(player, Acore::StringFormat("{} + {}: code {} ({}): {}", SpellLabel(st->intentTrigger), SpellLabel(st->intentPartner),
         uint32(RESULT_REFUSED_NO_TARGET), ResultName(RESULT_REFUSED_NO_TARGET), why));
+}
+
+SpellCastResult MWAbilityLink::DryCheckPartner(Player* player, SpellInfo const* partner, Unit* target, Position const* dest, uint32& custom)
+{
+    // The targets as OnCast gives them: a Place partner's spot, else the unit (the player for Self, Around and Cone)
+    SpellCastTargets targets;
+    if (dest)
+        targets.SetDst(*dest);
+    else
+        targets.SetUnitTarget(target);
+    SpellCustomErrors customError = SPELL_CUSTOM_ERROR_NONE;
+    SpellCastResult const result = Spell::MWDryCheckCast(player, partner, targets, PARTNER_CAST_FLAGS, &customError);
+    custom = uint32(customError);
+    return result;
 }
 
 void MWAbilityLink::OnCalcCastTime(Spell* spell, int32& castTime)
@@ -3334,17 +3377,16 @@ void MWAbilityLink::OnCast(Spell* spell)
         }
 
         st->castingPartner = true;
-        TriggerCastFlags const castFlags = TriggerCastFlags(TRIGGERED_IGNORE_GCD | TRIGGERED_IGNORE_CAST_IN_PROGRESS | TRIGGERED_CAST_DIRECTLY);
         SpellCastResult castResult = SPELL_FAILED_DONT_REPORT;
         if (pick.hasDest)
         {
             // 29-L C3: a Place partner lands on the spot
             SpellCastTargets targets;
             targets.SetDst(dest);
-            castResult = player->CastSpell(targets, partnerInfo, nullptr, castFlags);
+            castResult = player->CastSpell(targets, partnerInfo, nullptr, PARTNER_CAST_FLAGS);
         }
         else
-            castResult = player->CastSpell(target, partner, castFlags);
+            castResult = player->CastSpell(target, partner, PARTNER_CAST_FLAGS);
         st->castingPartner = false;
 
         if (castResult == SPELL_CAST_OK)

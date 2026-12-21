@@ -14,6 +14,10 @@
  *                                    (CheckPair, atPress false) (console too, the pair in game only); 29-L C2: the pair's timing at a press
  *                                    now (blend, align or instant pair; joint time, the partner's start, the surcharge); 29-L C3: the pair's target
  *                                    modes (the offering rule) and its default
+ *   .mwlink kinds <spell> <partner> dry
+ *                                    29-L C6: one line: the partner's own CheckCast now on your selection (you when none, or when it is a Self,
+ *                                    Around or Cone spell; a Place spell at its position), as the press's step 8 asks it and with no side effect;
+ *                                    the pair rule is not asked, so any spell can be tried (in game only)
  *   .mwlink utility <world>          29-L C1 (PLAN-29L 2.10): the census of the world's class spells: the utility rule's decisive, plain and
  *                                    borderline spells, TRANS_DOOR, scripted teleports, the proposed MWLinkExclusion.dbc rows, no target mode
  *                                    (console too)
@@ -142,13 +146,39 @@ public:
         return true;
     }
 
-    static bool HandleKindsCommand(ChatHandler* handler, uint32 spellId, Optional<uint32> partner)
+    // 29-L C6: .mwlink kinds <spell> <partner> dry, one line
+    static bool DryCheck(ChatHandler* handler, Player* player, uint32 partner)
     {
+        if (!player)
+            return Fail(handler, "In game only: the check is your character's cast on your selection.");
+        SpellInfo const* partnerInfo = sSpellMgr->GetSpellInfo(partner);
+        if (!partnerInfo)
+            return Fail(handler, Acore::StringFormat("No spell {}.", partner));
+
+        MWAbilityLink::LinkSide const side = MWAbilityLink::GetPartnerSide(partnerInfo);
+        bool const place = MWAbilityLink::KindFromExplicitMask(partnerInfo) == MWAbilityLink::KIND_PLACE;
+        Unit* target = player->GetSelectedUnit();
+        if (!target || side == MWAbilityLink::SIDE_SELF || (side == MWAbilityLink::SIDE_FOLLOW && !place))
+            target = player;
+        Position const dest = target->GetPosition();
+        uint32 custom = 0;
+        SpellCastResult const result = MWAbilityLink::DryCheckPartner(player, partnerInfo, target, place ? &dest : nullptr, custom);
+        handler->SendSysMessage(Acore::StringFormat("Dry check of {} on {}{}: SpellCastResult {} ({}), custom {}", partner, place ? "the place of " : "",
+            target == player ? std::string("you") : target->GetName(), uint32(result), result == SPELL_CAST_OK ? "passes" : "turned down", custom));
+        return true;
+    }
+
+    static bool HandleKindsCommand(ChatHandler* handler, uint32 spellId, Optional<uint32> partner, Optional<std::string> word)
+    {
+        if (word && (!partner || *word != "dry"))
+            return Fail(handler, "Syntax: .mwlink kinds <spell> [partner] [dry]");
         SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
         if (!spellInfo)
             return Fail(handler, Acore::StringFormat("No spell {}.", spellId));
 
         Player* player = SessionPlayer(handler);
+        if (word)
+            return DryCheck(handler, player, *partner);
         char const* name = spellInfo->SpellName[0] ? spellInfo->SpellName[0] : "?";
         int32 const baseCast = spellInfo->CastTimeEntry ? spellInfo->CastTimeEntry->CastTime : 0;
         handler->SendSysMessage(Acore::StringFormat("Spell {} '{}': kind {}; cast {} ms (base){}", spellId, name,

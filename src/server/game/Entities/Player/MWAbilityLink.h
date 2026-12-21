@@ -52,6 +52,10 @@
  *     MWClassWorldHandler::IsLinkFreeSpell names the songs (Norrath: PERIODIC_DUMMY types 9-14).  A song partner is always Self, its own cast time
  *     is left out (joint = the trigger's time, it goes at the finish, never a blend), and until then the cast is the trigger's own: the C4 and C5
  *     seams leave it alone.  A song as the trigger is refused (SONG_TRIGGER).
+ *   - 29-L C6 (PLAN-C6; spec 3.4 step 8): the press's last step asks the partner's own CheckCast (Spell::MWDryCheckCast, on the press-time pick, with
+ *     the flags of its real cast), before the trigger's cast time is changed.  A partner that could not be cast now goes alone at the press: code 8,
+ *     or code 4 when only its power or runes lack; nothing is paid, no link cooldown, whatever the link's settings.  DryCheckPartner, .mwlink kinds
+ *     <spell> <partner> dry.
  */
 
 #ifndef MW_ABILITY_LINK_H
@@ -60,6 +64,7 @@
 #include "DatabaseEnvFwd.h"
 #include "Define.h"
 #include "ObjectGuid.h"
+#include "SpellDefines.h"
 #include <string>
 #include <vector>
 
@@ -69,6 +74,7 @@ class Spell;
 class SpellInfo;
 class Unit;
 class WorldPacket;
+struct Position;
 enum SpellCastResult : uint8;      // SharedDefines.h (29-L C3: OnCheckCast)
 
 namespace MWAbilityLink
@@ -76,6 +82,9 @@ namespace MWAbilityLink
     // Ability Link buttons are the stock bar buttons 0-119 (spec section 5); 120-143 are never linked
     constexpr uint8 MAX_LINK_BUTTON = 120;
     constexpr uint8 LINK_SOURCE_MACRO = 0xFE;      // 0x561 source of a macro or CastLinkedSpellByName: refused in 29-E1
+    // MergedWorlds 29-L C6: the partner's cast flags, one constant for its cast (OnCast) and its dry check at the press, so a hook that reads the flags
+    // (Spell::IsTriggered) answers the same in both
+    constexpr TriggerCastFlags PARTNER_CAST_FLAGS = TriggerCastFlags(TRIGGERED_IGNORE_GCD | TRIGGERED_IGNORE_CAST_IN_PROGRESS | TRIGGERED_CAST_DIRECTLY);
     // SetLink's reason for a 0x562 refused by the token bucket (29-E2b: 8 sets, then one per 125 ms): DEBUG log only, no chat line, and no 0x563 at
     // once; SetLink marks one 0x563 owed, sent with the next handled set's echo or from the player's update once a token is back
     constexpr char const* SET_REFUSED_TOO_FAST = "too fast (8 link changes, then one per 125 ms)";
@@ -91,7 +100,7 @@ namespace MWAbilityLink
         RESULT_KIND             = 5,    // 29-E1's one-enemy shape: not sent since 29-L C3 (the target modes replace it); kept for its number
         RESULT_MOVING           = 6,
         RESULT_NOT_LINKABLE     = 7,    // the pair now, a locked partner, the cast-time cheat
-        RESULT_PARTNER_REFUSED  = 8,    // waits for the dry CheckCast (29-L2)
+        RESULT_PARTNER_REFUSED  = 8,    // 29-L C6: the partner's own CheckCast, asked at the press (DryCheckPartner), says no
         RESULT_LINK_OFF         = 9,
         RESULT_PARTNER_FAILED   = 10,   // the partner failed at the finish, or the trigger never finished (the expiry step)
         RESULT_INTERRUPTED      = 11,
@@ -386,6 +395,9 @@ namespace MWAbilityLink
     // MergedWorlds 29-L C3 (PLAN-29L 2.4): the press's Prevent Cast refusal, from the CheckCast hook (strict, before the cast-time hook): a press
     // whose link has Prevent Cast and no unit valid for its mode fails with SPELL_FAILED_NO_VALID_TARGETS and 0x564 code 15
     void OnCheckCast(Spell* spell, bool strict, SpellCastResult& res);
+    // MergedWorlds 29-L C6 (spec 3.4 step 8): the partner's CheckCast now, cast by player as OnCast casts it (PARTNER_CAST_FLAGS; at dest when not null, else
+    // on target), with no side effect (Spell::MWDryCheckCast).  custom: the custom error (SpellCustomErrors)
+    SpellCastResult DryCheckPartner(Player* player, SpellInfo const* partner, Unit* target, Position const* dest, uint32& custom);
     void OnCalcCastTime(Spell* spell, int32& castTime);
     void OnPrepare(Spell* spell);
     void OnCancel(Spell* spell);
