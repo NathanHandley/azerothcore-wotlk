@@ -30,6 +30,7 @@
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "RaceMgr.h"
+#include "StringFormat.h"
 
 namespace
 {
@@ -106,6 +107,65 @@ bool MWWorldStart::IsValidStart(uint8 world, WorldLocation const& loc)
     return MapMgr::IsValidMapCoord(loc);
 }
 
+void MWWorldStart::FoldClosedPlane(WorldLocation& loc, bool astralAccess)
+{
+    if (MapWorlds::IsAstralMap(loc.GetMapId())
+        && (!MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(loc.GetMapId()), MAP_PLANE_ASTRAL) || !astralAccess))
+        loc.WorldRelocate(MapWorlds::GetDataMapId(loc.GetMapId()), loc.GetPositionX(), loc.GetPositionY(), loc.GetPositionZ(), loc.GetOrientation());
+}
+
+bool MWWorldStart::ResolveStoredSpot(MWWorldPositionRow const& row, bool astralAccess, WorldLocation& loc, char const*& source, std::string& turnedAway)
+{
+    // 2: a plane that is not open (A1/A7) folds to the data (physical) map, same coordinates.  Folded first, so a closed plane's map id is
+    // never judged by item 1
+    uint32 trueMapId = uint32(row.mapId) + uint32(row.plane) * MAP_ASTRAL_ID_OFFSET;
+    // MW-DEV A1b (plan A1b item 7): or one this character has no astral access to (HasAstralAccess; at the login, the flags it read)
+    if (row.plane != MAP_PLANE_PHYSICAL && (!MapWorlds::IsPlaneOpen(row.world, row.plane) || !astralAccess))
+        trueMapId = row.mapId;
+    WorldLocation spot;
+    spot.WorldRelocate(trueMapId, row.x, row.y, row.z, row.o);
+    MapEntry const* rowEntry = sMapStore.LookupEntry(trueMapId);
+    // 1: a known map of the row's world (Azeroth's and Norrath's rows are one place: the row's own world is the test)
+    if (!rowEntry || MapWorlds::GetWorldOfMap(trueMapId) != row.world)
+    {
+        turnedAway = Acore::StringFormat("row map {} is not a map of world {}", trueMapId, uint32(row.world));
+        return false;
+    }
+    // 3: valid coordinates
+    if (!MapMgr::IsValidMapCoord(spot))
+    {
+        turnedAway = Acore::StringFormat("row coordinates on map {} are invalid", trueMapId);
+        return false;
+    }
+    // 4: a battleground or arena map (never stored) is turned away; a dungeon or raid map is replaced by its go-back trigger (outside, on the
+    // continent), never left to the stock fix-ups (which would open or bind an instance at its entrance)
+    if (rowEntry->IsBattlegroundOrArena())
+    {
+        turnedAway = Acore::StringFormat("row map {} is a battleground or arena", trueMapId);
+        return false;
+    }
+    if (rowEntry->Instanceable())
+    {
+        AreaTriggerTeleport const* at = sObjectMgr->GetGoBackTrigger(trueMapId);
+        WorldLocation outside;
+        if (at)     // MW-DEV A1b: the trigger's (physical) map on the row's plane
+            outside.WorldRelocate(MapWorlds::GetMapOfPlane(at->target_mapId, MapWorlds::GetPlaneOfMap(trueMapId)), at->target_X, at->target_Y, at->target_Z,
+                at->target_Orientation);
+        if (!at || !IsValidStart(row.world, outside))
+        {
+            turnedAway = Acore::StringFormat("row map {} is instanced and has no go-back trigger in world {}", trueMapId, uint32(row.world));
+            return false;
+        }
+        loc = outside;
+        source = "go-back trigger";
+        return true;
+    }
+
+    loc = spot;
+    source = "row";
+    return true;
+}
+
 bool MWWorldStart::Resolve(ObjectGuid guid, uint8 world, uint8 sub, WorldLocation& loc, MWWorldStartHints const& hints, uint8* source)
 {
     if (source)
@@ -170,12 +230,11 @@ bool MWWorldStart::ResolveLoginStart(ObjectGuid guid, uint8 world, MWWorldStartH
     source = MW_WORLD_START_NONE;
 
     // T903 review S3: a homebind on an astral twin whose plane is not open folds to the physical map, same coordinates, as the stored row's step 2
-    // (PlayerLoginIdentity.cpp).  Defensive: no bind lands on a twin until A1b
+    // (ResolveStoredSpot).  Defensive: no bind lands on a twin until A1b.  By the open plane alone (true): both callers' homebinds are data ids, and
+    // the offline one knows no access
     MWWorldStartHints hints = loginHints;
-    if (hints.hasHomebind && MapWorlds::IsAstralMap(hints.homebind.GetMapId())
-        && !MapWorlds::IsPlaneOpen(MapWorlds::GetWorldOfMap(hints.homebind.GetMapId()), MAP_PLANE_ASTRAL))
-        hints.homebind.WorldRelocate(MapWorlds::GetDataMapId(hints.homebind.GetMapId()), hints.homebind.GetPositionX(),
-            hints.homebind.GetPositionY(), hints.homebind.GetPositionZ(), hints.homebind.GetOrientation());
+    if (hints.hasHomebind)
+        FoldClosedPlane(hints.homebind, true);
 
     // Lead ruling on 18.19 review N1 (O-291): Azeroth and Norrath are one place, so a homebind on a map of either is a valid start of it
     if (MWCharEnum::SharesPlace(world) && hints.hasHomebind)

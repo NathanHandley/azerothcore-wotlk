@@ -27,11 +27,11 @@
 //   - The re-check with the loaded data (MWCharEnum::IdentityReason, the list's one rule): not set up (2), not played (3), a service pending (5),
 //     a ghost (4), on a transport (9).  Reason 8 is not asked here (the class records load later); the arrival repair's step (d) covers it.  A
 //     refusal is a plain login with one chat line.
-//   - W's spot: the stored row (_FindLoginIdentityRow), checked in order (PLAN 2.5): the plane folded to the physical map while closed; a known map
-//     of the row's world; valid coordinates; a battleground or arena map turned away, a dungeon or raid map replaced by its go-back trigger.  Else
-//     the login start (MWWorldStart::ResolveLoginStart, T903: the Azeroth/Norrath place's homebind, O-291, else the world start, Azeroth's for
-//     that place, then the place's default start, the Norrath race start, O-309; the same rule MSG_MW_LOGIN_IDENTITY's reason 7 asks).  No
-//     start: a plain login with one chat line (reason 7).
+//   - W's spot: the stored row (_FindLoginIdentityRow), checked in order (PLAN 2.5; MWWorldStart::ResolveStoredSpot): the plane folded to the
+//     physical map while closed; a known map of the row's world; valid coordinates; a battleground or arena map turned away, a dungeon or raid map
+//     replaced by its go-back trigger.  Else the login start (MWWorldStart::ResolveLoginStart, T903: the Azeroth/Norrath place's homebind, O-291,
+//     else the world start, Azeroth's for that place, then the place's default start, the Norrath race start, O-309; the same rule
+//     MSG_MW_LOGIN_IDENTITY's reason 7 asks).  No start: a plain login with one chat line (reason 7).
 //   - The locals the stock fix-ups read are replaced (map, instance 0, no transport, no flight), and the arrival repair's left place is S's.
 // After SetMap (_CheckLoginIdentityMap): a stock fix-up that sent the character out of the world entered sends it back to S* at its first update.
 // After OnPlayerLoadFromDB (_OnLoginIdentityLoaded): S's sub and pair are captured; the first save (_SaveLoginIdentityPlace) writes S*'s row and
@@ -188,47 +188,11 @@ bool Player::_ApplyLoginIdentity(uint16 atLoginFlags, uint32& mapId, uint32& ins
     char const* source = "row";
     if (MWWorldPositionRow const* row = _FindLoginIdentityRow(world))
     {
-        // 2: a plane that is not open (A1/A7) folds to the data (physical) map, same coordinates.  Folded first, so a closed plane's map id is
-        // never judged by item 1
-        uint32 trueMapId = uint32(row->mapId) + uint32(row->plane) * MAP_ASTRAL_ID_OFFSET;
-        // MW-DEV A1b (plan A1b item 7): or one this character has no astral access to (the flags the login read, HasAstralAccess)
-        if (row->plane != MAP_PLANE_PHYSICAL && (!MapWorlds::IsPlaneOpen(row->world, row->plane) || !HasAstralAccess()))
-            trueMapId = row->mapId;
-        spot.WorldRelocate(trueMapId, row->x, row->y, row->z, row->o);
-        MapEntry const* rowEntry = sMapStore.LookupEntry(trueMapId);
-        // 1: a known map of the row's world (Azeroth's and Norrath's rows are one place: the row's own world is the test)
-        if (!rowEntry || MapWorlds::GetWorldOfMap(trueMapId) != row->world)
-            turnedAway = Acore::StringFormat("row map {} is not a map of world {}", trueMapId, uint32(row->world));
-        // 3: valid coordinates
-        else if (!MapMgr::IsValidMapCoord(spot))
-            turnedAway = Acore::StringFormat("row coordinates on map {} are invalid", trueMapId);
-        // 4: a battleground or arena map (never stored) is turned away; a dungeon or raid map is replaced by its go-back trigger (outside, on the
-        // continent), never left to the stock fix-ups (which would open or bind an instance at its entrance)
-        else if (rowEntry->IsBattlegroundOrArena())
-            turnedAway = Acore::StringFormat("row map {} is a battleground or arena", trueMapId);
-        else if (rowEntry->Instanceable())
-        {
-            AreaTriggerTeleport const* at = sObjectMgr->GetGoBackTrigger(trueMapId);
-            WorldLocation outside;
-            if (at)     // MW-DEV A1b: the trigger's (physical) map on the row's plane
-                outside.WorldRelocate(MapWorlds::GetMapOfPlane(at->target_mapId, MapWorlds::GetPlaneOfMap(trueMapId)), at->target_X, at->target_Y, at->target_Z,
-                    at->target_Orientation);
-            if (at && MWWorldStart::IsValidStart(row->world, outside))
-            {
-                spot = outside;
-                haveSpot = true;
-                placeWorld = row->world;
-                source = "go-back trigger";
-            }
-            else
-                turnedAway = Acore::StringFormat("row map {} is instanced and has no go-back trigger in world {}", trueMapId, uint32(row->world));
-        }
-        else
-        {
-            haveSpot = true;
+        // PLAN 2.5's checks (MWWorldStart::ResolveStoredSpot; shared with the world teleports since MW-DEV 18.26)
+        haveSpot = MWWorldStart::ResolveStoredSpot(*row, HasAstralAccess(), spot, source, turnedAway);
+        if (haveSpot)
             placeWorld = row->world;
-        }
-        if (!turnedAway.empty())
+        else
             LOG_INFO("server.mwlogin", "login identity: player {} ({}) world {}: the stored spot is turned away ({}); the world start", GetName(),
                 GetGUID().GetCounter(), uint32(world), turnedAway);
     }
