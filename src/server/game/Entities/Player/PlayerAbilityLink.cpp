@@ -1327,7 +1327,7 @@ namespace
             }
             case MWAbilityLink::MODE_FOLLOW_TRIGGER:
             {
-                MWAbilityLink::TargetKind const kind = MWAbilityLink::GetTargetKind(partner);
+                MWAbilityLink::TargetKind const kind = MWAbilityLink::KindFromExplicitMask(partner);
                 if (kind != MWAbilityLink::KIND_PLACE)
                 {
                     // Around and Cone fire from the player
@@ -1696,43 +1696,60 @@ bool MWAbilityLink::TuneSetting(std::string const& key, std::string const& value
 
 // ====================================================================== rules
 
-MWAbilityLink::TargetKind MWAbilityLink::GetTargetKind(SpellInfo const* spellInfo)
+// MergedWorlds 29-L 2.2b (PLAN-29L 2.16): the kind is what the player gives the spell (SpellInfo::GetExplicitTargetMask), not the first effect's
+// first target.  The client computes the same from Spell.dbc's Targets, the effects and a port of SpellImplicitTargetInfo::_data: change both together
+MWAbilityLink::TargetKind MWAbilityLink::KindFromExplicitMask(SpellInfo const* spellInfo)
 {
     if (!spellInfo)
         return KIND_NONE;
-    // Spec 3.2 rule 4: a spell whose effects give two kinds takes its first effect's.  MergedWorlds 29-L C1 (PLAN-29L 2.9): this is the target-type
-    // to target-mode map, unchanged and the client's (GetTargetKind); KIND_NONE is a type with no mode (CheckPair's NO_KIND, the type named)
-    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+    uint32 const mask = spellInfo->GetExplicitTargetMask();
+
+    // An item, a gameobject or a corpse: no mode picks one (CheckPair's NO_KIND, the need named)
+    if (mask & (TARGET_FLAG_ITEM_MASK | TARGET_FLAG_GAMEOBJECT_MASK | TARGET_FLAG_CORPSE_MASK))
+        return KIND_NONE;
+
+    // A unit, before a place: a spell with both (EverQuest's rains, targets 6 and 16) is given the unit, and Spell::InitExplicitTargets takes the
+    // place from it.  A plain UNIT is either side's: by its sign here, by its effects' signs in GetLinkSide
+    if (mask & TARGET_FLAG_UNIT_ENEMY)
+        return KIND_ENEMY;
+    if (mask & (TARGET_FLAG_UNIT_ALLY | TARGET_FLAG_UNIT_PARTY | TARGET_FLAG_UNIT_RAID))
+        return KIND_FRIEND;
+    if (mask & TARGET_FLAG_UNIT_MASK)
+        return spellInfo->IsPositive() ? KIND_FRIEND : KIND_ENEMY;
+    if (mask & TARGET_FLAG_DEST_LOCATION)
+        return KIND_PLACE;
+
+    // Nothing: a cone, an area (round the caster, as nothing else was given), else the caster (summons, totems, pet spells)
+    bool around = false;
+    for (SpellEffectInfo const& effect : spellInfo->GetEffects())
     {
-        SpellEffectInfo const& effect = spellInfo->Effects[i];
         if (!effect.IsEffect())
             continue;
-        switch (effect.TargetA.GetTarget())
+        for (SpellImplicitTargetInfo const& target : { effect.TargetA, effect.TargetB })
         {
-            case TARGET_UNIT_TARGET_ENEMY:
-                return KIND_ENEMY;
-            case TARGET_UNIT_TARGET_ANY:
-                return spellInfo->IsPositive() ? KIND_FRIEND : KIND_ENEMY;
-            case TARGET_UNIT_TARGET_ALLY:
-            case TARGET_UNIT_TARGET_PARTY:
-            case TARGET_UNIT_TARGET_RAID:
-                return KIND_FRIEND;
-            case TARGET_UNIT_CASTER:
-                return KIND_SELF;
-            case TARGET_DEST_DEST:
-                return KIND_PLACE;
-            case TARGET_SRC_CASTER:
-                return KIND_AROUND;
-            case TARGET_UNIT_CONE_ENEMY_24:
-            case TARGET_UNIT_CONE_ALLY:
-            case TARGET_UNIT_CONE_ENTRY:
-            case TARGET_UNIT_CONE_ENEMY_104:
+            if (target.GetSelectionCategory() == TARGET_SELECT_CATEGORY_CONE)
                 return KIND_CONE;
-            default:
-                return KIND_NONE;
+            if (target.GetSelectionCategory() == TARGET_SELECT_CATEGORY_AREA || (target.GetTarget() == TARGET_DEST_CASTER && effect.HasRadius()))
+                around = true;
         }
     }
-    return KIND_NONE;
+    return around ? KIND_AROUND : KIND_SELF;
+}
+
+char const* MWAbilityLink::TargetNeedName(SpellInfo const* spellInfo)
+{
+    uint32 const mask = spellInfo ? spellInfo->GetExplicitTargetMask() : 0;
+    if (mask & TARGET_FLAG_ITEM_MASK)
+        return "an item";
+    if (mask & TARGET_FLAG_GAMEOBJECT_MASK)
+        return "an object";
+    if (mask & TARGET_FLAG_CORPSE_MASK)
+        return "a corpse";
+    if (mask & TARGET_FLAG_UNIT_MASK)
+        return "a unit";
+    if (mask & TARGET_FLAG_DEST_LOCATION)
+        return "a place";
+    return "nothing";
 }
 
 char const* MWAbilityLink::TargetKindName(TargetKind kind)
@@ -1780,7 +1797,7 @@ char const* MWAbilityLink::ResultName(uint8 result)
 
 MWAbilityLink::LinkSide MWAbilityLink::GetLinkSide(SpellInfo const* spellInfo)
 {
-    switch (GetTargetKind(spellInfo))
+    switch (KindFromExplicitMask(spellInfo))
     {
         case KIND_SELF:
             return SIDE_SELF;
@@ -1794,9 +1811,9 @@ MWAbilityLink::LinkSide MWAbilityLink::GetLinkSide(SpellInfo const* spellInfo)
         default:
             return SIDE_NONE;
     }
-    // TARGET_UNIT_TARGET_ANY with a positive and a negative effect is two-sided; else the C1 map's side (ANY by IsPositive).  The TargetA read is
-    // GetTargetKind's: the first non-empty effect's
-    if (FirstTargetA(spellInfo) == uint32(TARGET_UNIT_TARGET_ANY))
+    // A plain UNIT (no enemy, ally, party or raid check) with a positive and a negative effect is two-sided; else the map's side (a plain UNIT by
+    // IsPositive).  29-L 2.2b: the same mask as the map's
+    if ((spellInfo->GetExplicitTargetMask() & TARGET_FLAG_UNIT_MASK) == TARGET_FLAG_UNIT)
     {
         bool positive = false;
         bool negative = false;
@@ -1812,7 +1829,7 @@ MWAbilityLink::LinkSide MWAbilityLink::GetLinkSide(SpellInfo const* spellInfo)
         if (positive && negative)
             return SIDE_TWO;
     }
-    return GetTargetKind(spellInfo) == KIND_FRIEND ? SIDE_FRIEND : SIDE_ENEMY;
+    return KindFromExplicitMask(spellInfo) == KIND_FRIEND ? SIDE_FRIEND : SIDE_ENEMY;
 }
 
 uint32 MWAbilityLink::GetOfferedModes(SpellInfo const* trigger, SpellInfo const* partner)
@@ -2120,16 +2137,6 @@ bool MWAbilityLink::IsUtilitySpell(SpellInfo const* spellInfo)
     return spellInfo && (IsUtilitySpellId(spellInfo->Id) || GetUtilityRule(spellInfo) != UTILITY_NONE);
 }
 
-uint32 MWAbilityLink::FirstTargetA(SpellInfo const* spellInfo)
-{
-    if (!spellInfo)
-        return 0;
-    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
-        if (spellInfo->Effects[i].IsEffect())
-            return uint32(spellInfo->Effects[i].TargetA.GetTarget());
-    return 0;
-}
-
 bool MWAbilityLink::IsExcludedSpell(SpellInfo const* spellInfo, std::string& why, Reason* reason)
 {
     std::string const label = SpellLabel(spellInfo->Id);
@@ -2280,14 +2287,14 @@ bool MWAbilityLink::CheckPair(Player* player, uint32 trigger, uint32 partner, bo
         return refuse(REASON_NOT_WOW_EQ);
     }
 
-    // MergedWorlds 29-L C1 (PLAN-29L 2.9, 2.11): the target-mode map (GetTargetKind, the first effect's TargetA).  A target type with no mode refuses,
+    // MergedWorlds 29-L C1 (PLAN-29L 2.9, 2.11): the target-mode map (29-L 2.2b: KindFromExplicitMask).  A spell given a target with no mode refuses,
     // named, the trigger's first; kind equality is gone (REASON_OTHER_KIND retired)
-    TargetKind const triggerKind = GetTargetKind(triggerInfo);
-    TargetKind const partnerKind = GetTargetKind(partnerInfo);
+    TargetKind const triggerKind = KindFromExplicitMask(triggerInfo);
+    TargetKind const partnerKind = KindFromExplicitMask(partnerInfo);
     if (triggerKind == KIND_NONE || partnerKind == KIND_NONE)
     {
         SpellInfo const* named = triggerKind == KIND_NONE ? triggerInfo : partnerInfo;
-        why = Acore::StringFormat("{} has no target mode for target type {}", SpellLabel(named->Id), FirstTargetA(named));
+        why = Acore::StringFormat("{} has no target mode: it needs {}", SpellLabel(named->Id), TargetNeedName(named));
         return refuse(REASON_NO_KIND);
     }
 
@@ -2387,7 +2394,8 @@ std::vector<std::string> MWAbilityLink::UtilityCensus(uint8 world)
     std::vector<std::string> sectionC;
     std::vector<std::string> onList;
     std::map<uint32, std::pair<uint32, std::string>> proposed;         // spell -> (Reason, where from); the first section to propose wins
-    std::map<uint32, std::vector<uint32>> noMode;                       // first TargetA -> spells
+    std::map<std::string, std::vector<uint32>> noMode;                  // what the spell needs (TargetNeedName) -> spells
+    std::map<std::string, uint32> outcomes;                             // 29-L 2.2b: each class spell once, "side <kind>" or "refused <key>"
     uint32 classSpells = 0, decisive = 0, plain = 0, kept = 0, portals = 0, rituals = 0, traps = 0, otherDoors = 0, noModeCount = 0;
 
     for (uint32 id = 1; id < sSpellMgr->GetSpellInfoStoreSize(); ++id)
@@ -2530,12 +2538,19 @@ std::vector<std::string> MWAbilityLink::UtilityCensus(uint8 world)
             }
         }
 
-        // (e) the target types with no target mode (NO_KIND), for spells nothing else excludes
-        if (excluded == REASON_NONE && GetTargetKind(info) == KIND_NONE)
+        // (e) the needs with no target mode (NO_KIND), for spells nothing else excludes; (f) the outcome of every class spell
+        TargetKind const kind = KindFromExplicitMask(info);
+        if (excluded == REASON_NONE && kind == KIND_NONE)
         {
             ++noModeCount;
-            noMode[FirstTargetA(info)].push_back(id);
+            noMode[TargetNeedName(info)].push_back(id);
         }
+        if (excluded != REASON_NONE || kind == KIND_NONE)
+            ++outcomes[Acore::StringFormat("refused {}", ReasonKey(excluded != REASON_NONE ? excluded : REASON_NO_KIND))];
+        else if (GetLinkSide(info) == SIDE_TWO)
+            ++outcomes["side Two (a friend or an enemy)"];
+        else
+            ++outcomes[Acore::StringFormat("side {}", TargetKindName(kind))];
     }
 
     std::string const totals = Acore::StringFormat("MWLink utility census world {} totals: class {} decisive {} plain {} kept {} transdoor {} portal {} ritual {} "
@@ -2559,14 +2574,17 @@ std::vector<std::string> MWAbilityLink::UtilityCensus(uint8 world)
         SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
         lines.push_back(Acore::StringFormat("d AddRow({}, {}); // {} ({})", spellId, row.first, info && info->SpellName[0] ? info->SpellName[0] : "?", row.second));
     }
-    lines.push_back(Acore::StringFormat("(e) no target mode (NO_KIND), spells nothing else excludes: {} in {} target types", noModeCount, uint32(noMode.size())));
-    for (auto const& [targetType, spells] : noMode)
+    lines.push_back(Acore::StringFormat("(e) no target mode (NO_KIND), spells nothing else excludes: {} in {} needs", noModeCount, uint32(noMode.size())));
+    for (auto const& [need, spells] : noMode)
     {
         std::string ids;
         for (size_t i = 0; i < spells.size() && i < CENSUS_NO_MODE_IDS; ++i)
             ids += (ids.empty() ? "" : " ") + std::to_string(spells[i]);
-        lines.push_back(Acore::StringFormat("e type {}: {} spell(s): {}{}", targetType, uint32(spells.size()), ids, spells.size() > CENSUS_NO_MODE_IDS ? " ..." : ""));
+        lines.push_back(Acore::StringFormat("e needs {}: {} spell(s): {}{}", need, uint32(spells.size()), ids, spells.size() > CENSUS_NO_MODE_IDS ? " ..." : ""));
     }
+    lines.push_back(Acore::StringFormat("(f) outcomes of the {} class spells (29-L 2.2b)", classSpells));
+    for (auto const& [outcome, count] : outcomes)
+        lines.push_back(Acore::StringFormat("f {}: {}", outcome, count));
     lines.push_back(Acore::StringFormat("(id) on MWLinkExclusion.dbc now: {}", uint32(onList.size())));
     lines.insert(lines.end(), onList.begin(), onList.end());
     lines.push_back(totals);

@@ -152,7 +152,7 @@ public:
         char const* name = spellInfo->SpellName[0] ? spellInfo->SpellName[0] : "?";
         int32 const baseCast = spellInfo->CastTimeEntry ? spellInfo->CastTimeEntry->CastTime : 0;
         handler->SendSysMessage(Acore::StringFormat("Spell {} '{}': kind {}; cast {} ms (base){}", spellId, name,
-            MWAbilityLink::TargetKindName(MWAbilityLink::GetTargetKind(spellInfo)), baseCast,
+            MWAbilityLink::TargetKindName(MWAbilityLink::KindFromExplicitMask(spellInfo)), baseCast,
             player ? Acore::StringFormat(", {} ms for you now", spellInfo->CalcCastTime(player)) : std::string()));
         handler->SendSysMessage(Acore::StringFormat("  range {:.1f} - {:.1f} yd (hostile, base){}; power type {} cost {} (+{}% of base); GCD {} ms; cooldown {} ms, category {} ({} ms)",
             spellInfo->GetMinRange(false), spellInfo->GetMaxRange(false), player ? Acore::StringFormat(", {:.1f} yd for you", spellInfo->GetMaxRange(false, player)) : std::string(),
@@ -177,12 +177,12 @@ public:
         // 29-L C1 (PLAN-29L 2.1, 2.9): no 29-E1 gate; excluded (the utility rule among them), no target mode, or linkable as either side
         std::string why;
         MWAbilityLink::Reason reason = MWAbilityLink::REASON_NONE;
-        MWAbilityLink::TargetKind const kind = MWAbilityLink::GetTargetKind(spellInfo);
+        MWAbilityLink::TargetKind const kind = MWAbilityLink::KindFromExplicitMask(spellInfo);
         if (MWAbilityLink::IsExcludedSpell(spellInfo, why, &reason))
             handler->SendSysMessage(Acore::StringFormat("  never linkable: {} [{}]", why, MWAbilityLink::ReasonKey(reason)));
         else if (kind == MWAbilityLink::KIND_NONE)
-            handler->SendSysMessage(Acore::StringFormat("  never linkable: {} '{}' has no target mode for target type {} [{}]", spellId, name,
-                MWAbilityLink::FirstTargetA(spellInfo), MWAbilityLink::ReasonKey(MWAbilityLink::REASON_NO_KIND)));
+            handler->SendSysMessage(Acore::StringFormat("  never linkable: {} '{}' has no target mode: it needs {} [{}]", spellId, name,
+                MWAbilityLink::TargetNeedName(spellInfo), MWAbilityLink::ReasonKey(MWAbilityLink::REASON_NO_KIND)));
         else
             handler->SendSysMessage(Acore::StringFormat("  linkable as either side: target kind {} (29-L C1: instants and every kind with a target mode link)",
                 MWAbilityLink::TargetKindName(kind)));

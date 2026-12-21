@@ -129,15 +129,15 @@ namespace MWAbilityLink
         LINK_FLAG_SKIP_ON_CC    = 0x02,     // Skip on crowd control
         LINK_FLAGS_KNOWN        = 0x03
     };
-    // MergedWorlds 29-L C3 (PLAN-29L 2.2's rows): a spell's side, from GetTargetKind (the C1 map) and, for TARGET_UNIT_TARGET_ANY, its effects'
-    // signs.  The client mirror computes the same from Spell.dbc (GetTargetKind, IsPositiveEffect)
+    // MergedWorlds 29-L C3 (PLAN-29L 2.2's rows): a spell's side, from KindFromExplicitMask and, for a plain UNIT mask, its effects'
+    // signs.  The client mirror computes the same from Spell.dbc (its own KindFromExplicitMask, IsPositiveEffect)
     enum LinkSide : uint8
     {
         SIDE_NONE   = 0,                    // KIND_NONE: no target mode
         SIDE_SELF   = 1,                    // KIND_SELF (most songs)
-        SIDE_FRIEND = 2,                    // KIND_FRIEND: ALLY, PARTY, RAID, ANY with every effect positive
-        SIDE_ENEMY  = 3,                    // KIND_ENEMY: ENEMY, ANY with every effect negative
-        SIDE_TWO    = 4,                    // ANY whose first effect's TargetA is TARGET_UNIT_TARGET_ANY and whose effects are of both signs
+        SIDE_FRIEND = 2,                    // KIND_FRIEND: ALLY, PARTY, RAID, a plain UNIT with every effect positive
+        SIDE_ENEMY  = 3,                    // KIND_ENEMY: ENEMY, a plain UNIT with every effect negative
+        SIDE_TWO    = 4,                    // a plain UNIT mask whose effects are of both signs
         SIDE_FOLLOW = 5                     // KIND_PLACE, KIND_AROUND, KIND_CONE: Follow the Trigger
     };
     LinkSide GetLinkSide(SpellInfo const* spellInfo);
@@ -214,8 +214,8 @@ namespace MWAbilityLink
     bool IsUtilitySpellId(uint32 spellId, uint32* reason = nullptr);
     // The client's IsUtilitySpell: on the id list, or the effect rule says DECISIVE or PLAIN
     bool IsUtilitySpell(SpellInfo const* spellInfo);
-    // The TargetA GetTargetKind reads: the first non-empty effect's (0: none).  Named in NO_KIND's text
-    uint32 FirstTargetA(SpellInfo const* spellInfo);
+    // 29-L 2.2b: what the player gives the spell, from its explicit mask: "an item", "a corpse", "a unit" ...  Named in NO_KIND's text
+    char const* TargetNeedName(SpellInfo const* spellInfo);
 
     // The world settings (worldserver.conf MW.AbilityLink.<name>); read at startup and at .reload config, overridden live by .mwlink tune
     enum Setting : uint8
@@ -286,8 +286,9 @@ namespace MWAbilityLink
     bool TuneSetting(std::string const& key, std::string const& value, std::string& reply);
 
     // Rules (spec 3.2, 3.3; PLAN-29L 2.1 and 2.9: the 29-E1 gate and kind equality are gone since 29-L C1)
-    // The first effect's TargetA as a target kind (KIND_NONE: that target type has no target mode, PLAN-29L 2.9)
-    TargetKind GetTargetKind(SpellInfo const* spellInfo);
+    // 29-L 2.2b (PLAN-29L 2.16): the explicit target mask as a target kind (KIND_NONE: an item, gameobject or corpse, which has no target mode).
+    // Channels get a kind too: IsExcludedSpell refuses them first (REASON_CHANNEL)
+    TargetKind KindFromExplicitMask(SpellInfo const* spellInfo);
     char const* TargetKindName(TargetKind kind);
     char const* ResultName(uint8 result);
     // The world of the first seated class (Primary, Secondary, Bonus) that owns the spell; MW_CLASS_WORLD_NONE for none
