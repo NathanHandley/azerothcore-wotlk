@@ -7714,6 +7714,8 @@ void Player::FinishProfileSwap()
 
     // Load pet if any, as login does
     LoadPet();
+    // MergedWorlds 24-P3c (D.2): the switch may have moved the seats; 0x568 goes if its bytes changed (nothing while MW.ClassPets.Enable is 0)
+    MarkClassPetsDirty();
 }
 
 bool Player::isAllowedToLoot(Creature const* creature)

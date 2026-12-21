@@ -709,7 +709,8 @@ void InstanceScript::DoRemoveAurasDueToSpellOnPlayers(uint32 spell)
     instance->DoForAllPlayers([&](Player* player)
     {
         player->RemoveAurasDueToSpell(spell);
-        if (Pet* pet = player->GetPet())
+        // MergedWorlds 24-P3c (E, A): every class pet (MW.ClassPets.Enable 0: GetPet() only)
+        for (Pet* pet : player->GetClassPetsOrPet())
             pet->RemoveAurasDueToSpell(spell);
     });
 }

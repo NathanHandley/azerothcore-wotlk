@@ -11695,6 +11695,13 @@ void Unit::SetSpeed(UnitMoveType mtype, float rate, bool forced)
             if (pet && pet->IsCreature() && !pet->IsInCombat() && pet->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
                 pet->UpdateSpeed(mtype, forced);
 
+            // MergedWorlds 24-P3c (E, A): every held class pet too, under the same tests (key 0: none held)
+            if (Player::IsClassPetsEnabled())
+                for (Pet* held : ToPlayer()->GetClassPets())
+                    if (held->IsMWHeld() && !held->HasUnitFlag(UNIT_FLAG_POSSESSED) && !held->IsInCombat() &&
+                        held->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
+                        held->UpdateSpeed(mtype, forced);
+
             if (Unit* critter = ObjectAccessor::GetUnit(*this, GetCritterGUID()))
                 critter->UpdateSpeed(mtype, forced);
         }
@@ -13983,6 +13990,12 @@ void Unit::AddPetAura(PetAura const* petSpell)
         pet->CastPetAura(petSpell);
     else if (Unit* charm = GetCharm())
         charm->CastPetAura(petSpell);
+
+    // MergedWorlds 24-P3c (F.1, spec 3.4): every held permanent class pet too (the focused one and the charm as stock above).  Key 0: none held
+    if (Player::IsClassPetsEnabled())
+        for (Pet* pet : ToPlayer()->GetClassPets())
+            if (pet->IsMWHeld() && pet->IsPermanentPetFor(ToPlayer()))
+                pet->CastPetAura(petSpell);
 }
 
 void Unit::RemovePetAura(PetAura const* petSpell)
@@ -13995,6 +14008,12 @@ void Unit::RemovePetAura(PetAura const* petSpell)
         pet->RemoveAurasDueToSpell(petSpell->GetAura(pet->GetEntry()));
     if (Unit* charm = GetCharm())
         charm->RemoveAurasDueToSpell(petSpell->GetAura(charm->GetEntry()));
+
+    // MergedWorlds 24-P3c (F.1, spec 3.4): and from every held class pet.  Key 0: none held
+    if (Player::IsClassPetsEnabled())
+        for (Pet* pet : ToPlayer()->GetClassPets())
+            if (pet->IsMWHeld())
+                pet->RemoveAurasDueToSpell(petSpell->GetAura(pet->GetEntry()));
 }
 
 void Unit::CastPetAura(PetAura const* aura)
@@ -14427,9 +14446,10 @@ void Unit::Kill(Unit* killer, Unit* victim, bool durabilityLoss, WeaponAttackTyp
     // selection will get stuck on same target and break pet react state
     if (player)
     {
-        Pet* pet = player->GetPet();
-        if (pet && pet->IsAlive() && pet->isControlled())
-            pet->AI()->KilledUnit(victim);
+        // MergedWorlds 24-P3c (E, A): every class pet (MW.ClassPets.Enable 0: GetPet() only)
+        for (Pet* pet : player->GetClassPetsOrPet())
+            if (pet && pet->IsAlive() && pet->isControlled())
+                pet->AI()->KilledUnit(victim);
     }
 
     // 10% durability loss on death
@@ -15255,6 +15275,21 @@ void Unit::RemoveCharmedBy(Unit* charmer)
     // a guardian should always have charminfo
     if (playerCharmer && this != charmer->GetFirstControlled())
         playerCharmer->SendRemoveControlBar();
+
+    // MergedWorlds 24-P3c (F.3 C2, X10): with class pets a charm can end beside a focused pet (a charm holds pets, it never dismisses them across
+    // classes), and the line above has just cleared the bar: the focused pet's bar comes back.  With none focused and a held pet out, the deferred
+    // handover gives it the focus (it waits for no charm, Player::_UpdateClassPetHandover).  A pet that was itself possessed (Eyes of the Beast)
+    // re-sends its own bar.  Key 0: nothing
+    if (playerCharmer && Player::IsClassPetsEnabled() && !playerCharmer->GetCharmGUID())
+    {
+        if (Pet* focused = playerCharmer->GetPet())
+        {
+            if (focused != this)
+                playerCharmer->PetSpellInitialize();
+        }
+        else
+            playerCharmer->_MarkClassPetHandover();
+    }
 
     // xinef: Always delete charm info (restores react state)
     if (IsPlayer() || (IsCreature() && !ToCreature()->IsGuardian()))

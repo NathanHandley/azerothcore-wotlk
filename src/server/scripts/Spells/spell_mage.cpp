@@ -400,9 +400,13 @@ class spell_mage_glyph_of_eternal_water : public AuraScript
     {
         if (Unit* target = GetTarget())
             if (Player* player = target->ToPlayer())
-                if (Pet* pet = player->GetPet())
+                // MergedWorlds 24-P3c (E, B): the permanent elemental focused or held (key 0: GetPet() only)
+                for (Pet* pet : player->GetClassPetsOrPet())
                     if (pet->GetEntry() == NPC_WATER_ELEMENTAL_PERM)
+                    {
                         pet->Remove(PET_SAVE_NOT_IN_SLOT);
+                        break;
+                    }
     }
 
     void Register() override

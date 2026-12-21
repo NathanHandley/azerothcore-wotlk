@@ -1381,6 +1381,8 @@ enum Opcodes : uint16
     SMSG_MW_ABILITY_LINK_STATE                      = 0x564, // MergedWorlds Ability Link (29-E1): 30 bytes, 39 with 29-L C2's tail, MWAbilityLink::SendLinkState (29-L C3: results 13-15); kinds 1 login, 2 press, 3 cooldown reset, 4 settings saved (29-L T2)
     CMSG_MW_APPARITION_SETTINGS                     = 0x565, // MergedWorlds 29-L T2: u8 ver, u8 action (0 save, 1 preview), u8 mode, u8 entry flare, u8 exit flare, u8 scale %, u8 opacity % (clamped, never refused)
     SMSG_MW_APPARITION                              = 0x566, // MergedWorlds Ability Link (29-E1): 53 bytes to the owner's set, MWAbilityLink::SendApparition
+    SMSG_MW_CLASS_PETS                              = 0x568, // MergedWorlds 24-P3c: u8 ver 1, u8 entrySize 20, u8 count; per entry u64 guid, u8 kind, u8 flags, u8 seat, u8 world, u32 classKey, u32 entry (Player::BuildClassPetsPacket)
+    CMSG_MW_PET_FOCUS                               = 0x569, // MergedWorlds 24-P3c: u8 ver 1, u64 guid (WorldSession::HandleMWPetFocusOpcode; token bucket 4, one per 250 ms)
     SMSG_MW_META_STATE                              = 0x56A, // MergedWorlds Meta Progression (research 30 section 8.1, 30-M4, 30-M4b): version 3, Player::BuildMetaStatePacket
     SMSG_MW_META_GRID                               = 0x56B, // MergedWorlds Meta Progression (research 30 section 8.2, 30-M4, 30-M4b): version 3 pages (parts 0-6), MWMetaMgr::BuildGridPages
     CMSG_MW_META_REQUEST                            = 0x56C, // MergedWorlds Meta Progression (research 30 section 8.3, 30-M4, 30-M4b): uint8 version 3, uint8 what (0 state, 1/2 grid, 3 view, 4 pins)

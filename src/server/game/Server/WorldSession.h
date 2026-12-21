@@ -1106,6 +1106,7 @@ public:                                                 // opcodes handlers
     void HandleMWLinkCastIntentOpcode(WorldPacket& recvPacket);   // MergedWorlds Ability Link (research 29, 29-E1): CMSG_MW_LINK_CAST_INTENT
     void HandleMWActionLinkSetOpcode(WorldPacket& recvPacket);    // MergedWorlds Ability Link (research 29, 29-E1): CMSG_MW_ACTION_LINK_SET
     void HandleMWApparitionSettingsOpcode(WorldPacket& recvPacket); // MergedWorlds 29-L T2: CMSG_MW_APPARITION_SETTINGS (Handlers\AbilityLinkHandler.cpp)
+    void HandleMWPetFocusOpcode(WorldPacket& recvPacket);         // MergedWorlds 24-P3c: CMSG_MW_PET_FOCUS (Handlers\PetHandler.cpp)
     void HandleMWTransmogConsumeOpcode(WorldPacket& recvPacket);  // MW-DEV 66d transmog (research 20 T.4): CMSG_MW_TRANSMOG_CONSUME (Handlers\MWTransmogHandler.cpp)
     void HandleMWTransmogApplyOpcode(WorldPacket& recvPacket);    // MW-DEV 66e-1 transmog (66e design 7.2, E18): CMSG_MW_TRANSMOG_APPLY (Handlers\MWTransmogHandler.cpp)
     void HandleMWTransmogListOpcode(WorldPacket& recvPacket);     // MW-DEV 66e-2 transmog (66e design 7.2, E7, E20): CMSG_MW_TRANSMOG_LIST (Handlers\MWTransmogHandler.cpp)
@@ -1497,6 +1498,9 @@ private:
     uint32 _mwClassPairMS = 0;                          // MW-DEV 68a: the last accepted CMSG_MW_CLASS_PAIR (getMSTime; 0: none), one per 250 ms
     uint32 _mwEquipSetMS = 0;                           // MW-DEV 67a: the last accepted CMSG_MW_EQUIP_SET (getMSTime; 0: none), one per 250 ms
     uint32 _mwTransmogOutfitUseMS = 0;                  // MW-DEV 66e-2 (E23): the last accepted CMSG_MW_TRANSMOG_OUTFIT_USE, one per 250 ms
+    // MergedWorlds 24-P3c (D.3, Lane Core Q-L): CMSG_MW_PET_FOCUS's token bucket (4, then one per 250 ms; PetHandler.cpp), this session's only
+    uint32 _mwPetFocusTokens = 4;
+    uint64 _mwPetFocusRefillMs = 0;
 
     ObjectGuid::LowType m_GUIDLow;                     // set logined or recently logout player (while m_playerRecentlyLogout set)
     Player* _player;

@@ -716,7 +716,8 @@ void WorldSession::HandlePetCancelAuraOpcode(WorldPacket& recvPacket)
         return;
     }
 
-    if (pet != GetPlayer()->GetGuardianPet() && pet != GetPlayer()->GetCharm())
+    // MergedWorlds 24-P3c (E, A; F.2): a live class pet (a held one: the small frames may show its buffs) is accepted too (key 0: stock)
+    if (pet != GetPlayer()->GetGuardianPet() && pet != GetPlayer()->GetCharm() && !GetPlayer()->IsClassPetsCommandTarget(pet))
     {
         LOG_ERROR("network.opcode", "HandlePetCancelAura: Pet {} is not a pet of player {}", guid.ToString(), GetPlayer()->GetName());
         return;

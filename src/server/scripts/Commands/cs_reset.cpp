@@ -166,7 +166,8 @@ public:
         playerTarget->_ApplyAllLevelScaleItemMods(true);
 
         // reset level for pet
-        if (Pet* pet = playerTarget->GetPet())
+        // MergedWorlds 24-P3c (E, A): every class pet (key 0: GetPet() only)
+        for (Pet* pet : playerTarget->GetClassPetsOrPet())
             pet->SynchronizeLevelWithOwner();
 
         sScriptMgr->OnPlayerLevelChanged(playerTarget, oldLevel);
@@ -252,9 +253,11 @@ public:
             if (!handler->GetSession() || handler->GetSession()->GetPlayer() != targetPlayer)
                 handler->PSendSysMessage(LANG_RESET_TALENTS_ONLINE, handler->GetNameLink(targetPlayer));
 
-            Pet* pet = targetPlayer->GetPet();
+            // MergedWorlds 24-P3c (E, B14): the hunter pet live (focused or held) is the online one; the talent window is the focused pet's
+            // (key 0: GetPet())
+            Pet* pet = targetPlayer->GetHunterClassPet();
             Pet::resetTalentsForAllPetsOf(targetPlayer, pet);
-            if (pet)
+            if (pet && pet == targetPlayer->GetPet())
                 targetPlayer->SendTalentsInfoData(true);
             return true;
         }

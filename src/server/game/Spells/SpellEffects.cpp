@@ -4750,7 +4750,8 @@ void Spell::EffectFeedPet(SpellEffIndex effIndex)
     if (!foodItem)
         return;
 
-    Pet* pet = player->GetPet();
+    // MergedWorlds 24-P3c (E, B): the pet of the class that owns the spell, the hunter's (key 0: GetPet())
+    Pet* pet = player->GetPetForSpell(m_spellInfo);
     if (!pet)
         return;
 
@@ -5497,12 +5498,15 @@ void Spell::EffectResurrectPet(SpellEffIndex /*effIndex*/)
         return;
     }
 
-    Pet* pet = player->GetPet();
+    // MergedWorlds 24-P3c (E, B): the pet of the class that owns the spell, the hunter's (key 0: GetPet())
+    Pet* pet = player->GetPetForSpell(m_spellInfo);
     if (!pet)
     {
         // Position passed to SummonPet is irrelevant with current implementation,
         // pet will be relocated without using these coords in Pet::LoadPetFromDB
-        player->SummonPet(0, 0.0f, 0.0f, 0.0f, 0.0f, SUMMON_PET, 0ms, damage);
+        // MergedWorlds 24-P3c (E, B): with class pets on, the spell is passed, so another class's focused pet is held first (Rev 1 A.8 row 4) and the
+        // hunter pet's row loads focused; with no spell SummonPet keeps stock (key 0: stock's call)
+        player->SummonPet(0, 0.0f, 0.0f, 0.0f, 0.0f, SUMMON_PET, 0ms, damage, Player::IsClassPetsEnabled() ? m_spellInfo->Id : 0);
         return;
     }
 

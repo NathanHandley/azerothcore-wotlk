@@ -84,6 +84,8 @@ void Player::Update(uint32 p_time)
 
     // MergedWorlds 24-P3 (Rev 1 A.5): the deferred focus handover after the focused pet's permanent removal (the map thread)
     _UpdateClassPetHandover();
+    // MergedWorlds 24-P3c (D.2): 0x568 after a mark, once the map's object update pass has moved on (nothing while MW.ClassPets.Enable is 0)
+    _SendClassPetsIfDue();
 
     // undelivered mail
     if (m_nextMailDelivereTime && m_nextMailDelivereTime <= GameTime::GetGameTime().count())

@@ -43,6 +43,39 @@ constexpr uint8 MW_PET_BUCKET_CHARACTER = 3;
 constexpr uint8 MAX_MW_PET_BUCKETS = 4;
 constexpr uint8 MW_PET_BUCKET_MASK_ALL = (1 << MAX_MW_PET_BUCKETS) - 1;    // 24-P3b: every bucket (RemoveClassPetsOfBuckets)
 
+// MergedWorlds 24-P3c (BUILD-PLAN-24P3c D.2; R1 D.2): 0x568 SMSG_MW_CLASS_PETS.  u8 version, u8 entrySize, u8 count; per entry u64 guid, u8 kind,
+// u8 flags, u8 seat, u8 world, u32 classKey, u32 entry (20 bytes; a reader skips entry bytes past what it knows)
+constexpr uint8 MW_CLASS_PETS_VERSION = 1;
+constexpr uint8 MW_CLASS_PETS_ENTRY_SIZE = 20;
+constexpr uint8 MW_CLASS_PETS_MAX_LISTED_GUARDIANS = 12;    // kind 2 entries at most (8k C2); with at most 4 class pets, 16 entries in all
+constexpr uint8 MW_CLASS_PETS_SEAT_NONE = 255;              // the seat of a kind 2 entry
+enum MWClassPetsKind : uint8
+{
+    MW_CLASS_PETS_KIND_CLASS_PET        = 1,
+    MW_CLASS_PETS_KIND_MODULE_GUARDIAN  = 2     // 8k C2: a module guardian whose row has MW_MODULE_GUARDIAN_LISTED
+};
+enum MWClassPetsFlag : uint8
+{
+    MW_CLASS_PETS_FLAG_FOCUSED          = 0x01,
+    MW_CLASS_PETS_FLAG_HELD             = 0x02,
+    MW_CLASS_PETS_FLAG_DEAD             = 0x04,
+    MW_CLASS_PETS_FLAG_PERMANENT        = 0x08, // Pet::IsPermanentPetFor
+    MW_CLASS_PETS_FLAG_TEMPORARY        = 0x10  // a summon with a duration
+};
+
+// MergedWorlds 24-P3c (D.3): Player::RequestClassPetFocus's answer (0x569 CMSG_MW_PET_FOCUS and GM .mwpet focus)
+enum MWClassPetFocusResult : uint8
+{
+    MW_CLASS_PET_FOCUS_OK               = 0,
+    MW_CLASS_PET_FOCUS_DISABLED         = 1,    // MW.ClassPets.Enable 0
+    MW_CLASS_PET_FOCUS_NOT_IN_WORLD     = 2,    // not in world, or in a teleport
+    MW_CLASS_PET_FOCUS_NOT_CLASS_PET    = 3,    // no live class pet of the player
+    MW_CLASS_PET_FOCUS_MODULE_GUARDIAN  = 4,    // a module guardian (kind 2): never focused
+    MW_CLASS_PET_FOCUS_CHARMED          = 5,    // a charm holds the bar (Lane Core Q-L)
+    MW_CLASS_PET_FOCUS_ALREADY_FOCUSED  = 6,
+    MW_CLASS_PET_FOCUS_FAILED           = 7     // SetFocusedPet refused (the focused pet cannot be held, review P3a-3)
+};
+
 // stored in character_pet.slot
 enum PetSaveMode : int8
 {

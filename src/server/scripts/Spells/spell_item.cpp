@@ -4059,7 +4059,7 @@ class spell_item_elixir_of_shadows : public SpellScript
     void HandleEffect(SpellEffIndex /*effIndex*/)
     {
         if (Player* player = GetCaster()->ToPlayer())
-            if (Pet* pet = player->GetPet())
+            for (Pet* pet : player->GetClassPetsOrPet())    // MergedWorlds 24-P3c (E, A): every class pet (key 0: GetPet() only)
                 pet->AddAura(37678 /*Elixir of Shadows*/, pet);
     }
 

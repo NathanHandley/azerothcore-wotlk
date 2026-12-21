@@ -4,7 +4,14 @@
  *   .mwpet list [player]    the pet that is out and every pet in the character's pet stable (current, stabled, out of slot), one line each with
  *                           its continuation, key=value so the rig can read it; name= is last on its line (a pet name can have spaces).
  *                           24-P3a: also every held class pet out (focused=no held=yes), the held rows not out (slot 101), and a "classpets"
- *                           line: the gate, the focused bucket, the pending handover and the four temporary-unsummon entries
+ *                           line: the gate, the focused bucket, the pending handover and the four temporary-unsummon entries.
+ *                           24-P3c: each live pet's second line ends with alive=, hp=<cur>/<max>, react= and victim= (the rig's F-a, F-c)
+ *   .mwpet focus <n>        24-P3c (BUILD-PLAN-24P3c D.4): the n-th entry (1-based) of the 0x568 list as it is now gets the focus, through the
+ *                           same function as 0x569 CMSG_MW_PET_FOCUS (Player::RequestClassPetFocus: refused for a module guardian, while a
+ *                           charm holds the bar, for the focused pet); no token bucket.  The GM's own character, in game.  It writes
+ *   .mwpet wire [player]    24-P3c (D.4): the 0x568 SMSG_MW_CLASS_PETS list built now, its bytes in hex (header, then one line per entry) and
+ *                           decoded, with how many were sent this login and whether these bytes are the last sent (same=1).  Read only: the
+ *                           rig's test vector for the client reader (Lane UI, 24-P4)
  *
  * MergedWorlds module guardians (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h), the rig-only test consumer, in-game only, only with
  * MW.ModuleGuardian.TestConsumer = 1 at startup (else nothing of it is registered and the commands refuse):
@@ -42,6 +49,7 @@
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "Opcodes.h"
 #include "Pet.h"
 #include "Player.h"
 #include "PlayerScript.h"
@@ -49,6 +57,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "TemporarySummon.h"
+#include "WorldPacket.h"
 #include "WorldScript.h"
 #include <algorithm>
 #include <iterator>
@@ -293,6 +302,8 @@ public:
         static ChatCommandTable mwPetCommandTable =
         {
             { "list",           HandleMWPetListCommand,                rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            { "focus",          HandleMWPetFocusCommand,               rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::No},   // MergedWorlds 24-P3c
+            { "wire",           HandleMWPetWireCommand,                rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},  // MergedWorlds 24-P3c
             { "guardian",       mwPetGuardianCommandTable }
         };
         static ChatCommandTable commandTable =
@@ -405,9 +416,14 @@ public:
             pet->GetGUID().GetCounter(), pet->GetEntry(), GetPetTypeText(pet->getPetType()),
             pet->HasUnitTypeMask(UNIT_MASK_HUNTER_PET) ? "yes" : "no", ctype, GetCreatureTypeName(ctype),
             pet->GetUInt32Value(UNIT_CREATED_BY_SPELL), GetBucketText(player, world, key), pet->GetName());
-        handler->PSendSysMessage("      seat={} slot={} focused={} permanent={} petnumberfield={} classresolved={} held={} petbucket={}",
+        // 24-P3c: alive=, hp=, react= and victim= (the low guid of the unit it attacks, - none) last (the P3a / P3b parsers read key=value in
+        // any order)
+        Unit* const victim = pet->GetVictim();
+        handler->PSendSysMessage("      seat={} slot={} focused={} permanent={} petnumberfield={} classresolved={} held={} petbucket={} alive={} hp={}/{} react={} victim={}",
             GetSeatText(player, world, key), slotText, focused ? "yes" : "no", pet->IsPermanentPetFor(player) ? "yes" : "no",
-            pet->GetUInt32Value(UNIT_FIELD_PETNUMBER), resolved, pet->IsMWHeld() ? "yes" : "no", uint32(player->BucketForMinion(pet)));
+            pet->GetUInt32Value(UNIT_FIELD_PETNUMBER), resolved, pet->IsMWHeld() ? "yes" : "no", uint32(player->BucketForMinion(pet)),
+            pet->IsAlive() ? 1 : 0, pet->GetHealth(), pet->GetMaxHealth(), uint32(pet->GetReactState()),
+            victim ? std::to_string(victim->GetGUID().GetCounter()) : std::string("-"));
     }
 
     static bool HandleMWPetListCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
@@ -496,6 +512,91 @@ public:
         }
 
         handler->PSendSysMessage("mwpet {}: {} pet(s) listed", player->GetName(), listed);
+        return true;
+    }
+
+    // MergedWorlds 24-P3c (D.4): the flag names of a 0x568 entry
+    static std::string GetClassPetsFlagsText(uint8 flags)
+    {
+        std::string text;
+        if (flags & MW_CLASS_PETS_FLAG_FOCUSED)
+            text += " focused";
+        if (flags & MW_CLASS_PETS_FLAG_HELD)
+            text += " held";
+        if (flags & MW_CLASS_PETS_FLAG_DEAD)
+            text += " dead";
+        if (flags & MW_CLASS_PETS_FLAG_PERMANENT)
+            text += " permanent";
+        if (flags & MW_CLASS_PETS_FLAG_TEMPORARY)
+            text += " temporary";
+        return text.empty() ? std::string("none") : text.substr(1);
+    }
+
+    static std::string HexBytes(uint8 const* bytes, size_t count)
+    {
+        std::string text;
+        for (size_t i = 0; i < count; ++i)
+            text += Acore::StringFormat("{}{:02X}", i ? " " : "", uint32(bytes[i]));
+        return text;
+    }
+
+    // MergedWorlds 24-P3c (D.4): .mwpet focus <n>.  The world session update (chat is THREADUNSAFE): the world thread while every map is idle
+    // (THREAD R-T1 as amended)
+    static bool HandleMWPetFocusCommand(ChatHandler* handler, uint32 index)
+    {
+        Player* player = handler->GetSession()->GetPlayer();
+        std::vector<Player::MWClassPetWireEntry> entries;
+        player->BuildClassPetsEntries(entries);
+        if (index < 1 || index > entries.size())
+        {
+            // Not a position in the list: the same answer as 0x569 with a guid that is no class pet
+            MWClassPetFocusResult const result = player->RequestClassPetFocus(ObjectGuid::Empty);
+            handler->PSendSysMessage("mwpet focus n={} guid=-: {} (the list has {} entries)", index, Player::GetClassPetFocusResultText(result), entries.size());
+            return false;
+        }
+
+        Player::MWClassPetWireEntry const& entry = entries[index - 1];
+        MWClassPetFocusResult const result = player->RequestClassPetFocus(entry.guid);
+        if (result != MW_CLASS_PET_FOCUS_OK)
+            player->MarkClassPetsDirty(true);   // as a refused 0x569: the client's view resyncs
+        handler->PSendSysMessage("mwpet focus n={} guid={} kind={}: {}", index, entry.guid.GetCounter(), uint32(entry.kind),
+            Player::GetClassPetFocusResultText(result));
+        return result == MW_CLASS_PET_FOCUS_OK;
+    }
+
+    // MergedWorlds 24-P3c (D.4): .mwpet wire [player].  Read only (the .mwpet list rule above)
+    static bool HandleMWPetWireCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
+    {
+        if (!playerTarget)
+            playerTarget = PlayerIdentifier::FromTargetOrSelf(handler);
+        Player* player = playerTarget ? playerTarget->GetConnectedPlayer() : nullptr;
+        if (!player)
+        {
+            handler->SendErrorMessage(LANG_PLAYER_NOT_FOUND);
+            return false;
+        }
+
+        std::vector<Player::MWClassPetWireEntry> entries;
+        player->BuildClassPetsEntries(entries);
+        WorldPacket data(SMSG_MW_CLASS_PETS, 3 + entries.size() * MW_CLASS_PETS_ENTRY_SIZE);
+        Player::BuildClassPetsPacket(data, entries);
+        std::vector<uint8> const& lastSent = player->GetClassPetsLastSent();
+        bool const same = player->GetClassPetsSentCount() && lastSent.size() == data.size() &&
+            std::equal(lastSent.begin(), lastSent.end(), data.contents());
+
+        handler->PSendSysMessage("mwpet wire {} ({}): enable={} bytes={} count={} sent={} same={}{}", player->GetName(), player->GetGUID().GetCounter(),
+            Player::IsClassPetsEnabled() ? 1 : 0, data.size(), entries.size(), player->GetClassPetsSentCount(), same ? 1 : 0,
+            player->IsInWorld() ? "" : " notinworld");
+        handler->PSendSysMessage("  head {}", HexBytes(data.contents(), 3));
+        for (size_t i = 0; i < entries.size(); ++i)
+        {
+            Player::MWClassPetWireEntry const& entry = entries[i];
+            handler->PSendSysMessage("  e{} {}", i + 1, HexBytes(data.contents() + 3 + i * MW_CLASS_PETS_ENTRY_SIZE, MW_CLASS_PETS_ENTRY_SIZE));
+            handler->PSendSysMessage("  n={} guid={} kind={} flags=0x{:02X} ({}) seat={} world={} key={} entry={}", i + 1, entry.guid.GetCounter(),
+                uint32(entry.kind), uint32(entry.flags), GetClassPetsFlagsText(entry.flags), uint32(entry.seat), uint32(entry.world), entry.classKey,
+                entry.entry);
+        }
+        handler->PSendSysMessage("mwpet wire {}: {} entries", player->GetName(), entries.size());
         return true;
     }
 

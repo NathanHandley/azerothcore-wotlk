@@ -4704,6 +4704,48 @@ public:
     // is listed there), so it is not held
     bool _DemoteFocusedPet(Pet* pet, CharacterDatabaseTransaction trans);
 
+    // MergedWorlds 24-P3c (BUILD-PLAN-24P3c D.2-D.4; R1 D): 0x568 SMSG_MW_CLASS_PETS, the list of live class pets (kind 1; then, 8k C2, the
+    // listed module guardians, kind 2), and 0x569 CMSG_MW_PET_FOCUS.  Nothing is ever sent while MW.ClassPets.Enable is 0 (MarkClassPetsDirty does
+    // nothing).  A mark is sent from Player::Update after the map's next object update pass (the 0x558 rule), at most once an Update, and only when
+    // its bytes differ from the last sent or a resend was asked (login and far-teleport arrival, a UI reload, a refused focus)
+    struct MWClassPetWireEntry
+    {
+        ObjectGuid guid;
+        uint8 kind = MW_CLASS_PETS_KIND_CLASS_PET;
+        uint8 flags = 0;
+        uint8 seat = MW_PET_BUCKET_CHARACTER;
+        uint8 world = MW_CLASS_WORLD_NONE;
+        uint32 classKey = 0;
+        uint32 entry = 0;
+    };
+    void MarkClassPetsDirty(bool resend = false)
+    {
+        if (!s_mwClassPetsEnabled)
+            return;
+        m_mwClassPetsDirty = true;
+        if (resend)
+            m_mwClassPetsResend = true;
+    }
+    void BuildClassPetsEntries(std::vector<MWClassPetWireEntry>& entries);   // the list as 0x568 would carry it now (empty out of world)
+    static void BuildClassPetsPacket(WorldPacket& data, std::vector<MWClassPetWireEntry> const& entries);
+    [[nodiscard]] std::vector<uint8> const& GetClassPetsLastSent() const { return m_mwClassPetsLastSent; }
+    [[nodiscard]] uint32 GetClassPetsSentCount() const { return m_mwClassPetsSentCount; }
+    // D.3 step 4 (0x569 and .mwpet focus): not a live class pet, a module guardian, a charm holds the bar, already focused, else SetFocusedPet
+    MWClassPetFocusResult RequestClassPetFocus(ObjectGuid guid);
+    [[nodiscard]] static char const* GetClassPetFocusResultText(MWClassPetFocusResult result);
+    // F.1 (spec 3.4, D986): the pet a spell of this player means.  Key 0: GetGuardianPet() / GetPet() exactly.  Key 1: the focused pet when no
+    // seated class owns the spell or the focused pet's class does; else the live class pet of the first owning seat; else none
+    [[nodiscard]] Guardian* GetGuardianPetForSpell(SpellInfo const* spellInfo) const;
+    [[nodiscard]] Pet* GetPetForSpell(SpellInfo const* spellInfo) const;
+    // E (B rows "hunter"): the live hunter pet, focused or held.  Key 0, or no WoW Hunter seated: GetPet()
+    [[nodiscard]] Pet* GetHunterClassPet() const;
+    // E (A rows): every live class pet; key 0 exactly { GetPet() } (empty when none)
+    [[nodiscard]] std::vector<Pet*> GetClassPetsOrPet() const;
+    // F.2: a live class pet of this player a pet command may name besides GetFirstControlled() (false while the key is 0)
+    [[nodiscard]] bool IsClassPetsCommandTarget(Unit const* unit) const;
+    void _SendClassPetsIfDue();                 // Player::Update
+    [[nodiscard]] uint8 _SeatsOwningSpell(SpellInfo const* spellInfo) const;   // F.1 steps 1 and 2b: a mask of seats (1 << seat)
+
     void SendCinematicStart(uint32 CinematicSequenceId) const;
     void SendMovieStart(uint32 MovieId);
 
@@ -6068,6 +6110,13 @@ private:
     bool m_mwFocusHandoverPending = false;
     bool m_mwDismissFirstCast = false;           // review r1: a key-on dismiss-pet-first cast is running (Spell::_cast, its scope only)
     ObjectGuid m_mwSlotGuardian;                 // review r1: the guardian that took the frame inside one (the only one _UnsummonSlotGuardian replaces)
+    // MergedWorlds 24-P3c (D.2): 0x568's mark (dirty), a resend asked, the mark noted with the map's object update pass (due), the last bytes sent
+    bool m_mwClassPetsDirty = false;
+    bool m_mwClassPetsResend = false;
+    bool m_mwClassPetsDue = false;
+    uint32 m_mwClassPetsDuePass = 0;
+    uint32 m_mwClassPetsSentCount = 0;
+    std::vector<uint8> m_mwClassPetsLastSent;
 
     AchievementMgr* m_achievementMgr;
     ReputationMgr*  m_reputationMgr;

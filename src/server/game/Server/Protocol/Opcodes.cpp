@@ -1482,6 +1482,8 @@ void OpcodeTable::Initialize()
     /*0x564*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_ABILITY_LINK_STATE, STATUS_NEVER); // MergedWorlds Ability Link (29-E1)
     /*0x565*/ DEFINE_HANDLER(CMSG_MW_APPARITION_SETTINGS,                                           STATUS_LOGGEDIN,   PROCESS_THREADSAFE,     &WorldSession::HandleMWApparitionSettingsOpcode         ); // MergedWorlds 29-L T2: the map thread, where the apparition and the per-player link state live
     /*0x566*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_APPARITION, STATUS_NEVER); // MergedWorlds Ability Link (29-E1)
+    /*0x568*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_CLASS_PETS, STATUS_NEVER); // MergedWorlds 24-P3c: sent only with MW.ClassPets.Enable 1
+    /*0x569*/ DEFINE_HANDLER(CMSG_MW_PET_FOCUS,                                                     STATUS_LOGGEDIN,   PROCESS_THREADSAFE,     &WorldSession::HandleMWPetFocusOpcode                   ); // MergedWorlds 24-P3c: the map thread; refused before any read while not in world or teleporting
     /*0x56A*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_META_STATE, STATUS_NEVER); // MergedWorlds Meta Progression (research 30 section 8.1, 30-M4)
     /*0x56B*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_META_GRID, STATUS_NEVER); // MergedWorlds Meta Progression (research 30 section 8.2, 30-M4)
     /*0x56C*/ DEFINE_HANDLER(CMSG_MW_META_REQUEST,                                                  STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWMetaRequestOpcode                ); // MergedWorlds Meta Progression (research 30 section 8.3, 30-M4): the world thread, as 0x56D (one session state for both)

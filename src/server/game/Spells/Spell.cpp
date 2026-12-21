@@ -1884,7 +1884,12 @@ void Spell::SelectImplicitCasterObjectTargets(SpellEffIndex effIndex, SpellImpli
         case TARGET_UNIT_PET:
             if (Unit* unitCaster = m_caster->ToUnit())
             {
-                target = unitCaster->GetGuardianPet();
+                // MergedWorlds 24-P3c (F.1, spec 3.4): a player's spell reaches the pet of the class that owns it (GetGuardianPetForSpell; with
+                // MW.ClassPets.Enable 0 that is GetGuardianPet()).  Creature casters as stock
+                if (Player* playerCaster = unitCaster->ToPlayer())
+                    target = playerCaster->GetGuardianPetForSpell(m_spellInfo);
+                else
+                    target = unitCaster->GetGuardianPet();
                 if (!target)
                     target = unitCaster->GetCharm();
             }
@@ -6366,7 +6371,9 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
     {
         if (m_spellInfo->Effects[j].TargetA.GetTarget() == TARGET_UNIT_PET)
         {
-            if (!unitCaster || (!unitCaster->GetGuardianPet() && !unitCaster->GetCharm()))
+            // MergedWorlds 24-P3c (F.1): the pet TARGET_UNIT_PET will take (GetGuardianPetForSpell for a player; key 0: GetGuardianPet())
+            if (!unitCaster || (!(unitCaster->IsPlayer() ? unitCaster->ToPlayer()->GetGuardianPetForSpell(m_spellInfo) : unitCaster->GetGuardianPet()) &&
+                !unitCaster->GetCharm()))
             {
                 if (m_triggeredByAuraSpell.spellInfo) // not report pet not existence for triggered spells
                     return SPELL_FAILED_DONT_REPORT;
@@ -6528,7 +6535,8 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                     if (m_spellInfo->Effects[i].TargetA.GetTarget() != TARGET_UNIT_PET)
                         break;
 
-                    Pet* pet = unitCaster->ToPlayer()->GetPet();
+                    // MergedWorlds 24-P3c (F.1): the pet of the class that owns the spell (key 0: GetPet())
+                    Pet* pet = unitCaster->ToPlayer()->GetPetForSpell(m_spellInfo);
 
                     if (!pet)
                         return SPELL_FAILED_NO_PET;
@@ -6592,7 +6600,8 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                     if (!foodItem)
                         return SPELL_FAILED_BAD_TARGETS;
 
-                    Pet* pet = unitCaster->ToPlayer()->GetPet();
+                    // MergedWorlds 24-P3c (E, B): the hunter's pet, focused or held (GetPetForSpell; key 0: GetPet())
+                    Pet* pet = unitCaster->ToPlayer()->GetPetForSpell(m_spellInfo);
 
                     if (!pet)
                         return SPELL_FAILED_NO_PET;
@@ -6839,7 +6848,8 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                         return SPELL_FAILED_BAD_TARGETS;
                     }
 
-                    Creature* pet = unitCaster->GetGuardianPet();
+                    // MergedWorlds 24-P3c (E, B): Revive Pet looks at the hunter's pet, focused or held (key 0: GetGuardianPet())
+                    Creature* pet = unitCaster->IsPlayer() ? unitCaster->ToPlayer()->GetGuardianPetForSpell(m_spellInfo) : unitCaster->GetGuardianPet();
                     if (pet)
                     {
                         if (pet->IsAlive())
@@ -7095,7 +7105,8 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                     if (!unitCaster || !unitCaster->IsPlayer())
                         return SPELL_FAILED_NO_PET;
 
-                    Pet* pet = unitCaster->ToPlayer()->GetPet();
+                    // MergedWorlds 24-P3c (E, B; Q-c7): Eyes of the Beast's pet is the hunter's, focused or held (key 0: GetPet())
+                    Pet* pet = unitCaster->ToPlayer()->GetPetForSpell(m_spellInfo);
                     if (!pet)
                         return SPELL_FAILED_NO_PET;
 
@@ -7113,7 +7124,17 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                     // Xinef: allow SPELL_AURA_MOD_POSSESS to posses target if caster has some pet
                     if (m_spellInfo->Effects[i].ApplyAuraName == SPELL_AURA_MOD_CHARM && !m_spellInfo->HasAttribute(SPELL_ATTR1_DISMISS_PET_FIRST))
                     {
-                        if (unitCaster && unitCaster->GetPetGUID())
+                        // MergedWorlds 24-P3c (F.3 C1, spec 3.3 D985): a charm holds pets, it never dismisses them across classes: refused only
+                        // while the charming class's own bucket has a pet out.  A spell of no seated class keeps stock's test (Q-c8); key 0: stock
+                        bool mwPetBlocks = unitCaster && unitCaster->GetPetGUID();
+                        if (unitCaster && Player::IsClassPetsEnabled() && unitCaster->IsPlayer())
+                        {
+                            Player const* charmer = unitCaster->ToPlayer();
+                            uint8 const bucket = charmer->BucketForSpell(m_spellInfo->Id);
+                            if (bucket != MW_PET_BUCKET_CHARACTER)
+                                mwPetBlocks = charmer->HasClassPetInBucket(bucket);
+                        }
+                        if (mwPetBlocks)
                             return SPELL_FAILED_ALREADY_HAVE_SUMMON;
 
                         if (unitCaster && unitCaster->GetCharmGUID())

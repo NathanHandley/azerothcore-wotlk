@@ -1411,7 +1411,8 @@ public:
 
         Player* player = handler->GetSession()->GetPlayer();
 
-        if (player->IsExistPet())
+        // MergedWorlds 24-P3c (E, B12): the tame rule, as GM .pet create (24-P3b row 7; key 0: IsExistPet())
+        if (player->IsTameRefused(0, player->IsExistPet()))
         {
             handler->SendErrorMessage(LANG_YOU_ALREADY_HAVE_PET);
             return false;

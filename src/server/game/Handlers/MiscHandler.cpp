@@ -1663,7 +1663,11 @@ void WorldSession::HandleRequestPetInfo(WorldPackets::Pet::RequestPetInfo& /*pac
         recv_data.hexlike();
     */
 
-    if (_player->GetPet())
+    // MergedWorlds 24-P3c (F.3 C3, Lane Core Q-S; X10): with class pets on, a charm and a focused pet can be out together, and the charm's bar is
+    // the one on screen: the charm first.  0x568 is sent again too (a UI reload).  Key 0: stock order, nothing sent
+    bool const mwCharmFirst = Player::IsClassPetsEnabled() && _player->GetCharmGUID();
+    _player->MarkClassPetsDirty(true);
+    if (_player->GetPet() && !mwCharmFirst)
         _player->PetSpellInitialize();
     else if (Unit* charm = _player->GetCharm())
     {
@@ -1674,6 +1678,8 @@ void WorldSession::HandleRequestPetInfo(WorldPackets::Pet::RequestPetInfo& /*pac
         else
             _player->CharmSpellInitialize();
     }
+    else if (_player->GetPet())
+        _player->PetSpellInitialize();
     // MergedWorlds (MW-DEV CORE-QUEUE 8k C1b, 21a-REVIEW MUST-1): a module guardian holding the pet frame gets its bar again after a UI reload
     // (CharmSpellInitialize builds for the frame holder, with the module's shown stance).  Every other unit (Feral Spirit, other guardians) as stock
     else if (Unit* minion = ObjectAccessor::GetUnit(*_player, _player->GetMinionGUID()); minion && MWModuleGuardians::IsOwnedBy(minion, _player))

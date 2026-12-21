@@ -812,6 +812,9 @@ void Pet::DeleteFromDB(ObjectGuid::LowType guidlow)
 void Pet::setDeathState(DeathState s, bool /*despawn = false*/)                       // overwrite virtual Creature::setDeathState and Unit::setDeathState
 {
     Creature::setDeathState(s);
+    // MergedWorlds 24-P3c (D.2): 0x568's dead flag (nothing while MW.ClassPets.Enable is 0)
+    if (Player* owner = GetOwner())
+        owner->MarkClassPetsDirty();
     if (getDeathState() == DeathState::Corpse)
     {
         if (getPetType() == HUNTER_PET)
@@ -2383,6 +2386,13 @@ void Pet::resetTalentsForAllPetsOf(Player* owner, Pet* onlinePet /*= nullptr*/)
     for (PetStable::PetInfo const& unslottedPet : petStable->UnslottedPets)
     {
         petIds.insert(unslottedPet.PetNumber);
+    }
+
+    // MergedWorlds 24-P3c (E, B13; R1 E Pet.cpp:2211): the held class pets' rows (slot 101) too.  Empty while MW.ClassPets.Enable is 0 (a 101 row is
+    // read as 100 then, P3a review 4)
+    for (PetStable::PetInfo const& classPet : petStable->ClassPets)
+    {
+        petIds.insert(classPet.PetNumber);
     }
 
     // now need only reset for offline pets (all pets except online case)

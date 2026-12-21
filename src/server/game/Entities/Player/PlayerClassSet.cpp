@@ -2336,7 +2336,8 @@ void Player::_ApplyLevelBaseValues()
         for (uint8 i = POWER_MANA; i < MAX_POWERS; ++i)
             SetPower(Powers(i), powers[i]);
     }
-    if (Pet* pet = GetPet())
+    // MergedWorlds 24-P3c (E, A): every class pet (MW.ClassPets.Enable 0: GetPet() only)
+    for (Pet* pet : GetClassPetsOrPet())
         pet->SynchronizeLevelWithOwner();
 }
 
@@ -2383,7 +2384,8 @@ bool Player::_SetPlayLevel(uint8 level)
             SetPower(Powers(i), powers[i]);
     }
 
-    if (Pet* pet = GetPet())
+    // MergedWorlds 24-P3c (E, A): every class pet (MW.ClassPets.Enable 0: GetPet() only)
+    for (Pet* pet : GetClassPetsOrPet())
         pet->SynchronizeLevelWithOwner();
     if (Guild* guild = GetGuild())
         guild->UpdateMemberData(this, GUILD_MEMBER_DATA_LEVEL, level);

@@ -95,7 +95,8 @@ class spell_hun_check_pet_los : public SpellScript
 
     SpellCastResult CheckCast()
     {
-        Unit* pet = GetCaster()->GetGuardianPet();
+        // MergedWorlds 24-P3c (F.1): the pet the spell's TARGET_UNIT_PET takes (GetGuardianPetForSpell; key 0: GetGuardianPet())
+        Unit* pet = GetCaster()->IsPlayer() ? GetCaster()->ToPlayer()->GetGuardianPetForSpell(GetSpellInfo()) : GetCaster()->GetGuardianPet();
         if (!pet)
             pet = GetCaster()->GetCharm();
 
@@ -351,7 +352,7 @@ class spell_hun_aspect_of_the_beast : public AuraScript
     {
         if (GetCaster())
             if (Player* caster = GetCaster()->ToPlayer())
-                if (Pet* pet = caster->GetPet())
+                if (Pet* pet = caster->GetHunterClassPet())     // MergedWorlds 24-P3c (E, B): the hunter pet, focused or held (key 0: GetPet())
                     pet->RemoveAurasDueToSpell(SPELL_HUNTER_ASPECT_OF_THE_BEAST_PET);
     }
 
@@ -359,7 +360,7 @@ class spell_hun_aspect_of_the_beast : public AuraScript
     {
         if (GetCaster())
             if (Player* caster = GetCaster()->ToPlayer())
-                if (caster->GetPet())
+                if (caster->GetHunterClassPet())                // MergedWorlds 24-P3c (E, B): the hunter pet, focused or held (key 0: GetPet())
                     caster->CastSpell(caster, SPELL_HUNTER_ASPECT_OF_THE_BEAST_PET, true);
     }
 
@@ -617,7 +618,8 @@ class spell_hun_masters_call : public SpellScript
 
     SpellCastResult DoCheckCast()
     {
-        Pet* pet = GetCaster()->ToPlayer()->GetPet();
+        // MergedWorlds 24-P3c (E, B): the hunter pet, focused or held (key 0: GetPet())
+        Pet* pet = GetCaster()->ToPlayer()->GetHunterClassPet();
         if (!pet || !pet->IsAlive())
             return SPELL_FAILED_NO_PET;
 
@@ -648,7 +650,9 @@ class spell_hun_masters_call : public SpellScript
 
     void HandleDummy(SpellEffIndex /*effIndex*/)
     {
-        GetCaster()->ToPlayer()->GetPet()->CastSpell(GetHitUnit(), GetEffectValue(), true);
+        // MergedWorlds 24-P3c (E, B): the pet the check found (key 0: GetPet()); none left since: nothing
+        if (Pet* pet = GetCaster()->ToPlayer()->GetHunterClassPet())
+            pet->CastSpell(GetHitUnit(), GetEffectValue(), true);
     }
 
     void HandleScriptEffect(SpellEffIndex /*effIndex*/)
@@ -1318,7 +1322,8 @@ class spell_hun_bestial_wrath : public SpellScript
             return SPELL_FAILED_NO_VALID_TARGETS;
         }
 
-        Pet* pet = caster->ToPlayer()->GetPet();
+        // MergedWorlds 24-P3c (E, B): the hunter pet, focused or held (key 0: GetPet())
+        Pet* pet = caster->ToPlayer()->GetHunterClassPet();
         if (!pet)
         {
             return SPELL_FAILED_NO_PET;
@@ -1533,7 +1538,8 @@ class spell_hun_kill_command : public SpellScript
         if (!caster || !caster->IsPlayer())
             return SPELL_FAILED_NO_VALID_TARGETS;
 
-        Pet* pet = caster->ToPlayer()->GetPet();
+        // MergedWorlds 24-P3c (E, B): the hunter pet, focused or held (key 0: GetPet())
+        Pet* pet = caster->ToPlayer()->GetHunterClassPet();
         if (!pet)
             return SPELL_FAILED_NO_PET;
 
@@ -1676,14 +1682,14 @@ class spell_hun_t9_4p_bonus : public AuraScript
     bool CheckProc(ProcEventInfo& eventInfo)
     {
         Unit* actor = eventInfo.GetActor();
-        return actor && actor->IsPlayer() && actor->ToPlayer()->GetPet();
+        return actor && actor->IsPlayer() && actor->ToPlayer()->GetHunterClassPet();   // MergedWorlds 24-P3c (E, B): the hunter pet, focused or held (key 0: GetPet())
     }
 
     void HandleProc(AuraEffect const* aurEff, ProcEventInfo& eventInfo)
     {
         PreventDefaultAction();
         Unit* caster = eventInfo.GetActor();
-        caster->CastSpell(caster->ToPlayer()->GetPet(), SPELL_HUNTER_T9_4P_GREATNESS, true, nullptr, aurEff);
+        caster->CastSpell(caster->ToPlayer()->GetHunterClassPet(), SPELL_HUNTER_T9_4P_GREATNESS, true, nullptr, aurEff);   // MergedWorlds 24-P3c (E, B): the hunter pet, focused or held (key 0: GetPet())
     }
 
     void Register() override

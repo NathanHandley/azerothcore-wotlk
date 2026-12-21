@@ -960,7 +960,9 @@ class spell_warl_fel_synergy : public AuraScript
             return false;
         }
 
-        return (GetTarget()->GetGuardianPet() || GetTarget()->GetCharm()) && damageInfo->GetDamage();
+        // MergedWorlds 24-P3c (F.1): the Warlock's pet, focused or held (GetGuardianPetForSpell; key 0: GetGuardianPet())
+        Unit* pet = GetTarget()->IsPlayer() ? GetTarget()->ToPlayer()->GetGuardianPetForSpell(GetSpellInfo()) : GetTarget()->GetGuardianPet();
+        return (pet || GetTarget()->GetCharm()) && damageInfo->GetDamage();
     }
 
     void OnProc(AuraEffect const* aurEff, ProcEventInfo& eventInfo)
