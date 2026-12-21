@@ -17,6 +17,7 @@
 
 #include "MWAbilityLink.h"
 #include "MWExperience.h"
+#include "MWFollow.h"
 #include "MWMeta.h"
 #include "MWModuleGuardians.h"
 #include "MWRollover.h"
@@ -16806,6 +16807,37 @@ bool Player::_IsClassPetPlaceUsable(uint8 bucket, uint8 world) const
     return world == MW_WORLD_AZEROTH || world == MW_WORLD_NORRATH;
 }
 
+// MergedWorlds 24-P8a (plan F): each live class pet its own follow angle, in bucket order (Primary, Secondary, Bonus, character): left (stock's
+// pi/2), right, behind, left behind; a lone pet keeps stock's left.  A guardian in the pet slot that is no Pet (a Water Elemental) takes its
+// bucket's place when no class pet holds it (review 1 MINOR 9; one summoned after the class pets keeps stock's angle until the next class pet
+// change).  One whose angle changed and that follows its player follows again on it (MWFollow::SetClassPetAngle); the others take it at their
+// next follow.  added: the pet SetMinion lists now, not on the map yet (Pet::LoadPetFromDB adds it after SetMinion), so GetClassPet cannot
+// find it.  Only with MW.ClassPets.Enable and MW.PetFollow.KeepUp on (with the key 0 a follow relaunch puts stock's angle back); never while
+// the player is not in the world, logs out or is dead (its pets are being removed: review 1 MINOR 8)
+static void SpreadClassPetFollowAngles(Player* player, Pet* added)
+{
+    if (!Player::IsClassPetsEnabled() || !MWFollow::IsEnabled() || !player->IsInWorld() || !player->IsAlive() ||
+        player->GetSession()->PlayerLogout())
+        return;
+
+    constexpr float angles[MAX_MW_PET_BUCKETS] = { PET_FOLLOW_ANGLE, 3.0f * PET_FOLLOW_ANGLE, 2.0f * PET_FOLLOW_ANGLE, 1.5f * PET_FOLLOW_ANGLE };
+    uint8 const addedBucket = added ? player->BucketForPet(added) : MAX_MW_PET_BUCKETS;
+    Guardian* slotGuardian = player->GetGuardianPet();
+    if (slotGuardian && slotGuardian->IsPet())
+        slotGuardian = nullptr;
+    uint8 const slotGuardianBucket = slotGuardian ? player->BucketForMinion(slotGuardian) : MAX_MW_PET_BUCKETS;
+
+    uint8 live = 0;
+    for (uint8 bucket = 0; bucket < MAX_MW_PET_BUCKETS; ++bucket)
+    {
+        Minion* minion = bucket == addedBucket ? added : player->GetClassPet(bucket);
+        if (!minion && bucket == slotGuardianBucket)
+            minion = slotGuardian;
+        if (minion)
+            MWFollow::SetClassPetAngle(minion, player, angles[live++]);
+    }
+}
+
 // Unit::SetMinion (both branches), for every Pet this player owns: the live class pet list.  A held pet is listed by its load (Pet::IsMWHeld set
 // before SetMinion); a focused one also names the focused bucket (the stock temporary number is that bucket's entry from then on)
 void Player::_OnClassPetMinion(Pet* pet, bool apply)
@@ -16821,6 +16853,7 @@ void Player::_OnClassPetMinion(Pet* pet, bool apply)
         for (ObjectGuid& listed : m_mwClassPets)
             if (listed == guid)
                 listed.Clear();
+        SpreadClassPetFollowAngles(this, nullptr);      // 24-P8a (F)
         return;
     }
 
@@ -16848,6 +16881,8 @@ void Player::_OnClassPetMinion(Pet* pet, bool apply)
     }
     else if (s_mwClassPetsEnabled && pet->GetCharmInfo() && m_mwTempUnsummoned[bucket].petNumber == pet->GetCharmInfo()->GetPetNumber())
         m_mwTempUnsummoned[bucket] = MWTempUnsummonedPet();
+
+    SpreadClassPetFollowAngles(this, pet);              // 24-P8a (F)
 }
 
 // M1 row 4 steps (a)-(d): the focused pet is held.  It stays in m_Controlled and on the map (it is not SetMinion'd again); its PetInfo moves

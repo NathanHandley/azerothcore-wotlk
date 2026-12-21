@@ -68,6 +68,7 @@
 #include "MWAbilityLink.h"
 #include "MWAppearance.h"
 #include "MWExperience.h"
+#include "MWFollow.h"
 #include "MWSelfTest.h"
 #include "MWTransmogImport.h"        // MW-DEV 66j
 #include "MWMetaMgr.h"
@@ -226,6 +227,8 @@ void World::LoadConfigSettings(bool reload)
     // MergedWorlds 24-P3 (Q-G): MW.ClassPets.Enable, at startup only (a reload with pets held has no defined meaning)
     if (!reload)
         Player::LoadClassPetsConfig();
+    // MergedWorlds 24-P8a: MW.PetFollow.KeepUp, at startup and at each reload (a follower takes the new rule at its next rate change or follow)
+    MWFollow::LoadConfig();
     if (reload)
     {
         WorldSessionMgr::SessionMap const& clampSessions = sWorldSessionMgr->GetAllSessions();

@@ -47,6 +47,7 @@
 #include "Log.h"
 #include "MWAbilityLink.h"
 #include "MWCharmSpells.h"
+#include "MWFollow.h"
 #include "MWMeta.h"
 #include "MWModuleGuardians.h"
 #include "MapMgr.h"
@@ -11599,6 +11600,16 @@ void Unit::UpdateSpeed(UnitMoveType mtype, bool forced)
                 {
                     speed *= ToCreature()->GetCreatureTemplate()->speed_run; // at this point, MOVE_WALK is never reached
                 }
+
+                // MergedWorlds 24-P8a (plan C.2, review 1 MAJOR 3): a follower of its player (MWFollow::IsFollower: out of combat, on FOLLOW)
+                // takes its owner's rate as the floor of its own unslowed rate, so a fast owner (Sprint, Super Speed, an EQ horse) is not
+                // outrun and the spline cap (run x 4, the client's own copy too) rises with it.  The rule: floor first, then everything of
+                // the follower's own below (the normalizing aura, the health slow, the slow auras, the minimum, a module's speed hook), so a
+                // snared or slowed follower stays slowed and a fighting pet keeps its own rate.  Rates, not speeds (review N1): the astral
+                // travel veil is the map's, and GetSpeed gives owner and follower (same map) the same factor (InitTravelVeil at AddToWorld,
+                // UpdateTravelVeil each update, for every unit).  Key 0: the rate is stock's and a raised mark is cleared (the give-back)
+                if (IsControlledByPlayer())
+                    speed = MWFollow::FloorToOwnerRate(ToCreature(), mtype, speed);
             }
 
             // Normalize speed by 191 aura SPELL_AURA_USE_NORMAL_MOVEMENT_SPEED if need
@@ -11694,8 +11705,16 @@ void Unit::SetSpeed(UnitMoveType mtype, float rate, bool forced)
 
     if (IsPlayer())
     {
+        // MergedWorlds 24-P8a (plan C.1): with MW.PetFollow.KeepUp on, every follower (class pets focused or held, guardians, module
+        // guardians, a charm, the critter) takes the change and relaunches, whether the owner fights or not; in the world only (a login
+        // or worldport aura comes before the owner is on a map).  The key 0 keeps the stock block below
+        if (MWFollow::IsEnabled())
+        {
+            if (IsInWorld())
+                MWFollow::OnOwnerSpeedChanged(this, mtype);
+        }
         // Xinef: update speed of pet also
-        if (!IsInCombat())
+        else if (!IsInCombat())
         {
             Unit* pet = ToPlayer()->GetPet();
             if (!pet)

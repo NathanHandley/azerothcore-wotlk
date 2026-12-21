@@ -5467,4 +5467,21 @@ MW.ModuleGuardian.TestConsumer = 0
 MW.ClassPets.Enable = 0
 
 #
+#    MW.PetFollow.KeepUp
+#        Description: (24-P8) 1: a pet, guardian, module guardian or critter that follows its player
+#                     keeps up with it out of combat: it runs, swims and flies at least at the
+#                     owner's rate (Sprint, travel forms, an EQ horse), takes each owner speed change
+#                     at once, and one that cannot close the gap (farther than 20 yards and no closer
+#                     over 3 seconds, or about to leave the visibility range) is put at its follow
+#                     spot. With MW.ClassPets.Enable 1 each class pet also gets its own follow angle.
+#                     0 is stock. The DEBUG logger movement.mwfollow writes one line per relaunch,
+#                     leash and follow end. Read at startup and at .reload config; after a reload
+#                     to 0 a raised rate or class pet angle goes back to stock at the unit's next
+#                     speed update, combat change, follow end or follow relaunch.
+#        Default:     1 - (On)
+#                     0 - (Off: stock)
+
+MW.PetFollow.KeepUp = 1
+
+#
 ###################################################################################################
