@@ -16536,7 +16536,7 @@ bool Player::s_mwClassPetsEnabled = false;
 
 void Player::LoadClassPetsConfig()
 {
-    s_mwClassPetsEnabled = sConfigMgr->GetOption<bool>("MW.ClassPets.Enable", false, false);
+    s_mwClassPetsEnabled = sConfigMgr->GetOption<bool>("MW.ClassPets.Enable", true, false);
     LOG_INFO("server.loading", "MergedWorlds 24-P3: class pets {} (MW.ClassPets.Enable = {})",
         s_mwClassPetsEnabled ? "on: one pet out per seated class" : "off: one pet out (stock)", s_mwClassPetsEnabled ? 1 : 0);
 }

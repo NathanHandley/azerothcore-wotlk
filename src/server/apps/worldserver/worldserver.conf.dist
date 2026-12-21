@@ -5476,12 +5476,12 @@ MW.ModuleGuardian.TestConsumer = 0
 #                     of dismissing it, and the newest summon takes the pet bar. 0 is stock: every
 #                     summon replaces the pet out. Rows at slot 101 are read and written either way
 #                     (a characters DB that has them is never served by a core older than 24-P3a;
-#                     a rollback past it restores a pre-P3a characters backup). Default 0 until
+#                     a rollback past it restores a pre-P3a characters backup). On since
 #                     chunk 24-P3d. Read at startup only (.reload config does not change it).
-#        Default:     0 - (Off: stock, one pet)
-#                     1 - (On)
+#        Default:     1 - (On)
+#                     0 - (Off: stock, one pet)
 
-MW.ClassPets.Enable = 0
+MW.ClassPets.Enable = 1
 
 #
 #    MW.PetFollow.KeepUp
