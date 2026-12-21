@@ -81,7 +81,7 @@ namespace MWAbilityLink
 {
     // Ability Link buttons are the stock bar buttons 0-119 (spec section 5); 120-143 are never linked
     constexpr uint8 MAX_LINK_BUTTON = 120;
-    constexpr uint8 LINK_SOURCE_MACRO = 0xFE;      // 0x561 source of a macro or CastLinkedSpellByName: refused in 29-E1
+    constexpr uint8 LINK_SOURCE_MACRO = 0xFE;      // 0x561 source of a macro or CastLinkedSpellByName (29-L T4): no button, no stored link
     // MergedWorlds 29-L C6: the partner's cast flags, one constant for its cast (OnCast) and its dry check at the press, so a hook that reads the flags
     // (Spell::IsTriggered) answers the same in both
     constexpr TriggerCastFlags PARTNER_CAST_FLAGS = TriggerCastFlags(TRIGGERED_IGNORE_GCD | TRIGGERED_IGNORE_CAST_IN_PROGRESS | TRIGGERED_CAST_DIRECTLY);
@@ -389,7 +389,8 @@ namespace MWAbilityLink
         Timing const* timing = nullptr);
 
     // The press (29-L2 slice).  StoreIntent is 0x561 (armed = .mwlink arm: any cast count, 30 s).  MergedWorlds 29-L C3 (Q-R2): focus is 0x561's
-    // tail (the client's focus when the link's mode is Focus, else empty), read at the press
+    // tail (the client's focus when the link's mode is Focus, else empty), read at the press.  29-L T4 (PLAN-29L 2.12): button LINK_SOURCE_MACRO
+    // (0x561's 0xFE, .mwlink macro) needs a castable trigger and a partner, no button; CheckPair at the press, the pair's default mode, flags 0
     bool StoreIntent(Player* player, uint8 castCount, uint32 trigger, uint32 partner, uint8 button, bool armed, std::string& why,
         ObjectGuid focus = ObjectGuid::Empty);
     // MergedWorlds 29-L C3 (PLAN-29L 2.4): the press's Prevent Cast refusal, from the CheckCast hook (strict, before the cast-time hook): a press
