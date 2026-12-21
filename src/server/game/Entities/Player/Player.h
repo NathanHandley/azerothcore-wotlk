@@ -4631,7 +4631,7 @@ public:
     // and module caller keeps "the pet the player gets back on the bar".  While MW.ClassPets.Enable is 0 the focused bucket is always the
     // character bucket and this is stock's one number
     [[nodiscard]] uint32 GetTemporaryUnsummonedPetNumber() const { return m_mwTempUnsummoned[m_mwFocusedBucket].petNumber; }
-    void SetTemporaryUnsummonedPetNumber(uint32 petnumber) { m_mwTempUnsummoned[m_mwFocusedBucket].petNumber = petnumber; }
+    void SetTemporaryUnsummonedPetNumber(uint32 petnumber) { m_mwTempUnsummoned[m_mwFocusedBucket].petNumber = petnumber; m_mwTempUnsummoned[m_mwFocusedBucket].waitsForTrigger = false; }
     void UnsummonPetTemporaryIfAny();
     void ResummonPetTemporaryUnSummonedIfAny();
     // MergedWorlds 24-P6 core (C1, spec 3.7, D989, Q-N): the place rule applied now, the one call a module makes where it put the character's pet
@@ -4664,6 +4664,9 @@ public:
         uint32 spellId = 0;             // UNIT_CREATED_BY_SPELL at the put-away (the focused bucket's resummon asks GetLastPetSpell, as stock)
         uint8 world = MW_CLASS_WORLD_NONE;  // the bucket's class at the put-away (the resummon brings it back only while it is still seated)
         uint32 key = 0;
+        // 24-P6 (Q-I; Lane Two 2026-12-21): a held pet put away for being out of range comes back only at the next resummon trigger (a dismount, a
+        // teleport's ack, a vehicle's exit): a module's own poll leaves the entry alone while this is set.  _ResummonClassPets clears it
+        bool waitsForTrigger = false;
     };
     [[nodiscard]] static bool IsClassPetsEnabled() { return s_mwClassPetsEnabled; }
     static void LoadClassPetsConfig();          // MW.ClassPets.Enable, at startup only (World::LoadConfigSettings)
@@ -4717,7 +4720,8 @@ public:
     void _UndoHoldFocusedPet(MWFocusHold const& hold);   // a summon that failed after the hold: the held pet takes the focus back
     MWFocusHold _HoldForTame(uint32 spellId);   // 24-P3b (row 7): another bucket's focused pet held before a tame; undone by _UndoHoldFocusedPet
     void _OnClassPetMinion(Pet* pet, bool apply);   // Unit::SetMinion: the live class pet list
-    void _TempUnsummonClassPet(Pet* pet);       // one live class pet put away temporarily (its entry recorded), as UnsummonPetTemporaryIfAny
+    // One live class pet put away temporarily (its entry recorded), as UnsummonPetTemporaryIfAny; outOfRange: the entry waits for a trigger
+    void _TempUnsummonClassPet(Pet* pet, bool outOfRange = false);
     void _RecordTempUnsummonedPet(uint8 bucket, uint32 petNumber, uint32 spellId, uint8 world, uint32 key);
     void _UpdateClassPetHandover();             // Player::Update: the deferred handover (Rev 1 A.5)
     void _MarkClassPetHandover();               // the focused guardian pet (no Pet) left the slot: the handover, if a held pet is out

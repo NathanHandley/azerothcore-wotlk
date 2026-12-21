@@ -10592,6 +10592,7 @@ void Player::RemovePet(Pet* pet, PetSaveMode mode, bool returnreagent)
             }
         }
         m_mwTempUnsummoned[mwEntryBucket].petNumber = 0;
+        m_mwTempUnsummoned[mwEntryBucket].waitsForTrigger = false;
     }
 
     if (!pet)
@@ -16340,6 +16341,10 @@ void Player::_ResummonClassPets()
     if (IsPetNeedBeTemporaryUnsummoned())
         return;
 
+    // 24-P6 (Q-I): this is the trigger a pet put away out of range waits for.  An entry kept below (a spell the core has none for) is then a module's
+    for (MWTempUnsummonedPet& entry : m_mwTempUnsummoned)
+        entry.waitsForTrigger = false;
+
     uint8 order[MAX_MW_PET_BUCKETS + 1];
     uint8 count = 0;
     order[count++] = m_mwFocusedBucket;
@@ -16377,6 +16382,7 @@ bool Player::_ResummonTempUnsummonedPet(uint8 bucket, bool askCanResummon, bool&
     // Focused when nothing holds the pet slot and the focused bucket was not refused; else held
     bool const held = focusedBucketRefused || !GetPetGUID().IsEmpty();
     m_mwTempUnsummoned[bucket].petNumber = 0;       // cleared as its load starts (stock clears it with the load)
+    m_mwTempUnsummoned[bucket].waitsForTrigger = false;
     Pet* newPet = new Pet(this);
     if (!newPet->LoadPetFromDB(this, 0, entry.petNumber, true, 0, false, held))
     {
@@ -16755,6 +16761,7 @@ void Player::_RecordTempUnsummonedPet(uint8 bucket, uint32 petNumber, uint32 spe
     entry.spellId = spellId;
     entry.world = world;
     entry.key = key;
+    entry.waitsForTrigger = false;
 }
 
 void Player::_ClearClassPetState()
@@ -17023,7 +17030,7 @@ bool Player::SetFocusedPet(ObjectGuid guid)
 // One live class pet put away temporarily (UnsummonPetTemporaryIfAny for each, the near teleport per pet, R-T3 out of range): its bucket's entry
 // recorded unless one is there (stock's "first number wins"), then removed as current (a held pet saves slot 101; its PetInfo stays in ClassPets).
 // No handover: PET_SAVE_AS_CURRENT is not a permanent removal (MF1 must 1)
-void Player::_TempUnsummonClassPet(Pet* pet)
+void Player::_TempUnsummonClassPet(Pet* pet, bool outOfRange /*= false*/)
 {
     if (!pet || pet->m_removed)
         return;
@@ -17036,6 +17043,7 @@ void Player::_TempUnsummonClassPet(Pet* pet)
     {
         _RecordTempUnsummonedPet(bucket, pet->GetCharmInfo()->GetPetNumber(), pet->GetUInt32Value(UNIT_CREATED_BY_SPELL), pet->GetMWClassWorld(),
             pet->GetMWClassKey());
+        m_mwTempUnsummoned[bucket].waitsForTrigger = outOfRange;
         if (!pet->IsMWHeld())
             SetLastPetSpell(pet->GetUInt32Value(UNIT_CREATED_BY_SPELL));   // the focused pet, as stock
     }

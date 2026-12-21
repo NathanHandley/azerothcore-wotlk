@@ -871,7 +871,7 @@ void Pet::Update(uint32 diff)
                 bool const mwHeld = owner && IsMWHeld() && GetOwnerGUID() == owner->GetGUID();
                 if (mwHeld && !IsWithinDistInMap(owner, GetMap()->GetVisibilityRange()) && !isPossessed())
                 {
-                    owner->_TempUnsummonClassPet(this);
+                    owner->_TempUnsummonClassPet(this, true);
                     return;
                 }
 
