@@ -285,6 +285,10 @@ struct ActionButton
     // MergedWorlds 29-E1 (research 29 section 3.3, D1200): the Ability Link partner spell this button's trigger carries, 0 none.  Saved in
     // character_action.link_spell; a new action on the button (or its removal) clears it
     uint32 linkSpell{0};
+    // MergedWorlds 29-L C3 (PLAN-29L 2.2, 2.4, 2.5): the link's target mode (MWAbilityLink::TargetMode, 0 the pair's default) and its two settings
+    // (MWAbilityLink::LinkFlag: bit 0 Prevent Cast, bit 1 Skip on CC).  character_action.link_mode / link_flags; cleared with the link
+    uint8 linkMode{0};
+    uint8 linkFlags{0};
 
     // helpers
     [[nodiscard]] ActionButtonType GetType() const { return ActionButtonType(ACTION_BUTTON_TYPE(packedData)); }
@@ -296,16 +300,23 @@ struct ActionButton
         {
             packedData = newData;
             linkSpell = 0;  // MergedWorlds 29-E1: another action (or the button re-made after a removal) drops the link (spec 3.3, design check S2)
+            linkMode = 0;   // MergedWorlds 29-L C3: and its mode and settings
+            linkFlags = 0;
             if (uState != ACTIONBUTTON_NEW)
                 uState = ACTIONBUTTON_CHANGED;
         }
     }
-    // MergedWorlds 29-E1: marks the row changed only when the link differs, so a load or an unchanged set never rewrites it
-    void SetLinkSpell(uint32 partner)
+    // MergedWorlds 29-E1: marks the row changed only when the link differs, so a load or an unchanged set never rewrites it.  29-L C3: the mode and
+    // the settings are part of the link (a change of either alone marks the row changed; an unlink, partner 0, stores 0 and 0)
+    void SetLinkSpell(uint32 partner, uint8 mode = 0, uint8 flags = 0)
     {
-        if (partner != linkSpell)
+        if (!partner)
+            mode = flags = 0;
+        if (partner != linkSpell || mode != linkMode || flags != linkFlags)
         {
             linkSpell = partner;
+            linkMode = mode;
+            linkFlags = flags;
             if (uState != ACTIONBUTTON_NEW)
                 uState = ACTIONBUTTON_CHANGED;
         }
@@ -3916,7 +3927,7 @@ public:
     ActionButton const* GetActionButton(uint8 button);
     // MergedWorlds 29-E1 (research 29 section 3.3): the Ability Link on a live button (MWAbilityLink.h).  Set returns false when the button is
     // empty or deleted; it marks the row changed only when the link differs
-    bool SetActionButtonLink(uint8 button, uint32 partner);
+    bool SetActionButtonLink(uint8 button, uint32 partner, uint8 mode = 0, uint8 flags = 0);    // MergedWorlds 29-L C3: mode, flags
     [[nodiscard]] ActionButtonList const& GetActionButtons() const { return m_actionButtons; }
     void SendInitialActionButtons() const { SendActionButtons(1); }
     void SendActionButtons(uint32 state) const;

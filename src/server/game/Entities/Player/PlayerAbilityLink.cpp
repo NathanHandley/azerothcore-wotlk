@@ -31,6 +31,13 @@
  * lambda (StartTick), keyed on activeSerial like ExpiryTick: it runs on the player's map thread in WorldObject::Update, before the same update's
  * spells (Unit::Update), is killed with the player's events at logout (Unit::CleanupBeforeRemoveFromMap), and does nothing after an interrupt,
  * a failure, a map change or a new press (each bumps the serial).  A pushback is read from the trigger's own Spell (GetCastTimeRemaining).
+ *
+ * MergedWorlds 29-L C3 (PLAN-29L Rev 2: 2.2, 2.4, 2.5, 2.8 Q-R2): target modes and the two per-link settings.  The press (PressTargetStep, from
+ * Decide and from the CheckCast hook) checks that a unit valid for the link's mode exists; the partner's start picks it (PickPartnerTarget) and
+ * runs the crowd-control test.  A pair whose partner starts at the press (a blend, an align with no delay, the instant pair) is picked in Decide
+ * itself, before the trigger's cast time is changed, so a skip there leaves the trigger its own time.  Everything runs on the player's map thread:
+ * the candidates are the units of the player's own map (a grid search and the player's combat references), read and never kept past the call;
+ * the pick keeps guids only.
  */
 
 #include "MWAbilityLink.h"
@@ -40,6 +47,7 @@
 #include "Creature.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
+#include "EQMovementHooks.h"
 #include "GameTime.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
@@ -54,6 +62,7 @@
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
+#include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StringFormat.h"
@@ -65,6 +74,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <list>
 #include <map>
 
 namespace
@@ -199,6 +209,29 @@ namespace
 
     // ------------------------------------------------------------------ per-player state
 
+    // MergedWorlds 29-L C3 (PLAN-29L 2.2): what the trigger aimed at when it was pressed: its unit target, its place (a Place trigger), and the
+    // focus 0x561 sent (Q-R2: read at the press)
+    struct PressTargets
+    {
+        ObjectGuid unit;
+        bool hasDest = false;
+        Position dest;
+        ObjectGuid focus;
+    };
+
+    // MergedWorlds 29-L C3 (PLAN-29L 2.2): the partner's target as its start picked it.  unit: the partner's unit (the player for Self, Around and
+    // Cone; the trigger's unit for a Place partner after a unit trigger, whose position is read again at the cast); hasDest: a Place partner lands
+    // on dest (the trigger's place, else that unit's position at the pick, else the player's)
+    struct PartnerPick
+    {
+        bool picked = false;
+        uint8 mode = MWAbilityLink::MODE_DEFAULT;
+        ObjectGuid unit;
+        bool hasDest = false;
+        Position dest;
+        std::string what;                           // the log's words: the target, its health, the candidates
+    };
+
     struct LinkState : public DataMap::Base
     {
         // The pending intent (0x561, or .mwlink arm)
@@ -209,6 +242,7 @@ namespace
         uint32 intentPartner = 0;
         uint8 intentButton = 0;
         uint64 intentMs = 0;
+        ObjectGuid intentFocus;                     // MergedWorlds 29-L C3 (Q-R2): 0x561's focus guid (empty when the mode is not Focus)
 
         // The press decided in OnSpellCalcCastTime; with result 0, the joint cast until the trigger goes, is cancelled or expires
         bool activeValid = false;
@@ -221,13 +255,19 @@ namespace
         uint8 activeResult = MWAbilityLink::RESULT_NONE;
         uint32 activeJointMs = 0;
         uint32 activeTriggerMs = 0;                 // the trigger's own cast time at the press (review S3)
-        uint64 activePressMs = 0;
-        ObjectGuid activeTarget;
+        uint64 activePressMs = 0;                   // 29-L C3: the trigger's unit target is in activeTargets (PressTargets)
         uint32 activeSerial = 0;                    // bumped at every new or ended record: the expiry and start lambdas' key
         // MergedWorlds 29-L C2 (PLAN-29L 2.3): the press's plan (Decide; mode TIMING_NONE when it went alone before the plan), and whether the
-        // partner has started (StartPartner: the apparition is summoned there; 29-L C3 picks the target there)
+        // partner has started (StartPartner: the apparition is summoned there; since 29-L C3 the target is picked there too
+        // unless the press picked it)
         MWAbilityLink::Timing activeTiming;
         bool activePartnerStarted = false;
+        // MergedWorlds 29-L C3 (PLAN-29L 2.2, 2.4): the link's mode as the press resolved it, its settings, what the trigger aimed at (its unit, its
+        // place, 0x561's focus), and the partner's target once picked (at the press for a start there, else at the start)
+        uint8 activeMode = MWAbilityLink::MODE_DEFAULT;
+        uint8 activeFlags = 0;
+        PressTargets activeTargets;
+        PartnerPick activePick;
 
         // The link cooldown (not saved, Q11)
         uint64 cooldownUntilMs = 0;
@@ -407,15 +447,19 @@ namespace
 
     // Range and sight of the partner from the player (spec 3.4 step 5): the partner's own range with the player's range spell mods and the MW range
     // hooks (SpellInfo::GetMaxRange), checked as Spell::CheckRange checks a ranged spell (combat reach), plus the minimum range and line of sight
+    // MergedWorlds 29-L C3 (PLAN-29L 2.2): yourself is always in range; a friendly target is measured with the spell's friendly range
     bool InPartnerRange(Player* player, Unit* target, SpellInfo const* partner, std::string& why)
     {
-        float const maxRange = partner->GetMaxRange(false, player);
+        if (target == player)
+            return true;
+        bool const positive = player->IsFriendlyTo(target);
+        float const maxRange = partner->GetMaxRange(positive, player);
         if (maxRange > 0.0f && !player->IsWithinCombatRange(target, maxRange))
         {
             why = Acore::StringFormat("the target is out of the partner's range ({:.1f} yd)", maxRange);
             return false;
         }
-        float const minRange = partner->GetMinRange(false);
+        float const minRange = partner->GetMinRange(positive);
         if (minRange > 0.0f && player->IsWithinCombatRange(target, minRange))
         {
             why = Acore::StringFormat("the target is inside the partner's minimum range ({:.1f} yd)", minRange);
@@ -1095,15 +1139,300 @@ namespace
             st->activeJointMs, &st->activeTiming);
     }
 
+    // ------------------------------------------------------------------ 29-L C3: target modes (PLAN-29L 2.2) and the two settings (2.4)
+
+    // A unit's words in the pick lines: "<name> (player <low guid>)" or "<name> (creature <entry> guid <low guid>)", with its health
+    std::string UnitLabel(Unit const* unit)
+    {
+        if (!unit)
+            return "none";
+        if (unit->IsPlayer())
+            return Acore::StringFormat("{} (player {}) hp {}/{}", unit->GetName(), unit->GetGUID().GetCounter(), unit->GetHealth(), unit->GetMaxHealth());
+        return Acore::StringFormat("{} (creature {} guid {}) hp {}/{}", unit->GetName(), unit->GetEntry(), unit->GetGUID().GetCounter(), unit->GetHealth(),
+            unit->GetMaxHealth());
+    }
+
+    // The partner may take target on this side (PLAN-29L 2.2): alive, in the world, on the player's map; a friendly partner assists it (and never
+    // the player when the partner can't be self-cast), an enemy partner attacks it, a two-sided partner does either; Self is the player only
+    bool IsValidForSide(Player* player, Unit* target, SpellInfo const* partner, MWAbilityLink::LinkSide side)
+    {
+        if (!target || !target->IsInWorld() || !target->IsAlive() || target->FindMap() != player->FindMap())
+            return false;
+        bool const self = target == player;
+        bool const assist = !(self && partner->HasAttribute(SPELL_ATTR1_EXCLUDE_CASTER)) && player->_IsValidAssistTarget(target, partner);
+        switch (side)
+        {
+            case MWAbilityLink::SIDE_SELF:   return self;
+            case MWAbilityLink::SIDE_FRIEND: return assist;
+            case MWAbilityLink::SIDE_ENEMY:  return !self && player->IsValidAttackTarget(target, partner);
+            case MWAbilityLink::SIDE_TWO:    return assist || (!self && player->IsValidAttackTarget(target, partner));
+            default:                         return false;
+        }
+    }
+
+    // A candidate of the HP modes: the unit, its tier (players: 0 your party, yourself included; 1 your raid; 2 other friendly players), the HP read
+    struct Candidate
+    {
+        Unit* unit;
+        uint8 tier;
+    };
+
+    // The player modes' candidates (PLAN-29L 2.2): friendly players, never NPCs, alive, that the partner may assist, in its range and sight.  The
+    // search is the player's own map (a grid search of the partner's friendly range + 10 yd; a range of 0 is yourself only)
+    std::vector<Candidate> FriendlyPlayers(Player* player, SpellInfo const* partner)
+    {
+        std::vector<Candidate> out;
+        float const maxRange = partner->GetMaxRange(true, player);
+        std::list<Player*> players;
+        if (maxRange > 0.0f)
+        {
+            float const radius = maxRange + 10.0f;
+            Acore::AnyPlayerInObjectRangeCheck checker(player, radius, true, false);
+            Acore::PlayerListSearcher<Acore::AnyPlayerInObjectRangeCheck> searcher(player, players, checker);
+            Cell::VisitObjects(player, searcher, radius);
+        }
+        if (std::find(players.begin(), players.end(), player) == players.end())
+            players.push_back(player);
+        std::string unused;
+        for (Player* other : players)
+        {
+            if (!IsValidForSide(player, other, partner, MWAbilityLink::SIDE_FRIEND) || !InPartnerRange(player, other, partner, unused))
+                continue;
+            uint8 const tier = (other == player || player->IsInSameGroupWith(other)) ? 0 : player->IsInSameRaidWith(other) ? 1 : 2;
+            out.push_back({ other, tier });
+        }
+        std::sort(out.begin(), out.end(), [](Candidate const& a, Candidate const& b) { return a.unit->GetGUID() < b.unit->GetGUID(); });
+        return out;
+    }
+
+    // The enemy modes' candidates (PLAN-29L 2.2): the units in combat with the player (its attackers and its own combat references, PvE and PvP),
+    // alive, on its map, that the partner may attack, in its range and sight.  One tier
+    std::vector<Candidate> CombatEnemies(Player* player, SpellInfo const* partner)
+    {
+        std::vector<Unit*> units(player->getAttackers().begin(), player->getAttackers().end());
+        for (auto const& [guid, ref] : player->GetCombatManager().GetPvECombatRefs())
+            units.push_back(ref->GetOther(player));
+        for (auto const& [guid, ref] : player->GetCombatManager().GetPvPCombatRefs())
+            units.push_back(ref->GetOther(player));
+        std::sort(units.begin(), units.end());
+        units.erase(std::unique(units.begin(), units.end()), units.end());
+        std::vector<Candidate> out;
+        std::string unused;
+        for (Unit* unit : units)
+            if (IsValidForSide(player, unit, partner, MWAbilityLink::SIDE_ENEMY) && InPartnerRange(player, unit, partner, unused))
+                out.push_back({ unit, 0 });
+        std::sort(out.begin(), out.end(), [](Candidate const& a, Candidate const& b) { return a.unit->GetGUID() < b.unit->GetGUID(); });
+        return out;
+    }
+
+    // The HP modes' choice: the lowest tier, then the highest max HP or the lowest current HP (whole points), then the lowest guid (ObjectGuid's
+    // order: the raw 64-bit value), so the pick is the same every time
+    Unit* ChooseByHealth(std::vector<Candidate> const& candidates, bool highestMax)
+    {
+        Candidate const* best = nullptr;
+        for (Candidate const& c : candidates)
+        {
+            if (!best)
+            {
+                best = &c;
+                continue;
+            }
+            if (c.tier != best->tier)
+            {
+                if (c.tier < best->tier)
+                    best = &c;
+                continue;
+            }
+            uint32 const value = highestMax ? c.unit->GetMaxHealth() : c.unit->GetHealth();
+            uint32 const bestValue = highestMax ? best->unit->GetMaxHealth() : best->unit->GetHealth();
+            if ((highestMax ? value > bestValue : value < bestValue) || (value == bestValue && c.unit->GetGUID() < best->unit->GetGUID()))
+                best = &c;
+        }
+        return best ? best->unit : nullptr;
+    }
+
+    std::string DescribeCandidates(std::vector<Candidate> const& candidates)
+    {
+        std::string text;
+        for (Candidate const& c : candidates)
+            text += Acore::StringFormat("{}{} tier {}", text.empty() ? "" : "; ", UnitLabel(c.unit), uint32(c.tier));
+        return text;
+    }
+
+    // PLAN-29L 2.2 and 2.4: the partner's target for mode.  RESULT_LINKED with pick filled; RESULT_SKIPPED_NO_TARGET when no unit is valid for the
+    // mode (why names it); RESULT_RANGE_OR_SIGHT when the one unit of Same Target or Focus is valid but out of the partner's range or sight, or a
+    // Place partner's spot is.  Side-effect free: the press's existence check (PressTargetStep) and the partner's start both call it
+    uint8 PickPartnerTarget(Player* player, SpellInfo const* partner, uint8 mode, PressTargets const& press, PartnerPick& pick, std::string& why)
+    {
+        pick = PartnerPick();
+        pick.mode = mode;
+        MWAbilityLink::LinkSide const side = MWAbilityLink::GetLinkSide(partner);
+        switch (mode)
+        {
+            case MWAbilityLink::MODE_SELF:
+                pick.unit = player->GetGUID();
+                pick.what = "yourself";
+                break;
+            case MWAbilityLink::MODE_SAME_TARGET:
+            case MWAbilityLink::MODE_FOCUS:
+            {
+                bool const focus = mode == MWAbilityLink::MODE_FOCUS;
+                ObjectGuid const guid = focus ? press.focus : press.unit;
+                Unit* target = guid.IsEmpty() ? nullptr : ObjectAccessor::GetUnit(*player, guid);
+                if (!IsValidForSide(player, target, partner, side))
+                {
+                    std::string const named = target ? UnitLabel(target) : guid.ToString();
+                    if (guid.IsEmpty())
+                        why = focus ? "no focus was sent with the press (0x561)" : "the trigger has no unit target";
+                    else
+                        why = Acore::StringFormat("{} {} is gone, dead or not a unit the partner can take", focus ? "the focus" : "the trigger's target", named);
+                    return MWAbilityLink::RESULT_SKIPPED_NO_TARGET;
+                }
+                if (!InPartnerRange(player, target, partner, why))
+                {
+                    why = Acore::StringFormat("{} ({})", why, UnitLabel(target));
+                    return MWAbilityLink::RESULT_RANGE_OR_SIGHT;
+                }
+                pick.unit = target->GetGUID();
+                pick.what = Acore::StringFormat("{} {}", focus ? "the focus" : "the trigger's target", UnitLabel(target));
+                break;
+            }
+            case MWAbilityLink::MODE_PLAYER_HIGHEST_MAX_HP:
+            case MWAbilityLink::MODE_PLAYER_LOWEST_CURRENT_HP:
+            case MWAbilityLink::MODE_ENEMY_LOWEST_CURRENT_HP:
+            case MWAbilityLink::MODE_ENEMY_HIGHEST_MAX_HP:
+            {
+                bool const players = mode == MWAbilityLink::MODE_PLAYER_HIGHEST_MAX_HP || mode == MWAbilityLink::MODE_PLAYER_LOWEST_CURRENT_HP;
+                bool const highestMax = mode == MWAbilityLink::MODE_PLAYER_HIGHEST_MAX_HP || mode == MWAbilityLink::MODE_ENEMY_HIGHEST_MAX_HP;
+                std::vector<Candidate> const candidates = players ? FriendlyPlayers(player, partner) : CombatEnemies(player, partner);
+                Unit* chosen = ChooseByHealth(candidates, highestMax);
+                if (!chosen)
+                {
+                    why = players ? "no friendly player alive in the partner's range and sight" :
+                        "no enemy in combat with you alive in the partner's range and sight";
+                    return MWAbilityLink::RESULT_SKIPPED_NO_TARGET;
+                }
+                pick.unit = chosen->GetGUID();
+                pick.what = Acore::StringFormat("{} (of {}: {})", UnitLabel(chosen), candidates.size(), DescribeCandidates(candidates));
+                break;
+            }
+            case MWAbilityLink::MODE_FOLLOW_TRIGGER:
+            {
+                MWAbilityLink::TargetKind const kind = MWAbilityLink::GetTargetKind(partner);
+                if (kind != MWAbilityLink::KIND_PLACE)
+                {
+                    // Around and Cone fire from the player
+                    pick.unit = player->GetGUID();
+                    pick.what = Acore::StringFormat("from you ({})", MWAbilityLink::TargetKindName(kind));
+                    break;
+                }
+                // A Place partner lands on the trigger's place, or on its unit's position, else on the player's
+                Unit* unit = press.unit.IsEmpty() ? nullptr : ObjectAccessor::GetUnit(*player, press.unit);
+                pick.hasDest = true;
+                if (press.hasDest)
+                {
+                    pick.dest = press.dest;
+                    pick.what = "the trigger's place";
+                }
+                else if (unit && unit->IsInWorld() && unit->FindMap() == player->FindMap() && unit != player)
+                {
+                    pick.unit = unit->GetGUID();
+                    pick.dest = unit->GetPosition();
+                    pick.what = Acore::StringFormat("the trigger's target's position, {}", UnitLabel(unit));
+                }
+                else
+                {
+                    pick.dest = player->GetPosition();
+                    pick.what = "your position (the trigger has no place and no other unit)";
+                }
+                pick.what += Acore::StringFormat(" x {:.2f} y {:.2f} z {:.2f}", pick.dest.GetPositionX(), pick.dest.GetPositionY(), pick.dest.GetPositionZ());
+                float const maxRange = partner->GetMaxRange(false, player);
+                if (maxRange > 0.0f && !player->IsWithinDist3d(&pick.dest, maxRange))
+                {
+                    why = Acore::StringFormat("the place is out of the partner's range ({:.1f} yd): {}", maxRange, pick.what);
+                    return MWAbilityLink::RESULT_RANGE_OR_SIGHT;
+                }
+                if (!player->IsWithinLOS(pick.dest.GetPositionX(), pick.dest.GetPositionY(), pick.dest.GetPositionZ()))
+                {
+                    why = "the place is not in sight: " + pick.what;
+                    return MWAbilityLink::RESULT_RANGE_OR_SIGHT;
+                }
+                break;
+            }
+            default:
+                why = Acore::StringFormat("target mode {} is not a mode", uint32(mode));
+                return MWAbilityLink::RESULT_SKIPPED_NO_TARGET;
+        }
+        pick.picked = true;
+        return MWAbilityLink::RESULT_LINKED;
+    }
+
+    // PLAN-29L 2.4, Skip on crowd control: true (why filled) when the link has the setting, the partner is hostile to its picked unit (an enemy
+    // partner; a two-sided one on an enemy; a Place, Around or Cone partner whose spell is not positive, on the trigger's unit) and that unit has a
+    // control the partner's landing would break (MWAbilityLink::IsBreakableControl: the core test, then the world handlers' seam)
+    bool SkipForControl(Player* player, uint8 flags, SpellInfo const* partner, PartnerPick const& pick, std::string& why)
+    {
+        if (!(flags & MWAbilityLink::LINK_FLAG_SKIP_ON_CC) || pick.unit.IsEmpty() || pick.unit == player->GetGUID())
+            return false;
+        Unit* target = ObjectAccessor::GetUnit(*player, pick.unit);
+        if (!target)
+            return false;
+        bool hostile = false;
+        switch (MWAbilityLink::GetLinkSide(partner))
+        {
+            case MWAbilityLink::SIDE_ENEMY:  hostile = true; break;
+            case MWAbilityLink::SIDE_TWO:    hostile = player->IsValidAttackTarget(target, partner); break;
+            case MWAbilityLink::SIDE_FOLLOW: hostile = !partner->IsPositive(); break;
+            default:                         break;
+        }
+        std::string what;
+        if (!hostile || !MWAbilityLink::IsBreakableControl(target, partner, &what))
+            return false;
+        why = Acore::StringFormat("Skip on crowd control: {} has {}, which the partner would break", UnitLabel(target), what);
+        return true;
+    }
+
+    // MergedWorlds 29-L C3: the INFO line of a pick (the proof reads it)
+    void LogPick(Player* player, LinkState const* st, char const* from)
+    {
+        LOG_INFO(LOG_NAME, "Press of {} ({}): {} + {}: target mode {} ({}), flags {}, picks {} ({})", player->GetName(), player->GetGUID().GetCounter(),
+            st->activeTrigger, st->activePartner, MWAbilityLink::TargetModeName(st->activePick.mode), uint32(st->activePick.mode), uint32(st->activeFlags),
+            st->activePick.what, from);
+    }
+
     // MergedWorlds 29-L C2 (PLAN-29L 2.3, Nathan's (a)): the partner starts.  Once per press (activePartnerStarted), from the first of: OnPrepare (a
     // blended pair, or an aligned one with no delay), StartTick (an aligned delay), OnCast (an aligned instant partner, the instant pair, or a
     // tick not yet run at the finish).  leftMs: the joint cast's time left (the trigger's GetCastTimeRemaining, 0 at the finish), the apparition's
     // shown ms, so the client's pre-cast ends with the cast.  The apparition is summoned and placed here (the SummonOrReuse call site moved from
-    // OnPrepare; T3's internals unchanged).  29-L C3 adds the target pick and the crowd-control check here
-    void StartPartner(Player* player, LinkState* st, uint32 leftMs, char const* from)
+    // OnPrepare; T3's internals unchanged).  MergedWorlds 29-L C3 (PLAN-29L 2.2, 2.4): the target pick and the crowd-control test run here unless
+    // the press ran them (a start at the press).  Nothing valid, or Skip on CC: the partner alone is skipped whatever If no target says (code 13
+    // or 14, the record ends, the trigger goes on alone, no link cooldown), and false is returned
+    bool StartPartner(Player* player, LinkState* st, uint32 leftMs, char const* from)
     {
         if (st->activePartnerStarted)
-            return;
+            return true;
+        SpellInfo const* partnerInfo = sSpellMgr->GetSpellInfo(st->activePartner);
+        if (!st->activePick.picked)
+        {
+            std::string why;
+            uint8 code = partnerInfo ? PickPartnerTarget(player, partnerInfo, st->activeMode, st->activeTargets, st->activePick, why) :
+                uint8(MWAbilityLink::RESULT_SKIPPED_NO_TARGET);
+            if (code == MWAbilityLink::RESULT_LINKED && SkipForControl(player, st->activeFlags, partnerInfo, st->activePick, why))
+                code = MWAbilityLink::RESULT_SKIPPED_CONTROL;
+            else if (code != MWAbilityLink::RESULT_LINKED)
+                code = MWAbilityLink::RESULT_SKIPPED_NO_TARGET;     // a range or sight failure at the start is "no target now" too
+            if (code != MWAbilityLink::RESULT_LINKED)
+            {
+                LOG_INFO(LOG_NAME, "Press of {} ({}): {} + {}: at the partner's start ({}), target mode {} ({}): the partner is left out, code {} ({}): {}",
+                    player->GetName(), player->GetGUID().GetCounter(), st->activeTrigger, st->activePartner, from,
+                    MWAbilityLink::TargetModeName(st->activeMode), uint32(st->activeMode), uint32(code), MWAbilityLink::ResultName(code), why);
+                FinishActive(player, st, code, why);
+                return false;
+            }
+            LogPick(player, st, Acore::StringFormat("picked at the start, from {}", from).c_str());
+        }
+        else
+            LogPick(player, st, "picked at the press");
         st->activePartnerStarted = true;
         uint64 const now = NowMs();
         uint64 const press = st->activePressMs;
@@ -1114,7 +1443,9 @@ namespace
         uint64 const castEnd = press + std::max<uint64>(st->activeJointMs, triggerInfo ? triggerInfo->StartRecoveryTime : 0);
         uint64 const leaveAt = std::max<uint64>(press + uint64(MWAbilityLink::GetInt(MWAbilityLink::SETTING_MIN_FORM_TIME)),
             castEnd + uint64(MWAbilityLink::GetInt(MWAbilityLink::SETTING_LINGER)));
-        Unit* target = ObjectAccessor::GetUnit(*player, st->activeTarget);
+        // 29-L C3: T3's contract, the target last: the picked unit (it faces it, a melee partner stands beside it); null for Self, Around, Cone and a
+        // Place partner (beside the player)
+        Unit* target = st->activePick.hasDest || st->activePick.unit == player->GetGUID() ? nullptr : ObjectAccessor::GetUnit(*player, st->activePick.unit);
         LOG_INFO(LOG_NAME, "Press of {} ({}): {} + {}: the partner starts at +{} ms ({}, from {}; planned +{} ms, {} ms of the joint cast left)",
             player->GetName(), player->GetGUID().GetCounter(), st->activeTrigger, st->activePartner, now - std::min(now, press),
             MWAbilityLink::TimingName(timing.mode), from, timing.startDelayMs, leftMs);
@@ -1126,6 +1457,7 @@ namespace
         if (timing.mode == MWAbilityLink::TIMING_ALIGN && timing.startDelayMs > 0)
             MWAbilityLink::SendLinkState(player, MWAbilityLink::STATE_PRESS, MWAbilityLink::RESULT_PARTNER_STARTED, st->activeCastCount, st->activeTrigger,
                 st->activePartner, st->activeJointMs, &timing);
+        return true;
     }
 
     // MergedWorlds 29-L C2: an aligned partner's start, J - P after the press.  Keyed on the serial (FinishActive, RemoveNow and OnMapChanged bump
@@ -1153,14 +1485,16 @@ namespace
         StartPartner(player, st, uint32(left), "the start tick");
     }
 
-    // Spec 3.4's order, steps 1-7 (step 8, the dry CheckCast, waits for 29-L2).  Returns the code; why for a go-alone.  MergedWorlds 29-L C2
-    // (PLAN-29L 2.3): timing is the press's plan (PlanTiming), filled once the pair has passed the target and range steps; the cost step checks
-    // it (the surcharge included, Q-R4) and the moving step applies only when its joint time is above 0 (an instant pair goes while moving)
-    uint8 Decide(Player* player, Spell* spell, uint32 partner, int32 castTime, MWAbilityLink::Timing& timing, std::string& why)
+    // MergedWorlds 29-L C3 (PLAN-29L 2.2, 2.4): the press's steps up to the existence check, shared by Decide and the CheckCast hook (Prevent Cast):
+    // CheckPair at the press, links on, the cast-time cheat, both cooldowns, then the link's mode (ResolveMode) and whether a unit valid for it
+    // exists now (PickPartnerTarget; pick holds it).  RESULT_NONE when every step passes, else the code (RESULT_SKIPPED_NO_TARGET: none valid;
+    // RESULT_RANGE_OR_SIGHT: the one unit of Same Target or Focus, or a Place partner's spot, is out of range or sight).  Side-effect free
+    uint8 PressTargetStep(Player* player, Spell* spell, uint32 partner, uint8 storedMode, PressTargets const& press, uint8& mode, PartnerPick& pick,
+        std::string& why)
     {
-        timing = MWAbilityLink::Timing();
         SpellInfo const* trigger = spell->GetSpellInfo();
         SpellInfo const* partnerInfo = sSpellMgr->GetSpellInfo(partner);
+        mode = MWAbilityLink::MODE_DEFAULT;
         if (!MWAbilityLink::CheckPair(player, trigger->Id, partner, true, why))
             return MWAbilityLink::RESULT_NOT_LINKABLE;
         if (!MWAbilityLink::IsEnabled())
@@ -1173,15 +1507,6 @@ namespace
         {
             why = "the GM cast-time cheat is on (.cheat casttime off)";
             return MWAbilityLink::RESULT_NOT_LINKABLE;
-        }
-        // MergedWorlds 29-L C1 (PLAN-29L 2.6): the set takes every kind with a target mode, but until 29-L C3 (target modes) the press keeps
-        // 29-E1's one-enemy shape, so another pair goes alone.  The partner's half is this kind test; the trigger's half is the unit-target check
-        // below (a friendly, self or ground trigger has no unit target, or one the partner can't attack: RESULT_KIND).  C3 replaces both halves.
-        // (29-L C2 removed the instant tests: instants are timed by PlanTiming)
-        if (MWAbilityLink::GetTargetKind(partnerInfo) != MWAbilityLink::KIND_ENEMY)
-        {
-            why = Acore::StringFormat("the partner is kind {} (target modes: 29-L C3)", MWAbilityLink::TargetKindName(MWAbilityLink::GetTargetKind(partnerInfo)));
-            return MWAbilityLink::RESULT_KIND;
         }
 
         LinkState const* st = FindState(player);
@@ -1196,16 +1521,42 @@ namespace
             why = Acore::StringFormat("the partner is cooling down ({} ms left)", player->GetSpellCooldownDelay(partner));
             return MWAbilityLink::RESULT_PARTNER_COOLING;
         }
-        // 29-E1's one-enemy shape, the trigger's half (kept until 29-L C3, with the partner kind test above): the trigger's unit target must be
-        // one the partner may attack
-        Unit* target = spell->m_targets.GetUnitTarget();
-        if (!target || !target->IsAlive() || target == player || !player->IsValidAttackTarget(target, partnerInfo))
+
+        // MergedWorlds 29-L C3 (PLAN-29L 2.2, 2.4): the link's mode replaces 29-E1's one-enemy shape (the partner kind test and the trigger's
+        // unit-target check).  At the press only the existence check: some unit valid for the mode
+        mode = MWAbilityLink::ResolveMode(trigger, partnerInfo, storedMode);
+        uint8 const code = PickPartnerTarget(player, partnerInfo, mode, press, pick, why);
+        if (code != MWAbilityLink::RESULT_LINKED)
         {
-            why = "the target is not an enemy the partner can take";
-            return MWAbilityLink::RESULT_KIND;
+            why = Acore::StringFormat("target mode {} ({}): {}", MWAbilityLink::TargetModeName(mode), uint32(mode), why);
+            return code;
         }
-        if (!InPartnerRange(player, target, partnerInfo, why))
-            return MWAbilityLink::RESULT_RANGE_OR_SIGHT;
+        return MWAbilityLink::RESULT_NONE;
+    }
+
+    // Spec 3.4's order, steps 1-7 (step 8, the dry CheckCast, waits for 29-L2).  Returns the code; why for a go-alone.  MergedWorlds 29-L C2
+    // (PLAN-29L 2.3): timing is the press's plan (PlanTiming), filled once the pair has passed the target and range steps; the cost step checks
+    // it (the surcharge included, Q-R4) and the moving step applies only when its joint time is above 0 (an instant pair goes while moving).
+    // MergedWorlds 29-L C3 (PLAN-29L 2.2, 2.4): the target step is PressTargetStep (the link's mode; If no target: Ignore Triggered goes alone with
+    // code 13 here, Prevent Cast was refused before, in OnCheckCast).  A pair whose partner starts at the press (a blend, an align with no delay,
+    // the instant pair) keeps the pick and runs the crowd-control test here, before its cast time is changed: a skip leaves the trigger its own
+    // time (no free shortened cast) and starts no link cooldown
+    uint8 Decide(Player* player, Spell* spell, uint32 partner, int32 castTime, uint8 storedMode, uint8 flags, PressTargets const& press,
+        MWAbilityLink::Timing& timing, uint8& mode, PartnerPick& pick, std::string& why)
+    {
+        timing = MWAbilityLink::Timing();
+        pick = PartnerPick();
+        SpellInfo const* trigger = spell->GetSpellInfo();
+        SpellInfo const* partnerInfo = sSpellMgr->GetSpellInfo(partner);
+        PartnerPick found;
+        uint8 const step = PressTargetStep(player, spell, partner, storedMode, press, mode, found, why);
+        if (step != MWAbilityLink::RESULT_NONE)
+        {
+            if (step == MWAbilityLink::RESULT_SKIPPED_NO_TARGET || step == MWAbilityLink::RESULT_RANGE_OR_SIGHT)
+                why += (flags & MWAbilityLink::LINK_FLAG_PREVENT_CAST) ? " (Prevent Cast: not stopped at the CheckCast step; goes alone)" :
+                    " (If no target: Ignore Triggered)";
+            return step;
+        }
 
         // MergedWorlds 29-L C2: the plan.  The trigger's time is the one this hook was given (its mods applied), its cost its own Spell's (Spell::
         // prepare, before the cast-time hook; recalculating it with the Spell could consume a spell mod charge a second time); the partner has no
@@ -1221,6 +1572,14 @@ namespace
             why = "moving";
             return MWAbilityLink::RESULT_MOVING;
         }
+
+        // MergedWorlds 29-L C3: a start at the press is picked now (the same tick as OnPrepare's StartPartner)
+        if (plan.mode != MWAbilityLink::TIMING_ALIGN || plan.startDelayMs == 0)
+        {
+            if (SkipForControl(player, flags, partnerInfo, found, why))
+                return MWAbilityLink::RESULT_SKIPPED_CONTROL;
+            pick = found;
+        }
         timing = plan;
         return MWAbilityLink::RESULT_LINKED;
     }
@@ -1228,12 +1587,12 @@ namespace
 
 // ====================================================================== Player
 
-bool Player::SetActionButtonLink(uint8 button, uint32 partner)
+bool Player::SetActionButtonLink(uint8 button, uint32 partner, uint8 mode, uint8 flags)
 {
     ActionButtonList::iterator itr = m_actionButtons.find(button);
     if (itr == m_actionButtons.end() || itr->second.uState == ACTIONBUTTON_DELETED)
         return false;
-    itr->second.SetLinkSpell(partner);
+    itr->second.SetLinkSpell(partner, mode, flags);     // MergedWorlds 29-L C3: with the target mode and the settings
     return true;
 }
 
@@ -1398,9 +1757,199 @@ char const* MWAbilityLink::ResultName(uint8 result)
         case RESULT_PARTNER_FAILED:  return "partner not cast at the finish";
         case RESULT_INTERRUPTED:     return "joint cast interrupted";
         case RESULT_WENT:            return "went";
+        // 29-L C3 (PLAN-29L 2.5's "skipped, no target", "skipped, crowd control", "refused, no target (Prevent)"), worded for the log without
+        // errgate's problem words (the client has its own texts for the codes)
+        case RESULT_SKIPPED_NO_TARGET: return "no target: the partner is left out";
+        case RESULT_SKIPPED_CONTROL:   return "crowd control: the partner is left out";
+        case RESULT_REFUSED_NO_TARGET: return "no target: Prevent Cast stops the press";
         case RESULT_PARTNER_STARTED: return "partner started";     // 29-L C2
         default:                     return "none";
     }
+}
+
+// ====================================================================== 29-L C3: target modes (PLAN-29L 2.2) and the crowd-control test (2.4)
+
+MWAbilityLink::LinkSide MWAbilityLink::GetLinkSide(SpellInfo const* spellInfo)
+{
+    switch (GetTargetKind(spellInfo))
+    {
+        case KIND_SELF:
+            return SIDE_SELF;
+        case KIND_PLACE:
+        case KIND_AROUND:
+        case KIND_CONE:
+            return SIDE_FOLLOW;
+        case KIND_FRIEND:
+        case KIND_ENEMY:
+            break;
+        default:
+            return SIDE_NONE;
+    }
+    // TARGET_UNIT_TARGET_ANY with a positive and a negative effect is two-sided; else the C1 map's side (ANY by IsPositive).  The TargetA read is
+    // GetTargetKind's: the first non-empty effect's
+    if (FirstTargetA(spellInfo) == uint32(TARGET_UNIT_TARGET_ANY))
+    {
+        bool positive = false;
+        bool negative = false;
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+        {
+            if (!spellInfo->Effects[i].IsEffect())
+                continue;
+            if (spellInfo->IsPositiveEffect(i))
+                positive = true;
+            else
+                negative = true;
+        }
+        if (positive && negative)
+            return SIDE_TWO;
+    }
+    return GetTargetKind(spellInfo) == KIND_FRIEND ? SIDE_FRIEND : SIDE_ENEMY;
+}
+
+uint32 MWAbilityLink::GetOfferedModes(SpellInfo const* trigger, SpellInfo const* partner)
+{
+    if (!trigger || !partner)
+        return 0;
+    LinkSide const triggerSide = GetLinkSide(trigger);
+    LinkSide const partnerSide = GetLinkSide(partner);
+    bool const triggerFriend = triggerSide == SIDE_FRIEND || triggerSide == SIDE_TWO;
+    bool const triggerEnemy = triggerSide == SIDE_ENEMY || triggerSide == SIDE_TWO;
+    auto bit = [](TargetMode mode) { return uint32(1) << mode; };
+    uint32 modes = 0;
+    switch (partnerSide)
+    {
+        case SIDE_SELF:
+            modes = bit(MODE_SELF);
+            break;
+        case SIDE_FOLLOW:
+            modes = bit(MODE_FOLLOW_TRIGGER);
+            break;
+        case SIDE_FRIEND:
+        case SIDE_ENEMY:
+        case SIDE_TWO:
+        {
+            bool const friendList = partnerSide != SIDE_ENEMY;
+            bool const enemyList = partnerSide != SIDE_FRIEND;
+            if (friendList)
+            {
+                if (!partner->HasAttribute(SPELL_ATTR1_EXCLUDE_CASTER))
+                    modes |= bit(MODE_SELF);
+                modes |= bit(MODE_PLAYER_HIGHEST_MAX_HP) | bit(MODE_PLAYER_LOWEST_CURRENT_HP);
+            }
+            if (enemyList)
+                modes |= bit(MODE_ENEMY_LOWEST_CURRENT_HP) | bit(MODE_ENEMY_HIGHEST_MAX_HP);
+            modes |= bit(MODE_FOCUS);
+            if ((friendList && triggerFriend) || (enemyList && triggerEnemy))
+                modes |= bit(MODE_SAME_TARGET);
+            break;
+        }
+        default:
+            return 0;
+    }
+    return modes | bit(MODE_DEFAULT);
+}
+
+MWAbilityLink::TargetMode MWAbilityLink::GetDefaultMode(SpellInfo const* trigger, SpellInfo const* partner)
+{
+    uint32 const modes = GetOfferedModes(trigger, partner);
+    if (!modes)
+        return MODE_DEFAULT;
+    if (modes & (uint32(1) << MODE_FOLLOW_TRIGGER))
+        return MODE_FOLLOW_TRIGGER;
+    if (modes & (uint32(1) << MODE_SAME_TARGET))
+        return MODE_SAME_TARGET;
+    // Without Same Target: an enemy partner takes the weakest enemy in combat; a friendly or two-sided one yourself, else the weakest player; a
+    // Self partner yourself
+    if (GetLinkSide(partner) == SIDE_ENEMY)
+        return MODE_ENEMY_LOWEST_CURRENT_HP;
+    if (modes & (uint32(1) << MODE_SELF))
+        return MODE_SELF;
+    return MODE_PLAYER_LOWEST_CURRENT_HP;
+}
+
+MWAbilityLink::TargetMode MWAbilityLink::ResolveMode(SpellInfo const* trigger, SpellInfo const* partner, uint8 stored)
+{
+    if (stored != MODE_DEFAULT && stored < MODE_COUNT && (GetOfferedModes(trigger, partner) & (uint32(1) << stored)))
+        return TargetMode(stored);
+    return GetDefaultMode(trigger, partner);
+}
+
+char const* MWAbilityLink::TargetModeName(uint8 mode)
+{
+    switch (mode)
+    {
+        case MODE_DEFAULT:                  return "the pair's default";
+        case MODE_SELF:                     return "Self";
+        case MODE_SAME_TARGET:              return "Same Target";
+        case MODE_PLAYER_HIGHEST_MAX_HP:    return "Player Highest Max HP";
+        case MODE_PLAYER_LOWEST_CURRENT_HP: return "Player Lowest Current HP";
+        case MODE_FOCUS:                    return "Focus";
+        case MODE_ENEMY_LOWEST_CURRENT_HP:  return "Enemy Lowest Current HP";
+        case MODE_ENEMY_HIGHEST_MAX_HP:     return "Enemy Highest Max HP";
+        case MODE_FOLLOW_TRIGGER:           return "Follow the Trigger";
+        default:                            return "not a mode";
+    }
+}
+
+std::string MWAbilityLink::DescribeOffer(SpellInfo const* trigger, SpellInfo const* partner)
+{
+    uint32 const modes = GetOfferedModes(trigger, partner);
+    if (!modes)
+        return "none (a spell with no target mode)";
+    std::string text;
+    for (uint8 mode = MODE_SELF; mode < MODE_COUNT; ++mode)
+        if (modes & (uint32(1) << mode))
+            text += Acore::StringFormat("{}{} {}", text.empty() ? "" : ", ", TargetModeName(mode), uint32(mode));
+    TargetMode const def = GetDefaultMode(trigger, partner);
+    return Acore::StringFormat("{}; default {} {} (sides: trigger {}, partner {})", text, TargetModeName(def), uint32(def), uint32(GetLinkSide(trigger)),
+        uint32(GetLinkSide(partner)));
+}
+
+bool MWAbilityLink::HasBreakableControlAura(Unit const* target, uint32* auraId)
+{
+    if (!target)
+        return false;
+    constexpr uint64 CONTROL_MECHANICS = (uint64(1) << MECHANIC_POLYMORPH) | (uint64(1) << MECHANIC_SAPPED) | (uint64(1) << MECHANIC_SLEEP) |
+        (uint64(1) << MECHANIC_FEAR) | (uint64(1) << MECHANIC_HORROR) | (uint64(1) << MECHANIC_BANISH) | (uint64(1) << MECHANIC_CHARM);
+    // Lane Core C3 review (Q20): breakable as Unit::RemoveAurasWithInterruptFlags really removes it.  DIRECT_DAMAGE always breaks it;
+    // TAKE_DAMAGE does unless the module hook EverQuestMovementHooks::DamageInterruptExempt keeps it (that hook is asked on damage alone)
+    EverQuestMovementHooks::DamageInterruptExemptFunction const damageExempt = EverQuestMovementHooks::DamageInterruptExempt;
+    for (auto const& [spellId, application] : target->GetAppliedAuras())
+    {
+        SpellInfo const* auraInfo = application->GetBase()->GetSpellInfo();
+        if (!(auraInfo->GetAllEffectsMechanicMask() & CONTROL_MECHANICS))
+            continue;
+        uint32 const interruptFlags = auraInfo->AuraInterruptFlags;
+        bool const breakable = (interruptFlags & AURA_INTERRUPT_FLAG_DIRECT_DAMAGE) ||
+            ((interruptFlags & AURA_INTERRUPT_FLAG_TAKE_DAMAGE) && !(damageExempt && damageExempt(target, auraInfo)));
+        if (breakable)
+        {
+            if (auraId)
+                *auraId = auraInfo->Id;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool MWAbilityLink::IsBreakableControl(Unit const* target, SpellInfo const* partnerSpell, std::string* what)
+{
+    uint32 auraId = 0;
+    if (HasBreakableControlAura(target, &auraId))
+    {
+        if (what)
+            *what = Acore::StringFormat("aura {} (a control mechanic that damage breaks)", SpellLabel(auraId));
+        return true;
+    }
+    // The world seam (PLAN-29L 2.4): a world whose control breaks by its module's rule (Lane CoH: EverQuest mez, CoH-Q5)
+    std::string world;
+    if (sMWClassMgr->IsBreakableControl(target, partnerSpell, &world))
+    {
+        if (what)
+            *what = Acore::StringFormat("a control the {} handler says the partner would break", world);
+        return true;
+    }
+    return false;
 }
 
 // ====================================================================== 29-L C2: timing and cost (PLAN-29L 2.3)
@@ -2069,7 +2618,7 @@ namespace
     }
 }
 
-bool MWAbilityLink::SetLink(Player* player, uint8 button, uint32 trigger, uint32 partner, bool fromClient, std::string& why)
+bool MWAbilityLink::SetLink(Player* player, uint8 button, uint32 trigger, uint32 partner, bool fromClient, std::string& why, uint8 mode, uint8 flags)
 {
     if (!IsEnabled())
     {
@@ -2107,13 +2656,33 @@ bool MWAbilityLink::SetLink(Player* player, uint8 button, uint32 trigger, uint32
     }
     if (partner && !CheckPair(player, trigger, partner, false, why))
         return false;
+    // MergedWorlds 29-L C3 (PLAN-29L 2.2, 2.5): the link's target mode must be one the pair offers (0: the pair's default), its flags known ones
+    if (partner)
+    {
+        SpellInfo const* triggerInfo = sSpellMgr->GetSpellInfo(trigger);
+        SpellInfo const* partnerInfo = sSpellMgr->GetSpellInfo(partner);
+        if (mode >= MODE_COUNT || !(GetOfferedModes(triggerInfo, partnerInfo) & (uint32(1) << mode)))
+        {
+            why = Acore::StringFormat("target mode {} ({}) is not offered for {} + {} (offered: {})", uint32(mode), TargetModeName(mode), SpellLabel(trigger),
+                SpellLabel(partner), DescribeOffer(triggerInfo, partnerInfo));
+            return false;
+        }
+        if (flags & ~LINK_FLAGS_KNOWN)
+        {
+            why = Acore::StringFormat("link flags {} are not known (bit 0 Prevent Cast, bit 1 Skip on crowd control)", uint32(flags));
+            return false;
+        }
+    }
+    else
+        mode = flags = 0;
 
-    if (!player->SetActionButtonLink(button, partner))
+    if (!player->SetActionButtonLink(button, partner, mode, flags))
     {
         why = Acore::StringFormat("button {} is empty", uint32(button));
         return false;
     }
-    LOG_INFO(LOG_NAME, "Link on {} ({}) button {}: {} -> {}", player->GetName(), player->GetGUID().GetCounter(), uint32(button), trigger, partner);
+    LOG_INFO(LOG_NAME, "Link on {} ({}) button {}: {} -> {}, target mode {} ({}), flags {}", player->GetName(), player->GetGUID().GetCounter(), uint32(button),
+        trigger, partner, uint32(mode), TargetModeName(mode), uint32(flags));
     return true;
 }
 
@@ -2126,18 +2695,26 @@ void MWAbilityLink::SendActionLinks(Player const* player)
     if (LinkState* st = FindState(player))
         st->echoOwed = false;
 
-    std::vector<std::pair<uint8, uint32>> links;
+    std::vector<ActionButton const*> links;
+    std::vector<uint8> buttons;
     for (auto const& [button, actionButton] : player->GetActionButtons())
         if (button < MAX_LINK_BUTTON && actionButton.uState != ACTIONBUTTON_DELETED && actionButton.linkSpell &&
             actionButton.GetType() == ACTION_BUTTON_SPELL)
-            links.emplace_back(button, actionButton.linkSpell);
+        {
+            links.push_back(&actionButton);
+            buttons.push_back(button);
+        }
 
-    WorldPacket data(SMSG_MW_ACTION_LINKS, 3 + 5 * links.size());
+    // MergedWorlds 29-L C3 (PLAN-29L 2.5): the link's target mode and flags follow the list as a tail, one (u8 mode, u8 flags) per link in the
+    // list's order, so a reader of the 29-E1 list (count x 5 bytes) leaves the tail unread.  3 + 7 x count bytes
+    WorldPacket data(SMSG_MW_ACTION_LINKS, 3 + 7 * links.size());
     data << uint8(1);                               // version
     data << uint8(player->GetActiveSpec());
     data << uint8(links.size());                    // at most 120
-    for (auto const& [button, partner] : links)
-        data << uint8(button) << uint32(partner);
+    for (size_t i = 0; i < links.size(); ++i)
+        data << uint8(buttons[i]) << uint32(links[i]->linkSpell);
+    for (ActionButton const* link : links)
+        data << uint8(link->linkMode) << uint8(link->linkFlags);
     player->SendDirectMessage(&data);
 }
 
@@ -2182,7 +2759,8 @@ void MWAbilityLink::SendLinkState(Player* player, uint8 kind, uint8 result, uint
 
 // ====================================================================== the press
 
-bool MWAbilityLink::StoreIntent(Player* player, uint8 castCount, uint32 trigger, uint32 partner, uint8 button, bool armed, std::string& why)
+bool MWAbilityLink::StoreIntent(Player* player, uint8 castCount, uint32 trigger, uint32 partner, uint8 button, bool armed, std::string& why,
+    ObjectGuid focus)
 {
     if (!IsEnabled())
     {
@@ -2215,9 +2793,95 @@ bool MWAbilityLink::StoreIntent(Player* player, uint8 castCount, uint32 trigger,
     st->intentPartner = partner;
     st->intentButton = button;
     st->intentMs = NowMs();
-    LOG_DEBUG(LOG_NAME, "Intent of {} ({}): {} cast count {} trigger {} partner {} button {}", player->GetName(), player->GetGUID().GetCounter(),
-        armed ? "armed (.mwlink arm, any cast count, 30 s)" : "0x561", uint32(castCount), trigger, partner, uint32(button));
+    st->intentFocus = focus;
+    LOG_DEBUG(LOG_NAME, "Intent of {} ({}): {} cast count {} trigger {} partner {} button {} focus {}", player->GetName(), player->GetGUID().GetCounter(),
+        armed ? "armed (.mwlink arm, any cast count, 30 s)" : "0x561", uint32(castCount), trigger, partner, uint32(button),
+        focus.IsEmpty() ? std::string("none") : focus.ToString());
     return true;
+}
+
+namespace
+{
+    // MergedWorlds 29-L C3: the pending intent is this cast's (spec 3.4 step 2's test, shared by the CheckCast hook and OnCalcCastTime)
+    bool IntentMatches(LinkState const* st, Spell const* spell, uint64 now, uint64& age)
+    {
+        age = now - std::min(now, st->intentMs);
+        return spell->GetSpellInfo()->Id == st->intentTrigger && (st->intentArmed || spell->m_cast_count == st->intentCastCount) &&
+            age <= (st->intentArmed ? ARM_FRESH_MS : INTENT_FRESH_MS);
+    }
+
+    // MergedWorlds 29-L C3: the button's link as the intent named it (mode 0 and flags 0 when the button no longer holds that link)
+    void IntentLink(Player* player, LinkState const* st, uint8& mode, uint8& flags)
+    {
+        mode = MWAbilityLink::MODE_DEFAULT;
+        flags = 0;
+        ActionButton const* button = player->GetActionButton(st->intentButton);
+        if (button && button->GetType() == ACTION_BUTTON_SPELL && button->GetAction() == st->intentTrigger && button->linkSpell == st->intentPartner)
+        {
+            mode = button->linkMode;
+            flags = button->linkFlags;
+        }
+    }
+
+    // MergedWorlds 29-L C3: what the trigger aims at, read from its Spell (the unit target, a Place trigger's place) and the intent (the focus)
+    PressTargets ReadPressTargets(Spell const* spell, ObjectGuid focus)
+    {
+        PressTargets press;
+        press.unit = spell->m_targets.GetUnitTargetGUID();
+        if (spell->m_targets.HasDst())
+            if (WorldLocation const* dst = spell->m_targets.GetDstPos())
+            {
+                press.hasDest = true;
+                press.dest.Relocate(dst->GetPositionX(), dst->GetPositionY(), dst->GetPositionZ(), dst->GetOrientation());
+            }
+        press.focus = focus;
+        return press;
+    }
+}
+
+// MergedWorlds 29-L C3 (PLAN-29L 2.4): If no target: Prevent Cast.  The cast-time hook can't fail a cast, so the refusal is here, in the trigger's
+// CheckCast at its prepare (strict; before the cast-time hook): the same steps as Decide up to the existence check, and when no unit is valid
+// for the mode the trigger fails (SPELL_FAILED_NO_VALID_TARGETS, or SPELL_FAILED_OUT_OF_RANGE for a range or sight failure), the intent is
+// dropped and 0x564 kind 2 code 15 is sent.  A press that would go alone for another reason (cooldowns, the pair now) is left to Decide
+void MWAbilityLink::OnCheckCast(Spell* spell, bool strict, SpellCastResult& res)
+{
+    if (!strict || res != SPELL_CAST_OK)
+        return;
+    Player* player = PlayerCaster(spell);
+    if (!player)
+        return;
+    LinkState* st = FindState(player);
+    if (!st || !st->intentValid || st->castingPartner)
+        return;
+    uint64 const now = NowMs();
+    uint64 age = 0;
+    if (!IntentMatches(st, spell, now, age))
+        return;                                     // OnCalcCastTime drops it
+    uint8 storedMode = MODE_DEFAULT;
+    uint8 flags = 0;
+    IntentLink(player, st, storedMode, flags);
+    if (!(flags & LINK_FLAG_PREVENT_CAST))
+        return;
+
+    uint8 mode = MODE_DEFAULT;
+    PartnerPick pick;
+    std::string why;
+    uint8 const code = PressTargetStep(player, spell, st->intentPartner, storedMode, ReadPressTargets(spell, st->intentFocus), mode, pick, why);
+    if (code != RESULT_SKIPPED_NO_TARGET && code != RESULT_RANGE_OR_SIGHT)
+        return;
+
+    st->intentValid = false;
+    res = code == RESULT_RANGE_OR_SIGHT ? SPELL_FAILED_OUT_OF_RANGE : SPELL_FAILED_NO_VALID_TARGETS;
+    why += " (If no target: Prevent Cast: neither casts)";
+    st->lastResult = RESULT_REFUSED_NO_TARGET;
+    st->lastTrigger = st->intentTrigger;
+    st->lastPartner = st->intentPartner;
+    st->lastWhy = why;
+    SendLinkState(player, STATE_PRESS, RESULT_REFUSED_NO_TARGET, spell->m_cast_count, st->intentTrigger, st->intentPartner, 0);
+    LOG_INFO(LOG_NAME, "Press of {} ({}): {} + {} stopped, code {} ({}): {}; the trigger's cast ends with SpellCastResult {}", player->GetName(), player->GetGUID().GetCounter(),
+        st->intentTrigger, st->intentPartner, uint32(RESULT_REFUSED_NO_TARGET), ResultName(RESULT_REFUSED_NO_TARGET), why, uint32(res));
+    DebugChat(player, Acore::StringFormat("{} + {}: code {} ({}): {}", SpellLabel(st->intentTrigger), SpellLabel(st->intentPartner),
+        uint32(RESULT_REFUSED_NO_TARGET), ResultName(RESULT_REFUSED_NO_TARGET), why));
 }
 
 void MWAbilityLink::OnCalcCastTime(Spell* spell, int32& castTime)
@@ -2238,10 +2902,9 @@ void MWAbilityLink::OnCalcCastTime(Spell* spell, int32& castTime)
     // Spec 3.4 step 2: the intent is taken by this cast or dropped, whatever the outcome
     st->intentValid = false;
     uint64 const now = NowMs();
-    uint64 const age = now - std::min(now, st->intentMs);
+    uint64 age = 0;
     SpellInfo const* triggerInfo = spell->GetSpellInfo();
-    if (triggerInfo->Id != st->intentTrigger || (!st->intentArmed && spell->m_cast_count != st->intentCastCount) ||
-        age > (st->intentArmed ? ARM_FRESH_MS : INTENT_FRESH_MS))
+    if (!IntentMatches(st, spell, now, age))
     {
         LOG_INFO(LOG_NAME, "Intent of {} ({}) dropped by cast {} count {} ({} ms old; intent {} count {})", player->GetName(), player->GetGUID().GetCounter(),
             triggerInfo->Id, uint32(spell->m_cast_count), age, st->intentTrigger, uint32(st->intentCastCount));
@@ -2255,7 +2918,14 @@ void MWAbilityLink::OnCalcCastTime(Spell* spell, int32& castTime)
     uint32 const partner = st->intentPartner;
     std::string why;
     Timing timing;
-    uint8 const result = Decide(player, spell, partner, castTime, timing, why);
+    // MergedWorlds 29-L C3 (PLAN-29L 2.2, 2.4): the button's mode and settings, and what the trigger aims at (the focus from 0x561, Q-R2)
+    uint8 storedMode = MODE_DEFAULT;
+    uint8 flags = 0;
+    IntentLink(player, st, storedMode, flags);
+    PressTargets const press = ReadPressTargets(spell, st->intentFocus);
+    uint8 mode = MODE_DEFAULT;
+    PartnerPick pick;
+    uint8 const result = Decide(player, spell, partner, castTime, storedMode, flags, press, timing, mode, pick, why);
 
     st->activeValid = true;
     st->activeAnnounced = false;
@@ -2266,11 +2936,14 @@ void MWAbilityLink::OnCalcCastTime(Spell* spell, int32& castTime)
     st->activeButton = st->intentButton;
     st->activeResult = result;
     st->activePressMs = now;
-    st->activeTarget = spell->m_targets.GetUnitTargetGUID();
     st->activeJointMs = 0;
     st->activeTriggerMs = uint32(std::max(castTime, 0));
     st->activeTiming = timing;
     st->activePartnerStarted = false;
+    st->activeMode = mode;
+    st->activeFlags = flags;
+    st->activeTargets = press;
+    st->activePick = pick;
     ++st->activeSerial;
     st->lastWhy = why;
 
@@ -2280,8 +2953,10 @@ void MWAbilityLink::OnCalcCastTime(Spell* spell, int32& castTime)
         // an instant trigger becomes a J-long cast that lets the instant go at the end; an instant pair: 0, the trigger is cast inside its prepare)
         castTime = int32(timing.jointMs);
         st->activeJointMs = timing.jointMs;
-        LOG_INFO(LOG_NAME, "Press of {} ({}): {} + {} linked, {}; {} now {}", player->GetName(), player->GetGUID().GetCounter(), triggerInfo->Id, partner,
-            DescribeTiming(timing), PowerLabel(timing.triggerPower), CurrentPower(player, Powers(timing.triggerPower)));
+        LOG_INFO(LOG_NAME, "Press of {} ({}): {} + {} linked, {}; {} now {}; target mode {} ({}, stored {}), flags {}, {}", player->GetName(),
+            player->GetGUID().GetCounter(), triggerInfo->Id, partner, DescribeTiming(timing), PowerLabel(timing.triggerPower),
+            CurrentPower(player, Powers(timing.triggerPower)), TargetModeName(mode), uint32(mode), uint32(storedMode), uint32(flags),
+            pick.picked ? "picked at the press" : "picked at the partner's start");
     }
     else
         LOG_INFO(LOG_NAME, "Press of {} ({}): {} + {} goes alone, code {} ({}): {}", player->GetName(), player->GetGUID().GetCounter(), triggerInfo->Id,
@@ -2376,8 +3051,10 @@ void MWAbilityLink::OnCast(Spell* spell)
         return;
     }
 
-    // MergedWorlds 29-L C2: the partner's start, if it has not run (an aligned instant partner, the instant pair, or a start tick not yet run)
-    StartPartner(player, st, 0, "the finish");
+    // MergedWorlds 29-L C2: the partner's start, if it has not run (an aligned instant partner, the instant pair, or a start tick not yet run).
+    // 29-L C3: a start here that finds no target (or Skip on CC) ends the record (code 13 or 14): the trigger went alone
+    if (!StartPartner(player, st, 0, "the finish"))
+        return;
 
     // The record ends here, before the nested cast (whose own hooks fire inside it)
     uint8 const castCount = st->activeCastCount;
@@ -2386,7 +3063,7 @@ void MWAbilityLink::OnCast(Spell* spell)
     uint32 const jointMs = st->activeJointMs;
     uint32 const triggerMs = st->activeTriggerMs;
     uint64 const press = st->activePressMs;
-    ObjectGuid const targetGuid = st->activeTarget;
+    PartnerPick const pick = st->activePick;        // 29-L C3: the partner's target (its start's pick)
     Timing const timing = st->activeTiming;
     st->activeValid = false;
     ++st->activeSerial;
@@ -2395,7 +3072,12 @@ void MWAbilityLink::OnCast(Spell* spell)
     uint32 const powerBefore = CurrentPower(player, partnerPower);
 
     SpellInfo const* partnerInfo = sSpellMgr->GetSpellInfo(partner);
-    Unit* target = ObjectAccessor::GetUnit(*player, targetGuid);
+    // MergedWorlds 29-L C3 (PLAN-29L 2.2): the picked unit (the player for Self, Around and Cone), or a Place partner's spot: the trigger's place, or
+    // the picked unit's position now (Follow the Trigger after a unit trigger: it lands at the unit), else the spot the pick read
+    Unit* target = pick.unit.IsEmpty() ? nullptr : ObjectAccessor::GetUnit(*player, pick.unit);
+    Position dest = pick.dest;
+    if (pick.hasDest && target && target->IsInWorld() && target->FindMap() == player->FindMap())
+        dest = target->GetPosition();
     std::string why;
     bool ok = true;
     // Spec 3.5 finish: the partner's target, range and power again; design check M3: the partner still castable (a lock or class switch can land
@@ -2410,14 +3092,30 @@ void MWAbilityLink::OnCast(Spell* spell)
         why = "a game form is on";
         ok = false;
     }
-    else if (!target || !target->IsAlive() || !player->IsValidAttackTarget(target, partnerInfo))
+    else if (pick.hasDest)
     {
-        why = "the target is gone, dead or no longer an enemy";
+        float const maxRange = partnerInfo->GetMaxRange(false, player);
+        if (maxRange > 0.0f && !player->IsWithinDist3d(&dest, maxRange))
+        {
+            why = Acore::StringFormat("the place is out of the partner's range ({:.1f} yd)", maxRange);
+            ok = false;
+        }
+        else if (!player->IsWithinLOS(dest.GetPositionX(), dest.GetPositionY(), dest.GetPositionZ()))
+        {
+            why = "the place is not in sight";
+            ok = false;
+        }
+    }
+    else if (GetLinkSide(partnerInfo) == SIDE_FOLLOW)
+        target = player;                            // Around and Cone fire from the player
+    else if (!IsValidForSide(player, target, partnerInfo, GetLinkSide(partnerInfo)))
+    {
+        why = Acore::StringFormat("the target is gone, dead or no longer one the partner can take (target mode {})", TargetModeName(pick.mode));
         ok = false;
     }
     else if (!InPartnerRange(player, target, partnerInfo, why))
         ok = false;
-    else if (!HasCosts(player, timing, true, why))
+    if (ok && !HasCosts(player, timing, true, why))
         ok = false;
 
     Creature* apparition = FindApparition(player, st);
@@ -2441,8 +3139,17 @@ void MWAbilityLink::OnCast(Spell* spell)
         }
 
         st->castingPartner = true;
-        SpellCastResult const castResult = player->CastSpell(target, partner,
-            TriggerCastFlags(TRIGGERED_IGNORE_GCD | TRIGGERED_IGNORE_CAST_IN_PROGRESS | TRIGGERED_CAST_DIRECTLY));
+        TriggerCastFlags const castFlags = TriggerCastFlags(TRIGGERED_IGNORE_GCD | TRIGGERED_IGNORE_CAST_IN_PROGRESS | TRIGGERED_CAST_DIRECTLY);
+        SpellCastResult castResult = SPELL_FAILED_DONT_REPORT;
+        if (pick.hasDest)
+        {
+            // 29-L C3: a Place partner lands on the spot
+            SpellCastTargets targets;
+            targets.SetDst(dest);
+            castResult = player->CastSpell(targets, partnerInfo, nullptr, castFlags);
+        }
+        else
+            castResult = player->CastSpell(target, partner, castFlags);
         st->castingPartner = false;
 
         if (castResult == SPELL_CAST_OK)
@@ -2490,8 +3197,7 @@ void MWAbilityLink::OnCast(Spell* spell)
         }
     }
 
-    // Review S4: the nested cast ran arbitrary spell and script code; the target is looked up again by guid
-    target = ObjectAccessor::GetUnit(*player, targetGuid);
+    // Review S4: the nested cast ran arbitrary spell and script code: no pointer of before it is used below (29-L C3: the target is not needed after)
 
     st->lastResult = code;
     st->lastWhy = why;
@@ -2839,10 +3545,17 @@ std::vector<std::string> MWAbilityLink::DescribePlayer(Player* player)
         if (actionButton.uState == ACTIONBUTTON_DELETED || !actionButton.linkSpell)
             continue;
         ++count;
-        lines.push_back(Acore::StringFormat("  button {} (action slot {}): {} -> {}; owner worlds {} / {}; partner castable now: {}", uint32(button),
-            uint32(button) + 1, SpellLabel(actionButton.GetAction()), SpellLabel(actionButton.linkSpell),
-            uint32(GetOwnerWorld(player, actionButton.GetAction())), uint32(GetOwnerWorld(player, actionButton.linkSpell)),
-            player->HasActiveSpell(actionButton.linkSpell) ? "yes" : "no"));
+        // 29-L C3: the stored mode and flags, and the mode a press would use now
+        SpellInfo const* triggerInfo = sSpellMgr->GetSpellInfo(actionButton.GetAction());
+        SpellInfo const* partnerInfo = sSpellMgr->GetSpellInfo(actionButton.linkSpell);
+        TargetMode const used = ResolveMode(triggerInfo, partnerInfo, actionButton.linkMode);
+        lines.push_back(Acore::StringFormat("  button {} (action slot {}): {} -> {}; owner worlds {} / {}; partner castable now: {}; target mode {} "
+            "(stored {}, used {} {}), flags {} (If no target: {}; Skip on crowd control: {})", uint32(button), uint32(button) + 1,
+            SpellLabel(actionButton.GetAction()), SpellLabel(actionButton.linkSpell), uint32(GetOwnerWorld(player, actionButton.GetAction())),
+            uint32(GetOwnerWorld(player, actionButton.linkSpell)), player->HasActiveSpell(actionButton.linkSpell) ? "yes" : "no",
+            TargetModeName(actionButton.linkMode), uint32(actionButton.linkMode), TargetModeName(used), uint32(used), uint32(actionButton.linkFlags),
+            (actionButton.linkFlags & LINK_FLAG_PREVENT_CAST) ? "Prevent Cast" : "Ignore Triggered",
+            (actionButton.linkFlags & LINK_FLAG_SKIP_ON_CC) ? "on" : "off"));
     }
     if (!count)
         lines.push_back("  no linked buttons (.mwlink set <button> <partner>)");
@@ -2866,13 +3579,16 @@ std::vector<std::string> MWAbilityLink::DescribePlayer(Player* player)
         lines.push_back(Acore::StringFormat("  last press: {} + {}: code {} ({}){}{}", SpellLabel(st->lastTrigger), SpellLabel(st->lastPartner),
             uint32(st->lastResult), ResultName(st->lastResult), st->lastWhy.empty() ? "" : ": ", st->lastWhy));
     if (st->intentValid)
-        lines.push_back(Acore::StringFormat("  pending intent: {} -> {} button {}, {} ({} ms old)", st->intentTrigger, st->intentPartner,
+        lines.push_back(Acore::StringFormat("  pending intent: {} -> {} button {}, {} ({} ms old), focus {}", st->intentTrigger, st->intentPartner,
             uint32(st->intentButton), st->intentArmed ? "armed by .mwlink arm (any cast count, 30 s)" : Acore::StringFormat("cast count {}",
-            uint32(st->intentCastCount)), now - std::min(now, st->intentMs)));
+            uint32(st->intentCastCount)), now - std::min(now, st->intentMs), st->intentFocus.IsEmpty() ? std::string("none") : st->intentFocus.ToString()));
     if (st->activeValid)
         lines.push_back(Acore::StringFormat("  joint cast: {} + {}, joint {} ms, {} ms since the press, code {}; {}; partner {}", st->activeTrigger,
             st->activePartner, st->activeJointMs, now - std::min(now, st->activePressMs), uint32(st->activeResult), DescribeTiming(st->activeTiming),
             st->activePartnerStarted ? "started" : "not started yet"));    // 29-L C2
+    if (st->activeValid)
+        lines.push_back(Acore::StringFormat("  target mode {} ({}), flags {}; {}", TargetModeName(st->activeMode), uint32(st->activeMode),
+            uint32(st->activeFlags), st->activePick.picked ? "picks " + st->activePick.what : std::string("not picked yet")));    // 29-L C3
     if (!st->apparitionGuid.IsEmpty())
     {
         lines.push_back(Acore::StringFormat("  apparition {} (mode {}, scale {}%, opacity {}%, flares {}/{} as summoned), leaves in {} ms",
