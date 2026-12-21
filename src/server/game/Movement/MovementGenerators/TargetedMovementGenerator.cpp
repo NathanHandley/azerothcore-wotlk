@@ -672,7 +672,7 @@ namespace
         MWFollowState* state = GetOrAddFollowState(follower);
         uint32 const now = getMSTime();
         bool const blocked = follower->HasUnitState(UNIT_STATE_NOT_MOVE | UNIT_STATE_ROOT | UNIT_STATE_STUNNED | UNIT_STATE_CONFUSED |
-            UNIT_STATE_FLEEING) || owner->GetTransport() || owner->IsFalling();
+            UNIT_STATE_FLEEING) || owner->GetTransport() || owner->IsFalling() || owner->IsInFlight();
         bool const fresh = !state->sampling || getMSTimeDiff(state->lastCheckTime, now) > std::max(MW_FOLLOW_LEASH_GAP_MS, 3 * diff);
         state->sampling = true;
         state->lastCheckTime = now;
@@ -1188,16 +1188,24 @@ float MWFollow::FloorToOwnerRate(Creature* unit, UnitMoveType type, float rate)
 
 void MWFollow::RefreshRates(Creature* unit)
 {
-    if (!unit || !unit->IsInWorld() || !unit->IsControlledByPlayer())
+    if (!unit || !unit->IsInWorld())
         return;
 
+    // A creature no player controls now is touched only for a rate raised while one did: a charm that ended (Lane Core M3).  UpdateSpeed asks
+    // the floor for a controlled creature only, so the marks are taken here and set again by the floor while the unit still follows
     MWFollowState* state = GetFollowState(unit);
+    uint32 const raised = state ? state->raisedTypes : 0;
+    if (!raised && !unit->IsControlledByPlayer())
+        return;
+
     if (state)
+    {
         state->giveBackPending = false;
+        state->raisedTypes = 0;
+    }
 
     Unit* owner = IsEnabled() ? GetFollowOwner(unit) : nullptr;
     bool const follower = owner && IsFollower(unit, owner);
-    uint32 const raised = state ? state->raisedTypes : 0;
     for (UnitMoveType type : MW_FOLLOW_RATE_TYPES)
         if (follower || (raised & (1 << type)))
             unit->UpdateSpeed(type, true);
