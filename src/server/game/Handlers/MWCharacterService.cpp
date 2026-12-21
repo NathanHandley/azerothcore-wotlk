@@ -164,15 +164,64 @@ namespace
     }
 }
 
+namespace
+{
+    // MW-DEV 18.27b (Lane Core M-B1): world -> (section id, the registering module); written at startup only, read only after the freeze
+    struct MWStateSectionRegistration
+    {
+        uint8 sectionId = 0;
+        std::string owner;
+    };
+    std::map<uint8, MWStateSectionRegistration> s_mwStateSections;
+    bool s_mwStateSectionsFrozen = false;
+}
+
+void RegisterMWStateSection(uint8 world, uint8 sectionId, char const* owner)
+{
+    std::string const who = owner ? owner : "?";
+    if (s_mwStateSectionsFrozen)
+    {
+        LOG_ERROR("server.mwclass", "character service: {} registers state section {} for world {} after startup: refused (registrations are made at startup only)",
+            who, uint32(sectionId), uint32(world));
+        return;
+    }
+    if (sectionId < 16 || sectionId > 63)
+    {
+        LOG_ERROR("server.mwclass", "character service: {} registers state section {} for world {}: refused (module state sections are 16-63, SHARED)", who,
+            uint32(sectionId), uint32(world));
+        return;
+    }
+    auto const existing = s_mwStateSections.find(world);
+    if (existing != s_mwStateSections.end())
+    {
+        if (existing->second.sectionId != sectionId)
+            LOG_ERROR("server.mwclass", "character service: {} registers state section {} for world {}, which has section {} (by {}): refused, the first kept",
+                who, uint32(sectionId), uint32(world), uint32(existing->second.sectionId), existing->second.owner);
+        return;
+    }
+    for (auto const& [otherWorld, registration] : s_mwStateSections)
+        if (registration.sectionId == sectionId)
+        {
+            LOG_ERROR("server.mwclass", "character service: {} registers state section {} for world {}, which world {} has (by {}): refused, the first kept",
+                who, uint32(sectionId), uint32(world), uint32(otherWorld), registration.owner);
+            return;
+        }
+    s_mwStateSections[world] = { sectionId, who };
+}
+
+void FreezeMWStateSections()
+{
+    s_mwStateSectionsFrozen = true;
+    std::string list;
+    for (auto const& [world, registration] : s_mwStateSections)
+        list += Acore::StringFormat("{}world {} section {} ({})", list.empty() ? "" : ", ", uint32(world), uint32(registration.sectionId), registration.owner);
+    LOG_INFO("server.mwclass", "character service: state sections registered for op 1's guard: {}", list.empty() ? std::string("none") : list);
+}
+
 uint8 GetMWStateSectionForWorld(uint8 world)
 {
-    switch (world)
-    {
-        case MW_WORLD_MIDGARD:      return 17;  // mod-rowow (18.27b)
-        case MW_WORLD_PRIMAL_EARTH: return 18;  // mod-cityofheroes (18.27c)
-        case MW_WORLD_NORRATH:      return 16;  // mod-everquest (18.27a2)
-        default:                    return 0;
-    }
+    auto const itr = s_mwStateSections.find(world);
+    return itr != s_mwStateSections.end() ? itr->second.sectionId : 0;
 }
 
 void WorldSession::SendMWCharacterServiceAnswer(uint8 op, ObjectGuid guid, uint8 result, uint8 mwReason)
@@ -547,7 +596,8 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
                 RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_MALFORMED, Acore::StringFormat("world {} is set up but not in section 4", uint32(world)));
                 return;
             }
-            // 18.27b's guard: a set-up world CheckMWCreateBlock kept (its class offered: its module is on) with a state section to have
+            // 18.27b's guard (C3): a set-up world CheckMWCreateBlock kept (its class offered: its module is on) whose module registered its state
+            // section (M-B1)
             if ((flags & MW_IDENTITY_FLAG_SET_UP) && block.GetIdentity(world) && GetMWStateSectionForWorld(world))
                 request->guardedWorlds.insert(world);
         } while (identities->NextRow());

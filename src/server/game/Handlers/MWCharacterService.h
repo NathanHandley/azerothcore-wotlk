@@ -140,8 +140,18 @@ struct MWStateSection
 // stays at most this (SHARED; 2026-12-21: 16 + 17 + 18 = 17 + 7 + 832 = 856).  The client's constant (piece G) moves with it
 constexpr uint32 MW_CHARACTER_SERVICE_STATE_MODULE_MAX = 2048;
 
-// MW-DEV 18.27b (PLAN-1827b 2.1, Lane Core N4): the state section a set-up world must have for op 1's guard (0: none, the world is not
-// guarded): Midgard 17 (mod-rowow), Primal Earth 18 (mod-cityofheroes), Norrath 16 (mod-everquest).  SHARED registers the table
+// MW-DEV 18.27b (PLAN-1827b 2.1; Lane Core M-B1, replacing N4's fixed table): op 1's guard follows registrations.  A module that builds a world's
+// state section registers (world, section id) once at startup, in the commit that ships the section (C4), and only while it is on: an
+// unregistered world is never guarded, so the pieces land in any order and a module that is off blocks no reset (Q-B2's rule).  SHARED assigns
+// the ids (16 Norrath / mod-everquest, 17 Midgard / mod-rowow, 18 Primal Earth / mod-cityofheroes); the code only follows the registrations.
+// RegisterMWStateSection refuses with one ERROR, the first registration kept (C1): an id outside 16-63, a world registered again with another
+// id, an id already registered for another world, a call after the freeze.  The world thread at startup (a WorldScript's OnWorldDataLoaded or
+// OnStartup); FreezeMWStateSections (Main.cpp, right after the modules' OnStartup) logs one INFO line with every registration and makes the
+// registry read only, read without a lock afterwards.  C2: a module turned off by a .reload of its conf stays registered until the restart (the
+// safe direction: its world is still guarded, and its off module sends no section, so such a reset is refused 9 rather than writing defaults)
+void RegisterMWStateSection(uint8 world, uint8 sectionId, char const* owner);
+void FreezeMWStateSections();
+// The registered state section of a world (0: none, the world is not guarded)
 uint8 GetMWStateSectionForWorld(uint8 world);
 
 #endif
