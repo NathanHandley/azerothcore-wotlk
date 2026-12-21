@@ -1,9 +1,10 @@
 /*
  * MergedWorlds 29-E1 (research 29 section 5): the Ability Link's two client messages.  The rules are MWAbilityLink's (PlayerAbilityLink.cpp).
  *
- *   0x561 CMSG_MW_LINK_CAST_INTENT  u8 version (>= 1), u8 cast count, u32 trigger, u32 partner, u8 source (0-119 button; 0xFE macro, refused
- *                                   until 29-L T4), then (29-L C3, PLAN-29L 2.5, Q-R2) a packed guid: the client's focus when the link's mode is
+ *   0x561 CMSG_MW_LINK_CAST_INTENT  u8 version (>= 1), u8 cast count, u32 trigger, u32 partner, u8 source (0-119 button; 0xFE macro, 29-L
+ *                                   T4), then (29-L C3, PLAN-29L 2.5, Q-R2) a packed guid: the client's focus when the link's mode is
  *                                   Focus, else 0 (one byte 0x00).  11 bytes without the tail (a 29-E1 client: no focus), 12-19 with it.
+ *                                   A macro has no stored link (the pair's default mode, flags 0): its tail is skipped unread.
  *                                   PROCESS_THREADSAFE: read on the map thread right before the CMSG_CAST_SPELL it goes with.
  *   0x562 CMSG_MW_ACTION_LINK_SET   u8 version (>= 1), u8 button (0-119), u32 trigger (the button's spell), u32 partner (0 unlinks), then (29-L
  *                                   C3) u8 target mode (MWAbilityLink::TargetMode, 0 the pair's default) and u8 link flags (bit 0 Prevent Cast,
@@ -39,8 +40,9 @@ void WorldSession::HandleMWLinkCastIntentOpcode(WorldPacket& recvData)
     recvData >> version >> castCount >> trigger >> partner >> source;
     // MergedWorlds 29-L C3 (PLAN-29L 2.5, Q-R2): the focus guid, packed, when the client sent the tail (a 29-E1 client sends 11 bytes: no focus)
     // A truncated tail (the mask names more bytes than remain) reads as no focus rather than dropping the intent (Lane RO's C3 review, N2)
+    // 29-L T4 (PLAN-29L 2.12): a macro press uses the pair's default mode, never Focus: its tail is not read
     ObjectGuid focus;
-    if (recvData.rpos() < recvData.size())
+    if (source != MWAbilityLink::LINK_SOURCE_MACRO && recvData.rpos() < recvData.size())
     {
         uint8 const mask = recvData.read<uint8>(recvData.rpos());
         size_t need = 1;

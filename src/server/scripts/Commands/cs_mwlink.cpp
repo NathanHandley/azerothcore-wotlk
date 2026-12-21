@@ -24,6 +24,9 @@
  *   .mwlink cooldown reset           ends your link cooldown (0x564 kind 3)
  *   .mwlink arm <button> [focus]     the next cast of that button's spell within 30 s is a linked press, as if the client had sent 0x561 (the
  *                                    stock rig client sends none); 29-L C3: "focus" sends your selection now as 0x561's focus (Q-R2)
+ *   .mwlink macro <trigger> <partner>
+ *                                    29-L T4: the next cast of <trigger> within 30 s is a linked press with <partner>, as if a /castlink macro had
+ *                                    sent 0x561 with source 0xFE: no button, the pair's default target mode, flags 0
  *   .mwlink tune [key [value]]       lists the running MW.AbilityLink.* values as conf lines, or sets one live and prints the conf line to keep
  *                                    it (lost at a restart or a .reload config) (console too)
  *   .mwlink preview [ms] [spell]     the apparition beside you for ms (default 3000) with your settings, without a cast; 29-L T3: placed as
@@ -70,6 +73,7 @@ public:
             { "kinds",      HandleKindsCommand,         SEC_GAMEMASTER, Console::Yes },
             { "cooldown",   mwLinkCooldownTable },
             { "arm",        HandleArmCommand,           SEC_GAMEMASTER, Console::No  },
+            { "macro",      HandleMacroCommand,         SEC_GAMEMASTER, Console::No  },   // 29-L T4
             { "tune",       HandleTuneCommand,          SEC_GAMEMASTER, Console::Yes },
             { "preview",    HandlePreviewCommand,       SEC_GAMEMASTER, Console::No  },
             { "flares",     HandleFlaresCommand,        SEC_GAMEMASTER, Console::Yes },   // 29-L T3
@@ -305,6 +309,20 @@ public:
         handler->SendSysMessage(Acore::StringFormat("Armed: your next cast of {} within 30 s is a linked press with {}, focus {} (any other cast drops it).",
             actionButton->GetAction(), actionButton->linkSpell, focus.IsEmpty() ? std::string("none") : Acore::StringFormat("{} ({})",
             focus.ToString(), focus.GetCounter())));
+        return true;
+    }
+
+    // 29-L T4 (PLAN-29L 2.12): 0x561's macro source through StoreIntent, as the packet; the pair is judged at the press, not here
+    static bool HandleMacroCommand(ChatHandler* handler, uint32 trigger, uint32 partner)
+    {
+        Player* player = SessionPlayer(handler);
+        if (!player)
+            return false;
+        std::string why;
+        if (!MWAbilityLink::StoreIntent(player, 0, trigger, partner, MWAbilityLink::LINK_SOURCE_MACRO, true, why))
+            return Fail(handler, "Not armed: " + why);
+        handler->SendSysMessage(Acore::StringFormat("Armed: your next cast of {} within 30 s is a linked press with {}, focus none (any other cast drops it).",
+            trigger, partner));
         return true;
     }
 

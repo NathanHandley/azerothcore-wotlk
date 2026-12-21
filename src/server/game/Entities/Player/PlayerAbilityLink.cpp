@@ -452,6 +452,14 @@ namespace
         return Acore::StringFormat("{} '{}'", spellId, name ? name : "?");
     }
 
+    // MergedWorlds 29-L T4: an intent's source in the log and .mwlink info: "button N", or "macro" (LINK_SOURCE_MACRO)
+    std::string SourceLabel(uint8 source)
+    {
+        if (source == MWAbilityLink::LINK_SOURCE_MACRO)
+            return "macro";
+        return Acore::StringFormat("button {}", uint32(source));
+    }
+
     void DebugChat(Player* player, std::string const& text)
     {
         if (MWAbilityLink::GetInt(MWAbilityLink::SETTING_DEBUG_CHAT) && player->GetSession())
@@ -3121,20 +3129,34 @@ bool MWAbilityLink::StoreIntent(Player* player, uint8 castCount, uint32 trigger,
     }
     if (button == LINK_SOURCE_MACRO)
     {
-        why = "a macro or CastLinkedSpellByName source (macro presses: 29-L T4)";
-        return false;
+        // MergedWorlds 29-L T4 (PLAN-29L 2.12): a macro press has no button to match: the pair is the intent's own, and CheckPair judges it at the
+        // press (PressTargetStep), so a refusal reaches the player as code 7.  SetLink never saw this trigger, and an item's use casts its spell with
+        // no knowledge test (Player::CastItemUseSpell), so the test CMSG_CAST_SPELL makes is made here: an item's spell you never learned is no trigger
+        if (!trigger || !partner)
+        {
+            why = "a macro intent without a trigger or a partner";
+            return false;
+        }
+        if (!player->HasActiveSpell(trigger))
+        {
+            why = "the trigger " + SpellLabel(trigger) + " is not castable now (not learned, or locked or dormant)";
+            return false;
+        }
     }
-    if (button >= MAX_LINK_BUTTON)
+    else if (button >= MAX_LINK_BUTTON)
     {
         why = Acore::StringFormat("source {} is not a button 0-119", uint32(button));
         return false;
     }
-    ActionButton const* actionButton = player->GetActionButton(button);
-    if (!actionButton || actionButton->GetType() != ACTION_BUTTON_SPELL || actionButton->GetAction() != trigger || !partner ||
-        actionButton->linkSpell != partner)
+    else
     {
-        why = Acore::StringFormat("button {} does not hold {} linked with {}", uint32(button), trigger, partner);
-        return false;
+        ActionButton const* actionButton = player->GetActionButton(button);
+        if (!actionButton || actionButton->GetType() != ACTION_BUTTON_SPELL || actionButton->GetAction() != trigger || !partner ||
+            actionButton->linkSpell != partner)
+        {
+            why = Acore::StringFormat("button {} does not hold {} linked with {}", uint32(button), trigger, partner);
+            return false;
+        }
     }
 
     LinkState* st = GetState(player);
@@ -3146,8 +3168,8 @@ bool MWAbilityLink::StoreIntent(Player* player, uint8 castCount, uint32 trigger,
     st->intentButton = button;
     st->intentMs = NowMs();
     st->intentFocus = focus;
-    LOG_DEBUG(LOG_NAME, "Intent of {} ({}): {} cast count {} trigger {} partner {} button {} focus {}", player->GetName(), player->GetGUID().GetCounter(),
-        armed ? "armed (.mwlink arm, any cast count, 30 s)" : "0x561", uint32(castCount), trigger, partner, uint32(button),
+    LOG_DEBUG(LOG_NAME, "Intent of {} ({}): {} cast count {} trigger {} partner {} {} focus {}", player->GetName(), player->GetGUID().GetCounter(),
+        armed ? "armed (.mwlink arm or macro, any cast count, 30 s)" : "0x561", uint32(castCount), trigger, partner, SourceLabel(button),
         focus.IsEmpty() ? std::string("none") : focus.ToString());
     return true;
 }
@@ -3162,11 +3184,14 @@ namespace
             age <= (st->intentArmed ? ARM_FRESH_MS : INTENT_FRESH_MS);
     }
 
-    // MergedWorlds 29-L C3: the button's link as the intent named it (mode 0 and flags 0 when the button no longer holds that link)
+    // MergedWorlds 29-L C3: the button's link as the intent named it (mode 0 and flags 0 when the button no longer holds that link).  29-L T4
+    // (PLAN-29L 2.12): a macro press has no button and no stored link: always the pair's default mode and flags 0
     void IntentLink(Player* player, LinkState const* st, uint8& mode, uint8& flags)
     {
         mode = MWAbilityLink::MODE_DEFAULT;
         flags = 0;
+        if (st->intentButton == MWAbilityLink::LINK_SOURCE_MACRO)
+            return;
         ActionButton const* button = player->GetActionButton(st->intentButton);
         if (button && button->GetType() == ACTION_BUTTON_SPELL && button->GetAction() == st->intentTrigger && button->linkSpell == st->intentPartner)
         {
@@ -4039,8 +4064,9 @@ std::vector<std::string> MWAbilityLink::DescribePlayer(Player* player)
         lines.push_back(Acore::StringFormat("  last press: {} + {}: code {} ({}){}{}", SpellLabel(st->lastTrigger), SpellLabel(st->lastPartner),
             uint32(st->lastResult), ResultName(st->lastResult), st->lastWhy.empty() ? "" : ": ", st->lastWhy));
     if (st->intentValid)
-        lines.push_back(Acore::StringFormat("  pending intent: {} -> {} button {}, {} ({} ms old), focus {}", st->intentTrigger, st->intentPartner,
-            uint32(st->intentButton), st->intentArmed ? "armed by .mwlink arm (any cast count, 30 s)" : Acore::StringFormat("cast count {}",
+        lines.push_back(Acore::StringFormat("  pending intent: {} -> {} {}, {} ({} ms old), focus {}", st->intentTrigger, st->intentPartner,
+            SourceLabel(st->intentButton), st->intentArmed ? Acore::StringFormat("armed by .mwlink {} (any cast count, 30 s)",
+            st->intentButton == LINK_SOURCE_MACRO ? "macro" : "arm") : Acore::StringFormat("cast count {}",
             uint32(st->intentCastCount)), now - std::min(now, st->intentMs), st->intentFocus.IsEmpty() ? std::string("none") : st->intentFocus.ToString()));
     if (st->activeValid)
         lines.push_back(Acore::StringFormat("  joint cast: {} + {}, joint {} ms, {} ms since the press, code {}; {}; partner {}", st->activeTrigger,
