@@ -4634,6 +4634,20 @@ public:
     void SetTemporaryUnsummonedPetNumber(uint32 petnumber) { m_mwTempUnsummoned[m_mwFocusedBucket].petNumber = petnumber; }
     void UnsummonPetTemporaryIfAny();
     void ResummonPetTemporaryUnSummonedIfAny();
+    // MergedWorlds 24-P6 core (C1, spec 3.7, D989, Q-N): the place rule applied now, the one call a module makes where it put the character's pet
+    // away for a game form (its arrival, a login in the form), in place of UnsummonPetTemporaryIfAny.  Key 0: UnsummonPetTemporaryIfAny exactly.
+    // Key 1: every live class pet whose class is not usable here is put away into its bucket's entry, the others stay out, then the usable
+    // buckets' put-away pets come back (not while teleporting: the ack's resummon does it on the new map).  Never before the player is in world.
+    // The count put away
+    uint32 ApplyClassPetPlaceRule();
+    // C1: the bucket's class (its seat's, else its put-away entry's, else its live pet's) is usable at the place (_IsClassPetPlaceUsable).  Key 0:
+    // always true
+    [[nodiscard]] bool IsClassPetBucketUsableHere(uint8 bucket) const;
+    // C2 (Lane Core M3, Q-N): one bucket's put-away pet brought back by _ResummonClassPets' own rule (its per-bucket body): seated, usable here,
+    // not IsPetNeedBeTemporaryUnsummoned, a live bucket skipped, the entry cleared as its load starts, focused when the pet slot is free and the
+    // focused bucket keeps no entry of its own (Q-U), else held.  askCanResummon false: the caller answered CanResummonPet itself (mod-everquest's
+    // item pet).  Key 0: false, nothing done.  True when the pet loaded
+    bool ResummonTempUnsummonedPet(uint8 bucket, bool askCanResummon = true);
     [[nodiscard]] bool IsPetNeedBeTemporaryUnsummoned() const { return GetSession()->PlayerLogout() || !IsInWorld() || !IsAlive() || (IsMounted() && EQMount::IsRidingEQHorse(this) == false)/*+in flight*/ || GetVehicle() || IsBeingTeleported(); }
     bool CanResummonPet(uint32 spellid);
 
@@ -4711,6 +4725,8 @@ public:
     bool _SetDismissFirstCast(bool on) { bool const was = m_mwDismissFirstCast; m_mwDismissFirstCast = on; return was; }   // review r1 (Spell::_cast)
     void _NoteSlotGuardian(Unit const* minion);  // review r1: a non-Pet guardian took the frame inside a dismiss-first cast (SetMinion)
     void _ResummonClassPets();                  // ResummonPetTemporaryUnSummonedIfAny with MW.ClassPets.Enable on (Rev 1 A.4)
+    // 24-P6 C2 (M3): _ResummonClassPets' per-bucket body; focusedBucketRefused is the loop's state (A.4 step 6, review P3a-2), read and set
+    bool _ResummonTempUnsummonedPet(uint8 bucket, bool askCanResummon, bool& focusedBucketRefused);
     void _LoadClassPets();                      // LoadPet with MW.ClassPets.Enable on (Rev 1 C.5)
     void _ClearClassPetState();                 // the temporary list, the focus bucket and the handover (ReloadProfileFromDB)
     [[nodiscard]] uint8 _ClassPetBucket(ObjectGuid guid) const;   // the bucket that lists the guid, MAX_MW_PET_BUCKETS for none
@@ -4718,7 +4734,8 @@ public:
     // A stable row's bucket by its stamp (resolved now when it has none); seated: its class is seated, or it has no class (the character bucket)
     // resolvedWorld (optional): the world its bucket was resolved from (the stamp, else the owner rule now; MW_CLASS_WORLD_NONE for none)
     [[nodiscard]] uint8 _PetInfoBucket(PetStable::PetInfo const& info, bool& seated, uint8* resolvedWorld = nullptr) const;
-    // The interim place rule (spec 3.7, Rev 1 A.4 step 3): in a game form only that form world's class pets; outside a form worlds 0 and 5
+    // The interim place rule (spec 3.7, Rev 1 A.4 step 3): in a game form only that form world's class pets (24-P6 C1b: not the character bucket,
+    // not an entry of no known class); outside a form worlds 0 and 5, the character bucket and an entry of no known class
     [[nodiscard]] bool _IsClassPetPlaceUsable(uint8 bucket, uint8 world) const;
     // row 4 (a)-(d); the pet saved (slot 101) into trans, or alone.  False (nothing changed): it cannot be listed in its bucket (another live pet
     // is listed there), so it is not held
