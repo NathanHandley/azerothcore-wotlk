@@ -2047,6 +2047,12 @@ void Unit::CalculateMeleeDamage(Unit* victim, CalcDamageInfo* damageInfo, Weapon
     {
         damageInfo->hitOutCome = MELEE_HIT_CRIT;
     }
+
+    // MergedWorlds (research 38 section 7): a module may change the rolled outcome (an any-side block or parry) and set MWMeleeOutcomeFlags;
+    // an evade is never offered
+    if (damageInfo->hitOutCome != MELEE_HIT_EVADE)
+        sScriptMgr->OnAfterRollMeleeOutcome(this, damageInfo->target, damageInfo->attackType, damageInfo->hitOutCome, damageInfo->mwOutcomeFlags);
+
     switch (damageInfo->hitOutCome)
     {
         case MELEE_HIT_EVADE:
@@ -2140,6 +2146,20 @@ void Unit::CalculateMeleeDamage(Unit* victim, CalcDamageInfo* damageInfo, Weapon
             break;
         case MELEE_HIT_BLOCK:
         {
+            // MergedWorlds (research 38 section 7): a module's full block avoids the whole swing, with no shield read and no critical block
+            if (damageInfo->mwOutcomeFlags & MW_MELEE_OUTCOME_FULL_BLOCK)
+            {
+                damageInfo->HitInfo |= HITINFO_BLOCK;
+                damageInfo->TargetState = VICTIMSTATE_BLOCKS;
+                damageInfo->blocked_amount = 0;
+                for (uint8 i = 0; i < MAX_ITEM_PROTO_DAMAGES; ++i)
+                {
+                    damageInfo->blocked_amount += damageInfo->damages[i].damage;
+                    damageInfo->cleanDamage += damageInfo->damages[i].damage;
+                    damageInfo->damages[i].damage = 0;
+                }
+                break;
+            }
             damageInfo->TargetState = VICTIMSTATE_HIT;
             damageInfo->HitInfo |= HITINFO_BLOCK;
             damageInfo->blocked_amount = damageInfo->target->GetShieldBlockValue();
@@ -2299,8 +2319,10 @@ void Unit::DealMeleeDamage(CalcDamageInfo* damageInfo, bool durabilityLoss)
         victim->HandleEmoteCommand(EMOTE_ONESHOT_PARRY_SHIELD);
 
     // Parry haste is enabled if it's not a creature or if the creature doesn't have the NO_PARRY_HASTEN flag.
-    bool isParryHasteEnabled = !victim->IsCreature() ||
-        !victim->ToCreature()->GetCreatureTemplate()->HasFlagsExtra(CREATURE_FLAG_EXTRA_NO_PARRY_HASTEN);
+    // MergedWorlds (research 38 section 7): a module's MW_MELEE_OUTCOME_NO_PARRY_HASTE parry (an EverQuest riposte) gives none either
+    bool isParryHasteEnabled = (!victim->IsCreature() ||
+        !victim->ToCreature()->GetCreatureTemplate()->HasFlagsExtra(CREATURE_FLAG_EXTRA_NO_PARRY_HASTEN)) &&
+        !(damageInfo->mwOutcomeFlags & MW_MELEE_OUTCOME_NO_PARRY_HASTE);
     if (damageInfo->TargetState == VICTIMSTATE_PARRY && isParryHasteEnabled)
     {
         // Get attack timers
