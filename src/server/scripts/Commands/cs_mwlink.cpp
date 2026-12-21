@@ -193,6 +193,9 @@ public:
             rule == MWAbilityLink::UTILITY_DECISIVE ? "decisive" : rule == MWAbilityLink::UTILITY_PLAIN ? "plain" : "no",
             byId ? Acore::StringFormat("reason {}", idReason) : std::string("no")));
 
+        if (MWAbilityLink::IsLinkFree(spellInfo))       // 29-L C7
+            handler->SendSysMessage("  a song: links only as the partner, on yourself, its cast time left out");
+
         if (player)
         {
             uint8 const world = MWAbilityLink::GetOwnerWorld(player, spellId);

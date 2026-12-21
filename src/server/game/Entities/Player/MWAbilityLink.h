@@ -48,6 +48,10 @@
  * Kept out of Player.h on purpose: the per-player state lives in Player::CustomData (key "MWAbilityLink"), nothing of it is saved but the link
  * on the button.  The spell hooks, the player hooks and the .mwlink GM table are in scripts/Commands/cs_mwlink.cpp; the opcode handlers in
  * Handlers/AbilityLinkHandler.cpp.  Logger: server.mwlink.
+ *   - 29-L C7 (T326 a; PLAN-29L R3, R4; BRIEF-C4C5C7 C7): a continuous bard song links to any ability, as the partner only.
+ *     MWClassWorldHandler::IsLinkFreeSpell names the songs (Norrath: PERIODIC_DUMMY types 9-14).  A song partner is always Self, its own cast time
+ *     is left out (joint = the trigger's time, it goes at the finish, never a blend), and until then the cast is the trigger's own: the C4 and C5
+ *     seams leave it alone.  A song as the trigger is refused (SONG_TRIGGER).
  */
 
 #ifndef MW_ABILITY_LINK_H
@@ -153,6 +157,12 @@ namespace MWAbilityLink
         SIDE_FOLLOW = 5                     // KIND_PLACE, KIND_AROUND, KIND_CONE: Follow the Trigger
     };
     LinkSide GetLinkSide(SpellInfo const* spellInfo);
+    // MergedWorlds 29-L C7 (PLAN-29L R3, R4; T326 a): a song (MWClassWorldHandler::IsLinkFreeSpell).  As the partner it is always Self, needs no
+    // target kind and its cast time is left out; the joint cast is then the trigger's own cast (its interrupts, its pushback, its school).  As the
+    // trigger it is refused (REASON_SONG_TRIGGER)
+    bool IsLinkFree(SpellInfo const* spellInfo);
+    // The side of a spell as the partner: SIDE_SELF for a song, else GetLinkSide
+    LinkSide GetPartnerSide(SpellInfo const* partner);
     // The offering rule (PLAN-29L 2.2's table), on the two spells only, so the client mirror computes the same set (T6b):
     //   partner SELF:   Self.  Default Self
     //   partner FRIEND: Self (unless the partner has SPELL_ATTR1_EXCLUDE_CASTER), Same Target (when the trigger's side is FRIEND or TWO), Player
@@ -203,9 +213,10 @@ namespace MWAbilityLink
         REASON_KIND_NOT_YET,                            // retired by 29-L C1 (the 29-E1 gate gone): never returned
         REASON_NOT_WOW_EQ,                              // Nathan 2026-12-15: only a WoW (world 0) and an EverQuest (world 5) ability link
         REASON_UTILITY,                                 // 29-L C1: non-combat utility (IsUtilitySpell)
+        REASON_SONG_TRIGGER,                            // 29-L C7 (R3): a song as the trigger
         REASON_COUNT
     };
-    static_assert(REASON_NOT_WOW_EQ == 18 && REASON_UTILITY == 19 && REASON_COUNT == 20, "29-L C1: the client mirror's reason numbers");
+    static_assert(REASON_NOT_WOW_EQ == 18 && REASON_UTILITY == 19 && REASON_SONG_TRIGGER == 20 && REASON_COUNT == 21, "29-L C1: the client mirror's reason numbers");
     // The client's REASON_KEYS ("" for NONE, "UTILITY", ...)
     char const* ReasonKey(Reason reason);
 
@@ -346,7 +357,9 @@ namespace MWAbilityLink
         uint32 surcharge = 0;       // BLEND only, of partnerPower (= triggerPower)
     };
     // The rule above, on numbers only (negative times and costs count as 0)
-    Timing PlanTiming(int32 triggerMs, int32 partnerMs, uint32 triggerPower, int32 triggerCost, uint32 partnerPower, int32 partnerCost);
+    // partnerLinkFree (29-L C7): a song partner, whose time counts as 0 and which never blends: it goes when the trigger finishes
+    Timing PlanTiming(int32 triggerMs, int32 partnerMs, uint32 triggerPower, int32 triggerCost, uint32 partnerPower, int32 partnerCost,
+        bool partnerLinkFree);
     // The plan for a press now without the trigger's Spell (.mwlink kinds): both costs from SpellInfo::CalcPowerCost, both times from CalcCastTime
     Timing PlanTimingNow(Player* player, SpellInfo const* trigger, SpellInfo const* partner);
     char const* TimingName(uint8 mode);

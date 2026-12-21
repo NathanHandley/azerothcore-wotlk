@@ -1275,7 +1275,7 @@ namespace
     {
         pick = PartnerPick();
         pick.mode = mode;
-        MWAbilityLink::LinkSide const side = MWAbilityLink::GetLinkSide(partner);
+        MWAbilityLink::LinkSide const side = MWAbilityLink::GetPartnerSide(partner);
         switch (mode)
         {
             case MWAbilityLink::MODE_SELF:
@@ -1387,7 +1387,7 @@ namespace
         if (!target)
             return false;
         bool hostile = false;
-        switch (MWAbilityLink::GetLinkSide(partner))
+        switch (MWAbilityLink::GetPartnerSide(partner))
         {
             case MWAbilityLink::SIDE_ENEMY:  hostile = true; break;
             case MWAbilityLink::SIDE_TWO:    hostile = player->IsValidAttackTarget(target, partner); break;
@@ -1579,7 +1579,8 @@ namespace
         int32 const triggerCost = std::max(0, spell->GetPowerCost());
         int32 const partnerCost = std::max(0, partnerInfo->CalcPowerCost(player, partnerInfo->GetSchoolMask()));
         MWAbilityLink::Timing const plan = MWAbilityLink::PlanTiming(castTime, int32(partnerInfo->CalcCastTime(player)),
-            uint32(player->GetSpellPowerType(trigger)), triggerCost, uint32(player->GetSpellPowerType(partnerInfo)), partnerCost);
+            uint32(player->GetSpellPowerType(trigger)), triggerCost, uint32(player->GetSpellPowerType(partnerInfo)), partnerCost,
+            MWAbilityLink::IsLinkFree(partnerInfo));
         if (!HasCosts(player, plan, false, why))
             return MWAbilityLink::RESULT_COSTS;
         // MergedWorlds 29-L C4 (D1216; Nathan 2026-12-21: movement follows the spells): only a spell that can't be cast on the move by itself
@@ -1845,12 +1846,22 @@ MWAbilityLink::LinkSide MWAbilityLink::GetLinkSide(SpellInfo const* spellInfo)
     return KindFromExplicitMask(spellInfo) == KIND_FRIEND ? SIDE_FRIEND : SIDE_ENEMY;
 }
 
+bool MWAbilityLink::IsLinkFree(SpellInfo const* spellInfo)
+{
+    return spellInfo && sMWClassMgr->IsLinkFreeSpell(spellInfo->Id);
+}
+
+MWAbilityLink::LinkSide MWAbilityLink::GetPartnerSide(SpellInfo const* partner)
+{
+    return IsLinkFree(partner) ? SIDE_SELF : GetLinkSide(partner);
+}
+
 uint32 MWAbilityLink::GetOfferedModes(SpellInfo const* trigger, SpellInfo const* partner)
 {
     if (!trigger || !partner)
         return 0;
     LinkSide const triggerSide = GetLinkSide(trigger);
-    LinkSide const partnerSide = GetLinkSide(partner);
+    LinkSide const partnerSide = GetPartnerSide(partner);
     bool const triggerFriend = triggerSide == SIDE_FRIEND || triggerSide == SIDE_TWO;
     bool const triggerEnemy = triggerSide == SIDE_ENEMY || triggerSide == SIDE_TWO;
     auto bit = [](TargetMode mode) { return uint32(1) << mode; };
@@ -1899,7 +1910,7 @@ MWAbilityLink::TargetMode MWAbilityLink::GetDefaultMode(SpellInfo const* trigger
         return MODE_SAME_TARGET;
     // Without Same Target: an enemy partner takes the weakest enemy in combat; a friendly or two-sided one yourself, else the weakest player; a
     // Self partner yourself
-    if (GetLinkSide(partner) == SIDE_ENEMY)
+    if (GetPartnerSide(partner) == SIDE_ENEMY)
         return MODE_ENEMY_LOWEST_CURRENT_HP;
     if (modes & (uint32(1) << MODE_SELF))
         return MODE_SELF;
@@ -1941,7 +1952,7 @@ std::string MWAbilityLink::DescribeOffer(SpellInfo const* trigger, SpellInfo con
             text += Acore::StringFormat("{}{} {}", text.empty() ? "" : ", ", TargetModeName(mode), uint32(mode));
     TargetMode const def = GetDefaultMode(trigger, partner);
     return Acore::StringFormat("{}; default {} {} (sides: trigger {}, partner {})", text, TargetModeName(def), uint32(def), uint32(GetLinkSide(trigger)),
-        uint32(GetLinkSide(partner)));
+        uint32(GetPartnerSide(partner)));
 }
 
 bool MWAbilityLink::HasBreakableControlAura(Unit const* target, uint32* auraId)
@@ -1994,11 +2005,12 @@ bool MWAbilityLink::IsBreakableControl(Unit const* target, SpellInfo const* part
 // ====================================================================== 29-L C2: timing and cost (PLAN-29L 2.3)
 
 MWAbilityLink::Timing MWAbilityLink::PlanTiming(int32 triggerMs, int32 partnerMs, uint32 triggerPower, int32 triggerCost, uint32 partnerPower,
-    int32 partnerCost)
+    int32 partnerCost, bool partnerLinkFree)
 {
     Timing timing;
     timing.triggerMs = uint32(std::max(triggerMs, 0));
-    timing.partnerMs = uint32(std::max(partnerMs, 0));
+    // 29-L C7 (T326 a): a song's own cast time is left out
+    timing.partnerMs = partnerLinkFree ? 0 : uint32(std::max(partnerMs, 0));
     timing.triggerPower = triggerPower;
     timing.partnerPower = partnerPower;
     timing.triggerCost = uint32(std::max(triggerCost, 0));
@@ -2011,7 +2023,7 @@ MWAbilityLink::Timing MWAbilityLink::PlanTiming(int32 triggerMs, int32 partnerMs
         return timing;
     }
     // Q-R3: the same power type, any type; a spell with no cost never blends.  Health is not a power (Unit::GetSpellPowerType's POWER_HEALTH)
-    if (timing.triggerCost && timing.partnerCost && triggerPower == partnerPower && triggerPower != uint32(POWER_HEALTH))
+    if (!partnerLinkFree && timing.triggerCost && timing.partnerCost && triggerPower == partnerPower && triggerPower != uint32(POWER_HEALTH))
     {
         timing.mode = TIMING_BLEND;
         timing.jointMs = (timing.triggerMs + timing.partnerMs) / 2;
@@ -2032,7 +2044,7 @@ MWAbilityLink::Timing MWAbilityLink::PlanTimingNow(Player* player, SpellInfo con
 {
     return PlanTiming(int32(trigger->CalcCastTime(player)), int32(partner->CalcCastTime(player)), uint32(player->GetSpellPowerType(trigger)),
         trigger->CalcPowerCost(player, trigger->GetSchoolMask()), uint32(player->GetSpellPowerType(partner)),
-        partner->CalcPowerCost(player, partner->GetSchoolMask()));
+        partner->CalcPowerCost(player, partner->GetSchoolMask()), IsLinkFree(partner));
 }
 
 char const* MWAbilityLink::TimingName(uint8 mode)
@@ -2067,7 +2079,7 @@ char const* MWAbilityLink::ReasonKey(Reason reason)
 {
     static char const* const keys[REASON_COUNT] = { "", "NO_SPELL", "SELF_LINK", "NOT_KNOWN", "PASSIVE", "CHANNEL", "AUTO_REPEAT", "NEXT_SWING",
         "MOUNT", "ITEM_TARGET", "TRADESKILL", "NOT_SEATED", "SAME_WORLD", "NO_KIND", "OTHER_KIND", "GAME_FORM", "INSTANT", "KIND_NOT_YET", "NOT_WOW_EQ",
-        "UTILITY" };
+        "UTILITY", "SONG_TRIGGER" };
     return keys[reason < REASON_COUNT ? reason : REASON_NONE];
 }
 
@@ -2302,8 +2314,14 @@ bool MWAbilityLink::CheckPair(Player* player, uint32 trigger, uint32 partner, bo
 
     // MergedWorlds 29-L C1 (PLAN-29L 2.9, 2.11): the target-mode map (29-L 2.2b: KindFromExplicitMask).  A spell given a target with no mode refuses,
     // named, the trigger's first; kind equality is gone (REASON_OTHER_KIND retired)
+    // 29-L C7 (R3): a song links only as the partner, and as the partner it needs no kind
+    if (IsLinkFree(triggerInfo))
+    {
+        why = SpellLabel(trigger) + " is a song: it links only as the second ability";
+        return refuse(REASON_SONG_TRIGGER);
+    }
     TargetKind const triggerKind = KindFromExplicitMask(triggerInfo);
-    TargetKind const partnerKind = KindFromExplicitMask(partnerInfo);
+    TargetKind const partnerKind = IsLinkFree(partnerInfo) ? KIND_SELF : KindFromExplicitMask(partnerInfo);
     if (triggerKind == KIND_NONE || partnerKind == KIND_NONE)
     {
         SpellInfo const* named = triggerKind == KIND_NONE ? triggerInfo : partnerInfo;
@@ -3108,7 +3126,9 @@ SpellInfo const* MWAbilityLink::GetJointPartner(Spell const* spell)
     if (!st || st->castingPartner || !st->activeValid || !st->activeAnnounced || st->activeResult != RESULT_LINKED || st->activeSpell != spell ||
         spell->GetSpellInfo()->Id != st->activeTrigger || spell->m_cast_count != st->activeCastCount)
         return nullptr;
-    return sSpellMgr->GetSpellInfo(st->activePartner);
+    // 29-L C7 (R3): a song partner starts when the trigger finishes, so until then the cast is the trigger's own: its interrupts, pushback, school
+    SpellInfo const* partner = sSpellMgr->GetSpellInfo(st->activePartner);
+    return IsLinkFree(partner) ? nullptr : partner;
 }
 
 bool MWAbilityLink::ShouldInterruptJointCast(Spell const* spell, uint32 interruptFlag)
@@ -3252,9 +3272,9 @@ void MWAbilityLink::OnCast(Spell* spell)
             ok = false;
         }
     }
-    else if (GetLinkSide(partnerInfo) == SIDE_FOLLOW)
+    else if (GetPartnerSide(partnerInfo) == SIDE_FOLLOW)
         target = player;                            // Around and Cone fire from the player
-    else if (!IsValidForSide(player, target, partnerInfo, GetLinkSide(partnerInfo)))
+    else if (!IsValidForSide(player, target, partnerInfo, GetPartnerSide(partnerInfo)))
     {
         why = Acore::StringFormat("the target is gone, dead or no longer one the partner can take (target mode {})", TargetModeName(pick.mode));
         ok = false;

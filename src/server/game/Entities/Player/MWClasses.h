@@ -1262,6 +1262,11 @@ public:
     // that map
     virtual bool IsBreakableControl(Unit const* /*target*/, SpellInfo const* /*partnerSpell*/) const { return false; }
 
+    // MergedWorlds 29-L C7 (PLAN-29L R3, R4; T326 a): true for a spell of this world that is free of the Ability Link's target and time rules as
+    // the partner: a continuous bard song (Norrath: PERIODIC_DUMMY types 9-14).  It is cast on the player when the trigger finishes and its own
+    // cast time is left out; as the trigger it does not link.  Answer for this world's spells only.  Constant after startup, memory only, any thread
+    virtual bool IsLinkFreeSpell(uint32 /*spellId*/) const { return false; }
+
     // Research 18 chunk 18.14 (R2.6 D604): the sub-key of this world's last position (mw_character_world_position.sub) for the character now.
     // Default 0 (one position per world).  Primal Earth's handler answers the side (0 Hero, 1 Villain; chunk 18.25).  Memory only, any thread
     // that runs the player
@@ -1465,6 +1470,9 @@ public:
     // MergedWorlds 29-L C3 (PLAN-29L 2.4): MWClassWorldHandler::IsBreakableControl of every registered world handler in world order; the first
     // true wins (world: its handler's name).  False with no handler: the core test alone (MWAbilityLink::IsBreakableControl runs it first)
     bool IsBreakableControl(Unit const* target, SpellInfo const* partnerSpell, std::string* world = nullptr) const;
+    // MergedWorlds 29-L C7: MWClassWorldHandler::IsLinkFreeSpell of every registered world handler in world order (each answers for its own spells
+    // only, so this is the owner world's answer); false with no handler
+    bool IsLinkFreeSpell(uint32 spellId) const;
     // Rows of mw_class_stage loaded (the startup line and GM .mwclass registry)
     uint32 GetClassStageRowCount() const { return _classStageRows; }
 

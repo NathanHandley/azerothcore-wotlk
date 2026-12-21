@@ -341,6 +341,13 @@ bool MWClassMgr::IsBreakableControl(Unit const* target, SpellInfo const* partner
     return false;
 }
 
+// MergedWorlds 29-L C7 (T326 a): the Ability Link's song partners
+bool MWClassMgr::IsLinkFreeSpell(uint32 spellId) const
+{
+    return std::any_of(std::begin(_worldHandlers), std::end(_worldHandlers),
+        [spellId](MWClassWorldHandler const* handler) { return handler && handler->IsLinkFreeSpell(spellId); });
+}
+
 uint8 MWClassMgr::GetClassByte(MWClassId cls) const
 {
     MWClassInfo const* info = GetClassInfo(cls);
