@@ -280,8 +280,8 @@ void MWTransmogImport::Run()
     {
         if (!TableExists(table))
         {
-            s_lastStatus = Acore::StringFormat("66j import: not run, table {} missing (the characters update rev_1797800000000000000 not applied)", table);
-            LOG_ERROR("server.loading", "MW transmog import (66j): {} is missing: the characters update rev_1797800000000000000 was not applied; nothing imported", table);
+            s_lastStatus = Acore::StringFormat("66j import: not run, table {} missing (the characters update rev_1797800000100000000 not applied)", table);
+            LOG_ERROR("server.loading", "MW transmog import (66j): {} is missing: the characters update rev_1797800000100000000 was not applied; nothing imported", table);
             return;
         }
     }
