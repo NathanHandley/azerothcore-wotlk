@@ -1377,7 +1377,7 @@ enum Opcodes : uint16
     CMSG_MW_LINK_CAST_INTENT                        = 0x561, // MergedWorlds Ability Link (research 29 section 5, 29-E1): u8 ver, u8 cast count, u32 trigger, u32 partner, u8 source; just before CMSG_CAST_SPELL
     CMSG_MW_ACTION_LINK_SET                         = 0x562, // MergedWorlds Ability Link (29-E1): u8 ver, u8 button, u32 trigger, u32 partner (0 unlinks)
     SMSG_MW_ACTION_LINKS                            = 0x563, // MergedWorlds Ability Link (29-E1): u8 ver, u8 spec, u8 count, per link u8 button + u32 partner; after SMSG_ACTION_BUTTONS
-    SMSG_MW_ABILITY_LINK_STATE                      = 0x564, // MergedWorlds Ability Link (29-E1): 30 bytes, MWAbilityLink::SendLinkState; kinds 1 login, 2 press, 3 cooldown reset, 4 settings saved (29-L T2)
+    SMSG_MW_ABILITY_LINK_STATE                      = 0x564, // MergedWorlds Ability Link (29-E1): 30 bytes, 39 with 29-L C2's tail, MWAbilityLink::SendLinkState; kinds 1 login, 2 press, 3 cooldown reset, 4 settings saved (29-L T2)
     CMSG_MW_APPARITION_SETTINGS                     = 0x565, // MergedWorlds 29-L T2: u8 ver, u8 action (0 save, 1 preview), u8 mode, u8 entry flare, u8 exit flare, u8 scale %, u8 opacity % (clamped, never refused)
     SMSG_MW_APPARITION                              = 0x566, // MergedWorlds Ability Link (29-E1): 53 bytes to the owner's set, MWAbilityLink::SendApparition
     SMSG_MW_META_STATE                              = 0x56A, // MergedWorlds Meta Progression (research 30 section 8.1, 30-M4, 30-M4b): version 3, Player::BuildMetaStatePacket

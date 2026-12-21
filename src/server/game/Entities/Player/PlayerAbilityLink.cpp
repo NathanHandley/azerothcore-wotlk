@@ -25,6 +25,12 @@
  *
  * MergedWorlds 29-L T3: the flares' kits (FLARES below; the world keys Apparition.EntryKit/ExitKit override them when not 0, Q7), melee placement
  * (MeleeSpot), the area guard's counter, and .mwlink flares.  The guard itself is in Spell.cpp, the form removal in PlayerClassSet.cpp.
+ *
+ * MergedWorlds 29-L C2 (PLAN-29L Rev 2: 2.3, 2.8): timing and cost (PlanTiming: blend, align, instant pair), the surcharge (Decide and OnCast),
+ * and the partner's start (StartPartner, which now summons the apparition).  An aligned partner's delayed start is one more player m_Events
+ * lambda (StartTick), keyed on activeSerial like ExpiryTick: it runs on the player's map thread in WorldObject::Update, before the same update's
+ * spells (Unit::Update), is killed with the player's events at logout (Unit::CleanupBeforeRemoveFromMap), and does nothing after an interrupt,
+ * a failure, a map change or a new press (each bumps the serial).  A pushback is read from the trigger's own Spell (GetCastTimeRemaining).
  */
 
 #include "MWAbilityLink.h"
@@ -217,7 +223,11 @@ namespace
         uint32 activeTriggerMs = 0;                 // the trigger's own cast time at the press (review S3)
         uint64 activePressMs = 0;
         ObjectGuid activeTarget;
-        uint32 activeSerial = 0;                    // bumped at every new or ended record: the expiry lambda's key
+        uint32 activeSerial = 0;                    // bumped at every new or ended record: the expiry and start lambdas' key
+        // MergedWorlds 29-L C2 (PLAN-29L 2.3): the press's plan (Decide; mode TIMING_NONE when it went alone before the plan), and whether the
+        // partner has started (StartPartner: the apparition is summoned there; 29-L C3 picks the target there)
+        MWAbilityLink::Timing activeTiming;
+        bool activePartnerStarted = false;
 
         // The link cooldown (not saved, Q11)
         uint64 cooldownUntilMs = 0;
@@ -419,39 +429,63 @@ namespace
         return true;
     }
 
+    // MergedWorlds 29-L C2: a power's name in the cost texts ("not enough mana for the link")
+    std::string PowerLabel(uint32 power)
+    {
+        if (power == uint32(POWER_HEALTH))
+            return "health";
+        switch (power)
+        {
+            case POWER_MANA:        return "mana";
+            case POWER_RAGE:        return "rage";
+            case POWER_FOCUS:       return "focus";
+            case POWER_ENERGY:      return "energy";
+            case POWER_RUNIC_POWER: return "runic power";
+            default:                return Acore::StringFormat("power {}", int32(power));
+        }
+    }
+
     // Spec 3.4 step 6: cost(T) + cost(P) where both pay the same power, else each its own.  triggerPaid: at the finish T's cost is already taken
     // (Spell.cpp TakePower before OnSpellCast), so only P's is checked.  P's cost has no Spell, so the OnSpellCalcPowerCost hook is not run for it
-    // (only mod-cityofheroes overrides it; no 29-E1 pair is a City of Heroes power)
-    bool HasCosts(Player* player, SpellInfo const* trigger, Spell* triggerSpell, SpellInfo const* partner, bool triggerPaid, std::string& why)
+    // (only mod-cityofheroes overrides it; no 29-E1 pair is a City of Heroes power).  MergedWorlds 29-L C2 (PLAN-29L 2.3, Q-R4): the costs are
+    // the press's plan (Decide: the trigger's from its own Spell, the partner's from CalcPowerCost), and a blended pair's surcharge rides on the
+    // shared power: cT + cP + surcharge at the press, cP + surcharge at the finish
+    bool HasCosts(Player* player, MWAbilityLink::Timing const& timing, bool triggerPaid, std::string& why)
     {
-        Powers const partnerPower = player->GetSpellPowerType(partner);
-        int32 const partnerCost = std::max(0, partner->CalcPowerCost(player, partner->GetSchoolMask()));
+        Powers const partnerPower = Powers(timing.partnerPower);
+        uint32 const partnerNeed = timing.partnerCost + timing.surcharge;
         if (!triggerPaid)
         {
-            Powers const triggerPower = player->GetSpellPowerType(trigger);
-            // The trigger's own Spell already holds its cost (Spell::prepare, before the cast-time hook); recalculating it with the Spell could
-            // consume a spell mod charge a second time
-            int32 const triggerCost = std::max(0, triggerSpell ? triggerSpell->GetPowerCost() : trigger->CalcPowerCost(player, trigger->GetSchoolMask()));
+            Powers const triggerPower = Powers(timing.triggerPower);
             if (triggerPower == partnerPower)
             {
-                if (CurrentPower(player, partnerPower) < uint32(triggerCost + partnerCost))
+                uint32 const have = CurrentPower(player, partnerPower);
+                if (have < timing.triggerCost + partnerNeed)
                 {
-                    why = Acore::StringFormat("not enough for both costs ({} + {} of power {}, have {})", triggerCost, partnerCost, int32(partnerPower),
-                        CurrentPower(player, partnerPower));
+                    if (timing.surcharge && have >= timing.triggerCost + timing.partnerCost)
+                        why = Acore::StringFormat("not enough {} for the link ({} + {} + surcharge {}, have {})", PowerLabel(timing.partnerPower),
+                            timing.triggerCost, timing.partnerCost, timing.surcharge, have);
+                    else
+                        why = Acore::StringFormat("not enough for both costs ({} + {}{} of power {}, have {})", timing.triggerCost, timing.partnerCost,
+                            timing.surcharge ? Acore::StringFormat(" + surcharge {}", timing.surcharge) : std::string(), int32(timing.partnerPower), have);
                     return false;
                 }
                 return true;
             }
-            if (CurrentPower(player, triggerPower) < uint32(triggerCost))
+            if (CurrentPower(player, triggerPower) < timing.triggerCost)
             {
-                why = Acore::StringFormat("not enough for the trigger's cost ({} of power {})", triggerCost, int32(triggerPower));
+                why = Acore::StringFormat("not enough for the trigger's cost ({} of power {})", timing.triggerCost, int32(timing.triggerPower));
                 return false;
             }
         }
-        if (CurrentPower(player, partnerPower) < uint32(partnerCost))
+        if (CurrentPower(player, partnerPower) < partnerNeed)
         {
-            why = Acore::StringFormat("not enough for the partner's cost ({} of power {}, have {})", partnerCost, int32(partnerPower),
-                CurrentPower(player, partnerPower));
+            if (timing.surcharge && CurrentPower(player, partnerPower) >= timing.partnerCost)
+                why = Acore::StringFormat("not enough {} for the link ({} + surcharge {}, have {})", PowerLabel(timing.partnerPower), timing.partnerCost,
+                    timing.surcharge, CurrentPower(player, partnerPower));
+            else
+                why = Acore::StringFormat("not enough for the partner's cost ({} of power {}, have {})", timing.partnerCost, int32(timing.partnerPower),
+                    CurrentPower(player, partnerPower));
             return false;
         }
         return true;
@@ -551,8 +585,9 @@ namespace
         if (!st || !st->leavePending || token != st->leaveToken)
             return;
         uint64 const now = NowMs();
-        // The joint cast is still running (a pushback can carry it past the projected end): wait for its end
-        if (st->activeValid && st->activeAnnounced && st->activeResult == MWAbilityLink::RESULT_LINKED)
+        // The joint cast is still running (a pushback can carry it past the projected end): wait for its end.  MergedWorlds 29-L C2: only once its
+        // partner has started; before that the apparition up is the last press's, and it leaves on its own time (the start re-uses it if still up)
+        if (st->activeValid && st->activeAnnounced && st->activeResult == MWAbilityLink::RESULT_LINKED && st->activePartnerStarted)
         {
             RefreshBackstop(player, st, EXPIRY_RECHECK_MS * 4);
             AddLeaveEvent(player, token, EXPIRY_RECHECK_MS);
@@ -1001,12 +1036,16 @@ namespace
 
         st->lastResult = code;
         st->lastWhy = why;
-        MWAbilityLink::SendLinkState(player, MWAbilityLink::STATE_PRESS, code, st->activeCastCount, st->activeTrigger, st->activePartner, st->activeJointMs);
-        LOG_INFO(LOG_NAME, "Press of {} ({}): {} -> {} ends with code {} ({}): {}", player->GetName(), player->GetGUID().GetCounter(), st->activeTrigger,
-            st->activePartner, uint32(code), MWAbilityLink::ResultName(code), why);
+        MWAbilityLink::SendLinkState(player, MWAbilityLink::STATE_PRESS, code, st->activeCastCount, st->activeTrigger, st->activePartner, st->activeJointMs,
+            &st->activeTiming);
+        LOG_INFO(LOG_NAME, "Press of {} ({}): {} -> {} ends with code {} ({}): {}{}", player->GetName(), player->GetGUID().GetCounter(), st->activeTrigger,
+            st->activePartner, uint32(code), MWAbilityLink::ResultName(code), why, st->activePartnerStarted ? "" : " (before the partner's start)");
         DebugChat(player, Acore::StringFormat("{} + {}: code {} ({}): {}", SpellLabel(st->activeTrigger), SpellLabel(st->activePartner), uint32(code),
             MWAbilityLink::ResultName(code), why));
 
+        // MergedWorlds 29-L C2: before the partner's start this press has no apparition (one still up is the last press's, leaving on its own time)
+        if (!st->activePartnerStarted)
+            return;
         if (Creature* creature = FindApparition(player, st))
         {
             creature->SetUInt32Value(UNIT_NPC_EMOTESTATE, 0);
@@ -1044,9 +1083,82 @@ namespace
         FinishActive(player, st, MWAbilityLink::RESULT_PARTNER_FAILED, "the trigger did not finish (its target died or was lost, or it did not pass its own checks)");
     }
 
-    // Spec 3.4's order, steps 1-7 (step 8, the dry CheckCast, waits for 29-L2).  Returns the code; why for a go-alone
-    uint8 Decide(Player* player, Spell* spell, uint32 partner, int32 castTime, std::string& why)
+    // MergedWorlds 29-L C2 (PLAN-29L 2.3): the joint cast is announced (0x564 result 0 with the plan's tail).  OnPrepare for a cast; OnCast for an
+    // instant pair, whose trigger is cast inside its own prepare (Spell.cpp cast(true) before OnSpellPrepare)
+    void AnnouncePress(Player* player, LinkState* st)
     {
+        st->activeAnnounced = true;
+        st->lastResult = st->activeResult;
+        st->lastTrigger = st->activeTrigger;
+        st->lastPartner = st->activePartner;
+        MWAbilityLink::SendLinkState(player, MWAbilityLink::STATE_PRESS, st->activeResult, st->activeCastCount, st->activeTrigger, st->activePartner,
+            st->activeJointMs, &st->activeTiming);
+    }
+
+    // MergedWorlds 29-L C2 (PLAN-29L 2.3, Nathan's (a)): the partner starts.  Once per press (activePartnerStarted), from the first of: OnPrepare (a
+    // blended pair, or an aligned one with no delay), StartTick (an aligned delay), OnCast (an aligned instant partner, the instant pair, or a
+    // tick not yet run at the finish).  leftMs: the joint cast's time left (the trigger's GetCastTimeRemaining, 0 at the finish), the apparition's
+    // shown ms, so the client's pre-cast ends with the cast.  The apparition is summoned and placed here (the SummonOrReuse call site moved from
+    // OnPrepare; T3's internals unchanged).  29-L C3 adds the target pick and the crowd-control check here
+    void StartPartner(Player* player, LinkState* st, uint32 leftMs, char const* from)
+    {
+        if (st->activePartnerStarted)
+            return;
+        st->activePartnerStarted = true;
+        uint64 const now = NowMs();
+        uint64 const press = st->activePressMs;
+        MWAbilityLink::Timing const& timing = st->activeTiming;
+
+        // The apparition: life from the press until max(press + MinFormTime, max(joint end, GCD end) + Linger), as at 29-E1's press
+        SpellInfo const* triggerInfo = sSpellMgr->GetSpellInfo(st->activeTrigger);
+        uint64 const castEnd = press + std::max<uint64>(st->activeJointMs, triggerInfo ? triggerInfo->StartRecoveryTime : 0);
+        uint64 const leaveAt = std::max<uint64>(press + uint64(MWAbilityLink::GetInt(MWAbilityLink::SETTING_MIN_FORM_TIME)),
+            castEnd + uint64(MWAbilityLink::GetInt(MWAbilityLink::SETTING_LINGER)));
+        Unit* target = ObjectAccessor::GetUnit(*player, st->activeTarget);
+        LOG_INFO(LOG_NAME, "Press of {} ({}): {} + {}: the partner starts at +{} ms ({}, from {}; planned +{} ms, {} ms of the joint cast left)",
+            player->GetName(), player->GetGUID().GetCounter(), st->activeTrigger, st->activePartner, now - std::min(now, press),
+            MWAbilityLink::TimingName(timing.mode), from, timing.startDelayMs, leftMs);
+        if (SummonOrReuse(player, st, st->activePartner, st->activeTrigger, st->activeJointMs, leftMs, (leaveAt > now ? leaveAt - now : 0) + 1000,
+            CurrentValues(st), st->activePartner, target))
+            ScheduleLeave(player, st, leaveAt);
+
+        // 0x564 result 16 to the owner: an aligned partner that starts after the press (PLAN-29L 2.5, "with its delay": the tail)
+        if (timing.mode == MWAbilityLink::TIMING_ALIGN && timing.startDelayMs > 0)
+            MWAbilityLink::SendLinkState(player, MWAbilityLink::STATE_PRESS, MWAbilityLink::RESULT_PARTNER_STARTED, st->activeCastCount, st->activeTrigger,
+                st->activePartner, st->activeJointMs, &timing);
+    }
+
+    // MergedWorlds 29-L C2: an aligned partner's start, J - P after the press.  Keyed on the serial (FinishActive, RemoveNow and OnMapChanged bump
+    // it: an interrupt, a failure, logout, a map change or a new press leave nothing to do).  A pushback moves the finish later, so the start is
+    // the trigger's time left against the partner's time, read from the trigger's own Spell each time, as ExpiryTick does
+    void StartTick(Player* player, uint32 serial)
+    {
+        if (!player->IsInWorld() || !player->FindMap())
+            return;
+        LinkState* st = FindState(player);
+        if (!st || !st->activeValid || st->activeSerial != serial || !st->activeAnnounced || st->activeResult != MWAbilityLink::RESULT_LINKED ||
+            st->activePartnerStarted)
+            return;
+        Spell* current = player->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (!current || current != st->activeSpell || current->GetSpellInfo()->Id != st->activeTrigger)
+            return;                                 // the trigger is no longer cast: the cancel, cast or expiry step ends the record
+        int32 const left = std::max(current->GetCastTimeRemaining(), 0);
+        if (uint32(left) > st->activeTiming.partnerMs)
+        {
+            // Pushed back (or the tick came early): look again when the partner's own time is what is left
+            player->m_Events.AddEventAtOffset([player, serial]() { StartTick(player, serial); },
+                Milliseconds(std::max<uint32>(uint32(left) - st->activeTiming.partnerMs, 1)));
+            return;
+        }
+        StartPartner(player, st, uint32(left), "the start tick");
+    }
+
+    // Spec 3.4's order, steps 1-7 (step 8, the dry CheckCast, waits for 29-L2).  Returns the code; why for a go-alone.  MergedWorlds 29-L C2
+    // (PLAN-29L 2.3): timing is the press's plan (PlanTiming), filled once the pair has passed the target and range steps; the cost step checks
+    // it (the surcharge included, Q-R4) and the moving step applies only when its joint time is above 0 (an instant pair goes while moving)
+    uint8 Decide(Player* player, Spell* spell, uint32 partner, int32 castTime, MWAbilityLink::Timing& timing, std::string& why)
+    {
+        timing = MWAbilityLink::Timing();
         SpellInfo const* trigger = spell->GetSpellInfo();
         SpellInfo const* partnerInfo = sSpellMgr->GetSpellInfo(partner);
         if (!MWAbilityLink::CheckPair(player, trigger->Id, partner, true, why))
@@ -1062,18 +1174,10 @@ namespace
             why = "the GM cast-time cheat is on (.cheat casttime off)";
             return MWAbilityLink::RESULT_NOT_LINKABLE;
         }
-        if (castTime <= 0)
-        {
-            why = "the trigger is instant now (instants: not in 29-E1)";
-            return MWAbilityLink::RESULT_NOT_LINKABLE;
-        }
-        // MergedWorlds 29-L C1 (PLAN-29L 2.6): the set now takes instants and every kind with a target mode, but until C2 (timing) and C3 (target
-        // modes) the press keeps 29-E1's shape, so such a pair goes alone.  C2 replaces the instant test, C3 the kind test
-        if (!partnerInfo->CastTimeEntry || partnerInfo->CastTimeEntry->CastTime <= 0)
-        {
-            why = "the partner is instant (instant partners: 29-L C2)";
-            return MWAbilityLink::RESULT_NOT_LINKABLE;
-        }
+        // MergedWorlds 29-L C1 (PLAN-29L 2.6): the set takes every kind with a target mode, but until 29-L C3 (target modes) the press keeps
+        // 29-E1's one-enemy shape, so another pair goes alone.  The partner's half is this kind test; the trigger's half is the unit-target check
+        // below (a friendly, self or ground trigger has no unit target, or one the partner can't attack: RESULT_KIND).  C3 replaces both halves.
+        // (29-L C2 removed the instant tests: instants are timed by PlanTiming)
         if (MWAbilityLink::GetTargetKind(partnerInfo) != MWAbilityLink::KIND_ENEMY)
         {
             why = Acore::StringFormat("the partner is kind {} (target modes: 29-L C3)", MWAbilityLink::TargetKindName(MWAbilityLink::GetTargetKind(partnerInfo)));
@@ -1092,7 +1196,8 @@ namespace
             why = Acore::StringFormat("the partner is cooling down ({} ms left)", player->GetSpellCooldownDelay(partner));
             return MWAbilityLink::RESULT_PARTNER_COOLING;
         }
-        // The 29-E1 gate admits only one-enemy pairs, so the trigger's unit target must be one the partner may attack
+        // 29-E1's one-enemy shape, the trigger's half (kept until 29-L C3, with the partner kind test above): the trigger's unit target must be
+        // one the partner may attack
         Unit* target = spell->m_targets.GetUnitTarget();
         if (!target || !target->IsAlive() || target == player || !player->IsValidAttackTarget(target, partnerInfo))
         {
@@ -1101,13 +1206,22 @@ namespace
         }
         if (!InPartnerRange(player, target, partnerInfo, why))
             return MWAbilityLink::RESULT_RANGE_OR_SIGHT;
-        if (!HasCosts(player, trigger, spell, partnerInfo, false, why))
+
+        // MergedWorlds 29-L C2: the plan.  The trigger's time is the one this hook was given (its mods applied), its cost its own Spell's (Spell::
+        // prepare, before the cast-time hook; recalculating it with the Spell could consume a spell mod charge a second time); the partner has no
+        // Spell, so its time and cost come from SpellInfo for the player now
+        int32 const triggerCost = std::max(0, spell->GetPowerCost());
+        int32 const partnerCost = std::max(0, partnerInfo->CalcPowerCost(player, partnerInfo->GetSchoolMask()));
+        MWAbilityLink::Timing const plan = MWAbilityLink::PlanTiming(castTime, int32(partnerInfo->CalcCastTime(player)),
+            uint32(player->GetSpellPowerType(trigger)), triggerCost, uint32(player->GetSpellPowerType(partnerInfo)), partnerCost);
+        if (!HasCosts(player, plan, false, why))
             return MWAbilityLink::RESULT_COSTS;
-        if (player->isMoving())
+        if (plan.jointMs > 0 && player->isMoving())
         {
             why = "moving";
             return MWAbilityLink::RESULT_MOVING;
         }
+        timing = plan;
         return MWAbilityLink::RESULT_LINKED;
     }
 }
@@ -1284,8 +1398,71 @@ char const* MWAbilityLink::ResultName(uint8 result)
         case RESULT_PARTNER_FAILED:  return "partner not cast at the finish";
         case RESULT_INTERRUPTED:     return "joint cast interrupted";
         case RESULT_WENT:            return "went";
+        case RESULT_PARTNER_STARTED: return "partner started";     // 29-L C2
         default:                     return "none";
     }
+}
+
+// ====================================================================== 29-L C2: timing and cost (PLAN-29L 2.3)
+
+MWAbilityLink::Timing MWAbilityLink::PlanTiming(int32 triggerMs, int32 partnerMs, uint32 triggerPower, int32 triggerCost, uint32 partnerPower,
+    int32 partnerCost)
+{
+    Timing timing;
+    timing.triggerMs = uint32(std::max(triggerMs, 0));
+    timing.partnerMs = uint32(std::max(partnerMs, 0));
+    timing.triggerPower = triggerPower;
+    timing.partnerPower = partnerPower;
+    timing.triggerCost = uint32(std::max(triggerCost, 0));
+    timing.partnerCost = uint32(std::max(partnerCost, 0));
+
+    // Q-R7: two instants go at once, each with its own cost
+    if (!timing.triggerMs && !timing.partnerMs)
+    {
+        timing.mode = TIMING_INSTANT_PAIR;
+        return timing;
+    }
+    // Q-R3: the same power type, any type; a spell with no cost never blends.  Health is not a power (Unit::GetSpellPowerType's POWER_HEALTH)
+    if (timing.triggerCost && timing.partnerCost && triggerPower == partnerPower && triggerPower != uint32(POWER_HEALTH))
+    {
+        timing.mode = TIMING_BLEND;
+        timing.jointMs = (timing.triggerMs + timing.partnerMs) / 2;
+        // "At least 1.5 x the larger cost": ceil(1.5 x max) = (3 x max + 1) / 2 in whole points
+        uint32 const larger = std::max(timing.triggerCost, timing.partnerCost);
+        uint64 const minTotal = (uint64(larger) * 3 + 1) / 2;
+        uint64 const sum = uint64(timing.triggerCost) + timing.partnerCost;
+        timing.surcharge = minTotal > sum ? uint32(minTotal - sum) : 0;
+        return timing;
+    }
+    timing.mode = TIMING_ALIGN;
+    timing.jointMs = std::max(timing.triggerMs, timing.partnerMs);
+    timing.startDelayMs = timing.jointMs - timing.partnerMs;
+    return timing;
+}
+
+MWAbilityLink::Timing MWAbilityLink::PlanTimingNow(Player* player, SpellInfo const* trigger, SpellInfo const* partner)
+{
+    return PlanTiming(int32(trigger->CalcCastTime(player)), int32(partner->CalcCastTime(player)), uint32(player->GetSpellPowerType(trigger)),
+        trigger->CalcPowerCost(player, trigger->GetSchoolMask()), uint32(player->GetSpellPowerType(partner)),
+        partner->CalcPowerCost(player, partner->GetSchoolMask()));
+}
+
+char const* MWAbilityLink::TimingName(uint8 mode)
+{
+    switch (mode)
+    {
+        case TIMING_BLEND:        return "blend";
+        case TIMING_ALIGN:        return "align";
+        case TIMING_INSTANT_PAIR: return "instant pair";
+        default:                  return "none";
+    }
+}
+
+std::string MWAbilityLink::DescribeTiming(Timing const& timing)
+{
+    return Acore::StringFormat("{}: trigger {} ms, partner {} ms, joint {} ms, partner start +{} ms; costs {} + {} of power {} / {}, surcharge {}",
+        TimingName(timing.mode), timing.triggerMs, timing.partnerMs, timing.jointMs, timing.startDelayMs, timing.triggerCost, timing.partnerCost,
+        int32(timing.triggerPower), int32(timing.partnerPower), timing.surcharge);
 }
 
 uint8 MWAbilityLink::GetOwnerWorld(Player const* player, uint32 spellId)
@@ -1964,7 +2141,8 @@ void MWAbilityLink::SendActionLinks(Player const* player)
     player->SendDirectMessage(&data);
 }
 
-void MWAbilityLink::SendLinkState(Player* player, uint8 kind, uint8 result, uint8 castCount, uint32 trigger, uint32 partner, uint32 jointMs)
+void MWAbilityLink::SendLinkState(Player* player, uint8 kind, uint8 result, uint8 castCount, uint32 trigger, uint32 partner, uint32 jointMs,
+    Timing const* timing)
 {
     if (!player || !IsEnabled())
         return;
@@ -1974,8 +2152,8 @@ void MWAbilityLink::SendLinkState(Player* player, uint8 kind, uint8 result, uint
     uint32 const cooldownLeft = st && st->cooldownUntilMs > now ? uint32(st->cooldownUntilMs - now) : 0;
     uint32 const cooldownTotal = st && st->cooldownTotalMs ? st->cooldownTotalMs : GetLinkCooldownMs(player);
 
-    // 30 bytes (PLAN.md contract 8)
-    WorldPacket data(SMSG_MW_ABILITY_LINK_STATE, 30);
+    // 30 bytes (PLAN.md contract 8), 39 with 29-L C2's tail (an append: a reader of 30 leaves it unread)
+    WorldPacket data(SMSG_MW_ABILITY_LINK_STATE, 39);
     data << uint8(1);                               // version
     data << uint8(kind);                            // 1 login, 2 press result, 3 cooldown reset, 4 settings saved (29-L T2)
     data << uint32(cooldownLeft);
@@ -1993,8 +2171,12 @@ void MWAbilityLink::SendLinkState(Player* player, uint8 kind, uint8 result, uint
     data << uint8(values.scalePct);
     data << uint8(values.opacityPct);
     data << uint8(0);                               // joint kind (Revision 1; 0 = a cast pair)
-    if (data.size() != 30)
-        LOG_ERROR(LOG_NAME, "SMSG_MW_ABILITY_LINK_STATE built with {} bytes, not 30", data.size());
+    // MergedWorlds 29-L C2 (PLAN-29L 2.3, 2.5): the press's plan; zeros for kinds 1, 3, 4 and a press that went alone before the plan
+    data << uint8(timing ? timing->mode : TIMING_NONE);         // 0 none, 1 blend, 2 align, 3 instant pair
+    data << uint32(timing ? timing->startDelayMs : 0);         // the partner's start after the press (align: J - P)
+    data << uint32(timing ? timing->surcharge : 0);            // the blend's surcharge, of the partner's power
+    if (data.size() != 39)
+        LOG_ERROR(LOG_NAME, "SMSG_MW_ABILITY_LINK_STATE built with {} bytes, not 39", data.size());
     player->SendDirectMessage(&data);
 }
 
@@ -2009,7 +2191,7 @@ bool MWAbilityLink::StoreIntent(Player* player, uint8 castCount, uint32 trigger,
     }
     if (button == LINK_SOURCE_MACRO)
     {
-        why = "a macro or CastLinkedSpellByName source (not in 29-E1)";
+        why = "a macro or CastLinkedSpellByName source (macro presses: 29-L T4)";
         return false;
     }
     if (button >= MAX_LINK_BUTTON)
@@ -2072,7 +2254,8 @@ void MWAbilityLink::OnCalcCastTime(Spell* spell, int32& castTime)
 
     uint32 const partner = st->intentPartner;
     std::string why;
-    uint8 const result = Decide(player, spell, partner, castTime, why);
+    Timing timing;
+    uint8 const result = Decide(player, spell, partner, castTime, timing, why);
 
     st->activeValid = true;
     st->activeAnnounced = false;
@@ -2086,17 +2269,19 @@ void MWAbilityLink::OnCalcCastTime(Spell* spell, int32& castTime)
     st->activeTarget = spell->m_targets.GetUnitTargetGUID();
     st->activeJointMs = 0;
     st->activeTriggerMs = uint32(std::max(castTime, 0));
+    st->activeTiming = timing;
+    st->activePartnerStarted = false;
     ++st->activeSerial;
     st->lastWhy = why;
 
     if (result == RESULT_LINKED)
     {
-        int32 const partnerTime = int32(sSpellMgr->GetSpellInfo(partner)->CalcCastTime(player));
-        int32 const triggerTime = castTime;
-        castTime = (triggerTime + partnerTime) / 2;
-        st->activeJointMs = uint32(castTime);
-        LOG_INFO(LOG_NAME, "Press of {} ({}): {} + {} linked: trigger {} ms, partner {} ms, joint {} ms", player->GetName(), player->GetGUID().GetCounter(),
-            triggerInfo->Id, partner, triggerTime, partnerTime, castTime);
+        // MergedWorlds 29-L C2 (PLAN-29L 2.3): the trigger's cast time becomes the plan's joint time (a blend: the average; an align: the longer, so
+        // an instant trigger becomes a J-long cast that lets the instant go at the end; an instant pair: 0, the trigger is cast inside its prepare)
+        castTime = int32(timing.jointMs);
+        st->activeJointMs = timing.jointMs;
+        LOG_INFO(LOG_NAME, "Press of {} ({}): {} + {} linked, {}; {} now {}", player->GetName(), player->GetGUID().GetCounter(), triggerInfo->Id, partner,
+            DescribeTiming(timing), PowerLabel(timing.triggerPower), CurrentPower(player, Powers(timing.triggerPower)));
     }
     else
         LOG_INFO(LOG_NAME, "Press of {} ({}): {} + {} goes alone, code {} ({}): {}", player->GetName(), player->GetGUID().GetCounter(), triggerInfo->Id,
@@ -2114,11 +2299,7 @@ void MWAbilityLink::OnPrepare(Spell* spell)
         return;
 
     // The prepare went through: its SMSG_SPELL_START (with the joint time) is out.  0x564 follows it (PLAN-DRAFT 4.5 step 2b, an accepted departure)
-    st->activeAnnounced = true;
-    st->lastResult = st->activeResult;
-    st->lastTrigger = st->activeTrigger;
-    st->lastPartner = st->activePartner;
-    SendLinkState(player, STATE_PRESS, st->activeResult, st->activeCastCount, st->activeTrigger, st->activePartner, st->activeJointMs);
+    AnnouncePress(player, st);
 
     if (st->activeResult != RESULT_LINKED)
     {
@@ -2129,19 +2310,20 @@ void MWAbilityLink::OnPrepare(Spell* spell)
         return;
     }
 
-    // The apparition: life from the press until max(press + MinFormTime, max(joint end, GCD end) + Linger)
-    SpellInfo const* triggerInfo = spell->GetSpellInfo();
-    uint64 const press = st->activePressMs;
-    uint64 const castEnd = press + std::max<uint64>(st->activeJointMs, triggerInfo->StartRecoveryTime);
-    uint64 const leaveAt = std::max<uint64>(press + uint64(GetInt(SETTING_MIN_FORM_TIME)), castEnd + uint64(GetInt(SETTING_LINGER)));
-    Unit* target = ObjectAccessor::GetUnit(*player, st->activeTarget);
-    uint64 const now = NowMs();
-    if (SummonOrReuse(player, st, st->activePartner, st->activeTrigger, st->activeJointMs, st->activeJointMs, (leaveAt > now ? leaveAt - now : 0) + 1000,
-        CurrentValues(st), st->activePartner, target))
-        ScheduleLeave(player, st, leaveAt);
+    // MergedWorlds 29-L C2 (PLAN-29L 2.3): the partner's start, which summons the apparition (29-E1 did it here, at the press).  A blended pair
+    // and an aligned one with no delay start now; an aligned delay starts on StartTick; an aligned instant partner (delay = joint) starts at the
+    // finish, in OnCast, so its start never races the trigger's own end
+    Timing const& timing = st->activeTiming;
+    uint32 const serial = st->activeSerial;
+    if (timing.mode != TIMING_ALIGN || timing.startDelayMs == 0)
+        StartPartner(player, st, st->activeJointMs, "the press");
+    else if (timing.startDelayMs < st->activeJointMs)
+        player->m_Events.AddEventAtOffset([player, serial]() { StartTick(player, serial); }, Milliseconds(timing.startDelayMs));
+    else
+        LOG_INFO(LOG_NAME, "Press of {} ({}): {} + {}: the instant partner starts at the finish (+{} ms)", player->GetName(), player->GetGUID().GetCounter(),
+            st->activeTrigger, st->activePartner, timing.startDelayMs);
 
     // Design check S1: the final step when neither the cast nor the cancel hook takes the record (the trigger failed at its finish)
-    uint32 const serial = st->activeSerial;
     player->m_Events.AddEventAtOffset([player, serial]() { ExpiryTick(player, serial); }, Milliseconds(st->activeJointMs + EXPIRY_GRACE_MS));
 }
 
@@ -2179,6 +2361,11 @@ void MWAbilityLink::OnCast(Spell* spell)
         spell->m_cast_count != st->activeCastCount)
         return;
 
+    // MergedWorlds 29-L C2 (PLAN-29L 2.3, Q-R7): an instant pair's trigger is cast inside its own prepare, before OnSpellPrepare: the press is
+    // announced here and its partner goes right after it
+    if (!st->activeAnnounced && st->activeResult == RESULT_LINKED && st->activeTiming.mode == TIMING_INSTANT_PAIR)
+        AnnouncePress(player, st);
+
     if (!st->activeAnnounced || st->activeResult != RESULT_LINKED)
     {
         // Cast inside its own prepare (a module set the time to 0 after the decision): nothing was announced, so the trigger simply went alone
@@ -2189,6 +2376,9 @@ void MWAbilityLink::OnCast(Spell* spell)
         return;
     }
 
+    // MergedWorlds 29-L C2: the partner's start, if it has not run (an aligned instant partner, the instant pair, or a start tick not yet run)
+    StartPartner(player, st, 0, "the finish");
+
     // The record ends here, before the nested cast (whose own hooks fire inside it)
     uint8 const castCount = st->activeCastCount;
     uint32 const trigger = st->activeTrigger;
@@ -2197,8 +2387,12 @@ void MWAbilityLink::OnCast(Spell* spell)
     uint32 const triggerMs = st->activeTriggerMs;
     uint64 const press = st->activePressMs;
     ObjectGuid const targetGuid = st->activeTarget;
+    Timing const timing = st->activeTiming;
     st->activeValid = false;
     ++st->activeSerial;
+    // 29-L C2: the partner's power before its share (the trigger's cost is already taken: Spell.cpp TakePower before OnSpellCast)
+    Powers const partnerPower = Powers(timing.partnerPower);
+    uint32 const powerBefore = CurrentPower(player, partnerPower);
 
     SpellInfo const* partnerInfo = sSpellMgr->GetSpellInfo(partner);
     Unit* target = ObjectAccessor::GetUnit(*player, targetGuid);
@@ -2223,18 +2417,27 @@ void MWAbilityLink::OnCast(Spell* spell)
     }
     else if (!InPartnerRange(player, target, partnerInfo, why))
         ok = false;
-    else if (!HasCosts(player, spell->GetSpellInfo(), spell, partnerInfo, true, why))
+    else if (!HasCosts(player, timing, true, why))
         ok = false;
 
     Creature* apparition = FindApparition(player, st);
     uint8 code = RESULT_PARTNER_FAILED;
     bool releaseSent = false;       // 0x566 kind 3: the clients play the release animation from here
+    uint32 surchargeTaken = 0;      // 29-L C2: what this finish took beyond the two spells' own costs
     if (ok)
     {
         if (apparition)
         {
             SendApparition(player, st, APPARITION_PARTNER_CAST, apparition->GetGUID(), partner, trigger, jointMs, 0);
             releaseSent = true;
+        }
+
+        // MergedWorlds 29-L C2 (PLAN-29L 2.3, Q-R4): a blended pair's surcharge is taken just before the partner's cast (HasCosts above checked
+        // cP + surcharge); the partner then pays its own cost in its cast
+        if (timing.surcharge)
+        {
+            player->ModifyPower(partnerPower, -int32(timing.surcharge));
+            surchargeTaken = timing.surcharge;
         }
 
         st->castingPartner = true;
@@ -2250,17 +2453,41 @@ void MWAbilityLink::OnCast(Spell* spell)
             st->cooldownUntilMs = NowMs() + cooldown;
         }
         else
+        {
             why = Acore::StringFormat("the partner's cast did not go (SpellCastResult {})", uint32(castResult));
+            // 29-L C2 (C2-NOTES Q3): a partner that did not go after the surcharge was taken gives it back, unless the trigger was shortened
+            // (Q-R6 below keeps it as part of the whole total)
+            if (surchargeTaken && jointMs >= triggerMs)
+            {
+                player->ModifyPower(partnerPower, int32(surchargeTaken));
+                why += Acore::StringFormat(" (surcharge {} given back)", surchargeTaken);
+                surchargeTaken = 0;
+            }
+        }
     }
 
     // Review S3 (decided by the Integrator 2026-12-09): a trigger cast at the joint time that was shorter than its own has used the link, so the
-    // link cooldown starts even when the partner is refused or fails here (no free haste from a refused partner)
+    // link cooldown starts even when the partner is refused or fails here (no free haste from a refused partner).  29-L C2: only a blend shortens
+    // a trigger (an align never does: J = max(T, P))
     if (code != RESULT_WENT && jointMs < triggerMs)
     {
         uint32 const cooldown = GetLinkCooldownMs(player);
         st->cooldownTotalMs = cooldown;
         st->cooldownUntilMs = NowMs() + cooldown;
         why += Acore::StringFormat(" (the trigger was shortened {} -> {} ms: the link cooldown starts)", triggerMs, jointMs);
+        // MergedWorlds 29-L C2 (PLAN-29L 2.8 Q-R6): ... and the whole blended total is paid, whether or not the partner went: the partner's share and
+        // the surcharge not yet taken, at most what the player has (a shortfall is logged, never owed)
+        if (timing.mode == TIMING_BLEND)
+        {
+            uint32 const owed = timing.partnerCost + (timing.surcharge - surchargeTaken);
+            uint32 const have = CurrentPower(player, partnerPower);
+            uint32 const take = std::min(owed, have);
+            if (take)
+                player->ModifyPower(partnerPower, -int32(take));
+            surchargeTaken += take;
+            why += Acore::StringFormat(" (Q-R6: the blended total is paid: {} more {}{})", take, PowerLabel(timing.partnerPower),
+                take < owed ? Acore::StringFormat(", {} short", owed - take) : std::string());
+        }
     }
 
     // Review S4: the nested cast ran arbitrary spell and script code; the target is looked up again by guid
@@ -2268,9 +2495,13 @@ void MWAbilityLink::OnCast(Spell* spell)
 
     st->lastResult = code;
     st->lastWhy = why;
-    SendLinkState(player, STATE_PRESS, code, castCount, trigger, partner, jointMs);
+    SendLinkState(player, STATE_PRESS, code, castCount, trigger, partner, jointMs, &timing);
     LOG_INFO(LOG_NAME, "Press of {} ({}): {} + {} at the finish: code {} ({}){}{}", player->GetName(), player->GetGUID().GetCounter(), trigger, partner,
         uint32(code), ResultName(code), why.empty() ? "" : ": ", why);
+    // 29-L C2: the costs at the finish, for the proof (the partner's power before its share and after everything: cP + surcharge when it went)
+    LOG_INFO(LOG_NAME, "Press of {} ({}): {} + {} costs at the finish: {}; {} before {} after {}, extra taken {}", player->GetName(),
+        player->GetGUID().GetCounter(), trigger, partner, DescribeTiming(timing), PowerLabel(timing.partnerPower), powerBefore,
+        CurrentPower(player, partnerPower), surchargeTaken);
     if (code != RESULT_WENT)
         DebugChat(player, Acore::StringFormat("{} went alone at the finish, code {}: {}", SpellLabel(trigger), uint32(code), why));
 
@@ -2515,7 +2746,8 @@ void MWAbilityLink::RemoveNow(Player* player, char const* reason)
     {
         bool const wasLinked = st->activeAnnounced && st->activeResult == RESULT_LINKED;
         if (wasLinked)
-            SendLinkState(player, STATE_PRESS, RESULT_INTERRUPTED, st->activeCastCount, st->activeTrigger, st->activePartner, st->activeJointMs);
+            SendLinkState(player, STATE_PRESS, RESULT_INTERRUPTED, st->activeCastCount, st->activeTrigger, st->activePartner, st->activeJointMs,
+                &st->activeTiming);
         st->activeValid = false;
         ++st->activeSerial;
     }
@@ -2638,8 +2870,9 @@ std::vector<std::string> MWAbilityLink::DescribePlayer(Player* player)
             uint32(st->intentButton), st->intentArmed ? "armed by .mwlink arm (any cast count, 30 s)" : Acore::StringFormat("cast count {}",
             uint32(st->intentCastCount)), now - std::min(now, st->intentMs)));
     if (st->activeValid)
-        lines.push_back(Acore::StringFormat("  joint cast: {} + {}, joint {} ms, {} ms since the press, code {}", st->activeTrigger, st->activePartner,
-            st->activeJointMs, now - std::min(now, st->activePressMs), uint32(st->activeResult)));
+        lines.push_back(Acore::StringFormat("  joint cast: {} + {}, joint {} ms, {} ms since the press, code {}; {}; partner {}", st->activeTrigger,
+            st->activePartner, st->activeJointMs, now - std::min(now, st->activePressMs), uint32(st->activeResult), DescribeTiming(st->activeTiming),
+            st->activePartnerStarted ? "started" : "not started yet"));    // 29-L C2
     if (!st->apparitionGuid.IsEmpty())
     {
         lines.push_back(Acore::StringFormat("  apparition {} (mode {}, scale {}%, opacity {}%, flares {}/{} as summoned), leaves in {} ms",

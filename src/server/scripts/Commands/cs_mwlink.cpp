@@ -8,7 +8,8 @@
  *   .mwlink clear [button]           unlinks one button, or every button
  *   .mwlink kinds <spell> [partner]  target kind, cast time, range, power, owner and why it is (not) linkable, with the client's reason key;
  *                                    29-L C1: the utility rule's half, a TRANS_DOOR's gameobject type, and with a partner the pair at a set for you
- *                                    (CheckPair, atPress false) (console too, the pair in game only)
+ *                                    (CheckPair, atPress false) (console too, the pair in game only); 29-L C2: the pair's timing at a press
+ *                                    now (blend, align or instant pair; joint time, the partner's start, the surcharge)
  *   .mwlink utility <world>          29-L C1 (PLAN-29L 2.10): the census of the world's class spells: the utility rule's decisive, plain and
  *                                    borderline spells, TRANS_DOOR, scripted teleports, the proposed MWLinkExclusion.dbc rows, no target mode
  *                                    (console too)
@@ -204,6 +205,12 @@ public:
             else
                 handler->SendSysMessage(Acore::StringFormat("  pair {} + {} at a set: not linkable: {} [{}]", spellId, *partner, why,
                     MWAbilityLink::ReasonKey(reason)));
+            // MergedWorlds 29-L C2 (PLAN-29L 2.3): the timing a press now would plan (both costs from CalcPowerCost: a press reads the trigger's own
+            // Spell, which a module cost hook or a worn focus may lower)
+            SpellInfo const* partnerInfo = sSpellMgr->GetSpellInfo(*partner);
+            if (player && partnerInfo)
+                handler->SendSysMessage(Acore::StringFormat("  pair {} + {} timing at a press now: {}", spellId, *partner,
+                    MWAbilityLink::DescribeTiming(MWAbilityLink::PlanTimingNow(player, spellInfo, partnerInfo))));
         }
         return true;
     }

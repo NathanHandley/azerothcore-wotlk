@@ -23,6 +23,10 @@
  *     equality are gone; IsUtilitySpell (decisive or plain utility effects, or MWLinkExclusion.dbc by id) refuses as REASON_UTILITY inside
  *     IsExcludedSpell; a first-effect target type with no target mode refuses as NO_KIND, named; the Reason numbers and keys are the client
  *     mirror's (WorldClient\MWAbilityLink_Scripts.cpp); .mwlink utility <world> (the census) and .mwlink kinds <spell> [partner].
+ *   - 29-L C2 (PLAN-29L Rev 2: 2.3, 2.8 Q-R3/Q-R4/Q-R6/Q-R7): timing and cost.  PlanTiming blends a pair whose two spells cost the same power
+ *     (joint (T + P) / 2, a surcharge up to 1.5 x the larger cost, checked at the press and the finish, taken at the finish) or aligns it (joint
+ *     max(T, P), the partner starts J - P after the press); an instant pair goes at once.  The partner's start (StartPartner) summons the
+ *     apparition; 0x564 result 16 and a 9-byte tail (timing, start delay, surcharge).
  *
  * Kept out of Player.h on purpose: the per-player state lives in Player::CustomData (key "MWAbilityLink"), nothing of it is saved but the link
  * on the button.  The spell hooks, the player hooks and the .mwlink GM table are in scripts/Commands/cs_mwlink.cpp; the opcode handlers in
@@ -62,12 +66,15 @@ namespace MWAbilityLink
         RESULT_COSTS            = 4,
         RESULT_KIND             = 5,
         RESULT_MOVING           = 6,
-        RESULT_NOT_LINKABLE     = 7,    // the pair now, a locked partner, an instant now, the cast-time cheat; "not in 29-E1"
+        RESULT_NOT_LINKABLE     = 7,    // the pair now, a locked partner, the cast-time cheat
         RESULT_PARTNER_REFUSED  = 8,    // waits for the dry CheckCast (29-L2)
         RESULT_LINK_OFF         = 9,
         RESULT_PARTNER_FAILED   = 10,   // the partner failed at the finish, or the trigger never finished (the expiry step)
         RESULT_INTERRUPTED      = 11,
         RESULT_WENT             = 12,
+        // MergedWorlds 29-L C2 (PLAN-29L 2.5, in its order): 13 skipped, no target; 14 skipped, crowd control; 15 refused, no target (Prevent Cast)
+        // are reserved for 29-L C3 and not sent yet.  16: an aligned partner started after the press (kind 2, mid-cast; the tail's delay)
+        RESULT_PARTNER_STARTED  = 16,
         RESULT_NONE             = 0xFF
     };
 
@@ -223,11 +230,48 @@ namespace MWAbilityLink
     // script or EverQuest dummy type is a teleport, bind or tracking, (d) the proposed MWLinkExclusion.dbc rows, (e) the spells with no target mode
     std::vector<std::string> UtilityCensus(uint8 world);
 
+    // MergedWorlds 29-L C2 (PLAN-29L 2.3, 2.8): a press's timing and cost.  An instant counts as 0 ms.
+    //   - BLEND: both spells have a power cost above 0 of the same power type (any type, Q-R3; health is not a power, so a health cost never
+    //     blends), and not both instant.  Joint = (T + P) / 2 (whole ms, rounded down).  Surcharge = max(0, ceil(1.5 x max(cT, cP)) - (cT + cP)),
+    //     of that power: checked at the press (cT + cP + surcharge) and at the finish (cP + surcharge), taken at the finish just before the
+    //     partner's cast (Q-R4).  The partner starts at the press.
+    //   - ALIGN: otherwise.  Joint = max(T, P); the partner starts J - P after the press (an instant partner: at the finish), no surcharge.
+    //   - INSTANT_PAIR: both instant (Q-R7): joint 0, the partner goes right after the trigger, each pays its own cost, no blend
+    enum TimingMode : uint8
+    {
+        TIMING_NONE         = 0,                        // not a linked press (or no plan yet)
+        TIMING_BLEND        = 1,
+        TIMING_ALIGN        = 2,
+        TIMING_INSTANT_PAIR = 3
+    };
+    struct Timing
+    {
+        uint8 mode = TIMING_NONE;
+        uint32 triggerMs = 0;       // the trigger's own cast time at the press (0: instant)
+        uint32 partnerMs = 0;       // the partner's cast time for the player at the press (0: instant)
+        uint32 jointMs = 0;
+        uint32 startDelayMs = 0;    // the partner's start after the press: 0 for BLEND and INSTANT_PAIR, J - P for ALIGN
+        uint32 triggerPower = 0;    // Powers, as Unit::GetSpellPowerType gives it (POWER_HEALTH 0xFFFFFFFE included; shown as -2)
+        uint32 partnerPower = 0;
+        uint32 triggerCost = 0;
+        uint32 partnerCost = 0;
+        uint32 surcharge = 0;       // BLEND only, of partnerPower (= triggerPower)
+    };
+    // The rule above, on numbers only (negative times and costs count as 0)
+    Timing PlanTiming(int32 triggerMs, int32 partnerMs, uint32 triggerPower, int32 triggerCost, uint32 partnerPower, int32 partnerCost);
+    // The plan for a press now without the trigger's Spell (.mwlink kinds): both costs from SpellInfo::CalcPowerCost, both times from CalcCastTime
+    Timing PlanTimingNow(Player* player, SpellInfo const* trigger, SpellInfo const* partner);
+    char const* TimingName(uint8 mode);
+    // "blend: trigger 3000 ms, partner 1500 ms, joint 2250 ms, partner start +0 ms; costs 95 + 33 of power 0 / 0, surcharge 15" (logs, .mwlink kinds)
+    std::string DescribeTiming(Timing const& timing);
+
     // Bars (29-L1 slice).  SetLink runs 0x562's rules; fromClient adds the token bucket (29-E2b).  The caller sends the chat line and 0x563.
     // SendActionLinks pays an echo owed for a set refused for rate
     bool SetLink(Player* player, uint8 button, uint32 trigger, uint32 partner, bool fromClient, std::string& why);
     void SendActionLinks(Player const* player);
-    void SendLinkState(Player* player, uint8 kind, uint8 result, uint8 castCount, uint32 trigger, uint32 partner, uint32 jointMs);
+    // 29-L C2: timing (a press's plan) fills the 9-byte tail (timing mode, the partner's start delay, the surcharge); null: zeros
+    void SendLinkState(Player* player, uint8 kind, uint8 result, uint8 castCount, uint32 trigger, uint32 partner, uint32 jointMs,
+        Timing const* timing = nullptr);
 
     // The press (29-L2 slice).  StoreIntent is 0x561 (armed = .mwlink arm: any cast count, 30 s)
     bool StoreIntent(Player* player, uint8 castCount, uint32 trigger, uint32 partner, uint8 button, bool armed, std::string& why);
