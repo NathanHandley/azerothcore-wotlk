@@ -2446,9 +2446,10 @@ public:
             for (uint8 g = 0; g < MW_EQUIP_GROUP_COUNT && group == NULL_SLOT; ++g)
             {
                 // Stage 8 chunk 8.5b: Face (19) and Arms (20) take their own inventory type, R8a-5 Ammunition (21) an opted-in INVTYPE_AMMO; they have
-                // no stock slot to ask FindEquipSlot about
+                // no stock slot to ask FindEquipSlot about.  MW-DEV T1174-C (M1): the group is picked as an unnamed placement picks it, so an
+                // instrument goes to a hand group here, never to the Instrument place (22): a drop on the place names it (.mwinv packet CMSG_SWAP_ITEM)
                 bool const fits = g < EQUIPMENT_SLOT_END ? player->FindEquipSlot(item->GetTemplate(), g, true) == g
-                    : (Player::GetEquipGroupMaskOfItem(item->GetTemplate()) & (1u << g)) != 0;
+                    : (Player::GetAutoPlaceGroupMaskOfItem(item->GetTemplate()) & (1u << g)) != 0;
                 if ((player->GetClassEquipmentGroupMask(classSlot) & (1u << g)) == 0 || !fits)
                     continue;
                 bool const chosen = player->GetEquipmentChoice(g) == classSlot + 1;
@@ -2540,7 +2541,7 @@ public:
     }
 
     // MW-DEV R8a-5 (W6, Lane RO need A3): .mwequip consume <group> <count> [player]: Player::ConsumeClassContainerItemInEffect, as a module's shot takes
-    // its ammunition: up to count from the stack in effect at a group with no stock slot (19 to 21), destroyed at 0, no refill.  Test servers only
+    // its ammunition: up to count from the stack in effect at a group with no stock slot (19 to 22), destroyed at 0, no refill.  Test servers only
     // (MW.SelfTest.Enable = 1 at startup): it destroys items
     static bool HandleMWEquipConsumeCommand(ChatHandler* handler, uint8 group, uint32 count, Optional<PlayerIdentifier> playerTarget)
     {

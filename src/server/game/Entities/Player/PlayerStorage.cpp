@@ -1122,6 +1122,15 @@ bool Player::HasItemTotemCategory(uint32 TotemCategory) const
             }
         }
     }
+    // MW-DEV T1174-C (SPEC-T1174 Q4, Lane Core's ruling): an item IN EFFECT at a group with no stock slot is worn (an instrument in the Bard's
+    // Instrument place answers a song's totem category).  Only those, as Spell::CheckItems counts a cast item in effect: the other items of a class
+    // container (a held class's place) are not carried
+    for (uint8 g = MW_EQUIP_GROUP_NO_STOCK_FIRST; g < MW_EQUIP_GROUP_NO_STOCK_FIRST + MW_EQUIP_GROUP_NO_STOCK_COUNT; ++g)
+    {
+        pItem = GetClassContainerItemInEffect(g);
+        if (pItem && IsTotemCategoryCompatiableWith(pItem->GetTemplate(), TotemCategory))
+            return true;
+    }
     // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2): a tool in an inventory that is not selected is carried too
     return !ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* heldItem, uint8) -> bool
     {

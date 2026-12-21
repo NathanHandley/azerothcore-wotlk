@@ -85,8 +85,9 @@ enum MWEquipRefusalSource : uint8
 #define MW_SPELL_OWNERS_MAX_ENTRIES 4096    // 4 + 8 x 4096 = 32,772 bytes at most
 #define MW_STOCK_POWER_COUNT        7       // MAX_STOCK_POWERS (SharedDefines.h; checked in PlayerClassSet.cpp): the power1..7 columns' powers
 // Stage 8 (equipment per class): the number of equipment groups (Player.h has the groups: 0-18 the stock slots, 19 Face, 20 Arms; MW-DEV R8a-5
-// (W6, T824): 21 Ammunition).  Defined here because MWClassSet::equipChoice is sized by it; every group mask is a uint32
-#define MW_EQUIP_GROUP_COUNT        22
+// (W6, T824): 21 Ammunition; MW-DEV T1174-C: 22 Instrument).  Defined here because MWClassSet::equipChoice is sized by it; every group mask
+// is a uint32
+#define MW_EQUIP_GROUP_COUNT        23
 static_assert(MW_EQUIP_GROUP_COUNT <= 32, "an equipment group mask is a uint32");
 
 enum MWClassSlot : uint8
@@ -1060,6 +1061,12 @@ public:
     // Player::CanUseAmmo refuses it and CMSG_SET_AMMO places it by the class rules.  A class takes it only if its GetEquipmentGroupMask has bit 21.
     // Default false: the world's ammunition has no group and stays the stock ammunition (Azeroth's and Norrath's must keep it).  Fixed at startup
     virtual bool HasAmmunitionGroup() const { return false; }
+    // MW-DEV T1174-C (SPEC-T1174 2.1 option A, Lane Core M2): true makes this world's instruments (an item of the world with TotemCategory 215 to 219,
+    // MW_EQUIP_TOTEM_CATEGORY_INSTRUMENT_FIRST..LAST: Player::IsClassInstrument) fit equipment group 22 (Instrument: a class container place, in
+    // effect while its class is the chosen one) as well as their own hand slots.  A class takes it only if its GetEquipmentGroupMask has bit 22:
+    // the world gives that bit to its instrument classes only (EverQuest: the Bard, Q2), never to every class through MW_EQUIP_GROUP_NO_STOCK_MASK.
+    // Default false: no item is an instrument and no class of the world has group 22.  Fixed at startup
+    virtual bool HasInstrumentGroup() const { return false; }
     virtual bool ClassMayWearItem(Player const* /*player*/, uint16 /*classId*/, ItemTemplate const* /*proto*/, std::string* /*reason*/) const { return true; }
     // MW-DEV R8a-1 (W1, Lane RO need 1): the form the core asks.  atLoad is CanClassWearItem's: true when the item is already worn (a load, a switch's
     // park and unpark, the in-effect machinery) or the question is a probe (which class could wear it), false for a new equip in play.  At atLoad a

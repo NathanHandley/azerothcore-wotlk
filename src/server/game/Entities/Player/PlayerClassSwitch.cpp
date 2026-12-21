@@ -5064,7 +5064,7 @@ void Player::ApplyWowClassStart(MWClassId cls, uint8 slot, bool firstTime)
             if (!proto || !IsItemJudgedByClass(proto) || CanClassWearItem(slot, proto, true) != EQUIP_ERR_OK)
                 return;
             uint32 const maxStack = std::max<uint32>(proto->GetMaxStackSize(), 1);
-            uint32 const fitting = GetEquipGroupMaskOfItem(proto) & GetClassEquipmentGroupMask(slot);
+            uint32 const fitting = GetAutoPlaceGroupMaskOfItem(proto) & GetClassEquipmentGroupMask(slot);    // T1174-C (M1): never the Instrument place
             for (uint8 group = 0; group < MW_EQUIP_GROUP_COUNT && left > 0; ++group)
             {
                 if ((fitting & (1u << group)) == 0 || GetClassContainerItem(slot, group) || GetEquipmentChoice(group) == slot + 1)
