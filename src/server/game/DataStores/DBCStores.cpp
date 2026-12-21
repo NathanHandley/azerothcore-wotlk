@@ -159,6 +159,7 @@ DBCStorage <SpellEntry> sSpellStore(SpellEntryfmt);
 DBCStorage <SpellExtendedEffectsEntry> sSpellExtendedEffectsStore(SpellExtendedEffectsfmt); // MergedWorlds extended-effects
 DBCStorage <MWWorldIDRangeEntry> sMWWorldIDRangeStore(MWWorldIDRangefmt); // MergedWorlds world ranges
 DBCStorage <MWPowerTypeEntry> sMWPowerTypeStore(MWPowerTypefmt); // MergedWorlds power types
+DBCStorage <MWLinkExclusionEntry> sMWLinkExclusionStore(MWLinkExclusionfmt); // MergedWorlds 29-L C1: Ability Link exclusions by spell id
 SpellCategoryStore sSpellsByCategoryStore;
 PetFamilySpellsStore sPetFamilySpellsStore;
 
@@ -411,6 +412,31 @@ void LoadDBCStores(std::string const& dataPath)
         }
         else
             LOG_WARN("server.loading", "MWPowerType.dbc is missing from {}: the power types past the stock seven use the compiled-in rows until a convert writes it", dbcPath);
+    }
+
+    // MergedWorlds 29-L C1 (PLAN-29L 2.10): Ability Link exclusions by spell id, optional: without the file the list is empty and the effect rule
+    // (MWAbilityLink::GetUtilityRule) alone decides.  The client reads the same file (patch -A)
+    {
+        ASSERT(DBCFileLoader::GetFormatRecordSize(sMWLinkExclusionStore.GetFormat()) == sizeof(MWLinkExclusionEntry) ||
+            LoadDBC_assert_print(DBCFileLoader::GetFormatRecordSize(sMWLinkExclusionStore.GetFormat()), sizeof(MWLinkExclusionEntry), "MWLinkExclusion.dbc"));
+        std::string mwLinkExclusionFilename = dbcPath + "MWLinkExclusion.dbc";
+        if (FILE* f = fopen(mwLinkExclusionFilename.c_str(), "rb"))
+        {
+            fclose(f);
+            ++DBCFileCount;
+            if (!sMWLinkExclusionStore.Load(mwLinkExclusionFilename.c_str()))
+                bad_dbc_files.push_back(mwLinkExclusionFilename + " exists, but could not be loaded (expected " + std::to_string(strlen(sMWLinkExclusionStore.GetFormat())) + " fields)");
+            else
+            {
+                uint32 rows = 0;
+                for (MWLinkExclusionEntry const* entry : sMWLinkExclusionStore)
+                    if (entry)
+                        ++rows;
+                LOG_INFO("server.loading", "MWLinkExclusion.dbc: {} spell(s) excluded from Ability Links by id", rows);
+            }
+        }
+        else
+            LOG_INFO("server.loading", "MWLinkExclusion.dbc is not in {}: no spell is excluded from Ability Links by id (the effect rule alone) until a convert writes it", dbcPath);
     }
     LOAD_DBC(sSpellCastTimesStore,                  "SpellCastTimes.dbc",                   "spellcasttimes_dbc");
     LOAD_DBC(sSpellCategoryStore,                   "SpellCategory.dbc",                    "spellcategory_dbc");

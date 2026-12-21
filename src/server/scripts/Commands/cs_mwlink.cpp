@@ -6,7 +6,12 @@
  *   .mwlink set <button> <partner>   links the spell on stock action button <button> (0-119; the Lua slot minus 1) with <partner> (0 unlinks),
  *                                    by 0x562's rules; 0x563 follows
  *   .mwlink clear [button]           unlinks one button, or every button
- *   .mwlink kinds <spell>            target kind, cast time, range, power, owner and why it is (not) linkable in 29-E1 (console too)
+ *   .mwlink kinds <spell> [partner]  target kind, cast time, range, power, owner and why it is (not) linkable, with the client's reason key;
+ *                                    29-L C1: the utility rule's half, a TRANS_DOOR's gameobject type, and with a partner the pair at a set for you
+ *                                    (CheckPair, atPress false) (console too, the pair in game only)
+ *   .mwlink utility <world>          29-L C1 (PLAN-29L 2.10): the census of the world's class spells: the utility rule's decisive, plain and
+ *                                    borderline spells, TRANS_DOOR, scripted teleports, the proposed MWLinkExclusion.dbc rows, no target mode
+ *                                    (console too)
  *   .mwlink cooldown reset           ends your link cooldown (0x564 kind 3)
  *   .mwlink arm <button>             the next cast of that button's spell within 30 s is a linked press, as if the client had sent 0x561 (the
  *                                    stock rig client sends none)
@@ -25,6 +30,7 @@
 #include "CommandScript.h"
 #include "MWAbilityLink.h"
 #include "MWClasses.h"
+#include "ObjectMgr.h"
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
@@ -58,6 +64,7 @@ public:
             { "tune",       HandleTuneCommand,          SEC_GAMEMASTER, Console::Yes },
             { "preview",    HandlePreviewCommand,       SEC_GAMEMASTER, Console::No  },
             { "flares",     HandleFlaresCommand,        SEC_GAMEMASTER, Console::Yes },   // 29-L T3
+            { "utility",    HandleUtilityCommand,       SEC_GAMEMASTER, Console::Yes },   // 29-L C1
         };
         static ChatCommandTable commandTable =
         {
@@ -127,7 +134,7 @@ public:
         return true;
     }
 
-    static bool HandleKindsCommand(ChatHandler* handler, uint32 spellId)
+    static bool HandleKindsCommand(ChatHandler* handler, uint32 spellId, Optional<uint32> partner)
     {
         SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
         if (!spellInfo)
@@ -144,17 +151,39 @@ public:
             spellInfo->PowerType, player ? spellInfo->CalcPowerCost(player, spellInfo->GetSchoolMask()) : int32(spellInfo->ManaCost), spellInfo->ManaCostPercentage,
             spellInfo->StartRecoveryTime, spellInfo->RecoveryTime, spellInfo->GetCategory(), spellInfo->CategoryRecoveryTime));
         for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
-            if (spellInfo->Effects[i].IsEffect())
-                handler->SendSysMessage(Acore::StringFormat("  effect {}: {} targets {} / {}", uint32(i), uint32(spellInfo->Effects[i].Effect),
-                    uint32(spellInfo->Effects[i].TargetA.GetTarget()), uint32(spellInfo->Effects[i].TargetB.GetTarget())));
+        {
+            SpellEffectInfo const& effect = spellInfo->Effects[i];
+            if (!effect.IsEffect())
+                continue;
+            // 29-L C1: the aura and misc value (the utility rule reads them), and a TRANS_DOOR's gameobject type (PLAN-29L 2.10 b)
+            std::string door;
+            if (effect.Effect == SPELL_EFFECT_TRANS_DOOR)
+            {
+                GameObjectTemplate const* go = sObjectMgr->GetGameObjectTemplate(uint32(effect.MiscValue));
+                door = go ? Acore::StringFormat("; gameobject '{}' type {}", go->name, go->type) : std::string("; no gameobject template");
+            }
+            handler->SendSysMessage(Acore::StringFormat("  effect {}: {} targets {} / {} aura {} misc {}{}", uint32(i), uint32(effect.Effect),
+                uint32(effect.TargetA.GetTarget()), uint32(effect.TargetB.GetTarget()), uint32(effect.ApplyAuraName), effect.MiscValue, door));
+        }
 
+        // 29-L C1 (PLAN-29L 2.1, 2.9): no 29-E1 gate; excluded (the utility rule among them), no target mode, or linkable as either side
         std::string why;
-        if (MWAbilityLink::IsExcludedSpell(spellInfo, why))
-            handler->SendSysMessage("  never linkable: " + why);
-        else if (!MWAbilityLink::PassesE1Gate(spellInfo, spellInfo, why))
-            handler->SendSysMessage("  not in 29-E1: " + why);
+        MWAbilityLink::Reason reason = MWAbilityLink::REASON_NONE;
+        MWAbilityLink::TargetKind const kind = MWAbilityLink::GetTargetKind(spellInfo);
+        if (MWAbilityLink::IsExcludedSpell(spellInfo, why, &reason))
+            handler->SendSysMessage(Acore::StringFormat("  never linkable: {} [{}]", why, MWAbilityLink::ReasonKey(reason)));
+        else if (kind == MWAbilityLink::KIND_NONE)
+            handler->SendSysMessage(Acore::StringFormat("  never linkable: {} '{}' has no target mode for target type {} [{}]", spellId, name,
+                MWAbilityLink::FirstTargetA(spellInfo), MWAbilityLink::ReasonKey(MWAbilityLink::REASON_NO_KIND)));
         else
-            handler->SendSysMessage("  passes the 29-E1 gate (cast time, one enemy, not channelled)");
+            handler->SendSysMessage(Acore::StringFormat("  linkable as either side: target kind {} (29-L C1: instants and every kind with a target mode link)",
+                MWAbilityLink::TargetKindName(kind)));
+        uint32 idReason = 0;
+        bool const byId = MWAbilityLink::IsUtilitySpellId(spellId, &idReason);
+        MWAbilityLink::UtilityRule const rule = MWAbilityLink::GetUtilityRule(spellInfo);
+        handler->SendSysMessage(Acore::StringFormat("  utility rule: effects {}; MWLinkExclusion.dbc {}",
+            rule == MWAbilityLink::UTILITY_DECISIVE ? "decisive" : rule == MWAbilityLink::UTILITY_PLAIN ? "plain" : "no",
+            byId ? Acore::StringFormat("reason {}", idReason) : std::string("no")));
 
         if (player)
         {
@@ -164,6 +193,26 @@ public:
                 player->HasSpell(spellId) ? "yes" : "no", player->HasActiveSpell(spellId) ? "yes" : "no",
                 player->HasLearnedClassSpell(spellId) ? "yes" : "no"));
         }
+
+        // 29-L C1: the pair at a set (0x562's rule, CheckPair atPress false), with the client's reason key
+        if (partner)
+        {
+            if (!player)
+                handler->SendSysMessage("  pair: in game only (the rule reads your seated classes)");
+            else if (MWAbilityLink::CheckPair(player, spellId, *partner, false, why, &reason))
+                handler->SendSysMessage(Acore::StringFormat("  pair {} + {} at a set: linkable", spellId, *partner));
+            else
+                handler->SendSysMessage(Acore::StringFormat("  pair {} + {} at a set: not linkable: {} [{}]", spellId, *partner, why,
+                    MWAbilityLink::ReasonKey(reason)));
+        }
+        return true;
+    }
+
+    // 29-L C1 (PLAN-29L 2.10): the utility census of one world's class spells (worlds 0 and 5 link; any world may be read)
+    static bool HandleUtilityCommand(ChatHandler* handler, uint8 world)
+    {
+        for (std::string const& line : MWAbilityLink::UtilityCensus(world))
+            handler->SendSysMessage(line);
         return true;
     }
 

@@ -19,6 +19,10 @@
  *   - 29-L T3: the five named entry and exit flares (D1229, their kits in PlayerAbilityLink.cpp; .mwlink flares), melee placement beside the
  *     target (D1227), the area target search's guard (D1224, IsApparitionEntry in Spell.cpp's WorldObjectSpellTargetCheck), removal when a game
  *     form starts (Player::BeginGameForm).
+ *   - 29-L C1 (E:\MW\mw-dev\scratch\lane\29L\PLAN-29L.md Rev 2: 2.1, 2.9, 2.10, 2.11): the pair rule.  The 29-E1 gate (PassesE1Gate) and kind
+ *     equality are gone; IsUtilitySpell (decisive or plain utility effects, or MWLinkExclusion.dbc by id) refuses as REASON_UTILITY inside
+ *     IsExcludedSpell; a first-effect target type with no target mode refuses as NO_KIND, named; the Reason numbers and keys are the client
+ *     mirror's (WorldClient\MWAbilityLink_Scripts.cpp); .mwlink utility <world> (the census) and .mwlink kinds <spell> [partner].
  *
  * Kept out of Player.h on purpose: the per-player state lives in Player::CustomData (key "MWAbilityLink"), nothing of it is saved but the link
  * on the button.  The spell hooks, the player hooks and the .mwlink GM table are in scripts/Commands/cs_mwlink.cpp; the opcode handlers in
@@ -82,6 +86,57 @@ namespace MWAbilityLink
         KIND_AROUND = 5,
         KIND_CONE   = 6
     };
+
+    // MergedWorlds 29-L C1 (PLAN-29L 2.9): why a pair does not link, numbered and keyed as the client mirror's Reason (MWAbilityLink_Scripts.cpp
+    // REASON_*, REASON_KEYS), so the server and the client name the same first reason.  Appends only: a key keeps its number.  OTHER_KIND, INSTANT
+    // and KIND_NOT_YET are retired (kind equality and the 29-E1 gate are gone) and never returned
+    enum Reason : uint8
+    {
+        REASON_NONE = 0,
+        REASON_NO_SPELL,
+        REASON_SELF_LINK,
+        REASON_NOT_KNOWN,
+        REASON_PASSIVE,
+        REASON_CHANNEL,
+        REASON_AUTO_REPEAT,
+        REASON_NEXT_SWING,
+        REASON_MOUNT,
+        REASON_ITEM_TARGET,
+        REASON_TRADESKILL,
+        REASON_NOT_SEATED,
+        REASON_SAME_WORLD,
+        REASON_NO_KIND,                                 // "<spell> has no target mode for target type N" (the trigger's first)
+        REASON_OTHER_KIND,                              // retired by 29-L C1 (kind equality gone): never returned
+        REASON_GAME_FORM,
+        REASON_INSTANT,                                 // retired by 29-L C1 (the 29-E1 gate gone): never returned
+        REASON_KIND_NOT_YET,                            // retired by 29-L C1 (the 29-E1 gate gone): never returned
+        REASON_NOT_WOW_EQ,                              // Nathan 2026-12-15: only a WoW (world 0) and an EverQuest (world 5) ability link
+        REASON_UTILITY,                                 // 29-L C1: non-combat utility (IsUtilitySpell)
+        REASON_COUNT
+    };
+    static_assert(REASON_NOT_WOW_EQ == 18 && REASON_UTILITY == 19 && REASON_COUNT == 20, "29-L C1: the client mirror's reason numbers");
+    // The client's REASON_KEYS ("" for NONE, "UTILITY", ...)
+    char const* ReasonKey(Reason reason);
+
+    // MergedWorlds 29-L C1 (PLAN-29L 2.11): which half of the utility rule a spell meets.  DECISIVE: any effect is a TELEPORT_UNITS with TargetA or
+    // TargetB TARGET_DEST_DB or TARGET_DEST_HOME, a BIND, a SUMMON_PLAYER, a RESURRECT, RESURRECT_NEW or SELF_RESURRECT.  PLAIN: at least one
+    // non-empty effect, and every non-empty effect an APPLY_AURA of TRACK_CREATURES, TRACK_RESOURCES or TRACK_STEALTHED, an OPEN_LOCK, SKINNING,
+    // DISENCHANT, PROSPECTING or MILLING (DUMMY and SCRIPT_EFFECT block).  TRANS_DOOR is in neither (Hunter traps use it): portals and rituals come
+    // by id (MWLinkExclusion.dbc, PLAN-29L 2.10)
+    enum UtilityRule : uint8
+    {
+        UTILITY_NONE     = 0,
+        UTILITY_DECISIVE = 1,
+        UTILITY_PLAIN    = 2
+    };
+    UtilityRule GetUtilityRule(SpellInfo const* spellInfo);
+    // MWLinkExclusion.dbc holds the spell (optional file: missing = empty).  reason: the row's Reason (1 portal, 2 summoning ritual, 3 scripted
+    // teleport, 4 other utility, ruled)
+    bool IsUtilitySpellId(uint32 spellId, uint32* reason = nullptr);
+    // The client's IsUtilitySpell: on the id list, or the effect rule says DECISIVE or PLAIN
+    bool IsUtilitySpell(SpellInfo const* spellInfo);
+    // The TargetA GetTargetKind reads: the first non-empty effect's (0: none).  Named in NO_KIND's text
+    uint32 FirstTargetA(SpellInfo const* spellInfo);
 
     // The world settings (worldserver.conf MW.AbilityLink.<name>); read at startup and at .reload config, overridden live by .mwlink tune
     enum Setting : uint8
@@ -151,17 +206,22 @@ namespace MWAbilityLink
     std::vector<std::string> DescribeSettings();
     bool TuneSetting(std::string const& key, std::string const& value, std::string& reply);
 
-    // Rules (spec 3.2, 3.3; the 29-E1 gate)
+    // Rules (spec 3.2, 3.3; PLAN-29L 2.1 and 2.9: the 29-E1 gate and kind equality are gone since 29-L C1)
+    // The first effect's TargetA as a target kind (KIND_NONE: that target type has no target mode, PLAN-29L 2.9)
     TargetKind GetTargetKind(SpellInfo const* spellInfo);
     char const* TargetKindName(TargetKind kind);
     char const* ResultName(uint8 result);
     // The world of the first seated class (Primary, Secondary, Bonus) that owns the spell; MW_CLASS_WORLD_NONE for none
     uint8 GetOwnerWorld(Player const* player, uint32 spellId);
-    bool IsExcludedSpell(SpellInfo const* spellInfo, std::string& why);
-    bool PassesE1Gate(SpellInfo const* trigger, SpellInfo const* partner, std::string& why);
+    // reason (29-L C1): the client's key for the refusal (PASSIVE ... TRADESKILL, UTILITY), REASON_NONE when not excluded
+    bool IsExcludedSpell(SpellInfo const* spellInfo, std::string& why, Reason* reason = nullptr);
     // atPress: the partner must be castable now (HasActiveSpell, design check M3); otherwise known or learned-and-locked is enough (spec 3.2
-    // rule 1).  Returns false with a one-line reason
-    bool CheckPair(Player* player, uint32 trigger, uint32 partner, bool atPress, std::string& why);
+    // rule 1).  Returns false with a one-line reason; reason (29-L C1) the client's key for it
+    bool CheckPair(Player* player, uint32 trigger, uint32 partner, bool atPress, std::string& why, Reason* reason = nullptr);
+    // 29-L C1 (PLAN-29L 2.10): .mwlink utility <world>, the census of the world's class spells: (a) the effect rule's decisive and plain hits and
+    // the borderline spells it keeps, (b) every TRANS_DOOR spell with its gameobject's type, (c) DUMMY or SCRIPT_EFFECT-only spells whose name,
+    // script or EverQuest dummy type is a teleport, bind or tracking, (d) the proposed MWLinkExclusion.dbc rows, (e) the spells with no target mode
+    std::vector<std::string> UtilityCensus(uint8 world);
 
     // Bars (29-L1 slice).  SetLink runs 0x562's rules; fromClient adds the token bucket (29-E2b).  The caller sends the chat line and 0x563.
     // SendActionLinks pays an echo owed for a set refused for rate

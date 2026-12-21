@@ -59,6 +59,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <map>
 
 namespace
 {
@@ -1066,6 +1067,18 @@ namespace
             why = "the trigger is instant now (instants: not in 29-E1)";
             return MWAbilityLink::RESULT_NOT_LINKABLE;
         }
+        // MergedWorlds 29-L C1 (PLAN-29L 2.6): the set now takes instants and every kind with a target mode, but until C2 (timing) and C3 (target
+        // modes) the press keeps 29-E1's shape, so such a pair goes alone.  C2 replaces the instant test, C3 the kind test
+        if (!partnerInfo->CastTimeEntry || partnerInfo->CastTimeEntry->CastTime <= 0)
+        {
+            why = "the partner is instant (instant partners: 29-L C2)";
+            return MWAbilityLink::RESULT_NOT_LINKABLE;
+        }
+        if (MWAbilityLink::GetTargetKind(partnerInfo) != MWAbilityLink::KIND_ENEMY)
+        {
+            why = Acore::StringFormat("the partner is kind {} (target modes: 29-L C3)", MWAbilityLink::TargetKindName(MWAbilityLink::GetTargetKind(partnerInfo)));
+            return MWAbilityLink::RESULT_KIND;
+        }
 
         LinkState const* st = FindState(player);
         uint64 const now = NowMs();
@@ -1205,7 +1218,8 @@ MWAbilityLink::TargetKind MWAbilityLink::GetTargetKind(SpellInfo const* spellInf
 {
     if (!spellInfo)
         return KIND_NONE;
-    // Spec 3.2 rule 4: a spell whose effects give two kinds takes its first effect's
+    // Spec 3.2 rule 4: a spell whose effects give two kinds takes its first effect's.  MergedWorlds 29-L C1 (PLAN-29L 2.9): this is the target-type
+    // to target-mode map, unchanged and the client's (GetTargetKind); KIND_NONE is a type with no mode (CheckPair's NO_KIND, the type named)
     for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
     {
         SpellEffectInfo const& effect = spellInfo->Effects[i];
@@ -1283,24 +1297,141 @@ uint8 MWAbilityLink::GetOwnerWorld(Player const* player, uint32 spellId)
     return MW_CLASS_WORLD_NONE;
 }
 
-bool MWAbilityLink::IsExcludedSpell(SpellInfo const* spellInfo, std::string& why)
+// MergedWorlds 29-L C1 (PLAN-29L 2.9): the client's REASON_KEYS, in the enum's order
+char const* MWAbilityLink::ReasonKey(Reason reason)
+{
+    static char const* const keys[REASON_COUNT] = { "", "NO_SPELL", "SELF_LINK", "NOT_KNOWN", "PASSIVE", "CHANNEL", "AUTO_REPEAT", "NEXT_SWING",
+        "MOUNT", "ITEM_TARGET", "TRADESKILL", "NOT_SEATED", "SAME_WORLD", "NO_KIND", "OTHER_KIND", "GAME_FORM", "INSTANT", "KIND_NOT_YET", "NOT_WOW_EQ",
+        "UTILITY" };
+    return keys[reason < REASON_COUNT ? reason : REASON_NONE];
+}
+
+namespace
+{
+    // MergedWorlds 29-L C1 (PLAN-29L 2.11): one effect of the decisive set (no combat spell carries one, so one is enough): a teleport to a fixed
+    // place (TELEPORT_UNITS with TargetA or TargetB TARGET_DEST_DB or TARGET_DEST_HOME), BIND, SUMMON_PLAYER, a resurrection (Nathan, Q-R1).
+    // The client's IsDecisiveUtilityEffect
+    bool IsDecisiveUtilityEffect(SpellEffectInfo const& effect)
+    {
+        switch (effect.Effect)
+        {
+            case SPELL_EFFECT_TELEPORT_UNITS:
+                return effect.TargetA.GetTarget() == TARGET_DEST_HOME || effect.TargetA.GetTarget() == TARGET_DEST_DB ||
+                    effect.TargetB.GetTarget() == TARGET_DEST_HOME || effect.TargetB.GetTarget() == TARGET_DEST_DB;
+            case SPELL_EFFECT_BIND:
+            case SPELL_EFFECT_SUMMON_PLAYER:
+            case SPELL_EFFECT_RESURRECT:
+            case SPELL_EFFECT_RESURRECT_NEW:
+            case SPELL_EFFECT_SELF_RESURRECT:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    // One effect of the plain set (every non-empty effect must be in it): the TRACK_* auras (APPLY_AURA only; detection auras are buffs, never
+    // utility), OPEN_LOCK, SKINNING, DISENCHANT, PROSPECTING, MILLING.  The client's IsPlainUtilityEffect
+    bool IsPlainUtilityEffect(SpellEffectInfo const& effect)
+    {
+        switch (effect.Effect)
+        {
+            case SPELL_EFFECT_APPLY_AURA:
+                return effect.ApplyAuraName == SPELL_AURA_TRACK_CREATURES || effect.ApplyAuraName == SPELL_AURA_TRACK_RESOURCES ||
+                    effect.ApplyAuraName == SPELL_AURA_TRACK_STEALTHED;
+            case SPELL_EFFECT_OPEN_LOCK:
+            case SPELL_EFFECT_SKINNING:
+            case SPELL_EFFECT_DISENCHANT:
+            case SPELL_EFFECT_PROSPECTING:
+            case SPELL_EFFECT_MILLING:
+                return true;
+            default:
+                return false;
+        }
+    }
+}
+
+MWAbilityLink::UtilityRule MWAbilityLink::GetUtilityRule(SpellInfo const* spellInfo)
+{
+    if (!spellInfo)
+        return UTILITY_NONE;
+    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+        if (spellInfo->Effects[i].IsEffect() && IsDecisiveUtilityEffect(spellInfo->Effects[i]))
+            return UTILITY_DECISIVE;
+
+    bool any = false;
+    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+    {
+        SpellEffectInfo const& effect = spellInfo->Effects[i];
+        if (!effect.IsEffect())
+            continue;
+        if (!IsPlainUtilityEffect(effect))
+            return UTILITY_NONE;
+        any = true;
+    }
+    return any ? UTILITY_PLAIN : UTILITY_NONE;
+}
+
+bool MWAbilityLink::IsUtilitySpellId(uint32 spellId, uint32* reason)
+{
+    MWLinkExclusionEntry const* entry = spellId ? sMWLinkExclusionStore.LookupEntry(spellId) : nullptr;
+    if (reason)
+        *reason = entry ? entry->Reason : 0;
+    return entry != nullptr;
+}
+
+// The client's IsUtilitySpell, in its order: the id list first, then the decisive effects, then the plain set
+bool MWAbilityLink::IsUtilitySpell(SpellInfo const* spellInfo)
+{
+    return spellInfo && (IsUtilitySpellId(spellInfo->Id) || GetUtilityRule(spellInfo) != UTILITY_NONE);
+}
+
+uint32 MWAbilityLink::FirstTargetA(SpellInfo const* spellInfo)
+{
+    if (!spellInfo)
+        return 0;
+    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+        if (spellInfo->Effects[i].IsEffect())
+            return uint32(spellInfo->Effects[i].TargetA.GetTarget());
+    return 0;
+}
+
+bool MWAbilityLink::IsExcludedSpell(SpellInfo const* spellInfo, std::string& why, Reason* reason)
 {
     std::string const label = SpellLabel(spellInfo->Id);
+    Reason found = REASON_NONE;
     if (spellInfo->IsPassive())
+    {
         why = label + " is passive";
+        found = REASON_PASSIVE;
+    }
     else if (spellInfo->IsChanneled())
+    {
         why = label + " is channelled (joint channels: 29-L2b)";
+        found = REASON_CHANNEL;
+    }
     else if (spellInfo->IsAutoRepeatRangedSpell() || spellInfo->HasAttribute(SPELL_ATTR2_AUTO_REPEAT))
+    {
         why = label + " is an auto-repeat shot";
+        found = REASON_AUTO_REPEAT;
+    }
     else if (spellInfo->HasAttribute(SPELL_ATTR0_ON_NEXT_SWING) || spellInfo->HasAttribute(SPELL_ATTR0_ON_NEXT_SWING_NO_DAMAGE))
+    {
         why = label + " goes on the next swing";
+        found = REASON_NEXT_SWING;
+    }
     else if (spellInfo->HasAura(SPELL_AURA_MOUNTED))
+    {
         why = label + " is a mount";
+        found = REASON_MOUNT;
+    }
     else if (spellInfo->GetExplicitTargetMask() & TARGET_FLAG_ITEM_MASK)
+    {
         why = label + " needs an item target (a tradeskill or enchant)";
+        found = REASON_ITEM_TARGET;
+    }
     else
     {
-        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS && found == REASON_NONE; ++i)
         {
             switch (spellInfo->Effects[i].Effect)
             {
@@ -1311,59 +1442,63 @@ bool MWAbilityLink::IsExcludedSpell(SpellInfo const* spellInfo, std::string& why
                 case SPELL_EFFECT_CREATE_ITEM:
                 case SPELL_EFFECT_CREATE_ITEM_2:
                     why = label + " is a tradeskill or enchant";
-                    return true;
+                    found = REASON_TRADESKILL;
+                    break;
                 default:
                     break;
             }
         }
-        return false;
+
+        // MergedWorlds 29-L C1 (PLAN-29L 2.9, 2.10, 2.11): the utility rule, after the tradeskill block (CREATE_ITEM, conjured food included, keeps
+        // TRADESKILL).  The id list first, as the client's IsUtilitySpell; the texts hold the client's UTILITY text (2.10's own for an id)
+        if (found == REASON_NONE)
+        {
+            if (IsUtilitySpellId(spellInfo->Id))
+            {
+                why = label + " is a teleport or other non-combat utility (excluded by id)";
+                found = REASON_UTILITY;
+            }
+            else if (GetUtilityRule(spellInfo) != UTILITY_NONE)
+            {
+                why = label + " is a utility spell (travel, tracking, gathering or resurrection)";
+                found = REASON_UTILITY;
+            }
+        }
     }
-    return true;
+    if (reason)
+        *reason = found;
+    return found != REASON_NONE;
 }
 
-// The 29-E1 gate (PLAN-DRAFT 4.4): cast + cast, one enemy, nothing channelled.  A separate function, deleted by 29-L2
-bool MWAbilityLink::PassesE1Gate(SpellInfo const* trigger, SpellInfo const* partner, std::string& why)
+// MergedWorlds 29-L C1 (PLAN-29L 2.1, 2.9): the 29-E1 gate (PassesE1Gate: cast + cast, one enemy) and kind equality are gone: instants and every
+// kind with a target mode link.  The client mirror (MWAbilityLink_Scripts.cpp CheckPair) follows this order, so both name the same first reason
+bool MWAbilityLink::CheckPair(Player* player, uint32 trigger, uint32 partner, bool atPress, std::string& why, Reason* reason)
 {
-    for (SpellInfo const* spellInfo : { trigger, partner })
+    auto refuse = [reason](Reason r)
     {
-        if (!spellInfo->CastTimeEntry || spellInfo->CastTimeEntry->CastTime <= 0)
-        {
-            why = SpellLabel(spellInfo->Id) + " is instant (instant pairs: not in 29-E1)";
-            return false;
-        }
-        if (spellInfo->IsChanneled())
-        {
-            why = SpellLabel(spellInfo->Id) + " is channelled (not in 29-E1)";
-            return false;
-        }
-        TargetKind const kind = GetTargetKind(spellInfo);
-        if (kind != KIND_ENEMY)
-        {
-            why = Acore::StringFormat("{} is kind {}: only one-enemy pairs are in 29-E1", SpellLabel(spellInfo->Id), TargetKindName(kind));
-            return false;
-        }
-    }
-    return true;
-}
+        if (reason)
+            *reason = r;
+        return false;
+    };
+    if (reason)
+        *reason = REASON_NONE;
 
-bool MWAbilityLink::CheckPair(Player* player, uint32 trigger, uint32 partner, bool atPress, std::string& why)
-{
     SpellInfo const* triggerInfo = sSpellMgr->GetSpellInfo(trigger);
     SpellInfo const* partnerInfo = sSpellMgr->GetSpellInfo(partner);
     if (!triggerInfo)
     {
         why = Acore::StringFormat("there is no trigger spell {}", trigger);
-        return false;
+        return refuse(REASON_NO_SPELL);
     }
     if (!partnerInfo)
     {
         why = Acore::StringFormat("there is no partner spell {}", partner);
-        return false;
+        return refuse(REASON_NO_SPELL);
     }
     if (trigger == partner)
     {
         why = "a spell never links with itself";
-        return false;
+        return refuse(REASON_SELF_LINK);
     }
 
     // Spec 3.2 rule 1 for a set (a locked or dormant learned spell may hold a link); at the press the partner must be castable now, because the
@@ -1373,7 +1508,7 @@ bool MWAbilityLink::CheckPair(Player* player, uint32 trigger, uint32 partner, bo
         if (!player->HasActiveSpell(partner))
         {
             why = SpellLabel(partner) + " is not castable now (not learned, or locked or dormant)";
-            return false;
+            return refuse(REASON_NOT_KNOWN);
         }
     }
     else
@@ -1382,53 +1517,326 @@ bool MWAbilityLink::CheckPair(Player* player, uint32 trigger, uint32 partner, bo
             if (!player->HasSpell(spellId) && !player->HasLearnedClassSpell(spellId))
             {
                 why = SpellLabel(spellId) + " is not a spell you know";
-                return false;
+                return refuse(REASON_NOT_KNOWN);
             }
     }
 
-    if (IsExcludedSpell(triggerInfo, why) || IsExcludedSpell(partnerInfo, why))
-        return false;
+    Reason excluded = REASON_NONE;
+    if (IsExcludedSpell(triggerInfo, why, &excluded) || IsExcludedSpell(partnerInfo, why, &excluded))
+        return refuse(excluded);
 
     uint8 const triggerWorld = GetOwnerWorld(player, trigger);
     uint8 const partnerWorld = GetOwnerWorld(player, partner);
     if (triggerWorld == MW_CLASS_WORLD_NONE || partnerWorld == MW_CLASS_WORLD_NONE)
     {
         why = SpellLabel(triggerWorld == MW_CLASS_WORLD_NONE ? trigger : partner) + " is not a spell of your seated classes (Primary, Secondary, Bonus)";
-        return false;
+        return refuse(REASON_NOT_SEATED);
     }
     if (triggerWorld == partnerWorld)
     {
         why = Acore::StringFormat("both spells are of world {}: two classes of one world never link (D1203)", uint32(triggerWorld));
-        return false;
+        return refuse(REASON_SAME_WORLD);
     }
     // MergedWorlds (Lane Core, round 31; Nathan 2026-12-15, astral descope): only a WoW (world 0) and an EverQuest (world 5) ability link;
     // Ragnarok and City of Heroes abilities never do. Lane Two's client mirrors this as REASON_NOT_WOW_EQ (no wire change).
     if (!((triggerWorld == MW_WORLD_AZEROTH && partnerWorld == MW_WORLD_NORRATH) || (triggerWorld == MW_WORLD_NORRATH && partnerWorld == MW_WORLD_AZEROTH)))
     {
         why = "only WoW and EverQuest abilities link (Nathan 2026-12-15)";
-        return false;
+        return refuse(REASON_NOT_WOW_EQ);
     }
 
+    // MergedWorlds 29-L C1 (PLAN-29L 2.9, 2.11): the target-mode map (GetTargetKind, the first effect's TargetA).  A target type with no mode refuses,
+    // named, the trigger's first; kind equality is gone (REASON_OTHER_KIND retired)
     TargetKind const triggerKind = GetTargetKind(triggerInfo);
     TargetKind const partnerKind = GetTargetKind(partnerInfo);
     if (triggerKind == KIND_NONE || partnerKind == KIND_NONE)
     {
-        why = SpellLabel(triggerKind == KIND_NONE ? trigger : partner) + " has no linkable target kind";
-        return false;
-    }
-    if (triggerKind != partnerKind)
-    {
-        why = Acore::StringFormat("other target kinds: {} vs {}", TargetKindName(triggerKind), TargetKindName(partnerKind));
-        return false;
+        SpellInfo const* named = triggerKind == KIND_NONE ? triggerInfo : partnerInfo;
+        why = Acore::StringFormat("{} has no target mode for target type {}", SpellLabel(named->Id), FirstTargetA(named));
+        return refuse(REASON_NO_KIND);
     }
 
     if (player->GetGameFormWorld() != MW_CLASS_WORLD_NONE)
     {
         why = "a game form is on";
+        return refuse(REASON_GAME_FORM);
+    }
+    return true;
+}
+
+// ====================================================================== the utility census (29-L C1)
+
+namespace
+{
+    // MergedWorlds 29-L C1 (PLAN-29L 2.10 c): the EverQuest DUMMY types the converter gives Norrath's travel, bind and tracking spells (converter
+    // Spells\Types\SpellDummyType.cs, the values of mod-everquest's EverQuest.h), with the MWLinkExclusion.dbc Reason the census proposes.  Read
+    // by the census only, never by the rule: the rule sees DUMMY as "not utility" (2.11), and the id list carries what the Integrator rules
+    struct CensusDummyType
+    {
+        int32 type;
+        uint32 reason;
+        char const* name;
+    };
+    constexpr CensusDummyType CENSUS_EQ_DUMMY_TYPES[] =
+    {
+        { 1, 4, "BindSelf" }, { 2, 4, "BindAny" }, { 3, 3, "Gate" }, { 16, 4, "Forage" }, { 18, 3, "Succor" }, { 19, 4, "Track" },
+        { 20, 2, "SummonPC" }, { 23, 3, "HearthstoneTether" }, { 26, 4, "TrueNorth" }, { 31, 3, "TranslocateToBind" },
+    };
+    // Words of a teleport in a spell's name (at a word's start) or script name (anywhere): PLAN-29L 2.10 c's Gate, ports, Translocate, Evacuate
+    constexpr char const* CENSUS_TELEPORT_WORDS[] = { "gate", "portal", "teleport", "translocat", "evacuat", "succor", "recall", "hearth" };
+    constexpr size_t CENSUS_NO_MODE_IDS = 12;   // (e) lists this many spell ids per target type, then the count
+
+    std::string CensusLower(std::string text)
+    {
+        std::transform(text.begin(), text.end(), text.begin(), [](char c) { return char(std::tolower(uint8(c))); });
+        return text;
+    }
+
+    bool CensusWordStart(std::string const& lowerText, char const* word)
+    {
+        for (size_t at = lowerText.find(word); at != std::string::npos; at = lowerText.find(word, at + 1))
+            if (at == 0 || !std::isalpha(uint8(lowerText[at - 1])))
+                return true;
         return false;
     }
 
-    return PassesE1Gate(triggerInfo, partnerInfo, why);
+    char const* CensusEffectName(uint32 effect)
+    {
+        switch (effect)
+        {
+            case SPELL_EFFECT_DUMMY:            return "DUMMY";
+            case SPELL_EFFECT_TELEPORT_UNITS:   return "TELEPORT_UNITS";
+            case SPELL_EFFECT_APPLY_AURA:       return "APPLY_AURA";
+            case SPELL_EFFECT_BIND:             return "BIND";
+            case SPELL_EFFECT_RESURRECT:        return "RESURRECT";
+            case SPELL_EFFECT_OPEN_LOCK:        return "OPEN_LOCK";
+            case SPELL_EFFECT_TRANS_DOOR:       return "TRANS_DOOR";
+            case SPELL_EFFECT_SCRIPT_EFFECT:    return "SCRIPT_EFFECT";
+            case SPELL_EFFECT_SUMMON_PLAYER:    return "SUMMON_PLAYER";
+            case SPELL_EFFECT_SELF_RESURRECT:   return "SELF_RESURRECT";
+            case SPELL_EFFECT_SKINNING:         return "SKINNING";
+            case SPELL_EFFECT_DISENCHANT:       return "DISENCHANT";
+            case SPELL_EFFECT_RESURRECT_NEW:    return "RESURRECT_NEW";
+            case SPELL_EFFECT_PROSPECTING:      return "PROSPECTING";
+            case SPELL_EFFECT_MILLING:          return "MILLING";
+            default:                            return "effect";
+        }
+    }
+
+    // "1:TELEPORT_UNITS(5) A1 B17", "0:APPLY_AURA(6) aura 45 A1 B0", "0:DUMMY(3) misc 3 A1 B0"
+    std::string CensusEffect(uint8 index, SpellEffectInfo const& effect)
+    {
+        std::string text = Acore::StringFormat("{}:{}({})", uint32(index), CensusEffectName(effect.Effect), uint32(effect.Effect));
+        if (effect.Effect == SPELL_EFFECT_APPLY_AURA)
+            text += Acore::StringFormat(" aura {}", uint32(effect.ApplyAuraName));
+        if (effect.Effect == SPELL_EFFECT_DUMMY || effect.Effect == SPELL_EFFECT_SCRIPT_EFFECT || effect.Effect == SPELL_EFFECT_TRANS_DOOR)
+            text += Acore::StringFormat(" misc {}", effect.MiscValue);
+        return text + Acore::StringFormat(" A{} B{}", uint32(effect.TargetA.GetTarget()), uint32(effect.TargetB.GetTarget()));
+    }
+}
+
+std::vector<std::string> MWAbilityLink::UtilityCensus(uint8 world)
+{
+    std::vector<std::string> lines;
+    std::vector<MWClassId> classes;
+    std::string classNames;
+    for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+        if (cls.world == world)
+        {
+            classes.push_back(cls);
+            classNames += (classNames.empty() ? "" : ", ") + sMWClassMgr->GetClassName(cls);
+        }
+
+    std::vector<std::string> sectionA;
+    std::vector<std::string> sectionB;
+    std::vector<std::string> sectionC;
+    std::vector<std::string> onList;
+    std::map<uint32, std::pair<uint32, std::string>> proposed;         // spell -> (Reason, where from); the first section to propose wins
+    std::map<uint32, std::vector<uint32>> noMode;                       // first TargetA -> spells
+    uint32 classSpells = 0, decisive = 0, plain = 0, kept = 0, portals = 0, rituals = 0, traps = 0, otherDoors = 0, noModeCount = 0;
+
+    for (uint32 id = 1; id < sSpellMgr->GetSpellInfoStoreSize(); ++id)
+    {
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(id);
+        if (!info || std::none_of(classes.begin(), classes.end(), [id](MWClassId const& cls) { return sMWClassMgr->ClassOwnsSpell(cls, id); }))
+            continue;
+        ++classSpells;
+
+        std::string const label = SpellLabel(id);
+        std::string why;
+        Reason excluded = REASON_NONE;
+        IsExcludedSpell(info, why, &excluded);
+        // What decides the spell now: linkable as a side, or the first exclusion's key (an earlier one, ITEM_TARGET or TRADESKILL, pre-empts UTILITY)
+        std::string const verdict = excluded == REASON_NONE ? std::string("linkable") : std::string(ReasonKey(excluded));
+        uint32 idReason = 0;
+        if (IsUtilitySpellId(id, &idReason))
+            onList.push_back(Acore::StringFormat("id {}: MWLinkExclusion.dbc reason {} -> {}", label, idReason, verdict));
+
+        std::string effects;
+        bool hasTeleport = false;
+        bool hasPlainEffect = false;
+        bool hasScripted = false;
+        bool onlyScripted = true;
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+        {
+            SpellEffectInfo const& effect = info->Effects[i];
+            if (!effect.IsEffect())
+                continue;
+            effects += (effects.empty() ? "" : ", ") + CensusEffect(i, effect);
+            hasTeleport = hasTeleport || effect.Effect == SPELL_EFFECT_TELEPORT_UNITS;
+            hasPlainEffect = hasPlainEffect || IsPlainUtilityEffect(effect);
+            bool const scripted = effect.Effect == SPELL_EFFECT_DUMMY || effect.Effect == SPELL_EFFECT_SCRIPT_EFFECT;
+            hasScripted = hasScripted || scripted;
+            onlyScripted = onlyScripted && scripted;
+        }
+
+        // (a) the effect rule (2.11): decisive and plain hits apart, and the borderline spells it keeps
+        UtilityRule const rule = GetUtilityRule(info);
+        if (rule == UTILITY_DECISIVE)
+        {
+            ++decisive;
+            sectionA.push_back(Acore::StringFormat("a-decisive {}: {} -> {}", label, effects, verdict));
+        }
+        else if (rule == UTILITY_PLAIN)
+        {
+            ++plain;
+            sectionA.push_back(Acore::StringFormat("a-plain {}: {} -> {}", label, effects, verdict));
+        }
+        else if ((hasTeleport || hasPlainEffect) && excluded == REASON_NONE)
+        {
+            ++kept;
+            sectionA.push_back(Acore::StringFormat("a-kept {}: {} -> {}", label, effects, verdict));
+        }
+
+        // (b) every TRANS_DOOR, with its gameobject's type: SPELLCASTER a portal (Reason 1), SUMMONING_RITUAL a ritual (2), TRAP stays linkable
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+        {
+            SpellEffectInfo const& effect = info->Effects[i];
+            if (effect.Effect != SPELL_EFFECT_TRANS_DOOR)
+                continue;
+            uint32 const entry = uint32(effect.MiscValue);
+            GameObjectTemplate const* go = entry ? sObjectMgr->GetGameObjectTemplate(entry) : nullptr;
+            uint32 reason = 0;
+            char const* what = "no gameobject template: for a ruling";
+            if (go && go->type == GAMEOBJECT_TYPE_SPELLCASTER)
+            {
+                ++portals;
+                reason = 1;
+                what = "SPELLCASTER: a portal";
+            }
+            else if (go && go->type == GAMEOBJECT_TYPE_SUMMONING_RITUAL)
+            {
+                ++rituals;
+                reason = 2;
+                what = "SUMMONING_RITUAL: a ritual";
+            }
+            else if (go && go->type == GAMEOBJECT_TYPE_TRAP)
+            {
+                ++traps;
+                what = "TRAP: stays linkable";
+            }
+            else
+            {
+                ++otherDoors;
+                if (go)
+                    what = "another type: for a ruling";
+            }
+            sectionB.push_back(Acore::StringFormat("b {}: effect {} gameobject {} '{}' type {} ({}) -> {}", label, uint32(i), entry, go ? go->name : "?",
+                go ? go->type : 0, what, verdict));
+            if (reason && excluded == REASON_NONE)
+                proposed.emplace(id, std::make_pair(reason, std::string("b: TRANS_DOOR ") + what));
+        }
+
+        // (c) DUMMY or SCRIPT_EFFECT teleports the effect rule cannot see: a name or script that reads as one, or an EverQuest dummy type.  Any spell
+        // with a DUMMY or SCRIPT_EFFECT and no decisive effect is read (wider than 2.10's "DUMMY-only"; "only" says whether every effect is one)
+        if (hasScripted && rule != UTILITY_DECISIVE)
+        {
+            std::string matched;
+            uint32 reason = 0;
+            std::string const name = CensusLower(info->SpellName[0] ? info->SpellName[0] : "");
+            for (char const* word : CENSUS_TELEPORT_WORDS)
+                if (CensusWordStart(name, word))
+                {
+                    matched = Acore::StringFormat("name '{}'", word);
+                    reason = 3;
+                    break;
+                }
+            SpellScriptsBounds const bounds = sObjectMgr->GetSpellScriptsBounds(id);
+            for (auto itr = bounds.first; itr != bounds.second && matched.empty(); ++itr)
+            {
+                std::string const script = CensusLower(sObjectMgr->GetScriptName(itr->second));
+                for (char const* word : CENSUS_TELEPORT_WORDS)
+                    if (script.find(word) != std::string::npos)
+                    {
+                        matched = "script " + script;
+                        reason = 3;
+                        break;
+                    }
+            }
+            if (world == MW_WORLD_NORRATH)
+                for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+                {
+                    SpellEffectInfo const& effect = info->Effects[i];
+                    if (effect.Effect != SPELL_EFFECT_DUMMY)
+                        continue;
+                    for (CensusDummyType const& type : CENSUS_EQ_DUMMY_TYPES)
+                        if (effect.MiscValue == type.type)
+                        {
+                            matched += Acore::StringFormat("{}EverQuest dummy type {} ({})", matched.empty() ? "" : "; ", type.type, type.name);
+                            reason = type.reason;       // the dummy type is the surer sign: its Reason wins over a name's
+                        }
+                }
+            if (!matched.empty())
+            {
+                sectionC.push_back(Acore::StringFormat("c {}: {}; only DUMMY/SCRIPT_EFFECT {}; {} -> {}", label, matched, onlyScripted ? "yes" : "no", effects,
+                    verdict));
+                if (excluded == REASON_NONE)
+                    proposed.emplace(id, std::make_pair(reason, "c: " + matched));
+            }
+        }
+
+        // (e) the target types with no target mode (NO_KIND), for spells nothing else excludes
+        if (excluded == REASON_NONE && GetTargetKind(info) == KIND_NONE)
+        {
+            ++noModeCount;
+            noMode[FirstTargetA(info)].push_back(id);
+        }
+    }
+
+    std::string const totals = Acore::StringFormat("MWLink utility census world {} totals: class {} decisive {} plain {} kept {} transdoor {} portal {} ritual {} "
+        "trap {} otherdoor {} scripted {} proposed {} nomode {} byid {}", uint32(world), classSpells, decisive, plain, kept, portals + rituals + traps + otherDoors,
+        portals, rituals, traps, otherDoors, uint32(sectionC.size()), uint32(proposed.size()), noModeCount, uint32(onList.size()));
+
+    lines.push_back(Acore::StringFormat("MWLink utility census, world {} ({}): {} class spells of {} classes ({})", uint32(world), MWWorlds::GetWorldName(world),
+        classSpells, uint32(classes.size()), classNames.empty() ? std::string("none") : classNames));
+    lines.push_back(Acore::StringFormat("(a) the effect rule (PLAN-29L 2.11): {} decisive, {} plain; {} borderline kept (a TELEPORT_UNITS elsewhere, or a plain effect beside another)",
+        decisive, plain, kept));
+    lines.insert(lines.end(), sectionA.begin(), sectionA.end());
+    lines.push_back(Acore::StringFormat("(b) TRANS_DOOR: {} ({} portal, {} ritual, {} trap, {} other)", portals + rituals + traps + otherDoors, portals, rituals,
+        traps, otherDoors));
+    lines.insert(lines.end(), sectionB.begin(), sectionB.end());
+    lines.push_back(Acore::StringFormat("(c) DUMMY or SCRIPT_EFFECT teleports, binds and tracking (name, script or EverQuest dummy type): {}", uint32(sectionC.size())));
+    lines.insert(lines.end(), sectionC.begin(), sectionC.end());
+    lines.push_back(Acore::StringFormat("(d) proposed MWLinkExclusion.dbc rows (converter MWLinkExclusionDBC.AddRows), spells nothing excludes yet: {}",
+        uint32(proposed.size())));
+    for (auto const& [spellId, row] : proposed)
+    {
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+        lines.push_back(Acore::StringFormat("d AddRow({}, {}); // {} ({})", spellId, row.first, info && info->SpellName[0] ? info->SpellName[0] : "?", row.second));
+    }
+    lines.push_back(Acore::StringFormat("(e) no target mode (NO_KIND), spells nothing else excludes: {} in {} target types", noModeCount, uint32(noMode.size())));
+    for (auto const& [targetType, spells] : noMode)
+    {
+        std::string ids;
+        for (size_t i = 0; i < spells.size() && i < CENSUS_NO_MODE_IDS; ++i)
+            ids += (ids.empty() ? "" : " ") + std::to_string(spells[i]);
+        lines.push_back(Acore::StringFormat("e type {}: {} spell(s): {}{}", targetType, uint32(spells.size()), ids, spells.size() > CENSUS_NO_MODE_IDS ? " ..." : ""));
+    }
+    lines.push_back(Acore::StringFormat("(id) on MWLinkExclusion.dbc now: {}", uint32(onList.size())));
+    lines.insert(lines.end(), onList.begin(), onList.end());
+    lines.push_back(totals);
+    LOG_INFO(LOG_NAME, "{}", totals);
+    return lines;
 }
 
 // ====================================================================== bars
