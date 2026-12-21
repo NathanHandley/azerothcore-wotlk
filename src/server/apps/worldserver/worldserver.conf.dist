@@ -5407,6 +5407,15 @@ MW.SelfTest.Enable = 0
 MW.TestTools.Enable = 0
 
 #
+#    MW.TestTools.StateFiller
+#        Description: MW-DEV 18.27b's cap case (C1): the character service's state answer (MSG_MW_CHARACTER_SERVICE
+#                     op 0, and op 1's guard) gains a filler module section, id 63, of this many bytes (0xAB),
+#                     after the modules' own.  Only with MW.TestTools.Enable = 1; read at each answer.
+#        Default:     0 - (Off)
+
+MW.TestTools.StateFiller = 0
+
+#
 #    MW.SelfTest.Characters
 #        Description: The one character a run may use, as guid:name:account (phase 1: exactly one).
 #                     The name and the account must be the characters table's or nothing runs, and

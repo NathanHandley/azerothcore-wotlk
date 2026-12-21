@@ -32,6 +32,8 @@
 #include "MWCreateBlock.h"
 #include "MapWorlds.h"
 #include "MWWorlds.h"
+#include "MWSelfTest.h"
+#include "Config.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
@@ -45,6 +47,7 @@
 #include "World.h"
 #include "WorldSession.h"
 #include "WorldSessionMgr.h"
+#include <algorithm>
 #include <set>
 
 // MW-DEV 18.27 1A: the service's one async read (as MWEnumQueryHolder): the character's row, its identities and its held class records.
@@ -98,6 +101,15 @@ struct MWCharacterServiceRequest
     CharacterCreateInfo info;           // Filled as a creation's (no name, no outfit): the WoW part, Class = section 5's world 0 class, the block,
                                         // the module bytes
     std::set<uint8> sentWorlds;         // Section 4's worlds as sent, before CheckMWCreateBlock drops a not-offered world (Q12 is judged on these)
+    // MW-DEV 18.27b: what the first read decided, for the apply after the state read (HandleMWCharacterServiceApply)
+    std::set<uint8> guardedWorlds;      // Set up, kept by CheckMWCreateBlock (offered: its module is on) and with a state section to have
+    bool raceChanged = false;
+    bool factionChange = false;
+    uint8 storedRace = 0;
+    uint8 storedGender = 0;
+    uint8 storedClass = 0;
+    uint32 storedMap = 0;
+    std::string knownTitles;
 };
 
 namespace
@@ -107,6 +119,59 @@ namespace
     char const* GenderText(uint8 gender)
     {
         return gender == GENDER_MALE ? "m" : gender == GENDER_FEMALE ? "f" : "?";
+    }
+
+    // MW-DEV 18.27b (PLAN-1827b 2.1, Lane Core N1): the modules' state sections and the core's keep/drop rules, one helper for op 0's answer and
+    // op 1's guard.  kept points into sections; moduleLen counts the kept ones with their headers.  The rig's filler (C1, PLAN-1827b 4: an id-63
+    // section of MW.TestTools.StateFiller bytes, only with MW.TestTools.Enable) is appended after the modules' sections
+    void CollectMWStateSections(uint32 accountId, MWCharacterServiceStateHolder const& holder, ObjectGuid guid, std::vector<MWStateSection>& sections,
+        std::vector<MWStateSection const*>& kept, uint32& moduleLen)
+    {
+        sScriptMgr->OnMWCharacterServiceState(holder, guid, sections);
+        if (sMWSelfTest->IsTestToolsEnabled())
+        {
+            uint32 const filler = sConfigMgr->GetOption<uint32>("MW.TestTools.StateFiller", 0, false);
+            if (filler > 0)
+            {
+                MWStateSection section;
+                section.id = 63;
+                section.bytes.assign(std::min<uint32>(filler, 0xFFFF), uint8(0xAB));
+                sections.push_back(std::move(section));
+            }
+        }
+        std::set<uint8> ids;
+        moduleLen = 0;
+        kept.clear();
+        for (MWStateSection const& section : sections)
+        {
+            std::string why;
+            if (section.id < 2 || section.id > 63)
+                why = "its id is outside 2-63";
+            else if (ids.count(section.id))
+                why = "its id is already in the answer";
+            else if (moduleLen + 3 + section.bytes.size() > MW_CHARACTER_SERVICE_STATE_MODULE_MAX)
+                why = Acore::StringFormat("it would take the sections past {} bytes", MW_CHARACTER_SERVICE_STATE_MODULE_MAX);
+            if (!why.empty())
+            {
+                LOG_WARN("server.mwclass", "character service: account {} character {}: the state section id {} ({} bytes) is dropped: {}", accountId,
+                    guid.GetCounter(), uint32(section.id), uint32(section.bytes.size()), why);
+                continue;
+            }
+            ids.insert(section.id);
+            moduleLen += 3 + uint32(section.bytes.size());
+            kept.push_back(&section);
+        }
+    }
+}
+
+uint8 GetMWStateSectionForWorld(uint8 world)
+{
+    switch (world)
+    {
+        case MW_WORLD_MIDGARD:      return 17;  // mod-rowow (18.27b)
+        case MW_WORLD_PRIMAL_EARTH: return 18;  // mod-cityofheroes (18.27c)
+        case MW_WORLD_NORRATH:      return 16;  // mod-everquest (18.27a2)
+        default:                    return 0;
     }
 }
 
@@ -304,7 +369,6 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
 
     ObjectGuid const guid = request->guid;
     uint8 const op = request->op;
-    uint8 const type = request->type;
     CharacterCreateInfo& info = request->info;
     MWCreateBlock& block = info.MWCreate;
 
@@ -483,6 +547,9 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
                 RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_MALFORMED, Acore::StringFormat("world {} is set up but not in section 4", uint32(world)));
                 return;
             }
+            // 18.27b's guard: a set-up world CheckMWCreateBlock kept (its class offered: its module is on) with a state section to have
+            if ((flags & MW_IDENTITY_FLAG_SET_UP) && block.GetIdentity(world) && GetMWStateSectionForWorld(world))
+                request->guardedWorlds.insert(world);
         } while (identities->NextRow());
     }
 
@@ -511,9 +578,94 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
         }
     }
 
+    // MW-DEV 18.27b (PLAN-1827b 2.1): the state read, as op 0's (the core's statements and the modules' phase 1), then the guard, the modules
+    // and the transaction (HandleMWCharacterServiceApply).  In flight across it
+    request->raceChanged = raceChanged;
+    request->factionChange = factionChange;
+    request->storedRace = storedRace;
+    request->storedGender = storedGender;
+    request->storedClass = storedClass;
+    request->storedMap = storedMap;
+    request->knownTitles = knownTitlesStr;
+    std::shared_ptr<MWCharacterServiceStateHolder> stateHolder = std::make_shared<MWCharacterServiceStateHolder>(guid);
+    if (!stateHolder->Initialize())
+    {
+        LOG_ERROR("server.mwclass", "character service: account {} character {}: op 1's state read could not be set up", GetAccountId(), guid.GetCounter());
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_DB_FAILURE, "the state read could not be set up");
+        return;
+    }
+    sScriptMgr->OnMWCharacterServiceStateQuery(*stateHolder, guid);
+    _mwServiceInFlight = true;
+    AddQueryHolderCallback(CharacterDatabase.DelayQueryHolder(stateHolder)).AfterComplete([this, request](SQLQueryHolderBase const& baseHolder)
+    {
+        HandleMWCharacterServiceApply(request, static_cast<MWCharacterServiceStateHolder const&>(baseHolder));
+    });
+}
+
+void WorldSession::HandleMWCharacterServiceApply(std::shared_ptr<MWCharacterServiceRequest> request, MWCharacterServiceStateHolder const& stateHolder)
+{
+    _mwServiceInFlight = false;
+
+    ObjectGuid const guid = request->guid;
+    uint8 const op = request->op;
+    uint8 const type = request->type;
+    CharacterCreateInfo& info = request->info;
+    MWCreateBlock& block = info.MWCreate;
+    bool const raceChanged = request->raceChanged;
+    bool const factionChange = request->factionChange;
+    uint8 const storedRace = request->storedRace;
+    uint8 const storedGender = request->storedGender;
+    uint8 const storedClass = request->storedClass;
+    uint32 const storedMap = request->storedMap;
+    std::string const& knownTitlesStr = request->knownTitles;
+
+    // The first read's busy and delete tests again: the world went on during the state read
+    if (GetPlayer() || PlayerLoading() || ObjectAccessor::FindConnectedPlayer(guid) || sWorldSessionMgr->FindOfflineSessionForCharacterGUID(guid.GetCounter()))
+    {
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_BUSY, "the character or the session went online during the state read");
+        return;
+    }
+    CharacterCacheEntry const* cached = sCharacterCache->GetCharacterCacheByGuid(guid);
+    if (!cached || cached->AccountId != GetAccountId())
+    {
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_DB_FAILURE, "the character was deleted during the state read");
+        return;
+    }
+
+    // The guard (mwReason 9): every guarded world's section must be built, so a client can never write defaults over a set-up world's values
+    // (QG1: the reset pages prefill from these sections).  The sections are built exactly as op 0's (EQ's and RO's phase-2 reads run here too)
+    {
+        std::vector<MWStateSection> sections;
+        std::vector<MWStateSection const*> kept;
+        uint32 moduleLen = 0;
+        CollectMWStateSections(GetAccountId(), stateHolder, guid, sections, kept, moduleLen);
+        for (uint8 world : request->guardedWorlds)
+        {
+            uint8 const sectionId = GetMWStateSectionForWorld(world);
+            bool found = false;
+            for (MWStateSection const* section : kept)
+                if (section->id == sectionId)
+                    found = true;
+            if (!found)
+            {
+                RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_STATE_UNAVAILABLE, Acore::StringFormat("the state of world {} (section {}) is unavailable",
+                    uint32(world), uint32(sectionId)));
+                return;
+            }
+        }
+        LOG_DEBUG("server.mwclass", "character service: account {} character {}: op 1's state read: {} sections kept ({} module bytes), {} guarded worlds pass",
+            GetAccountId(), guid.GetCounter(), uint32(kept.size()), moduleLen, uint32(request->guardedWorlds.size()));
+    }
+
     // The modules, all or nothing (no blocking reads: Rev 1 note)
     std::string reason;
     if (!sScriptMgr->CanMWCharacterService(GetAccountId(), guid, type, info, reason))
+    {
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_MODULE, "a module refused: " + reason);
+        return;
+    }
+    // 18.27b: with the stored state (a module's own rows of the state read)
+    if (!sScriptMgr->CanMWCharacterServiceWithState(GetAccountId(), guid, type, info, stateHolder, reason))
     {
         RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_MODULE, "a module refused: " + reason);
         return;
@@ -594,6 +746,7 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
     }
 
     sScriptMgr->OnMWCharacterService(guid, type, info, trans);
+    sScriptMgr->OnMWCharacterServiceWithState(guid, type, info, stateHolder, trans);   // 18.27b
 
     // at_login: the Full reset done; the achievement recheck and the resurrect as the stock faction change (relative updates, so a flag set
     // meanwhile is kept).  AT_LOGIN_RESURRECT: the login's LoadCorpse spawns the bones
@@ -823,31 +976,11 @@ void WorldSession::HandleMWCharacterServiceState(ObjectGuid guid, MWCharacterSer
         }
     }
 
-    // The modules' sections (the 18.27a2 seam), checked before anything is written
+    // The modules' sections (the 18.27a2 seam), checked before anything is written (18.27b: the helper op 1's guard shares)
     std::vector<MWStateSection> sections;
-    sScriptMgr->OnMWCharacterServiceState(holder, guid, sections);
     std::vector<MWStateSection const*> kept;
-    std::set<uint8> ids;
     uint32 moduleLen = 0;
-    for (MWStateSection const& section : sections)
-    {
-        char const* why = nullptr;
-        if (section.id < 2 || section.id > 63)
-            why = "its id is outside 2-63";
-        else if (ids.count(section.id))
-            why = "its id is already in the answer";
-        else if (moduleLen + 3 + section.bytes.size() > MW_CHARACTER_SERVICE_STATE_MODULE_MAX)
-            why = "it would take the sections past 1024 bytes";
-        if (why)
-        {
-            LOG_WARN("server.mwclass", "character service: account {} character {}: the state section id {} ({} bytes) is dropped: {}", GetAccountId(),
-                guid.GetCounter(), uint32(section.id), uint32(section.bytes.size()), why);
-            continue;
-        }
-        ids.insert(section.id);
-        moduleLen += 3 + uint32(section.bytes.size());
-        kept.push_back(&section);
-    }
+    CollectMWStateSections(GetAccountId(), holder, guid, sections, kept, moduleLen);
 
     // closedNow: the closed-reasons mask (Lane Core Q-D1), only with the values in force: GetClassClosedReasons has no unset test of its own, so
     // the caller's (Player::ChangeClassMatrixAttributes, inForce) is applied here: nothing is closed (or mailed) while a value is unset

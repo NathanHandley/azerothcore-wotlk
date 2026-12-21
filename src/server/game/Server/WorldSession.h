@@ -1115,6 +1115,7 @@ public:                                                 // opcodes handlers
     void HandleMWCharacterServiceOpcode(WorldPacket& recvPacket); // MW-DEV 18.27 1A (Handlers\MWCharacterService.cpp): MSG_MW_CHARACTER_SERVICE
     // 18.27 1A: the read's callback (the checks, then the one transaction), the answer, and the refusal (one INFO line, the answer)
     void HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServiceRequest> request, MWCharacterServiceQueryHolder const& holder);
+    void HandleMWCharacterServiceApply(std::shared_ptr<MWCharacterServiceRequest> request, MWCharacterServiceStateHolder const& stateHolder); // MW-DEV 18.27b: after op 1's state read
     void HandleMWCharacterServiceState(ObjectGuid guid, MWCharacterServiceStateHolder const& holder); // MW-DEV 18.27 1D: op 0's answer
     void SendMWCharacterServiceAnswer(uint8 op, ObjectGuid guid, uint8 result, uint8 mwReason);
     void RefuseMWCharacterService(uint8 op, ObjectGuid guid, uint8 mwReason, std::string const& why);

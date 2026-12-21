@@ -87,7 +87,9 @@ enum MWCharacterServiceReason : uint8
     MW_CHARACTER_SERVICE_REASON_MODULE          = 5,    // PlayerScript::CanMWCharacterService returned false
     MW_CHARACTER_SERVICE_REASON_NOT_YOURS       = 6,    // Not one of the account's characters: the session is kicked, as stock (no answer is sent)
     MW_CHARACTER_SERVICE_REASON_NOT_SUPPORTED   = 7,    // A version, op or type this server does not take yet
-    MW_CHARACTER_SERVICE_REASON_DB_FAILURE      = 8     // The read found no character, or the transaction did not commit: nothing changed
+    MW_CHARACTER_SERVICE_REASON_DB_FAILURE      = 8,    // The read found no character, or the transaction did not commit: nothing changed
+    MW_CHARACTER_SERVICE_REASON_STATE_UNAVAILABLE = 9   // MW-DEV 18.27b (op 1 only): a set-up world's state section (GetMWStateSectionForWorld) could
+                                                        // not be built, so no client can write defaults over its stored values
 };
 
 // MW-DEV 18.27 1D (BUILD-PLAN-1D, Lane Core APPROVED): op 0's one async read, as MWEnumQueryHolder: the core's statements, then the modules'
@@ -124,15 +126,22 @@ private:
     std::map<uint16, std::size_t> _moduleQueries;   // (world << 8 | tag) -> index
 };
 
-// MW-DEV 18.27 1D: one module section of op 0's answer, TLV on the wire (u8 id, u16 len, bytes).  Ids as the create block's: 2 RO, 3 CoH,
-// 16-63 modules (SHARED registers them); the core drops a duplicate id, an id outside 2-63, and any section that would take the sections past
-// MW_CHARACTER_SERVICE_STATE_MODULE_MAX bytes (headers included), one WARN each
+// MW-DEV 18.27 1D: one module section of op 0's answer, TLV on the wire (u8 id, u16 len, bytes).  2 and 3 are the create block's own; module
+// state sections are 16-63, registered in SHARED.  The core drops a duplicate id, an id outside 2-63, and any section that would take the
+// sections past MW_CHARACTER_SERVICE_STATE_MODULE_MAX bytes (headers included), one WARN each.  MW-DEV 18.27b: op 1 builds the same sections for
+// its guard (CollectMWStateSections), so op 0 and op 1 keep and drop alike
 struct MWStateSection
 {
     uint8 id = 0;
     std::vector<uint8> bytes;
 };
 
-constexpr uint32 MW_CHARACTER_SERVICE_STATE_MODULE_MAX = 1024;
+// MW-DEV 18.27b (Lane Core and the Integrator, 2026-12-21: 2048 final): the sum of every registered section's worst case, headers included,
+// stays at most this (SHARED; 2026-12-21: 16 + 17 + 18 = 17 + 7 + 832 = 856).  The client's constant (piece G) moves with it
+constexpr uint32 MW_CHARACTER_SERVICE_STATE_MODULE_MAX = 2048;
+
+// MW-DEV 18.27b (PLAN-1827b 2.1, Lane Core N4): the state section a set-up world must have for op 1's guard (0: none, the world is not
+// guarded): Midgard 17 (mod-rowow), Primal Earth 18 (mod-cityofheroes), Norrath 16 (mod-everquest).  SHARED registers the table
+uint8 GetMWStateSectionForWorld(uint8 world);
 
 #endif
