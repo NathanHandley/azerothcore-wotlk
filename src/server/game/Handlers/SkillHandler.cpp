@@ -170,18 +170,33 @@ void WorldSession::HandleMWClassSwitchRequest(uint8 primaryWorld, uint16 primary
             why, player->GetName(), player->GetGUID().ToString(), uint32(primaryWorld), primaryClassId, uint32(secondaryWorld), secondaryClassId, uint32(placeWorld),
             uint32(placePlane), why, uint32(hereWorld), uint32(level));
         chat.SendSysMessage(text);
+        player->SendClassSwitchResult(MW_CLASS_SWITCH_RESULT_REFUSED, text);   // MW-DEV 68a: and the class book's answer
     };
+
+    MWClassId const primary(primaryWorld, primaryClassId);
+    MWClassId const secondary = secondaryWorld == MW_CLASS_WORLD_NONE ? MWClassId() : MWClassId(secondaryWorld, secondaryClassId);
+
+    // MW-DEV 68a (PLAN-67a68a Rev 2 section 3.3, M2; lifts T243 f): a pair for another place than the one stood on is PREPARED for that place, judged
+    // by THAT place's world (Player::PrepareClassPair: its level, roles, the registry, the place's rule, ...), never by the level of the world stood
+    // on, so this comes before the gate below; written at once, no class changes and no cast.  The answer is result 4 and the book
+    if (placeWorld != MW_CLASS_LIST_PLACE_NONE && (placeWorld != hereWorld || placePlane != herePlane))
+    {
+        std::string why;
+        char const* code = "refused";
+        if (!player->PrepareClassPair(primary, secondary, placeWorld, placePlane, &why, &code))
+            return refuse(code, why);               // a fixed reason first (one errgate kind per reason), the player's text after
+        std::string const text = Acore::StringFormat("Prepared: {} / {} for {}.", sMWClassMgr->GetClassName(primary),
+            secondary.IsSet() ? sMWClassMgr->GetClassName(secondary) : std::string("none"), MWWorlds::GetWorldName(placeWorld));
+        chat.SendSysMessage(text);
+        player->SendClassSwitchResult(MW_CLASS_SWITCH_RESULT_PREPARED, text);
+        player->SendClassBook();
+        return;
+    }
 
     if (level == 0)
         return refuse("player requests are off", "You cannot change your classes yourself yet.");
     if (!player->HasClassMatrixAttributes())
         return refuse("roles or alignment unset", "Choose your roles and alignment first.");
-
-    if (placeWorld != MW_CLASS_LIST_PLACE_NONE && (placeWorld != hereWorld || placePlane != herePlane))
-        return refuse("another place", "Classes for another place cannot be chosen yet.");
-
-    MWClassId const primary(primaryWorld, primaryClassId);
-    MWClassId const secondary = secondaryWorld == MW_CLASS_WORLD_NONE ? MWClassId() : MWClassId(secondaryWorld, secondaryClassId);
     if (!sMWClassMgr->GetClassInfo(primary) || (secondary.IsSet() && !sMWClassMgr->GetClassInfo(secondary)))
         return refuse("not a class of the registry", "That is not a class.");
 
@@ -202,6 +217,7 @@ void WorldSession::HandleMWClassSwitchRequest(uint8 primaryWorld, uint16 primary
 
     // A class's record key is its class id in every world (D75, D362); a class kept keeps its own
     MWClassSwitchRequest request;
+    request.fromPlayer = true;                          // MW-DEV 68a S1: answered with 0x55A if called off later
     request.primary = primary;
     request.primaryKey = primaryChanges ? uint32(primary.id) : currentPrimary.key;
     if (secondary.IsSet())
@@ -226,9 +242,95 @@ void WorldSession::HandleMWClassSwitchRequest(uint8 primaryWorld, uint16 primary
         request.inPlace ? Acore::StringFormat(" (in place: the form of world {} is {})", uint32(hereWorld), player->GetGameFormWorld() == hereWorld ? "on" : "off, wanted") : std::string());
     std::string refusal;
     if (!player->BeginClassSwitch(request, sMWClassMgr->GetPlayerRequestSpell(), &refusal))
+    {
         // Round 33: the reason first (errgate's kind holds it); the old text follows unchanged (the lanes' cases match "the class switch engine refused: <why>")
         LOG_INFO("server.mwclass", "WorldSession::HandleMWClassSwitchOpcode engine refused ({}): player {} ({}): the class switch engine refused: {}", refusal, player->GetName(),
             player->GetGUID().ToString(), refusal);
+        // MW-DEV 68a (Δ7): the class book's answer (the engine already told the player in chat)
+        player->SendClassSwitchResult(MW_CLASS_SWITCH_RESULT_REFUSED, refusal);
+    }
+}
+
+// MW-DEV 68a (PLAN-67a68a Rev 2 section 3.5): CMSG_MW_CLASS_PAIR, the class book's saved pairs: u8 version 1, u8 action (1 save, 2 rename, 3 delete), u8 index
+// (0-7), cstring name, u8 pWorld, u16 pClassId, u8 sWorld (0xFF none), u16 sClassId (read for save only; rename and delete send zeros).  One per
+// MW_CLASS_PAIR_REQUEST_INTERVAL_MS per session, the rest dropped unanswered.  A malformed message is dropped (logged); a refusal is one chat line; the
+// answer is the book.  PROCESS_THREADUNSAFE, as 0x54B: the world thread while the maps are idle.  Nothing is written until the next save
+void WorldSession::HandleMWClassPairOpcode(WorldPacket& recvData)
+{
+    Player* player = GetPlayer();
+    if (!player || !player->IsInWorld())
+    {
+        recvData.rfinish();
+        return;
+    }
+    uint32 const now = getMSTime();
+    if (_mwClassPairMS && getMSTimeDiff(_mwClassPairMS, now) < MW_CLASS_PAIR_REQUEST_INTERVAL_MS)
+    {
+        recvData.rfinish();
+        return;
+    }
+    _mwClassPairMS = now ? now : 1;
+
+    auto drop = [&](char const* why)
+    {
+        LOG_INFO("server.mwclass", "WorldSession::HandleMWClassPairOpcode dropped ({}): player {} ({}): nothing changed", why, player->GetName(), player->GetGUID().GetCounter());
+        recvData.rfinish();
+        player->SendClassBook();
+    };
+
+    if (recvData.size() < 3)
+        return drop("too short");
+    uint8 version = 0;
+    uint8 action = 0;
+    uint8 index = 0;
+    recvData >> version >> action >> index;
+    if (version != MW_CLASS_PAIR_REQUEST_VERSION)
+        return drop(Acore::StringFormat("version {}", uint32(version)).c_str());
+    if (action < MW_CLASS_PAIR_ACTION_SAVE || action > MW_CLASS_PAIR_ACTION_DELETE)
+        return drop(Acore::StringFormat("action {}", uint32(action)).c_str());
+    if (index >= MW_SAVED_PAIRS_MAX)
+        return drop(Acore::StringFormat("index {}", uint32(index)).c_str());
+    // The name: a cstring of at most 64 bytes inside the message
+    std::string name;
+    std::size_t pos = recvData.rpos();
+    std::size_t end = pos;
+    while (end < recvData.size() && end - pos <= 64 && recvData.contents()[end] != 0)
+        ++end;
+    if (end >= recvData.size() || recvData.contents()[end] != 0)
+        return drop("no end to the name");
+    recvData >> name;
+    if (recvData.size() - recvData.rpos() < 6)
+        return drop("no classes after the name");
+    // Not sWorld: that is the World singleton's macro
+    uint8 firstWorld = 0;
+    uint16 firstClassId = 0;
+    uint8 secondWorld = 0;
+    uint16 secondClassId = 0;
+    recvData >> firstWorld >> firstClassId >> secondWorld >> secondClassId;
+    recvData.rfinish();
+
+    std::string reason;
+    bool ok = false;
+    switch (action)
+    {
+        case MW_CLASS_PAIR_ACTION_SAVE:
+            ok = player->SaveClassPair(index, name, MWClassId(firstWorld, firstClassId),
+                secondWorld == MW_CLASS_WORLD_NONE ? MWClassId() : MWClassId(secondWorld, secondClassId), &reason);
+            break;
+        case MW_CLASS_PAIR_ACTION_RENAME:
+            ok = player->RenameClassPair(index, name, &reason);
+            break;
+        default:
+            ok = player->DeleteClassPair(index, &reason);
+            break;
+    }
+    if (!ok)
+    {
+        LOG_INFO("server.mwclass", "WorldSession::HandleMWClassPairOpcode refused ({}): player {} ({}) action {} pair {}: nothing changed", reason, player->GetName(),
+            player->GetGUID().GetCounter(), uint32(action), uint32(index));
+        ChatHandler(this).SendSysMessage(Acore::StringFormat("Class pair not changed: {}.", reason));
+    }
+    player->SendClassBook();
 }
 
 void WorldSession::HandleUnlearnSkillOpcode(WorldPacket& recvData)

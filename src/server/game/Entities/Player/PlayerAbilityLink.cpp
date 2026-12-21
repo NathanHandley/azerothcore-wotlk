@@ -18,6 +18,13 @@
  * The apparition is never held as a pointer: its guid is looked up on the player's map each time.  Its summon is TEMPSUMMON_TIMED_DESPAWN with
  * a backstop of the life left + ExitFadeMs + 5000 ms (TempSummon's own timer, refreshed whenever the life moves), so a missed removal hook
  * cannot leak it.  Every lambda checks a token or serial before acting, so a stale one does nothing.
+ *
+ * MergedWorlds 29-L T2 (PLAN-29L Rev 1a; BRIEF-T1-T3 section 6): the per-character apparition settings.  The row (login query 69, or 0x565's save)
+ * lives in LinkState; a character without one reads the world settings at each use.  The apparition keeps the values it was summoned with
+ * (apparitionValues: the row, the world settings, or a 0x565 preview's own), so its 0x566 kinds 1-3 agree and a preview's values never leak.
+ *
+ * MergedWorlds 29-L T3: the flares' kits (FLARES below; the world keys Apparition.EntryKit/ExitKit override them when not 0, Q7), melee placement
+ * (MeleeSpot), the area guard's counter, and .mwlink flares.  The guard itself is in Spell.cpp, the form removal in PlayerClassSet.cpp.
  */
 
 #include "MWAbilityLink.h"
@@ -26,6 +33,7 @@
 #include "CellImpl.h"
 #include "Creature.h"
 #include "DBCStores.h"
+#include "DatabaseEnv.h"
 #include "GameTime.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
@@ -67,9 +75,45 @@ namespace
     constexpr uint32 EXPIRY_RECHECK_MS = 250;       // ... re-checked while the trigger is still casting (pushback)
     constexpr uint32 BACKSTOP_EXTRA_MS = 5000;      // PLAN.md: the summon's backstop is the life + 5000 ms
     constexpr uint8 LOOK_WORN_ITEMS = 0xFF;         // 29-E2c: no seated class owns the shown spell: the look's items are the worn ones
-    constexpr uint32 APPARITION_ENTRY_FIRST = 160000; // the apparition entry band (MW.AbilityLink.ApparitionEntry's range)
-    constexpr uint32 APPARITION_ENTRY_LAST = 160099;
     constexpr uint32 APPARITION_FACTION = 35;       // friendly to all
+    // 29-L T3 (D1227, Q8): a melee partner (DmgClass MELEE, a SPELL_RANGE_MELEE range row, or a range above 0 and at most MELEE_RANGE_YD) stands
+    // at the target's combat reach +
+    // MELEE_SPOT_EXTRA_YD, 45 degrees off the target-to-player line; refused (beside the player instead) when the spot is more than
+    // MELEE_SPOT_MAX_DZ off the target's height or out of sight of the target or the player
+    constexpr float MELEE_RANGE_YD = 5.0f;
+    constexpr float MELEE_SPOT_EXTRA_YD = 1.0f;
+    constexpr float MELEE_SPOT_MAX_DZ = 3.0f;
+    constexpr float MELEE_SPOT_MIN_YD = 0.5f;      // a collision at once leaves the spot on the target: refused
+
+    // 29-L T3 (D1229, GAP N4): the flares, index 1-5.  Kits read from the env's deployed DBC (Build\bin\RelWithDebInfo\data\dbc, Spell.dbc
+    // SpellVisual field, SpellVisual.dbc precast/cast/impact kits; 2026-12-19).  Which kit looks right on a creature is not confirmed (Nathan's eyes)
+    struct FlareDef
+    {
+        char const* name;
+        uint32 kit;             // SpellVisualKit id, 0 none (the client's fade only)
+        char const* source;
+    };
+    constexpr FlareDef ENTRY_FLARES[MWAbilityLink::FLARE_LAST + 1] =
+    {
+        { "none",         0,     "" },          // index 0: padding, unreachable after the 1-5 clamp (D1229; review N3)
+        { "Flash",        267,   "Blink 1953, visual 263's cast kit" },
+        { "Shadow step",  10123, "36563, visual 8262's cast kit" },
+        { "Mirror",       420,   "Mirror Image 36847 (the creature version), visual 2046's impact kit; the player's 55342 and 58831-58836 have no visual" },
+        { "Holy light",   154,   "Holy Light 635, visual 2936's impact kit" },
+        { "Arcane burst", 1004,  "Arcane Explosion 1449, visual 965's cast kit" },
+    };
+    constexpr FlareDef EXIT_FLARES[MWAbilityLink::FLARE_LAST + 1] =
+    {
+        { "none",         0,     "" },          // index 0: padding, unreachable after the 1-5 clamp (D1229; review N3)
+        { "Fade",         0,     "the client's fade only (ExitFadeMs), no kit" },
+        { "Flash",        267,   "Blink 1953, visual 263's cast kit" },
+        { "Smoke",        404,   "Vanish 1856, visual 255's cast kit" },
+        { "Shadow step",  10123, "36563, visual 8262's cast kit" },
+        { "Arcane burst", 1004,  "Arcane Explosion 1449, visual 965's cast kit" },
+    };
+
+    // D1224's guard hits (Spell.cpp), every player's, since the start
+    std::atomic<uint32> AreaGuardHits{0};
 
     // ------------------------------------------------------------------ settings
 
@@ -89,14 +133,15 @@ namespace
         { "Enable",                         1,      0,      1,       false, -1,    "0 off (every press goes alone, no 0x563/0x564/0x566), 1 on" },
         { "Cooldown",                       10000,  0,      600000,  false, -1,    "ms, the link cooldown after a joint cast went" },
         { "MinFormTime",                    2000,   0,      30000,   false, -1,    "ms, the apparition's shortest life from the press" },
-        { "ApparitionEntry",                APPARITION_ENTRY_FIRST, APPARITION_ENTRY_FIRST, APPARITION_ENTRY_LAST, false, -1, "creature entry (band 160000-160099)" },
+        { "ApparitionEntry",                MWAbilityLink::APPARITION_ENTRY_FIRST, MWAbilityLink::APPARITION_ENTRY_FIRST, MWAbilityLink::APPARITION_ENTRY_LAST, false, -1,
+                                            "creature entry (band 160000-160099)" },
         { "Apparition.Mode",                0,      0,      1,       false, -1,    "0 beside the player, 1 over the player (the client draws it)" },
         { "Apparition.Distance",            1.5,    0,      10,      true,  -1,    "yards from the player (beside)" },
         { "Apparition.Angle",               90,     -180,   180,     true,  -1,    "degrees from the player's facing, + = the player's left (beside)" },
         { "Apparition.ScalePct",            100,    50,     150,     false, -1,    "% of the look's own scale (server, seen by all)" },
         { "Apparition.OpacityPct",          80,     0,      100,     false, -1,    "% (client, from 0x566)" },
-        { "Apparition.EntryKit",            0,      0,      1000000, false, -1,    "SpellVisualKit id played at the summon, 0 none" },
-        { "Apparition.ExitKit",             0,      0,      1000000, false, -1,    "SpellVisualKit id played at the leave, 0 none" },
+        { "Apparition.EntryKit",            0,      0,      1000000, false, -1,    "SpellVisualKit id played at the summon instead of the entry flare's (29-L T3), 0 the flare's" },
+        { "Apparition.ExitKit",             0,      0,      1000000, false, -1,    "SpellVisualKit id played at the leave instead of the exit flare's (29-L T3), 0 the flare's" },
         { "Apparition.EntryKitDelayMs",     200,    0,      2000,    false, 65535, "ms after the summon the server plays EntryKit; 65535 = the server plays none, 0x566 carries it for the client" },
         { "Apparition.EntryFadeMs",         250,    0,      5000,    false, -1,    "ms (client fade in, from 0x566)" },
         { "Apparition.ExitFadeMs",          400,    0,      5000,    false, -1,    "ms (client fade out; the server despawns after it)" },
@@ -192,7 +237,10 @@ namespace
         ObjectGuid apparitionGuid;
         uint32 apparitionGeneration = 0;            // bumped at each summon, re-use and removal; informative (the lambdas key on the guid or a token)
         uint64 apparitionPressMs = 0;
-        uint8 apparitionMode = 0;
+        MWAbilityLink::ApparitionValues apparitionValues;   // 29-L T2: the values it was summoned with (mode, flares, scale, opacity)
+        float apparitionLookScale = 1.0f;           // 29-L T2: the look's own scale (DressApparition), times apparitionValues.scalePct
+        bool apparitionMelee = false;               // 29-L T3: placed beside apparitionPlaceTarget (a melee partner), not beside the player
+        ObjectGuid apparitionPlaceTarget;
         uint32 apparitionShown = 0;
         uint32 apparitionTrigger = 0;
         uint32 apparitionJointMs = 0;
@@ -210,6 +258,13 @@ namespace
         uint64 leaveAtMs = 0;
 
         bool castingPartner = false;                // inside the nested partner CastSpell (a belt: PlayerCaster already skips the triggered partner)
+
+        // 29-L T2: the character's mw_character_apparition row (login query 69, 0x565 save); settingsRow false: the world settings at each use (Q7)
+        bool settingsRow = false;
+        MWAbilityLink::ApparitionValues settings;
+        uint32 saveTokens = SET_BUCKET_TOKENS;      // 0x565 save's own token bucket, the 0x562 numbers (Q4)
+        uint64 saveRefillMs = 0;
+        uint64 lastPreviewMs = 0;                   // the last accepted 0x565 preview (0: none), once per SETTINGS_PREVIEW_RATE_MS
     };
 
     uint64 NowMs()
@@ -236,6 +291,75 @@ namespace
     LinkState* GetState(Player* player)
     {
         return player->CustomData.GetDefault<LinkState>(STATE_KEY);
+    }
+
+    // 29-L T2: the row's values, or the world settings now (no row: mode, scale and opacity from MW.AbilityLink.Apparition.*, flares 1/1)
+    MWAbilityLink::ApparitionValues CurrentValues(LinkState const* st)
+    {
+        if (st && st->settingsRow)
+            return st->settings;
+        MWAbilityLink::ApparitionValues values;
+        values.mode = uint8(MWAbilityLink::GetInt(MWAbilityLink::SETTING_MODE));
+        values.scalePct = uint8(MWAbilityLink::GetInt(MWAbilityLink::SETTING_SCALE_PCT));
+        values.opacityPct = uint8(MWAbilityLink::GetInt(MWAbilityLink::SETTING_OPACITY_PCT));
+        return values;
+    }
+
+    // 29-L T3: the kits of the summoned values' flares; the world keys Apparition.EntryKit / ExitKit win when not 0 (Q7: the rig's override)
+    uint32 EntryKit(LinkState const* st)
+    {
+        if (uint32 const kit = uint32(MWAbilityLink::GetInt(MWAbilityLink::SETTING_ENTRY_KIT)))
+            return kit;
+        return ENTRY_FLARES[std::clamp<uint8>(st->apparitionValues.entryFlare, MWAbilityLink::FLARE_FIRST, MWAbilityLink::FLARE_LAST)].kit;
+    }
+
+    uint32 ExitKit(LinkState const* st)
+    {
+        if (uint32 const kit = uint32(MWAbilityLink::GetInt(MWAbilityLink::SETTING_EXIT_KIT)))
+            return kit;
+        return EXIT_FLARES[std::clamp<uint8>(st->apparitionValues.exitFlare, MWAbilityLink::FLARE_FIRST, MWAbilityLink::FLARE_LAST)].kit;
+    }
+
+    // 29-L T3 (D1227, Q8): does this partner fight in melee
+    bool IsMeleePlacement(uint32 spellId)
+    {
+        SpellInfo const* info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+        if (!info)
+            return false;
+        if (info->DmgClass == SPELL_DAMAGE_CLASS_MELEE)
+            return true;
+        // Lane Core (29-L departure 5): a stock melee range row counts whatever its max is
+        if (info->RangeEntry && (info->RangeEntry->Flags & SPELL_RANGE_MELEE))
+            return true;
+        float const range = info->GetMaxRange(false);
+        return range > 0.0f && range <= MELEE_RANGE_YD;
+    }
+
+    // 29-L T3 (D1227, Q8 with Lane Core's correction): beside the target on the player's side, at its combat reach + 1 yd, 45 degrees off the
+    // target-to-player line (the angle from the target toward the player, never a fixed one).  Lane Core (departure 4): the point comes from
+    // MovePositionToFirstCollision from the target, which stops at the first vmap or object collision and puts it on the ground, so it is never
+    // inside geometry or under the floor; then the sight check (from the target and from the player) and the height check, and a spot the
+    // collision left on the target is refused too.  False: beside the player as before.  Threads (review N1, Lane RO's check): the cast path and
+    // the 0x565 preview (a THREADSAFE opcode) run on the player's map thread, and 0x565 out of a map is refused; only .mwlink preview (chat) runs
+    // on the world thread, while no map updates (World::UpdateSessions before sMapMgr->Update)
+    bool MeleeSpot(Player* player, Unit* target, Position& pos)
+    {
+        if (!target->IsInWorld() || !target->IsAlive() || target->GetMap() != player->GetMap())
+            return false;
+        pos = target->GetPosition();
+        // MovePositionToFirstCollision adds the target's orientation to the angle: the relative angle to the player + 45 degrees
+        target->MovePositionToFirstCollision(pos, target->GetCombatReach() + MELEE_SPOT_EXTRA_YD, target->GetRelativeAngle(player) + float(M_PI) / 4.0f);
+        if (target->GetExactDist2d(pos.GetPositionX(), pos.GetPositionY()) < MELEE_SPOT_MIN_YD ||
+            std::fabs(pos.GetPositionZ() - target->GetPositionZ()) > MELEE_SPOT_MAX_DZ ||
+            !target->IsWithinLOS(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ()) ||
+            !player->IsWithinLOS(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ()))
+        {
+            LOG_DEBUG(LOG_NAME, "Apparition of {}: the melee spot beside {} ({:.2f} {:.2f} {:.2f}) is out of sight or off the floor: beside the player",
+                player->GetName(), target->GetGUID().ToString(), pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ());
+            return false;
+        }
+        pos.SetOrientation(pos.GetAngle(target));
+        return true;
     }
 
     Player* PlayerCaster(Spell* spell)
@@ -342,8 +466,7 @@ namespace
 
         int32 const entryKitDelay = MWAbilityLink::GetInt(MWAbilityLink::SETTING_ENTRY_KIT_DELAY_MS);
         // PLAN.md contract 5: the entry kit rides in 0x566 only when the server plays none (EntryKitDelayMs = 65535), never both
-        uint32 const entryKitForClient = entryKitDelay == MWAbilityLink::ENTRY_KIT_DELAY_CLIENT ?
-            uint32(MWAbilityLink::GetInt(MWAbilityLink::SETTING_ENTRY_KIT)) : 0;
+        uint32 const entryKitForClient = entryKitDelay == MWAbilityLink::ENTRY_KIT_DELAY_CLIENT ? EntryKit(st) : 0;    // 29-L T3: the flare's
 
         // 39 bytes through the joint-kind byte, 53 with the 29-E1 tail (PLAN.md contract 8)
         WorldPacket data(SMSG_MW_APPARITION, 53);
@@ -351,10 +474,10 @@ namespace
         data << uint8(kind);                                                        // 1 appear, 2 leave, 3 partner cast now
         data << uint64(player->GetGUID().GetRawValue());                            // owner
         data << uint64(apparition.GetRawValue());                                   // apparition
-        data << uint8(st->apparitionMode);                                          // mode (as summoned)
-        data << uint8(MWAbilityLink::GetInt(MWAbilityLink::SETTING_OPACITY_PCT));   // opacity %
-        data << uint8(0);                                                           // entry flare (named flares: 29-L3 full)
-        data << uint8(0);                                                           // exit flare
+        data << uint8(st->apparitionValues.mode);                                   // mode (as summoned; 29-L T2: the row, the world's or a preview's)
+        data << uint8(st->apparitionValues.opacityPct);                             // opacity % (as summoned)
+        data << uint8(st->apparitionValues.entryFlare);                             // entry flare 1-5 (as summoned)
+        data << uint8(st->apparitionValues.exitFlare);                              // exit flare 1-5 (as summoned)
         data << uint32(shownSpell);
         data << uint32(trigger);
         data << uint32(jointMs);
@@ -362,9 +485,9 @@ namespace
         data << uint8(0);                                                           // joint kind (Revision 1; 0 = a cast pair)
         data << uint16(MWAbilityLink::GetInt(MWAbilityLink::SETTING_ENTRY_FADE_MS));
         data << uint16(MWAbilityLink::GetInt(MWAbilityLink::SETTING_EXIT_FADE_MS));
-        data << uint16(MWAbilityLink::GetInt(MWAbilityLink::SETTING_SCALE_PCT) * 10); // scale x 1000 of the player's scale (informative)
+        data << uint16(st->apparitionValues.scalePct * 10);                         // scale x 1000 of the player's scale (informative; as summoned)
         data << uint32(entryKitForClient);
-        data << uint32(MWAbilityLink::GetInt(MWAbilityLink::SETTING_EXIT_KIT));      // informative: the server plays it
+        data << uint32(ExitKit(st));                                                // informative: the server plays it (29-L T3: the flare's)
         if (data.size() != 53)
             LOG_ERROR(LOG_NAME, "SMSG_MW_APPARITION built with {} bytes, not 53", data.size());
         player->SendMessageToSet(&data, true);
@@ -399,7 +522,7 @@ namespace
         if (creature)
         {
             creature->SetUInt32Value(UNIT_NPC_EMOTESTATE, 0);
-            if (uint32 kit = uint32(MWAbilityLink::GetInt(MWAbilityLink::SETTING_EXIT_KIT)))
+            if (uint32 kit = ExitKit(st))                   // 29-L T3: the exit flare's kit (X1 Fade: none)
                 creature->SendPlaySpellVisual(kit);
             creature->DespawnOrUnsummon(Milliseconds(MWAbilityLink::GetInt(MWAbilityLink::SETTING_EXIT_FADE_MS)));
         }
@@ -535,7 +658,9 @@ namespace
         creature->SetUInt32Value(UNIT_FIELD_DISPLAYID, display);
         creature->SetNativeDisplayId(display);
         creature->SetUnitFlag2(UNIT_FLAG2_MIRROR_IMAGE);     // every client asks for SMSG_MIRRORIMAGE_DATA (BuildApparitionMirrorData answers)
-        creature->SetObjectScale(scale * float(MWAbilityLink::GetInt(MWAbilityLink::SETTING_SCALE_PCT)) / 100.0f);
+        // 29-L T2: times the summoned values' scale % (SummonOrReuse sets apparitionValues before the dress)
+        creature->SetObjectScale(scale * float(st->apparitionValues.scalePct) / 100.0f);
+        st->apparitionLookScale = scale;
 
         // The weapons: the class's own (spec D1226), as virtual items
         for (uint8 slot = 0; slot < 3; ++slot)
@@ -700,10 +825,10 @@ namespace
         }, Milliseconds(1));
     }
 
-    void PlaceApparition(Player* player, Creature* creature)
+    void PlaceApparition(Player* player, LinkState const* st, Creature* creature)
     {
         creature->GetMotionMaster()->Clear();
-        if (MWAbilityLink::GetInt(MWAbilityLink::SETTING_MODE) == 1)
+        if (st->apparitionValues.mode == 1)                 // 29-L T2: the summoned values' mode
             creature->GetMotionMaster()->MoveFollow(player, 0.0f, 0.0f);
         else
             creature->GetMotionMaster()->MoveFollow(player, MWAbilityLink::GetFloat(MWAbilityLink::SETTING_DISTANCE),
@@ -713,8 +838,12 @@ namespace
     // Summons the apparition, or re-uses the one still up (no second entry kit), and sends 0x566 kind 1.  lifeMs: the projected life, for the backstop.
     // 29-E2c S2: for a press (shownSpell set) it faces the target and does not follow yet: the follow starts only when the press ends without a
     // release (FinishActive, or OnCast before kind 3); after kind 3 it stands still until it leaves (rig defect D1).  A preview keeps 29-E1's
-    // order (follow, then face)
-    Creature* SummonOrReuse(Player* player, LinkState* st, uint32 shownSpell, uint32 trigger, uint32 jointMs, uint32 shownMs, uint64 lifeMs, Unit* target)
+    // order (follow, then face).  29-L T2: values are the ones it shows (mode, flares, scale, opacity): the row or the world's for a press, the
+    // packet's for a 0x565 preview; kept in apparitionValues for its life.  29-L T3: placeSpell decides the placement (the partner for a press;
+    // .mwlink preview's spell, else 0): a melee one in beside mode with a live unit target stands beside the target (MeleeSpot), facing it, and does
+    // not follow while the press runs.  Contract with 29-L C3: target stays the last parameter (null: Place/Self/Around, beside the player)
+    Creature* SummonOrReuse(Player* player, LinkState* st, uint32 shownSpell, uint32 trigger, uint32 jointMs, uint32 shownMs, uint64 lifeMs,
+        MWAbilityLink::ApparitionValues const& values, uint32 placeSpell, Unit* target)
     {
         uint32 const entry = uint32(MWAbilityLink::GetInt(MWAbilityLink::SETTING_APPARITION_ENTRY));
         if (!sObjectMgr->GetCreatureTemplate(entry))
@@ -735,13 +864,23 @@ namespace
         Creature* creature = FindApparition(player, st);
         bool fresh = false;
         bool redressed = false;
+        uint8 const oldScalePct = st->apparitionValues.scalePct;
+        st->apparitionValues = values;                      // 29-L T2: before the dress, which reads the scale
+
+        // 29-L T3 (D1227): the melee spot
+        Position meleePos;
+        bool const melee = values.mode == 0 && target && target != player && IsMeleePlacement(placeSpell) && MeleeSpot(player, target, meleePos);
+        st->apparitionMelee = melee;
+        st->apparitionPlaceTarget = melee ? target->GetGUID() : ObjectGuid::Empty;
+
         if (!creature)
         {
-            uint8 const mode = uint8(MWAbilityLink::GetInt(MWAbilityLink::SETTING_MODE));
-            Position pos = mode == 1 ? player->GetPosition() : player->GetNearPosition(MWAbilityLink::GetFloat(MWAbilityLink::SETTING_DISTANCE),
-                MWAbilityLink::GetFloat(MWAbilityLink::SETTING_ANGLE) * float(M_PI) / 180.0f);
-            // S2: the create position already faces the target (no facing spline after the add)
-            pos.SetOrientation(faceTarget ? pos.GetAngle(target) : player->GetOrientation());
+            uint8 const mode = values.mode;
+            Position pos = melee ? meleePos : mode == 1 ? player->GetPosition() : player->GetNearPosition(
+                MWAbilityLink::GetFloat(MWAbilityLink::SETTING_DISTANCE), MWAbilityLink::GetFloat(MWAbilityLink::SETTING_ANGLE) * float(M_PI) / 180.0f);
+            // S2: the create position already faces the target (no facing spline after the add); the melee spot always does
+            if (!melee)
+                pos.SetOrientation(faceTarget ? pos.GetAngle(target) : player->GetOrientation());
             TempSummon* summon = SummonApparition(player, st, entry, pos, backstop, world, classSlot);
             if (!summon)
             {
@@ -770,19 +909,29 @@ namespace
                 PushMirrorDataLater(player, st, creature->GetGUID(), true);
                 redressed = true;
             }
+            // 29-L T2: a re-used apparition takes the new values' scale (the dress sets it only when the look changes)
+            else if (oldScalePct != values.scalePct)
+                creature->SetObjectScale(st->apparitionLookScale * float(values.scalePct) / 100.0f);
         }
 
         ++st->apparitionGeneration;
         st->apparitionPressMs = NowMs();
-        st->apparitionMode = uint8(MWAbilityLink::GetInt(MWAbilityLink::SETTING_MODE));
         st->apparitionShown = shownSpell;
         st->apparitionTrigger = trigger;
         st->apparitionJointMs = jointMs;
 
-        if (!shownSpell)
+        if (melee)
+        {
+            // 29-L T3: at the melee spot, no follow (a preview too).  A fresh one was created there; a re-used one walks there, ending faced to the target
+            creature->GetMotionMaster()->Clear();
+            if (!fresh)
+                creature->GetMotionMaster()->MovePoint(0, meleePos.GetPositionX(), meleePos.GetPositionY(), meleePos.GetPositionZ(), FORCED_MOVEMENT_NONE,
+                    0.0f, meleePos.GetOrientation());
+        }
+        else if (!shownSpell)
         {
             // A preview: 29-E1's order
-            PlaceApparition(player, creature);
+            PlaceApparition(player, st, creature);
             if (faceTarget)
                 creature->SetFacingToObject(target);
         }
@@ -801,7 +950,7 @@ namespace
 
         // The entry kit: a SMSG_PLAY_SPELL_VISUAL for a guid the client does not know yet is dropped, so the server plays it EntryKitDelayMs after
         // the summon (0 = at once, to show the drop on a stock client; 65535 = never, the client plays it from 0x566)
-        uint32 const entryKit = uint32(MWAbilityLink::GetInt(MWAbilityLink::SETTING_ENTRY_KIT));
+        uint32 const entryKit = EntryKit(st);              // 29-L T3: the entry flare's kit, or the world key's when not 0
         int32 const entryKitDelay = MWAbilityLink::GetInt(MWAbilityLink::SETTING_ENTRY_KIT_DELAY_MS);
         if (fresh && entryKit && entryKitDelay != MWAbilityLink::ENTRY_KIT_DELAY_CLIENT)
         {
@@ -823,10 +972,15 @@ namespace
             }
         }
 
-        LOG_INFO(LOG_NAME, "Apparition {} of {} ({}) {}: shown {} trigger {} joint {} ms, mode {}, scale {}%, backstop {} ms; look world {} slot {} display {} ({})",
+        // 29-L T3: the line names the flares' kits (F1) and the placement (M1)
+        LOG_INFO(LOG_NAME, "Apparition {} of {} ({}) {}: shown {} trigger {} joint {} ms, mode {}, scale {}%, backstop {} ms; look world {} slot {} display {} ({}); "
+            "entry flare {} kit {}{}, exit flare {} kit {}; placed {}",
             creature->GetGUID().ToString(), player->GetName(), player->GetGUID().GetCounter(), fresh ? "summoned" : (redressed ? "re-used, re-dressed" : "re-used"),
-            shownSpell, trigger, jointMs, uint32(st->apparitionMode), MWAbilityLink::GetInt(MWAbilityLink::SETTING_SCALE_PCT), backstop,
-            uint32(st->apparitionWorld), uint32(st->apparitionClassSlot), st->apparitionDisplay, st->apparitionLookFromHandler ? "its world's" : "the WoW look");
+            shownSpell, trigger, jointMs, uint32(st->apparitionValues.mode), uint32(st->apparitionValues.scalePct), backstop,
+            uint32(st->apparitionWorld), uint32(st->apparitionClassSlot), st->apparitionDisplay, st->apparitionLookFromHandler ? "its world's" : "the WoW look",
+            uint32(st->apparitionValues.entryFlare), entryKit, fresh ? (entryKitDelay == MWAbilityLink::ENTRY_KIT_DELAY_CLIENT ? " (the client plays it)" : "") : " (re-used: not played)",
+            uint32(st->apparitionValues.exitFlare), ExitKit(st), melee ? Acore::StringFormat("beside the target {} (melee partner {})", target->GetGUID().ToString(),
+            placeSpell) : (values.mode == 1 ? std::string("over the player") : std::string("beside the player")));
         return creature;
     }
 
@@ -856,7 +1010,7 @@ namespace
         {
             creature->SetUInt32Value(UNIT_NPC_EMOTESTATE, 0);
             // 29-E2c S2: the press ended without the partner's cast (interrupted or failed): the player may move again, so the follow starts now
-            PlaceApparition(player, creature);
+            PlaceApparition(player, st, creature);
         }
         ScheduleLeave(player, st, std::max<uint64>(st->activePressMs + uint64(MWAbilityLink::GetInt(MWAbilityLink::SETTING_MIN_FORM_TIME)), NowMs()));
     }
@@ -1281,21 +1435,22 @@ bool MWAbilityLink::CheckPair(Player* player, uint32 trigger, uint32 partner, bo
 
 namespace
 {
-    // Adds the tokens of the whole SET_REFILL_MS steps since setRefillMs; a remainder carries over to the next count
-    void RefillSetTokens(LinkState* st, uint64 now)
+    // Adds the tokens of the whole SET_REFILL_MS steps since refillMs; a remainder carries over to the next count.  29-L T2: one bucket's fields, so
+    // 0x565's save bucket (saveTokens, saveRefillMs) shares the code and the numbers of 0x562's (setTokens, setRefillMs)
+    void RefillTokens(uint32& tokens, uint64& refillMs, uint64 now)
     {
-        if (st->setTokens >= SET_BUCKET_TOKENS || now < st->setRefillMs)
+        if (tokens >= SET_BUCKET_TOKENS || now < refillMs)
         {
-            st->setTokens = std::min(st->setTokens, SET_BUCKET_TOKENS);
-            st->setRefillMs = now;
+            tokens = std::min(tokens, SET_BUCKET_TOKENS);
+            refillMs = now;
             return;
         }
-        uint64 const steps = (now - st->setRefillMs) / SET_REFILL_MS;
-        st->setTokens = uint32(std::min<uint64>(SET_BUCKET_TOKENS, st->setTokens + steps));
-        if (st->setTokens >= SET_BUCKET_TOKENS)
-            st->setRefillMs = now;
+        uint64 const steps = (now - refillMs) / SET_REFILL_MS;
+        tokens = uint32(std::min<uint64>(SET_BUCKET_TOKENS, tokens + steps));
+        if (tokens >= SET_BUCKET_TOKENS)
+            refillMs = now;
         else
-            st->setRefillMs += steps * SET_REFILL_MS;
+            refillMs += steps * SET_REFILL_MS;
     }
 
     // The owed echo from the player's update, once a token is back.  Not while a game form is on (its bar holds no links, review S1): the debt stays
@@ -1340,7 +1495,7 @@ bool MWAbilityLink::SetLink(Player* player, uint8 button, uint32 trigger, uint32
     uint64 const now = NowMs();
     if (fromClient)
     {
-        RefillSetTokens(st, now);
+        RefillTokens(st->setTokens, st->setRefillMs, now);
         if (!st->setTokens)
         {
             OweEcho(player, st, now);
@@ -1414,7 +1569,7 @@ void MWAbilityLink::SendLinkState(Player* player, uint8 kind, uint8 result, uint
     // 30 bytes (PLAN.md contract 8)
     WorldPacket data(SMSG_MW_ABILITY_LINK_STATE, 30);
     data << uint8(1);                               // version
-    data << uint8(kind);                            // 1 login, 2 press result, 3 cooldown reset
+    data << uint8(kind);                            // 1 login, 2 press result, 3 cooldown reset, 4 settings saved (29-L T2)
     data << uint32(cooldownLeft);
     data << uint32(cooldownTotal);
     data << uint8(castCount);
@@ -1422,11 +1577,13 @@ void MWAbilityLink::SendLinkState(Player* player, uint8 kind, uint8 result, uint
     data << uint32(partner);
     data << uint8(result);
     data << uint32(jointMs);
-    data << uint8(GetInt(SETTING_MODE));
-    data << uint8(0);                               // entry flare (named flares: 29-L3 full)
-    data << uint8(0);                               // exit flare
-    data << uint8(GetInt(SETTING_SCALE_PCT));
-    data << uint8(GetInt(SETTING_OPACITY_PCT));
+    // 29-L T2: the character's settings (the row, or the world settings when it has none); kind 4 echoes a save
+    ApparitionValues const values = CurrentValues(st);
+    data << uint8(values.mode);
+    data << uint8(values.entryFlare);
+    data << uint8(values.exitFlare);
+    data << uint8(values.scalePct);
+    data << uint8(values.opacityPct);
     data << uint8(0);                               // joint kind (Revision 1; 0 = a cast pair)
     if (data.size() != 30)
         LOG_ERROR(LOG_NAME, "SMSG_MW_ABILITY_LINK_STATE built with {} bytes, not 30", data.size());
@@ -1571,7 +1728,8 @@ void MWAbilityLink::OnPrepare(Spell* spell)
     uint64 const leaveAt = std::max<uint64>(press + uint64(GetInt(SETTING_MIN_FORM_TIME)), castEnd + uint64(GetInt(SETTING_LINGER)));
     Unit* target = ObjectAccessor::GetUnit(*player, st->activeTarget);
     uint64 const now = NowMs();
-    if (SummonOrReuse(player, st, st->activePartner, st->activeTrigger, st->activeJointMs, st->activeJointMs, (leaveAt > now ? leaveAt - now : 0) + 1000, target))
+    if (SummonOrReuse(player, st, st->activePartner, st->activeTrigger, st->activeJointMs, st->activeJointMs, (leaveAt > now ? leaveAt - now : 0) + 1000,
+        CurrentValues(st), st->activePartner, target))
         ScheduleLeave(player, st, leaveAt);
 
     // Design check S1: the final step when neither the cast nor the cancel hook takes the record (the trigger failed at its finish)
@@ -1729,7 +1887,7 @@ void MWAbilityLink::OnCast(Spell* spell)
         }
         else
             // No release (the partner was refused before kind 3): the press is over, the player may move: follow
-            PlaceApparition(player, apparition);
+            PlaceApparition(player, st, apparition);
     }
     uint64 const now = NowMs();
     uint64 const gcdEnd = press + spell->GetSpellInfo()->StartRecoveryTime;
@@ -1755,47 +1913,187 @@ void MWAbilityLink::ResetCooldown(Player* player)
 
 // ====================================================================== the apparition
 
-bool MWAbilityLink::Preview(Player* player, uint32 ms, std::string& why)
+namespace
 {
-    if (!player->IsInWorld() || !player->FindMap())
+    // .mwlink preview (values null: the character's settings, CurrentValues) and 29-L T2's 0x565 preview (the packet's values, for this preview only)
+    bool PreviewWith(Player* player, uint32 ms, MWAbilityLink::ApparitionValues const* values, uint32 placeSpell, std::string& why)
     {
-        why = "not in the world";
-        return false;
-    }
-    LinkState* st = GetState(player);
-    if (st->activeValid && st->activeAnnounced && st->activeResult == RESULT_LINKED)
-    {
-        why = "a joint cast is running";
-        return false;
-    }
-    ms = std::clamp<uint32>(ms, 500, 60000);
-    Unit* target = player->GetSelectedUnit();
-    Creature* apparition = SummonOrReuse(player, st, 0, 0, 0, ms, ms + 1000, target);
-    if (!apparition)
-    {
-        why = "the apparition could not be summoned (see server.mwlink)";
-        return false;
-    }
-    ScheduleLeave(player, st, NowMs() + ms);
-
-    // The one-shot cast emote half way, as a joint cast would play it when the partner goes
-    if (uint32 emote = uint32(GetInt(SETTING_CAST_EMOTE)))
-    {
-        ObjectGuid const guid = apparition->GetGUID();
-        player->m_Events.AddEventAtOffset([player, guid, emote]()
+        if (!player->IsInWorld() || !player->FindMap())
         {
-            if (!player->IsInWorld() || !player->FindMap())
-                return;
-            LinkState const* state = FindState(player);
-            if (!state || state->apparitionGuid != guid)
-                return;
-            if (Creature* creature = ObjectAccessor::GetCreature(*player, guid))
+            why = "not in the world";
+            return false;
+        }
+        // Review S1: a dead player (corpse or ghost) summons no living-looking copy that everyone around sees
+        if (!player->IsAlive())
+        {
+            why = "dead";
+            return false;
+        }
+        LinkState* st = GetState(player);
+        if (st->activeValid && st->activeAnnounced && st->activeResult == MWAbilityLink::RESULT_LINKED)
+        {
+            why = "a joint cast is running";
+            return false;
+        }
+        ms = std::clamp<uint32>(ms, 500, 60000);
+        Unit* target = player->GetSelectedUnit();
+        Creature* apparition = SummonOrReuse(player, st, 0, 0, 0, ms, ms + 1000, values ? *values : CurrentValues(st), placeSpell, target);
+        if (!apparition)
+        {
+            why = "the apparition could not be summoned (see server.mwlink)";
+            return false;
+        }
+        ScheduleLeave(player, st, NowMs() + ms);
+
+        // The one-shot cast emote half way, as a joint cast would play it when the partner goes
+        if (uint32 emote = uint32(MWAbilityLink::GetInt(MWAbilityLink::SETTING_CAST_EMOTE)))
+        {
+            ObjectGuid const guid = apparition->GetGUID();
+            player->m_Events.AddEventAtOffset([player, guid, emote]()
             {
-                creature->SetUInt32Value(UNIT_NPC_EMOTESTATE, 0);
-                creature->HandleEmoteCommand(emote);
-            }
-        }, Milliseconds(ms / 2));
+                if (!player->IsInWorld() || !player->FindMap())
+                    return;
+                LinkState const* state = FindState(player);
+                if (!state || state->apparitionGuid != guid)
+                    return;
+                if (Creature* creature = ObjectAccessor::GetCreature(*player, guid))
+                {
+                    creature->SetUInt32Value(UNIT_NPC_EMOTESTATE, 0);
+                    creature->HandleEmoteCommand(emote);
+                }
+            }, Milliseconds(ms / 2));
+        }
+        return true;
     }
+}
+
+bool MWAbilityLink::Preview(Player* player, uint32 ms, uint32 placeSpell, std::string& why)
+{
+    return PreviewWith(player, ms, nullptr, placeSpell, why);
+}
+
+std::vector<std::string> MWAbilityLink::DescribeFlares()
+{
+    std::vector<std::string> lines;
+    for (uint8 i = FLARE_FIRST; i <= FLARE_LAST; ++i)
+        lines.push_back(Acore::StringFormat("  entry E{} {}: kit {} ({})", uint32(i), ENTRY_FLARES[i].name, ENTRY_FLARES[i].kit, ENTRY_FLARES[i].source));
+    for (uint8 i = FLARE_FIRST; i <= FLARE_LAST; ++i)
+        lines.push_back(Acore::StringFormat("  exit X{} {}: kit {} ({})", uint32(i), EXIT_FLARES[i].name, EXIT_FLARES[i].kit, EXIT_FLARES[i].source));
+    int32 const entryKey = GetInt(SETTING_ENTRY_KIT);
+    int32 const exitKey = GetInt(SETTING_EXIT_KIT);
+    lines.push_back(Acore::StringFormat("  world keys: Apparition.EntryKit {}{}, Apparition.ExitKit {}{}; Apparition.EntryKitDelayMs {}", entryKey,
+        entryKey ? " (overrides every entry flare)" : " (the flare's)", exitKey, exitKey ? " (overrides every exit flare)" : " (the flare's)",
+        GetInt(SETTING_ENTRY_KIT_DELAY_MS)));
+    return lines;
+}
+
+void MWAbilityLink::CountAreaGuardHit()
+{
+    AreaGuardHits.fetch_add(1, std::memory_order_relaxed);
+}
+
+uint32 MWAbilityLink::GetAreaGuardHits()
+{
+    return AreaGuardHits.load(std::memory_order_relaxed);
+}
+
+// ====================================================================== 29-L T2: the apparition settings
+
+MWAbilityLink::ApparitionValues MWAbilityLink::ClampApparitionValues(uint8 mode, uint8 entryFlare, uint8 exitFlare, uint8 scalePct, uint8 opacityPct)
+{
+    ApparitionValues values;
+    values.mode = mode > 1 ? 0 : mode;
+    values.entryFlare = std::clamp<uint8>(entryFlare, FLARE_FIRST, FLARE_LAST);
+    values.exitFlare = std::clamp<uint8>(exitFlare, FLARE_FIRST, FLARE_LAST);
+    // 50-150, then the nearest step of 5 (a remainder of 3 or 4 rounds up): 52 -> 50, 53 -> 55; 148 -> 150 stays inside the range
+    uint32 const scale = std::clamp<uint32>(scalePct, 50, 150);
+    values.scalePct = uint8((scale + 2) / 5 * 5);
+    values.opacityPct = std::min<uint8>(opacityPct, 100);
+    return values;
+}
+
+void MWAbilityLink::LoadApparitionRow(Player* player, PreparedQueryResult result)
+{
+    if (!player || !result)
+        return;
+    Field* fields = result->Fetch();
+    LinkState* st = GetState(player);
+    // A row written by hand is clamped as 0x565 would clamp it
+    st->settings = ClampApparitionValues(fields[0].Get<uint8>(), fields[1].Get<uint8>(), fields[2].Get<uint8>(), fields[3].Get<uint8>(),
+        fields[4].Get<uint8>());
+    st->settingsRow = true;
+    LOG_DEBUG(LOG_NAME, "Apparition settings of {} ({}) loaded: mode {} entry flare {} exit flare {} scale {}% opacity {}%", player->GetName(),
+        player->GetGUID().GetCounter(), uint32(st->settings.mode), uint32(st->settings.entryFlare), uint32(st->settings.exitFlare),
+        uint32(st->settings.scalePct), uint32(st->settings.opacityPct));
+}
+
+MWAbilityLink::ApparitionValues MWAbilityLink::GetApparitionValues(Player const* player, bool* fromRow)
+{
+    LinkState const* st = player ? FindState(player) : nullptr;
+    if (fromRow)
+        *fromRow = st && st->settingsRow;
+    return CurrentValues(st);
+}
+
+bool MWAbilityLink::SaveApparitionSettings(Player* player, ApparitionValues const& values, std::string& why)
+{
+    LinkState* st = GetState(player);
+    RefillTokens(st->saveTokens, st->saveRefillMs, NowMs());
+    if (!st->saveTokens)
+    {
+        why = SAVE_REFUSED_TOO_FAST;
+        return false;
+    }
+    --st->saveTokens;
+
+    // Its own async write at once (as SetWorldIdentity), not with the character's save
+    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_REP_MW_APPARITION);
+    stmt->SetData(0, player->GetGUID().GetCounter());
+    stmt->SetData(1, values.mode);
+    stmt->SetData(2, values.entryFlare);
+    stmt->SetData(3, values.exitFlare);
+    stmt->SetData(4, values.scalePct);
+    stmt->SetData(5, values.opacityPct);
+    CharacterDatabase.Execute(stmt);
+
+    st->settings = values;
+    st->settingsRow = true;
+    LOG_INFO(LOG_NAME, "Apparition settings of {} ({}) saved: mode {} entry flare {} exit flare {} scale {}% opacity {}%", player->GetName(),
+        player->GetGUID().GetCounter(), uint32(values.mode), uint32(values.entryFlare), uint32(values.exitFlare), uint32(values.scalePct),
+        uint32(values.opacityPct));
+    SendLinkState(player, STATE_SETTINGS_SAVED, 0, 0, 0, 0, 0);
+    return true;
+}
+
+bool MWAbilityLink::PreviewApparitionSettings(Player* player, ApparitionValues const& values, std::string& why)
+{
+    LinkState const* st = FindState(player);
+    uint64 const now = NowMs();
+    // Q6's words, in its order
+    if (player->IsInCombat())
+        why = "in combat";
+    else if (!player->IsAlive())                            // review S1: right after "in combat" in Q6's list
+        why = "dead";
+    else if (st && st->lastPreviewMs && now < st->lastPreviewMs + SETTINGS_PREVIEW_RATE_MS)
+        why = "too soon (5 s)";
+    else if (player->GetGameFormWorld() != MW_CLASS_WORLD_NONE)
+        why = "in a game form";
+    else if (st && st->activeValid && st->activeAnnounced && st->activeResult == RESULT_LINKED)
+        why = "a joint cast is running";
+    if (!why.empty())
+    {
+        LOG_INFO(LOG_NAME, "0x565 preview of {} ({}) refused: {}", player->GetName(), player->GetGUID().GetCounter(), why);
+        return false;
+    }
+    if (!PreviewWith(player, SETTINGS_PREVIEW_MS, &values, 0, why))
+    {
+        LOG_INFO(LOG_NAME, "0x565 preview of {} ({}) refused: {}", player->GetName(), player->GetGUID().GetCounter(), why);
+        return false;
+    }
+    GetState(player)->lastPreviewMs = now;
+    LOG_INFO(LOG_NAME, "0x565 preview of {} ({}): mode {} entry flare {} exit flare {} scale {}% opacity {}% for {} ms (not saved)", player->GetName(),
+        player->GetGUID().GetCounter(), uint32(values.mode), uint32(values.entryFlare), uint32(values.exitFlare), uint32(values.scalePct),
+        uint32(values.opacityPct), SETTINGS_PREVIEW_MS);
     return true;
 }
 
@@ -1858,7 +2156,7 @@ void MWAbilityLink::OnLogin(Player* player)
 // Review R2: no guid -> owner index.  The entry band first (cheap), then the summoner, confirmed by the summoner's own state naming this guid
 bool MWAbilityLink::BuildApparitionMirrorData(Creature const* creature, WorldPacket& data)
 {
-    if (!creature || creature->GetEntry() < APPARITION_ENTRY_FIRST || creature->GetEntry() > APPARITION_ENTRY_LAST)
+    if (!creature || !IsApparitionEntry(creature->GetEntry()))
         return false;
     TempSummon const* summon = creature->ToTempSummon();
     if (!summon)
@@ -1909,6 +2207,14 @@ std::vector<std::string> MWAbilityLink::DescribePlayer(Player* player)
     if (!count)
         lines.push_back("  no linked buttons (.mwlink set <button> <partner>)");
 
+    // 29-L T2: the character's apparition settings (before the no-state return: a character without a row or a press still has them)
+    ApparitionValues const settings = CurrentValues(st);
+    lines.push_back(Acore::StringFormat("  apparition settings: mode {} entry flare {} exit flare {} scale {}% opacity {}% ({})", uint32(settings.mode),
+        uint32(settings.entryFlare), uint32(settings.exitFlare), uint32(settings.scalePct), uint32(settings.opacityPct),
+        st && st->settingsRow ? "the character's row" : "no row: the world settings"));
+    // 29-L T3 (D1224): the area target search's guard, every player's apparitions since the start
+    lines.push_back(Acore::StringFormat("  area guard hits: {} (apparitions kept out of area, cone, nearby and chain target searches)", GetAreaGuardHits()));
+
     if (!st)
     {
         lines.push_back("  no press yet this session");
@@ -1928,14 +2234,29 @@ std::vector<std::string> MWAbilityLink::DescribePlayer(Player* player)
             st->activeJointMs, now - std::min(now, st->activePressMs), uint32(st->activeResult)));
     if (!st->apparitionGuid.IsEmpty())
     {
-        lines.push_back(Acore::StringFormat("  apparition {} (mode {}), leaves in {} ms", st->apparitionGuid.ToString(), uint32(st->apparitionMode),
-            st->leavePending && st->leaveAtMs > now ? st->leaveAtMs - now : 0));
+        lines.push_back(Acore::StringFormat("  apparition {} (mode {}, scale {}%, opacity {}%, flares {}/{} as summoned), leaves in {} ms",
+            st->apparitionGuid.ToString(), uint32(st->apparitionValues.mode), uint32(st->apparitionValues.scalePct), uint32(st->apparitionValues.opacityPct),
+            uint32(st->apparitionValues.entryFlare), uint32(st->apparitionValues.exitFlare), st->leavePending && st->leaveAtMs > now ? st->leaveAtMs - now : 0));
         // 29-E2c, the rig's identity rows (P-I1..P-I4): the look, and the SMSG_MIRRORIMAGE_DATA every client gets, field by field
         lines.push_back(Acore::StringFormat("  look: world {} class slot {} display {} (race model {}, native {}, shown now {}) from {}",
             uint32(st->apparitionWorld), uint32(st->apparitionClassSlot), st->apparitionDisplay, GetWoWLookDisplay(player), player->GetNativeDisplayId(),
             player->GetDisplayId(), st->apparitionLookFromHandler ? "its world's handler" : "the WoW look"));
         if (Creature* creature = FindApparition(player, st))
         {
+            // 29-L T3 (M1): where it stands, the ground there, and its distances
+            float const x = creature->GetPositionX();
+            float const y = creature->GetPositionY();
+            float const z = creature->GetPositionZ();
+            std::string place = st->apparitionValues.mode == 1 ? "over the player" : "beside the player";
+            if (st->apparitionMelee)
+            {
+                Unit* placeTarget = ObjectAccessor::GetUnit(*player, st->apparitionPlaceTarget);
+                place = placeTarget ? Acore::StringFormat("beside the target {} (melee): {:.2f} yd from it, the target {:.2f} yd from you",
+                    st->apparitionPlaceTarget.ToString(), creature->GetExactDist2d(placeTarget), placeTarget->GetExactDist2d(player)) :
+                    Acore::StringFormat("beside the target {} (melee; the target is gone)", st->apparitionPlaceTarget.ToString());
+            }
+            lines.push_back(Acore::StringFormat("  position x {:.2f} y {:.2f} z {:.2f} (ground {:.2f}); {:.2f} yd from you; placed {}", x, y, z,
+                creature->GetMapHeight(x, y, z), creature->GetExactDist2d(player), place));
             WorldPacket data;
             BuildMirrorData(player, creature, st, data);
             if (data.size() == 68)

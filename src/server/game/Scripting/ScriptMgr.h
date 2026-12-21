@@ -79,6 +79,7 @@ class Vehicle;
 class WorldObject;
 class WorldPacket;
 struct MWProgressionSummary; // MergedWorlds (CORE-QUEUE 8c), MWProgression.h
+struct MWCurrencyEntry; // MergedWorlds (MW-DEV 21.1), MWCurrencies.h
 struct PlayerDumpIdMaps; // MergedWorlds (O-295), PlayerDump.h
 struct MWXPAward; // MergedWorlds (research 37, 37-E2), MWExperience.h
 struct PlayerDumpIdSets; // MergedWorlds (O-295 Rev 3), PlayerDump.h
@@ -527,12 +528,14 @@ public: /* PlayerScript */
     void OnPlayerClassSetChanged(Player* player); // MergedWorlds class system
     void OnPlayerClassSpellsChanged(Player* player); // MergedWorlds class system (stage 6 chunk 6.2)
     void OnPlayerGiveXPToProgression(Player* player, uint8 slot, uint32 xp, Unit* victim); // MergedWorlds (research 34, 34-A1)
+    void OnPlayerCollectWorldCurrencies(Player* player, std::vector<MWCurrencyEntry>& entries); // MergedWorlds (MW-DEV 21.1): the player's map thread, its own state only
     bool OnPlayerCanEarnClassShare(Player* player, uint8 slot, MWXPAward const& award); // MergedWorlds (research 37, 37-E2)
     bool OnPlayerCanUseExperienceAtMax(Player const* player); // MergedWorlds (research 37, 37-E2, O-315)
     void OnPlayerMetaBonusChanged(Player* player); // MergedWorlds Meta Progression (research 30 D1322, 30-M3a-core)
     void OnPlayerBeforeLoadActions(Player* player); // MergedWorlds (research 34, 34-A1)
     void OnPlayerProgressionPacket(Player* player, WorldPacket& packet); // MergedWorlds (research 34, 34-A1)
     void OnPlayerProgressionSummary(Player* player, MWProgressionSummary& summary); // MergedWorlds (research 35, CORE-QUEUE 8c)
+    void OnPlayerBuildClassBook(Player* player, MWClassBook& book); // MW-DEV 68a: SMSG_MW_CLASS_BOOK's module part
     bool OnPlayerBeforePetCommand(Player* player, Unit* pet, uint8 flag, uint32 actionOrSpell, ObjectGuid target, Position const* dest); // MergedWorlds (MW-DEV CORE-QUEUE 8k C1)
     bool CanCreateCharacterWithSections(WorldSession* session, CharacterCreateInfo const& info, std::string& reason); // MergedWorlds research 18 chunk 18.4a
     void OnPlayerCreateSave(Player* player, CharacterDatabaseTransaction trans);                                      // MergedWorlds research 18 chunk 18.4a
@@ -646,6 +649,7 @@ public: /* UnitScript */
     bool IfNormalAttackTarget(Unit const* attacker, Unit const* target, SpellInfo const* bySpell, bool& isValid); // MergedWorlds
     void OnUnitKnockBack(Unit* target, Spell* spell, uint8 effIndex, float& speedXY, float& speedZ); // MergedWorlds
     bool IfNormalAssistTarget(Unit const* assister, Unit const* target, SpellInfo const* bySpell, bool& isValid); // MergedWorlds
+    bool IsUnitKeepingCombatWhileCasting(Unit const* unit); // MergedWorlds (CORE-QUEUE 8g)
 
 public: /* MovementHandlerScript */
     void OnPlayerMove(Player* player, MovementInfo movementInfo, uint32 opcode);

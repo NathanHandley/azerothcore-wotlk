@@ -457,6 +457,7 @@ struct MWClassSwitchRequest
     uint32 secondaryKey = 0;
 
     bool matrixChange = false;          // Stage 2c: the system's switch for a change of roles or alignment
+    bool fromPlayer = false;            // MW-DEV 68a: the player's own request (CMSG_MW_CLASS_SWITCH, .mwclass request): its end is answered with 0x55A
     bool landsMatrixValues = false;     // It writes role, secondaryRole and alignment with its classes and is judged by them
     bool primaryFallbackFollows = false;    // The first of two: the Primary falls back in a second switch, which lands the values
     uint8 role = MW_ROLE_UNSET;         // The new values (a matrix change only)
@@ -513,6 +514,30 @@ struct MWWorldSetRow
     uint32 primaryKey = 0;
     MWClassId secondary;                // Not set: no Secondary
     uint32 secondaryKey = 0;
+};
+
+// MW-DEV 68a (PLAN-67a68a Rev 2 section 3.2): what the core hands a world's module while it builds SMSG_MW_CLASS_BOOK
+// (PlayerScript::OnPlayerBuildClassBook).  The core fills held (its own rows) and leaves stage 0 and waiting empty; a module fills the stage of its
+// world's held classes and the identities waiting to be imported.  The core caps waiting at MW_CLASS_BOOK_WAITING_MAX after the hook.  Memory only:
+// the hook runs on the player's own thread or on the world thread while the maps are idle, and must not query the database
+struct MWClassBook
+{
+    struct Held
+    {
+        uint8 world = 0;
+        uint16 classId = 0;
+        uint32 key = 0;
+        uint8 stage = 0;                // The module's: 0 none
+    };
+    struct Waiting
+    {
+        std::string name;
+        uint16 jobId = 0;
+        uint8 baseLevel = 0;
+        uint8 jobLevel = 0;
+    };
+    std::vector<Held> held;
+    std::vector<Waiting> waiting;
 };
 
 // Research 18 chunk 18.3 (R.6, as cut by R3.2; D620: no names): mw_character_identity.flags, one row per character and world

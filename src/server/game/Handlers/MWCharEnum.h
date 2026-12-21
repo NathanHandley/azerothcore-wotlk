@@ -54,7 +54,8 @@ constexpr std::size_t MW_ENUM_RECORD_FIXED_BYTES = 8;           // guidLow to id
 constexpr std::size_t MW_ENUM_ENTRY_FIXED_BYTES = 21;           // world to lookLen
 
 // research 18's at-login services (MW-DEV, reserved by 18.15a for their chunks; Player.h's AtLoginFlags end at 0x800): 18.20's gender reset,
-// D605's full reset and D606's race change.  Nothing sets them yet
+// D605's full reset and D606's race change.  Nothing sets them yet.  MW_AT_LOGIN_GENDER_RESET is unused and stays reserved: 18.20 is a refusal,
+// not a service (Nathan 2026-12-19: no gender change; the full reset is the way)
 constexpr uint32 MW_AT_LOGIN_GENDER_RESET       = 0x1000;
 constexpr uint32 MW_AT_LOGIN_FULL_RESET         = 0x2000;
 constexpr uint32 MW_AT_LOGIN_RACE_CHANGE        = 0x4000;

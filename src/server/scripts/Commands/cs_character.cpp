@@ -490,28 +490,12 @@ public:
         return true;
     }
 
-    static bool HandleCharacterChangeFactionCommand(ChatHandler* handler, Optional<PlayerIdentifier> player)
+    static bool HandleCharacterChangeFactionCommand(ChatHandler* handler, Optional<PlayerIdentifier> /*player*/)
     {
-        if (!player)
-            player = PlayerIdentifier::FromTarget(handler);
-        if (!player)
-            return false;
-
-        if (Player* target = player->GetConnectedPlayer())
-        {
-            handler->PSendSysMessage(LANG_CUSTOMIZE_PLAYER, handler->GetNameLink(target));
-            target->SetAtLoginFlag(AT_LOGIN_CHANGE_FACTION);
-        }
-        else
-        {
-            handler->PSendSysMessage(LANG_CUSTOMIZE_PLAYER_GUID, handler->playerLink(*player), player->GetGUID().ToString());
-            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_ADD_AT_LOGIN_FLAG);
-            stmt->SetData(0, uint16(AT_LOGIN_CHANGE_FACTION));
-            stmt->SetData(1, player->GetGUID().GetCounter());
-            CharacterDatabase.Execute(stmt);
-        }
-
-        return true;
+        // MW-DEV 18.20 (Nathan 2026-12-19: no faction change; PLAN-1820 G2b, Lane Core's M1): disabled, so no flag is set that only a refusal would meet
+        // (the stock body set AT_LOGIN_CHANGE_FACTION on the character, online or off)
+        handler->SendErrorMessage("Faction change is disabled; use the full reset.");
+        return false;
     }
 
     static bool HandleCharacterChangeRaceCommand(ChatHandler* handler, Optional<PlayerIdentifier> player)

@@ -12,7 +12,9 @@
  *                                    stock rig client sends none)
  *   .mwlink tune [key [value]]       lists the running MW.AbilityLink.* values as conf lines, or sets one live and prints the conf line to keep
  *                                    it (lost at a restart or a .reload config) (console too)
- *   .mwlink preview [ms]             the apparition beside you for ms (default 3000) with the running values, without a cast
+ *   .mwlink preview [ms] [spell]     the apparition beside you for ms (default 3000) with your settings, without a cast; 29-L T3: placed as
+ *                                    <spell>'s partner would stand (a melee one: beside the selected unit)
+ *   .mwlink flares                   29-L T3: the five entry and five exit flares, their kits, and the world keys that override them (console too)
  *
  * The scripts: OnAfterConfigLoad reads the settings (startup and .reload config); the spell hooks run the press (calc cast time, prepare, cancel,
  * cast); the player hooks remove the apparition at logout, death, a class switch and a map change, and send 0x564 kind 1 at login.
@@ -55,6 +57,7 @@ public:
             { "arm",        HandleArmCommand,           SEC_GAMEMASTER, Console::No  },
             { "tune",       HandleTuneCommand,          SEC_GAMEMASTER, Console::Yes },
             { "preview",    HandlePreviewCommand,       SEC_GAMEMASTER, Console::No  },
+            { "flares",     HandleFlaresCommand,        SEC_GAMEMASTER, Console::Yes },   // 29-L T3
         };
         static ChatCommandTable commandTable =
         {
@@ -209,15 +212,34 @@ public:
         return true;
     }
 
-    static bool HandlePreviewCommand(ChatHandler* handler, Optional<uint32> ms)
+    static bool HandlePreviewCommand(ChatHandler* handler, Optional<uint32> ms, Optional<uint32> spell)
     {
         Player* player = SessionPlayer(handler);
         if (!player)
             return false;
+        if (spell && *spell && !sSpellMgr->GetSpellInfo(*spell))
+            return Fail(handler, Acore::StringFormat("No spell {}.", *spell));
         std::string why;
-        if (!MWAbilityLink::Preview(player, ms.value_or(3000), why))
+        if (!MWAbilityLink::Preview(player, ms.value_or(3000), spell.value_or(0), why))
             return Fail(handler, "No preview: " + why);
-        handler->SendSysMessage(Acore::StringFormat("Apparition preview for {} ms.", std::clamp<uint32>(ms.value_or(3000), 500, 60000)));
+        handler->SendSysMessage(Acore::StringFormat("Apparition preview for {} ms{}.", std::clamp<uint32>(ms.value_or(3000), 500, 60000),
+            spell && *spell ? Acore::StringFormat(", placed as {}'s partner", *spell) : std::string()));
+        return true;
+    }
+
+    // 29-L T3 (D1229): the flares and their kits
+    static bool HandleFlaresCommand(ChatHandler* handler)
+    {
+        handler->SendSysMessage("Identity Apparition flares (0x565 entry/exit 1-5; the kit is played on the apparition, SMSG_PLAY_SPELL_VISUAL):");
+        for (std::string const& line : MWAbilityLink::DescribeFlares())
+            handler->SendSysMessage(line);
+        if (Player* player = SessionPlayer(handler))
+        {
+            bool fromRow = false;
+            MWAbilityLink::ApparitionValues const values = MWAbilityLink::GetApparitionValues(player, &fromRow);
+            handler->SendSysMessage(Acore::StringFormat("  yours: entry E{} exit X{} ({})", uint32(values.entryFlare), uint32(values.exitFlare),
+                fromRow ? "your saved settings" : "no saved settings: the defaults"));
+        }
         return true;
     }
 };
@@ -264,7 +286,8 @@ public:
 };
 
 // The apparition goes at once at logout (OnPlayerBeforeLogout: OnPlayerLogout is skipped on the MW-DEVOPS handoff path, design check S5), death,
-// a class switch and a far teleport (only a change of map: Blink and Charge keep it, S4); 0x564 kind 1 at login
+// a class switch and a far teleport (only a change of map: Blink and Charge keep it, S4); 0x564 kind 1 at login.  29-L T3: and when a game form
+// starts (no player hook for it: Player::BeginGameForm calls MWAbilityLink::RemoveNow itself)
 class mwlink_playerscript : public PlayerScript
 {
 public:

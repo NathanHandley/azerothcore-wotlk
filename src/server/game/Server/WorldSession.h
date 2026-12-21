@@ -1057,6 +1057,7 @@ public:                                                 // opcodes handlers
     void HandleTalentWipeConfirmOpcode(WorldPacket& recvPacket);
     void HandleMWClassBuildSetOpcode(WorldPacket& recvPacket);    // MergedWorlds class system (stage 6 chunk 6.4a): CMSG_MW_CLASS_BUILD_SET
     void HandleMWEquipSetOpcode(WorldPacket& recvPacket);         // MW-DEV 67a: CMSG_MW_EQUIP_SET (Handlers\ItemHandler.cpp)
+    void HandleMWClassPairOpcode(WorldPacket& recvPacket);        // MW-DEV 68a: CMSG_MW_CLASS_PAIR (Handlers\SkillHandler.cpp)
     void HandleMWEquipmentChoiceOpcode(WorldPacket& recvPacket);  // MergedWorlds class system (stage 8 chunk 8.3): CMSG_MW_EQUIPMENT_CHOICE
     void HandleMWInventorySelectOpcode(WorldPacket& recvPacket);  // MergedWorlds class system (stage 9 chunk 9.3): CMSG_MW_INVENTORY_SELECT
     void HandleMWInventoryMoveOpcode(WorldPacket& recvPacket);    // MergedWorlds class system (stage 9 chunk 9.3): CMSG_MW_INVENTORY_MOVE
@@ -1068,6 +1069,7 @@ public:                                                 // opcodes handlers
     void HandleMWProgressionPacketOpcode(WorldPacket& recvPacket); // MergedWorlds (research 34 D1640, 34-A1; research 35 D1822, 8c): CMSG_MW_EQ_AA_REQUEST, CMSG_MW_EQ_AA_APPLY, CMSG_MW_PROGRESSION_REQUEST
     void HandleMWLinkCastIntentOpcode(WorldPacket& recvPacket);   // MergedWorlds Ability Link (research 29, 29-E1): CMSG_MW_LINK_CAST_INTENT
     void HandleMWActionLinkSetOpcode(WorldPacket& recvPacket);    // MergedWorlds Ability Link (research 29, 29-E1): CMSG_MW_ACTION_LINK_SET
+    void HandleMWApparitionSettingsOpcode(WorldPacket& recvPacket); // MergedWorlds 29-L T2: CMSG_MW_APPARITION_SETTINGS (Handlers\AbilityLinkHandler.cpp)
     void HandleMWTransmogConsumeOpcode(WorldPacket& recvPacket);  // MW-DEV 66d transmog (research 20 T.4): CMSG_MW_TRANSMOG_CONSUME (Handlers\MWTransmogHandler.cpp)
     void HandleMWTransmogApplyOpcode(WorldPacket& recvPacket);    // MW-DEV 66e-1 transmog (66e design 7.2, E18): CMSG_MW_TRANSMOG_APPLY (Handlers\MWTransmogHandler.cpp)
     void HandleMWTransmogListOpcode(WorldPacket& recvPacket);     // MW-DEV 66e-2 transmog (66e design 7.2, E7, E20): CMSG_MW_TRANSMOG_LIST (Handlers\MWTransmogHandler.cpp)
@@ -1438,6 +1440,7 @@ private:
     uint32 _mwTransmogApplyMS = 0;                      // MW-DEV 66e-1 (E23): the last accepted CMSG_MW_TRANSMOG_APPLY (getMSTime; 0: none), one per 250 ms
     uint32 _mwTransmogListMS = 0;                       // MW-DEV 66e-2 (7.2): the last accepted CMSG_MW_TRANSMOG_LIST (getMSTime; 0: none), one per 100 ms
     uint32 _mwTransmogOutfitSaveMS = 0;                 // MW-DEV 66e-2 (E23): the last accepted CMSG_MW_TRANSMOG_OUTFIT_SAVE, one per 250 ms
+    uint32 _mwClassPairMS = 0;                          // MW-DEV 68a: the last accepted CMSG_MW_CLASS_PAIR (getMSTime; 0: none), one per 250 ms
     uint32 _mwEquipSetMS = 0;                           // MW-DEV 67a: the last accepted CMSG_MW_EQUIP_SET (getMSTime; 0: none), one per 250 ms
     uint32 _mwTransmogOutfitUseMS = 0;                  // MW-DEV 66e-2 (E23): the last accepted CMSG_MW_TRANSMOG_OUTFIT_USE, one per 250 ms
 

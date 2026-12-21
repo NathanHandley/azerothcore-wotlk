@@ -164,6 +164,11 @@ bool ScriptMgr::IfNormalAssistTarget(Unit const* assister, Unit const* target, S
     CALL_ENABLED_BOOLEAN_HOOKS(UnitScript, UNITHOOK_IF_NORMAL_ASSIST_TARGET, !script->IfNormalAssistTarget(assister, target, bySpell, isValid));
 }
 
+bool ScriptMgr::IsUnitKeepingCombatWhileCasting(Unit const* unit) // MergedWorlds (CORE-QUEUE 8g): true on the first script's yes; no script, false
+{
+    CALL_ENABLED_BOOLEAN_HOOKS_WITH_DEFAULT_FALSE(UnitScript, UNITHOOK_IS_UNIT_KEEPING_COMBAT_WHILE_CASTING, script->IsUnitKeepingCombatWhileCasting(unit));
+}
+
 void ScriptMgr::OnUnitKnockBack(Unit* target, Spell* spell, uint8 effIndex, float& speedXY, float& speedZ) // MergedWorlds
 {
     CALL_ENABLED_HOOKS(UnitScript, UNITHOOK_ON_UNIT_KNOCK_BACK, script->OnUnitKnockBack(target, spell, effIndex, speedXY, speedZ));

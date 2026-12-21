@@ -6836,6 +6836,10 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
     _LoadOutfits(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_OUTFITS), holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_APPEARANCE_OUTFIT_SLOTS));
     // MW-DEV 67a: the equipment sets (sent after SMSG_MW_EQUIPMENT with the class set: Player::SendClassSet)
     _LoadEquipSets(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_SETS));
+    // MW-DEV 68a: the saved class pairs (sent in SMSG_MW_CLASS_BOOK with the class set: Player::SendClassSet)
+    _LoadSavedPairs(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_SAVED_PAIRS));
+    // MergedWorlds 29-L T2: the Identity Apparition settings (no row: the world settings; 0x564 kind 1 at login carries them)
+    MWAbilityLink::LoadApparitionRow(this, holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_APPARITION));
 
     _LoadInventory(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_INVENTORY), time_diff);
 
@@ -9759,6 +9763,7 @@ void Player::SaveToDB(CharacterDatabaseTransaction trans, bool create, bool logo
     _SaveLearnedAppearances(trans);                         // MW-DEV 66c: the learned appearances not written yet (a learn the save block held back, M1)
     _SaveAppliedLooks(trans);                               // MW-DEV 66e-1: the applied looks changed since the last save
     _SaveOutfits(trans);                                    // MW-DEV 66e-2: the outfits changed or deleted since the last save
+    _SaveSavedPairs(trans);                                 // MW-DEV 68a: the saved class pairs when changed
     _SaveEquipSets(trans);                                  // MW-DEV 67a: the equipment sets when changed (and the send hold's leak check)
     _SaveSpellCooldowns(trans, logout);
     _SaveActions(trans);

@@ -1469,13 +1469,17 @@ void OpcodeTable::Initialize()
     /*0x555*/ DEFINE_HANDLER(CMSG_MW_TRANSMOG_OUTFIT_USE,                                           STATUS_LOGGEDIN,   PROCESS_INPLACE,        &WorldSession::HandleMWTransmogOutfitUseOpcode);
     /*0x556*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_TRANSMOG_LEARNED, STATUS_NEVER); // MW-DEV 66c transmog (66e design 7.2): Player::_AnnounceLearnedAppearances
     /*0x557*/ DEFINE_HANDLER(CMSG_MW_TRANSMOG_CONSUME,                                              STATUS_LOGGEDIN,   PROCESS_INPLACE,        &WorldSession::HandleMWTransmogConsumeOpcode            ); // MW-DEV 66d transmog (research 20 T.4): destroys an item, processed where the stock item opcodes are
+    /*0x558*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_CURRENCIES, STATUS_NEVER); // MW-DEV 21.1 (research 21 D902)
+    /*0x559*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_CLASS_BOOK, STATUS_NEVER); // MW-DEV 68a: Player::SendClassBook
+    /*0x55A*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_CLASS_SWITCH_RESULT, STATUS_NEVER); // MW-DEV 68a: Player::SendClassSwitchResult
+    /*0x55B*/ DEFINE_HANDLER(CMSG_MW_CLASS_PAIR,                                                    STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWClassPairOpcode                  );
     /*0x55C*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_EQUIP_SETS, STATUS_NEVER); // MW-DEV 67a: Player::SendEquipSets
     /*0x55D*/ DEFINE_HANDLER(CMSG_MW_EQUIP_SET,                                                     STATUS_LOGGEDIN,   PROCESS_INPLACE,        &WorldSession::HandleMWEquipSetOpcode                   ); // MW-DEV 67a: wearing a set moves items, so where the stock item opcodes and 0x546 run
     /*0x561*/ DEFINE_HANDLER(CMSG_MW_LINK_CAST_INTENT,                                              STATUS_LOGGEDIN,   PROCESS_THREADSAFE,     &WorldSession::HandleMWLinkCastIntentOpcode             ); // MergedWorlds Ability Link (29-E1): the map thread, as CMSG_CAST_SPELL right after it, so the two stay in order
     /*0x562*/ DEFINE_HANDLER(CMSG_MW_ACTION_LINK_SET,                                               STATUS_LOGGEDIN,   PROCESS_THREADUNSAFE,   &WorldSession::HandleMWActionLinkSetOpcode              ); // MergedWorlds Ability Link (29-E1): the world thread, as CMSG_SET_ACTION_BUTTON
     /*0x563*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_ACTION_LINKS, STATUS_NEVER); // MergedWorlds Ability Link (29-E1)
     /*0x564*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_ABILITY_LINK_STATE, STATUS_NEVER); // MergedWorlds Ability Link (29-E1)
-    /*0x565*/ DEFINE_HANDLER(CMSG_MW_APPARITION_SETTINGS,                                           STATUS_NEVER,      PROCESS_INPLACE,        &WorldSession::Handle_NULL                              ); // MergedWorlds Ability Link: declared, not handled until 29-L3 full / 29-L10
+    /*0x565*/ DEFINE_HANDLER(CMSG_MW_APPARITION_SETTINGS,                                           STATUS_LOGGEDIN,   PROCESS_THREADSAFE,     &WorldSession::HandleMWApparitionSettingsOpcode         ); // MergedWorlds 29-L T2: the map thread, where the apparition and the per-player link state live
     /*0x566*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_APPARITION, STATUS_NEVER); // MergedWorlds Ability Link (29-E1)
     /*0x56A*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_META_STATE, STATUS_NEVER); // MergedWorlds Meta Progression (research 30 section 8.1, 30-M4)
     /*0x56B*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MW_META_GRID, STATUS_NEVER); // MergedWorlds Meta Progression (research 30 section 8.2, 30-M4)

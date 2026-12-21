@@ -9,6 +9,11 @@
  *                                   at once: one coalesced 0x563 is owed (the next handled set's echo, or the player's update once a token is back;
  *                                   while a game form is on, the form-end resend).
  *
+ *   0x565 CMSG_MW_APPARITION_SETTINGS  (29-L T2) u8 version (>= 1), u8 action (0 save, 1 preview), u8 mode, u8 entry flare, u8 exit flare,
+ *                                   u8 scale %, u8 opacity %.  PROCESS_THREADSAFE (the map thread: the apparition and the link state).  Values are
+ *                                   clamped, never refused.  Save: written at once, echoed in 0x564 kind 4; a save refused by its token bucket gets
+ *                                   no echo and no chat line.  Preview: a refusal gives one chat line "Apparition preview refused: <why>".
+ *
  * A later version may add bytes at the end: they are skipped.
  */
 
@@ -72,4 +77,47 @@ void WorldSession::HandleMWActionLinkSetOpcode(WorldPacket& recvData)
     // earlier set refused for rate (29-E2b).  Not while a game form is on: its bar shows no links (review S1)
     if (player->GetGameFormWorld() == MW_CLASS_WORLD_NONE)
         MWAbilityLink::SendActionLinks(player);
+}
+
+void WorldSession::HandleMWApparitionSettingsOpcode(WorldPacket& recvData)
+{
+    uint8 version = 0;
+    uint8 action = 0;
+    uint8 mode = 0;
+    uint8 entryFlare = 0;
+    uint8 exitFlare = 0;
+    uint8 scalePct = 0;
+    uint8 opacityPct = 0;
+    recvData >> version >> action >> mode >> entryFlare >> exitFlare >> scalePct >> opacityPct;
+    recvData.rfinish();
+
+    Player* player = GetPlayer();
+    if (!player || version == 0)
+        return;
+
+    // Review S2 (Lane Core's ruling): Ability Links off means inert: 0x565 is refused before anything is written (no row, no echo, no preview),
+    // one DEBUG line like the rate refusal (SendLinkState sends nothing while off, so a save would otherwise be written with no kind 4 echo)
+    if (!MWAbilityLink::IsEnabled())
+    {
+        LOG_DEBUG("server.mwlink", "0x565 from {} ({}): action {}: Ability Links are off (MW.AbilityLink.Enable = 0): ignored", player->GetName(),
+            player->GetGUID().GetCounter(), action);
+        return;
+    }
+
+    MWAbilityLink::ApparitionValues const values = MWAbilityLink::ClampApparitionValues(mode, entryFlare, exitFlare, scalePct, opacityPct);
+    std::string why;
+    if (action == 0)
+    {
+        if (!MWAbilityLink::SaveApparitionSettings(player, values, why))
+            LOG_DEBUG("server.mwlink", "0x565 from {} ({}): save {} {} {} {} {}: {}", player->GetName(), player->GetGUID().GetCounter(), mode, entryFlare,
+                exitFlare, scalePct, opacityPct, why);
+    }
+    else if (action == 1)
+    {
+        if (!MWAbilityLink::PreviewApparitionSettings(player, values, why))
+            ChatHandler(this).SendSysMessage("Apparition preview refused: " + why);
+    }
+    else
+        LOG_DEBUG("server.mwlink", "0x565 from {} ({}): action {} is not 0 (save) or 1 (preview): ignored", player->GetName(),
+            player->GetGUID().GetCounter(), action);
 }

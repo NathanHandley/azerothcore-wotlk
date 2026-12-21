@@ -161,6 +161,8 @@ DumpTable const DumpTables[] =
     { "mw_character_appearance_learned", DTT_CHAR_TABLE  }, // MW-DEV 66c (transmog): the learned appearances (item entries, not item guids)
     { "mw_character_appearance_applied", DTT_CHAR_TABLE  }, // MW-DEV 66c (transmog): the applied looks per world and slot (66e)
     { "mw_character_equip_set",         DTT_CHAR_TABLE   }, // MW-DEV 67a: the equipment sets (choices per group id)
+    { "mw_character_saved_pair",        DTT_CHAR_TABLE   }, // MW-DEV 68a: the saved class pairs
+    { "mw_character_apparition",        DTT_CHAR_TABLE   }, // MergedWorlds 29-L T2: the Identity Apparition settings (one row or none)
     { "mw_character_outfit",            DTT_CHAR_TABLE   }, // MW-DEV 66c (transmog): the outfits per world (66e-2); icon is an item entry
     { "mw_character_outfit_slot",       DTT_CHAR_TABLE   }, // MW-DEV 66c (transmog): the outfits' slots (66e-2)
     { "mw_character_class_build",       DTT_CHAR_TABLE   }, // MergedWorlds class system (stage 6 chunk 6.4a): talent and glyph version toggles

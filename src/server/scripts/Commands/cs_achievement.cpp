@@ -84,7 +84,13 @@ public:
         if (player->IsConnected())
         {
             if (Player* target = player->GetConnectedPlayer())
+            {
+                // MergedWorlds 8i (review S1): held out of the EQWOW world the check only sets the login flag (AchievementMgr)
+                if (target->GetNonEQWOWAchievementWorld() != MW_CLASS_WORLD_NONE)
+                    handler->PSendSysMessage("achievement checkall {}: deferred: the character is outside the EQWOW world; the check runs at its next login there",
+                        target->GetName());
                 target->CheckAllAchievementCriteria();
+            }
         }
         else
         {

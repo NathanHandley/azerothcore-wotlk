@@ -166,6 +166,8 @@ namespace
         { "mw_character_appearance_applied",                    "guid = {G}",                                       true  },
         { "mw_character_outfit",                                "guid = {G}",                                       true  },
         { "mw_character_equip_set",                             "guid = {G}",                                       true  },   // MW-DEV 67a
+        { "mw_character_saved_pair",                            "guid = {G}",                                       true  },   // MW-DEV 68a
+        { "mw_character_apparition",                            "guid = {G}",                                       true  },   // MergedWorlds 29-L T2
         { "mw_character_outfit_slot",                           "guid = {G}",                                       true  },
         // the account's (every character of it shares them; the run refuses an account that holds another character)
         { "account_bank",                                       "account = {A}",                                    true  },

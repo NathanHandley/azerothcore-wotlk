@@ -50,6 +50,7 @@ enum UnitHook
     UNITHOOK_IF_NORMAL_ATTACK_TARGET, // MergedWorlds
     UNITHOOK_ON_UNIT_KNOCK_BACK, // MergedWorlds
     UNITHOOK_IF_NORMAL_ASSIST_TARGET, // MergedWorlds
+    UNITHOOK_IS_UNIT_KEEPING_COMBAT_WHILE_CASTING, // MergedWorlds
     UNITHOOK_END
 };
 
@@ -185,6 +186,16 @@ public:
      * @return false when the script decided (isValid is the answer), true to leave it to the core
      */
     [[nodiscard]] virtual bool IfNormalAssistTarget(Unit const* /*assister*/, Unit const* /*target*/, SpellInfo const* /*bySpell*/, bool& /*isValid*/) { return true; }
+
+    /**
+     * @brief MergedWorlds (CORE-QUEUE 8g, T326 b): whether this unit's cast in progress keeps full combat, its auto attack swings and its dodge, parry
+     * and block (stock: a casting unit neither swings nor avoids).  mod-everquest answers yes for a player singing an EverQuest Bard song.  Asked on
+     * every melee swing and avoidance roll that meets a casting unit, so an answer must be cheap (no aura scans, no allocation)
+     *
+     * @param unit The casting unit
+     * @return true when the cast keeps full combat (any script's yes wins)
+     */
+    [[nodiscard]] virtual bool IsUnitKeepingCombatWhileCasting(Unit const* /*unit*/) { return false; }
 };
 
 #endif

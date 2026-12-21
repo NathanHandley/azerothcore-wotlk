@@ -3045,7 +3045,8 @@ void Unit::AttackerStateUpdate(Unit* victim, WeaponAttackType attType /*= BASE_A
 
     // UNIT_STATE_CASTING is checked through IsActionPreventedByCasting() so that channels
     // flagged as "allow actions during channel" do not block the auto attack
-    if ((HasUnitState(UNIT_STATE_LOST_CONTROL) || IsActionPreventedByCasting()) && !extra && !ignoreCasting)
+    // MergedWorlds (CORE-QUEUE 8g): nor does a cast a module says keeps full combat (an EverQuest Bard song)
+    if ((HasUnitState(UNIT_STATE_LOST_CONTROL) || (IsActionPreventedByCasting() && !IsKeepingCombatWhileCasting())) && !extra && !ignoreCasting)
     {
         return;
     }
@@ -3337,7 +3338,7 @@ MeleeHitOutcome Unit::RollMeleeOutcomeAgainst(Unit const* victim, WeaponAttackTy
         tmp = dodge_chance;
 
         // xinef: if casting or stunned - cant dodge
-        if (victim->IsNonMeleeSpellCast(false, false, true) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+        if ((victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
             tmp = 0;
 
         if ((tmp > 0)                                        // check if unit _can_ dodge
@@ -3369,7 +3370,7 @@ MeleeHitOutcome Unit::RollMeleeOutcomeAgainst(Unit const* victim, WeaponAttackTy
             tmp = parry_chance;
 
             // xinef: cant parry while casting or while stunned
-            if (victim->IsNonMeleeSpellCast(false, false, true) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+            if ((victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
                 tmp = 0;
 
             if (tmp > 0                                         // check if unit _can_ parry
@@ -3386,7 +3387,7 @@ MeleeHitOutcome Unit::RollMeleeOutcomeAgainst(Unit const* victim, WeaponAttackTy
             tmp = block_chance;
 
             // xinef: cant block while casting or while stunned
-            if (victim->IsNonMeleeSpellCast(false, false, true) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+            if ((victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
                 tmp = 0;
 
             if (tmp > 0                                          // check if unit _can_ block
@@ -3590,7 +3591,7 @@ bool Unit::isSpellBlocked(Unit* victim, SpellInfo const* spellProto, WeaponAttac
         blockChance += (int32(GetWeaponSkillValue(attackType)) - int32(victim->GetMaxSkillValueForLevel())) * 0.04f;
 
         // xinef: cant block while casting or while stunned
-        if (blockChance < 0.0f || victim->IsNonMeleeSpellCast(false, false, true) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+        if (blockChance < 0.0f || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
             blockChance = 0.0f;
 
         if (roll_chance_f(blockChance))
@@ -3757,7 +3758,7 @@ SpellMissInfo Unit::MeleeSpellHitResult(Unit* victim, SpellInfo const* spellInfo
             dodgeChance -= GetTotalAuraModifier(SPELL_AURA_MOD_EXPERTISE) * 25;
 
         // xinef: cant dodge while casting or while stunned
-        if (dodgeChance < 0 || victim->IsNonMeleeSpellCast(false, false, true) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+        if (dodgeChance < 0 || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
             dodgeChance = 0;
 
         tmp += dodgeChance;
@@ -3776,7 +3777,7 @@ SpellMissInfo Unit::MeleeSpellHitResult(Unit* victim, SpellInfo const* spellInfo
             parryChance -= GetTotalAuraModifier(SPELL_AURA_MOD_EXPERTISE) * 25;
 
         // xinef: cant parry while casting or while stunned
-        if (parryChance < 0 || victim->IsNonMeleeSpellCast(false, false, true) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+        if (parryChance < 0 || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
             parryChance = 0;
 
         tmp += parryChance;
@@ -3789,7 +3790,7 @@ SpellMissInfo Unit::MeleeSpellHitResult(Unit* victim, SpellInfo const* spellInfo
         int32 blockChance = int32(victim->GetUnitBlockChance() * 100.0f) - skillDiff * 4;
 
         // xinef: cant block while casting or while stunned
-        if (blockChance < 0 || victim->IsNonMeleeSpellCast(false, false, true) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+        if (blockChance < 0 || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
             blockChance = 0;
 
         tmp += blockChance;
@@ -4420,6 +4421,13 @@ bool Unit::IsActionPreventedByCasting() const
 
     // prohibit actions for all other spell casts
     return true;
+}
+
+// MergedWorlds (CORE-QUEUE 8g, T326 b): a module (mod-everquest: an EverQuest Bard song) may say a cast keeps full combat.  The state test first, so a
+// unit not casting never asks the scripts
+bool Unit::IsKeepingCombatWhileCasting() const
+{
+    return HasUnitState(UNIT_STATE_CASTING) && sScriptMgr->IsUnitKeepingCombatWhileCasting(this);
 }
 
 bool Unit::isInFrontInMap(Unit const* target, float distance,  float arc) const

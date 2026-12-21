@@ -36,6 +36,7 @@
 #include "GuildMgr.h"
 #include "InstanceScript.h"
 #include "Language.h"
+#include "MWWorlds.h"
 #include "Map.h"
 #include "MapMgr.h"
 #include "ObjectMgr.h"
@@ -486,6 +487,7 @@ AchievementMgr::AchievementMgr(Player* player)
 {
     _player = player;
     _offlineUpdatesDelayTimer = 0;
+    _legacyGateBypass = false;
 }
 
 AchievementMgr::~AchievementMgr()
@@ -799,9 +801,38 @@ void AchievementMgr::SendCriteriaUpdate(AchievementCriteriaEntry const* entry, C
  */
 void AchievementMgr::CheckAllAchievementCriteria()
 {
+    // MergedWorlds 8i (review S1): held out of the EQWOW world the gate skips every legacy type, so the full check is owed: the login flag (saved
+    // with the character) runs it at the next login in the EQWOW world.  The gate is not bypassed (a check in a form would read the form's
+    // values); the exempt types still run below.  The login's own check never comes here held (CharacterHandler keeps the flag instead)
+    if (_player->GetNonEQWOWAchievementWorld() != MW_CLASS_WORLD_NONE)
+    {
+        _player->SetAtLoginFlag(AT_LOGIN_CHECK_ACHIEVS);
+        LOG_INFO("server.mwachievement", "AchievementMgr::CheckAllAchievementCriteria: player {} ({}) is outside the EQWOW world (held by world {}): the full check is deferred to its next login there",
+            _player->GetName(), _player->GetGUID().ToString(), uint32(_player->GetNonEQWOWAchievementWorld()));
+    }
+
     // suppress sending packets
     for (uint32 i = 0; i < ACHIEVEMENT_CRITERIA_TYPE_TOTAL; ++i)
         UpdateAchievementCriteria(AchievementCriteriaTypes(i));
+}
+
+// MergedWorlds 8i: the criteria types the legacy gate never holds.  86 reads the character's own money already (W2.8), and the form's own money
+// must still raise it (Player::ModifyGameFormOwnMoney); 8 and 115 count character-wide (O-215); 80, 84 and 85 are auction results, which reach a
+// character wherever it is (O-220; AuctionHouseMgr is their only caller, so they are safe by type; 82 and 83 come from the client and are held)
+static bool IsLegacyGateExemptType(AchievementCriteriaTypes type)
+{
+    switch (type)
+    {
+        case ACHIEVEMENT_CRITERIA_TYPE_HIGHEST_GOLD_VALUE_OWNED:
+        case ACHIEVEMENT_CRITERIA_TYPE_COMPLETE_ACHIEVEMENT:
+        case ACHIEVEMENT_CRITERIA_TYPE_EARN_ACHIEVEMENT_POINTS:
+        case ACHIEVEMENT_CRITERIA_TYPE_GOLD_EARNED_BY_AUCTIONS:
+        case ACHIEVEMENT_CRITERIA_TYPE_WON_AUCTIONS:
+        case ACHIEVEMENT_CRITERIA_TYPE_HIGHEST_AUCTION_SOLD:
+            return true;
+        default:
+            return false;
+    }
 }
 
 static const uint32 achievIdByArenaSlot[MAX_ARENA_SLOT] = { 1057, 1107, 1108 };
@@ -834,6 +865,17 @@ void AchievementMgr::UpdateAchievementCriteria(AchievementCriteriaTypes type, ui
     }
 
     LOG_DEBUG("achievement", "AchievementMgr::UpdateAchievementCriteria({}, {}, {})", type, miscValue1, miscValue2);
+
+    // MergedWorlds 8i (O-160, O-214, O-217, O-219, O-220): legacy criteria (achievements and statistics) advance only in the EQWOW world (Azeroth,
+    // Norrath).  Out of it only the exempt types and a world's own criteria (in its own world) go on; the offline queue passes (_legacyGateBypass)
+    // The exempt type first: the auction results (another player's, from the world thread) never read the bypass flag
+    uint8 heldBy = MW_CLASS_WORLD_NONE;
+    if (!IsLegacyGateExemptType(type) && !_legacyGateBypass)
+    {
+        heldBy = _player->GetNonEQWOWAchievementWorld();
+        if (heldBy != MW_CLASS_WORLD_NONE && !sAchievementMgr->HasWorldOwnedCriteria(type))
+            return;
+    }
 
     AchievementCriteriaEntryList const* achievementCriteriaList = nullptr;
 
@@ -899,6 +941,10 @@ void AchievementMgr::UpdateAchievementCriteria(AchievementCriteriaTypes type, ui
         AchievementCriteriaEntry const* achievementCriteria = (*i);
         AchievementEntry const* achievement = sAchievementStore.LookupEntry(achievementCriteria->referredAchievement);
         if (!achievement)
+            continue;
+
+        // MergedWorlds 8i: held out of the EQWOW world, only the holding world's own criteria go on
+        if (heldBy != MW_CLASS_WORLD_NONE && sAchievementMgr->GetCriteriaOwnerWorld(achievementCriteria->ID) != heldBy)
             continue;
 
         if (!CanUpdateCriteria(achievementCriteria, achievement))
@@ -1545,9 +1591,15 @@ void AchievementMgr::UpdateAchievementCriteria(AchievementCriteriaTypes type, ui
                     if (miscValue1 && miscValue1 != achievementCriteria->learn_skillline_spell.skillLine)
                         continue;
 
+                    // MergedWorlds 8i (O-216): a legacy criterion counts no spell of a world outside the EQWOW one (Ragnarok's companion pets); a
+                    // world-owned one (review N3) counts only its own world's spells
+                    uint8 const ownerWorld = sAchievementMgr->GetCriteriaOwnerWorld(achievementCriteria->ID);
                     uint32 spellCount = 0;
                     for (PlayerSpellMap::const_iterator spellIter = GetPlayer()->GetSpellMap().begin(); spellIter != GetPlayer()->GetSpellMap().end(); ++spellIter)
                     {
+                        uint8 const spellWorld = MWWorlds::GetSpellWorld(spellIter->first);
+                        if (ownerWorld == MW_CLASS_WORLD_NONE ? !MWWorlds::IsEQWOWWorld(spellWorld) : spellWorld != ownerWorld)
+                            continue;
                         SkillLineAbilityMapBounds bounds = sSpellMgr->GetSkillLineAbilityMapBounds(spellIter->first);
                         for (SkillLineAbilityMap::const_iterator skillIter = bounds.first; skillIter != bounds.second; ++skillIter)
                         {
@@ -1560,7 +1612,9 @@ void AchievementMgr::UpdateAchievementCriteria(AchievementCriteriaTypes type, ui
                         }
                     }
 
-                    SetCriteriaProgress(achievementCriteria, spellCount);
+                    // MergedWorlds 8i (O-218 "Leave it", Lane Core Q5): the highest, so the filtered recount never lowers a counter other worlds' pets
+                    // raised before 8i.  Completion still comes at the true count; a GM .unlearn no longer lowers it (accepted)
+                    SetCriteriaProgress(achievementCriteria, spellCount, PROGRESS_HIGHEST);
                     break;
                 }
             case ACHIEVEMENT_CRITERIA_TYPE_WIN_DUEL:
@@ -2509,8 +2563,21 @@ void AchievementMgr::ProcessOfflineUpdatesQueue()
     if (_offlineUpdatesQueue.empty())
         return;
 
-    for (auto const& update : _offlineUpdatesQueue)
-        ProcessOfflineUpdate(update);
+    // MergedWorlds 8i (O-220): a queued update (an auction result, a GM's offline .character level) counts wherever the character logged in.
+    // Only the 8i gate is passed: 10.10b and the modules' own refusals still apply.  Nested calls the queued updates make (completions they
+    // trigger) pass too, as they come from the queued event.  A scope guard (review N1), so not even an exception leaves the flag set
+    {
+        struct LegacyGateBypassScope
+        {
+            explicit LegacyGateBypassScope(bool& flag) : _flag(flag) { _flag = true; }
+            ~LegacyGateBypassScope() { _flag = false; }
+            LegacyGateBypassScope(LegacyGateBypassScope const&) = delete;
+            LegacyGateBypassScope& operator=(LegacyGateBypassScope const&) = delete;
+            bool& _flag;
+        } const bypass(_legacyGateBypass);
+        for (auto const& update : _offlineUpdatesQueue)
+            ProcessOfflineUpdate(update);
+    }
 
     _offlineUpdatesQueue.clear();
 
@@ -2638,6 +2705,48 @@ void AchievementGlobalMgr::SetRealmCompleted(AchievementEntry const* achievement
 }
 
 //==========================================================
+// MergedWorlds 8i (O-160 "unless otherwise explicitly defined", Lane Core Q3): the categories whose achievements (and every category under them)
+// are a world's own.  A stream adding a world with achievements that have criteria adds its category here in the same change (E:\MW\SHARED.md).
+// File-local (review N8)
+namespace
+{
+struct MWWorldAchievementCategory
+{
+    uint32 Category;
+    uint8 World;
+};
+constexpr MWWorldAchievementCategory MWWorldAchievementCategories[] =
+{
+    { 15111, MW_WORLD_MIDGARD },        // Ragnarok (under 15110 Other Worlds, which owns no world)
+    { 15112, MW_WORLD_PRIMAL_EARTH },   // City of Heroes (reserved; not in the DBC yet)
+};
+
+// The world that owns an achievement's category, MW_CLASS_WORLD_NONE for a legacy one
+uint8 GetAchievementOwnerWorld(AchievementEntry const* achievement)
+{
+    int32 category = int32(achievement->categoryId);
+    for (uint8 depth = 0; depth < 8 && category > 0; ++depth)   // the category tree is 3 deep; the cap only guards a looped tree
+    {
+        for (MWWorldAchievementCategory const& owned : MWWorldAchievementCategories)
+            if (uint32(category) == owned.Category)
+                return owned.World;
+        AchievementCategoryEntry const* entry = sAchievementCategoryStore.LookupEntry(uint32(category));
+        if (!entry)
+            break;
+        category = entry->parentCategory;
+    }
+    return MW_CLASS_WORLD_NONE;
+}
+}
+
+uint8 AchievementGlobalMgr::GetCriteriaOwnerWorld(uint32 criteriaId) const
+{
+    if (_criteriaOwnerWorld.empty())
+        return MW_CLASS_WORLD_NONE;
+    auto const itr = _criteriaOwnerWorld.find(criteriaId);
+    return itr != _criteriaOwnerWorld.end() ? itr->second : MW_CLASS_WORLD_NONE;
+}
+
 void AchievementGlobalMgr::LoadAchievementCriteriaList()
 {
     uint32 oldMSTime = getMSTime();
@@ -2664,6 +2773,14 @@ void AchievementGlobalMgr::LoadAchievementCriteriaList()
 
         _achievementCriteriasByType[criteria->requiredType].push_back(criteria);
         _achievementCriteriaListByAchievement[criteria->referredAchievement].push_back(criteria);
+
+        // MergedWorlds 8i: a world's own criterion passes the legacy gate in its world
+        uint8 const ownerWorld = GetAchievementOwnerWorld(GetAchievement(criteria->referredAchievement));
+        if (ownerWorld != MW_CLASS_WORLD_NONE)
+        {
+            _criteriaOwnerWorld[criteria->ID] = ownerWorld;
+            _typeHasWorldOwned[criteria->requiredType] = true;
+        }
 
         if (criteria->additionalRequirements[0].additionalRequirement_type != ACHIEVEMENT_CRITERIA_CONDITION_NONE)
             _achievementCriteriasByCondition[criteria->additionalRequirements[0].additionalRequirement_type][criteria->additionalRequirements[0].additionalRequirement_value].push_back(criteria);
@@ -2790,6 +2907,8 @@ void AchievementGlobalMgr::LoadAchievementCriteriaList()
     }
 
     LOG_INFO("server.loading", ">> Loaded {} achievement criteria in {} ms", loaded, GetMSTimeDiffToNow(oldMSTime));
+    // MergedWorlds 8i: how many criteria a world owns (0 while no world's achievement has criteria)
+    LOG_INFO("server.loading", ">> MergedWorlds 8i: {} world-owned achievement criteria", _criteriaOwnerWorld.size());
     LOG_INFO("server.loading", " ");
 }
 

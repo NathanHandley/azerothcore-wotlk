@@ -60,6 +60,28 @@ void Player::Update(uint32 p_time)
 
     sScriptMgr->OnPlayerBeforeUpdate(this, p_time);
 
+    // MW-DEV 21.1 (research 21 D903): the currency list after the map's next object update pass following the mark, sent only when its bytes
+    // differ.  Player::Update also runs on the map's zero-diff sub-ticks, which send no update fields (Map::Update returns before
+    // SendObjectUpdates), so counting Updates is not enough: the proof's C2 found the list arriving before the money field.  The first Update that
+    // sees a mark notes the map's pass; the list goes at the first Update after that pass has moved on (the send is checked first, so marks on every
+    // Update never hold it back; a change marked in the same Update as a send is in that send's bytes, and its own pass then finds them equal)
+    Map* const currenciesMap = FindMap();
+    uint32 const objectUpdatePass = currenciesMap ? currenciesMap->GetObjectUpdatePass() : 0;
+    if (currenciesMap && m_mwCurrenciesDue && objectUpdatePass != m_mwCurrenciesDuePass)
+    {
+        m_mwCurrenciesDue = false;
+        SendCurrenciesIfChanged();
+    }
+    if (currenciesMap && m_mwCurrenciesDirty) // with no map the mark waits
+    {
+        m_mwCurrenciesDirty = false;
+        if (!m_mwCurrenciesDue)
+        {
+            m_mwCurrenciesDue = true;
+            m_mwCurrenciesDuePass = objectUpdatePass;
+        }
+    }
+
     // undelivered mail
     if (m_nextMailDelivereTime && m_nextMailDelivereTime <= GameTime::GetGameTime().count())
     {
@@ -165,7 +187,8 @@ void Player::Update(uint32 p_time)
 
     m_achievementMgr->Update(p_time);
 
-    if (HasUnitState(UNIT_STATE_MELEE_ATTACKING) && !HasUnitState(UNIT_STATE_CASTING) && !HasUnitState(UNIT_STATE_CHARGING))
+    // MergedWorlds (CORE-QUEUE 8g): a cast a module says keeps full combat (an EverQuest Bard song) keeps the swings going
+    if (HasUnitState(UNIT_STATE_MELEE_ATTACKING) && (!HasUnitState(UNIT_STATE_CASTING) || IsKeepingCombatWhileCasting()) && !HasUnitState(UNIT_STATE_CHARGING))
     {
         if (Unit* victim = GetVictim())
         {

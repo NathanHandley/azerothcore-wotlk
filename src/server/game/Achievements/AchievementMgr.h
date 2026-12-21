@@ -25,6 +25,7 @@
 #include "ObjectGuid.h"
 #include <map>
 #include <string>
+#include <unordered_map>
 
 typedef std::list<AchievementCriteriaEntry const*> AchievementCriteriaEntryList;
 typedef std::list<AchievementEntry const*>         AchievementEntryList;
@@ -344,6 +345,9 @@ private:
     // To ensure proper notification, introduce a delay before processing.
     uint32 _offlineUpdatesDelayTimer;
     std::vector<AchievementOfflinePlayerUpdate> _offlineUpdatesQueue;
+    // MergedWorlds 8i (O-220): true while ProcessOfflineUpdatesQueue runs, so a queued update (an Azeroth result) passes the legacy gate.
+    // Every nested call it makes (completions the queued event triggers) passes too, as it comes from the queued event.  The player's own thread
+    bool _legacyGateBypass;
 };
 
 class AchievementGlobalMgr
@@ -426,6 +430,12 @@ public:
 
     void CompletedAchievementForOfflinePlayer(ObjectGuid::LowType playerLowGuid, AchievementEntry const* entry);
     void UpdateAchievementCriteriaForOfflinePlayer(ObjectGuid::LowType playerLowGuid, AchievementCriteriaTypes type, uint32 miscValue1 = 0, uint32 miscValue2 = 0);
+
+    // MergedWorlds 8i (O-160, Lane Core Q3): a world-owned criterion is one whose achievement's category is, or sits under, a world's own
+    // category (the core list in AchievementMgr.cpp).  It advances in its own world as well as in the EQWOW world.  Filled at startup, read only after
+    [[nodiscard]] bool HasWorldOwnedCriteria(AchievementCriteriaTypes type) const { return type < ACHIEVEMENT_CRITERIA_TYPE_TOTAL && _typeHasWorldOwned[type]; }
+    // The world that owns a criterion, MW_CLASS_WORLD_NONE for a legacy one
+    [[nodiscard]] uint8 GetCriteriaOwnerWorld(uint32 criteriaId) const;
 private:
     AchievementCriteriaDataMap _criteriaDataMap;
 
@@ -446,6 +456,10 @@ private:
     // pussywizard:
     std::map<uint32, AchievementCriteriaEntryList> _specialList[ACHIEVEMENT_CRITERIA_TYPE_TOTAL];
     std::map<uint32, AchievementCriteriaEntryList> _achievementCriteriasByCondition[ACHIEVEMENT_CRITERIA_CONDITION_TOTAL];
+
+    // MergedWorlds 8i: criteria id -> owning world (only world-owned criteria are in it), and the types that have any
+    std::unordered_map<uint32, uint8> _criteriaOwnerWorld;
+    bool _typeHasWorldOwned[ACHIEVEMENT_CRITERIA_TYPE_TOTAL] = {};
 };
 
 #define sAchievementMgr AchievementGlobalMgr::instance()

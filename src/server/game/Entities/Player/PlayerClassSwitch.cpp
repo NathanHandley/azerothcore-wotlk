@@ -218,6 +218,7 @@ namespace
     {
         if (text.empty() || !player->GetSession() || player->GetSession()->PlayerLogout())
             return;
+        player->NoteClassSwitchLine(text);              // MW-DEV 68a S1: 0x55A's text if the switch is called off
         // Stage 10 chunk 10.11's fix batch (N1, N5): a border's switch tells each line once since the border began
         if (!player->ShouldTellSwitchLine(text))
             return;
@@ -294,6 +295,7 @@ namespace
     // tells every registered handler (stage 4, step 0b): a world module derives state from the Primary whatever classes of its world are held
     void NotifyClassSwitchEnded(Player* player, std::vector<SwitchClass> const& oldSet, std::vector<SwitchClass> const& newSet, uint8 outcome, bool primaryChanges)
     {
+        player->OnClassSwitchEnded(outcome == MW_CLASS_SWITCH_CALLED_OFF);   // MW-DEV 68a S1: a player's own switch called off gets 0x55A result 1
         std::set<uint8> worlds;
         if (primaryChanges)
         {
@@ -2731,6 +2733,8 @@ bool Player::BeginClassSwitch(MWClassSwitchRequest const& request, uint32 castSp
     m_mwClassSwitch.pending = true;
     m_mwClassSwitch.castSpellId = castSpellId;
     m_mwClassSwitch.request = request;
+    m_mwSwitchFromPlayer = request.fromPlayer;      // MW-DEV 68a S1
+    m_mwSwitchLastLine.clear();
 
     // MergedWorlds Meta Progression (30-M2b-core, research 30 section 4.4): a class switch starting cancels a Meta spec switch under way; here, before
     // this switch's own cast, so the cast interrupted is the spec switch's.  Every start passes here, the border's too (_CrossBorder begins and
@@ -2745,6 +2749,9 @@ bool Player::BeginClassSwitch(MWClassSwitchRequest const& request, uint32 castSp
         if (castResult != SPELL_CAST_OK)
         {
             m_mwClassSwitch = MWClassSwitchState();
+            // MW-DEV 68a (Lane Core nit, owed before 68c): this refusal ends no switch (no NotifyClassSwitchEnded), so the player's flag set above
+            // goes with it; today the next BeginClassSwitch overwrites it before any end, so nothing could read it stale, but nothing should rely on that
+            m_mwSwitchFromPlayer = false;
             // Round 33: the reason first (errgate's kind holds it; the cast result's number alone is masked to N); the old text follows unchanged
             LOG_INFO("server.mwclass", "Player::BeginClassSwitch cast failed ({}): player {} ({}) could not start the class change cast {} to {}: cast result {}",
                 GetSwitchCastFailureText(castResult), GetName(), GetGUID().ToString(), castSpellId, targetName, uint32(castResult));

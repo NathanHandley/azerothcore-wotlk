@@ -1191,6 +1191,12 @@ void ScriptMgr::OnPlayerGiveXPToProgression(Player* player, uint8 slot, uint32 x
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_GIVE_XP_TO_PROGRESSION, script->OnPlayerGiveXPToProgression(player, slot, xp, victim));
 }
 
+// MergedWorlds (MW-DEV 21.1, research 21 D904): the player's map thread; a script reads the player's own state only
+void ScriptMgr::OnPlayerCollectWorldCurrencies(Player* player, std::vector<MWCurrencyEntry>& entries)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_COLLECT_WORLD_CURRENCIES, script->OnPlayerCollectWorldCurrencies(player, entries));
+}
+
 // MergedWorlds (research 37, 37-E2): true unless a script vetoes
 bool ScriptMgr::OnPlayerCanEarnClassShare(Player* player, uint8 slot, MWXPAward const& award)
 {
@@ -1217,6 +1223,11 @@ void ScriptMgr::OnPlayerBeforeLoadActions(Player* player)
 void ScriptMgr::OnPlayerProgressionPacket(Player* player, WorldPacket& packet)
 {
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_PROGRESSION_PACKET, script->OnPlayerProgressionPacket(player, packet));
+}
+
+void ScriptMgr::OnPlayerBuildClassBook(Player* player, MWClassBook& book)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_BUILD_CLASS_BOOK, script->OnPlayerBuildClassBook(player, book));
 }
 
 void ScriptMgr::OnPlayerProgressionSummary(Player* player, MWProgressionSummary& summary)

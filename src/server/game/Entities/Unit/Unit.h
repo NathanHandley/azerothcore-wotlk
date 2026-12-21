@@ -1755,6 +1755,8 @@ public:
 
     [[nodiscard]] virtual bool IsMovementPreventedByCasting() const;
     [[nodiscard]] bool IsActionPreventedByCasting() const;
+    // MergedWorlds (CORE-QUEUE 8g, T326 b): casting, with a cast a module says keeps full combat (swings, dodge, parry and block)
+    [[nodiscard]] bool IsKeepingCombatWhileCasting() const;
 
     [[nodiscard]] virtual bool CanEnterWater() const = 0;
     [[nodiscard]] virtual bool CanSwim() const;

@@ -24,6 +24,7 @@
 #include "Guild.h"
 #include "Item.h"
 #include "Log.h"
+#include "MWAbilityLink.h"
 #include "MWClasses.h"
 #include "MWExperience.h"
 #include "MWWorlds.h"
@@ -706,6 +707,7 @@ void Player::SetFormPowerMask(uint32 mask, Powers displayPower /*= POWER_MANA*/)
 // thread that saves; no other player reads them
 bool Player::BeginGameForm(uint8 world)
 {
+    MarkCurrenciesChanged(); // MW-DEV 21.1: gold leaves the money field (a refused begin changes nothing, and the bytes compare)
     MWGameFormHandler* handler = sMWClassMgr->GetGameFormHandler(world);
     // Stage 10 chunk 10.11 (research 15a D382): a form plays the Primary's own game character, so it goes on only while the Primary is of the form's
     // world.  A character that crossed a border with its set as it was (dead, or a switch that could not run) stays as itself until the arrival repair
@@ -759,6 +761,10 @@ bool Player::BeginGameForm(uint8 world)
     // 30-M3b-core: the numbers that depend on the form (site 1's world rule, 7's crit chance, 8's attack timers) are worked out again then too
     MarkMetaStateDirty();
     OnMetaGameFormChanged();
+    // MergedWorlds 29-L T3 (spec 3.8): the Identity Apparition goes at once when a game form starts (there is no player hook for a form start; the
+    // player's own thread runs this, see above).  Not before the player is in the world (a form begun during the login has no apparition)
+    if (IsInWorld())
+        MWAbilityLink::RemoveNow(this, "game form");
     LOG_DEBUG("server.mwclass", "Player::BeginGameForm: player {} ({}) on map {} takes the form of world {} ({}); own level {}, money {}, health {}", GetName(),
         GetGUID().GetCounter(), GetMapId(), uint32(world), handler->GetName(), uint32(own.level), own.money, own.health);
     return true;
@@ -766,6 +772,7 @@ bool Player::BeginGameForm(uint8 world)
 
 void Player::EndGameForm(uint8 world)
 {
+    MarkCurrenciesChanged(); // MW-DEV 21.1: gold comes back to the money field
     if (m_mwGameFormWorld != world)
     {
         LOG_ERROR("server.mwclass", "Player::EndGameForm: player {} ({}): the form of world {} ends, but the form on is world {}; nothing changed", GetName(),
@@ -853,6 +860,7 @@ void Player::_ApplyGameFormOwnValues(PlayerSaveValues& values) const
 // which is inside the module's own leave
 bool Player::ModifyGameFormOwnMoney(int32 amount)
 {
+    MarkCurrenciesChanged(); // MW-DEV 21.1 (research 21 3.3: W2's writer marks the list): the own gold while a form shows the form's money
     if (m_mwGameFormWorld == MW_CLASS_WORLD_NONE)
         return false;
     if (!amount)
@@ -884,6 +892,20 @@ uint32 Player::GetCharacterOwnMoney() const
     if (m_mwGameFormWorld == MW_CLASS_WORLD_NONE && m_mwGameFormLevelPutBack == 0)
         return GetMoney();
     return m_mwGameFormOwn.money;
+}
+
+// MergedWorlds 8i (O-160, O-217, O-219): the form first (no lock; it can still read on for a while after its world's map is left), then W2.8's
+// put-back window (the unit still holds the form's values), then the map, which decides out of a form
+uint8 Player::GetNonEQWOWAchievementWorld() const
+{
+    if (m_mwGameFormWorld != MW_CLASS_WORLD_NONE && !MWWorlds::IsEQWOWWorld(m_mwGameFormWorld))
+        return m_mwGameFormWorld;
+    if (m_mwGameFormLevelPutBack != 0)
+        return MAX_MW_WORLDS;       // held, and no world: matches no world-owned criterion
+    uint8 const world = MapWorlds::GetWorldOfMap(GetMapId());
+    if (!MWWorlds::IsEQWOWWorld(world))
+        return world;
+    return MW_CLASS_WORLD_NONE;
 }
 
 void Player::_UpdateGameFormHold()
@@ -2389,6 +2411,7 @@ bool Player::_SetPlayLevel(uint8 level)
 // A later field goes after all the slots, never inside one.  The client reads the fields of the versions it knows and leaves the rest unread
 void Player::SendClassSet()
 {
+    MarkCurrenciesChanged(); // MW-DEV 21.1: the login (SendInitialPacketsBeforeAddToMap) and every class change (the hero in use can change)
     // CORE-QUEUE 8c (D1821): the summary follows the class set, at the login and a class switch's end (the next update sends it: a module's data
     // settles first)
     MarkProgressionSummaryDirty();
@@ -2449,6 +2472,7 @@ void Player::SendClassSet()
     SendClassEquipment();
     // MW-DEV 67a: the equipment sets after it (a set's "worn" mark follows the pair and the choices)
     SendEquipSets();
+    SendClassBook();                                        // MW-DEV 68a: the class book follows the class set (login, every switch's end)
     // Stage 9 chunk 9.3 (research 13 section 9.2): the carried inventories after the equipment message (the login and every class switch)
     SendCarriedInventories();
 
@@ -2467,8 +2491,13 @@ void Player::SendClassList(bool force)
     uint16 const place = uint16((uint32(world) << 8) | plane);
     if (!force && place == m_mwClassListPlace)
         return;
+    bool const atLogin = m_mwClassListPlace == 0xFFFF;
     m_mwClassListPlace = place;
     GetSession()->SendClassList(world, plane);
+    // MW-DEV 68a: the class book's request level is the world stood on's, so the book follows the list (a far teleport to another world, a
+    // .reload config that changed a level); at the login SendClassSet has just sent it
+    if (!atLogin)
+        SendClassBook();
 }
 
 // Stage 5 (chunk 5.5c): spell modifier sums per spell family (Player.h, GetSpellModOtherClientFamilies)

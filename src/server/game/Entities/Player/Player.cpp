@@ -5103,7 +5103,8 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
                 // MW-DEV 66c (66e design Rev 2 section 2.4): the four transmog tables (learned, applied, outfits and their slots)
                 // MW-DEV 67a: and the equipment sets
                 for (CharacterDatabaseStatements appearanceStatement : { CHAR_DEL_MW_APPEARANCES_LEARNED, CHAR_DEL_MW_APPEARANCES_APPLIED, CHAR_DEL_MW_OUTFITS,
-                    CHAR_DEL_MW_OUTFIT_SLOTS, CHAR_DEL_MW_EQUIP_SETS })
+                    CHAR_DEL_MW_OUTFIT_SLOTS, CHAR_DEL_MW_EQUIP_SETS,
+                    CHAR_DEL_MW_SAVED_PAIRS, CHAR_DEL_MW_APPARITION })   // MergedWorlds 29-L T2: the apparition settings
                 {
                     stmt = CharacterDatabase.GetPreparedStatement(appearanceStatement);
                     stmt->SetData(0, lowGuid);
@@ -13142,6 +13143,7 @@ void Player::SendInitialPacketsBeforeAddToMap()
 
 void Player::SendInitialPacketsAfterAddToMap()
 {
+    MarkCurrenciesChanged(); // MW-DEV 21.1: a map change
     MWAstralVeils::SendOnArrival(this);
     // MergedWorlds stage 3b-2: an arrival (a login, a map change) has the world clamp worked out at the character's first update on the map,
     // after the game identity forms' arrival hooks and while the live senders work
