@@ -114,7 +114,8 @@ public:
     bool Initialize();
 
     // A module's statement, keyed by its own world and a tag of its choosing (one statement per key).  The holder takes the statement WHATEVER
-    // the result: on false (a second statement for a key, logged) it is already deleted.  Never touch stmt after the call.  Only from
+    // the result: on false (a second statement for a key, logged) it is already deleted.  Never touch stmt after the call.  A null
+    // one (the module's own statement isn't ready: IsMWModuleStatementReady, CORE-MODSTMT) is false and no line.  Only from
     // OnMWCharacterServiceStateQuery
     bool AddModuleQuery(uint8 world, uint8 tag, CharacterDatabasePreparedStatement* stmt);
     // Null for a key never added and for a query with no rows

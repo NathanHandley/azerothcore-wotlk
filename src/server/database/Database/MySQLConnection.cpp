@@ -570,34 +570,44 @@ MySQLPreparedStatement* MySQLConnection::GetPreparedStatement(uint32 index)
 
 void MySQLConnection::PrepareStatement(uint32 index, std::string_view sql, ConnectionFlags flags)
 {
+    char const* step = "";
+    std::string error;
+    if (TryPrepareStatement(index, sql, flags, step, error))
+        return;
+
+    LOG_ERROR("sql.sql", "In {}() id: {}, sql: \"{}\"", step, index, sql);
+    LOG_ERROR("sql.sql", "{}", error);
+    m_prepareError = true;
+}
+
+bool MySQLConnection::TryPrepareStatement(uint32 index, std::string_view sql, ConnectionFlags flags, char const*& step, std::string& error)
+{
+    m_stmts[index].reset();
+
     // Check if specified query should be prepared on this connection
     // i.e. don't prepare async statements on synchronous connections
     // to save memory that will not be used.
     if (!(m_connectionFlags & flags))
-    {
-        m_stmts[index].reset();
-        return;
-    }
+        return true;
 
     MYSQL_STMT* stmt = mysql_stmt_init(m_Mysql);
     if (!stmt)
     {
-        LOG_ERROR("sql.sql", "In mysql_stmt_init() id: {}, sql: \"{}\"", index, sql);
-        LOG_ERROR("sql.sql", "{}", mysql_error(m_Mysql));
-        m_prepareError = true;
+        step = "mysql_stmt_init";
+        error = mysql_error(m_Mysql);
+        return false;
     }
-    else
+
+    if (mysql_stmt_prepare(stmt, std::string(sql).c_str(), static_cast<unsigned long>(sql.size())))
     {
-        if (mysql_stmt_prepare(stmt, std::string(sql).c_str(), static_cast<unsigned long>(sql.size())))
-        {
-            LOG_ERROR("sql.sql", "In mysql_stmt_prepare() id: {}, sql: \"{}\"", index, sql);
-            LOG_ERROR("sql.sql", "{}", mysql_stmt_error(stmt));
-            mysql_stmt_close(stmt);
-            m_prepareError = true;
-        }
-        else
-            m_stmts[index] = std::make_unique<MySQLPreparedStatement>(reinterpret_cast<MySQLStmt*>(stmt), sql);
+        step = "mysql_stmt_prepare";
+        error = mysql_stmt_error(stmt);
+        mysql_stmt_close(stmt);
+        return false;
     }
+
+    m_stmts[index] = std::make_unique<MySQLPreparedStatement>(reinterpret_cast<MySQLStmt*>(stmt), sql);
+    return true;
 }
 
 PreparedResultSet* MySQLConnection::Query(PreparedStatementBase* stmt)

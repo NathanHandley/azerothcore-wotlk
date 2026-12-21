@@ -34,6 +34,7 @@
 #include <limits>
 #include <mysqld_error.h>
 #include <sstream>
+#include <type_traits>
 #include <vector>
 
 #ifdef ACORE_DEBUG
@@ -338,6 +339,11 @@ void DatabaseWorkerPool<T>::DirectCommitTransaction(SQLTransaction<T>& transacti
 template <class T>
 PreparedStatement<T>* DatabaseWorkerPool<T>::GetPreparedStatement(PreparedStatementIndex index)
 {
+    // MergedWorlds CORE-MODSTMT: past the core's own, only a module's statement that is ready (its size of 0 would also be one without parameters)
+    if constexpr (std::is_same_v<T, CharacterDatabaseConnection>)
+        ASSERT(index < MAX_CHARACTERDATABASE_STATEMENTS || IsMWModuleStatementReady(index),
+            "Prepared statement {} is a module's that is not ready: ask IsMWModuleStatementReady first", uint32(index));
+
     return new PreparedStatement<T>(index, _preparedStatementSize[index]);
 }
 

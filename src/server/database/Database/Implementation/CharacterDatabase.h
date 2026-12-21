@@ -830,6 +830,20 @@ enum CharacterDatabaseStatements : uint32
     MAX_CHARACTERDATABASE_STATEMENTS
 };
 
+// MergedWorlds CORE-MODSTMT (PLAN-MODSTMT Rev 1): a module's own prepared statements on the character database, prepared with the core's on every
+// connection of their kind.  ModuleDatabasePool doesn't serve this: it is synchronous only, and a second pool
+constexpr CharacterDatabaseStatements MW_MODULE_STATEMENT_NONE = CharacterDatabaseStatements(0xFFFFFFFF);
+
+// Called while the module's scripts are being added (its Add...Scripts function), before the databases open; later it is refused with an error line.
+// Its tables exist when it is prepared: the modules' SQL updates run first.  owner: the module's name, and name the statement's, for the log.  A
+// statement for a query holder (AddModuleQuery) needs CONNECTION_ASYNC.  Returns the index for CharacterDatabase.GetPreparedStatement, given at run
+// time (no band is reserved), or MW_MODULE_STATEMENT_NONE if refused
+AC_DATABASE_API CharacterDatabaseStatements RegisterMWModuleStatement(char const* owner, char const* name, std::string sql, ConnectionFlags flags);
+
+// True when the statement was prepared on every connection of its kind.  False for a refused one, and for the whole run for one that failed at the
+// start (a missing table: one error line, the server starts).  Ask before GetPreparedStatement, which asserts it.  Any thread
+AC_DATABASE_API bool IsMWModuleStatementReady(CharacterDatabaseStatements index);
+
 class AC_DATABASE_API CharacterDatabaseConnection : public MySQLConnection
 {
 public:
@@ -842,6 +856,9 @@ public:
 
     //- Loads database type specific prepared statements
     void DoPrepareStatements() override;
+
+private:
+    void PrepareMWModuleStatements();   // MergedWorlds CORE-MODSTMT
 };
 
 #endif

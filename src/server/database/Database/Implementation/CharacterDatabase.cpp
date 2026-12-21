@@ -16,12 +16,102 @@
  */
 
 #include "CharacterDatabase.h"
+#include "Log.h"
 #include "MySQLPreparedStatement.h"
+#include <atomic>
+#include <deque>
+
+// ------------------------------------------------------------------ MergedWorlds CORE-MODSTMT: the modules' statements (PLAN-MODSTMT Rev 1)
+
+namespace
+{
+    struct MWModuleStatement
+    {
+        MWModuleStatement(std::string owner, std::string name, std::string sql, ConnectionFlags flags) : Owner(std::move(owner)), Name(std::move(name)),
+            Sql(std::move(sql)), Flags(flags) { }
+
+        std::string const Owner;
+        std::string const Name;
+        std::string const Sql;
+        ConnectionFlags const Flags;
+        std::atomic<bool> HasFailed{ false };       // at the start, on any connection of its kind: not ready for the whole run
+    };
+
+    // Written while the scripts are added (one thread, no connection open), fixed from the pool's first prepare on: a connection that is opened again
+    // reads it on its own thread
+    std::deque<MWModuleStatement> MWModuleStatements;
+    std::atomic<bool> IsMWModuleStatementListClosed{ false };
+
+    void CloseMWModuleStatementList()
+    {
+        if (IsMWModuleStatementListClosed.exchange(true) || MWModuleStatements.empty())
+            return;
+
+        std::string owners;
+        for (MWModuleStatement const& statement : MWModuleStatements)
+            owners += (owners.empty() ? "" : ", ") + statement.Owner + " " + statement.Name;
+        LOG_INFO("sql.driver", "MergedWorlds: {} module statements on the character database: {}", MWModuleStatements.size(), owners);
+    }
+}
+
+CharacterDatabaseStatements RegisterMWModuleStatement(char const* owner, char const* name, std::string sql, ConnectionFlags flags)
+{
+    if (IsMWModuleStatementListClosed || sql.empty() || !(flags & CONNECTION_BOTH))
+    {
+        LOG_ERROR("sql.driver", "MergedWorlds: the module statement {} of {} is refused: {}", name, owner,
+            IsMWModuleStatementListClosed ? "the databases are open already" : "no SQL or no connection kind");
+        return MW_MODULE_STATEMENT_NONE;
+    }
+
+    MWModuleStatements.emplace_back(owner, name, std::move(sql), flags);
+    return CharacterDatabaseStatements(uint32(MAX_CHARACTERDATABASE_STATEMENTS) + uint32(MWModuleStatements.size()) - 1);
+}
+
+bool IsMWModuleStatementReady(CharacterDatabaseStatements index)
+{
+    if (!IsMWModuleStatementListClosed || uint32(index) < uint32(MAX_CHARACTERDATABASE_STATEMENTS))
+        return false;
+    std::size_t const position = uint32(index) - uint32(MAX_CHARACTERDATABASE_STATEMENTS);
+    return position < MWModuleStatements.size() && !MWModuleStatements[position].HasFailed;
+}
+
+void CharacterDatabaseConnection::PrepareMWModuleStatements()
+{
+    for (std::size_t i = 0; i < MWModuleStatements.size(); ++i)
+    {
+        MWModuleStatement& statement = MWModuleStatements[i];
+        uint32 const index = uint32(MAX_CHARACTERDATABASE_STATEMENTS) + uint32(i);
+        // Not ready: nobody may use it, so it is not tried again (one error line in all)
+        if (statement.HasFailed)
+        {
+            m_stmts[index].reset();
+            continue;
+        }
+
+        // A lost connection opened again: the statement worked and its users count on it, so a failure is one of the core's own
+        if (m_reconnecting)
+        {
+            PrepareStatement(index, statement.Sql, statement.Flags);
+            continue;
+        }
+
+        char const* step = "";
+        std::string error;
+        if (TryPrepareStatement(index, statement.Sql, statement.Flags, step, error))
+            continue;
+        statement.HasFailed = true;
+        LOG_ERROR("sql.sql", "MergedWorlds: the module statement {} of {} can't be used, in {}(): {}; sql: \"{}\"", statement.Name, statement.Owner, step,
+            error, statement.Sql);
+    }
+}
 
 void CharacterDatabaseConnection::DoPrepareStatements()
 {
     if (!m_reconnecting)
-        m_stmts.resize(MAX_CHARACTERDATABASE_STATEMENTS);
+    {
+        CloseMWModuleStatementList();   // MergedWorlds CORE-MODSTMT
+        m_stmts.resize(MAX_CHARACTERDATABASE_STATEMENTS + MWModuleStatements.size());
+    }
 
     PrepareStatement(CHAR_DEL_QUEST_POOL_SAVE, "DELETE FROM pool_quest_save WHERE pool_id = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_QUEST_POOL_SAVE, "INSERT INTO pool_quest_save (pool_id, quest_id) VALUES (?, ?)", CONNECTION_ASYNC);
@@ -1231,6 +1321,8 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_UPS_MW_WORLD_POSITION_AZEROTH_CAPITAL, "INSERT INTO mw_character_world_position (guid, world, sub, map, plane, position_x, position_y, position_z, "
         "orientation, zone, updated_at) VALUES (?, 0, 0, ?, 0, ?, ?, ?, ?, ?, 0) ON DUPLICATE KEY UPDATE map = VALUES(map), plane = 0, position_x = VALUES(position_x), "
         "position_y = VALUES(position_y), position_z = VALUES(position_z), orientation = VALUES(orientation), zone = VALUES(zone)", CONNECTION_ASYNC);
+
+    PrepareMWModuleStatements();        // MergedWorlds CORE-MODSTMT
 }
 
 CharacterDatabaseConnection::CharacterDatabaseConnection(MySQLConnectionInfo& connInfo) : MySQLConnection(connInfo)

@@ -111,6 +111,9 @@ protected:
     [[nodiscard]] std::string GetServerInfo() const;
     MySQLPreparedStatement* GetPreparedStatement(uint32 index);
     void PrepareStatement(uint32 index, std::string_view sql, ConnectionFlags flags);
+    // MergedWorlds CORE-MODSTMT: PrepareStatement without its log lines and error flag.  The entry is empty after a failure (never a statement of a
+    // connection closed since), step is the MySQL call that failed and error its text.  True too for a statement not of this connection's kind
+    bool TryPrepareStatement(uint32 index, std::string_view sql, ConnectionFlags flags, char const*& step, std::string& error);
 
     virtual void DoPrepareStatements() = 0;
     virtual bool _HandleMySQLErrno(uint32 errNo, char const* err = "", uint8 attempts = 5);
