@@ -1139,6 +1139,15 @@ namespace
             st->activeJointMs, &st->activeTiming);
     }
 
+    // An announced press whose trigger goes alone: the debug line, and the record ends
+    void EndAlonePress(Player* player, LinkState* st)
+    {
+        DebugChat(player, Acore::StringFormat("{} goes alone, code {} ({}): {}", SpellLabel(st->activeTrigger), uint32(st->activeResult),
+            MWAbilityLink::ResultName(st->activeResult), st->lastWhy));
+        st->activeValid = false;
+        ++st->activeSerial;
+    }
+
     // ------------------------------------------------------------------ 29-L C3: target modes (PLAN-29L 2.2) and the two settings (2.4)
 
     // A unit's words in the pick lines: "<name> (player <low guid>)" or "<name> (creature <entry> guid <low guid>)", with its health
@@ -2978,10 +2987,7 @@ void MWAbilityLink::OnPrepare(Spell* spell)
 
     if (st->activeResult != RESULT_LINKED)
     {
-        DebugChat(player, Acore::StringFormat("{} goes alone, code {} ({}): {}", SpellLabel(st->activeTrigger), uint32(st->activeResult),
-            ResultName(st->activeResult), st->lastWhy));
-        st->activeValid = false;
-        ++st->activeSerial;
+        EndAlonePress(player, st);
         return;
     }
 
@@ -3040,6 +3046,14 @@ void MWAbilityLink::OnCast(Spell* spell)
     // announced here and its partner goes right after it
     if (!st->activeAnnounced && st->activeResult == RESULT_LINKED && st->activeTiming.mode == TIMING_INSTANT_PAIR)
         AnnouncePress(player, st);
+
+    // An instant trigger that goes alone is cast there too: its code goes out here, or the player never learns why (Lane Six 2026-12-21)
+    if (!st->activeAnnounced && st->activeResult != RESULT_LINKED)
+    {
+        AnnouncePress(player, st);
+        EndAlonePress(player, st);
+        return;
+    }
 
     if (!st->activeAnnounced || st->activeResult != RESULT_LINKED)
     {
