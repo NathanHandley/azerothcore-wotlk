@@ -6105,7 +6105,7 @@ void Player::_LoadServicePicks(PreparedQueryResult result)
     m_mwServicePicks.clear();
     m_mwServicePickFirstTryMS = 0;
     m_mwServicePickLastRefusal.clear();
-    m_mwServicePickGiveUpRefusals = 0;
+    m_mwServicePickGiveUpRefusedMS = 0;
     if (!result)
         return;
     do
@@ -6191,7 +6191,8 @@ void Player::_UpdateServicePickLanding(uint32 diff, uint8 world, uint8 plane, ui
     if (!permanent.empty())
     {
         // Lane Core M2: the give-up itself can have no way through.  When the new values close the Primary and no class would be open as the
-        // Primary (FindFallbackPrimaryClass, as ChangeClassMatrixAttributes asks it), or after 3 refused give-ups in the session, the picks end:
+        // Primary (FindFallbackPrimaryClass, as ChangeClassMatrixAttributes asks it), or after give-ups refused for over one hour of the session
+        // (M3), the picks end:
         // their rows are deleted in their own transaction, the old values and pair stay (a consistent state), one ERROR line gives both reasons.
         // Without this the rows would wait forever and N1 would refuse every switch and change of values
         std::string terminal;
@@ -6217,12 +6218,16 @@ void Player::_UpdateServicePickLanding(uint32 diff, uint8 world, uint8 plane, ui
                     GetName(), GetGUID().GetCounter(), permanent, valuesText, outcome);
                 return;
             }
-            if (++m_mwServicePickGiveUpRefusals < 3)
+            // Lane Core M3: most refusals pass (combat, a switch under way), so only an hour of them in the session ends the picks, as the
+            // landing's own cap
+            if (!m_mwServicePickGiveUpRefusedMS)
+                m_mwServicePickGiveUpRefusedMS = std::max<uint32>(getMSTime(), 1);
+            if (getMSTimeDiff(m_mwServicePickGiveUpRefusedMS, getMSTime()) <= 3600000)
             {
                 backOff(Acore::StringFormat("the give-up ({}) was refused: {}", permanent, refusal));
                 return;
             }
-            terminal = Acore::StringFormat("the give-up was refused 3 times this session (the last: {})", refusal);
+            terminal = Acore::StringFormat("the give-up was refused for over one hour this session (the last: {})", refusal);
         }
         CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
         CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_SERVICE_PICKS);
@@ -6237,7 +6242,7 @@ void Player::_UpdateServicePickLanding(uint32 diff, uint8 world, uint8 plane, ui
         m_mwServicePickRecords.clear();
         m_mwServicePickFirstTryMS = 0;
         m_mwServicePickLastRefusal.clear();
-        m_mwServicePickGiveUpRefusals = 0;
+        m_mwServicePickGiveUpRefusedMS = 0;
         m_mwBorderAttempts = 0;
         m_mwBorderRetryTimer = 0;
         return;
@@ -6421,7 +6426,7 @@ void Player::_OnServicePickLanded(uint8 servicePick, char const* path, std::stri
     m_mwServicePickRecords.clear();
     m_mwServicePickFirstTryMS = 0;
     m_mwServicePickLastRefusal.clear();
-    m_mwServicePickGiveUpRefusals = 0;
+    m_mwServicePickGiveUpRefusedMS = 0;
     m_mwBorderAttempts = 0;
     m_mwBorderRetryTimer = 0;
 }
