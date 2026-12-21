@@ -1031,6 +1031,17 @@ void WorldSession::HandleCharDeleteOpcode(WorldPacket& recvData)
 
     DropMWLoginIdentity("a character delete");      // MW-DEV 18.19a (MWLoginIdentity.h)
 
+    // MW-DEV 18.27 1A N1 (REVIEW-1827-1A): no delete while this session's character service request is in flight (its read is queued or its
+    // commit not answered), so a delete's rows can never go before a Full reset's identity and pick rows commit on another async worker
+    if (_mwServiceInFlight)
+    {
+        LOG_INFO("entities.player.character", "Account {} tried to delete character {} while a character service request is in flight; refused",
+            GetAccountId(), guid.ToString());
+        sScriptMgr->OnPlayerFailedDelete(guid, GetAccountId());
+        SendCharDelete(CHAR_DELETE_FAILED);
+        return;
+    }
+
     // Initiating
     uint32 initAccountId = GetAccountId();
 
