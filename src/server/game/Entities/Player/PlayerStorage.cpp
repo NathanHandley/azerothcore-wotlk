@@ -7782,6 +7782,8 @@ void Player::_LoadActions(PreparedQueryResult result)
             uint32 action = fields[1].Get<uint32>();
             uint8 type = fields[2].Get<uint8>();
             uint32 linkSpell = fields[3].Get<uint32>();     // MergedWorlds 29-E1: the Ability Link partner, 0 none
+            uint8 linkMode = fields[4].Get<uint8>();        // MergedWorlds 29-L C3: its target mode (0 the pair's default) and settings
+            uint8 linkFlags = fields[5].Get<uint8>();
 
             if (ActionButton* ab = addActionButton(button, action, type))
             {
@@ -7792,7 +7794,21 @@ void Player::_LoadActions(PreparedQueryResult result)
                 if (linkSpell)
                 {
                     if (type == ACTION_BUTTON_SPELL && button < MWAbilityLink::MAX_LINK_BUTTON && sSpellMgr->GetSpellInfo(linkSpell))
+                    {
                         ab->linkSpell = linkSpell;
+                        // MergedWorlds 29-L C3 (PLAN-29L 2.5): a mode past the enum reads as the pair's default and an unknown flag bit is dropped,
+                        // the row saved changed.  A known mode the pair does not offer is kept (the press reads it as the default: ResolveMode)
+                        uint8 const mode = linkMode < MWAbilityLink::MODE_COUNT ? linkMode : uint8(MWAbilityLink::MODE_DEFAULT);
+                        uint8 const flags = linkFlags & MWAbilityLink::LINK_FLAGS_KNOWN;
+                        ab->linkMode = mode;
+                        ab->linkFlags = flags;
+                        if (mode != linkMode || flags != linkFlags)
+                        {
+                            LOG_INFO("server.mwlink", "Player::_LoadActions: {} ({}) button {} link {}: mode {} flags {} read as mode {} flags {}",
+                                GetName(), GetGUID().GetCounter(), button, linkSpell, linkMode, linkFlags, mode, flags);
+                            ab->uState = ACTIONBUTTON_CHANGED;
+                        }
+                    }
                     else
                     {
                         LOG_INFO("server.mwlink", "Player::_LoadActions: {} ({}) button {} action {} type {}: link {} dropped (no spell button, or the partner does not exist)",
@@ -10015,6 +10031,8 @@ void Player::_SaveActions(CharacterDatabaseTransaction trans)
                 stmt->SetData(3, itr->second.GetAction());
                 stmt->SetData(4, uint8(itr->second.GetType()));
                 stmt->SetData(5, itr->second.linkSpell);        // MergedWorlds 29-E1: link_spell
+                stmt->SetData(6, itr->second.linkMode);         // MergedWorlds 29-L C3: link_mode, link_flags
+                stmt->SetData(7, itr->second.linkFlags);
                 trans->Append(stmt);
 
                 itr->second.uState = ACTIONBUTTON_UNCHANGED;
@@ -10024,10 +10042,12 @@ void Player::_SaveActions(CharacterDatabaseTransaction trans)
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_ACTION);
                 stmt->SetData(0, itr->second.GetAction());
                 stmt->SetData(1, uint8(itr->second.GetType()));
-                stmt->SetData(2, itr->second.linkSpell);        // MergedWorlds 29-E1: link_spell (the WHERE moves to 3-5)
-                stmt->SetData(3, GetGUID().GetRawValue());
-                stmt->SetData(4, itr->first);
-                stmt->SetData(5, m_activeSpec);
+                stmt->SetData(2, itr->second.linkSpell);        // MergedWorlds 29-E1: link_spell
+                stmt->SetData(3, itr->second.linkMode);         // MergedWorlds 29-L C3: link_mode, link_flags (the WHERE moves to 5-7)
+                stmt->SetData(4, itr->second.linkFlags);
+                stmt->SetData(5, GetGUID().GetRawValue());
+                stmt->SetData(6, itr->first);
+                stmt->SetData(7, m_activeSpec);
                 trans->Append(stmt);
 
                 itr->second.uState = ACTIONBUTTON_UNCHANGED;

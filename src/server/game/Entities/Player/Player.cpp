@@ -6946,6 +6946,8 @@ void Player::removeActionButton(uint8 button)
     {
         buttonItr->second.uState = ACTIONBUTTON_DELETED;    // saved, will deleted at next save
         buttonItr->second.linkSpell = 0;                    // MergedWorlds 29-E1: removing the button removes its link (design check S2)
+        buttonItr->second.linkMode = 0;                     // MergedWorlds 29-L C3: and its mode and settings
+        buttonItr->second.linkFlags = 0;
     }
 
     LOG_DEBUG("entities.player", "Action Button {} Removed from Player {}", button, GetGUID().ToString());

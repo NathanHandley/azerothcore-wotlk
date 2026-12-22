@@ -2474,6 +2474,8 @@ void Player::UpdateSpecCount(uint8 count)
             stmt->SetData(3, itr->second.GetAction());
             stmt->SetData(4, uint8(itr->second.GetType()));
             stmt->SetData(5, itr->second.linkSpell);    // MergedWorlds 29-E1: the second spec starts with the first's links
+            stmt->SetData(6, itr->second.linkMode);     // MergedWorlds 29-L C3: with their target modes and settings
+            stmt->SetData(7, itr->second.linkFlags);
             trans->Append(stmt);
         }
     }

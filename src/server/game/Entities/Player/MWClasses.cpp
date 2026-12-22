@@ -326,6 +326,21 @@ bool MWClassMgr::IsItemHeldByModule(ObjectGuid::LowType characterGuid, ObjectGui
     return false;
 }
 
+// MergedWorlds 29-L C3 (PLAN-29L 2.4): the Ability Link's crowd-control seam.  The handlers are frozen at startup (no lock); each answer is
+// read-only on the player's map thread
+bool MWClassMgr::IsBreakableControl(Unit const* target, SpellInfo const* partnerSpell, std::string* world) const
+{
+    for (MWClassWorldHandler const* handler : _worldHandlers)
+    {
+        if (!handler || !handler->IsBreakableControl(target, partnerSpell))
+            continue;
+        if (world)
+            *world = handler->GetName();
+        return true;
+    }
+    return false;
+}
+
 uint8 MWClassMgr::GetClassByte(MWClassId cls) const
 {
     MWClassInfo const* info = GetClassInfo(cls);

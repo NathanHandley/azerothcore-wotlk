@@ -19,6 +19,19 @@
  *   - 29-L T3: the five named entry and exit flares (D1229, their kits in PlayerAbilityLink.cpp; .mwlink flares), melee placement beside the
  *     target (D1227), the area target search's guard (D1224, IsApparitionEntry in Spell.cpp's WorldObjectSpellTargetCheck), removal when a game
  *     form starts (Player::BeginGameForm).
+ *   - 29-L C1 (E:\MW\mw-dev\scratch\lane\29L\PLAN-29L.md Rev 2: 2.1, 2.9, 2.10, 2.11): the pair rule.  The 29-E1 gate (PassesE1Gate) and kind
+ *     equality are gone; IsUtilitySpell (decisive or plain utility effects, or MWLinkExclusion.dbc by id) refuses as REASON_UTILITY inside
+ *     IsExcludedSpell; a first-effect target type with no target mode refuses as NO_KIND, named; the Reason numbers and keys are the client
+ *     mirror's (WorldClient\MWAbilityLink_Scripts.cpp); .mwlink utility <world> (the census) and .mwlink kinds <spell> [partner].
+ *   - 29-L C2 (PLAN-29L Rev 2: 2.3, 2.8 Q-R3/Q-R4/Q-R6/Q-R7): timing and cost.  PlanTiming blends a pair whose two spells cost the same power
+ *     (joint (T + P) / 2, a surcharge up to 1.5 x the larger cost, checked at the press and the finish, taken at the finish) or aligns it (joint
+ *     max(T, P), the partner starts J - P after the press); an instant pair goes at once.  The partner's start (StartPartner) summons the
+ *     apparition; 0x564 result 16 and a 9-byte tail (timing, start delay, surcharge).
+ *   - 29-L C3 (PLAN-29L Rev 2: 2.2, 2.4, 2.5, 2.8 Q-R2): target modes and the two per-link settings.  A link carries a target mode and flags
+ *     (ActionButton::linkMode / linkFlags, character_action.link_mode / link_flags; 0x562 and 0x563 tails); the press checks that a unit valid for
+ *     the mode exists (Prevent Cast refuses the trigger in the CheckCast hook, code 15; Ignore goes alone, code 13), the partner's start picks
+ *     the target (Self, Same Target, the HP modes, Focus from 0x561's tail, Follow the Trigger) and runs the crowd-control test (Skip on CC,
+ *     code 14; MWClassWorldHandler::IsBreakableControl is the world seam).  The offering rule (GetOfferedModes) is the client mirror's too.
  *
  * Kept out of Player.h on purpose: the per-player state lives in Player::CustomData (key "MWAbilityLink"), nothing of it is saved but the link
  * on the button.  The spell hooks, the player hooks and the .mwlink GM table are in scripts/Commands/cs_mwlink.cpp; the opcode handlers in
@@ -30,6 +43,7 @@
 
 #include "DatabaseEnvFwd.h"
 #include "Define.h"
+#include "ObjectGuid.h"
 #include <string>
 #include <vector>
 
@@ -37,7 +51,9 @@ class Creature;
 class Player;
 class Spell;
 class SpellInfo;
+class Unit;
 class WorldPacket;
+enum SpellCastResult : uint8;      // SharedDefines.h (29-L C3: OnCheckCast)
 
 namespace MWAbilityLink
 {
@@ -54,16 +70,23 @@ namespace MWAbilityLink
         RESULT_LINKED           = 0,    // decided: joint cast
         RESULT_LINK_COOLDOWN    = 1,
         RESULT_PARTNER_COOLING  = 2,
-        RESULT_RANGE_OR_SIGHT   = 3,
+        RESULT_RANGE_OR_SIGHT   = 3,    // 29-L C3: the one unit of Same Target or Focus, or a Place partner's spot, out of range or sight (Ignore)
         RESULT_COSTS            = 4,
-        RESULT_KIND             = 5,
+        RESULT_KIND             = 5,    // 29-E1's one-enemy shape: not sent since 29-L C3 (the target modes replace it); kept for its number
         RESULT_MOVING           = 6,
-        RESULT_NOT_LINKABLE     = 7,    // the pair now, a locked partner, an instant now, the cast-time cheat; "not in 29-E1"
+        RESULT_NOT_LINKABLE     = 7,    // the pair now, a locked partner, the cast-time cheat
         RESULT_PARTNER_REFUSED  = 8,    // waits for the dry CheckCast (29-L2)
         RESULT_LINK_OFF         = 9,
         RESULT_PARTNER_FAILED   = 10,   // the partner failed at the finish, or the trigger never finished (the expiry step)
         RESULT_INTERRUPTED      = 11,
         RESULT_WENT             = 12,
+        // MergedWorlds 29-L C3 (PLAN-29L 2.4, 2.5): 13 and 14 go alone (the trigger alone, no link cooldown; at the press, or ending the record at
+        // the partner's start); 15 refuses the press (Prevent Cast: the trigger's cast fails, neither casts; no record, kind 2 at once)
+        RESULT_SKIPPED_NO_TARGET = 13,  // no unit valid for the link's target mode (If no target: Ignore Triggered), or none at the partner's start
+        RESULT_SKIPPED_CONTROL  = 14,   // Skip on crowd control: the partner would break a crowd-control aura on its target
+        RESULT_REFUSED_NO_TARGET = 15,  // If no target: Prevent Cast, and no unit valid for the mode at the press
+        // MergedWorlds 29-L C2: 16, an aligned partner started after the press (kind 2, mid-cast; the tail's delay)
+        RESULT_PARTNER_STARTED  = 16,
         RESULT_NONE             = 0xFF
     };
 
@@ -82,6 +105,117 @@ namespace MWAbilityLink
         KIND_AROUND = 5,
         KIND_CONE   = 6
     };
+
+    // MergedWorlds 29-L C3 (PLAN-29L 2.2): a link's target mode.  Stored in character_action.link_mode and carried by 0x562 and 0x563: the numbers
+    // are wire and storage values, final once landed (appends only).  0 is the pair's default (every row from before 29-L C3, a 0x562 without its
+    // tail, PLAN-29L 2.12's macro press), resolved by GetDefaultMode at each use; a stored mode the pair does not offer is read as 0
+    enum TargetMode : uint8
+    {
+        MODE_DEFAULT                  = 0,
+        MODE_SELF                     = 1,
+        MODE_SAME_TARGET              = 2,
+        MODE_PLAYER_HIGHEST_MAX_HP    = 3,
+        MODE_PLAYER_LOWEST_CURRENT_HP = 4,
+        MODE_FOCUS                    = 5,
+        MODE_ENEMY_LOWEST_CURRENT_HP  = 6,
+        MODE_ENEMY_HIGHEST_MAX_HP     = 7,
+        MODE_FOLLOW_TRIGGER           = 8,
+        MODE_COUNT
+    };
+    // MergedWorlds 29-L C3 (PLAN-29L 2.4): the two per-link check settings, character_action.link_flags (0: Ignore Triggered, no CC skip)
+    enum LinkFlag : uint8
+    {
+        LINK_FLAG_PREVENT_CAST  = 0x01,     // If no target: Prevent Cast (clear: Ignore Triggered)
+        LINK_FLAG_SKIP_ON_CC    = 0x02,     // Skip on crowd control
+        LINK_FLAGS_KNOWN        = 0x03
+    };
+    // MergedWorlds 29-L C3 (PLAN-29L 2.2's rows): a spell's side, from GetTargetKind (the C1 map) and, for TARGET_UNIT_TARGET_ANY, its effects'
+    // signs.  The client mirror computes the same from Spell.dbc (GetTargetKind, IsPositiveEffect)
+    enum LinkSide : uint8
+    {
+        SIDE_NONE   = 0,                    // KIND_NONE: no target mode
+        SIDE_SELF   = 1,                    // KIND_SELF (most songs)
+        SIDE_FRIEND = 2,                    // KIND_FRIEND: ALLY, PARTY, RAID, ANY with every effect positive
+        SIDE_ENEMY  = 3,                    // KIND_ENEMY: ENEMY, ANY with every effect negative
+        SIDE_TWO    = 4,                    // ANY whose first effect's TargetA is TARGET_UNIT_TARGET_ANY and whose effects are of both signs
+        SIDE_FOLLOW = 5                     // KIND_PLACE, KIND_AROUND, KIND_CONE: Follow the Trigger
+    };
+    LinkSide GetLinkSide(SpellInfo const* spellInfo);
+    // The offering rule (PLAN-29L 2.2's table), on the two spells only, so the client mirror computes the same set (T6b):
+    //   partner SELF:   Self.  Default Self
+    //   partner FRIEND: Self (unless the partner has SPELL_ATTR1_EXCLUDE_CASTER), Same Target (when the trigger's side is FRIEND or TWO), Player
+    //                   Highest Max HP, Player Lowest Current HP, Focus.  Default Same Target, else Self, else Player Lowest Current HP
+    //   partner ENEMY:  Same Target (when the trigger's side is ENEMY or TWO), Focus, Enemy Lowest Current HP, Enemy Highest Max HP.  Default Same
+    //                   Target, else Enemy Lowest Current HP
+    //   partner TWO:    the FRIEND and the ENEMY lists (Same Target when the trigger's side is FRIEND, ENEMY or TWO).  Default Same Target, else
+    //                   Self, else Player Lowest Current HP
+    //   partner FOLLOW: Follow the Trigger.  Default Follow
+    //   partner NONE:   nothing (CheckPair refuses it as NO_KIND)
+    // Returns the bit set (1 << mode); bit 0 (MODE_DEFAULT) is set whenever any mode is offered
+    uint32 GetOfferedModes(SpellInfo const* trigger, SpellInfo const* partner);
+    TargetMode GetDefaultMode(SpellInfo const* trigger, SpellInfo const* partner);
+    // The mode a press uses: stored when the pair offers it and it is not MODE_DEFAULT, else GetDefaultMode
+    TargetMode ResolveMode(SpellInfo const* trigger, SpellInfo const* partner, uint8 stored);
+    char const* TargetModeName(uint8 mode);
+    // "Same Target 2, Focus 5, ...; default Same Target 2" (.mwlink kinds, the logs)
+    std::string DescribeOffer(SpellInfo const* trigger, SpellInfo const* partner);
+    // MergedWorlds 29-L C3 (PLAN-29L 2.4): the core crowd-control test.  True when target has an aura with a control mechanic (POLYMORPH, SAPPED,
+    // SLEEP, FEAR, HORROR, BANISH, CHARM) whose AuraInterruptFlags include TAKE_DAMAGE or DIRECT_DAMAGE; auraId: the first such aura's spell.  The
+    // caller asks it only when the partner's effect on that target is negative; IsBreakableControl adds the world handlers' seam
+    bool HasBreakableControlAura(Unit const* target, uint32* auraId = nullptr);
+    // The core test, then MWClassWorldHandler::IsBreakableControl of every registered world handler (MWClassMgr::IsBreakableControl)
+    bool IsBreakableControl(Unit const* target, SpellInfo const* partnerSpell, std::string* what = nullptr);
+
+    // MergedWorlds 29-L C1 (PLAN-29L 2.9): why a pair does not link, numbered and keyed as the client mirror's Reason (MWAbilityLink_Scripts.cpp
+    // REASON_*, REASON_KEYS), so the server and the client name the same first reason.  Appends only: a key keeps its number.  OTHER_KIND, INSTANT
+    // and KIND_NOT_YET are retired (kind equality and the 29-E1 gate are gone) and never returned
+    enum Reason : uint8
+    {
+        REASON_NONE = 0,
+        REASON_NO_SPELL,
+        REASON_SELF_LINK,
+        REASON_NOT_KNOWN,
+        REASON_PASSIVE,
+        REASON_CHANNEL,
+        REASON_AUTO_REPEAT,
+        REASON_NEXT_SWING,
+        REASON_MOUNT,
+        REASON_ITEM_TARGET,
+        REASON_TRADESKILL,
+        REASON_NOT_SEATED,
+        REASON_SAME_WORLD,
+        REASON_NO_KIND,                                 // "<spell> has no target mode for target type N" (the trigger's first)
+        REASON_OTHER_KIND,                              // retired by 29-L C1 (kind equality gone): never returned
+        REASON_GAME_FORM,
+        REASON_INSTANT,                                 // retired by 29-L C1 (the 29-E1 gate gone): never returned
+        REASON_KIND_NOT_YET,                            // retired by 29-L C1 (the 29-E1 gate gone): never returned
+        REASON_NOT_WOW_EQ,                              // Nathan 2026-12-15: only a WoW (world 0) and an EverQuest (world 5) ability link
+        REASON_UTILITY,                                 // 29-L C1: non-combat utility (IsUtilitySpell)
+        REASON_COUNT
+    };
+    static_assert(REASON_NOT_WOW_EQ == 18 && REASON_UTILITY == 19 && REASON_COUNT == 20, "29-L C1: the client mirror's reason numbers");
+    // The client's REASON_KEYS ("" for NONE, "UTILITY", ...)
+    char const* ReasonKey(Reason reason);
+
+    // MergedWorlds 29-L C1 (PLAN-29L 2.11): which half of the utility rule a spell meets.  DECISIVE: any effect is a TELEPORT_UNITS with TargetA or
+    // TargetB TARGET_DEST_DB or TARGET_DEST_HOME, a BIND, a SUMMON_PLAYER, a RESURRECT, RESURRECT_NEW or SELF_RESURRECT.  PLAIN: at least one
+    // non-empty effect, and every non-empty effect an APPLY_AURA of TRACK_CREATURES, TRACK_RESOURCES or TRACK_STEALTHED, an OPEN_LOCK, SKINNING,
+    // DISENCHANT, PROSPECTING or MILLING (DUMMY and SCRIPT_EFFECT block).  TRANS_DOOR is in neither (Hunter traps use it): portals and rituals come
+    // by id (MWLinkExclusion.dbc, PLAN-29L 2.10)
+    enum UtilityRule : uint8
+    {
+        UTILITY_NONE     = 0,
+        UTILITY_DECISIVE = 1,
+        UTILITY_PLAIN    = 2
+    };
+    UtilityRule GetUtilityRule(SpellInfo const* spellInfo);
+    // MWLinkExclusion.dbc holds the spell (optional file: missing = empty).  reason: the row's Reason (1 portal, 2 summoning ritual, 3 scripted
+    // teleport, 4 other utility, ruled)
+    bool IsUtilitySpellId(uint32 spellId, uint32* reason = nullptr);
+    // The client's IsUtilitySpell: on the id list, or the effect rule says DECISIVE or PLAIN
+    bool IsUtilitySpell(SpellInfo const* spellInfo);
+    // The TargetA GetTargetKind reads: the first non-empty effect's (0: none).  Named in NO_KIND's text
+    uint32 FirstTargetA(SpellInfo const* spellInfo);
 
     // The world settings (worldserver.conf MW.AbilityLink.<name>); read at startup and at .reload config, overridden live by .mwlink tune
     enum Setting : uint8
@@ -151,26 +285,76 @@ namespace MWAbilityLink
     std::vector<std::string> DescribeSettings();
     bool TuneSetting(std::string const& key, std::string const& value, std::string& reply);
 
-    // Rules (spec 3.2, 3.3; the 29-E1 gate)
+    // Rules (spec 3.2, 3.3; PLAN-29L 2.1 and 2.9: the 29-E1 gate and kind equality are gone since 29-L C1)
+    // The first effect's TargetA as a target kind (KIND_NONE: that target type has no target mode, PLAN-29L 2.9)
     TargetKind GetTargetKind(SpellInfo const* spellInfo);
     char const* TargetKindName(TargetKind kind);
     char const* ResultName(uint8 result);
     // The world of the first seated class (Primary, Secondary, Bonus) that owns the spell; MW_CLASS_WORLD_NONE for none
     uint8 GetOwnerWorld(Player const* player, uint32 spellId);
-    bool IsExcludedSpell(SpellInfo const* spellInfo, std::string& why);
-    bool PassesE1Gate(SpellInfo const* trigger, SpellInfo const* partner, std::string& why);
+    // reason (29-L C1): the client's key for the refusal (PASSIVE ... TRADESKILL, UTILITY), REASON_NONE when not excluded
+    bool IsExcludedSpell(SpellInfo const* spellInfo, std::string& why, Reason* reason = nullptr);
     // atPress: the partner must be castable now (HasActiveSpell, design check M3); otherwise known or learned-and-locked is enough (spec 3.2
-    // rule 1).  Returns false with a one-line reason
-    bool CheckPair(Player* player, uint32 trigger, uint32 partner, bool atPress, std::string& why);
+    // rule 1).  Returns false with a one-line reason; reason (29-L C1) the client's key for it
+    bool CheckPair(Player* player, uint32 trigger, uint32 partner, bool atPress, std::string& why, Reason* reason = nullptr);
+    // 29-L C1 (PLAN-29L 2.10): .mwlink utility <world>, the census of the world's class spells: (a) the effect rule's decisive and plain hits and
+    // the borderline spells it keeps, (b) every TRANS_DOOR spell with its gameobject's type, (c) DUMMY or SCRIPT_EFFECT-only spells whose name,
+    // script or EverQuest dummy type is a teleport, bind or tracking, (d) the proposed MWLinkExclusion.dbc rows, (e) the spells with no target mode
+    std::vector<std::string> UtilityCensus(uint8 world);
+
+    // MergedWorlds 29-L C2 (PLAN-29L 2.3, 2.8): a press's timing and cost.  An instant counts as 0 ms.
+    //   - BLEND: both spells have a power cost above 0 of the same power type (any type, Q-R3; health is not a power, so a health cost never
+    //     blends), and not both instant.  Joint = (T + P) / 2 (whole ms, rounded down).  Surcharge = max(0, ceil(1.5 x max(cT, cP)) - (cT + cP)),
+    //     of that power: checked at the press (cT + cP + surcharge) and at the finish (cP + surcharge), taken at the finish just before the
+    //     partner's cast (Q-R4).  The partner starts at the press.
+    //   - ALIGN: otherwise.  Joint = max(T, P); the partner starts J - P after the press (an instant partner: at the finish), no surcharge.
+    //   - INSTANT_PAIR: both instant (Q-R7): joint 0, the partner goes right after the trigger, each pays its own cost, no blend
+    enum TimingMode : uint8
+    {
+        TIMING_NONE         = 0,                        // not a linked press (or no plan yet)
+        TIMING_BLEND        = 1,
+        TIMING_ALIGN        = 2,
+        TIMING_INSTANT_PAIR = 3
+    };
+    struct Timing
+    {
+        uint8 mode = TIMING_NONE;
+        uint32 triggerMs = 0;       // the trigger's own cast time at the press (0: instant)
+        uint32 partnerMs = 0;       // the partner's cast time for the player at the press (0: instant)
+        uint32 jointMs = 0;
+        uint32 startDelayMs = 0;    // the partner's start after the press: 0 for BLEND and INSTANT_PAIR, J - P for ALIGN
+        uint32 triggerPower = 0;    // Powers, as Unit::GetSpellPowerType gives it (POWER_HEALTH 0xFFFFFFFE included; shown as -2)
+        uint32 partnerPower = 0;
+        uint32 triggerCost = 0;
+        uint32 partnerCost = 0;
+        uint32 surcharge = 0;       // BLEND only, of partnerPower (= triggerPower)
+    };
+    // The rule above, on numbers only (negative times and costs count as 0)
+    Timing PlanTiming(int32 triggerMs, int32 partnerMs, uint32 triggerPower, int32 triggerCost, uint32 partnerPower, int32 partnerCost);
+    // The plan for a press now without the trigger's Spell (.mwlink kinds): both costs from SpellInfo::CalcPowerCost, both times from CalcCastTime
+    Timing PlanTimingNow(Player* player, SpellInfo const* trigger, SpellInfo const* partner);
+    char const* TimingName(uint8 mode);
+    // "blend: trigger 3000 ms, partner 1500 ms, joint 2250 ms, partner start +0 ms; costs 95 + 33 of power 0 / 0, surcharge 15" (logs, .mwlink kinds)
+    std::string DescribeTiming(Timing const& timing);
 
     // Bars (29-L1 slice).  SetLink runs 0x562's rules; fromClient adds the token bucket (29-E2b).  The caller sends the chat line and 0x563.
-    // SendActionLinks pays an echo owed for a set refused for rate
-    bool SetLink(Player* player, uint8 button, uint32 trigger, uint32 partner, bool fromClient, std::string& why);
+    // SendActionLinks pays an echo owed for a set refused for rate.  MergedWorlds 29-L C3 (PLAN-29L 2.5): mode and flags are the link's target
+    // mode and settings (0x562's tail; 0 and 0 without it): a mode the pair does not offer, or an unknown flag bit, refuses the set; an unlink
+    // stores 0 and 0.  0x563 carries them in a tail after the list
+    bool SetLink(Player* player, uint8 button, uint32 trigger, uint32 partner, bool fromClient, std::string& why, uint8 mode = MODE_DEFAULT,
+        uint8 flags = 0);
     void SendActionLinks(Player const* player);
-    void SendLinkState(Player* player, uint8 kind, uint8 result, uint8 castCount, uint32 trigger, uint32 partner, uint32 jointMs);
+    // 29-L C2: timing (a press's plan) fills the 9-byte tail (timing mode, the partner's start delay, the surcharge); null: zeros
+    void SendLinkState(Player* player, uint8 kind, uint8 result, uint8 castCount, uint32 trigger, uint32 partner, uint32 jointMs,
+        Timing const* timing = nullptr);
 
-    // The press (29-L2 slice).  StoreIntent is 0x561 (armed = .mwlink arm: any cast count, 30 s)
-    bool StoreIntent(Player* player, uint8 castCount, uint32 trigger, uint32 partner, uint8 button, bool armed, std::string& why);
+    // The press (29-L2 slice).  StoreIntent is 0x561 (armed = .mwlink arm: any cast count, 30 s).  MergedWorlds 29-L C3 (Q-R2): focus is 0x561's
+    // tail (the client's focus when the link's mode is Focus, else empty), read at the press
+    bool StoreIntent(Player* player, uint8 castCount, uint32 trigger, uint32 partner, uint8 button, bool armed, std::string& why,
+        ObjectGuid focus = ObjectGuid::Empty);
+    // MergedWorlds 29-L C3 (PLAN-29L 2.4): the press's Prevent Cast refusal, from the CheckCast hook (strict, before the cast-time hook): a press
+    // whose link has Prevent Cast and no unit valid for its mode fails with SPELL_FAILED_NO_VALID_TARGETS and 0x564 code 15
+    void OnCheckCast(Spell* spell, bool strict, SpellCastResult& res);
     void OnCalcCastTime(Spell* spell, int32& castTime);
     void OnPrepare(Spell* spell);
     void OnCancel(Spell* spell);

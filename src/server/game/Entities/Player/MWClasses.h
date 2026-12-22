@@ -32,6 +32,7 @@
 class Creature;
 class Item;
 class Player;
+class SpellInfo;
 class Unit;
 class WorldLocation;
 class WorldPacket;
@@ -1251,6 +1252,16 @@ public:
     // WoW look (display and bytes) instead.  False at a later request: the core sends the WoW bytes with the creature's display (a LOG_DEBUG line).
     virtual bool BuildApparitionMirrorData(Player* /*player*/, Creature const* /*apparition*/, uint8 /*classSlot*/, WorldPacket& /*data*/) const { return false; }
 
+    // MergedWorlds 29-L C3 (PLAN-29L 2.4, the Ability Link's Skip on crowd control): true when target holds a crowd control of this world that
+    // partnerSpell's landing would break by this module's rule (Lane CoH, CoH-Q5: EverQuest mez, if its break is not by AuraInterruptFlags).
+    // The core asks it only for a hostile partner (an enemy partner, a two-sided one on an enemy, a non-positive Place, Around or Cone partner)
+    // with the setting on, after its own test (an aura with a control mechanic POLYMORPH, SAPPED, SLEEP, FEAR, HORROR, BANISH or CHARM whose
+    // AuraInterruptFlags include TAKE_DAMAGE or DIRECT_DAMAGE: MWAbilityLink::HasBreakableControlAura) said no, and of every registered world's
+    // handler in world order (MWClassMgr::IsBreakableControl); the first true skips the partner.  The default (false) leaves the core test alone.
+    // Answer for this world's controls only.  Read-only, memory only: the player's map thread, at the press or the partner's start; target is on
+    // that map
+    virtual bool IsBreakableControl(Unit const* /*target*/, SpellInfo const* /*partnerSpell*/) const { return false; }
+
     // Research 18 chunk 18.14 (R2.6 D604): the sub-key of this world's last position (mw_character_world_position.sub) for the character now.
     // Default 0 (one position per world).  Primal Earth's handler answers the side (0 Hero, 1 Villain; chunk 18.25).  Memory only, any thread
     // that runs the player
@@ -1451,6 +1462,9 @@ public:
     bool CanInventoryHoldWorldItem(Player const* player, ItemTemplate const* proto, uint8 inventory, uint8 placeWorld) const;
     // Chunk W2a (W2.7): MWClassWorldHandler::IsItemHeldByModule of every registered world handler in world order; the first true wins
     bool IsItemHeldByModule(ObjectGuid::LowType characterGuid, ObjectGuid::LowType itemGuid, std::string& where) const;
+    // MergedWorlds 29-L C3 (PLAN-29L 2.4): MWClassWorldHandler::IsBreakableControl of every registered world handler in world order; the first
+    // true wins (world: its handler's name).  False with no handler: the core test alone (MWAbilityLink::IsBreakableControl runs it first)
+    bool IsBreakableControl(Unit const* target, SpellInfo const* partnerSpell, std::string* world = nullptr) const;
     // Rows of mw_class_stage loaded (the startup line and GM .mwclass registry)
     uint32 GetClassStageRowCount() const { return _classStageRows; }
 
