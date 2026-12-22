@@ -1157,7 +1157,8 @@ void WorldSession::HandlePlayerLoginOpcode(WorldPacket& recvData)
     TakeMWLoginIdentityForLogin(playerGuid);
 
     // MW-DEV 18.27 piece 2: a waiting Race change does not refuse the login as a Full reset does, so its commit has to: a login that read the rows from
-    // before the commit would save the old race and the flag back over it.  The commit's answer (milliseconds) ends it
+    // before the commit would save the old race and the flag back over it.  The commit's answer (milliseconds) ends it.  The guard is this session's: a
+    // player who disconnects and is back within those milliseconds comes with a new session, which does not know of it (accepted, Lane Core 2026-12-22)
     if (_mwRaceChangeCommitting == playerGuid)
     {
         LOG_INFO("server.mwclass", "character service: login refused: account {} character {}'s Race change is being written", GetAccountId(), playerGuid.GetCounter());
