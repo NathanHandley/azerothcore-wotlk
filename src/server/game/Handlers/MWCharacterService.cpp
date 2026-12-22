@@ -133,15 +133,15 @@ namespace
     uint8 CheckRaceChangeLocks(CharacterCreateInfo const& info, MWCreateBlock const& block, MWCharacterServiceQueryHolder const& holder, uint8 storedRace, uint8 storedGender,
         uint8 storedClass, std::string& why)
     {
-        if (info.Gender != storedGender)
+        if (info.GetGender() != storedGender)
         {
-            why = Acore::StringFormat("a Race change keeps the gender ({}, sent {})", GenderText(storedGender), GenderText(info.Gender));
+            why = Acore::StringFormat("a Race change keeps the gender ({}, sent {})", GenderText(storedGender), GenderText(info.GetGender()));
             return MW_CHARACTER_SERVICE_REASON_MALFORMED;
         }
         // The race is looked up first: TeamIdForRace writes an ERROR line for one that is none
-        if (!sChrRacesStore.LookupEntry(info.Race) || Player::TeamIdForRace(info.Race) != Player::TeamIdForRace(storedRace))
+        if (!sChrRacesStore.LookupEntry(info.GetRace()) || Player::TeamIdForRace(info.GetRace()) != Player::TeamIdForRace(storedRace))
         {
-            why = Acore::StringFormat("a Race change keeps the faction (race {} to {})", uint32(storedRace), uint32(info.Race));
+            why = Acore::StringFormat("a Race change keeps the faction (race {} to {})", uint32(storedRace), uint32(info.GetRace()));
             return MW_CHARACTER_SERVICE_REASON_MALFORMED;
         }
 
