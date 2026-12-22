@@ -31,6 +31,16 @@ namespace MWLinkPartnerHooks
     typedef void (*WentFunction)(Player* player, SpellInfo const* spellInfo);
 
     AC_GAME_API extern WentFunction Went;
+
+    // Around the partner's own cast (mod-everquest's Elemental Balance).  The core's scripts run before the modules', so at CastStart the modules' cast hook
+    // of the trigger has not run yet.  CastEnd comes after every CastStart, went or not
+    typedef void (*CastStartFunction)(Player* player, uint32 trigger, SpellInfo const* spellInfo);
+
+    AC_GAME_API extern CastStartFunction CastStart;
+
+    typedef void (*CastEndFunction)(Player* player, SpellInfo const* spellInfo, bool went);
+
+    AC_GAME_API extern CastEndFunction CastEnd;
 }
 
 #endif

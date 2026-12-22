@@ -94,6 +94,8 @@
 MWLinkPartnerHooks::InstantInMeleeFunction MWLinkPartnerHooks::InstantInMelee = nullptr;
 MWLinkPartnerHooks::InMeleeFunction MWLinkPartnerHooks::InMelee = nullptr;
 MWLinkPartnerHooks::WentFunction MWLinkPartnerHooks::Went = nullptr;
+MWLinkPartnerHooks::CastStartFunction MWLinkPartnerHooks::CastStart = nullptr;
+MWLinkPartnerHooks::CastEndFunction MWLinkPartnerHooks::CastEnd = nullptr;
 
 namespace
 {
@@ -3836,6 +3838,8 @@ void MWAbilityLink::OnCast(Spell* spell)
             surchargeTaken = timing.surcharge;
         }
 
+        if (MWLinkPartnerHooks::CastStart)
+            MWLinkPartnerHooks::CastStart(player, trigger, partnerInfo);
         st->castingPartner = true;
         SpellCastResult castResult = SPELL_FAILED_DONT_REPORT;
         {
@@ -3851,6 +3855,8 @@ void MWAbilityLink::OnCast(Spell* spell)
                 castResult = player->CastSpell(target, partner, PARTNER_CAST_FLAGS);
         }
         st->castingPartner = false;
+        if (MWLinkPartnerHooks::CastEnd)
+            MWLinkPartnerHooks::CastEnd(player, partnerInfo, castResult == SPELL_CAST_OK);
 
         if (castResult == SPELL_CAST_OK)
         {
@@ -4268,7 +4274,6 @@ Creature* MWAbilityLink::ShowAssault(Player* player, uint32 spellId, Unit* targe
     if (!IsEnabled() || !row)
         return nullptr;
     LinkState* st = GetState(player);
-    uint64 const until = NowMs() + ms;
 
     // A linked partner's apparition was dressed and placed at the partner's start
     Creature* creature = st->castingPartner ? FindAssaultApparition(player, st, spellId) : nullptr;
@@ -4291,6 +4296,7 @@ Creature* MWAbilityLink::ShowAssault(Player* player, uint32 spellId, Unit* targe
     form = st->apparitionForm;
     creature->SetUInt32Value(UNIT_NPC_EMOTESTATE, 0);
     creature->SetSheath(row->ranged ? SHEATH_STATE_RANGED : SHEATH_STATE_MELEE);
+    uint64 const until = NowMs() + std::max(ms, MWAssault::GetHoldMs(form));
     st->assaultUntilMs = until;
     ScheduleLeave(player, st, until);
     return creature;

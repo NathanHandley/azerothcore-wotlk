@@ -912,7 +912,7 @@ namespace
             }
             WeaponAttackType const attType = WeaponAttackType(hand);
             uint64 const next = due + itr->numbers.GetSwingMs(attType);
-            itr->nextMs[hand] = next < itr->startMs + MWAssault::DURATION_MS ? next : 0;
+            itr->nextMs[hand] = MWAssault::IsHitInTime(itr->numbers.form, next - itr->startMs) ? next : 0;
 
             // The apparition follows a target that ran, and swings; the hit itself needs the target in the ability's range and in sight
             Creature* apparition = MWAbilityLink::SwingAssault(player, itr->spell, target, itr->numbers, attType);

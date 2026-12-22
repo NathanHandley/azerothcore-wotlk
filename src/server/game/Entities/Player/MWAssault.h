@@ -25,8 +25,19 @@ class SpellInfo;
 
 namespace MWAssault
 {
-    // The apparition attacks this long after the cast: a hit due at its end no longer comes
+    // The apparition attacks this long after the cast: a hit due at its end no longer comes, but the cat's does (Nathan 2026-12-22: its fourth, at 3.0 s)
     constexpr uint32 DURATION_MS = 3000;
+
+    constexpr bool IsHitInTime(ShapeshiftForm form, uint64 afterMs)
+    {
+        return afterMs < DURATION_MS || (form == FORM_CAT && afterMs == DURATION_MS);
+    }
+
+    // How long the apparition is kept: the cat's a little longer, so it is still there for the hit at the end
+    constexpr uint32 GetHoldMs(ShapeshiftForm form)
+    {
+        return DURATION_MS + (form == FORM_CAT ? 250 : 0);
+    }
 
     // The weapons a ranged Assault can use, for the refusal's text
     constexpr uint32 RANGED_WEAPON_MASK = (1 << ITEM_SUBCLASS_WEAPON_BOW) | (1 << ITEM_SUBCLASS_WEAPON_GUN) | (1 << ITEM_SUBCLASS_WEAPON_CROSSBOW) |
