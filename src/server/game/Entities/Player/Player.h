@@ -3056,6 +3056,18 @@ public:
     [[nodiscard]] static float GetMetaFactor(float bonus) { return bonus > -100.0f ? 1.0f + bonus / 100.0f : 0.0f; }
     [[nodiscard]] bool IsMetaStatLiveHere(uint16 stat) const;
     [[nodiscard]] bool IsMetaSystemCast(uint32 spellId) const;
+    // MergedWorlds T1314 (PlayerMetaCast.cpp): the keystones 67, 70 and 74 for every engine.  HasMetaKeystone: held and the MetaMech rows are loaded.
+    // GetMetaKeystoneCastFactor: 74 on a heal (spellId 0: no core spell to look up) times 70's step, asked once at the cast's start.
+    // GetMetaFocusDamageFactor: 67's Damage Done.  IsMetaOwnHealBlocked, ModifyMetaOwnHeal, GetMetaOwnRegenModifier: 74's own healing above its share
+    [[nodiscard]] bool HasMetaKeystone(MWMetaStat stat) const;
+    [[nodiscard]] static int32 GetMetaOscillationPct(uint32* msToNext = nullptr);
+    [[nodiscard]] static bool IsMetaHealingSpell(SpellInfo const* spellInfo);
+    [[nodiscard]] float GetMetaKeystoneCastFactor(bool isHeal, uint32 spellId = 0) const;
+    [[nodiscard]] int32 ApplyMetaKeystoneCastTime(SpellInfo const* spellInfo, int32 castTime) const;
+    [[nodiscard]] float GetMetaFocusDamageFactor() const;
+    [[nodiscard]] bool IsMetaOwnHealBlocked(Unit const* healer) const;
+    [[nodiscard]] static uint32 ModifyMetaOwnHeal(Unit const* healer, Unit const* target, uint32 heal);
+    [[nodiscard]] int32 GetMetaOwnRegenModifier(AuraType type) const;
     void FlushMetaCooldownDeltas(uint32 onlySpellId = 0);     // 30-M3b-core: stat 46's change to the client's cooldown lock, after the go (probe p46); T1249: one spell's only
     [[nodiscard]] bool IsMetaStatCapped(uint16 stat) const;
     [[nodiscard]] static float GetMetaControllerBonus(Unit const* unit, MWMetaStat stat);
