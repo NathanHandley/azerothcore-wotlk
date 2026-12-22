@@ -928,7 +928,7 @@ void WorldSession::HandleMWCharacterServiceState(ObjectGuid guid, MWCharacterSer
         uint8 flags = 0;
         uint8 pickSlot = 0;
         uint16 pickClassId = 0;
-        struct Held { uint32 key; uint16 classId; uint8 level; };
+        struct Held { uint32 key; uint16 classId; uint8 level; uint32 classFlags; };
         std::vector<Held> held;
     };
     std::map<uint8, WorldState> worlds;
@@ -949,7 +949,7 @@ void WorldSession::HandleMWCharacterServiceState(ObjectGuid guid, MWCharacterSer
         do
         {
             Field* row = classes->Fetch();
-            worlds[row[0].Get<uint8>()].held.push_back({ row[1].Get<uint32>(), row[2].Get<uint16>(), row[3].Get<uint8>() });
+            worlds[row[0].Get<uint8>()].held.push_back({ row[1].Get<uint32>(), row[2].Get<uint16>(), row[3].Get<uint8>(), row[5].Get<uint32>() });
         } while (classes->NextRow());
     }
     // A pair's key is the class id for WoW and EverQuest; for the others, the held record's (its class id), else the key itself
@@ -992,7 +992,8 @@ void WorldSession::HandleMWCharacterServiceState(ObjectGuid guid, MWCharacterSer
 
     // The prefill (BUILD-PLAN-1D): (1) picks waiting (applied, not landed): they are the whole new setup, a world without one sends 0/0; else
     // (2) the seated pair, for the setup key stood on; (3) each other setup key's physical-plane remembered set (1C lands the picks of the places
-    // not stood on there); (4) 0/0
+    // not stood on there); (4) 1C-H: a set-up world still without one: the class picked for it at creation (its record's CREATE_PICK mark), slot 3 as
+    // its picks send it: a world never visited has no remembered set; (5) 0/0
     PreparedQueryResult picks = holder.GetPreparedResult(MWCharacterServiceStateHolder::QUERY_PICKS);
     if (picks)
     {
@@ -1023,6 +1024,18 @@ void WorldSession::HandleMWCharacterServiceState(ObjectGuid guid, MWCharacterSer
                 if (setSecondaryWorld != MW_CLASS_WORLD_NONE)
                     setPick(setSecondaryWorld, 2, classIdOf(setSecondaryWorld, row[5].Get<uint32>()));
             } while (sets->NextRow());
+        }
+        for (auto& [world, state] : worlds)
+        {
+            if (state.pickSlot || (state.flags & MW_IDENTITY_FLAG_SET_UP) == 0)
+                continue;
+            for (WorldState::Held const& held : state.held)
+                if ((held.classFlags & MW_CHARACTER_CLASS_FLAG_CREATE_PICK) != 0)
+                {
+                    state.pickSlot = MW_CREATE_SLOT_HELD;
+                    state.pickClassId = held.classId;
+                    break;
+                }
         }
     }
 

@@ -527,7 +527,8 @@ enum MWServicePickMode : uint8
 };
 
 // MW-DEV 18.27 1C: one mw_character_service_pick row as the login reads it (1A writes them; the landing seats and deletes them).  Slot 1 is the
-// Primary of its place (MWWorlds::SetupKey of its world), 2 the Secondary, 0 a held-only pick.  The values are the same on every row
+// Primary of its place (MWWorlds::SetupKey of its world), 2 the Secondary, 3 (MW_CREATE_SLOT_HELD: worlds 1 and 2, the only slot they send) the Primary
+// of its own world, with no word on a Secondary (1C-H).  The values are the same on every row
 struct MWServicePick
 {
     uint8 world = 0;

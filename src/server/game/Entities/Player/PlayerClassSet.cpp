@@ -730,6 +730,16 @@ bool Player::BeginGameForm(uint8 world)
             GetGUID().GetCounter(), GetMapId(), uint32(world));
         return false;
     }
+    // MW-DEV 18.27 1C-H (F1): nor while the character service's picks wait to land: their switch cannot run in a form, and the form would play the class
+    // they replace.  The landing puts it on (_ReleaseServicePickForm)
+    if (HasPendingServicePicks())
+    {
+        if (!m_mwServicePickFormTold)
+            LOG_INFO("server.mwclass", "Player::BeginGameForm: player {} ({}) on map {}: the form of world {} waits: the character service's picks land first", GetName(),
+                GetGUID().GetCounter(), GetMapId(), uint32(world));
+        m_mwServicePickFormTold = true;
+        return false;
+    }
     char const* refusal = nullptr;
     if (m_mwGameFormWorld != MW_CLASS_WORLD_NONE)
         refusal = "another world's form is on";
