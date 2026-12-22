@@ -3654,6 +3654,9 @@ public:
     bool _addSpell(uint32 spellId, uint8 addSpecMask, bool temporary, bool learnFromSkill = false,
         bool sendPacket = true);
     void learnSpell(uint32 spellId, bool temporary = false, bool learnFromSkill = false);
+    // MW-DEV 18.27 old profiles: a spell a module teaches while the character is loading counts as loaded (addSpell), so no save ever writes its row, and a
+    // class switch's reload does not find it: its buttons go.  A module calls this after such a learnSpell, and the next save writes the row
+    void SaveSpellLearnedWhileLoading(uint32 spellId);
     void removeSpell(uint32 spellId, uint8 removeSpecMask, bool onlyTemporary, bool sendPacket = true);
     void resetSpells();
     void LearnCustomSpells();
