@@ -875,9 +875,12 @@ void CharacterDatabaseConnection::DoPrepareStatements()
         // Stage 9 chunk 9.1: last (the item bound a tenth time), the character a class's carried inventory (mw_character_inventory) holding it belongs to
         "CAST((SELECT MIN(guid) FROM mw_character_inventory WHERE item = ?) AS UNSIGNED)", CONNECTION_SYNCH);
     PrepareStatement(CHAR_UPD_MW_CHARACTER_CLASS_IMPORT_LEVEL, "UPDATE mw_character_class SET level = ?, xp = ? WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
-    // Plain inserts: the class and the combination have no rows in these tables when an import is made, so a conflict fails the switch
-    PrepareStatement(CHAR_INS_MW_CLASS_SPELL, "INSERT INTO mw_character_class_spell (guid, world, class_key, spell, specMask) VALUES (?, ?, ?, ?, ?)", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_INS_MW_CLASS_SKILL, "INSERT INTO mw_character_class_skill (guid, world, class_key, skill, value, max) VALUES (?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    // MW-DEV 18.27 old profiles: a class that was the Bonus has rows parked from that time (MWClassRecordState::CanStillImport), so a spell or skill both name is
+    // joined, as the restore joins two copies.  The combination's are plain inserts: it has no row when an import is made, so a conflict fails the switch
+    PrepareStatement(CHAR_INS_MW_CLASS_SPELL, "INSERT INTO mw_character_class_spell (guid, world, class_key, spell, specMask) VALUES (?, ?, ?, ?, ?) "
+        "ON DUPLICATE KEY UPDATE specMask = mw_character_class_spell.specMask | VALUES(specMask)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_CLASS_SKILL, "INSERT INTO mw_character_class_skill (guid, world, class_key, skill, value, max) VALUES (?, ?, ?, ?, ?, ?) "
+        "ON DUPLICATE KEY UPDATE value = GREATEST(mw_character_class_skill.value, VALUES(value)), max = GREATEST(mw_character_class_skill.max, VALUES(max))", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_COMBO_ACTION, "INSERT INTO mw_character_combo_action (guid, p_world, p_key, s_world, s_key, spec, button, action, type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_COMBO_AURA, "INSERT INTO mw_character_combo_aura (guid, p_world, p_key, s_world, s_key, casterGuid, itemGuid, spell, effectMask, recalculateMask, stackCount, "
         "amount0, amount1, amount2, amount3, amount4, amount5, amount6, amount7, amount8, amount9, amount10, amount11, "

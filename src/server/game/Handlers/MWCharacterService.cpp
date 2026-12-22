@@ -990,6 +990,38 @@ void WorldSession::HandleMWCharacterServiceState(ObjectGuid guid, MWCharacterSer
         secondaryRole = row[8].Get<uint8>();
     }
 
+    // MW-DEV 18.27 old profiles (PLAN-1827-OLD part B): a character from before the class system, not logged in since, has no records: its classes are read
+    // from the old rows, for the pages only (its first login makes the records).  Azeroth: the class column, for a character with no class set; the other
+    // worlds: their modules.  A world with a record is never touched, so a character with records is answered as before
+    std::vector<MWOldWorldClasses> oldClasses;
+    if (!holder.GetPreparedResult(MWCharacterServiceStateHolder::QUERY_CHARACTER))
+    {
+        MWOldWorldClasses azeroth;
+        azeroth.world = MW_WORLD_AZEROTH;
+        azeroth.pickSlot = 1;
+        azeroth.pickClassId = fields[3].Get<uint8>();
+        azeroth.held.push_back({ azeroth.pickClassId, cached->Level });
+        oldClasses.push_back(azeroth);
+    }
+    sScriptMgr->OnMWCharacterServiceOldClasses(holder, guid, oldClasses);
+    std::erase_if(oldClasses, [&worlds](MWOldWorldClasses const& old)
+    {
+        auto itr = worlds.find(old.world);
+        return old.held.empty() || (itr != worlds.end() && !itr->second.held.empty());
+    });
+    for (MWOldWorldClasses const& old : oldClasses)
+    {
+        WorldState& state = worlds[old.world];
+        for (MWOldWorldClasses::Held const& held : old.held)
+            state.held.push_back({ held.classId, held.classId, held.level, 0 });
+        // The pages open a world of its own (all but Azeroth and Norrath, which every character has) with what is stored only when it is set up; one with an
+        // old class was played.  In the answer only: op 1 judges by the stored flag
+        if (old.world != MW_WORLD_AZEROTH && old.world != MW_WORLD_NORRATH)
+            state.flags |= MW_IDENTITY_FLAG_SET_UP;
+        LOG_DEBUG("server.mwclass", "character service: account {} character {}: world {}'s {} classes are from the old rows (pick {} in slot {})", GetAccountId(),
+            guid.GetCounter(), uint32(old.world), old.held.size(), old.pickClassId, uint32(old.pickSlot));
+    }
+
     // The prefill (BUILD-PLAN-1D): (1) picks waiting (applied, not landed): they are the whole new setup, a world without one sends 0/0; else
     // (2) the seated pair, for the setup key stood on; (3) each other setup key's physical-plane remembered set (1C lands the picks of the places
     // not stood on there); (4) 1C-H: a set-up world still without one: the class picked for it at creation (its record's CREATE_PICK mark), slot 3 as
@@ -1006,6 +1038,9 @@ void WorldSession::HandleMWCharacterServiceState(ObjectGuid guid, MWCharacterSer
     else
     {
         uint8 const standingKey = MWWorlds::SetupKey(MapWorlds::GetWorldOfMap(mapId));
+        for (MWOldWorldClasses const& old : oldClasses)
+            if (old.pickSlot && old.pickClassId)
+                setPick(old.world, old.pickSlot, old.pickClassId);
         if (primaryWorld != MW_CLASS_WORLD_NONE)
             setPick(primaryWorld, 1, classIdOf(primaryWorld, primaryKey));
         if (secondaryWorld != MW_CLASS_WORLD_NONE)

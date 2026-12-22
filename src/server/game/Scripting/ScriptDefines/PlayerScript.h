@@ -53,6 +53,7 @@ class WorldSession;
 class MWEnumQueryHolder; // MergedWorlds (MW-DEV 18.15a), Handlers/MWCharEnum.h
 class MWCharacterServiceStateHolder; // MergedWorlds (MW-DEV 18.27 1D), Handlers/MWCharacterService.h
 struct MWStateSection;               // MergedWorlds (MW-DEV 18.27 1D), Handlers/MWCharacterService.h
+struct MWOldWorldClasses;            // MergedWorlds (MW-DEV 18.27 old profiles), the same file
 class WorldLocation; // MergedWorlds (MW-DEV 18.19b2), OnPlayerLoginIdentityLeft / OnPlayerLoginIdentitySeated
 struct MWXPAward; // MergedWorlds (research 37, 37-E2), MWExperience.h, OnPlayerCanEarnClassShare
 // MergedWorlds (MW-DEV 18.15a): the looks of a framed character list, guid low -> world -> the look bytes (opaque to the core; at most 65535)
@@ -324,6 +325,7 @@ enum PlayerHook
     PLAYERHOOK_ON_MW_CHARACTER_SERVICE,  // MergedWorlds (MW-DEV 18.27 1A): a Full reset's module rows, in its transaction
     PLAYERHOOK_ON_MW_CHARACTER_SERVICE_STATE_QUERY, // MergedWorlds (MW-DEV 18.27 1D): a module's statements for op 0's read
     PLAYERHOOK_ON_MW_CHARACTER_SERVICE_STATE,       // MergedWorlds (MW-DEV 18.27 1D): a module's state section in op 0's answer
+    PLAYERHOOK_ON_MW_CHARACTER_SERVICE_OLD_CLASSES, // MergedWorlds (MW-DEV 18.27 old profiles): a world's classes from before the class system, for op 0
     PLAYERHOOK_CAN_MW_CHARACTER_SERVICE_WITH_STATE, // MergedWorlds (MW-DEV 18.27b): op 1's module check with the stored state
     PLAYERHOOK_ON_MW_CHARACTER_SERVICE_WITH_STATE,  // MergedWorlds (MW-DEV 18.27b): op 1's module rows with the stored state, in its transaction
     PLAYERHOOK_END
@@ -1567,6 +1569,14 @@ public:
      *        section missing refuses it with 0x70/9)
      */
     virtual void OnMWCharacterServiceState(MWCharacterServiceStateHolder const& /*holder*/, ObjectGuid /*guid*/, std::vector<MWStateSection>& /*sections*/) { }
+
+    /**
+     * @brief MergedWorlds MW-DEV 18.27 old profiles (PLAN-1827-OLD part B): op 0 only, after its read: name your world's classes when the character's
+     *        are only in rows older than the class system (your own rows, by holder.GetModuleResult; the core's by holder.GetPreparedResult).  The
+     *        core ignores a world that has class records.  Nothing is written.  The world thread; no blocking reads.
+     *        A holder's result is one cursor and the core has walked QUERY_IDENTITY and QUERY_CLASS to their end: Fetch() on them asserts
+     */
+    virtual void OnMWCharacterServiceOldClasses(MWCharacterServiceStateHolder const& /*holder*/, ObjectGuid /*guid*/, std::vector<MWOldWorldClasses>& /*oldClasses*/) { }
 
     /**
      * @brief MergedWorlds MW-DEV 18.27b (PLAN-1827b 2.1): op 1's module check with the stored state: after the state read (holder, as op 0's:
