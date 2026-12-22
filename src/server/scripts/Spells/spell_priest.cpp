@@ -667,14 +667,24 @@ static int32 CalculateSpellAmount(Unit* caster, int32 amount, SpellInfo const* s
     if (AuraEffect const* borrowedTime = caster->GetDummyAuraEffect(SPELLFAMILY_PRIEST, PRIEST_ICON_ID_BORROWED_TIME, EFFECT_1))
         bonus += CalculatePct(1.0f, borrowedTime->GetAmount());
 
-    bonus *= caster->SpellBaseHealingBonusDone(spellInfo->GetSchoolMask());
+    // MergedWorlds T1320: spell power as a percentage of the shield's own amount, which has Improved Power Word: Shield already.  Borrowed Time's "more
+    // of your spell power" counts that much more spell power for this spell
+    if (caster->UsesSpellPowerPercent())
+    {
+        float const spellPower = float(caster->SpellBaseHealingBonusDone(spellInfo->GetSchoolMask())) * (1.0f + bonus - 0.8068f);
+        amount += int32(float(amount) * caster->GetSpellPowerPercent(spellPower, true) / 100.0f);
+    }
+    else
+    {
+        bonus *= caster->SpellBaseHealingBonusDone(spellInfo->GetSchoolMask());
 
-    // Improved PW: Shield: its weird having a SPELLMOD_ALL_EFFECTS here but its blizzards doing :)
-    // Improved PW: Shield is only applied at the spell healing bonus because it was already applied to the base value in CalculateSpellDamage
-    bonus = caster->ApplyEffectModifiers(spellInfo, aurEff->GetEffIndex(), bonus);
-    bonus *= caster->CalculateLevelPenalty(spellInfo);
+        // Improved PW: Shield: its weird having a SPELLMOD_ALL_EFFECTS here but its blizzards doing :)
+        // Improved PW: Shield is only applied at the spell healing bonus because it was already applied to the base value in CalculateSpellDamage
+        bonus = caster->ApplyEffectModifiers(spellInfo, aurEff->GetEffIndex(), bonus);
+        bonus *= caster->CalculateLevelPenalty(spellInfo);
 
-    amount += int32(bonus);
+        amount += int32(bonus);
+    }
 
     // Twin Disciplines
     if (AuraEffect const* twinDisciplines = caster->GetAuraEffect(SPELL_AURA_ADD_PCT_MODIFIER, SPELLFAMILY_PRIEST, 0x400000, 0, 0, caster->GetGUID()))

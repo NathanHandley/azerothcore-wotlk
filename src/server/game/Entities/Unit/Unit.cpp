@@ -8965,6 +8965,83 @@ float Unit::SpellPctDamageModsDone(Unit* victim, SpellInfo const* spellProto, Da
     return DoneTotalMod;
 }
 
+// MergedWorlds T1320 (Nathan, 2026-12-22): spell power works like a combat rating.  The amount a player wears is worth a percentage by level, and every
+// spell that takes spell power gains that percentage of its own amount; its coefficient only says whether it takes any.  The attack power part of a
+// mixed spell stays beside it, and the other percentages multiply the sum, as before.  With MW.SpellPower.Percent 0 none of this runs
+bool Unit::UsesSpellPowerPercent() const
+{
+    return IsPlayer() && sWorld->getBoolConfig(CONFIG_MW_SPELL_POWER_PERCENT);
+}
+
+bool Unit::TakesSpellPowerPercent(SpellInfo const* spellProto, uint8 effIndex) const
+{
+    // A physical ability keeps the stock rule, and so does a spell that ignores its caster's modifiers (a heal of that kind still comes here)
+    if (!UsesSpellPowerPercent() || spellProto->GetSchoolMask() == SPELL_SCHOOL_MASK_NORMAL || spellProto->HasAttribute(SPELL_ATTR3_IGNORE_CASTER_MODIFIERS))
+        return false;
+
+    // Mana effects, and heals worked out from the target's health
+    switch (spellProto->Effects[effIndex].Effect)
+    {
+        case SPELL_EFFECT_POWER_DRAIN:
+        case SPELL_EFFECT_POWER_BURN:
+        case SPELL_EFFECT_HEAL_PCT:
+        case SPELL_EFFECT_HEAL_MAX_HEALTH:
+            return false;
+        default:
+            break;
+    }
+
+    // Paladin seals and judgements have no amount of their own, only spell power and attack power: a percentage would be one of nothing
+    switch (spellProto->Id)
+    {
+        case 20167: // Seal of Light (heal)
+        case 20187: // Judgement of Righteousness
+        case 31803: // Holy Vengeance
+        case 31804: // Judgement of Vengeance
+        case 53733: // Judgement of Corruption
+        case 53742: // Blood Corruption
+        case 54158: // Judgement (Seals of Light, Wisdom and Justice)
+            return false;
+        default:
+            break;
+    }
+    return true;
+}
+
+float Unit::GetSpellPowerPercent(float spellPower, bool healing) const
+{
+    if (spellPower <= 0.0f)
+        return 0.0f;
+
+    // The higher of the level played at and the Primary's own level, so a mentor's gear isn't worth more for the borrowed level.  The client works out
+    // the same number for its texts (MWSpellPower.lua): change both together
+    float level = float(GetLevel());
+    if (Player const* player = ToPlayer())
+        level = std::max(level, float(player->GetPrimaryClass().realLevel));
+
+    float spellPowerPerPercent = 2.0f + level * level / 600.0f;
+    if (healing)
+        spellPowerPerPercent *= 1.5f;
+    return std::min(spellPower / spellPowerPerPercent, 50.0f + 5.0f * level);
+}
+
+float Unit::GetSpellPowerPercentDone(SpellInfo const* spellProto, int32 spellPower, bool healing) const
+{
+    if (spellPower <= 0)
+        return 0.0f;
+
+    // Lightning Overload's copies are cast with half the damage dealt, which has the percentage already
+    if ((spellProto->Id >= 45284 && spellProto->Id <= 45302 && spellProto->Id != 45285) || spellProto->Id == 49239 || spellProto->Id == 49240 ||
+        spellProto->Id == 49268 || spellProto->Id == 49269)
+        return 0.0f;
+
+    // A talent that raises the coefficient ("15% more of your spell power"): this spell counts that much more spell power
+    float share = 100.0f;
+    if (Player* modOwner = GetSpellModOwner())
+        modOwner->ApplySpellMod(spellProto->Id, SPELLMOD_BONUS_MULTIPLIER, share);
+    return GetSpellPowerPercent(float(spellPower) * share / 100.0f, healing);
+}
+
 uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uint32 pdamage, DamageEffectType damagetype, uint8 effIndex, float TotalMod, uint32 stack)
 {
     if (!spellProto || !victim || damagetype == DIRECT_DAMAGE)
@@ -9162,8 +9239,16 @@ uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uin
             return uint32(std::max((float(pdamage) + DoneTotal) * DoneTotalMod, 0.0f));
     }
 
+    // MergedWorlds T1320: spell power as a percentage of the spell's own amount, once per amount: not in a direct pass whose caller hands its own
+    // TotalMod (a damage shield when it is put up; each of its hits comes here again), as with the Meta factor above
+    float spellPowerPart = 0.0f;
+    if (coeff > 0.0f && TakesSpellPowerPercent(spellProto, effIndex))
+    {
+        if (damagetype != SPELL_DIRECT_DAMAGE || TotalMod == 0.0f)
+            spellPowerPart = float(pdamage) * GetSpellPowerPercentDone(spellProto, DoneAdvertisedBenefit, false) / 100.0f;
+    }
     // Default calculation
-    if (coeff && DoneAdvertisedBenefit)
+    else if (coeff && DoneAdvertisedBenefit)
     {
         float factorMod = CalculateLevelPenalty(spellProto) * stack;
 
@@ -9177,7 +9262,7 @@ uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uin
         DoneTotal += int32(DoneAdvertisedBenefit * coeff * factorMod);
     }
 
-    float tmpDamage = (float(pdamage) + DoneTotal) * DoneTotalMod;
+    float tmpDamage = (float(pdamage) + spellPowerPart + DoneTotal) * DoneTotalMod;
     // apply spellmod to Done damage (flat and pct)
     if (Player* modOwner = GetSpellModOwner())
         modOwner->ApplySpellMod(spellProto->Id, damagetype == DOT ? SPELLMOD_DOT : SPELLMOD_DAMAGE, tmpDamage);
@@ -9939,8 +10024,12 @@ uint32 Unit::SpellHealingBonusDone(Unit* victim, SpellInfo const* spellProto, ui
             return healamount;
     }
 
+    // MergedWorlds T1320: spell power as a percentage of the heal's own amount (taken away again for a leech's heal below: its damage had it)
+    float spellPowerPart = 0.0f;
+    if (coeff > 0.0f && TakesSpellPowerPercent(spellProto, effIndex))
+        spellPowerPart = float(int32(healamount)) * GetSpellPowerPercentDone(spellProto, DoneAdvertisedBenefit, true) / 100.0f;
     // Default calculation
-    if (DoneAdvertisedBenefit)
+    else if (DoneAdvertisedBenefit)
     {
         float factorMod = CalculateLevelPenalty(spellProto) * stack;
         if (Player* modOwner = GetSpellModOwner())
@@ -9960,12 +10049,16 @@ uint32 Unit::SpellHealingBonusDone(Unit* victim, SpellInfo const* spellProto, ui
             case SPELL_AURA_PERIODIC_LEECH:
             case SPELL_AURA_PERIODIC_HEALTH_FUNNEL:
                 DoneTotal = 0;
+                spellPowerPart = 0.0f;                      // T1320
                 break;
             default:
                 break;
         }
         if (spellProto->Effects[i].Effect == SPELL_EFFECT_HEALTH_LEECH)
+        {
             DoneTotal = 0;
+            spellPowerPart = 0.0f;                          // T1320
+        }
     }
 
     // MergedWorlds Meta Progression (30-M3a-core, read site 5; research 30 6.1 HealingDonePct, D1345): one factor with the done percent mods, once per
@@ -9977,7 +10070,7 @@ uint32 Unit::SpellHealingBonusDone(Unit* victim, SpellInfo const* spellProto, ui
             DoneTotalMod *= Player::GetMetaFactor(metaBonus);
 
     // use float as more appropriate for negative values and percent applying
-    float heal = float(int32(healamount) + DoneTotal) * DoneTotalMod;
+    float heal = (float(int32(healamount) + DoneTotal) + spellPowerPart) * DoneTotalMod;
     // apply spellmod to Done amount
 
     if (Player* modOwner = GetSpellModOwner())

@@ -287,14 +287,20 @@ class spell_pal_sacred_shield : public AuraScript
     {
         if (Unit* caster = GetCaster())
         {
-            // +75.00% from sp bonus
-            float bonus = CalculatePct(caster->SpellBaseHealingBonusDone(GetSpellInfo()->GetSchoolMask()), 75.0f);
+            // MergedWorlds T1320: spell power as a percentage of the shield's own amount, which has Divine Guardian already
+            if (caster->UsesSpellPowerPercent())
+                amount += int32(float(amount) * caster->GetSpellPowerPercent(float(caster->SpellBaseHealingBonusDone(GetSpellInfo()->GetSchoolMask())), true) / 100.0f);
+            else
+            {
+                // +75.00% from sp bonus
+                float bonus = CalculatePct(caster->SpellBaseHealingBonusDone(GetSpellInfo()->GetSchoolMask()), 75.0f);
 
-            // Divine Guardian is only applied at the spell healing bonus because it was already applied to the base value in CalculateSpellDamage
-            bonus = caster->ApplyEffectModifiers(GetSpellInfo(), aurEff->GetEffIndex(), bonus);
-            bonus *= caster->CalculateLevelPenalty(GetSpellInfo());
+                // Divine Guardian is only applied at the spell healing bonus because it was already applied to the base value in CalculateSpellDamage
+                bonus = caster->ApplyEffectModifiers(GetSpellInfo(), aurEff->GetEffIndex(), bonus);
+                bonus *= caster->CalculateLevelPenalty(GetSpellInfo());
 
-            amount += int32(bonus);
+                amount += int32(bonus);
+            }
 
             // Arena - Dampening
             if (AuraEffect const* auraEffArenaDampening = caster->GetAuraEffect(SPELL_GENERIC_ARENA_DAMPENING, EFFECT_0))
