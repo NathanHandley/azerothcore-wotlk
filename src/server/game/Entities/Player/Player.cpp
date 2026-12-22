@@ -19,6 +19,7 @@
 #include "MWExperience.h"
 #include "MWFollow.h"
 #include "MWMeta.h"
+#include "MWMetaPetKeys.h"
 #include "MWModuleGuardians.h"
 #include "MWRollover.h"
 #include "MWStandby.h"
@@ -10850,6 +10851,8 @@ Pet* Player::CreatePet(uint32 creatureEntry, uint32 spellID /*= 0*/)
 
 void Player::StopCastingCharm(Aura* except /*= nullptr*/)
 {
+    MWMetaPetKeys::EndSecondCharm(this);    // MergedWorlds T1314 (Meta 72 Puppetmaster): first, so nothing takes the charm's place below
+
     Unit* charm = GetCharm();
     if (!charm)
     {
@@ -17314,8 +17317,10 @@ void Player::BuildClassPetsEntries(std::vector<MWClassPetWireEntry>& entries)
 
     // MergedWorlds 24-P3c (G, 8k C2): kind 2, every module guardian the player owns whose row has MW_MODULE_GUARDIAN_LISTED, the living first,
     // then in guid order (MWModuleGuardians::ForEachListed), at most MW_CLASS_PETS_MAX_LISTED_GUARDIANS.  Never held, never focused (RequestClassPetFocus refuses)
-    uint32 listedGuardians = 0;
     uint32 overCap = 0;
+    std::vector<Unit*> charms;      // T1314 (Meta 72 Puppetmaster), listed below: their places count
+    MWMetaPetKeys::GetListedCharms(this, charms);
+    uint32 listedGuardians = uint32(charms.size());
     MWModuleGuardians::ForEachListed(this, [&](Guardian* guardian)
     {
         if (listedGuardians >= MW_CLASS_PETS_MAX_LISTED_GUARDIANS)
@@ -17337,6 +17342,19 @@ void Player::BuildClassPetsEntries(std::vector<MWClassPetWireEntry>& entries)
         entries.push_back(entry);
         ++listedGuardians;
     });
+
+    // MergedWorlds T1314 (Meta 72 Puppetmaster): kind 2 too, both charms while there are two (the client's "pet" unit is only the first)
+    for (Unit* charm : charms)
+    {
+        MWClassPetWireEntry entry;
+        entry.guid = charm->GetGUID();
+        entry.kind = MW_CLASS_PETS_KIND_MODULE_GUARDIAN;
+        if (!charm->IsAlive())
+            entry.flags |= MW_CLASS_PETS_FLAG_DEAD;
+        entry.seat = MW_CLASS_PETS_SEAT_NONE;
+        entry.entry = charm->GetEntry();
+        entries.push_back(entry);
+    }
     if (overCap)
         LOG_DEBUG("entities.pet", "MergedWorlds 24-P3c (G): {} has {} listed module guardian(s) past the {} 0x568 lists", GetName(), overCap,
             uint32(MW_CLASS_PETS_MAX_LISTED_GUARDIANS));

@@ -38,6 +38,7 @@
 #include "MWAbilityLink.h"
 #include "MWAssault.h"
 #include "MWMeta.h"
+#include "MWMetaPetKeys.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
@@ -4095,8 +4096,10 @@ void Spell::_cast(bool skipCheck)
                 playerCaster->RemovePet(pet, PET_SAVE_AS_CURRENT);
         }
 
-        if (Unit* charm = unitCaster->GetCharm())
-            charm->RemoveAurasByType(SPELL_AURA_MOD_CHARM, unitCaster->GetGUID());
+        // MergedWorlds T1314 (Meta 72 Puppetmaster): a charm spell of a holder makes its own room
+        if (!MWMetaPetKeys::MakeRoomForCharm(unitCaster, m_spellInfo, m_targets.GetUnitTarget()))
+            if (Unit* charm = unitCaster->GetCharm())
+                charm->RemoveAurasByType(SPELL_AURA_MOD_CHARM, unitCaster->GetGUID());
     }
 
     if (Player* playerCaster = m_caster->ToPlayer())
@@ -7238,7 +7241,7 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                         if (mwPetBlocks)
                             return SPELL_FAILED_ALREADY_HAVE_SUMMON;
 
-                        if (unitCaster && unitCaster->GetCharmGUID())
+                        if (unitCaster && unitCaster->GetCharmGUID() && !MWMetaPetKeys::MayCharmSecond(unitCaster))   // MergedWorlds T1314 (Meta 72)
                             return SPELL_FAILED_ALREADY_HAVE_CHARM;
                     }
                     else if (m_spellInfo->Effects[i].ApplyAuraName == SPELL_AURA_MOD_POSSESS)

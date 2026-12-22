@@ -23,6 +23,7 @@
 #include "Group.h"
 #include "Log.h"
 #include "MWCharmSpells.h"
+#include "MWMetaPetKeys.h"
 #include "MWModuleGuardians.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -86,6 +87,10 @@ void WorldSession::HandlePetAction(WorldPacket& recvData)
         if (_player->RefuseWhileLoginWarded())
             return;
 
+    // MergedWorlds T1314 (Meta 65 Focused Commander): below full health the player's pets take no command, whichever world's they are
+    if (MWMetaPetKeys::RefuseCommand(_player, pet, flag, spellId))
+        return;
+
     // MergedWorlds (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h): a module guardian the player owns is its module's to command, first and once
     // (the module fans the command out itself).  Only the packet's real action types reach the hook (never the MWPetCommandFlag values); any
     // other byte, or no module handling it: the stock path below, unchanged
@@ -97,7 +102,7 @@ void WorldSession::HandlePetAction(WorldPacket& recvData)
             return;
     }
 
-    if (pet != GetPlayer()->GetFirstControlled())
+    if (pet != GetPlayer()->GetFirstControlled() && pet != MWMetaPetKeys::GetSecondCharm(GetPlayer()))  // T1314 (Meta 72): or the second charm
     {
         // MergedWorlds 24-P3c (F.2, spec 3.5 Q1): a live class pet of the player (a held one, from the small frames) is accepted too, unless a
         // charm holds the bar: then commands go to the charm only (Lane Core Q-R), and the class pet's is dropped quietly.  Key 0: stock
@@ -177,7 +182,9 @@ void WorldSession::HandlePetAction(WorldPacket& recvData)
             if (MWModuleGuardians::IsOutOfStockFanOut(*itr, pet))
                 continue;
             // xinef: allow to dissmis dead pets
-            if ((*itr)->GetEntry() == pet->GetEntry() && ((*itr)->IsAlive() || (flag == ACT_COMMAND && spellId == COMMAND_ABANDON)))
+            // MergedWorlds T1314 (Meta 72 Puppetmaster): an order to one charm goes to both, a dismissal to the named one only
+            if (MWMetaPetKeys::TakesCommand(GetPlayer(), pet, *itr, flag, spellId,
+                (*itr)->GetEntry() == pet->GetEntry() && ((*itr)->IsAlive() || (flag == ACT_COMMAND && spellId == COMMAND_ABANDON))))
                 controlled.push_back(*itr);
             // xinef: mirror image blizzard
             else if ((*itr)->GetEntry() == NPC_MIRROR_IMAGE && flag == ACT_COMMAND && spellId == COMMAND_FOLLOW)
@@ -202,6 +209,9 @@ void WorldSession::HandlePetStopAttack(WorldPackets::Pet::PetStopAttack& packet)
         return;
     }
 
+    if (MWMetaPetKeys::RefuseCommand(_player, pet, ACT_COMMAND, COMMAND_STAY))                          // MergedWorlds T1314 (Meta 65)
+        return;
+
     // MergedWorlds (MW-DEV CORE-QUEUE 8k C1): a module guardian the player owns, first.  Not handled: the stock path below, unchanged
     if (MWModuleGuardians::IsOwnedBy(pet, _player) &&
         sScriptMgr->OnPlayerBeforePetCommand(_player, pet, MW_PET_COMMAND_STOP_ATTACK, 0, ObjectGuid::Empty, nullptr))
@@ -219,6 +229,12 @@ void WorldSession::HandlePetStopAttack(WorldPackets::Pet::PetStopAttack& packet)
 
     pet->AttackStop();
     pet->ClearInPetCombat();
+    // MergedWorlds T1314 (Meta 72 Puppetmaster): and the other charm
+    if (Unit* second = MWMetaPetKeys::GetSecondCharm(GetPlayer()); second && second != pet && pet == GetPlayer()->GetCharm())
+    {
+        second->AttackStop();
+        second->ClearInPetCombat();
+    }
 }
 
 void WorldSession::HandlePetActionHelper(Unit* pet, ObjectGuid guid1, uint32 spellId, uint16 flag, ObjectGuid guid2)
@@ -351,7 +367,7 @@ void WorldSession::HandlePetActionHelper(Unit* pet, ObjectGuid guid1, uint32 spe
                 case COMMAND_ABANDON:                       // abandon (hunter pet) or dismiss (summoned pet)
                     if (pet->GetCharmerGUID() == GetPlayer()->GetGUID())
                     {
-                        _player->StopCastingCharm();
+                        MWMetaPetKeys::ReleaseCharm(_player, pet);      // MergedWorlds T1314 (Meta 72): the named one of two, else stock's
                     }
                     else if (pet->GetOwnerGUID() == GetPlayer()->GetGUID())
                     {
@@ -1129,6 +1145,13 @@ void WorldSession::HandlePetCastSpellOpcode(WorldPacket& recvPacket)
     // ground destination; a packet whose targets cannot be read is not offered.  HandleClientCastFlags runs only when a module handled the cast
     // (its trajectory part may carry a movement packet).  Not handled or unreadable: the read position goes back to where it was, so the stock
     // path below sees the packet exactly as it arrived and rejects it, as before
+    // MergedWorlds T1314 (Meta 65 Focused Commander): before either
+    if (MWMetaPetKeys::RefuseCommand(_player, ObjectAccessor::GetUnit(*_player, guid), ACT_ENABLED, spellId, int16(castCount)))
+    {
+        recvPacket.rfinish();
+        return;
+    }
+
     if (Unit* mwPet = ObjectAccessor::GetUnit(*_player, guid); mwPet && MWModuleGuardians::IsOwnedBy(mwPet, _player))
     {
         std::size_t const mwReadPos = recvPacket.rpos();
