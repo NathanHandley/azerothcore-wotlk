@@ -55,6 +55,12 @@ namespace MWAssault
     // The cast went through: the apparition comes and the hits start
     void Start(Player* player, Row const& row, SpellInfo const* spellInfo, Unit* target);
 
+    // A module's flat extra damage of a weapon against this target, for each hit (mod-everquest's bane damage): the weapon's own, so it counts for an
+    // Assault.  Filled in at load, null without one; asked on the player's map thread
+    typedef uint32 (*WeaponBonusDamageFunction)(uint32 weaponEntry, Unit const* target);
+
+    AC_GAME_API extern WeaponBonusDamageFunction WeaponBonusDamage;
+
     // One hand's weapon, or the ranged one
     struct Weapon
     {

@@ -571,6 +571,8 @@ void MWAssault::Load()
     LOG_INFO("server.loading", " ");
 }
 
+MWAssault::WeaponBonusDamageFunction MWAssault::WeaponBonusDamage = nullptr;
+
 MWAssault::Row const* MWAssault::Find(uint32 spellId)
 {
     auto const itr = Rows.find(spellId);
@@ -759,11 +761,13 @@ namespace
         if (!spellInfo)
             return;
         Unit* attacker = apparition ? static_cast<Unit*>(apparition) : static_cast<Unit*>(player);
+        uint32 bonus = 0;                               // a module's weapon bonus against this target
         auto log = [&](char const* outcome, uint32 rolled, uint32 armored, SpellNonMeleeDamage const* info)
         {
-            LOG_INFO(LOG_NAME, "Assault {} of {} ({}): +{} ms {} on {}: {}; rolled {}, after armor {}, dealt {} (blocked {}, absorbed {})", run.spell,
+            LOG_INFO(LOG_NAME, "Assault {} of {} ({}): +{} ms {} on {}: {}; rolled {}, after armor {}, dealt {} (blocked {}, absorbed {}), weapon bonus {}",
+                run.spell,
                 player->GetName(), player->GetGUID().GetCounter(), NowMs() - run.startMs, GetHandName(attType), target->GetGUID().ToString(), outcome, rolled,
-                armored, info ? info->damage : 0, info ? info->blocked : 0, info ? info->absorb : 0);
+                armored, info ? info->damage : 0, info ? info->blocked : 0, info ? info->absorb : 0, bonus);
         };
 
         if (target->IsImmunedToDamageOrSchool(SPELL_SCHOOL_MASK_NORMAL))
@@ -795,6 +799,11 @@ namespace
         // The target's "damage taken" effects.  The attacker named is the apparition: the player's own effect that ignores them must not count
         int32 damage = int32(target->MeleeDamageBonusTaken(attacker, rolled, attType, spellInfo, SPELL_SCHOOL_MASK_NORMAL));
         sScriptMgr->ModifySpellDamageTaken(target, player, damage, spellInfo);
+        // Where a swing gets it, before armor and the critical hit; a bear or a cat swings no weapon
+        MWAssault::Weapon const& weapon = run.numbers.weapons[attType];
+        if (MWAssault::WeaponBonusDamage && weapon.present && !run.numbers.IsFeral() && damage > 0)
+            bonus = MWAssault::WeaponBonusDamage(weapon.entry, target);
+        damage += int32(bonus);
         if (target->IsAIEnabled && target->GetAI())
             target->GetAI()->OnCalculateSpellDamageReceived(damage, player);
         damage = std::max(damage, 0);
