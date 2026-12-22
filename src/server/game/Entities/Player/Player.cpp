@@ -16822,9 +16822,12 @@ static void SpreadClassPetFollowAngles(Player* player, Pet* added)
 
     constexpr float angles[MAX_MW_PET_BUCKETS] = { PET_FOLLOW_ANGLE, 3.0f * PET_FOLLOW_ANGLE, 2.0f * PET_FOLLOW_ANGLE, 1.5f * PET_FOLLOW_ANGLE };
     uint8 const addedBucket = added ? player->BucketForPet(added) : MAX_MW_PET_BUCKETS;
-    Guardian* slotGuardian = player->GetGuardianPet();
-    if (slotGuardian && slotGuardian->IsPet())
-        slotGuardian = nullptr;
+    // Never GetPet() or GetGuardianPet() here: they clear the pet slot when its pet is not on the map, and the pet a summon or a load adds is not on
+    // it yet (24-P6 trial t1key1: every new class pet lost its slot to that and was removed at its first update)
+    Guardian* slotGuardian = nullptr;
+    if (Creature* slotCreature = ObjectAccessor::GetCreatureOrPetOrVehicle(*player, player->GetPetGUID()))
+        if (slotCreature->HasUnitTypeMask(UNIT_MASK_GUARDIAN) && !slotCreature->IsPet())
+            slotGuardian = static_cast<Guardian*>(slotCreature);
     uint8 const slotGuardianBucket = slotGuardian ? player->BucketForMinion(slotGuardian) : MAX_MW_PET_BUCKETS;
 
     uint8 live = 0;
