@@ -42,6 +42,10 @@
  * MergedWorlds 29-L C6 (PLAN-C6; spec 3.4 step 8): the partner's own CheckCast is the last step of Decide (PartnerCheckStep, DryCheckPartner), after the
  * crowd-control test and before the trigger's cast time is changed.  An aligned or health-picked partner is checked on the press-time pick; its
  * start picks again, and its real cast's CheckCast still decides at the finish (code 10).
+ *
+ * MergedWorlds T1310 (Nathan 2026-12-22, his six points on links; mw-dev2 scratch/lane/t1310/PLAN-T1310-AB.md): a partner that can be cast without a form
+ * goes off in any form, which stays on (IgnoresForm); one that has to come from behind the target or from its front is judged by its apparition's side,
+ * and the apparition stands there (GetCastSide, IsAttackerInFront, SideSpot); a new apparition ends the fade of the last one (RemoveLeaving).
  */
 
 #include "MWAbilityLink.h"
@@ -80,6 +84,7 @@
 #include <cstdlib>
 #include <list>
 #include <map>
+#include <unordered_map>
 
 namespace
 {
@@ -338,6 +343,39 @@ namespace
         return uint32(std::max<int64>(cooldown, 0));
     }
 
+    // MergedWorlds T1310: the link partner this thread is casting now (its dry check at the press, or its cast at the finish), and the side of the target
+    // its apparition stands for.  Both run start to finish on the player's map thread, so the roll and check functions ask here and need no lookup of the
+    // player.  PartnerCastScope sets it around that one cast and puts back what was there, on every way out
+    struct PartnerCast
+    {
+        Unit const* caster = nullptr;
+        uint32 spellId = 0;
+        ObjectGuid target;
+        MWAbilityLink::CastSide side = MWAbilityLink::CAST_SIDE_ANY;
+    };
+    thread_local PartnerCast CurrentPartnerCast;
+
+    class PartnerCastScope
+    {
+    public:
+        PartnerCastScope(Player const* player, SpellInfo const* partner, Unit const* target) : _before(CurrentPartnerCast)
+        {
+            CurrentPartnerCast.caster = player;
+            CurrentPartnerCast.spellId = partner->Id;
+            CurrentPartnerCast.target = target ? target->GetGUID() : ObjectGuid::Empty;
+            CurrentPartnerCast.side = MWAbilityLink::GetCastSide(partner);
+        }
+        ~PartnerCastScope() { CurrentPartnerCast = _before; }
+        PartnerCastScope(PartnerCastScope const&) = delete;
+        PartnerCastScope& operator=(PartnerCastScope const&) = delete;
+
+    private:
+        PartnerCast const _before;
+    };
+
+    // T1310: SetModuleCastSide's spells.  Written at startup only, read on every map thread
+    std::unordered_map<uint32, MWAbilityLink::CastSide> ModuleCastSides;
+
     LinkState* FindState(Player const* player)
     {
         return player->CustomData.Get<LinkState>(STATE_KEY);
@@ -390,31 +428,64 @@ namespace
         return range > 0.0f && range <= MELEE_RANGE_YD;
     }
 
-    // 29-L T3 (D1227, Q8 with Lane Core's correction): beside the target on the player's side, at its combat reach + 1 yd, 45 degrees off the
-    // target-to-player line (the angle from the target toward the player, never a fixed one).  Lane Core (departure 4): the point comes from
+    // 29-L T3 (D1227, Q8 with Lane Core's correction): beside the target at its combat reach + 1 yd, at an angle relative to its facing (MeleeSpot: on
+    // the player's side, 45 degrees off the target-to-player line, the angle from the target toward the player, never a fixed one).  Lane Core (departure 4): the point comes from
     // MovePositionToFirstCollision from the target, which stops at the first vmap or object collision and puts it on the ground, so it is never
     // inside geometry or under the floor; then the sight check (from the target and from the player) and the height check, and a spot the
     // collision left on the target is refused too.  False: beside the player as before.  Threads (review N1, Lane RO's check): the cast path and
     // the 0x565 preview (a THREADSAFE opcode) run on the player's map thread, and 0x565 out of a map is refused; only .mwlink preview (chat) runs
     // on the world thread, while no map updates (World::UpdateSessions before sMapMgr->Update)
-    bool MeleeSpot(Player* player, Unit* target, Position& pos)
+    bool SpotAt(Player* player, Unit* target, float relativeAngle, Position& pos)
     {
         if (!target->IsInWorld() || !target->IsAlive() || target->GetMap() != player->GetMap())
             return false;
         pos = target->GetPosition();
-        // MovePositionToFirstCollision adds the target's orientation to the angle: the relative angle to the player + 45 degrees
-        target->MovePositionToFirstCollision(pos, target->GetCombatReach() + MELEE_SPOT_EXTRA_YD, target->GetRelativeAngle(player) + float(M_PI) / 4.0f);
+        // MovePositionToFirstCollision adds the target's orientation to the angle
+        target->MovePositionToFirstCollision(pos, target->GetCombatReach() + MELEE_SPOT_EXTRA_YD, relativeAngle);
         if (target->GetExactDist2d(pos.GetPositionX(), pos.GetPositionY()) < MELEE_SPOT_MIN_YD ||
             std::fabs(pos.GetPositionZ() - target->GetPositionZ()) > MELEE_SPOT_MAX_DZ ||
             !target->IsWithinLOS(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ()) ||
             !player->IsWithinLOS(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ()))
         {
-            LOG_DEBUG(LOG_NAME, "Apparition of {}: the melee spot beside {} ({:.2f} {:.2f} {:.2f}) is out of sight or off the floor: beside the player",
+            LOG_DEBUG(LOG_NAME, "Apparition of {}: the melee spot beside {} ({:.2f} {:.2f} {:.2f}) is out of sight or off the floor",
                 player->GetName(), target->GetGUID().ToString(), pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ());
             return false;
         }
         pos.SetOrientation(pos.GetAngle(target));
         return true;
+    }
+
+    // A melee partner's spot: the relative angle to the player + 45 degrees
+    bool MeleeSpot(Player* player, Unit* target, Position& pos)
+    {
+        return SpotAt(player, target, target->GetRelativeAngle(player) + float(M_PI) / 4.0f, pos);
+    }
+
+    // T1310 (Nathan: a partner that has to come from behind has the apparition there): the target's back or its front, else the nearest free spot on that
+    // side, 30 and then 60 degrees off.  False: no spot there at all; the partner still goes, and the apparition stands beside the player
+    bool SideSpot(Player* player, Unit* target, MWAbilityLink::CastSide side, Position& pos)
+    {
+        float const middle = side == MWAbilityLink::CAST_SIDE_BEHIND ? float(M_PI) : 0.0f;
+        for (float const degrees : { 0.0f, 30.0f, -30.0f, 60.0f, -60.0f })
+            if (SpotAt(player, target, middle + degrees * float(M_PI) / 180.0f, pos))
+                return true;
+        return false;
+    }
+
+    // T1310 (Nathan: never two apparitions up at a time): the one that left and still fades goes at once.  Creature guids count per map, so after a map
+    // change this one could be another player's: only the player's own summon is taken
+    void RemoveLeaving(Player* player, LinkState* st)
+    {
+        if (st->leavingGuid.IsEmpty())
+            return;
+        if (Creature* fading = ObjectAccessor::GetCreature(*player, st->leavingGuid))
+            if (TempSummon const* summon = fading->ToTempSummon(); summon && summon->GetSummonerGUID() == player->GetGUID())
+            {
+                LOG_INFO(LOG_NAME, "Apparition {} of {} ({}) goes in its fade: a new one comes", st->leavingGuid.ToString(), player->GetName(),
+                    player->GetGUID().GetCounter());
+                fading->DespawnOrUnsummon(0ms);
+            }
+        st->leavingGuid.Clear();
     }
 
     Player* PlayerCaster(Spell const* spell)
@@ -934,8 +1005,10 @@ namespace
     // packet's for a 0x565 preview; kept in apparitionValues for its life.  29-L T3: placeSpell decides the placement (the partner for a press;
     // .mwlink preview's spell, else 0): a melee one in beside mode with a live unit target stands beside the target (MeleeSpot), facing it, and does
     // not follow while the press runs.  Contract with 29-L C3: target stays the last parameter (null: Place/Self/Around, beside the player)
+    // MergedWorlds T1310: a partner that has to come from behind the target, or from its front, has the apparition there (SideSpot).  It stands in the
+    // world for that one, also when the character's setting is "over the player"
     Creature* SummonOrReuse(Player* player, LinkState* st, uint32 shownSpell, uint32 trigger, uint32 jointMs, uint32 shownMs, uint64 lifeMs,
-        MWAbilityLink::ApparitionValues const& values, uint32 placeSpell, Unit* target)
+        MWAbilityLink::ApparitionValues values, uint32 placeSpell, Unit* target)
     {
         uint32 const entry = uint32(MWAbilityLink::GetInt(MWAbilityLink::SETTING_APPARITION_ENTRY));
         if (!sObjectMgr->GetCreatureTemplate(entry))
@@ -957,16 +1030,22 @@ namespace
         bool fresh = false;
         bool redressed = false;
         uint8 const oldScalePct = st->apparitionValues.scalePct;
+        MWAbilityLink::CastSide const side = target && target != player && placeSpell ? MWAbilityLink::GetCastSide(sSpellMgr->GetSpellInfo(placeSpell)) :
+            MWAbilityLink::CAST_SIDE_ANY;
+        if (side != MWAbilityLink::CAST_SIDE_ANY)
+            values.mode = 0;
         st->apparitionValues = values;                      // 29-L T2: before the dress, which reads the scale
 
         // 29-L T3 (D1227): the melee spot
         Position meleePos;
-        bool const melee = values.mode == 0 && target && target != player && IsMeleePlacement(placeSpell) && MeleeSpot(player, target, meleePos);
+        bool const melee = values.mode == 0 && target && target != player && (side != MWAbilityLink::CAST_SIDE_ANY ?
+            SideSpot(player, target, side, meleePos) : IsMeleePlacement(placeSpell) && MeleeSpot(player, target, meleePos));
         st->apparitionMelee = melee;
         st->apparitionPlaceTarget = melee ? target->GetGUID() : ObjectGuid::Empty;
 
         if (!creature)
         {
+            RemoveLeaving(player, st);
             uint8 const mode = values.mode;
             Position pos = melee ? meleePos : mode == 1 ? player->GetPosition() : player->GetNearPosition(
                 MWAbilityLink::GetFloat(MWAbilityLink::SETTING_DISTANCE), MWAbilityLink::GetFloat(MWAbilityLink::SETTING_ANGLE) * float(M_PI) / 180.0f);
@@ -1015,8 +1094,11 @@ namespace
         if (melee)
         {
             // 29-L T3: at the melee spot, no follow (a preview too).  A fresh one was created there; a re-used one walks there, ending faced to the target
+            // (T1310: at a side the partner strikes from there at once, so a re-used one jumps)
             creature->GetMotionMaster()->Clear();
-            if (!fresh)
+            if (!fresh && side != MWAbilityLink::CAST_SIDE_ANY)
+                creature->NearTeleportTo(meleePos);
+            else if (!fresh)
                 creature->GetMotionMaster()->MovePoint(0, meleePos.GetPositionX(), meleePos.GetPositionY(), meleePos.GetPositionZ(), FORCED_MOVEMENT_NONE,
                     0.0f, meleePos.GetOrientation());
         }
@@ -1071,7 +1153,8 @@ namespace
             shownSpell, trigger, jointMs, uint32(st->apparitionValues.mode), uint32(st->apparitionValues.scalePct), backstop,
             uint32(st->apparitionWorld), uint32(st->apparitionClassSlot), st->apparitionDisplay, st->apparitionLookFromHandler ? "its world's" : "the WoW look",
             uint32(st->apparitionValues.entryFlare), entryKit, fresh ? (entryKitDelay == MWAbilityLink::ENTRY_KIT_DELAY_CLIENT ? " (the client plays it)" : "") : " (re-used: not played)",
-            uint32(st->apparitionValues.exitFlare), ExitKit(st), melee ? Acore::StringFormat("beside the target {} (melee partner {})", target->GetGUID().ToString(),
+            uint32(st->apparitionValues.exitFlare), ExitKit(st), melee ? Acore::StringFormat("{} the target {} (melee partner {})",
+            side == MWAbilityLink::CAST_SIDE_BEHIND ? "behind" : side == MWAbilityLink::CAST_SIDE_FRONT ? "in front of" : "beside", target->GetGUID().ToString(),
             placeSpell) : (values.mode == 1 ? std::string("over the player") : std::string("beside the player")));
         return creature;
     }
@@ -3066,6 +3149,40 @@ void MWAbilityLink::OnCheckCast(Spell* spell, bool strict, SpellCastResult& res)
         uint32(RESULT_REFUSED_NO_TARGET), ResultName(RESULT_REFUSED_NO_TARGET), why));
 }
 
+MWAbilityLink::CastSide MWAbilityLink::GetCastSide(SpellInfo const* spellInfo)
+{
+    if (!spellInfo)
+        return CAST_SIDE_ANY;
+    if (spellInfo->HasAttribute(SPELL_ATTR0_CU_REQ_CASTER_BEHIND_TARGET))
+        return CAST_SIDE_BEHIND;
+    if (spellInfo->HasAttribute(SPELL_ATTR0_CU_REQ_TARGET_FACING_CASTER))
+        return CAST_SIDE_FRONT;
+    auto const itr = ModuleCastSides.find(spellInfo->Id);
+    return itr != ModuleCastSides.end() ? itr->second : CAST_SIDE_ANY;
+}
+
+void MWAbilityLink::SetModuleCastSide(uint32 spellId, CastSide side)
+{
+    ModuleCastSides[spellId] = side;
+}
+
+bool MWAbilityLink::IsPartnerCast(Unit const* caster, uint32 spellId)
+{
+    return CurrentPartnerCast.caster && CurrentPartnerCast.caster == caster && CurrentPartnerCast.spellId == spellId;
+}
+
+bool MWAbilityLink::IsAttackerInFront(Unit const* target, Unit const* attacker, uint32 spellId)
+{
+    if (IsPartnerCast(attacker, spellId) && CurrentPartnerCast.side != CAST_SIDE_ANY && target->GetGUID() == CurrentPartnerCast.target)
+        return CurrentPartnerCast.side == CAST_SIDE_FRONT;
+    return target->HasInArc(float(M_PI), attacker);
+}
+
+bool MWAbilityLink::IgnoresForm(Unit const* caster, SpellInfo const* spellInfo)
+{
+    return IsPartnerCast(caster, spellInfo->Id) && spellInfo->CheckShapeshift(FORM_NONE) == SPELL_CAST_OK;
+}
+
 SpellCastResult MWAbilityLink::DryCheckPartner(Player* player, SpellInfo const* partner, Unit* target, Position const* dest, uint32& custom)
 {
     // The targets as OnCast gives them: a Place partner's spot, else the unit (the player for Self, Around and Cone)
@@ -3075,6 +3192,7 @@ SpellCastResult MWAbilityLink::DryCheckPartner(Player* player, SpellInfo const* 
     else
         targets.SetUnitTarget(target);
     SpellCustomErrors customError = SPELL_CUSTOM_ERROR_NONE;
+    PartnerCastScope const scope(player, partner, dest ? nullptr : target);     // T1310: the form and the side as at the finish
     SpellCastResult const result = Spell::MWDryCheckCast(player, partner, targets, PARTNER_CAST_FLAGS, &customError);
     custom = uint32(customError);
     return result;
@@ -3409,15 +3527,18 @@ void MWAbilityLink::OnCast(Spell* spell)
 
         st->castingPartner = true;
         SpellCastResult castResult = SPELL_FAILED_DONT_REPORT;
-        if (pick.hasDest)
         {
-            // 29-L C3: a Place partner lands on the spot
-            SpellCastTargets targets;
-            targets.SetDst(dest);
-            castResult = player->CastSpell(targets, partnerInfo, nullptr, PARTNER_CAST_FLAGS);
+            PartnerCastScope const scope(player, partnerInfo, pick.hasDest ? nullptr : target);     // T1310
+            if (pick.hasDest)
+            {
+                // 29-L C3: a Place partner lands on the spot
+                SpellCastTargets targets;
+                targets.SetDst(dest);
+                castResult = player->CastSpell(targets, partnerInfo, nullptr, PARTNER_CAST_FLAGS);
+            }
+            else
+                castResult = player->CastSpell(target, partner, PARTNER_CAST_FLAGS);
         }
-        else
-            castResult = player->CastSpell(target, partner, PARTNER_CAST_FLAGS);
         st->castingPartner = false;
 
         if (castResult == SPELL_CAST_OK)
