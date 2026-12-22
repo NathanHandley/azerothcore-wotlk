@@ -609,6 +609,9 @@ public:
     std::optional<float> GetLOSCollisionHeight() const;
     SpellInfo const* GetSpellInfo() const { return m_spellInfo; }
     int32 GetPowerCost() const { return m_powerCost; }
+    // MergedWorlds Meta 64 Blood Pact: HP paid in place of the power (OnSpellCalcPowerCost sets it and the power cost to 0)
+    void SetMWHealthCost(uint32 cost) { m_mwHealthCost = cost; }
+    [[nodiscard]] uint32 GetMWHealthCost() const { return m_mwHealthCost; }
 
     bool UpdatePointers();                              // must be used at call Spell code after time delay (non triggered spell cast/update spell call/etc)
 
@@ -826,6 +829,9 @@ public:
 
     // MergedWorlds 29-L C6: set by MWDryCheckCast alone
     bool m_mwDryCheck = false;
+
+    // MergedWorlds Meta 64 Blood Pact
+    uint32 m_mwHealthCost = 0;
 
     ByteBuffer* m_effectExecuteData[MAX_SPELL_EFFECTS];
 };

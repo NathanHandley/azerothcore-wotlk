@@ -20,6 +20,7 @@
 #include "Unit.h"
 #include <array>
 
+enum WeaponAttackType : uint8;
 class Player;
 class SpellInfo;
 

@@ -17315,8 +17315,10 @@ void Player::BuildClassPetsEntries(std::vector<MWClassPetWireEntry>& entries)
 
     // MergedWorlds 24-P3c (G, 8k C2): kind 2, every module guardian the player owns whose row has MW_MODULE_GUARDIAN_LISTED, the living first,
     // then in guid order (MWModuleGuardians::ForEachListed), at most MW_CLASS_PETS_MAX_LISTED_GUARDIANS.  Never held, never focused (RequestClassPetFocus refuses)
-    uint32 listedGuardians = 0;
     uint32 overCap = 0;
+    std::vector<Unit*> charms;      // T1314 (Meta 72 Puppetmaster), listed below: their places count
+    MWMetaPetKeys::GetListedCharms(this, charms);
+    uint32 listedGuardians = uint32(charms.size());
     MWModuleGuardians::ForEachListed(this, [&](Guardian* guardian)
     {
         if (listedGuardians >= MW_CLASS_PETS_MAX_LISTED_GUARDIANS)
@@ -17340,8 +17342,6 @@ void Player::BuildClassPetsEntries(std::vector<MWClassPetWireEntry>& entries)
     });
 
     // MergedWorlds T1314 (Meta 72 Puppetmaster): kind 2 too, both charms while there are two (the client's "pet" unit is only the first)
-    std::vector<Unit*> charms;
-    MWMetaPetKeys::GetListedCharms(this, charms);
     for (Unit* charm : charms)
     {
         MWClassPetWireEntry entry;

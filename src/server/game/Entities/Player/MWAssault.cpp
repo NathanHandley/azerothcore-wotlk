@@ -12,6 +12,7 @@
 #include "Log.h"
 #include "MWAbilityLink.h"
 #include "MWMeta.h"
+#include "MWMetaMelee.h"
 #include "MWWorlds.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
@@ -649,6 +650,10 @@ namespace
         if (target->IsCreature() && target->ToCreature()->IsEvadingAttacks())
             return MELEE_HIT_EVADE;
 
+        // T1314, Meta 68 Careful Strikes: a melee hit always lands and never crits (Unit::RollMeleeOutcomeAgainst)
+        if (MWMetaMelee::IsCarefulHit(player, nullptr, attType))
+            return MELEE_HIT_NORMAL;
+
         MWAssault::SetNumbers const& numbers = run.numbers;
         bool const ranged = attType == RANGED_ATTACK;
         int32 attackerMaxSkill = static_cast<Unit const*>(player)->GetMaxSkillValueForLevel(target);
@@ -721,8 +726,12 @@ namespace
     }
 
     // Unit::CalcArmorReducedDamage with the set's armor penetration; the player's own auras and rating are left out
-    uint32 TakeArmorOff(Player const* player, Unit const* target, uint32 damage, float armorPenetration)
+    uint32 TakeArmorOff(Player const* player, Unit const* target, uint32 damage, float armorPenetration, WeaponAttackType attType)
     {
+        // T1314, Meta 68 Careful Strikes: armor takes nothing off
+        if (MWMetaMelee::IsCarefulHit(player, nullptr, attType))
+            return damage;
+
         float armor = float(target->GetArmor());
         float const targetLevel = float(target->GetLevel());
         float const most = 400.0f + 85.0f * targetLevel + (targetLevel >= 60.0f ? 4.5f * 85.0f * (targetLevel - 59.0f) : 0.0f);
@@ -808,7 +817,7 @@ namespace
             target->GetAI()->OnCalculateSpellDamageReceived(damage, player);
         damage = std::max(damage, 0);
 
-        uint32 const armored = TakeArmorOff(player, target, uint32(damage), run.numbers.armorPenetration);
+        uint32 const armored = TakeArmorOff(player, target, uint32(damage), run.numbers.armorPenetration, attType);
         int32 cleanDamage = damage - int32(armored);
         damage = int32(armored);
 

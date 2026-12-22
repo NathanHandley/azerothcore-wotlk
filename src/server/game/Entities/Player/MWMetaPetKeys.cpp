@@ -367,7 +367,10 @@ bool MWMetaPetKeys::KeepsCharm(Player* charmer, Unit* target, CharmType type)
         return false;
     if (uint32 const berserk = s_numbers.BerserkSpellId)
         target->RemoveAurasDueToSpell(berserk);
-    return MayCharmSecond(charmer);
+    if (!MayCharmSecond(charmer))
+        return false;
+    charmer->MarkClassPetsDirty();      // the list names both from the next update on
+    return true;
 }
 
 void MWMetaPetKeys::EndSecondCharm(Player* player)
@@ -439,6 +442,19 @@ void MWMetaPetKeys::SetBerserk(Unit* unit, bool apply)
     }
     else
         unit->GetThreatMgr().FixateTarget(nullptr);
+}
+
+bool MWMetaPetKeys::IsBerserk(Unit const* unit)
+{
+    return unit && unit->IsCreature() && s_numbers.BerserkSpellId && unit->HasAura(s_numbers.BerserkSpellId);
+}
+
+Player* MWMetaPetKeys::GetBerserkTarget(Creature const* creature)
+{
+    if (!IsBerserk(creature))
+        return nullptr;
+    Player* player = ObjectAccessor::GetPlayer(*creature, creature->GetAura(s_numbers.BerserkSpellId)->GetCasterGUID());
+    return player && player->IsAlive() ? player : nullptr;
 }
 
 void MWMetaPetKeys::Update(Player* player, uint32 diff)

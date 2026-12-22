@@ -93,6 +93,10 @@ namespace MWMetaPetKeys
 
     // The berserk's immunities (taunts, snares, roots), from mod-everquest's aura script on the helper spell
     AC_GAME_API void SetBerserk(Unit* unit, bool apply);
+    // Is it berserk after a charm, and which player it may attack then (null: not berserk, or that player is dead or not on its map).  For an engine with its own
+    // choice of target and its own slows (mod-rowow's)
+    AC_GAME_API bool IsBerserk(Unit const* unit);
+    AC_GAME_API Player* GetBerserkTarget(Creature const* creature);
 
     // mod-everquest's keystone tick: the berserk ones keep to their caster; a second charm goes when the keystone does
     AC_GAME_API void Update(Player* player, uint32 diff);

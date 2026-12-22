@@ -3006,6 +3006,9 @@ void Spell::DoAllEffectOnTarget(TargetInfo* target)
                         caster->ToPlayer()->CastItemCombatSpell(unitTarget, m_attackType, procVictim, dmgInfo.GetHitMask());
                 }
 
+                // MergedWorlds: a spell's direct damage was dealt, after armor, crit, block and absorbs, and its procs ran
+                sScriptMgr->OnSpellDirectDamageDealt(this, unitTarget, damageInfo);
+
                 m_damage = damageInfo.damage;
             }
         }
@@ -5703,6 +5706,13 @@ void Spell::TakePower()
         return;
     }
 
+    // MergedWorlds Meta 64 Blood Pact: a plain change of health, no damage, so nothing absorbs, shares or answers it (CheckPower saw to it that some is left)
+    if (m_mwHealthCost)
+    {
+        unitCaster->SetHealth(unitCaster->GetHealth() > m_mwHealthCost ? unitCaster->GetHealth() - m_mwHealthCost : 1);
+        return;
+    }
+
     if (!m_powerCost)
         return;
 
@@ -7795,6 +7805,10 @@ SpellCastResult Spell::CheckPower()
             return SPELL_CAST_OK;
         }
     }
+
+    // MergedWorlds Meta 64 Blood Pact: refused when the HP cost would kill (the client says "Not enough health" for it)
+    if (m_mwHealthCost)
+        return unitCaster->GetHealth() > m_mwHealthCost ? SPELL_CAST_OK : SPELL_FAILED_NO_POWER;
 
     // health as power used - need check health amount
     if (m_spellInfo->PowerType == POWER_HEALTH)
