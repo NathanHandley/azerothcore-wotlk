@@ -80,9 +80,14 @@ enum MWEquipRefusalSource : uint8
 #define MW_CLASS_SPELLS_PACKET_VERSION 1    // SMSG_MW_CLASS_SPELLS' first byte (stage 6 chunk 6.2; Player::BuildClassSpellsPacket has the layout)
 // MW-DEV 75a (PLAN-75a Rev 1 MF1, MF3): SMSG_MW_SPELL_OWNERS (0x560).  v1 is frozen: a later version only appends fields to each entry (entrySize grows)
 // or blocks after the entries.  Past the cap the list sorted by spellId is cut (one LOG_ERROR per player per session; Player::SendSpellOwners)
+// MW-DEV 75e: the first block after the entries, always there: the seated classes' abilities that can't be used here (MWSeatedElsewhereEntry), which the
+// spell book shows dimmed.  The version stays 1: a client that knows the block reads it when bytes are left after the entries (none from an older
+// server: no block), and an older client leaves them unread.  A later block goes after this one.  An ability with an entry is never in it
 #define MW_SPELL_OWNERS_PACKET_VERSION 1    // SMSG_MW_SPELL_OWNERS' first byte (Player::SerializeSpellOwners has the layout)
-#define MW_SPELL_OWNERS_ENTRY_SIZE  8       // u32 spellId, u8 ownerMask, u8 world, u16 charWide
-#define MW_SPELL_OWNERS_MAX_ENTRIES 4096    // 4 + 8 x 4096 = 32,772 bytes at most
+#define MW_SPELL_OWNERS_ENTRY_SIZE  9       // u32 spellId, u8 ownerMask, u8 world, u16 charWide, u8 travel (75b-TRAVEL; 8 bytes before it)
+#define MW_SPELL_OWNERS_MAX_ENTRIES 4096    // 4 + 9 x 4096 = 36,868 bytes at most
+#define MW_SPELL_OWNERS_ELSEWHERE_SIZE 7    // 75e's block, each: u32 spellId, u8 slot (0 to 2), u8 world, u8 reason (1 another world, 2 not the class in use)
+#define MW_SPELL_OWNERS_MAX_ELSEWHERE 512   // 3 + 7 x 512 = 3,587 bytes at most
 #define MW_STOCK_POWER_COUNT        7       // MAX_STOCK_POWERS (SharedDefines.h; checked in PlayerClassSet.cpp): the power1..7 columns' powers
 // Stage 8 (equipment per class): the number of equipment groups (Player.h has the groups: 0-18 the stock slots, 19 Face, 20 Arms; MW-DEV R8a-5
 // (W6, T824): 21 Ammunition; MW-DEV T1174-C: 22 Instrument).  Defined here because MWClassSet::equipChoice is sized by it; every group mask
@@ -370,6 +375,11 @@ struct MWClassRecordState
     // A class with no mark and no row in a new table has never been played under the class system (DESIGN.md B.0).  The switch imports one
     // that has pre-rewrite data to bring over (MWClassWorldHandler::PrepareClassImport); one that has none is new
     bool IsNew() const { return (flags & MW_CHARACTER_CLASS_FLAGS_MARKED) == 0 && parkedRows == 0 && comboRows == 0; }
+    // MW-DEV 18.27 old profiles (PLAN-1827-OLD; Lane Core's condition 5): whether a pre-rewrite profile of it may still be brought over.  Not IsNew: parked
+    // rows with no mark are only ever from a time as the Bonus (a class in the Primary or the Secondary slot is marked by the switch that seats it or the one
+    // it leaves by, and the Bonus never is), and they are no reason to give its profile up: the two are joined.  Nor are rows of a combination it is in: only
+    // the profile's action bars and auras give way to them (Player::QueryClassImport); its worn items always come over
+    bool CanStillImport() const { return (flags & MW_CHARACTER_CLASS_FLAGS_MARKED) == 0; }
 };
 
 // A class's pre-rewrite (legacy) profile, as a world handler reads it for the class switch engine to bring over the first time the class is
@@ -423,6 +433,13 @@ struct MWClassImportItem
 struct MWClassImport
 {
     std::string source;                 // What it is read from, for the log
+    // MW-DEV 18.27 old profiles: the Primary the profile was made beside.  Its action bars, auras and worn items are the pair's (pairPrimary, the class), and go to
+    // that pair's rows whatever the Primary is now; its level, spells and skills are the class's, under any Primary
+    MWClassId pairPrimary;
+    // There is no profile, only worn items stored for a class that was never played (the old Secondary Class Equipment window took them): the class is as new
+    // as it was (its start, its native mark), and the items come over
+    bool itemsOnly = false;
+    bool pairHasRows = false;           // Set by the engine: the pair has rows already, so the profile's action bars and auras were left out
     bool hasLevel = false;              // The profile's real level and experience become the class record's (not for no Secondary)
     uint8 level = 0;
     uint32 xp = 0;
@@ -479,14 +496,14 @@ struct MWClassSwitchRequest
     // Stage 10 chunk 10.10 (MWDevNotes research 15a section 2.3, D375): the Primary and the Secondary may BOTH change in this one switch (a swap, or a
     // new Primary with a new Secondary or none), carried out as one switch: one save, one transaction 2, one reload.  Unset, a request that changes the
     // Primary must keep the Secondary ("one change at a time"), as before.  Set by the player's request (CMSG_MW_CLASS_SWITCH at
-    // MW.ClassSwitch.PlayerRequests 2) when it changes both, and by GM .mwclass set.  It never imports a pre-rewrite profile: a Secondary that has one
-    // waiting is refused when it would enter beside a new Primary (Player::_CheckPrimaryClassRequest), so the import keeps its one shape
+    // MW.ClassSwitch.PlayerRequests 2) when it changes both, and by GM .mwclass set.  Both classes may bring a pre-rewrite profile (MW-DEV 18.27 old
+    // profiles; before it a class with one waiting was refused beside a new Primary)
     bool bothSlots = false;
     // Stage 10 chunk 10.10 (research 15a sections 2.3 and 2.4): the system's own set change for the place the character stands on or travels to.
     // It implies bothSlots and has no cast.  A world handler's refusal "not on my own maps" lets it through (mod-rowow, mod-cityofheroes CanSwitch).
     // Stage 10 chunk 10.11: set only by the border (Player::_CrossBorder at the departure, Player::_UpdateBorderArrival's repair); GM .mwclass set no
-    // longer sets it.  A border request imports no pre-rewrite profile and sets no import mark (the border's own builder passes over a class with one
-    // waiting, Player::_BuildBorderRequest), and its transaction 2 writes the remembered set of the place left (leftWorld, leftPlane)
+    // longer sets it.  A border request brings pre-rewrite profiles over as any other (MW-DEV 18.27 old profiles); a class whose profile cannot be read is
+    // passed over or left out (Player::_BuildBorderRequest).  Its transaction 2 writes the remembered set of the place left (leftWorld, leftPlane)
     bool border = false;
     // Stage 10 chunk 10.11 (D386): the place whose class rule (mw_world_rule) the classes entering a slot are judged by: a border's destination.
     // MW_CLASS_WORLD_NONE: the place of the map the character stands on
@@ -971,7 +988,7 @@ enum class MWWorldPlayed : uint8
 struct MWSeatedAbilities
 {
     std::vector<uint32> inUse;          // Spell ids of this class the character can use now: the class's slot is an owner of each in 0x560
-    std::vector<uint32> notUsable;      // Its abilities it cannot use here (not on the v1 wire; the GM command .mwclass spellowners only)
+    std::vector<uint32> notUsable;      // Its abilities it cannot use here: 0x560's block after the entries (75e), unless the ability has an entry
     std::vector<uint8> reason;          // Per notUsable entry: 1 another world, 2 not the class in use
 
     void Clear() { inUse.clear(); notUsable.clear(); reason.clear(); }
@@ -984,6 +1001,16 @@ struct MWSpellOwnerEntry
     uint8 ownerMask = 0;                // Bit (1 << slot) of every seated slot that owns it: 1 Primary, 2 Secondary, 4 Bonus; 0 none (character-wide or no owner)
     uint8 world = 0;                    // The spell's own world (SpellInfo::World, MWWorld numbering)
     uint16 charWide = 0;                // MWClassMgr::GetCharacterWideSpellReasons bits; 0 = not character-wide
+    uint8 travel = 0;                   // 75b-TRAVEL: a world teleport's MWWorldTravelState now (MWWorldTeleport.h); 0 for every other spell
+};
+
+// MW-DEV 75e: one ability of a seated class that can't be used here (0x560's block after the entries; Player::CollectSpellOwners)
+struct MWSeatedElsewhereEntry
+{
+    uint32 spellId = 0;
+    uint8 slot = 0;                     // The seated class's MWClassSlot
+    uint8 world = 0;                    // That class's world
+    uint8 reason = 0;                   // MWSeatedAbilities::reason
 };
 
 // MergedWorlds: a world's class rules (DESIGN.md appendix B.2).  One per world, registered with MWClassMgr::RegisterWorldHandler at startup
@@ -1040,12 +1067,13 @@ public:
     virtual void AddClassSwitchDerivedAuras(std::unordered_set<uint32>& /*spellIds*/) const { }
 
     // The legacy import (stage 3a-3, DESIGN.md B.0 and B.4).  Asked by the engine, on the player's map thread before anything of the switch is
-    // written (blocking reads allowed, never a write), only for a Secondary the switch enters that has no import mark and no row in a new parked
-    // or combination table: cls is a class of this handler's world, or unset for having no Secondary (then every handler is asked, until one
-    // answers).  primary is the Primary whose combination with cls gets the profile's action bars, auras and worn items.  Returns false when the
-    // world holds no pre-rewrite profile for it (the class is new).  Returns true when it does: with refusal empty, import holds what to bring
-    // over (the engine checks the items, writes it all in the switch's transaction and marks the class imported); with refusal set, the profile
-    // cannot be brought over safely and the switch is refused with that text.  Also asked by GM .mwclass info, which writes nothing
+    // written (blocking reads allowed, never a write), for a class the switch enters whose profile may still be brought over
+    // (MWClassRecordState::CanStillImport): cls is a class of this handler's world, or unset for having no Secondary (then every handler is asked, until
+    // one answers).  primary is the character's Primary now; the profile may have been made beside another, which the handler names (import.pairPrimary,
+    // MW-DEV 18.27 old profiles).  Returns false when the world holds no pre-rewrite profile for it (the class is new).  Returns true when it does: with
+    // refusal empty, import holds what to bring over (the engine checks the items, writes it all in the switch's transaction and marks the class
+    // imported); with refusal set, the profile cannot be brought over safely and the switch is refused with that text.  Also asked by GM .mwclass
+    // info, which writes nothing
     virtual bool PrepareClassImport(Player* /*player*/, MWClassId /*primary*/, MWClassId /*cls*/, MWClassImport& /*import*/, std::string& /*refusal*/) const { return false; }
 
     // GM .mwclass coverage only (world thread, synchronous queries): the world's pre-rewrite data
@@ -1174,8 +1202,9 @@ public:
     // (Player::CollectSpellOwners), on the player's own thread: its map thread, or the world thread at the login (before the player is on a map, so a
     // module's identity data must be loaded by then), a reconnect and a far teleport; read only from the world thread by .mwclass spellowners while
     // the maps are idle.  out is cleared before each call.  out.inUse makes the slot an owner of each id (unless the spell is character-wide);
-    // out.notUsable and out.reason are shown by the GM command only (not on the v1 wire).  Memory only: never the database, never a packet, never
-    // Player::MarkSpellOwnersChanged inside it (a module calls that wherever its answer may change).  Default empty
+    // out.notUsable and out.reason (1 another world, 2 not the class in use) go in the block after the entries (75e), so a change of them needs the mark
+    // too, out of the form as well.  Memory only: never the database, never a packet, never Player::MarkSpellOwnersChanged inside it (a module calls
+    // that wherever its answer may change).  Default empty
     virtual void GetSeatedAbilities(Player const* /*player*/, uint8 /*slot*/, MWClassId /*cls*/, MWSeatedAbilities& /*out*/) const { }
     // Stage 10 chunk 10.12 (MWDevNotes research 15b's read at ~356) and its fix batch (review M2, S1, S3): whether a class of this world can be put in a
     // slot for a character bound for mapId, as a LASTING fact of the place and the character (never a busy state: those are CanSwitch's).  Asked by the
@@ -1278,6 +1307,14 @@ public:
     // the partner: a continuous bard song (Norrath: PERIODIC_DUMMY types 9-14).  It is cast on the player when the trigger finishes and its own
     // cast time is left out; as the trigger it does not link.  Answer for this world's spells only.  Constant after startup, memory only, any thread
     virtual bool IsLinkFreeSpell(uint32 /*spellId*/) const { return false; }
+
+    // MergedWorlds 29-L C4b (D1216, PLAN-29L 2.17; Nathan 2026-12-21: movement follows the spells): true when this module stops the player's own cast
+    // of spell on movement by a rule that is not SPELL_INTERRUPT_FLAG_MOVEMENT (mod-everquest: a listed cast with .eqmovecast off).  The Ability
+    // Link then treats the spell as one with the flag: a press made while moving goes alone (code 6), and moving stops the joint cast.  Asked of
+    // every registered world's handler in world order, for any world's spell (MWClassMgr::IsCastStoppedByMovement: the EverQuest rule is for stock
+    // class casts too), and only for a spell with a cast time of its own above 0.  Read-only, memory only: the player's map thread, at the press
+    // and in each update of a joint cast while the player moves
+    virtual bool IsCastStoppedByMovement(Player const* /*player*/, SpellInfo const* /*spell*/) const { return false; }
 
     // Research 18 chunk 18.14 (R2.6 D604): the sub-key of this world's last position (mw_character_world_position.sub) for the character now.
     // Default 0 (one position per world).  Primal Earth's handler answers the side (0 Hero, 1 Villain; chunk 18.25).  Memory only, any thread
@@ -1507,6 +1544,8 @@ public:
     // MergedWorlds 29-L C7: MWClassWorldHandler::IsLinkFreeSpell of every registered world handler in world order (each answers for its own spells
     // only, so this is the owner world's answer); false with no handler
     bool IsLinkFreeSpell(uint32 spellId) const;
+    // MergedWorlds 29-L C4b: MWClassWorldHandler::IsCastStoppedByMovement of every registered world handler in world order; the first true wins
+    bool IsCastStoppedByMovement(Player const* player, SpellInfo const* spell) const;
     // Rows of mw_class_stage loaded (the startup line and GM .mwclass registry)
     uint32 GetClassStageRowCount() const { return _classStageRows; }
 

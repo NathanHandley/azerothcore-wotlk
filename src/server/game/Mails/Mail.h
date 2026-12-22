@@ -72,15 +72,14 @@ enum MailStationery
     MAIL_STATIONERY_ORP     = 67,                           // Orphan
 };
 
-// MW-DEV 18.27 1B (PLAN-1827-1 section 12, the Q3 ruling and Lane Core's two conditions): a mail holding the character's own kept items, which a
-// faction change in the character service lets through (the stock no-mail check) and converts.  Either form:
+// MW-DEV 18.27 1B (PLAN-1827-1 section 12, the Q3 ruling and Lane Core's two conditions): a mail holding the character's own kept items.  (Since T1312 a
+// faction change in the character service lets every mail through.)  Either form:
 //  - MAIL_CHECK_MASK_MW_KEPT: C4's "Kept in Midgard" mail (Player::MailItemsKeptForWorld; sender The Postmaster);
 //  - a self-mail (sender == receiver) on the GM stationery, MAIL_CHECK_MASK_COPIED, with a life of MW_KEPT_MAIL_LIFE_DAYS: 10.5's dormant class mails
 //    (PlayerClassSwitch.cpp), the carried inventories' expired-conjured-bag and no-room mails (PlayerCarriedInventory.cpp) and the adoption mails
 //    (PlayerCarriedAdopt.cpp).  A 30- or 90-day system mail (the class equipment's and the problem items' mails) is not one.  The life is expire_time - deliver_time as stored: nothing renews those writers'
 //    mails (the renewal at _LoadMail and the expiry pass key only on MAIL_CHECK_MASK_MW_KEPT; the writers set expire_time only at creation).
-// Its SQL twin is MWKeptMailSql::Condition (CharacterDatabase.h), built from the same values (static_asserts in Mail.cpp).  The writers keep their
-// own code and don't set the bit (it also blocks delete and return and renews the mail: C4's rules)
+// The writers keep their own code and don't set the bit (it also blocks delete and return and renews the mail: C4's rules)
 inline bool IsMWKeptMail(ObjectGuid::LowType receiver, ObjectGuid::LowType sender, uint8 stationery, uint8 checked, time_t deliverTime, time_t expireTime)
 {
     if (checked & MAIL_CHECK_MASK_MW_KEPT)

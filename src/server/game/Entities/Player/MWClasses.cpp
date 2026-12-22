@@ -348,6 +348,14 @@ bool MWClassMgr::IsLinkFreeSpell(uint32 spellId) const
         [spellId](MWClassWorldHandler const* handler) { return handler && handler->IsLinkFreeSpell(spellId); });
 }
 
+bool MWClassMgr::IsCastStoppedByMovement(Player const* player, SpellInfo const* spell) const
+{
+    for (MWClassWorldHandler const* handler : _worldHandlers)
+        if (handler && handler->IsCastStoppedByMovement(player, spell))
+            return true;
+    return false;
+}
+
 uint8 MWClassMgr::GetClassByte(MWClassId cls) const
 {
     MWClassInfo const* info = GetClassInfo(cls);

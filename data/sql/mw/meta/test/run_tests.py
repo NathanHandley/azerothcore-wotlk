@@ -3,7 +3,7 @@
 
     python -I run_tests.py
 
-Cases: the real r2 grid (test/real, copied from the M12-import emit), the small fixture (test/fixture_ok), one broken fixture per rule
+Cases: the real r3 grid (test/real, copied from the M12-import emit), the small fixture (test/fixture_ok), one broken fixture per rule
 (built from fixture_ok by a mutation in a temporary folder), the server's notes with and without --strict, determinism, output escaping
 (the SQL parsed back), an --out file left untouched on refusal, and a drift check of the tool's registry and the server messages against
 the worktree's C++ source.  Prints PASS/FAIL per case; exit status 1 if any case fails.
@@ -331,19 +331,19 @@ def test_real(root):
     rc1, t1 = run(REAL, a)
     rc2, t2 = run(REAL, b)
     ok = rc1 == 0 and rc2 == 0 and os.path.exists(a) and os.path.exists(b) and md5(a) == md5(b)
-    want = ("Meta Progression: grid v2 'r2 69561d8bfede': 441 nodes, 4 start nodes (roles 1 2 3 4), 478 edges, 1057 effects, 21 caps, "
+    want = ("Meta Progression: grid v3 'r3 b3af40fd00f5': 501 nodes, 4 start nodes (roles 1 2 3 4), 538 edges, 1201 effects, 21 caps, "
             "0 groups, 29 node texts, 61 stat texts: valid")
     ok = ok and want in t1.splitlines() and 'grid error' not in t1 and 'Meta Progression grid:' not in t1
-    record('real r2 grid: accepted, two runs byte-identical', ok, ('md5 %s' % md5(a)) if ok else t1)
+    record('real r3 grid: accepted, two runs byte-identical', ok, ('md5 %s' % md5(a)) if ok else t1)
     if ok:
         rows = sql_rows(a)
         counts = {k: len(v) for k, v in rows.items()}
-        want_counts = {'mw_meta_grid': 1, 'mw_meta_node': 441, 'mw_meta_edge': 478, 'mw_meta_node_effect': 1057, 'mw_meta_node_text': 29,
+        want_counts = {'mw_meta_grid': 1, 'mw_meta_node': 501, 'mw_meta_edge': 538, 'mw_meta_node_effect': 1201, 'mw_meta_node_text': 29,
                        'mw_meta_stat_text': 61, 'mw_meta_cap': 21}
-        record('real r2 grid: row counts in the SQL', counts == want_counts, repr(counts))
+        record('real r3 grid: row counts in the SQL', counts == want_counts, repr(counts))
         rc3, t3 = run(REAL, os.path.join(root, 'real_strict.sql'), strict=True)
-        record('real r2 grid: valid with --strict too (no server notes)', rc3 == 0, '' if rc3 == 0 else t3)
-        record('real r2 grid: SQL values equal the CSV fields', roundtrip(REAL, rows), '')
+        record('real r3 grid: valid with --strict too (no server notes)', rc3 == 0, '' if rc3 == 0 else t3)
+        record('real r3 grid: SQL values equal the CSV fields', roundtrip(REAL, rows), '')
 
 
 def test_fixture(root):

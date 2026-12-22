@@ -871,10 +871,19 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
                 continue;
             }
 
+            // MergedWorlds (T1274 part 2's rule, Lane Core): an item whose entry has no template is kept, as _LoadInventory keeps it: one line, its row and
+            // the item left as they are, so it loads again once its template is back.  _LoadItem is not reached (it would delete both)
+            if (uint32 itemEntry = fields[14].Get<uint32>(); itemEntry != ACCOUNT_BANK_VAULT_ITEM_ENTRY && !sObjectMgr->GetItemTemplate(itemEntry))
+            {
+                LOG_ERROR("entities.player.items", "Player {} ({}) has item {} (entry {}) with no template: kept, not loaded",
+                    GetName(), GetGUID().ToString(), itemGuid, itemEntry);
+                continue;
+            }
+
             Item* item = _LoadItem(trans, zoneId, timeDiff, fields);
             if (!item)
             {
-                // Gone for good (no template, limited to another zone, a holiday over): _LoadItem deleted the item, and its row goes with it
+                // Gone for good (limited to another zone, a holiday over): _LoadItem deleted the item, and its row goes with it
                 CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_WORLD_ITEM_BY_ITEM);
                 stmt->SetData(0, itemGuid);
                 trans->Append(stmt);
@@ -986,6 +995,15 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
                 ++inboxStale;
                 continue;
             }
+
+            // The same rule: a worn item of an old profile whose entry this world has no template for stays in the inbox
+            if (uint32 itemEntry = fields[14].Get<uint32>(); itemEntry != ACCOUNT_BANK_VAULT_ITEM_ENTRY && !sObjectMgr->GetItemTemplate(itemEntry))
+            {
+                LOG_ERROR("entities.player.items", "Player {} ({}) has item {} (entry {}) with no template: kept, not loaded",
+                    GetName(), GetGUID().ToString(), itemGuid, itemEntry);
+                continue;
+            }
+
             Item* item = _LoadItem(trans, zoneId, timeDiff, fields);
             if (!item)
             {
@@ -1168,6 +1186,18 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
         placement.mailIndex = mailCount - 1;
     };
 
+    // MW-DEV T1174-E: an instrument that comes from the ranged place but no longer fits it was a retired ranged version (mod-everquest's update made it the
+    // held item).  It goes to the Instrument place of a class that has one, else to the bags or the mail: never into a hand, which its owner did not ask for
+    auto isRetiredRangedInstrument = [](EquipPlacement const& placement) -> bool
+    {
+        ItemTemplate const* proto = placement.item->GetTemplate();
+        return placement.fromSlot == EQUIPMENT_SLOT_RANGED && IsClassInstrument(proto) && (GetEquipGroupMaskOfItem(proto) & (1u << EQUIPMENT_SLOT_RANGED)) == 0;
+    };
+    auto autoPlaceGroups = [&](EquipPlacement const& placement) -> uint32
+    {
+        return isRetiredRangedInstrument(placement) ? (1u << MW_EQUIP_GROUP_INSTRUMENT) : GetAutoPlaceGroupMaskOfItem(placement.item->GetTemplate());
+    };
+
     // 4a. Rows of active classes that become the active item of their group (the class is chosen there and the stock slot is empty)
     for (EquipPlacement& placement : placements)
     {
@@ -1216,7 +1246,7 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
             uint8 const n = uint8(placement.heldOwnerSlot);
             // MW-DEV T1174-C (M1): its own group, else only the groups an unnamed placement may take (an instrument's hands, never the Instrument place)
             uint32 const ownGroup = g < MW_EQUIP_GROUP_COUNT ? (GetEquipGroupMaskOfItem(proto) & (1u << g)) : 0u;
-            uint32 const fitting = (ownGroup | GetAutoPlaceGroupMaskOfItem(proto)) & GetClassEquipmentGroupMask(n);
+            uint32 const fitting = (ownGroup | autoPlaceGroups(placement)) & GetClassEquipmentGroupMask(n);
             for (uint8 pass = 0; pass < 2 && placement.to == EQUIP_TO_NONE; ++pass)
             {
                 for (uint8 h = 0; h < MW_EQUIP_GROUP_COUNT && placement.to == EQUIP_TO_NONE; ++h)
@@ -1274,7 +1304,7 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
         {
             if (CanClassWearItem(n, proto, true) != EQUIP_ERR_OK)
                 continue;
-            uint32 const fitting = GetAutoPlaceGroupMaskOfItem(proto) & GetClassEquipmentGroupMask(n);    // T1174-C (M1): never the Instrument place
+            uint32 const fitting = autoPlaceGroups(placement) & GetClassEquipmentGroupMask(n);    // T1174-C (M1): the Instrument place only from the ranged one (T1174-E)
             for (uint8 h = 0; h < MW_EQUIP_GROUP_COUNT && placement.to == EQUIP_TO_NONE; ++h)
             {
                 if ((fitting & (1u << h)) == 0 || classHasItemAt(n, h))
@@ -1337,7 +1367,7 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
             continue;
         inboxOrder.push_back(i);
         ItemTemplate const* proto = placement.item->GetTemplate();
-        uint8 const g = placement.fromSlot;
+        uint8 const g = isRetiredRangedInstrument(placement) ? uint8(MW_EQUIP_GROUP_INSTRUMENT) : placement.fromSlot;    // T1174-E
         if (g == LIGHT_SOURCE_SLOT || g >= MW_EQUIP_GROUP_COUNT || (GetEquipGroupMaskOfItem(proto) & (1u << g)) == 0)
         {
             placement.why = g == LIGHT_SOURCE_SLOT ? "a light source row (the light source slot is the character's, D148)" : "its row's slot is not a group the item fits";
@@ -1408,7 +1438,7 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
     {
         EquipPlacement& placement = placements[i];
         InboxTarget const& target = targets[i];
-        uint8 const g = placement.fromSlot;
+        uint8 const g = isRetiredRangedInstrument(placement) ? uint8(MW_EQUIP_GROUP_INSTRUMENT) : placement.fromSlot;    // T1174-E
         if (target.has)
         {
             if (target.activeSlot >= 0)

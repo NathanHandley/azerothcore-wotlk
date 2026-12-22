@@ -2971,9 +2971,6 @@ public:
     // engine can seat as Primary today (_CheckPrimaryClassCandidate), the classes the character holds a record of before the others.  Unset: none.
     // Stage 5 (chunk 5.1, D61, D82): keptSecondary is the class of the Secondary the change keeps beside the new Primary (unset: none kept); it is
     // never picked, since a class sits in one slot only
-    // Stage 5b (chunk 5b.1, D82 with the owner's answer of 2026-12-02): nor is a class of another world with a pre-rewrite profile waiting to be
-    // brought over (_IsClassImportWaiting: one blocking read per such candidate, after the gate and the candidate test passed).  Not const: the
-    // world handler's import question takes the Player
     [[nodiscard]] MWClassId FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, MWClassId keptSecondary = MWClassId());
     // Stage 2b (D41, D42): the class matrix for this character.  HasClassMatrixAttributes: its two roles and its alignment are all set, the
     // only case the class switch engine asks the matrix (and the world modules' legacy class lists are not asked).  GetClassClosedReasons:
@@ -3366,11 +3363,15 @@ public:
     // The list's entries, sorted by spellId and not capped: the spells SMSG_INITIAL_SPELLS lists (under its filter, IsInitialSpellsEntry), the
     // learned record's locked entries not in the spell map (0x541's locked spells; none in a game form), and every id a world handler put in a seated slot's inUse
     // (MWClassWorldHandler::GetSeatedAbilities); each once.  seated: when given, each slot's handler answer (the GM command).  Reads only
-    void CollectSpellOwners(std::vector<MWSpellOwnerEntry>& entries, std::array<MWSeatedAbilities, MAX_MW_CLASS_SLOTS>* seated = nullptr) const;
-    // The v1 packet of these entries (the first MW_SPELL_OWNERS_MAX_ENTRIES); the number written
-    static uint32 SerializeSpellOwners(std::vector<MWSpellOwnerEntry> const& entries, WorldPacket& data);
-    // CollectSpellOwners and SerializeSpellOwners; the full count (above MW_SPELL_OWNERS_MAX_ENTRIES when the packet was cut).  Reads only
-    uint32 BuildSpellOwnersPacket(WorldPacket& data) const;
+    // MW-DEV 75e: elsewhere, the seated classes' abilities that can't be used here, sorted by spellId, each once (the first slot's) and none that has
+    // an entry; not capped
+    void CollectSpellOwners(std::vector<MWSpellOwnerEntry>& entries, std::vector<MWSeatedElsewhereEntry>& elsewhere,
+        std::array<MWSeatedAbilities, MAX_MW_CLASS_SLOTS>* seated = nullptr) const;
+    // The v1 packet of these entries (the first MW_SPELL_OWNERS_MAX_ENTRIES) and 75e's block (the first MW_SPELL_OWNERS_MAX_ELSEWHERE); the number of
+    // entries written
+    static uint32 SerializeSpellOwners(std::vector<MWSpellOwnerEntry> const& entries, std::vector<MWSeatedElsewhereEntry> const& elsewhere, WorldPacket& data);
+    // CollectSpellOwners and SerializeSpellOwners; the full counts (above the caps when the packet was cut).  Reads only
+    uint32 BuildSpellOwnersPacket(WorldPacket& data, uint32& elsewhereCount) const;
     // FNV-1a 32 over the packet's bytes (the log line's and the GM command's hash)
     static uint32 GetSpellOwnersHash(std::vector<uint8> const& bytes);
     // force: sent whatever was sent before; otherwise only when nothing was sent yet or the bytes differ from the last ones sent.  why: the log line's
@@ -3386,6 +3387,10 @@ public:
     [[nodiscard]] std::vector<uint8> const& GetLastSpellOwnersPacket() const { return m_mwLastSpellOwnersPacket; }
     [[nodiscard]] bool WasSpellOwnersSent() const { return m_mwSpellOwnersSent; }
     [[nodiscard]] uint32 GetSpellOwnersSendCount() const { return m_mwSpellOwnersSendCount; }
+    // MW-DEV 75e: how often SendSpellOwners built the list (sent or not) and the microseconds of all builds and of the longest
+    [[nodiscard]] uint32 GetSpellOwnersBuildCount() const { return m_mwSpellOwnersBuildCount; }
+    [[nodiscard]] uint64 GetSpellOwnersBuildTime() const { return m_mwSpellOwnersBuildTime; }
+    [[nodiscard]] uint32 GetSpellOwnersBuildTimeMax() const { return m_mwSpellOwnersBuildTimeMax; }
     [[nodiscard]] bool IsSpellOwnersDirty() const { return m_mwSpellOwnersDirty.load(std::memory_order_relaxed); }
 
     // MergedWorlds class switch engine (PlayerClassSwitch.cpp; DESIGN.md 5 and appendix B.3).  BeginClassSwitch checks the switch, then the
@@ -3484,9 +3489,10 @@ public:
     void SetDebugRefuseReentry(bool refuse) { m_mwDebugRefuseReentry = refuse; }
     // A blocking read of one class's record flags and of its rows in the parked and combination tables (MWClassRecordState)
     bool QueryClassRecordState(MWClassId cls, uint32 key, MWClassRecordState& state) const;
-    // The legacy import (stage 3a-3): whether a Secondary of cls (unset: no Secondary) under the current Primary would be brought over from a
-    // pre-rewrite profile if it were switched to now (pending), and what its world handler read (import, or the refusal).  Blocking reads, no
-    // write; the class switch engine and GM .mwclass info.  False when a read failed
+    // The legacy import (stage 3a-3): whether cls (unset: no Secondary) would be brought over from a pre-rewrite profile if it were switched to now
+    // (pending), and what its world handler read (import, or the refusal).  Never for a class seated as the Primary or the Secondary: its live rows are
+    // the truth, and an old copy may lie beside them (MW-DEV 18.27 old profiles).  Blocking reads, no write; the class switch engine and GM .mwclass info.
+    // False when a read failed
     bool QueryClassImport(MWClassId cls, uint32 key, bool& pending, MWClassImport& import, std::string& refusal);
     // While set, CanUseItem does not check an item's required level (the class switch's restore of a combination's own gear)
     [[nodiscard]] bool IsEquipLevelCheckSuspended() const { return _equipLevelCheckSuspended; }
@@ -3692,6 +3698,9 @@ public:
     bool _addSpell(uint32 spellId, uint8 addSpecMask, bool temporary, bool learnFromSkill = false,
         bool sendPacket = true);
     void learnSpell(uint32 spellId, bool temporary = false, bool learnFromSkill = false);
+    // MW-DEV 18.27 old profiles: a spell a module teaches while the character is loading counts as loaded (addSpell), so no save ever writes its row, and a
+    // class switch's reload does not find it: its buttons go.  A module calls this after such a learnSpell, and the next save writes the row
+    void SaveSpellLearnedWhileLoading(uint32 spellId);
     void removeSpell(uint32 spellId, uint8 removeSpecMask, bool onlyTemporary, bool sendPacket = true);
     void resetSpells();
     void LearnCustomSpells();
@@ -4636,9 +4645,23 @@ public:
     // and module caller keeps "the pet the player gets back on the bar".  While MW.ClassPets.Enable is 0 the focused bucket is always the
     // character bucket and this is stock's one number
     [[nodiscard]] uint32 GetTemporaryUnsummonedPetNumber() const { return m_mwTempUnsummoned[m_mwFocusedBucket].petNumber; }
-    void SetTemporaryUnsummonedPetNumber(uint32 petnumber) { m_mwTempUnsummoned[m_mwFocusedBucket].petNumber = petnumber; }
+    void SetTemporaryUnsummonedPetNumber(uint32 petnumber) { m_mwTempUnsummoned[m_mwFocusedBucket].petNumber = petnumber; m_mwTempUnsummoned[m_mwFocusedBucket].waitsForTrigger = false; }
     void UnsummonPetTemporaryIfAny();
     void ResummonPetTemporaryUnSummonedIfAny();
+    // MergedWorlds 24-P6 core (C1, spec 3.7, D989, Q-N): the place rule applied now, the one call a module makes where it put the character's pet
+    // away for a game form (its arrival, a login in the form), in place of UnsummonPetTemporaryIfAny.  Key 0: UnsummonPetTemporaryIfAny exactly.
+    // Key 1: every live class pet whose class is not usable here is put away into its bucket's entry, the others stay out, then the usable
+    // buckets' put-away pets come back (not while teleporting: the ack's resummon does it on the new map).  Never before the player is in world.
+    // The count put away
+    uint32 ApplyClassPetPlaceRule();
+    // C1: the seated class's place: the bucket's class (its seat's, else its put-away entry's, else its live pet's) is usable here
+    // (_IsClassPetPlaceUsable).  Not a promise that a put-away pet comes back: the resummon judges its own entry.  Key 0: always true
+    [[nodiscard]] bool IsClassPetBucketUsableHere(uint8 bucket) const;
+    // C2 (Lane Core M3, Q-N): one bucket's put-away pet brought back by _ResummonClassPets' own rule (its per-bucket body): seated, usable here,
+    // not IsPetNeedBeTemporaryUnsummoned, a live bucket skipped, the entry cleared as its load starts, focused when the pet slot is free and the
+    // focused bucket keeps no entry of its own (Q-U), else held.  askCanResummon false: the caller answered CanResummonPet itself (mod-everquest's
+    // item pet).  Key 0: false, nothing done.  True when the pet loaded
+    bool ResummonTempUnsummonedPet(uint8 bucket, bool askCanResummon = true);
     [[nodiscard]] bool IsPetNeedBeTemporaryUnsummoned() const { return GetSession()->PlayerLogout() || !IsInWorld() || !IsAlive() || (IsMounted() && EQMount::IsRidingEQHorse(this) == false)/*+in flight*/ || GetVehicle() || IsBeingTeleported(); }
     bool CanResummonPet(uint32 spellid);
 
@@ -4655,6 +4678,9 @@ public:
         uint32 spellId = 0;             // UNIT_CREATED_BY_SPELL at the put-away (the focused bucket's resummon asks GetLastPetSpell, as stock)
         uint8 world = MW_CLASS_WORLD_NONE;  // the bucket's class at the put-away (the resummon brings it back only while it is still seated)
         uint32 key = 0;
+        // 24-P6 (Q-I; Lane Two 2026-12-21): a held pet put away for being out of range comes back only at the next resummon trigger (a dismount, a
+        // teleport's ack, a vehicle's exit): a module's own poll leaves the entry alone while this is set.  _ResummonClassPets clears it
+        bool waitsForTrigger = false;
     };
     [[nodiscard]] static bool IsClassPetsEnabled() { return s_mwClassPetsEnabled; }
     static void LoadClassPetsConfig();          // MW.ClassPets.Enable, at startup only (World::LoadConfigSettings)
@@ -4708,7 +4734,8 @@ public:
     void _UndoHoldFocusedPet(MWFocusHold const& hold);   // a summon that failed after the hold: the held pet takes the focus back
     MWFocusHold _HoldForTame(uint32 spellId);   // 24-P3b (row 7): another bucket's focused pet held before a tame; undone by _UndoHoldFocusedPet
     void _OnClassPetMinion(Pet* pet, bool apply);   // Unit::SetMinion: the live class pet list
-    void _TempUnsummonClassPet(Pet* pet);       // one live class pet put away temporarily (its entry recorded), as UnsummonPetTemporaryIfAny
+    // One live class pet put away temporarily (its entry recorded), as UnsummonPetTemporaryIfAny; outOfRange: the entry waits for a trigger
+    void _TempUnsummonClassPet(Pet* pet, bool outOfRange = false);
     void _RecordTempUnsummonedPet(uint8 bucket, uint32 petNumber, uint32 spellId, uint8 world, uint32 key);
     void _UpdateClassPetHandover();             // Player::Update: the deferred handover (Rev 1 A.5)
     void _MarkClassPetHandover();               // the focused guardian pet (no Pet) left the slot: the handover, if a held pet is out
@@ -4716,6 +4743,8 @@ public:
     bool _SetDismissFirstCast(bool on) { bool const was = m_mwDismissFirstCast; m_mwDismissFirstCast = on; return was; }   // review r1 (Spell::_cast)
     void _NoteSlotGuardian(Unit const* minion);  // review r1: a non-Pet guardian took the frame inside a dismiss-first cast (SetMinion)
     void _ResummonClassPets();                  // ResummonPetTemporaryUnSummonedIfAny with MW.ClassPets.Enable on (Rev 1 A.4)
+    // 24-P6 C2 (M3): _ResummonClassPets' per-bucket body; focusedBucketRefused is the loop's state (A.4 step 6, review P3a-2), read and set
+    bool _ResummonTempUnsummonedPet(uint8 bucket, bool askCanResummon, bool& focusedBucketRefused);
     void _LoadClassPets();                      // LoadPet with MW.ClassPets.Enable on (Rev 1 C.5)
     void _ClearClassPetState();                 // the temporary list, the focus bucket and the handover (ReloadProfileFromDB)
     [[nodiscard]] uint8 _ClassPetBucket(ObjectGuid guid) const;   // the bucket that lists the guid, MAX_MW_PET_BUCKETS for none
@@ -4723,7 +4752,8 @@ public:
     // A stable row's bucket by its stamp (resolved now when it has none); seated: its class is seated, or it has no class (the character bucket)
     // resolvedWorld (optional): the world its bucket was resolved from (the stamp, else the owner rule now; MW_CLASS_WORLD_NONE for none)
     [[nodiscard]] uint8 _PetInfoBucket(PetStable::PetInfo const& info, bool& seated, uint8* resolvedWorld = nullptr) const;
-    // The interim place rule (spec 3.7, Rev 1 A.4 step 3): in a game form only that form world's class pets; outside a form worlds 0 and 5
+    // The interim place rule (spec 3.7, Rev 1 A.4 step 3): in a game form only that form world's class pets (24-P6 C1b: not the character bucket,
+    // not an entry of no known class); outside a form worlds 0 and 5, the character bucket and an entry of no known class
     [[nodiscard]] bool _IsClassPetPlaceUsable(uint8 bucket, uint8 world) const;
     // row 4 (a)-(d); the pet saved (slot 101) into trans, or alone.  False (nothing changed): it cannot be listed in its bucket (another live pet
     // is listed there), so it is not held
@@ -5559,14 +5589,12 @@ protected:
     bool _CheckClassMatrixSwitch(MWClassSwitchRequest const& request, std::string& reason) const;
     // Stage 4 (chunk 4.2): a request that changes the Primary is put to these at the request and again before it is carried out.  Stage 2c:
     // _CheckPrimaryClassCandidate is its part about the class alone (no word on the Secondary), which FindFallbackPrimaryClass also asks
-    // Stage 5b (chunk 5b.1): _CheckPrimaryClassRequest also refuses a class of another world with a pre-rewrite profile waiting
-    // (_IsClassImportWaiting, a blocking read through its world handler), so it is not const
     bool _CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std::string& reason);
     bool _CheckPrimaryClassCandidate(MWClassId cls, std::string& reason) const;
-    // Stage 5b (chunk 5b.1; the owner's answer of 2026-12-02 replacing D77's text): a class never played under the class system whose world holds a
-    // pre-rewrite profile of it still to bring over (Player::QueryClassImport's pending), which the engine will not seat as the Primary until the
-    // one-time conversion of TODO T1 brings it over.  readFailed: the read did not complete (treated as a refusal by the callers)
-    bool _IsClassImportWaiting(MWClassId cls, uint32 key, bool& readFailed);
+    // MW-DEV 18.27 old profiles: whether a class a border would seat can be asked for its pre-rewrite profile (a blocking read through its world handler).
+    // False: the read failed, or failed in this border's switch already (m_mwBorderImportUnread), or the handler refuses the profile: the class is
+    // passed over or left out there and its profile stays waiting
+    bool _IsClassImportReadable(MWClassId cls, uint32 key);
     // Stage 5 (chunk 5.1, D61): every request, the system's own switches of stage 2c included, is put to this at the request and again before it
     // is carried out: a class cannot be both the Primary and the Secondary, and (until chunk 5.2) a WoW class cannot be the Secondary
     bool _CheckSecondaryClassRequest(MWClassSwitchRequest const& request, std::string& reason) const;
@@ -5924,6 +5952,10 @@ protected:
     bool m_mwSpellOwnersSent = false;
     uint32 m_mwSpellOwnersSendCount = 0;
     bool m_mwSpellOwnersCapLogged = false;
+    bool m_mwSpellOwnersElsewhereCapLogged = false;     // 75e's block
+    uint32 m_mwSpellOwnersBuildCount = 0;
+    uint64 m_mwSpellOwnersBuildTime = 0;                // Microseconds
+    uint32 m_mwSpellOwnersBuildTimeMax = 0;
     uint32 m_mwLastBuildFlipMS = 0;
     bool m_mwBuildFlipped = false;
     // Stage 6 chunk 6.4c (glyph pages; the player's own thread): the WoW Secondary's own page and its Secondary page under the current Primary, as
@@ -6091,6 +6123,7 @@ private:
     // thread); the form's leave before the departure's switch, in ms (logged by _CrossBorder); the entry point TeleportToEntryPoint took for a teleport
     // that waits for its re-entry (put back if that re-entry is refused, review S6); the test tool's refusal of the next re-entry (Player::TeleportTo)
     uint8 m_mwBorderAttempts = 0;
+    std::vector<MWClassId> m_mwBorderImportUnread;  // MW-DEV 18.27 old profiles: classes whose profile this border's switch could not read or check
     std::unordered_set<std::string> m_mwBorderTold;
     bool m_mwBorderChatQuiet = false;
     bool m_mwBorderLeaveQueues = false;

@@ -31,24 +31,32 @@
 // character list.  MSG_MW_CHARACTER_SERVICE (0x573), one number both ways as 0x570 (STATUS_AUTHED, the world thread), little endian:
 //   client -> server: u8 version 1, u8 op, u64 guid
 //     op 0 (the state request): nothing more (a longer tail is skipped).  Answered by 1D for any of the account's characters
-//     op 1 (apply): u8 type (1 Full reset; 2 reserved for the Race change, piece 2), then the WoW part as CMSG_CHAR_CREATE minus the name, the
+//     op 1 (apply): u8 type (1 Full reset, 2 Race change), then the WoW part as CMSG_CHAR_CREATE minus the name, the
 //       class and the outfit, in create's order: u8 race, u8 gender, u8 skin, u8 face, u8 hairStyle, u8 hairColor, u8 facialHair; then the create
-//       block (MWCreateBlock.h; REQUIRED for type 1: there is no class byte, section 5's world 0 class is the WoW class); then the module bytes
+//       block (MWCreateBlock.h; REQUIRED: there is no class byte, section 5's world 0 class is the WoW class); then the module bytes
 //       (the rest, at most 64, as at create: mod-everquest's 9)
 //   server -> client: u8 version 1, u8 op, u64 guid, u8 result, u8 mwReason
 //     result: 0 RESPONSE_SUCCESS, MW_CHAR_CHANGE_REFUSED (0x70) for an MW rule (mwReason below).  op 1: nothing more; on success the server then
 //     sends the character list again.
-//     op 0, result 0 only (1D): u8 pendingType (1 a Full reset is pending, else 0), u8 role, u8 role2, u8 alignment, u8 worldCount, then per world
+//     op 0, result 0 only (1D): u8 pendingType (1 a Full reset is pending, else 2 a Race change, else 0), u8 role, u8 role2, u8 alignment, u8 worldCount, then per world
 //       (ascending) u8 world, u8 gender, u8 identityFlags (the low byte), u8 pickSlot (1 Primary, 2 Secondary, 0 none), u16 pickClassId,
 //       u8 heldCount, heldCount x { u16 classId, u8 level, u8 closedMask (MWClassClosedReason; 0 while a value is unset) }; then u16 moduleLen
 //       and the module sections as TLV (u8 id, u16 len, bytes).  A failed read answers 0x70/8, never a part of the body
 // 1A applies a Full reset whose WoW race is the stored one: the look and the gender, each section-4 world's identity (gender, set up), the
 // picks as mw_character_service_pick rows (landed by the class switch at the next login, 1C), and at_login loses MW_AT_LOGIN_FULL_RESET and gains
 // AT_LOGIN_CHECK_ACHIEVS | AT_LOGIN_RESURRECT.  MW-DEV 18.27 1B (BUILD-PLAN-1B): a changed WoW race passes the stock race and faction checks (a stock
-// code with mwReason 0; MW kept mails don't count as mail) and the seated classes' rule (0x70/4: each must have a start for the new race; made
+// code with mwReason 0; mail does not refuse, T1312) and the seated classes' rule (0x70/4: each must have a start for the new race; made
 // permanent by 1C), then writes the race and runs the stock conversion (WorldSession::_AppendRaceFactionChange) in the same transaction; characters.class keeps
 // its value.  Every refusal writes one INFO line on server.mwclass
 // "character service: account A character G refused: <reason text> (0x70/N)"
+// MW-DEV 18.27 piece 2 (PLAN-1827-2; Nathan's answer 12, and 2026-12-19: no gender and no faction change): type 2, the Race change, is type 1's packet
+// with most of it LOCKED: the WoW gender, the roles and the alignment, section 4 (exactly the set-up worlds, each with its stored gender) and the WoW
+// race's faction must be as stored (0x70/3), and section 5 names a class the character holds in each world (0x70/4; it is only checked against, never
+// saved).  Free: the WoW race and look, and the modules' look (EverQuest's race, look and start town, Ragnarok's head, City of Heroes' costume).
+// Roles and alignment are the waiting service picks' when an applied Full reset has not landed yet (op 0 answers them for pendingType 2), so its choices
+// and the Race change fit together.  Written: the look, a changed race with the stock conversion (no faction change: languages and the achievement
+// recheck), the modules' rows, at_login.  Never: the identity rows, the service picks, characters.class, the place.  A pending Full reset goes first
+// (type 2: 0x70/1) and leaves a waiting Race change alone
 
 constexpr uint8 MW_CHARACTER_SERVICE_VERSION        = 1;
 constexpr uint32 MW_CHARACTER_SERVICE_HEADER_BYTES  = 10;   // version, op, guid
@@ -70,27 +78,34 @@ enum MWCharacterServiceOp : uint8
 enum MWCharacterServiceType : uint8
 {
     MW_CHARACTER_SERVICE_FULL_RESET     = 1,    // D605/D606: MW_AT_LOGIN_FULL_RESET (MWCharEnum.h)
-    MW_CHARACTER_SERVICE_RACE_CHANGE    = 2     // Reserved: piece 2, on the same wire (refused with 0x70/7 until then)
+    MW_CHARACTER_SERVICE_RACE_CHANGE    = 2     // Piece 2: MW_AT_LOGIN_RACE_CHANGE; 0x70/7 while the server doesn't offer it (IsMWRaceChangeOffered)
 };
 
 // The answer's mwReason (PLAN-1827-1 section 3; SHARED's 0x573 row).  0 with result 0, and with a stock result code
 enum MWCharacterServiceReason : uint8
 {
     MW_CHARACTER_SERVICE_REASON_NONE            = 0,
-    MW_CHARACTER_SERVICE_REASON_NOT_FLAGGED     = 1,    // The character has no MW_AT_LOGIN_FULL_RESET
+    MW_CHARACTER_SERVICE_REASON_NOT_FLAGGED     = 1,    // The type's at_login flag is not set, or (type 2) a Full reset is pending: it goes first
     MW_CHARACTER_SERVICE_REASON_BUSY            = 2,    // The character is online (a connected player or an offline session holds it), the session is
                                                         // in the world or logging in, or one of its requests is already in flight
     MW_CHARACTER_SERVICE_REASON_MALFORMED       = 3,    // The packet or the create block, a world-0 class missing or not a WoW class, or a set-up world
-                                                        // left out of section 4 (Q12: a Full reset never un-sets-up a world)
+                                                        // left out of section 4 (Q12: a Full reset never un-sets-up a world); type 2: a locked field
+                                                        // that is not as stored
     MW_CHARACTER_SERVICE_REASON_CLASS_CLOSED    = 4,    // CheckMWCreateBlock refused (a class closed or not offered), the WoW class has no start for
-                                                        // the race, or a Death Knight pick without a held Death Knight record (Q8)
+                                                        // the race, or a Death Knight pick without a held Death Knight record (Q8); type 2: a class
+                                                        // the character does not hold
     MW_CHARACTER_SERVICE_REASON_MODULE          = 5,    // PlayerScript::CanMWCharacterService returned false
     MW_CHARACTER_SERVICE_REASON_NOT_YOURS       = 6,    // Not one of the account's characters: the session is kicked, as stock (no answer is sent)
     MW_CHARACTER_SERVICE_REASON_NOT_SUPPORTED   = 7,    // A version, op or type this server does not take yet
     MW_CHARACTER_SERVICE_REASON_DB_FAILURE      = 8,    // The read found no character, or the transaction did not commit: nothing changed
-    MW_CHARACTER_SERVICE_REASON_STATE_UNAVAILABLE = 9   // MW-DEV 18.27b (op 1 only): a set-up world's state section (GetMWStateSectionForWorld) could
+    MW_CHARACTER_SERVICE_REASON_STATE_UNAVAILABLE = 9,  // MW-DEV 18.27b (op 1 only): a set-up world's state section (GetMWStateSectionForWorld) could
                                                         // not be built, so no client can write defaults over its stored values
+    MW_CHARACTER_SERVICE_REASON_AUCTION         = 10    // T1312: a faction change with a running auction or a bid
 };
+
+// MW-DEV 18.27 piece 2: whether this server offers the Race change (MW.RaceChange.Enable, read at each use, so a config reload is enough).  Off: the
+// list and op 0 say nothing of a waiting one, type 2 is refused with 0x70/7 and .character racechange sets no flag.  Any thread
+bool IsMWRaceChangeOffered();
 
 // MW-DEV 18.27 1D (BUILD-PLAN-1D, Lane Core APPROVED): op 0's one async read, as MWEnumQueryHolder: the core's statements, then the modules'
 // (PlayerScript::OnMWCharacterServiceStateQuery adds them with AddModuleQuery; OnMWCharacterServiceState reads them back with GetModuleResult by
@@ -135,6 +150,18 @@ struct MWStateSection
 {
     uint8 id = 0;
     std::vector<uint8> bytes;
+};
+
+// MW-DEV 18.27 old profiles (PLAN-1827-OLD part B): a world's classes read from rows older than the class system, for op 0's answer only (a character from
+// before it that has not logged in since: its first login makes the real records).  PlayerScript::OnMWCharacterServiceOldClasses fills them; the core uses
+// one only for a world with no class record, and writes nothing
+struct MWOldWorldClasses
+{
+    struct Held { uint16 classId; uint8 level; };
+    uint8 world = 0;
+    uint8 pickSlot = 0;             // MW_CREATE_SLOT_* of the class played now; 0: none, or more than one it could be (the page asks)
+    uint16 pickClassId = 0;
+    std::vector<Held> held;
 };
 
 // MW-DEV 18.27b (Lane Core and the Integrator, 2026-12-21: 2048 final): the sum of every registered section's worst case, headers included,

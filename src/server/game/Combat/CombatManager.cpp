@@ -27,6 +27,7 @@
 #include "Containers.h"
 #include "Creature.h"
 #include "CreatureAI.h"
+#include "MWFollow.h"
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "ThreatManager.h"
@@ -415,6 +416,16 @@ void CombatManager::PurgeReference(ObjectGuid const& guid, bool pvp)
         _pveRefs.erase(guid);
 }
 
+// MergedWorlds 24-P8a (plan C.3, review 1 BLOCKER 1, MAJOR 4, MINOR 11): a creature a player controls, as its combat state changes.  Entering
+// combat, a rate the follow floor raised is given back (Unit::UpdateSpeed asks MWFollow::IsFollower, false in combat: a pet's own 1.15),
+// whatever its motion and whatever MW.PetFollow.KeepUp says; leaving combat on a follow of its owner (key on), it takes the owner's again.  A
+// unit the floor never raised is not touched (a script's or module's own SetSpeed rate stays)
+static void RefreshControlledCreatureRates(Unit* unit)
+{
+    if (Creature* creature = unit->ToCreature())
+        MWFollow::RefreshRates(creature);
+}
+
 bool CombatManager::UpdateOwnerCombatState() const
 {
     bool const combatState = HasCombat();
@@ -441,6 +452,8 @@ bool CombatManager::UpdateOwnerCombatState() const
         if (Player* player = _owner->ToPlayer())
             sScriptMgr->OnPlayerLeaveCombat(player);
     }
+
+    RefreshControlledCreatureRates(_owner);
 
     if (Unit* master = _owner->GetCharmerOrOwner())
         master->UpdatePetCombatState();
