@@ -48,7 +48,10 @@
 #include "WorldSession.h"
 #include "WorldSessionMgr.h"
 #include <algorithm>
+#include <map>
+#include <optional>
 #include <set>
+#include <vector>
 
 // MW-DEV 18.27 1A: the service's one async read (as MWEnumQueryHolder): the character's row, its identities and its held class records.
 // CheckMWCreateBlock reads only the class registry, so mw_character itself is not read (nothing in 1A uses it)
@@ -126,10 +129,54 @@ namespace
         return type == MW_CHARACTER_SERVICE_RACE_CHANGE ? "Race change" : "Full reset";
     }
 
+    // The character's own row and its identity, class and waiting pick rows of one request, each result read here and nowhere else: a prepared result goes forward
+    // only, and a second Fetch after its last row asserts (piece 2 crashed there: the Race change's locks had read the identities to the end)
+    struct MWCharacterServiceStoredRows
+    {
+        struct Identity { uint8 world; uint8 gender; uint32 flags; };
+        struct Class { uint8 world; uint32 classKey; uint16 classId; };
+        struct Pick { uint8 world; uint16 classId; uint8 slot; uint8 role; uint8 secondaryRole; uint8 alignment; };
+
+        struct Character { uint8 role; uint8 alignment; uint8 primaryWorld; uint32 primaryKey; uint8 secondaryWorld; uint32 secondaryKey; uint8 secondaryRole; };
+
+        std::optional<Character> character;     // none: the character has no mw_character row yet
+        std::vector<Identity> identities;
+        std::vector<Class> classes;
+        std::vector<Pick> picks;
+
+        explicit MWCharacterServiceStoredRows(MWCharacterServiceQueryHolder const& holder)
+        {
+            if (PreparedQueryResult result = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_CHARACTER))
+            {
+                Field* row = result->Fetch();
+                character = Character{ row[0].Get<uint8>(), row[1].Get<uint8>(), row[2].Get<uint8>(), row[3].Get<uint32>(), row[4].Get<uint8>(), row[5].Get<uint32>(),
+                    row[8].Get<uint8>() };
+            }
+            if (PreparedQueryResult result = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_IDENTITY))
+                do
+                {
+                    Field* row = result->Fetch();
+                    identities.push_back({ row[0].Get<uint8>(), row[1].Get<uint8>(), row[2].Get<uint32>() });
+                } while (result->NextRow());
+            if (PreparedQueryResult result = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_CLASS))
+                do
+                {
+                    Field* row = result->Fetch();
+                    classes.push_back({ row[0].Get<uint8>(), row[1].Get<uint32>(), row[2].Get<uint16>() });
+                } while (result->NextRow());
+            if (PreparedQueryResult result = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_PICKS))
+                do
+                {
+                    Field* row = result->Fetch();
+                    picks.push_back({ row[0].Get<uint8>(), row[1].Get<uint16>(), row[2].Get<uint8>(), row[3].Get<uint8>(), row[4].Get<uint8>(), row[5].Get<uint8>() });
+                } while (result->NextRow());
+        }
+    };
+
     // MW-DEV 18.27 piece 2 (PLAN-1827-2 sections 1 and 2): a Race change's locked fields against the stored rows, on the block as it was sent (before
     // CheckMWCreateBlock drops a not-offered world).  The refusal's mwReason with why, or MW_CHARACTER_SERVICE_REASON_NONE.  No read, no write
-    uint8 CheckRaceChangeLocks(CharacterCreateInfo const& info, MWCreateBlock const& block, MWCharacterServiceQueryHolder const& holder, uint8 storedRace, uint8 storedGender,
-        uint8 storedClass, std::string& why)
+    uint8 CheckRaceChangeLocks(CharacterCreateInfo const& info, MWCreateBlock const& block, MWCharacterServiceStoredRows const& stored, uint8 storedRace,
+        uint8 storedGender, uint8 storedClass, std::string& why)
     {
         if (info.GetGender() != storedGender)
         {
@@ -147,23 +194,21 @@ namespace
         uint8 role = MW_ROLE_UNSET, secondaryRole = MW_ROLE_UNSET, alignment = MW_ALIGNMENT_UNSET;
         std::set<std::pair<uint8, uint16>> held;
         held.emplace(uint8(MW_WORLD_AZEROTH), uint16(storedClass));     // the stock stand-in, as the Death Knight rule's
-        if (PreparedQueryResult picks = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_PICKS))
+        if (!stored.picks.empty())
         {
-            do
+            for (MWCharacterServiceStoredRows::Pick const& pick : stored.picks)
             {
-                Field* row = picks->Fetch();
-                held.emplace(row[0].Get<uint8>(), row[1].Get<uint16>());
-                role = row[3].Get<uint8>();
-                secondaryRole = row[4].Get<uint8>();
-                alignment = row[5].Get<uint8>();
-            } while (picks->NextRow());
+                held.emplace(pick.world, pick.classId);
+                role = pick.role;
+                secondaryRole = pick.secondaryRole;
+                alignment = pick.alignment;
+            }
         }
-        else if (PreparedQueryResult character = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_CHARACTER))
+        else if (stored.character)
         {
-            Field* row = character->Fetch();
-            role = row[0].Get<uint8>();
-            alignment = row[1].Get<uint8>();
-            secondaryRole = row[8].Get<uint8>();
+            role = stored.character->role;
+            alignment = stored.character->alignment;
+            secondaryRole = stored.character->secondaryRole;
         }
         if (role == MW_ROLE_UNSET || secondaryRole == MW_ROLE_UNSET || alignment == MW_ALIGNMENT_UNSET)
         {
@@ -179,15 +224,9 @@ namespace
 
         // Section 4: exactly the set-up worlds, each with its gender
         std::map<uint8, uint8> genders;
-        if (PreparedQueryResult identities = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_IDENTITY))
-        {
-            do
-            {
-                Field* row = identities->Fetch();
-                if (row[2].Get<uint32>() & MW_IDENTITY_FLAG_SET_UP)
-                    genders[row[0].Get<uint8>()] = row[1].Get<uint8>();
-            } while (identities->NextRow());
-        }
+        for (MWCharacterServiceStoredRows::Identity const& identity : stored.identities)
+            if (identity.flags & MW_IDENTITY_FLAG_SET_UP)
+                genders[identity.world] = identity.gender;
         for (MWCreateIdentity const& identity : block.identities)
         {
             auto itr = genders.find(identity.world);
@@ -210,14 +249,8 @@ namespace
             }
 
         // Section 5: held classes
-        if (PreparedQueryResult classes = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_CLASS))
-        {
-            do
-            {
-                Field* row = classes->Fetch();
-                held.emplace(row[0].Get<uint8>(), row[2].Get<uint16>());
-            } while (classes->NextRow());
-        }
+        for (MWCharacterServiceStoredRows::Class const& storedRow : stored.classes)
+            held.emplace(storedRow.world, storedRow.classId);
         for (MWCreateClass const& entry : block.classes)
             if (!held.count({ entry.world, entry.classId }))
             {
@@ -567,6 +600,7 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
 
     // MW-DEV 18.27 piece 2: a Race change waits for a pending Full reset, and everything but the race and the looks must be as stored
     bool const isRaceChange = request->type == MW_CHARACTER_SERVICE_RACE_CHANGE;
+    MWCharacterServiceStoredRows const stored(holder);
     if (isRaceChange)
     {
         if (!(atLoginFlags & MW_AT_LOGIN_RACE_CHANGE) || (atLoginFlags & MW_AT_LOGIN_FULL_RESET))
@@ -576,7 +610,7 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
             return;
         }
         std::string why;
-        uint8 const lockReason = CheckRaceChangeLocks(info, block, holder, storedRace, storedGender, storedClass, why);
+        uint8 const lockReason = CheckRaceChangeLocks(info, block, stored, storedRace, storedGender, storedClass, why);
         if (lockReason != MW_CHARACTER_SERVICE_REASON_NONE)
         {
             RefuseMWCharacterService(op, guid, lockReason, why);
@@ -673,13 +707,12 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
         // every class (1B's case B6), so this refuses nothing yet
         uint8 primaryWorld = MW_WORLD_AZEROTH, secondaryWorld = MW_CLASS_WORLD_NONE;
         uint32 primaryKey = storedClass, secondaryKey = 0;
-        if (PreparedQueryResult row = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_CHARACTER))
+        if (stored.character)
         {
-            Field* f = row->Fetch();
-            primaryWorld = f[2].Get<uint8>();
-            primaryKey = f[3].Get<uint32>();
-            secondaryWorld = f[4].Get<uint8>();
-            secondaryKey = f[5].Get<uint32>();
+            primaryWorld = stored.character->primaryWorld;
+            primaryKey = stored.character->primaryKey;
+            secondaryWorld = stored.character->secondaryWorld;
+            secondaryKey = stored.character->secondaryKey;
         }
         std::vector<std::pair<MWClassId, uint8>> seated;     // (class, the byte it loads as)
         if (primaryWorld == MW_WORLD_AZEROTH || primaryWorld == MW_CLASS_WORLD_NONE)
@@ -687,13 +720,9 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
         else
         {
             uint16 classId = uint16(primaryKey);
-            if (PreparedQueryResult classes = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_CLASS))
-                do
-                {
-                    Field* row = classes->Fetch();
-                    if (row[0].Get<uint8>() == primaryWorld && row[1].Get<uint32>() == primaryKey)
-                        classId = row[2].Get<uint16>();
-                } while (classes->NextRow());
+            for (MWCharacterServiceStoredRows::Class const& storedRow : stored.classes)
+                if (storedRow.world == primaryWorld && storedRow.classKey == primaryKey)
+                    classId = storedRow.classId;
             MWClassId const cls(primaryWorld, classId);
             seated.emplace_back(cls, sMWClassMgr->GetClassByte(cls));
         }
@@ -701,14 +730,12 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
             seated.emplace_back(MWClassId(MW_WORLD_AZEROTH, uint16(secondaryKey)), uint8(secondaryKey));
         // Piece 2: a Race change keeps an applied reset's waiting picks (a Full reset rewrites them), so what they seat needs a start for the race too
         if (isRaceChange)
-            if (PreparedQueryResult picks = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_PICKS))
-                do
-                {
-                    Field* row = picks->Fetch();
-                    MWClassId const cls(row[0].Get<uint8>(), row[1].Get<uint16>());
-                    if (cls.world == MW_WORLD_AZEROTH || row[2].Get<uint8>() == MW_CREATE_SLOT_PRIMARY)
-                        seated.emplace_back(cls, cls.world == MW_WORLD_AZEROTH ? uint8(cls.id) : sMWClassMgr->GetClassByte(cls));
-                } while (picks->NextRow());
+            for (MWCharacterServiceStoredRows::Pick const& pick : stored.picks)
+            {
+                MWClassId const cls(pick.world, pick.classId);
+                if (cls.world == MW_WORLD_AZEROTH || pick.slot == MW_CREATE_SLOT_PRIMARY)
+                    seated.emplace_back(cls, cls.world == MW_WORLD_AZEROTH ? uint8(cls.id) : sMWClassMgr->GetClassByte(cls));
+            }
         for (auto const& [cls, classByte] : seated)
             if (!classByte || !sObjectMgr->GetPlayerInfo(info.Race, classByte))
             {
@@ -720,23 +747,19 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
 
     // Q12: a set-up world (MW_IDENTITY_FLAG_SET_UP) may not be un-set-up, so each must be in section 4 as sent.  A world CheckMWCreateBlock dropped
     // (its class not offered: its module is off) was sent, so it passes; its identity row is then left as it is
-    if (PreparedQueryResult identities = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_IDENTITY))
+    for (MWCharacterServiceStoredRows::Identity const& identity : stored.identities)
     {
-        do
+        uint8 const world = identity.world;
+        uint32 const flags = identity.flags;
+        if ((flags & MW_IDENTITY_FLAG_SET_UP) && !request->sentWorlds.count(world))
         {
-            Field* row = identities->Fetch();
-            uint8 const world = row[0].Get<uint8>();
-            uint32 const flags = row[2].Get<uint32>();
-            if ((flags & MW_IDENTITY_FLAG_SET_UP) && !request->sentWorlds.count(world))
-            {
-                RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_MALFORMED, Acore::StringFormat("world {} is set up but not in section 4", uint32(world)));
-                return;
-            }
-            // 18.27b's guard (C3): a set-up world CheckMWCreateBlock kept (its class offered: its module is on) whose module registered its state
-            // section (M-B1)
-            if ((flags & MW_IDENTITY_FLAG_SET_UP) && block.GetIdentity(world) && GetMWStateSectionForWorld(world))
-                request->guardedWorlds.insert(world);
-        } while (identities->NextRow());
+            RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_MALFORMED, Acore::StringFormat("world {} is set up but not in section 4", uint32(world)));
+            return;
+        }
+        // 18.27b's guard (C3): a set-up world CheckMWCreateBlock kept (its class offered: its module is on) whose module registered its state
+        // section (M-B1)
+        if ((flags & MW_IDENTITY_FLAG_SET_UP) && block.GetIdentity(world) && GetMWStateSectionForWorld(world))
+            request->guardedWorlds.insert(world);
     }
 
     // Q8: a Death Knight pick only for a character that already holds a Death Knight record.  Held: a mw_character_class row (world 0, class 6),
@@ -748,15 +771,9 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
     if (deathKnightPicked)
     {
         bool deathKnightHeld = storedClass == CLASS_DEATH_KNIGHT;
-        if (PreparedQueryResult classes = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_CLASS))
-        {
-            do
-            {
-                Field* row = classes->Fetch();
-                if (row[0].Get<uint8>() == MW_WORLD_AZEROTH && row[2].Get<uint16>() == CLASS_DEATH_KNIGHT)
-                    deathKnightHeld = true;
-            } while (!deathKnightHeld && classes->NextRow());
-        }
+        for (MWCharacterServiceStoredRows::Class const& storedRow : stored.classes)
+            if (storedRow.world == MW_WORLD_AZEROTH && storedRow.classId == CLASS_DEATH_KNIGHT)
+                deathKnightHeld = true;
         if (!deathKnightHeld)
         {
             RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_CLASS_CLOSED, "a Death Knight pick without a held Death Knight record");
