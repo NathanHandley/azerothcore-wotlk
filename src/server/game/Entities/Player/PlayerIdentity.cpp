@@ -81,6 +81,7 @@ void Player::SetIdentity(uint8 world, uint8 gender, uint32 flags)
     row.gender = gender;
     row.flags = flags;
     row.dirty = true;
+    MarkSpellOwnersChanged();       // 75b-TRAVEL: a world set up now opens its teleport (0x560's travel byte), at the next update
 }
 
 void Player::_LoadIdentities(PreparedQueryResult result)

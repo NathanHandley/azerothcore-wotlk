@@ -23,6 +23,7 @@
 #include "DBCStores.h"
 #include "Log.h"
 #include "MWClasses.h"
+#include "MWWorldTeleport.h"
 #include "MWWorlds.h"
 #include "Player.h"
 #include "SpellInfo.h"
@@ -92,6 +93,10 @@ void Player::CollectSpellOwners(std::vector<MWSpellOwnerEntry>& entries, std::ar
         SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
         entry.world = spellInfo ? spellInfo->World : MWWorlds::GetSpellWorld(spellId);
         entry.charWide = uint16(sMWClassMgr->GetCharacterWideSpellReasons(spellId));
+        // 75b-TRAVEL: whether a world teleport's world is open to the character, by the rule the cast itself asks (CheckTravel), so the spell book can say
+        // so before the press.  The row's world: the spell's own may be another
+        if (MWWorldTeleportRow const* teleport = MWWorldTeleport::Find(spellId))
+            entry.travel = uint8(MWWorldTeleport::GetTravelState(this, teleport->world));
         if (entry.charWide == 0)
         {
             for (uint8 slot = 0; slot < MAX_MW_CLASS_SLOTS; ++slot)
@@ -110,8 +115,8 @@ void Player::CollectSpellOwners(std::vector<MWSpellOwnerEntry>& entries, std::ar
 
 uint32 Player::SerializeSpellOwners(std::vector<MWSpellOwnerEntry> const& entries, WorldPacket& data)
 {
-    // MW-DEV 75a (PLAN-75a Rev 1 MF1), little endian: u8 version 1, u16 count, u8 entrySize 8, count x (u32 spellId, u8 ownerMask, u8 world,
-    // u16 charWide).  A reader skips the bytes past entrySize in each entry; a later version appends fields to each entry or blocks after the entries.
+    // MW-DEV 75a (PLAN-75a Rev 1 MF1), little endian: u8 version 1, u16 count, u8 entrySize 9, count x (u32 spellId, u8 ownerMask, u8 world,
+    // u16 charWide, u8 travel: 75b-TRAVEL).  A reader skips the bytes past entrySize in each entry; a later version appends fields to each entry or blocks after the entries.
     // At most MW_SPELL_OWNERS_MAX_ENTRIES: the cut is by spellId, so the high-band MW spells go first (MF3; the caller logs it)
     uint32 const count = uint32(std::min<std::size_t>(entries.size(), MW_SPELL_OWNERS_MAX_ENTRIES));
     data << uint8(MW_SPELL_OWNERS_PACKET_VERSION);
@@ -124,6 +129,7 @@ uint32 Player::SerializeSpellOwners(std::vector<MWSpellOwnerEntry> const& entrie
         data << uint8(entry.ownerMask);
         data << uint8(entry.world);
         data << uint16(entry.charWide);
+        data << uint8(entry.travel);
     }
     return count;
 }
@@ -155,7 +161,7 @@ void Player::SendSpellOwners(bool force, char const* why)
     // MW-DEV 75a (PLAN-75a section 3): every build clears the mark first, so a mark made after it (on this thread or another) asks for the next one
     m_mwSpellOwnersDirty.store(false, std::memory_order_relaxed);
 
-    WorldPacket data(SMSG_MW_SPELL_OWNERS, 4 + 8 * 512);
+    WorldPacket data(SMSG_MW_SPELL_OWNERS, 4 + MW_SPELL_OWNERS_ENTRY_SIZE * 512);
     uint32 const fullCount = BuildSpellOwnersPacket(data);
     uint32 const count = std::min<uint32>(fullCount, MW_SPELL_OWNERS_MAX_ENTRIES);
     // MW-DEV 75a (PLAN-75a Rev 1 MF3): one error line per player per session at the cap
