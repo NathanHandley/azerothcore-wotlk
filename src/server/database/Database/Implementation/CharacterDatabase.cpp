@@ -1318,11 +1318,10 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_INS_MW_SERVICE_PICK, "INSERT INTO mw_character_service_pick (guid, world, class_id, slot, role, role2, alignment, made_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_MW_SERVICE_PICKS, "SELECT world, class_id, slot, role, role2, alignment, made_at FROM mw_character_service_pick WHERE guid = ?", CONNECTION_ASYNC);
-    // MW-DEV 18.27 1B: the faction change's no-mail check counts only the mails that are not the character's own MW kept mails (the Q3 ruling), and those
-    // mails' items are converted with the bags' (FactionChangeItems pairs; the stock statements reach neither mail_items nor its item_instance rows)
-    PrepareStatement(CHAR_SEL_MW_SERVICE_FOREIGN_MAILS, "SELECT COUNT(*) FROM mail m WHERE m.receiver = ? AND NOT " + MWKeptMailSql::Condition("m"), CONNECTION_ASYNC);
-    PrepareStatement(CHAR_UPD_MW_KEPT_MAIL_FACTION_CHANGE, "UPDATE item_instance ii, mail_items mi, mail m SET ii.itemEntry = ? WHERE ii.itemEntry = ? AND mi.receiver = ? "
-        "AND mi.item_guid = ii.guid AND m.id = mi.mail_id AND " + MWKeptMailSql::Condition("m"), CONNECTION_ASYNC);
+    // MW-DEV 18.27 1B, T1312: a faction change by the character service converts the items in the character's mails with the bags' (FactionChangeItems pairs; the
+    // stock statements reach no mail).  Not those of an unpaid cash on delivery: they are the sender's until they are paid (cod is 0 from then on)
+    PrepareStatement(CHAR_UPD_MW_MAIL_FACTION_CHANGE, "UPDATE item_instance ii, mail_items mi, mail m SET ii.itemEntry = ? WHERE ii.itemEntry = ? AND mi.receiver = ? "
+        "AND mi.item_guid = ii.guid AND m.id = mi.mail_id AND m.cod = 0", CONNECTION_ASYNC);
     // MW-DEV 18.27 1B (Q5): world 0's saved position (sub 0) becomes the capital; an existing row keeps its updated_at, so the newest world stays the newest
     PrepareStatement(CHAR_UPS_MW_WORLD_POSITION_AZEROTH_CAPITAL, "INSERT INTO mw_character_world_position (guid, world, sub, map, plane, position_x, position_y, position_z, "
         "orientation, zone, updated_at) VALUES (?, 0, 0, ?, 0, ?, ?, ?, ?, ?, 0) ON DUPLICATE KEY UPDATE map = VALUES(map), plane = 0, position_x = VALUES(position_x), "

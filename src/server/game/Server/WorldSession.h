@@ -474,7 +474,10 @@ struct MWRaceChangeOptions
 {
     bool moveSavedPosition = true;      // PLAN-1827-1 Q5: the faction part moves the saved position to the capital (the service: only when saved in Azeroth)
     bool resetAzerothPosition = false;  // Q5: the faction part makes world 0's mw_character_world_position row (sub 0) the capital
-    bool convertKeptMail = false;       // Q3 ruling: the faction part converts the items in the character's MW kept mails (IsMWKeptMail)
+    bool convertMail = false;           // T1312: the faction part converts the items in the character's mails, but those of an unpaid cash on delivery
+    bool convertOwned = false;          // T1312: and every other item the character owns (put-away worn sets, old profiles); not the mails', not the account bank's
+    bool keepArenaTeams = false;        // T1312: the faction part leaves the arena teams alone (the service: with AllowTwoSide.Interaction.Arena, as the guild)
+    bool keepWithoutCounterpart = false; // T1312: an item whose pair is only a placeholder (the stock table's coin, cloth and tabard) stays as it is
 };
 
 struct PacketCounter
