@@ -92,10 +92,12 @@ namespace
         return player->CustomData.GetDefault<PetKeysState>(STATE_KEY);
     }
 
-    // A crowd control that keeps a pet from taking commands.  States, not UNIT_FLAG_STUNNED: a mounted owner's waiting pet has only the flag
+    // A crowd control that keeps a pet from taking commands.  States, not UNIT_FLAG_STUNNED: a mounted owner's waiting pet has only the flag.  Ragnarok's
+    // stun, freeze, stone and sleep are a root and a silence at once on its own creatures (mod-rowow UpdateStatusChangeOptions), never a stun
     bool IsOutOfCommand(Unit const* pet)
     {
-        return pet->HasUnitState(UNIT_STATE_STUNNED | UNIT_STATE_CONFUSED | UNIT_STATE_FLEEING);
+        return pet->HasUnitState(UNIT_STATE_STUNNED | UNIT_STATE_CONFUSED | UNIT_STATE_FLEEING) ||
+            (!pet->IsPet() && pet->HasUnitState(UNIT_STATE_ROOT) && pet->HasUnitFlag(UNIT_FLAG_SILENCED));
     }
 
     bool CanTakeRedirect(Player const* player, Unit const* pet)
@@ -317,8 +319,9 @@ uint32 MWMetaPetKeys::RedirectDamage(Unit* attacker, Unit* victim, uint32 damage
     {
         if (SpellInfo const* logSpell = sSpellMgr->GetSpellInfo(s_numbers.SufferingDamageSpellId))
             attacker->SendSpellNonMeleeDamageLog(receiver, logSpell, dealt, schoolMask, absorb, resist, damageType == DIRECT_DAMAGE, 0, false, true);
-        if (!attacker->IsFriendlyTo(receiver))
-            attacker->AtTargetAttacked(receiver, true);
+        // A tick starts no fight, as in stock: a long poison would hold both in combat
+        if (damageType != DOT && !attacker->IsFriendlyTo(receiver))
+            attacker->AtTargetAttacked(receiver, !spellInfo || spellInfo->HasInitialAggro());
     }
     // No CleanDamage: the attacker's rage comes from the hit itself, once.  A melee ability is not handed on, so the receiver's damage shields stay quiet
     Unit::DealDamage(attacker, receiver, dealt, nullptr, damageType, schoolMask, spellInfo && spellInfo->DmgClass == SPELL_DAMAGE_CLASS_MELEE ? nullptr : spellInfo,
