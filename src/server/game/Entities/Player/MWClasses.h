@@ -1233,6 +1233,9 @@ public:
     // Player::IsModulePet only for a creature the player summoned or owns; core pets (GetPet, the class pet list) are not asked.  The player's map
     // thread; memory only.  Default false
     virtual bool IsModulePet(Player const* /*player*/, Creature const* /*creature*/) const { return false; }
+    // MW-DEV T1314 (Meta 76 Exchange Suffering, MWMetaPetKeys): the other way round: every living creature of player's that IsModulePet answers true for,
+    // added to pets (one may be in the player's controlled units too: the caller drops a second mention).  The player's map thread; memory only
+    virtual void CollectModulePets(Player* /*player*/, std::vector<Creature*>& /*pets*/) const { }
     // MW-DEV 36-X4 (D1734): mod-everquest's Shadow Exchange has moved the player's enemy-applied core auras onto pet; move this module's own
     // enemy-applied effects of the player there too (mod-rowow: the RO status entries whose SourceGUID is an enemy).  Called through
     // Player::MoveModuleEnemyEffectsToPet for every world's handler; one with nothing of the player's does nothing.  The player's map thread

@@ -48,6 +48,7 @@
 #include "MWAbilityLink.h"
 #include "MWCharmSpells.h"
 #include "MWMeta.h"
+#include "MWMetaPetKeys.h"
 #include "MWModuleGuardians.h"
 #include "MapMgr.h"
 #include "MoveSpline.h"
@@ -1232,6 +1233,9 @@ uint32 Unit::DealDamage(Unit* attacker, Unit* victim, uint32 damage, CleanDamage
         if (attacker && attacker->IsAIEnabled)
             attacker->GetAI()->DamageDealt(victim, damage, damagetype, damageSchoolMask);
     }
+
+    // MergedWorlds T1314 (Meta 76 Exchange Suffering): what is dealt to a pet goes to its owner, and the other way round
+    damage = MWMetaPetKeys::RedirectDamage(attacker, victim, damage, damagetype, damageSchoolMask, spellProto, durabilityLoss);
 
     // Hook for OnDamage Event
     sScriptMgr->OnDamage(attacker, victim, damage);
@@ -8170,7 +8174,8 @@ void Unit::SetCharm(Unit* charm, bool apply)
     {
         if (IsPlayer())
         {
-            if (!AddGuidValue(UNIT_FIELD_CHARM, charm->GetGUID()))
+            // MergedWorlds T1314 (Meta 72 Puppetmaster): the field keeps the first charm's guid, the second is in m_Controlled (Unit::SetCharmedBy)
+            if (!AddGuidValue(UNIT_FIELD_CHARM, charm->GetGUID()) && !MWMetaPetKeys::MayCharmSecond(this))
                 LOG_FATAL("entities.unit", "Player {} is trying to charm unit {}, but it already has a charmed unit {}", GetName(), charm->GetEntry(), GetCharmGUID().ToString());
 
             charm->m_ControlledByPlayer = true;
@@ -8205,7 +8210,8 @@ void Unit::SetCharm(Unit* charm, bool apply)
 
         if (IsPlayer())
         {
-            if (!RemoveGuidValue(UNIT_FIELD_CHARM, charm->GetGUID()))
+            // MergedWorlds T1314 (Meta 72): the second charm was never in the field
+            if (!RemoveGuidValue(UNIT_FIELD_CHARM, charm->GetGUID()) && MWMetaPetKeys::GetSecondCharm(ToPlayer()) != charm)
                 LOG_FATAL("entities.unit", "Player {} is trying to uncharm unit {}, but it has another charmed unit {}", GetName(), charm->GetEntry(), GetCharmGUID().ToString());
         }
 
@@ -8971,6 +8977,7 @@ uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uin
                                 metaFactor /= ownerFactor;
                     if (float const metaBonus = metaOwner->GetMetaBonus(MW_META_STAT_PET_DAMAGE_PCT))
                         metaFactor *= Player::GetMetaFactor(metaBonus);
+                    metaFactor *= MWMetaPetKeys::GetDamageFactor(this);     // T1314 (Meta 65)
                     if (metaFactor != 1.0f)
                         damage = uint32(float(damage) * metaFactor);
                 }
@@ -9004,6 +9011,10 @@ uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uin
     if (IsCreature() && IsControlledByPlayer() && (damagetype != SPELL_DIRECT_DAMAGE || TotalMod == 0.0f))
         if (float const metaBonus = Player::GetMetaControllerBonus(this, MW_META_STAT_PET_DAMAGE_PCT))
             DoneTotalMod *= Player::GetMetaFactor(metaBonus);
+
+    // MergedWorlds T1314 (Meta 65 Focused Commander, 72 Puppetmaster): once per amount, as 17 above
+    if (IsCreature() && (damagetype != SPELL_DIRECT_DAMAGE || TotalMod == 0.0f))
+        DoneTotalMod *= MWMetaPetKeys::GetDamageFactor(this);
 
     // Config : RATE_CREATURE_X_SPELLDAMAGE & Do Not Modify Pet/Guardian/Mind Controlled Damage
     if (IsCreature() && (!ToCreature()->IsPet() || !ToCreature()->IsGuardian() || !ToCreature()->IsControlledByPlayer()))
@@ -10446,6 +10457,7 @@ uint32 Unit::MeleeDamageBonusDone(Unit* victim, uint32 pdamage, WeaponAttackType
                             metaFactor /= ownerFactor;
                     if (float const metaBonus = metaOwner->GetMetaBonus(MW_META_STAT_PET_DAMAGE_PCT))
                         metaFactor *= Player::GetMetaFactor(metaBonus);
+                    metaFactor *= MWMetaPetKeys::GetDamageFactor(this);     // T1314 (Meta 65)
                     if (metaFactor != 1.0f)
                         damage = uint32(float(damage) * metaFactor);
                 }
@@ -10621,6 +10633,8 @@ uint32 Unit::MeleeDamageBonusDone(Unit* victim, uint32 pdamage, WeaponAttackType
     if (IsCreature() && IsControlledByPlayer())
         if (float const metaBonus = Player::GetMetaControllerBonus(this, MW_META_STAT_PET_DAMAGE_PCT))
             DoneTotalMod *= Player::GetMetaFactor(metaBonus);
+    // MergedWorlds T1314 (Meta 65 Focused Commander, 72 Puppetmaster): as 17 above
+    DoneTotalMod *= MWMetaPetKeys::GetDamageFactor(this);
 
     // Some spells don't benefit from done mods
     if (spellProto)
@@ -10851,6 +10865,8 @@ void Unit::Mount(uint32 mount, uint32 VehicleId, uint32 creatureEntry)
         if (Unit* charm = player->GetCharm())
             if (charm->IsCreature())
                 charm->SetUnitFlag(UNIT_FLAG_STUNNED);
+        if (Unit* second = MWMetaPetKeys::GetSecondCharm(player))   // MergedWorlds T1314 (Meta 72)
+            second->SetUnitFlag(UNIT_FLAG_STUNNED);
 
         WorldPacket data(SMSG_MOVE_SET_COLLISION_HGT, GetPackGUID().size() + 4 + 4);
         data << GetPackGUID();
@@ -10941,6 +10957,8 @@ void Unit::Dismount()
         if (Unit* charm = player->GetCharm())
             if (charm->IsCreature() && !charm->HasUnitState(UNIT_STATE_STUNNED))
                 charm->RemoveUnitFlag(UNIT_FLAG_STUNNED);
+        if (Unit* second = MWMetaPetKeys::GetSecondCharm(player); second && !second->HasUnitState(UNIT_STATE_STUNNED))   // MergedWorlds T1314 (Meta 72)
+            second->RemoveUnitFlag(UNIT_FLAG_STUNNED);
     }
 
     UpdateSpeed(MOVE_RUN, true);
@@ -14973,7 +14991,9 @@ bool Unit::SetCharmedBy(Unit* charmer, CharmType type, AuraApplication const* au
     // Charmer stop charming
     if (playerCharmer)
     {
-        playerCharmer->StopCastingCharm(aurApp ? aurApp->GetBase() : nullptr);
+        // MergedWorlds T1314 (Meta 72 Puppetmaster): the first charm stays beside this one
+        if (!MWMetaPetKeys::KeepsCharm(playerCharmer, this, type))
+            playerCharmer->StopCastingCharm(aurApp ? aurApp->GetBase() : nullptr);
         playerCharmer->StopCastingBindSight(aurApp ? aurApp->GetBase() : nullptr);
     }
 
@@ -15287,8 +15307,11 @@ void Unit::RemoveCharmedBy(Unit* charmer)
     if (IsCreature() && type != CHARM_TYPE_VEHICLE && playerCharmer && playerCharmer->GetMetaBonus(MW_META_STAT_PET_MAX_HEALTH_PCT) != 0.0f)
         UpdateMaxHealth();
 
+    // MergedWorlds T1314 (Meta 72 Puppetmaster): the released creature goes berserk; another charm still there keeps (or takes) the bar
+    bool const mwCharmLeft = playerCharmer && MWMetaPetKeys::HandleCharmEnd(playerCharmer, this, type);
+
     // a guardian should always have charminfo
-    if (playerCharmer && this != charmer->GetFirstControlled())
+    if (playerCharmer && !mwCharmLeft && this != charmer->GetFirstControlled())
         playerCharmer->SendRemoveControlBar();
 
     // MergedWorlds 24-P3c (F.3 C2, X10): with class pets a charm can end beside a focused pet (a charm holds pets, it never dismisses them across

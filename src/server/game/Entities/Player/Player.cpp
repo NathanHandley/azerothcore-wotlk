@@ -18,6 +18,7 @@
 #include "MWAbilityLink.h"
 #include "MWExperience.h"
 #include "MWMeta.h"
+#include "MWMetaPetKeys.h"
 #include "MWModuleGuardians.h"
 #include "MWRollover.h"
 #include "MWStandby.h"
@@ -10837,6 +10838,8 @@ Pet* Player::CreatePet(uint32 creatureEntry, uint32 spellID /*= 0*/)
 
 void Player::StopCastingCharm(Aura* except /*= nullptr*/)
 {
+    MWMetaPetKeys::EndSecondCharm(this);    // MergedWorlds T1314 (Meta 72 Puppetmaster): first, so nothing takes the charm's place below
+
     Unit* charm = GetCharm();
     if (!charm)
     {
@@ -17175,6 +17178,21 @@ void Player::BuildClassPetsEntries(std::vector<MWClassPetWireEntry>& entries)
         entries.push_back(entry);
         ++listedGuardians;
     });
+
+    // MergedWorlds T1314 (Meta 72 Puppetmaster): kind 2 too, both charms while there are two (the client's "pet" unit is only the first)
+    std::vector<Unit*> charms;
+    MWMetaPetKeys::GetListedCharms(this, charms);
+    for (Unit* charm : charms)
+    {
+        MWClassPetWireEntry entry;
+        entry.guid = charm->GetGUID();
+        entry.kind = MW_CLASS_PETS_KIND_MODULE_GUARDIAN;
+        if (!charm->IsAlive())
+            entry.flags |= MW_CLASS_PETS_FLAG_DEAD;
+        entry.seat = MW_CLASS_PETS_SEAT_NONE;
+        entry.entry = charm->GetEntry();
+        entries.push_back(entry);
+    }
     if (overCap)
         LOG_DEBUG("entities.pet", "MergedWorlds 24-P3c (G): {} has {} listed module guardian(s) past the {} 0x568 lists", GetName(), overCap,
             uint32(MW_CLASS_PETS_MAX_LISTED_GUARDIANS));
