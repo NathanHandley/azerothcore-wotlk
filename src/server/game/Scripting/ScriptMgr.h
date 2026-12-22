@@ -543,6 +543,7 @@ public: /* PlayerScript */
     void OnMWCharacterService(ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, CharacterDatabaseTransaction trans);      // MW-DEV 18.27 1A
     void OnMWCharacterServiceStateQuery(MWCharacterServiceStateHolder& holder, ObjectGuid guid);                                     // MW-DEV 18.27 1D
     void OnMWCharacterServiceState(MWCharacterServiceStateHolder const& holder, ObjectGuid guid, std::vector<MWStateSection>& sections); // MW-DEV 18.27 1D
+    void OnMWCharacterServiceOldClasses(MWCharacterServiceStateHolder const& holder, ObjectGuid guid, std::vector<MWOldWorldClasses>& oldClasses); // MW-DEV 18.27 old profiles
     bool CanMWCharacterServiceWithState(uint32 accountId, ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, MWCharacterServiceStateHolder const& holder, std::string& reason); // MW-DEV 18.27b
     void OnMWCharacterServiceWithState(ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, MWCharacterServiceStateHolder const& holder, CharacterDatabaseTransaction trans); // MW-DEV 18.27b
     bool OnPlayerDumpAllocateModuleId(std::string const& kind, std::string const& table, std::string const& column, uint32 oldId, uint32 oldCharGuid,

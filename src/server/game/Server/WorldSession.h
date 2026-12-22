@@ -474,7 +474,10 @@ struct MWRaceChangeOptions
 {
     bool moveSavedPosition = true;      // PLAN-1827-1 Q5: the faction part moves the saved position to the capital (the service: only when saved in Azeroth)
     bool resetAzerothPosition = false;  // Q5: the faction part makes world 0's mw_character_world_position row (sub 0) the capital
-    bool convertKeptMail = false;       // Q3 ruling: the faction part converts the items in the character's MW kept mails (IsMWKeptMail)
+    bool convertMail = false;           // T1312: the faction part converts the items in the character's mails, but those of an unpaid cash on delivery
+    bool convertOwned = false;          // T1312: and every other item the character owns (put-away worn sets, old profiles); not the mails', not the account bank's
+    bool keepArenaTeams = false;        // T1312: the faction part leaves the arena teams alone (the service: with AllowTwoSide.Interaction.Arena, as the guild)
+    bool keepWithoutCounterpart = false; // T1312: an item whose pair is only a placeholder (the stock table's coin, cloth and tabard) stays as it is
 };
 
 struct PacketCounter
@@ -1491,6 +1494,7 @@ private:
     // MW-DEV 18.27 1A (Handlers\MWCharacterService.cpp): one character service request per session.  Set when its read is queued, cleared on every
     // exit after that (each refusal, the database failure, the commit's answer); the session's world thread only
     bool _mwServiceInFlight = false;
+    ObjectGuid _mwRaceChangeCommitting;     // 18.27 piece 2: the character whose Race change is being committed: its login waits (HandlePlayerLoginOpcode)
     uint32 _mwTransmogConsumeMS = 0;                    // MW-DEV 66d: the last accepted CMSG_MW_TRANSMOG_CONSUME (getMSTime), for its 200 ms limit
     uint32 _mwTransmogApplyMS = 0;                      // MW-DEV 66e-1 (E23): the last accepted CMSG_MW_TRANSMOG_APPLY (getMSTime; 0: none), one per 250 ms
     uint32 _mwTransmogListMS = 0;                       // MW-DEV 66e-2 (7.2): the last accepted CMSG_MW_TRANSMOG_LIST (getMSTime; 0: none), one per 100 ms

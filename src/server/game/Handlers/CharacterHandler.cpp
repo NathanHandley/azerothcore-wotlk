@@ -528,7 +528,7 @@ void ReadModDataFromPacket(ByteBuffer& recvData, std::vector<uint8>& modDataOut)
 // section 4 entry (D515: that world is not set up), unless it was to be the Primary.  False: refused, error says which rule
 // MW-DEV 18.27 1A (Lane Core review (1)): declared in MWCreateBlock.h and no longer static, so the character service's Full reset runs the same
 // section checks as Create (D514); the body is unchanged
-bool CheckMWCreateBlock(MWCreateBlock& block, uint8 race, uint8 packetGender, std::string& error)
+bool CheckMWCreateBlock(MWCreateBlock& block, uint8 race, uint8 packetGender, std::string& error, bool needsNorrath)
 {
     if (block.role == MW_ROLE_UNSET || block.role >= MAX_MW_ROLES || block.secondaryRole == MW_ROLE_UNSET || block.secondaryRole >= MAX_MW_ROLES
         || block.role == block.secondaryRole)
@@ -581,7 +581,7 @@ bool CheckMWCreateBlock(MWCreateBlock& block, uint8 race, uint8 packetGender, st
     for (MWClassId const& cls : sMWClassMgr->GetClassIds())
         if (cls.world == MW_WORLD_NORRATH && sMWClassMgr->IsClassOffered(cls))
             norrathOffered = true;
-    if (norrathOffered && !block.GetIdentity(MW_WORLD_NORRATH))
+    if (needsNorrath && norrathOffered && !block.GetIdentity(MW_WORLD_NORRATH))
     {
         error = "world 5 is offered but not set up";
         return false;
@@ -1155,6 +1155,16 @@ void WorldSession::HandlePlayerLoginOpcode(WorldPacket& recvData)
 
     // MW-DEV 18.19a (MWLoginIdentity.h): an accepted request for this character goes with this login; any other is dropped
     TakeMWLoginIdentityForLogin(playerGuid);
+
+    // MW-DEV 18.27 piece 2: a waiting Race change does not refuse the login as a Full reset does, so its commit has to: a login that read the rows from
+    // before the commit would save the old race and the flag back over it.  The commit's answer (milliseconds) ends it.  The guard is this session's: a
+    // player who disconnects and is back within those milliseconds comes with a new session, which does not know of it (accepted, Lane Core 2026-12-22)
+    if (_mwRaceChangeCommitting == playerGuid)
+    {
+        LOG_INFO("server.mwclass", "character service: login refused: account {} character {}'s Race change is being written", GetAccountId(), playerGuid.GetCounter());
+        SendCharLoginFailed(LoginFailureReason::Failed);
+        return;
+    }
 
     // pussywizard:
     if (WorldSession* sess = sWorldSessionMgr->FindOfflineSessionForCharacterGUID(playerGuid.GetCounter()))
@@ -2999,7 +3009,9 @@ void WorldSession::_AppendRaceFactionChange(CharacterFactionChangeInfo const& in
             }
 
             // Leave Arena Teams
-            Player::LeaveAllArenaTeams(info.Guid);
+            // MW-DEV T1312: with arena teams across the factions the character service leaves the character in its teams, a captain included
+            if (!mw.keepArenaTeams)
+                Player::LeaveAllArenaTeams(info.Guid);
 
             // Reset homebind and position
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_PLAYER_HOMEBIND);
@@ -3064,12 +3076,19 @@ void WorldSession::_AppendRaceFactionChange(CharacterFactionChangeInfo const& in
             }
 
             // Item conversion
+            std::string ownedCases;     // T1312: the pairs for the one statement by owner below
+            std::string ownedEntries;
             for (auto const& [item_alliance, item_horde] : sObjectMgr->FactionChangeItems)
             {
                 uint32 new_entry = (newTeam == TEAM_ALLIANCE ? item_alliance : item_horde);
                 uint32 old_entry = (newTeam == TEAM_ALLIANCE ? item_horde : item_alliance);
 
                 if (old_entry == 45978 /*Solid Gold Coin*/ || old_entry == 2589 /*Linen Cloth*/ || old_entry == 5976 /*Guild Tabard*/)
+                    continue;
+
+                // MW-DEV T1312: the same three as the NEW entry are no counterpart: player_factionchange_items has them only as the other half of quest items
+                // and tabards that have none.  The character service leaves such an item as it is
+                if (mw.keepWithoutCounterpart && (new_entry == 45978 || new_entry == 2589 || new_entry == 5976))
                     continue;
 
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_INVENTORY_FACTION_CHANGE);
@@ -3085,17 +3104,31 @@ void WorldSession::_AppendRaceFactionChange(CharacterFactionChangeInfo const& in
                 stmt->SetData(2, lowGuid);
                 trans->Append(stmt);
 
-                // MW-DEV 18.27 1B (PLAN-1827-1 section 12, the Q3 ruling): and the items in the character's MW kept mails (IsMWKeptMail), which the no-mail
-                // check let through.  Only the character service asks for it
-                if (mw.convertKeptMail)
+                // MW-DEV 18.27 1B, T1312: and the items in the character's mails.  Only the character service asks for it (stock refuses a character with mail)
+                if (mw.convertMail)
                 {
-                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_KEPT_MAIL_FACTION_CHANGE);
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_MAIL_FACTION_CHANGE);
                     stmt->SetData(0, new_entry);
                     stmt->SetData(1, old_entry);
                     stmt->SetData(2, lowGuid);
                     trans->Append(stmt);
                 }
+
+                if (mw.convertOwned)
+                {
+                    ownedCases += Acore::StringFormat(" WHEN {} THEN {}", old_entry, new_entry);
+                    ownedEntries += Acore::StringFormat("{}{}", ownedEntries.empty() ? "" : ",", old_entry);
+                }
             }
+
+            // MW-DEV T1312: and all else the character owns: the classes' put-away worn sets, and the worn items of old profiles, brought over or not (a module's
+            // table).  By owner, so no table is named here.  Not what lies in a mail (an unpaid cash on delivery's item is the receiver's in item_instance
+            // already) and not the account bank's, which the account's characters of both factions share.  One statement over all pairs: one for each would read
+            // all the character's items more than a thousand times
+            if (!ownedCases.empty())
+                trans->Append(Acore::StringFormat("UPDATE item_instance ii SET ii.itemEntry = CASE ii.itemEntry{} ELSE ii.itemEntry END WHERE ii.owner_guid = {} AND ii.itemEntry IN ({}) "
+                    "AND NOT EXISTS (SELECT 1 FROM mail_items mi WHERE mi.item_guid = ii.guid) AND NOT EXISTS (SELECT 1 FROM account_bank_item abi WHERE abi.item = ii.guid)",
+                    ownedCases, lowGuid, ownedEntries));
 
             // Delete all current quests
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_QUESTSTATUS);

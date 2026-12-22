@@ -956,6 +956,8 @@ void CharacterDatabaseConnection::DoPrepareStatements()
         "(SELECT COUNT(*) FROM mw_character_combo_action WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?) + "
         "(SELECT COUNT(*) FROM mw_character_combo_aura WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?) + "
         "(SELECT COUNT(*) FROM mw_character_combo_inventory WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?) AS UNSIGNED)", CONNECTION_SYNCH);
+    // MW-DEV 18.27 old profiles: the places of the combination's inbox that are taken (a row a load could not empty), so an import's item goes beside it
+    PrepareStatement(CHAR_SEL_MW_COMBO_INVENTORY_SLOTS, "SELECT slot FROM mw_character_combo_inventory WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?", CONNECTION_SYNCH);
     // Where an item is, for an import's worn item row (the item bound nine times): its item_instance owner and entry (null: no such item), then
     // the character whose slots or bags hold it, the character whose world container holds it, the character a combination row of it belongs
     // to, the receiver of a mail holding it, the account bank, the guild bank and the auction holding it (each null where it is not; all
@@ -969,9 +971,13 @@ void CharacterDatabaseConnection::DoPrepareStatements()
         // Stage 9 chunk 9.1: last (the item bound a tenth time), the character a class's carried inventory (mw_character_inventory) holding it belongs to
         "CAST((SELECT MIN(guid) FROM mw_character_inventory WHERE item = ?) AS UNSIGNED)", CONNECTION_SYNCH);
     PrepareStatement(CHAR_UPD_MW_CHARACTER_CLASS_IMPORT_LEVEL, "UPDATE mw_character_class SET level = ?, xp = ? WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
-    // Plain inserts: the class and the combination have no rows in these tables when an import is made, so a conflict fails the switch
-    PrepareStatement(CHAR_INS_MW_CLASS_SPELL, "INSERT INTO mw_character_class_spell (guid, world, class_key, spell, specMask) VALUES (?, ?, ?, ?, ?)", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_INS_MW_CLASS_SKILL, "INSERT INTO mw_character_class_skill (guid, world, class_key, skill, value, max) VALUES (?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    // MW-DEV 18.27 old profiles: a class that was the Bonus has rows parked from that time (MWClassRecordState::CanStillImport), so a spell or skill both name is
+    // joined, as the restore joins two copies.  The combination's are plain inserts: its bars and auras are brought over only when it has no row, and an item
+    // goes to a free place, so a conflict fails the switch
+    PrepareStatement(CHAR_INS_MW_CLASS_SPELL, "INSERT INTO mw_character_class_spell (guid, world, class_key, spell, specMask) VALUES (?, ?, ?, ?, ?) "
+        "ON DUPLICATE KEY UPDATE specMask = mw_character_class_spell.specMask | VALUES(specMask)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_CLASS_SKILL, "INSERT INTO mw_character_class_skill (guid, world, class_key, skill, value, max) VALUES (?, ?, ?, ?, ?, ?) "
+        "ON DUPLICATE KEY UPDATE value = GREATEST(mw_character_class_skill.value, VALUES(value)), max = GREATEST(mw_character_class_skill.max, VALUES(max))", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_COMBO_ACTION, "INSERT INTO mw_character_combo_action (guid, p_world, p_key, s_world, s_key, spec, button, action, type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_COMBO_AURA, "INSERT INTO mw_character_combo_aura (guid, p_world, p_key, s_world, s_key, casterGuid, itemGuid, spell, effectMask, recalculateMask, stackCount, "
         "amount0, amount1, amount2, amount3, amount4, amount5, amount6, amount7, amount8, amount9, amount10, amount11, "
@@ -1312,11 +1318,10 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_INS_MW_SERVICE_PICK, "INSERT INTO mw_character_service_pick (guid, world, class_id, slot, role, role2, alignment, made_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_MW_SERVICE_PICKS, "SELECT world, class_id, slot, role, role2, alignment, made_at FROM mw_character_service_pick WHERE guid = ?", CONNECTION_ASYNC);
-    // MW-DEV 18.27 1B: the faction change's no-mail check counts only the mails that are not the character's own MW kept mails (the Q3 ruling), and those
-    // mails' items are converted with the bags' (FactionChangeItems pairs; the stock statements reach neither mail_items nor its item_instance rows)
-    PrepareStatement(CHAR_SEL_MW_SERVICE_FOREIGN_MAILS, "SELECT COUNT(*) FROM mail m WHERE m.receiver = ? AND NOT " + MWKeptMailSql::Condition("m"), CONNECTION_ASYNC);
-    PrepareStatement(CHAR_UPD_MW_KEPT_MAIL_FACTION_CHANGE, "UPDATE item_instance ii, mail_items mi, mail m SET ii.itemEntry = ? WHERE ii.itemEntry = ? AND mi.receiver = ? "
-        "AND mi.item_guid = ii.guid AND m.id = mi.mail_id AND " + MWKeptMailSql::Condition("m"), CONNECTION_ASYNC);
+    // MW-DEV 18.27 1B, T1312: a faction change by the character service converts the items in the character's mails with the bags' (FactionChangeItems pairs; the
+    // stock statements reach no mail).  Not those of an unpaid cash on delivery: they are the sender's until they are paid (cod is 0 from then on)
+    PrepareStatement(CHAR_UPD_MW_MAIL_FACTION_CHANGE, "UPDATE item_instance ii, mail_items mi, mail m SET ii.itemEntry = ? WHERE ii.itemEntry = ? AND mi.receiver = ? "
+        "AND mi.item_guid = ii.guid AND m.id = mi.mail_id AND m.cod = 0", CONNECTION_ASYNC);
     // MW-DEV 18.27 1B (Q5): world 0's saved position (sub 0) becomes the capital; an existing row keeps its updated_at, so the newest world stays the newest
     PrepareStatement(CHAR_UPS_MW_WORLD_POSITION_AZEROTH_CAPITAL, "INSERT INTO mw_character_world_position (guid, world, sub, map, plane, position_x, position_y, position_z, "
         "orientation, zone, updated_at) VALUES (?, 0, 0, ?, 0, ?, ?, ?, ?, ?, 0) ON DUPLICATE KEY UPDATE map = VALUES(map), plane = 0, position_x = VALUES(position_x), "

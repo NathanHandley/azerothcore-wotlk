@@ -2971,9 +2971,6 @@ public:
     // engine can seat as Primary today (_CheckPrimaryClassCandidate), the classes the character holds a record of before the others.  Unset: none.
     // Stage 5 (chunk 5.1, D61, D82): keptSecondary is the class of the Secondary the change keeps beside the new Primary (unset: none kept); it is
     // never picked, since a class sits in one slot only
-    // Stage 5b (chunk 5b.1, D82 with the owner's answer of 2026-12-02): nor is a class of another world with a pre-rewrite profile waiting to be
-    // brought over (_IsClassImportWaiting: one blocking read per such candidate, after the gate and the candidate test passed).  Not const: the
-    // world handler's import question takes the Player
     [[nodiscard]] MWClassId FindFallbackPrimaryClass(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, MWClassId keptSecondary = MWClassId());
     // Stage 2b (D41, D42): the class matrix for this character.  HasClassMatrixAttributes: its two roles and its alignment are all set, the
     // only case the class switch engine asks the matrix (and the world modules' legacy class lists are not asked).  GetClassClosedReasons:
@@ -3489,9 +3486,10 @@ public:
     void SetDebugRefuseReentry(bool refuse) { m_mwDebugRefuseReentry = refuse; }
     // A blocking read of one class's record flags and of its rows in the parked and combination tables (MWClassRecordState)
     bool QueryClassRecordState(MWClassId cls, uint32 key, MWClassRecordState& state) const;
-    // The legacy import (stage 3a-3): whether a Secondary of cls (unset: no Secondary) under the current Primary would be brought over from a
-    // pre-rewrite profile if it were switched to now (pending), and what its world handler read (import, or the refusal).  Blocking reads, no
-    // write; the class switch engine and GM .mwclass info.  False when a read failed
+    // The legacy import (stage 3a-3): whether cls (unset: no Secondary) would be brought over from a pre-rewrite profile if it were switched to now
+    // (pending), and what its world handler read (import, or the refusal).  Never for a class seated as the Primary or the Secondary: its live rows are
+    // the truth, and an old copy may lie beside them (MW-DEV 18.27 old profiles).  Blocking reads, no write; the class switch engine and GM .mwclass info.
+    // False when a read failed
     bool QueryClassImport(MWClassId cls, uint32 key, bool& pending, MWClassImport& import, std::string& refusal);
     // While set, CanUseItem does not check an item's required level (the class switch's restore of a combination's own gear)
     [[nodiscard]] bool IsEquipLevelCheckSuspended() const { return _equipLevelCheckSuspended; }
@@ -3697,6 +3695,9 @@ public:
     bool _addSpell(uint32 spellId, uint8 addSpecMask, bool temporary, bool learnFromSkill = false,
         bool sendPacket = true);
     void learnSpell(uint32 spellId, bool temporary = false, bool learnFromSkill = false);
+    // MW-DEV 18.27 old profiles: a spell a module teaches while the character is loading counts as loaded (addSpell), so no save ever writes its row, and a
+    // class switch's reload does not find it: its buttons go.  A module calls this after such a learnSpell, and the next save writes the row
+    void SaveSpellLearnedWhileLoading(uint32 spellId);
     void removeSpell(uint32 spellId, uint8 removeSpecMask, bool onlyTemporary, bool sendPacket = true);
     void resetSpells();
     void LearnCustomSpells();
@@ -5581,14 +5582,12 @@ protected:
     bool _CheckClassMatrixSwitch(MWClassSwitchRequest const& request, std::string& reason) const;
     // Stage 4 (chunk 4.2): a request that changes the Primary is put to these at the request and again before it is carried out.  Stage 2c:
     // _CheckPrimaryClassCandidate is its part about the class alone (no word on the Secondary), which FindFallbackPrimaryClass also asks
-    // Stage 5b (chunk 5b.1): _CheckPrimaryClassRequest also refuses a class of another world with a pre-rewrite profile waiting
-    // (_IsClassImportWaiting, a blocking read through its world handler), so it is not const
     bool _CheckPrimaryClassRequest(MWClassSwitchRequest const& request, std::string& reason);
     bool _CheckPrimaryClassCandidate(MWClassId cls, std::string& reason) const;
-    // Stage 5b (chunk 5b.1; the owner's answer of 2026-12-02 replacing D77's text): a class never played under the class system whose world holds a
-    // pre-rewrite profile of it still to bring over (Player::QueryClassImport's pending), which the engine will not seat as the Primary until the
-    // one-time conversion of TODO T1 brings it over.  readFailed: the read did not complete (treated as a refusal by the callers)
-    bool _IsClassImportWaiting(MWClassId cls, uint32 key, bool& readFailed);
+    // MW-DEV 18.27 old profiles: whether a class a border would seat can be asked for its pre-rewrite profile (a blocking read through its world handler).
+    // False: the read failed, or failed in this border's switch already (m_mwBorderImportUnread), or the handler refuses the profile: the class is
+    // passed over or left out there and its profile stays waiting
+    bool _IsClassImportReadable(MWClassId cls, uint32 key);
     // Stage 5 (chunk 5.1, D61): every request, the system's own switches of stage 2c included, is put to this at the request and again before it
     // is carried out: a class cannot be both the Primary and the Secondary, and (until chunk 5.2) a WoW class cannot be the Secondary
     bool _CheckSecondaryClassRequest(MWClassSwitchRequest const& request, std::string& reason) const;
@@ -6117,6 +6116,7 @@ private:
     // thread); the form's leave before the departure's switch, in ms (logged by _CrossBorder); the entry point TeleportToEntryPoint took for a teleport
     // that waits for its re-entry (put back if that re-entry is refused, review S6); the test tool's refusal of the next re-entry (Player::TeleportTo)
     uint8 m_mwBorderAttempts = 0;
+    std::vector<MWClassId> m_mwBorderImportUnread;  // MW-DEV 18.27 old profiles: classes whose profile this border's switch could not read or check
     std::unordered_set<std::string> m_mwBorderTold;
     bool m_mwBorderChatQuiet = false;
     bool m_mwBorderLeaveQueues = false;

@@ -871,10 +871,19 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
                 continue;
             }
 
+            // MergedWorlds (T1274 part 2's rule, Lane Core): an item whose entry has no template is kept, as _LoadInventory keeps it: one line, its row and
+            // the item left as they are, so it loads again once its template is back.  _LoadItem is not reached (it would delete both)
+            if (uint32 itemEntry = fields[14].Get<uint32>(); itemEntry != ACCOUNT_BANK_VAULT_ITEM_ENTRY && !sObjectMgr->GetItemTemplate(itemEntry))
+            {
+                LOG_ERROR("entities.player.items", "Player {} ({}) has item {} (entry {}) with no template: kept, not loaded",
+                    GetName(), GetGUID().ToString(), itemGuid, itemEntry);
+                continue;
+            }
+
             Item* item = _LoadItem(trans, zoneId, timeDiff, fields);
             if (!item)
             {
-                // Gone for good (no template, limited to another zone, a holiday over): _LoadItem deleted the item, and its row goes with it
+                // Gone for good (limited to another zone, a holiday over): _LoadItem deleted the item, and its row goes with it
                 CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_WORLD_ITEM_BY_ITEM);
                 stmt->SetData(0, itemGuid);
                 trans->Append(stmt);
@@ -986,6 +995,15 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
                 ++inboxStale;
                 continue;
             }
+
+            // The same rule: a worn item of an old profile whose entry this world has no template for stays in the inbox
+            if (uint32 itemEntry = fields[14].Get<uint32>(); itemEntry != ACCOUNT_BANK_VAULT_ITEM_ENTRY && !sObjectMgr->GetItemTemplate(itemEntry))
+            {
+                LOG_ERROR("entities.player.items", "Player {} ({}) has item {} (entry {}) with no template: kept, not loaded",
+                    GetName(), GetGUID().ToString(), itemGuid, itemEntry);
+                continue;
+            }
+
             Item* item = _LoadItem(trans, zoneId, timeDiff, fields);
             if (!item)
             {

@@ -23,6 +23,7 @@
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "MWCharEnum.h"
+#include "MWCharacterService.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
@@ -74,6 +75,7 @@ public:
             { "changeraceall",  HandleCharacterChangeRaceAllCommand,    SEC_ADMINISTRATOR,                                Console::Yes },
             { "changeaccount",  HandleCharacterChangeAccountCommand,    rbac::RBAC_PERM_COMMAND_CHARACTER_CHANGEACCOUNT,  Console::Yes },
             { "fullreset",      HandleCharacterFullResetCommand,        SEC_GAMEMASTER,                                   Console::Yes }, // MW-DEV 18.27 1A
+            { "racechange",     HandleCharacterRaceChangeServiceCommand, SEC_GAMEMASTER,                                  Console::Yes }, // MW-DEV 18.27 piece 2
             { "check",          characterCheckCommandTable },
             { "erase",          HandleCharacterEraseCommand,            rbac::RBAC_PERM_COMMAND_CHARACTER_ERASE,          Console::Yes },
             { "deleted",        characterDeletedCommandTable },
@@ -532,6 +534,66 @@ public:
 
         LOG_INFO("server.mwclass", "character service: .character fullreset{}: character {} ({}) by {}", clear ? " clear" : "", player->GetGUID().GetCounter(),
             player->GetConnectedPlayer() ? "online" : "offline", handler->GetSession() ? std::to_string(handler->GetSession()->GetAccountId()) : std::string("the console"));
+        return true;
+    }
+
+    // MW-DEV 18.27 piece 2 (PLAN-1827-2; Lane Core's (a)): .character racechange [name] [clear], as .character fullreset with MW_AT_LOGIN_RACE_CHANGE, but
+    // the login stays open.  Refused while the server doesn't offer the Race change (MW.RaceChange.Enable 0), and for a character whose roles or
+    // alignment were never set: the service keeps both as they are, so it would refuse every apply, and only a Full reset sets them.  An offline
+    // character's are read here (the waiting picks of an applied Full reset count).  "clear" always works
+    static bool HandleCharacterRaceChangeServiceCommand(ChatHandler* handler, Optional<PlayerIdentifier> player, Optional<EXACT_SEQUENCE("clear")> clear)
+    {
+        if (!player)
+            player = PlayerIdentifier::FromTarget(handler);
+        if (!player)
+            return false;
+
+        ObjectGuid::LowType const lowGuid = player->GetGUID().GetCounter();
+        Player* target = player->GetConnectedPlayer();
+        if (!clear)
+        {
+            if (!IsMWRaceChangeOffered())
+            {
+                handler->SendErrorMessage("The Race change isn't available yet.");
+                return false;
+            }
+            bool isSet = target && target->HasClassMatrixAttributes();
+            if (!target)
+                isSet = CharacterDatabase.Query("SELECT 1 FROM mw_character_service_pick WHERE guid = {0} AND role <> 0 AND role2 <> 0 AND alignment <> 0 UNION "
+                    "SELECT 1 FROM mw_character WHERE guid = {0} AND role <> 0 AND secondary_role <> 0 AND alignment <> 0", lowGuid) != nullptr;
+            if (!isSet)
+            {
+                handler->PSendSysMessage("{} has no roles or alignment yet, so it needs a Full reset first (.character fullreset).", player->GetName());
+                handler->SetSentErrorMessage(true);
+                return false;
+            }
+        }
+
+        AtLoginFlags const flag = static_cast<AtLoginFlags>(MW_AT_LOGIN_RACE_CHANGE);
+        if (target)
+        {
+            if (clear)
+            {
+                target->RemoveAtLoginFlag(flag, true);
+                handler->PSendSysMessage("Race change cleared for {}.", handler->GetNameLink(target));
+            }
+            else
+            {
+                target->SetAtLoginFlag(flag);
+                handler->PSendSysMessage("Race change set for {}; it is offered at character select.", handler->GetNameLink(target));
+            }
+        }
+        else
+        {
+            CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(clear ? CHAR_UPD_REM_AT_LOGIN_FLAG : CHAR_UPD_ADD_AT_LOGIN_FLAG);
+            stmt->SetData(0, static_cast<uint16>(MW_AT_LOGIN_RACE_CHANGE));
+            stmt->SetData(1, lowGuid);
+            CharacterDatabase.Execute(stmt);
+            handler->PSendSysMessage(clear ? "Race change cleared for {} ({})." : "Race change set for {} ({}).", handler->playerLink(*player), player->GetGUID().ToString());
+        }
+
+        LOG_INFO("server.mwclass", "character service: .character racechange{}: character {} ({}) by {}", clear ? " clear" : "", lowGuid, target ? "online" : "offline",
+            handler->GetSession() ? std::to_string(handler->GetSession()->GetAccountId()) : std::string("the console"));
         return true;
     }
 

@@ -4035,6 +4035,15 @@ void Player::learnSpell(uint32 spellId, bool temporary /*= false*/, bool learnFr
     }
 }
 
+// PLAYERSPELL_CHANGED, not NEW: _SaveSpells deletes the row before it writes it, so one that is in the table after all is no duplicate key.  Nothing for a
+// spell that is not there, is temporary, or is saved anyway (a gated spell has no entry of its own to save: it is in the learned record)
+void Player::SaveSpellLearnedWhileLoading(uint32 spellId)
+{
+    PlayerSpellMap::iterator itr = m_spells.find(spellId);
+    if (itr != m_spells.end() && itr->second->State == PLAYERSPELL_UNCHANGED)
+        itr->second->State = PLAYERSPELL_CHANGED;
+}
+
 uint8 Player::GetLearnSpellSpecMask(uint32 spellId) const
 {
     uint32 const firstRankSpellId = sSpellMgr->GetFirstSpellInChain(spellId);
