@@ -81,8 +81,8 @@ enum MWEquipRefusalSource : uint8
 // MW-DEV 75a (PLAN-75a Rev 1 MF1, MF3): SMSG_MW_SPELL_OWNERS (0x560).  v1 is frozen: a later version only appends fields to each entry (entrySize grows)
 // or blocks after the entries.  Past the cap the list sorted by spellId is cut (one LOG_ERROR per player per session; Player::SendSpellOwners)
 #define MW_SPELL_OWNERS_PACKET_VERSION 1    // SMSG_MW_SPELL_OWNERS' first byte (Player::SerializeSpellOwners has the layout)
-#define MW_SPELL_OWNERS_ENTRY_SIZE  8       // u32 spellId, u8 ownerMask, u8 world, u16 charWide
-#define MW_SPELL_OWNERS_MAX_ENTRIES 4096    // 4 + 8 x 4096 = 32,772 bytes at most
+#define MW_SPELL_OWNERS_ENTRY_SIZE  9       // u32 spellId, u8 ownerMask, u8 world, u16 charWide, u8 travel (75b-TRAVEL; 8 bytes before it)
+#define MW_SPELL_OWNERS_MAX_ENTRIES 4096    // 4 + 9 x 4096 = 36,868 bytes at most
 #define MW_STOCK_POWER_COUNT        7       // MAX_STOCK_POWERS (SharedDefines.h; checked in PlayerClassSet.cpp): the power1..7 columns' powers
 // Stage 8 (equipment per class): the number of equipment groups (Player.h has the groups: 0-18 the stock slots, 19 Face, 20 Arms; MW-DEV R8a-5
 // (W6, T824): 21 Ammunition; MW-DEV T1174-C: 22 Instrument).  Defined here because MWClassSet::equipChoice is sized by it; every group mask
@@ -984,6 +984,7 @@ struct MWSpellOwnerEntry
     uint8 ownerMask = 0;                // Bit (1 << slot) of every seated slot that owns it: 1 Primary, 2 Secondary, 4 Bonus; 0 none (character-wide or no owner)
     uint8 world = 0;                    // The spell's own world (SpellInfo::World, MWWorld numbering)
     uint16 charWide = 0;                // MWClassMgr::GetCharacterWideSpellReasons bits; 0 = not character-wide
+    uint8 travel = 0;                   // 75b-TRAVEL: a world teleport's MWWorldTravelState now (MWWorldTeleport.h); 0 for every other spell
 };
 
 // MergedWorlds: a world's class rules (DESIGN.md appendix B.2).  One per world, registered with MWClassMgr::RegisterWorldHandler at startup

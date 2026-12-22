@@ -4922,7 +4922,7 @@ public:
         std::vector<MWSpellOwnerEntry> entries;
         std::array<MWSeatedAbilities, MAX_MW_CLASS_SLOTS> seated;
         player->CollectSpellOwners(entries, &seated);
-        WorldPacket data(SMSG_MW_SPELL_OWNERS, 4 + 8 * entries.size());
+        WorldPacket data(SMSG_MW_SPELL_OWNERS, 4 + MW_SPELL_OWNERS_ENTRY_SIZE * entries.size());
         uint32 const written = Player::SerializeSpellOwners(entries, data);
         std::vector<uint8> bytes(data.contents(), data.contents() + data.size());
         uint32 const hash = Player::GetSpellOwnersHash(bytes);
@@ -4956,6 +4956,7 @@ public:
         std::vector<std::string> charWideItems;
         std::vector<std::string> severalItems;
         std::vector<std::string> noOwnerItems;
+        std::vector<std::string> closedTravelItems;     // 75b-TRAVEL: the world teleports that are not usable now, with their travel byte
         for (MWSpellOwnerEntry const& entry : entries)
         {
             std::string const item = Acore::StringFormat("{} {}", entry.spellId, GetMWClassSpellName(entry.spellId));
@@ -4966,6 +4967,8 @@ public:
                     slotItems[slot].push_back(item);
                     ++owners;
                 }
+            if (entry.travel != 0)
+                closedTravelItems.push_back(Acore::StringFormat("{} (travel {})", item, uint32(entry.travel)));
             if (entry.charWide != 0)
                 charWideItems.push_back(item);
             else if (owners >= 2)
@@ -4989,6 +4992,7 @@ public:
         handler->PSendSysMessage("  character-wide {}{}{}", uint32(charWideItems.size()), charWideItems.empty() ? "" : ": ", listText(charWideItems));
         handler->PSendSysMessage("  several slots {}{}{}", uint32(severalItems.size()), severalItems.empty() ? "" : ": ", listText(severalItems));
         handler->PSendSysMessage("  no seated owner {}{}{}", uint32(noOwnerItems.size()), noOwnerItems.empty() ? "" : ": ", listText(noOwnerItems));
+        handler->PSendSysMessage("  travel closed {}{}{}", uint32(closedTravelItems.size()), closedTravelItems.empty() ? "" : ": ", listText(closedTravelItems));
 
         // The handlers' notUsable lists (GetSeatedAbilities): not on the v1 wire
         std::string elsewhereText;
