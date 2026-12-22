@@ -4288,6 +4288,9 @@ Creature* MWAbilityLink::ShowAssault(Player* player, uint32 spellId, Unit* targe
                 player->GetGUID().GetCounter());
             return nullptr;
         }
+        // 29-L C8: its apparition wears the Assault's own identity: a look assumed for that one ends first
+        if (st->lookAssumed && st->lookWorld == GetOwnerWorld(player, spellId))
+            EndLook(player, st, "an Assault's apparition wears it");
         creature = SummonOrReuse(player, st, spellId, 0, 0, 0, uint64(ms) + 1000, CurrentValues(st), spellId, target);
         if (!creature)
             return nullptr;
