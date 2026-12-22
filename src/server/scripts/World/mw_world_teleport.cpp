@@ -66,7 +66,8 @@ public:
 class mw_world_teleport_player : public PlayerScript
 {
 public:
-    mw_world_teleport_player() : PlayerScript("mw_world_teleport_player", { PLAYERHOOK_ON_CLASS_SET_CHANGED, PLAYERHOOK_ON_BEFORE_LOAD_ACTIONS }) { }
+    mw_world_teleport_player() : PlayerScript("mw_world_teleport_player", { PLAYERHOOK_ON_CLASS_SET_CHANGED, PLAYERHOOK_ON_BEFORE_LOAD_ACTIONS,
+        PLAYERHOOK_ON_MAP_CHANGED }) { }
 
     // The login and a class switch's reload: after the spells and before the action buttons, so a button holding one of these loads.  The class set (the
     // alignment) is loaded by then.  No packet: the whole spell list follows
@@ -80,6 +81,13 @@ public:
     {
         if (player->IsInWorld() && !player->isBeingLoaded() && !player->IsProfileSwapReloading())
             MWWorldTeleport::SyncSpells(player, true);
+    }
+
+    // 75b-TRAVEL: the travel byte goes by the world stood in (GetTravelState), and two worlds can share one class set, so no switch would mark the list.
+    // Built again at the next update, and sent only when it differs
+    void OnPlayerMapChanged(Player* player) override
+    {
+        player->MarkSpellOwnersChanged();
     }
 };
 
