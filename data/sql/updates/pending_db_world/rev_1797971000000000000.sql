@@ -1,15 +1,15 @@
 -- MergedWorlds Meta grid: one whole-replace world file, written by data/sql/mw/meta/gen_meta_sql.py from the grid CSVs. Do not edit: regenerate.
--- grid version 3, name 'r3 9d3dc2e2abff'
--- source sha256 981584fe85e58fae194f5937250c0079c9889d26f3b1b431b8e1ae3a8457227a (over each table file: its name, a NUL, its bytes, in the order below)
---   grid.csv       -> mw_meta_grid             1 rows  sha256 259c3f4cdb1a26b6
+-- grid version 3, name 'r3 16b5a688791e'
+-- source sha256 a4d21bfa4b257a96a8901349d298ebd61b70000b02cee525c97f42968072d32c (over each table file: its name, a NUL, its bytes, in the order below)
+--   grid.csv       -> mw_meta_grid             1 rows  sha256 fe3fcd56fb13a76c
 --   nodes.csv      -> mw_meta_node           501 rows  sha256 472bc70ca92c6815
 --   edges.csv      -> mw_meta_edge           538 rows  sha256 e9ab36c831099dc4
 --   effects.csv    -> mw_meta_node_effect   1201 rows  sha256 d0a6403072c1cb5c
---   node_text.csv  -> mw_meta_node_text       29 rows  sha256 ec912f3e26802af9
+--   node_text.csv  -> mw_meta_node_text       29 rows  sha256 5a4650b17f8c1e50
 --   stat_text.csv  -> mw_meta_stat_text       61 rows  sha256 9122a6cc58c50825
 --   caps.csv       -> mw_meta_cap             21 rows  sha256 409f291783f4de64
 --   groups.csv     -> mw_meta_group            0 rows  sha256 166cedfba9f35d8a
--- validator: grid v3 'r3 9d3dc2e2abff': 501 nodes, 4 start nodes (roles 1 2 3 4), 538 edges, 1201 effects, 21 caps, 0 groups, 29 node texts, 61 stat texts: valid
+-- validator: grid v3 'r3 16b5a688791e': 501 nodes, 4 start nodes (roles 1 2 3 4), 538 edges, 1201 effects, 21 caps, 0 groups, 29 node texts, 61 stat texts: valid
 -- Every grid table is emptied and refilled in one transaction; running this file again leaves the same contents.
 
 SET NAMES utf8mb4;
@@ -25,7 +25,7 @@ DELETE FROM `mw_meta_node`;
 DELETE FROM `mw_meta_grid`;
 
 INSERT INTO `mw_meta_grid` (`id`, `version`, `name`) VALUES
-(1, 3, 'r3 9d3dc2e2abff');
+(1, 3, 'r3 16b5a688791e');
 
 INSERT INTO `mw_meta_node` (`id`, `kind`, `x`, `y`, `start_role`, `world_tag`, `exclusive_group`, `cost`, `role_mask`, `band`, `icon`, `name`, `flavor`) VALUES
 (1, 0, -502, -502, 1, 255, 0, 1, 1, 2, '', 'Heavy Start', ''),
@@ -2299,14 +2299,14 @@ INSERT INTO `mw_meta_node_text` (`node`, `idx`, `worlds`, `text`) VALUES
 (313, 1, 33, 'Successful auto-attacks restore 1% of Max Mana'),
 (313, 2, 2, 'Successful auto-attacks restore 1% of Max SP'),
 (313, 3, 4, 'Successful auto-attacks restore 1% of Max Power'),
-(320, 0, 0, 'There is no longer a Movement Speed penalty when casting and moving'),
+(320, 0, 35, 'There is no longer a Movement Speed penalty when casting and moving'),
 (335, 0, 0, 'The Cast Time (cast or activation time) of your abilities oscillates between -50% and +25%, in 5% steps, every 5 seconds. An ability that has already been triggered is not influenced by a step change that occurs during its activation time'),
 (341, 0, 0, 'Single-target damage-over-time effects automatically spread, every 2 seconds, to up to one unafflicted target within 8 yards of the initial target, and never to a target already afflicted by that effect. Does not spread to targets under a Crowd Control type that breaks on damage. Does not spread to a target that has previously been spread to'),
 (361, 0, 0, 'Non-physical direct targetable or area damage abilities increase your damage with similar abilities that do not share the same school of damage within 20 seconds by 10%. Effect stacks up to 10 times. Triggering a damage-boosted ability this way consumes all the stacks. Does not apply to damage-over-time non-channeled abilities'),
 (369, 0, 0, 'When one of your pets falls to 50% health or below, it drops to 1 health and the health it gave up deals Arcane damage to enemies within 10 yards of it. It rearms once the pet is back at 50% health or more. A hit that kills the pet outright does not trigger it.'),
 (376, 0, 0, 'When below 20% Max HP, harmful spells and powers no longer cost any Mystic Resource: Mana in WoW and EQ, SP in RO, Power in CoH'),
 (391, 0, 0, 'Your melee and ranged physical single-target attacks extend any of your damage-over-time effects by 3 seconds. Selection priority is: effects that have 3 seconds or greater of consumed time already, then the soonest to expire. An effect can be extended indefinitely, but the remaining duration can never be greater than the normal maximum duration'),
-(397, 0, 0, 'You may charm a second creature, and your charmed creatures have 25% reduced damage output. When a creature breaks or is released from charm, it goes berserk: its damage is increased by 50% for 20 seconds, it targets only the caster, and it becomes immune to taunt and to Movement Speed reduction effects like snares and roots. The berserk fades early on a successful reapplication of charm'),
+(397, 0, 33, 'You may charm a second creature, and your charmed creatures have 25% reduced damage output. When a creature breaks or is released from charm, it goes berserk: its damage is increased by 50% for 20 seconds, it targets only the caster, and it becomes immune to taunt and to Movement Speed reduction effects like snares and roots. The berserk fades early on a successful reapplication of charm'),
 (421, 0, 0, 'If a creature''s strike or ability kills a friendly player or pet while that creature was targeting them, any beneficial spell and power effects on the slain player or pet are transferred to the creature''s next target. The transferred effects keep the remaining duration they had, and pet-only abilities cannot transfer to a player. This can occur no more than once every 30 seconds'),
 (429, 0, 0, 'When you die, your party and their pets are healed for 100% of your Max HP'),
 (429, 1, 0, 'When your pet dies, your party (including you) and their pets are healed for 50% of your pet''s Max HP'),

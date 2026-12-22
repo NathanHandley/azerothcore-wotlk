@@ -331,7 +331,7 @@ def test_real(root):
     rc1, t1 = run(REAL, a)
     rc2, t2 = run(REAL, b)
     ok = rc1 == 0 and rc2 == 0 and os.path.exists(a) and os.path.exists(b) and md5(a) == md5(b)
-    want = ("Meta Progression: grid v3 'r3 9d3dc2e2abff': 501 nodes, 4 start nodes (roles 1 2 3 4), 538 edges, 1201 effects, 21 caps, "
+    want = ("Meta Progression: grid v3 'r3 16b5a688791e': 501 nodes, 4 start nodes (roles 1 2 3 4), 538 edges, 1201 effects, 21 caps, "
             "0 groups, 29 node texts, 61 stat texts: valid")
     ok = ok and want in t1.splitlines() and 'grid error' not in t1 and 'Meta Progression grid:' not in t1
     record('real r3 grid: accepted, two runs byte-identical', ok, ('md5 %s' % md5(a)) if ok else t1)
