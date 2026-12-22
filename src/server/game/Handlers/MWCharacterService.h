@@ -151,6 +151,18 @@ struct MWStateSection
     std::vector<uint8> bytes;
 };
 
+// MW-DEV 18.27 old profiles (PLAN-1827-OLD part B): a world's classes read from rows older than the class system, for op 0's answer only (a character from
+// before it that has not logged in since: its first login makes the real records).  PlayerScript::OnMWCharacterServiceOldClasses fills them; the core uses
+// one only for a world with no class record, and writes nothing
+struct MWOldWorldClasses
+{
+    struct Held { uint16 classId; uint8 level; };
+    uint8 world = 0;
+    uint8 pickSlot = 0;             // MW_CREATE_SLOT_* of the class played now; 0: none, or more than one it could be (the page asks)
+    uint16 pickClassId = 0;
+    std::vector<Held> held;
+};
+
 // MW-DEV 18.27b (Lane Core and the Integrator, 2026-12-21: 2048 final): the sum of every registered section's worst case, headers included,
 // stays at most this (SHARED; 2026-12-21: 16 + 17 + 18 = 17 + 7 + 832 = 856).  The client's constant (piece G) moves with it
 constexpr uint32 MW_CHARACTER_SERVICE_STATE_MODULE_MAX = 2048;

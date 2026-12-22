@@ -1271,6 +1271,11 @@ void ScriptMgr::OnMWCharacterServiceState(MWCharacterServiceStateHolder const& h
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_MW_CHARACTER_SERVICE_STATE, script->OnMWCharacterServiceState(holder, guid, sections));
 }
 
+void ScriptMgr::OnMWCharacterServiceOldClasses(MWCharacterServiceStateHolder const& holder, ObjectGuid guid, std::vector<MWOldWorldClasses>& oldClasses)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_MW_CHARACTER_SERVICE_OLD_CLASSES, script->OnMWCharacterServiceOldClasses(holder, guid, oldClasses));
+}
+
 bool ScriptMgr::CanMWCharacterServiceWithState(uint32 accountId, ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, MWCharacterServiceStateHolder const& holder,
     std::string& reason)
 {
