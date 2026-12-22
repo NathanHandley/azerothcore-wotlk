@@ -3610,7 +3610,8 @@ bool Unit::isSpellBlocked(Unit* victim, SpellInfo const* spellProto, WeaponAttac
     if (spellProto && (spellProto->HasAttribute(SPELL_ATTR0_NO_ACTIVE_DEFENSE) || spellProto->HasAttribute(SPELL_ATTR3_ALWAYS_HIT)))
         return false;
 
-    if (victim->HasIgnoreHitDirectionAura() || victim->HasInArc(M_PI, this))
+    // MergedWorlds T1310: MWAbilityLink::IsAttackerInFront, this unit's place or a link partner's apparition's
+    if (victim->HasIgnoreHitDirectionAura() || MWAbilityLink::IsAttackerInFront(victim, this, spellProto ? spellProto->Id : 0))
     {
         // Check creatures flags_extra for disable block
         if (victim->IsCreature() &&
@@ -3722,7 +3723,8 @@ SpellMissInfo Unit::MeleeSpellHitResult(Unit* victim, SpellInfo const* spellInfo
 
     // Check for attack from behind
     // xinef: if from behind or spell requires cast from behind
-    if (!victim->HasInArc(M_PI, this))
+    // MergedWorlds T1310: MWAbilityLink::IsAttackerInFront, this unit's place or a link partner's apparition's
+    if (!MWAbilityLink::IsAttackerInFront(victim, this, spellInfo->Id))
     {
         if (!victim->HasIgnoreHitDirectionAura() || spellInfo->HasAttribute(SPELL_ATTR0_CU_REQ_CASTER_BEHIND_TARGET))
         {

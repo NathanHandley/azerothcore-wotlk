@@ -399,6 +399,27 @@ namespace MWAbilityLink
     // MergedWorlds 29-L C6 (spec 3.4 step 8): the partner's CheckCast now, cast by player as OnCast casts it (PARTNER_CAST_FLAGS; at dest when not null, else
     // on target), with no side effect (Spell::MWDryCheckCast).  custom: the custom error (SpellCustomErrors)
     SpellCastResult DryCheckPartner(Player* player, SpellInfo const* partner, Unit* target, Position const* dest, uint32& custom);
+    // MergedWorlds T1310 (Nathan 2026-12-22): the side of the target a spell has to be cast from.  A link's partner that needs one has it from its
+    // apparition, wherever the player stands; every other cast is judged by the player's own place
+    enum CastSide : uint8
+    {
+        CAST_SIDE_ANY       = 0,
+        CAST_SIDE_BEHIND    = 1,        // SPELL_ATTR0_CU_REQ_CASTER_BEHIND_TARGET (Backstab), or SetModuleCastSide
+        CAST_SIDE_FRONT     = 2         // SPELL_ATTR0_CU_REQ_TARGET_FACING_CASTER (Gouge)
+    };
+    CastSide GetCastSide(SpellInfo const* spellInfo);
+    // A module that checks a spell's side itself, with the core's attribute taken off (mod-everquest: Piercing Backstab).  At startup only
+    AC_GAME_API void SetModuleCastSide(uint32 spellId, CastSide side);
+    // True while spellId is being cast by caster as a link's partner: its dry check at the press, or its cast at the finish (PartnerCastScope).  A proc
+    // or another spell that goes off inside that cast has its own id: false.  Cheap for every other cast (one thread local)
+    AC_GAME_API bool IsPartnerCast(Unit const* caster, uint32 spellId);
+    // Where a cast comes from, the one answer for the "from behind" and "target must face you" checks, and the parry, block and riposte rolls: is
+    // attacker in the front half of target for spellId.  The real places, but for a link's partner that needs a side: that side
+    AC_GAME_API bool IsAttackerInFront(Unit const* target, Unit const* attacker, uint32 spellId);
+    // Spell::CheckCast's form step: a link's partner that can be cast without a form may be cast in any form, which stays on.  A spell that needs a form
+    // or stance keeps its refusal, and the stealth test is asked after this one
+    bool IgnoresForm(Unit const* caster, SpellInfo const* spellInfo);
+
     void OnCalcCastTime(Spell* spell, int32& castTime);
     void OnPrepare(Spell* spell);
     void OnCancel(Spell* spell);
@@ -415,6 +436,9 @@ namespace MWAbilityLink
     // have it) then means nothing, as when it is cast alone: the partner decides.  From the cast-time hook on, so Spell::prepare may ask it before
     // the press is announced
     bool IsStretchedInstant(Spell const* spell);
+    // MergedWorlds T1310 B: the same trigger, for a module's cast hook (mod-everquest's Battlemage cooldown): instant by itself at its press and cast for the
+    // joint time.  Stays true to the end of that cast, also when the link's own hook ran first or the partner was left out on the way
+    AC_GAME_API bool WasInstantAtPress(Spell const* spell);
     // MergedWorlds 29-L C5 (D1217).  From Spell::Delayed, once the trigger's own delay is known (0: it takes none, for no
     // SPELL_INTERRUPT_FLAG_PUSH_BACK, SPELL_ATTR6_NO_PUSHBACK or a full reduction): for a linked joint cast delayMs becomes the larger of the
     // trigger's delay and the partner's, worked out the same way from its own flag, attribute and modifiers, so neither spell shields the other.

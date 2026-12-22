@@ -6217,7 +6217,7 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
         {
             // Cannot be used in this stance/form
             SpellCastResult shapeError = m_spellInfo->CheckShapeshift(unitCaster->GetShapeshiftForm());
-            if (shapeError != SPELL_CAST_OK)
+            if (shapeError != SPELL_CAST_OK && !MWAbilityLink::IgnoresForm(unitCaster, m_spellInfo))    // MergedWorlds T1310: a link's partner
                 return shapeError;
 
             if (m_spellInfo->HasAttribute(SPELL_ATTR0_ONLY_STEALTHED) && !(unitCaster->HasStealthAura()))
@@ -6373,12 +6373,12 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
 
         if (target != unitCaster)
         {
-            // Must be behind the target
-            if (m_spellInfo->HasAttribute(SPELL_ATTR0_CU_REQ_CASTER_BEHIND_TARGET) && target->HasInArc(static_cast<float>(M_PI), unitCaster))
+            // Must be behind the target (MergedWorlds T1310: MWAbilityLink::IsAttackerInFront, the player's place or a link partner's apparition's)
+            if (m_spellInfo->HasAttribute(SPELL_ATTR0_CU_REQ_CASTER_BEHIND_TARGET) && MWAbilityLink::IsAttackerInFront(target, unitCaster, m_spellInfo->Id))
                 return SPELL_FAILED_NOT_BEHIND;
 
             // Target must be facing you
-            if (m_spellInfo->HasAttribute(SPELL_ATTR0_CU_REQ_TARGET_FACING_CASTER) && !target->HasInArc(static_cast<float>(M_PI), unitCaster))
+            if (m_spellInfo->HasAttribute(SPELL_ATTR0_CU_REQ_TARGET_FACING_CASTER) && !MWAbilityLink::IsAttackerInFront(target, unitCaster, m_spellInfo->Id))
                 return SPELL_FAILED_NOT_INFRONT;
 
             // Ignore LOS for gameobject casts: one has no collision height, so the ray would start on its floor
