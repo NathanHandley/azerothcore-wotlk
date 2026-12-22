@@ -87,7 +87,7 @@ namespace MWWorldTeleport
     AC_GAME_API void SyncSpells(Player* player, bool sendPackets);
 
     // The one answer for every way into a world: CheckTravel's, the modules' travel spells' (200000, 299900; on the way in only, the way out always
-    // works) and the spell list's travel byte.  Memory only
+    // works) and the spell list's travel byte.  Usable for the world stood in, whatever the rest says.  Memory only
     AC_GAME_API MWWorldTravelState GetTravelState(Player const* player, uint8 world);
     // The player's text for it, empty when usable
     AC_GAME_API std::string GetTravelStateLine(MWWorldTravelState state, uint8 world);

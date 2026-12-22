@@ -64,6 +64,7 @@
 #include "Log.h"
 #include "MWAssault.h"
 #include "MWClasses.h"
+#include "MWIdentityLook.h"
 #include "MWLinkPartnerHooks.h"
 #include "MWMeta.h"
 #include "MWWorlds.h"
@@ -108,6 +109,7 @@ namespace
     constexpr uint32 EXPIRY_GRACE_MS = 500;         // PLAN.md S1: the final 0x564 when a joint cast is not completed by joint + 500 ms
     constexpr uint32 EXPIRY_RECHECK_MS = 250;       // ... re-checked while the trigger is still casting (pushback)
     constexpr uint32 BACKSTOP_EXTRA_MS = 5000;      // PLAN.md: the summon's backstop is the life + 5000 ms
+    constexpr uint32 LOOK_BACKSTOP_EXTRA_MS = 10000;    // 29-L C8: the provider ends an assumed look this long after its next check, should the core not
     constexpr uint8 LOOK_WORN_ITEMS = 0xFF;         // 29-E2c: no seated class owns the shown spell: the look's items are the worn ones
     constexpr uint32 APPARITION_FACTION = 35;       // friendly to all
     // 29-L T3 (D1227, Q8): a melee partner (DmgClass MELEE, a SPELL_RANGE_MELEE range row, or a range above 0 and at most MELEE_RANGE_YD) stands
@@ -303,6 +305,20 @@ namespace
         uint32 stretchedTrigger = 0;
         uint8 stretchedCastCount = 0;
 
+        // MergedWorlds 29-L C8 (D1219-D1222): the world of the identity the player shows for the active press (StartLook; MW_CLASS_WORLD_NONE: neither of
+        // the pair's, or no provider), and the assumed look: until when at least, the trigger's Spell it was assumed for (identity only, never
+        // dereferenced), and its check's token
+        uint8 activeShownWorld = MW_CLASS_WORLD_NONE;
+        bool lookAssumed = false;
+        uint8 lookWorld = MW_CLASS_WORLD_NONE;
+        uint64 lookPressMs = 0;
+        uint64 lookUntilMs = 0;
+        uint32 lookGcdMs = 0;
+        uint32 lookTrigger = 0;
+        uint8 lookCastCount = 0;
+        Spell const* lookSpell = nullptr;
+        uint32 lookToken = 0;
+
         // The link cooldown (not saved, Q11)
         uint64 cooldownUntilMs = 0;
         uint32 cooldownTotalMs = 0;
@@ -340,6 +356,8 @@ namespace
         // Review N10: the apparition that left (kind 2 sent, despawned ExitFadeMs later) is still answered for its fade.  If a new one is summoned
         // within those 400 ms, the leaving one is answered with the new look; its display differs, so the client drops it (harmless)
         ObjectGuid leavingGuid;
+        uint8 leavingWorld = MW_CLASS_WORLD_NONE;   // 29-L C8: the look the leaving one wears, and when its fade is over
+        uint64 leavingUntilMs = 0;
         bool leavePending = false;
         uint32 leaveToken = 0;
         uint64 leaveAtMs = 0;
@@ -732,6 +750,8 @@ namespace
         LOG_INFO(LOG_NAME, "Apparition {} of {} ({}) leaves: {}{}", guid.ToString(), player->GetName(), player->GetGUID().GetCounter(), reason,
             creature ? "" : " (not found on the map)");
         st->leavingGuid = creature ? guid : ObjectGuid::Empty;
+        st->leavingWorld = st->apparitionWorld;             // 29-L C8
+        st->leavingUntilMs = NowMs() + uint64(MWAbilityLink::GetInt(MWAbilityLink::SETTING_EXIT_FADE_MS));
         st->apparitionGuid.Clear();
         ++st->apparitionGeneration;
         st->leavePending = false;
@@ -784,6 +804,177 @@ namespace
             st->leavePending = true;
             AddLeaveEvent(player, ++st->leaveToken, leaveAtMs - now);
         }
+    }
+
+    // MergedWorlds 29-L C8: the apparition taken down at once, without its fade (RemoveNow; a new press whose player now shows its identity)
+    void TakeDown(Player* player, LinkState* st, char const* reason)
+    {
+        if (st->apparitionGuid.IsEmpty())
+            return;
+        ObjectGuid const guid = st->apparitionGuid;
+        Creature* creature = FindApparition(player, st);
+        SendApparition(player, st, MWAbilityLink::APPARITION_LEAVE, guid, st->apparitionShown, st->apparitionTrigger, st->apparitionJointMs, 0);
+        if (creature)
+            creature->DespawnOrUnsummon(0ms);
+        LOG_INFO(LOG_NAME, "Apparition {} of {} ({}) removed at once: {}{}", guid.ToString(), player->GetName(), player->GetGUID().GetCounter(), reason,
+            creature ? "" : " (not found on the map; its backstop removes it)");
+        st->apparitionGuid.Clear();
+        st->leavingGuid.Clear();
+        ++st->apparitionGeneration;
+        st->leavePending = false;
+        ++st->leaveToken;
+        st->assaultUntilMs = 0;                     // T1310 C
+    }
+
+    // ------------------------------------------------------------------ 29-L C8: the player's look at a Link Trigger (D1219-D1223, PLAN-C8 Rev 1)
+
+    MWIdentityLookProvider* LookProvider = nullptr;     // set before the world starts (FreezeLookProvider), read only after
+    std::string LookProviderOwner;
+    bool LookProviderFrozen = false;
+
+    // The looks the core itself holds, whatever the provider says.  shownWorld: the world of the identity shown, MW_CLASS_WORLD_NONE for neither
+    bool IsLookHeldByCore(Player* player, uint8& shownWorld, std::string& why)
+    {
+        // His ruling: a physical battleground or arena shows the character's own body; an astral one is as anywhere else
+        if (Map const* map = player->FindMap(); map && map->IsBattlegroundOrArena() && !map->IsAstral())
+        {
+            shownWorld = MW_WORLD_AZEROTH;
+            why = "a battleground or arena";
+            return true;
+        }
+        if (player->GetGameFormWorld() != MW_CLASS_WORLD_NONE)
+        {
+            shownWorld = MW_CLASS_WORLD_NONE;
+            why = "a game form";
+            return true;
+        }
+        ShapeshiftForm const form = player->GetShapeshiftForm();
+        if (form != FORM_NONE && player->GetModelForForm(form, 0))
+        {
+            shownWorld = MW_CLASS_WORLD_NONE;
+            why = Acore::StringFormat("shapeshift form {}", uint32(form));
+            return true;
+        }
+        return false;
+    }
+
+    void EndLook(Player* player, LinkState* st, char const* reason)
+    {
+        if (!st->lookAssumed)
+            return;
+        st->lookAssumed = false;
+        st->lookSpell = nullptr;
+        ++st->lookToken;
+        if (LookProvider)
+            LookProvider->Restore(player);
+        LOG_INFO(LOG_NAME, "Look of {} ({}): back to the character's own from world {}'s, {} ms after the press: {}", player->GetName(),
+            player->GetGUID().GetCounter(), uint32(st->lookWorld), NowMs() - std::min(NowMs(), st->lookPressMs), reason);
+    }
+
+    void LookTick(Player* player, uint32 token);
+
+    // The next check of the assumed look; the provider's backstop is that much later
+    void AddLookEvent(Player* player, LinkState* st, uint64 delayMs)
+    {
+        uint32 const delay = uint32(std::clamp<uint64>(delayMs, 1, 600000));
+        uint32 const token = ++st->lookToken;
+        LookProvider->ShowIdentity(player, st->lookWorld, delay + LOOK_BACKSTOP_EXTRA_MS);
+        player->m_Events.AddEventAtOffset([player, token]() { LookTick(player, token); }, Milliseconds(delay));
+    }
+
+    // The look goes back once the trigger is no longer cast (pushback; a partner left out at its start leaves the trigger going alone), its least time is
+    // over, and the joint cast's apparition, its fade included, is gone: the identity it shows never shows twice.  A preview's apparition holds nothing
+    void LookTick(Player* player, uint32 token)
+    {
+        if (!player->IsInWorld() || !player->FindMap())
+            return;
+        LinkState* st = FindState(player);
+        if (!st || !st->lookAssumed || token != st->lookToken)
+            return;
+        uint64 const now = NowMs();
+        uint64 wait = 0;
+        Spell const* current = player->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (current && current == st->lookSpell && current->GetSpellInfo()->Id == st->lookTrigger && current->m_cast_count == st->lookCastCount)
+            wait = EXPIRY_RECHECK_MS;
+        else if (now < st->lookUntilMs)
+            wait = st->lookUntilMs - now;
+        else if (st->apparitionShown && FindApparition(player, st))
+            wait = st->leavePending && st->leaveAtMs > now ? st->leaveAtMs - now : EXPIRY_RECHECK_MS;
+        else if (!st->leavingGuid.IsEmpty() && now < st->leavingUntilMs)
+            wait = st->leavingUntilMs - now;
+        if (wait)
+        {
+            AddLookEvent(player, st, wait);
+            return;
+        }
+        EndLook(player, st, "the joint cast and its apparition are over");
+    }
+
+    // At an announced joint cast, before the partner's start: the player's look, and with it which of the two identities the apparition wears
+    void StartLook(Player* player, LinkState* st)
+    {
+        st->activeShownWorld = MW_CLASS_WORLD_NONE;
+        if (!LookProvider)
+            return;
+
+        uint8 const triggerWorld = MWAbilityLink::GetOwnerWorld(player, st->activeTrigger);
+        uint8 shownWorld = MW_CLASS_WORLD_NONE;
+        std::string why;
+        if (IsLookHeldByCore(player, shownWorld, why) || LookProvider->IsLookHeld(player, triggerWorld, shownWorld, why))
+        {
+            EndLook(player, st, "the look is held now");
+            st->activeShownWorld = shownWorld;
+            LOG_INFO(LOG_NAME, "Look of {} ({}): held ({}), it shows world {}; {} + {} change nothing", player->GetName(), player->GetGUID().GetCounter(),
+                why, uint32(shownWorld), st->activeTrigger, st->activePartner);
+        }
+        else
+        {
+            // D1220: from the press until the later of the cast's end and the GCD's end, at least MinFormTime.  A look the last press assumed goes over
+            // without the character's own in between
+            SpellInfo const* triggerInfo = sSpellMgr->GetSpellInfo(st->activeTrigger);
+            st->activeShownWorld = triggerWorld;
+            st->lookAssumed = true;
+            st->lookWorld = triggerWorld;
+            st->lookPressMs = st->activePressMs;
+            st->lookGcdMs = triggerInfo ? triggerInfo->StartRecoveryTime : 0;
+            st->lookUntilMs = st->activePressMs + std::max<uint64>({ st->activeJointMs, st->lookGcdMs,
+                uint64(MWAbilityLink::GetInt(MWAbilityLink::SETTING_MIN_FORM_TIME)) });
+            st->lookTrigger = st->activeTrigger;
+            st->lookCastCount = st->activeCastCount;
+            st->lookSpell = st->activeSpell;
+            uint64 const now = NowMs();
+            uint64 const least = st->lookUntilMs > now ? st->lookUntilMs - now : 0;
+            LOG_INFO(LOG_NAME, "Look of {} ({}): world {}'s for {} + {}, at least {} ms", player->GetName(), player->GetGUID().GetCounter(),
+                uint32(triggerWorld), st->activeTrigger, st->activePartner, least);
+            AddLookEvent(player, st, least);
+        }
+
+        // Lane Core's M3: the last press's apparition (one in its fade too) that wears the identity now shown goes at once, before this press's partner
+        // starts; one that wears the other stays for SummonOrReuse
+        if (st->activeShownWorld == MW_CLASS_WORLD_NONE)
+            return;
+        if (!st->leavingGuid.IsEmpty() && st->leavingWorld == st->activeShownWorld)
+        {
+            if (Creature* leaving = ObjectAccessor::GetCreature(*player, st->leavingGuid))
+                leaving->DespawnOrUnsummon(0ms);
+            st->leavingGuid.Clear();
+        }
+        if (!st->apparitionGuid.IsEmpty() && st->apparitionWorld == st->activeShownWorld)
+            TakeDown(player, st, "the player shows its identity now");
+    }
+
+    // The joint cast ended before its time (interrupted or failed): the look's least time is no longer the planned cast's end
+    void ShortenLook(Player* player, LinkState* st)
+    {
+        if (!st->lookAssumed || st->lookPressMs != st->activePressMs)
+            return;
+        uint64 const now = NowMs();
+        uint64 const until = std::max<uint64>(now, st->lookPressMs + std::max<uint64>(st->lookGcdMs,
+            uint64(MWAbilityLink::GetInt(MWAbilityLink::SETTING_MIN_FORM_TIME))));
+        if (until >= st->lookUntilMs)
+            return;
+        st->lookUntilMs = until;
+        AddLookEvent(player, st, until - now);
     }
 
     // 29-E2c (PLAN.md 2.1, Q7): the world and class slot whose look the apparition wears: the first seated class (Primary, Secondary, Bonus) that
@@ -1075,7 +1266,11 @@ namespace
 
         uint8 world = MW_CLASS_WORLD_NONE;
         uint8 classSlot = LOOK_WORN_ITEMS;
-        GetLookOwner(player, shownSpell, world, classSlot);
+        // MergedWorlds 29-L C8 (D1219): the partner's identity, or the trigger's when the player shows the partner's (a held look).  Unknown, neither, or a
+        // preview: the shown spell's owner
+        bool const showsPartner = shownSpell && trigger && st->activeShownWorld != MW_CLASS_WORLD_NONE &&
+            MWAbilityLink::GetOwnerWorld(player, shownSpell) == st->activeShownWorld;
+        GetLookOwner(player, showsPartner ? trigger : shownSpell, world, classSlot);
         bool const faceTarget = target && target != player && MWAbilityLink::GetInt(MWAbilityLink::SETTING_FACE_TARGET);
         // T1310 C: an Assault: the Druid's form, and a melee one's place at the target, whatever the character's setting
         MWAssault::Row const* const assault = shownSpell ? MWAssault::Find(shownSpell) : nullptr;
@@ -1251,6 +1446,8 @@ namespace
             st->activePartner, uint32(code), MWAbilityLink::ResultName(code), why, st->activePartnerStarted ? "" : " (before the partner's start)");
         DebugChat(player, Acore::StringFormat("{} + {}: code {} ({}): {}", SpellLabel(st->activeTrigger), SpellLabel(st->activePartner), uint32(code),
             MWAbilityLink::ResultName(code), why));
+        if (code == MWAbilityLink::RESULT_INTERRUPTED || code == MWAbilityLink::RESULT_PARTNER_FAILED)
+            ShortenLook(player, st);                // 29-L C8
 
         // MergedWorlds 29-L C2: before the partner's start this press has no apparition (one still up is the last press's, leaving on its own time)
         if (!st->activePartnerStarted)
@@ -1714,10 +1911,11 @@ namespace
         return MWAbilityLink::RESULT_NONE;
     }
 
-    // MergedWorlds 29-L C4 (D1216): the stock rule for a spell by itself (Spell::prepare and Spell::update): the movement flag and a cast time
-    bool StopsOnMovement(SpellInfo const* info, uint32 ownCastMs)
+    // MergedWorlds 29-L C4 (D1216): whether moving stops the player's cast of a spell by itself: a cast time, and the movement flag (the stock rule,
+    // Spell::prepare and Spell::update) or, C4b, a module's own rule (MWClassWorldHandler::IsCastStoppedByMovement)
+    bool StopsOnMovement(Player const* player, SpellInfo const* info, uint32 ownCastMs)
     {
-        return ownCastMs > 0 && (info->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT) != 0;
+        return ownCastMs > 0 && ((info->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT) != 0 || sMWClassMgr->IsCastStoppedByMovement(player, info));
     }
 
     // MergedWorlds 29-L C6 (spec 3.4 step 8): would the partner's own CheckCast pass now, on the press-time pick?  RESULT_LINKED, or the go-alone code
@@ -1782,8 +1980,8 @@ namespace
         // keeps the press from linking
         if (player->isMoving())
         {
-            bool const byTrigger = StopsOnMovement(trigger, plan.triggerMs);
-            if (byTrigger || StopsOnMovement(partnerInfo, plan.partnerMs))
+            bool const byTrigger = StopsOnMovement(player, trigger, plan.triggerMs);
+            if (byTrigger || StopsOnMovement(player, partnerInfo, plan.partnerMs))
             {
                 why = Acore::StringFormat("moving, and the {} ({}) can't be cast on the move", byTrigger ? "trigger" : "partner",
                     byTrigger ? trigger->Id : partner);
@@ -3386,6 +3584,9 @@ void MWAbilityLink::OnPrepare(Spell* spell)
         return;
     }
 
+    // MergedWorlds 29-L C8 (D1219): the player's look first, so the apparition is dressed as the other identity
+    StartLook(player, st);
+
     // MergedWorlds 29-L C2 (PLAN-29L 2.3): the partner's start, which summons the apparition (29-E1 did it here, at the press).  A blended pair
     // and an aligned one with no delay start now; an aligned delay starts on StartTick; an aligned instant partner (delay = joint) starts at the
     // finish, in OnCast, so its start never races the trigger's own end
@@ -3428,8 +3629,10 @@ void MWAbilityLink::OnCancel(Spell* spell)
 }
 
 // MergedWorlds 29-L C4 (D1216, spec 3.5): the joint cast's interrupts
-SpellInfo const* MWAbilityLink::GetJointPartner(Spell const* spell)
+SpellInfo const* MWAbilityLink::GetJointPartner(Spell const* spell, uint32* partnerCastMs /*= nullptr*/)
 {
+    if (partnerCastMs)
+        *partnerCastMs = 0;
     Player* player = PlayerCaster(spell);
     if (!player)
         return nullptr;
@@ -3439,7 +3642,11 @@ SpellInfo const* MWAbilityLink::GetJointPartner(Spell const* spell)
         return nullptr;
     // 29-L C7 (R3): a song partner starts when the trigger finishes, so until then the cast is the trigger's own: its interrupts, pushback, school
     SpellInfo const* partner = sSpellMgr->GetSpellInfo(st->activePartner);
-    return IsLinkFree(partner) ? nullptr : partner;
+    if (IsLinkFree(partner))
+        return nullptr;
+    if (partnerCastMs)
+        *partnerCastMs = st->activeTiming.partnerMs;
+    return partner;
 }
 
 bool MWAbilityLink::ShouldInterruptJointCast(Spell const* spell, uint32 interruptFlag)
@@ -3449,11 +3656,11 @@ bool MWAbilityLink::ShouldInterruptJointCast(Spell const* spell, uint32 interrup
         return false;
     Player* player = PlayerCaster(spell);
     LinkState const* st = FindState(player);
-    if (interruptFlag == SPELL_INTERRUPT_FLAG_MOVEMENT ? !StopsOnMovement(partner, st->activeTiming.partnerMs) : !(partner->InterruptFlags & interruptFlag))
+    if (interruptFlag == SPELL_INTERRUPT_FLAG_MOVEMENT ? !StopsOnMovement(player, partner, st->activeTiming.partnerMs) : !(partner->InterruptFlags & interruptFlag))
         return false;
     if (interruptFlag != SPELL_INTERRUPT_FLAG_PUSH_BACK)        // asked at every hit, also past the two-delay limit
-        LOG_INFO(LOG_NAME, "Joint cast of {} ({}): {} + {}: interrupt flag 0x{:X} counts by the partner's flags", player->GetName(), player->GetGUID().GetCounter(),
-            st->activeTrigger, st->activePartner, interruptFlag);
+        LOG_INFO(LOG_NAME, "Joint cast of {} ({}): {} + {}: interrupt flag 0x{:X} counts by the partner's {}", player->GetName(), player->GetGUID().GetCounter(),
+            st->activeTrigger, st->activePartner, interruptFlag, (partner->InterruptFlags & interruptFlag) ? "flags" : "module's movement rule");
     return true;
 }
 
@@ -3515,7 +3722,10 @@ void MWAbilityLink::OnCast(Spell* spell)
     // MergedWorlds 29-L C2 (PLAN-29L 2.3, Q-R7): an instant pair's trigger is cast inside its own prepare, before OnSpellPrepare: the press is
     // announced here and its partner goes right after it
     if (!st->activeAnnounced && st->activeResult == RESULT_LINKED && st->activeTiming.mode == TIMING_INSTANT_PAIR)
+    {
         AnnouncePress(player, st);
+        StartLook(player, st);                      // 29-L C8
+    }
 
     // An instant trigger that goes alone is cast there too: its code goes out here, or the player never learns why (Lane Six 2026-12-21)
     if (!st->activeAnnounced && st->activeResult != RESULT_LINKED)
@@ -3934,6 +4144,26 @@ bool MWAbilityLink::PreviewApparitionSettings(Player* player, ApparitionValues c
     return true;
 }
 
+// MergedWorlds 29-L C8 (D1222)
+bool MWAbilityLink::RegisterLookProvider(MWIdentityLookProvider* provider, char const* owner)
+{
+    if (!provider || LookProvider || LookProviderFrozen)
+    {
+        LOG_ERROR(LOG_NAME, "Identity look provider of {} refused: {}", owner, !provider ? "none given" : LookProviderFrozen ? "after the start" :
+            "already registered by " + LookProviderOwner);
+        return false;
+    }
+    LookProvider = provider;
+    LookProviderOwner = owner;
+    return true;
+}
+
+void MWAbilityLink::FreezeLookProvider()
+{
+    LookProviderFrozen = true;
+    LOG_INFO(LOG_NAME, "Identity look provider: {}", LookProvider ? LookProviderOwner : "none (a Link Trigger changes no look)");
+}
+
 void MWAbilityLink::RemoveNow(Player* player, char const* reason)
 {
     LinkState* st = FindState(player);
@@ -3949,22 +4179,8 @@ void MWAbilityLink::RemoveNow(Player* player, char const* reason)
         st->activeValid = false;
         ++st->activeSerial;
     }
-    if (st->apparitionGuid.IsEmpty())
-        return;
-
-    ObjectGuid const guid = st->apparitionGuid;
-    Creature* creature = FindApparition(player, st);
-    SendApparition(player, st, APPARITION_LEAVE, guid, st->apparitionShown, st->apparitionTrigger, st->apparitionJointMs, 0);
-    if (creature)
-        creature->DespawnOrUnsummon(0ms);
-    LOG_INFO(LOG_NAME, "Apparition {} of {} ({}) removed at once: {}{}", guid.ToString(), player->GetName(), player->GetGUID().GetCounter(), reason,
-        creature ? "" : " (not found on the map; its backstop removes it)");
-    st->apparitionGuid.Clear();
-    st->leavingGuid.Clear();
-    ++st->apparitionGeneration;
-    st->leavePending = false;
-    ++st->leaveToken;
-    st->assaultUntilMs = 0;
+    EndLook(player, st, reason);                    // 29-L C8: an assumed look ends whether or not its apparition is up
+    TakeDown(player, st, reason);
 }
 
 void MWAbilityLink::OnMapChanged(Player* player)
@@ -3973,6 +4189,7 @@ void MWAbilityLink::OnMapChanged(Player* player)
     LinkState* st = FindState(player);
     if (!st)
         return;
+    EndLook(player, st, "a map change");            // 29-L C8: the last net (OnPlayerBeforeTeleport's RemoveNow ends it before a far teleport)
     st->intentValid = false;
     st->activeValid = false;
     ++st->activeSerial;
@@ -4181,6 +4398,10 @@ std::vector<std::string> MWAbilityLink::DescribePlayer(Player* player)
     if (st->activeValid)
         lines.push_back(Acore::StringFormat("  target mode {} ({}), flags {}; {}", TargetModeName(st->activeMode), uint32(st->activeMode),
             uint32(st->activeFlags), st->activePick.picked ? "picks " + st->activePick.what : std::string("not picked yet")));    // 29-L C3
+    // 29-L C8: the player's look at the last Link Trigger
+    if (st->lookAssumed)
+        lines.push_back(Acore::StringFormat("  look assumed: world {}'s for trigger {}, {} ms since the press, least time left {} ms", uint32(st->lookWorld),
+            st->lookTrigger, now - std::min(now, st->lookPressMs), st->lookUntilMs > now ? st->lookUntilMs - now : 0));
     if (!st->apparitionGuid.IsEmpty())
     {
         lines.push_back(Acore::StringFormat("  apparition {} (mode {}, scale {}%, opacity {}%, flares {}/{} as summoned), leaves in {} ms",

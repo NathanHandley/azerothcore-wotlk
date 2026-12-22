@@ -108,7 +108,7 @@ namespace MWModuleGuardians
     // (marked for despawn).  The set is copied first, so fn may unsummon
     void ForEachOwned(Player* owner, uint8 world, std::function<void(Guardian*)> const& fn);
     // 24-P3c (G, 8k C2): every module guardian owner owns (IsOwnedBy), alive or dead, not despawning, whose row has MW_MODULE_GUARDIAN_LISTED,
-    // of any world, in guid order (0x568's kind 2 entries).  The set is copied first, so fn may unsummon
+    // of any world, the living first, then in guid order (0x568's kind 2 entries).  The set is copied first, so fn may unsummon
     void ForEachListed(Player* owner, std::function<void(Guardian*)> const& fn);
     // Moves the pet frame and bar to guardian: a module guardian owned by owner (IsOwnedBy), alive, not already unsummoned; no owner charm; frame empty
     // or held by a module guardian of the same world.  Never takes the frame from a class pet, a charm or another world's guardian.  True when

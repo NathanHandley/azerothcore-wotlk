@@ -37,13 +37,19 @@
  *     interrupt effect in Spell::EffectInterruptCast): the partner's flags count too.  Movement follows the two spells (Nathan 2026-12-21): it stops
  *     the joint cast, and keeps a press made while moving from linking, only when either spell has the movement flag and a cast time of its own
  *     above 0.  An instant never stops on movement alone, so its flag counts for nothing: IsStretchedInstant takes an instant trigger's out of the
- *     stock tests while it is cast for the joint time.
+ *     stock tests while it is cast for the joint time.  C4b: a module's own movement rule counts as the flag
+ *     (MWClassWorldHandler::IsCastStoppedByMovement; mod-everquest's .eqmovecast).
  *     A silence (AuraEffect::HandleAuraModSilence, by PreventionType) stops it when either spell is a SILENCE spell.
  *     The interrupt itself is the stock cancel of the trigger, so OnCancel ends the press as before (result 11, nothing paid, no link cooldown).
  *   - 29-L C5 (D1217, D1248 (5); BRIEF-C4C5C7 C5): pushback and the lock-out.  A hit moves the joint cast when either spell takes pushback, by the
  *     larger of the two spells' own delays (OnJointPushback, from Spell::Delayed; the gate in Unit::DealDamage), counted and sent once, for the
  *     trigger; an aligned partner's start follows by itself (its start tick reads the trigger's time left).  An interrupt effect locks both
  *     spells' schools, each only when that spell can be silenced.
+ *   - 29-L C8 (D1219-D1223, spec 3.7; PLAN-C8 Rev 1): the look at a Link Trigger.  The player shows the trigger's identity, through the one
+ *     MWIdentityLookProvider (MWIdentityLook.h, mod-rowow), and the apparition the pair's other one, so one identity never shows twice.  A held
+ *     look is left alone (a physical battleground or arena, a game form, a shapeshift's own model, and what the provider holds); the apparition then
+ *     shows the identity the player isn't showing.  The look returns when the apparition is gone, never before the later of the cast's and the
+ *     GCD's end nor MinFormTime after the press.  No provider: no look change, the apparition wears the partner's identity.
  *
  * Kept out of Player.h on purpose: the per-player state lives in Player::CustomData (key "MWAbilityLink"), nothing of it is saved but the link
  * on the button.  The spell hooks, the player hooks and the .mwlink GM table are in scripts/Commands/cs_mwlink.cpp; the opcode handlers in
@@ -70,6 +76,7 @@
 #include <vector>
 
 class Creature;
+class MWIdentityLookProvider;       // MWIdentityLook.h (29-L C8)
 class Player;
 class Spell;
 class SpellInfo;
@@ -432,8 +439,9 @@ namespace MWAbilityLink
     void OnCast(Spell* spell);
 
     // MergedWorlds 29-L C4 (D1216).  The partner's SpellInfo when spell is a player's announced, linked joint cast still being cast (the trigger's own
-    // Spell of the press: activeSpell, its id and cast count, RESULT_LINKED); null for every other spell.  The caster's own map thread; memory only
-    SpellInfo const* GetJointPartner(Spell const* spell);
+    // Spell of the press: activeSpell, its id and cast count, RESULT_LINKED); null for every other spell.  The caster's own map thread; memory only.
+    // partnerCastMs (C4b): the partner's own cast time from the press's plan (0: an instant or a song, which moving or jumping never stops)
+    SpellInfo const* GetJointPartner(Spell const* spell, uint32* partnerCastMs = nullptr);
     // True when spell is such a joint cast and the partner's InterruptFlags have interruptFlag (one SPELL_INTERRUPT_FLAG_*); for MOVEMENT the partner
     // must have a cast time of its own too.  Only ever adds: the caller ORs it with the trigger's own test, so any other spell keeps the stock rule.
     // The name is binding (PLAN-29L 2.15: the release gate looks for it here and in Spell.cpp)
@@ -469,7 +477,12 @@ namespace MWAbilityLink
     bool SaveApparitionSettings(Player* player, ApparitionValues const& values, std::string& why);
     // 0x565 action 1: the apparition with these values for SETTINGS_PREVIEW_MS, nothing saved.  False with the refusal reason (Q6's words)
     bool PreviewApparitionSettings(Player* player, ApparitionValues const& values, std::string& why);
-    // Logout, death, class switch, a map change: the apparition goes at once and the press state is cleared
+    // MergedWorlds 29-L C8: the look provider (one; a second is refused with an error line), registered from OnAfterConfigLoad, before
+    // FreezeLookProvider (World::SetInitialWorldSettings, beside the module guardians' freeze).  owner: the module's name, for the log
+    bool RegisterLookProvider(MWIdentityLookProvider* provider, char const* owner);
+    void FreezeLookProvider();
+
+    // Logout, death, class switch, a map change: the apparition goes at once and the press state is cleared; 29-L C8: so does an assumed look
     void RemoveNow(Player* player, char const* reason);
     void OnMapChanged(Player* player);
     void OnLogin(Player* player);

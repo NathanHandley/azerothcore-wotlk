@@ -23,6 +23,7 @@
 #include "DBCStores.h"
 #include "Log.h"
 #include "MWClasses.h"
+#include "MWWorldTeleport.h"
 #include "MWWorlds.h"
 #include "Player.h"
 #include "SpellInfo.h"
@@ -31,10 +32,13 @@
 #include "WorldPacket.h"
 #include "WorldSession.h"
 #include <algorithm>
+#include <chrono>
 
-void Player::CollectSpellOwners(std::vector<MWSpellOwnerEntry>& entries, std::array<MWSeatedAbilities, MAX_MW_CLASS_SLOTS>* seated) const
+void Player::CollectSpellOwners(std::vector<MWSpellOwnerEntry>& entries, std::vector<MWSeatedElsewhereEntry>& elsewhere,
+    std::array<MWSeatedAbilities, MAX_MW_CLASS_SLOTS>* seated) const
 {
     entries.clear();
+    elsewhere.clear();
 
     // MW-DEV 75a (PLAN-75a section 4): each seated slot's handler answer, asked once per slot with a cleared out (the GM command keeps them)
     std::array<MWSeatedAbilities, MAX_MW_CLASS_SLOTS> localSeated;
@@ -92,6 +96,10 @@ void Player::CollectSpellOwners(std::vector<MWSpellOwnerEntry>& entries, std::ar
         SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
         entry.world = spellInfo ? spellInfo->World : MWWorlds::GetSpellWorld(spellId);
         entry.charWide = uint16(sMWClassMgr->GetCharacterWideSpellReasons(spellId));
+        // 75b-TRAVEL: whether a world teleport's world is open to the character, by the rule the cast itself asks (CheckTravel), so the spell book can say
+        // so before the press.  The row's world: the spell's own may be another
+        if (MWWorldTeleportRow const* teleport = MWWorldTeleport::Find(spellId))
+            entry.travel = uint8(MWWorldTeleport::GetTravelState(this, teleport->world));
         if (entry.charWide == 0)
         {
             for (uint8 slot = 0; slot < MAX_MW_CLASS_SLOTS; ++slot)
@@ -106,13 +114,33 @@ void Player::CollectSpellOwners(std::vector<MWSpellOwnerEntry>& entries, std::ar
         }
         entries.push_back(entry);
     }
+
+    // MW-DEV 75e (research 23 section 3.7): the seated classes' abilities that can't be used here.  One that has an entry (learned and usable, by whichever
+    // class) is left out, and one two seated classes name is the first slot's
+    for (uint8 slot = 0; slot < MAX_MW_CLASS_SLOTS; ++slot)
+        for (std::size_t i = 0; i < abilities[slot].notUsable.size(); ++i)
+        {
+            MWSeatedElsewhereEntry entry;
+            entry.spellId = abilities[slot].notUsable[i];
+            entry.slot = slot;
+            entry.world = classSet.slots[slot].cls.world;
+            entry.reason = i < abilities[slot].reason.size() ? abilities[slot].reason[i] : 0;
+            if (entry.spellId != 0 && !std::binary_search(spellIds.begin(), spellIds.end(), entry.spellId))
+                elsewhere.push_back(entry);
+        }
+    std::sort(elsewhere.begin(), elsewhere.end(), [](MWSeatedElsewhereEntry const& a, MWSeatedElsewhereEntry const& b)
+        { return a.spellId != b.spellId ? a.spellId < b.spellId : a.slot < b.slot; });
+    elsewhere.erase(std::unique(elsewhere.begin(), elsewhere.end(), [](MWSeatedElsewhereEntry const& a, MWSeatedElsewhereEntry const& b)
+        { return a.spellId == b.spellId; }), elsewhere.end());
 }
 
-uint32 Player::SerializeSpellOwners(std::vector<MWSpellOwnerEntry> const& entries, WorldPacket& data)
+uint32 Player::SerializeSpellOwners(std::vector<MWSpellOwnerEntry> const& entries, std::vector<MWSeatedElsewhereEntry> const& elsewhere, WorldPacket& data)
 {
-    // MW-DEV 75a (PLAN-75a Rev 1 MF1), little endian: u8 version 1, u16 count, u8 entrySize 8, count x (u32 spellId, u8 ownerMask, u8 world,
-    // u16 charWide).  A reader skips the bytes past entrySize in each entry; a later version appends fields to each entry or blocks after the entries.
+    // MW-DEV 75a (PLAN-75a Rev 1 MF1), little endian: u8 version 1, u16 count, u8 entrySize 9, count x (u32 spellId, u8 ownerMask, u8 world,
+    // u16 charWide, u8 travel: 75b-TRAVEL).  A reader skips the bytes past entrySize in each entry; a later version appends fields to each entry or blocks after the entries.
     // At most MW_SPELL_OWNERS_MAX_ENTRIES: the cut is by spellId, so the high-band MW spells go first (MF3; the caller logs it)
+    // MW-DEV 75e: then the block of what can't be used here: u16 count, u8 size 7, count x (u32 spellId, u8 slot, u8 world, u8 reason), at most
+    // MW_SPELL_OWNERS_MAX_ELSEWHERE, cut by spellId too.  A reader skips the bytes past its size; a later block follows it
     uint32 const count = uint32(std::min<std::size_t>(entries.size(), MW_SPELL_OWNERS_MAX_ENTRIES));
     data << uint8(MW_SPELL_OWNERS_PACKET_VERSION);
     data << uint16(count);
@@ -124,15 +152,28 @@ uint32 Player::SerializeSpellOwners(std::vector<MWSpellOwnerEntry> const& entrie
         data << uint8(entry.ownerMask);
         data << uint8(entry.world);
         data << uint16(entry.charWide);
+        data << uint8(entry.travel);
+    }
+    uint32 const elsewhereCount = uint32(std::min<std::size_t>(elsewhere.size(), MW_SPELL_OWNERS_MAX_ELSEWHERE));
+    data << uint16(elsewhereCount);
+    data << uint8(MW_SPELL_OWNERS_ELSEWHERE_SIZE);
+    for (uint32 i = 0; i < elsewhereCount; ++i)
+    {
+        data << uint32(elsewhere[i].spellId);
+        data << uint8(elsewhere[i].slot);
+        data << uint8(elsewhere[i].world);
+        data << uint8(elsewhere[i].reason);
     }
     return count;
 }
 
-uint32 Player::BuildSpellOwnersPacket(WorldPacket& data) const
+uint32 Player::BuildSpellOwnersPacket(WorldPacket& data, uint32& elsewhereCount) const
 {
     std::vector<MWSpellOwnerEntry> entries;
-    CollectSpellOwners(entries);
-    SerializeSpellOwners(entries, data);
+    std::vector<MWSeatedElsewhereEntry> elsewhere;
+    CollectSpellOwners(entries, elsewhere);
+    SerializeSpellOwners(entries, elsewhere, data);
+    elsewhereCount = uint32(elsewhere.size());
     return uint32(entries.size());
 }
 
@@ -155,8 +196,15 @@ void Player::SendSpellOwners(bool force, char const* why)
     // MW-DEV 75a (PLAN-75a section 3): every build clears the mark first, so a mark made after it (on this thread or another) asks for the next one
     m_mwSpellOwnersDirty.store(false, std::memory_order_relaxed);
 
-    WorldPacket data(SMSG_MW_SPELL_OWNERS, 4 + 8 * 512);
-    uint32 const fullCount = BuildSpellOwnersPacket(data);
+    WorldPacket data(SMSG_MW_SPELL_OWNERS, 4 + MW_SPELL_OWNERS_ENTRY_SIZE * 512);
+    uint32 fullElsewhereCount = 0;
+    std::chrono::steady_clock::time_point const buildStart = std::chrono::steady_clock::now();
+    uint32 const fullCount = BuildSpellOwnersPacket(data, fullElsewhereCount);
+    // MW-DEV 75e: the modules mark more often now, so the builds are counted and timed (.mwclass spellowners)
+    uint32 const buildTime = uint32(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - buildStart).count());
+    ++m_mwSpellOwnersBuildCount;
+    m_mwSpellOwnersBuildTime += buildTime;
+    m_mwSpellOwnersBuildTimeMax = std::max(m_mwSpellOwnersBuildTimeMax, buildTime);
     uint32 const count = std::min<uint32>(fullCount, MW_SPELL_OWNERS_MAX_ENTRIES);
     // MW-DEV 75a (PLAN-75a Rev 1 MF3): one error line per player per session at the cap
     if (fullCount > MW_SPELL_OWNERS_MAX_ENTRIES && !m_mwSpellOwnersCapLogged)
@@ -164,6 +212,13 @@ void Player::SendSpellOwners(bool force, char const* why)
         m_mwSpellOwnersCapLogged = true;
         LOG_ERROR("server.mwclass", "Player::SendSpellOwners: player {} ({}) has {} spell owner entries, above the cap of {}: {} dropped (the highest spell ids)",
             GetName(), GetGUID().GetCounter(), fullCount, uint32(MW_SPELL_OWNERS_MAX_ENTRIES), fullCount - count);
+    }
+    uint32 const elsewhereCount = std::min<uint32>(fullElsewhereCount, MW_SPELL_OWNERS_MAX_ELSEWHERE);
+    if (fullElsewhereCount > MW_SPELL_OWNERS_MAX_ELSEWHERE && !m_mwSpellOwnersElsewhereCapLogged)
+    {
+        m_mwSpellOwnersElsewhereCapLogged = true;
+        LOG_ERROR("server.mwclass", "Player::SendSpellOwners: player {} ({}) has {} abilities not usable here, above the cap of {}: {} dropped (the highest spell ids)",
+            GetName(), GetGUID().GetCounter(), fullElsewhereCount, uint32(MW_SPELL_OWNERS_MAX_ELSEWHERE), fullElsewhereCount - elsewhereCount);
     }
 
     std::vector<uint8> bytes(data.contents(), data.contents() + data.size());
@@ -176,8 +231,8 @@ void Player::SendSpellOwners(bool force, char const* why)
     ++m_mwSpellOwnersSendCount;
 
     uint32 const hash = GetSpellOwnersHash(bytes);
-    LOG_INFO("server.mwclass", "Player::SendSpellOwners: player {} ({}) sent SMSG_MW_SPELL_OWNERS, {} entries, {} bytes, hash {:08X}, why {}", GetName(),
-        GetGUID().GetCounter(), count, uint32(bytes.size()), hash, why);
+    LOG_INFO("server.mwclass", "Player::SendSpellOwners: player {} ({}) sent SMSG_MW_SPELL_OWNERS, {} entries, {} bytes, hash {:08X}, why {}, {} not usable here", GetName(),
+        GetGUID().GetCounter(), count, uint32(bytes.size()), hash, why, elsewhereCount);
     if (!sLog->ShouldLog("server.mwclass", LogLevel::LOG_LEVEL_DEBUG))
         return;
     std::string hex;
