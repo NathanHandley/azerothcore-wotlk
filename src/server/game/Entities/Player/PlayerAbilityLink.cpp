@@ -45,7 +45,7 @@
  *
  * MergedWorlds T1310 (Nathan 2026-12-22, his six points on links; mw-dev2 scratch/lane/t1310/PLAN-T1310-AB.md): a partner that can be cast without a form
  * goes off in any form, which stays on (IgnoresForm); one that has to come from behind the target or from its front is judged by its apparition's side,
- * and the apparition stands there (GetCastSide, IsAttackerInFront, SideSpot); a new apparition ends the fade of the last one (RemoveLeaving).
+ * and the apparition stands there (GetCastSide, IsAttackerInFront, SideSpot).  The last one may still fade while a new one comes.
  * Part B: a module's rule for the partner (Battlemage: instant, in melee range only, an added cooldown) is asked once per press and kept (AskPartnerRule).
  */
 
@@ -493,22 +493,6 @@ namespace
             if (SpotAt(player, target, middle + degrees * float(M_PI) / 180.0f, pos))
                 return true;
         return false;
-    }
-
-    // T1310 (Nathan: never two apparitions up at a time): the one that left and still fades goes at once.  Creature guids count per map, so after a map
-    // change this one could be another player's: only the player's own summon is taken
-    void RemoveLeaving(Player* player, LinkState* st)
-    {
-        if (st->leavingGuid.IsEmpty())
-            return;
-        if (Creature* fading = ObjectAccessor::GetCreature(*player, st->leavingGuid))
-            if (TempSummon const* summon = fading->ToTempSummon(); summon && summon->GetSummonerGUID() == player->GetGUID())
-            {
-                LOG_INFO(LOG_NAME, "Apparition {} of {} ({}) goes in its fade: a new one comes", st->leavingGuid.ToString(), player->GetName(),
-                    player->GetGUID().GetCounter());
-                fading->DespawnOrUnsummon(0ms);
-            }
-        st->leavingGuid.Clear();
     }
 
     Player* PlayerCaster(Spell const* spell)
@@ -1105,7 +1089,6 @@ namespace
 
         if (!creature)
         {
-            RemoveLeaving(player, st);
             // S2: the create position already faces the target (no facing spline after the add); the melee spot always does
             Position pos = melee ? meleePos : placeAtPlayer();
             TempSummon* summon = SummonApparition(player, st, entry, pos, backstop, world, classSlot);
