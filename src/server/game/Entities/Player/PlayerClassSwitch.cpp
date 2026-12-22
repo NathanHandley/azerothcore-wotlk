@@ -6212,21 +6212,25 @@ void Player::_UpdateServicePickLanding(uint32 diff, uint8 world, uint8 plane, ui
                 GetGUID().GetCounter(), why);
         m_mwServicePickLastRefusal = why;
     };
-    // A refused change of values: the character's state (short waits) or the engine (the ladder)
-    auto valuesRefused = [&](uint8 servicePick, std::string const& why)
-    {
-        std::string state;
-        bool const border = _IsServicePickBorder(servicePick);
-        if (CanSwitchClassesNow(state, border) && _CanChangePrimaryClassNow(state, border))
-            backOff(why);
-        else
-            notNow(why);
-    };
     if (!m_mwServicePickFirstTryMS)
         m_mwServicePickFirstTryMS = std::max<uint32>(getMSTime(), 1);
 
     MWServicePick const values = m_mwServicePicks.front();
     std::string const valuesText = GetMatrixValuesText(values.role, values.secondaryRole, values.alignment);
+    // A refused change of values: the character's state (short waits) or the engine (the ladder).  The Primary's own tests only when the values close it,
+    // as ChangeClassMatrixAttributes asks them
+    auto valuesRefused = [&](uint8 servicePick, std::string const& why)
+    {
+        std::string state;
+        bool const border = _IsServicePickBorder(servicePick);
+        MWActiveClass const& seated = GetPrimaryClass();
+        bool const primaryCloses = seated.IsSet() && sMWClassMgr->GetClassClosedReasons(seated.cls, GetIdentityGender(seated.cls.world), values.alignment,
+            values.role, values.secondaryRole) != 0;
+        if (CanSwitchClassesNow(state, border) && (!primaryCloses || _CanChangePrimaryClassNow(state, border)))
+            backOff(why);
+        else
+            notNow(why);
+    };
 
     // The landing's own pre-checks: a lasting answer gives up at once
     std::string permanent;
