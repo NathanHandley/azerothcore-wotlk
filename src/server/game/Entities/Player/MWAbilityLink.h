@@ -84,6 +84,7 @@ class Unit;
 class WorldPacket;
 struct Position;
 enum SpellCastResult : uint8;      // SharedDefines.h (29-L C3: OnCheckCast)
+enum WeaponAttackType : uint8;
 
 namespace MWAssault
 {
