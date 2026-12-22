@@ -294,6 +294,9 @@ void MWWorldTeleport::SyncSpells(Player* player, bool sendPackets)
 
 MWWorldTravelState MWWorldTeleport::GetTravelState(Player const* player, uint8 world)
 {
+    // Standing there answers it: nothing is closed about the world the character is in (a game master's way in needs no set up character)
+    if (player->IsInWorld() && MapWorlds::GetWorldOfMap(player->GetMapId()) == world)
+        return MW_WORLD_TRAVEL_USABLE;
     if (!player->GetSession()->PlaysWorld(world))
         return MW_WORLD_TRAVEL_NOT_PLAYED;
     return player->IsIdentitySetUp(world) ? MW_WORLD_TRAVEL_USABLE : MW_WORLD_TRAVEL_NOT_SET_UP;
