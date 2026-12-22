@@ -2,22 +2,59 @@
  * MergedWorlds T1310 C (Nathan 2026-12-22): the Assault abilities.  "<class> Assault" makes the apparition attack the target for 3 seconds, by the
  * equipment of that class alone: no buff, talent, aura, set bonus or proc of the player's.
  *
- * This part works out what the class's own set gives.  It reads the set as the class wears it, whichever class's items are in effect now: the player's
- * own numbers (weapon damage, attack power, ratings) are never asked, because they hold the buffs and the other classes' items.
- * Everything here reads the player on its own map thread and changes nothing
+ * The class's own set is read as the class wears it, whichever class's items are in effect now: the player's own numbers (weapon damage, attack power,
+ * ratings) are never asked, because they hold the buffs and the other classes' items.
+ *
+ * The world table mw_assault_spell (the converter's) names the spells; no code names an id.  Without the table there are no Assaults.
+ * Everything but Load runs on the player's own map thread
  */
 
 #ifndef MW_ASSAULT_H
 #define MW_ASSAULT_H
 
 #include "Define.h"
+#include "ItemTemplate.h"
+#include "MWClasses.h"
+#include "ObjectGuid.h"
+#include "Position.h"
 #include "Unit.h"
 #include <array>
 
 class Player;
+class SpellInfo;
 
 namespace MWAssault
 {
+    // The apparition attacks this long after the cast: a hit due at its end no longer comes
+    constexpr uint32 DURATION_MS = 3000;
+
+    // The weapons a ranged Assault can use, for the refusal's text
+    constexpr uint32 RANGED_WEAPON_MASK = (1 << ITEM_SUBCLASS_WEAPON_BOW) | (1 << ITEM_SUBCLASS_WEAPON_GUN) | (1 << ITEM_SUBCLASS_WEAPON_CROSSBOW) |
+        (1 << ITEM_SUBCLASS_WEAPON_THROWN);
+
+    struct Row
+    {
+        uint32 spell = 0;
+        MWClassId cls;
+        bool ranged = false;
+        uint8 level = 1;                        // the class's real level that has it
+    };
+
+    void Load();
+    // null: not an Assault
+    Row const* Find(uint32 spellId);
+    // The slot the row's class is seated in; 0xFF when it is not
+    uint8 GetClassSlot(Player const* player, Row const& row);
+    // The Druid's form for one use: bear, dire bear from 40, and from 20 a cat every other time by chance.  FORM_NONE for every other class
+    ShapeshiftForm PickForm(Player const* player, Row const& row);
+    // The Assaults a class gets at a level above 1, which its world's own lists can't do (the Druid's at 10): given and taken by the class's REAL level,
+    // so being mentored down takes nothing away.  Those from level 1 are the worlds' own (skill lines, EverQuest's auto-learned abilities)
+    void SyncSpells(Player* player, bool sendPackets);
+    // What a cast needs beyond the spell's own row: the class seated, no game form, and a ranged weapon in the set of a ranged one
+    SpellCastResult CheckCast(Player const* player, Row const& row);
+    // The cast went through: the apparition comes and the hits start
+    void Start(Player* player, Row const& row, SpellInfo const* spellInfo, Unit* target);
+
     // One hand's weapon, or the ranged one
     struct Weapon
     {

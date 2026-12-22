@@ -3,18 +3,30 @@
  */
 
 #include "MWAssault.h"
+#include "Creature.h"
 #include "DBCStores.h"
+#include "DatabaseEnv.h"
+#include "GameTime.h"
 #include "Item.h"
 #include "ItemTemplate.h"
-#include "MWClasses.h"
+#include "Log.h"
+#include "MWAbilityLink.h"
+#include "MWMeta.h"
+#include "MWWorlds.h"
+#include "Map.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "RaceMgr.h"
+#include "ScriptMgr.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Timer.h"
 #include "World.h"
 #include <algorithm>
 #include <cmath>
+#include <list>
+#include <unordered_map>
 
 namespace
 {
@@ -465,4 +477,516 @@ void MWAssault::SetNumbers::GetDamageRange(WeaponAttackType attType, float& minD
     }
     minDamage = std::max(minDamage, 0.0f);
     maxDamage = std::max(maxDamage, minDamage);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------
+// The spells
+// ---------------------------------------------------------------------------------------------------------------------------------------------------
+
+namespace
+{
+    constexpr char const* LOG_NAME = "server.mwclass";
+    constexpr char const* STATE_KEY = "MWAssaultState";
+    constexpr uint8 BEAR_OR_CAT_LEVEL = 20;
+    constexpr uint8 DIRE_BEAR_LEVEL = 40;
+    // The off hand's first hit after the main hand's, as two weapons swing one after the other
+    constexpr uint32 OFF_HAND_DELAY_MS = 200;
+    constexpr float DUAL_WIELD_MISS = 19.0f;
+
+    // Filled at startup, read lock free after
+    std::unordered_map<uint32, MWAssault::Row> Rows;
+
+    // One use still going
+    struct Running
+    {
+        uint32 serial = 0;
+        uint32 spell = 0;
+        bool ranged = false;
+        ObjectGuid target;
+        uint32 mapId = 0;
+        uint32 instanceId = 0;
+        uint64 startMs = 0;
+        MWAssault::SetNumbers numbers;
+        std::array<uint64, MAX_ATTACK> nextMs = { };    // each hand's next hit; 0: none left
+        Position stand;                                 // where it hits from: the apparition's last place, the player's without one
+        uint32 hits = 0;
+    };
+
+    struct PlayerState : public DataMap::Base
+    {
+        uint32 serial = 0;
+        std::list<Running> running;                     // a list: a hit can start another cast, which adds to it
+    };
+
+    uint64 NowMs()
+    {
+        return uint64(GameTime::GetGameTimeMS().count());
+    }
+
+    char const* GetHandName(WeaponAttackType attType)
+    {
+        return attType == BASE_ATTACK ? "main hand" : attType == OFF_ATTACK ? "off hand" : "ranged";
+    }
+}
+
+void MWAssault::Load()
+{
+    uint32 const oldMSTime = getMSTime();
+    Rows.clear();
+    // Asked first: a query on a missing table stops the server, and the core can start before the converter's rows are in
+    if (!WorldDatabase.Query("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mw_assault_spell'"))
+    {
+        LOG_INFO("server.loading", ">> No table mw_assault_spell: no Assault abilities");
+        return;
+    }
+
+    uint32 leftOut = 0;
+    if (QueryResult result = WorldDatabase.Query("SELECT spell, world, class_id, ranged, level FROM mw_assault_spell ORDER BY spell"))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            Row row;
+            row.spell = fields[0].Get<uint32>();
+            row.cls = MWClassId(fields[1].Get<uint8>(), fields[2].Get<uint16>());
+            row.ranged = fields[3].Get<uint8>() != 0;
+            row.level = fields[4].Get<uint8>();
+            char const* why = nullptr;
+            if (!sMWClassMgr->GetClassInfo(row.cls))
+                why = "no such class";
+            else if (row.cls.world != MW_WORLD_AZEROTH && !sMWClassMgr->GetWorldHandler(row.cls.world))
+                why = "the world's module is not running here";
+            else if (!sSpellMgr->GetSpellInfo(row.spell))
+                why = "the spell is not in Spell.dbc";
+            if (why)
+            {
+                ++leftOut;
+                LOG_INFO("server.loading", "Assault abilities: spell {} (world {} class {}) is left out: {}", row.spell, uint32(row.cls.world), row.cls.id, why);
+                continue;
+            }
+            Rows[row.spell] = row;
+        } while (result->NextRow());
+    }
+    LOG_INFO("server.loading", ">> Loaded {} Assault abilities ({} left out) in {} ms", Rows.size(), leftOut, GetMSTimeDiffToNow(oldMSTime));
+    LOG_INFO("server.loading", " ");
+}
+
+MWAssault::Row const* MWAssault::Find(uint32 spellId)
+{
+    auto const itr = Rows.find(spellId);
+    return itr != Rows.end() ? &itr->second : nullptr;
+}
+
+uint8 MWAssault::GetClassSlot(Player const* player, Row const& row)
+{
+    for (uint8 slot = 0; slot < MAX_MW_CLASS_SLOTS; ++slot)
+    {
+        MWActiveClass const& active = player->GetClassSet().slots[slot];
+        if (active.IsSet() && active.cls == row.cls)
+            return slot;
+    }
+    return 0xFF;
+}
+
+ShapeshiftForm MWAssault::PickForm(Player const* player, Row const& row)
+{
+    if (row.cls != MWClassId(MW_WORLD_AZEROTH, CLASS_DRUID))
+        return FORM_NONE;
+    uint8 const slot = GetClassSlot(player, row);
+    uint8 const level = slot != 0xFF ? player->GetClassEffectiveLevel(slot) : 0;
+    if (level >= BEAR_OR_CAT_LEVEL && urand(0, 1))
+        return FORM_CAT;
+    return level >= DIRE_BEAR_LEVEL ? FORM_DIREBEAR : FORM_BEAR;
+}
+
+void MWAssault::SyncSpells(Player* player, bool sendPackets)
+{
+    for (auto const& [spell, row] : Rows)
+    {
+        if (row.level <= 1)
+            continue;
+        uint8 const slot = GetClassSlot(player, row);
+        bool const has = player->HasSpell(spell);
+        if (slot != 0xFF && player->GetClassRealLevel(slot) >= row.level)
+        {
+            if (!has)
+                player->_addSpell(spell, SPEC_MASK_ALL, true, false, sendPackets);
+        }
+        else if (has)
+            player->removeSpell(spell, SPEC_MASK_ALL, false, sendPackets);
+    }
+}
+
+SpellCastResult MWAssault::CheckCast(Player const* player, Row const& row)
+{
+    uint8 const slot = GetClassSlot(player, row);
+    if (slot == 0xFF)
+        return SPELL_FAILED_SPELL_UNAVAILABLE;
+    if (player->GetGameFormWorld() != MW_CLASS_WORLD_NONE)
+        return SPELL_FAILED_NOT_SHAPESHIFT;
+    if (row.ranged)
+    {
+        Item const* weapon = GetSetItem(player, slot, EQUIPMENT_SLOT_RANGED);
+        if (!weapon || weapon->GetTemplate()->Class != ITEM_CLASS_WEAPON)
+            return SPELL_FAILED_EQUIPPED_ITEM_CLASS;    // the packet names the ranged weapons (Spell::WriteCastResultInfo)
+    }
+    return SPELL_CAST_OK;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------
+// The hits
+// ---------------------------------------------------------------------------------------------------------------------------------------------------
+
+namespace
+{
+    // The core's melee table (Unit::RollMeleeOutcomeAgainst) for one hit of an Assault: the set's chances in place of the player's, the front or back judged
+    // from where the apparition stands, and the player's level against the target's, as for any other spell of a lower class.  A ranged hit can't be
+    // dodged or parried and never glances.  attacker: whom the modules' hook sees (the apparition, so an enraged EverQuest creature parries by its place)
+    MeleeHitOutcome RollHit(Player const* player, Unit const* attacker, Unit const* target, Running const& run, WeaponAttackType attType)
+    {
+        if (target->IsCreature() && target->ToCreature()->IsEvadingAttacks())
+            return MELEE_HIT_EVADE;
+
+        MWAssault::SetNumbers const& numbers = run.numbers;
+        bool const ranged = attType == RANGED_ATTACK;
+        int32 attackerMaxSkill = static_cast<Unit const*>(player)->GetMaxSkillValueForLevel(target);
+        int32 targetMaxSkill = target->GetMaxSkillValueForLevel(player);
+        int32 attackerSkill = attackerMaxSkill;
+        int32 targetDefense = target->GetDefenseSkillValue(player);
+
+        // Unit::MeleeSpellMissChance
+        float miss = target->GetUnitMissChance(attType);
+        if (!ranged && numbers.weapons[OFF_ATTACK].present && !numbers.IsFeral())
+            miss += DUAL_WIELD_MISS;
+        int32 const diff = targetMaxSkill - attackerSkill;
+        if (target->IsPlayer())
+            miss += diff > 0 ? diff * 0.04f : diff * 0.02f;
+        else
+            miss += diff > 10 ? 1 + (diff - 10) * 0.4f : diff * 0.1f;
+        miss = std::clamp(miss - (ranged ? numbers.rangedHit : numbers.meleeHit), 0.0f, 60.0f);
+
+        // Unit::GetUnitCriticalChance
+        float crit = ranged ? numbers.rangedCrit : numbers.meleeCrit;
+        crit += target->GetTotalAuraModifier(ranged ? SPELL_AURA_MOD_ATTACKER_RANGED_CRIT_CHANCE : SPELL_AURA_MOD_ATTACKER_MELEE_CRIT_CHANCE);
+        Unit::ApplyResilience(target, &crit, nullptr, false, ranged ? CR_CRIT_TAKEN_RANGED : CR_CRIT_TAKEN_MELEE);
+        crit += (attackerMaxSkill - targetDefense) * 0.04f;
+        crit += target->GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_SPELL_AND_WEAPON_CRIT_CHANCE);
+        if (Player const* targetPlayer = target->ToPlayer())
+            crit += targetPlayer->GetMetaReadBonus(MW_META_STAT_CRIT_CHANCE_TAKEN_PTS, true);
+
+        int32 critChance = int32(std::max(crit, 0.0f) * 100);
+        int32 missChance = int32(miss * 100);
+        int32 dodgeChance = int32(target->GetUnitDodgeChance() * 100);
+        int32 parryChance = int32(target->GetUnitParryChance() * 100);
+        int32 blockChance = int32(target->GetUnitBlockChance() * 100);
+        int32 const setCrit = critChance;
+        sScriptMgr->OnBeforeRollMeleeOutcomeAgainst(attacker, target, attType, attackerMaxSkill, targetMaxSkill, attackerSkill, targetDefense, critChance,
+            missChance, dodgeChance, parryChance, blockChance);
+        // Without an apparition the hook sees the player, whose own bonuses don't count
+        critChance = std::min(critChance, setCrit);
+
+        int32 const skillBonus = 4 * (attackerSkill - targetMaxSkill);
+        int32 const expertise = int32(numbers.expertise * 100);
+        int32 const roll = irand(0, 10000);
+        int32 sum = missChance;
+        if (roll < sum)
+            return MELEE_HIT_MISS;
+
+        bool const front = target->HasInArc(float(M_PI), &run.stand) || target->HasIgnoreHitDirectionAura();
+        bool const helpless = (target->IsNonMeleeSpellCast(false, false, true) && !target->IsKeepingCombatWhileCasting()) ||
+            target->HasUnitState(UNIT_STATE_CONTROLLED);
+        Creature const* creature = target->ToCreature();
+        auto avoids = [&](int32 chance, uint32 forbiddenFlag)
+        {
+            chance -= skillBonus;
+            return !helpless && !(creature && creature->HasFlagsExtra(forbiddenFlag)) && chance > 0 && roll < (sum += chance);
+        };
+        // Only a player can't dodge what comes from behind; nobody parries or blocks it
+        if (!ranged && (front || creature) && dodgeChance > expertise && avoids(dodgeChance - expertise, CREATURE_FLAG_EXTRA_NO_DODGE))
+            return MELEE_HIT_DODGE;
+        if (!ranged && front && parryChance > expertise && avoids(parryChance - expertise, CREATURE_FLAG_EXTRA_NO_PARRY))
+            return MELEE_HIT_PARRY;
+        if (front && blockChance > 0 && avoids(blockChance, CREATURE_FLAG_EXTRA_NO_BLOCK))
+            return MELEE_HIT_BLOCK;
+
+        if (!ranged && creature && !target->IsPet() && player->GetLevel() < target->getLevelForTarget(player))
+        {
+            int32 const glancing = std::min((10 + targetDefense - std::min(attackerSkill, attackerMaxSkill)) * 100, 4000);
+            if (glancing > 0 && roll < (sum += glancing))
+                return MELEE_HIT_GLANCING;
+        }
+        return critChance > 0 && roll < sum + critChance ? MELEE_HIT_CRIT : MELEE_HIT_NORMAL;
+    }
+
+    // Unit::CalcArmorReducedDamage with the set's armor penetration; the player's own auras and rating are left out
+    uint32 TakeArmorOff(Player const* player, Unit const* target, uint32 damage, float armorPenetration)
+    {
+        float armor = float(target->GetArmor());
+        float const targetLevel = float(target->GetLevel());
+        float const most = 400.0f + 85.0f * targetLevel + (targetLevel >= 60.0f ? 4.5f * 85.0f * (targetLevel - 59.0f) : 0.0f);
+        armor -= std::min((armor + most) / 3.0f, armor) * armorPenetration / 100.0f;
+        armor = std::max(armor, 0.0f);
+
+        float level = float(player->GetLevel());
+        if (level > 59.0f)
+            level += 4.5f * (level - 59.0f);
+        float reduced = 0.1f * armor / (8.5f * level + 40.0f);
+        reduced = std::clamp(reduced / (1.0f + reduced), 0.0f, 0.75f);
+        return uint32(std::ceil(damage * (1.0f - reduced)));
+    }
+
+    char const* GetOutcomeName(MeleeHitOutcome outcome)
+    {
+        switch (outcome)
+        {
+            case MELEE_HIT_EVADE:       return "evaded";
+            case MELEE_HIT_MISS:        return "missed";
+            case MELEE_HIT_DODGE:       return "dodged";
+            case MELEE_HIT_PARRY:       return "parried";
+            case MELEE_HIT_BLOCK:       return "blocked";
+            case MELEE_HIT_GLANCING:    return "glancing";
+            case MELEE_HIT_CRIT:        return "crit";
+            default:                    return "hit";
+        }
+    }
+
+    // One hit, the player's in damage, threat and combat log.  Every step is taken here and not by Unit::CalculateSpellDamageTaken, which would take the
+    // player's auras, talents and armor penetration in: what the target brings (damage taken, armor, block, resilience, absorbs) counts once, what the
+    // player has on does not.  It is no melee swing and has no cast, so it sets off nothing on the player's side
+    void DealHit(Player* player, Creature* apparition, Unit* target, Running const& run, WeaponAttackType attType)
+    {
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(run.spell);
+        if (!spellInfo)
+            return;
+        Unit* attacker = apparition ? static_cast<Unit*>(apparition) : static_cast<Unit*>(player);
+        auto log = [&](char const* outcome, uint32 rolled, uint32 armored, SpellNonMeleeDamage const* info)
+        {
+            LOG_INFO(LOG_NAME, "Assault {} of {} ({}): +{} ms {} on {}: {}; rolled {}, after armor {}, dealt {} (blocked {}, absorbed {})", run.spell,
+                player->GetName(), player->GetGUID().GetCounter(), NowMs() - run.startMs, GetHandName(attType), target->GetGUID().ToString(), outcome, rolled,
+                armored, info ? info->damage : 0, info ? info->blocked : 0, info ? info->absorb : 0);
+        };
+
+        if (target->IsImmunedToDamageOrSchool(SPELL_SCHOOL_MASK_NORMAL))
+        {
+            player->SendSpellDamageImmune(target, run.spell);
+            player->AtTargetAttacked(target, true);
+            log("immune", 0, 0, nullptr);
+            return;
+        }
+
+        MeleeHitOutcome const outcome = RollHit(player, attacker, target, run, attType);
+        SpellMissInfo const missInfo = outcome == MELEE_HIT_MISS ? SPELL_MISS_MISS : outcome == MELEE_HIT_DODGE ? SPELL_MISS_DODGE :
+            outcome == MELEE_HIT_PARRY ? SPELL_MISS_PARRY : outcome == MELEE_HIT_EVADE ? SPELL_MISS_EVADE : SPELL_MISS_NONE;
+        if (missInfo != SPELL_MISS_NONE)
+        {
+            player->SendSpellMiss(target, run.spell, missInfo);
+            if (missInfo != SPELL_MISS_EVADE)
+                player->AtTargetAttacked(target, true);
+            log(GetOutcomeName(outcome), 0, 0, nullptr);
+            return;
+        }
+
+        float minDamage = 0.0f;
+        float maxDamage = 0.0f;
+        run.numbers.GetDamageRange(attType, minDamage, maxDamage);
+        uint32 const rolled = uint32(std::lround(frand(minDamage, maxDamage)));
+        bool const ranged = attType == RANGED_ATTACK;
+
+        // The target's "damage taken" effects.  The attacker named is the apparition: the player's own effect that ignores them must not count
+        int32 damage = int32(target->MeleeDamageBonusTaken(attacker, rolled, attType, spellInfo, SPELL_SCHOOL_MASK_NORMAL));
+        sScriptMgr->ModifySpellDamageTaken(target, player, damage, spellInfo);
+        if (target->IsAIEnabled && target->GetAI())
+            target->GetAI()->OnCalculateSpellDamageReceived(damage, player);
+        damage = std::max(damage, 0);
+
+        uint32 const armored = TakeArmorOff(player, target, uint32(damage), run.numbers.armorPenetration);
+        int32 cleanDamage = damage - int32(armored);
+        damage = int32(armored);
+
+        SpellNonMeleeDamage info(player, target, spellInfo, SPELL_SCHOOL_MASK_NORMAL);
+        if (outcome == MELEE_HIT_CRIT)
+        {
+            info.HitInfo |= SPELL_HIT_TYPE_CRIT;
+            damage *= 2;
+            if (int32 const more = target->GetTotalAuraModifier(ranged ? SPELL_AURA_MOD_ATTACKER_RANGED_CRIT_DAMAGE : SPELL_AURA_MOD_ATTACKER_MELEE_CRIT_DAMAGE))
+                AddPct(damage, more);
+        }
+        else if (outcome == MELEE_HIT_GLANCING)
+        {
+            int32 const levels = std::clamp(int32(target->GetLevel()) - int32(player->GetLevel()), 0, 3);
+            int32 const reduced = int32(damage * (1.0f - levels * 0.1f));
+            cleanDamage += damage - reduced;
+            damage = reduced;
+        }
+        else if (outcome == MELEE_HIT_BLOCK)
+        {
+            info.blocked = std::min(target->GetShieldBlockValue() * (target->isBlockCritical() ? 2 : 1), uint32(damage));
+            damage -= int32(info.blocked);
+            cleanDamage += int32(info.blocked);
+        }
+
+        if (player->CanApplyResilience())
+        {
+            int32 const before = damage;
+            Unit::ApplyResilience(target, nullptr, &damage, outcome == MELEE_HIT_CRIT, ranged ? CR_CRIT_TAKEN_RANGED : CR_CRIT_TAKEN_MELEE);
+            cleanDamage += before - damage;
+        }
+
+        info.damage = uint32(std::max(damage, 0));
+        info.cleanDamage = uint32(std::max(cleanDamage, 0));
+        if (info.damage)
+        {
+            DamageInfo absorbInfo(info, SPELL_DIRECT_DAMAGE, attType, 0);
+            Unit::CalcAbsorbResist(absorbInfo);
+            info.absorb = absorbInfo.GetAbsorb();
+            info.resist = absorbInfo.GetResist();
+            info.damage = absorbInfo.GetDamage();
+        }
+        Unit::DealDamageMods(target, info.damage, &info.absorb);
+        player->SendSpellNonMeleeDamageLog(&info);
+        log(GetOutcomeName(outcome), rolled, armored, &info);
+        player->AtTargetAttacked(target, true);
+        player->DealSpellDamage(&info, false);
+    }
+
+    void Tick(Player* player, uint32 serial);
+
+    void AddTick(Player* player, Running const& run)
+    {
+        uint64 next = 0;
+        for (uint64 const due : run.nextMs)
+            if (due && (!next || due < next))
+                next = due;
+        uint64 const now = NowMs();
+        uint32 const serial = run.serial;
+        player->m_Events.AddEventAtOffset([player, serial]() { Tick(player, serial); }, Milliseconds(next > now ? next - now : 1));
+    }
+
+    // Why the use is over before its time, or null
+    char const* GetEnd(Player const* player, Running const& run, Unit const* target)
+    {
+        if (!player->IsAlive())
+            return "the player died";
+        if (player->GetMapId() != run.mapId || player->GetInstanceId() != run.instanceId)
+            return "the player left the map";
+        if (!target || !target->IsInWorld() || target->GetMap() != player->GetMap())
+            return "the target is gone";
+        if (!target->IsAlive())
+            return "the target died";
+        return nullptr;
+    }
+
+    void Tick(Player* player, uint32 serial)
+    {
+        if (!player->IsInWorld() || !player->FindMap())
+            return;                                     // on its way to another map: the arrival clears the list with the next use
+        PlayerState* state = player->CustomData.Get<PlayerState>(STATE_KEY);
+        if (!state)
+            return;
+        auto find = [&]() { return std::find_if(state->running.begin(), state->running.end(), [&](Running const& run) { return run.serial == serial; }); };
+        auto itr = find();
+        if (itr == state->running.end())
+            return;
+
+        for (uint8 hand = BASE_ATTACK; hand < MAX_ATTACK; ++hand)
+        {
+            uint64 const due = itr->nextMs[hand];
+            if (!due || due > NowMs())
+                continue;
+            Unit* target = ObjectAccessor::GetUnit(*player, itr->target);
+            if (char const* why = GetEnd(player, *itr, target))
+            {
+                LOG_INFO(LOG_NAME, "Assault {} of {} ({}) ends after {} hits: {}", itr->spell, player->GetName(), player->GetGUID().GetCounter(), itr->hits, why);
+                MWAbilityLink::EndAssault(player, itr->spell);
+                state->running.erase(itr);
+                return;
+            }
+            WeaponAttackType const attType = WeaponAttackType(hand);
+            uint64 const next = due + itr->numbers.GetSwingMs(attType);
+            itr->nextMs[hand] = next < itr->startMs + MWAssault::DURATION_MS ? next : 0;
+
+            // The apparition follows a target that ran, and swings; the hit itself needs the target in the ability's range and in sight
+            Creature* apparition = MWAbilityLink::SwingAssault(player, itr->spell, target, itr->numbers, attType);
+            itr->stand = apparition ? apparition->GetPosition() : player->GetPosition();
+            SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(itr->spell);
+            float const range = spellInfo ? spellInfo->GetMaxRange(false) + player->GetCombatReach() + target->GetCombatReach() : 0.0f;
+            if (!player->IsWithinDist3d(target, range) || !player->IsWithinLOSInMap(target) || !player->IsValidAttackTarget(target, spellInfo))
+            {
+                LOG_INFO(LOG_NAME, "Assault {} of {} ({}): +{} ms {}: the target is out of range or sight, or can't be attacked: no hit", itr->spell,
+                    player->GetName(), player->GetGUID().GetCounter(), NowMs() - itr->startMs, GetHandName(attType));
+                continue;
+            }
+            ++itr->hits;
+            Running const run = *itr;                   // a hit can kill, cast or teleport: nothing of the list is held over it
+            DealHit(player, apparition, target, run, attType);
+            if (!player->IsInWorld() || !player->FindMap())
+                return;
+            itr = find();
+            if (itr == state->running.end())
+                return;
+        }
+
+        if (std::all_of(itr->nextMs.begin(), itr->nextMs.end(), [](uint64 due) { return due == 0; }))
+            state->running.erase(itr);
+        else
+            AddTick(player, *itr);
+    }
+}
+
+void MWAssault::Start(Player* player, Row const& row, SpellInfo const* spellInfo, Unit* target)
+{
+    uint8 const slot = GetClassSlot(player, row);
+    if (slot == 0xFF || !target || target == player || !player->IsInWorld() || !player->FindMap())
+        return;
+
+    // The apparition first: the Druid's form is chosen with its look, and a link's partner has it on already
+    ShapeshiftForm form = FORM_NONE;
+    Creature const* apparition = MWAbilityLink::ShowAssault(player, row.spell, target, DURATION_MS, form);
+    if (!apparition)
+        form = PickForm(player, row);
+
+    Running run;
+    if (!ReadSet(player, slot, form, run.numbers))
+        return;
+    PlayerState* state = player->CustomData.GetDefault<PlayerState>(STATE_KEY);
+    uint64 const now = NowMs();
+    // What a map change left behind
+    state->running.remove_if([now](Running const& old) { return now > old.startMs + 2 * DURATION_MS; });
+    run.serial = ++state->serial;
+    run.spell = row.spell;
+    run.ranged = row.ranged;
+    run.target = target->GetGUID();
+    run.mapId = player->GetMapId();
+    run.instanceId = player->GetInstanceId();
+    run.startMs = now;
+    if (row.ranged)
+        run.nextMs[RANGED_ATTACK] = now;
+    else
+    {
+        run.nextMs[BASE_ATTACK] = now;
+        if (run.numbers.weapons[OFF_ATTACK].present && !run.numbers.IsFeral())
+            run.nextMs[OFF_ATTACK] = now + OFF_HAND_DELAY_MS;
+    }
+
+    SetNumbers const& numbers = run.numbers;
+    LOG_INFO(LOG_NAME, "Assault {} ({}) of {} ({}) on {}: class {}/{} in slot {}, level {}, form {}; strength {:.0f}, agility {:.0f}, attack power {:.0f}, ranged {:.0f}; "
+        "melee hit {:.2f} crit {:.2f} haste x{:.3f}, ranged hit {:.2f} crit {:.2f} haste x{:.3f}; expertise {:.2f}, armor penetration {:.2f}, ammunition {:.1f}; {}",
+        row.spell, spellInfo->SpellName[0], player->GetName(), player->GetGUID().GetCounter(), target->GetGUID().ToString(), uint32(row.cls.world), row.cls.id,
+        uint32(slot), uint32(numbers.level), uint32(form), numbers.strength, numbers.agility, numbers.attackPower, numbers.rangedAttackPower, numbers.meleeHit,
+        numbers.meleeCrit, numbers.meleeHaste, numbers.rangedHit, numbers.rangedCrit, numbers.rangedHaste, numbers.expertise, numbers.armorPenetration,
+        numbers.ammoDps, apparition ? "with its apparition" : "no apparition of its own");
+    for (uint8 hand = BASE_ATTACK; hand < MAX_ATTACK; ++hand)
+    {
+        if (!run.nextMs[hand])
+            continue;
+        float minDamage = 0.0f;
+        float maxDamage = 0.0f;
+        numbers.GetDamageRange(WeaponAttackType(hand), minDamage, maxDamage);
+        LOG_INFO(LOG_NAME, "Assault {} of {} ({}): {} item {}, {:.1f} to {:.1f} before armor, every {} ms", row.spell, player->GetName(),
+            player->GetGUID().GetCounter(), GetHandName(WeaponAttackType(hand)), numbers.weapons[hand].entry, minDamage, maxDamage,
+            numbers.GetSwingMs(WeaponAttackType(hand)));
+    }
+
+    state->running.push_back(run);
+    AddTick(player, state->running.back());
 }

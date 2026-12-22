@@ -36,6 +36,7 @@ void AddSC_transport_zeppelins();
 void AddSC_suns_reach_reclamation();
 void AddSC_scourge_invasion();
 void AddSC_mw_world_teleport(); // MergedWorlds 18.26: the per-world teleport spells
+void AddSC_mw_assault(); // MergedWorlds T1310 C: the Assault abilities
 
 // The name of this function should match:
 // void Add${NameOfDirectory}Scripts()
@@ -61,4 +62,5 @@ void AddWorldScripts()
     AddSC_suns_reach_reclamation();
     AddSC_scourge_invasion();
     AddSC_mw_world_teleport(); // MergedWorlds 18.26
+    AddSC_mw_assault(); // MergedWorlds T1310 C
 }

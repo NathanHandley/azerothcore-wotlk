@@ -65,6 +65,7 @@
 #include "Define.h"
 #include "ObjectGuid.h"
 #include "SpellDefines.h"
+#include "UnitDefines.h"
 #include <string>
 #include <vector>
 
@@ -76,6 +77,11 @@ class Unit;
 class WorldPacket;
 struct Position;
 enum SpellCastResult : uint8;      // SharedDefines.h (29-L C3: OnCheckCast)
+
+namespace MWAssault
+{
+    struct SetNumbers;
+}
 
 namespace MWAbilityLink
 {
@@ -471,6 +477,15 @@ namespace MWAbilityLink
     // SMSG_MIRRORIMAGE_DATA in data when creature is a live apparition (an entry of the 160000-160099 band whose summoner's state names its guid):
     // the partner world's look (MWClassWorldHandler::BuildApparitionMirrorData) or the WoW look.  False: not an apparition, the stock code goes on
     bool BuildApparitionMirrorData(Creature const* creature, WorldPacket& data);
+
+    // MergedWorlds T1310 C (MWAssault.h).  ShowAssault: the one apparition comes for this Assault, or takes it on when it is up, and stays for ms at least; a
+    // linked Assault's is up already.  form: the Druid's, chosen with the look.  Null: none of its own (links off, no summon, or the Assault is the
+    // first spell of a link, whose second one the apparition shows): the hits come without it
+    Creature* ShowAssault(Player* player, uint32 spellId, Unit* target, uint32 ms, ShapeshiftForm& form);
+    // One swing: a melee one jumps after a target that moved away, then it plays the hand's swing.  Null once it has taken on another ability
+    Creature* SwingAssault(Player* player, uint32 spellId, Unit* target, MWAssault::SetNumbers const& numbers, WeaponAttackType attType);
+    // The Assault ended before its time: its apparition goes too
+    void EndAssault(Player* player, uint32 spellId);
 
     // .mwlink info
     std::vector<std::string> DescribePlayer(Player* player);

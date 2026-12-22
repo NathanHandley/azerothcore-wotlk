@@ -46,6 +46,7 @@
  * MergedWorlds T1310 (Nathan 2026-12-22, his six points on links; mw-dev2 scratch/lane/t1310/PLAN-T1310-AB.md): a partner that can be cast without a form
  * goes off in any form, which stays on (IgnoresForm); one that has to come from behind the target or from its front is judged by its apparition's side,
  * and the apparition stands there (GetCastSide, IsAttackerInFront, SideSpot).  The last one may still fade while a new one comes.
+ * Part C: an Assault's apparition (ShowAssault, SwingAssault; the hits are MWAssault.cpp's).
  * Part B: a module's rule for the partner (Battlemage: instant, in melee range only, an added cooldown) is asked once per press and kept (AskPartnerRule).
  */
 
@@ -61,6 +62,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Log.h"
+#include "MWAssault.h"
 #include "MWClasses.h"
 #include "MWLinkPartnerHooks.h"
 #include "MWMeta.h"
@@ -332,6 +334,8 @@ namespace
         uint8 apparitionClassSlot = LOOK_WORN_ITEMS;
         bool apparitionLookFromHandler = false;
         uint32 apparitionDisplay = 0;
+        ShapeshiftForm apparitionForm = FORM_NONE;  // T1310 C: a Druid's Assault: its look is this form's, without a mirror image
+        uint64 assaultUntilMs = 0;                  // T1310 C: an Assault still hits: the apparition stays until then
         uint32 apparitionDressSerial = 0;           // bumped at each dress: the delayed re-dress push's key (review S2)
         // Review N10: the apparition that left (kind 2 sent, despawned ExitFadeMs later) is still answered for its fade.  If a new one is summoned
         // within those 400 ms, the leaving one is answered with the new look; its display differs, so the client drops it (harmless)
@@ -439,6 +443,8 @@ namespace
     // 29-L T3 (D1227, Q8): does this partner fight in melee
     bool IsMeleePlacement(uint32 spellId)
     {
+        if (MWAssault::Row const* assault = MWAssault::Find(spellId))
+            return !assault->ranged;                // T1310 C: its own range is the player's to the target, not the apparition's
         SpellInfo const* info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
         if (!info)
             return false;
@@ -769,7 +775,7 @@ namespace
         if (st->apparitionGuid.IsEmpty())
             return;
         uint64 const now = NowMs();
-        leaveAtMs = std::max(leaveAtMs, now);
+        leaveAtMs = std::max({ leaveAtMs, now, st->assaultUntilMs });
         bool const earlier = !st->leavePending || leaveAtMs < st->leaveAtMs;
         st->leaveAtMs = leaveAtMs;
         RefreshBackstop(player, st, leaveAtMs - now);
@@ -852,10 +858,21 @@ namespace
             display = GetWoWLookDisplay(player);
             scale = 1.0f;
         }
+        // T1310 C: a bear or a cat, the player's own colors; no mirror image and no weapons
+        bool const animal = st->apparitionForm != FORM_NONE;
+        if (animal)
+        {
+            fromHandler = false;
+            if (uint32 const formDisplay = player->GetModelForForm(st->apparitionForm, 0))
+                display = formDisplay;
+        }
 
         creature->SetUInt32Value(UNIT_FIELD_DISPLAYID, display);
         creature->SetNativeDisplayId(display);
-        creature->SetUnitFlag2(UNIT_FLAG2_MIRROR_IMAGE);     // every client asks for SMSG_MIRRORIMAGE_DATA (BuildApparitionMirrorData answers)
+        if (animal)
+            creature->RemoveUnitFlag2(UNIT_FLAG2_MIRROR_IMAGE);
+        else
+            creature->SetUnitFlag2(UNIT_FLAG2_MIRROR_IMAGE); // every client asks for SMSG_MIRRORIMAGE_DATA (BuildApparitionMirrorData answers)
         // 29-L T2: times the summoned values' scale % (SummonOrReuse sets apparitionValues before the dress)
         creature->SetObjectScale(scale * float(st->apparitionValues.scalePct) / 100.0f);
         st->apparitionLookScale = scale;
@@ -864,7 +881,7 @@ namespace
         for (uint8 slot = 0; slot < 3; ++slot)
         {
             uint32 entry = 0;
-            if (MWAbilityLink::GetInt(MWAbilityLink::SETTING_MIRROR_WEAPONS))
+            if (!animal && MWAbilityLink::GetInt(MWAbilityLink::SETTING_MIRROR_WEAPONS))
                 if (Item const* item = player->GetClassLookItem(classSlot, uint8(EQUIPMENT_SLOT_MAINHAND + slot)))
                     entry = item->GetEntry();
             creature->SetVirtualItem(slot, entry);
@@ -994,6 +1011,8 @@ namespace
     // S3: the data once to the set right after the create (a client whose model is not loaded yet drops it and asks itself: only a head start)
     void PushMirrorData(Player* player, Creature* creature, LinkState const* st)
     {
+        if (st->apparitionForm != FORM_NONE)
+            return;
         WorldPacket data;
         BuildMirrorData(player, creature, st, data);
         creature->SendMessageToSet(&data, false);
@@ -1058,6 +1077,10 @@ namespace
         uint8 classSlot = LOOK_WORN_ITEMS;
         GetLookOwner(player, shownSpell, world, classSlot);
         bool const faceTarget = target && target != player && MWAbilityLink::GetInt(MWAbilityLink::SETTING_FACE_TARGET);
+        // T1310 C: an Assault: the Druid's form, and a melee one's place at the target, whatever the character's setting
+        MWAssault::Row const* const assault = shownSpell ? MWAssault::Find(shownSpell) : nullptr;
+        ShapeshiftForm const form = assault ? MWAssault::PickForm(player, *assault) : FORM_NONE;
+        bool const meleeAssault = assault && !assault->ranged;
 
         uint32 const backstop = uint32(std::min<uint64>(lifeMs, 600000)) + uint32(MWAbilityLink::GetInt(MWAbilityLink::SETTING_EXIT_FADE_MS)) +
             BACKSTOP_EXTRA_MS;
@@ -1068,7 +1091,7 @@ namespace
         uint8 const oldMode = st->apparitionValues.mode;
         MWAbilityLink::CastSide const side = target && target != player && placeSpell ? MWAbilityLink::GetCastSide(sSpellMgr->GetSpellInfo(placeSpell)) :
             MWAbilityLink::CAST_SIDE_ANY;
-        if (side != MWAbilityLink::CAST_SIDE_ANY)
+        if (side != MWAbilityLink::CAST_SIDE_ANY || meleeAssault)
             values.mode = 0;
         st->apparitionValues = values;                      // 29-L T2: before the dress, which reads the scale
 
@@ -1087,6 +1110,8 @@ namespace
         st->apparitionMelee = melee;
         st->apparitionPlaceTarget = melee ? target->GetGUID() : ObjectGuid::Empty;
 
+        ShapeshiftForm const oldForm = st->apparitionForm;
+        st->apparitionForm = form;
         if (!creature)
         {
             // S2: the create position already faces the target (no facing spline after the add); the melee spot always does
@@ -1113,7 +1138,7 @@ namespace
             st->leaveAtMs = 0;
             ++st->leaveToken;
             // PLAN.md 2.1: re-dressed when the shown world or class slot changed
-            if (world != st->apparitionWorld || classSlot != st->apparitionClassSlot)
+            if (world != st->apparitionWorld || classSlot != st->apparitionClassSlot || form != oldForm)
             {
                 DressApparition(player, creature, st, world, classSlot);
                 PushMirrorDataLater(player, st, creature->GetGUID(), true);
@@ -1135,7 +1160,7 @@ namespace
             // 29-L T3: at the melee spot, no follow (a preview too).  A fresh one was created there; a re-used one walks there, ending faced to the target
             // (T1310: at a side the partner strikes from there at once, so a re-used one jumps)
             creature->GetMotionMaster()->Clear();
-            if (!fresh && side != MWAbilityLink::CAST_SIDE_ANY)
+            if (!fresh && (side != MWAbilityLink::CAST_SIDE_ANY || meleeAssault))
                 creature->NearTeleportTo(meleePos);
             else if (!fresh)
                 creature->GetMotionMaster()->MovePoint(0, meleePos.GetPositionX(), meleePos.GetPositionY(), meleePos.GetPositionZ(), FORCED_MOVEMENT_NONE,
@@ -1153,7 +1178,7 @@ namespace
             // A re-used apparition stops its follow of the last press and turns to the target (it stands still: SetFacingToObject sends a facing only then)
             // T1310: one left at the last target's side while this press wants it over the player, or wants a side that has no free spot, jumps to the player
             creature->GetMotionMaster()->Clear();
-            if (values.mode != oldMode || side != MWAbilityLink::CAST_SIDE_ANY)
+            if (values.mode != oldMode || side != MWAbilityLink::CAST_SIDE_ANY || assault)
             {
                 Position pos = placeAtPlayer();
                 creature->NearTeleportTo(pos);
@@ -3586,7 +3611,8 @@ void MWAbilityLink::OnCast(Spell* spell)
     uint32 surchargeTaken = 0;      // 29-L C2: what this finish took beyond the two spells' own costs
     if (ok)
     {
-        if (apparition)
+        // T1310 C: an Assault has no release to play, and the clients let an apparition go after one: it stays for its hits
+        if (apparition && !MWAssault::Find(partner))
         {
             SendApparition(player, st, APPARITION_PARTNER_CAST, apparition->GetGUID(), partner, trigger, jointMs, 0);
             releaseSent = true;
@@ -3679,7 +3705,7 @@ void MWAbilityLink::OnCast(Spell* spell)
 
     // The apparition casts with the player, then stays until max(press + MinFormTime, max(now, GCD end) + Linger, now + ReleaseHoldMs)
     apparition = FindApparition(player, st);
-    if (apparition)
+    if (apparition && !(code == RESULT_WENT && MWAssault::Find(partner)))
     {
         apparition->SetUInt32Value(UNIT_NPC_EMOTESTATE, 0);
         if (code == RESULT_WENT)
@@ -3938,6 +3964,7 @@ void MWAbilityLink::RemoveNow(Player* player, char const* reason)
     ++st->apparitionGeneration;
     st->leavePending = false;
     ++st->leaveToken;
+    st->assaultUntilMs = 0;
 }
 
 void MWAbilityLink::OnMapChanged(Player* player)
@@ -3983,6 +4010,104 @@ bool MWAbilityLink::BuildApparitionMirrorData(Creature const* creature, WorldPac
         return false;
     BuildMirrorData(owner, creature, st, data);
     return true;
+}
+
+// ====================================================================== T1310 C: the Assaults
+
+namespace
+{
+    // The apparition while it still shows this Assault
+    Creature* FindAssaultApparition(Player* player, LinkState const* st, uint32 spellId)
+    {
+        return st && st->apparitionShown == spellId ? FindApparition(player, st) : nullptr;
+    }
+
+    // The swing of the weapon in this hand
+    uint32 GetSwingEmote(MWAssault::SetNumbers const& numbers, WeaponAttackType attType)
+    {
+        MWAssault::Weapon const& weapon = numbers.weapons[attType];
+        if (numbers.IsFeral() || !weapon.present)
+            return EMOTE_ONESHOT_ATTACK_UNARMED;
+        if (attType == OFF_ATTACK)
+            return EMOTE_ONESHOT_ATTACK_OFF;
+        if (attType == RANGED_ATTACK)
+        {
+            if (weapon.subClass == ITEM_SUBCLASS_WEAPON_THROWN)
+                return EMOTE_ONESHOT_ATTACK_THROWN;
+            return weapon.subClass == ITEM_SUBCLASS_WEAPON_BOW ? EMOTE_ONESHOT_ATTACK_BOW : EMOTE_ONESHOT_ATTACK_RIFLE;
+        }
+        if (weapon.subClass == ITEM_SUBCLASS_WEAPON_FIST)
+            return EMOTE_ONESHOT_ATTACK_UNARMED;
+        if (weapon.inventoryType != INVTYPE_2HWEAPON)
+            return EMOTE_ONESHOT_ATTACK1H;
+        return weapon.subClass == ITEM_SUBCLASS_WEAPON_POLEARM || weapon.subClass == ITEM_SUBCLASS_WEAPON_STAFF || weapon.subClass == ITEM_SUBCLASS_WEAPON_SPEAR ?
+            EMOTE_ONESHOT_ATTACK2H_LOOSE : EMOTE_ONESHOT_ATTACK2HTIGHT;
+    }
+}
+
+Creature* MWAbilityLink::ShowAssault(Player* player, uint32 spellId, Unit* target, uint32 ms, ShapeshiftForm& form)
+{
+    MWAssault::Row const* row = MWAssault::Find(spellId);
+    if (!IsEnabled() || !row)
+        return nullptr;
+    LinkState* st = GetState(player);
+    uint64 const until = NowMs() + ms;
+
+    // A linked partner's apparition was dressed and placed at the partner's start
+    Creature* creature = st->castingPartner ? FindAssaultApparition(player, st, spellId) : nullptr;
+    if (!creature)
+    {
+        // The first spell of a link: the apparition is the second one's, whether that one has started or not
+        bool const isTrigger = (st->activeValid && st->activeTrigger == spellId && st->activeResult == RESULT_LINKED) ||
+            (st->apparitionTrigger == spellId && FindApparition(player, st));
+        if (isTrigger)
+        {
+            LOG_INFO(LOG_NAME, "Assault {} of {} ({}): the first spell of a link: no apparition of its own", spellId, player->GetName(),
+                player->GetGUID().GetCounter());
+            return nullptr;
+        }
+        creature = SummonOrReuse(player, st, spellId, 0, 0, 0, uint64(ms) + 1000, CurrentValues(st), spellId, target);
+        if (!creature)
+            return nullptr;
+    }
+
+    form = st->apparitionForm;
+    creature->SetUInt32Value(UNIT_NPC_EMOTESTATE, 0);
+    creature->SetSheath(row->ranged ? SHEATH_STATE_RANGED : SHEATH_STATE_MELEE);
+    st->assaultUntilMs = until;
+    ScheduleLeave(player, st, until);
+    return creature;
+}
+
+Creature* MWAbilityLink::SwingAssault(Player* player, uint32 spellId, Unit* target, MWAssault::SetNumbers const& numbers, WeaponAttackType attType)
+{
+    LinkState* st = FindState(player);
+    Creature* creature = FindAssaultApparition(player, st, spellId);
+    if (!creature)
+        return nullptr;
+    // Its place was made at the target's combat reach + 1 yd: more than a melee range from there, and it jumps after the target
+    Position pos;
+    if (attType != RANGED_ATTACK && !creature->IsWithinDist3d(target, target->GetCombatReach() + MELEE_RANGE_YD) && MeleeSpot(player, target, pos))
+    {
+        creature->GetMotionMaster()->Clear();
+        creature->NearTeleportTo(pos);
+        LOG_INFO(LOG_NAME, "Apparition {} of {} ({}) jumps after the target of Assault {}: {:.1f} {:.1f} {:.1f}", creature->GetGUID().ToString(),
+            player->GetName(), player->GetGUID().GetCounter(), spellId, pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ());
+    }
+    else if (!creature->HasInArc(float(M_PI) / 2.0f, target))
+        creature->SetFacingToObject(target);
+    creature->HandleEmoteCommand(GetSwingEmote(numbers, attType));
+    return creature;
+}
+
+void MWAbilityLink::EndAssault(Player* player, uint32 spellId)
+{
+    LinkState* st = FindState(player);
+    // Another ability has it by now: its time is that one's
+    if (!FindAssaultApparition(player, st, spellId))
+        return;
+    st->assaultUntilMs = 0;
+    Leave(player, st, "its Assault ended");
 }
 
 // ====================================================================== .mwlink info
