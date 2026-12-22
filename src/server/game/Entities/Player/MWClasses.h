@@ -372,8 +372,9 @@ struct MWClassRecordState
     bool IsNew() const { return (flags & MW_CHARACTER_CLASS_FLAGS_MARKED) == 0 && parkedRows == 0 && comboRows == 0; }
     // MW-DEV 18.27 old profiles (PLAN-1827-OLD; Lane Core's condition 5): whether a pre-rewrite profile of it may still be brought over.  Not IsNew: parked
     // rows with no mark are only ever from a time as the Bonus (a class in the Primary or the Secondary slot is marked by the switch that seats it or the one
-    // it leaves by, and the Bonus never is), and they are no reason to give its profile up: the two are joined
-    bool CanStillImport() const { return (flags & MW_CHARACTER_CLASS_FLAGS_MARKED) == 0 && comboRows == 0; }
+    // it leaves by, and the Bonus never is), and they are no reason to give its profile up: the two are joined.  Nor are rows of a combination it is in: only
+    // the profile's action bars and auras give way to them (Player::QueryClassImport); its worn items always come over
+    bool CanStillImport() const { return (flags & MW_CHARACTER_CLASS_FLAGS_MARKED) == 0; }
 };
 
 // A class's pre-rewrite (legacy) profile, as a world handler reads it for the class switch engine to bring over the first time the class is
@@ -430,6 +431,10 @@ struct MWClassImport
     // MW-DEV 18.27 old profiles: the Primary the profile was made beside.  Its action bars, auras and worn items are the pair's (pairPrimary, the class), and go to
     // that pair's rows whatever the Primary is now; its level, spells and skills are the class's, under any Primary
     MWClassId pairPrimary;
+    // There is no profile, only worn items stored for a class that was never played (the old Secondary Class Equipment window took them): the class is as new
+    // as it was (its start, its native mark), and the items come over
+    bool itemsOnly = false;
+    bool pairHasRows = false;           // Set by the engine: the pair has rows already, so the profile's action bars and auras were left out
     bool hasLevel = false;              // The profile's real level and experience become the class record's (not for no Secondary)
     uint8 level = 0;
     uint32 xp = 0;

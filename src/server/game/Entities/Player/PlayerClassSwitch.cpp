@@ -340,6 +340,10 @@ namespace
         }
     };
 
+    // MW-DEV 18.27 old profiles: where an item of a profile that has no worn slot of its own starts in its pair's inbox (mw_character_combo_inventory.slot, a
+    // byte): past every equipment group, so the reload finds no class place for it and sends it to the bags, else the mail
+    constexpr uint32 MW_IMPORT_UNWORN_PLACE = 200;
+
     // MW-DEV 18.27 old profiles: a pre-rewrite profile a switch brings over: the class (unset: no Secondary), the pair it was made in, and what passed the
     // checks (written in transaction 2)
     struct SwitchImport
@@ -2616,9 +2620,10 @@ bool Player::QueryClassRecordState(MWClassId cls, uint32 key, MWClassRecordState
     return true;
 }
 
-// DESIGN.md B.0's import marks: a class is brought over only when it has no mark and no row in a new parked or combination table (rows from a time as
-// the Bonus aside: MWClassRecordState::CanStillImport), and then only if its world holds a pre-rewrite profile of it.  Having no Secondary has no record: its
-// mark is mw_character.flags' NO_SECONDARY_MARKED, and its rows are the combination (the Primary the profile was made beside, none)'s
+// DESIGN.md B.0's import marks: a class is brought over only when it has no mark (MWClassRecordState::CanStillImport), and then only if its world holds a
+// pre-rewrite profile of it, or worn items stored for it.  Having no Secondary has no record: its mark is mw_character.flags' NO_SECONDARY_MARKED.  When the
+// profile's pair (the Primary it was made beside, the class) has rows already, those are the truth for its action bars and auras, and the profile's are left
+// out.  Its worn items are never left out: the mark would leave them where nobody can reach them
 bool Player::QueryClassImport(MWClassId cls, uint32 key, bool& pending, MWClassImport& import, std::string& refusal)
 {
     pending = false;
@@ -2642,20 +2647,25 @@ bool Player::QueryClassImport(MWClassId cls, uint32 key, bool& pending, MWClassI
             return true;
         if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(cls.world))
             pending = handler->PrepareClassImport(this, primary.cls, cls, import, refusal);
-        return true;
     }
-
-    if ((m_mwClassSet.flags & MW_CHARACTER_FLAG_NO_SECONDARY_MARKED) != 0)
-        return true;
-    for (uint32 world = 0; world < 256 && !pending; ++world)
-        if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(uint8(world)))
-            pending = handler->PrepareClassImport(this, primary.cls, MWClassId(), import, refusal);
+    else
+    {
+        if ((m_mwClassSet.flags & MW_CHARACTER_FLAG_NO_SECONDARY_MARKED) != 0)
+            return true;
+        for (uint32 world = 0; world < 256 && !pending; ++world)
+            if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(uint8(world)))
+                pending = handler->PrepareClassImport(this, primary.cls, MWClassId(), import, refusal);
+    }
     if (!pending)
         return true;
-    // Rows of the profile's own pair mean it was played since: they are the truth
     SwitchCombo combo;
     combo.primaryWorld = import.pairPrimary.IsSet() ? import.pairPrimary.world : primary.cls.world;
     combo.primaryKey = import.pairPrimary.IsSet() ? uint32(import.pairPrimary.id) : primary.key;
+    if (cls.IsSet())
+    {
+        combo.secondaryWorld = cls.world;
+        combo.secondaryKey = key;
+    }
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_COMBO_ROW_COUNT);
     uint8 index = 0;
     for (uint8 i = 0; i < 3; ++i)
@@ -2665,9 +2675,16 @@ bool Player::QueryClassImport(MWClassId cls, uint32 key, bool& pending, MWClassI
         return false;
     if (result->Fetch()[0].Get<uint64>() != 0)
     {
-        pending = false;
-        import = MWClassImport();
-        refusal.clear();
+        import.pairHasRows = true;
+        import.actions.clear();
+        import.auras.clear();
+        // Having no Secondary brings nothing but its pair's things
+        if (!cls.IsSet() && import.items.empty())
+        {
+            pending = false;
+            import = MWClassImport();
+            refusal.clear();
+        }
     }
     return true;
 }
@@ -3593,12 +3610,20 @@ void Player::_PerformClassSwitch()
                 imported.pair.secondaryWorld = cls.world;
                 imported.pair.secondaryKey = key;
             }
-            // Leaving no Secondary beside the profile's own Primary: the live rows are what it became since, and the mark alone is set
+            // Leaving no Secondary beside the profile's own Primary: the live rows are what it became since, and the mark alone is set, but for worn items
+            // still stored (they would be out of reach)
             if (!cls.IsSet() && imported.pair == oldCombo)
-                continue;
+            {
+                if (import.items.empty())
+                    continue;
+                import.actions.clear();
+                import.auras.clear();
+            }
             bool const pairIsLive = imported.pair == newCombo;
             imported.storedItems = uint32(import.items.size());
             imported.rows.source = import.source;
+            imported.rows.itemsOnly = import.itemsOnly;
+            imported.rows.pairHasRows = import.pairHasRows;
             imported.rows.pairPrimary = pairPrimary;
             imported.rows.hasLevel = import.hasLevel && cls.IsSet();
             imported.rows.level = std::max<uint8>(import.level, 1);
@@ -3676,20 +3701,27 @@ void Player::_PerformClassSwitch()
                 imported.rows.auras.push_back(row);
             }
 
-            // Worn items: each has to be in a worn slot, once, this character's and nowhere else.  One that fails is skipped and stays where it is
+            // Worn items: each has to be this character's and nowhere else.  One that fails is skipped and stays where it is (it is somewhere else, or not this
+            // character's).  One that has no worn slot of its own in the pair's inbox (a row that was not worn, a slot taken) gets a place past the worn ones,
+            // which the reload sends to the bags, else the mail: no item is left behind
             bool itemsRead = true;
             std::set<uint8> seenSlots;
+            if (import.pairHasRows && !import.items.empty())
+            {
+                CharacterDatabasePreparedStatement* slotStmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_COMBO_INVENTORY_SLOTS);
+                BindSwitchCombo(slotStmt, 0, lowGuid, imported.pair);
+                if (PreparedQueryResult slotResult = CharacterDatabase.Query(slotStmt))
+                    do
+                        seenSlots.insert(slotResult->Fetch()[0].Get<uint8>());
+                    while (slotResult->NextRow());
+            }
             for (MWClassImportItem const& row : import.items)
             {
                 uint32 itemEntry = 0;
                 std::string itemReason;
                 bool ownLive = false;
-                if (row.bag != 0 || (row.slot >= EQUIPMENT_SLOT_END && row.slot != LIGHT_SOURCE_SLOT))
-                    itemReason = Acore::StringFormat("was not worn (bag {}, slot {})", row.bag, uint32(row.slot));
-                else if (!seenItems.insert(row.item).second)
+                if (!seenItems.insert(row.item).second)
                     itemReason = "is named twice by the profiles";
-                else if (!seenSlots.insert(row.slot).second)
-                    itemReason = Acore::StringFormat("is a second item for slot {}", uint32(row.slot));
                 else if (!CheckImportItem(lowGuid, row.item, itemEntry, itemReason, ownLive))
                 {
                     LOG_ERROR("entities.player", "Player::_PerformClassSwitch: could not check item {} of the pre-rewrite profile ({}) of player {} ({}); {}",
@@ -3711,12 +3743,32 @@ void Player::_PerformClassSwitch()
                 }
                 if (itemReason.empty())
                 {
-                    imported.rows.items.push_back(row);
+                    MWClassImportItem placed = row;
+                    bool const worn = row.bag == 0 && (row.slot < EQUIPMENT_SLOT_END || row.slot == LIGHT_SOURCE_SLOT);
+                    if (!worn || !seenSlots.insert(row.slot).second)
+                    {
+                        uint32 place = MW_IMPORT_UNWORN_PLACE;
+                        while (place <= 255 && (place == LIGHT_SOURCE_SLOT || seenSlots.count(uint8(place)) != 0))
+                            ++place;
+                        if (place > 255)
+                        {
+                            LOG_ERROR("entities.player", "Player::_PerformClassSwitch: player {} ({}): import of {}: no place is left for item {} (entry {}); the switch was not made",
+                                GetName(), lowGuid, import.source, row.item, itemEntry);
+                            itemsRead = false;
+                            break;
+                        }
+                        seenSlots.insert(uint8(place));
+                        placed.bag = 0;
+                        placed.slot = uint8(place);
+                        LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): import of {}: item {} (entry {}, bag {}, slot {}) has no worn slot of its own there and goes to the bags or the mail",
+                            GetName(), lowGuid, import.source, row.item, itemEntry, row.bag, uint32(row.slot));
+                    }
+                    imported.rows.items.push_back(placed);
                     continue;
                 }
 
                 ++imported.skippedItems;
-                if (ownLive || heldByModule || row.bag != 0 || (row.slot >= EQUIPMENT_SLOT_END && row.slot != LIGHT_SOURCE_SLOT))
+                if (ownLive || heldByModule)
                     LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}): import of {}: item {} (entry {}, slot {}) is skipped: it {}; it stays where it is",
                         GetName(), lowGuid, import.source, row.item, itemEntry, uint32(row.slot), itemReason);
                 else
@@ -3734,11 +3786,12 @@ void Player::_PerformClassSwitch()
                 return;
             }
 
-            // A class brought over is not new: no native mark, no start items.  A Primary starts at the profile's level
+            // A class brought over is not new: no native mark, no start items.  A Primary starts at the profile's level.  Items stored for a class that was
+            // never played do not make it one that was
             for (SwitchClass& entered : entering)
-                if (cls.IsSet() && entered.cls == cls && entered.key == key)
+                if (cls.IsSet() && !import.itemsOnly && entered.cls == cls && entered.key == key)
                     entered.firstTime = false;
-            if (primaryChanges && cls == request.primary)
+            if (primaryChanges && !import.itemsOnly && cls == request.primary)
             {
                 newPrimaryFirstTime = false;
                 if (imported.rows.hasLevel)
@@ -4108,7 +4161,7 @@ void Player::_PerformClassSwitch()
                         stmt->SetData(4, imported.key);
                         trans->Append(stmt);
                     }
-                    AppendClassFlags(trans, lowGuid, imported.cls.world, imported.key, MW_CHARACTER_CLASS_FLAG_IMPORTED);
+                    AppendClassFlags(trans, lowGuid, imported.cls.world, imported.key, imported.rows.itemsOnly ? MW_CHARACTER_CLASS_FLAG_NATIVE : MW_CHARACTER_CLASS_FLAG_IMPORTED);
                     for (MWClassImportSpell const& row : imported.rows.spells)
                     {
                         // Stage 6 chunk 6.2 (research 11 section 3.7): a gated spell the imported class has a level row for goes into the learned
@@ -4690,7 +4743,7 @@ void Player::_PerformClassSwitch()
         {
             if (row.world != imported.cls.world || row.key != imported.key)
                 continue;
-            row.flags |= MW_CHARACTER_CLASS_FLAG_IMPORTED;
+            row.flags |= imported.rows.itemsOnly ? MW_CHARACTER_CLASS_FLAG_NATIVE : MW_CHARACTER_CLASS_FLAG_IMPORTED;
             if (imported.rows.hasLevel)
             {
                 row.level = imported.rows.level;
@@ -4991,12 +5044,12 @@ void Player::_PerformClassSwitch()
     for (SwitchImport const& imported : imports)
     {
         LOG_INFO("server.mwclass", "Player::_PerformClassSwitch: player {} ({}) imported {} as {} {}: {} spells ({} of them into the learned record), {} skills, {} action buttons, {} auras, {} worn items ({} of {} rows skipped){}; "
-            "its bars, auras and items are pair {}'s{}",
+            "its bars, auras and items are pair {}'s{}{}",
             GetName(), lowGuid, imported.rows.source, primaryChanges && imported.cls == request.primary ? "Primary" : "Secondary", GetSwitchClassText(imported.cls), uint32(imported.rows.spells.size()),
             imported.learnedSpells, uint32(imported.rows.skills.size()), uint32(imported.rows.actions.size()), uint32(imported.rows.auras.size()),
             uint32(imported.rows.items.size()), imported.skippedItems, imported.storedItems,
             imported.rows.hasLevel ? Acore::StringFormat(", level {} and {} xp", uint32(imported.rows.level), imported.rows.xp) : std::string(),
-            imported.pair.ToString(), imported.pair == newCombo ? ", live now" : "");
+            imported.pair.ToString(), imported.pair == newCombo ? ", live now" : "", imported.rows.pairHasRows ? "; that pair had rows, so its bars and auras were left out" : "");
         importSkippedItems += imported.skippedItems;
     }
     if (!imports.empty())

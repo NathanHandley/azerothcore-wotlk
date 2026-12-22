@@ -956,6 +956,8 @@ void CharacterDatabaseConnection::DoPrepareStatements()
         "(SELECT COUNT(*) FROM mw_character_combo_action WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?) + "
         "(SELECT COUNT(*) FROM mw_character_combo_aura WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?) + "
         "(SELECT COUNT(*) FROM mw_character_combo_inventory WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?) AS UNSIGNED)", CONNECTION_SYNCH);
+    // MW-DEV 18.27 old profiles: the places of the combination's inbox that are taken (a row a load could not empty), so an import's item goes beside it
+    PrepareStatement(CHAR_SEL_MW_COMBO_INVENTORY_SLOTS, "SELECT slot FROM mw_character_combo_inventory WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?", CONNECTION_SYNCH);
     // Where an item is, for an import's worn item row (the item bound nine times): its item_instance owner and entry (null: no such item), then
     // the character whose slots or bags hold it, the character whose world container holds it, the character a combination row of it belongs
     // to, the receiver of a mail holding it, the account bank, the guild bank and the auction holding it (each null where it is not; all
@@ -970,7 +972,8 @@ void CharacterDatabaseConnection::DoPrepareStatements()
         "CAST((SELECT MIN(guid) FROM mw_character_inventory WHERE item = ?) AS UNSIGNED)", CONNECTION_SYNCH);
     PrepareStatement(CHAR_UPD_MW_CHARACTER_CLASS_IMPORT_LEVEL, "UPDATE mw_character_class SET level = ?, xp = ? WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
     // MW-DEV 18.27 old profiles: a class that was the Bonus has rows parked from that time (MWClassRecordState::CanStillImport), so a spell or skill both name is
-    // joined, as the restore joins two copies.  The combination's are plain inserts: it has no row when an import is made, so a conflict fails the switch
+    // joined, as the restore joins two copies.  The combination's are plain inserts: its bars and auras are brought over only when it has no row, and an item
+    // goes to a free place, so a conflict fails the switch
     PrepareStatement(CHAR_INS_MW_CLASS_SPELL, "INSERT INTO mw_character_class_spell (guid, world, class_key, spell, specMask) VALUES (?, ?, ?, ?, ?) "
         "ON DUPLICATE KEY UPDATE specMask = mw_character_class_spell.specMask | VALUES(specMask)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_CLASS_SKILL, "INSERT INTO mw_character_class_skill (guid, world, class_key, skill, value, max) VALUES (?, ?, ?, ?, ?, ?) "
