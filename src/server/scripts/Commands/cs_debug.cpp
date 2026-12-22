@@ -44,6 +44,7 @@
 #include "MWAppearance.h"
 #include "MWCharEnum.h"
 #include "MWSelfTest.h"
+#include "MWTalentSpells.h"
 #include "MWWorlds.h"
 #include "Mail.h"
 #include "MapMgr.h"
@@ -277,7 +278,9 @@ public:
             // at startup (never on Live)
             { "consumecrash",   HandleMWDebugConsumeCrashCommand,      rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             // T1320: what that much spell power is worth to a character, as the server counts it (read only)
-            { "spellpower",     HandleMWDebugSpellPowerCommand,        rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes}
+            { "spellpower",     HandleMWDebugSpellPowerCommand,        rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            // T1323: the numbers of a spell of yours, or of your pet's (0: its auto-attack), against your target, as the server calculates them (read only)
+            { "spellnumbers",   HandleMWDebugSpellNumbersCommand,      rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::No }
         };
         // MW-DEV 18.30c (PLAN-1830c Q9, approved as written): a session's play set by hand (inject: as if its next list request had carried the block,
         // through the same validation; show: the stored set and the played worlds).  Refused unless MW.TestTools.Enable = 1 at startup (never on Live)
@@ -5965,6 +5968,49 @@ public:
         }
         handler->PSendSysMessage("spellpower: switch {}, level {} (Primary's own {}), {} spell power: damage {:.4f}%, healing {:.4f}%", player->UsesSpellPowerPercent() ? 1 : 0,
             player->GetLevel(), player->GetPrimaryClass().realLevel, amount, player->GetSpellPowerPercent(float(amount), false), player->GetSpellPowerPercent(float(amount), true));
+        return true;
+    }
+
+    // .mwdebug spellnumbers <spell> [pet]: what 10,000 damage and healing become, before crits; the crit chance and what a crit makes of 10,000; the hit the
+    // target's auras add; the threat of 10,000; cost, pushback and the weapon percentages.  Calls what a cast calls
+    static bool HandleMWDebugSpellNumbersCommand(ChatHandler* handler, uint32 spellId, Optional<std::string_view> who)
+    {
+        Player* player = handler->GetSession()->GetPlayer();
+        Unit* caster = who && *who == "pet" ? player->GetGuardianPet() : static_cast<Unit*>(player);
+        Unit* victim = handler->getSelectedUnit();
+        SpellInfo const* spellInfo = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+        if (!caster || !victim || (spellId && !spellInfo))
+        {
+            handler->SendErrorMessage("spellnumbers: {}", !caster ? "no pet" : !victim ? "no target" : "no such spell");
+            return false;
+        }
+
+        uint32 constexpr Amount = 10000;
+        if (!spellInfo)
+        {
+            uint32 const done = caster->MeleeDamageBonusDone(victim, Amount, BASE_ATTACK);
+            handler->PSendSysMessage("spellnumbers: auto-attack of {}: weapon {:.4f}, done {}, taken {}, crit {:.2f}, threat {:.1f}", caster->GetName(),
+                caster->GetPctModifierValue(UNIT_MOD_DAMAGE_MAINHAND, TOTAL_PCT), done, victim->MeleeDamageBonusTaken(caster, Amount, BASE_ATTACK),
+                caster->GetUnitCriticalChance(BASE_ATTACK, victim), ThreatManager::CalculateModifiedThreat(float(Amount), caster, nullptr));
+            return true;
+        }
+
+        bool const melee = spellInfo->DmgClass == SPELL_DAMAGE_CLASS_MELEE || spellInfo->DmgClass == SPELL_DAMAGE_CLASS_RANGED;
+        WeaponAttackType const attackType = spellInfo->DmgClass == SPELL_DAMAGE_CLASS_RANGED ? RANGED_ATTACK : BASE_ATTACK;
+        SpellSchoolMask const school = spellInfo->GetSchoolMask();
+        uint32 const done = melee ? caster->MeleeDamageBonusDone(victim, Amount, attackType, spellInfo, school) : caster->SpellDamageBonusDone(victim, spellInfo, Amount, SPELL_DIRECT_DAMAGE, EFFECT_0);
+        uint32 const taken = melee ? victim->MeleeDamageBonusTaken(caster, Amount, attackType, spellInfo, school) : victim->SpellDamageBonusTaken(caster, spellInfo, Amount, SPELL_DIRECT_DAMAGE);
+        float const critDone = caster->SpellDoneCritChance(victim, spellInfo, school, attackType, false);
+        bool const withoutTalents = MWTalents::DontCountFor(caster, spellInfo);
+        handler->PSendSysMessage("spellnumbers: {} {} of {}: done {}, taken {}, critdone {:.2f}, crit {:.2f}, critdamage {}, healdone {}, healtaken {}, critheal {}", spellInfo->Id,
+            spellInfo->SpellName[0], caster->GetName(), done, taken, critDone, victim->SpellTakenCritChance(caster, spellInfo, school, critDone, attackType, false),
+            Unit::SpellCriticalDamageBonus(caster, spellInfo, Amount, victim), caster->SpellHealingBonusDone(victim, spellInfo, Amount, HEAL, EFFECT_0),
+            victim->SpellHealingBonusTaken(caster, spellInfo, Amount, HEAL), Unit::SpellCriticalHealingBonus(caster, spellInfo, Amount, victim));
+        handler->PSendSysMessage("spellnumbers2: hit {}, threat {:.1f}, cost {}, pushback {}, mainhand {:.4f}, offhand {:.4f}",
+            victim->GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_ATTACKER_SPELL_HIT_CHANCE, school, withoutTalents),
+            ThreatManager::CalculateModifiedThreat(float(Amount), caster, spellInfo), spellInfo->CalcPowerCost(caster, school),
+            caster->GetTotalAuraModifier(SPELL_AURA_REDUCE_PUSHBACK, MWTalents::DontCountFor(spellInfo)), caster->GetWeaponDamagePct(BASE_ATTACK, spellInfo),
+            caster->GetWeaponDamagePct(OFF_ATTACK, spellInfo));
         return true;
     }
 
