@@ -328,6 +328,7 @@ enum PlayerHook
     PLAYERHOOK_ON_MW_CHARACTER_SERVICE_OLD_CLASSES, // MergedWorlds (MW-DEV 18.27 old profiles): a world's classes from before the class system, for op 0
     PLAYERHOOK_CAN_MW_CHARACTER_SERVICE_WITH_STATE, // MergedWorlds (MW-DEV 18.27b): op 1's module check with the stored state
     PLAYERHOOK_ON_MW_CHARACTER_SERVICE_WITH_STATE,  // MergedWorlds (MW-DEV 18.27b): op 1's module rows with the stored state, in its transaction
+    PLAYERHOOK_ON_MW_CHARACTER_LIST_SENT,           // MergedWorlds (MW-DEV T1316): after a session's character list and class list
     PLAYERHOOK_END
 };
 
@@ -1525,6 +1526,13 @@ public:
      * @return false to refuse, with reason set
      */
     [[nodiscard]] virtual bool CanCreateCharacterWithSections(WorldSession* /*session*/, CharacterCreateInfo const& /*info*/, std::string& /*reason*/) { return true; }
+
+    /**
+     * @brief MW-DEV T1316: after the character list and the class list went out to a client that announced the framed list, on the world thread, at every
+     *        list.  For what a module knows of the account: a class it may not take yet (WorldSession::SendMWClosedClasses).  No blocking read: queue
+     *        an async query on session->GetQueryProcessor(), whose callbacks end with the session
+     */
+    virtual void OnMWCharacterListSent(WorldSession* /*session*/) { }
 
     /**
      * @brief MergedWorlds research 18 chunk 18.4a (plan B.3): right after the new character's SaveToDB, before the creation's transaction commits,

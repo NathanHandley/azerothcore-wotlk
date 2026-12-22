@@ -394,6 +394,9 @@ void WorldSession::HandleCharEnum(PreparedQueryResult result, MWEnumQueryHolder 
     // MergedWorlds class system (stage 10 chunk 10.7, research 15 section 6.2 a): the class list after every character list, as its own message (a
     // block appended to the list would be taken for a module's: research 18 K14).  A client that does not know the message drops it
     SendClassList(MW_CLASS_LIST_PLACE_NONE, MW_CLASS_LIST_PLACE_NONE);
+    // MW-DEV T1316: then what the modules know of the account (a class it may not take yet: SendMWClosedClasses)
+    if (_mwEnumAnnounced)
+        sScriptMgr->OnMWCharacterListSent(this);
 }
 
 void WorldSession::SendClassList(uint8 placeWorld, uint8 placePlane)
@@ -950,8 +953,17 @@ void WorldSession::HandleCharCreateOpcode(WorldPacket& recvData)
                     SendCharCreate(CHAR_CREATE_ERROR);
                     return;
                 }
+                _mwCreateRefusalText.clear();
                 if (!sScriptMgr->CanCreateCharacterWithSections(this, *createInfo, reason))
                 {
+                    // MW-DEV T1316: the module's words for the player, before the answer (kind 2)
+                    if (_mwEnumAnnounced && !_mwCreateRefusalText.empty())
+                    {
+                        _mwCreateRefusalText.resize(std::min<std::size_t>(_mwCreateRefusalText.size(), MW_CREATE_NOTICE_TEXT_MAX_BYTES));
+                        WorldPacket notice(SMSG_MW_CREATE_NOTICE, 3 + _mwCreateRefusalText.size());
+                        notice << uint8(MW_CREATE_NOTICE_VERSION) << uint8(MW_CREATE_NOTICE_REFUSED) << _mwCreateRefusalText;
+                        SendPacket(&notice);
+                    }
                     LOG_INFO("server.mwcreate", "Character creation stopped by a module (account {}, name {}): {}", GetAccountId(), createInfo->Name, reason);
                     SendCharCreate(CHAR_CREATE_ERROR);
                     return;
@@ -3306,6 +3318,32 @@ void WorldSession::_AppendRaceFactionChange(CharacterFactionChangeInfo const& in
     stmt->SetData(0, uint16(AT_LOGIN_CHECK_ACHIEVS));
     stmt->SetData(1, lowGuid);
     trans->Append(stmt);
+}
+
+// MW-DEV T1316: SMSG_MW_CREATE_NOTICE (0x574), server to client, little endian: uint8 version (1), uint8 kind, then
+//   kind 1 (closed classes): uint8 world (MWWorld), uint8 count, count x { uint16 classId, cstring reason (at most 127 bytes) }.  The classes of that world
+//     the account may not take at a creation or a Full reset yet; it replaces the world's last list, and count 0 says none is closed.  After every
+//     character list, when the module's query is back
+//   kind 2 (refused): cstring text (at most 255 bytes), right before the SMSG_CHAR_CREATE of a creation a module refused with words for the player
+// A client that does not know the message drops it
+void WorldSession::SendMWClosedClasses(uint8 world, std::vector<std::pair<uint16, std::string>> const& closedClasses)
+{
+    // The query came back after the character went in: nothing to choose there, and the next list says it again
+    if (GetPlayer() || PlayerLoading())
+        return;
+    if (closedClasses.size() > 0xFF)
+    {
+        LOG_ERROR("server.mwcreate", "WorldSession::SendMWClosedClasses: {} closed classes of world {} (255 at most); not sent", closedClasses.size(), uint32(world));
+        return;
+    }
+    WorldPacket data(SMSG_MW_CREATE_NOTICE, 4 + closedClasses.size() * 64);
+    data << uint8(MW_CREATE_NOTICE_VERSION) << uint8(MW_CREATE_NOTICE_CLOSED_CLASSES) << uint8(world) << uint8(closedClasses.size());
+    for (auto const& [classId, reason] : closedClasses)
+    {
+        data << uint16(classId) << reason.substr(0, MW_CREATE_NOTICE_REASON_MAX_BYTES);
+    }
+    LOG_DEBUG("server.mwcreate", "WorldSession::SendMWClosedClasses: account {}: {} classes of world {} closed", GetAccountId(), closedClasses.size(), uint32(world));
+    SendPacket(&data);
 }
 
 void WorldSession::SendCharCreate(ResponseCodes result)

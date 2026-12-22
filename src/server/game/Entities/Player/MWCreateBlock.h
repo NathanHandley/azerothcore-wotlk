@@ -58,6 +58,13 @@ enum MWCreateSlot : uint8
     MW_CREATE_SLOT_HELD                 = 3     // The world's held Primary (worlds 1 and 2), seated by the border on arrival
 };
 
+// MW-DEV T1316: SMSG_MW_CREATE_NOTICE (the wire is at WorldSession::SendMWClosedClasses)
+#define MW_CREATE_NOTICE_VERSION            1
+#define MW_CREATE_NOTICE_CLOSED_CLASSES     1
+#define MW_CREATE_NOTICE_REFUSED            2
+#define MW_CREATE_NOTICE_REASON_MAX_BYTES   127
+#define MW_CREATE_NOTICE_TEXT_MAX_BYTES     255
+
 // The 0x54A class list's trailing uint32 serverFeatures (18.4 plan A.4; the first of 18.4a / 18.15a to merge adds the field, the others OR a bit)
 enum MWServerFeatures : uint32
 {
