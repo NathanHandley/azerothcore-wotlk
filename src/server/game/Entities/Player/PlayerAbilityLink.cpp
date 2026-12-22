@@ -1030,6 +1030,7 @@ namespace
         bool fresh = false;
         bool redressed = false;
         uint8 const oldScalePct = st->apparitionValues.scalePct;
+        uint8 const oldMode = st->apparitionValues.mode;
         MWAbilityLink::CastSide const side = target && target != player && placeSpell ? MWAbilityLink::GetCastSide(sSpellMgr->GetSpellInfo(placeSpell)) :
             MWAbilityLink::CAST_SIDE_ANY;
         if (side != MWAbilityLink::CAST_SIDE_ANY)
@@ -1040,18 +1041,22 @@ namespace
         Position meleePos;
         bool const melee = values.mode == 0 && target && target != player && (side != MWAbilityLink::CAST_SIDE_ANY ?
             SideSpot(player, target, side, meleePos) : IsMeleePlacement(placeSpell) && MeleeSpot(player, target, meleePos));
+        // Its place at the player: over or beside, facing the target
+        auto placeAtPlayer = [&]()
+        {
+            Position pos = values.mode == 1 ? player->GetPosition() : player->GetNearPosition(MWAbilityLink::GetFloat(MWAbilityLink::SETTING_DISTANCE),
+                MWAbilityLink::GetFloat(MWAbilityLink::SETTING_ANGLE) * float(M_PI) / 180.0f);
+            pos.SetOrientation(faceTarget ? pos.GetAngle(target) : player->GetOrientation());
+            return pos;
+        };
         st->apparitionMelee = melee;
         st->apparitionPlaceTarget = melee ? target->GetGUID() : ObjectGuid::Empty;
 
         if (!creature)
         {
             RemoveLeaving(player, st);
-            uint8 const mode = values.mode;
-            Position pos = melee ? meleePos : mode == 1 ? player->GetPosition() : player->GetNearPosition(
-                MWAbilityLink::GetFloat(MWAbilityLink::SETTING_DISTANCE), MWAbilityLink::GetFloat(MWAbilityLink::SETTING_ANGLE) * float(M_PI) / 180.0f);
             // S2: the create position already faces the target (no facing spline after the add); the melee spot always does
-            if (!melee)
-                pos.SetOrientation(faceTarget ? pos.GetAngle(target) : player->GetOrientation());
+            Position pos = melee ? meleePos : placeAtPlayer();
             TempSummon* summon = SummonApparition(player, st, entry, pos, backstop, world, classSlot);
             if (!summon)
             {
@@ -1112,8 +1117,14 @@ namespace
         else if (!fresh)
         {
             // A re-used apparition stops its follow of the last press and turns to the target (it stands still: SetFacingToObject sends a facing only then)
+            // T1310: one left at the last target's side while this press wants it over the player, or wants a side that has no free spot, jumps to the player
             creature->GetMotionMaster()->Clear();
-            if (faceTarget)
+            if (values.mode != oldMode || side != MWAbilityLink::CAST_SIDE_ANY)
+            {
+                Position pos = placeAtPlayer();
+                creature->NearTeleportTo(pos);
+            }
+            else if (faceTarget)
                 creature->SetFacingToObject(target);
         }
         if (!fresh)
