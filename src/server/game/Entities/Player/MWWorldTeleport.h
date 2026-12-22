@@ -54,6 +54,14 @@ struct MWWorldTeleportRow
     uint32 spell = 0;
 };
 
+// Whether the character may use a world at all.  The numbers are the travel byte of 0x560 (75b-TRAVEL): never renumber
+enum MWWorldTravelState : uint8
+{
+    MW_WORLD_TRAVEL_USABLE      = 0,
+    MW_WORLD_TRAVEL_NOT_PLAYED  = 1,    // The session leaves the world out (WorldSession::PlaysWorld)
+    MW_WORLD_TRAVEL_NOT_SET_UP  = 2     // The character has none there yet (Player::IsIdentitySetUp)
+};
+
 namespace MWWorldTeleport
 {
     // The band whose spells the core's own script answers for; a row outside it is another module's spell
@@ -77,6 +85,12 @@ namespace MWWorldTeleport
     // Gives the character the teleports it should have and takes away those it should not (by its alignment).  A grant is temporary: never saved, worked
     // out again at each load.  sendPackets false: a load, whose spell list follows
     AC_GAME_API void SyncSpells(Player* player, bool sendPackets);
+
+    // The one answer for every way into a world: CheckTravel's, the modules' travel spells' (200000, 299900; on the way in only, the way out always
+    // works) and the spell list's travel byte.  Memory only
+    AC_GAME_API MWWorldTravelState GetTravelState(Player const* player, uint8 world);
+    // The player's text for it, empty when usable
+    AC_GAME_API std::string GetTravelStateLine(MWWorldTravelState state, uint8 world);
 
     // Whether the character may travel by the row now, asked at the start and at the end of the cast.  line: the player's text, empty when the result
     // says it.  Memory only, changes nothing and sends nothing (the check may be a dry one)
