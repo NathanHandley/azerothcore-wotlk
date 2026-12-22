@@ -8562,6 +8562,7 @@ int32 Unit::HealBySpell(HealInfo& healInfo, bool critical)
 {
     uint32 heal = healInfo.GetHeal();
     sScriptMgr->ModifyHealReceived(this, healInfo.GetTarget(), heal, healInfo.GetSpellInfo());
+    heal = Player::ModifyMetaOwnHeal(this, healInfo.GetTarget(), heal);     // MergedWorlds T1314 (74 All for Others): after every hook
     healInfo.SetHeal(heal);
 
     // calculate heal absorb and reduce healing

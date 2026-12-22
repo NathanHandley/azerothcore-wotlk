@@ -3543,6 +3543,12 @@ void WorldObject::ModSpellCastTime(SpellInfo const* spellInfo, int32& castTime, 
             if (float const metaBonus = metaPlayer->GetMetaReadBonus(MW_META_STAT_CAST_TIME_PCT, true))
                 if (!metaPlayer->IsMetaSystemCast(spellInfo->Id))
                     castTime = int32(float(castTime) * Player::GetMetaFactor(metaBonus));
+
+    // MergedWorlds T1314: the keystones 74 All for Others and 70 Astral Oscillation, after 9.  A ranged-class ability with a cast time takes them too
+    // (they are no haste); an auto-repeat shot is no cast
+    if (castTime > 0 && !spellInfo->IsAutoRepeatRangedSpell())
+        if (Player const* metaPlayer = unitCaster->ToPlayer())
+            castTime = metaPlayer->ApplyMetaKeystoneCastTime(spellInfo, castTime);
 }
 
 SpellMissInfo WorldObject::MagicSpellHitResult(Unit* victim, SpellInfo const* spellInfo)
