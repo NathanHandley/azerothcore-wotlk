@@ -2318,6 +2318,11 @@ uint32 Aura::GetProcEffectMask(AuraApplication* aurApp, ProcEventInfo& eventInfo
     if (!procEntry)
         return 0;
 
+    // MergedWorlds T1323: an EverQuest spell or ability sets off no WoW talent of its caster, and uses up no charge of a buff from one.  The talents of
+    // whoever it hits still answer
+    if (GetSpellInfo()->MWTalentSpell && MWTalents::DontCountFor(eventInfo.GetSpellInfo()) && eventInfo.GetActor() == aurApp->GetTarget())
+        return 0;
+
     // check spell triggering us
     if (Spell const* spell = eventInfo.GetProcSpell())
     {
