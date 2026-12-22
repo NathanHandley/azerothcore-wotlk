@@ -409,7 +409,19 @@ namespace MWAbilityLink
         ObjectGuid focus = ObjectGuid::Empty);
     // MergedWorlds 29-L C3 (PLAN-29L 2.4): the press's Prevent Cast refusal, from the CheckCast hook (strict, before the cast-time hook): a press
     // whose link has Prevent Cast and no unit valid for its mode fails with SPELL_FAILED_NO_VALID_TARGETS and 0x564 code 15
+    // MergedWorlds T1314: with the Meta Keystone Identity Symbiosis (77) it refuses first, and with or without a press intent: GetSymbiosisLock
     void OnCheckCast(Spell* spell, bool strict, SpellCastResult& res);
+    // MergedWorlds T1314, Identity Symbiosis: with classes of WoW and of EverQuest seated and no game form on, an ability of either world that could be
+    // linked (not excluded by IsExcludedSpell, and with a target mode, or a song) is locked while it is in no link, and one that is in a link, as its first
+    // or its second ability on any action button, while the link cooldown runs.  isLinkedPress: this press carries a link itself (a macro's has no
+    // button).  cooldownLeftMs: for SYMBIOSIS_COOLDOWN.  The client grays the buttons by the same rule (MWAbilityLinkButtons.lua)
+    enum SymbiosisLock : uint8
+    {
+        SYMBIOSIS_FREE      = 0,
+        SYMBIOSIS_UNLINKED  = 1,
+        SYMBIOSIS_COOLDOWN  = 2
+    };
+    SymbiosisLock GetSymbiosisLock(Player* player, SpellInfo const* spellInfo, bool isLinkedPress, uint32& cooldownLeftMs);
     // MergedWorlds 29-L C6 (spec 3.4 step 8): the partner's CheckCast now, cast by player as OnCast casts it (PARTNER_CAST_FLAGS; at dest when not null, else
     // on target), with no side effect (Spell::MWDryCheckCast).  custom: the custom error (SpellCustomErrors)
     SpellCastResult DryCheckPartner(Player* player, SpellInfo const* partner, Unit* target, Position const* dest, uint32& custom);

@@ -3386,6 +3386,42 @@ namespace
 // CheckCast at its prepare (strict; before the cast-time hook): the same steps as Decide up to the existence check, and when no unit is valid
 // for the mode the trigger fails (SPELL_FAILED_NO_VALID_TARGETS, or SPELL_FAILED_OUT_OF_RANGE for a range or sight failure), the intent is
 // dropped and 0x564 kind 2 code 15 is sent.  A press that would go alone for another reason (cooldowns, the pair now) is left to Decide
+MWAbilityLink::SymbiosisLock MWAbilityLink::GetSymbiosisLock(Player* player, SpellInfo const* spellInfo, bool isLinkedPress, uint32& cooldownLeftMs)
+{
+    cooldownLeftMs = 0;
+    if (player->GetMetaBonus(MW_META_STAT_IDENTITY_SYMBIOSIS) <= 0.0f || player->GetGameFormWorld() != MW_CLASS_WORLD_NONE)
+        return SYMBIOSIS_FREE;
+    uint8 const world = GetOwnerWorld(player, spellInfo->Id);
+    if (world != MW_WORLD_AZEROTH && world != MW_WORLD_NORRATH)
+        return SYMBIOSIS_FREE;
+    uint8 const otherWorld = world == MW_WORLD_AZEROTH ? MW_WORLD_NORRATH : MW_WORLD_AZEROTH;
+    bool isOtherSeated = false;
+    for (MWActiveClass const* slot : { &player->GetPrimaryClass(), &player->GetSecondaryClass(), &player->GetBonusClass() })
+        if (slot->IsSet() && slot->cls.world == otherWorld)
+            isOtherSeated = true;
+    if (!isOtherSeated)
+        return SYMBIOSIS_FREE;
+    std::string why;
+    if (spellInfo->HasEffect(SPELL_EFFECT_ATTACK) || IsExcludedSpell(spellInfo, why) || (!IsLinkFree(spellInfo) && KindFromExplicitMask(spellInfo) == KIND_NONE))
+        return SYMBIOSIS_FREE;
+
+    bool isLinked = isLinkedPress;
+    for (uint8 i = 0; i < MAX_ACTION_BUTTONS && !isLinked; ++i)
+    {
+        ActionButton const* button = player->GetActionButton(i);
+        isLinked = button && button->GetType() == ACTION_BUTTON_SPELL && button->linkSpell
+            && (button->GetAction() == spellInfo->Id || button->linkSpell == spellInfo->Id);
+    }
+    if (!isLinked)
+        return SYMBIOSIS_UNLINKED;
+    LinkState const* st = FindState(player);
+    uint64 const now = NowMs();
+    if (!st || st->cooldownUntilMs <= now)
+        return SYMBIOSIS_FREE;
+    cooldownLeftMs = uint32(st->cooldownUntilMs - now);
+    return SYMBIOSIS_COOLDOWN;
+}
+
 void MWAbilityLink::OnCheckCast(Spell* spell, bool strict, SpellCastResult& res)
 {
     if (spell->IsMWDryCheck())                      // 29-L C6: a dry check is no press
@@ -3396,6 +3432,25 @@ void MWAbilityLink::OnCheckCast(Spell* spell, bool strict, SpellCastResult& res)
     if (!player)
         return;
     LinkState* st = FindState(player);
+    // MergedWorlds T1314: Identity Symbiosis.  An item's spell is the item's, not the ability's
+    if (!spell->m_CastItem && !(st && st->castingPartner))
+    {
+        uint64 intentAge = 0;
+        bool const isLinkedPress = st && st->intentValid && IntentMatches(st, spell, NowMs(), intentAge);
+        uint32 cooldownLeft = 0;
+        SymbiosisLock const lock = GetSymbiosisLock(player, spell->GetSpellInfo(), isLinkedPress, cooldownLeft);
+        if (lock != SYMBIOSIS_FREE)
+        {
+            if (st)
+                st->intentValid = false;
+            res = lock == SYMBIOSIS_COOLDOWN ? SPELL_FAILED_NOT_READY : SPELL_FAILED_DONT_REPORT;
+            if (lock == SYMBIOSIS_UNLINKED)
+                ChatHandler(player->GetSession()).SendNotification("Identity Symbiosis: link this ability to use it.");
+            LOG_DEBUG(LOG_NAME, "Identity Symbiosis of {}: {} refused, {}", player->GetName(), SpellLabel(spell->GetSpellInfo()->Id),
+                lock == SYMBIOSIS_COOLDOWN ? Acore::StringFormat("the link cooldown has {} ms left", cooldownLeft) : std::string("it is in no link"));
+            return;
+        }
+    }
     if (!st || !st->intentValid || st->castingPartner)
         return;
     uint64 const now = NowMs();

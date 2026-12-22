@@ -16,6 +16,7 @@
  */
 
 #include "MWMeta.h"
+#include "MWMetaLink.h"
 #include "MWRollover.h"
 #include "MWStandby.h"
 #include "AchievementMgr.h"
@@ -357,6 +358,8 @@ void Player::Update(uint32 p_time)
     }
 
     sScriptMgr->OnPlayerUpdate(this, p_time);
+
+    MWMetaLink::Update(this); // MergedWorlds T1314: Spreading Misery and Protective Inheritance (one lookup for a player without them)
 
     // MergedWorlds stage 10 chunk 10.2: a game form's hold with no transfer under way, and a put back level left over (two member tests a tick).
     // Stage 10 chunk 10.10: and an own level moved in the form, whose base values follow once the leave put it back

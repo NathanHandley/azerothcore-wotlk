@@ -2445,7 +2445,7 @@ void Player::RegenerateHealth()
 
         if (!IsInCombat())
         {
-            addvalue += GetTotalAuraModifier(SPELL_AURA_MOD_REGEN) * 2 * IN_MILLISECONDS / (5 * IN_MILLISECONDS);
+            addvalue += GetMetaOwnRegenModifier(SPELL_AURA_MOD_REGEN) * 2 * IN_MILLISECONDS / (5 * IN_MILLISECONDS); // MergedWorlds T1314 (74)
         }
         else if (HasRegenDuringCombatAura())
         {
@@ -2454,8 +2454,10 @@ void Player::RegenerateHealth()
     }
 
     // always regeneration bonus (including combat)
-    addvalue += GetTotalAuraModifier(SPELL_AURA_MOD_HEALTH_REGEN_IN_COMBAT);
-    addvalue += m_baseHealthRegen / 2.5f;
+    // MergedWorlds T1314 (74 All for Others): not the player's own effects and gear while its own heals are blocked
+    addvalue += GetMetaOwnRegenModifier(SPELL_AURA_MOD_HEALTH_REGEN_IN_COMBAT);
+    if (!IsMetaOwnHealBlocked(this))
+        addvalue += m_baseHealthRegen / 2.5f;
 
     if (addvalue < 0)
         addvalue = 0;

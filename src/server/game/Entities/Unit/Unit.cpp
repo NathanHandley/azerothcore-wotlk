@@ -49,6 +49,7 @@
 #include "MWCharmSpells.h"
 #include "MWFollow.h"
 #include "MWMeta.h"
+#include "MWMetaLink.h"
 #include "MWMetaMelee.h"
 #include "MWMetaPetKeys.h"
 #include "MWModuleGuardians.h"
@@ -4937,6 +4938,9 @@ void Unit::_ApplyAura(AuraApplication* aurApp, uint32 effMask)
     }
 
     sScriptMgr->OnAuraApply(this, aura);
+
+    if (!aurApp->GetRemoveMode())
+        MWMetaLink::OnAuraApply(this, aura); // MergedWorlds T1314: the Meta Keystone Spreading Misery
 }
 
 // removes aura application from lists and unapplies effects
@@ -8587,6 +8591,7 @@ int32 Unit::HealBySpell(HealInfo& healInfo, bool critical)
 {
     uint32 heal = healInfo.GetHeal();
     sScriptMgr->ModifyHealReceived(this, healInfo.GetTarget(), heal, healInfo.GetSpellInfo());
+    heal = Player::ModifyMetaOwnHeal(this, healInfo.GetTarget(), heal);     // MergedWorlds T1314 (74 All for Others): after every hook
     healInfo.SetHeal(heal);
 
     // calculate heal absorb and reduce healing
@@ -14473,6 +14478,9 @@ void Unit::Kill(Unit* killer, Unit* victim, bool durabilityLoss, WeaponAttackTyp
         if (Player* killerPlayer = killer->GetCharmerOrOwnerPlayerOrPlayerItself())
             killerPlayer->UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_GET_KILLING_BLOWS, 1, 0, victim);
 
+    // MergedWorlds T1314: the Meta Keystones Protective Inheritance and Life Splash read the victim here, while it still has its auras
+    MWMetaLink::Death metaDeath(victim, killer);
+
     // Spirit of Redemption
     // if talent known but not triggered (check priest class for speedup check)
     bool spiritOfRedemption = false;
@@ -14672,6 +14680,8 @@ void Unit::Kill(Unit* killer, Unit* victim, bool durabilityLoss, WeaponAttackTyp
     }
 
     sScriptMgr->OnUnitDeath(victim, killer);
+
+    metaDeath.Finish(spiritOfRedemption); // MergedWorlds T1314
 }
 
 void Unit::SetControlled(bool apply, UnitState state, Unit* source /*= nullptr*/, bool isFear /*= false*/)

@@ -17,7 +17,7 @@ node|idx|worlds|text
 429|1|0|When your pet dies, your party (including you) and their pets are healed for 50% of your pet's Max HP
 429|2|0|When a party member dies, you are healed for 25% of their Max HP
 429|3|0|You are not healed by the death of other party members' pets. Charmed creatures do not count as pets for this effect. Max HP is taken at the time of death, including buffs
-436|0|0|All damage to your pets is redirected to you, and all damage done to you is redirected to a random pet under your control. Has no effect if you have no living pets, or if your pets are under a Crowd Control that prevents you from giving them commands. Charmed creatures do not count as pets for this effect
+436|0|0|All damage to your pets is redirected to you, and all damage done to you is redirected to a random pet under your control. Has no effect if you have no living pets, or if your pets are under a Crowd Control that prevents you from giving them commands. Charmed creatures do not count as pets for this effect. HP paid through Blood Pact is not redirected
 451|0|0|Reduces the Cast Time of your healing spells and powers by 50%, but your own healing spells, powers and other HP-restoring effects applied to yourself do nothing if your HP is above 25% of Max HP. Complete Healing and Word of Redemption do not have reduced Cast Time
 457|0|35|Abilities that consume Mana or SP consume HP instead, at a 1:1 conversion
 457|1|5|Abilities that consume Rage, Energy, Runic Power or Power consume HP instead: 1/10th of the same proportion of Max HP as the cost is of that resource's maximum
