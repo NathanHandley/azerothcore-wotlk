@@ -71,6 +71,7 @@ namespace
     PetKeysNumbers s_numbers;
 
     thread_local uint32 s_redirecting = 0;
+    thread_local uint32 s_noRedirect = 0;
 
     struct RedirectScope
     {
@@ -260,10 +261,13 @@ bool MWMetaPetKeys::IsRedirecting()
     return s_redirecting != 0;
 }
 
+MWMetaPetKeys::NoRedirectScope::NoRedirectScope() { ++s_noRedirect; }
+MWMetaPetKeys::NoRedirectScope::~NoRedirectScope() { --s_noRedirect; }
+
 uint32 MWMetaPetKeys::RedirectDamage(Unit* attacker, Unit* victim, uint32 damage, DamageEffectType damageType, SpellSchoolMask schoolMask,
     SpellInfo const* spellInfo, bool durabilityLoss)
 {
-    if (!damage || s_redirecting || attacker == victim || damageType == SELF_DAMAGE || damageType == NODAMAGE || !victim->IsAlive())
+    if (!damage || s_redirecting || s_noRedirect || attacker == victim || damageType == SELF_DAMAGE || damageType == NODAMAGE || !victim->IsAlive())
         return damage;
     Player* player = victim->ToPlayer();
     bool const toPet = player != nullptr;
