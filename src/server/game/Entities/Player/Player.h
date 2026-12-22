@@ -3361,11 +3361,15 @@ public:
     // The list's entries, sorted by spellId and not capped: the spells SMSG_INITIAL_SPELLS lists (under its filter, IsInitialSpellsEntry), the
     // learned record's locked entries not in the spell map (0x541's locked spells; none in a game form), and every id a world handler put in a seated slot's inUse
     // (MWClassWorldHandler::GetSeatedAbilities); each once.  seated: when given, each slot's handler answer (the GM command).  Reads only
-    void CollectSpellOwners(std::vector<MWSpellOwnerEntry>& entries, std::array<MWSeatedAbilities, MAX_MW_CLASS_SLOTS>* seated = nullptr) const;
-    // The v1 packet of these entries (the first MW_SPELL_OWNERS_MAX_ENTRIES); the number written
-    static uint32 SerializeSpellOwners(std::vector<MWSpellOwnerEntry> const& entries, WorldPacket& data);
-    // CollectSpellOwners and SerializeSpellOwners; the full count (above MW_SPELL_OWNERS_MAX_ENTRIES when the packet was cut).  Reads only
-    uint32 BuildSpellOwnersPacket(WorldPacket& data) const;
+    // MW-DEV 75e: elsewhere, the seated classes' abilities that can't be used here, sorted by spellId, each once (the first slot's) and none that has
+    // an entry; not capped
+    void CollectSpellOwners(std::vector<MWSpellOwnerEntry>& entries, std::vector<MWSeatedElsewhereEntry>& elsewhere,
+        std::array<MWSeatedAbilities, MAX_MW_CLASS_SLOTS>* seated = nullptr) const;
+    // The v1 packet of these entries (the first MW_SPELL_OWNERS_MAX_ENTRIES) and 75e's block (the first MW_SPELL_OWNERS_MAX_ELSEWHERE); the number of
+    // entries written
+    static uint32 SerializeSpellOwners(std::vector<MWSpellOwnerEntry> const& entries, std::vector<MWSeatedElsewhereEntry> const& elsewhere, WorldPacket& data);
+    // CollectSpellOwners and SerializeSpellOwners; the full counts (above the caps when the packet was cut).  Reads only
+    uint32 BuildSpellOwnersPacket(WorldPacket& data, uint32& elsewhereCount) const;
     // FNV-1a 32 over the packet's bytes (the log line's and the GM command's hash)
     static uint32 GetSpellOwnersHash(std::vector<uint8> const& bytes);
     // force: sent whatever was sent before; otherwise only when nothing was sent yet or the bytes differ from the last ones sent.  why: the log line's
@@ -3381,6 +3385,10 @@ public:
     [[nodiscard]] std::vector<uint8> const& GetLastSpellOwnersPacket() const { return m_mwLastSpellOwnersPacket; }
     [[nodiscard]] bool WasSpellOwnersSent() const { return m_mwSpellOwnersSent; }
     [[nodiscard]] uint32 GetSpellOwnersSendCount() const { return m_mwSpellOwnersSendCount; }
+    // MW-DEV 75e: how often SendSpellOwners built the list (sent or not) and the microseconds of all builds and of the longest
+    [[nodiscard]] uint32 GetSpellOwnersBuildCount() const { return m_mwSpellOwnersBuildCount; }
+    [[nodiscard]] uint64 GetSpellOwnersBuildTime() const { return m_mwSpellOwnersBuildTime; }
+    [[nodiscard]] uint32 GetSpellOwnersBuildTimeMax() const { return m_mwSpellOwnersBuildTimeMax; }
     [[nodiscard]] bool IsSpellOwnersDirty() const { return m_mwSpellOwnersDirty.load(std::memory_order_relaxed); }
 
     // MergedWorlds class switch engine (PlayerClassSwitch.cpp; DESIGN.md 5 and appendix B.3).  BeginClassSwitch checks the switch, then the
@@ -5936,6 +5944,10 @@ protected:
     bool m_mwSpellOwnersSent = false;
     uint32 m_mwSpellOwnersSendCount = 0;
     bool m_mwSpellOwnersCapLogged = false;
+    bool m_mwSpellOwnersElsewhereCapLogged = false;     // 75e's block
+    uint32 m_mwSpellOwnersBuildCount = 0;
+    uint64 m_mwSpellOwnersBuildTime = 0;                // Microseconds
+    uint32 m_mwSpellOwnersBuildTimeMax = 0;
     uint32 m_mwLastBuildFlipMS = 0;
     bool m_mwBuildFlipped = false;
     // Stage 6 chunk 6.4c (glyph pages; the player's own thread): the WoW Secondary's own page and its Secondary page under the current Primary, as

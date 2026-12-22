@@ -80,9 +80,14 @@ enum MWEquipRefusalSource : uint8
 #define MW_CLASS_SPELLS_PACKET_VERSION 1    // SMSG_MW_CLASS_SPELLS' first byte (stage 6 chunk 6.2; Player::BuildClassSpellsPacket has the layout)
 // MW-DEV 75a (PLAN-75a Rev 1 MF1, MF3): SMSG_MW_SPELL_OWNERS (0x560).  v1 is frozen: a later version only appends fields to each entry (entrySize grows)
 // or blocks after the entries.  Past the cap the list sorted by spellId is cut (one LOG_ERROR per player per session; Player::SendSpellOwners)
+// MW-DEV 75e: the first block after the entries, always there: the seated classes' abilities that can't be used here (MWSeatedElsewhereEntry), which the
+// spell book shows dimmed.  The version stays 1: a client that knows the block reads it when bytes are left after the entries (none from an older
+// server: no block), and an older client leaves them unread.  A later block goes after this one.  An ability with an entry is never in it
 #define MW_SPELL_OWNERS_PACKET_VERSION 1    // SMSG_MW_SPELL_OWNERS' first byte (Player::SerializeSpellOwners has the layout)
 #define MW_SPELL_OWNERS_ENTRY_SIZE  9       // u32 spellId, u8 ownerMask, u8 world, u16 charWide, u8 travel (75b-TRAVEL; 8 bytes before it)
 #define MW_SPELL_OWNERS_MAX_ENTRIES 4096    // 4 + 9 x 4096 = 36,868 bytes at most
+#define MW_SPELL_OWNERS_ELSEWHERE_SIZE 7    // 75e's block, each: u32 spellId, u8 slot (0 to 2), u8 world, u8 reason (1 another world, 2 not the class in use)
+#define MW_SPELL_OWNERS_MAX_ELSEWHERE 512   // 3 + 7 x 512 = 3,587 bytes at most
 #define MW_STOCK_POWER_COUNT        7       // MAX_STOCK_POWERS (SharedDefines.h; checked in PlayerClassSet.cpp): the power1..7 columns' powers
 // Stage 8 (equipment per class): the number of equipment groups (Player.h has the groups: 0-18 the stock slots, 19 Face, 20 Arms; MW-DEV R8a-5
 // (W6, T824): 21 Ammunition; MW-DEV T1174-C: 22 Instrument).  Defined here because MWClassSet::equipChoice is sized by it; every group mask
@@ -971,7 +976,7 @@ enum class MWWorldPlayed : uint8
 struct MWSeatedAbilities
 {
     std::vector<uint32> inUse;          // Spell ids of this class the character can use now: the class's slot is an owner of each in 0x560
-    std::vector<uint32> notUsable;      // Its abilities it cannot use here (not on the v1 wire; the GM command .mwclass spellowners only)
+    std::vector<uint32> notUsable;      // Its abilities it cannot use here: 0x560's block after the entries (75e), unless the ability has an entry
     std::vector<uint8> reason;          // Per notUsable entry: 1 another world, 2 not the class in use
 
     void Clear() { inUse.clear(); notUsable.clear(); reason.clear(); }
@@ -985,6 +990,15 @@ struct MWSpellOwnerEntry
     uint8 world = 0;                    // The spell's own world (SpellInfo::World, MWWorld numbering)
     uint16 charWide = 0;                // MWClassMgr::GetCharacterWideSpellReasons bits; 0 = not character-wide
     uint8 travel = 0;                   // 75b-TRAVEL: a world teleport's MWWorldTravelState now (MWWorldTeleport.h); 0 for every other spell
+};
+
+// MW-DEV 75e: one ability of a seated class that can't be used here (0x560's block after the entries; Player::CollectSpellOwners)
+struct MWSeatedElsewhereEntry
+{
+    uint32 spellId = 0;
+    uint8 slot = 0;                     // The seated class's MWClassSlot
+    uint8 world = 0;                    // That class's world
+    uint8 reason = 0;                   // MWSeatedAbilities::reason
 };
 
 // MergedWorlds: a world's class rules (DESIGN.md appendix B.2).  One per world, registered with MWClassMgr::RegisterWorldHandler at startup
@@ -1175,8 +1189,9 @@ public:
     // (Player::CollectSpellOwners), on the player's own thread: its map thread, or the world thread at the login (before the player is on a map, so a
     // module's identity data must be loaded by then), a reconnect and a far teleport; read only from the world thread by .mwclass spellowners while
     // the maps are idle.  out is cleared before each call.  out.inUse makes the slot an owner of each id (unless the spell is character-wide);
-    // out.notUsable and out.reason are shown by the GM command only (not on the v1 wire).  Memory only: never the database, never a packet, never
-    // Player::MarkSpellOwnersChanged inside it (a module calls that wherever its answer may change).  Default empty
+    // out.notUsable and out.reason (1 another world, 2 not the class in use) go in the block after the entries (75e), so a change of them needs the mark
+    // too, out of the form as well.  Memory only: never the database, never a packet, never Player::MarkSpellOwnersChanged inside it (a module calls
+    // that wherever its answer may change).  Default empty
     virtual void GetSeatedAbilities(Player const* /*player*/, uint8 /*slot*/, MWClassId /*cls*/, MWSeatedAbilities& /*out*/) const { }
     // Stage 10 chunk 10.12 (MWDevNotes research 15b's read at ~356) and its fix batch (review M2, S1, S3): whether a class of this world can be put in a
     // slot for a character bound for mapId, as a LASTING fact of the place and the character (never a busy state: those are CanSwitch's).  Asked by the

@@ -4921,9 +4921,10 @@ public:
 
         std::vector<MWSpellOwnerEntry> entries;
         std::array<MWSeatedAbilities, MAX_MW_CLASS_SLOTS> seated;
-        player->CollectSpellOwners(entries, &seated);
-        WorldPacket data(SMSG_MW_SPELL_OWNERS, 4 + MW_SPELL_OWNERS_ENTRY_SIZE * entries.size());
-        uint32 const written = Player::SerializeSpellOwners(entries, data);
+        std::vector<MWSeatedElsewhereEntry> elsewhere;
+        player->CollectSpellOwners(entries, elsewhere, &seated);
+        WorldPacket data(SMSG_MW_SPELL_OWNERS, 4 + MW_SPELL_OWNERS_ENTRY_SIZE * entries.size() + 3 + MW_SPELL_OWNERS_ELSEWHERE_SIZE * elsewhere.size());
+        uint32 const written = Player::SerializeSpellOwners(entries, elsewhere, data);
         std::vector<uint8> bytes(data.contents(), data.contents() + data.size());
         uint32 const hash = Player::GetSpellOwnersHash(bytes);
 
@@ -4994,7 +4995,7 @@ public:
         handler->PSendSysMessage("  no seated owner {}{}{}", uint32(noOwnerItems.size()), noOwnerItems.empty() ? "" : ": ", listText(noOwnerItems));
         handler->PSendSysMessage("  travel closed {}{}{}", uint32(closedTravelItems.size()), closedTravelItems.empty() ? "" : ": ", listText(closedTravelItems));
 
-        // The handlers' notUsable lists (GetSeatedAbilities): not on the v1 wire
+        // The handlers' notUsable lists (GetSeatedAbilities), whole; on the wire (75e) without the ones that have an entry
         std::string elsewhereText;
         for (uint8 slot = 0; slot < MAX_MW_CLASS_SLOTS; ++slot)
         {
@@ -5012,7 +5013,16 @@ public:
             elsewhereText += Acore::StringFormat("{}slot {} {} {}: {}{}{}", elsewhereText.empty() ? "" : "; ", uint32(slot) + 1, MWWorlds::GetWorldName(active.cls.world),
                 sMWClassMgr->GetClassName(active.cls), uint32(items.size()), items.empty() ? "" : ": ", listText(items));
         }
-        handler->PSendSysMessage("  seated elsewhere (module, not on the wire): {}", elsewhereText.empty() ? "no seated class" : elsewhereText);
+        handler->PSendSysMessage("  seated elsewhere (module, those with an entry not on the wire): {}", elsewhereText.empty() ? "no seated class" : elsewhereText);
+        // MW-DEV 75e: the block after the entries, by slot, and what building the list costs
+        std::array<uint32, MAX_MW_CLASS_SLOTS> elsewhereCounts = { };
+        for (MWSeatedElsewhereEntry const& entry : elsewhere)
+            ++elsewhereCounts[entry.slot];
+        handler->PSendSysMessage("  not usable here, on the wire {}{}: slot 1 {}, slot 2 {}, slot 3 {}", uint32(std::min<std::size_t>(elsewhere.size(), MW_SPELL_OWNERS_MAX_ELSEWHERE)),
+            elsewhere.size() > MW_SPELL_OWNERS_MAX_ELSEWHERE ? Acore::StringFormat(" (of {})", uint32(elsewhere.size())) : std::string(), elsewhereCounts[0], elsewhereCounts[1], elsewhereCounts[2]);
+        uint32 const builds = player->GetSpellOwnersBuildCount();
+        handler->PSendSysMessage("  built {} times, {} us in all, {} us on average, {} us at most", builds, player->GetSpellOwnersBuildTime(),
+            builds ? player->GetSpellOwnersBuildTime() / builds : 0, player->GetSpellOwnersBuildTimeMax());
         return true;
     }
 
