@@ -1389,13 +1389,14 @@ enum Opcodes : uint16
     CMSG_MW_META_APPLY                              = 0x56D, // MergedWorlds Meta Progression (research 30 section 8.4, 30-M4, 30-M4b): version 3, ops 0-3, applyId (Handlers\MetaHandler.cpp)
     MSG_MW_LOGIN_IDENTITY                           = 0x570, // MW-DEV 18.19a (research 18 chunk 18.19; Handlers\MWLoginIdentity.h): both ways; client u8 version 1, u64 guid, u8 world; server the same + u8 result
     MSG_MW_CHARACTER_SERVICE                        = 0x573, // MW-DEV 18.27 1A (PLAN-1827-1 section 3; Handlers\MWCharacterService.h): both ways; client u8 version 1, u8 op (0 state, 1 apply), u64 guid, op 1: u8 type, 7 WoW bytes, the create block, module bytes; server u8 version, u8 op, u64 guid, u8 result, u8 mwReason
+    SMSG_MW_CREATE_NOTICE                           = 0x574, // MW-DEV T1316 (Handlers\CharacterHandler.cpp, WorldSession::SendMWClosedClasses): u8 version 1, u8 kind; kind 1 u8 world, u8 count, count x (u16 classId, cstring reason); kind 2 cstring text
     SMSG_MW_EQ_AA_STATE                             = 0x578, // MergedWorlds EverQuest AA (research 34 section 10.1, 34-A1): built and sent by mod-everquest
     SMSG_MW_EQ_AA_CATALOG                           = 0x579, // MergedWorlds EverQuest AA (research 34 section 10.2): built and sent by mod-everquest
     CMSG_MW_EQ_AA_REQUEST                           = 0x57A, // MergedWorlds EverQuest AA (research 34 section 10.3): read by mod-everquest (OnPlayerProgressionPacket)
     CMSG_MW_EQ_AA_APPLY                             = 0x57B, // MergedWorlds EverQuest AA (research 34 section 10.3): read by mod-everquest (OnPlayerProgressionPacket)
     SMSG_MW_PROGRESSION_SUMMARY                     = 0x57C, // MergedWorlds Progression screen (research 35 section 4.2, 35-C1): Player::SendProgressionSummary
     CMSG_MW_PROGRESSION_REQUEST                     = 0x57D, // MergedWorlds Progression screen (research 35 D1822): uint8 what (0 the summary now); answered by the core
-    NUM_MSG_TYPES                                   = 0x580     // MergedWorlds: 0x54D-0x54F and 0x570-0x577 MW-DEV (0x570 MW-DEV 18.19, 0x573 MW-DEV 18.27; 0x571, 0x572 and 0x574-0x577 spare), 0x57C-0x57F for research 35 (E:\MW\SHARED.md section 3)
+    NUM_MSG_TYPES                                   = 0x580     // MergedWorlds: 0x54D-0x54F and 0x570-0x577 MW-DEV (0x570 MW-DEV 18.19, 0x573 MW-DEV 18.27; 0x574 MW-DEV T1316; 0x571, 0x572 and 0x575-0x577 spare), 0x57C-0x57F for research 35 (E:\MW\SHARED.md section 3)
 };
 
 enum OpcodeMisc : uint16

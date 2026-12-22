@@ -833,6 +833,11 @@ public:                                                 // opcodes handlers
         std::string const& knownTitlesStr, CharacterDatabaseTransaction trans, MWRaceChangeOptions const& mw = {});
 
     void SendCharCreate(ResponseCodes result);
+    // MW-DEV T1316: SMSG_MW_CREATE_NOTICE (0x574; the wire is at the definition, CharacterHandler.cpp), at the character list only.  SendMWClosedClasses:
+    // the classes of one world this account may not take yet, each with a player's reason (an empty list says none; each message replaces the world's
+    // last).  SetMWCreateRefusalText: from CanCreateCharacterWithSections, a text for the player that goes out just before the refusal's SMSG_CHAR_CREATE
+    void SendMWClosedClasses(uint8 world, std::vector<std::pair<uint16, std::string>> const& closedClasses);
+    void SetMWCreateRefusalText(std::string text) { _mwCreateRefusalText = std::move(text); }
     void SendCharDelete(ResponseCodes result);
     void SendCharLoginFailed(LoginFailureReason reason);
     void SendCharRename(ResponseCodes result, CharacterRenameInfo const* renameInfo);
@@ -1479,6 +1484,7 @@ private:
     GuidSet _legitCharacters;
 
     // MW-DEV 18.15a: the framed character list (Handlers\MWCharEnum.h)
+    std::string _mwCreateRefusalText;               // MW-DEV T1316: SetMWCreateRefusalText, for the creation being judged only
     bool _mwEnumAnnounced = false;
     // MW-DEV 18.30c: the session play set (PlaysWorld; review N2).  Session memory only: it describes the client's install, not the account, so
     // nothing is saved and a new session starts with none (the fallback).  Written at the glue only (ApplyMWPlaySet: the world thread, never while a
