@@ -19,6 +19,7 @@
 // MW-DEV 18.15a: the framed character list (MWCharEnum.h has the wire)
 
 #include "MWCharEnum.h"
+#include "MWCharacterService.h"
 #include "DBCStores.h"
 #include "Log.h"
 #include "MWClasses.h"
@@ -508,6 +509,8 @@ void MWCharEnum::AppendBlock(WorldSession const& session, MWEnumQueryHolder cons
             charFlags |= MW_ENUM_CHAR_GHOST;
         if (charRow.AtLogin & MW_AT_LOGIN_FULL_RESET)     // MW-DEV 18.27 1A
             charFlags |= MW_ENUM_CHAR_FULL_RESET;
+        if ((charRow.AtLogin & MW_AT_LOGIN_RACE_CHANGE) && IsMWRaceChangeOffered())     // MW-DEV 18.27 piece 2
+            charFlags |= MW_ENUM_CHAR_RACE_CHANGE;
 
         std::map<uint8, IdentityRow> const* charIdentities = nullptr;
         if (auto itr = identities.find(guidLow); itr != identities.end())

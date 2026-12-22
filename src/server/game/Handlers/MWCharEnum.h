@@ -60,13 +60,15 @@ constexpr std::size_t MW_ENUM_ENTRY_FIXED_BYTES = 21;           // world to look
 // MW_AT_LOGIN_GENDER_RESET is unused and stays reserved: 18.20 is a refusal, not a service (Nathan 2026-12-19: no gender change; the full reset
 // is the way).  MW-DEV 18.27 1A: MW_AT_LOGIN_FULL_RESET is set by .character fullreset (and D606 at the release, 1E) and cleared by the applied
 // Full reset (MSG_MW_CHARACTER_SERVICE, MWCharacterService.h); while it is set the login is refused (HandlePlayerLoginFromDB).
-// MW_AT_LOGIN_RACE_CHANGE: nothing sets it yet
+// MW-DEV 18.27 piece 2: MW_AT_LOGIN_RACE_CHANGE is set by .character racechange and cleared by the applied Race change; the login stays open, and it
+// means nothing while MW.RaceChange.Enable is 0 (IsMWRaceChangeOffered, MWCharacterService.h)
 constexpr uint32 MW_AT_LOGIN_GENDER_RESET       = 0x1000;
 constexpr uint32 MW_AT_LOGIN_FULL_RESET         = 0x2000;
 constexpr uint32 MW_AT_LOGIN_RACE_CHANGE        = 0x4000;
 // The at-login services that refuse a login as another world (reason 5): rename (0x01), customize (0x08), faction (0x40) and race change (0x80)
-// and the three above.  AT_LOGIN_FIRST and the AT_LOGIN_RESET_* flags do not refuse
-constexpr uint32 MW_ENUM_SERVICE_PENDING_MASK   = 0x01 | 0x08 | 0x40 | 0x80 | MW_AT_LOGIN_GENDER_RESET | MW_AT_LOGIN_FULL_RESET | MW_AT_LOGIN_RACE_CHANGE;
+// and the first two above.  AT_LOGIN_FIRST and the AT_LOGIN_RESET_* flags do not refuse, nor does a waiting Race change (18.27 piece 2: the player may
+// go on playing until it is made, in every world)
+constexpr uint32 MW_ENUM_SERVICE_PENDING_MASK   = 0x01 | 0x08 | 0x40 | 0x80 | MW_AT_LOGIN_GENDER_RESET | MW_AT_LOGIN_FULL_RESET;
 
 enum MWEnumFeature : uint8
 {
@@ -77,8 +79,9 @@ enum MWEnumCharFlags : uint8
 {
     MW_ENUM_CHAR_GENDER_RESET       = 0x01,     // Reserved for 18.20 (never set by 18.15a)
     MW_ENUM_CHAR_GHOST              = 0x02,     // characters.playerFlags has PLAYER_FLAGS_GHOST
-    MW_ENUM_CHAR_FULL_RESET         = 0x04      // MW-DEV 18.27 1A: at_login has MW_AT_LOGIN_FULL_RESET (the glue offers the Full reset; Enter World waits)
-    // 0x08 MW_ENUM_CHAR_RACE_CHANGE reserved (18.27 piece 2: at_login has MW_AT_LOGIN_RACE_CHANGE); 0x10-0x80 reserved for 18.27
+    MW_ENUM_CHAR_FULL_RESET         = 0x04,     // MW-DEV 18.27 1A: at_login has MW_AT_LOGIN_FULL_RESET (the glue offers the Full reset; Enter World waits)
+    MW_ENUM_CHAR_RACE_CHANGE        = 0x08      // MW-DEV 18.27 piece 2: at_login has MW_AT_LOGIN_RACE_CHANGE and the server offers it (Enter World stays
+                                                // open; with 0x04 the Full reset goes first).  0x10-0x80 reserved for 18.27
 };
 
 enum MWEnumIdentityFlags : uint8

@@ -62,6 +62,7 @@ public:
         QUERY_CLASS,                // CHAR_SEL_MW_CHARACTER_CLASSES: world, class_key, class_id, level, ...
         QUERY_MAIL,                 // 1B: CHAR_SEL_MW_SERVICE_FOREIGN_MAILS: the mails that are not the character's own kept mails (Q3)
         QUERY_CHARACTER,            // 1B: CHAR_SEL_MW_CHARACTER: role, alignment, primary_world, primary_key, secondary_world, secondary_key, ... (the gate)
+        QUERY_PICKS,                // Piece 2: CHAR_SEL_MW_SERVICE_PICKS: world, class_id, slot, role, role2, alignment, made_at (a Race change's locks)
         MAX_QUERY
     };
 
@@ -78,6 +79,7 @@ public:
             { QUERY_CLASS,      CHAR_SEL_MW_CHARACTER_CLASSES },
             { QUERY_MAIL,       CHAR_SEL_MW_SERVICE_FOREIGN_MAILS },
             { QUERY_CHARACTER,  CHAR_SEL_MW_CHARACTER },
+            { QUERY_PICKS,      CHAR_SEL_MW_SERVICE_PICKS },
         };
         for (auto const& [index, statement] : queries)
         {
@@ -119,6 +121,112 @@ namespace
     char const* GenderText(uint8 gender)
     {
         return gender == GENDER_MALE ? "m" : gender == GENDER_FEMALE ? "f" : "?";
+    }
+
+    char const* ServiceName(uint8 type)
+    {
+        return type == MW_CHARACTER_SERVICE_RACE_CHANGE ? "Race change" : "Full reset";
+    }
+
+    // MW-DEV 18.27 piece 2 (PLAN-1827-2 sections 1 and 2): a Race change's locked fields against the stored rows, on the block as it was sent (before
+    // CheckMWCreateBlock drops a not-offered world).  The refusal's mwReason with why, or MW_CHARACTER_SERVICE_REASON_NONE.  No read, no write
+    uint8 CheckRaceChangeLocks(CharacterCreateInfo const& info, MWCreateBlock const& block, MWCharacterServiceQueryHolder const& holder, uint8 storedRace, uint8 storedGender,
+        uint8 storedClass, std::string& why)
+    {
+        if (info.Gender != storedGender)
+        {
+            why = Acore::StringFormat("a Race change keeps the gender ({}, sent {})", GenderText(storedGender), GenderText(info.Gender));
+            return MW_CHARACTER_SERVICE_REASON_MALFORMED;
+        }
+        // The race is looked up first: TeamIdForRace writes an ERROR line for one that is none
+        if (!sChrRacesStore.LookupEntry(info.Race) || Player::TeamIdForRace(info.Race) != Player::TeamIdForRace(storedRace))
+        {
+            why = Acore::StringFormat("a Race change keeps the faction (race {} to {})", uint32(storedRace), uint32(info.Race));
+            return MW_CHARACTER_SERVICE_REASON_MALFORMED;
+        }
+
+        // The roles and the alignment: an applied reset's that waits to land, else the character's
+        uint8 role = MW_ROLE_UNSET, secondaryRole = MW_ROLE_UNSET, alignment = MW_ALIGNMENT_UNSET;
+        std::set<std::pair<uint8, uint16>> held;
+        held.emplace(uint8(MW_WORLD_AZEROTH), uint16(storedClass));     // the stock stand-in, as the Death Knight rule's
+        if (PreparedQueryResult picks = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_PICKS))
+        {
+            do
+            {
+                Field* row = picks->Fetch();
+                held.emplace(row[0].Get<uint8>(), row[1].Get<uint16>());
+                role = row[3].Get<uint8>();
+                secondaryRole = row[4].Get<uint8>();
+                alignment = row[5].Get<uint8>();
+            } while (picks->NextRow());
+        }
+        else if (PreparedQueryResult character = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_CHARACTER))
+        {
+            Field* row = character->Fetch();
+            role = row[0].Get<uint8>();
+            alignment = row[1].Get<uint8>();
+            secondaryRole = row[8].Get<uint8>();
+        }
+        if (role == MW_ROLE_UNSET || secondaryRole == MW_ROLE_UNSET || alignment == MW_ALIGNMENT_UNSET)
+        {
+            why = "a Race change needs set roles and a set alignment: the character needs a Full reset first";
+            return MW_CHARACTER_SERVICE_REASON_MALFORMED;
+        }
+        if (block.role != role || block.secondaryRole != secondaryRole || block.alignment != alignment)
+        {
+            why = Acore::StringFormat("a Race change keeps the roles and the alignment ({} and {}, {}; sent {} and {}, {})", uint32(role), uint32(secondaryRole), uint32(alignment),
+                uint32(block.role), uint32(block.secondaryRole), uint32(block.alignment));
+            return MW_CHARACTER_SERVICE_REASON_MALFORMED;
+        }
+
+        // Section 4: exactly the set-up worlds, each with its gender
+        std::map<uint8, uint8> genders;
+        if (PreparedQueryResult identities = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_IDENTITY))
+        {
+            do
+            {
+                Field* row = identities->Fetch();
+                if (row[2].Get<uint32>() & MW_IDENTITY_FLAG_SET_UP)
+                    genders[row[0].Get<uint8>()] = row[1].Get<uint8>();
+            } while (identities->NextRow());
+        }
+        for (MWCreateIdentity const& identity : block.identities)
+        {
+            auto itr = genders.find(identity.world);
+            if (itr == genders.end())
+            {
+                why = Acore::StringFormat("a Race change sets up no world (world {} is not set up)", uint32(identity.world));
+                return MW_CHARACTER_SERVICE_REASON_MALFORMED;
+            }
+            if (itr->second != identity.gender)
+            {
+                why = Acore::StringFormat("a Race change keeps world {}'s gender ({}, sent {})", uint32(identity.world), GenderText(itr->second), GenderText(identity.gender));
+                return MW_CHARACTER_SERVICE_REASON_MALFORMED;
+            }
+        }
+        for (auto const& [world, gender] : genders)
+            if (!block.GetIdentity(world))
+            {
+                why = Acore::StringFormat("world {} is set up but not in section 4", uint32(world));
+                return MW_CHARACTER_SERVICE_REASON_MALFORMED;
+            }
+
+        // Section 5: held classes
+        if (PreparedQueryResult classes = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_CLASS))
+        {
+            do
+            {
+                Field* row = classes->Fetch();
+                held.emplace(row[0].Get<uint8>(), row[2].Get<uint16>());
+            } while (classes->NextRow());
+        }
+        for (MWCreateClass const& entry : block.classes)
+            if (!held.count({ entry.world, entry.classId }))
+            {
+                why = Acore::StringFormat("a Race change names held classes only: ({}, {}) is not held", uint32(entry.world), entry.classId);
+                return MW_CHARACTER_SERVICE_REASON_CLASS_CLOSED;
+            }
+        return MW_CHARACTER_SERVICE_REASON_NONE;
     }
 
     // MW-DEV 18.27b (PLAN-1827b 2.1, Lane Core N1): the modules' state sections and the core's keep/drop rules, one helper for op 0's answer and
@@ -174,6 +282,11 @@ namespace
     };
     std::map<uint8, MWStateSectionRegistration> s_mwStateSections;
     bool s_mwStateSectionsFrozen = false;
+}
+
+bool IsMWRaceChangeOffered()
+{
+    return sConfigMgr->GetOption<bool>("MW.RaceChange.Enable", false, false);
 }
 
 void RegisterMWStateSection(uint8 world, uint8 sectionId, char const* owner)
@@ -343,10 +456,11 @@ void WorldSession::HandleMWCharacterServiceOpcode(WorldPacket& recvData)
         return;
     }
     recvData >> request->type;
-    if (request->type != MW_CHARACTER_SERVICE_FULL_RESET)
+    if (request->type != MW_CHARACTER_SERVICE_FULL_RESET && !(request->type == MW_CHARACTER_SERVICE_RACE_CHANGE && IsMWRaceChangeOffered()))
     {
         recvData.rfinish();
-        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_NOT_SUPPORTED, Acore::StringFormat("type {} is not supported", uint32(request->type)));
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_NOT_SUPPORTED, request->type == MW_CHARACTER_SERVICE_RACE_CHANGE ?
+            std::string("type 2, the Race change, is not offered (MW.RaceChange.Enable = 0)") : Acore::StringFormat("type {} is not supported", uint32(request->type)));
         return;
     }
 
@@ -360,7 +474,7 @@ void WorldSession::HandleMWCharacterServiceOpcode(WorldPacket& recvData)
     CharacterCreateInfo& info = request->info;
     recvData >> info.Race >> info.Gender >> info.Skin >> info.Face >> info.HairStyle >> info.HairColor >> info.FacialHair;
 
-    // The create block, required for a Full reset (Read takes no block, present false, as success), then its shape.  There is no class byte on
+    // The create block, required for both types (Read takes no block, present false, as success), then its shape.  There is no class byte on
     // this wire: section 5's world 0 class is the WoW class (the create rule "the packet's class byte is world 0's class" holds by construction),
     // so it must be there and be a WoW class
     {
@@ -453,7 +567,25 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
     std::string const knownTitlesStr = fields[5].Get<std::string>();
     uint32 const storedMap = fields[6].Get<uint16>();
 
-    if (!(atLoginFlags & MW_AT_LOGIN_FULL_RESET))
+    // MW-DEV 18.27 piece 2: a Race change waits for a pending Full reset, and everything but the race and the looks must be as stored
+    bool const isRaceChange = request->type == MW_CHARACTER_SERVICE_RACE_CHANGE;
+    if (isRaceChange)
+    {
+        if (!(atLoginFlags & MW_AT_LOGIN_RACE_CHANGE) || (atLoginFlags & MW_AT_LOGIN_FULL_RESET))
+        {
+            RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_NOT_FLAGGED, (atLoginFlags & MW_AT_LOGIN_FULL_RESET) ? "a Full reset is pending: it goes before a Race change"
+                : "no Race change is pending");
+            return;
+        }
+        std::string why;
+        uint8 const lockReason = CheckRaceChangeLocks(info, block, holder, storedRace, storedGender, storedClass, why);
+        if (lockReason != MW_CHARACTER_SERVICE_REASON_NONE)
+        {
+            RefuseMWCharacterService(op, guid, lockReason, why);
+            return;
+        }
+    }
+    else if (!(atLoginFlags & MW_AT_LOGIN_FULL_RESET))
     {
         RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_NOT_FLAGGED, "no Full reset is pending");
         return;
@@ -573,6 +705,16 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
         }
         if (secondaryWorld == MW_WORLD_AZEROTH)
             seated.emplace_back(MWClassId(MW_WORLD_AZEROTH, uint16(secondaryKey)), uint8(secondaryKey));
+        // Piece 2: a Race change keeps an applied reset's waiting picks (a Full reset rewrites them), so what they seat needs a start for the race too
+        if (isRaceChange)
+            if (PreparedQueryResult picks = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_PICKS))
+                do
+                {
+                    Field* row = picks->Fetch();
+                    MWClassId const cls(row[0].Get<uint8>(), row[1].Get<uint16>());
+                    if (cls.world == MW_WORLD_AZEROTH || row[2].Get<uint8>() == MW_CREATE_SLOT_PRIMARY)
+                        seated.emplace_back(cls, cls.world == MW_WORLD_AZEROTH ? uint8(cls.id) : sMWClassMgr->GetClassByte(cls));
+                } while (picks->NextRow());
         for (auto const& [cls, classByte] : seated)
             if (!classByte || !sObjectMgr->GetPlayerInfo(info.Race, classByte))
             {
@@ -659,6 +801,7 @@ void WorldSession::HandleMWCharacterServiceApply(std::shared_ptr<MWCharacterServ
     ObjectGuid const guid = request->guid;
     uint8 const op = request->op;
     uint8 const type = request->type;
+    bool const isRaceChange = type == MW_CHARACTER_SERVICE_RACE_CHANGE;
     CharacterCreateInfo& info = request->info;
     MWCreateBlock& block = info.MWCreate;
     bool const raceChanged = request->raceChanged;
@@ -759,10 +902,12 @@ void WorldSession::HandleMWCharacterServiceApply(std::shared_ptr<MWCharacterServ
         _AppendRaceFactionChange(change, *cached, storedRace, storedClass, cached->Level, knownTitlesStr, trans, options);
     }
 
-    // Each section-4 world: the new gender, set up; an existing row keeps its other flag bits
+    // Each section-4 world: the new gender, set up; an existing row keeps its other flag bits.  A Race change's are as stored: nothing to write
     std::string worldsText;
     for (MWCreateIdentity const& identity : block.identities)
     {
+        if (isRaceChange)
+            break;
         CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPS_MW_CHARACTER_IDENTITY_SETUP);
         stmt->SetData(0, lowGuid);
         stmt->SetData(1, identity.world);
@@ -772,7 +917,9 @@ void WorldSession::HandleMWCharacterServiceApply(std::shared_ptr<MWCharacterServ
         worldsText += Acore::StringFormat("{}{}:{}", worldsText.empty() ? "" : " ", uint32(identity.world), GenderText(identity.gender));
     }
 
-    // The service picks (sections 1 and 5), rewritten: 1C's landing seats them at the next login
+    // The service picks (sections 1 and 5), rewritten: 1C's landing seats them at the next login.  A Race change picks nothing, and an applied reset's
+    // waiting picks stay
+    if (!isRaceChange)
     {
         CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_SERVICE_PICKS);
         stmt->SetData(0, lowGuid);
@@ -782,6 +929,8 @@ void WorldSession::HandleMWCharacterServiceApply(std::shared_ptr<MWCharacterServ
     uint32 const now = uint32(GameTime::GetGameTime().count());
     for (MWCreateClass const& entry : block.classes)
     {
+        if (isRaceChange)
+            break;
         CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_SERVICE_PICK);
         stmt->SetData(0, lowGuid);
         stmt->SetData(1, entry.world);
@@ -798,11 +947,11 @@ void WorldSession::HandleMWCharacterServiceApply(std::shared_ptr<MWCharacterServ
     sScriptMgr->OnMWCharacterService(guid, type, info, trans);
     sScriptMgr->OnMWCharacterServiceWithState(guid, type, info, stateHolder, trans);   // 18.27b
 
-    // at_login: the Full reset done; the achievement recheck and the resurrect as the stock faction change (relative updates, so a flag set
+    // at_login: the service done; the achievement recheck and the resurrect as the stock faction change (relative updates, so a flag set
     // meanwhile is kept).  AT_LOGIN_RESURRECT: the login's LoadCorpse spawns the bones
     {
         CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_REM_AT_LOGIN_FLAG);
-        stmt->SetData(0, uint16(MW_AT_LOGIN_FULL_RESET));
+        stmt->SetData(0, uint16(isRaceChange ? MW_AT_LOGIN_RACE_CHANGE : MW_AT_LOGIN_FULL_RESET));
         stmt->SetData(1, lowGuid);
         trans->Append(stmt);
         stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_ADD_AT_LOGIN_FLAG);
@@ -813,12 +962,15 @@ void WorldSession::HandleMWCharacterServiceApply(std::shared_ptr<MWCharacterServ
 
     std::string const summary = Acore::StringFormat("role {} and {}, alignment {}, gender {} to {}, race {} to {}{}; worlds {}; picks {}", uint32(block.role),
         uint32(block.secondaryRole), uint32(block.alignment), GenderText(storedGender), GenderText(info.Gender), uint32(storedRace), uint32(info.Race),
-        !raceChanged ? "" : factionChange ? " (a faction change)" : " (the same faction)", worldsText, picksText);
+        !raceChanged ? "" : factionChange ? " (a faction change)" : " (the same faction)", isRaceChange ? "kept" : worldsText, isRaceChange ? "none" : picksText);
 
     _mwServiceInFlight = true;
-    AddTransactionCallback(CharacterDatabase.AsyncCommitTransaction(trans)).AfterComplete([this, guid, op, gender = info.Gender, race = info.Race, summary](bool success)
+    if (isRaceChange)
+        _mwRaceChangeCommitting = guid;
+    AddTransactionCallback(CharacterDatabase.AsyncCommitTransaction(trans)).AfterComplete([this, guid, op, type, gender = info.Gender, race = info.Race, summary](bool success)
     {
         _mwServiceInFlight = false;
+        _mwRaceChangeCommitting.Clear();
         if (!success)
         {
             RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_DB_FAILURE, "the transaction did not commit; nothing changed");
@@ -833,9 +985,9 @@ void WorldSession::HandleMWCharacterServiceApply(std::shared_ptr<MWCharacterServ
         }
 
         SendMWCharacterServiceAnswer(op, guid, uint8(RESPONSE_SUCCESS), MW_CHARACTER_SERVICE_REASON_NONE);
-        LOG_INFO("server.mwclass", "character service: account {} character {} Full reset applied ({})", GetAccountId(), guid.GetCounter(), summary);
+        LOG_INFO("server.mwclass", "character service: account {} character {} {} applied ({})", GetAccountId(), guid.GetCounter(), ServiceName(type), summary);
 
-        // The list again, as MW-DEVOPS's handoff asks for it (an announced session gets the framed list, now without MW_ENUM_CHAR_FULL_RESET)
+        // The list again, as MW-DEVOPS's handoff asks for it (an announced session gets the framed list, now without the service's bit)
         if (!GetPlayer() && !PlayerLoading())
         {
             WorldPacket empty(CMSG_CHAR_ENUM, 0);
@@ -919,7 +1071,8 @@ void WorldSession::HandleMWCharacterServiceState(ObjectGuid guid, MWCharacterSer
     uint32 const atLoginFlags = fields[0].Get<uint16>();
     uint8 const storedGender = fields[2].Get<uint8>();
     uint32 const mapId = fields[6].Get<uint16>();
-    uint8 const pendingType = (atLoginFlags & MW_AT_LOGIN_FULL_RESET) ? uint8(MW_CHARACTER_SERVICE_FULL_RESET) : uint8(0);
+    uint8 const pendingType = (atLoginFlags & MW_AT_LOGIN_FULL_RESET) ? uint8(MW_CHARACTER_SERVICE_FULL_RESET)
+        : (atLoginFlags & MW_AT_LOGIN_RACE_CHANGE) && IsMWRaceChangeOffered() ? uint8(MW_CHARACTER_SERVICE_RACE_CHANGE) : uint8(0);
 
     struct WorldState
     {
@@ -1001,6 +1154,13 @@ void WorldSession::HandleMWCharacterServiceState(ObjectGuid guid, MWCharacterSer
         {
             Field* row = picks->Fetch();
             setPick(row[0].Get<uint8>(), row[2].Get<uint8>(), row[1].Get<uint16>());
+            // Piece 2: a Race change is locked to the waiting reset's roles and alignment (CheckRaceChangeLocks); a Full reset's answer keeps those in force
+            if (pendingType == MW_CHARACTER_SERVICE_RACE_CHANGE)
+            {
+                role = row[3].Get<uint8>();
+                secondaryRole = row[4].Get<uint8>();
+                alignment = row[5].Get<uint8>();
+            }
         } while (picks->NextRow());
     }
     else

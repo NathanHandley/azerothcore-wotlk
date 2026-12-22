@@ -1156,6 +1156,15 @@ void WorldSession::HandlePlayerLoginOpcode(WorldPacket& recvData)
     // MW-DEV 18.19a (MWLoginIdentity.h): an accepted request for this character goes with this login; any other is dropped
     TakeMWLoginIdentityForLogin(playerGuid);
 
+    // MW-DEV 18.27 piece 2: a waiting Race change does not refuse the login as a Full reset does, so its commit has to: a login that read the rows from
+    // before the commit would save the old race and the flag back over it.  The commit's answer (milliseconds) ends it
+    if (_mwRaceChangeCommitting == playerGuid)
+    {
+        LOG_INFO("server.mwclass", "character service: login refused: account {} character {}'s Race change is being written", GetAccountId(), playerGuid.GetCounter());
+        SendCharLoginFailed(LoginFailureReason::Failed);
+        return;
+    }
+
     // pussywizard:
     if (WorldSession* sess = sWorldSessionMgr->FindOfflineSessionForCharacterGUID(playerGuid.GetCounter()))
     {
