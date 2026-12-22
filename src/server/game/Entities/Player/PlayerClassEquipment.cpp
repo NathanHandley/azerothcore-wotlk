@@ -506,6 +506,14 @@ Item* Player::GetClassLookItem(uint8 classSlot, uint8 group) const
         return nullptr;
     if (group == EQUIPMENT_SLOT_BACK && HasPlayerFlag(PLAYER_FLAGS_HIDE_CLOAK))
         return nullptr;
+    return GetClassSetItem(classSlot, group);
+}
+
+// MergedWorlds T1310 C: GetClassLookItem without the hidden helm and cloak
+Item* Player::GetClassSetItem(uint8 classSlot, uint8 group) const
+{
+    if (group >= MW_EQUIP_GROUP_COUNT)
+        return nullptr;
     bool const stockGroup = group < EQUIPMENT_SLOT_END;
     if (classSlot == 0xFF || !m_mwClassSet.loaded)
         return stockGroup ? GetItemByPos(INVENTORY_SLOT_BAG_0, group) : GetClassContainerItemInEffect(group);

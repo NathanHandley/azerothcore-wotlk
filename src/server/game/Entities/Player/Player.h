@@ -2328,6 +2328,8 @@ public:
     // (a worn item no seated class owns, e.g. a Ragnarok item, _DeriveMissingEquipChoices) shows the class's container item or nothing for a class
     // slot, never that worn item
     [[nodiscard]] Item* GetClassLookItem(uint8 classSlot, uint8 group) const;
+    // MergedWorlds T1310 C: the item a seated class has in this place, worn now or kept for it; a hidden helm or cloak too
+    [[nodiscard]] Item* GetClassSetItem(uint8 classSlot, uint8 group) const;
     // Stage 8 chunk 8.5b (research 12 sections 6.3 and 6.4; E:\MW\SHARED.md section 10): the item of group 19 (Face), 20 (Arms), 21 (Ammunition, R8a-5)
     // or 22 (Instrument, T1174-C) whose stats and equip
     // spells are applied right now, from its class's container (the chosen class's unbroken item there), or null; null for any other group.  The one

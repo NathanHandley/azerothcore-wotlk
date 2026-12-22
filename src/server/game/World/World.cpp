@@ -70,6 +70,7 @@
 #include "MWSelfTest.h"
 #include "MWTransmogImport.h"        // MW-DEV 66j
 #include "MWWorldTeleport.h"
+#include "MWAssault.h"
 #include "MWMetaMgr.h"
 #include "MWCurrencies.h"
 #include "MWModuleGuardians.h"
@@ -1142,6 +1143,7 @@ void World::SetInitialWorldSettings()
     // the class ownership below, which takes the character-wide spells it registers
     LOG_INFO("server.loading", "Loading MergedWorlds world teleports...");
     MWWorldTeleport::Load();
+    MWAssault::Load();
 
     // MergedWorlds class system: which class owns each spell and skill line, and what is character-wide (MWClassOwnership.cpp).  After every
     // spell and skill store is final and the modules registered their world handlers (OnAfterConfigLoad); frozen from here on

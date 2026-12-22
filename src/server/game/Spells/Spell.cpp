@@ -36,6 +36,7 @@
 #include "Log.h"
 #include "LootMgr.h"
 #include "MWAbilityLink.h"
+#include "MWAssault.h"
 #include "MWMeta.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -4918,6 +4919,13 @@ void Spell::WriteCastResultInfo(WorldPacket& data, Player* caster, SpellInfo con
         case SPELL_FAILED_EQUIPPED_ITEM_CLASS:
         case SPELL_FAILED_EQUIPPED_ITEM_CLASS_MAINHAND:
         case SPELL_FAILED_EQUIPPED_ITEM_CLASS_OFFHAND:
+            // MergedWorlds T1310 C: a ranged Assault asks for its class's own ranged weapon; its row names none, because the worn one may be another class's
+            if (MWAssault::Row const* assault = MWAssault::Find(spellInfo->Id); assault && assault->ranged)
+            {
+                data << uint32(ITEM_CLASS_WEAPON);
+                data << uint32(MWAssault::RANGED_WEAPON_MASK);
+                break;
+            }
             data << uint32(spellInfo->EquippedItemClass);
             data << uint32(spellInfo->EquippedItemSubClassMask);
             break;
