@@ -391,6 +391,14 @@ void MWMetaPetKeys::ReleaseCharm(Player* player, Unit* charm)
         player->StopCastingCharm();
 }
 
+void MWMetaPetKeys::HandleCharmRelease(Player* charmer, Unit* released, CharmType type)
+{
+    if (!charmer || type != CHARM_TYPE_CHARM || !released->IsCreature() || !released->GetCharmInfo() || !Holds(charmer, MW_META_STAT_PUPPETMASTER))
+        return;
+    if (released->ToCreature()->HasReactState(REACT_PASSIVE))
+        released->ToCreature()->SetReactState(REACT_AGGRESSIVE);
+}
+
 bool MWMetaPetKeys::HandleCharmEnd(Player* charmer, Unit* released, CharmType type)
 {
     if (type == CHARM_TYPE_CHARM && released->IsCreature())

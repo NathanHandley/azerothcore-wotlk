@@ -84,6 +84,8 @@ namespace MWMetaPetKeys
     void EndSecondCharm(Player* player);
     // The pet bar's Dismiss: the named charm only
     void ReleaseCharm(Player* player, Unit* charm);
+    // Unit::RemoveCharmedBy, before the released creature turns on its charmer: a "passive" one (its pet bar stance) would go home instead of berserk
+    void HandleCharmRelease(Player* charmer, Unit* released, CharmType type);
     // Unit::RemoveCharmedBy, after the charm is off: the released creature goes berserk; true when another charm is still there (and has the bar)
     bool HandleCharmEnd(Player* charmer, Unit* released, CharmType type);
     // A pet bar command on a charm: whether member takes it (stock: same entry).  Orders and stances go to both charms, Dismiss to the named one only

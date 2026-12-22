@@ -15498,6 +15498,9 @@ void Unit::RemoveCharmedBy(Unit* charmer)
 
     _charmThreatInfo.clear();
 
+    // MergedWorlds T1314 (Meta 72 Puppetmaster): one kept on "passive" would go home below instead of fighting; the charm info gives its own state back
+    MWMetaPetKeys::HandleCharmRelease(playerCharmer, this, type);
+
     if (Creature* creature = ToCreature())
     {
         // Vehicle should not attack its passenger after he exists the seat
