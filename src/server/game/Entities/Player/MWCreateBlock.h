@@ -110,7 +110,9 @@ struct MWCreateBlock
 // MW-DEV 18.27 1A (BUILD-PLAN-1A row 5, Lane Core review (1)): the core's rules for sections 1, 4 and 5 against the class registry (CharacterHandler.cpp,
 // research 18 chunk 18.4a's body unchanged), shared by the creation and the character service's Full reset (D514: "the same section checks as
 // Create").  Drops a not-offered class with its world's section 4 entry (never the Primary); false: refused, error says which rule.  The world thread
-bool CheckMWCreateBlock(MWCreateBlock& block, uint8 race, uint8 packetGender, std::string& error);
+// needsNorrath (18.27 piece 2): an offered Norrath must be set up; false for the Race change, which sets up no world, so a character that never had
+// Norrath set up (made or reset while EverQuest was off) goes without it
+bool CheckMWCreateBlock(MWCreateBlock& block, uint8 race, uint8 packetGender, std::string& error, bool needsNorrath = true);
 
 // MW-DEV 18.27 1A: the module bytes after the create block (the rest of the packet, at most 64; more, or none: nothing is taken and the packet is
 // finished), as create reads them (CharacterHandler.cpp), so the character service hands modules the same CharacterCreateInfo::ModData

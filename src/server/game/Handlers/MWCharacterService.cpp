@@ -591,9 +591,10 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
         return;
     }
 
-    // D514: the same section checks as Create, with the packet's race and gender (drops a not-offered world's entries, never the Primary)
+    // D514: the same section checks as Create, with the packet's race and gender (drops a not-offered world's entries, never the Primary).  A Race
+    // change sets up no world: CheckRaceChangeLocks had exactly the set-up ones sent, so a Norrath never set up is not asked for
     std::string error;
-    if (!CheckMWCreateBlock(block, info.Race, info.Gender, error))
+    if (!CheckMWCreateBlock(block, info.Race, info.Gender, error, !isRaceChange))
     {
         RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_CLASS_CLOSED, error);
         return;

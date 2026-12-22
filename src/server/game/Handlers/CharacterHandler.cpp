@@ -528,7 +528,7 @@ void ReadModDataFromPacket(ByteBuffer& recvData, std::vector<uint8>& modDataOut)
 // section 4 entry (D515: that world is not set up), unless it was to be the Primary.  False: refused, error says which rule
 // MW-DEV 18.27 1A (Lane Core review (1)): declared in MWCreateBlock.h and no longer static, so the character service's Full reset runs the same
 // section checks as Create (D514); the body is unchanged
-bool CheckMWCreateBlock(MWCreateBlock& block, uint8 race, uint8 packetGender, std::string& error)
+bool CheckMWCreateBlock(MWCreateBlock& block, uint8 race, uint8 packetGender, std::string& error, bool needsNorrath)
 {
     if (block.role == MW_ROLE_UNSET || block.role >= MAX_MW_ROLES || block.secondaryRole == MW_ROLE_UNSET || block.secondaryRole >= MAX_MW_ROLES
         || block.role == block.secondaryRole)
@@ -581,7 +581,7 @@ bool CheckMWCreateBlock(MWCreateBlock& block, uint8 race, uint8 packetGender, st
     for (MWClassId const& cls : sMWClassMgr->GetClassIds())
         if (cls.world == MW_WORLD_NORRATH && sMWClassMgr->IsClassOffered(cls))
             norrathOffered = true;
-    if (norrathOffered && !block.GetIdentity(MW_WORLD_NORRATH))
+    if (needsNorrath && norrathOffered && !block.GetIdentity(MW_WORLD_NORRATH))
     {
         error = "world 5 is offered but not set up";
         return false;
