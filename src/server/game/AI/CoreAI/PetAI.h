@@ -70,6 +70,12 @@ public:
 
     void PetStopAttack() override;
 
+    // MergedWorlds (MW-DEV CORE-QUEUE 8m-B, PLAN-8M-B Rev 1 M3): the autocast step and its ally set, for a pet and for a charmed creature that keeps its
+    // own AI (SmartAI): one rule for both
+    static void UpdateAutocast(Creature* me, GuidSet const& allies);
+    static void FillAllies(Creature* me, GuidSet& allies);
+    static bool CanAttackAs(Creature* me, Unit* target, SpellInfo const* spellInfo = nullptr);
+
 private:
     bool _isVisible(Unit*) const;
     bool _needToStop(void);

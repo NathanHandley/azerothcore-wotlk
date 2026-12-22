@@ -335,10 +335,22 @@ public:
     bool isRegeneratingHealth() { return m_regenHealth; }
     void SetRegeneratingHealth(bool enable) { m_regenHealth = enable; }
     void SetRegeneratingPower(bool enable) { m_regenPower = enable; }
-    [[nodiscard]] virtual uint8 GetPetAutoSpellSize() const { return MAX_SPELL_CHARM; }
+    // MergedWorlds (MW-DEV CORE-QUEUE 8m-A): the authored 4 (stock), then the charm's list (MWCharmSpells.h): a listed entry autocasts while its
+    // state is ACT_ENABLED, on the bar or not (O-247); an authored entry in the list never answers here (stock's _charmspells do)
+    [[nodiscard]] virtual uint8 GetPetAutoSpellSize() const
+    {
+        return uint8(MAX_SPELL_CHARM + (m_charmInfo ? std::min<std::size_t>(m_charmInfo->GetMWCharmSpells().size(), MW_CHARM_SPELLS_MAX) : 0));
+    }
     [[nodiscard]] virtual uint32 GetPetAutoSpellOnPos(uint8 pos) const
     {
-        if (pos >= MAX_SPELL_CHARM || m_charmInfo->GetCharmSpell(pos)->GetType() != ACT_ENABLED)
+        if (pos >= MAX_SPELL_CHARM)
+        {
+            if (!m_charmInfo || pos - MAX_SPELL_CHARM >= m_charmInfo->GetMWCharmSpells().size())
+                return 0;
+            MWCharmSpell const& entry = m_charmInfo->GetMWCharmSpells()[pos - MAX_SPELL_CHARM];
+            return entry.IsListed() && entry.State == ACT_ENABLED ? entry.SpellId : 0;
+        }
+        if (m_charmInfo->GetCharmSpell(pos)->GetType() != ACT_ENABLED)
             return 0;
         else
             return m_charmInfo->GetCharmSpell(pos)->GetAction();

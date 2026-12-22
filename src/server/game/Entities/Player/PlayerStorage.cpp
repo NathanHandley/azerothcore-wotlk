@@ -6707,6 +6707,8 @@ bool Player::LoadFromDB(ObjectGuid playerGuid, CharacterDatabaseQueryHolder cons
         loginPrimary);
     // Stage 10 chunk 10.11: the remembered class set of each place, with the set (memory only after this; written by a border and the save)
     _LoadClassWorldSets(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_WORLD_SETS));
+    // MW-DEV 18.27 1C: the character service's picks, landed on the arrival flow (_UpdateBorderArrival)
+    _LoadServicePicks(holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_MW_SERVICE_PICKS));
     // Research 18 chunk 18.3: a character with no identity rows (made after the backfill and before chunk 18.4) gets the backfill's, written at once
     _FillMissingIdentities(classRecords);
     // 30-M2a: Meta Progression, once the class set and the roles are in place (memory; a change found here is announced once in the world)
@@ -7067,8 +7069,12 @@ void Player::PrepareForProfileSwap(GuidUnorderedSet const* keptSummons)
     if (duel)
         DuelComplete(DUEL_INTERRUPTED);
 
-    // The pet is saved as the profile's current pet, as a logout leaves it, so it comes back with the profile
-    if (Pet* pet = GetPet())
+    // The pet is saved as the profile's current pet, as a logout leaves it, so it comes back with the profile.  MergedWorlds 24-P3b (Rev 1 B.2,
+    // S2): with class pets on, every class pet: the focused one at slot 0, each held one at 101, their PetInfos kept (CurrentPet, ClassPets), so a
+    // switch that does not commit brings them all back from memory (LoadPet).  No handover (AS_CURRENT); put-away entries are left to the reload
+    if (IsClassPetsEnabled())
+        RemoveAllClassPets(PET_SAVE_AS_CURRENT);
+    else if (Pet* pet = GetPet())
         RemovePet(pet, PET_SAVE_AS_CURRENT);
 
     ClearAllReactives();
@@ -7373,10 +7379,12 @@ void Player::_LoadProfileSwapItems(PreparedQueryResult result, PreparedQueryResu
 bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std::unordered_set<uint32> const& keptAuraSpellIds)
 {
     PreparedQueryResult result = holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_FROM);
-    if (!result || !IsInWorld() || !IsAlive() || GetPet())
+    // MergedWorlds 24-P3b (Rev 1 B.2, S3): any live class pet refuses too (PrepareForProfileSwap left none; this guards a stray path)
+    bool const petOut = GetPet() || (IsClassPetsEnabled() && HasAnyLiveClassPet());
+    if (!result || !IsInWorld() || !IsAlive() || petOut)
     {
         LOG_ERROR("entities.player", "Player::ReloadProfileFromDB: player ({}, name: '{}') can't take on a swapped profile (row found: {}, in world: {}, alive: {}, pet out: {})",
-                  GetGUID().ToString(), GetName(), result ? 1 : 0, IsInWorld() ? 1 : 0, IsAlive() ? 1 : 0, GetPet() ? 1 : 0);
+                  GetGUID().ToString(), GetName(), result ? 1 : 0, IsInWorld() ? 1 : 0, IsAlive() ? 1 : 0, petOut ? 1 : 0);
 
         // The database holds the swapped profile and this object the one before it.  Saving would write the old profile over the new one, so
         // this object never saves again: the caller has to disconnect the player, and the next login loads what the database holds
@@ -7479,7 +7487,7 @@ bool Player::ReloadProfileFromDB(CharacterDatabaseQueryHolder const& holder, std
     SetDivider();
 
     m_petStable.reset();
-    m_temporaryUnsummonedPetNumber = 0;
+    _ClearClassPetState();      // MergedWorlds 24-P3 (Rev 1 A.3): all four temporary entries (the stock number is the focused bucket's), the focus bucket
     m_oldpetspell = 0;
 
     // MergedWorlds class switch (stage 4, step 9c): the new class byte, once everything of the old class is off (the aura and item removal above
@@ -8780,8 +8788,162 @@ void Player::LoadPet()
     // just not added to the map
     if (m_petStable && IsInWorld())
     {
+        // MergedWorlds 24-P3 (Rev 1 C.5): the focused pet and every held one
+        if (IsClassPetsEnabled())
+        {
+            _LoadClassPets();
+            return;
+        }
+
         Pet* pet = new Pet(this);
         if (!pet->LoadPetFromDB(this, 0, 0, true))
+            delete pet;
+    }
+}
+
+// MergedWorlds 24-P3 (Rev 1 C.5, C.7, Q-T): run with the class set loaded (login, FinishProfileSwap, a switch that did not commit).
+//  1. The focused pet: of CurrentPet and the second slot-0 row (ClassPets, WasCurrent), the one whose class is seated first (Primary, Secondary,
+//     Bonus, then none).  When neither is seated (a stale row) or there is no slot-0 row, the first seated class's ClassPets row is promoted.
+//     A slot-0 row that is not chosen waits in ClassPets: held if its class is seated, else left alone.
+//  2. Every other ClassPets row whose class is seated and usable at the place loads held, one per bucket.  A second row of a bucket already out
+//     (bad data) stays in memory as an unslotted row (logged once); its row is not touched.
+//  Nothing is deleted; the next save writes each row's slot from its held flag.  A mounted login records each into its bucket (LoadPetFromDB)
+void Player::_LoadClassPets()
+{
+    PetStable& petStable = *m_petStable;
+
+    // Review P3a-6: pets already out (a class switch that kept held pets, a focused pet out) are never chosen, moved or loaded again; a live
+    // focused pet keeps the focus, and every live class pet's bucket counts as out in step 2
+    bool const focusLive = GetPet() != nullptr || (petStable.CurrentPet && _IsPetNumberLive(petStable.CurrentPet->PetNumber));
+
+    // 1. the focus
+    int32 chosen = -2;                  // -2 none, -1 CurrentPet, else the ClassPets index
+    uint8 chosenBucket = MAX_MW_PET_BUCKETS;
+    bool seated = false;
+    if (focusLive)
+        chosen = -3;                    // -3: the focus is out already (nothing below chooses or loads one)
+    else if (petStable.CurrentPet)
+    {
+        uint8 const bucket = _PetInfoBucket(*petStable.CurrentPet, seated);
+        if (seated)
+        {
+            chosen = -1;
+            chosenBucket = bucket;
+        }
+    }
+    for (int32 i = 0; chosen != -3 && i < int32(petStable.ClassPets.size()); ++i)
+    {
+        if (!petStable.ClassPets[i].WasCurrent || _IsPetNumberLive(petStable.ClassPets[i].PetNumber))
+            continue;
+        uint8 const bucket = _PetInfoBucket(petStable.ClassPets[i], seated);
+        if (seated && bucket < chosenBucket)
+        {
+            chosen = i;
+            chosenBucket = bucket;
+        }
+    }
+    // MergedWorlds 24-P3b (S5, Q-1): no promote while the frame holds the dismiss-first guardian noted at its cast (one a class switch kept:
+    // Feral Spirit, Shadowfiend); the rows load held, as before the switch, and the handover promotes one when the guardian ends (Unit::SetMinion)
+    ObjectGuid const framedGuardian = (chosen == -2 && GetMinionGUID() && GetMinionGUID() == m_mwSlotGuardian) ? m_mwSlotGuardian : ObjectGuid::Empty;
+    if (framedGuardian)
+    {
+        Creature const* guardian = IsInWorld() ? GetMap()->GetCreature(framedGuardian) : nullptr;
+        LOG_DEBUG("entities.pet", "MergedWorlds 24-P3b: {}: no held pet takes the focus: slot guardian {} (entry {}, spell {}) holds the frame", GetName(),
+            framedGuardian.ToString(), guardian ? guardian->GetEntry() : 0, guardian ? guardian->GetUInt32Value(UNIT_CREATED_BY_SPELL) : 0);
+    }
+    else if (chosen == -2)
+    {
+        for (int32 i = 0; i < int32(petStable.ClassPets.size()); ++i)
+        {
+            if (_IsPetNumberLive(petStable.ClassPets[i].PetNumber))
+                continue;
+            uint8 const bucket = _PetInfoBucket(petStable.ClassPets[i], seated);
+            if (seated && bucket < chosenBucket)
+            {
+                chosen = i;
+                chosenBucket = bucket;
+            }
+        }
+    }
+
+    if (chosen >= 0)
+    {
+        // The chosen row takes CurrentPet; a slot-0 row there (lower in the seat order, or stale) waits in ClassPets
+        PetStable::PetInfo chosenInfo = std::move(petStable.ClassPets[chosen]);
+        petStable.ClassPets.erase(petStable.ClassPets.begin() + chosen);
+        chosenInfo.WasCurrent = false;
+        if (petStable.CurrentPet)
+        {
+            petStable.CurrentPet->WasCurrent = true;
+            petStable.ClassPets.push_back(std::move(*petStable.CurrentPet));
+        }
+        petStable.CurrentPet = std::move(chosenInfo);
+        LOG_DEBUG("entities.pet", "MergedWorlds 24-P3: {} login: pet number {} (bucket {}) takes the focus", GetName(), petStable.CurrentPet->PetNumber,
+            uint32(chosenBucket));
+    }
+
+    // No row of a seated class at all: CurrentPet still loads as stock (its own class or none decides nothing more here)
+    if (chosen == -2 && petStable.CurrentPet)
+        chosenBucket = _PetInfoBucket(*petStable.CurrentPet, seated);
+
+    uint32 const focusedNumber = (petStable.CurrentPet && !focusLive) ? petStable.CurrentPet->PetNumber : 0;
+    if (focusedNumber)
+    {
+        m_mwFocusedBucket = chosenBucket < MAX_MW_PET_BUCKETS ? chosenBucket : MW_PET_BUCKET_CHARACTER;
+        Pet* pet = new Pet(this);
+        if (!pet->LoadPetFromDB(this, 0, 0, true))
+            delete pet;
+    }
+
+    // 2. the held pets
+    bool bucketOut[MAX_MW_PET_BUCKETS] = { };
+    if (focusedNumber && chosenBucket < MAX_MW_PET_BUCKETS)
+        bucketOut[chosenBucket] = true;
+    for (Pet* live : GetClassPets())
+    {
+        uint8 const bucket = _ClassPetBucket(live->GetGUID());
+        bucketOut[bucket < MAX_MW_PET_BUCKETS ? bucket : BucketForPet(live)] = true;
+    }
+
+    std::vector<uint32> heldNumbers;
+    std::vector<uint32> extraNumbers;
+    for (PetStable::PetInfo& info : petStable.ClassPets)
+    {
+        info.WasCurrent = false;
+        if (_IsPetNumberLive(info.PetNumber))
+            continue;                           // out already (review P3a-6)
+        // Review P3a-8: the place test takes the world the bucket was resolved from (an unstamped row's raw MWWorld is MW_CLASS_WORLD_NONE)
+        uint8 world = MW_CLASS_WORLD_NONE;
+        uint8 const bucket = _PetInfoBucket(info, seated, &world);
+        if (!seated || !_IsClassPetPlaceUsable(bucket, world))
+            continue;
+        if (bucketOut[bucket])
+        {
+            extraNumbers.push_back(info.PetNumber);
+            continue;
+        }
+        bucketOut[bucket] = true;
+        heldNumbers.push_back(info.PetNumber);
+    }
+
+    for (uint32 petNumber : extraNumbers)
+    {
+        auto itr = std::find_if(petStable.ClassPets.begin(), petStable.ClassPets.end(), [petNumber](PetStable::PetInfo const& info)
+        {
+            return info.PetNumber == petNumber;
+        });
+        if (itr == petStable.ClassPets.end())
+            continue;
+        LOG_INFO("entities.pet", "MergedWorlds 24-P3: {} pet number {}: a second pet row of a bucket already out, kept unslotted in memory (row not touched)",
+            GetName(), petNumber);
+        petStable.UnslottedPets.push_back(std::move(*itr));
+        petStable.ClassPets.erase(itr);
+    }
+
+    for (uint32 petNumber : heldNumbers)
+    {
+        Pet* pet = new Pet(this);
+        if (!pet->LoadPetFromDB(this, 0, petNumber, true, 0, false, true))
             delete pet;
     }
 }
@@ -9788,7 +9950,13 @@ void Player::SaveToDB(CharacterDatabaseTransaction trans, bool create, bool logo
         _SaveStats(trans);
 
     // save pet (hunter pet level and experience and all type pets health/mana).
-    if (Pet* pet = GetPet())
+    // MergedWorlds 24-P3 (Rev 1 A.6): every live class pet (a held one writes slot 101)
+    if (IsClassPetsEnabled())
+    {
+        if (IsInWorld())        // (GetPet() finds no pet out of world either)
+            ForEachClassPet([](Pet* classPet) { classPet->SavePetToDB(PET_SAVE_AS_CURRENT); });
+    }
+    else if (Pet* pet = GetPet())
         pet->SavePetToDB(PET_SAVE_AS_CURRENT);
 }
 

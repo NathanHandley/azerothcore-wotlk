@@ -539,6 +539,12 @@ public: /* PlayerScript */
     bool OnPlayerBeforePetCommand(Player* player, Unit* pet, uint8 flag, uint32 actionOrSpell, ObjectGuid target, Position const* dest); // MergedWorlds (MW-DEV CORE-QUEUE 8k C1)
     bool CanCreateCharacterWithSections(WorldSession* session, CharacterCreateInfo const& info, std::string& reason); // MergedWorlds research 18 chunk 18.4a
     void OnPlayerCreateSave(Player* player, CharacterDatabaseTransaction trans);                                      // MergedWorlds research 18 chunk 18.4a
+    bool CanMWCharacterService(uint32 accountId, ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, std::string& reason); // MW-DEV 18.27 1A
+    void OnMWCharacterService(ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, CharacterDatabaseTransaction trans);      // MW-DEV 18.27 1A
+    void OnMWCharacterServiceStateQuery(MWCharacterServiceStateHolder& holder, ObjectGuid guid);                                     // MW-DEV 18.27 1D
+    void OnMWCharacterServiceState(MWCharacterServiceStateHolder const& holder, ObjectGuid guid, std::vector<MWStateSection>& sections); // MW-DEV 18.27 1D
+    bool CanMWCharacterServiceWithState(uint32 accountId, ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, MWCharacterServiceStateHolder const& holder, std::string& reason); // MW-DEV 18.27b
+    void OnMWCharacterServiceWithState(ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, MWCharacterServiceStateHolder const& holder, CharacterDatabaseTransaction trans); // MW-DEV 18.27b
     bool OnPlayerDumpAllocateModuleId(std::string const& kind, std::string const& table, std::string const& column, uint32 oldId, uint32 oldCharGuid,
         uint32 newCharGuid, bool inDumpSet, uint32& newId);                                                            // MergedWorlds (O-295; inDumpSet Rev 3)
     void OnPlayerDumpLoaded(uint32 newCharGuid, PlayerDumpIdMaps const& maps, CharacterDatabaseTransaction trans);    // MergedWorlds (O-295)
@@ -644,6 +650,7 @@ public: /* UnitScript */
     void OnUnitDeath(Unit* unit, Unit* killer);
     void OnUnitSetShapeshiftForm(Unit* unit, uint8 form);
     bool OnCalculateMeleeDamage(Unit* attacker, Unit* victim, CalcDamageInfo* damageInfo); // MergedWorlds
+    void OnAfterRollMeleeOutcome(Unit* attacker, Unit* victim, WeaponAttackType attType, MeleeHitOutcome& outcome, uint8& mwOutcomeFlags); // MergedWorlds
     void OnUnitUpdateSpeed(Unit* unit, uint8 moveType, float& speed); // MergedWorlds
     bool IfNormalPlayerReaction(Player const* selfPlayer, Player const* targetPlayer, ReputationRank& repRank); // MergedWorlds
     bool IfNormalAttackTarget(Unit const* attacker, Unit const* target, SpellInfo const* bySpell, bool& isValid); // MergedWorlds
@@ -660,6 +667,7 @@ public: /* AllCreatureScript */
     void OnBeforeCreatureSelectLevel(CreatureTemplate const* cinfo, Creature* creature, uint8& level);
     void OnCreatureSelectLevel(CreatureTemplate const* cinfo, Creature* creature);
     void OnCreatureSaveToDB(Creature* creature);
+    bool OnCreatureBuildCharmSpells(Creature* charmed, Unit* charmer, CharmType type, MWCharmSpellList& list);     // MergedWorlds 8m-A
 
 public: /* AllGameobjectScript */
     void OnGameObjectSaveToDB(GameObject* go);

@@ -152,6 +152,7 @@ DumpTable const DumpTables[] =
     { "mw_character_combo_aura",        DTT_CHAR_TABLE   }, // MergedWorlds class system
     { "mw_character_power",             DTT_CHAR_TABLE   }, // MergedWorlds powers (step P7): parked stock power values
     { "mw_character_world_set",         DTT_CHAR_TABLE   }, // MergedWorlds class system (stage 10 chunk 10.11): the remembered class set of each place
+    { "mw_character_service_pick",      DTT_CHAR_TABLE   }, // MW-DEV 18.27 1A: the character service picks, landed at the next login (1C)
     { "mw_character_meta",              DTT_CHAR_TABLE   }, // MergedWorlds Meta Progression (30-M2a): state
     { "mw_character_meta_combo",        DTT_CHAR_TABLE   }, // MergedWorlds Meta Progression (30-M2a): one row per class combination copy
     { "mw_character_meta_node",         DTT_CHAR_TABLE   }, // MergedWorlds Meta Progression (30-M2a): held nodes per copy and spec
@@ -173,6 +174,26 @@ DumpTable const DumpTables[] =
     { "mw_character_inventory",         DTT_INVENTORY    }, // MergedWorlds class system (stage 9 chunk 9.1): the classes' carried inventories; guid, bag and item remapped as character_inventory's, the items come with item_instance (by owner)
     { "mod_everquest_character_aa",      DTT_CHAR_TABLE, true }, // MergedWorlds EverQuest AA (research 34 section 9.1, 34-A1): mod-everquest's, per class record
     { "mod_everquest_character_aa_rank", DTT_CHAR_TABLE, true }, // MergedWorlds EverQuest AA (research 34 section 9.1, 34-A1): mod-everquest's, the ranks bought
+    // MW-DEV F1 (PLAN-F1-EQPDUMP Rev 0): mod-everquest's other character tables.  mod-everquest has no id of its own: every table is keyed by the
+    // character guid (and eqclass, spell, ...), so no module id kind.  Its two per-account tables (mod_everquest_account_settings,
+    // custom_unlocked_appearances) stay with the account.  The tether instance ids are copied as characters.instance_id is (only ever compared with
+    // the player's own destination instance); class aura caster and item guids are copied as character_aura's are
+    { "mod_everquest_character_settings",        DTT_CHAR_TABLE, true, nullptr, nullptr, { { "mentorshipPetNumber", GUID_TYPE_PET } } }, // 0 = no mentorship pet
+    { "mod_everquest_characters",                DTT_CHAR_TABLE, true },
+    { "mod_everquest_character_adventurer_loss", DTT_CHAR_TABLE, true },
+    { "mod_everquest_character_class_action",    DTT_CHAR_TABLE, true },
+    { "mod_everquest_character_class_aura",      DTT_CHAR_TABLE, true },
+    { "mod_everquest_character_class_glyphs",    DTT_CHAR_TABLE, true },
+    { "mod_everquest_character_class_inventory", DTT_INVENTORY,  true }, // guid, bag and item as character_inventory's; the items come with item_instance (by owner)
+    { "mod_everquest_character_class_queststatus", DTT_CHAR_TABLE, true },
+    { "mod_everquest_character_class_queststatus_rewarded", DTT_CHAR_TABLE, true },
+    { "mod_everquest_character_class_skills",    DTT_CHAR_TABLE, true },
+    { "mod_everquest_character_class_spell",     DTT_CHAR_TABLE, true },
+    { "mod_everquest_character_class_talent",    DTT_CHAR_TABLE, true },
+    { "mod_everquest_character_death_talent_level", DTT_CHAR_TABLE, true },
+    { "mod_everquest_character_item_enchant_memory", DTT_CHAR_TABLE, true }, // itemEntry is a template
+    { "mod_everquest_character_light_source",    DTT_CHAR_TABLE, true },     // itemEntry is a template
+    { "mod_everquest_pet_death_talent_level",    DTT_CHAR_TABLE, true, "owner", nullptr, { { "petNumber", GUID_TYPE_PET } } }, // petNumber shares character_pet.id's map
     // MergedWorlds (O-295): mod-rowow's character tables.  First those keyed by the character guid; an identity column is a module id of kind
     // "rowow_identity" (slot 1's identity id is the character guid, the others mod-rowow's own); mod_rowow_world_identity.identity is a world code
     { "mod_rowow_identity_character",         DTT_CHAR_TABLE, true },
@@ -205,6 +226,37 @@ DumpTable const DumpTables[] =
     { "mod_rowow_identity_variable",          DTT_MODULE_ID_TABLE, true, nullptr,    "rowow_identity" },
     { "mod_rowow_identity_stowed_item",       DTT_MODULE_ID_TABLE, true, nullptr,    "rowow_identity", { { "item_guid", GUID_TYPE_ITEM } } },
     { "mod_rowow_identity_carried_pending",   DTT_MODULE_ID_TABLE, true, "identity", "rowow_identity", { { "item", GUID_TYPE_ITEM } } },
+    // MW-DEV COH-PDUMP (PLAN-COH-PDUMP Rev 0): mod-cityofheroes' character tables.  A hero id is a module id of kind "coh_hero": the character's
+    // first hero is its guid, a later one is mod-cityofheroes' own (its counter, from 0x40000000, below 0x80000000).  First those keyed by the
+    // character guid; a task force reward still owed gets a new row id (the task force id is kept: owed rewards are matched by it at login).
+    // A task force's membership and the task force itself are not carried (a loaded character is on no team; PLAN Q2)
+    { "mod_cityofheroes_character",           DTT_CHAR_TABLE, true, nullptr, nullptr, { { "hero_in_use", GUID_TYPE_MODULE_ID, "coh_hero" } } },
+    { "mod_cityofheroes_character_money",     DTT_CHAR_TABLE, true },
+    { "mod_cityofheroes_hero",                DTT_CHAR_TABLE, true, nullptr, nullptr, { { "hero_id", GUID_TYPE_MODULE_ID, "coh_hero" } } },
+    { "mod_cityofheroes_identity_costume",    DTT_CHAR_TABLE, true },
+    { "mod_cityofheroes_identity_pet",        DTT_CHAR_TABLE, true },
+    { "mod_cityofheroes_mission_return",      DTT_CHAR_TABLE, true },
+    { "mod_cityofheroes_taskforce_reward",    DTT_CHAR_TABLE, true, nullptr, nullptr, { { "id", GUID_TYPE_NULL } } },
+    // MW-DEV COH-PDUMP: those keyed by a hero id (a story key too is a hero id here; a task force's key, from 0x80000000, is never collected)
+    { "mod_cityofheroes_identity",            DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_action",     DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_badge",      DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_badge_stat", DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_boost",      DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_form",       DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_incarnate",  DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_power",      DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_power_cust", DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_reward_choice", DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_slot",       DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_temp_power", DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_story_arc",           DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_story_clue",          DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_story_contact",       DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_story_issued",        DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_story_souvenir",      DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_story_task",          DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_story_token",         DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
     { "mail",                           DTT_MAIL         },
     { "mail_items",                     DTT_MAIL_ITEM    }, // must be after mail
     { "pet_aura",                       DTT_PET_TABLE    }, // must be after character_pet
@@ -221,7 +273,8 @@ uint32 const DUMP_TABLE_COUNT = std::extent<decltype(DumpTables)>::value;
 char const* const ModuleIdKinds[] =
 {
     "rowow_identity",
-    "rowow_pet"
+    "rowow_pet",
+    "coh_hero" // MW-DEV COH-PDUMP: mod-cityofheroes' hero ids
 };
 
 // MergedWorlds (O-295): where a dump finds a character's module ids of a kind, for the DTT_MODULE_ID_TABLE rows of that kind: the values of Column
@@ -241,7 +294,9 @@ ModuleIdSource const ModuleIdSources[] =
     { "rowow_identity", "mod_rowow_identity_slot",      "identity", "guid" },
     { "rowow_identity", "mod_rowow_class_identity",     "identity", "guid" },
     { "rowow_identity", "mod_rowow_identity_placement", "identity", "guid" },
-    { "rowow_identity", "mod_rowow_identity_carried_migration", "identity", "guid" } // a cut marker can name an identity no other source does
+    { "rowow_identity", "mod_rowow_identity_carried_migration", "identity", "guid" }, // a cut marker can name an identity no other source does
+    { "coh_hero",       "characters",                   "guid",     "guid" }, // MW-DEV COH-PDUMP: the first hero is the character guid
+    { "coh_hero",       "mod_cityofheroes_hero",        "hero_id",  "guid" }  // MW-DEV COH-PDUMP: and its later heroes
 };
 
 // helper class to dump sql queries to a printable string
@@ -1250,7 +1305,10 @@ DumpReturn PlayerDumpReader::LoadDump(std::istream& input, uint32 account, std::
                     return DUMP_FILE_BROKEN;
                 break;
             case GUID_TYPE_PET:
-                if (!ChangeGuid(ts, line, field.FieldName, petIds, petLowGuidOffset))
+                // MW-DEV F1: 0 stays 0.  No stock pet column is ever 0 (character_pet.id is from GeneratePetNumber, which pre-increments, and the pet_*
+                // tables copy it); a module pet column uses 0 for none (mod_everquest_character_settings.mentorshipPetNumber), which must not be given a
+                // fresh pet number
+                if (!ChangeGuid(ts, line, field.FieldName, petIds, petLowGuidOffset, true))
                     return DUMP_FILE_BROKEN;
                 break;
             case GUID_TYPE_MAIL:

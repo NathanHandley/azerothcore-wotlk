@@ -23,6 +23,26 @@
 // Chunk W2b: the guids CHAR_SEL_MW_ADOPT_ITEM binds (its IN list; unused places are bound 0, which no item has; a longer list is read in batches)
 #define MW_ADOPT_ITEM_READ_BATCH 100
 
+// MW-DEV 18.27 1B (PLAN-1827-1 section 12): the SQL twin of IsMWKeptMail (Mails/Mail.h, which static_asserts that these equal its constants; the
+// database library can't include the game's headers).  A mail is the character's own kept mail when it has MAIL_CHECK_MASK_MW_KEPT, or when it is
+// a self-mail on the GM stationery, copied, with the kept-mail life as stored (expire_time - deliver_time; nothing renews those writers' mails)
+namespace MWKeptMailSql
+{
+    constexpr uint32 CHECK_MASK_MW_KEPT = 0x40;
+    constexpr uint32 CHECK_MASK_COPIED  = 0x04;
+    constexpr uint32 STATIONERY_GM      = 61;
+    constexpr int64 LIFE_SECONDS        = int64(3650) * 86400;
+
+    // The condition on the mail table under the alias given, parenthesized
+    inline std::string Condition(std::string const& alias)
+    {
+        std::string const m = alias + ".";
+        return "((" + m + "checked & " + std::to_string(CHECK_MASK_MW_KEPT) + ") <> 0 OR (" + m + "sender = " + m + "receiver AND " + m + "stationery = "
+            + std::to_string(STATIONERY_GM) + " AND (" + m + "checked & " + std::to_string(CHECK_MASK_COPIED) + ") <> 0 AND CAST(" + m + "expire_time AS SIGNED) - CAST("
+            + m + "deliver_time AS SIGNED) = " + std::to_string(LIFE_SECONDS) + "))";
+    }
+}
+
 enum CharacterDatabaseStatements : uint32
 {
     /*  Naming standard for defines:
@@ -795,6 +815,17 @@ enum CharacterDatabaseStatements : uint32
     CHAR_SEL_MW_ENUM_WORLD_POSITION,
     CHAR_SEL_MW_ENUM_WORLD_SET,
     CHAR_SEL_MW_ENUM_CLASS,
+
+    // MW-DEV 18.27 1A (PLAN-1827-1 sections 4.1 and 11, BUILD-PLAN-1A row 8): the character service's read, the identity upsert that keeps the old
+    // flag bits, and the service picks (mw_character_service_pick, landed at the next login by 1C)
+    CHAR_SEL_MW_SERVICE_INFO,
+    CHAR_UPS_MW_CHARACTER_IDENTITY_SETUP,
+    CHAR_DEL_MW_SERVICE_PICKS,
+    CHAR_INS_MW_SERVICE_PICK,
+    CHAR_SEL_MW_SERVICE_PICKS,
+    CHAR_SEL_MW_SERVICE_FOREIGN_MAILS,
+    CHAR_UPD_MW_KEPT_MAIL_FACTION_CHANGE,
+    CHAR_UPS_MW_WORLD_POSITION_AZEROTH_CAPITAL,
 
     MAX_CHARACTERDATABASE_STATEMENTS
 };

@@ -1251,6 +1251,38 @@ void ScriptMgr::OnPlayerCreateSave(Player* player, CharacterDatabaseTransaction 
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CREATE_SAVE, script->OnPlayerCreateSave(player, trans));
 }
 
+bool ScriptMgr::CanMWCharacterService(uint32 accountId, ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, std::string& reason)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_MW_CHARACTER_SERVICE, !script->CanMWCharacterService(accountId, guid, type, info, reason));
+}
+
+void ScriptMgr::OnMWCharacterService(ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, CharacterDatabaseTransaction trans)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_MW_CHARACTER_SERVICE, script->OnMWCharacterService(guid, type, info, trans));
+}
+
+void ScriptMgr::OnMWCharacterServiceStateQuery(MWCharacterServiceStateHolder& holder, ObjectGuid guid)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_MW_CHARACTER_SERVICE_STATE_QUERY, script->OnMWCharacterServiceStateQuery(holder, guid));
+}
+
+void ScriptMgr::OnMWCharacterServiceState(MWCharacterServiceStateHolder const& holder, ObjectGuid guid, std::vector<MWStateSection>& sections)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_MW_CHARACTER_SERVICE_STATE, script->OnMWCharacterServiceState(holder, guid, sections));
+}
+
+bool ScriptMgr::CanMWCharacterServiceWithState(uint32 accountId, ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, MWCharacterServiceStateHolder const& holder,
+    std::string& reason)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_MW_CHARACTER_SERVICE_WITH_STATE, !script->CanMWCharacterServiceWithState(accountId, guid, type, info, holder, reason));
+}
+
+void ScriptMgr::OnMWCharacterServiceWithState(ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, MWCharacterServiceStateHolder const& holder,
+    CharacterDatabaseTransaction trans)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_MW_CHARACTER_SERVICE_WITH_STATE, script->OnMWCharacterServiceWithState(guid, type, info, holder, trans));
+}
+
 bool ScriptMgr::OnPlayerDumpAllocateModuleId(std::string const& kind, std::string const& table, std::string const& column, uint32 oldId, uint32 oldCharGuid,
     uint32 newCharGuid, bool inDumpSet, uint32& newId)
 {

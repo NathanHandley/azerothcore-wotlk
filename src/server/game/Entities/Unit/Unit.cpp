@@ -45,6 +45,7 @@
 #include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "Log.h"
+#include "MWCharmSpells.h"
 #include "MWMeta.h"
 #include "MWModuleGuardians.h"
 #include "MapMgr.h"
@@ -2046,6 +2047,12 @@ void Unit::CalculateMeleeDamage(Unit* victim, CalcDamageInfo* damageInfo, Weapon
     {
         damageInfo->hitOutCome = MELEE_HIT_CRIT;
     }
+
+    // MergedWorlds (research 38 section 7): a module may change the rolled outcome (an any-side block or parry) and set MWMeleeOutcomeFlags;
+    // an evade is never offered
+    if (damageInfo->hitOutCome != MELEE_HIT_EVADE)
+        sScriptMgr->OnAfterRollMeleeOutcome(this, damageInfo->target, damageInfo->attackType, damageInfo->hitOutCome, damageInfo->mwOutcomeFlags);
+
     switch (damageInfo->hitOutCome)
     {
         case MELEE_HIT_EVADE:
@@ -2139,6 +2146,20 @@ void Unit::CalculateMeleeDamage(Unit* victim, CalcDamageInfo* damageInfo, Weapon
             break;
         case MELEE_HIT_BLOCK:
         {
+            // MergedWorlds (research 38 section 7): a module's full block avoids the whole swing, with no shield read and no critical block
+            if (damageInfo->mwOutcomeFlags & MW_MELEE_OUTCOME_FULL_BLOCK)
+            {
+                damageInfo->HitInfo |= HITINFO_BLOCK;
+                damageInfo->TargetState = VICTIMSTATE_BLOCKS;
+                damageInfo->blocked_amount = 0;
+                for (uint8 i = 0; i < MAX_ITEM_PROTO_DAMAGES; ++i)
+                {
+                    damageInfo->blocked_amount += damageInfo->damages[i].damage;
+                    damageInfo->cleanDamage += damageInfo->damages[i].damage;
+                    damageInfo->damages[i].damage = 0;
+                }
+                break;
+            }
             damageInfo->TargetState = VICTIMSTATE_HIT;
             damageInfo->HitInfo |= HITINFO_BLOCK;
             damageInfo->blocked_amount = damageInfo->target->GetShieldBlockValue();
@@ -2298,8 +2319,10 @@ void Unit::DealMeleeDamage(CalcDamageInfo* damageInfo, bool durabilityLoss)
         victim->HandleEmoteCommand(EMOTE_ONESHOT_PARRY_SHIELD);
 
     // Parry haste is enabled if it's not a creature or if the creature doesn't have the NO_PARRY_HASTEN flag.
-    bool isParryHasteEnabled = !victim->IsCreature() ||
-        !victim->ToCreature()->GetCreatureTemplate()->HasFlagsExtra(CREATURE_FLAG_EXTRA_NO_PARRY_HASTEN);
+    // MergedWorlds (research 38 section 7): a module's MW_MELEE_OUTCOME_NO_PARRY_HASTE parry (an EverQuest riposte) gives none either
+    bool isParryHasteEnabled = (!victim->IsCreature() ||
+        !victim->ToCreature()->GetCreatureTemplate()->HasFlagsExtra(CREATURE_FLAG_EXTRA_NO_PARRY_HASTEN)) &&
+        !(damageInfo->mwOutcomeFlags & MW_MELEE_OUTCOME_NO_PARRY_HASTE);
     if (damageInfo->TargetState == VICTIMSTATE_PARRY && isParryHasteEnabled)
     {
         // Get attack timers
@@ -7910,15 +7933,30 @@ void Unit::SetMinion(Minion* minion, bool apply)
             }
         }
 
+        // MergedWorlds 24-P3 (M1 row 5, Rev 0 1.1, I1): a held class pet (loaded held: slot 101) only joins m_Controlled: no one-pet rule, and it never
+        // takes UNIT_FIELD_SUMMON.  Never true while MW.ClassPets.Enable is 0
+        bool const mwHeld = minion->IsPet() && minion->ToPet()->IsMWHeld();
+
         // Can only have one pet. If a new one is summoned, dismiss the old one.
-        if (minion->IsGuardianPet())
+        if (minion->IsGuardianPet() && !mwHeld)
         {
             if (Guardian* oldPet = GetGuardianPet())
             {
                 if (oldPet != minion && (oldPet->IsPet() || minion->IsPet() || oldPet->GetEntry() != minion->GetEntry()))
                 {
+                    // MergedWorlds 24-P3 (M1 row 5): one pet per bucket.  Another bucket's focused Pet is held (it stays out), not dismissed; a
+                    // guardian pet (no Pet: a Water Elemental, a ghoul without Master of Ghouls) is dismissed as stock even across buckets (Q-D)
+                    Player* mwOwner = Player::IsClassPetsEnabled() ? ToPlayer() : nullptr;
+                    uint8 const mwBucket = mwOwner ? mwOwner->BucketForMinion(minion) : MW_PET_BUCKET_CHARACTER;
+                    if (mwOwner && oldPet->IsPet() && mwOwner->BucketForMinion(oldPet) != mwBucket)
+                    {
+                        // Review P3a-3: a pet that cannot be listed in its bucket is not held; it is removed as stock's one-pet rule removes it
+                        mwOwner->_HoldFocusedPetFor(mwBucket);
+                        if (!oldPet->ToPet()->IsMWHeld())
+                            oldPet->ToPet()->Remove(PET_SAVE_NOT_IN_SLOT);
+                    }
                     // remove existing minion pet
-                    if (Pet* oldPetAsPet = oldPet->ToPet())
+                    else if (Pet* oldPetAsPet = oldPet->ToPet())
                     {
                         oldPetAsPet->Remove(PET_SAVE_NOT_IN_SLOT);
                     }
@@ -7938,15 +7976,25 @@ void Unit::SetMinion(Minion* minion, bool apply)
             }
         }
 
-        if (minion->HasUnitTypeMask(UNIT_MASK_CONTROLLABLE_GUARDIAN))
+        if (minion->HasUnitTypeMask(UNIT_MASK_CONTROLLABLE_GUARDIAN) && !mwHeld)
         {
-            AddGuidValue(UNIT_FIELD_SUMMON, minion->GetGUID());
+            // MergedWorlds 24-P3 (review r1): a new Pet replaces a dismiss-first guardian on the frame (Player::_UnsummonSlotGuardian); a non-Pet
+            // guardian that takes the frame inside a dismiss-first cast is noted as one (both nothing while MW.ClassPets.Enable is 0)
+            if (IsPlayer() && minion->IsPet() && ToPlayer()->_UnsummonSlotGuardian())
+                SetMinionGUID(ObjectGuid::Empty);
+            if (AddGuidValue(UNIT_FIELD_SUMMON, minion->GetGUID()) && IsPlayer() && !minion->IsPet())
+                ToPlayer()->_NoteSlotGuardian(minion);
         }
 
         if (minion->m_Properties && minion->m_Properties->Type == SUMMON_TYPE_MINIPET)
         {
             SetCritterGUID(minion->GetGUID());
         }
+
+        // MergedWorlds 24-P3 (Rev 0 section 3): a Pet the player owns joins the live class pet list (after the one-pet rule above removed the
+        // bucket's old pet, so the bucket is free)
+        if (IsPlayer() && minion->IsPet())
+            ToPlayer()->_OnClassPetMinion(minion->ToPet(), true);
 
         // PvP, FFAPvP
         minion->SetByteValue(UNIT_FIELD_BYTES_2, 1, GetByteValue(UNIT_FIELD_BYTES_2, 1));
@@ -7974,6 +8022,10 @@ void Unit::SetMinion(Minion* minion, bool apply)
 
         m_Controlled.erase(minion);
 
+        // MergedWorlds 24-P3: and leaves the live class pet list
+        if (IsPlayer() && minion->IsPet())
+            ToPlayer()->_OnClassPetMinion(minion->ToPet(), false);
+
         if (minion->m_Properties && minion->m_Properties->Type == SUMMON_TYPE_MINIPET)
         {
             if (GetCritterGUID() == minion->GetGUID())
@@ -7983,7 +8035,13 @@ void Unit::SetMinion(Minion* minion, bool apply)
         if (minion->IsGuardianPet())
         {
             if (GetPetGUID() == minion->GetGUID())
+            {
                 SetPetGUID(ObjectGuid::Empty);
+                // MergedWorlds 24-P3 (Rev 1 A.5): a focused guardian pet with no Pet (a Water Elemental's end) leaves the slot as a permanent
+                // removal does; a held pet takes the focus by the same deferred handover (Player::RemovePet covers every Pet)
+                if (!minion->IsPet() && IsPlayer())
+                    ToPlayer()->_MarkClassPetHandover();
+            }
         }
         else if (minion->IsTotem())
         {
@@ -8036,6 +8094,11 @@ void Unit::SetMinion(Minion* minion, bool apply)
                     if (!(*itr)->HasUnitTypeMask(UNIT_MASK_CONTROLLABLE_GUARDIAN))
                         continue;
 
+                    // MergedWorlds 24-P3 (M1 row 6, Rev 0 1.2): never a held class pet (it would show on the frame while GetPet() says none);
+                    // the deferred handover gives the focus to one (Player::_UpdateClassPetHandover)
+                    if ((*itr)->IsPet() && (*itr)->ToPet()->IsMWHeld())
+                        continue;
+
                     if (AddGuidValue(UNIT_FIELD_SUMMON, (*itr)->GetGUID()))
                     {
                         // show another pet bar if there is no charm bar
@@ -8049,6 +8112,11 @@ void Unit::SetMinion(Minion* minion, bool apply)
                     }
                     break;
                 }
+
+                // MergedWorlds 24-P3 (review r1, M1-k): a guardian with no Pet that held the frame but not the pet slot (a Water Elemental summoned
+                // over another bucket's held pet, Spell::_cast) left it and nothing took it: a held pet takes the focus by the deferred handover
+                if (IsPlayer() && !minion->IsPet() && !GetMinionGUID())
+                    ToPlayer()->_MarkClassPetHandover();
             }
         }
     }
@@ -8328,6 +8396,9 @@ void Unit::RemoveAllControlled(bool onDeath /*= false*/, bool keepModuleGuardian
             if ((onDeath || keepModuleGuardians) && IsPlayer())
             {
                 if (keepModuleGuardians && MWModuleGuardians::IsModuleGuardian(target))
+                    continue;
+                // MergedWorlds 24-P3b (T2, Q-H): the class pets the spec swap left out (seats with no live WoW talent build) stay too (X6)
+                if (keepModuleGuardians && Player::IsClassPetsEnabled() && target->IsPet() && ToPlayer()->IsClassPet(target->GetGUID()))
                     continue;
                 if (onDeath && (MWModuleGuardians::GetFlags(target) & MW_MODULE_GUARDIAN_KEEP_ON_OWNER_DEATH))
                     continue;
@@ -10743,12 +10814,20 @@ void Unit::Mount(uint32 mount, uint32 VehicleId, uint32 creatureEntry)
 
         // unsummon pet
         Pet* pet = player->GetPet();
-        if (pet && EQMount::IsRidingEQHorse(this) == false)
+        // MergedWorlds 24-P3 (Rev 1 A.2 U1, row 8, X9): any live class pet, a held one too (gated on GetPet() stock would leave a held pet out
+        // with nothing focused, between a dismiss and the handover)
+        bool const mwClassPets = Player::IsClassPetsEnabled();
+        if ((pet || (mwClassPets && player->HasAnyLiveClassPet())) && EQMount::IsRidingEQHorse(this) == false)
         {
             Battleground* bg = ToPlayer()->GetBattleground();
             // don't unsummon pet in arena but SetFlag UNIT_FLAG_STUNNED to disable pet's interface
             if (bg && bg->isArena())
-                pet->SetUnitFlag(UNIT_FLAG_STUNNED);
+            {
+                if (mwClassPets)
+                    player->ForEachClassPet([](Pet* classPet) { classPet->SetUnitFlag(UNIT_FLAG_STUNNED); });
+                else
+                    pet->SetUnitFlag(UNIT_FLAG_STUNNED);
+            }
             else
                 player->UnsummonPetTemporaryIfAny();
         }
@@ -10822,7 +10901,20 @@ void Unit::Dismount()
     {
         sScriptMgr->AnticheatSetUnderACKmount(player);
 
-        if (Pet* pPet = player->GetPet())
+        // MergedWorlds 24-P3 (Rev 1 A.2 R1, row 8): every live class pet unstunned; the put-away pets come back when no class pet is live
+        if (Player::IsClassPetsEnabled())
+        {
+            bool anyClassPet = false;
+            player->ForEachClassPet([&anyClassPet](Pet* classPet)
+            {
+                anyClassPet = true;
+                if (classPet->HasUnitFlag(UNIT_FLAG_STUNNED) && !classPet->HasUnitState(UNIT_STATE_STUNNED))
+                    classPet->RemoveUnitFlag(UNIT_FLAG_STUNNED);
+            });
+            if (!anyClassPet)
+                player->ResummonPetTemporaryUnSummonedIfAny();
+        }
+        else if (Pet* pPet = player->GetPet())
         {
             if (pPet->HasUnitFlag(UNIT_FLAG_STUNNED) && !pPet->HasUnitState(UNIT_STATE_STUNNED))
                 pPet->RemoveUnitFlag(UNIT_FLAG_STUNNED);
@@ -14933,6 +15025,11 @@ bool Unit::SetCharmedBy(Unit* charmer, CharmType type, AuraApplication const* au
             if (type == CHARM_TYPE_CONVERT && IsCreature())
                 ToCreature()->SetReactState(REACT_DEFENSIVE);
         }
+
+        // MergedWorlds (MW-DEV CORE-QUEUE 8m-A; MWCharmSpells.h): a creature a player charms or possesses keeps its own abilities (O-190).  Not a
+        // Pet (its own spell book), a vehicle or a convert (no bar); the bar is sent below (CharmSpellInitialize / PossessSpellInitialize)
+        if (playerCharmer && IsCreature() && !IsPet() && (type == CHARM_TYPE_CHARM || type == CHARM_TYPE_POSSESS))
+            MWCharmSpells::Build(ToCreature(), charmer, type);
     }
 
     if (playerCharmer)
@@ -15014,6 +15111,10 @@ void Unit::RemoveCharmedBy(Unit* charmer)
         //        ABORT();
         return;
     }
+
+    // MergedWorlds (MW-DEV CORE-QUEUE 8m-A): the charm's spells end with it (a guardian keeps its CharmInfo below, never its list)
+    if (CharmInfo* charmInfo = GetCharmInfo())
+        charmInfo->ClearMWCharmSpells();
 
     CharmType type;
     if (HasUnitState(UNIT_STATE_POSSESSED))

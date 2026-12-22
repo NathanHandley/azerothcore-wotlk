@@ -45,10 +45,12 @@
 
 #include "Chat.h"
 #include "CommandScript.h"
+#include "DatabaseEnv.h"
 #include "Item.h"
 #include "ItemTemplate.h"
 #include "MWAppearance.h"
 #include "MWSelfTest.h"
+#include "MWTransmogImport.h"
 #include "MWWorlds.h"
 #include "ObjectMgr.h"
 #include "Player.h"
@@ -84,6 +86,7 @@ public:
             { "show",   HandleShowCommand,      SEC_GAMEMASTER, Console::No },
             { "shownworld", HandleShownWorldCommand, SEC_GAMEMASTER, Console::No },
             { "viewerworld", HandleViewerWorldCommand, SEC_GAMEMASTER, Console::No },
+            { "importstatus", HandleImportStatusCommand, SEC_GAMEMASTER, Console::Yes },
             { "outfit", appearanceOutfitCommandTable },
         };
         static ChatCommandTable commandTable =
@@ -322,6 +325,19 @@ public:
     }
 
     // MW-DEV 66e-1: .appearance show [world]: read only
+    // MW-DEV 66j: this process's mod-transmog import (its counts, or why it did nothing) and the realm's marker row
+    static bool HandleImportStatusCommand(ChatHandler* handler)
+    {
+        handler->PSendSysMessage("{}", MWTransmogImport::GetLastStatus());
+
+        if (QueryResult marker = CharacterDatabase.Query("SELECT applied_at FROM mw_release_marker WHERE name = 'g10-transmog-import'"))
+            handler->PSendSysMessage("appearance importstatus: marker g10-transmog-import applied_at {}", marker->Fetch()[0].Get<uint32>());
+        else
+            handler->PSendSysMessage("appearance importstatus: marker g10-transmog-import absent");
+
+        return true;
+    }
+
     static bool HandleShowCommand(ChatHandler* handler, Optional<uint8> onlyWorld)
     {
         Player* target = handler->getSelectedPlayerOrSelf();

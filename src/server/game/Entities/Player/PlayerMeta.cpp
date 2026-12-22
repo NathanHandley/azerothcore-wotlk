@@ -318,6 +318,13 @@ void Player::_LoadMetaState(PreparedQueryResult meta, PreparedQueryResult combos
 
     if (!sMWMetaMgr->IsEnabled())
         return;
+    // T1192: .mwmeta resetall emptied the layouts while this character was offline or Meta was off; told once, the bit cleared with the next save
+    if (state.flags & MW_META_ROW_FLAG_RESET_NOTICE)
+    {
+        state.flags &= ~MW_META_ROW_FLAG_RESET_NOTICE;
+        state.dirty = true;
+        _AddMetaLine(GetMWMetaLine(MW_META_LINE_GM_RESET));
+    }
     // A role change made while offline resets first; then the layouts are checked against the grid that is loaded now
     OnMetaLiveLayoutMaybeChanged("the login", true);
     _RefundMetaForGridChange();
@@ -378,16 +385,7 @@ void Player::OnMetaLiveLayoutMaybeChanged(char const* why, bool silent)
     {
         if (hadRoles)
         {
-            uint32 freed = 0;
-            for (auto& [combo, copy] : state.copies)
-                for (uint8 spec = 0; spec < MW_META_SPEC_COUNT; ++spec)
-                {
-                    freed += uint32(copy.held[spec].size());
-                    copy.held[spec].clear();
-                    copy.layoutDirty[spec] = false;     // the one delete of every row below covers them
-                }
-            state.wipeAllNodes = true;
-            ++state.stateSeq;
+            uint32 const freed = _WipeAllMetaLayouts();
             LOG_INFO(LOG_NAME, "Player::OnMetaLiveLayoutMaybeChanged: player {} ({}): roles {} {} -> {} {} ({}): every layout of {} copies reset, {} held nodes freed",
                 GetName(), GetGUID().GetCounter(), state.seenRole, state.seenSecondaryRole, role, secondaryRole, why, state.copies.size(), freed);
             _AddMetaLine(GetMWMetaLine(MW_META_LINE_ROLES_RESET));
@@ -424,6 +422,63 @@ void Player::OnMetaLiveLayoutMaybeChanged(char const* why, bool silent)
                 _AddMetaLine(Acore::StringFormat(GetMWMetaLine(MW_META_LINE_LIVE_COPY), GetMetaComboText(combo), copy.activeSpec, spent));
         }
     }
+}
+
+// Every layout of every copy, both specs, emptied in memory (a role change, D1884; .mwmeta resetall, T1192): held cleared, the one delete of every
+// node row in the next save (wipeAllNodes: no layout is marked dirty), stateSeq raised.  The starts are never held, so they stay.  Returns the
+// held nodes freed
+uint32 Player::_WipeAllMetaLayouts()
+{
+    MWMetaState& state = *m_mwMeta;
+    uint32 freed = 0;
+    for (auto& [combo, copy] : state.copies)
+        for (uint8 spec = 0; spec < MW_META_SPEC_COUNT; ++spec)
+        {
+            freed += uint32(copy.held[spec].size());
+            copy.held[spec].clear();
+            copy.layoutDirty[spec] = false;     // the one delete of every row (wipeAllNodes) covers them
+        }
+    state.wipeAllNodes = true;
+    ++state.stateSeq;
+    return freed;
+}
+
+// T1192 (.mwmeta resetall): every layout of every copy, both specs, reset by a GM.  No gate (combat, death, a battleground or arena, the staged seq
+// and grid) and no rate stamp, so the player's own next op is never busy (8) because of it; a spec switch under way runs on (both specs are empty,
+// so its landing is harmless).  Marks only, as MarkOverspentCheck does (cs_mwmeta.cpp; the world thread, maps idle): the player's own next update
+// works out the vector and the stats, writes the rows and sends the state, so one world tick never runs UpdateAllStats for every player.  False,
+// and nothing changes (no seq, no write, no line), when the state is not loaded or no layout holds a node
+bool Player::ResetAllMetaLayoutsByGM(std::string const& who, uint32& nodesFreed, uint32& layoutsEmptied)
+{
+    nodesFreed = 0;
+    layoutsEmptied = 0;
+    if (!m_mwMeta || !m_mwMeta->loaded)
+        return false;
+    MWMetaState& state = *m_mwMeta;
+    for (auto const& [combo, copy] : state.copies)
+        for (uint8 spec = 0; spec < MW_META_SPEC_COUNT; ++spec)
+            if (!copy.held[spec].empty())
+                ++layoutsEmptied;
+    // Nothing held (as ResetMetaLayout's own exit): a second run is a true no-op
+    if (!layoutsEmptied)
+        return false;
+
+    nodesFreed = _WipeAllMetaLayouts();
+    state.dirty = true;
+    state.writePending = true;
+    state.bonusDirty = true;
+    state.stateSendPending = true;
+    MarkProgressionSummaryDirty();      // metaFree is the live layout's free points
+    // Off is off: no line now; the notice bit goes into the row with the next save and the line waits for a login with Meta on (_LoadMetaState)
+    bool const told = sMWMetaMgr->IsEnabled();
+    if (told)
+        _AddMetaLine(GetMWMetaLine(MW_META_LINE_GM_RESET));
+    else
+        state.flags |= MW_META_ROW_FLAG_RESET_NOTICE;
+    LOG_INFO(LOG_NAME, "Player::ResetAllMetaLayoutsByGM: player {} ({}) by {}: every layout of {} copies reset (.mwmeta resetall), {} held nodes freed in {} layouts; "
+        "state {}; {}", GetName(), GetGUID().GetCounter(), who, state.copies.size(), nodesFreed, layoutsEmptied, state.stateSeq,
+        told ? "told now" : "Meta Progression is off: told at a login with it on");
+    return true;
 }
 
 void Player::_SaveMetaState(CharacterDatabaseTransaction trans)
@@ -904,6 +959,7 @@ char const* GetMWMetaLine(MWMetaLine line)
         case MW_META_LINE_OVERSPENT:        return "Your Meta Points no longer cover your Meta Skills: this spec is reset to its starting skills, and all your Meta Points are free.";
         case MW_META_LINE_REFUSED:          return "Your Meta Progression change was not made: {}";
         case MW_META_LINE_CHOOSE_ROLES:     return "Choose your roles to begin Meta Progression.";
+        case MW_META_LINE_GM_RESET:         return "Meta Progression has been reset: every Meta Skill in every class pair was refunded, and all your Meta Points are free.";
         default:                            return "";
     }
 }

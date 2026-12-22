@@ -84,7 +84,7 @@ void WorldSession::HandleRepopRequestOpcode(WorldPacket& recv_data)
     }
 
     //this is spirit release confirm?
-    GetPlayer()->RemovePet(nullptr, PET_SAVE_NOT_IN_SLOT, true);
+    GetPlayer()->RemoveAllClassPets(PET_SAVE_NOT_IN_SLOT, true);     // MergedWorlds 24-P3 (Rev 1 A.6): every class pet; stock's one call while the gate is 0
     GetPlayer()->BuildPlayerRepop();
     GetPlayer()->RepopAtGraveyard();
 }

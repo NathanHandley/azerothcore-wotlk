@@ -82,6 +82,9 @@ void Player::Update(uint32 p_time)
         }
     }
 
+    // MergedWorlds 24-P3 (Rev 1 A.5): the deferred focus handover after the focused pet's permanent removal (the map thread)
+    _UpdateClassPetHandover();
+
     // undelivered mail
     if (m_nextMailDelivereTime && m_nextMailDelivereTime <= GameTime::GetGameTime().count())
     {
@@ -394,6 +397,10 @@ void Player::Update(uint32 p_time)
     // MergedWorlds class system, stage 6 chunk 6.2: a level, record or skill change that reached no other safe point (a level set by another path, a
     // skill line lost with a learned spell on it) has the learned spells' states worked out here
     ProcessClassSpellsChange();
+
+    // MW-DEV 75a (PLAN-75a section 3 item 4): SMSG_MW_SPELL_OWNERS built again when marked (a learn, an unlearn, a spec, a class set change, a form, a
+    // module's answer), after the class spells' states above; sent only when the bytes differ.  At most once per update
+    ProcessSpellOwnersChange();
 
     // MergedWorlds Meta Progression, 30-M2b-core: a Meta spec switch under way, cancelled (a move, combat, death, a class switch, logout) or landed here;
     // before the block below, so a landing's rows are written in this update

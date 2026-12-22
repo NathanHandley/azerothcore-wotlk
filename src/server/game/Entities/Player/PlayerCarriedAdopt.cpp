@@ -70,6 +70,7 @@ namespace
     std::unordered_set<ObjectGuid::LowType> AdoptQueueBusyLogged;
 
     // The no-room mail's life (PLAN.md section 3.1: as the dormant mail, ten years: the mail system has no "never")
+    // MW-DEV 18.27 1B: a kept mail by IsMWKeptMail (Mail.h), which this life, the GM stationery, MAIL_CHECK_MASK_COPIED and the self-sender make; keep them in step
     constexpr uint32 AdoptMailLifeDays = 3650;
 
     // A place of a carried inventory in mw_character_inventory's terms: (0, 19-22) a bag place, (0, 23-38) a backpack place, (bag guid, n) a place in a bag

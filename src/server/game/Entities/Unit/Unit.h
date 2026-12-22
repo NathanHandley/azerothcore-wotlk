@@ -296,7 +296,7 @@ struct DiminishingReturn
     uint32                  hitCount;
 };
 
-enum MeleeHitOutcome
+enum MeleeHitOutcome : uint8 // MergedWorlds: a fixed type, so ScriptObjectFwd.h can declare it (UnitScript::OnAfterRollMeleeOutcome)
 {
     MELEE_HIT_EVADE, MELEE_HIT_MISS, MELEE_HIT_DODGE, MELEE_HIT_BLOCK, MELEE_HIT_PARRY,
     MELEE_HIT_GLANCING, MELEE_HIT_CRIT, MELEE_HIT_CRUSHING, MELEE_HIT_NORMAL
@@ -487,6 +487,13 @@ public:
     void ResetProcChance() { _chance.reset(); }
 };
 
+// MergedWorlds (research 38 section 7, CORE-QUEUE 8n): what a module's UnitScript::OnAfterRollMeleeOutcome asks of the rolled outcome
+enum MWMeleeOutcomeFlags : uint8
+{
+    MW_MELEE_OUTCOME_FULL_BLOCK     = 0x01, // MELEE_HIT_BLOCK avoids the whole swing, no shield needed (nothing without MELEE_HIT_BLOCK)
+    MW_MELEE_OUTCOME_NO_PARRY_HASTE = 0x02, // MELEE_HIT_PARRY gives the victim no parry haste (nothing without MELEE_HIT_PARRY)
+};
+
 // Struct for use in Unit::CalculateMeleeDamage
 // Need create structure like in SMSG_ATTACKERSTATEUPDATE opcode
 struct CalcDamageInfo
@@ -512,6 +519,7 @@ struct CalcDamageInfo
     uint32 cleanDamage;          // Used only for rage calculation
     MeleeHitOutcome hitOutCome;  /// @todo: remove this field (need use TargetState)
     bool isCalculatedByScript = false; // MergedWorlds: a game's own combat rules worked out the swing (UnitScript::OnCalculateMeleeDamage)
+    uint8 mwOutcomeFlags = 0;          // MergedWorlds: MWMeleeOutcomeFlags set by UnitScript::OnAfterRollMeleeOutcome (research 38 section 7)
 };
 
 // Spell damage info structure based on structure sending in SMSG_SPELLNONMELEEDAMAGELOG opcode
@@ -702,6 +710,9 @@ public:
     void Update(uint32 time) override;
 
     UnitAI* GetAI() { return i_AI; }
+    // MergedWorlds (MW-DEV CORE-QUEUE 8m-A; PLAN-8M Q5): the creature's own AI while a charm AI (PetAI, PossessedAI) runs in its place (Unit::UpdateCharmAI),
+    // else nullptr.  Read-only use by a world module that keeps a charmed creature's own upkeep going (CoH pulse powers); never deleted or replaced here
+    [[nodiscard]] UnitAI* GetDisabledAI() const { return i_disabledAI; }
     void SetAI(UnitAI* newAI) { i_AI = newAI; }
 
     void AddToWorld() override;

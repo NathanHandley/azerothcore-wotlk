@@ -39,6 +39,7 @@
 #include "Language.h"
 #include "Log.h"
 #include "MWCharEnum.h"
+#include "MWCharacterService.h"
 #include "MWLoginIdentity.h"
 #include "MapWorlds.h"
 #include "MapMgr.h"
@@ -343,6 +344,11 @@ bool LoginQueryHolder::Initialize()
         res &= SetPreparedQuery(appearanceQuery.first, stmt);
     }
 
+    // MW-DEV 18.27 1C: the character service's picks to land (Player::_LoadServicePicks; 1A's statement)
+    stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_MW_SERVICE_PICKS);
+    stmt->SetData(0, rawGUID);
+    res &= SetPreparedQuery(PLAYER_LOGIN_QUERY_LOAD_MW_SERVICE_PICKS, stmt);
+
     return res;
 }
 
@@ -376,7 +382,7 @@ void WorldSession::HandleCharEnum(PreparedQueryResult result, MWEnumQueryHolder 
     // MW-DEV 18.15a (MWCharEnum.h): an announced session's list carries the framed block (the modules' legacy bytes inside it); any other is today's
     _mwEnumIdentities.clear();
     if (mwHolder)
-        MWCharEnum::AppendBlock(*mwHolder, enumGuids, data, _mwEnumIdentities);
+        MWCharEnum::AppendBlock(*this, *mwHolder, enumGuids, data, _mwEnumIdentities);
     else
     {
         sScriptMgr->OnPlayerCharEnum(enumGuids, data);
@@ -393,19 +399,97 @@ void WorldSession::HandleCharEnum(PreparedQueryResult result, MWEnumQueryHolder 
 void WorldSession::SendClassList(uint8 placeWorld, uint8 placePlane)
 {
     WorldPacket data(SMSG_MW_CLASS_LIST, 4096);
-    if (!sMWClassMgr->BuildClassListPacket(data, placeWorld, placePlane))
+    // MW-DEV 18.30c: this session's played worlds (the world flag MW_CLASS_LIST_WORLD_PLAYED); in the world the set is frozen, so the value is too
+    uint16 const playedMask = GetMWPlayedMask();
+    if (!sMWClassMgr->BuildClassListPacket(data, placeWorld, placePlane, playedMask))
         return;
-    LOG_INFO("server.mwclass", "WorldSession::SendClassList: account {}: {} bytes, place ({}, {})", GetAccountId(), data.size(), uint32(placeWorld), uint32(placePlane));
+    LOG_INFO("server.mwclass", "WorldSession::SendClassList: account {}: {} bytes, place ({}, {}), played 0x{:04X} ({})", GetAccountId(), data.size(),
+        uint32(placeWorld), uint32(placePlane), playedMask, _mwPlaySetStored ? "set" : "fallback");
     SendPacket(&data);
+}
+
+// MW-DEV 18.30c (WorldSession.h; DESIGN.md D625a): the account's answer, narrowed by the session's play set, never widened
+bool WorldSession::PlaysWorld(uint8 world) const
+{
+    if (world >= MAX_MW_WORLDS)
+        return false;
+    bool const base = sMWClassMgr->IsWorldPlayedBy(world, GetAccountId());
+    if (!_mwPlaySetStored || world == MW_WORLD_AZEROTH || world == MW_WORLD_NORRATH)
+        return base;
+    return base && (_mwPlaySetMask & (1u << world)) != 0;
+}
+
+Optional<uint16> WorldSession::GetMWPlaySet() const
+{
+    if (!_mwPlaySetStored)
+        return std::nullopt;
+    return _mwPlaySetMask;
+}
+
+uint16 WorldSession::GetMWPlayedMask() const
+{
+    uint16 mask = 0;
+    for (uint8 world = 0; world < MAX_MW_WORLDS; ++world)
+        if (PlaysWorld(world))
+            mask |= uint16(1u << world);
+    return mask;
+}
+
+bool WorldSession::ApplyMWPlaySet(MWPlaySetBlock const& block, char const* source)
+{
+    if (block.Result == MWPlaySetRead::None)
+        return false;
+    if (block.Result == MWPlaySetRead::Malformed)
+    {
+        // Lane Core's review nit: a malformed block from the client (the list request) WARNs once per session, then DEBUG, like the frozen store;
+        // the GM's .mwplay inject (an explicit tool, cases Y5) WARNs every time
+        bool const fromClient = std::string_view(source) == "list";
+        if (!fromClient || !_mwPlaySetMalformedWarned)
+        {
+            if (fromClient)
+                _mwPlaySetMalformedWarned = true;
+            LOG_WARN("server.mwclass", "play set: account {}: {}; ignored, the stored set is kept ({}{})", GetAccountId(), block.Why, source,
+                fromClient ? "; later ones DEBUG" : "");
+        }
+        else
+            LOG_DEBUG("server.mwclass", "play set: account {}: {}; ignored, the stored set is kept ({})", GetAccountId(), block.Why, source);
+        return false;
+    }
+    // Review N2: the set is frozen once a player loads (map threads read it through PlaysWorld)
+    if (GetPlayer() || PlayerLoading())
+    {
+        // Lane Core (18.30c departure 2): the client sends this packet at will, so WARN once per session, then DEBUG
+        if (!_mwPlaySetFrozenWarned)
+        {
+            _mwPlaySetFrozenWarned = true;
+            LOG_WARN("server.mwclass", "play set: account {}: a player is loading or in the world; ignored, the stored set is kept ({}; later ones DEBUG)",
+                GetAccountId(), source);
+        }
+        else
+            LOG_DEBUG("server.mwclass", "play set: account {}: a player is loading or in the world; ignored, the stored set is kept ({})", GetAccountId(),
+                source);
+        return false;
+    }
+    bool const changed = !_mwPlaySetStored || _mwPlaySetMask != block.Mask;
+    _mwPlaySetStored = true;
+    _mwPlaySetMask = block.Mask;
+    // Review N1: only a change is logged (a list request already drops a pending identity login: HandleCharEnumOpcode)
+    if (changed)
+        LOG_INFO("server.mwclass", "play set: account {} v{} mask 0x{:04X} -> 0x{:04X}{} ({})", GetAccountId(), uint32(block.Version), block.SentMask, block.Mask,
+            (block.SentMask & MW_PLAY_SET_FORCED_MASK) != MW_PLAY_SET_FORCED_MASK ? ", worlds 0 and 5 forced" : "", source);
+    return true;
 }
 
 void WorldSession::HandleCharEnumOpcode(WorldPacket& recvData)
 {
     DropMWLoginIdentity("a new character list");    // MW-DEV 18.19a (MWLoginIdentity.h)
 
-    // MW-DEV 18.15a (MWCharEnum.h): the announce, never cleared in a session; an announced session gets the framed list
-    if (MWCharEnum::ReadAnnounce(recvData))
+    // MW-DEV 18.15a (MWCharEnum.h): the announce, never cleared in a session; an announced session gets the framed list.  MW-DEV 18.30c: the
+    // play set block after the magic, stored before the list below is built (no block: the session keeps what it has)
+    MWPlaySetBlock playSet;
+    if (MWCharEnum::ReadAnnounce(recvData, &playSet))
         _mwEnumAnnounced = true;
+    ApplyMWPlaySet(playSet, "list");
     if (_mwEnumAnnounced && MWCharEnum::QueueFramedList(this))
         return;
 
@@ -425,7 +509,8 @@ void WorldSession::HandleCharEnumOpcode(WorldPacket& recvData)
 }
 
 // Modules can have the client add data to the end of these packets.  It's unchecked, so anything oversized is dropped
-static void ReadModDataFromPacket(WorldPacket& recvData, std::vector<uint8>& modDataOut)
+// MW-DEV 18.27 1A (MWCreateBlock.h): not static, so the character service reads its module bytes as create does; the body is unchanged
+void ReadModDataFromPacket(ByteBuffer& recvData, std::vector<uint8>& modDataOut)
 {
     constexpr size_t MAX_MOD_DATA_SIZE = 64;
     size_t remainingSize = recvData.size() - recvData.rpos();
@@ -441,7 +526,9 @@ static void ReadModDataFromPacket(WorldPacket& recvData, std::vector<uint8>& mod
 // MergedWorlds research 18 chunk 18.4a (MWDevNotes research\18-4-PLAN-Rev1.md B.2): the core's rules for the create block's sections 1, 4 and 5,
 // against the class registry, in the creation's callback before Player::Create.  A class whose module is off (not offered) is dropped with its world's
 // section 4 entry (D515: that world is not set up), unless it was to be the Primary.  False: refused, error says which rule
-static bool CheckMWCreateBlock(MWCreateBlock& block, uint8 race, uint8 packetGender, std::string& error)
+// MW-DEV 18.27 1A (Lane Core review (1)): declared in MWCreateBlock.h and no longer static, so the character service's Full reset runs the same
+// section checks as Create (D514); the body is unchanged
+bool CheckMWCreateBlock(MWCreateBlock& block, uint8 race, uint8 packetGender, std::string& error)
 {
     if (block.role == MW_ROLE_UNSET || block.role >= MAX_MW_ROLES || block.secondaryRole == MW_ROLE_UNSET || block.secondaryRole >= MAX_MW_ROLES
         || block.role == block.secondaryRole)
@@ -949,6 +1036,17 @@ void WorldSession::HandleCharDeleteOpcode(WorldPacket& recvData)
 
     DropMWLoginIdentity("a character delete");      // MW-DEV 18.19a (MWLoginIdentity.h)
 
+    // MW-DEV 18.27 1A N1 (REVIEW-1827-1A): no delete while this session's character service request is in flight (its read is queued or its
+    // commit not answered), so a delete's rows can never go before a Full reset's identity and pick rows commit on another async worker
+    if (_mwServiceInFlight)
+    {
+        LOG_INFO("entities.player.character", "Account {} tried to delete character {} while a character service request is in flight; refused",
+            GetAccountId(), guid.ToString());
+        sScriptMgr->OnPlayerFailedDelete(guid, GetAccountId());
+        SendCharDelete(CHAR_DELETE_FAILED);
+        return;
+    }
+
     // Initiating
     uint32 initAccountId = GetAccountId();
 
@@ -1231,6 +1329,26 @@ void WorldSession::HandlePlayerLoginFromDB(LoginQueryHolder const& holder)
     m_playerLoading = true; // Set here for direct callers.
     ObjectGuid playerGuid = holder.GetGuid();
 
+    // MW-DEV 18.27 1A (PLAN-1827-1 section 4.3, Q2; BUILD-PLAN-1A Lane Core review, row 6 corrected): a character with a Full reset pending
+    // (MW_AT_LOGIN_FULL_RESET, MWCharEnum.h) does not enter the world until the reset is applied at the character list, so "Enter World
+    // disabled" is not only the client's.  at_login is read from the login's own character row (CHAR_SEL_CHARACTER's column 38, as
+    // Player::LoadFromDB reads it), before any Player is made: no new query, nothing to tear down.  The session goes back to the character
+    // list as stock's other refused logins leave it (ProcessDelayedPlayerLogin's): m_playerLoading cleared, SMSG_CHARACTER_LOGIN_FAILED with
+    // LoginFailureReason::Failed, which the client shows as CHAR_LOGIN_FAILED.  A GM clears the flag with .character fullreset <name> clear.
+    // No row: the stock path below refuses it as before
+    if (PreparedQueryResult characterRow = holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_FROM))
+    {
+        uint32 const atLoginFlags = (*characterRow)[38].Get<uint16>();
+        if (atLoginFlags & MW_AT_LOGIN_FULL_RESET)
+        {
+            LOG_INFO("server.mwclass", "character service: login refused: account {} character {} has a Full reset pending", GetAccountId(),
+                playerGuid.GetCounter());
+            m_playerLoading = false;
+            SendCharLoginFailed(LoginFailureReason::Failed);
+            return;
+        }
+    }
+
     Player* pCurrChar = new Player(this);
     // MW-DEV 18.19a/b1: a login by identity hands its world to the Player; LoadFromDB's position override takes it (PlayerLoginIdentity.cpp)
     if (holder.GetMWLoginWorld() != MW_LOGIN_IDENTITY_NO_WORLD)
@@ -1318,7 +1436,7 @@ void WorldSession::HandlePlayerLoginFromDB(LoginQueryHolder const& holder)
     data << uint32(0);
     SendPacket(&data);
 
-    pCurrChar->SendInitialPacketsBeforeAddToMap();
+    pCurrChar->SendInitialPacketsBeforeAddToMap(MW_INITIAL_PACKETS_LOGIN);   // MW-DEV 75a: SMSG_MW_SPELL_OWNERS forced, why login
 
     //Show cinematic at the first time that player login
     if (!pCurrChar->getCinematic())
@@ -1662,7 +1780,9 @@ void WorldSession::HandlePlayerLoginToCharInWorld(Player* pCurrChar)
     pCurrChar->ForgetSentSpellMods();
     // MW-DEV 66e-1 (Lane Core M1): nor has it the transmog state: the reconnect gets the login 0x550 again
     pCurrChar->ForgetSentTransmogState();
-    pCurrChar->SendInitialPacketsBeforeAddToMap();
+    // MW-DEV 75a (PLAN-75a section 3 item 2, Rev 1 MF2): nor the spell owners' list: the cache starts empty, and the send below is forced (why reconnect)
+    pCurrChar->ForgetSentSpellOwners();
+    pCurrChar->SendInitialPacketsBeforeAddToMap(MW_INITIAL_PACKETS_RECONNECT);
 
     // necessary actions from AddPlayerToMap:
     pCurrChar->GetMap()->SendInitTransports(pCurrChar);
@@ -2090,11 +2210,8 @@ void WorldSession::HandleRemoveGlyph(WorldPacket& recvData)
         ChatHandler(this).SendSysMessage(reason);
 }
 
-// MW-DEV 18.20 (Nathan 2026-12-19: "Disable gender change capability (as well as specifically faction change). If a player wants to change gender or
-// faction, we'll require them to do the full alignment/role/creation reset"; PLAN-1820 Rev 2): the answer to a refused customize, faction change or race
-// change.  The first value past the stock ResponseCodes (the last is 0x67), reserved in SHARED; the MW client shows it as GlueStrings
-// CHAR_MW_CHANGE_REFUSED, an older one its stock failure text
-static constexpr ResponseCodes MW_CHAR_CHANGE_REFUSED = ResponseCodes(0x70);
+// MW-DEV 18.20: MW_CHAR_CHANGE_REFUSED (0x70), the answer to a refused customize, faction change or race change, is in MWCharacterService.h since
+// MW-DEV 18.27 1A (the character service answers its MW refusals with the same value); 18.20's refusals below are unchanged
 
 // 18.20: the refusal's INFO line (server.mwclass)
 static void LogMWCharChangeRefused(WorldSession const* session, ObjectGuid guid, char const* what)
@@ -2676,7 +2793,35 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
     // xinef: update global data
     sCharacterCache->UpdateCharacterData(factionChangeInfo->Guid, factionChangeInfo->Name, factionChangeInfo->Gender, factionChangeInfo->Race);
 
-    if (oldRace != factionChangeInfo->Race)
+    // MW-DEV 18.27 1B: the conversion, moved to _AppendRaceFactionChange (the character service runs it too)
+    _AppendRaceFactionChange(*factionChangeInfo, *playerData, oldRace, playerClass, level, knownTitlesStr, trans);
+
+    CharacterDatabase.CommitTransaction(trans);
+
+    LOG_DEBUG("entities.player", "{} (IP: {}) changed race from {} to {}", GetPlayerInfo(), GetRemoteAddress(), oldRace, factionChangeInfo->Race);
+
+    sScriptMgr->OnPlayerCharFactionOrRaceChange(factionChangeInfo->Guid, factionChangeInfo->FactionChange, factionChangeInfo->ModData);
+
+    SendCharFactionChange(RESPONSE_SUCCESS, factionChangeInfo.get());
+}
+
+// MW-DEV 18.27 1B (PLAN-1827-1 sections 1.5 and 2; BUILD-PLAN-1B): the stock race and faction conversion, moved here verbatim from
+// HandleCharFactionOrRaceChangeCallback so the character service (MWCharacterService.cpp) runs the same writes in its own transaction.  It is
+// everything after the race statement and the cache update up to and including the achievement recheck flag: languages, then for a faction change
+// the taxi, the guild and arena teams (immediate, not transactional, as stock), the homebind and position, achievements, items, quests, spells,
+// reputations and titles.  The stock callback calls it with the default options, so its writes are unchanged; the commit, the stock hook
+// OnPlayerCharFactionOrRaceChange and the answer stay in the callback (the service fires no stock hook: its modules get OnMWCharacterService).
+// playerData is the character's cache entry before the change (its guild); oldRace, playerClass and level as stored; knownTitlesStr as read
+void WorldSession::_AppendRaceFactionChange(CharacterFactionChangeInfo const& info, CharacterCacheEntry const& playerData, uint8 oldRace, uint8 playerClass,
+    uint8 level, std::string const& knownTitlesStr, CharacterDatabaseTransaction trans, MWRaceChangeOptions const& mw)
+{
+    ObjectGuid::LowType lowGuid = info.Guid.GetCounter();
+    TeamId newTeam = Player::TeamIdForRace(info.Race);
+    std::vector<std::string_view> tokens = Acore::Tokenize(knownTitlesStr, ' ', false);
+    CharacterDatabasePreparedStatement* stmt = nullptr;
+    Field* fields = nullptr;    // the reputation conversion reads into it, as the callback's own did
+
+    if (oldRace != info.Race)
     {
         // Switch Languages
         // delete all languages first
@@ -2697,12 +2842,12 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
         trans->Append(stmt);
 
         // Race specific languages
-        if (factionChangeInfo->Race != RACE_ORC && factionChangeInfo->Race != RACE_HUMAN)
+        if (info.Race != RACE_ORC && info.Race != RACE_HUMAN)
         {
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_CHAR_SKILL_LANGUAGE);
             stmt->SetData(0, lowGuid);
 
-            switch (factionChangeInfo->Race)
+            switch (info.Race)
             {
             case RACE_DWARF:
                 stmt->SetData(1, 111);
@@ -2733,7 +2878,7 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
             trans->Append(stmt);
         }
 
-        if (factionChangeInfo->FactionChange)
+        if (info.FactionChange)
         {
             {
                 // Delete all Flypaths
@@ -2833,12 +2978,12 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
                 trans->Append(stmt);
             }
 
-            // Reset guild
+            // Reset guild.  MW-DEV 18.27 1B: unreachable on the character service path, which refuses a faction change in a guild first (the stock check)
             if (!sWorld->getBoolConfig(CONFIG_ALLOW_TWO_SIDE_INTERACTION_GUILD))
             {
-                if (uint32 guildId = playerData->GuildId)
+                if (uint32 guildId = playerData.GuildId)
                     if (Guild* guild = sGuildMgr->GetGuildById(guildId))
-                        guild->DeleteMember(factionChangeInfo->Guid, false, false, true);
+                        guild->DeleteMember(info.Guid, false, false, true);
             }
 
             if (!HasPermission(rbac::RBAC_PERM_TWO_SIDE_ADD_FRIEND))
@@ -2854,7 +2999,7 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
             }
 
             // Leave Arena Teams
-            Player::LeaveAllArenaTeams(factionChangeInfo->Guid);
+            Player::LeaveAllArenaTeams(info.Guid);
 
             // Reset homebind and position
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_PLAYER_HOMEBIND);
@@ -2885,7 +3030,23 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
             stmt->SetData(5, loc.GetPositionZ());
             trans->Append(stmt);
 
-            Player::SavePositionInDB(loc, zoneId, factionChangeInfo->Guid, trans);
+            // MW-DEV 18.27 1B (PLAN-1827-1 Q5): the character service moves the saved position only when it is in Azeroth; a character saved in another
+            // world stays there, and its Azeroth position (world 0's mw_character_world_position row, sub 0) becomes the capital, so its next return to
+            // Azeroth lands there.  The stock path writes neither option (defaults: move, no row)
+            if (mw.moveSavedPosition)
+                Player::SavePositionInDB(loc, zoneId, info.Guid, trans);
+            if (mw.resetAzerothPosition)
+            {
+                stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPS_MW_WORLD_POSITION_AZEROTH_CAPITAL);
+                stmt->SetData(0, lowGuid);
+                stmt->SetData(1, uint16(loc.GetMapId()));
+                stmt->SetData(2, loc.GetPositionX());
+                stmt->SetData(3, loc.GetPositionY());
+                stmt->SetData(4, loc.GetPositionZ());
+                stmt->SetData(5, loc.GetOrientation());
+                stmt->SetData(6, zoneId);
+                trans->Append(stmt);
+            }
 
             // Achievement conversion
             for (auto const& [achiev_alliance, achiev_horde] : sObjectMgr->FactionChangeAchievements)
@@ -2923,6 +3084,17 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
                 stmt->SetData(1, old_entry);
                 stmt->SetData(2, lowGuid);
                 trans->Append(stmt);
+
+                // MW-DEV 18.27 1B (PLAN-1827-1 section 12, the Q3 ruling): and the items in the character's MW kept mails (IsMWKeptMail), which the no-mail
+                // check let through.  Only the character service asks for it
+                if (mw.convertKeptMail)
+                {
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_KEPT_MAIL_FACTION_CHANGE);
+                    stmt->SetData(0, new_entry);
+                    stmt->SetData(1, old_entry);
+                    stmt->SetData(2, lowGuid);
+                    trans->Append(stmt);
+                }
             }
 
             // Delete all current quests
@@ -3002,7 +3174,7 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
                 int32 oldBaseRep = sObjectMgr->GetBaseReputationOf(factionEntry, oldRace, playerClass);
 
                 // new base reputation
-                int32 newBaseRep = sObjectMgr->GetBaseReputationOf(sFactionStore.LookupEntry(newReputation), factionChangeInfo->Race, playerClass);
+                int32 newBaseRep = sObjectMgr->GetBaseReputationOf(sFactionStore.LookupEntry(newReputation), info.Race, playerClass);
 
                 // final reputation shouldnt change
                 int32 FinalRep = oldDBRep + oldBaseRep;
@@ -3101,14 +3273,6 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
     stmt->SetData(0, uint16(AT_LOGIN_CHECK_ACHIEVS));
     stmt->SetData(1, lowGuid);
     trans->Append(stmt);
-
-    CharacterDatabase.CommitTransaction(trans);
-
-    LOG_DEBUG("entities.player", "{} (IP: {}) changed race from {} to {}", GetPlayerInfo(), GetRemoteAddress(), oldRace, factionChangeInfo->Race);
-
-    sScriptMgr->OnPlayerCharFactionOrRaceChange(factionChangeInfo->Guid, factionChangeInfo->FactionChange, factionChangeInfo->ModData);
-
-    SendCharFactionChange(RESPONSE_SUCCESS, factionChangeInfo.get());
 }
 
 void WorldSession::SendCharCreate(ResponseCodes result)

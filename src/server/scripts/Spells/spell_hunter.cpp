@@ -1041,7 +1041,10 @@ class spell_hun_tame_beast : public SpellScript
             PetStable const* petStable = player->GetPetStable();
             if (petStable)
             {
-                if (petStable->CurrentPet)
+                // MergedWorlds 24-P3b (Rev 0 2.2 row 8): with class pets on, only the hunter bucket's pet refuses (a current or held hunter pet);
+                // another class's focused pet is held by the tame
+                if (Player::IsClassPetsEnabled() ? (petStable->CurrentPet && petStable->CurrentPet->Type == HUNTER_PET) || player->GetHeldHunterPetInfo()
+                    : bool(petStable->CurrentPet))
                     return SPELL_FAILED_ALREADY_HAVE_SUMMON;
 
                 if (petStable->GetUnslottedHunterPet())

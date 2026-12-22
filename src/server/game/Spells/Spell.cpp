@@ -4026,12 +4026,64 @@ void Spell::_cast(bool skipCheck)
         if (WorldObject* target = m_targets.GetObjectTarget())
             m_targets.SetDst(*target);
 
+    // MergedWorlds 24-P3 (review r1): while a key-on dismiss-pet-first cast runs (to the end of _cast, so through handle_immediate and the summons
+    // its effects or scripts cast triggered), a non-Pet guardian taking the frame is noted (Unit::SetMinion, Player::_NoteSlotGuardian).  Review r3
+    // (Lane Core M1): when the cast held the focused pet and at its end nothing took the frame (no minion, no live pet: the summon failed, or it
+    // lands later), the handover is marked, so the held pet takes the focus back at the next update (Player::_UpdateClassPetHandover)
+    struct MWDismissFirstScope
+    {
+        Player* player = nullptr;
+        bool was = false;
+        bool held = false;
+        ~MWDismissFirstScope()
+        {
+            if (!player)
+                return;
+            player->_SetDismissFirstCast(was);
+            if (held && !player->GetMinionGUID() && !player->GetPet())
+                player->_MarkClassPetHandover();
+        }
+    } mwDismissFirstScope;
+
     // Xinef: implement attribute SPELL_ATTR1_DISMISS_PET_FIRST, on spell cast current pet is dismissed and charms are removed
     if (unitCaster && m_spellInfo->HasAttribute(SPELL_ATTR1_DISMISS_PET_FIRST))
     {
         if (unitCaster->IsPlayer() && !m_spellInfo->HasEffect(SPELL_EFFECT_SUMMON_PET))
-            if (Pet* pet = unitCaster->ToPlayer()->GetPet())
-                unitCaster->ToPlayer()->RemovePet(pet, PET_SAVE_AS_CURRENT);
+        {
+            Player* playerCaster = unitCaster->ToPlayer();
+            Pet* pet = playerCaster->GetPet();
+            // MergedWorlds 24-P3 (M1 row 2): the spell's bucket's pet (focused or held), never another bucket's; a spell of no seated class keeps
+            // stock's focused pet.  While MW.ClassPets.Enable is 0 every bucket is the character bucket
+            if (Player::IsClassPetsEnabled())
+            {
+                mwDismissFirstScope.player = playerCaster;
+                mwDismissFirstScope.was = playerCaster->_SetDismissFirstCast(true);
+                uint8 const bucket = playerCaster->BucketForSpell(m_spellInfo->Id);
+                if (bucket != MW_PET_BUCKET_CHARACTER)
+                {
+                    pet = playerCaster->GetClassPet(bucket);
+                    // Review r1 (M1-k): a guardian this spell summons (Summon Water Elemental: no guardian pet by its summon properties, so
+                    // SetMinion's one-pet rule never sees it) gets the pet slot only through this dismiss.  Another bucket's focused pet is held
+                    // here instead (Q-D, as SetMinion holds it for a Pet summon); one that cannot be held is dismissed as stock.  A summon effect,
+                    // or one of the scripted summons (review r3, Lane Core C1: an explicit list, since the other dismiss-first spells with only
+                    // dummy effects are quest controls and a teleport): 31687 Summon Water Elemental and 70909 its prototype, whose scripts cast
+                    // the summon (70907 / 70908) triggered, after this point.  A charm or another effect (Mind Control, Enslave Demon, Ritual of
+                    // Doom, Heart of the Phoenix 54114) keeps P3a's bucket rule
+                    bool const mwScriptedSummon = m_spellInfo->Id == 31687 || m_spellInfo->Id == 70909;
+                    if (!pet && (m_spellInfo->HasEffect(SPELL_EFFECT_SUMMON) || mwScriptedSummon))
+                        if (Pet* focused = playerCaster->GetPet())
+                        {
+                            playerCaster->_HoldFocusedPetFor(bucket);
+                            if (focused->IsMWHeld())
+                                mwDismissFirstScope.held = true;
+                            else
+                                pet = focused;
+                        }
+                }
+            }
+            if (pet)
+                playerCaster->RemovePet(pet, PET_SAVE_AS_CURRENT);
+        }
 
         if (Unit* charm = unitCaster->GetCharm())
             charm->RemoveAurasByType(SPELL_AURA_MOD_CHARM, unitCaster->GetGUID());
@@ -6818,7 +6870,9 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                     switch (SummonProperties->Category)
                     {
                         case SUMMON_CATEGORY_PET:
-                            if (unitCaster && unitCaster->GetPetGUID())
+                            // MergedWorlds 24-P3 (M1 row 1): a player is refused only while the spell's bucket has a pet out
+                            if (unitCaster && (unitCaster->IsPlayer() ? unitCaster->ToPlayer()->HasPetBlockingSummon(m_spellInfo->Id, m_spellInfo->Effects[i].MiscValue)
+                                : !unitCaster->GetPetGUID().IsEmpty()))
                                 return SPELL_FAILED_ALREADY_HAVE_SUMMON;
                             [[fallthrough]];
                         case SUMMON_CATEGORY_PUPPET:
@@ -6847,7 +6901,10 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
 
                     if (!m_spellInfo->HasAttribute(SPELL_ATTR1_DISMISS_PET_FIRST))
                     {
-                        if (unitCaster && unitCaster->GetPetGUID())
+                        // MergedWorlds 24-P3 (M1 row 1): a player is refused only while the spell's bucket has a pet out (a call pet, entry 0:
+                        // the hunter pet's bucket); stock for every other caster
+                        if (unitCaster && (unitCaster->IsPlayer() ? unitCaster->ToPlayer()->HasPetBlockingSummon(m_spellInfo->Id, m_spellInfo->Effects[i].MiscValue)
+                            : !unitCaster->GetPetGUID().IsEmpty()))
                             return SPELL_FAILED_ALREADY_HAVE_SUMMON;
                         if (unitCaster && unitCaster->GetCharmGUID())
                             return SPELL_FAILED_ALREADY_HAVE_CHARM;
@@ -6855,12 +6912,18 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
 
                     if (unitCaster && unitCaster->IsPlayer() && unitCaster->IsClass(CLASS_WARLOCK, CLASS_CONTEXT_PET) && strict)
                         if (Pet* pet = unitCaster->ToPlayer()->GetPet())
-                            pet->CastSpell(pet, 32752, true, nullptr, nullptr, pet->GetGUID()); //starting cast, trigger pet stun (cast by pet so it doesn't attack player)
+                            // MergedWorlds 24-P3 (Rev 1 E, Spell.cpp:6856): only the pet this summon replaces (the spell's bucket's); another
+                            // bucket's focused pet stays out, held, and is not stunned
+                            if (!Player::IsClassPetsEnabled() || unitCaster->ToPlayer()->BucketForMinion(pet) ==
+                                unitCaster->ToPlayer()->BucketForSpell(m_spellInfo->Id, m_spellInfo->Effects[i].MiscValue))
+                                pet->CastSpell(pet, 32752, true, nullptr, nullptr, pet->GetGUID()); //starting cast, trigger pet stun (cast by pet so it doesn't attack player)
 
                     Player* playerCaster = unitCaster ? unitCaster->ToPlayer() : nullptr;
                     if (playerCaster && playerCaster->GetPetStable())
                     {
-                        std::pair<PetStable::PetInfo const*, PetSaveMode> info = Pet::GetLoadPetInfo(*playerCaster->GetPetStable(), m_spellInfo->Effects[i].MiscValue, 0, false);
+                        // MergedWorlds 24-P3 (review P3a-1): a call pet is looked for in its own bucket (another class's focused pet is not it)
+                        std::pair<PetStable::PetInfo const*, PetSaveMode> info = Pet::GetLoadPetInfo(*playerCaster->GetPetStable(), m_spellInfo->Effects[i].MiscValue, 0, false,
+                            playerCaster, m_spellInfo->Id);
                         if (info.first)
                         {
                             if (info.first->Type == HUNTER_PET)

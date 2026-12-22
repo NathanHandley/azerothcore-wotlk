@@ -77,6 +77,11 @@ enum MWEquipRefusalSource : uint8
 #define MW_TALENT_RESET_ALL_CLASSES 0xFF    // Player::resetTalents: everything changeable of the active spec (stage 5 chunk 5.3, D54; stage 6 chunk 6.4a, D114: the Primary's own build and the WoW Secondary's Secondary version, never its Primary version)
 #define MW_CLASS_NAME_MAX_BYTES     127     // The client drops a class set packet with a longer name
 #define MW_CLASS_SPELLS_PACKET_VERSION 1    // SMSG_MW_CLASS_SPELLS' first byte (stage 6 chunk 6.2; Player::BuildClassSpellsPacket has the layout)
+// MW-DEV 75a (PLAN-75a Rev 1 MF1, MF3): SMSG_MW_SPELL_OWNERS (0x560).  v1 is frozen: a later version only appends fields to each entry (entrySize grows)
+// or blocks after the entries.  Past the cap the list sorted by spellId is cut (one LOG_ERROR per player per session; Player::SendSpellOwners)
+#define MW_SPELL_OWNERS_PACKET_VERSION 1    // SMSG_MW_SPELL_OWNERS' first byte (Player::SerializeSpellOwners has the layout)
+#define MW_SPELL_OWNERS_ENTRY_SIZE  8       // u32 spellId, u8 ownerMask, u8 world, u16 charWide
+#define MW_SPELL_OWNERS_MAX_ENTRIES 4096    // 4 + 8 x 4096 = 32,772 bytes at most
 #define MW_STOCK_POWER_COUNT        7       // MAX_STOCK_POWERS (SharedDefines.h; checked in PlayerClassSet.cpp): the power1..7 columns' powers
 // Stage 8 (equipment per class): the number of equipment groups (Player.h has the groups: 0-18 the stock slots, 19 Face, 20 Arms; MW-DEV R8a-5
 // (W6, T824): 21 Ammunition).  Defined here because MWClassSet::equipChoice is sized by it; every group mask is a uint32
@@ -299,8 +304,10 @@ enum MWClassListWorldFlags : uint8
     MW_CLASS_LIST_WORLD_OFFERED             = 0x01,     // A class handler is registered: its classes can be offered
     MW_CLASS_LIST_WORLD_GAME_FORM           = 0x02,     // A game form handler is registered
     MW_CLASS_LIST_WORLD_SECONDARY_LOCKED    = 0x04,     // Reserved, never set; T211 dropped 2026-12-15 (Nathan D10).  Was: its classes may not be the Secondary until its unlock
-    MW_CLASS_LIST_WORLD_REQUEST_LEVEL_MASK  = 0x18      // Round 32: bits 3-4, the world's player request level (GetPlayerRequestLevel(world): 0 off, 1 a Secondary
+    MW_CLASS_LIST_WORLD_REQUEST_LEVEL_MASK  = 0x18,     // Round 32: bits 3-4, the world's player request level (GetPlayerRequestLevel(world): 0 off, 1 a Secondary
                                                         // change, 2 a Primary or Secondary change); read only when serverFeatures has MW_SERVER_FEATURE_REQUEST_LEVELS
+    MW_CLASS_LIST_WORLD_PLAYED              = 0x20      // MW-DEV 18.30c: this session plays the world (WorldSession::PlaysWorld); read only when serverFeatures has
+                                                        // MW_SERVER_FEATURE_PLAY_SET.  0x40-0x80 free
 };
 static constexpr uint8 MW_CLASS_LIST_WORLD_REQUEST_LEVEL_SHIFT = 3;
 
@@ -502,6 +509,31 @@ struct MWClassSwitchRequest
     //  - at the commit (Player::_PerformClassSwitch) the request is checked again in the form, the form is left under the transfer hold, and a return
     //    mark puts it back on at a later Player::Update (_UpdateInPlaceFormReturn), after the module's identity or hero swap
     bool inPlace = false;
+    // MW-DEV 18.27 1C (BUILD-PLAN-1C, Lane Core M1): the character service's picks ride the switch that lands the values: MW_SERVICE_PICK_LAND seats
+    // them (the held records, the remembered sets of the places not stood on and the pick rows' delete go into this switch's transaction 2,
+    // Player::_AppendServicePickLanding); MW_SERVICE_PICK_GIVE_UP is MF2's fallback (only the delete rides).  Carried from switch 1 to switch 2 of a
+    // matrix change; appended only by the switch that lands the values.  Never set by anything else
+    uint8 servicePick = 0;
+};
+
+// MW-DEV 18.27 1C: MWClassSwitchRequest::servicePick and Player::ChangeClassMatrixAttributes's servicePick
+enum MWServicePickMode : uint8
+{
+    MW_SERVICE_PICK_NONE    = 0,
+    MW_SERVICE_PICK_LAND    = 1,
+    MW_SERVICE_PICK_GIVE_UP = 2
+};
+
+// MW-DEV 18.27 1C: one mw_character_service_pick row as the login reads it (1A writes them; the landing seats and deletes them).  Slot 1 is the
+// Primary of its place (MWWorlds::SetupKey of its world), 2 the Secondary, 0 a held-only pick.  The values are the same on every row
+struct MWServicePick
+{
+    uint8 world = 0;
+    uint16 classId = 0;
+    uint8 slot = 0;
+    uint8 role = 0;
+    uint8 secondaryRole = 0;
+    uint8 alignment = 0;
 };
 
 // Stage 10 chunk 10.11 (research 15a section 3.1, research 15b section 2.3, D377, D389): one mw_character_world_set row, the remembered set of a place
@@ -931,6 +963,26 @@ enum class MWWorldPlayed : uint8
     NotPlayed
 };
 
+// MW-DEV 75a (PLAN-75a section 4; research 23 3.10): what a world handler says of one seated class of its world while SMSG_MW_SPELL_OWNERS is built
+// (MWClassWorldHandler::GetSeatedAbilities).  Memory only
+struct MWSeatedAbilities
+{
+    std::vector<uint32> inUse;          // Spell ids of this class the character can use now: the class's slot is an owner of each in 0x560
+    std::vector<uint32> notUsable;      // Its abilities it cannot use here (not on the v1 wire; the GM command .mwclass spellowners only)
+    std::vector<uint8> reason;          // Per notUsable entry: 1 another world, 2 not the class in use
+
+    void Clear() { inUse.clear(); notUsable.clear(); reason.clear(); }
+};
+
+// MW-DEV 75a (PLAN-75a Rev 1 MF1): one entry of SMSG_MW_SPELL_OWNERS v1 (Player::CollectSpellOwners)
+struct MWSpellOwnerEntry
+{
+    uint32 spellId = 0;
+    uint8 ownerMask = 0;                // Bit (1 << slot) of every seated slot that owns it: 1 Primary, 2 Secondary, 4 Bonus; 0 none (character-wide or no owner)
+    uint8 world = 0;                    // The spell's own world (SpellInfo::World, MWWorld numbering)
+    uint16 charWide = 0;                // MWClassMgr::GetCharacterWideSpellReasons bits; 0 = not character-wide
+};
+
 // MergedWorlds: a world's class rules (DESIGN.md appendix B.2).  One per world, registered with MWClassMgr::RegisterWorldHandler at startup
 // (OnAfterConfigLoad) and never replaced.  ClassOwnsSpell and ClassOwnsSkill are pure lookups over data the handler builds once at startup and
 // never changes after, so any thread may call them with no lock.  The core registers Azeroth's (MWClassOwnership.cpp); a world module
@@ -1076,9 +1128,11 @@ public:
     // Azeroth and Norrath, which stay open in the core (Norrath since stage 5b.2: mod-everquest's handler keeps this default and is not edited by the
     // class system's stream).  mod-rowow and mod-cityofheroes say true.  A constant answer: any thread
     virtual bool CanBePrimary() const { return false; }
-    // MW-DEV 18.15a (PLAN Rev 1 M3, the tri-state): whether the account plays this world (mod-rowow: its Ragnarok content flag; mod-everquest:
-    // its Enabled setting; mod-cityofheroes: enabled, until 18.30c's play bit).  Asked only through MWClassMgr::IsWorldPlayedBy, never directly.
-    // Called on the world thread (the character list callback; from 18.19 the login request and LoadFromDB's re-check): a module that keeps a
+    // MW-DEV 18.15a (PLAN Rev 1 M3, the tri-state): whether the account plays this world (mod-rowow: its Ragnarok content flag and .ro content;
+    // mod-cityofheroes: Played while enabled; mod-everquest keeps NoAnswer, so Norrath is played by the core's default).  Since 18.30c this is the
+    // account's and server's half: WorldSession::PlaysWorld narrows it by the session's play set (DESIGN.md D625a), and it is asked only through
+    // MWClassMgr::IsWorldPlayedBy from PlaysWorld, never directly.  18.30c (PLAN-1830c Q8): called on ANY thread (the world thread for the
+    // character list, the login request and LoadFromDB's re-check; map threads for the in-world gates of 18.30d/e): a module that keeps a
     // per-account answer reads it under its own lock.  NoAnswer: the core decides (see MWWorldPlayed)
     virtual MWWorldPlayed IsWorldPlayedBy(uint32 /*accountId*/) const { return MWWorldPlayed::NoAnswer; }
     // MW-DEV 18.19b1 (research 18 chunk 18.19, PLAN "Lane RO's 18.6 Q-T1", decided (b)): the world start of this world for a character's FIRST
@@ -1105,6 +1159,14 @@ public:
     // in PlanSwitchPets), only of a world with a seated class; the core takes the answer only when that class is seated now.  Runs in a pet's saves
     // and at its load on the map thread: memory only, never the database.  Default none
     virtual MWClassId GetPetOwnerClass(Player const* /*player*/, uint32 /*spellId*/, uint32 /*creatureEntry*/) const { return MWClassId(); }
+    // MW-DEV 75a (PLAN-75a section 4, research 23 3.10): the seated class's abilities its ClassOwnsSpell cannot answer (mod-rowow 75d: the in-use
+    // Ragnarok identity's learned skills).  Asked once per seated slot of this world (slot: a MWClassSlot; cls: the class in it) while 0x560 is built
+    // (Player::CollectSpellOwners), on the player's own thread: its map thread, or the world thread at the login (before the player is on a map, so a
+    // module's identity data must be loaded by then), a reconnect and a far teleport; read only from the world thread by .mwclass spellowners while
+    // the maps are idle.  out is cleared before each call.  out.inUse makes the slot an owner of each id (unless the spell is character-wide);
+    // out.notUsable and out.reason are shown by the GM command only (not on the v1 wire).  Memory only: never the database, never a packet, never
+    // Player::MarkSpellOwnersChanged inside it (a module calls that wherever its answer may change).  Default empty
+    virtual void GetSeatedAbilities(Player const* /*player*/, uint8 /*slot*/, MWClassId /*cls*/, MWSeatedAbilities& /*out*/) const { }
     // Stage 10 chunk 10.12 (MWDevNotes research 15b's read at ~356) and its fix batch (review M2, S1, S3): whether a class of this world can be put in a
     // slot for a character bound for mapId, as a LASTING fact of the place and the character (never a busy state: those are CanSwitch's).  Asked by the
     // border resolver (Player::ResolveBorderSet) for each Primary candidate of steps (a), (b) and (c), the ones that change the Primary, on the
@@ -1328,9 +1390,9 @@ public:
     // module is off: no rule binds anyone there) or a plane past MAX_MAP_PLANES.  Rows loaded at startup with the registry: any thread, no lock
     bool GetWorldRule(uint8 world, uint8 plane, MWWorldRule& rule) const;
     // MW-DEV 18.15a (PLAN Rev 1 M3, the tri-state): the one dispatcher for "does this account play the world".  The world's handler answers
-    // (MWClassWorldHandler::IsWorldPlayedBy); NoAnswer or no handler: Azeroth (0) and Norrath (5) played, every other world not.  Asked by
-    // the framed character list (idFlags bit 4, reason 3) and, from 18.19, the login request and its re-check.  Any thread the handlers allow
-    // (the world thread today)
+    // (MWClassWorldHandler::IsWorldPlayedBy); NoAnswer or no handler: Azeroth (0) and Norrath (5) played, every other world not.  MW-DEV 18.30c:
+    // asked only by WorldSession::PlaysWorld (the one reader, which narrows it by the session's play set): the framed list, the login re-check,
+    // the class list and the modules' in-world gates all go through PlaysWorld.  Any thread (the handlers' contract since 18.30c)
     bool IsWorldPlayedBy(uint8 world, uint32 accountId) const;
     // Whether the place's rule lets the class sit in the slot (MW_CLASS_SLOT_PRIMARY or MW_CLASS_SLOT_SECONDARY; the Bonus is never judged by it).
     // A place with no rule binds nobody: true.  Asked by nothing but GM output until chunk 10.11 (the matrix, IsClassOffered and the handlers'
@@ -1352,10 +1414,11 @@ public:
     std::vector<MWClassId> const& GetClassIds() const { return _classIds; }
 
     // Stage 10 chunk 10.7: SMSG_MW_CLASS_LIST's body (the layout is at the definition, MWClasses.cpp; E:\MW\SHARED.md section 3).  The same for every
-    // receiver but the place, the world and plane the character stands on (MW_CLASS_LIST_PLACE_NONE for a list sent to the character list).  Reads
-    // startup data and takes the Bonus rules' lock: any thread
+    // receiver but the place, the world and plane the character stands on (MW_CLASS_LIST_PLACE_NONE for a list sent to the character list), and
+    // (18.30c) playedMask, the receiving session's played worlds (WorldSession::GetMWPlayedMask; bit w: world w) for MW_CLASS_LIST_WORLD_PLAYED.
+    // Reads startup data and takes the Bonus rules' lock: any thread
     // False (with an error line, nothing to send) when a count does not fit its field: a list is never sent out of step with its layout
-    [[nodiscard]] bool BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8 placePlane) const;
+    [[nodiscard]] bool BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8 placePlane, uint16 playedMask) const;
 
     // The class matrix (stage 2b, D41): whether a class is open to a character of this gender (GENDER_MALE 0, GENDER_FEMALE 1: its native one),
     // alignment and two roles, from mw_class's gender_mask, alignment_mask and role_mask: the gender's bit, the alignment's bit, and the bit of

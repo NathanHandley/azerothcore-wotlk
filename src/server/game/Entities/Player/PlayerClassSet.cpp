@@ -638,6 +638,9 @@ void Player::_RecomputeClassSet()
 
     _RecomputeClassLevels();
     _UpdateActivePowers();
+    // MW-DEV 75a (PLAN-75a section 3 "Marks"): every class set change comes through here; SMSG_MW_SPELL_OWNERS is built again at the next update (a
+    // mark at a load is harmless: the login's send is forced)
+    MarkSpellOwnersChanged();
 }
 
 // MergedWorlds powers (ask 16; MWDevNotes research 08 section 7.1).  Threads: as the class set (above): the player's map thread, or the world
@@ -757,6 +760,8 @@ bool Player::BeginGameForm(uint8 world)
     m_mwGameFormLevelPutBack = 0;
     // MW-DEV stage 10 chunk 10.5 (TODO T108 e): the class spells' list again, its locked entries dormant in the form (at the next safe point)
     m_mwClassSpellsFormResend = true;
+    // MW-DEV 75a (PLAN-75a section 3 item 5): a form only marks the spell owners' list (a module's answer may change with it)
+    MarkSpellOwnersChanged();
     // 30-M4 (plan B3 "form enter/leave", spec 4.5): no recompute; the Meta state again for its stat block's inert flags (at the next update).
     // 30-M3b-core: the numbers that depend on the form (site 1's world rule, 7's crit chance, 8's attack timers) are worked out again then too
     MarkMetaStateDirty();
@@ -787,6 +792,8 @@ void Player::EndGameForm(uint8 world)
     m_mwGameFormEndedAtMS = uint64(GameTime::GetGameTimeMS().count());
     // MW-DEV stage 10 chunk 10.5 (TODO T108 e): the class spells' list again, its locked entries back in the spell book (at the next safe point)
     m_mwClassSpellsFormResend = true;
+    // MW-DEV 75a (PLAN-75a section 3 item 5): the form's end marks the spell owners' list too
+    MarkSpellOwnersChanged();
     // 30-M4 (plan B3, spec 4.5): the Meta state again for its inert flags (at the next update).  30-M3b-core: and the form-dependent numbers
     MarkMetaStateDirty();
     OnMetaGameFormChanged();
@@ -5589,6 +5596,8 @@ void Player::SendClassSpells(bool force)
     SendDirectMessage(&data);
     m_mwLastClassSpellsPacket = bytes;
     m_mwClassSpellsSent = true;
+    // MW-DEV 75a (PLAN-75a section 3 "Marks"): 0x541 changed, so the locked spells SMSG_MW_SPELL_OWNERS lists may have too (at the next update)
+    MarkSpellOwnersChanged();
 
     LOG_INFO("server.mwclass", "Player::SendClassSpells: player {} ({}) sent SMSG_MW_CLASS_SPELLS, {} bytes", GetName(), GetGUID().GetCounter(), uint32(bytes.size()));
     if (!sLog->ShouldLog("server.mwclass", LogLevel::LOG_LEVEL_DEBUG))

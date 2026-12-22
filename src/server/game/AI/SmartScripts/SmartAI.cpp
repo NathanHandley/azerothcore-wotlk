@@ -16,6 +16,8 @@
  */
 
 #include "SmartAI.h"
+#include "MWCharmSpells.h"
+#include "PetAI.h"
 #include "AreaTriggerScript.h"
 #include "CellImpl.h"
 #include "GridDefines.h"
@@ -588,6 +590,21 @@ void SmartAI::UpdateAI(uint32 diff)
             {
                 DoMeleeAttackIfReady();
             }
+
+            // MergedWorlds (MW-DEV CORE-QUEUE 8m-B, PLAN-8M-B Rev 1 M3): a charm that listed the creature's own casts autocasts them by the pet's
+            // rule, with its own ally set (the charmer, its group in reach, the creature; PetAI's 10 s timer).  Nothing listed: as stock
+            if (MWCharmSpells::HasListed(me))
+            {
+                if (_mwCharmAlliesTimer <= diff)
+                {
+                    _mwCharmAlliesTimer = 10 * IN_MILLISECONDS;
+                    PetAI::FillAllies(me, _mwCharmAllies);
+                }
+                else
+                    _mwCharmAlliesTimer -= diff;
+                if (!me->HasUnitState(UNIT_STATE_CASTING))
+                    PetAI::UpdateAutocast(me, _mwCharmAllies);
+            }
         }
 
         return;
@@ -1107,6 +1124,14 @@ void SmartAI::InitializeAI()
         JustReachedHome();
         GetScript()->ProcessEventsFor(SMART_EVENT_RESPAWN);
     }
+}
+
+bool SmartAI::IsCharmAuthored() const
+{
+    for (SmartScriptHolder const& holder : mScript.GetEvents())
+        if (holder.GetEventType() == SMART_EVENT_CHARMED)
+            return true;
+    return false;
 }
 
 void SmartAI::OnCharmed(bool /* apply */)

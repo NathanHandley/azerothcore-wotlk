@@ -154,6 +154,12 @@ public:
     // Called when creature gets charmed by another unit
     void OnCharmed(bool apply) override;
 
+    // MergedWorlds (MW-DEV CORE-QUEUE 8m-A): a SMART_EVENT_CHARMED script authors the charm (CreatureAI::IsCharmAuthored)
+    [[nodiscard]] bool IsCharmAuthored() const override;
+    // MergedWorlds (MW-DEV CORE-QUEUE 8m-B): the charmed autocast's ally set and its timer (PetAI::FillAllies)
+    GuidSet _mwCharmAllies;
+    uint32 _mwCharmAlliesTimer = 0;
+
     // Called when victim is in line of sight
     bool CanAIAttack(Unit const* who) const override;
 

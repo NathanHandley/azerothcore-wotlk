@@ -47,6 +47,7 @@
 #include "Resolver.h"
 #include "ScriptLoader.h"
 #include "ScriptMgr.h"
+#include "MWCharacterService.h"
 #include "SecretMgr.h"
 #include "SharedDefines.h"
 #include "SteadyTimer.h"
@@ -415,6 +416,8 @@ int main(int argc, char** argv)
     LOG_INFO("server.worldserver", "{} (worldserver-daemon) ready...", GitRevision::GetFullVersion());
 
     sScriptMgr->OnStartup();
+    // MergedWorlds (MW-DEV 18.27b, Lane Core M-B1): the character service's state-section registrations end with the modules' startup
+    FreezeMWStateSections();
     sMWStandby->Mark("modules: OnStartup");         // MergedWorlds devops: what a takeover spends its time on
     // MergedWorlds (MW-DEV A1a, astral; research 17c 11.1, thread rule T6): mw_world_map from the map worlds the modules registered (world
     // thread, after OnStartup); writes only when its rows differ, logs nothing

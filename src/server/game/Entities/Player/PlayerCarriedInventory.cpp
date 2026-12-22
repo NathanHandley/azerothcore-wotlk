@@ -1244,6 +1244,7 @@ void Player::_MailExpiredConjuredBagContents(CharacterDatabaseTransaction trans,
         return;     // an empty bag: nothing lost, and stock says nothing
 
     // The mail does not expire (the owner, 2026-12-05: "Never expire", for the no-room mail; the same here): the mail system has no "never", so ten years
+    // MW-DEV 18.27 1B: a kept mail by IsMWKeptMail (Mail.h), which this life, the GM stationery, MAIL_CHECK_MASK_COPIED and the self-sender make; keep them in step
     uint32 const lifeDays = 3650;
     ItemTemplate const* proto = sObjectMgr->GetItemTemplate(bagEntry);
     std::string const bagName = proto ? proto->Name1 : Acore::StringFormat("bag {}", bagEntry);
@@ -2577,6 +2578,7 @@ uint32 Player::MailItemsWithNoRoom(uint32 itemEntry, uint32 owed, uint32 notStor
 
     // The stock retrieval mail's sender and text; one stack an item, twelve items a mail, one transaction.  The mail does not expire (the owner,
     // 2026-12-05: "Never expire"): the mail system has no "never", so its life is ten years, as the dormant class mail's (PrepareClassEquipmentMail)
+    // MW-DEV 18.27 1B: a kept mail by IsMWKeptMail (Mail.h), which this life, the GM stationery, MAIL_CHECK_MASK_COPIED and the self-sender make; keep them in step
     uint32 const noRoomMailLifeDays = 3650;
     uint32 const maxStack = std::max<uint32>(1, proto->GetMaxStackSize());
     uint32 left = toMail;

@@ -37,6 +37,12 @@ enum PetType : uint8
 
 constexpr auto MAX_PET_STABLES = 4;
 
+// MergedWorlds 24-P3 (spec 3.1, Rev 0 section 3): a class pet's bucket, its owning class: 0-2 the seat (Primary, Secondary, Bonus), 3 the
+// character bucket (no seated class owns it).  Player::m_mwClassPets holds one live class pet per bucket
+constexpr uint8 MW_PET_BUCKET_CHARACTER = 3;
+constexpr uint8 MAX_MW_PET_BUCKETS = 4;
+constexpr uint8 MW_PET_BUCKET_MASK_ALL = (1 << MAX_MW_PET_BUCKETS) - 1;    // 24-P3b: every bucket (RemoveClassPetsOfBuckets)
+
 // stored in character_pet.slot
 enum PetSaveMode : int8
 {
@@ -44,7 +50,10 @@ enum PetSaveMode : int8
     PET_SAVE_AS_CURRENT         =  0,                        // in current slot (with player)
     PET_SAVE_FIRST_STABLE_SLOT  =  1,
     PET_SAVE_LAST_STABLE_SLOT   =  MAX_PET_STABLES,          // last in DB stable slot index (including), all higher have same meaning as PET_SAVE_NOT_IN_SLOT
-    PET_SAVE_NOT_IN_SLOT        =  100                       // for avoid conflict with stable size grow will use 100
+    PET_SAVE_NOT_IN_SLOT        =  100,                      // for avoid conflict with stable size grow will use 100
+    // MergedWorlds 24-P3 (spec 3.2, THREAD 3): a held class pet, out with its class but not focused.  A value of the column and a
+    // Pet::GetLoadPetInfo "found in" answer only, never a mode passed to SavePetToDB (SavePetToDB(PET_SAVE_AS_CURRENT) writes it for a held pet)
+    PET_SAVE_AS_CLASS_CURRENT   =  101
 };
 
 enum HappinessState
@@ -233,12 +242,28 @@ public:
         bool WasRenamed = false;
         uint8 MWWorld = 0xFF;           // MergedWorlds class system: the class that owns the pet (character_pet.mw_world, mw_class_key); 0xFF none yet
         uint32 MWClassKey = 0;
+        // MergedWorlds 24-P3 (Rev 1 C.1, Q-T): memory only.  A second slot-0 row read by _LoadPetStable (a crash between two saves) waits in
+        // ClassPets with this set; Player::LoadPet decides which of the two is focused once the class set is loaded
+        bool WasCurrent = false;
     };
 
     Optional<PetInfo> CurrentPet;                                   // PET_SAVE_AS_CURRENT
     std::array<Optional<PetInfo>, MAX_PET_STABLES> StabledPets;     // PET_SAVE_FIRST_STABLE_SLOT - PET_SAVE_LAST_STABLE_SLOT
     uint32 MaxStabledPets = 0;
     std::vector<PetInfo> UnslottedPets;                             // PET_SAVE_NOT_IN_SLOT
+    // MergedWorlds 24-P3 (Rev 1 C.1; SHARED "Class pets (24-P3)"): the held class pets' rows (PET_SAVE_AS_CLASS_CURRENT, slot 101), at most one per
+    // bucket, plus a second slot-0 row until Player::LoadPet decides (PetInfo::WasCurrent).  Never in UnslottedPets, so GetUnslottedHunterPet is
+    // unchanged.  The player's map thread, or the world thread while every map is idle (THREAD R-T1 as amended); at login, _LoadPetStable
+    std::vector<PetInfo> ClassPets;
+
+    // MergedWorlds 24-P3: the ClassPets row of this pet number, or null
+    [[nodiscard]] PetInfo* FindClassPet(uint32 petNumber)
+    {
+        for (PetInfo& pet : ClassPets)
+            if (pet.PetNumber == petNumber)
+                return &pet;
+        return nullptr;
+    }
 
     // MergedWorlds chunk 24-P3 row 13 (Q-E): the one HUNTER_PET among the unslotted rows, when exactly one exists.  Stock asked for exactly one
     // unslotted row of any type, but a character seated Hunter and Warlock (or with an EQ pet class) keeps its dismissed demon's slot-100 row

@@ -63,11 +63,14 @@
 #include "LootItemStorage.h"
 #include "LootMgr.h"
 #include "M2Stores.h"
+#include "MWCharmSpells.h"
 #include "MWClasses.h"
 #include "MWAppearance.h"
 #include "MWExperience.h"
 #include "MWSelfTest.h"
+#include "MWTransmogImport.h"        // MW-DEV 66j
 #include "MWMetaMgr.h"
+#include "MWCurrencies.h"
 #include "MWModuleGuardians.h"
 #include "MWPowers.h"
 #include "MWWorlds.h"
@@ -210,6 +213,8 @@ void World::LoadConfigSettings(bool reload)
     // MergedWorlds stage 3b-2: the world clamp's testing overrides (MW.World.<id>.MaxLevel).  A reload flags every character, so a changed value
     // is applied or lifted at its next update with no relog (the world thread, no map updating: a command)
     sMWClassMgr->LoadWorldPlayMaxLevels();
+    // MW-DEV CORE-QUEUE 8m-A: whether a creature charmed in a world keeps its own abilities (MW.World.<id>.CharmOwnAbilities), read at the next charm
+    MWCharmSpells::LoadConfig();
     // Stage 10 chunk 10.7: whether players may ask for a class change (MW.ClassSwitch.PlayerRequests) and its cast
     // Round 32: the levels ride in the class list's world flags, so a changed level is sent again to every player in the world (below)
     bool const requestLevelsChanged = sMWClassMgr->LoadClassSwitchSettings();
@@ -217,6 +222,9 @@ void World::LoadConfigSettings(bool reload)
     MapWorlds::LoadAstralClientGuard();
     // Research 37 (feed50): MW.Experience.* (the config struct only; 37-E2's runtime interlock is kept apart, so a reload never clears it)
     sMWExperience->LoadConfig();
+    // MergedWorlds 24-P3 (Q-G): MW.ClassPets.Enable, at startup only (a reload with pets held has no defined meaning)
+    if (!reload)
+        Player::LoadClassPetsConfig();
     if (reload)
     {
         WorldSessionMgr::SessionMap const& clampSessions = sWorldSessionMgr->GetAllSessions();
@@ -1142,9 +1150,15 @@ void World::SetInitialWorldSettings()
     // against the summon-properties store (SummonProperties.dbc and summonproperties_dbc, loaded with the DBC stores); frozen from here on
     LOG_INFO("server.loading", "Checking MergedWorlds module guardians...");
     MWModuleGuardians::Freeze();
+    // MergedWorlds (MW-DEV 78b): the currency items the modules registered from OnWorldDataLoaded, checked against the item store; frozen from here on
+    MWCurrencyItems::Freeze();
     // MW-DEV 66e-1 (PLAN-66e1 D5, ADD 3): a self-test server's stand-in appearance handlers for the worlds no module registered one for (after every
     // OnAfterConfigLoad above, so a module's handler always wins); once, never on a config reload
     MWAppearance::RegisterSelfTestStandIns(sMWSelfTest->IsEnabled());
+    // MW-DEV 66j (G10, PLAN-66j Rev 2): the one-time mod-transmog import, off unless MW.Transmog.ImportLegacy = 1 (the go-live realm's release conf).
+    // After every appearance handler is registered (just above) and after the takeover (WaitForTakeover, above), before any login; synchronous.
+    // Skipped beside an outgoing process (BeginStep false): no marker then, so the next ordinary start imports
+    MW_STANDBY_DEFER("core: mod-transmog import", MWTransmogImport::Run());
     // Research 37, feed50: the Secondary experience feed's keys and gate (MWExperience.h; the cross-world baseline tables of 37-E1 are gone)
     sMWExperience->LogGate("startup");
 

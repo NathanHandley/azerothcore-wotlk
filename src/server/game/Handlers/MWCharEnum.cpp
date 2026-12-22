@@ -95,7 +95,7 @@ PreparedQueryResult MWEnumQueryHolder::GetModuleResult(uint8 world, uint8 tag) c
     return GetPreparedResult(itr->second);
 }
 
-bool MWCharEnum::ReadAnnounce(WorldPacket& recvData)
+bool MWCharEnum::ReadAnnounce(WorldPacket& recvData, MWPlaySetBlock* playSet)
 {
     bool announced = false;
     if (recvData.size() - recvData.rpos() >= sizeof(uint32))
@@ -104,8 +104,58 @@ bool MWCharEnum::ReadAnnounce(WorldPacket& recvData)
         recvData >> announce;
         announced = announce == MW_ENUM_ANNOUNCE_MAGIC;
     }
+    // MW-DEV 18.30c: the play set block rides after the magic only (MWCharEnum.h)
+    if (announced && playSet)
+        *playSet = ReadPlaySetBlock(recvData);
     recvData.rfinish();
     return announced;
+}
+
+MWPlaySetBlock MWCharEnum::ReadPlaySetBlock(ByteBuffer& data)
+{
+    MWPlaySetBlock block;
+    std::size_t const left = data.size() > data.rpos() ? data.size() - data.rpos() : 0;
+    if (left == 0)
+        return block;
+
+    block.Result = MWPlaySetRead::Malformed;
+    block.Version = data.read<uint8>();
+    if (block.Version == 0)
+    {
+        block.Why = "block version 0";
+        return block;
+    }
+    if (left < 2)
+    {
+        block.Why = Acore::StringFormat("block version {} with no N byte", uint32(block.Version));
+        return block;
+    }
+    block.Count = data.read<uint8>();
+    if (block.Count == 0 || block.Count > MW_PLAY_SET_MAX_BYTES)
+    {
+        block.Why = Acore::StringFormat("block version {} N {} (1-{})", uint32(block.Version), uint32(block.Count), uint32(MW_PLAY_SET_MAX_BYTES));
+        return block;
+    }
+    if (left - 2 < block.Count)
+    {
+        block.Why = Acore::StringFormat("block version {} N {} with {} bytes after it", uint32(block.Version), uint32(block.Count), left - 2);
+        return block;
+    }
+
+    // Worlds 0 to MAX_MW_WORLDS - 1 (two bytes) are kept; the bytes past them are read and dropped, as is anything after the N bytes (a later
+    // version's fields)
+    static_assert(MAX_MW_WORLDS <= 16, "the play set is held in a uint16");
+    uint16 sent = 0;
+    for (uint8 i = 0; i < block.Count; ++i)
+    {
+        uint8 const bits = data.read<uint8>();
+        if (i * 8u < MAX_MW_WORLDS)
+            sent |= uint16(uint32(bits) << (i * 8u));
+    }
+    block.Result = MWPlaySetRead::Set;
+    block.SentMask = sent;
+    block.Mask = sent | MW_PLAY_SET_FORCED_MASK;   // Nathan Q56: Azeroth and Norrath are always played
+    return block;
 }
 
 bool MWCharEnum::QueueFramedList(WorldSession* session)
@@ -263,7 +313,7 @@ namespace
     std::size_t EntryBytes(Entry const& entry) { return sizeof(uint16) + MW_ENUM_ENTRY_FIXED_BYTES + (entry.Look ? entry.Look->size() : 0); }
 }
 
-void MWCharEnum::AppendBlock(MWEnumQueryHolder const& holder, std::vector<ObjectGuid> const& guids, WorldPacket& data,
+void MWCharEnum::AppendBlock(WorldSession const& session, MWEnumQueryHolder const& holder, std::vector<ObjectGuid> const& guids, WorldPacket& data,
     std::unordered_map<ObjectGuid::LowType, MWEnumCharacterCache>& cache)
 {
     uint32 const accountId = holder.GetAccountId();
@@ -380,12 +430,13 @@ void MWCharEnum::AppendBlock(MWEnumQueryHolder const& holder, std::vector<Object
     MWEnumLooks looks;
     sScriptMgr->OnPlayerCharEnumLooks(holder, guids, looks);
 
-    // Asked once per list: the account's answer does not change between characters
+    // Asked once per list: the session's answer does not change between characters (18.30c: WorldSession::PlaysWorld, the account's answer
+    // narrowed by the session's play set)
     bool played[MW_IDENTITY_WORLDS];
     bool hasHandler[MW_IDENTITY_WORLDS];
     for (uint8 world = 0; world < MW_IDENTITY_WORLDS; ++world)
     {
-        played[world] = sMWClassMgr->IsWorldPlayedBy(world, accountId);
+        played[world] = session.PlaysWorld(world);
         hasHandler[world] = world == MW_WORLD_AZEROTH || sMWClassMgr->GetWorldHandler(world) != nullptr;
     }
 
@@ -455,6 +506,8 @@ void MWCharEnum::AppendBlock(MWEnumQueryHolder const& holder, std::vector<Object
         uint8 charFlags = 0;
         if (ghost)
             charFlags |= MW_ENUM_CHAR_GHOST;
+        if (charRow.AtLogin & MW_AT_LOGIN_FULL_RESET)     // MW-DEV 18.27 1A
+            charFlags |= MW_ENUM_CHAR_FULL_RESET;
 
         std::map<uint8, IdentityRow> const* charIdentities = nullptr;
         if (auto itr = identities.find(guidLow); itr != identities.end())

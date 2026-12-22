@@ -31,6 +31,7 @@
 #include "Duration.h"
 #include "GossipDef.h"
 #include "MWCreateBlock.h"
+#include "Optional.h"
 #include "Packet.h"
 #include "QueryHolder.h"
 #include "SharedDefines.h"
@@ -57,6 +58,7 @@ class WorldSocket;
 class AsynchPetSummon;
 struct AreaTableEntry;
 struct AuctionEntry;
+struct CharacterCacheEntry;
 struct DeclinedName;
 struct ItemTemplate;
 struct MovementInfo;
@@ -315,6 +317,10 @@ private:
 // session for 18.19's request (memory only): the saved world and, per LISTED world, its reason (0: loginable).  A world not in the map is not
 // listed.  The saved world is always listed (reason 3 when its module is off)
 class MWEnumQueryHolder;
+struct MWPlaySetBlock;                 // MWCharEnum.h (18.30c)
+class MWCharacterServiceQueryHolder;    // MW-DEV 18.27 1A (Handlers\MWCharacterService.cpp)
+class MWCharacterServiceStateHolder;    // MW-DEV 18.27 1D (Handlers\MWCharacterService.h)
+struct MWCharacterServiceRequest;
 struct MWEnumCharacterCache
 {
     uint8 SavedWorld = 0;
@@ -460,6 +466,15 @@ protected:
     uint8 Race = 0;
     bool FactionChange = false;
     std::vector<uint8> ModData; // Anything the client sent after the standard fields, for modules
+};
+
+// MW-DEV 18.27 1B (BUILD-PLAN-1B): how the character service's run of the stock race and faction conversion (WorldSession::_AppendRaceFactionChange)
+// differs from the stock one.  The defaults are the stock callback's: its writes are unchanged
+struct MWRaceChangeOptions
+{
+    bool moveSavedPosition = true;      // PLAN-1827-1 Q5: the faction part moves the saved position to the capital (the service: only when saved in Azeroth)
+    bool resetAzerothPosition = false;  // Q5: the faction part makes world 0's mw_character_world_position row (sub 0) the capital
+    bool convertKeptMail = false;       // Q3 ruling: the faction part converts the items in the character's MW kept mails (IsMWKeptMail)
 };
 
 struct PacketCounter
@@ -769,6 +784,24 @@ public:                                                 // opcodes handlers
     void HandleCharEnum(PreparedQueryResult result, MWEnumQueryHolder const* mwHolder = nullptr);
     // MW-DEV 18.15a: the session announced the framed list (CMSG_CHAR_ENUM's body was MW_ENUM_ANNOUNCE_MAGIC, MWCharEnum.h); never cleared
     bool MWEnumAnnounced() const { return _mwEnumAnnounced; }
+    // MW-DEV 18.30c (PLAN-1830c sections 2, 3 and 8; DESIGN.md D625a; MWCharEnum.h has the wire): THE one reader of "does this session play
+    // world".  The account's and server's answer (MWClassMgr::IsWorldPlayedBy, the world modules' handlers) narrowed by the session's play set
+    // (D625a: the set narrows, never widens); Azeroth (0) and Norrath (5) are never narrowed (Nathan Q56); a session that never stored a set gets
+    // the account's answer alone (the fallback: today's client); a world at or past MAX_MW_WORLDS is not played.  Every reader goes through it:
+    // the framed list, LoadFromDB's re-check, the class list's played flag and the modules' in-world gates (18.30d/e).  Threads: at the glue the
+    // set may still change, so only the world thread reads it there (the list, the login's re-check before the player is added); once a player
+    // loads it is frozen (see the members), so the player's map thread may read it too.  Never from a network thread (the auth session runs
+    // before any list request: mod-rowow's RecordClientContent keeps its own content flag, PLAN Q10).  IsWorldPlayedBy's handlers allow any thread
+    bool PlaysWorld(uint8 world) const;
+    // MW-DEV 18.30c: the session's stored play set (worlds 0-15, Azeroth and Norrath always set); nullopt: none stored (the fallback)
+    Optional<uint16> GetMWPlaySet() const;
+    // MW-DEV 18.30c: PlaysWorld for worlds 0 to MAX_MW_WORLDS - 1 as a mask (the class list's flag, its INFO line and GM .mwplay show)
+    uint16 GetMWPlayedMask() const;
+    // MW-DEV 18.30c: stores a read block (MWCharEnum::ReadPlaySetBlock) as the session's play set: the list request and GM .mwplay inject (source
+    // names it in the lines).  None: nothing.  Malformed, or a player loading or in the world (a list request is STATUS_AUTHED, so a modified client
+    // can send one in the world): a WARN line, the stored set kept.  Set: stored, with an INFO line when the stored set changed (the first store
+    // included).  True when stored.  The world thread only (the session's own packets and GM commands)
+    bool ApplyMWPlaySet(MWPlaySetBlock const& block, char const* source);
     // MW-DEV 18.15a: a character of the last framed list (null: not in it, or the last list was legacy).  For 18.19's request
     MWEnumCharacterCache const* GetMWEnumCharacter(ObjectGuid::LowType guidLow) const
     {
@@ -792,6 +825,9 @@ public:                                                 // opcodes handlers
     void HandlePlayerLoginToCharOutOfWorld(Player* pCurrChar);
     void HandleCharFactionOrRaceChange(WorldPacket& recvData);
     void HandleCharFactionOrRaceChangeCallback(std::shared_ptr<CharacterFactionChangeInfo> factionChangeInfo, PreparedQueryResult result);
+    // MW-DEV 18.27 1B: the stock conversion's writes, shared by the stock callback and the character service (CharacterHandler.cpp)
+    void _AppendRaceFactionChange(CharacterFactionChangeInfo const& info, CharacterCacheEntry const& playerData, uint8 oldRace, uint8 playerClass, uint8 level,
+        std::string const& knownTitlesStr, CharacterDatabaseTransaction trans, MWRaceChangeOptions const& mw = {});
 
     void SendCharCreate(ResponseCodes result);
     void SendCharDelete(ResponseCodes result);
@@ -1076,6 +1112,14 @@ public:                                                 // opcodes handlers
     void HandleMWTransmogOutfitSaveOpcode(WorldPacket& recvPacket); // MW-DEV 66e-2 transmog (66e design 7.2, E21): CMSG_MW_TRANSMOG_OUTFIT_SAVE
     void HandleMWTransmogOutfitUseOpcode(WorldPacket& recvPacket);  // MW-DEV 66e-2 transmog (66e design 7.2, E21): CMSG_MW_TRANSMOG_OUTFIT_USE
     void HandleMWLoginIdentityOpcode(WorldPacket& recvPacket);    // MW-DEV 18.19a (Handlers\MWLoginIdentity.cpp): MSG_MW_LOGIN_IDENTITY
+    void HandleMWCharacterServiceOpcode(WorldPacket& recvPacket); // MW-DEV 18.27 1A (Handlers\MWCharacterService.cpp): MSG_MW_CHARACTER_SERVICE
+    // 18.27 1A: the read's callback (the checks, then the one transaction), the answer, and the refusal (one INFO line, the answer)
+    void HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServiceRequest> request, MWCharacterServiceQueryHolder const& holder);
+    void HandleMWCharacterServiceApply(std::shared_ptr<MWCharacterServiceRequest> request, MWCharacterServiceStateHolder const& stateHolder); // MW-DEV 18.27b: after op 1's state read
+    void HandleMWCharacterServiceState(ObjectGuid guid, MWCharacterServiceStateHolder const& holder); // MW-DEV 18.27 1D: op 0's answer
+    void SendMWCharacterServiceAnswer(uint8 op, ObjectGuid guid, uint8 result, uint8 mwReason);
+    void RefuseMWCharacterService(uint8 op, ObjectGuid guid, uint8 mwReason, std::string const& why);
+    void RefuseMWCharacterServiceStock(uint8 op, ObjectGuid guid, ResponseCodes code, std::string const& why);
     void HandleMWMetaRequestOpcode(WorldPacket& recvPacket);      // MergedWorlds Meta Progression (research 30 section 8.3, 30-M4; Handlers\MetaHandler.cpp): CMSG_MW_META_REQUEST
     void HandleMWMetaApplyOpcode(WorldPacket& recvPacket);        // MergedWorlds Meta Progression (research 30 section 8.4, 30-M4): CMSG_MW_META_APPLY
     // 30-M4: the session's Meta request and apply windows (Handlers\MetaHandler.cpp; the world thread only, both handlers are PROCESS_THREADUNSAFE)
@@ -1432,10 +1476,20 @@ private:
 
     // MW-DEV 18.15a: the framed character list (Handlers\MWCharEnum.h)
     bool _mwEnumAnnounced = false;
+    // MW-DEV 18.30c: the session play set (PlaysWorld; review N2).  Session memory only: it describes the client's install, not the account, so
+    // nothing is saved and a new session starts with none (the fallback).  Written at the glue only (ApplyMWPlaySet: the world thread, never while a
+    // player is loading or in the world); read-only once a player loads, when map threads may read it through PlaysWorld.  So no lock, no atomics
+    bool _mwPlaySetStored = false;
+    uint16 _mwPlaySetMask = 0;                          // Worlds 0-15; Azeroth and Norrath always set when stored
+    bool _mwPlaySetFrozenWarned = false;                // A store refused in the world WARNs once per session, then DEBUG (Lane Core, 18.30c)
+    bool _mwPlaySetMalformedWarned = false;             // A malformed block from the client WARNs once per session, then DEBUG (review nit)
     std::unordered_map<ObjectGuid::LowType, MWEnumCharacterCache> _mwEnumIdentities;   // Cleared by every list, refilled by a framed one
     // MW-DEV 18.19a: the accepted request, and the login it was moved into (the session's world thread only)
     MWLoginIdentityStash _mwLoginIdentity;
     MWLoginIdentityStash _mwLoginIdentityLogin;
+    // MW-DEV 18.27 1A (Handlers\MWCharacterService.cpp): one character service request per session.  Set when its read is queued, cleared on every
+    // exit after that (each refusal, the database failure, the commit's answer); the session's world thread only
+    bool _mwServiceInFlight = false;
     uint32 _mwTransmogConsumeMS = 0;                    // MW-DEV 66d: the last accepted CMSG_MW_TRANSMOG_CONSUME (getMSTime), for its 200 ms limit
     uint32 _mwTransmogApplyMS = 0;                      // MW-DEV 66e-1 (E23): the last accepted CMSG_MW_TRANSMOG_APPLY (getMSTime; 0: none), one per 250 ms
     uint32 _mwTransmogListMS = 0;                       // MW-DEV 66e-2 (7.2): the last accepted CMSG_MW_TRANSMOG_LIST (getMSTime; 0: none), one per 100 ms

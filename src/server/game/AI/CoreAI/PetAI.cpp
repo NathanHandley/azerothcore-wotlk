@@ -237,148 +237,167 @@ void PetAI::UpdateAI(uint32 diff)
             return;
         }
 
-        // xinef: dont allow ghouls to cast spells below 75 energy
-        if (me->IsPet() && me->ToPet()->IsPetGhoul() && me->GetPower(POWER_ENERGY) < 75)
-            return;
-
-        typedef std::vector<std::pair<Unit*, Spell*> > TargetSpellList;
-        TargetSpellList targetSpellStore;
-
-        for (uint8 i = 0; i < me->GetPetAutoSpellSize(); ++i)
-        {
-            uint32 spellID = me->GetPetAutoSpellOnPos(i);
-            if (!spellID)
-                continue;
-
-            SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellID);
-            if (!spellInfo)
-                continue;
-
-            if (me->GetCharmInfo()->GetGlobalCooldownMgr().HasGlobalCooldown(spellInfo))
-                continue;
-
-            // check spell cooldown, this should be checked in CheckCast...
-            if (me->HasSpellCooldown(spellInfo->Id))
-                continue;
-
-            if (spellInfo->IsPositive())
-            {
-                if (spellInfo->CanBeUsedInCombat())
-                {
-                    // Check if we're in combat or commanded to attack (exlude auras with infinity duration)
-                    if (!me->IsInCombat() && spellInfo->GetMaxDuration() != -1 && !me->IsPetInCombat())
-                    {
-                        continue;
-                    }
-                }
-
-                Spell* spell = new Spell(me, spellInfo, TRIGGERED_NONE);
-                spell->LoadScripts(); // xinef: load for CanAutoCast (calling CheckPetCast)
-                bool spellUsed = false;
-
-                // Some spells can target enemy or friendly (DK Ghoul's Leap)
-                // Check for enemy first (pet then owner)
-                Unit* target = me->getAttackerForHelper();
-                if (!target && owner)
-                    target = owner->getAttackerForHelper();
-
-                if (target)
-                {
-                    if (CanAttack(target) && spell->CanAutoCast(target))
-                    {
-                        targetSpellStore.emplace_back(target, spell);
-                        spellUsed = true;
-                    }
-                }
-
-                if (spellInfo->HasEffect(SPELL_EFFECT_JUMP_DEST))
-                {
-                    if (!spellUsed)
-                        delete spell;
-
-                    continue; // Pets must only jump to target
-                }
-
-                // No enemy, check friendly
-                if (!spellUsed)
-                {
-                    for (ObjectGuid const& guid : m_AllySet)
-                    {
-                        Unit* ally = ObjectAccessor::GetUnit(*me, guid);
-
-                        //only buff targets that are in combat, unless the spell can only be cast while out of combat
-                        if (!ally)
-                            continue;
-
-                        if (spell->CanAutoCast(ally))
-                        {
-                            targetSpellStore.emplace_back(ally, spell);
-                            spellUsed = true;
-                            break;
-                        }
-                    }
-                }
-
-                // No valid targets at all
-                if (!spellUsed)
-                    delete spell;
-            }
-            else if (me->GetVictim() && CanAttack(me->GetVictim(), spellInfo) && spellInfo->CanBeUsedInCombat())
-            {
-                Spell* spell = new Spell(me, spellInfo, TRIGGERED_NONE);
-                if (spell->CanAutoCast(me->GetVictim()))
-                    targetSpellStore.emplace_back(me->GetVictim(), spell);
-                else
-                    delete spell;
-            }
-        }
-
-        //found units to cast on to
-        if (!targetSpellStore.empty())
-        {
-            uint32 index = urand(0, targetSpellStore.size() - 1);
-
-            Spell* spell  = targetSpellStore[index].second;
-            Unit*  target = targetSpellStore[index].first;
-
-            targetSpellStore.erase(targetSpellStore.begin() + index);
-
-            SpellCastTargets targets;
-            targets.SetUnitTarget(target);
-
-            if (!me->HasInArc(M_PI, target))
-            {
-                me->SetInFront(target);
-                if (target && target->IsPlayer())
-                    me->SendUpdateToPlayer(target->ToPlayer());
-
-                if (owner && owner->IsPlayer())
-                    me->SendUpdateToPlayer(owner->ToPlayer());
-            }
-
-            me->AddSpellCooldown(spell->m_spellInfo->Id, 0, 0);
-
-            spell->prepare(&targets);
-
-            // Stop the current spline before the next movement update can interrupt a stationary channel.
-            if (Pet* controlledPet = me->ToPet())
-                if (spell->m_spellInfo->IsChanneled() && !spell->m_spellInfo->IsActionAllowedChannel()
-                    && controlledPet->IsMovementPreventedByCasting())
-                    controlledPet->StopMoving();
-        }
-
-        // deleted cached Spell objects
-        for (TargetSpellList::const_iterator itr = targetSpellStore.begin(); itr != targetSpellStore.end(); ++itr)
-            delete itr->second;
+        UpdateAutocast(me, m_AllySet); // MergedWorlds (MW-DEV CORE-QUEUE 8m-B): the block, moved unchanged
     }
+}
+
+// MergedWorlds (MW-DEV CORE-QUEUE 8m-B, PLAN-8M-B Rev 1 M3): UpdateAI's autocast block, moved unchanged, for a charmed SmartAI creature too (SmartAI's charmed
+// branch, with its own ally set).  owner, m_AllySet and CanAttack keep the block's names
+void PetAI::UpdateAutocast(Creature* me, GuidSet const& allies)
+{
+    Unit* owner = me->GetCharmerOrOwner();
+    GuidSet const& m_AllySet = allies;
+    auto CanAttack = [me](Unit* target, SpellInfo const* spellInfo = nullptr) { return CanAttackAs(me, target, spellInfo); };
+
+    // xinef: dont allow ghouls to cast spells below 75 energy
+    if (me->IsPet() && me->ToPet()->IsPetGhoul() && me->GetPower(POWER_ENERGY) < 75)
+        return;
+
+    typedef std::vector<std::pair<Unit*, Spell*> > TargetSpellList;
+    TargetSpellList targetSpellStore;
+
+    for (uint8 i = 0; i < me->GetPetAutoSpellSize(); ++i)
+    {
+        uint32 spellID = me->GetPetAutoSpellOnPos(i);
+        if (!spellID)
+            continue;
+
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellID);
+        if (!spellInfo)
+            continue;
+
+        if (me->GetCharmInfo()->GetGlobalCooldownMgr().HasGlobalCooldown(spellInfo))
+            continue;
+
+        // check spell cooldown, this should be checked in CheckCast...
+        if (me->HasSpellCooldown(spellInfo->Id))
+            continue;
+
+        if (spellInfo->IsPositive())
+        {
+            if (spellInfo->CanBeUsedInCombat())
+            {
+                // Check if we're in combat or commanded to attack (exlude auras with infinity duration)
+                if (!me->IsInCombat() && spellInfo->GetMaxDuration() != -1 && !me->IsPetInCombat())
+                {
+                    continue;
+                }
+            }
+
+            Spell* spell = new Spell(me, spellInfo, TRIGGERED_NONE);
+            spell->LoadScripts(); // xinef: load for CanAutoCast (calling CheckPetCast)
+            bool spellUsed = false;
+
+            // Some spells can target enemy or friendly (DK Ghoul's Leap)
+            // Check for enemy first (pet then owner)
+            Unit* target = me->getAttackerForHelper();
+            if (!target && owner)
+                target = owner->getAttackerForHelper();
+
+            if (target)
+            {
+                if (CanAttack(target) && spell->CanAutoCast(target))
+                {
+                    targetSpellStore.emplace_back(target, spell);
+                    spellUsed = true;
+                }
+            }
+
+            if (spellInfo->HasEffect(SPELL_EFFECT_JUMP_DEST))
+            {
+                if (!spellUsed)
+                    delete spell;
+
+                continue; // Pets must only jump to target
+            }
+
+            // No enemy, check friendly
+            if (!spellUsed)
+            {
+                for (ObjectGuid const& guid : m_AllySet)
+                {
+                    Unit* ally = ObjectAccessor::GetUnit(*me, guid);
+
+                    //only buff targets that are in combat, unless the spell can only be cast while out of combat
+                    if (!ally)
+                        continue;
+
+                    if (spell->CanAutoCast(ally))
+                    {
+                        targetSpellStore.emplace_back(ally, spell);
+                        spellUsed = true;
+                        break;
+                    }
+                }
+            }
+
+            // No valid targets at all
+            if (!spellUsed)
+                delete spell;
+        }
+        else if (me->GetVictim() && CanAttack(me->GetVictim(), spellInfo) && spellInfo->CanBeUsedInCombat())
+        {
+            Spell* spell = new Spell(me, spellInfo, TRIGGERED_NONE);
+            if (spell->CanAutoCast(me->GetVictim()))
+                targetSpellStore.emplace_back(me->GetVictim(), spell);
+            else
+                delete spell;
+        }
+    }
+
+    //found units to cast on to
+    if (!targetSpellStore.empty())
+    {
+        uint32 index = urand(0, targetSpellStore.size() - 1);
+
+        Spell* spell  = targetSpellStore[index].second;
+        Unit*  target = targetSpellStore[index].first;
+
+        targetSpellStore.erase(targetSpellStore.begin() + index);
+
+        SpellCastTargets targets;
+        targets.SetUnitTarget(target);
+
+        if (!me->HasInArc(M_PI, target))
+        {
+            me->SetInFront(target);
+            if (target && target->IsPlayer())
+                me->SendUpdateToPlayer(target->ToPlayer());
+
+            if (owner && owner->IsPlayer())
+                me->SendUpdateToPlayer(owner->ToPlayer());
+        }
+
+        me->AddSpellCooldown(spell->m_spellInfo->Id, 0, 0);
+        MWCharmSpells::ApplyCooldownFloor(me, spell->m_spellInfo->Id);     // MergedWorlds (MW-DEV CORE-QUEUE 8m-A): a listed spell's floor
+
+        spell->prepare(&targets);
+
+        // Stop the current spline before the next movement update can interrupt a stationary channel.
+        if (Pet* controlledPet = me->ToPet())
+            if (spell->m_spellInfo->IsChanneled() && !spell->m_spellInfo->IsActionAllowedChannel()
+                && controlledPet->IsMovementPreventedByCasting())
+                controlledPet->StopMoving();
+    }
+
+    // deleted cached Spell objects
+    for (TargetSpellList::const_iterator itr = targetSpellStore.begin(); itr != targetSpellStore.end(); ++itr)
+        delete itr->second;
 }
 
 void PetAI::UpdateAllies()
 {
+    m_updateAlliesTimer = 10 * IN_MILLISECONDS;              //update friendly targets every 10 seconds, lesser checks increase performance
+
+    FillAllies(me, m_AllySet);
+}
+
+// MergedWorlds (MW-DEV CORE-QUEUE 8m-B, PLAN-8M-B Rev 1 M3): UpdateAllies' set, for a charmed SmartAI creature too (its charmer is the owner)
+void PetAI::FillAllies(Creature* me, GuidSet& allies)
+{
+    GuidSet& m_AllySet = allies;
     Unit* owner = me->GetCharmerOrOwner();
     Group* group = nullptr;
-
-    m_updateAlliesTimer = 10 * IN_MILLISECONDS;              //update friendly targets every 10 seconds, lesser checks increase performance
 
     if (!owner)
         return;
@@ -708,6 +727,12 @@ void PetAI::MovementInform(uint32 moveType, uint32 data)
 }
 
 bool PetAI::CanAttack(Unit* target, SpellInfo const* spellInfo)
+{
+    return CanAttackAs(me, target, spellInfo);
+}
+
+// MergedWorlds (MW-DEV CORE-QUEUE 8m-B): CanAttack's body, for UpdateAutocast's charmed SmartAI creature too
+bool PetAI::CanAttackAs(Creature* me, Unit* target, SpellInfo const* spellInfo)
 {
     // Evaluates wether a pet can attack a specific target based on CommandState, ReactState and other flags
     // IMPORTANT: The order in which things are checked is important, be careful if you add or remove checks

@@ -596,7 +596,7 @@ bool MWClassMgr::CanClassBeInSlotAt(MWClassId cls, uint8 slot, uint8 world, uint
 //   uint8 version (1), uint8 placeWorld, uint8 placePlane (the world and plane the character stands on; MW_CLASS_LIST_PLACE_NONE twice at the
 //   character list);
 //   uint8 worldCount, then per world with a mw_world row, by id: uint8 world, cstring name, uint8 maxLevel, uint8 playMaxLevel (the world clamp's,
-//   MW.World.<id>.MaxLevel included), uint8 flags (MWClassListWorldFlags), uint8 planeCount, then per OPEN plane (MapWorlds::IsPlaneOpen): uint8
+//   MW.World.<id>.MaxLevel included), uint8 flags (MWClassListWorldFlags; 18.30c's 0x20 is per session), uint8 planeCount, then per OPEN plane (MapWorlds::IsPlaneOpen): uint8
 //   plane, uint32 primaryWorldMask, uint32 secondaryWorldMask (mw_world_rule or the general rule);
 //   uint16 classCount, then per registry class (offered or not), by world id, then list_order (0 last), then class id: uint8 world, uint16 classId,
 //   cstring name (at most 127 bytes), cstring token, uint8 genderMask, uint32 roleMask, uint8 alignmentMask, uint32 powerMask, uint8 maxLevel (the
@@ -605,7 +605,7 @@ bool MWClassMgr::CanClassBeInSlotAt(MWClassId cls, uint8 slot, uint8 world, uint
 //   uint16 ruleCount, then per Bonus rule: uint8 primaryWorld, uint16 primaryClass, uint8 secondaryWorld, uint8 bonusWorld, uint16 bonusClass;
 //   uint32 serverFeatures (MWServerFeatures, MWCreateBlock.h: research 18 chunk 18.4a added the field; 18.15a / 18.19 OR their bit).
 // A later version adds fields only at the end of the message (never inside a block): a client reads what it knows and leaves the rest
-bool MWClassMgr::BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8 placePlane) const
+bool MWClassMgr::BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8 placePlane, uint16 playedMask) const
 {
     // The client's buffers (WorldClient/MWClasses.h): a string that does not fit with its terminator makes it drop the whole message, so every
     // string is cut here; tokens, world and stage names to 63 bytes, class names to MW_CLASS_NAME_MAX_BYTES
@@ -654,6 +654,9 @@ bool MWClassMgr::BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8
         // MW_CLASS_LIST_WORLD_SECONDARY_LOCKED (0x04) stays reserved and is never set: T211 dropped 2026-12-15 (Nathan D10)
         // Round 32 (Lane UI, Integrator option A): the world's player request level, for every world entry (MW_SERVER_FEATURE_REQUEST_LEVELS)
         flags |= uint8((GetPlayerRequestLevel(world) << MW_CLASS_LIST_WORLD_REQUEST_LEVEL_SHIFT) & MW_CLASS_LIST_WORLD_REQUEST_LEVEL_MASK);
+        // MW-DEV 18.30c (MW_SERVER_FEATURE_PLAY_SET): the receiving session plays the world (WorldSession::PlaysWorld, given as playedMask)
+        if (world < MAX_MW_WORLDS && (playedMask & (1u << world)) != 0)
+            flags |= MW_CLASS_LIST_WORLD_PLAYED;
         data << uint8(world);
         data << fit(worldInfo.Name, MW_CLASS_LIST_SHORT_STRING_MAX_BYTES);
         data << uint8(worldInfo.MaxLevel);
@@ -741,6 +744,7 @@ bool MWClassMgr::BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8
     serverFeatures |= MW_SERVER_FEATURE_FRAMED_ENUM;
     serverFeatures |= MW_SERVER_FEATURE_LOGIN_IDENTITY;        // MW-DEV 18.19a: MSG_MW_LOGIN_IDENTITY (Handlers\MWLoginIdentity.h)
     serverFeatures |= MW_SERVER_FEATURE_REQUEST_LEVELS;        // Round 32: the world flags carry the player request level (bits 3-4)
+    serverFeatures |= MW_SERVER_FEATURE_PLAY_SET;              // MW-DEV 18.30c: the world flags carry "played by this session" (0x20)
     data << uint32(serverFeatures);
     return true;
 }

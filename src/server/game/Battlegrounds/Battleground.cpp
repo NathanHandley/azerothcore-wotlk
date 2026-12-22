@@ -1208,14 +1208,28 @@ void Battleground::AddPlayer(Player* player)
     if (isArena())
     {
         // restore pets health before remove
-        Pet* pet = player->GetPet();
-        if (pet)
-            if (pet->IsAlive())
-                pet->SetHealth(pet->GetMaxHealth());
+        // MergedWorlds 24-P3 (Rev 1 A.2 U7, row 8): every live class pet (health, then the arena auras), as stock's one pet
+        if (Player::IsClassPetsEnabled())
+        {
+            player->ForEachClassPet([](Pet* classPet)
+            {
+                if (classPet->IsAlive())
+                    classPet->SetHealth(classPet->GetMaxHealth());
+            });
+            player->RemoveArenaAuras();
+            player->ForEachClassPet([](Pet* classPet) { classPet->RemoveArenaAuras(); });
+        }
+        else
+        {
+            Pet* pet = player->GetPet();
+            if (pet)
+                if (pet->IsAlive())
+                    pet->SetHealth(pet->GetMaxHealth());
 
-        player->RemoveArenaAuras();
-        if (pet)
-            pet->RemoveArenaAuras();
+            player->RemoveArenaAuras();
+            if (pet)
+                pet->RemoveArenaAuras();
+        }
         player->RemoveArenaSpellCooldowns(true);
         player->RemoveArenaEnchantments(TEMP_ENCHANTMENT_SLOT);
         player->DestroyConjuredItems(true);

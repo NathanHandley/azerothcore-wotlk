@@ -817,7 +817,9 @@ void WorldSession::LogoutPlayer(bool save, bool redirecting)
             guild->HandleMemberLogout(this);
 
         ///- Remove pet
-        _player->RemovePet(nullptr, PET_SAVE_AS_CURRENT);
+        // MergedWorlds 24-P3 (Rev 1 A.6; THREAD answer 3): every class pet as current before the save, each held one writing slot 101; nothing
+        // deferred to a map queue (the world thread, maps idle).  Stock's one call while MW.ClassPets.Enable is 0
+        _player->RemoveAllClassPets(PET_SAVE_AS_CURRENT);
 
         // pussywizard: on logout remove auras that are removed at map change (before saving to db)
         // there are some positive auras from boss encounters that can be kept by logging out and logging in after boss is dead, and may be used on next bosses

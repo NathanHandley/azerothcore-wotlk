@@ -116,7 +116,7 @@ void WorldSession::HandleMoveWorldportAck()
 
     GetPlayer()->UpdatePositionData();
 
-    GetPlayer()->SendInitialPacketsBeforeAddToMap();
+    GetPlayer()->SendInitialPacketsBeforeAddToMap(MW_INITIAL_PACKETS_TELEPORT);   // MW-DEV 75a: SMSG_MW_SPELL_OWNERS only when it differs, why teleport
 
     if (GetPlayer()->GetPendingFlightChange() <= GetPlayer()->GetMapChangeOrderCounter())
     {
@@ -337,7 +337,16 @@ void WorldSession::HandleMoveTeleportAck(WorldPacket& recvData)
     plMover->SetFallInformation(GameTime::GetGameTime().count(), dest.GetPositionZ());
 
     // xinef: teleport pets if they are not unsummoned
-    if (Pet* pet = plMover->GetPet())
+    // MergedWorlds 24-P3 (Rev 1 A.2 R4, row 8): every live class pet still out, a held one too
+    if (Player::IsClassPetsEnabled())
+    {
+        plMover->ForEachClassPet([plMover](Pet* classPet)
+        {
+            if (!classPet->IsWithinDist3d(plMover, plMover->GetMap()->GetVisibilityRange() - 5.0f))
+                classPet->NearTeleportTo(plMover->GetPositionX(), plMover->GetPositionY(), plMover->GetPositionZ(), classPet->GetOrientation());
+        });
+    }
+    else if (Pet* pet = plMover->GetPet())
     {
         if (!pet->IsWithinDist3d(plMover, plMover->GetMap()->GetVisibilityRange() - 5.0f))
             pet->NearTeleportTo(plMover->GetPositionX(), plMover->GetPositionY(), plMover->GetPositionZ(), pet->GetOrientation());

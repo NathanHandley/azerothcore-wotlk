@@ -51,6 +51,8 @@ struct PlayerDumpIdMaps; // MergedWorlds (O-295), PlayerDump.h, OnPlayerDumpLoad
 struct PlayerDumpIdSets; // MergedWorlds (O-295 Rev 3), PlayerDump.h, OnPlayerDumpCollectModuleIds
 class WorldSession;
 class MWEnumQueryHolder; // MergedWorlds (MW-DEV 18.15a), Handlers/MWCharEnum.h
+class MWCharacterServiceStateHolder; // MergedWorlds (MW-DEV 18.27 1D), Handlers/MWCharacterService.h
+struct MWStateSection;               // MergedWorlds (MW-DEV 18.27 1D), Handlers/MWCharacterService.h
 class WorldLocation; // MergedWorlds (MW-DEV 18.19b2), OnPlayerLoginIdentityLeft / OnPlayerLoginIdentitySeated
 struct MWXPAward; // MergedWorlds (research 37, 37-E2), MWExperience.h, OnPlayerCanEarnClassShare
 // MergedWorlds (MW-DEV 18.15a): the looks of a framed character list, guid low -> world -> the look bytes (opaque to the core; at most 65535)
@@ -318,6 +320,12 @@ enum PlayerHook
     PLAYERHOOK_GET_VIEWER_LOOK_WORLD, // MergedWorlds (MW-DEV 66e-1, 66e design Rev 2a; E:\MW\SHARED.md: Core transmog reservations): the per-viewer look world
     PLAYERHOOK_ON_BUILD_CLASS_BOOK, // MergedWorlds (MW-DEV 68a; E:\MW\SHARED.md section 11): SMSG_MW_CLASS_BOOK's module part (68b: mod-rowow)
     PLAYERHOOK_ON_COLLECT_WORLD_CURRENCIES, // MergedWorlds (MW-DEV 21.1, research 21 D904; E:\MW\SHARED.md: the currency list 0x558)
+    PLAYERHOOK_CAN_MW_CHARACTER_SERVICE, // MergedWorlds (MW-DEV 18.27 1A; E:\MW\SHARED.md: the character service hooks): a Full reset's module checks
+    PLAYERHOOK_ON_MW_CHARACTER_SERVICE,  // MergedWorlds (MW-DEV 18.27 1A): a Full reset's module rows, in its transaction
+    PLAYERHOOK_ON_MW_CHARACTER_SERVICE_STATE_QUERY, // MergedWorlds (MW-DEV 18.27 1D): a module's statements for op 0's read
+    PLAYERHOOK_ON_MW_CHARACTER_SERVICE_STATE,       // MergedWorlds (MW-DEV 18.27 1D): a module's state section in op 0's answer
+    PLAYERHOOK_CAN_MW_CHARACTER_SERVICE_WITH_STATE, // MergedWorlds (MW-DEV 18.27b): op 1's module check with the stored state
+    PLAYERHOOK_ON_MW_CHARACTER_SERVICE_WITH_STATE,  // MergedWorlds (MW-DEV 18.27b): op 1's module rows with the stored state, in its transaction
     PLAYERHOOK_END
 };
 
@@ -1522,6 +1530,59 @@ public:
      *        player->GetMWCreateBlock() holds the block
      */
     virtual void OnPlayerCreateSave(Player* /*player*/, CharacterDatabaseTransaction /*trans*/) { }
+
+    /**
+     * @brief MergedWorlds MW-DEV 18.27 1A (PLAN-1827-1 sections 4.1 and 11; Handlers\MWCharacterService.h): the character service at the character
+     *        list (type 1: a Full reset of an offline character with MW_AT_LOGIN_FULL_RESET), after the core's checks passed (CheckMWCreateBlock,
+     *        the set-up worlds, the Death Knight rule), before its transaction.  All or nothing: one false refuses the whole service (0x70/5;
+     *        the core logs one INFO line with reason) and nothing is written.  A module that is off returns true (and logs its sections as
+     *        ignored, D515).  The world thread (the session's query callback); no blocking reads: read only startup-loaded data (a module's
+     *        own reads join the service's async read later, 1D's seam).  info is filled as a creation's: GetRace() (the stored WoW race in 1A),
+     *        GetGender(), GetClass() (section 5's world 0 class), GetMWCreate() (a not-offered world's entries already dropped), GetModData();
+     *        GetName() is empty (the name is kept)
+     * @return false to refuse, with reason set
+     */
+    [[nodiscard]] virtual bool CanMWCharacterService(uint32 /*accountId*/, ObjectGuid /*guid*/, uint8 /*type*/, CharacterCreateInfo const& /*info*/,
+        std::string& /*reason*/) { return true; }
+
+    /**
+     * @brief MergedWorlds MW-DEV 18.27 1A: the character service's transaction, after the core's own rows (the look and gender, the identities,
+     *        the service picks) and before the at_login update.  Rows appended to trans commit (or fail) with the service.  The character is
+     *        offline, so there is no Player.  The world thread; no blocking reads
+     */
+    virtual void OnMWCharacterService(ObjectGuid /*guid*/, uint8 /*type*/, CharacterCreateInfo const& /*info*/, CharacterDatabaseTransaction /*trans*/) { }
+
+    /**
+     * @brief MergedWorlds MW-DEV 18.27 1D: phase 1 of op 0's module seam (the state answer of MSG_MW_CHARACTER_SERVICE), as the framed list's
+     *        looks seam: add your statements to the state read with holder.AddModuleQuery(world, tag, stmt).  The character is offline (or at
+     *        least not this session's); the world thread; no blocking reads
+     */
+    virtual void OnMWCharacterServiceStateQuery(MWCharacterServiceStateHolder& /*holder*/, ObjectGuid /*guid*/) { }
+
+    /**
+     * @brief MergedWorlds MW-DEV 18.27 1D: phase 2: read your results back (holder.GetModuleResult(world, tag)) and append your section to
+     *        sections ({ id, bytes }; 2 and 3 are the create block's own; module state sections are 16-63, registered in SHARED).  The core
+     *        drops a duplicate id, an id outside 2-63 and what would take the sections past MW_CHARACTER_SERVICE_STATE_MODULE_MAX bytes
+     *        (headers included), one WARN each.  The world thread.  MW-DEV 18.27b: op 1 runs phases 1 and 2 too, for its guard (a set-up world's
+     *        section missing refuses it with 0x70/9)
+     */
+    virtual void OnMWCharacterServiceState(MWCharacterServiceStateHolder const& /*holder*/, ObjectGuid /*guid*/, std::vector<MWStateSection>& /*sections*/) { }
+
+    /**
+     * @brief MergedWorlds MW-DEV 18.27b (PLAN-1827b 2.1): op 1's module check with the stored state: after the state read (holder, as op 0's:
+     *        read your own rows back with holder.GetModuleResult(world, tag)), the guard and CanMWCharacterService, before the transaction.  All
+     *        or nothing, as CanMWCharacterService (false: 0x70/5 with reason).  The world thread; no blocking reads; the holder is read only
+     * @return false to refuse, with reason set
+     */
+    [[nodiscard]] virtual bool CanMWCharacterServiceWithState(uint32 /*accountId*/, ObjectGuid /*guid*/, uint8 /*type*/, CharacterCreateInfo const& /*info*/,
+        MWCharacterServiceStateHolder const& /*holder*/, std::string& /*reason*/) { return true; }
+
+    /**
+     * @brief MergedWorlds MW-DEV 18.27b: op 1's transaction with the stored state, right after OnMWCharacterService: rows that depend on what is
+     *        stored (mod-rowow's gendered job remap reads the stored Midgard gender).  The character is offline; the world thread; no blocking reads
+     */
+    virtual void OnMWCharacterServiceWithState(ObjectGuid /*guid*/, uint8 /*type*/, CharacterCreateInfo const& /*info*/, MWCharacterServiceStateHolder const& /*holder*/,
+        CharacterDatabaseTransaction /*trans*/) { }
 
     /**
      * @brief MergedWorlds (O-295): a .pdump load needs a new id for a module id column (GUID_TYPE_MODULE_ID in PlayerDump.cpp's DumpTables).  Asked

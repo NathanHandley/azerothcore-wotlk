@@ -19,6 +19,7 @@
 #include "Battleground.h"
 #include "ConditionMgr.h"
 #include "BattlegroundMgr.h"
+#include "Chat.h"
 #include "Creature.h"
 #include "DatabaseEnv.h"
 #include "GameGraveyard.h"
@@ -383,28 +384,19 @@ void WorldSession::SendStablePet(ObjectGuid guid)
 
     uint8 num = 0;                                          // counter for place holder
 
-    // not let move dead pet in slot
-    if (petStable->CurrentPet)
+    // not let move dead pet in slot.  MergedWorlds 24-P3b (Rev 0 2.2 row 2): with class pets on and a WoW Hunter seated, the active row is the hunter
+    // pet (focused, held or unslotted), or none: a focused EQ pet is never listed.  Otherwise stock: CurrentPet whatever its type, else the
+    // unslotted hunter pet
+    PetStable::PetInfo const* activePet = GetPlayer()->HasHunterPetBucket() ? GetPlayer()->FindHunterPetInfo()
+        : (petStable->CurrentPet ? &*petStable->CurrentPet : petStable->GetUnslottedHunterPet());
+    if (activePet)
     {
-        PetStable::PetInfo const& pet = *petStable->CurrentPet;
-        data << uint32(pet.PetNumber);
-        data << uint32(pet.CreatureId);
-        data << uint32(pet.Level);
-        data << pet.Name;                                   // petname
+        data << uint32(activePet->PetNumber);
+        data << uint32(activePet->CreatureId);
+        data << uint32(activePet->Level);
+        data << activePet->Name;                            // petname
         data << uint8(1);                                   // flags: 1 active, 2 inactive
         ++num;
-    }
-    else
-    {
-        if (PetStable::PetInfo const* pet = petStable->GetUnslottedHunterPet())
-        {
-            data << uint32(pet->PetNumber);
-            data << uint32(pet->CreatureId);
-            data << uint32(pet->Level);
-            data << pet->Name;                                   // petname
-            data << uint8(1);                                   // flags: 1 active, 2 inactive
-            ++num;
-        }
     }
 
     for (Optional<PetStable::PetInfo> const& stabledSlot : petStable->StabledPets)
@@ -460,6 +452,14 @@ void WorldSession::HandleStablePet(WorldPacket& recvData)
         return;
 
     Pet* pet = _player->GetPet();
+
+    // MergedWorlds 24-P3b (Rev 0 2.2 row 3b, Q-C): a held hunter pet (live or put away) is stabled only once it is focused
+    if (Player::IsClassPetsEnabled() && _player->GetHeldHunterPetInfo())
+    {
+        ChatHandler(this).SendSysMessage("Focus your hunter pet to stable it.");
+        SendStableResult(STABLE_ERR_STABLE);
+        return;
+    }
 
     // can't place in stable dead pet
     // MergedWorlds chunk 24-P3 row 13 (Q-E): with no pet out, the unslotted hunter pet (the one HUNTER_PET row), not the only unslotted row: a
@@ -551,6 +551,15 @@ void WorldSession::HandleUnstablePet(WorldPacket& recvData)
     }
 
     Pet* oldPet = _player->GetPet();
+    // MergedWorlds 24-P3b (Rev 0 2.2 rows 4b/5b, Q-C, Q-2): with class pets on, refused while a hunter pet is held (live or put away: with nothing
+    // focused, as under a framed Water Elemental, stock would load a second hunter pet beside it) or another class's pet is focused
+    if (Player::IsClassPetsEnabled() && (_player->GetHeldHunterPetInfo() || (oldPet && !oldPet->IsHunterPet() && _player->HasHunterPetBucket())))
+    {
+        ChatHandler(this).SendSysMessage("Focus your hunter pet first.");
+        SendStableResult(STABLE_ERR_STABLE);
+        return;
+    }
+
     if (oldPet)
     {
         // try performing a swap, client sends this packet instead of swap when starting from stabled slot
@@ -715,6 +724,15 @@ void WorldSession::HandleStableSwapPet(WorldPacket& recvData)
     }
 
     Pet* oldPet = _player->GetPet();
+    // MergedWorlds 24-P3b (Rev 0 2.2 rows 4b/5b, Q-C, Q-2): with class pets on, refused while a hunter pet is held (live or put away: with nothing
+    // focused, as under a framed Water Elemental, stock would load a second hunter pet beside it) or another class's pet is focused
+    if (Player::IsClassPetsEnabled() && (_player->GetHeldHunterPetInfo() || (oldPet && !oldPet->IsHunterPet() && _player->HasHunterPetBucket())))
+    {
+        ChatHandler(this).SendSysMessage("Focus your hunter pet first.");
+        SendStableResult(STABLE_ERR_STABLE);
+        return;
+    }
+
     if (oldPet)
     {
         if (!oldPet->IsAlive() || !oldPet->IsHunterPet())

@@ -5150,6 +5150,25 @@ MW.World.2.MaxLevel = 0
 MW.World.5.MaxLevel = 0
 
 #
+#    MW.World.0.CharmOwnAbilities
+#    MW.World.1.CharmOwnAbilities
+#    MW.World.2.CharmOwnAbilities
+#    MW.World.5.CharmOwnAbilities
+#        Description: Whether a creature a player charms or possesses on a map of that world keeps
+#                     the abilities it has when not charmed (O-190, MW-DEV 8m): its world's module
+#                     lists them (or, from 8m-B, the core reads its SmartAI casts), the pet bar shows
+#                     the first ones and the pet spellbook all of them. 0: only its template spells,
+#                     as stock. A real pet, a vehicle and a quest charm with its own script are never
+#                     changed. Any world id from 0 to 15 can be given. Read at startup and at .reload
+#                     config (applied at the next charm).
+#        Default:     1 - (keeps its own abilities)
+
+MW.World.0.CharmOwnAbilities = 1
+MW.World.1.CharmOwnAbilities = 1
+MW.World.2.CharmOwnAbilities = 1
+MW.World.5.CharmOwnAbilities = 1
+
+#
 #    MW.Astral.RealClientGuard
 #        Description: Until A2 (Lane Two gives clients the astral twins' Map.dbc rows): a session with
 #                     a client socket never travels to or logs in on an astral map id (10000 and
@@ -5194,6 +5213,15 @@ MW.Experience.Enable = 1
 MW.Experience.SecondaryShare = 50
 MW.Experience.MaxLevelsPerAward = 0.5
 MW.Experience.LogAwards = 0
+
+#
+#    MW.Transmog.ImportLegacy
+#        Description: MW-DEV 66j: at start, import mod-transmog's tables (custom_unlocked_appearances, custom_transmogrification,
+#                     custom_transmogrification_sets) into the core transmog tables, once per realm (mw_release_marker
+#                     'g10-transmog-import'). 1 only on the release realm at go-live (MW-DEVOPS release conf); 0 everywhere else.
+#        Default:     0
+
+MW.Transmog.ImportLegacy = 0
 
 #
 #    MW.AbilityLink.*
@@ -5379,6 +5407,15 @@ MW.SelfTest.Enable = 0
 MW.TestTools.Enable = 0
 
 #
+#    MW.TestTools.StateFiller
+#        Description: MW-DEV 18.27b's cap case (C1): the character service's state answer (MSG_MW_CHARACTER_SERVICE
+#                     op 0, and op 1's guard) gains a filler module section, id 63, of this many bytes (0xAB),
+#                     after the modules' own.  Only with MW.TestTools.Enable = 1; read at each answer.
+#        Default:     0 - (Off)
+
+MW.TestTools.StateFiller = 0
+
+#
 #    MW.SelfTest.Characters
 #        Description: The one character a run may use, as guid:name:account (phase 1: exactly one).
 #                     The name and the account must be the characters table's or nothing runs, and
@@ -5409,6 +5446,25 @@ MW.SelfTest.Characters = ""
 #                     1 - (On, rig only)
 
 MW.ModuleGuardian.TestConsumer = 0
+
+#
+###################################################################################################
+
+###################################################################################################
+# MERGEDWORLDS CLASS PETS (24-P3 multi-pet; BUILD-PLAN-24P3 section K, Q-G)
+#
+#    MW.ClassPets.Enable
+#        Description: 1 lets a character keep one pet out per seated class: a summon of another
+#                     class's pet holds the pet out (it stays, slot 101 in character_pet) instead
+#                     of dismissing it, and the newest summon takes the pet bar. 0 is stock: every
+#                     summon replaces the pet out. Rows at slot 101 are read and written either way
+#                     (a characters DB that has them is never served by a core older than 24-P3a;
+#                     a rollback past it restores a pre-P3a characters backup). Default 0 until
+#                     chunk 24-P3d. Read at startup only (.reload config does not change it).
+#        Default:     0 - (Off: stock, one pet)
+#                     1 - (On)
+
+MW.ClassPets.Enable = 0
 
 #
 ###################################################################################################

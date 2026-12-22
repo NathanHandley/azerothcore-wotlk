@@ -7,11 +7,58 @@
 
 #include "Log.h"
 #include "MWCurrencies.h"
+#include "ObjectMgr.h"
 #include "MWWorlds.h"
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
+#include <unordered_set>
+
+namespace
+{
+    // MW-DEV 78b: written on the world thread before Freeze only, then read only
+    std::unordered_set<uint32> _currencyItems;
+    bool _currencyItemsFrozen = false;
+}
+
+void MWCurrencyItems::Register(uint32 itemEntry, char const* owner)
+{
+    if (_currencyItemsFrozen)
+    {
+        LOG_ERROR("server.loading", "MWCurrencyItems: item {} from {} registered after the startup check: ignored (register from OnWorldDataLoaded)", itemEntry,
+            owner ? owner : "?");
+        return;
+    }
+    if (itemEntry == 0)
+    {
+        LOG_ERROR("server.loading", "MWCurrencyItems: item 0 from {}: ignored", owner ? owner : "?");
+        return;
+    }
+    _currencyItems.insert(itemEntry);
+    LOG_DEBUG("server.loading", "MWCurrencyItems: item {} registered by {}", itemEntry, owner ? owner : "?");
+}
+
+void MWCurrencyItems::Freeze()
+{
+    for (auto itr = _currencyItems.begin(); itr != _currencyItems.end();)
+    {
+        if (!sObjectMgr->GetItemTemplate(*itr))
+        {
+            LOG_ERROR("server.loading", "MWCurrencyItems: item {} has no item_template row: dropped", *itr);
+            itr = _currencyItems.erase(itr);
+        }
+        else
+            ++itr;
+    }
+    _currencyItemsFrozen = true;
+    LOG_INFO("server.loading", ">> {} MergedWorlds currency item(s)", uint32(_currencyItems.size()));
+}
+
+bool MWCurrencyItems::IsCurrencyItem(uint32 itemEntry)
+{
+    return !_currencyItems.empty() && _currencyItems.count(itemEntry) != 0;
+}
 
 void Player::BuildCurrencies(std::vector<MWCurrencyEntry>& entries)
 {

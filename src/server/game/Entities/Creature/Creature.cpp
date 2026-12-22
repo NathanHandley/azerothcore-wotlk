@@ -39,6 +39,7 @@
 #include "Pet.h"
 #include "Player.h"
 #include "MWAstralVeils.h"
+#include "MWCharmSpells.h"
 #include "PoolMgr.h"
 #include "ScriptMgr.h"
 #include "ScriptedGossip.h"
@@ -3157,7 +3158,10 @@ bool Creature::HasSpell(uint32 spellID) const
     for (i = 0; i < MAX_CREATURE_SPELLS; ++i)
         if (spellID == m_spells[i])
             break;
-    return i < MAX_CREATURE_SPELLS;                         //broke before end of iteration of known spells
+    if (i < MAX_CREATURE_SPELLS)                            //broke before end of iteration of known spells
+        return true;
+    // MergedWorlds (MW-DEV CORE-QUEUE 8m-A): a charmed creature's listed spells (pet action, pet cast, set action: the O-247 loadout)
+    return MWCharmSpells::GetListed(this, spellID) != nullptr;
 }
 
 time_t Creature::GetRespawnTimeEx() const

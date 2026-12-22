@@ -18,6 +18,7 @@
 #ifndef SCRIPT_OBJECT_ALL_CREATURE_SCRIPT_H_
 #define SCRIPT_OBJECT_ALL_CREATURE_SCRIPT_H_
 
+#include "MWCharmSpells.h"
 #include "ScriptObject.h"
 
 class AllCreatureScript : public ScriptObject
@@ -102,6 +103,13 @@ public:
 
     //Called Whenever the UNIT_BYTE2_FLAG_FFA_PVP Bit is set on the creature
     virtual void OnFfaPvpStateUpdate(Creature* /*creature*/, bool /*InPvp*/) {}
+
+    // MergedWorlds (MW-DEV CORE-QUEUE 8m-A; MWCharmSpells.h): a player charmed or possessed the creature (not a Pet); list holds its authored
+    // entries.  A world module answers for its own creatures only, adding the spells the creature casts when not charmed (Source module, its
+    // CooldownFloorMs, its ModuleData); true: "mine", the core default is skipped.  Called inside Unit::SetCharmedBy on the map thread: no DB,
+    // no blocking, no map change, read-only on the creature except the list.  The core keeps the authored entries whatever the list holds after.
+    // A passive spell is listed only if the creature has it uncharmed too (the core casts it at the build and nothing removes it at the charm's end)
+    [[nodiscard]] virtual bool OnCreatureBuildCharmSpells(Creature* /*charmed*/, Unit* /*charmer*/, CharmType /*type*/, MWCharmSpellList& /*list*/) { return false; }
 };
 
 #endif

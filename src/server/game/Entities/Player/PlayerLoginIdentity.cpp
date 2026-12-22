@@ -167,11 +167,12 @@ bool Player::_ApplyLoginIdentity(uint16 atLoginFlags, uint32& mapId, uint32& ins
     }
 
     // The re-check with the loaded data: the list's one rule (a race between the answer and the login, or a stale list).  Reason 8 needs the class
-    // records, which load later: the arrival repair's step (d) and the cap answer it
+    // records, which load later: the arrival repair's step (d) and the cap answer it.  MW-DEV 18.30c: "played" is the session's (PlaysWorld: the
+    // account's answer narrowed by the play set, frozen from here on)
     bool const hasHandler = world == MW_WORLD_AZEROTH || (world < MW_IDENTITY_WORLDS && sMWClassMgr->GetWorldHandler(world) != nullptr);
     uint8 reason = MW_LOGIN_IDENTITY_NO_IDENTITY;
     if (world < MW_IDENTITY_WORLDS && hasHandler && IsIdentitySetUp(world))
-        reason = MWCharEnum::IdentityReason(false, true, hasHandler, sMWClassMgr->IsWorldPlayedBy(world, GetSession()->GetAccountId()),
+        reason = MWCharEnum::IdentityReason(false, true, hasHandler, GetSession()->PlaysWorld(world),
             (atLoginFlags & MW_ENUM_SERVICE_PENDING_MASK) != 0, HasPlayerFlag(PLAYER_FLAGS_GHOST), !isBattleground && transLowGUID != 0, true);
     if (reason != MW_LOGIN_IDENTITY_OK)
     {

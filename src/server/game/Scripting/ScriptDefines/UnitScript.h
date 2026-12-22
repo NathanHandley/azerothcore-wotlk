@@ -51,6 +51,7 @@ enum UnitHook
     UNITHOOK_ON_UNIT_KNOCK_BACK, // MergedWorlds
     UNITHOOK_IF_NORMAL_ASSIST_TARGET, // MergedWorlds
     UNITHOOK_IS_UNIT_KEEPING_COMBAT_WHILE_CASTING, // MergedWorlds
+    UNITHOOK_ON_AFTER_ROLL_MELEE_OUTCOME, // MergedWorlds
     UNITHOOK_END
 };
 
@@ -131,6 +132,21 @@ public:
      * outcome roll, damage, armor, resilience, absorbs, item procs and daze are all skipped
      */
     [[nodiscard]] virtual bool OnCalculateMeleeDamage(Unit* /*attacker*/, Unit* /*victim*/, CalcDamageInfo* /*damageInfo*/) { return false; }
+
+    /**
+     * @brief MergedWorlds (research 38 section 7): called after the core rolls a white swing's outcome (and the sitting-victim crit rule),
+     * before it is applied (Unit::CalculateMeleeDamage).  A module may replace the outcome (MELEE_HIT_BLOCK or MELEE_HIT_PARRY from any side)
+     * and set MWMeleeOutcomeFlags: MW_MELEE_OUTCOME_FULL_BLOCK does nothing without MELEE_HIT_BLOCK, MW_MELEE_OUTCOME_NO_PARRY_HASTE nothing
+     * without MELEE_HIT_PARRY.  Not called on MELEE_HIT_EVADE, nor when OnCalculateMeleeDamage returned true; a module must not set EVADE
+     *
+     * @param attacker The attacking Unit
+     * @param victim The Unit attacked
+     * @param attType The attack type of the swing
+     * @param outcome The rolled outcome, which the module may change
+     * @param mwOutcomeFlags MWMeleeOutcomeFlags for the outcome, 0 when called
+     */
+    virtual void OnAfterRollMeleeOutcome(Unit* /*attacker*/, Unit* /*victim*/, WeaponAttackType /*attType*/, MeleeHitOutcome& /*outcome*/,
+        uint8& /*mwOutcomeFlags*/) { }
 
     /**
      * @brief MergedWorlds: called as a unit's speed is worked out (Unit::UpdateSpeed), just before it's set.

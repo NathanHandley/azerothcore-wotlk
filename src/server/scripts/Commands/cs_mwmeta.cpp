@@ -37,6 +37,11 @@
  *                                 30-M4b: both messages start with version 3 (`.mwmeta packet request 03 00` asks for the state)
  *   .mwmeta link <node>           (30-M4b, plan metagrid 7) the chat link of a node of the running grid, |Hmwmeta:<node>:<grid version>|h[<name>]|h, as
  *                                 a link and as raw text (pipes doubled).  Console too: it reads only the immutable grid
+ *   .mwmeta resetall [confirm]    (T1192) every character's Meta layouts reset, every class pair and both specs, the points refunded (the starts
+ *                                 stay); administrator (3), console and SOAP too.  Alone: a dry run (the database's node rows and the online players'
+ *                                 nodes; nothing changed).  confirm: online players in memory, then every node row of every character deleted in one
+ *                                 async transaction on the characters queue (state_seq raised, a login notice set).  Refused while a login is under
+ *                                 way, in a rollover window and in cluster mode.  Allowed while Meta Progression is off (told at a login with it on)
  *
  * check, grid and tune read only the immutable grid and the setting atomics, so the console may run them at any time; the player commands run on the
  * world thread while the maps are idle (part 1's rule).  learn, unlearn, reset and specswitch honor MW.Meta.ApplyIntervalMs like the player's ops
@@ -46,15 +51,20 @@
 
 #include "Chat.h"
 #include "CommandScript.h"
+#include "DatabaseEnv.h"
 #include "Log.h"
 #include "MWClasses.h"
 #include "MWMetaMgr.h"
+#include "MWStandby.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
+#include "QueryResult.h"
 #include "WorldSession.h"
+#include "WorldSessionMgr.h"
 #include "ScriptMgr.h"
 #include "StringConvert.h"
 #include "StringFormat.h"
+#include "TC9Sidecar.h"
 #include "Tokenize.h"
 #include "WorldPacket.h"
 #include "Spell.h"
@@ -91,6 +101,7 @@ public:
             { "packet",     HandlePacketCommand,    SEC_GAMEMASTER, Console::No },
             { "link",       HandleLinkCommand,      SEC_GAMEMASTER, Console::Yes },
             { "mech",       HandleMechCommand,      SEC_GAMEMASTER, Console::Yes },
+            { "resetall",   HandleResetAllCommand,  SEC_ADMINISTRATOR, Console::Yes },
         };
         static ChatCommandTable commandTable =
         {
@@ -861,6 +872,134 @@ public:
         handler->SendSysMessage(Acore::StringFormat("mwmeta link {} (grid v{}{}): {}", node->id, grid.version,
             node->name.find('|') != std::string::npos ? "; its name holds '|': the link can never validate" : "", link));
         handler->SendSysMessage("mwmeta link raw: " + raw);
+        return true;
+    }
+
+    // ================================================================== T1192: .mwmeta resetall
+
+    // Every held node row of every character in the database now: one sync read on the world thread (an administrator's command, review N1).  Writes
+    // still queued are not in it.  COUNT(CASE ...) rather than SUM(spec = 1): a BIGINT, never NULL (SUM is a DECIMAL, and NULL over no rows)
+    struct MetaNodeRowCounts
+    {
+        uint64 characters = 0;
+        uint64 pairs = 0;
+        uint64 nodes = 0;
+        uint64 spec1 = 0;
+        uint64 spec2 = 0;
+    };
+
+    static MetaNodeRowCounts CountMetaNodeRows()
+    {
+        MetaNodeRowCounts counts;
+        if (QueryResult result = CharacterDatabase.Query("SELECT COUNT(DISTINCT guid), COUNT(DISTINCT guid, a_world, a_key, b_world, b_key), COUNT(*), "
+            "COUNT(CASE WHEN spec = 1 THEN 1 END), COUNT(CASE WHEN spec = 2 THEN 1 END) FROM mw_character_meta_node"))
+        {
+            Field* fields = result->Fetch();
+            counts.characters = fields[0].Get<uint64>();
+            counts.pairs = fields[1].Get<uint64>();
+            counts.nodes = fields[2].Get<uint64>();
+            counts.spec1 = fields[3].Get<uint64>();
+            counts.spec2 = fields[4].Get<uint64>();
+        }
+        return counts;
+    }
+
+    // The online players' held nodes as memory holds them (the world thread, maps idle): the players holding any, their nodes, the layouts not empty
+    static void CountOnlineMetaNodes(uint32& players, uint32& nodes, uint32& layouts)
+    {
+        players = 0;
+        nodes = 0;
+        layouts = 0;
+        for (auto const& [guid, online] : ObjectAccessor::GetPlayers())
+        {
+            MWMetaState const* state = online ? online->GetMetaState() : nullptr;
+            if (!state || !state->loaded)
+                continue;
+            uint32 held = 0;
+            for (auto const& [combo, copy] : state->copies)
+                for (uint8 spec = 0; spec < MW_META_SPEC_COUNT; ++spec)
+                    if (!copy.held[spec].empty())
+                    {
+                        held += uint32(copy.held[spec].size());
+                        ++layouts;
+                    }
+            if (held)
+            {
+                ++players;
+                nodes += held;
+            }
+        }
+    }
+
+    // T1192 (the owner's ruling 2026-12-13: a rebalance refunds by this command, never by itself; plan lane\t1192\PLAN-T1192.md with Lane Core's
+    // review): every character's Meta layouts reset, every copy and both specs, the points refunded; the starts stay (never stored).  No word: the
+    // dry run, counts only.  confirm: the online characters in memory (Player::ResetAllMetaLayoutsByGM: no gate, no rate stamp, marks only), then
+    // ONE async transaction on the single ordered characters queue (CharacterDatabase.WorkerThreads 1): state_seq raised and the login notice bit
+    // set on the rows of every character that has node rows, then every node row deleted.  Every save queued before it runs first and loses; every
+    // save after it comes from memory already emptied (wipeAllNodes, no layout dirty).  Never a sync execute: it would pass a logout save still
+    // queued.  Refused, nothing changed, in a rollover window or in cluster mode (another process holds players and saves on this database) and
+    // while a login is under way (its query holder may have read the old rows before the delete, and its player is not online yet).  Allowed while
+    // Meta Progression is off (review ruling 6): the database is right from the transaction alone; the players are told at a login with it on
+    static bool HandleResetAllCommand(ChatHandler* handler, Optional<std::string> word)
+    {
+        bool const confirm = word && *word == "confirm";
+        if (word && !confirm)
+            return Fail(handler, "mwmeta resetall: no word for the dry run (the counts only), or confirm to reset every character's Meta Progression; nothing changed");
+        if (sMWStandby->Sunset() || sMWStandby->Outgoing() || sMWStandby->BesideOutgoing() || sMWStandby->Deferring() || sToCloud9Sidecar->ClusterModeEnabled())
+            return Fail(handler, "mwmeta resetall: refused during a rollover window or in cluster mode (another process holds players); nothing changed");
+        uint32 loginsUnderWay = 0;
+        for (auto const& [accountId, session] : sWorldSessionMgr->GetAllSessions())
+            if (session && session->PlayerLoading() && !session->GetPlayer())
+                ++loginsUnderWay;
+        if (loginsUnderWay)
+            return Fail(handler, Acore::StringFormat("mwmeta resetall: {} character login{} under way; run it again in a moment; nothing changed", loginsUnderWay,
+                loginsUnderWay == 1 ? "" : "s"));
+
+        MetaNodeRowCounts const rows = CountMetaNodeRows();
+        bool const enabled = sMWMetaMgr->IsEnabled();
+        if (!confirm)
+        {
+            uint32 players = 0;
+            uint32 nodes = 0;
+            uint32 layouts = 0;
+            CountOnlineMetaNodes(players, nodes, layouts);
+            handler->SendSysMessage(Acore::StringFormat("mwmeta resetall (dry run): the database now holds {} held nodes (spec 1: {}, spec 2: {}) of {} characters in {} "
+                "class pairs; {} players online hold {} nodes in {} layouts. {}. Nothing changed; .mwmeta resetall confirm resets them all.", rows.nodes, rows.spec1,
+                rows.spec2, rows.characters, rows.pairs, players, nodes, layouts, enabled ? "Meta Progression is on" :
+                "Meta Progression is off: players are told when it is on again"));
+            return true;
+        }
+
+        // The online pass first (memory only; each player's own next update writes, after the transaction below), then the transaction
+        std::string const who = GmName(handler);
+        uint32 players = 0;
+        uint32 nodes = 0;
+        uint32 layouts = 0;
+        for (auto const& [guid, online] : ObjectAccessor::GetPlayers())
+        {
+            uint32 freed = 0;
+            uint32 emptied = 0;
+            if (online && online->ResetAllMetaLayoutsByGM(who, freed, emptied))
+            {
+                ++players;
+                nodes += freed;
+                layouts += emptied;
+            }
+        }
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        trans->Append("UPDATE mw_character_meta m JOIN (SELECT DISTINCT guid FROM mw_character_meta_node) n ON n.guid = m.guid "
+            "SET m.state_seq = m.state_seq + 1, m.flags = m.flags | {}", MW_META_ROW_FLAG_RESET_NOTICE);
+        trans->Append("DELETE FROM mw_character_meta_node");
+        CharacterDatabase.CommitTransaction(trans);
+
+        LOG_INFO("server.mwmeta", ".mwmeta resetall by {}: {} online players reset in memory ({} nodes, {} layouts); the database held {} node rows (spec 1: {}, "
+            "spec 2: {}) of {} characters in {} class pairs, every node row queued for delete in one transaction with state_seq raised and the login notice set; "
+            "Meta Progression {}", who, players, nodes, layouts, rows.nodes, rows.spec1, rows.spec2, rows.characters, rows.pairs, enabled ? "on" : "off");
+        handler->SendSysMessage(Acore::StringFormat("mwmeta resetall by {}: {} online players reset in memory ({} nodes, {} layouts; {}); the database held {} node "
+            "rows of {} characters ({} class pairs): every node row is queued for delete in one transaction, after every save queued before it, with state_seq "
+            "raised and a login notice set for those characters. Starts, earned, test and astral points, sources and active specs untouched.{}", who, players,
+            nodes, layouts, enabled ? "told now" : "told at a login with Meta Progression on", rows.nodes, rows.characters, rows.pairs,
+            enabled ? "" : " Meta Progression is off: players are told when it is on again."));
         return true;
     }
 

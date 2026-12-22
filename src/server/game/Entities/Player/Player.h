@@ -48,6 +48,8 @@
 #include "TradeData.h"
 #include "Unit.h"
 #include "WorldSession.h"
+#include <array>
+#include <atomic>
 #include <bitset>
 #include <functional>
 #include <map>
@@ -146,7 +148,7 @@ struct PlayerSpell
     PlayerSpellState State : 7; // UPPER CASE TO CAUSE CONSOLE ERRORS (CHECK EVERY USAGE)!
     bool Active            : 1; // UPPER CASE TO CAUSE CONSOLE ERRORS (CHECK EVERY USAGE)! lower rank of a spell are not useable, but learnt
     uint8 specMask         : 8;
-    bool IsInSpec(uint8 spec) { return (specMask & (1 << spec)); }
+    bool IsInSpec(uint8 spec) const { return (specMask & (1 << spec)); }   // MW-DEV 75a: const (Player::IsInitialSpellsEntry)
 };
 
 struct PlayerTalent
@@ -404,6 +406,15 @@ struct PvPInfo
     bool IsInFFAPvPArea{false};                ///> Marks if player is in an FFAPvP area (such as Gurubashi Arena)
     time_t EndTimer{0};                        ///> Time when player unflags himself for PvP (flag removed after 5 minutes)
     time_t FFAPvPEndTimer{0};                  ///> Time when player unflags himself for FFA PvP (flag removed after 30 sec)
+};
+
+// MW-DEV 75a (PLAN-75a Rev 1 MF2): which arrival Player::SendInitialPacketsBeforeAddToMap serves, so SMSG_MW_SPELL_OWNERS (0x560) goes with the right
+// why: the login and a reconnect forced, a far teleport only when the list differs from the last one sent.  No default: every caller names its own
+enum MWInitialPacketsReason : uint8
+{
+    MW_INITIAL_PACKETS_LOGIN        = 0,    // CharacterHandler: HandlePlayerLogin
+    MW_INITIAL_PACKETS_RECONNECT    = 1,    // CharacterHandler: a reconnect to a character still in the world
+    MW_INITIAL_PACKETS_TELEPORT     = 2     // MovementHandler: every far teleport (MSG_MOVE_WORLDPORT_ACK)
 };
 
 enum DuelState
@@ -1405,6 +1416,7 @@ enum PlayerLoginQueryIndex
     PLAYER_LOGIN_QUERY_LOAD_MW_EQUIP_SETS                = 67,      // MW-DEV 67a: the equipment sets (mw_character_equip_set)
     PLAYER_LOGIN_QUERY_LOAD_MW_SAVED_PAIRS               = 68,      // MW-DEV 68a: the saved class pairs (mw_character_saved_pair)
     PLAYER_LOGIN_QUERY_LOAD_MW_APPARITION                = 69,      // MergedWorlds 29-L T2: the Identity Apparition settings (mw_character_apparition)
+    PLAYER_LOGIN_QUERY_LOAD_MW_SERVICE_PICKS             = 70,      // MW-DEV 18.27 1C: the character service's picks to land (mw_character_service_pick)
     MAX_PLAYER_LOGIN_QUERY
 };
 
@@ -1758,7 +1770,7 @@ public:
     [[nodiscard]] bool IsFalling() const;
     bool IsInAreaTriggerRadius(AreaTrigger const* trigger, float delta = 0.f) const;
 
-    void SendInitialPacketsBeforeAddToMap();
+    void SendInitialPacketsBeforeAddToMap(MWInitialPacketsReason reason);   // MW-DEV 75a: reason, for SMSG_MW_SPELL_OWNERS (no default)
     void SendInitialPacketsAfterAddToMap();
     void SendTransferAborted(uint32 mapid, TransferAbortReason reason, uint8 arg = 0);
     void SendInstanceResetWarning(uint32 mapid, Difficulty difficulty, uint32 time, bool onEnterMap);
@@ -2825,7 +2837,12 @@ public:
     // sets the values at once; one that closes the Secondary drops it, one that closes the Primary switches to FindFallbackPrimaryClass's
     // class (both: two switches), the values landing with the last switch (at the player's next update).  outcome, when given, says which.
     // True when the values are set or will land with the switches
-    bool ChangeClassMatrixAttributes(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, std::string* refusal = nullptr, std::string* outcome = nullptr);
+    // MW-DEV 18.27 1C: servicePick (MWServicePickMode) is the service landing's: the values, the landing's extras and the pick rows' delete commit in
+    // one transaction (no switch: here; a switch: its transaction 2).  Anything else is refused while picks are pending (review N1)
+    bool ChangeClassMatrixAttributes(uint8 primaryRole, uint8 secondaryRole, uint8 alignment, std::string* refusal = nullptr, std::string* outcome = nullptr,
+        uint8 servicePick = MW_SERVICE_PICK_NONE);
+    // MW-DEV 18.27 1C: the character service's picks wait to land (read at login; landed on the arrival flow)
+    [[nodiscard]] bool HasPendingServicePicks() const { return !m_mwServicePicks.empty(); }
     // Stage 8 chunk 8.6 (research 12 section 8; D44, D48, D49; PlayerClassSwitch.cpp): THE way a class's equipment set leaves the character: every item
     // of the class's character_world_item kind 1 rows goes, in ONE transaction waited for, into item error mails (the character to itself, the game
     // master stationery, the "copied" mark, a life of ten years: the dormant mail does not expire) of at most 12 items each, and its
@@ -2975,6 +2992,9 @@ public:
     [[nodiscard]] bool IsMetaSpecSwitching() const;
     [[nodiscard]] uint32 GetMetaSpecSwitchMsLeft() const;
     void OnMetaSpecSwitchCastLanded(uint32 spellId);   // Spell::cast, through OnClassSwitchCastLanded (the map thread)
+    // T1192 (.mwmeta resetall; the world thread, maps idle): every layout of every copy emptied, no gate and no rate stamp; marks only (the next
+    // update writes, recomputes and sends).  False, nothing changed: no state loaded, or nothing held.  The out values: held nodes and layouts freed
+    bool ResetAllMetaLayoutsByGM(std::string const& who, uint32& nodesFreed, uint32& layoutsEmptied);
     // 30-M3a-core (spec 6.2, 10.1, 10.3; plan Part A "M3a-core", B2, B3; PlayerMeta.cpp): the Meta bonus vector, one total per stat id (percent or
     // points as spec 6.1 says; 5 means +5%), worked out from the live layout: the effects of the two roles' start nodes (MQ21) and of the held nodes
     // of the live pair's active spec, world tags filtered (spec 6.5), out-of-combat effects (flag 1) left out while in combat, each total clamped by
@@ -3301,6 +3321,37 @@ public:
     void SendClassSpells(bool force = false);
     void BuildClassSpellsPacket(WorldPacket& data) const;
 
+    // MW-DEV 75a (PLAN-75a Rev 1; research 23 3.10; PlayerSpellOwners.cpp): SMSG_MW_SPELL_OWNERS (0x560), for every spell the client lists, which seated
+    // slots own it (1 Primary, 2 Secondary, 4 Bonus), its world and its character-wide reasons.  Sent to every character: at the login after
+    // SMSG_INITIAL_SPELLS (forced), at a reconnect (forced), at a far teleport (only when it differs), at the end of a class switch after 0x540
+    // (forced), and from Player::Update when marked (only when it differs, at most once per update).  Built and sent only on the player's own thread
+    // (its map thread, or the world thread at the login, a reconnect and a far teleport, while the player is on no map), as 0x541 is.
+    //
+    // The list's entries, sorted by spellId and not capped: the spells SMSG_INITIAL_SPELLS lists (under its filter, IsInitialSpellsEntry), the
+    // learned record's locked entries not in the spell map (0x541's locked spells; none in a game form), and every id a world handler put in a seated slot's inUse
+    // (MWClassWorldHandler::GetSeatedAbilities); each once.  seated: when given, each slot's handler answer (the GM command).  Reads only
+    void CollectSpellOwners(std::vector<MWSpellOwnerEntry>& entries, std::array<MWSeatedAbilities, MAX_MW_CLASS_SLOTS>* seated = nullptr) const;
+    // The v1 packet of these entries (the first MW_SPELL_OWNERS_MAX_ENTRIES); the number written
+    static uint32 SerializeSpellOwners(std::vector<MWSpellOwnerEntry> const& entries, WorldPacket& data);
+    // CollectSpellOwners and SerializeSpellOwners; the full count (above MW_SPELL_OWNERS_MAX_ENTRIES when the packet was cut).  Reads only
+    uint32 BuildSpellOwnersPacket(WorldPacket& data) const;
+    // FNV-1a 32 over the packet's bytes (the log line's and the GM command's hash)
+    static uint32 GetSpellOwnersHash(std::vector<uint8> const& bytes);
+    // force: sent whatever was sent before; otherwise only when nothing was sent yet or the bytes differ from the last ones sent.  why: the log line's
+    // (login, reconnect, teleport, switch, update).  Every build clears the mark first.  The player's own thread only
+    void SendSpellOwners(bool force, char const* why);
+    // Asks for a rebuild at the next update (the dirty path sends only when the bytes differ).  The one call any thread may make (an atomic store)
+    void MarkSpellOwnersChanged() { m_mwSpellOwnersDirty.store(true, std::memory_order_relaxed); }
+    // The dirty path, from Player::Update only: in the world, not loading, not in a switch's reload, with a session; else the mark waits
+    void ProcessSpellOwnersChange();
+    // A reconnect: the client holds no list (the next send is compared with nothing)
+    void ForgetSentSpellOwners() { m_mwLastSpellOwnersPacket.clear(); m_mwSpellOwnersSent = false; }
+    // For .mwclass spellowners (the world thread, the maps idle)
+    [[nodiscard]] std::vector<uint8> const& GetLastSpellOwnersPacket() const { return m_mwLastSpellOwnersPacket; }
+    [[nodiscard]] bool WasSpellOwnersSent() const { return m_mwSpellOwnersSent; }
+    [[nodiscard]] uint32 GetSpellOwnersSendCount() const { return m_mwSpellOwnersSendCount; }
+    [[nodiscard]] bool IsSpellOwnersDirty() const { return m_mwSpellOwnersDirty.load(std::memory_order_relaxed); }
+
     // MergedWorlds class switch engine (PlayerClassSwitch.cpp; DESIGN.md 5 and appendix B.3).  BeginClassSwitch checks the switch, then the
     // player casts castSpellId (0: no cast); the switch itself is carried out on the player's next update after the cast went through
     // (_UpdateClassSwitch, on the map thread), never inside the spell.  Every refusal tells the player why, and is also written to refusal when
@@ -3595,6 +3646,9 @@ public:
 
     void SendProficiency(ItemClass itemClass, uint32 itemSubclassMask);
     void SendInitialSpells();
+    // MW-DEV 75a (PLAN-75a section 2 (a)): whether SMSG_INITIAL_SPELLS lists this spell map entry (not removed, active, in the active spec, not a
+    // temporary stance spell of the current form, shapeInfo: GetShapeshiftForm's entry or null).  SendInitialSpells and CollectSpellOwners share it
+    [[nodiscard]] bool IsInitialSpellsEntry(uint32 spellId, PlayerSpell const* spell, SpellShapeshiftFormEntry const* shapeInfo) const;
     // MergedWorlds (stage 6 chunk 6.2, research 11 section 2.9): quiet writes the trailing byte 1 the client reads as "no chat line, no action bar
     // change" (also forced while UpdateClassSpells runs, m_mwQuietSpellPackets)
     void SendLearnPacket(uint32 spellId, bool learn, bool quiet = false);
@@ -4542,12 +4596,102 @@ public:
     DFQuestsDoneList m_DFQuests;
 
     // Temporarily removed pet cache
-    [[nodiscard]] uint32 GetTemporaryUnsummonedPetNumber() const { return m_temporaryUnsummonedPetNumber; }
-    void SetTemporaryUnsummonedPetNumber(uint32 petnumber) { m_temporaryUnsummonedPetNumber = petnumber; }
+    // MergedWorlds 24-P3 (THREAD 4, Rev 1 Must A1): the stock number is the focused bucket's entry of the temporary-unsummon list, so every stock
+    // and module caller keeps "the pet the player gets back on the bar".  While MW.ClassPets.Enable is 0 the focused bucket is always the
+    // character bucket and this is stock's one number
+    [[nodiscard]] uint32 GetTemporaryUnsummonedPetNumber() const { return m_mwTempUnsummoned[m_mwFocusedBucket].petNumber; }
+    void SetTemporaryUnsummonedPetNumber(uint32 petnumber) { m_mwTempUnsummoned[m_mwFocusedBucket].petNumber = petnumber; }
     void UnsummonPetTemporaryIfAny();
     void ResummonPetTemporaryUnSummonedIfAny();
     [[nodiscard]] bool IsPetNeedBeTemporaryUnsummoned() const { return GetSession()->PlayerLogout() || !IsInWorld() || !IsAlive() || (IsMounted() && EQMount::IsRidingEQHorse(this) == false)/*+in flight*/ || GetVehicle() || IsBeingTeleported(); }
     bool CanResummonPet(uint32 spellid);
+
+    // MergedWorlds 24-P3 multi-pet (BUILD-PLAN-24P3 Rev 0 section 3, Rev 1 A.1; SHARED "Class pets (24-P3)").  A bucket is a pet's owning class:
+    // 0-2 the seat (Primary, Secondary, Bonus) whose class owns it, 3 the character bucket (no seated owner).  One live class pet (a Pet the player
+    // owns) per bucket: the focused one (GetPet(), SUMMON_SLOT_PET, UNIT_FIELD_SUMMON, PetStable::CurrentPet) and the held ones (Pet::IsMWHeld,
+    // PetStable::ClassPets, slot 101).  Every call here runs on the player's map thread, or on the world thread while every map is idle (THREAD
+    // R-T1 as amended: the stable opcodes, CMSG_PET_ABANDON, rename, set action, request pet info, LogoutPlayer, GM commands).  Lookups are by
+    // guid on the player's map (R-T4).  While MW.ClassPets.Enable is 0 every bucket answer is the character bucket, so a summon replaces as stock
+    // and no pet is ever held
+    struct MWTempUnsummonedPet
+    {
+        uint32 petNumber = 0;           // 0: no entry
+        uint32 spellId = 0;             // UNIT_CREATED_BY_SPELL at the put-away (the focused bucket's resummon asks GetLastPetSpell, as stock)
+        uint8 world = MW_CLASS_WORLD_NONE;  // the bucket's class at the put-away (the resummon brings it back only while it is still seated)
+        uint32 key = 0;
+    };
+    [[nodiscard]] static bool IsClassPetsEnabled() { return s_mwClassPetsEnabled; }
+    static void LoadClassPetsConfig();          // MW.ClassPets.Enable, at startup only (World::LoadConfigSettings)
+    [[nodiscard]] uint8 BucketForClass(uint8 world, uint32 key) const;
+    // The bucket a pet made by spellId would take now (Pet::ResolveMWClassOwner's rule, so it agrees with the stamp the summon gives)
+    [[nodiscard]] uint8 BucketForSpell(uint32 spellId, uint32 creatureEntry = 0, PetType type = SUMMON_PET) const;
+    [[nodiscard]] uint8 BucketForPet(Pet const* pet) const;       // its stamp, else resolved now
+    [[nodiscard]] uint8 BucketForMinion(Minion* minion) const;    // a Pet by BucketForPet; a guardian pet by its UNIT_CREATED_BY_SPELL
+    [[nodiscard]] Pet* GetClassPet(uint8 bucket) const;           // the live class pet of the bucket (focused or held), or null
+    // A pet of the bucket is out: its live class pet, or the focused guardian pet (a Water Elemental: no Pet, never held) of that bucket
+    [[nodiscard]] bool HasClassPetInBucket(uint8 bucket) const;
+    // The cast checks' ALREADY_HAVE_SUMMON test (M1 row 1): the spell's bucket has a pet out; the character bucket keeps stock's "a pet is out"
+    [[nodiscard]] bool HasPetBlockingSummon(uint32 spellId, uint32 creatureEntry = 0) const;
+    [[nodiscard]] bool IsClassPet(ObjectGuid guid) const;         // the guid is a live class pet of this player (no dereference)
+    [[nodiscard]] bool IsHeldClassPet(Pet const* pet) const;      // a held class pet of this player, listed in its bucket
+    [[nodiscard]] bool HasAnyLiveClassPet() const;
+    [[nodiscard]] std::vector<Pet*> GetClassPets() const;         // focused first, then the held ones by seat
+    void ForEachClassPet(std::function<void(Pet*)> const& fn);   // over a copy (fn may remove the pet)
+    // Every live class pet removed with mode (held ones save slot 101 at PET_SAVE_AS_CURRENT), then, for NOT_IN_SLOT, every bucket's put-away entry
+    // goes to slot 100 (Rev 1 A.6, A.7).  The callers that mean "all": death, repop, logout
+    void RemoveAllClassPets(PetSaveMode mode, bool returnreagent = false);
+    // 24-P3b (A.6, T1, T2): only the buckets of bucketMask (1 << bucket); liveOnly: live pets only, no put-away entry touched (the spec swap).
+    // With the mask short of MW_PET_BUCKET_MASK_ALL a handover marked by the focused pet's removal stays
+    void RemoveClassPetsOfBuckets(uint8 bucketMask, PetSaveMode mode, bool returnreagent, bool liveOnly);
+    // 24-P3b (Rev 0 2.2 rows 2-5, 7, 8): the HUNTER_PET row in ClassPets (a held hunter pet, live or put away); the hunter bucket's pet as the
+    // stable sees it (CurrentPet if a hunter pet, else the held one, else the one unslotted hunter pet); a WoW Hunter is seated (gate on)
+    [[nodiscard]] PetStable::PetInfo const* GetHeldHunterPetInfo() const;
+    [[nodiscard]] PetStable::PetInfo const* FindHunterPetInfo() const;
+    [[nodiscard]] bool HasHunterPetBucket() const;
+    // 24-P3b (row 7, Q-4): a tame (Tame Beast, EffectCreateTamedPet, GM .pet create) is refused while the hunter bucket has a pet; stockRefused
+    // with the gate off or no Hunter seated
+    [[nodiscard]] bool IsTameRefused(uint32 spellId, bool stockRefused) const;
+    // 24-P3b (row 12): a deleted pet number leaves ClassPets and the put-away entries
+    void ForgetClassPetNumber(uint32 petNumber);
+    // The held pet takes the focus; the focused one (if any) is held.  Both rows saved in one transaction (THREAD 3, Q-J).  False: not a live
+    // held class pet of this player
+    bool SetFocusedPet(ObjectGuid guid);
+    [[nodiscard]] MWTempUnsummonedPet const& GetTempUnsummonedPet(uint8 bucket) const { return m_mwTempUnsummoned[bucket < MAX_MW_PET_BUCKETS ? bucket : MW_PET_BUCKET_CHARACTER]; }
+    [[nodiscard]] bool HasAnyTempUnsummonedPet() const;
+    [[nodiscard]] uint8 GetFocusedPetBucket() const { return m_mwFocusedBucket; }
+    [[nodiscard]] bool IsClassPetHandoverPending() const { return m_mwFocusHandoverPending; }
+    // The put-away entry of the pet's bucket (SavePetToDB's demotion, THREAD 3: two buckets never demote each other)
+    [[nodiscard]] uint32 GetTempUnsummonedPetNumberFor(Pet const* pet) const;
+    // M1 row 4: another bucket's focused pet is held before this bucket's summon.  The answer says what was held, for _UndoHoldFocusedPet
+    struct MWFocusHold
+    {
+        ObjectGuid demoted;                     // the live focused pet held
+        uint32 putAwayNumber = 0;               // the focused bucket's put-away pet whose PetInfo moved CurrentPet -> ClassPets
+    };
+    MWFocusHold _HoldFocusedPetFor(uint8 bucket);
+    void _UndoHoldFocusedPet(MWFocusHold const& hold);   // a summon that failed after the hold: the held pet takes the focus back
+    MWFocusHold _HoldForTame(uint32 spellId);   // 24-P3b (row 7): another bucket's focused pet held before a tame; undone by _UndoHoldFocusedPet
+    void _OnClassPetMinion(Pet* pet, bool apply);   // Unit::SetMinion: the live class pet list
+    void _TempUnsummonClassPet(Pet* pet);       // one live class pet put away temporarily (its entry recorded), as UnsummonPetTemporaryIfAny
+    void _RecordTempUnsummonedPet(uint8 bucket, uint32 petNumber, uint32 spellId, uint8 world, uint32 key);
+    void _UpdateClassPetHandover();             // Player::Update: the deferred handover (Rev 1 A.5)
+    void _MarkClassPetHandover();               // the focused guardian pet (no Pet) left the slot: the handover, if a held pet is out
+    bool _UnsummonSlotGuardian();               // review r1: a dismiss-first guardian on the frame (no pet slot) replaced; true if one was
+    bool _SetDismissFirstCast(bool on) { bool const was = m_mwDismissFirstCast; m_mwDismissFirstCast = on; return was; }   // review r1 (Spell::_cast)
+    void _NoteSlotGuardian(Unit const* minion);  // review r1: a non-Pet guardian took the frame inside a dismiss-first cast (SetMinion)
+    void _ResummonClassPets();                  // ResummonPetTemporaryUnSummonedIfAny with MW.ClassPets.Enable on (Rev 1 A.4)
+    void _LoadClassPets();                      // LoadPet with MW.ClassPets.Enable on (Rev 1 C.5)
+    void _ClearClassPetState();                 // the temporary list, the focus bucket and the handover (ReloadProfileFromDB)
+    [[nodiscard]] uint8 _ClassPetBucket(ObjectGuid guid) const;   // the bucket that lists the guid, MAX_MW_PET_BUCKETS for none
+    [[nodiscard]] bool _IsPetNumberLive(uint32 petNumber) const;  // a live class pet (focused or held) has the number (Rev 1 C.3)
+    // A stable row's bucket by its stamp (resolved now when it has none); seated: its class is seated, or it has no class (the character bucket)
+    // resolvedWorld (optional): the world its bucket was resolved from (the stamp, else the owner rule now; MW_CLASS_WORLD_NONE for none)
+    [[nodiscard]] uint8 _PetInfoBucket(PetStable::PetInfo const& info, bool& seated, uint8* resolvedWorld = nullptr) const;
+    // The interim place rule (spec 3.7, Rev 1 A.4 step 3): in a game form only that form world's class pets; outside a form worlds 0 and 5
+    [[nodiscard]] bool _IsClassPetPlaceUsable(uint8 bucket, uint8 world) const;
+    // row 4 (a)-(d); the pet saved (slot 101) into trans, or alone.  False (nothing changed): it cannot be listed in its bucket (another live pet
+    // is listed there), so it is not held
+    bool _DemoteFocusedPet(Pet* pet, CharacterDatabaseTransaction trans);
 
     void SendCinematicStart(uint32 CinematicSequenceId) const;
     void SendMovieStart(uint32 MovieId);
@@ -5056,12 +5200,21 @@ protected:
     // first part in Player::TeleportTo (MWBorderDeparture).  _BuildBorderRequest: the border request for a place (the pass over a waiting import; blocking
     // reads).  _CrossBorder: the departure's switch (the re-entry of the delayed teleport, Player::Update's end).  _UpdateBorderArrival: the arrival repair
     void _LoadClassWorldSets(PreparedQueryResult result);
+    // MW-DEV 18.27 1C (BUILD-PLAN-1C): the character service's picks: read at login, landed by _UpdateServicePickLanding (the arrival flow, MF3),
+    // their extras appended to the landing's one transaction and taken into memory after its commit (Lane Core M1)
+    void _LoadServicePicks(PreparedQueryResult result);
+    void _UpdateServicePickLanding(uint32 diff, uint8 world, uint8 plane, uint32 mapId);
+    void _AppendServicePickLanding(CharacterDatabaseTransaction trans, uint8 servicePick);
+    void _OnServicePickLanded(uint8 servicePick, char const* path, std::string const& valuesText);
     // MergedWorlds Meta Progression (30-M2a): the four tables at login (only when absent from memory: a switch reload keeps the state), the grid-version
     // refund, and the dirty rows into the character's save
     void _LoadMetaState(PreparedQueryResult meta, PreparedQueryResult combos, PreparedQueryResult nodes, PreparedQueryResult sources);
     void _SaveMetaState(CharacterDatabaseTransaction trans);
     void _RefundMetaForGridChange();
     void _AddMetaLine(std::string const& line);
+    // The role change's wipe, shared with ResetAllMetaLayoutsByGM (T1192): every layout of every copy emptied, every node row deleted in the next
+    // save, stateSeq raised; returns the held nodes freed
+    uint32 _WipeAllMetaLayouts();
     // 30-M2a-2: the deferred flag's consumer (Player::Update, after the class switch, the world clamp and the owned Primary's level settled; before
     // the autosave); the live copy worked out (earned raised when computed passes it; true when it rose); whether the character is in a state the
     // work waits through (loading, a class switch's reload, out of the world); the immediate Meta-only write (async, the save's refusals honored)
@@ -5673,6 +5826,14 @@ protected:
     // MW-DEV stage 10 chunk 10.5 (TODO T108 e): a game form started or ended, so SMSG_MW_CLASS_SPELLS goes again at the next safe point
     // (ProcessClassSpellsChange), with its locked entries dormant while the form is on (BuildClassSpellsPacket)
     bool m_mwClassSpellsFormResend = false;
+    // MW-DEV 75a (PLAN-75a section 3, Rev 1 nits): SMSG_MW_SPELL_OWNERS.  The mark is the one member another thread may write (relaxed store and
+    // exchange); the rest is the player's own thread's: the last bytes sent, whether any were sent (ForgetSentSpellOwners clears both), the sends
+    // this session (the GM command) and whether the cap's error line was written this session (MF3)
+    std::atomic<bool> m_mwSpellOwnersDirty{false};
+    std::vector<uint8> m_mwLastSpellOwnersPacket;
+    bool m_mwSpellOwnersSent = false;
+    uint32 m_mwSpellOwnersSendCount = 0;
+    bool m_mwSpellOwnersCapLogged = false;
     uint32 m_mwLastBuildFlipMS = 0;
     bool m_mwBuildFlipped = false;
     // Stage 6 chunk 6.4c (glyph pages; the player's own thread): the WoW Secondary's own page and its Secondary page under the current Primary, as
@@ -5818,6 +5979,14 @@ private:
     std::string m_mwKeptWorldItemsWait;
     bool m_mwKeptWorldItemsTold = false;
     bool m_mwBorderArrivalCheck = false;
+    // MW-DEV 18.27 1C: the picks to land, the session's first try (review N2: the one-hour cap is per session), the last refusal (quoted by MF2's
+    // WARN line), and what _AppendServicePickLanding wrote, for memory after the commit
+    std::vector<MWServicePick> m_mwServicePicks;
+    uint32 m_mwServicePickFirstTryMS = 0;
+    std::string m_mwServicePickLastRefusal;
+    uint32 m_mwServicePickGiveUpRefusedMS = 0;  // MW-DEV 18.27 1C M2/M3: getMSTime() of the session's first refused give-up (one hour of refusals ends the picks); 0 none
+    std::vector<MWWorldSetRow> m_mwServicePickRows;
+    std::vector<MWActiveClass> m_mwServicePickRecords;
     uint32 m_mwBorderRetryTimer = 0;
     std::string m_mwBorderWait;
     bool m_mwBorderRepaired = false;
@@ -5877,8 +6046,17 @@ private:
     std::unique_ptr<PetStable> m_petStable;
 
     // Temporary removed pet cache
-    uint32 m_temporaryUnsummonedPetNumber;
     uint32 m_oldpetspell;
+
+    // MergedWorlds 24-P3 (Rev 0 section 3, Rev 1 A.1): the live class pet of each bucket (guid; focused or held), the temporary-unsummon list
+    // (the focused bucket's entry is stock's m_temporaryUnsummonedPetNumber), the bucket that holds or last held the focus, the deferred handover
+    static bool s_mwClassPetsEnabled;
+    ObjectGuid m_mwClassPets[MAX_MW_PET_BUCKETS];
+    MWTempUnsummonedPet m_mwTempUnsummoned[MAX_MW_PET_BUCKETS];
+    uint8 m_mwFocusedBucket = MW_PET_BUCKET_CHARACTER;
+    bool m_mwFocusHandoverPending = false;
+    bool m_mwDismissFirstCast = false;           // review r1: a key-on dismiss-pet-first cast is running (Spell::_cast, its scope only)
+    ObjectGuid m_mwSlotGuardian;                 // review r1: the guardian that took the frame inside one (the only one _UnsummonSlotGuardian replaces)
 
     AchievementMgr* m_achievementMgr;
     ReputationMgr*  m_reputationMgr;

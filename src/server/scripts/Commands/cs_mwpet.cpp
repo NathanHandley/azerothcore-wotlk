@@ -2,7 +2,9 @@
  * MergedWorlds class pets (chunk 24-P1, D996; MWDevNotes research 24 section 3.5): GM tools for the pets of a character, for the rig and support.
  *
  *   .mwpet list [player]    the pet that is out and every pet in the character's pet stable (current, stabled, out of slot), one line each with
- *                           its continuation, key=value so the rig can read it; name= is last on its line (a pet name can have spaces)
+ *                           its continuation, key=value so the rig can read it; name= is last on its line (a pet name can have spaces).
+ *                           24-P3a: also every held class pet out (focused=no held=yes), the held rows not out (slot 101), and a "classpets"
+ *                           line: the gate, the focused bucket, the pending handover and the four temporary-unsummon entries
  *
  * MergedWorlds module guardians (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h), the rig-only test consumer, in-game only, only with
  * MW.ModuleGuardian.TestConsumer = 1 at startup (else nothing of it is registered and the commands refuse):
@@ -367,8 +369,45 @@ public:
             ctype = Acore::StringFormat("{} {}", uint32(creatureTemplate->type), GetCreatureTypeName(creatureTemplate->type));
         handler->PSendSysMessage("  pet n={} guid=- entry={} pettype={} huntermask=- ctype={} spell={} bucket={} name={}", info.PetNumber,
             info.CreatureId, GetPetTypeText(info.Type), ctype, info.CreatedBySpellId, GetBucketText(player, world, key), info.Name);
-        handler->PSendSysMessage("      seat={} slot={} focused=no permanent=- petnumberfield=- classresolved={}", GetSeatText(player, world, key),
-            slot, resolved);
+        handler->PSendSysMessage("      seat={} slot={} focused=no permanent=- petnumberfield=- classresolved={} held=-{}", GetSeatText(player, world, key),
+            slot, resolved, info.WasCurrent ? " wascurrent=1" : "");
+    }
+
+    // MergedWorlds 24-P3a: a live class pet's two lines (the focused one, or a held one)
+    static void SendLivePetRows(ChatHandler* handler, Player* player, Pet* pet, PetStable const* petStable, bool focused, bool& liveIsCurrent)
+    {
+        uint32 const petNumber = pet->GetCharmInfo() ? pet->GetCharmInfo()->GetPetNumber() : 0;
+        PetStable::PetInfo const* row = nullptr;
+        char const* slotText = "-";
+        if (petStable && petStable->CurrentPet && petStable->CurrentPet->PetNumber == petNumber)
+        {
+            row = &petStable->CurrentPet.value();
+            slotText = "0";
+            if (focused)
+                liveIsCurrent = true;
+        }
+        else if (petStable)
+        {
+            for (PetStable::PetInfo const& info : petStable->ClassPets)
+                if (info.PetNumber == petNumber)
+                {
+                    row = &info;
+                    slotText = "101";
+                }
+        }
+        uint8 const world = pet->GetMWClassWorld();
+        uint32 const key = pet->GetMWClassKey();
+        // row: the stamp is what the stable (the row as last saved or loaded) holds; now: resolved since (at the summon or the load), not
+        // saved yet
+        char const* resolved = world == MW_CLASS_WORLD_NONE ? "none" : (row && row->MWWorld == world && row->MWClassKey == key) ? "row" : "now";
+        uint32 const ctype = pet->GetCreatureTemplate()->type;
+        handler->PSendSysMessage("  pet n={} guid={} entry={} pettype={} huntermask={} ctype={} {} spell={} bucket={} name={}", petNumber,
+            pet->GetGUID().GetCounter(), pet->GetEntry(), GetPetTypeText(pet->getPetType()),
+            pet->HasUnitTypeMask(UNIT_MASK_HUNTER_PET) ? "yes" : "no", ctype, GetCreatureTypeName(ctype),
+            pet->GetUInt32Value(UNIT_CREATED_BY_SPELL), GetBucketText(player, world, key), pet->GetName());
+        handler->PSendSysMessage("      seat={} slot={} focused={} permanent={} petnumberfield={} classresolved={} held={} petbucket={}",
+            GetSeatText(player, world, key), slotText, focused ? "yes" : "no", pet->IsPermanentPetFor(player) ? "yes" : "no",
+            pet->GetUInt32Value(UNIT_FIELD_PETNUMBER), resolved, pet->IsMWHeld() ? "yes" : "no", uint32(player->BucketForMinion(pet)));
     }
 
     static bool HandleMWPetListCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
@@ -392,27 +431,38 @@ public:
             player->GetGUID().GetCounter(), inWorld ? (pet ? "1" : "0") : "-", player->GetLastPetSpell(), player->GetLastPetNumber(),
             player->GetTemporaryUnsummonedPetNumber(), inWorld ? "" : " notinworld", petStable ? "" : " nostable");
 
+        // MergedWorlds 24-P3a: the gate, the focused bucket, the pending handover, the four temporary-unsummon entries (bucket:number/spell)
+        std::string temp;
+        for (uint8 bucket = 0; bucket < MAX_MW_PET_BUCKETS; ++bucket)
+        {
+            Player::MWTempUnsummonedPet const& entry = player->GetTempUnsummonedPet(bucket);
+            temp += Acore::StringFormat(" temp{}={}/{}", uint32(bucket), entry.petNumber, entry.spellId);
+        }
+        handler->PSendSysMessage("  classpets enable={} focusedbucket={} handover={} live={} frame={}{}", Player::IsClassPetsEnabled() ? 1 : 0,
+            uint32(player->GetFocusedPetBucket()), player->IsClassPetHandoverPending() ? 1 : 0, inWorld ? uint32(player->GetClassPets().size()) : 0,
+            player->GetMinionGUID().GetCounter(), temp);
+
         uint32 listed = 0;
         bool liveIsCurrent = false;
+        std::vector<uint32> liveNumbers;
         if (pet)
         {
-            uint32 const petNumber = pet->GetCharmInfo() ? pet->GetCharmInfo()->GetPetNumber() : 0;
-            liveIsCurrent = petStable && petStable->CurrentPet && petStable->CurrentPet->PetNumber == petNumber;
-            uint8 const world = pet->GetMWClassWorld();
-            uint32 const key = pet->GetMWClassKey();
-            // row: the stamp is what the stable (the row as last saved or loaded) holds; now: resolved since (at the summon or the load), not
-            // saved yet
-            char const* resolved = world == MW_CLASS_WORLD_NONE ? "none" :
-                (liveIsCurrent && petStable->CurrentPet->MWWorld == world && petStable->CurrentPet->MWClassKey == key) ? "row" : "now";
-            uint32 const ctype = pet->GetCreatureTemplate()->type;
-            handler->PSendSysMessage("  pet n={} guid={} entry={} pettype={} huntermask={} ctype={} {} spell={} bucket={} name={}", petNumber,
-                pet->GetGUID().GetCounter(), pet->GetEntry(), GetPetTypeText(pet->getPetType()),
-                pet->HasUnitTypeMask(UNIT_MASK_HUNTER_PET) ? "yes" : "no", ctype, GetCreatureTypeName(ctype),
-                pet->GetUInt32Value(UNIT_CREATED_BY_SPELL), GetBucketText(player, world, key), pet->GetName());
-            handler->PSendSysMessage("      seat={} slot={} focused=yes permanent={} petnumberfield={} classresolved={}",
-                GetSeatText(player, world, key), liveIsCurrent ? "0" : "-", pet->IsPermanentPetFor(player) ? "yes" : "no",
-                pet->GetUInt32Value(UNIT_FIELD_PETNUMBER), resolved);
+            SendLivePetRows(handler, player, pet, petStable, true, liveIsCurrent);
+            liveNumbers.push_back(pet->GetCharmInfo() ? pet->GetCharmInfo()->GetPetNumber() : 0);
             ++listed;
+        }
+        // MergedWorlds 24-P3a: the held class pets out
+        if (inWorld)
+        {
+            for (Pet* classPet : player->GetClassPets())
+            {
+                if (classPet == pet)
+                    continue;
+                bool unused = false;
+                SendLivePetRows(handler, player, classPet, petStable, false, unused);
+                liveNumbers.push_back(classPet->GetCharmInfo() ? classPet->GetCharmInfo()->GetPetNumber() : 0);
+                ++listed;
+            }
         }
 
         if (petStable)
@@ -420,6 +470,14 @@ public:
             if (petStable->CurrentPet && !liveIsCurrent)
             {
                 SendStableRow(handler, player, *petStable->CurrentPet, uint32(PET_SAVE_AS_CURRENT));
+                ++listed;
+            }
+            // MergedWorlds 24-P3a: the held rows not out (slot 101; a second slot-0 row waiting for LoadPet shows wascurrent=1)
+            for (PetStable::PetInfo const& info : petStable->ClassPets)
+            {
+                if (std::find(liveNumbers.begin(), liveNumbers.end(), info.PetNumber) != liveNumbers.end())
+                    continue;
+                SendStableRow(handler, player, info, uint32(PET_SAVE_AS_CLASS_CURRENT));
                 ++listed;
             }
             for (uint32 i = 0; i < petStable->StabledPets.size(); ++i)
