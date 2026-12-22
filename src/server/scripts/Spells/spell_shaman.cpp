@@ -604,8 +604,8 @@ class spell_sha_earth_shield : public AuraScript
             if (AuraEffect* glyphe = caster->GetAuraEffect(SPELL_SHAMAN_GLYPH_OF_EARTH_SHIELD, EFFECT_0))
                 AddPct(amount, glyphe->GetAmount());
 
-            // xinef: Improved Shields
-            if ((baseAmount = amount - baseAmount))
+            // xinef: Improved Shields.  MergedWorlds T1320: not with spell power as a percentage, the base it is taken of has the talent already
+            if (!caster->UsesSpellPowerPercent() && (baseAmount = amount - baseAmount))
                 if (AuraEffect* aurEff = caster->GetAuraEffect(SPELL_AURA_ADD_PCT_MODIFIER, SPELLFAMILY_SHAMAN, 19, EFFECT_1))
                 {
                     ApplyPct(baseAmount, aurEff->GetAmount());

@@ -8991,11 +8991,14 @@ bool Unit::TakesSpellPowerPercent(SpellInfo const* spellProto, uint8 effIndex) c
             break;
     }
 
-    // Paladin seals and judgements have no amount of their own, only spell power and attack power: a percentage would be one of nothing
+    // Paladin seals and judgements have no amount of their own, only spell power and attack power: a percentage would be one of nothing.  Wraith
+    // Scythe's Drain Life is a small amount that lives on spell power
     switch (spellProto->Id)
     {
+        case 16414: // Drain Life (Wraith Scythe)
         case 20167: // Seal of Light (heal)
         case 20187: // Judgement of Righteousness
+        case 20467: // Judgement of Command
         case 31803: // Holy Vengeance
         case 31804: // Judgement of Vengeance
         case 53733: // Judgement of Corruption

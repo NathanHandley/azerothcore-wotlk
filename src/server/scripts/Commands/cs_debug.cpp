@@ -275,7 +275,9 @@ public:
             { "progressfail",   HandleMWDebugProgressFailCommand,      rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             // MW-DEV 66d D9: the next transmog consume aborts the process before its commit (the crash test); refused unless MW.SelfTest.Enable = 1
             // at startup (never on Live)
-            { "consumecrash",   HandleMWDebugConsumeCrashCommand,      rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
+            { "consumecrash",   HandleMWDebugConsumeCrashCommand,      rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            // T1320: what that much spell power is worth to a character, as the server counts it (read only)
+            { "spellpower",     HandleMWDebugSpellPowerCommand,        rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes}
         };
         // MW-DEV 18.30c (PLAN-1830c Q9, approved as written): a session's play set by hand (inject: as if its next list request had carried the block,
         // through the same validation; show: the stored set and the played worlds).  Refused unless MW.TestTools.Enable = 1 at startup (never on Live)
@@ -5948,6 +5950,21 @@ public:
             return false;
         handler->PSendSysMessage("mwplay show: account {} ({}): {}{}", account.GetID(), account.GetName(), GetMWPlaySetText(session),
             session->GetPlayer() ? " (a player in the world: frozen)" : (session->PlayerLoading() ? " (a player loading: frozen)" : ""));
+        return true;
+    }
+
+    static bool HandleMWDebugSpellPowerCommand(ChatHandler* handler, uint32 amount, Optional<PlayerIdentifier> who)
+    {
+        if (!who)
+            who = PlayerIdentifier::FromTargetOrSelf(handler);
+        Player* player = who ? who->GetConnectedPlayer() : nullptr;
+        if (!player)
+        {
+            handler->SendErrorMessage("spellpower: no player");
+            return false;
+        }
+        handler->PSendSysMessage("spellpower: switch {}, level {} (Primary's own {}), {} spell power: damage {:.4f}%, healing {:.4f}%", player->UsesSpellPowerPercent() ? 1 : 0,
+            player->GetLevel(), player->GetPrimaryClass().realLevel, amount, player->GetSpellPowerPercent(float(amount), false), player->GetSpellPowerPercent(float(amount), true));
         return true;
     }
 
