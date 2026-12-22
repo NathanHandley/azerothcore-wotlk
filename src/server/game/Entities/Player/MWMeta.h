@@ -453,7 +453,7 @@ uint8 MWMetaResultToWire(uint8 result);
 
 enum MWMetaLine : uint8
 {
-    MW_META_LINE_POINTS_EARNED = 0,     // {gained} {s} {reached} {earned} {levelMax}
+    MW_META_LINE_POINTS_EARNED = 0,     // {gained} {s} {reached} {total} {maxEarnable}
     MW_META_LINE_GRID_REFUND,           // {count} {was/were}
     MW_META_LINE_ROLES_RESET,
     MW_META_LINE_LIVE_COPY,             // {pair} {spec} {spent}
@@ -461,6 +461,7 @@ enum MWMetaLine : uint8
     MW_META_LINE_OVERSPENT,             // spec 4.2 (review S4)
     MW_META_LINE_REFUSED,               // {reason}: GetMWMetaRefusalReason
     MW_META_LINE_CHOOSE_ROLES,          // spec 9.4's own line: a 0x56D refused 12 while the roles are unset (review S5)
+    MW_META_LINE_SOURCE_EARNED,         // T1290: {points} {s} {milestones} {": 57 of 88" or nothing}
     MW_META_LINE_GM_RESET,              // T1192: .mwmeta resetall (live, or at the next login through MW_META_ROW_FLAG_RESET_NOTICE)
     MW_META_LINE_COUNT
 };
@@ -501,6 +502,30 @@ struct MWMetaSpecSwitch
 // MW_META_LINE_GM_RESET once and clears the bit (Player::_LoadMetaState)
 uint32 constexpr MW_META_ROW_FLAG_RESET_NOTICE = 0x01;
 
+// T1290: one Meta point source (mw_meta_point_source, written by the converter from MetaPointSources.csv; MWMetaMgr::GetPointSources).  Only kind 1
+// (a class level milestone of a world) is built; 2 (a quest) and 3 (a first kill) are Astral's and refused at the load
+uint8 constexpr MW_META_SOURCE_KIND_LEVEL = 1;
+
+struct MWMetaPointSource
+{
+    uint16 id = 0;                                          // 1-255 (a uint8 on the wire); mw_character_meta_source.source
+    uint8 world = 0;
+    uint8 classLevel = 0;                                   // any class record of the world whose max(peak_level, level) is at least this
+    uint8 points = 0;
+    uint16 achievement = 0;                                 // display only (Achievement.dbc, no criteria); 0 none
+    std::string name;
+};
+
+// T1290: a source this character was paid for (mw_character_meta_source).  points is the character's own row, and that is what counts: a missing or
+// changed mw_meta_point_source never lowers a total (_ResetMetaIfOverspent would empty the layout)
+struct MWMetaSourcePaid
+{
+    uint8 points = 0;
+    uint16 map = 0;
+    uint32 doneAt = 0;
+    bool dirty = false;                                     // the row is not written yet (_SaveMetaState)
+};
+
 struct MWMetaState
 {
     bool loaded = false;
@@ -519,7 +544,8 @@ struct MWMetaState
     uint32 flags = 0;                                       // mw_character_meta.flags: MW_META_ROW_FLAG_* (T1192)
     uint32 refundedThisLogin = 0;                           // nodes a grid change refunded at this login (state flag 4)
     std::map<MWMetaCombo, MWMetaCopy> copies;
-    std::set<uint16> sourcesDone;                           // mw_character_meta_source (M13 pays them)
+    std::map<uint16, MWMetaSourcePaid> sourcesDone;         // mw_character_meta_source (T1290: _UpdateMetaSources pays them)
+    bool sourcesChecked = false;                            // T1290, memory only: this login's first check ran (it says all it found in one line)
     std::vector<std::string> pendingLines;                  // chat lines found while loading, sent once in the world
     // 30-M2a-2 (Player::MarkMetaPointsDirty, Player::_UpdateMetaPoints), memory only.  pointsDirty: a peak or a reported level of a class may have
     // moved, so the live copy's points are worked out at the next update; pointsAnnounce: a rise found then gets its chat line.  writePending: the
@@ -603,7 +629,9 @@ struct MWMetaPoints
     uint16 astral = 0;                                      // astralEarned as held, for the GM text only: never counted (2026-12-15)
     uint16 test = 0;                                        // test_points as held
     bool testCounted = false;                               // MW.Meta.TestGrants is 1
-    uint32 total = 0;                                       // earned (+ test while counted); astral is not counted
+    uint16 sources = 0;                                     // T1290: the points of the sources done (the character's rows), whatever the pair
+    uint32 maxEarnable = 0;                                 // T1290: levelMax + sources + the sources still to earn (+ test while counted)
+    uint32 total = 0;                                       // earned + sources (+ test while counted); astral is not counted
     uint32 spent = 0;                                       // the copy's active spec
     int32 free = 0;                                         // total - spent (below 0 after a revoke or with TestGrants off: spec 4.2; the live layout is then reset, _ResetMetaIfOverspent)
 };

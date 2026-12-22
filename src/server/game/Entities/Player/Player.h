@@ -3003,6 +3003,9 @@ public:
     void GetMetaPoints(MWMetaCombo const& combo, MWMetaPoints& points) const;
     [[nodiscard]] char const* GetMetaWriteBlock() const { return GetSaveBlockReason(); }
     void AddMetaTestPoints(int32 delta, uint16& oldPoints, uint16& newPoints);
+    // T1290 (.mwmeta source <id> clear, a test tool): takes a paid source back, in memory and in its row; false when it was not paid.  The next check
+    // (this character's next update) pays it again while its milestone holds and MW.Meta.SourcePoints is 1
+    bool ClearMetaSource(uint16 source);
     bool RaiseClassPeakForMetaTest(uint8 slot, uint8 level, uint8& oldPeak, std::string& refusal);
     bool RecomputeMetaPointsNow(bool announce, uint16& oldEarned, uint16& newEarned);
     // 30-M2b-core (spec 3.6, 4.4, 8.4; PlayerMeta.cpp): the apply engine, every edit of the live layout (the current pair's active spec).  Each returns a
@@ -5300,6 +5303,10 @@ protected:
     // the autosave); the live copy worked out (earned raised when computed passes it; true when it rose); whether the character is in a state the
     // work waits through (loading, a class switch's reload, out of the world); the immediate Meta-only write (async, the save's refusals honored)
     void _UpdateMetaPoints();
+    // T1290: pays every point source (mw_meta_point_source) this character has reached and was not paid for, once for good; and completes the
+    // achievements of the paid ones (display only: a refusal never holds a point back)
+    void _UpdateMetaSources();
+    void _CompleteMetaSourceAchievements();
     bool _RecomputeMetaPoints(bool announce, char const* why);
     [[nodiscard]] bool _IsMetaPointsWaiting() const;
     [[nodiscard]] bool _HasMetaDirtyRows() const;

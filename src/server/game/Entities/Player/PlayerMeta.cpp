@@ -64,6 +64,7 @@
  */
 
 #include "Chat.h"
+#include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "GameTime.h"
 #include "Log.h"
@@ -304,8 +305,13 @@ void Player::_LoadMetaState(PreparedQueryResult meta, PreparedQueryResult combos
     if (sources)
     {
         do
-            state.sourcesDone.insert(sources->Fetch()[0].Get<uint16>());
-        while (sources->NextRow());
+        {
+            Field* fields = sources->Fetch();
+            MWMetaSourcePaid& paid = state.sourcesDone[fields[0].Get<uint16>()];
+            paid.points = fields[1].Get<uint8>();
+            paid.map = fields[2].Get<uint16>();
+            paid.doneAt = fields[3].Get<uint32>();
+        } while (sources->NextRow());
     }
     state.loaded = true;
     // 30-M2a-2 (spec 5.4): the live copy is worked out at the first update in the world, silently (a first compute never announces: halvesKnown)
@@ -313,7 +319,7 @@ void Player::_LoadMetaState(PreparedQueryResult meta, PreparedQueryResult combos
     // 30-M4 (spec 8.1, "sent at login after SMSG_MW_CLASS_SET"): at the first update in the world, after those points (one state, not two)
     state.stateSendPending = true;
 
-    LOG_DEBUG(LOG_NAME, "Player::_LoadMetaState: player {} ({}): row {}, {} copies, {} held node rows, {} astral sources done", GetName(), GetGUID().GetCounter(),
+    LOG_DEBUG(LOG_NAME, "Player::_LoadMetaState: player {} ({}): row {}, {} copies, {} held node rows, {} point sources done", GetName(), GetGUID().GetCounter(),
         state.hasRow ? "yes" : "no", state.copies.size(), nodeRows, state.sourcesDone.size());
 
     if (!sMWMetaMgr->IsEnabled())
@@ -526,6 +532,20 @@ void Player::_SaveMetaState(CharacterDatabaseTransaction trans)
         trans->Append(stmt);
         state.wipeAllNodes = false;
     }
+    // T1290: the sources paid since the last write.  INSERT IGNORE: a row that is there stays as it is
+    for (auto& [source, paid] : state.sourcesDone)
+    {
+        if (!paid.dirty)
+            continue;
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MW_META_SOURCE);
+        stmt->SetData(0, lowGuid);
+        stmt->SetData(1, source);
+        stmt->SetData(2, paid.points);
+        stmt->SetData(3, paid.map);
+        stmt->SetData(4, paid.doneAt);
+        trans->Append(stmt);
+        paid.dirty = false;
+    }
     for (auto& [combo, copy] : state.copies)
     {
         auto bindCombo = [&combo, lowGuid](CharacterDatabasePreparedStatement* stmt)
@@ -610,11 +630,20 @@ void Player::GetMetaPoints(MWMetaCombo const& combo, MWMetaPoints& points) const
         }
         points.astral = m_mwMeta->astralEarned;
         points.test = m_mwMeta->testPoints;
+        // T1290: what the character was paid (its own rows), never the world table's points: with that table missing or changed the total stays
+        for (auto const& [source, paid] : m_mwMeta->sourcesDone)
+            points.sources += paid.points;
     }
     points.earned = std::max(points.storedEarned, points.computed);
     points.testCounted = sMWMetaMgr->GetInt(MWMetaMgr::SETTING_TEST_GRANTS) != 0;
     // The astral points are out (Nathan 2026-12-15): astral_earned is loaded and saved but never counted
-    points.total = uint32(points.earned) + (points.testCounted ? points.test : 0);
+    uint32 const testPoints = points.testCounted ? points.test : 0;
+    points.total = uint32(points.earned) + points.sources + testPoints;
+    points.maxEarnable = uint32(points.levelMax) + points.sources + testPoints;
+    if (m_mwMeta && sMWMetaMgr->GetInt(MWMetaMgr::SETTING_SOURCE_POINTS) != 0)
+        for (auto const& [id, source] : sMWMetaMgr->GetPointSources())
+            if (!m_mwMeta->sourcesDone.count(id))
+                points.maxEarnable += source.points;
     points.spent = GetMetaSpent(combo, spec);
     points.free = int32(points.total) - int32(points.spent);
 }
@@ -669,7 +698,7 @@ bool Player::_RecomputeMetaPoints(bool announce, char const* why)
     if (!line)
         return true;
 
-    // "You earned 1 Meta Point (Bard reached level 42): 76 of 80."  The Primary when its points rose since the last compute, at max(peak, level)
+    // "You earned 1 Meta Point (Bard reached level 42): 76 of 88."  The Primary when its points rose since the last compute, at max(peak, level)
     // (index 1, the Secondary, is always 0 since 2026-12-15, so it is never named)
     uint8 const worlds[2] = { combo.aWorld, combo.bWorld };
     uint32 const keys[2] = { combo.aKey, combo.bKey };
@@ -679,7 +708,106 @@ bool Player::_RecomputeMetaPoints(bool announce, char const* why)
             reached += Acore::StringFormat("{}{} reached level {}", reached.empty() ? "" : ", ", RecordText(this, worlds[i], keys[i]), points.level[i]);
     uint32 const gained = uint32(copy.earned - oldEarned);
     _AddMetaLine(Acore::StringFormat(GetMWMetaLine(MW_META_LINE_POINTS_EARNED), gained, gained == 1 ? "" : "s",
-        reached.empty() ? std::string() : " (" + reached + ")", copy.earned, points.levelMax));
+        reached.empty() ? std::string() : " (" + reached + ")", points.total, points.maxEarnable));
+    return true;
+}
+
+// T1290: two Meta Points from each world for class level milestones there, once per character and for good, for every pair.  The level pays, not the
+// achievement: any class record of the source's world whose highest own level reaches it (mentoring and a rebirth change nothing).  With or without a
+// live pair.  The rows go out with the update's write (_WriteMetaNow; a refused one leaves them dirty for the next)
+void Player::_UpdateMetaSources()
+{
+    MWMetaState& state = *m_mwMeta;
+    if (!m_mwClassSet.loaded)
+        return;
+    bool const firstCheck = !state.sourcesChecked;
+    state.sourcesChecked = true;
+
+    std::vector<MWMetaPointSource const*> reached;
+    if (sMWMetaMgr->GetInt(MWMetaMgr::SETTING_SOURCE_POINTS) != 0)
+        for (auto const& [id, source] : sMWMetaMgr->GetPointSources())
+        {
+            if (state.sourcesDone.count(id))
+                continue;
+            for (MWClassRecordRow const& row : m_mwClassSet.records)
+                if (row.world == source.world && std::max(row.peakLevel, row.level) >= source.classLevel)
+                {
+                    reached.push_back(&source);
+                    break;
+                }
+        }
+
+    MWMetaCombo const live = GetMetaLiveCombo();
+    auto addLine = [this, &live](uint32 gained, std::string const& milestones)
+    {
+        std::string standing;
+        if (live.IsSet())
+        {
+            MWMetaPoints points;
+            GetMetaPoints(live, points);
+            standing = Acore::StringFormat(": {} of {}", points.total, points.maxEarnable);
+        }
+        _AddMetaLine(Acore::StringFormat(GetMWMetaLine(MW_META_LINE_SOURCE_EARNED), gained, gained == 1 ? "" : "s", milestones, standing));
+    };
+    uint32 gainedTotal = 0;
+    std::string allMilestones;
+    for (MWMetaPointSource const* source : reached)
+    {
+        MWMetaSourcePaid& paid = state.sourcesDone[source->id];
+        paid.points = source->points;
+        paid.map = uint16(GetMapId());
+        paid.doneAt = uint32(GameTime::GetGameTime().count());
+        paid.dirty = true;
+        MWWorldInfo const* world = sMWClassMgr->GetWorldInfo(source->world);
+        std::string const milestone = Acore::StringFormat("level {} in {}", uint32(source->classLevel), world ? world->Name : std::string("?"));
+        LOG_INFO(LOG_NAME, "Player::_UpdateMetaSources: player {} ({}): source {} ({}): {} paid", GetName(), GetGUID().GetCounter(), source->id, milestone,
+            uint32(source->points));
+        gainedTotal += source->points;
+        allMilestones += (allMilestones.empty() ? "" : ", ") + milestone;
+        // The login's first check says all it found in one line (a character already past several); later each has its own
+        if (!firstCheck)
+            addLine(source->points, milestone);
+    }
+    if (!reached.empty())
+    {
+        if (firstCheck)
+            addLine(gainedTotal, allMilestones);
+        state.writePending = true;
+        state.stateSendPending = true;
+        MarkProgressionSummaryDirty();
+    }
+    if (firstCheck || !reached.empty())
+        _CompleteMetaSourceAchievements();
+}
+
+void Player::_CompleteMetaSourceAchievements()
+{
+    // In GM mode a grant is refused with a chat line: made up at a later login without it
+    if (!m_mwMeta || IsGameMaster())
+        return;
+    for (auto const& [id, paid] : m_mwMeta->sourcesDone)
+        if (MWMetaPointSource const* source = sMWMetaMgr->GetPointSource(id))
+            if (source->achievement != 0 && !HasAchieved(source->achievement))
+            {
+                if (AchievementEntry const* achievement = sAchievementStore.LookupEntry(source->achievement))
+                    CompletedAchievement(achievement);
+                else
+                    LOG_ERROR(LOG_NAME, "Player::_CompleteMetaSourceAchievements: point source {}: no achievement {} in Achievement.dbc", id, source->achievement);
+            }
+}
+
+bool Player::ClearMetaSource(uint16 source)
+{
+    if (!m_mwMeta || !m_mwMeta->loaded || !m_mwMeta->sourcesDone.erase(source))
+        return false;
+    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MW_META_SOURCE);
+    stmt->SetData(0, GetGUID().GetCounter());
+    stmt->SetData(1, source);
+    CharacterDatabase.Execute(stmt);
+    LOG_INFO(LOG_NAME, "Player::ClearMetaSource: player {} ({}): source {} taken back (.mwmeta source)", GetName(), GetGUID().GetCounter(), source);
+    m_mwMeta->writePending = true;      // the next update: the check, then free below 0 (_ResetMetaIfOverspent)
+    m_mwMeta->stateSendPending = true;
+    MarkProgressionSummaryDirty();
     return true;
 }
 
@@ -706,6 +834,8 @@ void Player::_UpdateMetaPoints()
         state.pointsAnnounce = false;
         _RecomputeMetaPoints(announce, announce ? "a level change" : "the login, a class set change or a class switch");
     }
+    // T1290: the progress achievements' points, after the levels' (each chat line then shows the running total) and before the overspent check
+    _UpdateMetaSources();
     // 30-M2b-core (review S4, spec 4.2): free below 0 resets the live layout; after the recompute, before the write, so the reset's rows go out now
     _ResetMetaIfOverspent();
     if (state.writePending || state.peakWritePending)
@@ -734,6 +864,9 @@ bool Player::_HasMetaDirtyRows() const
         return true;
     for (auto const& [combo, copy] : state.copies)
         if (copy.rowDirty || copy.layoutDirty[0] || copy.layoutDirty[1])
+            return true;
+    for (auto const& [source, paid] : state.sourcesDone)
+        if (paid.dirty)
             return true;
     return false;
 }
@@ -959,6 +1092,7 @@ char const* GetMWMetaLine(MWMetaLine line)
         case MW_META_LINE_OVERSPENT:        return "Your Meta Points no longer cover your Meta Skills: this spec is reset to its starting skills, and all your Meta Points are free.";
         case MW_META_LINE_REFUSED:          return "Your Meta Progression change was not made: {}";
         case MW_META_LINE_CHOOSE_ROLES:     return "Choose your roles to begin Meta Progression.";
+        case MW_META_LINE_SOURCE_EARNED:    return "You earned {} Meta Point{} ({}){}.";
         case MW_META_LINE_GM_RESET:         return "Meta Progression has been reset: every Meta Skill in every class pair was refunded, and all your Meta Points are free.";
         default:                            return "";
     }
@@ -2246,8 +2380,9 @@ void Player::BuildMetaStatePacket(WorldPacket& data, uint32 echoApplyId, uint8 e
         flags |= MW_META_STATE_FLAG_TEST_COUNTED;
     flags |= MW_META_STATE_FLAG_APPLY_SPEC;     // META-35: 0x56D version 4 is read (a capability, whatever the state)
 
-    // Spec 8.1, Nathan 2026-12-15: MW.Meta.MaxPoints (whatever the Secondary) plus test points while counted; the astral caps are out
-    uint64 const maxEarnable = uint64(points.levelMax) + (points.testCounted ? points.test : 0);
+    // Spec 8.1, Nathan 2026-12-15: MW.Meta.MaxPoints (whatever the Secondary) plus test points while counted; the astral caps are out.  T1290: plus the
+    // point sources, paid or still to earn (GetMetaPoints), the same ones as the list at the end names
+    uint64 const maxEarnable = points.maxEarnable;
 
     data << uint8(MW_META_WIRE_VERSION);
     data << uint32(on ? grid.version : 0);
@@ -2352,6 +2487,37 @@ void Player::BuildMetaStatePacket(WorldPacket& data, uint32 echoApplyId, uint8 e
         data << uint32(echoApplyId) << uint8(on ? MWMetaResultToWire(echoResult) : uint8(MW_META_RESULT_UNAVAILABLE)) << uint32(echoStateSeq);
     else
         data << uint32(0) << uint8(0) << uint32(0);
+
+    // T1290: the point sources, after the echo, where a version 3 client without them leaves the bytes unread: uint8 count, then per source uint8 id,
+    // uint8 world, uint8 classLevel, uint8 points, uint16 achievement, uint8 done; in id order.  Every source paid (with the points paid) and, while
+    // MW.Meta.SourcePoints is 1, every one still to earn; so maxEarnable less these points and the test points is what levels give.  A paid source the
+    // world table no longer has goes with class level 0.  Meta off or no state: count 0
+    std::map<uint16, std::pair<MWMetaPointSource, bool>> sources;       // by id; second: paid
+    if (state && on)
+    {
+        if (sMWMetaMgr->GetInt(MWMetaMgr::SETTING_SOURCE_POINTS) != 0)
+            for (auto const& [id, source] : sMWMetaMgr->GetPointSources())
+                sources[id] = { source, false };
+        for (auto const& [id, paid] : state->sourcesDone)
+        {
+            MWMetaPointSource source;
+            if (MWMetaPointSource const* known = sMWMetaMgr->GetPointSource(id))
+                source = *known;
+            source.id = id;
+            source.points = paid.points;
+            sources[id] = { source, true };
+        }
+    }
+    uint8 const sourceCount = uint8(std::min<std::size_t>(sources.size(), 255));
+    data << uint8(sourceCount);
+    uint8 sourcesWritten = 0;
+    for (auto const& [id, entry] : sources)
+    {
+        if (sourcesWritten++ >= sourceCount)
+            break;
+        MWMetaPointSource const& source = entry.first;
+        data << uint8(id) << uint8(source.world) << uint8(source.classLevel) << uint8(source.points) << uint16(source.achievement) << uint8(entry.second ? 1 : 0);
+    }
 }
 
 void Player::SendMetaState(char const* why, uint32 echoApplyId, uint8 echoResult, uint32 echoStateSeq)

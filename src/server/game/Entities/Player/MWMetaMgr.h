@@ -93,6 +93,7 @@ public:
         SETTING_SPEC_SWITCH_MS,
         SETTING_SPEC_SWITCH_SPELL,
         SETTING_APPLY_INTERVAL_MS,
+        SETTING_SOURCE_POINTS,          // T1290: 0 = no source is paid any more (what was paid counts on)
         SETTING_COUNT
     };
 
@@ -130,6 +131,12 @@ public:
     uint16 GetNextAt(uint16 points, uint16 den) const;
     uint16 GetMaxPoints() const;
 
+    // T1290: mw_meta_point_source, in id order (startup and .reload config: the world thread, maps idle).  A missing or empty table is one error line:
+    // nothing new is paid then, and what a character was paid stays (its own rows count)
+    void LoadPointSources();
+    std::map<uint16, MWMetaPointSource> const& GetPointSources() const { return _pointSources; }
+    MWMetaPointSource const* GetPointSource(uint16 id) const;
+
     // Settings (OnAfterConfigLoad: startup and .reload config)
     void LoadSettings(bool reload);
     int32 GetInt(Setting setting) const;
@@ -141,6 +148,7 @@ private:
     MWMetaMgr() = default;
 
     MWMetaGrid _grid;
+    std::map<uint16, MWMetaPointSource> _pointSources;
     std::vector<WorldPacket> _gridPages[MW_META_GRID_PART_COUNT];     // 30-M4 review S3: built at LoadFromDB (part 3 stays empty)
 };
 
