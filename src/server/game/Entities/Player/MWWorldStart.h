@@ -22,6 +22,9 @@
 #include "Define.h"
 #include "ObjectGuid.h"
 #include "Position.h"
+#include <string>
+
+struct MWWorldPositionRow;
 
 // MW-DEV 18.19b1 (research 18 chunk 18.19, PLAN I9, S9 and "Lane RO's 18.6 Q-T1"): the world start, where a character enters a world it has no
 // stored position in (its first entry by identity login), or where an identity login goes when the stored position was turned away.  It works
@@ -38,7 +41,8 @@
 //   5. none: Resolve returns false, which the login and the MSG_MW_LOGIN_IDENTITY answer give as reason 7 (MW_LOGIN_IDENTITY_NO_PLACE; the
 //      character list does not ask yet).
 // The core keeps no start table of its own for a module world: one with no handler answer and no playercreateinfo start on its maps has no
-// start (5).  The world thread (LoadFromDB, the session's handlers)
+// start (5).  The world thread (LoadFromDB, the session's handlers), or a player's map thread: every step reads data fixed at startup, or changed
+// by the world thread while no map updates (MW-DEV 18.26: the world teleports' cast check, MWWorldTeleport.h)
 //
 // ResolveLoginStart adds one step for the Azeroth/Norrath place only (O-291), after Resolve of Azeroth answers nothing: the default start
 // (O-309, Nathan: "Do not refuse and align to what would be the default location"; Integrator T1046/T1047).  Every playercreateinfo start is a
@@ -85,6 +89,16 @@ namespace MWWorldStart
     // T903 review S2: whether Player::_LoadHomeBind keeps a character_homebind row: a known map, valid coordinates, not instanced, and a map of
     // the session's expansion.  The one test of _LoadHomeBind and OfflineLoginHints.  Any thread
     AC_GAME_API bool IsAcceptedHomebind(uint32 mapId, float x, float y, float z, uint8 expansion);
+
+    // MW-DEV 18.26: the place a stored last position (mw_character_world_position) leads to, the one rule of the login by world identity and of the
+    // world teleports.  Checked in order (PLAN s1815 2.5): a plane that is not open, or not open to the character (astralAccess:
+    // Player::HasAstralAccess), folds to the physical map, same coordinates; a known map of the row's world; valid coordinates; a battleground or
+    // arena is turned away; a dungeon or raid gives its go-back trigger (outside, on the row's plane).  True with loc set (a true map id: travel to it
+    // with TELE_TO_EXACT_MAP) and source "row" or "go-back trigger"; false with turnedAway saying why (for the log), loc not set.  Any thread
+    AC_GAME_API bool ResolveStoredSpot(MWWorldPositionRow const& row, bool astralAccess, WorldLocation& loc, char const*& source, std::string& turnedAway);
+    // T903 review S3: loc on an astral twin whose plane is not open, or not open to the character (astralAccess), folds to the physical map, same
+    // coordinates.  For a homebind, before Resolve (18.26: the login's start and the world teleports).  Any thread
+    AC_GAME_API void FoldClosedPlane(WorldLocation& loc, bool astralAccess);
 
     // Whether loc is a valid start in world: a known, non-instanced map of the world and valid coordinates.  Any thread
     AC_GAME_API bool IsValidStart(uint8 world, WorldLocation const& loc);

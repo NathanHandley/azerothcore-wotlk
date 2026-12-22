@@ -49,7 +49,7 @@ enum MWModuleGuardianFlags : uint32
 {
     MW_MODULE_GUARDIAN_KEEP_ON_OWNER_DEATH  = 0x1, // Unit::RemoveAllControlled(onDeath) skips it
     MW_MODULE_GUARDIAN_KEEP_THROUGH_SWITCH  = 0x2, // the class switch judge keeps it
-    MW_MODULE_GUARDIAN_LISTED               = 0x4, // reserved for C2 (research 24-P3's class pet list); C1 ignores it
+    MW_MODULE_GUARDIAN_LISTED               = 0x4, // 8k C2 (24-P3c): listed in 0x568 SMSG_MW_CLASS_PETS as kind 2 (never held, never focused)
     MW_MODULE_GUARDIAN_NO_OWNER_COMBAT      = 0x8, // Unit::AtTargetAttacked never engages its owner (8k C1c)
     MW_MODULE_GUARDIAN_ALL_FLAGS            = 0xF
 };
@@ -107,6 +107,9 @@ namespace MWModuleGuardians
     // Every module guardian of world in owner's controlled units, alive or dead, in the world, charmed by no one and not already unsummoned
     // (marked for despawn).  The set is copied first, so fn may unsummon
     void ForEachOwned(Player* owner, uint8 world, std::function<void(Guardian*)> const& fn);
+    // 24-P3c (G, 8k C2): every module guardian owner owns (IsOwnedBy), alive or dead, not despawning, whose row has MW_MODULE_GUARDIAN_LISTED,
+    // of any world, the living first, then in guid order (0x568's kind 2 entries).  The set is copied first, so fn may unsummon
+    void ForEachListed(Player* owner, std::function<void(Guardian*)> const& fn);
     // Moves the pet frame and bar to guardian: a module guardian owned by owner (IsOwnedBy), alive, not already unsummoned; no owner charm; frame empty
     // or held by a module guardian of the same world.  Never takes the frame from a class pet, a charm or another world's guardian.  True when
     // guardian holds the frame after the call; the bar (Player::CharmSpellInitialize) is sent then, also when it held the frame already

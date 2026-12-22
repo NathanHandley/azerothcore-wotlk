@@ -37,6 +37,10 @@
  *                                 30-M4b: both messages start with version 3 (`.mwmeta packet request 03 00` asks for the state)
  *   .mwmeta link <node>           (30-M4b, plan metagrid 7) the chat link of a node of the running grid, |Hmwmeta:<node>:<grid version>|h[<name>]|h, as
  *                                 a link and as raw text (pipes doubled).  Console too: it reads only the immutable grid
+ *   .mwmeta source [<id> clear] [player]   (T1290) the Meta Points of progress achievements (mw_meta_point_source) of the selected player (or you, or
+ *                                 the player named; console too): each source, paid (when, how many points) or not.  <id> clear, a test tool, takes a
+ *                                 paid one back: its row goes at once, and the next check pays it again while its level holds and MW.Meta.SourcePoints
+ *                                 is 1.  The achievement stays
  *   .mwmeta resetall [confirm]    (T1192) every character's Meta layouts reset, every class pair and both specs, the points refunded (the starts
  *                                 stay); administrator (3), console and SOAP too.  Alone: a dry run (the database's node rows and the online players'
  *                                 nodes; nothing changed).  confirm: online players in memory, then every node row of every character deleted in one
@@ -101,6 +105,7 @@ public:
             { "packet",     HandlePacketCommand,    SEC_GAMEMASTER, Console::No },
             { "link",       HandleLinkCommand,      SEC_GAMEMASTER, Console::Yes },
             { "mech",       HandleMechCommand,      SEC_GAMEMASTER, Console::Yes },
+            { "source",     HandleSourceCommand,    SEC_GAMEMASTER, Console::Yes },
             { "resetall",   HandleResetAllCommand,  SEC_ADMINISTRATOR, Console::Yes },
         };
         static ChatCommandTable commandTable =
@@ -248,7 +253,7 @@ public:
             player->GetName(), sMWMetaMgr->IsEnabled() ? "on" : "off", player->HasClassMatrixAttributes() ? player->GetRole() : 0,
             player->HasClassMatrixAttributes() ? player->GetSecondaryRole() : 0, state->seenRole, state->seenSecondaryRole, player->GetMetaComboText(live),
             live.aWorld, live.aKey, live.bWorld, live.bKey, activeSpec, player->GetMetaSpent(live, activeSpec), startText.empty() ? std::string("none") : startText));
-        handler->SendSysMessage(Acore::StringFormat("mwmeta state {}: row {}, grid_version {} (loaded grid v{}), state_seq {}, astral {} (not counted), test {}, sources done {}, refunded this login {}, {} copies",
+        handler->SendSysMessage(Acore::StringFormat("mwmeta state {}: row {}, grid_version {} (loaded grid v{}), state_seq {}, astral {} (not counted), test {}, point sources done {}, refunded this login {}, {} copies",
             player->GetName(), state->hasRow ? "yes" : "no", state->gridVersion, sMWMetaMgr->GetGrid().version, state->stateSeq, state->astralEarned, state->testPoints,
             state->sourcesDone.size(), state->refundedThisLogin, state->copies.size()));
         // 30-M2b-core: the last op's outcome (spec 8.1 lastResult) and the spec switch under way
@@ -319,6 +324,47 @@ public:
                 "spec 1 [{}], spec 2 [{}]", player->GetMetaComboText(combo), combo.aWorld, combo.aKey, combo.bWorld, combo.bKey, combo == live ? " LIVE" : "",
                 copy.hasRow ? "yes" : "no", copy.earned, points.computed, copy.halvesKnown ? "yes" : "no", copy.lastHalf[0], copy.lastHalf[1], copy.activeSpec,
                 player->GetMetaSpent(combo, 1), player->GetMetaSpent(combo, 2), HeldText(copy.held[0]), HeldText(copy.held[1])));
+        }
+        return true;
+    }
+
+    // T1290.  The world thread while the maps are idle (a command): the player's state may be read and changed
+    static bool HandleSourceCommand(ChatHandler* handler, Optional<uint16> id, Optional<EXACT_SEQUENCE("clear")> clear, Optional<PlayerIdentifier> target)
+    {
+        if (id && !clear)
+            return Fail(handler, "Syntax: .mwmeta source [<id> clear] [player]");
+        if (!target)
+            target = PlayerIdentifier::FromTargetOrSelf(handler);
+        Player* player = target ? target->GetConnectedPlayer() : nullptr;
+        if (!player)
+            return Fail(handler, "mwmeta source: select or name a player who is online");
+        MWMetaState const* state = player->GetMetaState();
+        if (!state || !state->loaded)
+            return Fail(handler, Acore::StringFormat("mwmeta source {}: no Meta state loaded", player->GetName()));
+        if (id)
+        {
+            if (!player->ClearMetaSource(*id))
+                return Fail(handler, Acore::StringFormat("mwmeta source {}: source {} is not paid", player->GetName(), *id));
+            handler->SendSysMessage(Acore::StringFormat("mwmeta source {}: source {} taken back", player->GetName(), *id));
+            return true;
+        }
+        std::map<uint16, MWMetaPointSource> sources = sMWMetaMgr->GetPointSources();
+        for (auto const& [paidId, paid] : state->sourcesDone)
+            if (!sources.count(paidId))
+                sources[paidId].name = "not in mw_meta_point_source";
+        uint32 paidPoints = 0;
+        for (auto const& [sourceId, paid] : state->sourcesDone)
+            paidPoints += paid.points;
+        handler->SendSysMessage(Acore::StringFormat("mwmeta source {}: {} of {} sources paid, {} points; MW.Meta.SourcePoints {}", player->GetName(),
+            state->sourcesDone.size(), sources.size(), paidPoints, sMWMetaMgr->GetInt(MWMetaMgr::SETTING_SOURCE_POINTS)));
+        for (auto const& [sourceId, source] : sources)
+        {
+            auto itr = state->sourcesDone.find(sourceId);
+            std::string const paidText = itr != state->sourcesDone.end() ? Acore::StringFormat("PAID {} on map {} at {}{}", uint32(itr->second.points), itr->second.map,
+                itr->second.doneAt, itr->second.dirty ? " (row not written yet)" : "") : std::string("not paid");
+            handler->SendSysMessage(Acore::StringFormat("mwmeta source {} id {}: world {} level {}, {} points, achievement {}{} ({}): {}", player->GetName(), sourceId,
+                uint32(source.world), uint32(source.classLevel), uint32(source.points), source.achievement,
+                source.achievement != 0 && player->HasAchieved(source.achievement) ? " done" : "", source.name, paidText));
         }
         return true;
     }

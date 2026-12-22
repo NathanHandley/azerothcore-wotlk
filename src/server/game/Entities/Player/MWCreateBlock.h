@@ -58,6 +58,13 @@ enum MWCreateSlot : uint8
     MW_CREATE_SLOT_HELD                 = 3     // The world's held Primary (worlds 1 and 2), seated by the border on arrival
 };
 
+// MW-DEV T1316: SMSG_MW_CREATE_NOTICE (the wire is at WorldSession::SendMWClosedClasses)
+#define MW_CREATE_NOTICE_VERSION            1
+#define MW_CREATE_NOTICE_CLOSED_CLASSES     1
+#define MW_CREATE_NOTICE_REFUSED            2
+#define MW_CREATE_NOTICE_REASON_MAX_BYTES   127
+#define MW_CREATE_NOTICE_TEXT_MAX_BYTES     255
+
 // The 0x54A class list's trailing uint32 serverFeatures (18.4 plan A.4; the first of 18.4a / 18.15a to merge adds the field, the others OR a bit)
 enum MWServerFeatures : uint32
 {
@@ -66,8 +73,9 @@ enum MWServerFeatures : uint32
     MW_SERVER_FEATURE_LOGIN_IDENTITY    = 0x00000004,   // 18.19
     MW_SERVER_FEATURE_REQUEST_LEVELS    = 0x00000008,   // Round 32 (Lane UI, Integrator option A): each world entry's flags carry its player request
                                                         // level (MW_CLASS_LIST_WORLD_REQUEST_LEVEL_MASK); without this bit a client reads no level
-    MW_SERVER_FEATURE_PLAY_SET          = 0x00000010    // MW-DEV 18.30c: this server reads the play set block in CMSG_CHAR_ENUM's tail (MWCharEnum.h), and
+    MW_SERVER_FEATURE_PLAY_SET          = 0x00000010,   // MW-DEV 18.30c: this server reads the play set block in CMSG_CHAR_ENUM's tail (MWCharEnum.h), and
                                                         // each world entry's flags carry MW_CLASS_LIST_WORLD_PLAYED for the session
+    MW_SERVER_FEATURE_SPELL_POWER_PCT   = 0x00000020    // T1320: MW.SpellPower.Percent is on: spell power is a percentage by level (Unit::GetSpellPowerPercent)
 };
 
 struct MWCreateIdentity
@@ -110,7 +118,9 @@ struct MWCreateBlock
 // MW-DEV 18.27 1A (BUILD-PLAN-1A row 5, Lane Core review (1)): the core's rules for sections 1, 4 and 5 against the class registry (CharacterHandler.cpp,
 // research 18 chunk 18.4a's body unchanged), shared by the creation and the character service's Full reset (D514: "the same section checks as
 // Create").  Drops a not-offered class with its world's section 4 entry (never the Primary); false: refused, error says which rule.  The world thread
-bool CheckMWCreateBlock(MWCreateBlock& block, uint8 race, uint8 packetGender, std::string& error);
+// needsNorrath (18.27 piece 2): an offered Norrath must be set up; false for the Race change, which sets up no world, so a character that never had
+// Norrath set up (made or reset while EverQuest was off) goes without it
+bool CheckMWCreateBlock(MWCreateBlock& block, uint8 race, uint8 packetGender, std::string& error, bool needsNorrath = true);
 
 // MW-DEV 18.27 1A: the module bytes after the create block (the rest of the packet, at most 64; more, or none: nothing is taken and the packet is
 // finished), as create reads them (CharacterHandler.cpp), so the character service hands modules the same CharacterCreateInfo::ModData

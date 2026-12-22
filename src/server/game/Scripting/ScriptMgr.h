@@ -537,12 +537,14 @@ public: /* PlayerScript */
     void OnPlayerProgressionSummary(Player* player, MWProgressionSummary& summary); // MergedWorlds (research 35, CORE-QUEUE 8c)
     void OnPlayerBuildClassBook(Player* player, MWClassBook& book); // MW-DEV 68a: SMSG_MW_CLASS_BOOK's module part
     bool OnPlayerBeforePetCommand(Player* player, Unit* pet, uint8 flag, uint32 actionOrSpell, ObjectGuid target, Position const* dest); // MergedWorlds (MW-DEV CORE-QUEUE 8k C1)
+    void OnMWCharacterListSent(WorldSession* session); // MW-DEV T1316
     bool CanCreateCharacterWithSections(WorldSession* session, CharacterCreateInfo const& info, std::string& reason); // MergedWorlds research 18 chunk 18.4a
     void OnPlayerCreateSave(Player* player, CharacterDatabaseTransaction trans);                                      // MergedWorlds research 18 chunk 18.4a
     bool CanMWCharacterService(uint32 accountId, ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, std::string& reason); // MW-DEV 18.27 1A
     void OnMWCharacterService(ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, CharacterDatabaseTransaction trans);      // MW-DEV 18.27 1A
     void OnMWCharacterServiceStateQuery(MWCharacterServiceStateHolder& holder, ObjectGuid guid);                                     // MW-DEV 18.27 1D
     void OnMWCharacterServiceState(MWCharacterServiceStateHolder const& holder, ObjectGuid guid, std::vector<MWStateSection>& sections); // MW-DEV 18.27 1D
+    void OnMWCharacterServiceOldClasses(MWCharacterServiceStateHolder const& holder, ObjectGuid guid, std::vector<MWOldWorldClasses>& oldClasses); // MW-DEV 18.27 old profiles
     bool CanMWCharacterServiceWithState(uint32 accountId, ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, MWCharacterServiceStateHolder const& holder, std::string& reason); // MW-DEV 18.27b
     void OnMWCharacterServiceWithState(ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, MWCharacterServiceStateHolder const& holder, CharacterDatabaseTransaction trans); // MW-DEV 18.27b
     bool OnPlayerDumpAllocateModuleId(std::string const& kind, std::string const& table, std::string const& column, uint32 oldId, uint32 oldCharGuid,
@@ -730,6 +732,7 @@ public: /* SpellSC */
     void OnSpellIgnoreRuneCost(Spell* spell, bool& ignore); // MergedWorlds (36-X4)
     void OnSpellMaxRange(Spell* spell, float& maxRange); // MergedWorlds
     void OnSpellCalcPowerCost(Spell* spell, int32& powerCost); // MergedWorlds
+    void OnSpellDirectDamageDealt(Spell* spell, Unit* target, SpellNonMeleeDamage const& damageInfo); // MergedWorlds (T1314)
     void OnSpellModifyRange(WorldObject const* caster, SpellInfo const* spellInfo, float& range); // MergedWorlds
     void OnSpellAreaTargets(Spell* spell, std::list<WorldObject*>& targets, SpellEffIndex effIndex); // MergedWorlds
     void OnRemoveAuraScaleTargets(Spell* spell, TargetInfo& targetInfo, uint32 auraScaleMask, bool& needErase);

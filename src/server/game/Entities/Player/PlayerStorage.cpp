@@ -952,7 +952,7 @@ bool Player::HasItemOrGemWithIdEquipped(uint32 item, uint32 count, uint8 except_
     }
 
     // MergedWorlds stage 8 chunk 8.5b (research 12 section 4.7): an item in effect in a class container (Face, Arms) is worn: it counts for
-    // unique-equipped; except_slot 19 or 20 leaves out the one of that group (it is the one being replaced)
+    // unique-equipped; except_slot 19 to 22 leaves out the one of that group (it is the one being replaced)
     for (uint8 g = MW_EQUIP_GROUP_NO_STOCK_FIRST; g < MW_EQUIP_GROUP_NO_STOCK_FIRST + MW_EQUIP_GROUP_NO_STOCK_COUNT; ++g)
     {
         if (g == except_slot)
@@ -1019,7 +1019,7 @@ bool Player::HasItemOrGemWithLimitCategoryEquipped(uint32 limitCategory, uint32 
     }
 
     // MergedWorlds stage 8 chunk 8.5b (research 12 section 4.7): an item in effect in a class container counts for a limit category; one that is not in
-    // effect does not.  except_slot 19 or 20 leaves out the one of that group
+    // effect does not.  except_slot 19 to 22 leaves out the one of that group
     for (uint8 g = MW_EQUIP_GROUP_NO_STOCK_FIRST; g < MW_EQUIP_GROUP_NO_STOCK_FIRST + MW_EQUIP_GROUP_NO_STOCK_COUNT; ++g)
     {
         if (g == except_slot)
@@ -1121,6 +1121,15 @@ bool Player::HasItemTotemCategory(uint32 TotemCategory) const
                     return true;
             }
         }
+    }
+    // MW-DEV T1174-C (SPEC-T1174 Q4, Lane Core's ruling): an item IN EFFECT at a group with no stock slot is worn (an instrument in the Bard's
+    // Instrument place answers a song's totem category).  Only those, as Spell::CheckItems counts a cast item in effect: the other items of a class
+    // container (a held class's place) are not carried
+    for (uint8 g = MW_EQUIP_GROUP_NO_STOCK_FIRST; g < MW_EQUIP_GROUP_NO_STOCK_FIRST + MW_EQUIP_GROUP_NO_STOCK_COUNT; ++g)
+    {
+        pItem = GetClassContainerItemInEffect(g);
+        if (pItem && IsTotemCategoryCompatiableWith(pItem->GetTemplate(), TotemCategory))
+            return true;
     }
     // MergedWorlds four carried inventories (stage 9 chunk 9.2a, research 13 section 6.2): a tool in an inventory that is not selected is carried too
     return !ForEachCarriedItem(GetHeldCarriedInventoryMask(), [&](Item* heldItem, uint8) -> bool
@@ -7714,6 +7723,8 @@ void Player::FinishProfileSwap()
 
     // Load pet if any, as login does
     LoadPet();
+    // MergedWorlds 24-P3c (D.2): the switch may have moved the seats; 0x568 goes if its bytes changed (nothing while MW.ClassPets.Enable is 0)
+    MarkClassPetsDirty();
 }
 
 bool Player::isAllowedToLoot(Creature const* creature)
@@ -7782,6 +7793,8 @@ void Player::_LoadActions(PreparedQueryResult result)
             uint32 action = fields[1].Get<uint32>();
             uint8 type = fields[2].Get<uint8>();
             uint32 linkSpell = fields[3].Get<uint32>();     // MergedWorlds 29-E1: the Ability Link partner, 0 none
+            uint8 linkMode = fields[4].Get<uint8>();        // MergedWorlds 29-L C3: its target mode (0 the pair's default) and settings
+            uint8 linkFlags = fields[5].Get<uint8>();
 
             if (ActionButton* ab = addActionButton(button, action, type))
             {
@@ -7792,7 +7805,21 @@ void Player::_LoadActions(PreparedQueryResult result)
                 if (linkSpell)
                 {
                     if (type == ACTION_BUTTON_SPELL && button < MWAbilityLink::MAX_LINK_BUTTON && sSpellMgr->GetSpellInfo(linkSpell))
+                    {
                         ab->linkSpell = linkSpell;
+                        // MergedWorlds 29-L C3 (PLAN-29L 2.5): a mode past the enum reads as the pair's default and an unknown flag bit is dropped,
+                        // the row saved changed.  A known mode the pair does not offer is kept (the press reads it as the default: ResolveMode)
+                        uint8 const mode = linkMode < MWAbilityLink::MODE_COUNT ? linkMode : uint8(MWAbilityLink::MODE_DEFAULT);
+                        uint8 const flags = linkFlags & MWAbilityLink::LINK_FLAGS_KNOWN;
+                        ab->linkMode = mode;
+                        ab->linkFlags = flags;
+                        if (mode != linkMode || flags != linkFlags)
+                        {
+                            LOG_INFO("server.mwlink", "Player::_LoadActions: {} ({}) button {} link {}: mode {} flags {} read as mode {} flags {}",
+                                GetName(), GetGUID().GetCounter(), button, linkSpell, linkMode, linkFlags, mode, flags);
+                            ab->uState = ACTIONBUTTON_CHANGED;
+                        }
+                    }
                     else
                     {
                         LOG_INFO("server.mwlink", "Player::_LoadActions: {} ({}) button {} action {} type {}: link {} dropped (no spell button, or the partner does not exist)",
@@ -10015,6 +10042,8 @@ void Player::_SaveActions(CharacterDatabaseTransaction trans)
                 stmt->SetData(3, itr->second.GetAction());
                 stmt->SetData(4, uint8(itr->second.GetType()));
                 stmt->SetData(5, itr->second.linkSpell);        // MergedWorlds 29-E1: link_spell
+                stmt->SetData(6, itr->second.linkMode);         // MergedWorlds 29-L C3: link_mode, link_flags
+                stmt->SetData(7, itr->second.linkFlags);
                 trans->Append(stmt);
 
                 itr->second.uState = ACTIONBUTTON_UNCHANGED;
@@ -10024,10 +10053,12 @@ void Player::_SaveActions(CharacterDatabaseTransaction trans)
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_ACTION);
                 stmt->SetData(0, itr->second.GetAction());
                 stmt->SetData(1, uint8(itr->second.GetType()));
-                stmt->SetData(2, itr->second.linkSpell);        // MergedWorlds 29-E1: link_spell (the WHERE moves to 3-5)
-                stmt->SetData(3, GetGUID().GetRawValue());
-                stmt->SetData(4, itr->first);
-                stmt->SetData(5, m_activeSpec);
+                stmt->SetData(2, itr->second.linkSpell);        // MergedWorlds 29-E1: link_spell
+                stmt->SetData(3, itr->second.linkMode);         // MergedWorlds 29-L C3: link_mode, link_flags (the WHERE moves to 5-7)
+                stmt->SetData(4, itr->second.linkFlags);
+                stmt->SetData(5, GetGUID().GetRawValue());
+                stmt->SetData(6, itr->first);
+                stmt->SetData(7, m_activeSpec);
                 trans->Append(stmt);
 
                 itr->second.uState = ACTIONBUTTON_UNCHANGED;

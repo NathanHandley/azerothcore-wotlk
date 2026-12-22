@@ -32,6 +32,7 @@
 class Creature;
 class Item;
 class Player;
+class SpellInfo;
 class Unit;
 class WorldLocation;
 class WorldPacket;
@@ -79,13 +80,19 @@ enum MWEquipRefusalSource : uint8
 #define MW_CLASS_SPELLS_PACKET_VERSION 1    // SMSG_MW_CLASS_SPELLS' first byte (stage 6 chunk 6.2; Player::BuildClassSpellsPacket has the layout)
 // MW-DEV 75a (PLAN-75a Rev 1 MF1, MF3): SMSG_MW_SPELL_OWNERS (0x560).  v1 is frozen: a later version only appends fields to each entry (entrySize grows)
 // or blocks after the entries.  Past the cap the list sorted by spellId is cut (one LOG_ERROR per player per session; Player::SendSpellOwners)
+// MW-DEV 75e: the first block after the entries, always there: the seated classes' abilities that can't be used here (MWSeatedElsewhereEntry), which the
+// spell book shows dimmed.  The version stays 1: a client that knows the block reads it when bytes are left after the entries (none from an older
+// server: no block), and an older client leaves them unread.  A later block goes after this one.  An ability with an entry is never in it
 #define MW_SPELL_OWNERS_PACKET_VERSION 1    // SMSG_MW_SPELL_OWNERS' first byte (Player::SerializeSpellOwners has the layout)
-#define MW_SPELL_OWNERS_ENTRY_SIZE  8       // u32 spellId, u8 ownerMask, u8 world, u16 charWide
-#define MW_SPELL_OWNERS_MAX_ENTRIES 4096    // 4 + 8 x 4096 = 32,772 bytes at most
+#define MW_SPELL_OWNERS_ENTRY_SIZE  9       // u32 spellId, u8 ownerMask, u8 world, u16 charWide, u8 travel (75b-TRAVEL; 8 bytes before it)
+#define MW_SPELL_OWNERS_MAX_ENTRIES 4096    // 4 + 9 x 4096 = 36,868 bytes at most
+#define MW_SPELL_OWNERS_ELSEWHERE_SIZE 7    // 75e's block, each: u32 spellId, u8 slot (0 to 2), u8 world, u8 reason (1 another world, 2 not the class in use)
+#define MW_SPELL_OWNERS_MAX_ELSEWHERE 512   // 3 + 7 x 512 = 3,587 bytes at most
 #define MW_STOCK_POWER_COUNT        7       // MAX_STOCK_POWERS (SharedDefines.h; checked in PlayerClassSet.cpp): the power1..7 columns' powers
 // Stage 8 (equipment per class): the number of equipment groups (Player.h has the groups: 0-18 the stock slots, 19 Face, 20 Arms; MW-DEV R8a-5
-// (W6, T824): 21 Ammunition).  Defined here because MWClassSet::equipChoice is sized by it; every group mask is a uint32
-#define MW_EQUIP_GROUP_COUNT        22
+// (W6, T824): 21 Ammunition; MW-DEV T1174-C: 22 Instrument).  Defined here because MWClassSet::equipChoice is sized by it; every group mask
+// is a uint32
+#define MW_EQUIP_GROUP_COUNT        23
 static_assert(MW_EQUIP_GROUP_COUNT <= 32, "an equipment group mask is a uint32");
 
 enum MWClassSlot : uint8
@@ -368,6 +375,11 @@ struct MWClassRecordState
     // A class with no mark and no row in a new table has never been played under the class system (DESIGN.md B.0).  The switch imports one
     // that has pre-rewrite data to bring over (MWClassWorldHandler::PrepareClassImport); one that has none is new
     bool IsNew() const { return (flags & MW_CHARACTER_CLASS_FLAGS_MARKED) == 0 && parkedRows == 0 && comboRows == 0; }
+    // MW-DEV 18.27 old profiles (PLAN-1827-OLD; Lane Core's condition 5): whether a pre-rewrite profile of it may still be brought over.  Not IsNew: parked
+    // rows with no mark are only ever from a time as the Bonus (a class in the Primary or the Secondary slot is marked by the switch that seats it or the one
+    // it leaves by, and the Bonus never is), and they are no reason to give its profile up: the two are joined.  Nor are rows of a combination it is in: only
+    // the profile's action bars and auras give way to them (Player::QueryClassImport); its worn items always come over
+    bool CanStillImport() const { return (flags & MW_CHARACTER_CLASS_FLAGS_MARKED) == 0; }
 };
 
 // A class's pre-rewrite (legacy) profile, as a world handler reads it for the class switch engine to bring over the first time the class is
@@ -421,6 +433,13 @@ struct MWClassImportItem
 struct MWClassImport
 {
     std::string source;                 // What it is read from, for the log
+    // MW-DEV 18.27 old profiles: the Primary the profile was made beside.  Its action bars, auras and worn items are the pair's (pairPrimary, the class), and go to
+    // that pair's rows whatever the Primary is now; its level, spells and skills are the class's, under any Primary
+    MWClassId pairPrimary;
+    // There is no profile, only worn items stored for a class that was never played (the old Secondary Class Equipment window took them): the class is as new
+    // as it was (its start, its native mark), and the items come over
+    bool itemsOnly = false;
+    bool pairHasRows = false;           // Set by the engine: the pair has rows already, so the profile's action bars and auras were left out
     bool hasLevel = false;              // The profile's real level and experience become the class record's (not for no Secondary)
     uint8 level = 0;
     uint32 xp = 0;
@@ -477,14 +496,14 @@ struct MWClassSwitchRequest
     // Stage 10 chunk 10.10 (MWDevNotes research 15a section 2.3, D375): the Primary and the Secondary may BOTH change in this one switch (a swap, or a
     // new Primary with a new Secondary or none), carried out as one switch: one save, one transaction 2, one reload.  Unset, a request that changes the
     // Primary must keep the Secondary ("one change at a time"), as before.  Set by the player's request (CMSG_MW_CLASS_SWITCH at
-    // MW.ClassSwitch.PlayerRequests 2) when it changes both, and by GM .mwclass set.  It never imports a pre-rewrite profile: a Secondary that has one
-    // waiting is refused when it would enter beside a new Primary (Player::_CheckPrimaryClassRequest), so the import keeps its one shape
+    // MW.ClassSwitch.PlayerRequests 2) when it changes both, and by GM .mwclass set.  Both classes may bring a pre-rewrite profile (MW-DEV 18.27 old
+    // profiles; before it a class with one waiting was refused beside a new Primary)
     bool bothSlots = false;
     // Stage 10 chunk 10.10 (research 15a sections 2.3 and 2.4): the system's own set change for the place the character stands on or travels to.
     // It implies bothSlots and has no cast.  A world handler's refusal "not on my own maps" lets it through (mod-rowow, mod-cityofheroes CanSwitch).
     // Stage 10 chunk 10.11: set only by the border (Player::_CrossBorder at the departure, Player::_UpdateBorderArrival's repair); GM .mwclass set no
-    // longer sets it.  A border request imports no pre-rewrite profile and sets no import mark (the border's own builder passes over a class with one
-    // waiting, Player::_BuildBorderRequest), and its transaction 2 writes the remembered set of the place left (leftWorld, leftPlane)
+    // longer sets it.  A border request brings pre-rewrite profiles over as any other (MW-DEV 18.27 old profiles); a class whose profile cannot be read is
+    // passed over or left out (Player::_BuildBorderRequest).  Its transaction 2 writes the remembered set of the place left (leftWorld, leftPlane)
     bool border = false;
     // Stage 10 chunk 10.11 (D386): the place whose class rule (mw_world_rule) the classes entering a slot are judged by: a border's destination.
     // MW_CLASS_WORLD_NONE: the place of the map the character stands on
@@ -525,7 +544,8 @@ enum MWServicePickMode : uint8
 };
 
 // MW-DEV 18.27 1C: one mw_character_service_pick row as the login reads it (1A writes them; the landing seats and deletes them).  Slot 1 is the
-// Primary of its place (MWWorlds::SetupKey of its world), 2 the Secondary, 0 a held-only pick.  The values are the same on every row
+// Primary of its place (MWWorlds::SetupKey of its world), 2 the Secondary, 3 (MW_CREATE_SLOT_HELD: worlds 1 and 2, the only slot they send) the Primary
+// of its own world, with no word on a Secondary (1C-H).  The values are the same on every row
 struct MWServicePick
 {
     uint8 world = 0;
@@ -968,7 +988,7 @@ enum class MWWorldPlayed : uint8
 struct MWSeatedAbilities
 {
     std::vector<uint32> inUse;          // Spell ids of this class the character can use now: the class's slot is an owner of each in 0x560
-    std::vector<uint32> notUsable;      // Its abilities it cannot use here (not on the v1 wire; the GM command .mwclass spellowners only)
+    std::vector<uint32> notUsable;      // Its abilities it cannot use here: 0x560's block after the entries (75e), unless the ability has an entry
     std::vector<uint8> reason;          // Per notUsable entry: 1 another world, 2 not the class in use
 
     void Clear() { inUse.clear(); notUsable.clear(); reason.clear(); }
@@ -981,6 +1001,16 @@ struct MWSpellOwnerEntry
     uint8 ownerMask = 0;                // Bit (1 << slot) of every seated slot that owns it: 1 Primary, 2 Secondary, 4 Bonus; 0 none (character-wide or no owner)
     uint8 world = 0;                    // The spell's own world (SpellInfo::World, MWWorld numbering)
     uint16 charWide = 0;                // MWClassMgr::GetCharacterWideSpellReasons bits; 0 = not character-wide
+    uint8 travel = 0;                   // 75b-TRAVEL: a world teleport's MWWorldTravelState now (MWWorldTeleport.h); 0 for every other spell
+};
+
+// MW-DEV 75e: one ability of a seated class that can't be used here (0x560's block after the entries; Player::CollectSpellOwners)
+struct MWSeatedElsewhereEntry
+{
+    uint32 spellId = 0;
+    uint8 slot = 0;                     // The seated class's MWClassSlot
+    uint8 world = 0;                    // That class's world
+    uint8 reason = 0;                   // MWSeatedAbilities::reason
 };
 
 // MergedWorlds: a world's class rules (DESIGN.md appendix B.2).  One per world, registered with MWClassMgr::RegisterWorldHandler at startup
@@ -1037,12 +1067,13 @@ public:
     virtual void AddClassSwitchDerivedAuras(std::unordered_set<uint32>& /*spellIds*/) const { }
 
     // The legacy import (stage 3a-3, DESIGN.md B.0 and B.4).  Asked by the engine, on the player's map thread before anything of the switch is
-    // written (blocking reads allowed, never a write), only for a Secondary the switch enters that has no import mark and no row in a new parked
-    // or combination table: cls is a class of this handler's world, or unset for having no Secondary (then every handler is asked, until one
-    // answers).  primary is the Primary whose combination with cls gets the profile's action bars, auras and worn items.  Returns false when the
-    // world holds no pre-rewrite profile for it (the class is new).  Returns true when it does: with refusal empty, import holds what to bring
-    // over (the engine checks the items, writes it all in the switch's transaction and marks the class imported); with refusal set, the profile
-    // cannot be brought over safely and the switch is refused with that text.  Also asked by GM .mwclass info, which writes nothing
+    // written (blocking reads allowed, never a write), for a class the switch enters whose profile may still be brought over
+    // (MWClassRecordState::CanStillImport): cls is a class of this handler's world, or unset for having no Secondary (then every handler is asked, until
+    // one answers).  primary is the character's Primary now; the profile may have been made beside another, which the handler names (import.pairPrimary,
+    // MW-DEV 18.27 old profiles).  Returns false when the world holds no pre-rewrite profile for it (the class is new).  Returns true when it does: with
+    // refusal empty, import holds what to bring over (the engine checks the items, writes it all in the switch's transaction and marks the class
+    // imported); with refusal set, the profile cannot be brought over safely and the switch is refused with that text.  Also asked by GM .mwclass
+    // info, which writes nothing
     virtual bool PrepareClassImport(Player* /*player*/, MWClassId /*primary*/, MWClassId /*cls*/, MWClassImport& /*import*/, std::string& /*refusal*/) const { return false; }
 
     // GM .mwclass coverage only (world thread, synchronous queries): the world's pre-rewrite data
@@ -1059,6 +1090,12 @@ public:
     // Player::CanUseAmmo refuses it and CMSG_SET_AMMO places it by the class rules.  A class takes it only if its GetEquipmentGroupMask has bit 21.
     // Default false: the world's ammunition has no group and stays the stock ammunition (Azeroth's and Norrath's must keep it).  Fixed at startup
     virtual bool HasAmmunitionGroup() const { return false; }
+    // MW-DEV T1174-C (SPEC-T1174 2.1 option A, Lane Core M2): true makes this world's instruments (an item of the world with TotemCategory 215 to 219,
+    // MW_EQUIP_TOTEM_CATEGORY_INSTRUMENT_FIRST..LAST: Player::IsClassInstrument) fit equipment group 22 (Instrument: a class container place, in
+    // effect while its class is the chosen one) as well as their own hand slots.  A class takes it only if its GetEquipmentGroupMask has bit 22:
+    // the world gives that bit to its instrument classes only (EverQuest: the Bard, Q2), never to every class through MW_EQUIP_GROUP_NO_STOCK_MASK.
+    // Default false: no item is an instrument and no class of the world has group 22.  Fixed at startup
+    virtual bool HasInstrumentGroup() const { return false; }
     virtual bool ClassMayWearItem(Player const* /*player*/, uint16 /*classId*/, ItemTemplate const* /*proto*/, std::string* /*reason*/) const { return true; }
     // MW-DEV R8a-1 (W1, Lane RO need 1): the form the core asks.  atLoad is CanClassWearItem's: true when the item is already worn (a load, a switch's
     // park and unpark, the in-effect machinery) or the question is a probe (which class could wear it), false for a new equip in play.  At atLoad a
@@ -1143,8 +1180,9 @@ public:
     // per-character state.  sub is the position sub-key (mw_character_world_position.sub: Primal Earth's side, else 0).  True with loc set (map
     // id, x, y, z, orientation) when the world has a start for the character.  The core validates the answer (the map is one of this world:
     // MapWorlds::GetWorldOfMap(map) == world; a known, non-instanced map; MapMgr::IsValidMapCoord); false or a refused answer falls back to the
-    // core's starts (the homebind; the race's start; the first start point of the world; else no place, reason 7).  The world thread.  Default
-    // false: mod-rowow answers Midgard (world 1) beside 18.19r
+    // core's starts (the homebind; the race's start; the first start point of the world; else no place, reason 7).  The world thread, or
+    // since 18.26 a player's map thread (the world teleports' cast check, MWWorldTeleport.h).  Default false: mod-rowow answers Midgard (world 1)
+    // beside 18.19r
     virtual bool GetWorldStartPosition(ObjectGuid /*guid*/, uint8 /*sub*/, WorldLocation& /*loc*/) const { return false; }
     // Stage 10 chunk 10.10: the class of this world the character already has a claim to here (mod-rowow: a Live-era player's deepest existing RO
     // character, read from its loaded identity data only; mod-cityofheroes: the made hero's archetype).  Not set: none (or not known yet).  Asked by
@@ -1164,8 +1202,9 @@ public:
     // (Player::CollectSpellOwners), on the player's own thread: its map thread, or the world thread at the login (before the player is on a map, so a
     // module's identity data must be loaded by then), a reconnect and a far teleport; read only from the world thread by .mwclass spellowners while
     // the maps are idle.  out is cleared before each call.  out.inUse makes the slot an owner of each id (unless the spell is character-wide);
-    // out.notUsable and out.reason are shown by the GM command only (not on the v1 wire).  Memory only: never the database, never a packet, never
-    // Player::MarkSpellOwnersChanged inside it (a module calls that wherever its answer may change).  Default empty
+    // out.notUsable and out.reason (1 another world, 2 not the class in use) go in the block after the entries (75e), so a change of them needs the mark
+    // too, out of the form as well.  Memory only: never the database, never a packet, never Player::MarkSpellOwnersChanged inside it (a module calls
+    // that wherever its answer may change).  Default empty
     virtual void GetSeatedAbilities(Player const* /*player*/, uint8 /*slot*/, MWClassId /*cls*/, MWSeatedAbilities& /*out*/) const { }
     // Stage 10 chunk 10.12 (MWDevNotes research 15b's read at ~356) and its fix batch (review M2, S1, S3): whether a class of this world can be put in a
     // slot for a character bound for mapId, as a LASTING fact of the place and the character (never a busy state: those are CanSwitch's).  Asked by the
@@ -1223,6 +1262,9 @@ public:
     // Player::IsModulePet only for a creature the player summoned or owns; core pets (GetPet, the class pet list) are not asked.  The player's map
     // thread; memory only.  Default false
     virtual bool IsModulePet(Player const* /*player*/, Creature const* /*creature*/) const { return false; }
+    // MW-DEV T1314 (Meta 76 Exchange Suffering, MWMetaPetKeys): the other way round: every living creature of player's that IsModulePet answers true for,
+    // added to pets (one may be in the player's controlled units too: the caller drops a second mention).  The player's map thread; memory only
+    virtual void CollectModulePets(Player* /*player*/, std::vector<Creature*>& /*pets*/) const { }
     // MW-DEV 36-X4 (D1734): mod-everquest's Shadow Exchange has moved the player's enemy-applied core auras onto pet; move this module's own
     // enemy-applied effects of the player there too (mod-rowow: the RO status entries whose SourceGUID is an enemy).  Called through
     // Player::MoveModuleEnemyEffectsToPet for every world's handler; one with nothing of the player's does nothing.  The player's map thread
@@ -1251,10 +1293,48 @@ public:
     // WoW look (display and bytes) instead.  False at a later request: the core sends the WoW bytes with the creature's display (a LOG_DEBUG line).
     virtual bool BuildApparitionMirrorData(Player* /*player*/, Creature const* /*apparition*/, uint8 /*classSlot*/, WorldPacket& /*data*/) const { return false; }
 
+    // MergedWorlds 29-L C3 (PLAN-29L 2.4, the Ability Link's Skip on crowd control): true when target holds a crowd control of this world that
+    // partnerSpell's landing would break by this module's rule (Lane CoH, CoH-Q5: EverQuest mez, if its break is not by AuraInterruptFlags).
+    // The core asks it only for a hostile partner (an enemy partner, a two-sided one on an enemy, a non-positive Place, Around or Cone partner)
+    // with the setting on, after its own test (an aura with a control mechanic POLYMORPH, SAPPED, SLEEP, FEAR, HORROR, BANISH or CHARM whose
+    // AuraInterruptFlags include TAKE_DAMAGE or DIRECT_DAMAGE: MWAbilityLink::HasBreakableControlAura) said no, and of every registered world's
+    // handler in world order (MWClassMgr::IsBreakableControl); the first true skips the partner.  The default (false) leaves the core test alone.
+    // Answer for this world's controls only.  Read-only, memory only: the player's map thread, at the press or the partner's start; target is on
+    // that map
+    virtual bool IsBreakableControl(Unit const* /*target*/, SpellInfo const* /*partnerSpell*/) const { return false; }
+
+    // MergedWorlds 29-L C7 (PLAN-29L R3, R4; T326 a): true for a spell of this world that is free of the Ability Link's target and time rules as
+    // the partner: a continuous bard song (Norrath: PERIODIC_DUMMY types 9-14).  It is cast on the player when the trigger finishes and its own
+    // cast time is left out; as the trigger it does not link.  Answer for this world's spells only.  Constant after startup, memory only, any thread
+    virtual bool IsLinkFreeSpell(uint32 /*spellId*/) const { return false; }
+
+    // MergedWorlds 29-L C4b (D1216, PLAN-29L 2.17; Nathan 2026-12-21: movement follows the spells): true when this module stops the player's own cast
+    // of spell on movement by a rule that is not SPELL_INTERRUPT_FLAG_MOVEMENT (mod-everquest: a listed cast with .eqmovecast off).  The Ability
+    // Link then treats the spell as one with the flag: a press made while moving goes alone (code 6), and moving stops the joint cast.  Asked of
+    // every registered world's handler in world order, for any world's spell (MWClassMgr::IsCastStoppedByMovement: the EverQuest rule is for stock
+    // class casts too), and only for a spell with a cast time of its own above 0.  Read-only, memory only: the player's map thread, at the press
+    // and in each update of a joint cast while the player moves
+    virtual bool IsCastStoppedByMovement(Player const* /*player*/, SpellInfo const* /*spell*/) const { return false; }
+
     // Research 18 chunk 18.14 (R2.6 D604): the sub-key of this world's last position (mw_character_world_position.sub) for the character now.
     // Default 0 (one position per world).  Primal Earth's handler answers the side (0 Hero, 1 Villain; chunk 18.25).  Memory only, any thread
     // that runs the player
     virtual uint8 GetWorldPositionSub(Player const* /*player*/) const { return 0; }
+
+    // MW-DEV 18.26 (MWWorldTeleport.h, the per-world teleport spells): three questions.
+    //
+    // HasWorldSides: this world keeps a last position per side for a Neutral character too: GetWorldPositionSub answers the side the character stands
+    // on.  Only then does a Neutral get both of the world's teleports, and an Evil one lose the hero side's (Primal Earth: chunk 18.25).  A constant:
+    // any thread.  Default false
+    virtual bool HasWorldSides() const { return false; }
+    // CanTeleportToWorld: the world's own reason to refuse a teleport into it (sub: the position sub-key bound for), asked at the start and at the end
+    // of the cast, after the core's own tests (played, set up).  False with reason, the player's text.  It runs on the player's map thread: memory
+    // only, changes nothing and sends nothing (the check may be a dry one, Spell::IsMWDryCheck).  Default true
+    virtual bool CanTeleportToWorld(Player const* /*player*/, uint8 /*sub*/, std::string& /*reason*/) const { return true; }
+    // GetWorldTeleportStart: this character's own spot in the world when it has no stored position there (Norrath: the EverQuest bind).  Asked once,
+    // when the cast went through, on the player's map thread: may read the database.  The core checks the answer (MWWorldStart::IsValidStart); false
+    // or a bad answer goes on to the world's start (MWWorldStart::Resolve).  Default false
+    virtual bool GetWorldTeleportStart(Player const* /*player*/, uint8 /*sub*/, WorldLocation& /*loc*/) const { return false; }
 
     // 30-M2a-2 (research 30 section 5.2, D1752; reserved in SHARED.md's Meta row): a class record's progress for Meta Points, num / den in [0, 1].
     // Since 2026-12-15 (Nathan: points from the Primary only) it is asked only for a copy's Primary record, and num / den are level-ups gained /
@@ -1265,6 +1345,12 @@ public:
     // thread while the maps are idle (the GM commands).  mod-rowow overrides it (the line's base level-ups gained over its whole path's total, two
     // runs of 1-99 for a line that can be reborn); mod-everquest and mod-cityofheroes keep the default
     virtual void GetMetaProgress(Player const* player, MWClassRecordRow const& row, uint16& num, uint16& den) const;
+
+    // T1290 (the Meta Points of progress achievements): the highest level of any class of this world the character holds that its class records may not
+    // show, such as a class from before the class system that was never seated since.  The core takes the larger of this and the records' (peak or level);
+    // the default 0 adds nothing.  A class's own level, never an effective one.  Asked at most once per login, and only while a point of this world is
+    // still to earn, so it may read the database.  The player's map thread
+    virtual uint8 GetHighestHeldClassLevel(Player* /*player*/) const { return 0; }
 
     // 37-E2, retuned by feed50 (MWExperience.h): credit a class whose world owns its progress (OwnsClassProgress) with its own game's experience,
     // in or out of the form: the module writes its identity, caps it (LC-3; at its max it takes 0), prints its line (LC-4) and reports through
@@ -1392,7 +1478,8 @@ public:
     // MW-DEV 18.15a (PLAN Rev 1 M3, the tri-state): the one dispatcher for "does this account play the world".  The world's handler answers
     // (MWClassWorldHandler::IsWorldPlayedBy); NoAnswer or no handler: Azeroth (0) and Norrath (5) played, every other world not.  MW-DEV 18.30c:
     // asked only by WorldSession::PlaysWorld (the one reader, which narrows it by the session's play set): the framed list, the login re-check,
-    // the class list and the modules' in-world gates all go through PlaysWorld.  Any thread (the handlers' contract since 18.30c)
+    // the class list, the world teleports' cast check (18.26, a player's map thread) and the modules' in-world gates all go through PlaysWorld.
+    // Any thread (the handlers' contract since 18.30c)
     bool IsWorldPlayedBy(uint8 world, uint32 accountId) const;
     // Whether the place's rule lets the class sit in the slot (MW_CLASS_SLOT_PRIMARY or MW_CLASS_SLOT_SECONDARY; the Bonus is never judged by it).
     // A place with no rule binds nobody: true.  Asked by nothing but GM output until chunk 10.11 (the matrix, IsClassOffered and the handlers'
@@ -1451,6 +1538,14 @@ public:
     bool CanInventoryHoldWorldItem(Player const* player, ItemTemplate const* proto, uint8 inventory, uint8 placeWorld) const;
     // Chunk W2a (W2.7): MWClassWorldHandler::IsItemHeldByModule of every registered world handler in world order; the first true wins
     bool IsItemHeldByModule(ObjectGuid::LowType characterGuid, ObjectGuid::LowType itemGuid, std::string& where) const;
+    // MergedWorlds 29-L C3 (PLAN-29L 2.4): MWClassWorldHandler::IsBreakableControl of every registered world handler in world order; the first
+    // true wins (world: its handler's name).  False with no handler: the core test alone (MWAbilityLink::IsBreakableControl runs it first)
+    bool IsBreakableControl(Unit const* target, SpellInfo const* partnerSpell, std::string* world = nullptr) const;
+    // MergedWorlds 29-L C7: MWClassWorldHandler::IsLinkFreeSpell of every registered world handler in world order (each answers for its own spells
+    // only, so this is the owner world's answer); false with no handler
+    bool IsLinkFreeSpell(uint32 spellId) const;
+    // MergedWorlds 29-L C4b: MWClassWorldHandler::IsCastStoppedByMovement of every registered world handler in world order; the first true wins
+    bool IsCastStoppedByMovement(Player const* player, SpellInfo const* spell) const;
     // Rows of mw_class_stage loaded (the startup line and GM .mwclass registry)
     uint32 GetClassStageRowCount() const { return _classStageRows; }
 

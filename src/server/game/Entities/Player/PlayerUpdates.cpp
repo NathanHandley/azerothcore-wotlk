@@ -16,6 +16,7 @@
  */
 
 #include "MWMeta.h"
+#include "MWMetaLink.h"
 #include "MWRollover.h"
 #include "MWStandby.h"
 #include "AchievementMgr.h"
@@ -84,6 +85,8 @@ void Player::Update(uint32 p_time)
 
     // MergedWorlds 24-P3 (Rev 1 A.5): the deferred focus handover after the focused pet's permanent removal (the map thread)
     _UpdateClassPetHandover();
+    // MergedWorlds 24-P3c (D.2): 0x568 after a mark, once the map's object update pass has moved on (nothing while MW.ClassPets.Enable is 0)
+    _SendClassPetsIfDue();
 
     // undelivered mail
     if (m_nextMailDelivereTime && m_nextMailDelivereTime <= GameTime::GetGameTime().count())
@@ -355,6 +358,8 @@ void Player::Update(uint32 p_time)
     }
 
     sScriptMgr->OnPlayerUpdate(this, p_time);
+
+    MWMetaLink::Update(this); // MergedWorlds T1314: Spreading Misery and Protective Inheritance (one lookup for a player without them)
 
     // MergedWorlds stage 10 chunk 10.2: a game form's hold with no transfer under way, and a put back level left over (two member tests a tick).
     // Stage 10 chunk 10.10: and an own level moved in the form, whose base values follow once the leave put it back
@@ -2474,6 +2479,8 @@ void Player::UpdateSpecCount(uint8 count)
             stmt->SetData(3, itr->second.GetAction());
             stmt->SetData(4, uint8(itr->second.GetType()));
             stmt->SetData(5, itr->second.linkSpell);    // MergedWorlds 29-E1: the second spec starts with the first's links
+            stmt->SetData(6, itr->second.linkMode);     // MergedWorlds 29-L C3: with their target modes and settings
+            stmt->SetData(7, itr->second.linkFlags);
             trans->Append(stmt);
         }
     }

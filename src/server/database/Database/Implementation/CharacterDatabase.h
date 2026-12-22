@@ -23,26 +23,6 @@
 // Chunk W2b: the guids CHAR_SEL_MW_ADOPT_ITEM binds (its IN list; unused places are bound 0, which no item has; a longer list is read in batches)
 #define MW_ADOPT_ITEM_READ_BATCH 100
 
-// MW-DEV 18.27 1B (PLAN-1827-1 section 12): the SQL twin of IsMWKeptMail (Mails/Mail.h, which static_asserts that these equal its constants; the
-// database library can't include the game's headers).  A mail is the character's own kept mail when it has MAIL_CHECK_MASK_MW_KEPT, or when it is
-// a self-mail on the GM stationery, copied, with the kept-mail life as stored (expire_time - deliver_time; nothing renews those writers' mails)
-namespace MWKeptMailSql
-{
-    constexpr uint32 CHECK_MASK_MW_KEPT = 0x40;
-    constexpr uint32 CHECK_MASK_COPIED  = 0x04;
-    constexpr uint32 STATIONERY_GM      = 61;
-    constexpr int64 LIFE_SECONDS        = int64(3650) * 86400;
-
-    // The condition on the mail table under the alias given, parenthesized
-    inline std::string Condition(std::string const& alias)
-    {
-        std::string const m = alias + ".";
-        return "((" + m + "checked & " + std::to_string(CHECK_MASK_MW_KEPT) + ") <> 0 OR (" + m + "sender = " + m + "receiver AND " + m + "stationery = "
-            + std::to_string(STATIONERY_GM) + " AND (" + m + "checked & " + std::to_string(CHECK_MASK_COPIED) + ") <> 0 AND CAST(" + m + "expire_time AS SIGNED) - CAST("
-            + m + "deliver_time AS SIGNED) = " + std::to_string(LIFE_SECONDS) + "))";
-    }
-}
-
 enum CharacterDatabaseStatements : uint32
 {
     /*  Naming standard for defines:
@@ -654,6 +634,7 @@ enum CharacterDatabaseStatements : uint32
     CHAR_INS_MW_INVENTORY_ITEM,
     CHAR_DEL_MW_EQUIP_INBOX_ITEM,
     CHAR_SEL_MW_COMBO_ROW_COUNT,
+    CHAR_SEL_MW_COMBO_INVENTORY_SLOTS,
     CHAR_SEL_MW_IMPORT_ITEM_CHECK,
     CHAR_UPD_MW_CHARACTER_CLASS_IMPORT_LEVEL,
     CHAR_INS_MW_CLASS_SPELL,
@@ -760,6 +741,8 @@ enum CharacterDatabaseStatements : uint32
     CHAR_SEL_MW_META_COMBOS,
     CHAR_SEL_MW_META_NODES,
     CHAR_SEL_MW_META_SOURCES,
+    CHAR_INS_MW_META_SOURCE,
+    CHAR_DEL_MW_META_SOURCE,
     CHAR_REP_MW_META,
     CHAR_REP_MW_META_COMBO,
     CHAR_DEL_MW_META_LAYOUT,
@@ -823,12 +806,25 @@ enum CharacterDatabaseStatements : uint32
     CHAR_DEL_MW_SERVICE_PICKS,
     CHAR_INS_MW_SERVICE_PICK,
     CHAR_SEL_MW_SERVICE_PICKS,
-    CHAR_SEL_MW_SERVICE_FOREIGN_MAILS,
-    CHAR_UPD_MW_KEPT_MAIL_FACTION_CHANGE,
+    CHAR_UPD_MW_MAIL_FACTION_CHANGE,
     CHAR_UPS_MW_WORLD_POSITION_AZEROTH_CAPITAL,
 
     MAX_CHARACTERDATABASE_STATEMENTS
 };
+
+// MergedWorlds CORE-MODSTMT (PLAN-MODSTMT Rev 1): a module's own prepared statements on the character database, prepared with the core's on every
+// connection of their kind.  ModuleDatabasePool doesn't serve this: it is synchronous only, and a second pool
+constexpr CharacterDatabaseStatements MW_MODULE_STATEMENT_NONE = CharacterDatabaseStatements(0xFFFFFFFF);
+
+// Called while the module's scripts are being added (its Add...Scripts function), before the databases open; later it is refused with an error line.
+// Its tables exist when it is prepared: the modules' SQL updates run first.  owner: the module's name, and name the statement's, for the log.  A
+// statement for a query holder (AddModuleQuery) needs CONNECTION_ASYNC.  Returns the index for CharacterDatabase.GetPreparedStatement, given at run
+// time (no band is reserved), or MW_MODULE_STATEMENT_NONE if refused
+AC_DATABASE_API CharacterDatabaseStatements RegisterMWModuleStatement(char const* owner, char const* name, std::string sql, ConnectionFlags flags);
+
+// True when the statement was prepared on every connection of its kind.  False for a refused one, and for the whole run for one that failed at the
+// start (a missing table: one error line, the server starts).  Ask before GetPreparedStatement, which asserts it.  Any thread
+AC_DATABASE_API bool IsMWModuleStatementReady(CharacterDatabaseStatements index);
 
 class AC_DATABASE_API CharacterDatabaseConnection : public MySQLConnection
 {
@@ -842,6 +838,9 @@ public:
 
     //- Loads database type specific prepared statements
     void DoPrepareStatements() override;
+
+private:
+    void PrepareMWModuleStatements();   // MergedWorlds CORE-MODSTMT
 };
 
 #endif

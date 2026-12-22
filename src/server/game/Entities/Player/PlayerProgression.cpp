@@ -113,7 +113,8 @@ void Player::BuildProgressionSummary(MWProgressionSummary& summary) const
     }
 
     // Kind 2: the hunter pet's free talent points, on the row of the class that owns the pet (chunk 24-P1's stamp), else the Primary's
-    if (Pet* pet = GetPet())
+    // MergedWorlds 24-P3c (E, B): the hunter pet focused or held (MW.ClassPets.Enable 0: GetPet())
+    if (Pet* pet = GetHunterClassPet())
     {
         if (pet->getPetType() == HUNTER_PET && !summary.classes.empty())
         {

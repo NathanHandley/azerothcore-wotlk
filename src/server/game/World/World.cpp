@@ -65,10 +65,14 @@
 #include "M2Stores.h"
 #include "MWCharmSpells.h"
 #include "MWClasses.h"
+#include "MWAbilityLink.h"
 #include "MWAppearance.h"
 #include "MWExperience.h"
+#include "MWFollow.h"
 #include "MWSelfTest.h"
 #include "MWTransmogImport.h"        // MW-DEV 66j
+#include "MWWorldTeleport.h"
+#include "MWAssault.h"
 #include "MWMetaMgr.h"
 #include "MWCurrencies.h"
 #include "MWModuleGuardians.h"
@@ -225,6 +229,8 @@ void World::LoadConfigSettings(bool reload)
     // MergedWorlds 24-P3 (Q-G): MW.ClassPets.Enable, at startup only (a reload with pets held has no defined meaning)
     if (!reload)
         Player::LoadClassPetsConfig();
+    // MergedWorlds 24-P8a: MW.PetFollow.KeepUp, at startup and at each reload (a follower takes the new rule at its next rate change or follow)
+    MWFollow::LoadConfig();
     if (reload)
     {
         WorldSessionMgr::SessionMap const& clampSessions = sWorldSessionMgr->GetAllSessions();
@@ -1137,6 +1143,12 @@ void World::SetInitialWorldSettings()
     LOG_INFO("server.loading", "Loading AntiDos opcode policies");
     sWorldGlobals->LoadAntiDosOpcodePolicies();
 
+    // MW-DEV 18.26: the per-world teleport spells.  After the spells, the teleport places and the modules' world handlers (OnAfterConfigLoad); before
+    // the class ownership below, which takes the character-wide spells it registers
+    LOG_INFO("server.loading", "Loading MergedWorlds world teleports...");
+    MWWorldTeleport::Load();
+    MWAssault::Load();
+
     // MergedWorlds class system: which class owns each spell and skill line, and what is character-wide (MWClassOwnership.cpp).  After every
     // spell and skill store is final and the modules registered their world handlers (OnAfterConfigLoad); frozen from here on
     LOG_INFO("server.loading", "Building MergedWorlds class ownership...");
@@ -1152,6 +1164,7 @@ void World::SetInitialWorldSettings()
     MWModuleGuardians::Freeze();
     // MergedWorlds (MW-DEV 78b): the currency items the modules registered from OnWorldDataLoaded, checked against the item store; frozen from here on
     MWCurrencyItems::Freeze();
+    MWAbilityLink::FreezeLookProvider();    // MergedWorlds 29-L C8
     // MW-DEV 66e-1 (PLAN-66e1 D5, ADD 3): a self-test server's stand-in appearance handlers for the worlds no module registered one for (after every
     // OnAfterConfigLoad above, so a module's handler always wins); once, never on a config reload
     MWAppearance::RegisterSelfTestStandIns(sMWSelfTest->IsEnabled());

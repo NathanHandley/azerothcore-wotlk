@@ -4,7 +4,18 @@
  *   .mwpet list [player]    the pet that is out and every pet in the character's pet stable (current, stabled, out of slot), one line each with
  *                           its continuation, key=value so the rig can read it; name= is last on its line (a pet name can have spaces).
  *                           24-P3a: also every held class pet out (focused=no held=yes), the held rows not out (slot 101), and a "classpets"
- *                           line: the gate, the focused bucket, the pending handover and the four temporary-unsummon entries
+ *                           line: the gate, the focused bucket, the pending handover and the four temporary-unsummon entries.
+ *                           24-P3c: each live pet's second line ends with alive=, hp=<cur>/<max>, react= and victim= (the rig's F-a, F-c)
+ *   .mwpet focus <n>        24-P3c (BUILD-PLAN-24P3c D.4): the n-th entry (1-based) of the 0x568 list as it is now gets the focus, through the
+ *                           same function as 0x569 CMSG_MW_PET_FOCUS (Player::RequestClassPetFocus: refused for a module guardian, while a
+ *                           charm holds the bar, for the focused pet); no token bucket.  The GM's own character, in game.  It writes
+ *   .mwpet wire [player]    24-P3c (D.4): the 0x568 SMSG_MW_CLASS_PETS list built now, its bytes in hex (header, then one line per entry) and
+ *                           decoded, with how many were sent this login and whether these bytes are the last sent (same=1).  Read only: the
+ *                           rig's test vector for the client reader (Lane UI, 24-P4)
+ *   .mwpet follow [player]  24-P8a: the owner's movement (speed type, speed, rates) and every creature it controls (class pets, guardians,
+ *                           module guardians, a charm, the critter): its follow (follower=1 when it keeps up: MWFollow::IsFollower), distance
+ *                           to the owner and to its follow spot, angle, run rate, spline velocity, leash and relaunch counts; key=value,
+ *                           read-only as .mwpet list
  *
  * MergedWorlds module guardians (MW-DEV CORE-QUEUE 8k C1; MWModuleGuardians.h), the rig-only test consumer, in-game only, only with
  * MW.ModuleGuardian.TestConsumer = 1 at startup (else nothing of it is registered and the commands refuse):
@@ -38,17 +49,22 @@
 #include "Language.h"
 #include "Log.h"
 #include "MWClasses.h"
+#include "MWFollow.h"
 #include "MWModuleGuardians.h"
 #include "MotionMaster.h"
+#include "MoveSpline.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "Opcodes.h"
 #include "Pet.h"
 #include "Player.h"
 #include "PlayerScript.h"
 #include "RBAC.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "TargetedMovementGenerator.h"
 #include "TemporarySummon.h"
+#include "WorldPacket.h"
 #include "WorldScript.h"
 #include <algorithm>
 #include <iterator>
@@ -183,7 +199,9 @@ public:
     void OnAfterConfigLoad(bool /*reload*/) override
     {
         MWModuleGuardians::RegisterTestEntry(&MWTestGuardianBadRow, MW_MODULE_GUARDIAN_TEST_WORLD, MW_MODULE_GUARDIAN_KEEP_THROUGH_SWITCH);
-        MWModuleGuardians::RegisterTestEntry(&MWTestGuardianDeathRow, MW_MODULE_GUARDIAN_TEST_WORLD, MW_MODULE_GUARDIAN_KEEP_ON_OWNER_DEATH);
+        // MergedWorlds 24-P3c (G, 8k C2; Lane Core Q-M): 6998 is also listed in 0x568 (kind 2); 6999 is not, so the rig sees both kinds
+        MWModuleGuardians::RegisterTestEntry(&MWTestGuardianDeathRow, MW_MODULE_GUARDIAN_TEST_WORLD,
+            MW_MODULE_GUARDIAN_KEEP_ON_OWNER_DEATH | MW_MODULE_GUARDIAN_LISTED);
         MWModuleGuardians::RegisterTestEntry(&MWTestGuardianSwitchRow, MW_MODULE_GUARDIAN_TEST_WORLD, MW_MODULE_GUARDIAN_KEEP_THROUGH_SWITCH);
     }
 };
@@ -293,6 +311,9 @@ public:
         static ChatCommandTable mwPetCommandTable =
         {
             { "list",           HandleMWPetListCommand,                rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
+            { "focus",          HandleMWPetFocusCommand,               rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::No},   // MergedWorlds 24-P3c
+            { "wire",           HandleMWPetWireCommand,                rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},  // MergedWorlds 24-P3c
+            { "follow",         HandleMWPetFollowCommand,              rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes},
             { "guardian",       mwPetGuardianCommandTable }
         };
         static ChatCommandTable commandTable =
@@ -405,9 +426,14 @@ public:
             pet->GetGUID().GetCounter(), pet->GetEntry(), GetPetTypeText(pet->getPetType()),
             pet->HasUnitTypeMask(UNIT_MASK_HUNTER_PET) ? "yes" : "no", ctype, GetCreatureTypeName(ctype),
             pet->GetUInt32Value(UNIT_CREATED_BY_SPELL), GetBucketText(player, world, key), pet->GetName());
-        handler->PSendSysMessage("      seat={} slot={} focused={} permanent={} petnumberfield={} classresolved={} held={} petbucket={}",
+        // 24-P3c: alive=, hp=, react= and victim= (the low guid of the unit it attacks, - none) last (the P3a / P3b parsers read key=value in
+        // any order)
+        Unit* const victim = pet->GetVictim();
+        handler->PSendSysMessage("      seat={} slot={} focused={} permanent={} petnumberfield={} classresolved={} held={} petbucket={} alive={} hp={}/{} react={} victim={}",
             GetSeatText(player, world, key), slotText, focused ? "yes" : "no", pet->IsPermanentPetFor(player) ? "yes" : "no",
-            pet->GetUInt32Value(UNIT_FIELD_PETNUMBER), resolved, pet->IsMWHeld() ? "yes" : "no", uint32(player->BucketForMinion(pet)));
+            pet->GetUInt32Value(UNIT_FIELD_PETNUMBER), resolved, pet->IsMWHeld() ? "yes" : "no", uint32(player->BucketForMinion(pet)),
+            pet->IsAlive() ? 1 : 0, pet->GetHealth(), pet->GetMaxHealth(), uint32(pet->GetReactState()),
+            victim ? std::to_string(victim->GetGUID().GetCounter()) : std::string("-"));
     }
 
     static bool HandleMWPetListCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
@@ -496,6 +522,189 @@ public:
         }
 
         handler->PSendSysMessage("mwpet {}: {} pet(s) listed", player->GetName(), listed);
+        return true;
+    }
+
+    // MergedWorlds 24-P8a: the speed type names of .mwpet follow (UnitMoveType order)
+    static char const* GetSpeedTypeText(UnitMoveType type)
+    {
+        static char const* const names[MAX_MOVE_TYPE] = { "walk", "run", "runback", "swim", "swimback", "turn", "flight", "flightback", "pitch" };
+        return uint32(type) < MAX_MOVE_TYPE ? names[type] : "unknown";
+    }
+
+    // MergedWorlds 24-P8a: what a controlled creature is to its player
+    static char const* GetFollowKindText(Player const* player, Creature const* unit)
+    {
+        if (unit->GetGUID() == player->GetCritterGUID())
+            return "critter";
+        if (unit->GetGUID() == player->GetCharmGUID())
+            return "charm";
+        if (unit->IsPet())
+            return unit->GetGUID() == player->GetPetGUID() ? "pet" : (player->IsClassPet(unit->GetGUID()) ? "heldpet" : "otherpet");
+        if (MWModuleGuardians::IsModuleGuardian(unit))
+            return "moduleguardian";
+        if (unit->IsGuardian())
+            return unit->IsControllableGuardian() ? "guardian" : "guardiannobar";
+        return "minion";
+    }
+
+    // MergedWorlds 24-P8a (plan G): one owner line, one line per creature in the player's m_Controlled (and its critter), one tail line.  Read
+    // from chat in the world session update or from the console after the maps updated (both while every map is idle); writes nothing
+    static bool HandleMWPetFollowCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
+    {
+        if (!playerTarget)
+            playerTarget = PlayerIdentifier::FromTargetOrSelf(handler);
+        Player* player = playerTarget ? playerTarget->GetConnectedPlayer() : nullptr;
+        if (!player)
+        {
+            handler->SendErrorMessage(LANG_PLAYER_NOT_FOUND);
+            return false;
+        }
+
+        if (!player->IsInWorld())
+        {
+            handler->PSendSysMessage("mwpetfollow {} ({}): notinworld", player->GetName(), player->GetGUID().GetCounter());
+            return true;
+        }
+
+        UnitMoveType const speedType = player->m_movementInfo.GetSpeedType();
+        bool const moving = player->m_movementInfo.HasMovementFlag(MOVEMENTFLAG_FORWARD | MOVEMENTFLAG_BACKWARD | MOVEMENTFLAG_STRAFE_LEFT |
+            MOVEMENTFLAG_STRAFE_RIGHT);
+        handler->PSendSysMessage("mwpetfollow {} ({}): keepup={} classpets={} map={} x={:.2f} y={:.2f} z={:.2f} o={:.2f} stype={} speed={:.2f} "
+            "rate={:.3f} runrate={:.3f} moving={} flying={} combat={}", player->GetName(), player->GetGUID().GetCounter(),
+            MWFollow::IsEnabled() ? 1 : 0, Player::IsClassPetsEnabled() ? 1 : 0, player->GetMapId(), player->GetPositionX(), player->GetPositionY(),
+            player->GetPositionZ(), player->GetOrientation(), GetSpeedTypeText(speedType), player->GetSpeed(speedType),
+            player->GetSpeedRate(speedType), player->GetSpeedRate(MOVE_RUN), moving ? 1 : 0, player->IsFlying() ? 1 : 0,
+            player->IsInCombat() ? 1 : 0);
+
+        std::vector<ObjectGuid> guids;
+        for (Unit* unit : player->m_Controlled)
+            guids.push_back(unit->GetGUID());
+        if (ObjectGuid const critter = player->GetCritterGUID())
+            if (std::find(guids.begin(), guids.end(), critter) == guids.end())
+                guids.push_back(critter);
+
+        uint32 shown = 0;
+        uint32 followers = 0;
+        for (ObjectGuid const& guid : guids)
+        {
+            Unit* unit = ObjectAccessor::GetUnit(*player, guid);
+            Creature* creature = unit ? unit->ToCreature() : nullptr;
+            if (!creature)
+                continue;
+
+            // Its follow: the top generator when that is a follow (target, range); the spot is the owner's position at the unit's follow angle
+            // and the generator's distance (combat reach + range), without the collision cut
+            MotionMaster const* motionMaster = creature->GetMotionMaster();
+            FollowMovementGenerator<Creature> const* follow = motionMaster->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE ?
+                static_cast<FollowMovementGenerator<Creature> const*>(motionMaster->top()) : nullptr;
+            float const range = follow ? follow->GetFollowRange() : PET_FOLLOW_DIST;
+            float const angle = Position::NormalizeOrientation(creature->GetFollowAngle());
+            float const spotDistance = creature->GetCombatReach() + range;
+            float const spotX = player->GetPositionX() + std::cos(player->GetOrientation() + angle) * spotDistance;
+            float const spotY = player->GetPositionY() + std::sin(player->GetOrientation() + angle) * spotDistance;
+            bool const isFollower = MWFollow::IsFollower(creature, player);
+            MWFollow::FollowStats const stats = MWFollow::GetStats(creature);
+
+            handler->PSendSysMessage("  follow guid={} entry={} kind={} follower={} motion={} target={} d={:.2f} dz={:.2f} spotd={:.2f} ang={:.2f} "
+                "range={:.2f} rate={:.3f} trate={:.3f} v={:.2f} fly={} jump=- leash={} relaunch={} combat={} alive={}", creature->GetGUID().GetCounter(),
+                creature->GetEntry(), GetFollowKindText(player, creature), isFollower ? 1 : 0, uint32(motionMaster->GetCurrentMovementGeneratorType()),
+                follow && follow->GetTarget() ? follow->GetTarget()->GetGUID().GetCounter() : 0,
+                creature->GetExactDist2d(player->GetPositionX(), player->GetPositionY()), creature->GetPositionZ() - player->GetPositionZ(),
+                creature->GetExactDist2d(spotX, spotY), angle, range, creature->GetSpeedRate(MOVE_RUN), creature->GetSpeedRate(speedType),
+                creature->movespline->Finalized() ? 0.0f : creature->movespline->Velocity(), creature->IsFlying() ? 1 : 0, stats.leashes,
+                stats.relaunches, creature->IsInCombat() ? 1 : 0, creature->IsAlive() ? 1 : 0);
+            ++shown;
+            if (isFollower)
+                ++followers;
+        }
+
+        handler->PSendSysMessage("mwpetfollow {}: {} unit(s), {} follower(s)", player->GetName(), shown, followers);
+        return true;
+    }
+
+    // MergedWorlds 24-P3c (D.4): the flag names of a 0x568 entry
+    static std::string GetClassPetsFlagsText(uint8 flags)
+    {
+        std::string text;
+        if (flags & MW_CLASS_PETS_FLAG_FOCUSED)
+            text += " focused";
+        if (flags & MW_CLASS_PETS_FLAG_HELD)
+            text += " held";
+        if (flags & MW_CLASS_PETS_FLAG_DEAD)
+            text += " dead";
+        if (flags & MW_CLASS_PETS_FLAG_PERMANENT)
+            text += " permanent";
+        if (flags & MW_CLASS_PETS_FLAG_TEMPORARY)
+            text += " temporary";
+        return text.empty() ? std::string("none") : text.substr(1);
+    }
+
+    static std::string HexBytes(uint8 const* bytes, size_t count)
+    {
+        std::string text;
+        for (size_t i = 0; i < count; ++i)
+            text += Acore::StringFormat("{}{:02X}", i ? " " : "", uint32(bytes[i]));
+        return text;
+    }
+
+    // MergedWorlds 24-P3c (D.4): .mwpet focus <n>.  The world session update (chat is THREADUNSAFE): the world thread while every map is idle
+    // (THREAD R-T1 as amended)
+    static bool HandleMWPetFocusCommand(ChatHandler* handler, uint32 index)
+    {
+        Player* player = handler->GetSession()->GetPlayer();
+        std::vector<Player::MWClassPetWireEntry> entries;
+        player->BuildClassPetsEntries(entries);
+        if (index < 1 || index > entries.size())
+        {
+            // Not a position in the list: the same answer as 0x569 with a guid that is no class pet
+            MWClassPetFocusResult const result = player->RequestClassPetFocus(ObjectGuid::Empty);
+            handler->PSendSysMessage("mwpet focus n={} guid=-: {} (the list has {} entries)", index, Player::GetClassPetFocusResultText(result), entries.size());
+            return false;
+        }
+
+        Player::MWClassPetWireEntry const& entry = entries[index - 1];
+        MWClassPetFocusResult const result = player->RequestClassPetFocus(entry.guid);
+        if (result != MW_CLASS_PET_FOCUS_OK)
+            player->MarkClassPetsDirty(true);   // as a refused 0x569: the client's view resyncs
+        handler->PSendSysMessage("mwpet focus n={} guid={} kind={}: {}", index, entry.guid.GetCounter(), uint32(entry.kind),
+            Player::GetClassPetFocusResultText(result));
+        return result == MW_CLASS_PET_FOCUS_OK;
+    }
+
+    // MergedWorlds 24-P3c (D.4): .mwpet wire [player].  Read only (the .mwpet list rule above)
+    static bool HandleMWPetWireCommand(ChatHandler* handler, Optional<PlayerIdentifier> playerTarget)
+    {
+        if (!playerTarget)
+            playerTarget = PlayerIdentifier::FromTargetOrSelf(handler);
+        Player* player = playerTarget ? playerTarget->GetConnectedPlayer() : nullptr;
+        if (!player)
+        {
+            handler->SendErrorMessage(LANG_PLAYER_NOT_FOUND);
+            return false;
+        }
+
+        std::vector<Player::MWClassPetWireEntry> entries;
+        player->BuildClassPetsEntries(entries);
+        WorldPacket data(SMSG_MW_CLASS_PETS, 3 + entries.size() * MW_CLASS_PETS_ENTRY_SIZE);
+        Player::BuildClassPetsPacket(data, entries);
+        std::vector<uint8> const& lastSent = player->GetClassPetsLastSent();
+        bool const same = player->GetClassPetsSentCount() && lastSent.size() == data.size() &&
+            std::equal(lastSent.begin(), lastSent.end(), data.contents());
+
+        handler->PSendSysMessage("mwpet wire {} ({}): enable={} bytes={} count={} sent={} same={}{}", player->GetName(), player->GetGUID().GetCounter(),
+            Player::IsClassPetsEnabled() ? 1 : 0, data.size(), entries.size(), player->GetClassPetsSentCount(), same ? 1 : 0,
+            player->IsInWorld() ? "" : " notinworld");
+        handler->PSendSysMessage("  head {}", HexBytes(data.contents(), 3));
+        for (size_t i = 0; i < entries.size(); ++i)
+        {
+            Player::MWClassPetWireEntry const& entry = entries[i];
+            handler->PSendSysMessage("  e{} {}", i + 1, HexBytes(data.contents() + 3 + i * MW_CLASS_PETS_ENTRY_SIZE, MW_CLASS_PETS_ENTRY_SIZE));
+            handler->PSendSysMessage("  n={} guid={} kind={} flags=0x{:02X} ({}) seat={} world={} key={} entry={}", i + 1, entry.guid.GetCounter(),
+                uint32(entry.kind), uint32(entry.flags), GetClassPetsFlagsText(entry.flags), uint32(entry.seat), uint32(entry.world), entry.classKey,
+                entry.entry);
+        }
+        handler->PSendSysMessage("mwpet wire {}: {} entries", player->GetName(), entries.size());
         return true;
     }
 

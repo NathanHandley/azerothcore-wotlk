@@ -25,6 +25,7 @@
 #include "SpellScriptLoader.h"
 #include "Totem.h"
 #include "UnitAI.h"
+#include <algorithm>
 /*
  * Scripts for spells with SPELLFAMILY_DEATHKNIGHT and SPELLFAMILY_GENERIC spells used by deathknight players.
  * Ordered alphabetically using scriptname.
@@ -1606,7 +1607,13 @@ class spell_dk_death_pact : public SpellScript
     void FilterTargets(std::list<WorldObject*>& targetList)
     {
         Unit* target = nullptr;
-        for (std::list<WorldObject*>::iterator itr = targetList.begin(); itr != targetList.end(); ++itr)
+        // MergedWorlds 24-P3c (F.1, spec 3.4): with class pets on, the Death Knight's own pet first (the ghoul, not an EQ skeleton held or
+        // focused beside it), when it is in the list and Undead; else stock's first owned Undead
+        if (Player::IsClassPetsEnabled() && GetCaster()->IsPlayer())
+            if (Unit* dkPet = GetCaster()->ToPlayer()->GetGuardianPetForSpell(GetSpellInfo()))
+                if (dkPet->GetCreatureType() == CREATURE_TYPE_UNDEAD && std::find(targetList.begin(), targetList.end(), dkPet) != targetList.end())
+                    target = dkPet;
+        for (std::list<WorldObject*>::iterator itr = targetList.begin(); !target && itr != targetList.end(); ++itr)
         {
             if (Unit* unit = (*itr)->ToUnit())
                 if (unit->GetOwnerGUID() == GetCaster()->GetGUID() && unit->GetCreatureType() == CREATURE_TYPE_UNDEAD)
@@ -2119,7 +2126,8 @@ class spell_dk_raise_dead : public SpellScript
 
                 if (!player->HasItemCount(reagentSpell->Reagent[i], reagentSpell->ReagentCount[i]))
                 {
-                    Spell::SendCastResult(player, reagentSpell, 0, SPELL_FAILED_REAGENTS);
+                    if (!GetSpell()->IsMWDryCheck()) // MergedWorlds 29-L C6
+                        Spell::SendCastResult(player, reagentSpell, 0, SPELL_FAILED_REAGENTS);
                     return SPELL_FAILED_DONT_REPORT;
                 }
             }

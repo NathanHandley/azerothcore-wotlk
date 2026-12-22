@@ -5319,10 +5319,8 @@ MW.AbilityLink.DebugChat = 0
 #    lists and sets these live; .reload config reads them again (the grid needs a restart).
 #
 #    MW.Meta.Enable
-#        Description: 0 off, 1 on (only while a valid grid is loaded).  Meta Progression is on only
-#                     where a conf says 1 and a valid grid is loaded; going live is an explicit
-#                     conf change.
-#        Default:     0
+#        Description: 0 off, 1 on (only while a valid grid is loaded).
+#        Default:     1
 #
 #    MW.Meta.PvPScale
 #        Description: Multiplier of every Meta total on a battleground or arena map (D1894).
@@ -5364,14 +5362,22 @@ MW.AbilityLink.DebugChat = 0
 #    MW.Meta.ApplyIntervalMs
 #        Description: Shortest time between two applies of one player, in ms (0-60000).
 #        Default:     2000
+#
+#    MW.Meta.SourcePoints
+#        Description: 1 pays the Meta Points of progress achievements (mw_meta_point_source, written by
+#                     the converter: a class level reached in each world), once per character, on top
+#                     of MW.Meta.MaxPoints.  0 pays no new one; points already paid count on, so no
+#                     layout is lost.
+#        Default:     1
 
-MW.Meta.Enable = 0
+MW.Meta.Enable = 1
 MW.Meta.PvPScale = 1.0
 MW.Meta.TestGrants = 0
 MW.Meta.MaxPoints = 80
 MW.Meta.SpecSwitchMs = 5000
 MW.Meta.SpecSwitchSpell = 0
 MW.Meta.ApplyIntervalMs = 2000
+MW.Meta.SourcePoints = 1
 
 #
 ###################################################################################################
@@ -5414,6 +5420,15 @@ MW.TestTools.Enable = 0
 #        Default:     0 - (Off)
 
 MW.TestTools.StateFiller = 0
+
+#
+#    MW.TestTools.ImportReadFail
+#        Description: Test only: the class switch's read of a pre-rewrite class profile answers "could
+#                     not be read" (1), or its check of the profile's worn items does (2).  Only with
+#                     MW.TestTools.Enable = 1; read at each switch.
+#        Default:     0 - (Disabled)
+
+MW.TestTools.ImportReadFail = 0
 
 #
 #    MW.SelfTest.Characters
@@ -5459,12 +5474,67 @@ MW.ModuleGuardian.TestConsumer = 0
 #                     of dismissing it, and the newest summon takes the pet bar. 0 is stock: every
 #                     summon replaces the pet out. Rows at slot 101 are read and written either way
 #                     (a characters DB that has them is never served by a core older than 24-P3a;
-#                     a rollback past it restores a pre-P3a characters backup). Default 0 until
+#                     a rollback past it restores a pre-P3a characters backup). On since
 #                     chunk 24-P3d. Read at startup only (.reload config does not change it).
-#        Default:     0 - (Off: stock, one pet)
-#                     1 - (On)
+#        Default:     1 - (On)
+#                     0 - (Off: stock, one pet)
 
-MW.ClassPets.Enable = 0
+MW.ClassPets.Enable = 1
+
+#
+#    MW.PetFollow.KeepUp
+#        Description: (24-P8) 1: a pet, guardian, module guardian or critter that follows its player
+#                     keeps up with it out of combat: it runs, swims and flies at least at the
+#                     owner's rate (Sprint, travel forms, an EQ horse), takes each owner speed change
+#                     at once, and one that cannot close the gap (farther than 20 yards and no closer
+#                     over 3 seconds, or about to leave the visibility range) is put at its follow
+#                     spot. With MW.ClassPets.Enable 1 each class pet also gets its own follow angle.
+#                     0 is stock. The DEBUG logger movement.mwfollow writes one line per relaunch,
+#                     leash and follow end. Read at startup and at .reload config; after a reload
+#                     to 0 a raised rate or class pet angle goes back to stock at the unit's next
+#                     speed update, combat change, follow end or follow relaunch.
+#        Default:     1 - (On)
+#                     0 - (Off: stock)
+
+MW.PetFollow.KeepUp = 1
+
+#
+###################################################################################################
+
+###################################################################################################
+# MERGEDWORLDS RACE CHANGE (18.27 piece 2; PLAN-1827-2)
+#
+#    MW.RaceChange.Enable
+#        Description: 1 offers the Race change at the character list to a character a Game Master
+#                     has flagged (.character racechange): a new World of Warcraft race of the same
+#                     faction and new looks in every world, with the name, the gender, the classes,
+#                     the roles and the alignment kept. 0: the command sets no flag, a flag already
+#                     set is not shown and does nothing, and a request is refused. The client needs
+#                     the Race change pages. Read at each use (.reload config is enough).
+#        Default:     1 - (On)
+#                     0 - (Off)
+
+MW.RaceChange.Enable = 1
+
+#
+###################################################################################################
+
+###################################################################################################
+# MERGEDWORLDS SPELL POWER (T1320)
+#
+#    MW.SpellPower.Percent
+#        Description: 1: a player's spell power makes a spell stronger by a percentage of the spell's
+#                     own amount, by level: 1% more damage per 2 + level * level / 600 spell power,
+#                     1% more healing per 1.5 times that, at most 50% + 5% per level. Every spell
+#                     that takes spell power gains the same percentage, whatever its coefficient.
+#                     Physical abilities, seals and judgements, mana effects, pets and creatures keep
+#                     the stock rule. The client shows it by the class list's server features, sent
+#                     at login (after .reload config a player logs in again to see the new texts).
+#                     0 is stock: spell power times the spell's coefficient.
+#        Default:     1 - (On)
+#                     0 - (Off: stock)
+
+MW.SpellPower.Percent = 1
 
 #
 ###################################################################################################

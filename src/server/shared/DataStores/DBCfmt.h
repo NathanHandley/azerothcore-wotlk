@@ -114,6 +114,7 @@ char constexpr SpellItemEnchantmentConditionfmt[] = "nbbbbbxxxxxbbbbbbbbbbiiiiiX
 char constexpr SpellExtendedEffectsfmt[] = "niiiiiiiiiiiiiiiiiiiiiiiiiiiiiifffffffffiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifffffffffiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiifffffffffiiiiiiiiiiiiiiiiiiiiiiiiiiiffffffffffffffffff"; // MergedWorlds extended-effects
 char constexpr MWWorldIDRangefmt[] = "niiii"; // MergedWorlds world ranges
 char constexpr MWPowerTypefmt[] = "niiiiiiss"; // MergedWorlds power types
+char constexpr MWLinkExclusionfmt[] = "ni"; // MergedWorlds 29-L C1 (PLAN-29L 2.10): Ability Link exclusions by spell id
 char constexpr SpellRadiusfmt[] = "nfff";
 char constexpr SpellRangefmt[] = "nffffixxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
 char constexpr SpellRuneCostfmt[] = "niiii";

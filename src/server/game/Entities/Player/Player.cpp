@@ -17,7 +17,9 @@
 
 #include "MWAbilityLink.h"
 #include "MWExperience.h"
+#include "MWFollow.h"
 #include "MWMeta.h"
+#include "MWMetaPetKeys.h"
 #include "MWModuleGuardians.h"
 #include "MWRollover.h"
 #include "MWStandby.h"
@@ -2108,6 +2110,10 @@ void Player::AddToWorld()
     ///- The player should only be added when logging in
     Unit::AddToWorld();
 
+    // MergedWorlds 24-P3c (D.2): login and every far-teleport arrival resend 0x568 at the first Update in world (even empty: the client then knows
+    // the server speaks it).  Nothing while MW.ClassPets.Enable is 0
+    MarkClassPetsDirty(true);
+
     for (uint8 i = PLAYER_SLOT_START; i < PLAYER_SLOT_END; ++i)
         if (m_items[i])
             m_items[i]->AddToWorld();
@@ -2439,7 +2445,7 @@ void Player::RegenerateHealth()
 
         if (!IsInCombat())
         {
-            addvalue += GetTotalAuraModifier(SPELL_AURA_MOD_REGEN) * 2 * IN_MILLISECONDS / (5 * IN_MILLISECONDS);
+            addvalue += GetMetaOwnRegenModifier(SPELL_AURA_MOD_REGEN) * 2 * IN_MILLISECONDS / (5 * IN_MILLISECONDS); // MergedWorlds T1314 (74)
         }
         else if (HasRegenDuringCombatAura())
         {
@@ -2448,8 +2454,10 @@ void Player::RegenerateHealth()
     }
 
     // always regeneration bonus (including combat)
-    addvalue += GetTotalAuraModifier(SPELL_AURA_MOD_HEALTH_REGEN_IN_COMBAT);
-    addvalue += m_baseHealthRegen / 2.5f;
+    // MergedWorlds T1314 (74 All for Others): not the player's own effects and gear while its own heals are blocked
+    addvalue += GetMetaOwnRegenModifier(SPELL_AURA_MOD_HEALTH_REGEN_IN_COMBAT);
+    if (!IsMetaOwnHealBlocked(this))
+        addvalue += m_baseHealthRegen / 2.5f;
 
     if (addvalue < 0)
         addvalue = 0;
@@ -2637,7 +2645,8 @@ void Player::SetGameMaster(bool on)
         SetPlayerFlag(PLAYER_FLAGS_GM);
         SetUnitFlag2(UNIT_FLAG2_ALLOW_CHEAT_SPELLS);
 
-        if (Pet* pet = GetPet())
+        // MergedWorlds 24-P3c (E, A): every class pet (MW.ClassPets.Enable 0: GetPet() only, as stock)
+        for (Pet* pet : GetClassPetsOrPet())
         {
             if (GetSession()->IsGMAccount())
                 pet->SetFaction(FACTION_FRIENDLY);
@@ -2669,7 +2678,8 @@ void Player::SetGameMaster(bool on)
         RemovePlayerFlag(PLAYER_FLAGS_GM);
         RemoveUnitFlag2(UNIT_FLAG2_ALLOW_CHEAT_SPELLS);
 
-        if (Pet* pet = GetPet())
+        // MergedWorlds 24-P3c (E, A): every class pet (key 0: GetPet() only)
+        for (Pet* pet : GetClassPetsOrPet())
             pet->SetFaction(GetFaction());
 
         // restore FFA PvP Server state
@@ -3002,7 +3012,8 @@ void Player::GiveLevel(uint8 level)
     }
 
     // update level to hunter/summon pet
-    if (Pet* pet = GetPet())
+    // MergedWorlds 24-P3c (E, A): every class pet (key 0: GetPet() only)
+    for (Pet* pet : GetClassPetsOrPet())
         pet->SynchronizeLevelWithOwner();
 
     // MergedWorlds stage 10 chunk 10.10b: no level reward mail for a level an owned Primary's own game gave (a GM's GiveLevel on it)
@@ -3239,7 +3250,8 @@ void Player::InitStatsForLevel(bool reapplyMods)
     SetPower(POWER_RUNIC_POWER, 0);
 
     // update level to hunter/summon pet
-    if (Pet* pet = GetPet())
+    // MergedWorlds 24-P3c (E, A): every class pet (key 0: GetPet() only)
+    for (Pet* pet : GetClassPetsOrPet())
         pet->SynchronizeLevelWithOwner();
 }
 
@@ -4026,6 +4038,15 @@ void Player::learnSpell(uint32 spellId, bool temporary /*= false*/, bool learnFr
     }
 }
 
+// PLAYERSPELL_CHANGED, not NEW: _SaveSpells deletes the row before it writes it, so one that is in the table after all is no duplicate key.  Nothing for a
+// spell that is not there, is temporary, or is saved anyway (a gated spell has no entry of its own to save: it is in the learned record)
+void Player::SaveSpellLearnedWhileLoading(uint32 spellId)
+{
+    PlayerSpellMap::iterator itr = m_spells.find(spellId);
+    if (itr != m_spells.end() && itr->second->State == PLAYERSPELL_UNCHANGED)
+        itr->second->State = PLAYERSPELL_CHANGED;
+}
+
 uint8 Player::GetLearnSpellSpecMask(uint32 spellId) const
 {
     uint32 const firstRankSpellId = sSpellMgr->GetFirstSpellInChain(spellId);
@@ -4309,8 +4330,9 @@ void Player::RemoveArenaSpellCooldowns(bool removeActivePetCooldowns)
     }
 
     // pet cooldowns
+    // MergedWorlds 24-P3c (E, A): every class pet (key 0: GetPet() only)
     if (removeActivePetCooldowns)
-        if (Pet* pet = GetPet())
+        for (Pet* pet : GetClassPetsOrPet())
         {
             // notify player
             for (CreatureSpellCooldowns::const_iterator itr2 = pet->m_CreatureSpellCooldowns.begin(); itr2 != pet->m_CreatureSpellCooldowns.end(); ++itr2)
@@ -6946,6 +6968,8 @@ void Player::removeActionButton(uint8 button)
     {
         buttonItr->second.uState = ACTIONBUTTON_DELETED;    // saved, will deleted at next save
         buttonItr->second.linkSpell = 0;                    // MergedWorlds 29-E1: removing the button removes its link (design check S2)
+        buttonItr->second.linkMode = 0;                     // MergedWorlds 29-L C3: and its mode and settings
+        buttonItr->second.linkFlags = 0;
     }
 
     LOG_DEBUG("entities.player", "Action Button {} Removed from Player {}", button, GetGUID().ToString());
@@ -7863,7 +7887,8 @@ void Player::DuelComplete(DuelCompleteType type)
     {
         ClearComboPoints();
     }
-    else if (GetComboTargetGUID() == duel->Opponent->GetPetGUID())
+    // MergedWorlds 24-P3c (E, A): or any live class pet of the opponent (key 0: its pet only)
+    else if (GetComboTargetGUID() == duel->Opponent->GetPetGUID() || (IsClassPetsEnabled() && duel->Opponent->IsClassPet(GetComboTargetGUID())))
     {
         ClearComboPoints();
     }
@@ -7872,7 +7897,7 @@ void Player::DuelComplete(DuelCompleteType type)
     {
         duel->Opponent->ClearComboPoints();
     }
-    else if (duel->Opponent->GetComboTargetGUID() == GetPetGUID())
+    else if (duel->Opponent->GetComboTargetGUID() == GetPetGUID() || (IsClassPetsEnabled() && IsClassPet(duel->Opponent->GetComboTargetGUID())))
     {
         duel->Opponent->ClearComboPoints();
     }
@@ -10580,6 +10605,7 @@ void Player::RemovePet(Pet* pet, PetSaveMode mode, bool returnreagent)
             }
         }
         m_mwTempUnsummoned[mwEntryBucket].petNumber = 0;
+        m_mwTempUnsummoned[mwEntryBucket].waitsForTrigger = false;
     }
 
     if (!pet)
@@ -10684,6 +10710,14 @@ bool Player::CanPetResurrect()
     {
         // No pets
         return false;
+    }
+
+    // MergedWorlds 24-P3c (E, B): with a WoW Hunter seated the hunter bucket's pet (current hunter pet, else the held one, else the one unslotted
+    // hunter pet), so a focused EQ pet never answers for it.  Key 0, or no Hunter seated: stock below
+    if (HasHunterPetBucket())
+    {
+        PetStable::PetInfo const* hunterPet = FindHunterPetInfo();
+        return hunterPet && !hunterPet->Health;
     }
 
     auto const& currectPet = petStable->CurrentPet;
@@ -10817,6 +10851,8 @@ Pet* Player::CreatePet(uint32 creatureEntry, uint32 spellID /*= 0*/)
 
 void Player::StopCastingCharm(Aura* except /*= nullptr*/)
 {
+    MWMetaPetKeys::EndSecondCharm(this);    // MergedWorlds T1314 (Meta 72 Puppetmaster): first, so nothing takes the charm's place below
+
     Unit* charm = GetCharm();
     if (!charm)
     {
@@ -16320,6 +16356,10 @@ void Player::_ResummonClassPets()
     if (IsPetNeedBeTemporaryUnsummoned())
         return;
 
+    // 24-P6 (Q-I): this is the trigger a pet put away out of range waits for.  An entry kept below (a spell the core has none for) is then a module's
+    for (MWTempUnsummonedPet& entry : m_mwTempUnsummoned)
+        entry.waitsForTrigger = false;
+
     uint8 order[MAX_MW_PET_BUCKETS + 1];
     uint8 count = 0;
     order[count++] = m_mwFocusedBucket;
@@ -16327,40 +16367,141 @@ void Player::_ResummonClassPets()
         if (bucket != m_mwFocusedBucket)
             order[count++] = bucket;
 
+    // 24-P6 C2 (Lane Core M3): each bucket by the one per-bucket body, in this order, the focused bucket's refusal carried from bucket to bucket
     bool focusedBucketRefused = false;
     for (uint8 i = 0; i < count; ++i)
+        _ResummonTempUnsummonedPet(order[i], true, focusedBucketRefused);
+}
+
+// 24-P6 C2 (Lane Core M3): _ResummonClassPets' per-bucket body, moved here unchanged (askCanResummon true there).  focusedBucketRefused: the
+// focused bucket was refused, or its own load failed, earlier in the same pass (A.4 step 6): this bucket then comes back held
+bool Player::_ResummonTempUnsummonedPet(uint8 bucket, bool askCanResummon, bool& focusedBucketRefused)
+{
+    MWTempUnsummonedPet const entry = m_mwTempUnsummoned[bucket];
+    if (!entry.petNumber || GetClassPet(bucket))
+        return false;
+
+    bool const isFocusedBucket = bucket == m_mwFocusedBucket;
+    // Still seated in this bucket (a class switch moved or dropped it: not brought back) and usable here
+    bool const seated = bucket == MW_PET_BUCKET_CHARACTER || entry.world == MW_CLASS_WORLD_NONE || BucketForClass(entry.world, entry.key) == bucket;
+    uint32 const spellId = isFocusedBucket ? GetLastPetSpell() : entry.spellId;
+    if (!seated || !_IsClassPetPlaceUsable(bucket, entry.world) || (askCanResummon && !CanResummonPet(spellId)))
     {
-        uint8 const bucket = order[i];
-        MWTempUnsummonedPet const entry = m_mwTempUnsummoned[bucket];
-        if (!entry.petNumber || GetClassPet(bucket))
-            continue;
-
-        bool const isFocusedBucket = bucket == m_mwFocusedBucket;
-        // Still seated in this bucket (a class switch moved or dropped it: not brought back) and usable here
-        bool const seated = bucket == MW_PET_BUCKET_CHARACTER || entry.world == MW_CLASS_WORLD_NONE || BucketForClass(entry.world, entry.key) == bucket;
-        uint32 const spellId = isFocusedBucket ? GetLastPetSpell() : entry.spellId;
-        if (!seated || !_IsClassPetPlaceUsable(bucket, entry.world) || !CanResummonPet(spellId))
-        {
-            if (isFocusedBucket)
-                focusedBucketRefused = true;
-            LOG_DEBUG("entities.pet", "MergedWorlds 24-P3: {} pet number {} (bucket {}) not brought back: seated {} spell {}", GetName(),
-                entry.petNumber, uint32(bucket), seated ? 1 : 0, spellId);
-            continue;
-        }
-
-        // Focused when nothing holds the pet slot and the focused bucket was not refused; else held
-        bool const held = focusedBucketRefused || !GetPetGUID().IsEmpty();
-        m_mwTempUnsummoned[bucket].petNumber = 0;       // cleared as its load starts (stock clears it with the load)
-        Pet* newPet = new Pet(this);
-        if (!newPet->LoadPetFromDB(this, 0, entry.petNumber, true, 0, false, held))
-        {
-            delete newPet;
-            // Review P3a-2: the focused bucket's own load failed (an exotic pet no longer tameable, no valid position): refused as the checks
-            // above refuse it, so the other buckets come back held and none of them loads as current over the focused bucket's CurrentPet
-            if (isFocusedBucket && !held)
-                focusedBucketRefused = true;
-        }
+        if (isFocusedBucket)
+            focusedBucketRefused = true;
+        LOG_DEBUG("entities.pet", "MergedWorlds 24-P3: {} pet number {} (bucket {}) not brought back: seated {} spell {}", GetName(),
+            entry.petNumber, uint32(bucket), seated ? 1 : 0, spellId);
+        return false;
     }
+
+    // Focused when nothing holds the pet slot and the focused bucket was not refused; else held
+    bool const held = focusedBucketRefused || !GetPetGUID().IsEmpty();
+    m_mwTempUnsummoned[bucket].petNumber = 0;       // cleared as its load starts (stock clears it with the load)
+    m_mwTempUnsummoned[bucket].waitsForTrigger = false;
+    Pet* newPet = new Pet(this);
+    if (!newPet->LoadPetFromDB(this, 0, entry.petNumber, true, 0, false, held))
+    {
+        delete newPet;
+        // Review P3a-2: the focused bucket's own load failed (an exotic pet no longer tameable, no valid position): refused as the checks
+        // above refuse it, so the other buckets come back held and none of them loads as current over the focused bucket's CurrentPet
+        if (isFocusedBucket && !held)
+            focusedBucketRefused = true;
+        return false;
+    }
+    return true;
+}
+
+// 24-P6 C2 (Q-N's EQ part, R6): one bucket's put-away pet, for a module whose pet the core declined (mod-everquest's item pet, which the owner
+// has no spell for).  The guards _ResummonClassPets takes for the whole pass, then its per-bucket body.  Called on its own (not inside a pass),
+// the focused bucket counts as refused while it still keeps an entry and no live pet (Q-U: it keeps the focus slot, so this bucket comes back
+// held).  It runs on the caller's thread (mod-everquest's poll: Player::Update, the map thread)
+bool Player::ResummonTempUnsummonedPet(uint8 bucket, bool askCanResummon /*= true*/)
+{
+    if (!s_mwClassPetsEnabled || bucket >= MAX_MW_PET_BUCKETS || IsSpectator())
+        return false;
+
+    // not resummon in not appropriate state
+    if (IsPetNeedBeTemporaryUnsummoned())
+        return false;
+
+    // Its entry is cleared as its load starts, so a load that failed in an earlier pass (review P3a-2) shows only in CurrentPet, still its row:
+    // refused too, or this bucket would load as current over it.  A CurrentPet that is this bucket's own pet may load as the focused one
+    bool focusedBucketRefused = false;
+    if (bucket != m_mwFocusedBucket && !GetClassPet(m_mwFocusedBucket))
+        focusedBucketRefused = m_mwTempUnsummoned[m_mwFocusedBucket].petNumber != 0
+            || (m_petStable && m_petStable->CurrentPet && m_petStable->CurrentPet->PetNumber != m_mwTempUnsummoned[bucket].petNumber);
+    return _ResummonTempUnsummonedPet(bucket, askCanResummon, focusedBucketRefused);
+}
+
+// 24-P6 C1 (spec 3.7, D989, Q-N; Lane Core Q13): no new thread rule.  It runs where UnsummonPetTemporaryIfAny and the form departure's resummon run
+// today (THREAD R-T1 as amended): the far-teleport ack's OnPlayerMapChanged on the world thread while every map is idle, a forced leave on the
+// player's map thread, OnPlayerLogin (after AddToMap).  It takes no lock and walks a copy of GetClassPets() (each put-away removes a pet).  It is
+// never called before the player is in world (a caller then would find no pet; logged)
+uint32 Player::ApplyClassPetPlaceRule()
+{
+    // Key 0: stock's one call exactly (1 when a pet was out)
+    if (!s_mwClassPetsEnabled)
+    {
+        bool const hadPet = GetPet() != nullptr;
+        UnsummonPetTemporaryIfAny();
+        return hadPet ? 1 : 0;
+    }
+
+    if (!IsInWorld())
+        LOG_DEBUG("entities.pet", "MergedWorlds 24-P6: ApplyClassPetPlaceRule called while {} is not in world", GetName());
+
+    // 1. Every live class pet whose class is not usable here goes into its own bucket's entry (a held one keeps slot 101).  The world is the one
+    //    its bucket is resolved from (BucketForPet's rule; review P3a-8: an unstamped pet's raw world is MW_CLASS_WORLD_NONE)
+    uint32 putAway = 0;
+    std::vector<Pet*> const pets = GetClassPets();
+    for (Pet* pet : pets)
+    {
+        if (pet->m_removed)
+            continue;
+        uint8 world = pet->GetMWClassWorld();
+        uint32 key = pet->GetMWClassKey();
+        Pet::ResolveMWClassOwner(this, pet->GetUInt32Value(UNIT_CREATED_BY_SPELL), pet->GetEntry(), pet->getPetType(), world, key);
+        uint8 bucket = _ClassPetBucket(pet->GetGUID());
+        if (bucket >= MAX_MW_PET_BUCKETS)
+            bucket = BucketForClass(world, key);
+        if (_IsClassPetPlaceUsable(bucket, world))
+            continue;
+
+        LOG_DEBUG("entities.pet", "MergedWorlds 24-P6: {} pet {} (bucket {}, world {}) put away: not usable here (form world {})", GetName(),
+            pet->GetEntry(), uint32(bucket), uint32(world), uint32(GetGameFormWorld()));
+        _TempUnsummonClassPet(pet);
+        ++putAway;
+    }
+
+    // 2. No handover (Lane Two Q3; Rev 1 A.4 step 3, MF1 must 1): a put-away is not a permanent removal, so the focused bucket keeps the focus slot
+    //    (A.4 step 6, Q-U) and a held pet that stays out stays held until it is focused (0x569) or a pet is summoned
+    // 3. The usable buckets' put-away pets come back, place-tested.  Not while teleporting (Lane Core M2): the far-teleport ack's own resummon brings
+    //    them back on the new map; one from here would load a pet onto the map being left
+    if (!IsBeingTeleported())
+        ResummonPetTemporaryUnSummonedIfAny();
+    return putAway;
+}
+
+bool Player::IsClassPetBucketUsableHere(uint8 bucket) const
+{
+    if (!s_mwClassPetsEnabled)
+        return true;
+    if (bucket >= MAX_MW_PET_BUCKETS)
+        bucket = MW_PET_BUCKET_CHARACTER;
+
+    // The bucket's class: its seat's, else its put-away entry's, else its live pet's (MW_CLASS_WORLD_NONE for none)
+    uint8 world = MW_CLASS_WORLD_NONE;
+    if (bucket < MAX_MW_CLASS_SLOTS && m_mwClassSet.loaded && m_mwClassSet.slots[bucket].IsSet())
+        world = m_mwClassSet.slots[bucket].cls.world;
+    else if (m_mwTempUnsummoned[bucket].petNumber)
+        world = m_mwTempUnsummoned[bucket].world;
+    else if (Pet* pet = GetClassPet(bucket))
+    {
+        uint32 key = pet->GetMWClassKey();
+        world = pet->GetMWClassWorld();
+        Pet::ResolveMWClassOwner(this, pet->GetUInt32Value(UNIT_CREATED_BY_SPELL), pet->GetEntry(), pet->getPetType(), world, key);
+    }
+    return _IsClassPetPlaceUsable(bucket, world);
 }
 
 bool Player::CanResummonPet(uint32 spellid)
@@ -16395,7 +16536,7 @@ bool Player::s_mwClassPetsEnabled = false;
 
 void Player::LoadClassPetsConfig()
 {
-    s_mwClassPetsEnabled = sConfigMgr->GetOption<bool>("MW.ClassPets.Enable", false, false);
+    s_mwClassPetsEnabled = sConfigMgr->GetOption<bool>("MW.ClassPets.Enable", true, false);
     LOG_INFO("server.loading", "MergedWorlds 24-P3: class pets {} (MW.ClassPets.Enable = {})",
         s_mwClassPetsEnabled ? "on: one pet out per seated class" : "off: one pet out (stock)", s_mwClassPetsEnabled ? 1 : 0);
 }
@@ -16635,6 +16776,7 @@ void Player::_RecordTempUnsummonedPet(uint8 bucket, uint32 petNumber, uint32 spe
     entry.spellId = spellId;
     entry.world = world;
     entry.key = key;
+    entry.waitsForTrigger = false;
 }
 
 void Player::_ClearClassPetState()
@@ -16664,14 +16806,53 @@ uint8 Player::_PetInfoBucket(PetStable::PetInfo const& info, bool& seated, uint8
 
 bool Player::_IsClassPetPlaceUsable(uint8 bucket, uint8 world) const
 {
-    // The character bucket, and an entry whose class is not known (a number a module set through SetTemporaryUnsummonedPetNumber), always
-    if (bucket == MW_PET_BUCKET_CHARACTER || world == MW_CLASS_WORLD_NONE)
-        return true;
-
+    // 24-P6 C1b (Lane Two Q2, Lane Core's amended M1; changes P3a's rule, which took both below as usable everywhere): in a game form only that
+    // form world's class pets.  Not the character bucket (round 40's form put the one pet away), and not an entry whose class is not known (a
+    // number a module set through SetTemporaryUnsummonedPetNumber): the core's generic triggers (a dismount, a vehicle exit, C2's resummon) bring
+    // such an entry back, not the module that set it, so inside a form it would return a pet the form left behind (an EQ orb pet in the City of
+    // Heroes form).  Every module restore path runs after the form is left, so nothing waits on it here
     uint8 const formWorld = GetGameFormWorld();
     if (formWorld != MW_CLASS_WORLD_NONE)
-        return world == formWorld;
+        return bucket != MW_PET_BUCKET_CHARACTER && world == formWorld;
+
+    // Outside a form: the character bucket and an entry of no known class always
+    if (bucket == MW_PET_BUCKET_CHARACTER || world == MW_CLASS_WORLD_NONE)
+        return true;
     return world == MW_WORLD_AZEROTH || world == MW_WORLD_NORRATH;
+}
+
+// MergedWorlds 24-P8a (plan F): each live class pet its own follow angle, in bucket order (Primary, Secondary, Bonus, character): left (stock's
+// pi/2), right, behind, left behind; a lone pet keeps stock's left.  A guardian in the pet slot that is no Pet (a Water Elemental) takes its
+// bucket's place when no class pet holds it (review 1 MINOR 9; one summoned after the class pets keeps stock's angle until the next class pet
+// change).  One whose angle changed and that follows its player follows again on it (MWFollow::SetClassPetAngle); the others take it at their
+// next follow.  added: the pet SetMinion lists now, not on the map yet (Pet::LoadPetFromDB adds it after SetMinion), so GetClassPet cannot
+// find it.  Only with MW.ClassPets.Enable and MW.PetFollow.KeepUp on (with the key 0 a follow relaunch puts stock's angle back); never while
+// the player is not in the world, logs out or is dead (its pets are being removed: review 1 MINOR 8)
+static void SpreadClassPetFollowAngles(Player* player, Pet* added)
+{
+    if (!Player::IsClassPetsEnabled() || !MWFollow::IsEnabled() || !player->IsInWorld() || !player->IsAlive() ||
+        player->GetSession()->PlayerLogout())
+        return;
+
+    constexpr float angles[MAX_MW_PET_BUCKETS] = { PET_FOLLOW_ANGLE, 3.0f * PET_FOLLOW_ANGLE, 2.0f * PET_FOLLOW_ANGLE, 1.5f * PET_FOLLOW_ANGLE };
+    uint8 const addedBucket = added ? player->BucketForPet(added) : MAX_MW_PET_BUCKETS;
+    // Never GetPet() or GetGuardianPet() here: they clear the pet slot when its pet is not on the map, and the pet a summon or a load adds is not on
+    // it yet (24-P6 trial t1key1: every new class pet lost its slot to that and was removed at its first update)
+    Guardian* slotGuardian = nullptr;
+    if (Creature* slotCreature = ObjectAccessor::GetCreatureOrPetOrVehicle(*player, player->GetPetGUID()))
+        if (slotCreature->HasUnitTypeMask(UNIT_MASK_GUARDIAN) && !slotCreature->IsPet())
+            slotGuardian = static_cast<Guardian*>(slotCreature);
+    uint8 const slotGuardianBucket = slotGuardian ? player->BucketForMinion(slotGuardian) : MAX_MW_PET_BUCKETS;
+
+    uint8 live = 0;
+    for (uint8 bucket = 0; bucket < MAX_MW_PET_BUCKETS; ++bucket)
+    {
+        Minion* minion = bucket == addedBucket ? added : player->GetClassPet(bucket);
+        if (!minion && bucket == slotGuardianBucket)
+            minion = slotGuardian;
+        if (minion)
+            MWFollow::SetClassPetAngle(minion, player, angles[live++]);
+    }
 }
 
 // Unit::SetMinion (both branches), for every Pet this player owns: the live class pet list.  A held pet is listed by its load (Pet::IsMWHeld set
@@ -16681,12 +16862,15 @@ void Player::_OnClassPetMinion(Pet* pet, bool apply)
     if (!pet)
         return;
 
+    MarkClassPetsDirty();                       // MergedWorlds 24-P3c (D.2): 0x568 (nothing while MW.ClassPets.Enable is 0)
+
     ObjectGuid const guid = pet->GetGUID();
     if (!apply)
     {
         for (ObjectGuid& listed : m_mwClassPets)
             if (listed == guid)
                 listed.Clear();
+        SpreadClassPetFollowAngles(this, nullptr);      // 24-P8a (F)
         return;
     }
 
@@ -16714,6 +16898,8 @@ void Player::_OnClassPetMinion(Pet* pet, bool apply)
     }
     else if (s_mwClassPetsEnabled && pet->GetCharmInfo() && m_mwTempUnsummoned[bucket].petNumber == pet->GetCharmInfo()->GetPetNumber())
         m_mwTempUnsummoned[bucket] = MWTempUnsummonedPet();
+
+    SpreadClassPetFollowAngles(this, pet);              // 24-P8a (F)
 }
 
 // M1 row 4 steps (a)-(d): the focused pet is held.  It stays in m_Controlled and on the map (it is not SetMinion'd again); its PetInfo moves
@@ -16739,6 +16925,7 @@ bool Player::_DemoteFocusedPet(Pet* pet, CharacterDatabaseTransaction trans)
     }
 
     pet->SetMWHeld(true);
+    MarkClassPetsDirty();                       // MergedWorlds 24-P3c (D.2): 0x568's held flag
     uint32 const petNumber = pet->GetCharmInfo() ? pet->GetCharmInfo()->GetPetNumber() : 0;
     if (m_petStable && m_petStable->CurrentPet && m_petStable->CurrentPet->PetNumber == petNumber)
     {
@@ -16886,6 +17073,7 @@ bool Player::SetFocusedPet(ObjectGuid guid)
     if (GetGroup())
         SetGroupUpdateFlag(GROUP_UPDATE_PET);
 
+    MarkClassPetsDirty();                       // MergedWorlds 24-P3c (D.2): 0x568's focused flag
     LOG_DEBUG("entities.pet", "MergedWorlds 24-P3: {} focused pet {} (number {}, bucket {})", GetName(), newPet->GetEntry(), petNumber,
         uint32(m_mwFocusedBucket));
     return true;
@@ -16894,7 +17082,7 @@ bool Player::SetFocusedPet(ObjectGuid guid)
 // One live class pet put away temporarily (UnsummonPetTemporaryIfAny for each, the near teleport per pet, R-T3 out of range): its bucket's entry
 // recorded unless one is there (stock's "first number wins"), then removed as current (a held pet saves slot 101; its PetInfo stays in ClassPets).
 // No handover: PET_SAVE_AS_CURRENT is not a permanent removal (MF1 must 1)
-void Player::_TempUnsummonClassPet(Pet* pet)
+void Player::_TempUnsummonClassPet(Pet* pet, bool outOfRange /*= false*/)
 {
     if (!pet || pet->m_removed)
         return;
@@ -16907,6 +17095,7 @@ void Player::_TempUnsummonClassPet(Pet* pet)
     {
         _RecordTempUnsummonedPet(bucket, pet->GetCharmInfo()->GetPetNumber(), pet->GetUInt32Value(UNIT_CREATED_BY_SPELL), pet->GetMWClassWorld(),
             pet->GetMWClassKey());
+        m_mwTempUnsummoned[bucket].waitsForTrigger = outOfRange;
         if (!pet->IsMWHeld())
             SetLastPetSpell(pet->GetUInt32Value(UNIT_CREATED_BY_SPELL));   // the focused pet, as stock
     }
@@ -17076,6 +17265,306 @@ void Player::_UpdateClassPetHandover()
             return;
         }
     }
+}
+
+// ---- MergedWorlds 24-P3c: the wire (0x568 / 0x569), GetPetForSpell, the E-row helpers (BUILD-PLAN-24P3c sections 2-4) ---------------------
+
+void Player::BuildClassPetsEntries(std::vector<MWClassPetWireEntry>& entries)
+{
+    entries.clear();
+    if (!IsInWorld())
+        return;
+
+    // Kind 1: every live class pet, the focused one first, then the held ones by bucket (GetClassPets' order).  A focused guardian pet that is
+    // not a Pet (a Water Elemental) is no class pet: it is the client's "pet" unit, not listed
+    Pet* const focused = GetPet();
+    for (Pet* pet : GetClassPets())
+    {
+        if (entries.size() >= MAX_MW_PET_BUCKETS)
+            break;
+        MWClassPetWireEntry entry;
+        entry.guid = pet->GetGUID();
+        entry.kind = MW_CLASS_PETS_KIND_CLASS_PET;
+        if (pet == focused)
+            entry.flags |= MW_CLASS_PETS_FLAG_FOCUSED;
+        if (pet->IsMWHeld())
+            entry.flags |= MW_CLASS_PETS_FLAG_HELD;
+        if (!pet->IsAlive())
+            entry.flags |= MW_CLASS_PETS_FLAG_DEAD;
+        if (pet->IsPermanentPetFor(this))
+            entry.flags |= MW_CLASS_PETS_FLAG_PERMANENT;
+        if (pet->isTemporarySummoned())
+            entry.flags |= MW_CLASS_PETS_FLAG_TEMPORARY;
+
+        uint8 bucket = _ClassPetBucket(pet->GetGUID());
+        if (bucket >= MAX_MW_PET_BUCKETS)
+            bucket = BucketForPet(pet);
+        entry.seat = bucket;
+        // A seat's class from the class set; the character bucket's from the pet's own stamp (255 / 0: none)
+        if (bucket < MAX_MW_CLASS_SLOTS && m_mwClassSet.slots[bucket].IsSet())
+        {
+            entry.world = m_mwClassSet.slots[bucket].cls.world;
+            entry.classKey = m_mwClassSet.slots[bucket].key;
+        }
+        else
+        {
+            entry.world = pet->GetMWClassWorld();
+            entry.classKey = entry.world == MW_CLASS_WORLD_NONE ? 0 : pet->GetMWClassKey();
+        }
+        entry.entry = pet->GetEntry();
+        entries.push_back(entry);
+    }
+
+    // MergedWorlds 24-P3c (G, 8k C2): kind 2, every module guardian the player owns whose row has MW_MODULE_GUARDIAN_LISTED, the living first,
+    // then in guid order (MWModuleGuardians::ForEachListed), at most MW_CLASS_PETS_MAX_LISTED_GUARDIANS.  Never held, never focused (RequestClassPetFocus refuses)
+    uint32 overCap = 0;
+    std::vector<Unit*> charms;      // T1314 (Meta 72 Puppetmaster), listed below: their places count
+    MWMetaPetKeys::GetListedCharms(this, charms);
+    uint32 listedGuardians = uint32(charms.size());
+    MWModuleGuardians::ForEachListed(this, [&](Guardian* guardian)
+    {
+        if (listedGuardians >= MW_CLASS_PETS_MAX_LISTED_GUARDIANS)
+        {
+            ++overCap;
+            return;
+        }
+        MWClassPetWireEntry entry;
+        entry.guid = guardian->GetGUID();
+        entry.kind = MW_CLASS_PETS_KIND_MODULE_GUARDIAN;
+        if (!guardian->IsAlive())
+            entry.flags |= MW_CLASS_PETS_FLAG_DEAD;
+        if (guardian->GetTimer() > 0)
+            entry.flags |= MW_CLASS_PETS_FLAG_TEMPORARY;
+        entry.seat = MW_CLASS_PETS_SEAT_NONE;
+        entry.world = MWModuleGuardians::GetWorld(guardian);
+        entry.classKey = 0;
+        entry.entry = guardian->GetEntry();
+        entries.push_back(entry);
+        ++listedGuardians;
+    });
+
+    // MergedWorlds T1314 (Meta 72 Puppetmaster): kind 2 too, both charms while there are two (the client's "pet" unit is only the first)
+    for (Unit* charm : charms)
+    {
+        MWClassPetWireEntry entry;
+        entry.guid = charm->GetGUID();
+        entry.kind = MW_CLASS_PETS_KIND_MODULE_GUARDIAN;
+        if (!charm->IsAlive())
+            entry.flags |= MW_CLASS_PETS_FLAG_DEAD;
+        entry.seat = MW_CLASS_PETS_SEAT_NONE;
+        entry.entry = charm->GetEntry();
+        entries.push_back(entry);
+    }
+    if (overCap)
+        LOG_DEBUG("entities.pet", "MergedWorlds 24-P3c (G): {} has {} listed module guardian(s) past the {} 0x568 lists", GetName(), overCap,
+            uint32(MW_CLASS_PETS_MAX_LISTED_GUARDIANS));
+}
+
+void Player::BuildClassPetsPacket(WorldPacket& data, std::vector<MWClassPetWireEntry> const& entries)
+{
+    data << uint8(MW_CLASS_PETS_VERSION);
+    data << uint8(MW_CLASS_PETS_ENTRY_SIZE);
+    data << uint8(entries.size());
+    for (MWClassPetWireEntry const& entry : entries)
+    {
+        data << uint64(entry.guid.GetRawValue());
+        data << uint8(entry.kind);
+        data << uint8(entry.flags);
+        data << uint8(entry.seat);
+        data << uint8(entry.world);
+        data << uint32(entry.classKey);
+        data << uint32(entry.entry);
+    }
+}
+
+// D.2: the currency rule (PlayerUpdates.cpp, 21.1): the first Update that sees a mark notes the map's object update pass; the list goes at the
+// first Update after that pass has moved on, so a new pet's create block reaches the client before the 0x568 that names it
+void Player::_SendClassPetsIfDue()
+{
+    if (!s_mwClassPetsEnabled)
+        return;
+
+    Map* const map = FindMap();
+    if (!map)
+        return;                                 // the mark waits
+
+    uint32 const objectUpdatePass = map->GetObjectUpdatePass();
+    if (m_mwClassPetsDue && objectUpdatePass != m_mwClassPetsDuePass)
+    {
+        m_mwClassPetsDue = false;
+        bool const resend = m_mwClassPetsResend;
+        m_mwClassPetsResend = false;
+
+        std::vector<MWClassPetWireEntry> entries;
+        BuildClassPetsEntries(entries);
+        WorldPacket data(SMSG_MW_CLASS_PETS, 3 + entries.size() * MW_CLASS_PETS_ENTRY_SIZE);
+        BuildClassPetsPacket(data, entries);
+
+        bool const same = m_mwClassPetsSentCount && data.size() == m_mwClassPetsLastSent.size() &&
+            std::equal(m_mwClassPetsLastSent.begin(), m_mwClassPetsLastSent.end(), data.contents());
+        if (!same || resend)
+        {
+            m_mwClassPetsLastSent.assign(data.contents(), data.contents() + data.size());
+            ++m_mwClassPetsSentCount;
+            SendDirectMessage(&data);
+        }
+    }
+    if (m_mwClassPetsDirty)
+    {
+        m_mwClassPetsDirty = false;
+        if (!m_mwClassPetsDue)
+        {
+            m_mwClassPetsDue = true;
+            m_mwClassPetsDuePass = objectUpdatePass;
+        }
+    }
+}
+
+// D.3 step 4, shared by 0x569 (WorldSession::HandleMWPetFocusOpcode) and GM .mwpet focus.  The in-world and teleport test first, before any read
+// of the class pet list (THREAD answer 1); allowed in combat, refused while a charm holds the bar (Lane Core Q-L)
+MWClassPetFocusResult Player::RequestClassPetFocus(ObjectGuid guid)
+{
+    if (!s_mwClassPetsEnabled)
+        return MW_CLASS_PET_FOCUS_DISABLED;
+    if (!IsInWorld() || IsBeingTeleported())
+        return MW_CLASS_PET_FOCUS_NOT_IN_WORLD;
+
+    Pet* pet = guid.IsPet() && IsClassPet(guid) ? ObjectAccessor::GetPet(*this, guid) : nullptr;
+    if (!pet || pet->m_removed)
+    {
+        // MergedWorlds 24-P3c (G, 8k C2): a module guardian (kind 2) is listed, never focused
+        Unit* unit = guid ? ObjectAccessor::GetUnit(*this, guid) : nullptr;
+        return (unit && MWModuleGuardians::IsOwnedBy(unit, this)) ? MW_CLASS_PET_FOCUS_MODULE_GUARDIAN : MW_CLASS_PET_FOCUS_NOT_CLASS_PET;
+    }
+    if (GetCharmGUID())
+        return MW_CLASS_PET_FOCUS_CHARMED;
+    if (GetPetGUID() == guid)
+        return MW_CLASS_PET_FOCUS_ALREADY_FOCUSED;
+    return SetFocusedPet(guid) ? MW_CLASS_PET_FOCUS_OK : MW_CLASS_PET_FOCUS_FAILED;
+}
+
+char const* Player::GetClassPetFocusResultText(MWClassPetFocusResult result)
+{
+    switch (result)
+    {
+        case MW_CLASS_PET_FOCUS_OK:                 return "focused";
+        case MW_CLASS_PET_FOCUS_DISABLED:           return "refused: class pets are off (MW.ClassPets.Enable = 0)";
+        case MW_CLASS_PET_FOCUS_NOT_IN_WORLD:       return "refused: not in world, or in a teleport";
+        case MW_CLASS_PET_FOCUS_NOT_CLASS_PET:      return "refused: not a live class pet of the player";
+        case MW_CLASS_PET_FOCUS_MODULE_GUARDIAN:    return "refused: a module guardian (kind 2) is never focused";
+        case MW_CLASS_PET_FOCUS_CHARMED:            return "refused: a charm holds the pet bar";
+        case MW_CLASS_PET_FOCUS_ALREADY_FOCUSED:    return "refused: already focused";
+        case MW_CLASS_PET_FOCUS_FAILED:             return "refused: the focused pet cannot be held";
+        default:                                    return "refused";
+    }
+}
+
+// F.1 steps 1 and 2b (BUILD-PLAN-24P3c 3.0; Q-c4): the seats whose class owns the spell (the spell or its first rank).  None: a spell whose
+// SpellFamilyName is a WoW pet class's (a triggered hunter, warlock, death knight spell no skill line holds) goes to that WoW class's seat
+uint8 Player::_SeatsOwningSpell(SpellInfo const* spellInfo) const
+{
+    if (!spellInfo || !m_mwClassSet.loaded)
+        return 0;
+
+    SpellInfo const* firstRank = spellInfo->GetFirstRankSpell();
+    uint32 const firstRankId = firstRank ? firstRank->Id : spellInfo->Id;
+    uint8 mask = 0;
+    for (uint8 seat = 0; seat < MAX_MW_CLASS_SLOTS; ++seat)
+    {
+        MWActiveClass const& slot = m_mwClassSet.slots[seat];
+        if (slot.IsSet() && (sMWClassMgr->ClassOwnsSpell(slot.cls, spellInfo->Id) ||
+            (firstRankId != spellInfo->Id && sMWClassMgr->ClassOwnsSpell(slot.cls, firstRankId))))
+            mask |= uint8(1 << seat);
+    }
+    if (mask)
+        return mask;
+
+    uint32 const wowClass = Pet::GetWowPetClassOfFamily(spellInfo->SpellFamilyName);
+    if (!wowClass)
+        return 0;
+    for (uint8 seat = 0; seat < MAX_MW_CLASS_SLOTS; ++seat)
+    {
+        MWActiveClass const& slot = m_mwClassSet.slots[seat];
+        if (slot.IsSet() && slot.cls.world == MW_WORLD_AZEROTH && slot.cls.id == wowClass)
+            mask |= uint8(1 << seat);
+    }
+    return mask;
+}
+
+Guardian* Player::GetGuardianPetForSpell(SpellInfo const* spellInfo) const
+{
+    Guardian* focused = GetGuardianPet();
+    if (!s_mwClassPetsEnabled)
+        return focused;
+
+    uint8 const owners = _SeatsOwningSpell(spellInfo);
+    if (!owners)
+        return focused;                         // step 2: no seated class owns it (an item's, a racial's)
+
+    // Step 3: the focused pet (or guardian pet: a Water Elemental) when its bucket owns it (the tie-break between two owning seats)
+    if (focused)
+    {
+        uint8 const bucket = BucketForMinion(focused);
+        if (bucket < MAX_MW_CLASS_SLOTS && (owners & (1 << bucket)))
+            return focused;
+    }
+    // Step 4: the first owning seat's live class pet
+    for (uint8 seat = 0; seat < MAX_MW_CLASS_SLOTS; ++seat)
+        if (owners & (1 << seat))
+            if (Pet* pet = GetClassPet(seat))
+                return pet;
+    return nullptr;                             // step 5 (Q-c5): an owning class has no pet out
+}
+
+Pet* Player::GetPetForSpell(SpellInfo const* spellInfo) const
+{
+    Pet* focused = GetPet();
+    if (!s_mwClassPetsEnabled)
+        return focused;
+
+    uint8 const owners = _SeatsOwningSpell(spellInfo);
+    if (!owners)
+        return focused;
+
+    if (focused)
+    {
+        uint8 const bucket = BucketForMinion(focused);
+        if (bucket < MAX_MW_CLASS_SLOTS && (owners & (1 << bucket)))
+            return focused;
+    }
+    for (uint8 seat = 0; seat < MAX_MW_CLASS_SLOTS; ++seat)
+        if (owners & (1 << seat))
+            if (Pet* pet = GetClassPet(seat))
+                return pet;
+    return nullptr;
+}
+
+Pet* Player::GetHunterClassPet() const
+{
+    if (!s_mwClassPetsEnabled)
+        return GetPet();
+
+    for (Pet* pet : GetClassPets())
+        if (pet->getPetType() == HUNTER_PET)
+            return pet;
+    // No WoW Hunter seated: the one pet as stock (its bucket is the character bucket); a Hunter seated with its pet not out: none
+    return HasHunterPetBucket() ? nullptr : GetPet();
+}
+
+std::vector<Pet*> Player::GetClassPetsOrPet() const
+{
+    if (s_mwClassPetsEnabled)
+        return GetClassPets();
+
+    std::vector<Pet*> pets;
+    if (Pet* pet = GetPet())
+        pets.push_back(pet);
+    return pets;
+}
+
+bool Player::IsClassPetsCommandTarget(Unit const* unit) const
+{
+    return s_mwClassPetsEnabled && unit && unit->IsPet() && IsClassPet(unit->GetGUID());
 }
 
 bool Player::CanSeeSpellClickOn(Creature const* c) const

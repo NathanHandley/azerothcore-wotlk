@@ -812,6 +812,9 @@ void Pet::DeleteFromDB(ObjectGuid::LowType guidlow)
 void Pet::setDeathState(DeathState s, bool /*despawn = false*/)                       // overwrite virtual Creature::setDeathState and Unit::setDeathState
 {
     Creature::setDeathState(s);
+    // MergedWorlds 24-P3c (D.2): 0x568's dead flag (nothing while MW.ClassPets.Enable is 0)
+    if (Player* owner = GetOwner())
+        owner->MarkClassPetsDirty();
     if (getDeathState() == DeathState::Corpse)
     {
         if (getPetType() == HUNTER_PET)
@@ -868,7 +871,7 @@ void Pet::Update(uint32 diff)
                 bool const mwHeld = owner && IsMWHeld() && GetOwnerGUID() == owner->GetGUID();
                 if (mwHeld && !IsWithinDistInMap(owner, GetMap()->GetVisibilityRange()) && !isPossessed())
                 {
-                    owner->_TempUnsummonClassPet(this);
+                    owner->_TempUnsummonClassPet(this, true);
                     return;
                 }
 
@@ -2385,6 +2388,13 @@ void Pet::resetTalentsForAllPetsOf(Player* owner, Pet* onlinePet /*= nullptr*/)
         petIds.insert(unslottedPet.PetNumber);
     }
 
+    // MergedWorlds 24-P3c (E, B13; R1 E Pet.cpp:2211): the held class pets' rows (slot 101) too.  Empty while MW.ClassPets.Enable is 0 (a 101 row is
+    // read as 100 then, P3a review 4)
+    for (PetStable::PetInfo const& classPet : petStable->ClassPets)
+    {
+        petIds.insert(classPet.PetNumber);
+    }
+
     // now need only reset for offline pets (all pets except online case)
     if (onlinePet)
     {
@@ -2752,17 +2762,62 @@ void Pet::ResolveMWClassOwner(Player const* owner, uint32 spellId, uint32 creatu
     }
     // Chunk 24-P1b (TODO T312): a world module's answer, taken only for a class seated now (the dispatcher checks it; the slot gives the key)
     MWClassId const named = sMWClassMgr->GetPetOwnerClass(owner, spellId, creatureEntry);
-    if (!named.IsSet())
-        return;
+    if (named.IsSet())
+        for (MWActiveClass const& slot : owner->GetClassSet().slots)
+        {
+            if (slot.IsSet() && slot.cls == named)
+            {
+                world = slot.cls.world;
+                key = slot.key;
+                return;
+            }
+        }
+    // MergedWorlds 24-P3c (r24p3c-c3t F-f): a triggered pet summon no skill line holds (PlanSwitchPets asks the same)
+    ResolveOwnerBySpellFamily(owner, spellId, world, key);
+}
+
+uint32 Pet::GetWowPetClassOfFamily(uint32 spellFamily)
+{
+    switch (spellFamily)
+    {
+        case SPELLFAMILY_MAGE:          return CLASS_MAGE;
+        case SPELLFAMILY_WARLOCK:       return CLASS_WARLOCK;
+        case SPELLFAMILY_PRIEST:        return CLASS_PRIEST;
+        case SPELLFAMILY_DRUID:         return CLASS_DRUID;
+        case SPELLFAMILY_HUNTER:        return CLASS_HUNTER;
+        case SPELLFAMILY_SHAMAN:        return CLASS_SHAMAN;
+        case SPELLFAMILY_DEATHKNIGHT:   return CLASS_DEATH_KNIGHT;
+        default:                        return 0;
+    }
+}
+
+// MergedWorlds 24-P3c (r24p3c-c3t F-f): a Death Knight's lasting ghoul is made by 52150, which Raise Dead 46584 triggers and no skill line holds, so
+// the steps before this one left it to no class: it was in the character bucket, where Death Pact did not find it, and stayed out through a class
+// switch.  Such a spell is its family's seated WoW class's.  Only a spell that makes a Pet (a guardian pet, such as a Water Elemental, keeps the
+// character bucket), and only with class pets on: with MW.ClassPets.Enable 0 the stamps are as before
+bool Pet::ResolveOwnerBySpellFamily(Player const* owner, uint32 spellId, uint8& world, uint32& key)
+{
+    if (!owner || !Player::IsClassPetsEnabled())
+        return false;
+
+    SpellInfo const* spellInfo = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    if (!spellInfo || !spellInfo->HasEffect(SPELL_EFFECT_SUMMON_PET))
+        return false;
+
+    uint32 const wowClass = GetWowPetClassOfFamily(spellInfo->SpellFamilyName);
+    if (!wowClass)
+        return false;
+
     for (MWActiveClass const& slot : owner->GetClassSet().slots)
     {
-        if (slot.IsSet() && slot.cls == named)
+        if (slot.IsSet() && slot.cls.world == MW_WORLD_AZEROTH && slot.cls.id == wowClass)
         {
             world = slot.cls.world;
             key = slot.key;
-            return;
+            return true;
         }
     }
+    return false;
 }
 
 void Pet::_ResolveMWClassOwner(Player const* owner)

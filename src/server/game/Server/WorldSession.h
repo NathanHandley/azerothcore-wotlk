@@ -474,7 +474,10 @@ struct MWRaceChangeOptions
 {
     bool moveSavedPosition = true;      // PLAN-1827-1 Q5: the faction part moves the saved position to the capital (the service: only when saved in Azeroth)
     bool resetAzerothPosition = false;  // Q5: the faction part makes world 0's mw_character_world_position row (sub 0) the capital
-    bool convertKeptMail = false;       // Q3 ruling: the faction part converts the items in the character's MW kept mails (IsMWKeptMail)
+    bool convertMail = false;           // T1312: the faction part converts the items in the character's mails, but those of an unpaid cash on delivery
+    bool convertOwned = false;          // T1312: and every other item the character owns (put-away worn sets, old profiles); not the mails', not the account bank's
+    bool keepArenaTeams = false;        // T1312: the faction part leaves the arena teams alone (the service: with AllowTwoSide.Interaction.Arena, as the guild)
+    bool keepWithoutCounterpart = false; // T1312: an item whose pair is only a placeholder (the stock table's coin, cloth and tabard) stays as it is
 };
 
 struct PacketCounter
@@ -830,6 +833,11 @@ public:                                                 // opcodes handlers
         std::string const& knownTitlesStr, CharacterDatabaseTransaction trans, MWRaceChangeOptions const& mw = {});
 
     void SendCharCreate(ResponseCodes result);
+    // MW-DEV T1316: SMSG_MW_CREATE_NOTICE (0x574; the wire is at the definition, CharacterHandler.cpp), at the character list only.  SendMWClosedClasses:
+    // the classes of one world this account may not take yet, each with a player's reason (an empty list says none; each message replaces the world's
+    // last).  SetMWCreateRefusalText: from CanCreateCharacterWithSections, a text for the player that goes out just before the refusal's SMSG_CHAR_CREATE
+    void SendMWClosedClasses(uint8 world, std::vector<std::pair<uint16, std::string>> const& closedClasses);
+    void SetMWCreateRefusalText(std::string text) { _mwCreateRefusalText = std::move(text); }
     void SendCharDelete(ResponseCodes result);
     void SendCharLoginFailed(LoginFailureReason reason);
     void SendCharRename(ResponseCodes result, CharacterRenameInfo const* renameInfo);
@@ -1106,6 +1114,7 @@ public:                                                 // opcodes handlers
     void HandleMWLinkCastIntentOpcode(WorldPacket& recvPacket);   // MergedWorlds Ability Link (research 29, 29-E1): CMSG_MW_LINK_CAST_INTENT
     void HandleMWActionLinkSetOpcode(WorldPacket& recvPacket);    // MergedWorlds Ability Link (research 29, 29-E1): CMSG_MW_ACTION_LINK_SET
     void HandleMWApparitionSettingsOpcode(WorldPacket& recvPacket); // MergedWorlds 29-L T2: CMSG_MW_APPARITION_SETTINGS (Handlers\AbilityLinkHandler.cpp)
+    void HandleMWPetFocusOpcode(WorldPacket& recvPacket);         // MergedWorlds 24-P3c: CMSG_MW_PET_FOCUS (Handlers\PetHandler.cpp)
     void HandleMWTransmogConsumeOpcode(WorldPacket& recvPacket);  // MW-DEV 66d transmog (research 20 T.4): CMSG_MW_TRANSMOG_CONSUME (Handlers\MWTransmogHandler.cpp)
     void HandleMWTransmogApplyOpcode(WorldPacket& recvPacket);    // MW-DEV 66e-1 transmog (66e design 7.2, E18): CMSG_MW_TRANSMOG_APPLY (Handlers\MWTransmogHandler.cpp)
     void HandleMWTransmogListOpcode(WorldPacket& recvPacket);     // MW-DEV 66e-2 transmog (66e design 7.2, E7, E20): CMSG_MW_TRANSMOG_LIST (Handlers\MWTransmogHandler.cpp)
@@ -1475,6 +1484,7 @@ private:
     GuidSet _legitCharacters;
 
     // MW-DEV 18.15a: the framed character list (Handlers\MWCharEnum.h)
+    std::string _mwCreateRefusalText;               // MW-DEV T1316: SetMWCreateRefusalText, for the creation being judged only
     bool _mwEnumAnnounced = false;
     // MW-DEV 18.30c: the session play set (PlaysWorld; review N2).  Session memory only: it describes the client's install, not the account, so
     // nothing is saved and a new session starts with none (the fallback).  Written at the glue only (ApplyMWPlaySet: the world thread, never while a
@@ -1490,6 +1500,7 @@ private:
     // MW-DEV 18.27 1A (Handlers\MWCharacterService.cpp): one character service request per session.  Set when its read is queued, cleared on every
     // exit after that (each refusal, the database failure, the commit's answer); the session's world thread only
     bool _mwServiceInFlight = false;
+    ObjectGuid _mwRaceChangeCommitting;     // 18.27 piece 2: the character whose Race change is being committed: its login waits (HandlePlayerLoginOpcode)
     uint32 _mwTransmogConsumeMS = 0;                    // MW-DEV 66d: the last accepted CMSG_MW_TRANSMOG_CONSUME (getMSTime), for its 200 ms limit
     uint32 _mwTransmogApplyMS = 0;                      // MW-DEV 66e-1 (E23): the last accepted CMSG_MW_TRANSMOG_APPLY (getMSTime; 0: none), one per 250 ms
     uint32 _mwTransmogListMS = 0;                       // MW-DEV 66e-2 (7.2): the last accepted CMSG_MW_TRANSMOG_LIST (getMSTime; 0: none), one per 100 ms
@@ -1497,6 +1508,9 @@ private:
     uint32 _mwClassPairMS = 0;                          // MW-DEV 68a: the last accepted CMSG_MW_CLASS_PAIR (getMSTime; 0: none), one per 250 ms
     uint32 _mwEquipSetMS = 0;                           // MW-DEV 67a: the last accepted CMSG_MW_EQUIP_SET (getMSTime; 0: none), one per 250 ms
     uint32 _mwTransmogOutfitUseMS = 0;                  // MW-DEV 66e-2 (E23): the last accepted CMSG_MW_TRANSMOG_OUTFIT_USE, one per 250 ms
+    // MergedWorlds 24-P3c (D.3, Lane Core Q-L): CMSG_MW_PET_FOCUS's token bucket (4, then one per 250 ms; PetHandler.cpp), this session's only
+    uint32 _mwPetFocusTokens = 4;
+    uint64 _mwPetFocusRefillMs = 0;
 
     ObjectGuid::LowType m_GUIDLow;                     // set logined or recently logout player (while m_playerRecentlyLogout set)
     Player* _player;

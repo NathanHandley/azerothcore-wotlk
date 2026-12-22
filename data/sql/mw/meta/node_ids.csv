@@ -387,7 +387,7 @@ heavy-light/spoke-mid/1|Energy|481|1|
 heavy-light/spoke-mid/2|Energy|482|1|
 heavy-light/spoke-mid/3|Energy|483|1|
 heavy-light/inner-keystone/1|Energy|484|1|
-channeler-s-focus|Channeler's Focus|485|1|
+stabilized-assault|Stabilized Assault|485|1|
 long-stride|Long Stride|486|1|
 blitz|Blitz|487|1|
 pounce|Pounce|488|1|
@@ -439,4 +439,64 @@ killer-instinct|Killer Instinct|533|1|
 slaughter|Slaughter|534|1|
 light/outer-keystone/1|Haste|535|1|
 light/outer-keystone/2|Haste|536|1|
-lock-in|Lock In|537|1|
+careful-strikes|Careful Strikes|537|1|
+light-caster/inner-keystone/2|Focus|538|3|
+light-caster/inner-keystone/3|Accuracy|539|3|
+light-caster/inner-keystone/4|Focus|540|3|
+light-caster/inner-keystone/5|Accuracy|541|3|
+light-caster/middle-keystone/3|Focus|542|3|
+light-caster/middle-keystone/4|Focus|543|3|
+light-caster/middle-keystone/5|Focus|544|3|
+light-caster/outer-keystone/3|Accuracy|545|3|
+light-caster/outer-keystone/4|Accuracy|546|3|
+light-caster/outer-keystone/5|Accuracy|547|3|
+caster/inner-keystone/4|Cast|548|3|
+caster/inner-keystone/5|Recovery|549|3|
+caster/outer-keystone/3|Recovery|550|3|
+caster/outer-keystone/4|Recovery|551|3|
+caster/outer-keystone/5|Recovery|552|3|
+caster-support/inner-keystone/2|Clarity|553|3|
+caster-support/inner-keystone/3|Persistence|554|3|
+caster-support/inner-keystone/4|Clarity|555|3|
+caster-support/inner-keystone/5|Persistence|556|3|
+caster-support/middle-keystone/3|Clarity|557|3|
+caster-support/middle-keystone/4|Clarity|558|3|
+caster-support/middle-keystone/5|Clarity|559|3|
+caster-support/outer-keystone/3|Persistence|560|3|
+caster-support/outer-keystone/4|Persistence|561|3|
+caster-support/outer-keystone/5|Persistence|562|3|
+support/inner-keystone/4|Aid|563|3|
+support/inner-keystone/5|Resilience|564|3|
+support/outer-keystone/3|Resilience|565|3|
+support/outer-keystone/4|Resilience|566|3|
+support/outer-keystone/5|Resilience|567|3|
+heavy-support/inner-keystone/2|Mana|568|3|
+heavy-support/inner-keystone/3|Regeneration|569|3|
+heavy-support/inner-keystone/4|Mana|570|3|
+heavy-support/inner-keystone/5|Regeneration|571|3|
+heavy-support/middle-keystone/3|Mana|572|3|
+heavy-support/middle-keystone/4|Mana|573|3|
+heavy-support/middle-keystone/5|Mana|574|3|
+heavy-support/outer-keystone/3|Regeneration|575|3|
+heavy-support/outer-keystone/4|Regeneration|576|3|
+heavy-support/outer-keystone/5|Regeneration|577|3|
+heavy/inner-keystone/4|Endurance|578|3|
+heavy/inner-keystone/5|Hardiness|579|3|
+heavy/outer-keystone/3|Hardiness|580|3|
+heavy/outer-keystone/4|Hardiness|581|3|
+heavy/outer-keystone/5|Hardiness|582|3|
+heavy-light/inner-keystone/2|Energy|583|3|
+heavy-light/inner-keystone/3|Opportunity|584|3|
+heavy-light/inner-keystone/4|Energy|585|3|
+heavy-light/inner-keystone/5|Opportunity|586|3|
+heavy-light/middle-keystone/3|Energy|587|3|
+heavy-light/middle-keystone/4|Energy|588|3|
+heavy-light/middle-keystone/5|Energy|589|3|
+heavy-light/outer-keystone/3|Opportunity|590|3|
+heavy-light/outer-keystone/4|Opportunity|591|3|
+heavy-light/outer-keystone/5|Opportunity|592|3|
+light/inner-keystone/4|Strike|593|3|
+light/inner-keystone/5|Haste|594|3|
+light/outer-keystone/3|Haste|595|3|
+light/outer-keystone/4|Haste|596|3|
+light/outer-keystone/5|Haste|597|3|

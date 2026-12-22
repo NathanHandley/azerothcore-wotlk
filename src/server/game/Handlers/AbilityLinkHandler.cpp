@@ -1,9 +1,14 @@
 /*
  * MergedWorlds 29-E1 (research 29 section 5): the Ability Link's two client messages.  The rules are MWAbilityLink's (PlayerAbilityLink.cpp).
  *
- *   0x561 CMSG_MW_LINK_CAST_INTENT  u8 version (>= 1), u8 cast count, u32 trigger, u32 partner, u8 source (0-119 button; 0xFE macro, refused in
- *                                   29-E1).  PROCESS_THREADSAFE: read on the map thread right before the CMSG_CAST_SPELL it goes with.
- *   0x562 CMSG_MW_ACTION_LINK_SET   u8 version (>= 1), u8 button (0-119), u32 trigger (the button's spell), u32 partner (0 unlinks).
+ *   0x561 CMSG_MW_LINK_CAST_INTENT  u8 version (>= 1), u8 cast count, u32 trigger, u32 partner, u8 source (0-119 button; 0xFE macro, 29-L
+ *                                   T4), then (29-L C3, PLAN-29L 2.5, Q-R2) a packed guid: the client's focus when the link's mode is
+ *                                   Focus, else 0 (one byte 0x00).  11 bytes without the tail (a 29-E1 client: no focus), 12-19 with it.
+ *                                   A macro has no stored link (the pair's default mode, flags 0): its tail is skipped unread.
+ *                                   PROCESS_THREADSAFE: read on the map thread right before the CMSG_CAST_SPELL it goes with.
+ *   0x562 CMSG_MW_ACTION_LINK_SET   u8 version (>= 1), u8 button (0-119), u32 trigger (the button's spell), u32 partner (0 unlinks), then (29-L
+ *                                   C3) u8 target mode (MWAbilityLink::TargetMode, 0 the pair's default) and u8 link flags (bit 0 Prevent Cast,
+ *                                   bit 1 Skip on crowd control).  10 bytes without the tail (mode 0, flags 0), 12 with it.
  *                                   PROCESS_THREADUNSAFE, as CMSG_SET_ACTION_BUTTON.  A refusal gives one chat line; 0x563 follows either way.
  *                                   29-E2b: a token bucket (8 sets, then one per 125 ms).  A set refused for rate gives no chat line and no 0x563
  *                                   at once: one coalesced 0x563 is owed (the next handled set's echo, or the player's update once a token is back;
@@ -33,6 +38,20 @@ void WorldSession::HandleMWLinkCastIntentOpcode(WorldPacket& recvData)
     uint32 partner = 0;
     uint8 source = 0;
     recvData >> version >> castCount >> trigger >> partner >> source;
+    // MergedWorlds 29-L C3 (PLAN-29L 2.5, Q-R2): the focus guid, packed, when the client sent the tail (a 29-E1 client sends 11 bytes: no focus)
+    // A truncated tail (the mask names more bytes than remain) reads as no focus rather than dropping the intent (Lane RO's C3 review, N2)
+    // 29-L T4 (PLAN-29L 2.12): a macro press uses the pair's default mode, never Focus: its tail is not read
+    ObjectGuid focus;
+    if (source != MWAbilityLink::LINK_SOURCE_MACRO && recvData.rpos() < recvData.size())
+    {
+        uint8 const mask = recvData.read<uint8>(recvData.rpos());
+        size_t need = 1;
+        for (uint8 bit = 0; bit < 8; ++bit)
+            if (mask & (1 << bit))
+                ++need;
+        if (recvData.size() - recvData.rpos() >= need)
+            recvData >> focus.ReadAsPacked();
+    }
     recvData.rfinish();     // a later version's extra bytes
 
     Player* player = GetPlayer();
@@ -40,9 +59,9 @@ void WorldSession::HandleMWLinkCastIntentOpcode(WorldPacket& recvData)
         return;
 
     std::string why;
-    if (!MWAbilityLink::StoreIntent(player, castCount, trigger, partner, source, false, why))
-        LOG_DEBUG("server.mwlink", "0x561 from {} ({}): intent cast count {} trigger {} partner {} source {} dropped: {}", player->GetName(),
-            player->GetGUID().GetCounter(), castCount, trigger, partner, source, why);
+    if (!MWAbilityLink::StoreIntent(player, castCount, trigger, partner, source, false, why, focus))
+        LOG_DEBUG("server.mwlink", "0x561 from {} ({}): intent cast count {} trigger {} partner {} source {} focus {} dropped: {}", player->GetName(),
+            player->GetGUID().GetCounter(), castCount, trigger, partner, source, focus.IsEmpty() ? std::string("none") : focus.ToString(), why);
 }
 
 void WorldSession::HandleMWActionLinkSetOpcode(WorldPacket& recvData)
@@ -52,6 +71,12 @@ void WorldSession::HandleMWActionLinkSetOpcode(WorldPacket& recvData)
     uint32 trigger = 0;
     uint32 partner = 0;
     recvData >> version >> button >> trigger >> partner;
+    // MergedWorlds 29-L C3 (PLAN-29L 2.5): the target mode and the link flags, when the client sent the tail (a 29-E1 client sends 10 bytes: the
+    // pair's default mode, Ignore Triggered, no CC skip)
+    uint8 mode = MWAbilityLink::MODE_DEFAULT;
+    uint8 flags = 0;
+    if (recvData.size() - recvData.rpos() >= 2)
+        recvData >> mode >> flags;
     recvData.rfinish();
 
     Player* player = GetPlayer();
@@ -59,17 +84,17 @@ void WorldSession::HandleMWActionLinkSetOpcode(WorldPacket& recvData)
         return;
 
     std::string why;
-    bool const done = MWAbilityLink::SetLink(player, button, trigger, partner, true, why);
+    bool const done = MWAbilityLink::SetLink(player, button, trigger, partner, true, why, mode, flags);
     // Review S2: a rate-limited message gets no chat line and no INFO log, so a client sending at line rate fills neither.  29-E2b (review R5): it is
     // no longer lost for the client: SetLink marked one 0x563 owed, which the next echo below or the player's update sends
     if (!done && why == MWAbilityLink::SET_REFUSED_TOO_FAST)
     {
-        LOG_DEBUG("server.mwlink", "0x562 from {} ({}): button {} trigger {} partner {}: {}", player->GetName(), player->GetGUID().GetCounter(), button,
-            trigger, partner, why);
+        LOG_DEBUG("server.mwlink", "0x562 from {} ({}): button {} trigger {} partner {} mode {} flags {}: {}", player->GetName(),
+            player->GetGUID().GetCounter(), button, trigger, partner, mode, flags, why);
         return;
     }
-    LOG_INFO("server.mwlink", "0x562 from {} ({}): button {} trigger {} partner {}: {}", player->GetName(), player->GetGUID().GetCounter(), button,
-        trigger, partner, done ? "set" : why);
+    LOG_INFO("server.mwlink", "0x562 from {} ({}): button {} trigger {} partner {} mode {} flags {}: {}", player->GetName(), player->GetGUID().GetCounter(),
+        button, trigger, partner, mode, flags, done ? "set" : why);
     if (!done)
         ChatHandler(this).SendSysMessage("Ability Link refused: " + why);
 

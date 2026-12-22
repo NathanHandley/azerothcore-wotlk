@@ -1827,6 +1827,14 @@ struct MWWorldIDRangeEntry
     uint32    World;                                        // 4        MWWorld
 };
 
+// MergedWorlds 29-L C1 (PLAN-29L 2.10): the spells an Ability Link refuses as utility by id (MWAbilityLink::IsUtilitySpellId): portals,
+// summoning rituals and scripted teleports the effect rule cannot see.  Converter-written (MWLinkExclusionDBC), optional, the client reads the same file
+struct MWLinkExclusionEntry
+{
+    uint32    SpellID;                                      // 0        the record id
+    uint32    Reason;                                       // 1        1 portal, 2 summoning ritual, 3 scripted teleport, 4 other utility (ruled)
+};
+
 // MergedWorlds power types: the registry of the power indexes past the stock seven (MWPowers.h, E:\MW\SHARED.md section 11)
 struct MWPowerTypeEntry
 {

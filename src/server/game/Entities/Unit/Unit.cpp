@@ -45,8 +45,13 @@
 #include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "Log.h"
+#include "MWAbilityLink.h"
 #include "MWCharmSpells.h"
+#include "MWFollow.h"
 #include "MWMeta.h"
+#include "MWMetaLink.h"
+#include "MWMetaMelee.h"
+#include "MWMetaPetKeys.h"
 #include "MWModuleGuardians.h"
 #include "MapMgr.h"
 #include "MoveSpline.h"
@@ -1232,6 +1237,9 @@ uint32 Unit::DealDamage(Unit* attacker, Unit* victim, uint32 damage, CleanDamage
             attacker->GetAI()->DamageDealt(victim, damage, damagetype, damageSchoolMask);
     }
 
+    // MergedWorlds T1314 (Meta 76 Exchange Suffering): what is dealt to a pet goes to its owner, and the other way round
+    damage = MWMetaPetKeys::RedirectDamage(attacker, victim, damage, damagetype, damageSchoolMask, spellProto, durabilityLoss);
+
     // Hook for OnDamage Event
     sScriptMgr->OnDamage(attacker, victim, damage);
 
@@ -1281,7 +1289,9 @@ uint32 Unit::DealDamage(Unit* attacker, Unit* victim, uint32 damage, CleanDamage
                     if (spell->getState() == SPELL_STATE_PREPARING)
                     {
                         uint32 interruptFlags = spell->m_spellInfo->InterruptFlags;
-                        if (interruptFlags & SPELL_INTERRUPT_FLAG_ABORT_ON_DMG)
+                        // MergedWorlds 29-L C4 (D1216): or the partner's flag, for a linked joint cast
+                        if ((interruptFlags & SPELL_INTERRUPT_FLAG_ABORT_ON_DMG) ||
+                            MWAbilityLink::ShouldInterruptJointCast(spell, SPELL_INTERRUPT_FLAG_ABORT_ON_DMG))
                         {
                             victim->InterruptNonMeleeSpells(false);
                         }
@@ -1514,7 +1524,8 @@ uint32 Unit::DealDamage(Unit* attacker, Unit* victim, uint32 damage, CleanDamage
         }
 
         // Rage from damage received
-        if (attacker != victim && victim->HasActivePowerType(POWER_RAGE))
+        // MergedWorlds Meta 66 Reckless Swings: its second hit gives no one a resource
+        if (attacker != victim && victim->HasActivePowerType(POWER_RAGE) && !MWMetaMelee::DamageScope::IsOpen())
         {
             uint32 rageDamage = damage + (cleanDamage ? cleanDamage->absorbed_damage : 0);
             victim->RewardRage(rageDamage, 0, false);
@@ -1542,11 +1553,15 @@ uint32 Unit::DealDamage(Unit* attacker, Unit* victim, uint32 damage, CleanDamage
                         if (spell->getState() == SPELL_STATE_PREPARING)
                         {
                             uint32 interruptFlags = spell->m_spellInfo->InterruptFlags;
-                            if (interruptFlags & SPELL_INTERRUPT_FLAG_ABORT_ON_DMG)
+                            // MergedWorlds 29-L C4 (D1216): or the partner's flag, for a linked joint cast
+                            if ((interruptFlags & SPELL_INTERRUPT_FLAG_ABORT_ON_DMG) ||
+                                MWAbilityLink::ShouldInterruptJointCast(spell, SPELL_INTERRUPT_FLAG_ABORT_ON_DMG))
                             {
                                 victim->InterruptNonMeleeSpells(false);
                             }
-                            else if (interruptFlags & SPELL_INTERRUPT_FLAG_PUSH_BACK)
+                            // MergedWorlds 29-L C5 (D1217): or the partner takes pushback (Spell::Delayed takes the larger delay)
+                            else if ((interruptFlags & SPELL_INTERRUPT_FLAG_PUSH_BACK) ||
+                                MWAbilityLink::ShouldInterruptJointCast(spell, SPELL_INTERRUPT_FLAG_PUSH_BACK))
                             {
                                 spell->Delayed();
                             }
@@ -2043,7 +2058,8 @@ void Unit::CalculateMeleeDamage(Unit* victim, CalcDamageInfo* damageInfo, Weapon
     damageInfo->hitOutCome = RollMeleeOutcomeAgainst(damageInfo->target, damageInfo->attackType);
 
     // If the victim was a sitting player and we didn't roll a miss, then crit.
-    if (sittingVictim && damageInfo->hitOutCome != MELEE_HIT_MISS)
+    // MergedWorlds Meta 68 Careful Strikes: no crit here either
+    if (sittingVictim && damageInfo->hitOutCome != MELEE_HIT_MISS && !MWMetaMelee::IsCarefulHit(this, nullptr, damageInfo->attackType))
     {
         damageInfo->hitOutCome = MELEE_HIT_CRIT;
     }
@@ -2519,8 +2535,12 @@ bool Unit::IsDamageReducedByArmor(SpellSchoolMask schoolMask, SpellInfo const* s
     return true;
 }
 
-uint32 Unit::CalcArmorReducedDamage(Unit const* attacker, Unit const* victim, const uint32 damage, SpellInfo const* spellInfo, uint8 attackerLevel, WeaponAttackType /*attackType*/)
+uint32 Unit::CalcArmorReducedDamage(Unit const* attacker, Unit const* victim, const uint32 damage, SpellInfo const* spellInfo, uint8 attackerLevel, WeaponAttackType attackType)
 {
+    // MergedWorlds Meta 68 Careful Strikes: armor takes nothing off
+    if (MWMetaMelee::IsCarefulHit(attacker, spellInfo, attackType))
+        return damage;
+
     float armor = float(victim->GetArmor());
 
     // Ignore enemy armor by SPELL_AURA_MOD_TARGET_RESISTANCE aura
@@ -3313,6 +3333,10 @@ MeleeHitOutcome Unit::RollMeleeOutcomeAgainst(Unit const* victim, WeaponAttackTy
         return MELEE_HIT_EVADE;
     }
 
+    // MergedWorlds Meta 68 Careful Strikes: always a plain hit, never a crit
+    if (MWMetaMelee::IsCarefulHit(this, nullptr, attType))
+        return MELEE_HIT_NORMAL;
+
     int32 attackerMaxSkillValueForLevel = GetMaxSkillValueForLevel(victim);
     int32 victimMaxSkillValueForLevel = victim->GetMaxSkillValueForLevel(this);
 
@@ -3603,7 +3627,12 @@ bool Unit::isSpellBlocked(Unit* victim, SpellInfo const* spellProto, WeaponAttac
     if (spellProto && (spellProto->HasAttribute(SPELL_ATTR0_NO_ACTIVE_DEFENSE) || spellProto->HasAttribute(SPELL_ATTR3_ALWAYS_HIT)))
         return false;
 
-    if (victim->HasIgnoreHitDirectionAura() || victim->HasInArc(M_PI, this))
+    // MergedWorlds Meta 68 Careful Strikes
+    if (MWMetaMelee::IsCarefulAbility(this, spellProto))
+        return false;
+
+    // MergedWorlds T1310: MWAbilityLink::IsAttackerInFront, this unit's place or a link partner's apparition's
+    if (victim->HasIgnoreHitDirectionAura() || MWAbilityLink::IsAttackerInFront(victim, this, spellProto ? spellProto->Id : 0))
     {
         // Check creatures flags_extra for disable block
         if (victim->IsCreature() &&
@@ -3656,6 +3685,10 @@ SpellMissInfo Unit::MeleeSpellHitResult(Unit* victim, SpellInfo const* spellInfo
     // Spells with SPELL_ATTR3_ALWAYS_HIT will additionally fully ignore
     // resist and deflect chances
     if (spellInfo->HasAttribute(SPELL_ATTR3_ALWAYS_HIT))
+        return SPELL_MISS_NONE;
+
+    // MergedWorlds Meta 68 Careful Strikes (an immune or evading target was sorted out before: SpellHitResult)
+    if (MWMetaMelee::IsCarefulAbility(this, spellInfo))
         return SPELL_MISS_NONE;
 
     WeaponAttackType attType = BASE_ATTACK;
@@ -3715,7 +3748,8 @@ SpellMissInfo Unit::MeleeSpellHitResult(Unit* victim, SpellInfo const* spellInfo
 
     // Check for attack from behind
     // xinef: if from behind or spell requires cast from behind
-    if (!victim->HasInArc(M_PI, this))
+    // MergedWorlds T1310: MWAbilityLink::IsAttackerInFront, this unit's place or a link partner's apparition's
+    if (!MWAbilityLink::IsAttackerInFront(victim, this, spellInfo->Id))
     {
         if (!victim->HasIgnoreHitDirectionAura() || spellInfo->HasAttribute(SPELL_ATTR0_CU_REQ_CASTER_BEHIND_TARGET))
         {
@@ -4904,6 +4938,9 @@ void Unit::_ApplyAura(AuraApplication* aurApp, uint32 effMask)
     }
 
     sScriptMgr->OnAuraApply(this, aura);
+
+    if (!aurApp->GetRemoveMode())
+        MWMetaLink::OnAuraApply(this, aura); // MergedWorlds T1314: the Meta Keystone Spreading Misery
 }
 
 // removes aura application from lists and unapplies effects
@@ -7995,6 +8032,9 @@ void Unit::SetMinion(Minion* minion, bool apply)
         // bucket's old pet, so the bucket is free)
         if (IsPlayer() && minion->IsPet())
             ToPlayer()->_OnClassPetMinion(minion->ToPet(), true);
+        // MergedWorlds 24-P3c (G, 8k C2): a listed module guardian joins 0x568 (kind 2; nothing while MW.ClassPets.Enable is 0)
+        else if (IsPlayer() && (MWModuleGuardians::GetFlags(minion) & MW_MODULE_GUARDIAN_LISTED))
+            ToPlayer()->MarkClassPetsDirty();
 
         // PvP, FFAPvP
         minion->SetByteValue(UNIT_FIELD_BYTES_2, 1, GetByteValue(UNIT_FIELD_BYTES_2, 1));
@@ -8025,6 +8065,9 @@ void Unit::SetMinion(Minion* minion, bool apply)
         // MergedWorlds 24-P3: and leaves the live class pet list
         if (IsPlayer() && minion->IsPet())
             ToPlayer()->_OnClassPetMinion(minion->ToPet(), false);
+        // MergedWorlds 24-P3c (G, 8k C2): and a listed module guardian leaves it
+        else if (IsPlayer() && (MWModuleGuardians::GetFlags(minion) & MW_MODULE_GUARDIAN_LISTED))
+            ToPlayer()->MarkClassPetsDirty();
 
         if (minion->m_Properties && minion->m_Properties->Type == SUMMON_TYPE_MINIPET)
         {
@@ -8155,7 +8198,8 @@ void Unit::SetCharm(Unit* charm, bool apply)
     {
         if (IsPlayer())
         {
-            if (!AddGuidValue(UNIT_FIELD_CHARM, charm->GetGUID()))
+            // MergedWorlds T1314 (Meta 72 Puppetmaster): the field keeps the first charm's guid, the second is in m_Controlled (Unit::SetCharmedBy)
+            if (!AddGuidValue(UNIT_FIELD_CHARM, charm->GetGUID()) && !MWMetaPetKeys::MayCharmSecond(this))
                 LOG_FATAL("entities.unit", "Player {} is trying to charm unit {}, but it already has a charmed unit {}", GetName(), charm->GetEntry(), GetCharmGUID().ToString());
 
             charm->m_ControlledByPlayer = true;
@@ -8175,8 +8219,8 @@ void Unit::SetCharm(Unit* charm, bool apply)
         if (!charm->AddGuidValue(UNIT_FIELD_CHARMEDBY, GetGUID()))
             LOG_FATAL("entities.unit", "Unit {} is being charmed, but it already has a charmer {}", charm->GetEntry(), charm->GetCharmerGUID().ToString());
 
-        _isWalkingBeforeCharm = charm->IsWalking();
-        if (_isWalkingBeforeCharm)
+        charm->_isWalkingBeforeCharm = charm->IsWalking();  // MergedWorlds T1314 (Meta 72): kept with the charm, there can be two
+        if (charm->_isWalkingBeforeCharm)
         {
             charm->SetWalk(false);
             charm->SendMovementFlagUpdate();
@@ -8190,7 +8234,8 @@ void Unit::SetCharm(Unit* charm, bool apply)
 
         if (IsPlayer())
         {
-            if (!RemoveGuidValue(UNIT_FIELD_CHARM, charm->GetGUID()))
+            // MergedWorlds T1314 (Meta 72): the second charm was never in the field
+            if (!RemoveGuidValue(UNIT_FIELD_CHARM, charm->GetGUID()) && MWMetaPetKeys::GetSecondCharm(ToPlayer()) != charm)
                 LOG_FATAL("entities.unit", "Player {} is trying to uncharm unit {}, but it has another charmed unit {}", GetName(), charm->GetEntry(), GetCharmGUID().ToString());
         }
 
@@ -8220,9 +8265,9 @@ void Unit::SetCharm(Unit* charm, bool apply)
             charm->SetByteValue(UNIT_FIELD_BYTES_2, 1, 0);
         }
 
-        if (charm->IsWalking() != _isWalkingBeforeCharm)
+        if (charm->IsWalking() != charm->_isWalkingBeforeCharm)
         {
-            charm->SetWalk(_isWalkingBeforeCharm);
+            charm->SetWalk(charm->_isWalkingBeforeCharm);
             charm->SendMovementFlagUpdate(true); // send packet to self, to update movement state on player.
         }
 
@@ -8546,6 +8591,7 @@ int32 Unit::HealBySpell(HealInfo& healInfo, bool critical)
 {
     uint32 heal = healInfo.GetHeal();
     sScriptMgr->ModifyHealReceived(this, healInfo.GetTarget(), heal, healInfo.GetSpellInfo());
+    heal = Player::ModifyMetaOwnHeal(this, healInfo.GetTarget(), heal);     // MergedWorlds T1314 (74 All for Others): after every hook
     healInfo.SetHeal(heal);
 
     // calculate heal absorb and reduce healing
@@ -8919,6 +8965,86 @@ float Unit::SpellPctDamageModsDone(Unit* victim, SpellInfo const* spellProto, Da
     return DoneTotalMod;
 }
 
+// MergedWorlds T1320 (Nathan, 2026-12-22): spell power works like a combat rating.  The amount a player wears is worth a percentage by level, and every
+// spell that takes spell power gains that percentage of its own amount; its coefficient only says whether it takes any.  The attack power part of a
+// mixed spell stays beside it, and the other percentages multiply the sum, as before.  With MW.SpellPower.Percent 0 none of this runs
+bool Unit::UsesSpellPowerPercent() const
+{
+    return IsPlayer() && sWorld->getBoolConfig(CONFIG_MW_SPELL_POWER_PERCENT);
+}
+
+bool Unit::TakesSpellPowerPercent(SpellInfo const* spellProto, uint8 effIndex) const
+{
+    // A physical ability keeps the stock rule, and so does a spell that ignores its caster's modifiers (a heal of that kind still comes here)
+    if (!UsesSpellPowerPercent() || spellProto->GetSchoolMask() == SPELL_SCHOOL_MASK_NORMAL || spellProto->HasAttribute(SPELL_ATTR3_IGNORE_CASTER_MODIFIERS))
+        return false;
+
+    // Mana effects, and heals worked out from the target's health
+    switch (spellProto->Effects[effIndex].Effect)
+    {
+        case SPELL_EFFECT_POWER_DRAIN:
+        case SPELL_EFFECT_POWER_BURN:
+        case SPELL_EFFECT_HEAL_PCT:
+        case SPELL_EFFECT_HEAL_MAX_HEALTH:
+            return false;
+        default:
+            break;
+    }
+
+    // Paladin seals and judgements have no amount of their own, only spell power and attack power: a percentage would be one of nothing.  Wraith
+    // Scythe's Drain Life is a small amount that lives on spell power
+    switch (spellProto->Id)
+    {
+        case 16414: // Drain Life (Wraith Scythe)
+        case 20167: // Seal of Light (heal)
+        case 20187: // Judgement of Righteousness
+        case 20467: // Judgement of Command
+        case 31803: // Holy Vengeance
+        case 31804: // Judgement of Vengeance
+        case 53733: // Judgement of Corruption
+        case 53742: // Blood Corruption
+        case 54158: // Judgement (Seals of Light, Wisdom and Justice)
+            return false;
+        default:
+            break;
+    }
+    return true;
+}
+
+float Unit::GetSpellPowerPercent(float spellPower, bool healing) const
+{
+    if (spellPower <= 0.0f)
+        return 0.0f;
+
+    // The higher of the level played at and the Primary's own level, so a mentor's gear isn't worth more for the borrowed level.  The client works out
+    // the same number for its texts (MWSpellPower.lua): change both together
+    float level = float(GetLevel());
+    if (Player const* player = ToPlayer())
+        level = std::max(level, float(player->GetPrimaryClass().realLevel));
+
+    float spellPowerPerPercent = 2.0f + level * level / 600.0f;
+    if (healing)
+        spellPowerPerPercent *= 1.5f;
+    return std::min(spellPower / spellPowerPerPercent, 50.0f + 5.0f * level);
+}
+
+float Unit::GetSpellPowerPercentDone(SpellInfo const* spellProto, int32 spellPower, bool healing) const
+{
+    if (spellPower <= 0)
+        return 0.0f;
+
+    // Lightning Overload's copies are cast with half the damage dealt, which has the percentage already
+    if ((spellProto->Id >= 45284 && spellProto->Id <= 45302 && spellProto->Id != 45285) || spellProto->Id == 49239 || spellProto->Id == 49240 ||
+        spellProto->Id == 49268 || spellProto->Id == 49269)
+        return 0.0f;
+
+    // A talent that raises the coefficient ("15% more of your spell power"): this spell counts that much more spell power
+    float share = 100.0f;
+    if (Player* modOwner = GetSpellModOwner())
+        modOwner->ApplySpellMod(spellProto->Id, SPELLMOD_BONUS_MULTIPLIER, share);
+    return GetSpellPowerPercent(float(spellPower) * share / 100.0f, healing);
+}
+
 uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uint32 pdamage, DamageEffectType damagetype, uint8 effIndex, float TotalMod, uint32 stack)
 {
     if (!spellProto || !victim || damagetype == DIRECT_DAMAGE)
@@ -8956,6 +9082,7 @@ uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uin
                                 metaFactor /= ownerFactor;
                     if (float const metaBonus = metaOwner->GetMetaBonus(MW_META_STAT_PET_DAMAGE_PCT))
                         metaFactor *= Player::GetMetaFactor(metaBonus);
+                    metaFactor *= MWMetaPetKeys::GetDamageFactor(this);     // T1314 (Meta 65)
                     if (metaFactor != 1.0f)
                         damage = uint32(float(damage) * metaFactor);
                 }
@@ -8989,6 +9116,10 @@ uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uin
     if (IsCreature() && IsControlledByPlayer() && (damagetype != SPELL_DIRECT_DAMAGE || TotalMod == 0.0f))
         if (float const metaBonus = Player::GetMetaControllerBonus(this, MW_META_STAT_PET_DAMAGE_PCT))
             DoneTotalMod *= Player::GetMetaFactor(metaBonus);
+
+    // MergedWorlds T1314 (Meta 65 Focused Commander, 72 Puppetmaster): once per amount, as 17 above
+    if (IsCreature() && (damagetype != SPELL_DIRECT_DAMAGE || TotalMod == 0.0f))
+        DoneTotalMod *= MWMetaPetKeys::GetDamageFactor(this);
 
     // Config : RATE_CREATURE_X_SPELLDAMAGE & Do Not Modify Pet/Guardian/Mind Controlled Damage
     if (IsCreature() && (!ToCreature()->IsPet() || !ToCreature()->IsGuardian() || !ToCreature()->IsControlledByPlayer()))
@@ -9111,8 +9242,16 @@ uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uin
             return uint32(std::max((float(pdamage) + DoneTotal) * DoneTotalMod, 0.0f));
     }
 
+    // MergedWorlds T1320: spell power as a percentage of the spell's own amount, once per amount: not in a direct pass whose caller hands its own
+    // TotalMod (a damage shield when it is put up; each of its hits comes here again), as with the Meta factor above
+    float spellPowerPart = 0.0f;
+    if (coeff > 0.0f && TakesSpellPowerPercent(spellProto, effIndex))
+    {
+        if (damagetype != SPELL_DIRECT_DAMAGE || TotalMod == 0.0f)
+            spellPowerPart = float(pdamage) * GetSpellPowerPercentDone(spellProto, DoneAdvertisedBenefit, false) / 100.0f;
+    }
     // Default calculation
-    if (coeff && DoneAdvertisedBenefit)
+    else if (coeff && DoneAdvertisedBenefit)
     {
         float factorMod = CalculateLevelPenalty(spellProto) * stack;
 
@@ -9126,7 +9265,7 @@ uint32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uin
         DoneTotal += int32(DoneAdvertisedBenefit * coeff * factorMod);
     }
 
-    float tmpDamage = (float(pdamage) + DoneTotal) * DoneTotalMod;
+    float tmpDamage = (float(pdamage) + spellPowerPart + DoneTotal) * DoneTotalMod;
     // apply spellmod to Done damage (flat and pct)
     if (Player* modOwner = GetSpellModOwner())
         modOwner->ApplySpellMod(spellProto->Id, damagetype == DOT ? SPELLMOD_DOT : SPELLMOD_DAMAGE, tmpDamage);
@@ -9332,6 +9471,10 @@ float Unit::SpellDoneCritChance(Unit const* /*victim*/, SpellInfo const* spellPr
     if (spellProto->HasAttribute(SPELL_ATTR2_CANT_CRIT))
         return 0.0f;
 
+    // MergedWorlds Meta 68 Careful Strikes: a melee ability never crits
+    if (MWMetaMelee::IsCarefulAbility(this, spellProto))
+        return 0.0f;
+
     // Xinef: check if spell is capable of critting, auras requires special aura to crit so they can be skipped
     if (!skipEffectCheck && !spellProto->IsCritCapable())
         return 0.0f;
@@ -9416,6 +9559,10 @@ float Unit::SpellTakenCritChance(Unit const* caster, SpellInfo const* spellProto
 {
     // not critting spell
     if (spellProto->HasAttribute(SPELL_ATTR2_CANT_CRIT))
+        return 0.0f;
+
+    // MergedWorlds Meta 68 Careful Strikes: nor by anything on its target
+    if (MWMetaMelee::IsCarefulAbility(caster, spellProto))
         return 0.0f;
 
     // Xinef: check if spell is capable of critting, auras requires special aura to crit so they can be skipped
@@ -9880,8 +10027,12 @@ uint32 Unit::SpellHealingBonusDone(Unit* victim, SpellInfo const* spellProto, ui
             return healamount;
     }
 
+    // MergedWorlds T1320: spell power as a percentage of the heal's own amount (taken away again for a leech's heal below: its damage had it)
+    float spellPowerPart = 0.0f;
+    if (coeff > 0.0f && TakesSpellPowerPercent(spellProto, effIndex))
+        spellPowerPart = float(int32(healamount)) * GetSpellPowerPercentDone(spellProto, DoneAdvertisedBenefit, true) / 100.0f;
     // Default calculation
-    if (DoneAdvertisedBenefit)
+    else if (DoneAdvertisedBenefit)
     {
         float factorMod = CalculateLevelPenalty(spellProto) * stack;
         if (Player* modOwner = GetSpellModOwner())
@@ -9901,12 +10052,16 @@ uint32 Unit::SpellHealingBonusDone(Unit* victim, SpellInfo const* spellProto, ui
             case SPELL_AURA_PERIODIC_LEECH:
             case SPELL_AURA_PERIODIC_HEALTH_FUNNEL:
                 DoneTotal = 0;
+                spellPowerPart = 0.0f;                      // T1320
                 break;
             default:
                 break;
         }
         if (spellProto->Effects[i].Effect == SPELL_EFFECT_HEALTH_LEECH)
+        {
             DoneTotal = 0;
+            spellPowerPart = 0.0f;                          // T1320
+        }
     }
 
     // MergedWorlds Meta Progression (30-M3a-core, read site 5; research 30 6.1 HealingDonePct, D1345): one factor with the done percent mods, once per
@@ -9918,7 +10073,7 @@ uint32 Unit::SpellHealingBonusDone(Unit* victim, SpellInfo const* spellProto, ui
             DoneTotalMod *= Player::GetMetaFactor(metaBonus);
 
     // use float as more appropriate for negative values and percent applying
-    float heal = float(int32(healamount) + DoneTotal) * DoneTotalMod;
+    float heal = (float(int32(healamount) + DoneTotal) + spellPowerPart) * DoneTotalMod;
     // apply spellmod to Done amount
 
     if (Player* modOwner = GetSpellModOwner())
@@ -10431,6 +10586,7 @@ uint32 Unit::MeleeDamageBonusDone(Unit* victim, uint32 pdamage, WeaponAttackType
                             metaFactor /= ownerFactor;
                     if (float const metaBonus = metaOwner->GetMetaBonus(MW_META_STAT_PET_DAMAGE_PCT))
                         metaFactor *= Player::GetMetaFactor(metaBonus);
+                    metaFactor *= MWMetaPetKeys::GetDamageFactor(this);     // T1314 (Meta 65)
                     if (metaFactor != 1.0f)
                         damage = uint32(float(damage) * metaFactor);
                 }
@@ -10606,6 +10762,8 @@ uint32 Unit::MeleeDamageBonusDone(Unit* victim, uint32 pdamage, WeaponAttackType
     if (IsCreature() && IsControlledByPlayer())
         if (float const metaBonus = Player::GetMetaControllerBonus(this, MW_META_STAT_PET_DAMAGE_PCT))
             DoneTotalMod *= Player::GetMetaFactor(metaBonus);
+    // MergedWorlds T1314 (Meta 65 Focused Commander, 72 Puppetmaster): as 17 above
+    DoneTotalMod *= MWMetaPetKeys::GetDamageFactor(this);
 
     // Some spells don't benefit from done mods
     if (spellProto)
@@ -10836,6 +10994,8 @@ void Unit::Mount(uint32 mount, uint32 VehicleId, uint32 creatureEntry)
         if (Unit* charm = player->GetCharm())
             if (charm->IsCreature())
                 charm->SetUnitFlag(UNIT_FLAG_STUNNED);
+        if (Unit* second = MWMetaPetKeys::GetSecondCharm(player))   // MergedWorlds T1314 (Meta 72)
+            second->SetUnitFlag(UNIT_FLAG_STUNNED);
 
         WorldPacket data(SMSG_MOVE_SET_COLLISION_HGT, GetPackGUID().size() + 4 + 4);
         data << GetPackGUID();
@@ -10926,6 +11086,8 @@ void Unit::Dismount()
         if (Unit* charm = player->GetCharm())
             if (charm->IsCreature() && !charm->HasUnitState(UNIT_STATE_STUNNED))
                 charm->RemoveUnitFlag(UNIT_FLAG_STUNNED);
+        if (Unit* second = MWMetaPetKeys::GetSecondCharm(player); second && !second->HasUnitState(UNIT_STATE_STUNNED))   // MergedWorlds T1314 (Meta 72)
+            second->RemoveUnitFlag(UNIT_FLAG_STUNNED);
     }
 
     UpdateSpeed(MOVE_RUN, true);
@@ -11586,6 +11748,16 @@ void Unit::UpdateSpeed(UnitMoveType mtype, bool forced)
                 {
                     speed *= ToCreature()->GetCreatureTemplate()->speed_run; // at this point, MOVE_WALK is never reached
                 }
+
+                // MergedWorlds 24-P8a (plan C.2, review 1 MAJOR 3): a follower of its player (MWFollow::IsFollower: out of combat, on FOLLOW)
+                // takes its owner's rate as the floor of its own unslowed rate, so a fast owner (Sprint, Super Speed, an EQ horse) is not
+                // outrun and the spline cap (run x 4, the client's own copy too) rises with it.  The rule: floor first, then everything of
+                // the follower's own below (the normalizing aura, the health slow, the slow auras, the minimum, a module's speed hook), so a
+                // snared or slowed follower stays slowed and a fighting pet keeps its own rate.  Rates, not speeds (review N1): the astral
+                // travel veil is the map's, and GetSpeed gives owner and follower (same map) the same factor (InitTravelVeil at AddToWorld,
+                // UpdateTravelVeil each update, for every unit).  Key 0: the rate is stock's and a raised mark is cleared (the give-back)
+                if (IsControlledByPlayer())
+                    speed = MWFollow::FloorToOwnerRate(ToCreature(), mtype, speed);
             }
 
             // Normalize speed by 191 aura SPELL_AURA_USE_NORMAL_MOVEMENT_SPEED if need
@@ -11681,8 +11853,16 @@ void Unit::SetSpeed(UnitMoveType mtype, float rate, bool forced)
 
     if (IsPlayer())
     {
+        // MergedWorlds 24-P8a (plan C.1): with MW.PetFollow.KeepUp on, every follower (class pets focused or held, guardians, module
+        // guardians, a charm, the critter) takes the change and relaunches, whether the owner fights or not; in the world only (a login
+        // or worldport aura comes before the owner is on a map).  The key 0 keeps the stock block below
+        if (MWFollow::IsEnabled())
+        {
+            if (IsInWorld())
+                MWFollow::OnOwnerSpeedChanged(this, mtype);
+        }
         // Xinef: update speed of pet also
-        if (!IsInCombat())
+        else if (!IsInCombat())
         {
             Unit* pet = ToPlayer()->GetPet();
             if (!pet)
@@ -11694,6 +11874,13 @@ void Unit::SetSpeed(UnitMoveType mtype, float rate, bool forced)
 
             if (pet && pet->IsCreature() && !pet->IsInCombat() && pet->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
                 pet->UpdateSpeed(mtype, forced);
+
+            // MergedWorlds 24-P3c (E, A): every held class pet too, under the same tests (key 0: none held)
+            if (Player::IsClassPetsEnabled())
+                for (Pet* held : ToPlayer()->GetClassPets())
+                    if (held->IsMWHeld() && !held->HasUnitFlag(UNIT_FLAG_POSSESSED) && !held->IsInCombat() &&
+                        held->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
+                        held->UpdateSpeed(mtype, forced);
 
             if (Unit* critter = ObjectAccessor::GetUnit(*this, GetCritterGUID()))
                 critter->UpdateSpeed(mtype, forced);
@@ -13983,6 +14170,12 @@ void Unit::AddPetAura(PetAura const* petSpell)
         pet->CastPetAura(petSpell);
     else if (Unit* charm = GetCharm())
         charm->CastPetAura(petSpell);
+
+    // MergedWorlds 24-P3c (F.1, spec 3.4): every held permanent class pet too (the focused one and the charm as stock above).  Key 0: none held
+    if (Player::IsClassPetsEnabled())
+        for (Pet* pet : ToPlayer()->GetClassPets())
+            if (pet->IsMWHeld() && pet->IsPermanentPetFor(ToPlayer()))
+                pet->CastPetAura(petSpell);
 }
 
 void Unit::RemovePetAura(PetAura const* petSpell)
@@ -13995,6 +14188,12 @@ void Unit::RemovePetAura(PetAura const* petSpell)
         pet->RemoveAurasDueToSpell(petSpell->GetAura(pet->GetEntry()));
     if (Unit* charm = GetCharm())
         charm->RemoveAurasDueToSpell(petSpell->GetAura(charm->GetEntry()));
+
+    // MergedWorlds 24-P3c (F.1, spec 3.4): and from every held class pet.  Key 0: none held
+    if (Player::IsClassPetsEnabled())
+        for (Pet* pet : ToPlayer()->GetClassPets())
+            if (pet->IsMWHeld())
+                pet->RemoveAurasDueToSpell(petSpell->GetAura(pet->GetEntry()));
 }
 
 void Unit::CastPetAura(PetAura const* aura)
@@ -14375,6 +14574,9 @@ void Unit::Kill(Unit* killer, Unit* victim, bool durabilityLoss, WeaponAttackTyp
         if (Player* killerPlayer = killer->GetCharmerOrOwnerPlayerOrPlayerItself())
             killerPlayer->UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_GET_KILLING_BLOWS, 1, 0, victim);
 
+    // MergedWorlds T1314: the Meta Keystones Protective Inheritance and Life Splash read the victim here, while it still has its auras
+    MWMetaLink::Death metaDeath(victim, killer);
+
     // Spirit of Redemption
     // if talent known but not triggered (check priest class for speedup check)
     bool spiritOfRedemption = false;
@@ -14427,9 +14629,10 @@ void Unit::Kill(Unit* killer, Unit* victim, bool durabilityLoss, WeaponAttackTyp
     // selection will get stuck on same target and break pet react state
     if (player)
     {
-        Pet* pet = player->GetPet();
-        if (pet && pet->IsAlive() && pet->isControlled())
-            pet->AI()->KilledUnit(victim);
+        // MergedWorlds 24-P3c (E, A): every class pet (MW.ClassPets.Enable 0: GetPet() only)
+        for (Pet* pet : player->GetClassPetsOrPet())
+            if (pet && pet->IsAlive() && pet->isControlled())
+                pet->AI()->KilledUnit(victim);
     }
 
     // 10% durability loss on death
@@ -14573,6 +14776,8 @@ void Unit::Kill(Unit* killer, Unit* victim, bool durabilityLoss, WeaponAttackTyp
     }
 
     sScriptMgr->OnUnitDeath(victim, killer);
+
+    metaDeath.Finish(spiritOfRedemption); // MergedWorlds T1314
 }
 
 void Unit::SetControlled(bool apply, UnitState state, Unit* source /*= nullptr*/, bool isFear /*= false*/)
@@ -14938,7 +15143,9 @@ bool Unit::SetCharmedBy(Unit* charmer, CharmType type, AuraApplication const* au
     // Charmer stop charming
     if (playerCharmer)
     {
-        playerCharmer->StopCastingCharm(aurApp ? aurApp->GetBase() : nullptr);
+        // MergedWorlds T1314 (Meta 72 Puppetmaster): the first charm stays beside this one
+        if (!MWMetaPetKeys::KeepsCharm(playerCharmer, this, type))
+            playerCharmer->StopCastingCharm(aurApp ? aurApp->GetBase() : nullptr);
         playerCharmer->StopCastingBindSight(aurApp ? aurApp->GetBase() : nullptr);
     }
 
@@ -15252,9 +15459,27 @@ void Unit::RemoveCharmedBy(Unit* charmer)
     if (IsCreature() && type != CHARM_TYPE_VEHICLE && playerCharmer && playerCharmer->GetMetaBonus(MW_META_STAT_PET_MAX_HEALTH_PCT) != 0.0f)
         UpdateMaxHealth();
 
+    // MergedWorlds T1314 (Meta 72 Puppetmaster): the released creature goes berserk; another charm still there keeps (or takes) the bar
+    bool const mwCharmLeft = playerCharmer && MWMetaPetKeys::HandleCharmEnd(playerCharmer, this, type);
+
     // a guardian should always have charminfo
-    if (playerCharmer && this != charmer->GetFirstControlled())
+    if (playerCharmer && !mwCharmLeft && this != charmer->GetFirstControlled())
         playerCharmer->SendRemoveControlBar();
+
+    // MergedWorlds 24-P3c (F.3 C2, X10): with class pets a charm can end beside a focused pet (a charm holds pets, it never dismisses them across
+    // classes), and the line above has just cleared the bar: the focused pet's bar comes back.  With none focused and a held pet out, the deferred
+    // handover gives it the focus (it waits for no charm, Player::_UpdateClassPetHandover).  A pet that was itself possessed (Eyes of the Beast)
+    // re-sends its own bar.  Key 0: nothing
+    if (playerCharmer && Player::IsClassPetsEnabled() && !playerCharmer->GetCharmGUID())
+    {
+        if (Pet* focused = playerCharmer->GetPet())
+        {
+            if (focused != this)
+                playerCharmer->PetSpellInitialize();
+        }
+        else
+            playerCharmer->_MarkClassPetHandover();
+    }
 
     // xinef: Always delete charm info (restores react state)
     if (IsPlayer() || (IsCreature() && !ToCreature()->IsGuardian()))

@@ -394,6 +394,9 @@ void WorldSession::HandleCharEnum(PreparedQueryResult result, MWEnumQueryHolder 
     // MergedWorlds class system (stage 10 chunk 10.7, research 15 section 6.2 a): the class list after every character list, as its own message (a
     // block appended to the list would be taken for a module's: research 18 K14).  A client that does not know the message drops it
     SendClassList(MW_CLASS_LIST_PLACE_NONE, MW_CLASS_LIST_PLACE_NONE);
+    // MW-DEV T1316: then what the modules know of the account (a class it may not take yet: SendMWClosedClasses)
+    if (_mwEnumAnnounced)
+        sScriptMgr->OnMWCharacterListSent(this);
 }
 
 void WorldSession::SendClassList(uint8 placeWorld, uint8 placePlane)
@@ -528,7 +531,7 @@ void ReadModDataFromPacket(ByteBuffer& recvData, std::vector<uint8>& modDataOut)
 // section 4 entry (D515: that world is not set up), unless it was to be the Primary.  False: refused, error says which rule
 // MW-DEV 18.27 1A (Lane Core review (1)): declared in MWCreateBlock.h and no longer static, so the character service's Full reset runs the same
 // section checks as Create (D514); the body is unchanged
-bool CheckMWCreateBlock(MWCreateBlock& block, uint8 race, uint8 packetGender, std::string& error)
+bool CheckMWCreateBlock(MWCreateBlock& block, uint8 race, uint8 packetGender, std::string& error, bool needsNorrath)
 {
     if (block.role == MW_ROLE_UNSET || block.role >= MAX_MW_ROLES || block.secondaryRole == MW_ROLE_UNSET || block.secondaryRole >= MAX_MW_ROLES
         || block.role == block.secondaryRole)
@@ -581,7 +584,7 @@ bool CheckMWCreateBlock(MWCreateBlock& block, uint8 race, uint8 packetGender, st
     for (MWClassId const& cls : sMWClassMgr->GetClassIds())
         if (cls.world == MW_WORLD_NORRATH && sMWClassMgr->IsClassOffered(cls))
             norrathOffered = true;
-    if (norrathOffered && !block.GetIdentity(MW_WORLD_NORRATH))
+    if (needsNorrath && norrathOffered && !block.GetIdentity(MW_WORLD_NORRATH))
     {
         error = "world 5 is offered but not set up";
         return false;
@@ -950,8 +953,17 @@ void WorldSession::HandleCharCreateOpcode(WorldPacket& recvData)
                     SendCharCreate(CHAR_CREATE_ERROR);
                     return;
                 }
+                _mwCreateRefusalText.clear();
                 if (!sScriptMgr->CanCreateCharacterWithSections(this, *createInfo, reason))
                 {
+                    // MW-DEV T1316: the module's words for the player, before the answer (kind 2)
+                    if (_mwEnumAnnounced && !_mwCreateRefusalText.empty())
+                    {
+                        _mwCreateRefusalText.resize(std::min<std::size_t>(_mwCreateRefusalText.size(), MW_CREATE_NOTICE_TEXT_MAX_BYTES));
+                        WorldPacket notice(SMSG_MW_CREATE_NOTICE, 3 + _mwCreateRefusalText.size());
+                        notice << uint8(MW_CREATE_NOTICE_VERSION) << uint8(MW_CREATE_NOTICE_REFUSED) << _mwCreateRefusalText;
+                        SendPacket(&notice);
+                    }
                     LOG_INFO("server.mwcreate", "Character creation stopped by a module (account {}, name {}): {}", GetAccountId(), createInfo->Name, reason);
                     SendCharCreate(CHAR_CREATE_ERROR);
                     return;
@@ -1155,6 +1167,16 @@ void WorldSession::HandlePlayerLoginOpcode(WorldPacket& recvData)
 
     // MW-DEV 18.19a (MWLoginIdentity.h): an accepted request for this character goes with this login; any other is dropped
     TakeMWLoginIdentityForLogin(playerGuid);
+
+    // MW-DEV 18.27 piece 2: a waiting Race change does not refuse the login as a Full reset does, so its commit has to: a login that read the rows from
+    // before the commit would save the old race and the flag back over it.  The commit's answer (milliseconds) ends it.  The guard is this session's: a
+    // player who disconnects and is back within those milliseconds comes with a new session, which does not know of it (accepted, Lane Core 2026-12-22)
+    if (_mwRaceChangeCommitting == playerGuid)
+    {
+        LOG_INFO("server.mwclass", "character service: login refused: account {} character {}'s Race change is being written", GetAccountId(), playerGuid.GetCounter());
+        SendCharLoginFailed(LoginFailureReason::Failed);
+        return;
+    }
 
     // pussywizard:
     if (WorldSession* sess = sWorldSessionMgr->FindOfflineSessionForCharacterGUID(playerGuid.GetCounter()))
@@ -2999,7 +3021,9 @@ void WorldSession::_AppendRaceFactionChange(CharacterFactionChangeInfo const& in
             }
 
             // Leave Arena Teams
-            Player::LeaveAllArenaTeams(info.Guid);
+            // MW-DEV T1312: with arena teams across the factions the character service leaves the character in its teams, a captain included
+            if (!mw.keepArenaTeams)
+                Player::LeaveAllArenaTeams(info.Guid);
 
             // Reset homebind and position
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_PLAYER_HOMEBIND);
@@ -3064,12 +3088,19 @@ void WorldSession::_AppendRaceFactionChange(CharacterFactionChangeInfo const& in
             }
 
             // Item conversion
+            std::string ownedCases;     // T1312: the pairs for the one statement by owner below
+            std::string ownedEntries;
             for (auto const& [item_alliance, item_horde] : sObjectMgr->FactionChangeItems)
             {
                 uint32 new_entry = (newTeam == TEAM_ALLIANCE ? item_alliance : item_horde);
                 uint32 old_entry = (newTeam == TEAM_ALLIANCE ? item_horde : item_alliance);
 
                 if (old_entry == 45978 /*Solid Gold Coin*/ || old_entry == 2589 /*Linen Cloth*/ || old_entry == 5976 /*Guild Tabard*/)
+                    continue;
+
+                // MW-DEV T1312: the same three as the NEW entry are no counterpart: player_factionchange_items has them only as the other half of quest items
+                // and tabards that have none.  The character service leaves such an item as it is
+                if (mw.keepWithoutCounterpart && (new_entry == 45978 || new_entry == 2589 || new_entry == 5976))
                     continue;
 
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_INVENTORY_FACTION_CHANGE);
@@ -3085,17 +3116,31 @@ void WorldSession::_AppendRaceFactionChange(CharacterFactionChangeInfo const& in
                 stmt->SetData(2, lowGuid);
                 trans->Append(stmt);
 
-                // MW-DEV 18.27 1B (PLAN-1827-1 section 12, the Q3 ruling): and the items in the character's MW kept mails (IsMWKeptMail), which the no-mail
-                // check let through.  Only the character service asks for it
-                if (mw.convertKeptMail)
+                // MW-DEV 18.27 1B, T1312: and the items in the character's mails.  Only the character service asks for it (stock refuses a character with mail)
+                if (mw.convertMail)
                 {
-                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_KEPT_MAIL_FACTION_CHANGE);
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_MAIL_FACTION_CHANGE);
                     stmt->SetData(0, new_entry);
                     stmt->SetData(1, old_entry);
                     stmt->SetData(2, lowGuid);
                     trans->Append(stmt);
                 }
+
+                if (mw.convertOwned)
+                {
+                    ownedCases += Acore::StringFormat(" WHEN {} THEN {}", old_entry, new_entry);
+                    ownedEntries += Acore::StringFormat("{}{}", ownedEntries.empty() ? "" : ",", old_entry);
+                }
             }
+
+            // MW-DEV T1312: and all else the character owns: the classes' put-away worn sets, and the worn items of old profiles, brought over or not (a module's
+            // table).  By owner, so no table is named here.  Not what lies in a mail (an unpaid cash on delivery's item is the receiver's in item_instance
+            // already) and not the account bank's, which the account's characters of both factions share.  One statement over all pairs: one for each would read
+            // all the character's items more than a thousand times
+            if (!ownedCases.empty())
+                trans->Append(Acore::StringFormat("UPDATE item_instance ii SET ii.itemEntry = CASE ii.itemEntry{} ELSE ii.itemEntry END WHERE ii.owner_guid = {} AND ii.itemEntry IN ({}) "
+                    "AND NOT EXISTS (SELECT 1 FROM mail_items mi WHERE mi.item_guid = ii.guid) AND NOT EXISTS (SELECT 1 FROM account_bank_item abi WHERE abi.item = ii.guid)",
+                    ownedCases, lowGuid, ownedEntries));
 
             // Delete all current quests
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_QUESTSTATUS);
@@ -3273,6 +3318,32 @@ void WorldSession::_AppendRaceFactionChange(CharacterFactionChangeInfo const& in
     stmt->SetData(0, uint16(AT_LOGIN_CHECK_ACHIEVS));
     stmt->SetData(1, lowGuid);
     trans->Append(stmt);
+}
+
+// MW-DEV T1316: SMSG_MW_CREATE_NOTICE (0x574), server to client, little endian: uint8 version (1), uint8 kind, then
+//   kind 1 (closed classes): uint8 world (MWWorld), uint8 count, count x { uint16 classId, cstring reason (at most 127 bytes) }.  The classes of that world
+//     the account may not take at a creation or a Full reset yet; it replaces the world's last list, and count 0 says none is closed.  After every
+//     character list, when the module's query is back
+//   kind 2 (refused): cstring text (at most 255 bytes), right before the SMSG_CHAR_CREATE of a creation a module refused with words for the player
+// A client that does not know the message drops it
+void WorldSession::SendMWClosedClasses(uint8 world, std::vector<std::pair<uint16, std::string>> const& closedClasses)
+{
+    // The query came back after the character went in: nothing to choose there, and the next list says it again
+    if (GetPlayer() || PlayerLoading())
+        return;
+    if (closedClasses.size() > 0xFF)
+    {
+        LOG_ERROR("server.mwcreate", "WorldSession::SendMWClosedClasses: {} closed classes of world {} (255 at most); not sent", closedClasses.size(), uint32(world));
+        return;
+    }
+    WorldPacket data(SMSG_MW_CREATE_NOTICE, 4 + closedClasses.size() * 64);
+    data << uint8(MW_CREATE_NOTICE_VERSION) << uint8(MW_CREATE_NOTICE_CLOSED_CLASSES) << uint8(world) << uint8(closedClasses.size());
+    for (auto const& [classId, reason] : closedClasses)
+    {
+        data << uint16(classId) << reason.substr(0, MW_CREATE_NOTICE_REASON_MAX_BYTES);
+    }
+    LOG_DEBUG("server.mwcreate", "WorldSession::SendMWClosedClasses: account {}: {} classes of world {} closed", GetAccountId(), closedClasses.size(), uint32(world));
+    SendPacket(&data);
 }
 
 void WorldSession::SendCharCreate(ResponseCodes result)

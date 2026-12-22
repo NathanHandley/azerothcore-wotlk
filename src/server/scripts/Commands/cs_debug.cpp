@@ -275,7 +275,9 @@ public:
             { "progressfail",   HandleMWDebugProgressFailCommand,      rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
             // MW-DEV 66d D9: the next transmog consume aborts the process before its commit (the crash test); refused unless MW.SelfTest.Enable = 1
             // at startup (never on Live)
-            { "consumecrash",   HandleMWDebugConsumeCrashCommand,      rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes}
+            { "consumecrash",   HandleMWDebugConsumeCrashCommand,      rbac::RBAC_PERM_COMMAND_DEBUG,          Console::Yes},
+            // T1320: what that much spell power is worth to a character, as the server counts it (read only)
+            { "spellpower",     HandleMWDebugSpellPowerCommand,        rbac::RBAC_PERM_COMMAND_DEBUG_INFO,     Console::Yes}
         };
         // MW-DEV 18.30c (PLAN-1830c Q9, approved as written): a session's play set by hand (inject: as if its next list request had carried the block,
         // through the same validation; show: the stored set and the played worlds).  Refused unless MW.TestTools.Enable = 1 at startup (never on Live)
@@ -2446,9 +2448,10 @@ public:
             for (uint8 g = 0; g < MW_EQUIP_GROUP_COUNT && group == NULL_SLOT; ++g)
             {
                 // Stage 8 chunk 8.5b: Face (19) and Arms (20) take their own inventory type, R8a-5 Ammunition (21) an opted-in INVTYPE_AMMO; they have
-                // no stock slot to ask FindEquipSlot about
+                // no stock slot to ask FindEquipSlot about.  MW-DEV T1174-C (M1): the group is picked as an unnamed placement picks it, so an
+                // instrument goes to a hand group here, never to the Instrument place (22): a drop on the place names it (.mwinv packet CMSG_SWAP_ITEM)
                 bool const fits = g < EQUIPMENT_SLOT_END ? player->FindEquipSlot(item->GetTemplate(), g, true) == g
-                    : (Player::GetEquipGroupMaskOfItem(item->GetTemplate()) & (1u << g)) != 0;
+                    : (Player::GetAutoPlaceGroupMaskOfItem(item->GetTemplate()) & (1u << g)) != 0;
                 if ((player->GetClassEquipmentGroupMask(classSlot) & (1u << g)) == 0 || !fits)
                     continue;
                 bool const chosen = player->GetEquipmentChoice(g) == classSlot + 1;
@@ -2540,7 +2543,7 @@ public:
     }
 
     // MW-DEV R8a-5 (W6, Lane RO need A3): .mwequip consume <group> <count> [player]: Player::ConsumeClassContainerItemInEffect, as a module's shot takes
-    // its ammunition: up to count from the stack in effect at a group with no stock slot (19 to 21), destroyed at 0, no refill.  Test servers only
+    // its ammunition: up to count from the stack in effect at a group with no stock slot (19 to 22), destroyed at 0, no refill.  Test servers only
     // (MW.SelfTest.Enable = 1 at startup): it destroys items
     static bool HandleMWEquipConsumeCommand(ChatHandler* handler, uint8 group, uint32 count, Optional<PlayerIdentifier> playerTarget)
     {
@@ -4920,9 +4923,10 @@ public:
 
         std::vector<MWSpellOwnerEntry> entries;
         std::array<MWSeatedAbilities, MAX_MW_CLASS_SLOTS> seated;
-        player->CollectSpellOwners(entries, &seated);
-        WorldPacket data(SMSG_MW_SPELL_OWNERS, 4 + 8 * entries.size());
-        uint32 const written = Player::SerializeSpellOwners(entries, data);
+        std::vector<MWSeatedElsewhereEntry> elsewhere;
+        player->CollectSpellOwners(entries, elsewhere, &seated);
+        WorldPacket data(SMSG_MW_SPELL_OWNERS, 4 + MW_SPELL_OWNERS_ENTRY_SIZE * entries.size() + 3 + MW_SPELL_OWNERS_ELSEWHERE_SIZE * elsewhere.size());
+        uint32 const written = Player::SerializeSpellOwners(entries, elsewhere, data);
         std::vector<uint8> bytes(data.contents(), data.contents() + data.size());
         uint32 const hash = Player::GetSpellOwnersHash(bytes);
 
@@ -4955,6 +4959,7 @@ public:
         std::vector<std::string> charWideItems;
         std::vector<std::string> severalItems;
         std::vector<std::string> noOwnerItems;
+        std::vector<std::string> closedTravelItems;     // 75b-TRAVEL: the world teleports that are not usable now, with their travel byte
         for (MWSpellOwnerEntry const& entry : entries)
         {
             std::string const item = Acore::StringFormat("{} {}", entry.spellId, GetMWClassSpellName(entry.spellId));
@@ -4965,6 +4970,8 @@ public:
                     slotItems[slot].push_back(item);
                     ++owners;
                 }
+            if (entry.travel != 0)
+                closedTravelItems.push_back(Acore::StringFormat("{} (travel {})", item, uint32(entry.travel)));
             if (entry.charWide != 0)
                 charWideItems.push_back(item);
             else if (owners >= 2)
@@ -4988,8 +4995,9 @@ public:
         handler->PSendSysMessage("  character-wide {}{}{}", uint32(charWideItems.size()), charWideItems.empty() ? "" : ": ", listText(charWideItems));
         handler->PSendSysMessage("  several slots {}{}{}", uint32(severalItems.size()), severalItems.empty() ? "" : ": ", listText(severalItems));
         handler->PSendSysMessage("  no seated owner {}{}{}", uint32(noOwnerItems.size()), noOwnerItems.empty() ? "" : ": ", listText(noOwnerItems));
+        handler->PSendSysMessage("  travel closed {}{}{}", uint32(closedTravelItems.size()), closedTravelItems.empty() ? "" : ": ", listText(closedTravelItems));
 
-        // The handlers' notUsable lists (GetSeatedAbilities): not on the v1 wire
+        // The handlers' notUsable lists (GetSeatedAbilities), whole; on the wire (75e) without the ones that have an entry
         std::string elsewhereText;
         for (uint8 slot = 0; slot < MAX_MW_CLASS_SLOTS; ++slot)
         {
@@ -5007,7 +5015,16 @@ public:
             elsewhereText += Acore::StringFormat("{}slot {} {} {}: {}{}{}", elsewhereText.empty() ? "" : "; ", uint32(slot) + 1, MWWorlds::GetWorldName(active.cls.world),
                 sMWClassMgr->GetClassName(active.cls), uint32(items.size()), items.empty() ? "" : ": ", listText(items));
         }
-        handler->PSendSysMessage("  seated elsewhere (module, not on the wire): {}", elsewhereText.empty() ? "no seated class" : elsewhereText);
+        handler->PSendSysMessage("  seated elsewhere (module, those with an entry not on the wire): {}", elsewhereText.empty() ? "no seated class" : elsewhereText);
+        // MW-DEV 75e: the block after the entries, by slot, and what building the list costs
+        std::array<uint32, MAX_MW_CLASS_SLOTS> elsewhereCounts = { };
+        for (MWSeatedElsewhereEntry const& entry : elsewhere)
+            ++elsewhereCounts[entry.slot];
+        handler->PSendSysMessage("  not usable here, on the wire {}{}: slot 1 {}, slot 2 {}, slot 3 {}", uint32(std::min<std::size_t>(elsewhere.size(), MW_SPELL_OWNERS_MAX_ELSEWHERE)),
+            elsewhere.size() > MW_SPELL_OWNERS_MAX_ELSEWHERE ? Acore::StringFormat(" (of {})", uint32(elsewhere.size())) : std::string(), elsewhereCounts[0], elsewhereCounts[1], elsewhereCounts[2]);
+        uint32 const builds = player->GetSpellOwnersBuildCount();
+        handler->PSendSysMessage("  built {} times, {} us in all, {} us on average, {} us at most", builds, player->GetSpellOwnersBuildTime(),
+            builds ? player->GetSpellOwnersBuildTime() / builds : 0, player->GetSpellOwnersBuildTimeMax());
         return true;
     }
 
@@ -5933,6 +5950,21 @@ public:
             return false;
         handler->PSendSysMessage("mwplay show: account {} ({}): {}{}", account.GetID(), account.GetName(), GetMWPlaySetText(session),
             session->GetPlayer() ? " (a player in the world: frozen)" : (session->PlayerLoading() ? " (a player loading: frozen)" : ""));
+        return true;
+    }
+
+    static bool HandleMWDebugSpellPowerCommand(ChatHandler* handler, uint32 amount, Optional<PlayerIdentifier> who)
+    {
+        if (!who)
+            who = PlayerIdentifier::FromTargetOrSelf(handler);
+        Player* player = who ? who->GetConnectedPlayer() : nullptr;
+        if (!player)
+        {
+            handler->SendErrorMessage("spellpower: no player");
+            return false;
+        }
+        handler->PSendSysMessage("spellpower: switch {}, level {} (Primary's own {}), {} spell power: damage {:.4f}%, healing {:.4f}%", player->UsesSpellPowerPercent() ? 1 : 0,
+            player->GetLevel(), player->GetPrimaryClass().realLevel, amount, player->GetSpellPowerPercent(float(amount), false), player->GetSpellPowerPercent(float(amount), true));
         return true;
     }
 

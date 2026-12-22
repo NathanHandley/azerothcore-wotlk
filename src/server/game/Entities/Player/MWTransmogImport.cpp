@@ -546,7 +546,7 @@ void MWTransmogImport::Run()
                 "FROM custom_transmogrification t JOIN mw_g10_import_valid v ON v.old_entry = t.FakeEntry WHERE t.Owner IN ({})",
                 importTime, uint32(MW_APPEARANCE_SOURCE_IMPORTED), guidList));
 
-        // 2. the saved sets: world-0 outfits, their slots, and source 2 for each real entry
+        // 2. the saved sets: world-0 outfits, their slots, and source 2 for each real entry (of a set over the cap or with its number taken too)
         {
             std::map<uint32, std::set<uint8>> takenIndex;
             std::map<uint32, std::vector<std::wstring>> takenNames;
@@ -585,6 +585,15 @@ void MWTransmogImport::Run()
                     SetRow const& row = sets[index];
                     totals.pairsParseDropped += row.parseDrops;
 
+                    // 66j-F1: the set's looks are the owner's own (2) also when the set itself makes no outfit below
+                    for (SetPair const& pair : row.pairs)
+                    {
+                        auto validItr = pair.entry == FAKE_ENTRY_HIDDEN ? valid.end() : valid.find(pair.entry);
+
+                        if (validItr != valid.end())
+                            learnedRows.push_back(Acore::StringFormat("({},{},{},{})", guid, validItr->second, importTime, uint32(MW_APPEARANCE_SOURCE_IMPORTED)));
+                    }
+
                     if (rank >= MAX_IMPORT_OUTFITS)
                     {
                         ++totals.outfitsOverCap;
@@ -620,7 +629,6 @@ void MWTransmogImport::Run()
                         }
 
                         ItemTemplate const* proto = sObjectMgr->GetItemTemplate(validItr->second);
-                        learnedRows.push_back(Acore::StringFormat("({},{},{},{})", guid, validItr->second, importTime, uint32(MW_APPEARANCE_SOURCE_IMPORTED)));
 
                         if (!azeroth || !proto || !(azeroth->GetItemSlotMask(proto) & (1u << pair.slot)))
                         {

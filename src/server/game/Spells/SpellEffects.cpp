@@ -43,6 +43,7 @@
 #include "OutdoorPvPMgr.h"
 #include "Pet.h"
 #include "Player.h"
+#include "MWAbilityLink.h"
 #include "MWAstralPassage.h"
 #include "MapWorlds.h"
 #include "RBAC.h"
@@ -4002,17 +4003,26 @@ void Spell::EffectInterruptCast(SpellEffIndex effIndex)
         if (Spell* spell = unitTarget->GetCurrentSpell(CurrentSpellTypes(i)))
         {
             SpellInfo const* curSpellInfo = spell->m_spellInfo;
+            // MergedWorlds 29-L C4 (D1216): a linked joint cast is interruptible by its partner's own flag and prevention type too
+            SpellInfo const* jointPartner = i == CURRENT_GENERIC_SPELL ? MWAbilityLink::GetJointPartner(spell) : nullptr;
+            bool const byPartner = jointPartner && jointPartner->PreventionType == SPELL_PREVENTION_TYPE_SILENCE &&
+                MWAbilityLink::ShouldInterruptJointCast(spell, SPELL_INTERRUPT_FLAG_INTERRUPT);
             // check if we can interrupt spell
             if ((spell->getState() == SPELL_STATE_CASTING
                     || (spell->getState() == SPELL_STATE_PREPARING && spell->GetCastTime() > 0.0f))
-                    && curSpellInfo->PreventionType == SPELL_PREVENTION_TYPE_SILENCE
+                    && (byPartner || (curSpellInfo->PreventionType == SPELL_PREVENTION_TYPE_SILENCE
                     && ((i == CURRENT_GENERIC_SPELL && curSpellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_INTERRUPT)
-                        || (i == CURRENT_CHANNELED_SPELL && curSpellInfo->ChannelInterruptFlags & CHANNEL_INTERRUPT_FLAG_INTERRUPT)))
+                        || (i == CURRENT_CHANNELED_SPELL && curSpellInfo->ChannelInterruptFlags & CHANNEL_INTERRUPT_FLAG_INTERRUPT)))))
             {
-                if (m_originalCaster)
+                // MergedWorlds 29-L C5 (D1248 (5)): one interrupt locks the schools of both spells of a linked joint cast, each only when that spell can be
+                // silenced (the trigger always can without a partner: the test above)
+                uint32 lockMask = curSpellInfo->PreventionType == SPELL_PREVENTION_TYPE_SILENCE ? uint32(curSpellInfo->GetSchoolMask()) : 0;
+                if (jointPartner && jointPartner->PreventionType == SPELL_PREVENTION_TYPE_SILENCE)
+                    lockMask |= uint32(jointPartner->GetSchoolMask());
+                if (m_originalCaster && lockMask)
                 {
                     int32 duration = m_originalCaster->ModSpellDuration(m_spellInfo, unitTarget, m_originalCaster->CalcSpellDuration(m_spellInfo), false, 1 << effIndex);
-                    unitTarget->ProhibitSpellSchool(curSpellInfo->GetSchoolMask(), duration/*spellInfo->GetDuration()*/);
+                    unitTarget->ProhibitSpellSchool(SpellSchoolMask(lockMask), duration/*spellInfo->GetDuration()*/);
                 }
                 ExecuteLogEffectInterruptCast(effIndex, unitTarget, curSpellInfo->Id);
                 unitTarget->InterruptSpell(CurrentSpellTypes(i), false);
@@ -4750,7 +4760,8 @@ void Spell::EffectFeedPet(SpellEffIndex effIndex)
     if (!foodItem)
         return;
 
-    Pet* pet = player->GetPet();
+    // MergedWorlds 24-P3c (E, B): the pet of the class that owns the spell, the hunter's (key 0: GetPet())
+    Pet* pet = player->GetPetForSpell(m_spellInfo);
     if (!pet)
         return;
 
@@ -5497,12 +5508,15 @@ void Spell::EffectResurrectPet(SpellEffIndex /*effIndex*/)
         return;
     }
 
-    Pet* pet = player->GetPet();
+    // MergedWorlds 24-P3c (E, B): the pet of the class that owns the spell, the hunter's (key 0: GetPet())
+    Pet* pet = player->GetPetForSpell(m_spellInfo);
     if (!pet)
     {
         // Position passed to SummonPet is irrelevant with current implementation,
         // pet will be relocated without using these coords in Pet::LoadPetFromDB
-        player->SummonPet(0, 0.0f, 0.0f, 0.0f, 0.0f, SUMMON_PET, 0ms, damage);
+        // MergedWorlds 24-P3c (E, B): with class pets on, the spell is passed, so another class's focused pet is held first (Rev 1 A.8 row 4) and the
+        // hunter pet's row loads focused; with no spell SummonPet keeps stock (key 0: stock's call)
+        player->SummonPet(0, 0.0f, 0.0f, 0.0f, 0.0f, SUMMON_PET, 0ms, damage, Player::IsClassPetsEnabled() ? m_spellInfo->Id : 0);
         return;
     }
 
@@ -5531,6 +5545,11 @@ void Spell::EffectResurrectPet(SpellEffIndex /*effIndex*/)
         ci->SetIsAtStay(false);
         ci->SetIsFollowing(false);
     }
+
+    // MergedWorlds 24-P3c (r24p3c-c3t F-g): a held corpse revived takes the focus, as the put-away pet does above and as a summon does; the pet
+    // focused before is held.  SetFocusedPet saves both rows.  Refused (that pet cannot be held): it stays held, and is saved as such
+    if (Player::IsClassPetsEnabled() && pet->IsMWHeld() && player->SetFocusedPet(pet->GetGUID()))
+        return;
 
     pet->SavePetToDB(PET_SAVE_AS_CURRENT);
 }

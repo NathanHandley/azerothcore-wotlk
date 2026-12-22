@@ -400,9 +400,13 @@ class spell_mage_glyph_of_eternal_water : public AuraScript
     {
         if (Unit* target = GetTarget())
             if (Player* player = target->ToPlayer())
-                if (Pet* pet = player->GetPet())
+                // MergedWorlds 24-P3c (E, B): the permanent elemental focused or held (key 0: GetPet() only)
+                for (Pet* pet : player->GetClassPetsOrPet())
                     if (pet->GetEntry() == NPC_WATER_ELEMENTAL_PERM)
+                    {
                         pet->Remove(PET_SAVE_NOT_IN_SLOT);
+                        break;
+                    }
     }
 
     void Register() override
@@ -534,6 +538,13 @@ class spell_mage_fire_frost_ward : public spell_mage_incanters_absorbtion_base_A
         canBeRecalculated = false;
         if (Unit* caster = GetCaster())
         {
+            // MergedWorlds T1320: spell power as a percentage of the shield's own amount
+            if (caster->UsesSpellPowerPercent())
+            {
+                amount += int32(float(amount) * caster->GetSpellPowerPercent(float(caster->SpellBaseDamageBonusDone(GetSpellInfo()->GetSchoolMask())), false) / 100.0f);
+                return;
+            }
+
             // +80.68% from sp bonus
             float bonus = 0.8068f;
 
@@ -633,6 +644,10 @@ class spell_mage_ice_barrier_aura : public spell_mage_incanters_absorbtion_base_
     /// @todo: Rework
     static int32 CalculateSpellAmount(Unit* caster, int32 amount, SpellInfo const* spellInfo, AuraEffect const* aurEff)
     {
+        // MergedWorlds T1320: spell power as a percentage of the barrier's own amount, which has the glyph already
+        if (caster->UsesSpellPowerPercent())
+            return amount + int32(float(amount) * caster->GetSpellPowerPercent(float(caster->SpellBaseDamageBonusDone(spellInfo->GetSchoolMask())), false) / 100.0f);
+
         // +80.68% from sp bonus
         float bonus = 0.8068f;
 
@@ -669,6 +684,10 @@ class spell_mage_ice_barrier : public SpellScript
     /// @todo: Rework
     static int32 CalculateSpellAmount(Unit* caster, int32 amount, SpellInfo const* spellInfo, AuraEffect const* aurEff)
     {
+        // MergedWorlds T1320: spell power as a percentage of the barrier's own amount, which has the glyph already
+        if (caster->UsesSpellPowerPercent())
+            return amount + int32(float(amount) * caster->GetSpellPowerPercent(float(caster->SpellBaseDamageBonusDone(spellInfo->GetSchoolMask())), false) / 100.0f);
+
         // +80.68% from sp bonus
         float bonus = 0.8068f;
 
@@ -799,6 +818,13 @@ class spell_mage_mana_shield : public spell_mage_incanters_absorbtion_base_AuraS
         canBeRecalculated = false;
         if (Unit* caster = GetCaster())
         {
+            // MergedWorlds T1320: spell power as a percentage of the shield's own amount
+            if (caster->UsesSpellPowerPercent())
+            {
+                amount += int32(float(amount) * caster->GetSpellPowerPercent(float(caster->SpellBaseDamageBonusDone(GetSpellInfo()->GetSchoolMask())), false) / 100.0f);
+                return;
+            }
+
             // +80.53% from sp bonus
             float bonus = 0.8053f;
 

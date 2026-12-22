@@ -326,6 +326,36 @@ bool MWClassMgr::IsItemHeldByModule(ObjectGuid::LowType characterGuid, ObjectGui
     return false;
 }
 
+// MergedWorlds 29-L C3 (PLAN-29L 2.4): the Ability Link's crowd-control seam.  The handlers are frozen at startup (no lock); each answer is
+// read-only on the player's map thread
+bool MWClassMgr::IsBreakableControl(Unit const* target, SpellInfo const* partnerSpell, std::string* world) const
+{
+    for (MWClassWorldHandler const* handler : _worldHandlers)
+    {
+        if (!handler || !handler->IsBreakableControl(target, partnerSpell))
+            continue;
+        if (world)
+            *world = handler->GetName();
+        return true;
+    }
+    return false;
+}
+
+// MergedWorlds 29-L C7 (T326 a): the Ability Link's song partners
+bool MWClassMgr::IsLinkFreeSpell(uint32 spellId) const
+{
+    return std::any_of(std::begin(_worldHandlers), std::end(_worldHandlers),
+        [spellId](MWClassWorldHandler const* handler) { return handler && handler->IsLinkFreeSpell(spellId); });
+}
+
+bool MWClassMgr::IsCastStoppedByMovement(Player const* player, SpellInfo const* spell) const
+{
+    for (MWClassWorldHandler const* handler : _worldHandlers)
+        if (handler && handler->IsCastStoppedByMovement(player, spell))
+            return true;
+    return false;
+}
+
 uint8 MWClassMgr::GetClassByte(MWClassId cls) const
 {
     MWClassInfo const* info = GetClassInfo(cls);
@@ -745,6 +775,8 @@ bool MWClassMgr::BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8
     serverFeatures |= MW_SERVER_FEATURE_LOGIN_IDENTITY;        // MW-DEV 18.19a: MSG_MW_LOGIN_IDENTITY (Handlers\MWLoginIdentity.h)
     serverFeatures |= MW_SERVER_FEATURE_REQUEST_LEVELS;        // Round 32: the world flags carry the player request level (bits 3-4)
     serverFeatures |= MW_SERVER_FEATURE_PLAY_SET;              // MW-DEV 18.30c: the world flags carry "played by this session" (0x20)
+    if (sWorld->getBoolConfig(CONFIG_MW_SPELL_POWER_PERCENT))
+        serverFeatures |= MW_SERVER_FEATURE_SPELL_POWER_PCT;   // T1320: the client shows spell power as a percentage
     data << uint32(serverFeatures);
     return true;
 }

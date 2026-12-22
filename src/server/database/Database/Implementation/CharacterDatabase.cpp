@@ -16,12 +16,102 @@
  */
 
 #include "CharacterDatabase.h"
+#include "Log.h"
 #include "MySQLPreparedStatement.h"
+#include <atomic>
+#include <deque>
+
+// ------------------------------------------------------------------ MergedWorlds CORE-MODSTMT: the modules' statements (PLAN-MODSTMT Rev 1)
+
+namespace
+{
+    struct MWModuleStatement
+    {
+        MWModuleStatement(std::string owner, std::string name, std::string sql, ConnectionFlags flags) : Owner(std::move(owner)), Name(std::move(name)),
+            Sql(std::move(sql)), Flags(flags) { }
+
+        std::string const Owner;
+        std::string const Name;
+        std::string const Sql;
+        ConnectionFlags const Flags;
+        std::atomic<bool> HasFailed{ false };       // at the start, on any connection of its kind: not ready for the whole run
+    };
+
+    // Written while the scripts are added (one thread, no connection open), fixed from the pool's first prepare on: a connection that is opened again
+    // reads it on its own thread
+    std::deque<MWModuleStatement> MWModuleStatements;
+    std::atomic<bool> IsMWModuleStatementListClosed{ false };
+
+    void CloseMWModuleStatementList()
+    {
+        if (IsMWModuleStatementListClosed.exchange(true) || MWModuleStatements.empty())
+            return;
+
+        std::string owners;
+        for (MWModuleStatement const& statement : MWModuleStatements)
+            owners += (owners.empty() ? "" : ", ") + statement.Owner + " " + statement.Name;
+        LOG_INFO("sql.driver", "MergedWorlds: {} module statements on the character database: {}", MWModuleStatements.size(), owners);
+    }
+}
+
+CharacterDatabaseStatements RegisterMWModuleStatement(char const* owner, char const* name, std::string sql, ConnectionFlags flags)
+{
+    if (IsMWModuleStatementListClosed || sql.empty() || !(flags & CONNECTION_BOTH))
+    {
+        LOG_ERROR("sql.driver", "MergedWorlds: the module statement {} of {} is refused: {}", name, owner,
+            IsMWModuleStatementListClosed ? "the databases are open already" : "no SQL or no connection kind");
+        return MW_MODULE_STATEMENT_NONE;
+    }
+
+    MWModuleStatements.emplace_back(owner, name, std::move(sql), flags);
+    return CharacterDatabaseStatements(uint32(MAX_CHARACTERDATABASE_STATEMENTS) + uint32(MWModuleStatements.size()) - 1);
+}
+
+bool IsMWModuleStatementReady(CharacterDatabaseStatements index)
+{
+    if (!IsMWModuleStatementListClosed || uint32(index) < uint32(MAX_CHARACTERDATABASE_STATEMENTS))
+        return false;
+    std::size_t const position = uint32(index) - uint32(MAX_CHARACTERDATABASE_STATEMENTS);
+    return position < MWModuleStatements.size() && !MWModuleStatements[position].HasFailed;
+}
+
+void CharacterDatabaseConnection::PrepareMWModuleStatements()
+{
+    for (std::size_t i = 0; i < MWModuleStatements.size(); ++i)
+    {
+        MWModuleStatement& statement = MWModuleStatements[i];
+        uint32 const index = uint32(MAX_CHARACTERDATABASE_STATEMENTS) + uint32(i);
+        // Not ready: nobody may use it, so it is not tried again (one error line in all)
+        if (statement.HasFailed)
+        {
+            m_stmts[index].reset();
+            continue;
+        }
+
+        // A lost connection opened again: the statement worked and its users count on it, so a failure is one of the core's own
+        if (m_reconnecting)
+        {
+            PrepareStatement(index, statement.Sql, statement.Flags);
+            continue;
+        }
+
+        char const* step = "";
+        std::string error;
+        if (TryPrepareStatement(index, statement.Sql, statement.Flags, step, error))
+            continue;
+        statement.HasFailed = true;
+        LOG_ERROR("sql.sql", "MergedWorlds: the module statement {} of {} can't be used, in {}(): {}; sql: \"{}\"", statement.Name, statement.Owner, step,
+            error, statement.Sql);
+    }
+}
 
 void CharacterDatabaseConnection::DoPrepareStatements()
 {
     if (!m_reconnecting)
-        m_stmts.resize(MAX_CHARACTERDATABASE_STATEMENTS);
+    {
+        CloseMWModuleStatementList();   // MergedWorlds CORE-MODSTMT
+        m_stmts.resize(MAX_CHARACTERDATABASE_STATEMENTS + MWModuleStatements.size());
+    }
 
     PrepareStatement(CHAR_DEL_QUEST_POOL_SAVE, "DELETE FROM pool_quest_save WHERE pool_id = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_QUEST_POOL_SAVE, "INSERT INTO pool_quest_save (pool_id, quest_id) VALUES (?, ?)", CONNECTION_ASYNC);
@@ -91,8 +181,9 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_SEL_CHARACTER_REPUTATION, "SELECT faction, standing, flags FROM character_reputation WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_CHARACTER_INVENTORY, "SELECT creatorGuid, giftCreatorGuid, count, duration, charges, flags, enchantments, randomPropertyId, durability, playedTime, text, bag, slot, "
                      "item, itemEntry FROM character_inventory ci JOIN item_instance ii ON ci.item = ii.guid WHERE ci.guid = ? ORDER BY bag, slot", CONNECTION_ASYNC);
-    // MergedWorlds 29-E1 (research 29 section 3.3): link_spell, the button's Ability Link partner, is field 3 of both action selects
-    PrepareStatement(CHAR_SEL_CHARACTER_ACTIONS, "SELECT a.button, a.action, a.type, a.link_spell FROM character_action as a, characters as c WHERE a.guid = c.guid AND a.spec = c.activeTalentGroup AND a.guid = ? ORDER BY button", CONNECTION_ASYNC);
+    // MergedWorlds 29-E1 (research 29 section 3.3): link_spell, the button's Ability Link partner, is field 3 of both action selects.  29-L C3
+    // (PLAN-29L 2.5): link_mode and link_flags are fields 4 and 5
+    PrepareStatement(CHAR_SEL_CHARACTER_ACTIONS, "SELECT a.button, a.action, a.type, a.link_spell, a.link_mode, a.link_flags FROM character_action as a, characters as c WHERE a.guid = c.guid AND a.spec = c.activeTalentGroup AND a.guid = ? ORDER BY button", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_CHARACTER_MAILCOUNT_UNREAD, "SELECT COUNT(id) FROM mail WHERE receiver = ? AND (checked & 1) = 0 AND deliver_time <= ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_CHARACTER_MAILCOUNT_UNREAD_SYNCH, "SELECT COUNT(id) FROM mail WHERE receiver = ? AND (checked & 1) = 0 AND deliver_time <= ?", CONNECTION_SYNCH);
     PrepareStatement(CHAR_SEL_MAIL_SERVER_CHARACTER, "SELECT mailId from mail_server_character WHERE guid = ? and mailId = ?", CONNECTION_ASYNC);
@@ -117,7 +208,7 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_REP_BREW_OF_THE_MONTH, "REPLACE INTO character_brew_of_the_month (guid, lastEventId) VALUES (?, ?)", CONNECTION_ASYNC);
     // End LoginQueryHolder content
 
-    PrepareStatement(CHAR_SEL_CHARACTER_ACTIONS_SPEC, "SELECT button, action, type, link_spell FROM character_action WHERE guid = ? AND spec = ? ORDER BY button", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_CHARACTER_ACTIONS_SPEC, "SELECT button, action, type, link_spell, link_mode, link_flags FROM character_action WHERE guid = ? AND spec = ? ORDER BY button", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_MAILITEMS, "SELECT creatorGuid, giftCreatorGuid, count, duration, charges, flags, enchantments, randomPropertyId, durability, playedTime, text, item_guid, itemEntry, ii.owner_guid, m.id FROM mail_items mi INNER JOIN mail m ON mi.mail_id = m.id LEFT JOIN item_instance ii ON mi.item_guid = ii.guid WHERE m.receiver = ?", CONNECTION_BOTH);
     PrepareStatement(CHAR_SEL_AUCTION_ITEMS, "SELECT creatorGuid, giftCreatorGuid, count, duration, charges, flags, enchantments, randomPropertyId, durability, playedTime, text, itemguid, itemEntry FROM auctionhouse ah JOIN item_instance ii ON ah.itemguid = ii.guid", CONNECTION_SYNCH);
     PrepareStatement(CHAR_SEL_AUCTIONS, "SELECT id, houseid, itemguid, itemEntry, count, itemowner, buyoutprice, time, buyguid, lastbid, startbid, deposit FROM auctionhouse ah INNER JOIN item_instance ii ON ii.guid = ah.itemguid", CONNECTION_SYNCH);
@@ -520,10 +611,12 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_UDP_CHAR_MONEY, "UPDATE characters SET money = ? WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_UDP_CHAR_MONEY_ACCUMULATIVE, "UPDATE characters SET money = money + ? WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_UPD_CHAR_REMOVE_GHOST, "UPDATE characters SET playerFlags = (playerFlags & (~16)) WHERE guid = ?", CONNECTION_ASYNC);
-    // MergedWorlds 29-E1: link_spell is parameter 5 of the insert (also in its ON DUPLICATE KEY UPDATE, design check M1) and parameter 2 of the update
-    PrepareStatement(CHAR_INS_CHAR_ACTION, "INSERT INTO character_action (guid, spec, button, action, type, link_spell) VALUES (?, ?, ?, ?, ?, ?)"
-                     " ON DUPLICATE KEY UPDATE action = VALUES(action), type = VALUES(type), link_spell = VALUES(link_spell)", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_UPD_CHAR_ACTION, "UPDATE character_action SET action = ?, type = ?, link_spell = ? WHERE guid = ? AND button = ? AND spec = ?", CONNECTION_ASYNC);
+    // MergedWorlds 29-E1: link_spell is parameter 5 of the insert (also in its ON DUPLICATE KEY UPDATE, design check M1) and parameter 2 of the update.
+    // 29-L C3 (PLAN-29L 2.5): link_mode and link_flags are parameters 6 and 7 of the insert (and in its update clause) and 3 and 4 of the update,
+    // whose WHERE moves to 5-7
+    PrepareStatement(CHAR_INS_CHAR_ACTION, "INSERT INTO character_action (guid, spec, button, action, type, link_spell, link_mode, link_flags) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                     " ON DUPLICATE KEY UPDATE action = VALUES(action), type = VALUES(type), link_spell = VALUES(link_spell), link_mode = VALUES(link_mode), link_flags = VALUES(link_flags)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_UPD_CHAR_ACTION, "UPDATE character_action SET action = ?, type = ?, link_spell = ?, link_mode = ?, link_flags = ? WHERE guid = ? AND button = ? AND spec = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_CHAR_ACTION_BY_BUTTON_SPEC, "DELETE FROM character_action WHERE guid = ? AND button = ? AND spec = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_CHAR_INVENTORY_BY_ITEM, "DELETE FROM character_inventory WHERE item = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_CHAR_INVENTORY_BY_BAG_SLOT, "DELETE FROM character_inventory WHERE bag = ? AND slot = ? AND guid = ?", CONNECTION_ASYNC);
@@ -763,12 +856,13 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     // list is the kept auras and the derived ones (a module's class auras), the live delete's the kept ones only, and the restore leaves out the
     // derived ones (its last parameter), so a row of one parked before 6.5 is dropped with its combination's rows
     PrepareStatement(CHAR_DEL_MW_COMBO_ACTIONS_OF_COMBO, "DELETE FROM mw_character_combo_action WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?", CONNECTION_ASYNC);
-    // MergedWorlds 29-E1: a combination's bars park and come back with their links (link_spell in both column lists; no parameter change)
-    PrepareStatement(CHAR_INS_MW_COMBO_ACTIONS_FROM_LIVE, "INSERT INTO mw_character_combo_action (guid, p_world, p_key, s_world, s_key, spec, button, action, type, link_spell) "
-        "SELECT guid, ?, ?, ?, ?, spec, button, action, type, link_spell FROM character_action WHERE guid = ?", CONNECTION_ASYNC);
+    // MergedWorlds 29-E1: a combination's bars park and come back with their links (link_spell in both column lists; no parameter change).  29-L C3:
+    // with their target modes and settings (link_mode, link_flags; no parameter change)
+    PrepareStatement(CHAR_INS_MW_COMBO_ACTIONS_FROM_LIVE, "INSERT INTO mw_character_combo_action (guid, p_world, p_key, s_world, s_key, spec, button, action, type, link_spell, link_mode, link_flags) "
+        "SELECT guid, ?, ?, ?, ?, spec, button, action, type, link_spell, link_mode, link_flags FROM character_action WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_LIVE_ACTIONS, "DELETE FROM character_action WHERE guid = ?", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_INS_MW_LIVE_ACTIONS_FROM_COMBO, "INSERT INTO character_action (guid, spec, button, action, type, link_spell) "
-        "SELECT guid, spec, button, action, type, link_spell FROM mw_character_combo_action WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_LIVE_ACTIONS_FROM_COMBO, "INSERT INTO character_action (guid, spec, button, action, type, link_spell, link_mode, link_flags) "
+        "SELECT guid, spec, button, action, type, link_spell, link_mode, link_flags FROM mw_character_combo_action WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_COMBO_AURAS_OF_COMBO, "DELETE FROM mw_character_combo_aura WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_COMBO_AURAS_FROM_LIVE, "INSERT INTO mw_character_combo_aura (guid, p_world, p_key, s_world, s_key, casterGuid, itemGuid, spell, effectMask, recalculateMask, stackCount, "
         "amount0, amount1, amount2, base_amount0, base_amount1, base_amount2, maxDuration, remainTime, remainCharges, amount3, amount4, amount5, amount6, amount7, amount8, amount9, amount10, amount11, "
@@ -862,6 +956,8 @@ void CharacterDatabaseConnection::DoPrepareStatements()
         "(SELECT COUNT(*) FROM mw_character_combo_action WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?) + "
         "(SELECT COUNT(*) FROM mw_character_combo_aura WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?) + "
         "(SELECT COUNT(*) FROM mw_character_combo_inventory WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?) AS UNSIGNED)", CONNECTION_SYNCH);
+    // MW-DEV 18.27 old profiles: the places of the combination's inbox that are taken (a row a load could not empty), so an import's item goes beside it
+    PrepareStatement(CHAR_SEL_MW_COMBO_INVENTORY_SLOTS, "SELECT slot FROM mw_character_combo_inventory WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?", CONNECTION_SYNCH);
     // Where an item is, for an import's worn item row (the item bound nine times): its item_instance owner and entry (null: no such item), then
     // the character whose slots or bags hold it, the character whose world container holds it, the character a combination row of it belongs
     // to, the receiver of a mail holding it, the account bank, the guild bank and the auction holding it (each null where it is not; all
@@ -875,9 +971,13 @@ void CharacterDatabaseConnection::DoPrepareStatements()
         // Stage 9 chunk 9.1: last (the item bound a tenth time), the character a class's carried inventory (mw_character_inventory) holding it belongs to
         "CAST((SELECT MIN(guid) FROM mw_character_inventory WHERE item = ?) AS UNSIGNED)", CONNECTION_SYNCH);
     PrepareStatement(CHAR_UPD_MW_CHARACTER_CLASS_IMPORT_LEVEL, "UPDATE mw_character_class SET level = ?, xp = ? WHERE guid = ? AND world = ? AND class_key = ?", CONNECTION_ASYNC);
-    // Plain inserts: the class and the combination have no rows in these tables when an import is made, so a conflict fails the switch
-    PrepareStatement(CHAR_INS_MW_CLASS_SPELL, "INSERT INTO mw_character_class_spell (guid, world, class_key, spell, specMask) VALUES (?, ?, ?, ?, ?)", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_INS_MW_CLASS_SKILL, "INSERT INTO mw_character_class_skill (guid, world, class_key, skill, value, max) VALUES (?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    // MW-DEV 18.27 old profiles: a class that was the Bonus has rows parked from that time (MWClassRecordState::CanStillImport), so a spell or skill both name is
+    // joined, as the restore joins two copies.  The combination's are plain inserts: its bars and auras are brought over only when it has no row, and an item
+    // goes to a free place, so a conflict fails the switch
+    PrepareStatement(CHAR_INS_MW_CLASS_SPELL, "INSERT INTO mw_character_class_spell (guid, world, class_key, spell, specMask) VALUES (?, ?, ?, ?, ?) "
+        "ON DUPLICATE KEY UPDATE specMask = mw_character_class_spell.specMask | VALUES(specMask)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_CLASS_SKILL, "INSERT INTO mw_character_class_skill (guid, world, class_key, skill, value, max) VALUES (?, ?, ?, ?, ?, ?) "
+        "ON DUPLICATE KEY UPDATE value = GREATEST(mw_character_class_skill.value, VALUES(value)), max = GREATEST(mw_character_class_skill.max, VALUES(max))", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_COMBO_ACTION, "INSERT INTO mw_character_combo_action (guid, p_world, p_key, s_world, s_key, spec, button, action, type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_COMBO_AURA, "INSERT INTO mw_character_combo_aura (guid, p_world, p_key, s_world, s_key, casterGuid, itemGuid, spell, effectMask, recalculateMask, stackCount, "
         "amount0, amount1, amount2, amount3, amount4, amount5, amount6, amount7, amount8, amount9, amount10, amount11, "
@@ -1120,7 +1220,10 @@ void CharacterDatabaseConnection::DoPrepareStatements()
         "state_seq, last_apply_at, flags FROM mw_character_meta WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_MW_META_COMBOS, "SELECT a_world, a_key, b_world, b_key, earned, active_spec, switched_at FROM mw_character_meta_combo WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_MW_META_NODES, "SELECT a_world, a_key, b_world, b_key, spec, node, seq, taken_at FROM mw_character_meta_node WHERE guid = ?", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_SEL_MW_META_SOURCES, "SELECT source FROM mw_character_meta_source WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_MW_META_SOURCES, "SELECT source, points_paid, map, done_at FROM mw_character_meta_source WHERE guid = ?", CONNECTION_ASYNC);
+    // T1290: a source is paid once and its row is never changed; the single delete is .mwmeta source <id> clear's
+    PrepareStatement(CHAR_INS_MW_META_SOURCE, "INSERT IGNORE INTO mw_character_meta_source (guid, source, points_paid, map, done_at) VALUES (?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_META_SOURCE, "DELETE FROM mw_character_meta_source WHERE guid = ? AND source = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_REP_MW_META, "REPLACE INTO mw_character_meta (guid, seen_a_world, seen_a_key, seen_b_world, seen_b_key, seen_role, seen_secondary_role, astral_earned, "
         "test_points, grid_version, state_seq, last_apply_at, flags) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
     // 30-M2a-2 (D2): earned is a high-water mark in SQL too (as peak_level): a stale or reordered write never lowers it.  The name stays REP.
@@ -1218,15 +1321,16 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     PrepareStatement(CHAR_INS_MW_SERVICE_PICK, "INSERT INTO mw_character_service_pick (guid, world, class_id, slot, role, role2, alignment, made_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_MW_SERVICE_PICKS, "SELECT world, class_id, slot, role, role2, alignment, made_at FROM mw_character_service_pick WHERE guid = ?", CONNECTION_ASYNC);
-    // MW-DEV 18.27 1B: the faction change's no-mail check counts only the mails that are not the character's own MW kept mails (the Q3 ruling), and those
-    // mails' items are converted with the bags' (FactionChangeItems pairs; the stock statements reach neither mail_items nor its item_instance rows)
-    PrepareStatement(CHAR_SEL_MW_SERVICE_FOREIGN_MAILS, "SELECT COUNT(*) FROM mail m WHERE m.receiver = ? AND NOT " + MWKeptMailSql::Condition("m"), CONNECTION_ASYNC);
-    PrepareStatement(CHAR_UPD_MW_KEPT_MAIL_FACTION_CHANGE, "UPDATE item_instance ii, mail_items mi, mail m SET ii.itemEntry = ? WHERE ii.itemEntry = ? AND mi.receiver = ? "
-        "AND mi.item_guid = ii.guid AND m.id = mi.mail_id AND " + MWKeptMailSql::Condition("m"), CONNECTION_ASYNC);
+    // MW-DEV 18.27 1B, T1312: a faction change by the character service converts the items in the character's mails with the bags' (FactionChangeItems pairs; the
+    // stock statements reach no mail).  Not those of an unpaid cash on delivery: they are the sender's until they are paid (cod is 0 from then on)
+    PrepareStatement(CHAR_UPD_MW_MAIL_FACTION_CHANGE, "UPDATE item_instance ii, mail_items mi, mail m SET ii.itemEntry = ? WHERE ii.itemEntry = ? AND mi.receiver = ? "
+        "AND mi.item_guid = ii.guid AND m.id = mi.mail_id AND m.cod = 0", CONNECTION_ASYNC);
     // MW-DEV 18.27 1B (Q5): world 0's saved position (sub 0) becomes the capital; an existing row keeps its updated_at, so the newest world stays the newest
     PrepareStatement(CHAR_UPS_MW_WORLD_POSITION_AZEROTH_CAPITAL, "INSERT INTO mw_character_world_position (guid, world, sub, map, plane, position_x, position_y, position_z, "
         "orientation, zone, updated_at) VALUES (?, 0, 0, ?, 0, ?, ?, ?, ?, ?, 0) ON DUPLICATE KEY UPDATE map = VALUES(map), plane = 0, position_x = VALUES(position_x), "
         "position_y = VALUES(position_y), position_z = VALUES(position_z), orientation = VALUES(orientation), zone = VALUES(zone)", CONNECTION_ASYNC);
+
+    PrepareMWModuleStatements();        // MergedWorlds CORE-MODSTMT
 }
 
 CharacterDatabaseConnection::CharacterDatabaseConnection(MySQLConnectionInfo& connInfo) : MySQLConnection(connInfo)

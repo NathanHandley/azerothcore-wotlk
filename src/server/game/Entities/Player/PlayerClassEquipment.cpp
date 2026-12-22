@@ -90,7 +90,7 @@ namespace
     char const* const EquipGroupNames[] =
     {
         "head", "neck", "shoulders", "shirt", "chest", "waist", "legs", "feet", "wrists", "hands", "finger 1", "finger 2", "trinket 1", "trinket 2",
-        "back", "main hand", "off hand", "ranged", "tabard", "face", "arms", "ammunition"
+        "back", "main hand", "off hand", "ranged", "tabard", "face", "arms", "ammunition", "instrument"
     };
     static_assert(std::size(EquipGroupNames) == MW_EQUIP_GROUP_COUNT, "one name per equipment group");
 
@@ -235,10 +235,9 @@ namespace
 // R8a proof r1 (T2c): the reason _CanPutClassItemIn gives when OnPlayerCanEquipItem refused; the module sent its own line, so the senders print no second one
 static char const* const MW_CLASS_REFUSED_BY_MODULE = "a module refused it (see the chat)";
 
-/*static*/ uint32 Player::GetEquipGroupMaskOfItem(ItemTemplate const* proto)
+// The groups of the item's inventory type (proto is not null)
+static uint32 GetInventoryTypeEquipGroupMask(ItemTemplate const* proto)
 {
-    if (!proto)
-        return 0;
     switch (proto->InventoryType)
     {
         case INVTYPE_HEAD:              return 1u << EQUIPMENT_SLOT_HEAD;
@@ -269,9 +268,23 @@ static char const* const MW_CLASS_REFUSED_BY_MODULE = "a module refused it (see 
         case INVTYPE_EQ_FACE:           return 1u << MW_EQUIP_GROUP_FACE;  // chunk 8.5b: no stock slot (research 12 section 6.2)
         case INVTYPE_EQ_ARMS:           return 1u << MW_EQUIP_GROUP_ARMS;
         // MW-DEV R8a-5 (W6, T824): only the ammunition of a world that opts in; every other (a WoW hunter's) has no group, as on trunk
-        case INVTYPE_AMMO:              return IsClassAmmunition(proto) ? (1u << MW_EQUIP_GROUP_AMMO) : 0u;
+        case INVTYPE_AMMO:              return Player::IsClassAmmunition(proto) ? (1u << MW_EQUIP_GROUP_AMMO) : 0u;
         default:                        return 0;   // bags, quivers, anything not worn: no group (research 12 section 4.1)
     }
+}
+
+/*static*/ uint32 Player::GetEquipGroupMaskOfItem(ItemTemplate const* proto)
+{
+    if (!proto)
+        return 0;
+    // MW-DEV T1174-C (option A): an instrument fits its hand groups (its inventory type's) and the Instrument place
+    return GetInventoryTypeEquipGroupMask(proto) | (IsClassInstrument(proto) ? (1u << MW_EQUIP_GROUP_INSTRUMENT) : 0u);
+}
+
+/*static*/ uint32 Player::GetAutoPlaceGroupMaskOfItem(ItemTemplate const* proto)
+{
+    uint32 const groups = GetEquipGroupMaskOfItem(proto);
+    return (groups & MW_EQUIP_GROUP_STOCK_MASK) != 0 ? (groups & MW_EQUIP_GROUP_STOCK_MASK) : groups;
 }
 
 /*static*/ bool Player::IsClassAmmunition(ItemTemplate const* proto)
@@ -280,6 +293,18 @@ static char const* const MW_CLASS_REFUSED_BY_MODULE = "a module refused it (see 
         return false;
     MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(proto->World);
     return handler && handler->HasAmmunitionGroup();
+}
+
+/*static*/ bool Player::IsClassInstrument(ItemTemplate const* proto)
+{
+    if (!proto || proto->TotemCategory < MW_EQUIP_TOTEM_CATEGORY_INSTRUMENT_FIRST || proto->TotemCategory > MW_EQUIP_TOTEM_CATEGORY_INSTRUMENT_LAST)
+        return false;
+    // Held in a hand or ranged only: a ring or shoulders with a song bonus (Tear Shaped Ring, Sharkbone Plated Shoulderpads) are worn, not played
+    uint32 constexpr handGroups = (1u << EQUIPMENT_SLOT_MAINHAND) | (1u << EQUIPMENT_SLOT_OFFHAND) | (1u << EQUIPMENT_SLOT_RANGED);
+    if ((GetInventoryTypeEquipGroupMask(proto) & handGroups) == 0)
+        return false;
+    MWClassWorldHandler const* handler = sMWClassMgr->GetWorldHandler(proto->World);
+    return handler && handler->HasInstrumentGroup();
 }
 
 bool Player::IsItemJudgedByClass(ItemTemplate const* proto) const
@@ -301,6 +326,8 @@ uint32 Player::GetClassEquipmentGroupMask(uint8 classSlot) const
     uint32 mask = (handler ? handler->GetEquipmentGroupMask(classId) : MW_EQUIP_GROUP_STOCK_MASK) & ((1u << MW_EQUIP_GROUP_COUNT) - 1);
     if (!handler || !handler->HasAmmunitionGroup())
         mask &= ~(1u << MW_EQUIP_GROUP_AMMO);           // R8a-5 review: no opt-in, no group 21 (so no choice, row or SMSG_MW_EQUIPMENT bit for it)
+    if (!handler || !handler->HasInstrumentGroup())
+        mask &= ~(1u << MW_EQUIP_GROUP_INSTRUMENT);     // T1174-C: likewise group 22 (mod-everquest's mask is built from MW_EQUIP_GROUP_NO_STOCK_MASK)
     return mask;
 }
 
@@ -478,6 +505,14 @@ Item* Player::GetClassLookItem(uint8 classSlot, uint8 group) const
     if (group == EQUIPMENT_SLOT_HEAD && HasPlayerFlag(PLAYER_FLAGS_HIDE_HELM))
         return nullptr;
     if (group == EQUIPMENT_SLOT_BACK && HasPlayerFlag(PLAYER_FLAGS_HIDE_CLOAK))
+        return nullptr;
+    return GetClassSetItem(classSlot, group);
+}
+
+// MergedWorlds T1310 C: GetClassLookItem without the hidden helm and cloak
+Item* Player::GetClassSetItem(uint8 classSlot, uint8 group) const
+{
+    if (group >= MW_EQUIP_GROUP_COUNT)
         return nullptr;
     bool const stockGroup = group < EQUIPMENT_SLOT_END;
     if (classSlot == 0xFF || !m_mwClassSet.loaded)
@@ -836,10 +871,19 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
                 continue;
             }
 
+            // MergedWorlds (T1274 part 2's rule, Lane Core): an item whose entry has no template is kept, as _LoadInventory keeps it: one line, its row and
+            // the item left as they are, so it loads again once its template is back.  _LoadItem is not reached (it would delete both)
+            if (uint32 itemEntry = fields[14].Get<uint32>(); itemEntry != ACCOUNT_BANK_VAULT_ITEM_ENTRY && !sObjectMgr->GetItemTemplate(itemEntry))
+            {
+                LOG_ERROR("entities.player.items", "Player {} ({}) has item {} (entry {}) with no template: kept, not loaded",
+                    GetName(), GetGUID().ToString(), itemGuid, itemEntry);
+                continue;
+            }
+
             Item* item = _LoadItem(trans, zoneId, timeDiff, fields);
             if (!item)
             {
-                // Gone for good (no template, limited to another zone, a holiday over): _LoadItem deleted the item, and its row goes with it
+                // Gone for good (limited to another zone, a holiday over): _LoadItem deleted the item, and its row goes with it
                 CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_WORLD_ITEM_BY_ITEM);
                 stmt->SetData(0, itemGuid);
                 trans->Append(stmt);
@@ -951,6 +995,15 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
                 ++inboxStale;
                 continue;
             }
+
+            // The same rule: a worn item of an old profile whose entry this world has no template for stays in the inbox
+            if (uint32 itemEntry = fields[14].Get<uint32>(); itemEntry != ACCOUNT_BANK_VAULT_ITEM_ENTRY && !sObjectMgr->GetItemTemplate(itemEntry))
+            {
+                LOG_ERROR("entities.player.items", "Player {} ({}) has item {} (entry {}) with no template: kept, not loaded",
+                    GetName(), GetGUID().ToString(), itemGuid, itemEntry);
+                continue;
+            }
+
             Item* item = _LoadItem(trans, zoneId, timeDiff, fields);
             if (!item)
             {
@@ -1133,6 +1186,18 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
         placement.mailIndex = mailCount - 1;
     };
 
+    // MW-DEV T1174-E: an instrument that comes from the ranged place but no longer fits it was a retired ranged version (mod-everquest's update made it the
+    // held item).  It goes to the Instrument place of a class that has one, else to the bags or the mail: never into a hand, which its owner did not ask for
+    auto isRetiredRangedInstrument = [](EquipPlacement const& placement) -> bool
+    {
+        ItemTemplate const* proto = placement.item->GetTemplate();
+        return placement.fromSlot == EQUIPMENT_SLOT_RANGED && IsClassInstrument(proto) && (GetEquipGroupMaskOfItem(proto) & (1u << EQUIPMENT_SLOT_RANGED)) == 0;
+    };
+    auto autoPlaceGroups = [&](EquipPlacement const& placement) -> uint32
+    {
+        return isRetiredRangedInstrument(placement) ? (1u << MW_EQUIP_GROUP_INSTRUMENT) : GetAutoPlaceGroupMaskOfItem(placement.item->GetTemplate());
+    };
+
     // 4a. Rows of active classes that become the active item of their group (the class is chosen there and the stock slot is empty)
     for (EquipPlacement& placement : placements)
     {
@@ -1179,7 +1244,9 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
         if (placement.to == EQUIP_TO_NONE && placement.heldOwnerSlot >= 0 && placement.heldReason == MW_HELD_EQUIP_REFUSED)
         {
             uint8 const n = uint8(placement.heldOwnerSlot);
-            uint32 const fitting = GetEquipGroupMaskOfItem(proto) & GetClassEquipmentGroupMask(n);
+            // MW-DEV T1174-C (M1): its own group, else only the groups an unnamed placement may take (an instrument's hands, never the Instrument place)
+            uint32 const ownGroup = g < MW_EQUIP_GROUP_COUNT ? (GetEquipGroupMaskOfItem(proto) & (1u << g)) : 0u;
+            uint32 const fitting = (ownGroup | autoPlaceGroups(placement)) & GetClassEquipmentGroupMask(n);
             for (uint8 pass = 0; pass < 2 && placement.to == EQUIP_TO_NONE; ++pass)
             {
                 for (uint8 h = 0; h < MW_EQUIP_GROUP_COUNT && placement.to == EQUIP_TO_NONE; ++h)
@@ -1237,7 +1304,7 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
         {
             if (CanClassWearItem(n, proto, true) != EQUIP_ERR_OK)
                 continue;
-            uint32 const fitting = GetEquipGroupMaskOfItem(proto) & GetClassEquipmentGroupMask(n);
+            uint32 const fitting = autoPlaceGroups(placement) & GetClassEquipmentGroupMask(n);    // T1174-C (M1): the Instrument place only from the ranged one (T1174-E)
             for (uint8 h = 0; h < MW_EQUIP_GROUP_COUNT && placement.to == EQUIP_TO_NONE; ++h)
             {
                 if ((fitting & (1u << h)) == 0 || classHasItemAt(n, h))
@@ -1300,7 +1367,7 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
             continue;
         inboxOrder.push_back(i);
         ItemTemplate const* proto = placement.item->GetTemplate();
-        uint8 const g = placement.fromSlot;
+        uint8 const g = isRetiredRangedInstrument(placement) ? uint8(MW_EQUIP_GROUP_INSTRUMENT) : placement.fromSlot;    // T1174-E
         if (g == LIGHT_SOURCE_SLOT || g >= MW_EQUIP_GROUP_COUNT || (GetEquipGroupMaskOfItem(proto) & (1u << g)) == 0)
         {
             placement.why = g == LIGHT_SOURCE_SLOT ? "a light source row (the light source slot is the character's, D148)" : "its row's slot is not a group the item fits";
@@ -1371,7 +1438,7 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
     {
         EquipPlacement& placement = placements[i];
         InboxTarget const& target = targets[i];
-        uint8 const g = placement.fromSlot;
+        uint8 const g = isRetiredRangedInstrument(placement) ? uint8(MW_EQUIP_GROUP_INSTRUMENT) : placement.fromSlot;    // T1174-E
         if (target.has)
         {
             if (target.activeSlot >= 0)
@@ -1769,8 +1836,8 @@ void Player::BuildClassEquipmentInfo(std::vector<std::string>& lines) const
     for (uint8 g = MW_EQUIP_GROUP_NO_STOCK_FIRST; g < MW_EQUIP_GROUP_NO_STOCK_FIRST + MW_EQUIP_GROUP_NO_STOCK_COUNT; ++g)
     {
         Item const* item = GetClassContainerItemInEffect(g);
-        if (g == MW_EQUIP_GROUP_AMMO && !item)
-            continue;                                       // R8a proof r1: Ammunition only when in effect, so the line reads as trunk's where no world opts in
+        if ((g == MW_EQUIP_GROUP_AMMO || g == MW_EQUIP_GROUP_INSTRUMENT) && !item)
+            continue;                                       // R8a proof r1: Ammunition only when in effect, so the line reads as trunk's where no world opts in (T1174-C: Instrument too)
         inEffect += Acore::StringFormat("{}{} {}", inEffect.empty() ? "" : ", ", GetEquipGroupName(g), item ? Acore::StringFormat("{} {}", item->GetEntry(), item->GetGUID().GetCounter()) : std::string("none"));
     }
     lines.push_back(Acore::StringFormat("  in effect from the class containers: {}; effects {}", inEffect, m_mwClassItemEffectsHeld ? "HELD off" : "not held"));
@@ -2242,7 +2309,9 @@ InventoryResult Player::WearClassEquipmentItem(uint8 classSlot, uint8 group, Ite
     // it (the item it replaces there does not)
     if (group >= EQUIPMENT_SLOT_END && m_mwClassSet.equipChoice[group] == classSlot + 1)
     {
-        if (InventoryResult result = _CanClassItemComeIntoEffect(group, item); result != EQUIP_ERR_OK)
+        // MW-DEV T1174-C: an item from a stock slot (an instrument from its hand to the Instrument place) is not counted where it leaves.  The place
+        // it enters is empty, so nothing is in effect there to leave out (a stock item's swap into an occupied place is refused below)
+        if (InventoryResult result = fromStock ? CanEquipUniqueItem(item, srcSlot, 1) : _CanClassItemComeIntoEffect(group, item); result != EQUIP_ERR_OK)
         {
             SetReason(reason, "it would be in effect, and an item in effect limits it");
             return result;
@@ -2268,6 +2337,10 @@ InventoryResult Player::WearClassEquipmentItem(uint8 classSlot, uint8 group, Ite
         sScriptMgr->OnPlayerUnequip(this, item);
         UpdateTitansGrip();
         RemoveItemDependentAurasAndCasts((Item*)nullptr);
+        // MW-DEV T1174-C (the hand-to-place half of the swap): into a place with no stock slot (an instrument into the Instrument place) the item
+        // comes into effect there when its class is the chosen one, as a wear from the bags does (with the equip cooldown: the player's hand)
+        if (group >= EQUIPMENT_SLOT_END)
+            _UpdateClassContainerItemsInEffect(true, true);
         LOG_INFO("server.mwclass", "Player::WearClassEquipmentItem: player {} ({}): {} from stock slot {} into the {} class's container at group {} ({}); the choice of {} stays {}",
             GetName(), GetGUID().GetCounter(), DescribeItem(item), uint32(srcSlot), GetClassSlotName(classSlot), uint32(group), GetEquipGroupName(group), uint32(srcSlot),
             uint32(m_mwClassSet.equipChoice[srcSlot]));
@@ -2503,6 +2576,66 @@ InventoryResult Player::MoveClassEquipmentItem(uint8 fromClassSlot, uint8 fromGr
     return EQUIP_ERR_OK;
 }
 
+// MW-DEV T1174-C (SPEC-T1174 2.1): the place-to-hand move.  The item leaves its place (its effects come off there if it was in effect) and is equipped
+// in the stock slot as SetEquipmentChoice equips a container item (the stock equip rules with the slot's chosen class: stun, combat, casting, the
+// weapon change timer, the hands, unique-equipped), so it is moved, never copied.  The hand-to-place move is WearClassEquipmentItem's stock source
+InventoryResult Player::_MoveClassPlaceItemToStockSlot(uint8 classSlot, uint8 group, uint8 slot, std::string* reason)
+{
+    if (InventoryResult result = _CanUseClassEquipmentHand(reason); result != EQUIP_ERR_OK)
+        return result;
+    if (classSlot >= MAX_MW_CLASS_SLOTS || group < MW_EQUIP_GROUP_NO_STOCK_FIRST || group >= MW_EQUIP_GROUP_COUNT || slot >= EQUIPMENT_SLOT_END)
+        return EQUIP_ERR_ITEM_NOT_FOUND;
+    Item* item = GetClassContainerItem(classSlot, group);
+    ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
+    if (!proto)
+        return EQUIP_ERR_ITEM_NOT_FOUND;
+    if ((GetEquipGroupMaskOfItem(proto) & (1u << slot)) == 0)
+    {
+        SetReason(reason, Acore::StringFormat("the item does not go in the {} slot", GetEquipGroupName(slot)));
+        return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+    }
+    // The item stays its own class's: only where that class is the chosen one is the stock slot its place
+    if (m_mwClassSet.equipChoice[slot] != classSlot + 1)
+    {
+        SetReason(reason, Acore::StringFormat("the {} class is not the chosen one at {}; change the choice there first", GetClassSlotName(classSlot), GetEquipGroupName(slot)));
+        return EQUIP_ERR_ITEMS_CANT_BE_SWAPPED;
+    }
+    if (m_items[slot])
+    {
+        SetReason(reason, "that slot holds an item; take it off first");
+        return EQUIP_ERR_ITEMS_CANT_BE_SWAPPED;
+    }
+    if (InventoryResult result = _CanTakeFromWorldEquipment(item); result != EQUIP_ERR_OK)
+        return result;
+    if (InventoryResult result = _CanTakeClassItemOut(item, true, false); result != EQUIP_ERR_OK)    // asks the unequip hook when it is in effect
+        return result;
+    uint16 const stockPos = uint16(INVENTORY_SLOT_BAG_0) << 8 | slot;
+    uint16 dest = 0;
+    if (InventoryResult result = CanEquipItem(slot, dest, item, false); result != EQUIP_ERR_OK)
+        return result;
+    if (dest != stockPos)
+        return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
+    bool const wasInEffect = GetClassContainerItemInEffect(group) == item;
+    RemoveItem(GetWorldContainerAddress(WORLD_CONTAINER_CLASS_EQUIPMENT, uint8(classSlot + 1)), group, true);     // its effects at the place come off here
+    EquipItem(stockPos, item, true);
+    ItemAddedQuestCheck(item->GetEntry(), item->GetCount());
+    _RequeueItemLast(item);
+    // The hands, as SetEquipmentChoice's step 5
+    if (slot == EQUIPMENT_SLOT_MAINHAND)
+        AutoUnequipOffhandIfNeed();
+    else
+    {
+        _AutoUnequipCoveredIfNeed();
+        UpdateTitansGrip();
+    }
+    RemoveItemDependentAurasAndCasts((Item*)nullptr);       // Lane Core S1: as SetEquipmentChoice; what the item at the place allowed may end here
+    _UpdateClassContainerItemsInEffect(true);
+    LOG_INFO("server.mwclass", "Player::_MoveClassPlaceItemToStockSlot: player {} ({}): {} from the {} class's container at group {} ({}){} to stock slot {} ({})", GetName(),
+        GetGUID().GetCounter(), DescribeItem(item), GetClassSlotName(classSlot), uint32(group), GetEquipGroupName(group), wasInEffect ? ", where it was in effect," : "",
+        uint32(slot), GetEquipGroupName(slot));
+    return EQUIP_ERR_OK;
+}
+
 // MW-DEV R8a-5 (W6, Rev 1 item 8): the top-up, as WoW stacking.  The caller has judged the drop (_CanPutClassItemIn; a source in a class container
 // also _CanTakeClassItemOut).  Only counts change: the stack keeps its place, and if it is in effect it stays in effect (an item's effects do not
 // depend on its count).  The source loses what moved; used up, it is destroyed at its place (DestroyItem: a class container source's effects come
@@ -2614,6 +2747,10 @@ void Player::HandleClientClassEquipmentSwap(uint8 srcBag, uint8 srcSlot, uint8 d
         // ring for the other finger: move it to that group of its container first)
         if (dstSlot == srcSlot)
             result = SetEquipmentChoice(srcSlot, uint8(srcClassSlot + 1), &reason);
+        // MW-DEV T1174-C (the place-to-hand half of the swap): an item of a place with no stock slot that also fits this stock slot (an instrument
+        // from the Instrument place to its hand) moves there
+        else if (srcSlot >= EQUIPMENT_SLOT_END && srcSlot < MW_EQUIP_GROUP_COUNT && (GetEquipGroupMaskOfItem(srcItem->GetTemplate()) & (1u << dstSlot)) != 0)
+            result = _MoveClassPlaceItemToStockSlot(srcClassSlot, srcSlot, dstSlot, &reason);
         else
             reason = "a class's item goes to the stock slot of its own group only";
     }
@@ -2665,9 +2802,11 @@ bool Player::PlaceUnnamedEquipItem(Item* item, uint8 namedSlot, uint8& group, ui
     if (!IsCarriedBagPos(item->GetBagSlot(), item->GetSlot()) || GetItemByPos(item->GetBagSlot(), item->GetSlot()) != item)
         return false;                                       // from the bank, another stock slot: the stock rules as before
     // Stage 8 chunk 8.5b: a Face or Arms item fits no stock slot, so a right-click or a drop on any stock slot names no place for it: its group's place of
-    // the class the rules below pick (always done here: group 19, 20 or 21 must never reach the stock equip, whose slot of that number is a bag slot).
-    // R8a-5 (W6): the lowest no-stock group the item fits (each such type fits one; Ammunition, 21, is the opted-in INVTYPE_AMMO)
-    if (uint32 const noStock = GetEquipGroupMaskOfItem(proto) & MW_EQUIP_GROUP_NO_STOCK_MASK)
+    // the class the rules below pick (always done here: group 19, 20, 21 or 22 must never reach the stock equip, whose slot of that number is a bag slot).
+    // R8a-5 (W6): the lowest no-stock group the item fits (each such type fits one; Ammunition, 21, is the opted-in INVTYPE_AMMO).  MW-DEV T1174-C
+    // (Lane Core M1): only for an item with NO stock group.  An instrument (hand groups and 22) takes the stock path below like any hand item, and
+    // reaches the Instrument place only by a drop on it (HandleClientClassEquipmentSwap)
+    if (uint32 const noStock = GetAutoPlaceGroupMaskOfItem(proto) & MW_EQUIP_GROUP_NO_STOCK_MASK)
     {
         uint8 noStockGroup = MW_EQUIP_GROUP_NO_STOCK_FIRST;
         while ((noStock & (1u << noStockGroup)) == 0)
@@ -3059,10 +3198,15 @@ void Player::CheckClassEquipmentInvariant(std::vector<std::string>& breaches) co
         if (!worn)
             continue;
         see(worn, Acore::StringFormat("stock slot {}", uint32(g)));
-        // Stage 8 chunk 8.5b (the coordinator's point 2): no item of type 29 or 31 in a stock slot
-        if ((GetEquipGroupMaskOfItem(worn->GetTemplate()) & MW_EQUIP_GROUP_NO_STOCK_MASK) != 0)
-            breaches.push_back(Acore::StringFormat("stock slot {} holds {}, a Face, Arms or class Ammunition item (inventory type {}), which has no stock slot", uint32(g), DescribeItem(worn),
-                uint32(worn->GetTemplate()->InventoryType)));
+        // Stage 8 chunk 8.5b (the coordinator's point 2): no item of type 29 or 31 in a stock slot.  MW-DEV T1174-C (Lane Core M1): an item with a
+        // no-stock group is a breach in a stock slot only when that slot is not one of its own groups too (an instrument in its hand is not)
+        uint32 const wornGroups = GetEquipGroupMaskOfItem(worn->GetTemplate());
+        if ((wornGroups & MW_EQUIP_GROUP_NO_STOCK_MASK) != 0 && (wornGroups & (1u << g)) == 0)
+            breaches.push_back((wornGroups & MW_EQUIP_GROUP_STOCK_MASK) == 0
+                ? Acore::StringFormat("stock slot {} holds {}, a Face, Arms or class Ammunition item (inventory type {}), which has no stock slot", uint32(g), DescribeItem(worn),
+                    uint32(worn->GetTemplate()->InventoryType))
+                : Acore::StringFormat("stock slot {} holds {}, an Instrument item (inventory type {}) that does not fit that slot", uint32(g), DescribeItem(worn),
+                    uint32(worn->GetTemplate()->InventoryType)));
         if (choice == MW_EQUIP_CHOICE_NONE)
         {
             if (IsItemJudgedByClass(worn->GetTemplate()))
@@ -3092,12 +3236,12 @@ void Player::CheckClassEquipmentInvariant(std::vector<std::string>& breaches) co
 
 // Research 12 section 7.2, SMSG_MW_EQUIPMENT (0x545), little endian: uint8 version (MW_EQUIPMENT_PACKET_VERSION, 2); for the Primary, the Secondary and
 // the Bonus: uint8 world (255 for an empty slot), uint16 class id, uint8 Lua container id (125 to 127; 0 for an empty slot), uint32 group mask; then
-// uint8 group count (22) and one uint8 choice per group (0 none, 1 Primary, 2 Secondary, 3 Bonus).  New fields only at the end.  Sent after the class
+// uint8 group count (23 since T1174-C) and one uint8 choice per group (0 none, 1 Primary, 2 Secondary, 3 Bonus).  New fields only at the end.  Sent after the class
 // set (Player::SendClassSet: the login and every class switch) and whenever a choice changes in the world.  MW-DEV R8a-6 (W7): then uint32 covered
 // groups (bit g: stock group g is covered by a worn item, _GetActiveCoverers; 0 with no covering handler).  MW-DEV T883, version 2: then for each set
 // bit of that mask, in ascending group order, uint8 the stock equipment slot (0-18) of the worn item covering that group (two items covering one
-// group: the lowest slot).  Size 52 + popcount(covered) bytes (52 to 71).  Resent when the mask or a coverer slot changes
-// (_SendCoveredGroupsIfChanged).  Version 1 ended at the mask (52 bytes)
+// group: the lowest slot).  Size 53 + popcount(covered) bytes (53 to 72; 52 to 71 with 22 groups before T1174-C).  Resent when the mask or a coverer
+// slot changes (_SendCoveredGroupsIfChanged).  Version 1 ended at the mask (52 bytes with 22 groups)
 void Player::SendClassEquipment()
 {
     if (!m_mwClassSet.loaded || !GetSession())
@@ -3184,14 +3328,16 @@ namespace
 
     // The stock slot _ApplyItemBonuses is given for an item of a group with no stock slot: an armor slot of the same body part (it reaches only the
     // hooks OnPlayerCustomScalingStatValueBefore and OnPlayerApplyItemModsBefore, which no module of this tree implements, and picks no weapon path).
-    // R8a-5 (W6): Ammunition (21) stands in as the shirt, never the ranged slot (that would take _ApplyWeaponDamage's weapon path)
+    // R8a-5 (W6): Ammunition (21) stands in as the shirt, never the ranged slot (that would take _ApplyWeaponDamage's weapon path).  MW-DEV T1174-C
+    // (Lane Core M3): Instrument (22) stands in as the shirt too, never a hand slot (the same weapon path), whether or not the instrument has stats
     uint8 GetNoStockGroupStandInSlot(uint8 group)
     {
         switch (group)
         {
-            case MW_EQUIP_GROUP_ARMS:   return uint8(EQUIPMENT_SLOT_SHOULDERS);
-            case MW_EQUIP_GROUP_AMMO:   return uint8(EQUIPMENT_SLOT_BODY);
-            default:                    return uint8(EQUIPMENT_SLOT_HEAD);      // Face
+            case MW_EQUIP_GROUP_ARMS:       return uint8(EQUIPMENT_SLOT_SHOULDERS);
+            case MW_EQUIP_GROUP_AMMO:       return uint8(EQUIPMENT_SLOT_BODY);
+            case MW_EQUIP_GROUP_INSTRUMENT: return uint8(EQUIPMENT_SLOT_BODY);
+            default:                        return uint8(EQUIPMENT_SLOT_HEAD);      // Face
         }
     }
 }

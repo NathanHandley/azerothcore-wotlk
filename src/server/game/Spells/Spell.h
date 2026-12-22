@@ -471,6 +471,9 @@ public:
     void TakeCastItem();
 
     SpellCastResult CheckCast(bool strict, uint32* param1 = nullptr, uint32* param2 = nullptr);
+    // MergedWorlds 29-L C6: could `caster` cast `info` at `targets` right now, with these cast flags?  CheckCast's answer on a throwaway Spell that is never
+    // prepared: no power, cooldown, reagent or aura charge is taken, nothing is sent and no SpellEvent is made.  `custom` (optional): the custom error
+    static SpellCastResult MWDryCheckCast(Unit* caster, SpellInfo const* info, SpellCastTargets const& targets, TriggerCastFlags flags, SpellCustomErrors* custom = nullptr);
     SpellCastResult CheckPetCast(Unit* target);
 
     // handlers
@@ -568,6 +571,9 @@ public:
     bool IsNextMeleeSwingSpell() const;
     bool IsTriggered() const { return HasTriggeredCastFlag(TRIGGERED_FULL_MASK); };
     bool HasTriggeredCastFlag(TriggerCastFlags flag) const { return _triggeredCastFlags & flag; };
+    // MergedWorlds 29-L C6: this Spell only answers MWDryCheckCast.  A hook CheckCast reaches skips its side effects then (a message, a counter, an aura
+    // taken off) and gives the same answer
+    [[nodiscard]] bool IsMWDryCheck() const { return m_mwDryCheck; }
     [[nodiscard]] bool IsProcDisabled() const { return HasTriggeredCastFlag(TRIGGERED_DISALLOW_PROC_EVENTS); }
     bool IsChannelActive() const { return m_caster->GetUInt32Value(UNIT_CHANNEL_SPELL) != 0; }
     bool IsAutoActionResetSpell() const;
@@ -603,6 +609,9 @@ public:
     std::optional<float> GetLOSCollisionHeight() const;
     SpellInfo const* GetSpellInfo() const { return m_spellInfo; }
     int32 GetPowerCost() const { return m_powerCost; }
+    // MergedWorlds Meta 64 Blood Pact: HP paid in place of the power (OnSpellCalcPowerCost sets it and the power cost to 0)
+    void SetMWHealthCost(uint32 cost) { m_mwHealthCost = cost; }
+    [[nodiscard]] uint32 GetMWHealthCost() const { return m_mwHealthCost; }
 
     bool UpdatePointers();                              // must be used at call Spell code after time delay (non triggered spell cast/update spell call/etc)
 
@@ -817,6 +826,12 @@ public:
     // MergedWorlds target-dest-follow
     bool _dstFromExplicitTarget;
     bool _dstFollowsExplicitTarget;
+
+    // MergedWorlds 29-L C6: set by MWDryCheckCast alone
+    bool m_mwDryCheck = false;
+
+    // MergedWorlds Meta 64 Blood Pact
+    uint32 m_mwHealthCost = 0;
 
     ByteBuffer* m_effectExecuteData[MAX_SPELL_EFFECTS];
 };

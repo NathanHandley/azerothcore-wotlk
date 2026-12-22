@@ -182,13 +182,14 @@ namespace
 
     SettingDef const SETTINGS[MWMetaMgr::SETTING_COUNT] =
     {
-        { "Enable",             0,      0,  1,       false, "0 off (the default: going live is an explicit conf change), 1 on (only with a valid grid loaded)" },
+        { "Enable",             1,      0,  1,       false, "0 off, 1 on (the default; only with a valid grid loaded)" },
         { "PvPScale",           1.0,    0,  2,       true,  "multiplier of every Meta total on a battleground or arena map (D1894)" },
         { "TestGrants",         0,      0,  1,       false, "0/1: .mwmeta grant and revoke allowed (test realms only, D1770)" },
         { "MaxPoints",          80,     1,  250,     false, "Meta Points of a copy when its Primary is at its world's top level (Primary only; floor(MaxPoints x level-ups / (top - 1)))" },
         { "SpecSwitchMs",       5000,   0,  60000,   false, "ms, the Meta spec switch channel" },
         { "SpecSwitchSpell",    0,      0,  1000000, false, "spell cast for the Meta spec switch, 0 none (a timer)" },
         { "ApplyIntervalMs",    2000,   0,  60000,   false, "ms between two applies of one player (0x56D)" },
+        { "SourcePoints",       1,      0,  1,       false, "0/1: 1 pays the Meta Points of progress achievements (mw_meta_point_source), 0 pays no new one; what was paid counts on" },
     };
 
     struct SettingStore
@@ -702,6 +703,7 @@ void MWMetaMgr::LoadFromDB()
             LOG_ERROR(LOG_NAME, "Meta Progression: {}: Meta Progression is off until the grid is fixed and the server restarted", _grid.Summary());
     }
     LOG_INFO(LOG_NAME, "Meta Progression top levels: {}", DescribeTopLevels());
+    LoadPointSources();
 
     // 30-M4 (review S3): SMSG_MW_META_GRID's pages, once per grid load (this is the only load: .mwmeta check never replaces the running grid).  A
     // grid that is off still gets its pages built; the handlers send none while Meta Progression is off
@@ -925,10 +927,70 @@ void MWClassWorldHandler::GetMetaProgress(Player const* /*player*/, MWClassRecor
     sMWMetaMgr->GetDefaultMetaProgress(row, num, den);
 }
 
+// ====================================================================== the point sources (T1290)
+
+void MWMetaMgr::LoadPointSources()
+{
+    std::map<uint16, MWMetaPointSource> sources;
+    uint32 points = 0;
+    // The core's own update makes the table (empty) and the converter fills it; asked first, so a database without it is a line and not a crash
+    if (WorldDatabase.Query("SHOW TABLES LIKE 'mw_meta_point_source'"))
+    {
+        if (QueryResult result = WorldDatabase.Query("SELECT id, kind, world, class_level, points, achievement, name FROM mw_meta_point_source ORDER BY id"))
+        {
+            do
+            {
+                Field* fields = result->Fetch();
+                MWMetaPointSource source;
+                source.id = fields[0].Get<uint16>();
+                uint8 const kind = fields[1].Get<uint8>();
+                source.world = fields[2].Get<uint8>();
+                source.classLevel = fields[3].Get<uint8>();
+                source.points = fields[4].Get<uint8>();
+                source.achievement = fields[5].Get<uint16>();
+                source.name = fields[6].Get<std::string>();
+                char const* refusal = nullptr;
+                if (source.id == 0 || source.id > 255)
+                    refusal = "its id is not 1-255";
+                else if (kind != MW_META_SOURCE_KIND_LEVEL)
+                    refusal = "only kind 1 (a class level milestone) is built";
+                else if (!sMWClassMgr->GetWorldInfo(source.world))
+                    refusal = "no such world";
+                else if (source.classLevel < 2 || source.points == 0)
+                    refusal = "a class level below 2, or no points";
+                if (refusal)
+                {
+                    LOG_ERROR(LOG_NAME, "Meta Progression point source {} (kind {}, world {}, class level {}, points {}): {}: skipped", source.id, uint32(kind),
+                        uint32(source.world), uint32(source.classLevel), uint32(source.points), refusal);
+                    continue;
+                }
+                points += source.points;
+                sources[source.id] = source;
+            } while (result->NextRow());
+        }
+    }
+    _pointSources = std::move(sources);
+    if (_pointSources.empty())
+        LOG_ERROR(LOG_NAME, "Meta Progression: mw_meta_point_source is missing or empty (the converter writes it): no Meta Points from progress achievements are paid; "
+            "those already paid count on");
+    else
+        LOG_INFO(LOG_NAME, "Meta Progression point sources: {}, {} points", _pointSources.size(), points);
+}
+
+MWMetaPointSource const* MWMetaMgr::GetPointSource(uint16 id) const
+{
+    auto itr = _pointSources.find(id);
+    return itr != _pointSources.end() ? &itr->second : nullptr;
+}
+
 // ====================================================================== settings
 
 void MWMetaMgr::LoadSettings(bool reload)
 {
+    // T1290: the levels are data; at startup the table is read with the grid (LoadFromDB, after the worlds)
+    if (reload)
+        LoadPointSources();
+
     SettingStore& store = Store();
     std::string summary;
     for (uint32 i = 0; i < SETTING_COUNT; ++i)

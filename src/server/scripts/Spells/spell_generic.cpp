@@ -4069,7 +4069,19 @@ public:
         if (GetCaster())
             if (Unit* owner = GetCaster()->GetOwner())
                 if (owner->IsPlayer()) /// @todo this check is maybe wrong
-                    owner->ToPlayer()->RemovePet(nullptr, PET_SAVE_NOT_IN_SLOT, true);
+                {
+                    // MergedWorlds 24-P3c (E, B): the summoning spell's bucket's pet, not whatever is focused; the character bucket (no seated
+                    // class owns the spell) and key 0 keep stock's call
+                    Player* player = owner->ToPlayer();
+                    uint8 const bucket = player->BucketForSpell(_spellId);
+                    if (Player::IsClassPetsEnabled() && bucket != MW_PET_BUCKET_CHARACTER)
+                    {
+                        if (Pet* pet = player->GetClassPet(bucket))
+                            player->RemovePet(pet, PET_SAVE_NOT_IN_SLOT, true);
+                    }
+                    else
+                        player->RemovePet(nullptr, PET_SAVE_NOT_IN_SLOT, true);
+                }
     }
 
     void Register() override

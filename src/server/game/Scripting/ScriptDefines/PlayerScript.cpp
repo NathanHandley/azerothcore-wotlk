@@ -1241,6 +1241,11 @@ bool ScriptMgr::OnPlayerBeforePetCommand(Player* player, Unit* pet, uint8 flag, 
         script->OnPlayerBeforePetCommand(player, pet, flag, actionOrSpell, target, dest));
 }
 
+void ScriptMgr::OnMWCharacterListSent(WorldSession* session)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_MW_CHARACTER_LIST_SENT, script->OnMWCharacterListSent(session));
+}
+
 bool ScriptMgr::CanCreateCharacterWithSections(WorldSession* session, CharacterCreateInfo const& info, std::string& reason)
 {
     CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_CREATE_CHARACTER_WITH_SECTIONS, !script->CanCreateCharacterWithSections(session, info, reason));
@@ -1269,6 +1274,11 @@ void ScriptMgr::OnMWCharacterServiceStateQuery(MWCharacterServiceStateHolder& ho
 void ScriptMgr::OnMWCharacterServiceState(MWCharacterServiceStateHolder const& holder, ObjectGuid guid, std::vector<MWStateSection>& sections)
 {
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_MW_CHARACTER_SERVICE_STATE, script->OnMWCharacterServiceState(holder, guid, sections));
+}
+
+void ScriptMgr::OnMWCharacterServiceOldClasses(MWCharacterServiceStateHolder const& holder, ObjectGuid guid, std::vector<MWOldWorldClasses>& oldClasses)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_MW_CHARACTER_SERVICE_OLD_CLASSES, script->OnMWCharacterServiceOldClasses(holder, guid, oldClasses));
 }
 
 bool ScriptMgr::CanMWCharacterServiceWithState(uint32 accountId, ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, MWCharacterServiceStateHolder const& holder,

@@ -33,6 +33,7 @@
 #include "OutdoorPvPMgr.h"
 #include "Pet.h"
 #include "Player.h"
+#include "MWAbilityLink.h"
 #include "MWMeta.h"
 #include "MWAstralPassage.h"
 #include "ReputationMgr.h"
@@ -865,25 +866,25 @@ void AuraEffect::ApplySpellMod(Unit* target, bool apply)
                     }
                 }
 
-                Pet* pet = target->ToPlayer()->GetPet();
-                if (!pet)
-                    break;
-
-                ObjectGuid petguid = pet->GetGUID();
-                Unit::AuraApplicationMap& petauras = pet->GetAppliedAuras();
-                for (Unit::AuraApplicationMap::iterator iter = petauras.begin(); iter != petauras.end(); ++iter)
+                // MergedWorlds 24-P3c (E, A): every class pet's auras (MW.ClassPets.Enable 0: GetPet() only, as stock)
+                for (Pet* pet : target->ToPlayer()->GetClassPetsOrPet())
                 {
-                    Aura* aura = iter->second->GetBase();
-                    // only passive auras-active auras should have amount set on spellcast and not be affected
-                    // if aura is casted by others, it will not be affected
-                    if ((aura->IsPassive() || aura->IsPermanent()) && aura->GetCasterGUID() == petguid && aura->GetSpellInfo()->IsAffectedBySpellMod(m_spellmod))
+                    ObjectGuid petguid = pet->GetGUID();
+                    Unit::AuraApplicationMap& petauras = pet->GetAppliedAuras();
+                    for (Unit::AuraApplicationMap::iterator iter = petauras.begin(); iter != petauras.end(); ++iter)
                     {
-                        // MergedWorlds extended-effects: a per-effect mod recalculates the effects it reaches, which a script can point past the first three
-                        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+                        Aura* aura = iter->second->GetBase();
+                        // only passive auras-active auras should have amount set on spellcast and not be affected
+                        // if aura is casted by others, it will not be affected
+                        if ((aura->IsPassive() || aura->IsPermanent()) && aura->GetCasterGUID() == petguid && aura->GetSpellInfo()->IsAffectedBySpellMod(m_spellmod))
                         {
-                            if (AuraEffect* aurEff = aura->GetEffect(i))
-                                if (aura->GetSpellInfo()->IsEffectAffectedBySpellMod(m_spellmod, i))
-                                    aurEff->RecalculateAmount();
+                            // MergedWorlds extended-effects: a per-effect mod recalculates the effects it reaches, which a script can point past the first three
+                            for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+                            {
+                                if (AuraEffect* aurEff = aura->GetEffect(i))
+                                    if (aura->GetSpellInfo()->IsEffectAffectedBySpellMod(m_spellmod, i))
+                                        aurEff->RecalculateAmount();
+                            }
                         }
                     }
                 }
@@ -3143,9 +3144,14 @@ void AuraEffect::HandleAuraModSilence(AuraApplication const* aurApp, uint8 mode,
         // Stop cast only spells vs PreventionType == SPELL_PREVENTION_TYPE_SILENCE
         for (uint32 i = CURRENT_MELEE_SPELL; i < CURRENT_MAX_SPELL; ++i)
             if (Spell* spell = target->GetCurrentSpell(CurrentSpellTypes(i)))
-                if (spell->m_spellInfo->PreventionType == SPELL_PREVENTION_TYPE_SILENCE)
+            {
+                // MergedWorlds 29-L C4 (D1216): a linked joint cast whose partner can be silenced stops too
+                SpellInfo const* jointPartner = i == CURRENT_GENERIC_SPELL ? MWAbilityLink::GetJointPartner(spell) : nullptr;
+                if (spell->m_spellInfo->PreventionType == SPELL_PREVENTION_TYPE_SILENCE ||
+                    (jointPartner && jointPartner->PreventionType == SPELL_PREVENTION_TYPE_SILENCE))
                     // Stop spells on prepare or casting state
                     target->InterruptSpell(CurrentSpellTypes(i), false);
+            }
     }
     else
     {
@@ -3325,7 +3331,8 @@ void AuraEffect::HandleAuraModPetTalentsPoints(AuraApplication const* aurApp, ui
         return;
 
     // Recalculate pet talent points
-    if (Pet* pet = target->ToPlayer()->GetPet())
+    // MergedWorlds 24-P3c (E, A): every class pet (key 0: GetPet() only; InitTalentForLevel does nothing for a pet that is no hunter pet)
+    for (Pet* pet : target->ToPlayer()->GetClassPetsOrPet())
         pet->InitTalentForLevel();
 }
 
@@ -3709,7 +3716,8 @@ void AuraEffect::HandleModPossessPet(AuraApplication const* aurApp, uint8 mode, 
 
     if (apply)
     {
-        if (caster->ToPlayer()->GetPet() != pet)
+        // MergedWorlds 24-P3c (E, B; Q-c7): the hunter's pet, focused or held (GetPetForSpell; key 0: GetPet())
+        if (caster->ToPlayer()->GetPetForSpell(GetSpellInfo()) != pet)
             return;
 
         // Must clear current motion or pet leashes back to owner after a few yards
@@ -5008,6 +5016,11 @@ void AuraEffect::HandleModDamageDone(AuraApplication const* aurApp, uint8 mode, 
 
         if (Guardian* pet = target->ToPlayer()->GetGuardianPet())
             pet->UpdateAttackPowerAndDamage();
+        // MergedWorlds 24-P3c (E, A): every held class pet too (key 0: none held)
+        if (Player::IsClassPetsEnabled())
+            for (Pet* held : target->ToPlayer()->GetClassPets())
+                if (held->IsMWHeld())
+                    held->UpdateAttackPowerAndDamage();
     }
 }
 
@@ -5200,7 +5213,9 @@ void AuraEffect::HandleAuraDummy(AuraApplication const* aurApp, uint8 mode, bool
                     break;
                 case 34026:   // kill command
                     {
-                        Unit* pet = target->GetGuardianPet();
+                        // MergedWorlds 24-P3c (E, B): the hunter pet, focused or held (key 0: GetGuardianPet())
+                        Unit* pet = (Player::IsClassPetsEnabled() && target->IsPlayer()) ? static_cast<Unit*>(target->ToPlayer()->GetHunterClassPet()) :
+                            static_cast<Unit*>(target->GetGuardianPet());
                         if (!pet)
                             break;
 
@@ -6670,6 +6685,7 @@ void AuraEffect::HandlePeriodicHealAurasTick(Unit* target, Unit* caster) const
     // Script Hook For HandlePeriodicDamageAurasTick -- Allow scripts to change the Damage pre class mitigation calculations
     sScriptMgr->ModifyPeriodicDamageAurasTick(target, caster, heal, GetSpellInfo());
     sScriptMgr->ModifyHealReceived(target, caster, heal, GetSpellInfo());
+    heal = Player::ModifyMetaOwnHeal(caster, target, heal);                 // MergedWorlds T1314 (74 All for Others): after every hook
 
     if (target->GetAI())
     {

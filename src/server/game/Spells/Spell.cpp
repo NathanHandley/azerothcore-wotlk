@@ -36,7 +36,9 @@
 #include "Log.h"
 #include "LootMgr.h"
 #include "MWAbilityLink.h"
+#include "MWAssault.h"
 #include "MWMeta.h"
+#include "MWMetaPetKeys.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
@@ -1884,7 +1886,12 @@ void Spell::SelectImplicitCasterObjectTargets(SpellEffIndex effIndex, SpellImpli
         case TARGET_UNIT_PET:
             if (Unit* unitCaster = m_caster->ToUnit())
             {
-                target = unitCaster->GetGuardianPet();
+                // MergedWorlds 24-P3c (F.1, spec 3.4): a player's spell reaches the pet of the class that owns it (GetGuardianPetForSpell; with
+                // MW.ClassPets.Enable 0 that is GetGuardianPet()).  Creature casters as stock
+                if (Player* playerCaster = unitCaster->ToPlayer())
+                    target = playerCaster->GetGuardianPetForSpell(m_spellInfo);
+                else
+                    target = unitCaster->GetGuardianPet();
                 if (!target)
                     target = unitCaster->GetCharm();
             }
@@ -2999,6 +3006,9 @@ void Spell::DoAllEffectOnTarget(TargetInfo* target)
                         caster->ToPlayer()->CastItemCombatSpell(unitTarget, m_attackType, procVictim, dmgInfo.GetHitMask());
                 }
 
+                // MergedWorlds: a spell's direct damage was dealt, after armor, crit, block and absorbs, and its procs ran
+                sScriptMgr->OnSpellDirectDamageDealt(this, unitTarget, damageInfo);
+
                 m_damage = damageInfo.damage;
             }
         }
@@ -3762,7 +3772,8 @@ SpellCastResult Spell::prepare(SpellCastTargets const* targets, AuraEffect const
 
     // don't allow channeled spells / spells with cast time to be casted while moving
     // (even if they are interrupted on moving, spells with almost immediate effect get to have their effect processed before movement interrupter kicks in)
-    if ((m_spellInfo->IsChanneled() || m_casttime) && unitCaster && unitCaster->IsPlayer() && unitCaster->isMoving() && m_spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT && !IsTriggered())
+    if ((m_spellInfo->IsChanneled() || m_casttime) && unitCaster && unitCaster->IsPlayer() && unitCaster->isMoving() && m_spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT && !IsTriggered() &&
+        !MWAbilityLink::IsStretchedInstant(this)) // MergedWorlds 29-L C4: an instant trigger cast for the joint time may start on the move, as alone
     {
         // 1. Has casttime, 2. Or doesn't have flag to allow action during channel
         if (m_casttime || !m_spellInfo->IsActionAllowedChannel())
@@ -4085,8 +4096,10 @@ void Spell::_cast(bool skipCheck)
                 playerCaster->RemovePet(pet, PET_SAVE_AS_CURRENT);
         }
 
-        if (Unit* charm = unitCaster->GetCharm())
-            charm->RemoveAurasByType(SPELL_AURA_MOD_CHARM, unitCaster->GetGUID());
+        // MergedWorlds T1314 (Meta 72 Puppetmaster): a charm spell of a holder makes its own room
+        if (!MWMetaPetKeys::MakeRoomForCharm(unitCaster, m_spellInfo, m_targets.GetUnitTarget()))
+            if (Unit* charm = unitCaster->GetCharm())
+                charm->RemoveAurasByType(SPELL_AURA_MOD_CHARM, unitCaster->GetGUID());
     }
 
     if (Player* playerCaster = m_caster->ToPlayer())
@@ -4706,7 +4719,10 @@ void Spell::update(uint32 difftime)
     // check if the player caster has moved before the spell finished
     // xinef: added preparing state (real cast, skip channels as they have other flags for this)
     if ((unitCaster && unitCaster->IsPlayer() && m_timer != 0) &&
-            unitCaster->isMoving() && (m_spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT) && m_spellState == SPELL_STATE_PREPARING &&
+            unitCaster->isMoving() && m_spellState == SPELL_STATE_PREPARING &&
+            // MergedWorlds 29-L C4 (D1216): a linked joint cast stops when either spell would by itself (an instant trigger wouldn't)
+            (((m_spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT) && !MWAbilityLink::IsStretchedInstant(this)) ||
+                MWAbilityLink::ShouldInterruptJointCast(this, SPELL_INTERRUPT_FLAG_MOVEMENT)) &&
             (m_spellInfo->Effects[0].Effect != SPELL_EFFECT_STUCK || !unitCaster->HasUnitMovementFlag(MOVEMENTFLAG_FALLING_FAR)))
     {
         // don't cancel for melee, autorepeat, triggered and instant spells
@@ -4909,6 +4925,13 @@ void Spell::WriteCastResultInfo(WorldPacket& data, Player* caster, SpellInfo con
         case SPELL_FAILED_EQUIPPED_ITEM_CLASS:
         case SPELL_FAILED_EQUIPPED_ITEM_CLASS_MAINHAND:
         case SPELL_FAILED_EQUIPPED_ITEM_CLASS_OFFHAND:
+            // MergedWorlds T1310 C: a ranged Assault asks for its class's own ranged weapon; its row names none, because the worn one may be another class's
+            if (MWAssault::Row const* assault = MWAssault::Find(spellInfo->Id); assault && assault->ranged)
+            {
+                data << uint32(ITEM_CLASS_WEAPON);
+                data << uint32(MWAssault::RANGED_WEAPON_MASK);
+                break;
+            }
             data << uint32(spellInfo->EquippedItemClass);
             data << uint32(spellInfo->EquippedItemSubClassMask);
             break;
@@ -5683,6 +5706,13 @@ void Spell::TakePower()
         return;
     }
 
+    // MergedWorlds Meta 64 Blood Pact: a plain change of health, no damage, so nothing absorbs, shares or answers it (CheckPower saw to it that some is left)
+    if (m_mwHealthCost)
+    {
+        unitCaster->SetHealth(unitCaster->GetHealth() > m_mwHealthCost ? unitCaster->GetHealth() - m_mwHealthCost : 1);
+        return;
+    }
+
     if (!m_powerCost)
         return;
 
@@ -6040,6 +6070,71 @@ void Spell::HandleEffects(Unit* pUnitTarget, Item* pItemTarget, GameObject* pGOT
     }
 }
 
+// MergedWorlds 29-L C6: the dry check's stand-in for RemoveMovementImpairingAuras(true): is a rooted unit still rooted once the auras that call takes off are
+// gone?  The tests are Unit::RemoveAurasWithMechanic's and RemoveMovementImpairingAuras's; the root state ends as in Unit::SetControlled(false, UNIT_STATE_ROOT)
+static bool IsRootedWithoutImpairingAuras(Unit const* unit)
+{
+    if (!unit->HasUnitState(UNIT_STATE_ROOT))
+        return false;
+
+    if (unit->GetVehicle() || (unit->IsCreature() && unit->ToCreature()->GetMovementTemplate().IsRooted()))
+        return true;
+
+    Unit::AuraEffectList const& roots = unit->GetAuraEffectsByType(SPELL_AURA_MOD_ROOT);
+    for (AuraEffect const* root : roots)
+    {
+        SpellInfo const* info = root->GetSpellInfo();
+        if (!(info->GetAllEffectsMechanicMask() & (1ULL << MECHANIC_ROOT)) && info->Mechanic != MECHANIC_SNARE && !info->HasEffectMechanic(MECHANIC_SNARE))
+            return true;
+    }
+
+    // No root aura at all: the root is not an aura's, and taking auras off does not end it
+    return roots.empty();
+}
+
+// MergedWorlds 29-L C6: Spell::prepare's steps up to and with CheckCast(true), in its order, without its side effects: no CanPrepare or OnSpellLaunch hook, no
+// SpellEvent, no SendCastResult, no finish.  The Spell is deleted here, so nothing it notes (the auras that changed its cost, its path) outlives the answer
+SpellCastResult Spell::MWDryCheckCast(Unit* caster, SpellInfo const* info, SpellCastTargets const& targets, TriggerCastFlags flags, SpellCustomErrors* custom /*= nullptr*/)
+{
+    // As Spell::cast: a spell being cast takes the caster's spell mods; off for the length of the check, so this one's cost is worked out for itself
+    Player* modOwner = caster->GetSpellModOwner();
+    Spell* lastMod = modOwner ? modOwner->m_spellModTakingSpell : nullptr;
+    if (lastMod)
+        modOwner->SetSpellModTakingSpell(lastMod, false);
+
+    SpellCastResult result = SPELL_FAILED_SPELL_UNAVAILABLE;
+    SpellCustomErrors customError = SPELL_CUSTOM_ERROR_NONE;
+    {
+        std::unique_ptr<Spell> spell = std::make_unique<Spell>(caster, info, flags);
+        spell->m_mwDryCheck = true;
+        spell->InitExplicitTargets(targets);
+        spell->m_spellState = SPELL_STATE_PREPARING;
+
+        if (!sDisableMgr->IsDisabledFor(DISABLE_TYPE_SPELL, spell->m_spellInfo->Id, caster))
+        {
+            spell->LoadScripts();
+
+            spell->m_powerCost = spell->m_spellInfo->CalcPowerCost(spell->m_caster, spell->m_spellSchoolMask, spell.get());
+            if (EverQuestMovementHooks::SpellPowerCostModifier != nullptr)
+                spell->m_powerCost = EverQuestMovementHooks::SpellPowerCostModifier(spell.get(), spell->m_powerCost);
+            sScriptMgr->OnSpellCalcPowerCost(spell.get(), spell->m_powerCost);
+
+            if (spell->HasTriggeredCastFlag(TRIGGERED_IGNORE_COMBO_POINTS))
+                spell->m_needComboPoints = false;
+
+            result = spell->CheckCast(true);
+            customError = spell->m_customError;
+        }
+    }
+
+    if (lastMod)
+        modOwner->SetSpellModTakingSpell(lastMod, true);
+
+    if (custom)
+        *custom = customError;
+    return result;
+}
+
 SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*param2*/)
 {
     Unit* unitCaster = m_caster->ToUnit();
@@ -6143,7 +6238,7 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
         {
             // Cannot be used in this stance/form
             SpellCastResult shapeError = m_spellInfo->CheckShapeshift(unitCaster->GetShapeshiftForm());
-            if (shapeError != SPELL_CAST_OK)
+            if (shapeError != SPELL_CAST_OK && !MWAbilityLink::IgnoresForm(unitCaster, m_spellInfo))    // MergedWorlds T1310: a link's partner
                 return shapeError;
 
             if (m_spellInfo->HasAttribute(SPELL_ATTR0_ONLY_STEALTHED) && !(unitCaster->HasStealthAura()))
@@ -6207,7 +6302,8 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                                     if (Unit* victim = member->GetVictim())
                                         if (victim->IsInCombat() && unitCaster->GetDistance(victim) < unitCaster->GetVisibilityRange())
                                         {
-                                            unitCaster->EngageWithTarget(victim);
+                                            if (!m_mwDryCheck) // MergedWorlds 29-L C6
+                                                unitCaster->EngageWithTarget(victim);
                                             break;
                                         }
                     return SPELL_FAILED_TARGET_CANNOT_BE_RESURRECTED;
@@ -6298,12 +6394,12 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
 
         if (target != unitCaster)
         {
-            // Must be behind the target
-            if (m_spellInfo->HasAttribute(SPELL_ATTR0_CU_REQ_CASTER_BEHIND_TARGET) && target->HasInArc(static_cast<float>(M_PI), unitCaster))
+            // Must be behind the target (MergedWorlds T1310: MWAbilityLink::IsAttackerInFront, the player's place or a link partner's apparition's)
+            if (m_spellInfo->HasAttribute(SPELL_ATTR0_CU_REQ_CASTER_BEHIND_TARGET) && MWAbilityLink::IsAttackerInFront(target, unitCaster, m_spellInfo->Id))
                 return SPELL_FAILED_NOT_BEHIND;
 
             // Target must be facing you
-            if (m_spellInfo->HasAttribute(SPELL_ATTR0_CU_REQ_TARGET_FACING_CASTER) && !target->HasInArc(static_cast<float>(M_PI), unitCaster))
+            if (m_spellInfo->HasAttribute(SPELL_ATTR0_CU_REQ_TARGET_FACING_CASTER) && !MWAbilityLink::IsAttackerInFront(target, unitCaster, m_spellInfo->Id))
                 return SPELL_FAILED_NOT_INFRONT;
 
             // Ignore LOS for gameobject casts: one has no collision height, so the ray would start on its floor
@@ -6366,7 +6462,9 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
     {
         if (m_spellInfo->Effects[j].TargetA.GetTarget() == TARGET_UNIT_PET)
         {
-            if (!unitCaster || (!unitCaster->GetGuardianPet() && !unitCaster->GetCharm()))
+            // MergedWorlds 24-P3c (F.1): the pet TARGET_UNIT_PET will take (GetGuardianPetForSpell for a player; key 0: GetGuardianPet())
+            if (!unitCaster || (!(unitCaster->IsPlayer() ? unitCaster->ToPlayer()->GetGuardianPetForSpell(m_spellInfo) : unitCaster->GetGuardianPet()) &&
+                !unitCaster->GetCharm()))
             {
                 if (m_triggeredByAuraSpell.spellInfo) // not report pet not existence for triggered spells
                     return SPELL_FAILED_DONT_REPORT;
@@ -6528,7 +6626,8 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                     if (m_spellInfo->Effects[i].TargetA.GetTarget() != TARGET_UNIT_PET)
                         break;
 
-                    Pet* pet = unitCaster->ToPlayer()->GetPet();
+                    // MergedWorlds 24-P3c (F.1): the pet of the class that owns the spell (key 0: GetPet())
+                    Pet* pet = unitCaster->ToPlayer()->GetPetForSpell(m_spellInfo);
 
                     if (!pet)
                         return SPELL_FAILED_NO_PET;
@@ -6592,7 +6691,8 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                     if (!foodItem)
                         return SPELL_FAILED_BAD_TARGETS;
 
-                    Pet* pet = unitCaster->ToPlayer()->GetPet();
+                    // MergedWorlds 24-P3c (E, B): the hunter's pet, focused or held (GetPetForSpell; key 0: GetPet())
+                    Pet* pet = unitCaster->ToPlayer()->GetPetForSpell(m_spellInfo);
 
                     if (!pet)
                         return SPELL_FAILED_NO_PET;
@@ -6625,13 +6725,20 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                         return SPELL_FAILED_DONT_REPORT;
                     }
 
+                    // MergedWorlds 29-L C6: a dry check leaves the auras on and works out whether the root would be gone, so the answer is the real cast's
+                    bool dryUnrooted = false;
                     if (m_spellInfo->SpellFamilyName == SPELLFAMILY_WARRIOR)
                     {
                         // Warbringer - can't be handled in proc system - should be done before checkcast root check and charge effect process
                         if (strict && unitCaster && unitCaster->IsScriptOverriden(m_spellInfo, 6953))
-                            unitCaster->RemoveMovementImpairingAuras(true);
+                        {
+                            if (m_mwDryCheck)
+                                dryUnrooted = !IsRootedWithoutImpairingAuras(unitCaster);
+                            else
+                                unitCaster->RemoveMovementImpairingAuras(true);
+                        }
                     }
-                    if (unitCaster && unitCaster->HasUnitState(UNIT_STATE_ROOT))
+                    if (unitCaster && !dryUnrooted && unitCaster->HasUnitState(UNIT_STATE_ROOT))
                     {
                         // Exception for Master's Call
                         if (m_spellInfo->Id != 54216)
@@ -6726,7 +6833,8 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                         }
                     }
                     if (Player* player = unitCaster ? unitCaster->ToPlayer() : nullptr)
-                        player->SetCanTeleport(true);
+                        if (!m_mwDryCheck) // MergedWorlds 29-L C6
+                            player->SetCanTeleport(true);
                     break;
                 }
             case SPELL_EFFECT_SKINNING:
@@ -6839,7 +6947,8 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                         return SPELL_FAILED_BAD_TARGETS;
                     }
 
-                    Creature* pet = unitCaster->GetGuardianPet();
+                    // MergedWorlds 24-P3c (E, B): Revive Pet looks at the hunter's pet, focused or held (key 0: GetGuardianPet())
+                    Creature* pet = unitCaster->IsPlayer() ? unitCaster->ToPlayer()->GetGuardianPetForSpell(m_spellInfo) : unitCaster->GetGuardianPet();
                     if (pet)
                     {
                         if (pet->IsAlive())
@@ -6910,7 +7019,7 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                             return SPELL_FAILED_ALREADY_HAVE_CHARM;
                     }
 
-                    if (unitCaster && unitCaster->IsPlayer() && unitCaster->IsClass(CLASS_WARLOCK, CLASS_CONTEXT_PET) && strict)
+                    if (unitCaster && unitCaster->IsPlayer() && unitCaster->IsClass(CLASS_WARLOCK, CLASS_CONTEXT_PET) && strict && !m_mwDryCheck) // MergedWorlds 29-L C6
                         if (Pet* pet = unitCaster->ToPlayer()->GetPet())
                             // MergedWorlds 24-P3 (Rev 1 E, Spell.cpp:6856): only the pet this summon replaces (the spell's bucket's); another
                             // bucket's focused pet stays out, held, and is not stunned
@@ -6930,7 +7039,8 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                             {
                                 if (!info.first->Health)
                                 {
-                                    playerCaster->SendTameFailure(PET_TAME_DEAD);
+                                    if (!m_mwDryCheck) // MergedWorlds 29-L C6
+                                        playerCaster->SendTameFailure(PET_TAME_DEAD);
                                     return SPELL_FAILED_DONT_REPORT;
                                 }
 
@@ -6938,10 +7048,13 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                                 if (!creatureInfo || !creatureInfo->IsTameable(playerCaster->CanTameExoticPets()))
                                 {
                                     // if problem in exotic pet
-                                    if (creatureInfo && creatureInfo->IsTameable(true))
-                                        playerCaster->SendTameFailure(PET_TAME_CANT_CONTROL_EXOTIC);
-                                    else
-                                        playerCaster->SendTameFailure(PET_TAME_NOPET_AVAILABLE);
+                                    if (!m_mwDryCheck) // MergedWorlds 29-L C6
+                                    {
+                                        if (creatureInfo && creatureInfo->IsTameable(true))
+                                            playerCaster->SendTameFailure(PET_TAME_CANT_CONTROL_EXOTIC);
+                                        else
+                                            playerCaster->SendTameFailure(PET_TAME_NOPET_AVAILABLE);
+                                    }
 
                                     return SPELL_FAILED_DONT_REPORT;
                                 }
@@ -6949,7 +7062,8 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                         }
                         else if (!m_spellInfo->Effects[i].MiscValue) // when miscvalue is present it is allowed to create new pets
                         {
-                            playerCaster->SendTameFailure(PET_TAME_NOPET_AVAILABLE);
+                            if (!m_mwDryCheck) // MergedWorlds 29-L C6
+                                playerCaster->SendTameFailure(PET_TAME_NOPET_AVAILABLE);
                             return SPELL_FAILED_DONT_REPORT;
                         }
                     }
@@ -7095,7 +7209,8 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                     if (!unitCaster || !unitCaster->IsPlayer())
                         return SPELL_FAILED_NO_PET;
 
-                    Pet* pet = unitCaster->ToPlayer()->GetPet();
+                    // MergedWorlds 24-P3c (E, B; Q-c7): Eyes of the Beast's pet is the hunter's, focused or held (key 0: GetPet())
+                    Pet* pet = unitCaster->ToPlayer()->GetPetForSpell(m_spellInfo);
                     if (!pet)
                         return SPELL_FAILED_NO_PET;
 
@@ -7113,10 +7228,20 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
                     // Xinef: allow SPELL_AURA_MOD_POSSESS to posses target if caster has some pet
                     if (m_spellInfo->Effects[i].ApplyAuraName == SPELL_AURA_MOD_CHARM && !m_spellInfo->HasAttribute(SPELL_ATTR1_DISMISS_PET_FIRST))
                     {
-                        if (unitCaster && unitCaster->GetPetGUID())
+                        // MergedWorlds 24-P3c (F.3 C1, spec 3.3 D985): a charm holds pets, it never dismisses them across classes: refused only
+                        // while the charming class's own bucket has a pet out.  A spell of no seated class keeps stock's test (Q-c8); key 0: stock
+                        bool mwPetBlocks = unitCaster && unitCaster->GetPetGUID();
+                        if (unitCaster && Player::IsClassPetsEnabled() && unitCaster->IsPlayer())
+                        {
+                            Player const* charmer = unitCaster->ToPlayer();
+                            uint8 const bucket = charmer->BucketForSpell(m_spellInfo->Id);
+                            if (bucket != MW_PET_BUCKET_CHARACTER)
+                                mwPetBlocks = charmer->HasClassPetInBucket(bucket);
+                        }
+                        if (mwPetBlocks)
                             return SPELL_FAILED_ALREADY_HAVE_SUMMON;
 
-                        if (unitCaster && unitCaster->GetCharmGUID())
+                        if (unitCaster && unitCaster->GetCharmGUID() && !MWMetaPetKeys::MayCharmSecond(unitCaster))   // MergedWorlds T1314 (Meta 72)
                             return SPELL_FAILED_ALREADY_HAVE_CHARM;
                     }
                     else if (m_spellInfo->Effects[i].ApplyAuraName == SPELL_AURA_MOD_POSSESS)
@@ -7681,6 +7806,10 @@ SpellCastResult Spell::CheckPower()
         }
     }
 
+    // MergedWorlds Meta 64 Blood Pact: refused when the HP cost would kill (the client says "Not enough health" for it)
+    if (m_mwHealthCost)
+        return unitCaster->GetHealth() > m_mwHealthCost ? SPELL_CAST_OK : SPELL_FAILED_NO_POWER;
+
     // health as power used - need check health amount
     if (m_spellInfo->PowerType == POWER_HEALTH)
     {
@@ -7927,7 +8056,8 @@ SpellCastResult Spell::CheckItems(uint32* param1, uint32* param2)
                     if (m_spellInfo->Effects[i].Effect == SPELL_EFFECT_CREATE_ITEM_2)
                         if (target->ToPlayer()->GetFreeInventorySpace(sObjectMgr->GetItemTemplate(m_spellInfo->Effects[i].ItemType)) == 0)
                         {
-                            player->SendEquipError(EQUIP_ERR_INVENTORY_FULL, nullptr, nullptr, m_spellInfo->Effects[i].ItemType);
+                            if (!m_mwDryCheck) // MergedWorlds 29-L C6
+                                player->SendEquipError(EQUIP_ERR_INVENTORY_FULL, nullptr, nullptr, m_spellInfo->Effects[i].ItemType);
                             return SPELL_FAILED_DONT_REPORT;
                         }
 
@@ -7945,7 +8075,8 @@ SpellCastResult Spell::CheckItems(uint32* param1, uint32* param2)
                             /// @todo Needs review
                             if (!itemTemplate->ItemLimitCategory)
                             {
-                                player->SendEquipError(msg, nullptr, nullptr, m_spellInfo->Effects[i].ItemType);
+                                if (!m_mwDryCheck) // MergedWorlds 29-L C6
+                                    player->SendEquipError(msg, nullptr, nullptr, m_spellInfo->Effects[i].ItemType);
                                 return SPELL_FAILED_DONT_REPORT;
                             }
                             else
@@ -7955,10 +8086,11 @@ SpellCastResult Spell::CheckItems(uint32* param1, uint32* param2)
                                     return SPELL_FAILED_TOO_MANY_OF_ITEM;
                                 else if (!(target->ToPlayer()->HasItemCount(m_spellInfo->Effects[i].ItemType)))
                                 {
-                                    player->SendEquipError(msg, nullptr, nullptr, m_spellInfo->Effects[i].ItemType);
+                                    if (!m_mwDryCheck) // MergedWorlds 29-L C6
+                                        player->SendEquipError(msg, nullptr, nullptr, m_spellInfo->Effects[i].ItemType);
                                     return SPELL_FAILED_DONT_REPORT;
                                 }
-                                else
+                                else if (!m_mwDryCheck) // MergedWorlds 29-L C6
                                     player->CastSpell(player, m_spellInfo->Effects[EFFECT_1].CalcValue(), false);        // move this to anywhere
 
                                 return SPELL_FAILED_DONT_REPORT;
@@ -7973,7 +8105,8 @@ SpellCastResult Spell::CheckItems(uint32* param1, uint32* param2)
                 // MergedWorlds stage 9 chunk 9.2a: an item not known yet (nullptr): the places any item may go (as CREATE_ITEM_2 above)
                 if (player->GetFreeInventorySpace(nullptr) == 0)
                 {
-                    player->SendEquipError(EQUIP_ERR_INVENTORY_FULL, nullptr, nullptr, m_spellInfo->Effects[i].ItemType);
+                    if (!m_mwDryCheck) // MergedWorlds 29-L C6
+                        player->SendEquipError(EQUIP_ERR_INVENTORY_FULL, nullptr, nullptr, m_spellInfo->Effects[i].ItemType);
                     // MergedWorlds (MW-DEV CORE-QUEUE GCD-refusal core site, T711): custom error id 0 (m_customError stays NONE) clears the client's
                     // ~1.5 s start recovery lockout, which DONT_REPORT leaves, and shows no client text, so "Inventory is full" stays the only message
                     // (as mod-everquest's EQ-GCD-refusal).  Never add SPELL_FAILED_CUSTOM_ERROR_0 to GlobalStrings.lua
@@ -7995,7 +8128,8 @@ SpellCastResult Spell::CheckItems(uint32* param1, uint32* param2)
                     InventoryResult msg = player->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, m_spellInfo->Effects[i].ItemType, 1);
                     if (msg != EQUIP_ERR_OK)
                     {
-                        player->SendEquipError(msg, nullptr, nullptr, m_spellInfo->Effects[i].ItemType);
+                        if (!m_mwDryCheck) // MergedWorlds 29-L C6
+                            player->SendEquipError(msg, nullptr, nullptr, m_spellInfo->Effects[i].ItemType);
                         return SPELL_FAILED_DONT_REPORT;
                     }
                 }
@@ -8256,7 +8390,8 @@ SpellCastResult Spell::CheckItems(uint32* param1, uint32* param2)
 
                                 if (!unitCaster->ToPlayer()->HasItemCount(ammo))
                                 {
-                                    unitCaster->ToPlayer()->SetUInt32Value(PLAYER_AMMO_ID, 0);
+                                    if (!m_mwDryCheck) // MergedWorlds 29-L C6
+                                        unitCaster->ToPlayer()->SetUInt32Value(PLAYER_AMMO_ID, 0);
                                     return SPELL_FAILED_NO_AMMO;
                                 }
                             };
@@ -8362,22 +8497,28 @@ void Spell::Delayed() // only called in DealDamage()
     if (isDelayableNoMore())                                 // Spells may only be delayed twice
         return;
 
-    if (m_spellInfo->HasAttribute(SPELL_ATTR6_NO_PUSHBACK))
-        return;
-
     // spells not loosing casting time (slam, dynamites, bombs..)
     //if (!(m_spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_DAMAGE))
     //    return;
 
-    //check pushback reduce
-    int32 delaytime = 500;                                  // spellcasting delay is normally 500ms
-    int32 delayReduce = 100;                                // must be initialized to 100 for percent modifiers
-    unitCaster->ToPlayer()->ApplySpellMod(m_spellInfo->Id, SPELLMOD_NOT_LOSE_CASTING_TIME, delayReduce, this);
-    delayReduce += unitCaster->GetTotalAuraModifier(SPELL_AURA_REDUCE_PUSHBACK) - 100;
-    if (delayReduce >= 100)
+    // MergedWorlds 29-L C5 (D1217): the spell's own delay, 0 when it takes none (stock returned here); a linked joint cast's partner may still have one
+    // (the flag is tested here too: brought here by the partner alone, the trigger's modifiers and their charges must not be used)
+    int32 delaytime = 0;
+    if ((m_spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_PUSH_BACK) && !m_spellInfo->HasAttribute(SPELL_ATTR6_NO_PUSHBACK))
+    {
+        //check pushback reduce
+        int32 delayReduce = 100;                            // must be initialized to 100 for percent modifiers
+        unitCaster->ToPlayer()->ApplySpellMod(m_spellInfo->Id, SPELLMOD_NOT_LOSE_CASTING_TIME, delayReduce, this);
+        delayReduce += unitCaster->GetTotalAuraModifier(SPELL_AURA_REDUCE_PUSHBACK) - 100;
+        if (delayReduce < 100)
+        {
+            delaytime = 500;                                // spellcasting delay is normally 500ms
+            AddPct(delaytime, -delayReduce);
+        }
+    }
+    MWAbilityLink::OnJointPushback(this, delaytime);
+    if (delaytime <= 0)
         return;
-
-    AddPct(delaytime, -delayReduce);
 
     if (m_timer + delaytime > m_casttime)
     {
