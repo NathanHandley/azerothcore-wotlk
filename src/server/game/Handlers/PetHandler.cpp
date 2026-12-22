@@ -218,7 +218,7 @@ void WorldSession::HandlePetStopAttack(WorldPackets::Pet::PetStopAttack& packet)
         return;
 
     // MergedWorlds 24-P3c (F.2): a live class pet (a held one) is accepted too; no fan-out (key 0: stock)
-    if (pet != GetPlayer()->GetPet() && pet != GetPlayer()->GetCharm() && !GetPlayer()->IsClassPetsCommandTarget(pet))
+    if (pet != GetPlayer()->GetPet() && pet != GetPlayer()->GetCharm() && pet != MWMetaPetKeys::GetSecondCharm(GetPlayer()) && !GetPlayer()->IsClassPetsCommandTarget(pet))
     {
         LOG_ERROR("network.opcode", "HandlePetStopAttack: Pet {} isn't a pet or charmed creature of player {}", packet.PetGUID.ToString(), GetPlayer()->GetName());
         return;
@@ -1075,7 +1075,7 @@ void WorldSession::HandlePetSpellAutocastOpcode(WorldPackets::Pet::PetSpellAutoc
         packet.AutocastEnabled ? MW_PET_COMMAND_AUTOCAST_ON : MW_PET_COMMAND_AUTOCAST_OFF, packet.SpellID, ObjectGuid::Empty, nullptr))
         return;
 
-    if (checkPet != _player->GetGuardianPet() && checkPet != _player->GetCharm())
+    if (checkPet != _player->GetGuardianPet() && checkPet != _player->GetCharm() && checkPet != MWMetaPetKeys::GetSecondCharm(_player)) // T1314 (Meta 72)
     {
         LOG_ERROR("entities.pet", "WorldSession::HandlePetSpellAutocastOpcode: {} isn't pet of player {} ({}).",
                   packet.PetGUID.ToString(), GetPlayer()->GetName(), GetPlayer()->GetGUID().ToString());
@@ -1186,7 +1186,7 @@ void WorldSession::HandlePetCastSpellOpcode(WorldPacket& recvPacket)
 
     Unit* caster = ObjectAccessor::GetUnit(*_player, guid);
 
-    if (!caster || (caster != _player->GetGuardianPet() && caster != _player->GetCharm()))
+    if (!caster || (caster != _player->GetGuardianPet() && caster != _player->GetCharm() && caster != MWMetaPetKeys::GetSecondCharm(_player))) // T1314 (Meta 72)
     {
         LOG_ERROR("network.opcode", "HandlePetCastSpellOpcode: Pet {} isn't pet of player {} .", guid.ToString(), GetPlayer()->GetName());
         return;

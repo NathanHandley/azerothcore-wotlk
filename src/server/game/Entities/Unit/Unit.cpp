@@ -8219,8 +8219,8 @@ void Unit::SetCharm(Unit* charm, bool apply)
         if (!charm->AddGuidValue(UNIT_FIELD_CHARMEDBY, GetGUID()))
             LOG_FATAL("entities.unit", "Unit {} is being charmed, but it already has a charmer {}", charm->GetEntry(), charm->GetCharmerGUID().ToString());
 
-        _isWalkingBeforeCharm = charm->IsWalking();
-        if (_isWalkingBeforeCharm)
+        charm->_isWalkingBeforeCharm = charm->IsWalking();  // MergedWorlds T1314 (Meta 72): kept with the charm, there can be two
+        if (charm->_isWalkingBeforeCharm)
         {
             charm->SetWalk(false);
             charm->SendMovementFlagUpdate();
@@ -8265,9 +8265,9 @@ void Unit::SetCharm(Unit* charm, bool apply)
             charm->SetByteValue(UNIT_FIELD_BYTES_2, 1, 0);
         }
 
-        if (charm->IsWalking() != _isWalkingBeforeCharm)
+        if (charm->IsWalking() != charm->_isWalkingBeforeCharm)
         {
-            charm->SetWalk(_isWalkingBeforeCharm);
+            charm->SetWalk(charm->_isWalkingBeforeCharm);
             charm->SendMovementFlagUpdate(true); // send packet to self, to update movement state on player.
         }
 
