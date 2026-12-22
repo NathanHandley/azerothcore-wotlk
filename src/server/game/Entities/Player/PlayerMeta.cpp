@@ -759,7 +759,9 @@ void Player::_UpdateMetaSources()
             GetMetaPoints(live, points);
             standing = Acore::StringFormat(": {} of {}", points.total, points.maxEarnable);
         }
-        _AddMetaLine(Acore::StringFormat(GetMWMetaLine(MW_META_LINE_SOURCE_EARNED), gained, gained == 1 ? "" : "s", milestones, standing));
+        std::string const line = Acore::StringFormat(GetMWMetaLine(MW_META_LINE_SOURCE_EARNED), gained, gained == 1 ? "" : "s", milestones, standing);
+        LOG_INFO(LOG_NAME, "Player::_UpdateMetaSources: player {} ({}) told: {}", GetName(), GetGUID().GetCounter(), line);
+        _AddMetaLine(line);
     };
     uint32 gainedTotal = 0;
     std::string allMilestones;
