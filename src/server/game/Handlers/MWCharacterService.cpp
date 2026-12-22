@@ -284,7 +284,7 @@ namespace
 
 bool IsMWRaceChangeOffered()
 {
-    return sConfigMgr->GetOption<bool>("MW.RaceChange.Enable", false, false);
+    return sConfigMgr->GetOption<bool>("MW.RaceChange.Enable", true, false);
 }
 
 void RegisterMWStateSection(uint8 world, uint8 sectionId, char const* owner)
