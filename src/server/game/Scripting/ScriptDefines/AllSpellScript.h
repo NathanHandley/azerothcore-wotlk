@@ -50,10 +50,12 @@ enum AllSpellHook
     ALLSPELLHOOK_ON_CALC_POWER_COST, // MergedWorlds
     ALLSPELLHOOK_ON_MODIFY_RANGE, // MergedWorlds
     ALLSPELLHOOK_ON_AREA_TARGETS, // MergedWorlds
+    ALLSPELLHOOK_ON_DIRECT_DAMAGE_DEALT, // MergedWorlds (T1314)
     ALLSPELLHOOK_END
 };
 
 enum SpellCastResult : uint8;
+struct SpellNonMeleeDamage;
 enum SpellEffIndex : uint8;
 
 class AllSpellScript : public ScriptObject
@@ -104,6 +106,9 @@ public:
     // MergedWorlds: a spell's power cost was just worked out (Spell::prepare, before the first CheckCast), and can be replaced (mod-cityofheroes's
     // enhancements: Endurance Reduction divides a power's cost)
     virtual void OnSpellCalcPowerCost(Spell* /*spell*/, int32& /*powerCost*/) { }
+
+    // MergedWorlds (T1314): a spell's direct damage was dealt to a target, with armor, crit, block and absorbs in the number; its procs ran.  The target may be dead
+    virtual void OnSpellDirectDamageDealt(Spell* /*spell*/, Unit* /*target*/, SpellNonMeleeDamage const& /*damageInfo*/) { }
 
     // MergedWorlds: a spell's most range was just worked out for a caster, after its spell mods (the cast's range checks and SpellInfo::GetMaxRange with a
     // caster), and can be changed (mod-cityofheroes's Range enhancements and set bonuses)

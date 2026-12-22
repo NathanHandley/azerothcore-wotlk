@@ -49,6 +49,7 @@
 #include "MWCharmSpells.h"
 #include "MWFollow.h"
 #include "MWMeta.h"
+#include "MWMetaMelee.h"
 #include "MWModuleGuardians.h"
 #include "MapMgr.h"
 #include "MoveSpline.h"
@@ -1518,7 +1519,8 @@ uint32 Unit::DealDamage(Unit* attacker, Unit* victim, uint32 damage, CleanDamage
         }
 
         // Rage from damage received
-        if (attacker != victim && victim->HasActivePowerType(POWER_RAGE))
+        // MergedWorlds Meta 66 Reckless Swings: its second hit gives no one a resource
+        if (attacker != victim && victim->HasActivePowerType(POWER_RAGE) && !MWMetaMelee::DamageScope::IsOpen())
         {
             uint32 rageDamage = damage + (cleanDamage ? cleanDamage->absorbed_damage : 0);
             victim->RewardRage(rageDamage, 0, false);
@@ -2051,7 +2053,8 @@ void Unit::CalculateMeleeDamage(Unit* victim, CalcDamageInfo* damageInfo, Weapon
     damageInfo->hitOutCome = RollMeleeOutcomeAgainst(damageInfo->target, damageInfo->attackType);
 
     // If the victim was a sitting player and we didn't roll a miss, then crit.
-    if (sittingVictim && damageInfo->hitOutCome != MELEE_HIT_MISS)
+    // MergedWorlds Meta 68 Careful Strikes: no crit here either
+    if (sittingVictim && damageInfo->hitOutCome != MELEE_HIT_MISS && !MWMetaMelee::IsCarefulHit(this, nullptr, damageInfo->attackType))
     {
         damageInfo->hitOutCome = MELEE_HIT_CRIT;
     }
@@ -2527,8 +2530,12 @@ bool Unit::IsDamageReducedByArmor(SpellSchoolMask schoolMask, SpellInfo const* s
     return true;
 }
 
-uint32 Unit::CalcArmorReducedDamage(Unit const* attacker, Unit const* victim, const uint32 damage, SpellInfo const* spellInfo, uint8 attackerLevel, WeaponAttackType /*attackType*/)
+uint32 Unit::CalcArmorReducedDamage(Unit const* attacker, Unit const* victim, const uint32 damage, SpellInfo const* spellInfo, uint8 attackerLevel, WeaponAttackType attackType)
 {
+    // MergedWorlds Meta 68 Careful Strikes: armor takes nothing off
+    if (MWMetaMelee::IsCarefulHit(attacker, spellInfo, attackType))
+        return damage;
+
     float armor = float(victim->GetArmor());
 
     // Ignore enemy armor by SPELL_AURA_MOD_TARGET_RESISTANCE aura
@@ -3321,6 +3328,10 @@ MeleeHitOutcome Unit::RollMeleeOutcomeAgainst(Unit const* victim, WeaponAttackTy
         return MELEE_HIT_EVADE;
     }
 
+    // MergedWorlds Meta 68 Careful Strikes: always a plain hit, never a crit
+    if (MWMetaMelee::IsCarefulHit(this, nullptr, attType))
+        return MELEE_HIT_NORMAL;
+
     int32 attackerMaxSkillValueForLevel = GetMaxSkillValueForLevel(victim);
     int32 victimMaxSkillValueForLevel = victim->GetMaxSkillValueForLevel(this);
 
@@ -3611,6 +3622,10 @@ bool Unit::isSpellBlocked(Unit* victim, SpellInfo const* spellProto, WeaponAttac
     if (spellProto && (spellProto->HasAttribute(SPELL_ATTR0_NO_ACTIVE_DEFENSE) || spellProto->HasAttribute(SPELL_ATTR3_ALWAYS_HIT)))
         return false;
 
+    // MergedWorlds Meta 68 Careful Strikes
+    if (MWMetaMelee::IsCarefulAbility(this, spellProto))
+        return false;
+
     // MergedWorlds T1310: MWAbilityLink::IsAttackerInFront, this unit's place or a link partner's apparition's
     if (victim->HasIgnoreHitDirectionAura() || MWAbilityLink::IsAttackerInFront(victim, this, spellProto ? spellProto->Id : 0))
     {
@@ -3665,6 +3680,10 @@ SpellMissInfo Unit::MeleeSpellHitResult(Unit* victim, SpellInfo const* spellInfo
     // Spells with SPELL_ATTR3_ALWAYS_HIT will additionally fully ignore
     // resist and deflect chances
     if (spellInfo->HasAttribute(SPELL_ATTR3_ALWAYS_HIT))
+        return SPELL_MISS_NONE;
+
+    // MergedWorlds Meta 68 Careful Strikes (an immune or evading target was sorted out before: SpellHitResult)
+    if (MWMetaMelee::IsCarefulAbility(this, spellInfo))
         return SPELL_MISS_NONE;
 
     WeaponAttackType attType = BASE_ATTACK;
@@ -9348,6 +9367,10 @@ float Unit::SpellDoneCritChance(Unit const* /*victim*/, SpellInfo const* spellPr
     if (spellProto->HasAttribute(SPELL_ATTR2_CANT_CRIT))
         return 0.0f;
 
+    // MergedWorlds Meta 68 Careful Strikes: a melee ability never crits
+    if (MWMetaMelee::IsCarefulAbility(this, spellProto))
+        return 0.0f;
+
     // Xinef: check if spell is capable of critting, auras requires special aura to crit so they can be skipped
     if (!skipEffectCheck && !spellProto->IsCritCapable())
         return 0.0f;
@@ -9432,6 +9455,10 @@ float Unit::SpellTakenCritChance(Unit const* caster, SpellInfo const* spellProto
 {
     // not critting spell
     if (spellProto->HasAttribute(SPELL_ATTR2_CANT_CRIT))
+        return 0.0f;
+
+    // MergedWorlds Meta 68 Careful Strikes: nor by anything on its target
+    if (MWMetaMelee::IsCarefulAbility(caster, spellProto))
         return 0.0f;
 
     // Xinef: check if spell is capable of critting, auras requires special aura to crit so they can be skipped

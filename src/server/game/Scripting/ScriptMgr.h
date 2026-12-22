@@ -731,6 +731,7 @@ public: /* SpellSC */
     void OnSpellIgnoreRuneCost(Spell* spell, bool& ignore); // MergedWorlds (36-X4)
     void OnSpellMaxRange(Spell* spell, float& maxRange); // MergedWorlds
     void OnSpellCalcPowerCost(Spell* spell, int32& powerCost); // MergedWorlds
+    void OnSpellDirectDamageDealt(Spell* spell, Unit* target, SpellNonMeleeDamage const& damageInfo); // MergedWorlds (T1314)
     void OnSpellModifyRange(WorldObject const* caster, SpellInfo const* spellInfo, float& range); // MergedWorlds
     void OnSpellAreaTargets(Spell* spell, std::list<WorldObject*>& targets, SpellEffIndex effIndex); // MergedWorlds
     void OnRemoveAuraScaleTargets(Spell* spell, TargetInfo& targetInfo, uint32 auraScaleMask, bool& needErase);

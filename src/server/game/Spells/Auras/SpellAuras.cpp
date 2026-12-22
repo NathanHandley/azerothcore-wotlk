@@ -22,6 +22,7 @@
 #include "GameTime.h"
 #include "GridNotifiers.h"
 #include "Log.h"
+#include "MWMetaMelee.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
@@ -905,6 +906,13 @@ void Aura::Update(uint32 diff, Unit* caster)
                     m_timeCla += 1000 - diff;
 
                     Powers powertype = caster->GetSpellPowerType(m_spellInfo); // MergedWorlds power extension: a creature's mana for a game's own power it has none of
+                    // MergedWorlds Meta 64 Blood Pact: the upkeep of a spell is a cost too
+                    if (MWMetaMelee::HoldsBloodPact(caster))
+                        if (uint32 const healthCost = MWMetaMelee::GetHealthCost(caster, powertype, uint32(std::max(ManaPerSecond, 0))))
+                        {
+                            powertype = POWER_HEALTH;
+                            ManaPerSecond = int32(healthCost);
+                        }
                     if (powertype == POWER_HEALTH)
                     {
                         if (int32(caster->GetHealth()) > ManaPerSecond)
