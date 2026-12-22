@@ -69,6 +69,7 @@
 #include "MWExperience.h"
 #include "MWSelfTest.h"
 #include "MWTransmogImport.h"        // MW-DEV 66j
+#include "MWWorldTeleport.h"
 #include "MWMetaMgr.h"
 #include "MWCurrencies.h"
 #include "MWModuleGuardians.h"
@@ -1136,6 +1137,11 @@ void World::SetInitialWorldSettings()
 
     LOG_INFO("server.loading", "Loading AntiDos opcode policies");
     sWorldGlobals->LoadAntiDosOpcodePolicies();
+
+    // MW-DEV 18.26: the per-world teleport spells.  After the spells, the teleport places and the modules' world handlers (OnAfterConfigLoad); before
+    // the class ownership below, which takes the character-wide spells it registers
+    LOG_INFO("server.loading", "Loading MergedWorlds world teleports...");
+    MWWorldTeleport::Load();
 
     // MergedWorlds class system: which class owns each spell and skill line, and what is character-wide (MWClassOwnership.cpp).  After every
     // spell and skill store is final and the modules registered their world handlers (OnAfterConfigLoad); frozen from here on
