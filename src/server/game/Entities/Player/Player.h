@@ -5206,6 +5206,10 @@ protected:
     void _UpdateServicePickLanding(uint32 diff, uint8 world, uint8 plane, uint32 mapId);
     void _AppendServicePickLanding(CharacterDatabaseTransaction trans, uint8 servicePick);
     void _OnServicePickLanded(uint8 servicePick, char const* path, std::string const& valuesText);
+    // 1C-H: the service landing here is a change in a world with its own setup (Midgard, Primal Earth): its switch runs as a border's (memory only)
+    [[nodiscard]] bool _IsServicePickBorder(uint8 servicePick) const;
+    // 1C-H: the picks ended (landed, given up or dropped): the next update's arrival check puts the map's form on, which waited for them
+    void _ReleaseServicePickForm();
     // MergedWorlds Meta Progression (30-M2a): the four tables at login (only when absent from memory: a switch reload keeps the state), the grid-version
     // refund, and the dirty rows into the character's save
     void _LoadMetaState(PreparedQueryResult meta, PreparedQueryResult combos, PreparedQueryResult nodes, PreparedQueryResult sources);
@@ -5987,6 +5991,7 @@ private:
     uint32 m_mwServicePickGiveUpRefusedMS = 0;  // MW-DEV 18.27 1C M2/M3: getMSTime() of the session's first refused give-up (one hour of refusals ends the picks); 0 none
     std::vector<MWWorldSetRow> m_mwServicePickRows;
     std::vector<MWActiveClass> m_mwServicePickRecords;
+    bool m_mwServicePickFormTold = false;                   // 1C-H: BeginGameForm's "waits for the picks" line, once per login
     uint32 m_mwBorderRetryTimer = 0;
     std::string m_mwBorderWait;
     bool m_mwBorderRepaired = false;
