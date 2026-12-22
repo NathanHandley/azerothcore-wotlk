@@ -3658,6 +3658,20 @@ void Player::_PerformClassSwitch()
             std::vector<MWClassId> pairClasses;
             for (SwitchClass const& pairClass : GetSwitchSet(pairPrimary, pairPrimary.id, cls, key))
                 pairClasses.push_back(pairClass.cls);
+            // MW-DEV 18.27 old profiles: a spell one of the new classes is taught by its module from level 1, whatever the race and WoW class, and that no level
+            // row gates (Crouch 86948, Slotshift Transform 86949): the module teaches it in the reload, before the bar loads, so its button stays even when
+            // the character has no such class now.  Asked of the level rows: these spells are character-wide, so GetOwnersAmong names no class for them
+            auto taughtFromTheStart = [&newClasses](uint32 spellId) -> bool
+            {
+                std::vector<MWClassSpellLevel> const* levelRows = sMWClassMgr->GetClassSpellLevels(spellId);
+                if (!levelRows || sMWClassMgr->IsGatedSpell(spellId))
+                    return false;
+                for (MWClassSpellLevel const& levelRow : *levelRows)
+                    if (levelRow.level <= 1 && (levelRow.flags & MW_CLASS_SPELL_LEVEL_AUTO) != 0 && (levelRow.flags & MW_CLASS_SPELL_LEVEL_CONDITIONAL) == 0
+                        && std::find(newClasses.begin(), newClasses.end(), levelRow.cls) != newClasses.end())
+                        return true;
+                return false;
+            };
             for (MWClassImportAction const& row : import.actions)
             {
                 char const* leftOut = nullptr;
@@ -3667,7 +3681,7 @@ void Player::_PerformClassSwitch()
                     leftOut = "no such spell";
                 else if (row.type == ACTION_BUTTON_SPELL && pairIsLive && importedSpellIds.count(row.action) == 0)
                 {
-                    if (!HasSpell(row.action))
+                    if (!HasSpell(row.action) && !taughtFromTheStart(row.action))
                         leftOut = "the character will not have the spell";
                     for (SwitchClass const& old : leaving)
                         if (!leftOut && sMWClassMgr->ClassOwnsSpell(old.cls, row.action) && sMWClassMgr->GetOwnersAmong(newClasses, row.action).empty())
