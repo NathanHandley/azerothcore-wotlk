@@ -46,6 +46,7 @@
  * MergedWorlds T1310 (Nathan 2026-12-22, his six points on links; mw-dev2 scratch/lane/t1310/PLAN-T1310-AB.md): a partner that can be cast without a form
  * goes off in any form, which stays on (IgnoresForm); one that has to come from behind the target or from its front is judged by its apparition's side,
  * and the apparition stands there (GetCastSide, IsAttackerInFront, SideSpot); a new apparition ends the fade of the last one (RemoveLeaving).
+ * Part B: a module's rule for the partner (Battlemage: instant, in melee range only, an added cooldown) is asked once per press and kept (AskPartnerRule).
  */
 
 #include "MWAbilityLink.h"
@@ -61,6 +62,7 @@
 #include "GridNotifiersImpl.h"
 #include "Log.h"
 #include "MWClasses.h"
+#include "MWLinkPartnerHooks.h"
 #include "MWMeta.h"
 #include "MWWorlds.h"
 #include "Map.h"
@@ -85,6 +87,10 @@
 #include <list>
 #include <map>
 #include <unordered_map>
+
+MWLinkPartnerHooks::InstantInMeleeFunction MWLinkPartnerHooks::InstantInMelee = nullptr;
+MWLinkPartnerHooks::InMeleeFunction MWLinkPartnerHooks::InMelee = nullptr;
+MWLinkPartnerHooks::WentFunction MWLinkPartnerHooks::Went = nullptr;
 
 namespace
 {
@@ -241,6 +247,14 @@ namespace
         std::string what;                           // the log's words: the target, its health, the candidates
     };
 
+    // MergedWorlds T1310 B: a spell of the pair as the player casts it by itself now: its cast time, and whether a module's rule makes it instant and
+    // holds it to melee range (MWLinkPartnerHooks: Battlemage).  Asked once per press: the pick, the plan, the start and the finish use the one answer
+    struct PartnerRule
+    {
+        uint32 castMs = 0;
+        bool instantInMelee = false;
+    };
+
     struct LinkState : public DataMap::Base
     {
         // The pending intent (0x561, or .mwlink arm)
@@ -251,6 +265,8 @@ namespace
         uint32 intentPartner = 0;
         uint8 intentButton = 0;
         uint64 intentMs = 0;
+        bool intentRuleAsked = false;               // T1310 B: OnCheckCast (Prevent Cast) asked for this press; OnCalcCastTime uses that answer
+        PartnerRule intentRule;
         ObjectGuid intentFocus;                     // MergedWorlds 29-L C3 (Q-R2): 0x561's focus guid (empty when the mode is not Focus)
 
         // The press decided in OnSpellCalcCastTime; with result 0, the joint cast until the trigger goes, is cancelled or expires
@@ -277,6 +293,13 @@ namespace
         uint8 activeFlags = 0;
         PressTargets activeTargets;
         PartnerPick activePick;
+        PartnerRule activeRule;                     // T1310 B
+
+        // T1310 B: the last linked trigger that was instant by itself and is cast for the joint time (WasInstantAtPress).  For identity only, never
+        // dereferenced; replaced by the next one, not cleared when the record ends
+        Spell const* stretchedSpell = nullptr;
+        uint32 stretchedTrigger = 0;
+        uint8 stretchedCastCount = 0;
 
         // The link cooldown (not saved, Q11)
         uint64 cooldownUntilMs = 0;
@@ -528,13 +551,41 @@ namespace
         return player->GetPower(power);
     }
 
+    // MergedWorlds T1310 B: one spell of the pair by itself (PartnerRule).  The instant mark on the player belongs to the trigger being cast (a module puts it
+    // on at the trigger's CheckCast), so it is off while this is worked out
+    PartnerRule AskPartnerRule(Player* player, SpellInfo const* spellInfo)
+    {
+        PartnerRule rule;
+        if (!spellInfo)
+            return rule;
+        bool const marked = player->CanInstantCast();
+        if (marked)
+            player->SetInstantCast(false);
+        rule.instantInMelee = MWLinkPartnerHooks::InstantInMelee && MWLinkPartnerHooks::InstantInMelee(player, spellInfo);
+        rule.castMs = rule.instantInMelee ? 0 : uint32(std::max(int32(spellInfo->CalcCastTime(player)), 0));
+        if (marked)
+            player->SetInstantCast(true);
+        return rule;
+    }
+
+    bool InRuleRange(Player* player, Unit* target, Position const* place, PartnerRule const& rule, std::string& why)
+    {
+        if (!rule.instantInMelee || !MWLinkPartnerHooks::InMelee || MWLinkPartnerHooks::InMelee(player, target, place))
+            return true;
+        why = Acore::StringFormat("{} out of melee range, which Battlemage holds the partner to", target ? "the target is" : "the place is");
+        return false;
+    }
+
     // Range and sight of the partner from the player (spec 3.4 step 5): the partner's own range with the player's range spell mods and the MW range
     // hooks (SpellInfo::GetMaxRange), checked as Spell::CheckRange checks a ranged spell (combat reach), plus the minimum range and line of sight
     // MergedWorlds 29-L C3 (PLAN-29L 2.2): yourself is always in range; a friendly target is measured with the spell's friendly range
-    bool InPartnerRange(Player* player, Unit* target, SpellInfo const* partner, std::string& why)
+    // T1310 B: rule's melee range on top (measured by its module, from the player)
+    bool InPartnerRange(Player* player, Unit* target, SpellInfo const* partner, PartnerRule const& rule, std::string& why)
     {
         if (target == player)
             return true;
+        if (!InRuleRange(player, target, nullptr, rule, why))
+            return false;
         bool const positive = player->IsFriendlyTo(target);
         float const maxRange = partner->GetMaxRange(positive, player);
         if (maxRange > 0.0f && !player->IsWithinCombatRange(target, maxRange))
@@ -1294,7 +1345,7 @@ namespace
 
     // The player modes' candidates (PLAN-29L 2.2): friendly players, never NPCs, alive, that the partner may assist, in its range and sight.  The
     // search is the player's own map (a grid search of the partner's friendly range + 10 yd; a range of 0 is yourself only)
-    std::vector<Candidate> FriendlyPlayers(Player* player, SpellInfo const* partner)
+    std::vector<Candidate> FriendlyPlayers(Player* player, SpellInfo const* partner, PartnerRule const& rule)
     {
         std::vector<Candidate> out;
         float const maxRange = partner->GetMaxRange(true, player);
@@ -1311,7 +1362,7 @@ namespace
         std::string unused;
         for (Player* other : players)
         {
-            if (!IsValidForSide(player, other, partner, MWAbilityLink::SIDE_FRIEND) || !InPartnerRange(player, other, partner, unused))
+            if (!IsValidForSide(player, other, partner, MWAbilityLink::SIDE_FRIEND) || !InPartnerRange(player, other, partner, rule, unused))
                 continue;
             uint8 const tier = (other == player || player->IsInSameGroupWith(other)) ? 0 : player->IsInSameRaidWith(other) ? 1 : 2;
             out.push_back({ other, tier });
@@ -1322,7 +1373,7 @@ namespace
 
     // The enemy modes' candidates (PLAN-29L 2.2): the units in combat with the player (its attackers and its own combat references, PvE and PvP),
     // alive, on its map, that the partner may attack, in its range and sight.  One tier
-    std::vector<Candidate> CombatEnemies(Player* player, SpellInfo const* partner)
+    std::vector<Candidate> CombatEnemies(Player* player, SpellInfo const* partner, PartnerRule const& rule)
     {
         std::vector<Unit*> units(player->getAttackers().begin(), player->getAttackers().end());
         for (auto const& [guid, ref] : player->GetCombatManager().GetPvECombatRefs())
@@ -1334,7 +1385,7 @@ namespace
         std::vector<Candidate> out;
         std::string unused;
         for (Unit* unit : units)
-            if (IsValidForSide(player, unit, partner, MWAbilityLink::SIDE_ENEMY) && InPartnerRange(player, unit, partner, unused))
+            if (IsValidForSide(player, unit, partner, MWAbilityLink::SIDE_ENEMY) && InPartnerRange(player, unit, partner, rule, unused))
                 out.push_back({ unit, 0 });
         std::sort(out.begin(), out.end(), [](Candidate const& a, Candidate const& b) { return a.unit->GetGUID() < b.unit->GetGUID(); });
         return out;
@@ -1377,7 +1428,8 @@ namespace
     // PLAN-29L 2.2 and 2.4: the partner's target for mode.  RESULT_LINKED with pick filled; RESULT_SKIPPED_NO_TARGET when no unit is valid for the
     // mode (why names it); RESULT_RANGE_OR_SIGHT when the one unit of Same Target or Focus is valid but out of the partner's range or sight, or a
     // Place partner's spot is.  Side-effect free: the press's existence check (PressTargetStep) and the partner's start both call it
-    uint8 PickPartnerTarget(Player* player, SpellInfo const* partner, uint8 mode, PressTargets const& press, PartnerPick& pick, std::string& why)
+    uint8 PickPartnerTarget(Player* player, SpellInfo const* partner, PartnerRule const& rule, uint8 mode, PressTargets const& press, PartnerPick& pick,
+        std::string& why)
     {
         pick = PartnerPick();
         pick.mode = mode;
@@ -1403,7 +1455,7 @@ namespace
                         why = Acore::StringFormat("{} {} is gone, dead or not a unit the partner can take", focus ? "the focus" : "the trigger's target", named);
                     return MWAbilityLink::RESULT_SKIPPED_NO_TARGET;
                 }
-                if (!InPartnerRange(player, target, partner, why))
+                if (!InPartnerRange(player, target, partner, rule, why))
                 {
                     why = Acore::StringFormat("{} ({})", why, UnitLabel(target));
                     return MWAbilityLink::RESULT_RANGE_OR_SIGHT;
@@ -1419,7 +1471,7 @@ namespace
             {
                 bool const players = mode == MWAbilityLink::MODE_PLAYER_HIGHEST_MAX_HP || mode == MWAbilityLink::MODE_PLAYER_LOWEST_CURRENT_HP;
                 bool const highestMax = mode == MWAbilityLink::MODE_PLAYER_HIGHEST_MAX_HP || mode == MWAbilityLink::MODE_ENEMY_HIGHEST_MAX_HP;
-                std::vector<Candidate> const candidates = players ? FriendlyPlayers(player, partner) : CombatEnemies(player, partner);
+                std::vector<Candidate> const candidates = players ? FriendlyPlayers(player, partner, rule) : CombatEnemies(player, partner, rule);
                 Unit* chosen = ChooseByHealth(candidates, highestMax);
                 if (!chosen)
                 {
@@ -1465,6 +1517,11 @@ namespace
                 if (maxRange > 0.0f && !player->IsWithinDist3d(&pick.dest, maxRange))
                 {
                     why = Acore::StringFormat("the place is out of the partner's range ({:.1f} yd): {}", maxRange, pick.what);
+                    return MWAbilityLink::RESULT_RANGE_OR_SIGHT;
+                }
+                if (!InRuleRange(player, nullptr, &pick.dest, rule, why))
+                {
+                    why += ": " + pick.what;
                     return MWAbilityLink::RESULT_RANGE_OR_SIGHT;
                 }
                 if (!player->IsWithinLOS(pick.dest.GetPositionX(), pick.dest.GetPositionY(), pick.dest.GetPositionZ()))
@@ -1530,7 +1587,7 @@ namespace
         if (!st->activePick.picked)
         {
             std::string why;
-            uint8 code = partnerInfo ? PickPartnerTarget(player, partnerInfo, st->activeMode, st->activeTargets, st->activePick, why) :
+            uint8 code = partnerInfo ? PickPartnerTarget(player, partnerInfo, st->activeRule, st->activeMode, st->activeTargets, st->activePick, why) :
                 uint8(MWAbilityLink::RESULT_SKIPPED_NO_TARGET);
             if (code == MWAbilityLink::RESULT_LINKED && SkipForControl(player, st->activeFlags, partnerInfo, st->activePick, why))
                 code = MWAbilityLink::RESULT_SKIPPED_CONTROL;
@@ -1604,8 +1661,8 @@ namespace
     // CheckPair at the press, links on, the cast-time cheat, both cooldowns, then the link's mode (ResolveMode) and whether a unit valid for it
     // exists now (PickPartnerTarget; pick holds it).  RESULT_NONE when every step passes, else the code (RESULT_SKIPPED_NO_TARGET: none valid;
     // RESULT_RANGE_OR_SIGHT: the one unit of Same Target or Focus, or a Place partner's spot, is out of range or sight).  Side-effect free
-    uint8 PressTargetStep(Player* player, Spell* spell, uint32 partner, uint8 storedMode, PressTargets const& press, uint8& mode, PartnerPick& pick,
-        std::string& why)
+    uint8 PressTargetStep(Player* player, Spell* spell, uint32 partner, PartnerRule const& rule, uint8 storedMode, PressTargets const& press, uint8& mode,
+        PartnerPick& pick, std::string& why)
     {
         SpellInfo const* trigger = spell->GetSpellInfo();
         SpellInfo const* partnerInfo = sSpellMgr->GetSpellInfo(partner);
@@ -1640,7 +1697,7 @@ namespace
         // MergedWorlds 29-L C3 (PLAN-29L 2.2, 2.4): the link's mode replaces 29-E1's one-enemy shape (the partner kind test and the trigger's
         // unit-target check).  At the press only the existence check: some unit valid for the mode
         mode = MWAbilityLink::ResolveMode(trigger, partnerInfo, storedMode);
-        uint8 const code = PickPartnerTarget(player, partnerInfo, mode, press, pick, why);
+        uint8 const code = PickPartnerTarget(player, partnerInfo, rule, mode, press, pick, why);
         if (code != MWAbilityLink::RESULT_LINKED)
         {
             why = Acore::StringFormat("target mode {} ({}): {}", MWAbilityLink::TargetModeName(mode), uint32(mode), why);
@@ -1686,15 +1743,15 @@ namespace
     // code 13 here, Prevent Cast was refused before, in OnCheckCast).  A pair whose partner starts at the press (a blend, an align with no delay,
     // the instant pair) keeps the pick and runs the crowd-control test here, before its cast time is changed: a skip leaves the trigger its own
     // time (no free shortened cast) and starts no link cooldown.  MergedWorlds 29-L C6: PartnerCheckStep comes last, for every timing mode
-    uint8 Decide(Player* player, Spell* spell, uint32 partner, int32 castTime, uint8 storedMode, uint8 flags, PressTargets const& press,
-        MWAbilityLink::Timing& timing, uint8& mode, PartnerPick& pick, std::string& why)
+    uint8 Decide(Player* player, Spell* spell, uint32 partner, PartnerRule const& rule, int32 castTime, uint8 storedMode, uint8 flags,
+        PressTargets const& press, MWAbilityLink::Timing& timing, uint8& mode, PartnerPick& pick, std::string& why)
     {
         timing = MWAbilityLink::Timing();
         pick = PartnerPick();
         SpellInfo const* trigger = spell->GetSpellInfo();
         SpellInfo const* partnerInfo = sSpellMgr->GetSpellInfo(partner);
         PartnerPick found;
-        uint8 const step = PressTargetStep(player, spell, partner, storedMode, press, mode, found, why);
+        uint8 const step = PressTargetStep(player, spell, partner, rule, storedMode, press, mode, found, why);
         if (step != MWAbilityLink::RESULT_NONE)
         {
             if (step == MWAbilityLink::RESULT_SKIPPED_NO_TARGET || step == MWAbilityLink::RESULT_RANGE_OR_SIGHT)
@@ -1705,10 +1762,10 @@ namespace
 
         // MergedWorlds 29-L C2: the plan.  The trigger's time is the one this hook was given (its mods applied), its cost its own Spell's (Spell::
         // prepare, before the cast-time hook; recalculating it with the Spell could consume a spell mod charge a second time); the partner has no
-        // Spell, so its time and cost come from SpellInfo for the player now
+        // Spell, so its time (rule: AskPartnerRule) and cost come from SpellInfo for the player now
         int32 const triggerCost = std::max(0, spell->GetPowerCost());
         int32 const partnerCost = std::max(0, partnerInfo->CalcPowerCost(player, partnerInfo->GetSchoolMask()));
-        MWAbilityLink::Timing const plan = MWAbilityLink::PlanTiming(castTime, int32(partnerInfo->CalcCastTime(player)),
+        MWAbilityLink::Timing const plan = MWAbilityLink::PlanTiming(castTime, int32(rule.castMs),
             uint32(player->GetSpellPowerType(trigger)), triggerCost, uint32(player->GetSpellPowerType(partnerInfo)), partnerCost,
             MWAbilityLink::IsLinkFree(partnerInfo));
         if (!HasCosts(player, plan, false, why))
@@ -2177,7 +2234,7 @@ MWAbilityLink::Timing MWAbilityLink::PlanTiming(int32 triggerMs, int32 partnerMs
 
 MWAbilityLink::Timing MWAbilityLink::PlanTimingNow(Player* player, SpellInfo const* trigger, SpellInfo const* partner)
 {
-    return PlanTiming(int32(trigger->CalcCastTime(player)), int32(partner->CalcCastTime(player)), uint32(player->GetSpellPowerType(trigger)),
+    return PlanTiming(int32(AskPartnerRule(player, trigger).castMs), int32(AskPartnerRule(player, partner).castMs), uint32(player->GetSpellPowerType(trigger)),
         trigger->CalcPowerCost(player, trigger->GetSchoolMask()), uint32(player->GetSpellPowerType(partner)),
         partner->CalcPowerCost(player, partner->GetSchoolMask()), IsLinkFree(partner));
 }
@@ -3064,6 +3121,7 @@ bool MWAbilityLink::StoreIntent(Player* player, uint8 castCount, uint32 trigger,
     st->intentPartner = partner;
     st->intentButton = button;
     st->intentMs = NowMs();
+    st->intentRuleAsked = false;
     st->intentFocus = focus;
     LOG_DEBUG(LOG_NAME, "Intent of {} ({}): {} cast count {} trigger {} partner {} {} focus {}", player->GetName(), player->GetGUID().GetCounter(),
         armed ? "armed (.mwlink arm or macro, any cast count, 30 s)" : "0x561", uint32(castCount), trigger, partner, SourceLabel(button),
@@ -3142,7 +3200,9 @@ void MWAbilityLink::OnCheckCast(Spell* spell, bool strict, SpellCastResult& res)
     uint8 mode = MODE_DEFAULT;
     PartnerPick pick;
     std::string why;
-    uint8 const code = PressTargetStep(player, spell, st->intentPartner, storedMode, ReadPressTargets(spell, st->intentFocus), mode, pick, why);
+    st->intentRule = AskPartnerRule(player, sSpellMgr->GetSpellInfo(st->intentPartner));
+    st->intentRuleAsked = true;
+    uint8 const code = PressTargetStep(player, spell, st->intentPartner, st->intentRule, storedMode, ReadPressTargets(spell, st->intentFocus), mode, pick, why);
     if (code != RESULT_SKIPPED_NO_TARGET && code != RESULT_RANGE_OR_SIGHT)
         return;
 
@@ -3250,7 +3310,8 @@ void MWAbilityLink::OnCalcCastTime(Spell* spell, int32& castTime)
     PressTargets const press = ReadPressTargets(spell, st->intentFocus);
     uint8 mode = MODE_DEFAULT;
     PartnerPick pick;
-    uint8 const result = Decide(player, spell, partner, castTime, storedMode, flags, press, timing, mode, pick, why);
+    PartnerRule const rule = st->intentRuleAsked ? st->intentRule : AskPartnerRule(player, sSpellMgr->GetSpellInfo(partner));    // T1310 B
+    uint8 const result = Decide(player, spell, partner, rule, castTime, storedMode, flags, press, timing, mode, pick, why);
 
     st->activeValid = true;
     st->activeAnnounced = false;
@@ -3269,6 +3330,7 @@ void MWAbilityLink::OnCalcCastTime(Spell* spell, int32& castTime)
     st->activeFlags = flags;
     st->activeTargets = press;
     st->activePick = pick;
+    st->activeRule = rule;
     ++st->activeSerial;
     st->lastWhy = why;
 
@@ -3278,10 +3340,19 @@ void MWAbilityLink::OnCalcCastTime(Spell* spell, int32& castTime)
         // an instant trigger becomes a J-long cast that lets the instant go at the end; an instant pair: 0, the trigger is cast inside its prepare)
         castTime = int32(timing.jointMs);
         st->activeJointMs = timing.jointMs;
+        if (!timing.triggerMs && timing.jointMs)
+        {
+            st->stretchedSpell = spell;             // T1310 B: WasInstantAtPress
+            st->stretchedTrigger = triggerInfo->Id;
+            st->stretchedCastCount = spell->m_cast_count;
+        }
         LOG_INFO(LOG_NAME, "Press of {} ({}): {} + {} linked, {}; {} now {}; target mode {} ({}, stored {}), flags {}, {}", player->GetName(),
             player->GetGUID().GetCounter(), triggerInfo->Id, partner, DescribeTiming(timing), PowerLabel(timing.triggerPower),
             CurrentPower(player, Powers(timing.triggerPower)), TargetModeName(mode), uint32(mode), uint32(storedMode), uint32(flags),
             pick.picked ? "picked at the press" : "picked at the partner's start");
+        if (rule.instantInMelee)
+            LOG_INFO(LOG_NAME, "Press of {} ({}): {} + {}: Battlemage makes the partner instant, in melee range", player->GetName(),
+                player->GetGUID().GetCounter(), triggerInfo->Id, partner);
     }
     else
         LOG_INFO(LOG_NAME, "Press of {} ({}): {} + {} goes alone, code {} ({}): {}", player->GetName(), player->GetGUID().GetCounter(), triggerInfo->Id,
@@ -3389,6 +3460,13 @@ bool MWAbilityLink::IsStretchedInstant(Spell const* spell)
         st->activeJointMs > 0;
 }
 
+bool MWAbilityLink::WasInstantAtPress(Spell const* spell)
+{
+    Player* player = PlayerCaster(spell);
+    LinkState const* st = player ? FindState(player) : nullptr;
+    return st && st->stretchedSpell == spell && st->stretchedTrigger == spell->GetSpellInfo()->Id && st->stretchedCastCount == spell->m_cast_count;
+}
+
 // MergedWorlds 29-L C5 (D1217; the delay as D1248 (4) gives it for channels)
 void MWAbilityLink::OnJointPushback(Spell* spell, int32& delayMs)
 {
@@ -3462,6 +3540,7 @@ void MWAbilityLink::OnCast(Spell* spell)
     uint32 const triggerMs = st->activeTriggerMs;
     uint64 const press = st->activePressMs;
     PartnerPick const pick = st->activePick;        // 29-L C3: the partner's target (its start's pick)
+    PartnerRule const rule = st->activeRule;        // T1310 B
     Timing const timing = st->activeTiming;
     st->activeValid = false;
     ++st->activeSerial;
@@ -3503,6 +3582,8 @@ void MWAbilityLink::OnCast(Spell* spell)
             why = "the place is not in sight";
             ok = false;
         }
+        else if (!InRuleRange(player, nullptr, &dest, rule, why))
+            ok = false;
     }
     else if (GetPartnerSide(partnerInfo) == SIDE_FOLLOW)
         target = player;                            // Around and Cone fire from the player
@@ -3511,7 +3592,7 @@ void MWAbilityLink::OnCast(Spell* spell)
         why = Acore::StringFormat("the target is gone, dead or no longer one the partner can take (target mode {})", TargetModeName(pick.mode));
         ok = false;
     }
-    else if (!InPartnerRange(player, target, partnerInfo, why))
+    else if (!InPartnerRange(player, target, partnerInfo, rule, why))
         ok = false;
     if (ok && !HasCosts(player, timing, true, why))
         ok = false;
@@ -3555,6 +3636,8 @@ void MWAbilityLink::OnCast(Spell* spell)
         if (castResult == SPELL_CAST_OK)
         {
             code = RESULT_WENT;
+            if (rule.instantInMelee && MWLinkPartnerHooks::Went)
+                MWLinkPartnerHooks::Went(player, partnerInfo);
             uint32 const cooldown = GetLinkCooldownMs(player);
             st->cooldownTotalMs = cooldown;
             st->cooldownUntilMs = NowMs() + cooldown;

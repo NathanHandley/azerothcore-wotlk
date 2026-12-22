@@ -436,6 +436,9 @@ namespace MWAbilityLink
     // have it) then means nothing, as when it is cast alone: the partner decides.  From the cast-time hook on, so Spell::prepare may ask it before
     // the press is announced
     bool IsStretchedInstant(Spell const* spell);
+    // MergedWorlds T1310 B: the same trigger, for a module's cast hook (mod-everquest's Battlemage cooldown): instant by itself at its press and cast for the
+    // joint time.  Stays true to the end of that cast, also when the link's own hook ran first or the partner was left out on the way
+    AC_GAME_API bool WasInstantAtPress(Spell const* spell);
     // MergedWorlds 29-L C5 (D1217).  From Spell::Delayed, once the trigger's own delay is known (0: it takes none, for no
     // SPELL_INTERRUPT_FLAG_PUSH_BACK, SPELL_ATTR6_NO_PUSHBACK or a full reduction): for a linked joint cast delayMs becomes the larger of the
     // trigger's delay and the partner's, worked out the same way from its own flag, attribute and modifiers, so neither spell shields the other.
