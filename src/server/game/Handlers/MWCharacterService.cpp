@@ -60,7 +60,6 @@ public:
         QUERY_INFO = 0,             // CHAR_SEL_MW_SERVICE_INFO: at_login, race, gender, class, money, knownTitles, map
         QUERY_IDENTITY,             // CHAR_SEL_MW_CHARACTER_IDENTITIES: world, gender, flags
         QUERY_CLASS,                // CHAR_SEL_MW_CHARACTER_CLASSES: world, class_key, class_id, level, ...
-        QUERY_MAIL,                 // 1B: CHAR_SEL_MW_SERVICE_FOREIGN_MAILS: the mails that are not the character's own kept mails (Q3)
         QUERY_CHARACTER,            // 1B: CHAR_SEL_MW_CHARACTER: role, alignment, primary_world, primary_key, secondary_world, secondary_key, ... (the gate)
         QUERY_PICKS,                // Piece 2: CHAR_SEL_MW_SERVICE_PICKS: world, class_id, slot, role, role2, alignment, made_at (a Race change's locks)
         MAX_QUERY
@@ -77,7 +76,6 @@ public:
             { QUERY_INFO,       CHAR_SEL_MW_SERVICE_INFO },
             { QUERY_IDENTITY,   CHAR_SEL_MW_CHARACTER_IDENTITIES },
             { QUERY_CLASS,      CHAR_SEL_MW_CHARACTER_CLASSES },
-            { QUERY_MAIL,       CHAR_SEL_MW_SERVICE_FOREIGN_MAILS },
             { QUERY_CHARACTER,  CHAR_SEL_MW_CHARACTER },
             { QUERY_PICKS,      CHAR_SEL_MW_SERVICE_PICKS },
         };
@@ -623,21 +621,15 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
                 RefuseMWCharacterServiceStock(op, guid, CHAR_CREATE_CHARACTER_IN_GUILD, Acore::StringFormat("a faction change in guild {}", cached->GuildId));
                 return;
             }
-            if (sArenaTeamMgr->GetArenaTeamByCaptain(guid))
+            // T1312: as the guild: with teams across the factions the captain keeps the team.  Without them the captain is refused, and only a game
+            // master can help (.arena disband): a character with a Full reset waiting can't log in to hand the team over
+            if (sArenaTeamMgr->GetArenaTeamByCaptain(guid) && !sWorld->getBoolConfig(CONFIG_ALLOW_TWO_SIDE_INTERACTION_ARENA))
             {
                 RefuseMWCharacterServiceStock(op, guid, CHAR_CREATE_CHARACTER_ARENA_LEADER, "a faction change of an arena team captain");
                 return;
             }
-            // Q3 ruling: the character's own MW kept mails (IsMWKeptMail) don't count; any other mail does
-            uint64 foreignMails = 0;
-            if (PreparedQueryResult mails = holder.GetPreparedResult(MWCharacterServiceQueryHolder::QUERY_MAIL))
-                foreignMails = mails->Fetch()[0].Get<uint64>();
-            if (foreignMails)
-            {
-                RefuseMWCharacterServiceStock(op, guid, CHAR_CREATE_CHARACTER_DELETE_MAIL, Acore::StringFormat("a faction change with {} mails that are not kept mails",
-                    foreignMails));
-                return;
-            }
+            // T1312 (Nathan): mail does not refuse a faction change (stock does: CHAR_CREATE_CHARACTER_DELETE_MAIL), its items are converted below: a waiting
+            // Full reset blocks the login, so a mailbox could never be emptied
             bool hasAuctions = false;
             for (uint8 i = 0; i < 2 && !hasAuctions; ++i) // both the neutral and the faction's house, as stock
             {
@@ -651,7 +643,8 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
             }
             if (hasAuctions)
             {
-                RefuseMWCharacterServiceStock(op, guid, CHAR_CREATE_ERROR, "a faction change with an auction or a bid");
+                // T1312: its own reason, so the page can say why.  An auction ends by itself, and every request looks at the houses again
+                RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_AUCTION, "a faction change with an auction or a bid");
                 return;
             }
         }
@@ -882,7 +875,7 @@ void WorldSession::HandleMWCharacterServiceApply(std::shared_ptr<MWCharacterServ
 
     // 18.27 1B: the race, then the stock conversion's writes (CharacterHandler.cpp, _AppendRaceFactionChange) in this transaction.  characters.class
     // keeps its value (Q-B1: the gate above keeps the pair loadable; 1C's landing seats the picks).  Q5: the saved position moves to the capital
-    // only when saved in Azeroth, and Azeroth's position row becomes the capital either way; Q3: the kept mails' items are converted
+    // only when saved in Azeroth, and Azeroth's position row becomes the capital either way; T1312: the items in its mails are converted
     if (raceChanged)
     {
         CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_RACE);
@@ -899,7 +892,9 @@ void WorldSession::HandleMWCharacterServiceApply(std::shared_ptr<MWCharacterServ
         MWRaceChangeOptions options;
         options.moveSavedPosition = MapWorlds::GetWorldOfMap(storedMap) == MW_WORLD_AZEROTH;
         options.resetAzerothPosition = true;
-        options.convertKeptMail = true;
+        options.convertMail = true;
+        options.keepWithoutCounterpart = true;
+        options.keepArenaTeams = sWorld->getBoolConfig(CONFIG_ALLOW_TWO_SIDE_INTERACTION_ARENA);
         _AppendRaceFactionChange(change, *cached, storedRace, storedClass, cached->Level, knownTitlesStr, trans, options);
     }
 

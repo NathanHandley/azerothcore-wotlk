@@ -31,12 +31,6 @@
 #include "ScriptMgr.h"
 #include "World.h"
 
-// MW-DEV 18.27 1B: IsMWKeptMail and its SQL twin (CharacterDatabase.h) are built from the same values
-static_assert(MWKeptMailSql::CHECK_MASK_MW_KEPT == MAIL_CHECK_MASK_MW_KEPT, "MWKeptMailSql: the kept bit differs from Mail.h's");
-static_assert(MWKeptMailSql::CHECK_MASK_COPIED == MAIL_CHECK_MASK_COPIED, "MWKeptMailSql: the copied bit differs from Mail.h's");
-static_assert(MWKeptMailSql::STATIONERY_GM == MAIL_STATIONERY_GM, "MWKeptMailSql: the stationery differs from Mail.h's");
-static_assert(MWKeptMailSql::LIFE_SECONDS == int64(MW_KEPT_MAIL_LIFE_DAYS) * DAY, "MWKeptMailSql: the life differs from Mail.h's");
-
 MailSender::MailSender(Object* sender, MailStationery stationery) : m_stationery(stationery)
 {
     switch (sender->GetTypeId())

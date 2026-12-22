@@ -3009,7 +3009,9 @@ void WorldSession::_AppendRaceFactionChange(CharacterFactionChangeInfo const& in
             }
 
             // Leave Arena Teams
-            Player::LeaveAllArenaTeams(info.Guid);
+            // MW-DEV T1312: with arena teams across the factions the character service leaves the character in its teams, a captain included
+            if (!mw.keepArenaTeams)
+                Player::LeaveAllArenaTeams(info.Guid);
 
             // Reset homebind and position
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_PLAYER_HOMEBIND);
@@ -3082,6 +3084,11 @@ void WorldSession::_AppendRaceFactionChange(CharacterFactionChangeInfo const& in
                 if (old_entry == 45978 /*Solid Gold Coin*/ || old_entry == 2589 /*Linen Cloth*/ || old_entry == 5976 /*Guild Tabard*/)
                     continue;
 
+                // MW-DEV T1312: the same three as the NEW entry are no counterpart: player_factionchange_items has them only as the other half of quest items
+                // and tabards that have none.  The character service leaves such an item as it is
+                if (mw.keepWithoutCounterpart && (new_entry == 45978 || new_entry == 2589 || new_entry == 5976))
+                    continue;
+
                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_INVENTORY_FACTION_CHANGE);
                 stmt->SetData(0, new_entry);
                 stmt->SetData(1, old_entry);
@@ -3095,11 +3102,10 @@ void WorldSession::_AppendRaceFactionChange(CharacterFactionChangeInfo const& in
                 stmt->SetData(2, lowGuid);
                 trans->Append(stmt);
 
-                // MW-DEV 18.27 1B (PLAN-1827-1 section 12, the Q3 ruling): and the items in the character's MW kept mails (IsMWKeptMail), which the no-mail
-                // check let through.  Only the character service asks for it
-                if (mw.convertKeptMail)
+                // MW-DEV 18.27 1B, T1312: and the items in the character's mails.  Only the character service asks for it (stock refuses a character with mail)
+                if (mw.convertMail)
                 {
-                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_KEPT_MAIL_FACTION_CHANGE);
+                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_MAIL_FACTION_CHANGE);
                     stmt->SetData(0, new_entry);
                     stmt->SetData(1, old_entry);
                     stmt->SetData(2, lowGuid);

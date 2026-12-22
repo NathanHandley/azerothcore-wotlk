@@ -45,7 +45,7 @@
 // 1A applies a Full reset whose WoW race is the stored one: the look and the gender, each section-4 world's identity (gender, set up), the
 // picks as mw_character_service_pick rows (landed by the class switch at the next login, 1C), and at_login loses MW_AT_LOGIN_FULL_RESET and gains
 // AT_LOGIN_CHECK_ACHIEVS | AT_LOGIN_RESURRECT.  MW-DEV 18.27 1B (BUILD-PLAN-1B): a changed WoW race passes the stock race and faction checks (a stock
-// code with mwReason 0; MW kept mails don't count as mail) and the seated classes' rule (0x70/4: each must have a start for the new race; made
+// code with mwReason 0; mail does not refuse, T1312) and the seated classes' rule (0x70/4: each must have a start for the new race; made
 // permanent by 1C), then writes the race and runs the stock conversion (WorldSession::_AppendRaceFactionChange) in the same transaction; characters.class keeps
 // its value.  Every refusal writes one INFO line on server.mwclass
 // "character service: account A character G refused: <reason text> (0x70/N)"
@@ -98,8 +98,9 @@ enum MWCharacterServiceReason : uint8
     MW_CHARACTER_SERVICE_REASON_NOT_YOURS       = 6,    // Not one of the account's characters: the session is kicked, as stock (no answer is sent)
     MW_CHARACTER_SERVICE_REASON_NOT_SUPPORTED   = 7,    // A version, op or type this server does not take yet
     MW_CHARACTER_SERVICE_REASON_DB_FAILURE      = 8,    // The read found no character, or the transaction did not commit: nothing changed
-    MW_CHARACTER_SERVICE_REASON_STATE_UNAVAILABLE = 9   // MW-DEV 18.27b (op 1 only): a set-up world's state section (GetMWStateSectionForWorld) could
+    MW_CHARACTER_SERVICE_REASON_STATE_UNAVAILABLE = 9,  // MW-DEV 18.27b (op 1 only): a set-up world's state section (GetMWStateSectionForWorld) could
                                                         // not be built, so no client can write defaults over its stored values
+    MW_CHARACTER_SERVICE_REASON_AUCTION         = 10    // T1312: a faction change with a running auction or a bid
 };
 
 // MW-DEV 18.27 piece 2: whether this server offers the Race change (MW.RaceChange.Enable, read at each use, so a config reload is enough).  Off: the
