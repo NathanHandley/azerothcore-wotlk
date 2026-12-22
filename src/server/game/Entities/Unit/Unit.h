@@ -1707,6 +1707,14 @@ public:
     float ApplyEffectModifiers(SpellInfo const* spellProto, uint8 effect_index, float value) const;
     float CalculateLevelPenalty(SpellInfo const* spellProto) const;
 
+    // MergedWorlds T1320 (MW.SpellPower.Percent): a player's spell power as a percentage of a spell's own amount.  Uses...: the switch is on and this
+    // is a player.  Takes...: this spell effect counts it so (the caller has seen that the effect takes spell power at all, a coefficient above 0);
+    // otherwise the stock rule stands.  GetSpellPowerPercent: the percentage that much spell power is worth at the player's level
+    [[nodiscard]] bool UsesSpellPowerPercent() const;
+    [[nodiscard]] bool TakesSpellPowerPercent(SpellInfo const* spellProto, uint8 effIndex) const;
+    [[nodiscard]] float GetSpellPowerPercent(float spellPower, bool healing) const;
+    [[nodiscard]] float GetSpellPowerPercentDone(SpellInfo const* spellProto, int32 spellPower, bool healing) const;
+
     uint32 GetCastingTimeForBonus(SpellInfo const* spellProto, DamageEffectType damagetype, uint32 CastingTime) const;
     void CastDelayedSpellWithPeriodicAmount(Unit* caster, uint32 spellId, AuraType auraType, int32 addAmount, uint8 effectIndex = 0);
 

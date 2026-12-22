@@ -5518,3 +5518,23 @@ MW.RaceChange.Enable = 1
 
 #
 ###################################################################################################
+
+###################################################################################################
+# MERGEDWORLDS SPELL POWER (T1320)
+#
+#    MW.SpellPower.Percent
+#        Description: 1: a player's spell power makes a spell stronger by a percentage of the spell's
+#                     own amount, by level: 1% more damage per 2 + level * level / 600 spell power,
+#                     1% more healing per 1.5 times that, at most 50% + 5% per level. Every spell
+#                     that takes spell power gains the same percentage, whatever its coefficient.
+#                     Physical abilities, seals and judgements, mana effects, pets and creatures keep
+#                     the stock rule. The client shows it by the class list's server features, sent
+#                     at login (after .reload config a player logs in again to see the new texts).
+#                     0 is stock: spell power times the spell's coefficient.
+#        Default:     1 - (On)
+#                     0 - (Off: stock)
+
+MW.SpellPower.Percent = 1
+
+#
+###################################################################################################

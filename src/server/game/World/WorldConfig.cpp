@@ -536,6 +536,9 @@ void WorldConfig::BuildConfigCache()
 
     SetConfigValue<bool>(CONFIG_ENABLE_DAZE, "Daze.Enabled", true);
 
+    // MergedWorlds T1320: a player's spell power raises a spell by a percentage of its own amount (Unit::GetSpellPowerPercent)
+    SetConfigValue<bool>(CONFIG_MW_SPELL_POWER_PERCENT, "MW.SpellPower.Percent", true);
+
     SetConfigValue<bool>(CONFIG_ENABLE_INFINITEAMMO, "InfiniteAmmo.Enabled", false);
 
     SetConfigValue<uint32>(CONFIG_DAILY_RBG_MIN_LEVEL_AP_REWARD, "DailyRBGArenaPoints.MinLevel", 71);

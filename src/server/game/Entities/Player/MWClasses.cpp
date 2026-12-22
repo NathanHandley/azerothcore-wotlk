@@ -775,6 +775,8 @@ bool MWClassMgr::BuildClassListPacket(WorldPacket& data, uint8 placeWorld, uint8
     serverFeatures |= MW_SERVER_FEATURE_LOGIN_IDENTITY;        // MW-DEV 18.19a: MSG_MW_LOGIN_IDENTITY (Handlers\MWLoginIdentity.h)
     serverFeatures |= MW_SERVER_FEATURE_REQUEST_LEVELS;        // Round 32: the world flags carry the player request level (bits 3-4)
     serverFeatures |= MW_SERVER_FEATURE_PLAY_SET;              // MW-DEV 18.30c: the world flags carry "played by this session" (0x20)
+    if (sWorld->getBoolConfig(CONFIG_MW_SPELL_POWER_PERCENT))
+        serverFeatures |= MW_SERVER_FEATURE_SPELL_POWER_PCT;   // T1320: the client shows spell power as a percentage
     data << uint32(serverFeatures);
     return true;
 }

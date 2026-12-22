@@ -1136,6 +1136,13 @@ class spell_warl_shadow_ward : public AuraScript
         canBeRecalculated = false;
         if (Unit* caster = GetCaster())
         {
+            // MergedWorlds T1320: spell power as a percentage of the shield's own amount
+            if (caster->UsesSpellPowerPercent())
+            {
+                amount += int32(float(amount) * caster->GetSpellPowerPercent(float(caster->SpellBaseDamageBonusDone(GetSpellInfo()->GetSchoolMask())), false) / 100.0f);
+                return;
+            }
+
             // +80.68% from sp bonus
             float bonus = 0.8068f;
 

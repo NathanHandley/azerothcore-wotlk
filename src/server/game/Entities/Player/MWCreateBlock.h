@@ -73,8 +73,9 @@ enum MWServerFeatures : uint32
     MW_SERVER_FEATURE_LOGIN_IDENTITY    = 0x00000004,   // 18.19
     MW_SERVER_FEATURE_REQUEST_LEVELS    = 0x00000008,   // Round 32 (Lane UI, Integrator option A): each world entry's flags carry its player request
                                                         // level (MW_CLASS_LIST_WORLD_REQUEST_LEVEL_MASK); without this bit a client reads no level
-    MW_SERVER_FEATURE_PLAY_SET          = 0x00000010    // MW-DEV 18.30c: this server reads the play set block in CMSG_CHAR_ENUM's tail (MWCharEnum.h), and
+    MW_SERVER_FEATURE_PLAY_SET          = 0x00000010,   // MW-DEV 18.30c: this server reads the play set block in CMSG_CHAR_ENUM's tail (MWCharEnum.h), and
                                                         // each world entry's flags carry MW_CLASS_LIST_WORLD_PLAYED for the session
+    MW_SERVER_FEATURE_SPELL_POWER_PCT   = 0x00000020    // T1320: MW.SpellPower.Percent is on: spell power is a percentage by level (Unit::GetSpellPowerPercent)
 };
 
 struct MWCreateIdentity
