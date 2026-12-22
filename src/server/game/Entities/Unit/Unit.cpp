@@ -9517,6 +9517,7 @@ float Unit::SpellDoneCritChance(Unit const* /*victim*/, SpellInfo const* spellPr
         return 0.0f;
 
     float crit_chance = 0.0f;
+    bool const withoutTalents = MWTalents::DontCountFor(this, spellProto);          // MergedWorlds T1323
     switch (spellProto->DmgClass)
     {
         case SPELL_DAMAGE_CLASS_MAGIC:
@@ -9527,6 +9528,14 @@ float Unit::SpellDoneCritChance(Unit const* /*victim*/, SpellInfo const* spellPr
                 else if (IsPlayer())
                 {
                     crit_chance = GetFloatValue(static_cast<uint16>(PLAYER_SPELL_CRIT_PERCENTAGE1) + GetFirstSchoolInMask(schoolMask));
+
+                    // MergedWorlds T1323: the field has what talents give to only some schools; that part isn't for EverQuest spells
+                    if (withoutTalents)
+                    {
+                        uint32 const fieldSchool = 1 << GetFirstSchoolInMask(schoolMask);
+                        crit_chance -= GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_SPELL_CRIT_CHANCE_SCHOOL, fieldSchool);
+                        crit_chance += GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_SPELL_CRIT_CHANCE_SCHOOL, fieldSchool, true);
+                    }
 
                     // register aura mod, this is needed for Arcane Potency
                     if (Spell* spell = ToPlayer()->m_spellModTakingSpell)
@@ -9544,7 +9553,7 @@ float Unit::SpellDoneCritChance(Unit const* /*victim*/, SpellInfo const* spellPr
                 else
                 {
                     crit_chance = (float)m_baseSpellCritChance;
-                    crit_chance += GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_SPELL_CRIT_CHANCE_SCHOOL, schoolMask);
+                    crit_chance += GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_SPELL_CRIT_CHANCE_SCHOOL, schoolMask, withoutTalents);
                 }
                 break;
             }
@@ -9574,7 +9583,7 @@ float Unit::SpellDoneCritChance(Unit const* /*victim*/, SpellInfo const* spellPr
                     crit_chance += GetTotalAuraModifier(SPELL_AURA_MOD_WEAPON_CRIT_PERCENT);
                     crit_chance += GetTotalAuraModifier(SPELL_AURA_MOD_CRIT_PCT);
                 }
-                crit_chance += GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_SPELL_CRIT_CHANCE_SCHOOL, schoolMask);
+                crit_chance += GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_SPELL_CRIT_CHANCE_SCHOOL, schoolMask, withoutTalents);
                 break;
             }
         // values overridden in spellmgr for lifebloom and earth shield
