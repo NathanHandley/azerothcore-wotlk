@@ -66,15 +66,9 @@ namespace MWMetaPetKeys
         bool durabilityLoss);
     // While the redirected damage is dealt: no other keystone answers it
     AC_GAME_API bool IsRedirecting();
-    // While one is open on this thread nothing is redirected: a keystone's own damage or price (mod-everquest's EverQuestMetaKeysScope holds one)
-    class AC_GAME_API NoRedirectScope
-    {
-    public:
-        NoRedirectScope();
-        ~NoRedirectScope();
-        NoRedirectScope(NoRedirectScope const&) = delete;
-        NoRedirectScope& operator=(NoRedirectScope const&) = delete;
-    };
+    // Opened and closed around a keystone's own damage or price (mod-everquest's EverQuestMetaKeysScope; a module with its own engine calls it itself): while
+    // open on this thread nothing is redirected
+    AC_GAME_API void HoldRedirect(bool open);
 
     // 72.  UNIT_FIELD_CHARM names the first charmed creature (its bar is on screen); the second is in the player's m_Controlled only.  When the first goes, the
     // second takes its place.  Only real charms of creatures (SPELL_AURA_MOD_CHARM), never a possessed unit or a vehicle

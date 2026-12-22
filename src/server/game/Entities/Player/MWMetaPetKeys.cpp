@@ -261,8 +261,13 @@ bool MWMetaPetKeys::IsRedirecting()
     return s_redirecting != 0;
 }
 
-MWMetaPetKeys::NoRedirectScope::NoRedirectScope() { ++s_noRedirect; }
-MWMetaPetKeys::NoRedirectScope::~NoRedirectScope() { --s_noRedirect; }
+void MWMetaPetKeys::HoldRedirect(bool open)
+{
+    if (open)
+        ++s_noRedirect;
+    else if (s_noRedirect)
+        --s_noRedirect;
+}
 
 uint32 MWMetaPetKeys::RedirectDamage(Unit* attacker, Unit* victim, uint32 damage, DamageEffectType damageType, SpellSchoolMask schoolMask,
     SpellInfo const* spellInfo, bool durabilityLoss)
