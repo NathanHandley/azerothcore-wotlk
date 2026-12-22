@@ -17,6 +17,7 @@
  */
 
 #include "MWMetaPetKeys.h"
+#include "MWMetaLink.h"
 #include "CharmInfo.h"
 #include "Chat.h"
 #include "CombatManager.h"
@@ -272,7 +273,7 @@ void MWMetaPetKeys::HoldRedirect(bool open)
 uint32 MWMetaPetKeys::RedirectDamage(Unit* attacker, Unit* victim, uint32 damage, DamageEffectType damageType, SpellSchoolMask schoolMask,
     SpellInfo const* spellInfo, bool durabilityLoss)
 {
-    if (!damage || s_redirecting || s_noRedirect || attacker == victim || damageType == SELF_DAMAGE || damageType == NODAMAGE || !victim->IsAlive())
+    if (!damage || s_redirecting || s_noRedirect || MWMetaLink::IsApplying() || attacker == victim || damageType == SELF_DAMAGE || damageType == NODAMAGE || !victim->IsAlive())
         return damage;
     Player* player = victim->ToPlayer();
     bool const toPet = player != nullptr;
