@@ -1491,6 +1491,7 @@ private:
     // MW-DEV 18.27 1A (Handlers\MWCharacterService.cpp): one character service request per session.  Set when its read is queued, cleared on every
     // exit after that (each refusal, the database failure, the commit's answer); the session's world thread only
     bool _mwServiceInFlight = false;
+    ObjectGuid _mwRaceChangeCommitting;     // 18.27 piece 2: the character whose Race change is being committed: its login waits (HandlePlayerLoginOpcode)
     uint32 _mwTransmogConsumeMS = 0;                    // MW-DEV 66d: the last accepted CMSG_MW_TRANSMOG_CONSUME (getMSTime), for its 200 ms limit
     uint32 _mwTransmogApplyMS = 0;                      // MW-DEV 66e-1 (E23): the last accepted CMSG_MW_TRANSMOG_APPLY (getMSTime; 0: none), one per 250 ms
     uint32 _mwTransmogListMS = 0;                       // MW-DEV 66e-2 (7.2): the last accepted CMSG_MW_TRANSMOG_LIST (getMSTime; 0: none), one per 100 ms

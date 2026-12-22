@@ -1533,7 +1533,9 @@ public:
 
     /**
      * @brief MergedWorlds MW-DEV 18.27 1A (PLAN-1827-1 sections 4.1 and 11; Handlers\MWCharacterService.h): the character service at the character
-     *        list (type 1: a Full reset of an offline character with MW_AT_LOGIN_FULL_RESET), after the core's checks passed (CheckMWCreateBlock,
+     *        list (type 1: a Full reset of an offline character with MW_AT_LOGIN_FULL_RESET; type 2, 18.27 piece 2: a Race change with
+     *        MW_AT_LOGIN_RACE_CHANGE, whose genders, roles, alignment, worlds and held classes the core has checked against the stored ones: check
+     *        and write the looks only, section 5's classes are no choice), after the core's checks passed (CheckMWCreateBlock,
      *        the set-up worlds, the Death Knight rule), before its transaction.  All or nothing: one false refuses the whole service (0x70/5;
      *        the core logs one INFO line with reason) and nothing is written.  A module that is off returns true (and logs its sections as
      *        ignored, D515).  The world thread (the session's query callback); no blocking reads: read only startup-loaded data (a module's

@@ -5468,3 +5468,21 @@ MW.ClassPets.Enable = 0
 
 #
 ###################################################################################################
+
+###################################################################################################
+# MERGEDWORLDS RACE CHANGE (18.27 piece 2; PLAN-1827-2)
+#
+#    MW.RaceChange.Enable
+#        Description: 1 offers the Race change at the character list to a character a Game Master
+#                     has flagged (.character racechange): a new World of Warcraft race of the same
+#                     faction and new looks in every world, with the name, the gender, the classes,
+#                     the roles and the alignment kept. 0: the command sets no flag, a flag already
+#                     set is not shown and does nothing, and a request is refused. The client needs
+#                     the Race change pages. Read at each use (.reload config is enough).
+#        Default:     0 - (Off)
+#                     1 - (On)
+
+MW.RaceChange.Enable = 0
+
+#
+###################################################################################################
