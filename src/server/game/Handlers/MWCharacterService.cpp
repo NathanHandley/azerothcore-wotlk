@@ -893,6 +893,7 @@ void WorldSession::HandleMWCharacterServiceApply(std::shared_ptr<MWCharacterServ
         options.moveSavedPosition = MapWorlds::GetWorldOfMap(storedMap) == MW_WORLD_AZEROTH;
         options.resetAzerothPosition = true;
         options.convertMail = true;
+        options.convertOwned = true;
         options.keepWithoutCounterpart = true;
         options.keepArenaTeams = sWorld->getBoolConfig(CONFIG_ALLOW_TWO_SIDE_INTERACTION_ARENA);
         _AppendRaceFactionChange(change, *cached, storedRace, storedClass, cached->Level, knownTitlesStr, trans, options);

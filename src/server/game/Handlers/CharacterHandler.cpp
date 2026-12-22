@@ -3076,6 +3076,8 @@ void WorldSession::_AppendRaceFactionChange(CharacterFactionChangeInfo const& in
             }
 
             // Item conversion
+            std::string ownedCases;     // T1312: the pairs for the one statement by owner below
+            std::string ownedEntries;
             for (auto const& [item_alliance, item_horde] : sObjectMgr->FactionChangeItems)
             {
                 uint32 new_entry = (newTeam == TEAM_ALLIANCE ? item_alliance : item_horde);
@@ -3111,7 +3113,22 @@ void WorldSession::_AppendRaceFactionChange(CharacterFactionChangeInfo const& in
                     stmt->SetData(2, lowGuid);
                     trans->Append(stmt);
                 }
+
+                if (mw.convertOwned)
+                {
+                    ownedCases += Acore::StringFormat(" WHEN {} THEN {}", old_entry, new_entry);
+                    ownedEntries += Acore::StringFormat("{}{}", ownedEntries.empty() ? "" : ",", old_entry);
+                }
             }
+
+            // MW-DEV T1312: and all else the character owns: the classes' put-away worn sets, and the worn items of old profiles, brought over or not (a module's
+            // table).  By owner, so no table is named here.  Not what lies in a mail (an unpaid cash on delivery's item is the receiver's in item_instance
+            // already) and not the account bank's, which the account's characters of both factions share.  One statement over all pairs: one for each would read
+            // all the character's items more than a thousand times
+            if (!ownedCases.empty())
+                trans->Append(Acore::StringFormat("UPDATE item_instance ii SET ii.itemEntry = CASE ii.itemEntry{} ELSE ii.itemEntry END WHERE ii.owner_guid = {} AND ii.itemEntry IN ({}) "
+                    "AND NOT EXISTS (SELECT 1 FROM mail_items mi WHERE mi.item_guid = ii.guid) AND NOT EXISTS (SELECT 1 FROM account_bank_item abi WHERE abi.item = ii.guid)",
+                    ownedCases, lowGuid, ownedEntries));
 
             // Delete all current quests
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_QUESTSTATUS);
