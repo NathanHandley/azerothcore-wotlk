@@ -5416,6 +5416,15 @@ MW.TestTools.Enable = 0
 MW.TestTools.StateFiller = 0
 
 #
+#    MW.TestTools.ImportReadFail
+#        Description: Test only: the class switch's read of a pre-rewrite class profile answers "could
+#                     not be read" (1), or its check of the profile's worn items does (2).  Only with
+#                     MW.TestTools.Enable = 1; read at each switch.
+#        Default:     0 - (Disabled)
+
+MW.TestTools.ImportReadFail = 0
+
+#
 #    MW.SelfTest.Characters
 #        Description: The one character a run may use, as guid:name:account (phase 1: exactly one).
 #                     The name and the account must be the characters table's or nothing runs, and

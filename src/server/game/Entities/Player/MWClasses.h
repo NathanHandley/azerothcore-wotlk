@@ -368,6 +368,11 @@ struct MWClassRecordState
     // A class with no mark and no row in a new table has never been played under the class system (DESIGN.md B.0).  The switch imports one
     // that has pre-rewrite data to bring over (MWClassWorldHandler::PrepareClassImport); one that has none is new
     bool IsNew() const { return (flags & MW_CHARACTER_CLASS_FLAGS_MARKED) == 0 && parkedRows == 0 && comboRows == 0; }
+    // MW-DEV 18.27 old profiles (PLAN-1827-OLD; Lane Core's condition 5): whether a pre-rewrite profile of it may still be brought over.  Not IsNew: parked
+    // rows with no mark are only ever from a time as the Bonus (a class in the Primary or the Secondary slot is marked by the switch that seats it or the one
+    // it leaves by, and the Bonus never is), and they are no reason to give its profile up: the two are joined.  Nor are rows of a combination it is in: only
+    // the profile's action bars and auras give way to them (Player::QueryClassImport); its worn items always come over
+    bool CanStillImport() const { return (flags & MW_CHARACTER_CLASS_FLAGS_MARKED) == 0; }
 };
 
 // A class's pre-rewrite (legacy) profile, as a world handler reads it for the class switch engine to bring over the first time the class is
@@ -421,6 +426,13 @@ struct MWClassImportItem
 struct MWClassImport
 {
     std::string source;                 // What it is read from, for the log
+    // MW-DEV 18.27 old profiles: the Primary the profile was made beside.  Its action bars, auras and worn items are the pair's (pairPrimary, the class), and go to
+    // that pair's rows whatever the Primary is now; its level, spells and skills are the class's, under any Primary
+    MWClassId pairPrimary;
+    // There is no profile, only worn items stored for a class that was never played (the old Secondary Class Equipment window took them): the class is as new
+    // as it was (its start, its native mark), and the items come over
+    bool itemsOnly = false;
+    bool pairHasRows = false;           // Set by the engine: the pair has rows already, so the profile's action bars and auras were left out
     bool hasLevel = false;              // The profile's real level and experience become the class record's (not for no Secondary)
     uint8 level = 0;
     uint32 xp = 0;
@@ -477,14 +489,14 @@ struct MWClassSwitchRequest
     // Stage 10 chunk 10.10 (MWDevNotes research 15a section 2.3, D375): the Primary and the Secondary may BOTH change in this one switch (a swap, or a
     // new Primary with a new Secondary or none), carried out as one switch: one save, one transaction 2, one reload.  Unset, a request that changes the
     // Primary must keep the Secondary ("one change at a time"), as before.  Set by the player's request (CMSG_MW_CLASS_SWITCH at
-    // MW.ClassSwitch.PlayerRequests 2) when it changes both, and by GM .mwclass set.  It never imports a pre-rewrite profile: a Secondary that has one
-    // waiting is refused when it would enter beside a new Primary (Player::_CheckPrimaryClassRequest), so the import keeps its one shape
+    // MW.ClassSwitch.PlayerRequests 2) when it changes both, and by GM .mwclass set.  Both classes may bring a pre-rewrite profile (MW-DEV 18.27 old
+    // profiles; before it a class with one waiting was refused beside a new Primary)
     bool bothSlots = false;
     // Stage 10 chunk 10.10 (research 15a sections 2.3 and 2.4): the system's own set change for the place the character stands on or travels to.
     // It implies bothSlots and has no cast.  A world handler's refusal "not on my own maps" lets it through (mod-rowow, mod-cityofheroes CanSwitch).
     // Stage 10 chunk 10.11: set only by the border (Player::_CrossBorder at the departure, Player::_UpdateBorderArrival's repair); GM .mwclass set no
-    // longer sets it.  A border request imports no pre-rewrite profile and sets no import mark (the border's own builder passes over a class with one
-    // waiting, Player::_BuildBorderRequest), and its transaction 2 writes the remembered set of the place left (leftWorld, leftPlane)
+    // longer sets it.  A border request brings pre-rewrite profiles over as any other (MW-DEV 18.27 old profiles); a class whose profile cannot be read is
+    // passed over or left out (Player::_BuildBorderRequest).  Its transaction 2 writes the remembered set of the place left (leftWorld, leftPlane)
     bool border = false;
     // Stage 10 chunk 10.11 (D386): the place whose class rule (mw_world_rule) the classes entering a slot are judged by: a border's destination.
     // MW_CLASS_WORLD_NONE: the place of the map the character stands on
@@ -1038,12 +1050,13 @@ public:
     virtual void AddClassSwitchDerivedAuras(std::unordered_set<uint32>& /*spellIds*/) const { }
 
     // The legacy import (stage 3a-3, DESIGN.md B.0 and B.4).  Asked by the engine, on the player's map thread before anything of the switch is
-    // written (blocking reads allowed, never a write), only for a Secondary the switch enters that has no import mark and no row in a new parked
-    // or combination table: cls is a class of this handler's world, or unset for having no Secondary (then every handler is asked, until one
-    // answers).  primary is the Primary whose combination with cls gets the profile's action bars, auras and worn items.  Returns false when the
-    // world holds no pre-rewrite profile for it (the class is new).  Returns true when it does: with refusal empty, import holds what to bring
-    // over (the engine checks the items, writes it all in the switch's transaction and marks the class imported); with refusal set, the profile
-    // cannot be brought over safely and the switch is refused with that text.  Also asked by GM .mwclass info, which writes nothing
+    // written (blocking reads allowed, never a write), for a class the switch enters whose profile may still be brought over
+    // (MWClassRecordState::CanStillImport): cls is a class of this handler's world, or unset for having no Secondary (then every handler is asked, until
+    // one answers).  primary is the character's Primary now; the profile may have been made beside another, which the handler names (import.pairPrimary,
+    // MW-DEV 18.27 old profiles).  Returns false when the world holds no pre-rewrite profile for it (the class is new).  Returns true when it does: with
+    // refusal empty, import holds what to bring over (the engine checks the items, writes it all in the switch's transaction and marks the class
+    // imported); with refusal set, the profile cannot be brought over safely and the switch is refused with that text.  Also asked by GM .mwclass
+    // info, which writes nothing
     virtual bool PrepareClassImport(Player* /*player*/, MWClassId /*primary*/, MWClassId /*cls*/, MWClassImport& /*import*/, std::string& /*refusal*/) const { return false; }
 
     // GM .mwclass coverage only (world thread, synchronous queries): the world's pre-rewrite data
