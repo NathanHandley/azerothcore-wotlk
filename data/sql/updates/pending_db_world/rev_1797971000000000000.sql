@@ -1,15 +1,15 @@
 -- MergedWorlds Meta grid: one whole-replace world file, written by data/sql/mw/meta/gen_meta_sql.py from the grid CSVs. Do not edit: regenerate.
--- grid version 3, name 'r3 b3af40fd00f5'
--- source sha256 815d8e69a6cce6ee23dbb5e4cf702110331d8977c2491b21e3ba380c31d5b820 (over each table file: its name, a NUL, its bytes, in the order below)
---   grid.csv       -> mw_meta_grid             1 rows  sha256 59f060fb10ed0640
+-- grid version 3, name 'r3 9d3dc2e2abff'
+-- source sha256 981584fe85e58fae194f5937250c0079c9889d26f3b1b431b8e1ae3a8457227a (over each table file: its name, a NUL, its bytes, in the order below)
+--   grid.csv       -> mw_meta_grid             1 rows  sha256 259c3f4cdb1a26b6
 --   nodes.csv      -> mw_meta_node           501 rows  sha256 472bc70ca92c6815
 --   edges.csv      -> mw_meta_edge           538 rows  sha256 e9ab36c831099dc4
 --   effects.csv    -> mw_meta_node_effect   1201 rows  sha256 d0a6403072c1cb5c
---   node_text.csv  -> mw_meta_node_text       29 rows  sha256 517efff356049397
+--   node_text.csv  -> mw_meta_node_text       29 rows  sha256 ec912f3e26802af9
 --   stat_text.csv  -> mw_meta_stat_text       61 rows  sha256 9122a6cc58c50825
 --   caps.csv       -> mw_meta_cap             21 rows  sha256 409f291783f4de64
 --   groups.csv     -> mw_meta_group            0 rows  sha256 166cedfba9f35d8a
--- validator: grid v3 'r3 b3af40fd00f5': 501 nodes, 4 start nodes (roles 1 2 3 4), 538 edges, 1201 effects, 21 caps, 0 groups, 29 node texts, 61 stat texts: valid
+-- validator: grid v3 'r3 9d3dc2e2abff': 501 nodes, 4 start nodes (roles 1 2 3 4), 538 edges, 1201 effects, 21 caps, 0 groups, 29 node texts, 61 stat texts: valid
 -- Every grid table is emptied and refilled in one transaction; running this file again leaves the same contents.
 
 SET NAMES utf8mb4;
@@ -25,7 +25,7 @@ DELETE FROM `mw_meta_node`;
 DELETE FROM `mw_meta_grid`;
 
 INSERT INTO `mw_meta_grid` (`id`, `version`, `name`) VALUES
-(1, 3, 'r3 b3af40fd00f5');
+(1, 3, 'r3 9d3dc2e2abff');
 
 INSERT INTO `mw_meta_node` (`id`, `kind`, `x`, `y`, `start_role`, `world_tag`, `exclusive_group`, `cost`, `role_mask`, `band`, `icon`, `name`, `flavor`) VALUES
 (1, 0, -502, -502, 1, 255, 0, 1, 1, 2, '', 'Heavy Start', ''),
@@ -2312,7 +2312,7 @@ INSERT INTO `mw_meta_node_text` (`node`, `idx`, `worlds`, `text`) VALUES
 (429, 1, 0, 'When your pet dies, your party (including you) and their pets are healed for 50% of your pet''s Max HP'),
 (429, 2, 0, 'When a party member dies, you are healed for 25% of their Max HP'),
 (429, 3, 0, 'You are not healed by the death of other party members'' pets. Charmed creatures do not count as pets for this effect. Max HP is taken at the time of death, including buffs'),
-(436, 0, 0, 'All damage to your pets is redirected to you, and all damage done to you is redirected to a random pet under your control. Has no effect if you have no living pets, or if your pets are under a Crowd Control that prevents you from giving them commands. Charmed creatures do not count as pets for this effect'),
+(436, 0, 0, 'All damage to your pets is redirected to you, and all damage done to you is redirected to a random pet under your control. Has no effect if you have no living pets, or if your pets are under a Crowd Control that prevents you from giving them commands. Charmed creatures do not count as pets for this effect. HP paid through Blood Pact is not redirected'),
 (451, 0, 0, 'Reduces the Cast Time of your healing spells and powers by 50%, but your own healing spells, powers and other HP-restoring effects applied to yourself do nothing if your HP is above 25% of Max HP. Complete Healing and Word of Redemption do not have reduced Cast Time'),
 (457, 0, 35, 'Abilities that consume Mana or SP consume HP instead, at a 1:1 conversion'),
 (457, 1, 5, 'Abilities that consume Rage, Energy, Runic Power or Power consume HP instead: 1/10th of the same proportion of Max HP as the cost is of that resource''s maximum'),
