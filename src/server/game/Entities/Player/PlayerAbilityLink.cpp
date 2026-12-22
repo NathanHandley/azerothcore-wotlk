@@ -68,6 +68,7 @@
 #include "MWLinkPartnerHooks.h"
 #include "MWMeta.h"
 #include "MWMetaMelee.h"
+#include "MWTalentSpells.h"
 #include "MWWorlds.h"
 #include "Map.h"
 #include "MotionMaster.h"
@@ -3757,7 +3758,7 @@ void MWAbilityLink::OnJointPushback(Spell* spell, int32& delayMs)
         // Spell::Delayed's arithmetic for the partner.  No Spell is given to ApplySpellMod, so no modifier charge is taken for it here
         int32 reduce = 100;
         player->ApplySpellMod(partner->Id, SPELLMOD_NOT_LOSE_CASTING_TIME, reduce);
-        reduce += player->GetTotalAuraModifier(SPELL_AURA_REDUCE_PUSHBACK) - 100;
+        reduce += player->GetTotalAuraModifier(SPELL_AURA_REDUCE_PUSHBACK, MWTalents::DontCountFor(partner)) - 100;
         if (reduce < 100)
         {
             partnerDelay = 500;

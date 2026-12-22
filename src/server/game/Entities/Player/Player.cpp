@@ -11432,6 +11432,11 @@ void Player::ApplySpellMod(uint32 spellId, SpellModOp op, T& basevalue, Spell* s
         if (!IsAffectedBySpellmod(spellInfo, mod, spell))
             continue;
 
+        // MergedWorlds T1323: MWTalents::WithoutSpellMods asks for the amount without the talents
+        if (m_mwWithoutTalentSpellMods)
+            if (SpellInfo const* modSpell = sSpellMgr->GetSpellInfo(mod->spellId); modSpell && modSpell->MWTalentSpell)
+                continue;
+
         // MergedWorlds extended-effects: a per-effect mod only changes the effect it points at
         if (effIndex < MAX_SPELL_EFFECTS && !spellInfo->IsEffectAffectedBySpellMod(mod, effIndex))
             continue;

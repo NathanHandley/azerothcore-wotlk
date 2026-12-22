@@ -27,6 +27,8 @@
 #include "GameTime.h"
 #include "GridNotifiers.h"
 #include "Log.h"
+#include "MWTalentSpells.h"
+#include "MWWorlds.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
@@ -396,6 +398,8 @@ AuraEffect::AuraEffect(Aura* base, uint8 effIndex, int32* baseAmount, Unit* cast
     CalculatePeriodicData();
 
     m_amount = CalculateAmount(caster);
+    m_talentAmount = CalculateTalentAmount(caster);         // MergedWorlds T1323
+    m_talentAmountKnown = true;
     m_casterLevel = caster ? caster->GetLevel() : 0;
     m_applyResilience = caster && caster->CanApplyResilience();
 
@@ -715,8 +719,66 @@ void AuraEffect::CalculateSpellMod()
     GetBase()->CallScriptEffectCalcSpellModHandlers(this, m_spellmod);
 }
 
+// MergedWorlds T1323: what the WoW talents of the caster add to this effect through their spell modifiers (Malediction's 3% on Curse of the Elements), with
+// all stacks.  Only of a WoW spell's aura whose amount an EverQuest spell can meet
+int32 AuraEffect::CalculateTalentAmount(Unit* caster) const
+{
+    Player* modOwner = caster ? caster->GetSpellModOwner() : nullptr;
+    if (!modOwner || m_spellInfo->World != MW_WORLD_AZEROTH || !m_spellInfo->SpellFamilyName || m_dieSides > 1 || !MWTalents::IsRaisedPartKept(GetAuraType()))
+        return 0;
+
+    int32 const with = m_spellInfo->Effects[m_effIndex].CalcValue(caster, &m_baseAmount, nullptr);
+    MWTalents::WithoutSpellMods const withoutTalents(modOwner);
+    return (with - m_spellInfo->Effects[m_effIndex].CalcValue(caster, &m_baseAmount, nullptr)) * GetBase()->GetStackAmount();
+}
+
+int32 AuraEffect::GetTalentAmount() const
+{
+    if (!m_isAuraEnabled)
+        return 0;
+
+    int32 amount;
+    if (IsTalentEffect())
+        amount = m_amount;
+    else
+    {
+        // The amount came with the aura: what it is above the same aura without talents, no more than the caster's talents add now (a glyph's part is
+        // no talent's).  A caster who is away, or has the talent no longer: all of it
+        if (!m_talentAmountKnown)
+        {
+            m_talentAmount = 0;
+            m_talentAmountKnown = true;
+            if (m_spellInfo->World == MW_WORLD_AZEROTH && m_spellInfo->SpellFamilyName && m_dieSides <= 1 && MWTalents::IsRaisedPartKept(GetAuraType()))
+            {
+                Unit* caster = GetCaster();
+                SpellEffectInfo const& effect = m_spellInfo->Effects[m_effIndex];
+                if (caster || !effect.RealPointsPerLevel)
+                {
+                    int32 const now = CalculateTalentAmount(caster);
+                    int32 above;
+                    {
+                        MWTalents::WithoutSpellMods const withoutTalents(caster ? caster->GetSpellModOwner() : nullptr);
+                        above = m_amount - effect.CalcValue(caster, &m_baseAmount, nullptr) * GetBase()->GetStackAmount();
+                    }
+                    if (now)
+                        m_talentAmount = now > 0 ? std::clamp(above, 0, now) : std::clamp(above, now, 0);
+                    else if ((above > 0) == (m_amount > 0))
+                        m_talentAmount = above;
+                }
+            }
+        }
+        amount = m_talentAmount;
+    }
+
+    return amount < 0 && MWTalents::IsTargetsDefenceAura(GetAuraType()) ? 0 : amount;
+}
+
 void AuraEffect::ChangeAmount(int32 newAmount, bool mark, bool onStackOrReapply)
 {
+    // MergedWorlds T1323: a script's own amount (mark) has no talent part
+    m_talentAmount = mark ? 0 : CalculateTalentAmount(GetCaster());
+    m_talentAmountKnown = true;
+
     // Reapply if amount change
     uint8 handleMask = 0;
     if (newAmount != GetAmount())
@@ -1037,10 +1099,11 @@ float AuraEffect::CalcPeriodicCritChance(Unit const* caster, Unit const* target)
     {
         if (Player* modOwner = caster->GetSpellModOwner())
         {
+            bool const withoutTalents = MWTalents::DontCountFor(caster, GetSpellInfo());     // MergedWorlds T1323
             Unit::AuraEffectList const& mPeriodicCritAuras = modOwner->GetAuraEffectsByType(SPELL_AURA_ABILITY_PERIODIC_CRIT);
             for (Unit::AuraEffectList::const_iterator itr = mPeriodicCritAuras.begin(); itr != mPeriodicCritAuras.end(); ++itr)
             {
-                if ((*itr)->IsAffectedOnSpell(GetSpellInfo()))
+                if ((*itr)->IsAffectedOnSpell(GetSpellInfo()) && !(withoutTalents && (*itr)->IsTalentEffect()))
                 {
                     critChance = modOwner->SpellDoneCritChance(nullptr, GetSpellInfo(), GetSpellInfo()->GetSchoolMask(), (GetSpellInfo()->DmgClass == SPELL_DAMAGE_CLASS_RANGED ? RANGED_ATTACK : BASE_ATTACK), true);
                     break;
@@ -6668,7 +6731,7 @@ void AuraEffect::HandlePeriodicHealAurasTick(Unit* target, Unit* caster) const
             damage = caster->SpellHealingBonusDone(target, GetSpellInfo(), damage, DOT, GetEffIndex(), 0.0f, GetBase()->GetStackAmount());
 
         if (caster && GetBase()->GetType() == UNIT_AURA_TYPE)
-            damage = int32(float(damage) * caster->GetTotalAuraMultiplier(SPELL_AURA_MOD_HEALING_DONE_PERCENT));
+            damage = int32(float(damage) * caster->GetTotalAuraMultiplier(SPELL_AURA_MOD_HEALING_DONE_PERCENT, MWTalents::DontCountFor(caster, GetSpellInfo())));
 
         damage = target->SpellHealingBonusTaken(caster, GetSpellInfo(), damage, DOT, GetBase()->GetStackAmount());
     }

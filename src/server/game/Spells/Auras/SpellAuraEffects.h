@@ -63,6 +63,14 @@ public:
     AuraType GetAuraType() const;
     int32 GetAmount() const { return m_isAuraEnabled ? m_amount : 0; }
     int32 GetForcedAmount() const { return m_amount; }
+
+    // MergedWorlds T1323 (MWTalentSpells.h): the part of the amount a WoW talent gives, all of it for a talent's own aura; and the amount as an
+    // EverQuest spell counts it (withoutTalents) or as everything else does
+    bool IsTalentEffect() const { return (m_spellInfo->MWTalentEffects & (1 << m_effIndex)) != 0; }
+    int32 GetTalentAmount() const;
+    int32 GetAmountFor(bool withoutTalents) const { return withoutTalents ? GetAmount() - GetTalentAmount() : GetAmount(); }
+    void SetTalentAmountUnknown() { m_talentAmountKnown = false; }
+
     void SetAmount(int32 amount) { m_amount = amount; m_canBeRecalculated = false;}
 
     int32 GetPeriodicTimer() const { return m_periodicTimer; }
@@ -128,6 +136,11 @@ private:
     bool m_applyResilience;
     uint8 m_casterLevel;
     int32 m_amount;
+    // MergedWorlds T1323: what the caster's talents added to the amount.  Noted when the amount is calculated; of an aura that came with its amount
+    // (loaded at login, stolen) it is worked out when it is first asked for, since the caster's talents and glyphs may not be there before
+    mutable int32 m_talentAmount;
+    mutable bool m_talentAmountKnown;
+    int32 CalculateTalentAmount(Unit* caster) const;
     float m_critChance;
     float m_pctMods;
 

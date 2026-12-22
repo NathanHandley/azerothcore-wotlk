@@ -227,6 +227,8 @@ private:
     void PurgeThreatenedByMeRef(ObjectGuid const& guid);
     std::unordered_map<ObjectGuid, ThreatReference*> _threatenedByMe;
     std::array<float, MAX_SPELL_SCHOOL> _singleSchoolModifiers;
+    std::array<float, MAX_SPELL_SCHOOL> _singleSchoolModifiersWithoutTalents;   // MergedWorlds T1323: both for EverQuest spells
+    mutable std::unordered_map<std::underlying_type<SpellSchoolMask>::type, float> _multiSchoolModifiersWithoutTalents;
     mutable std::unordered_map<std::underlying_type<SpellSchoolMask>::type, float> _multiSchoolModifiers;
 
     void UpdateRedirectInfo();

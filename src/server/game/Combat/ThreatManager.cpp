@@ -31,6 +31,7 @@
 #include "CreatureAI.h"
 #include "CreatureGroups.h"
 #include "MotionMaster.h"
+#include "MWTalentSpells.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "SpellAuraEffects.h"
@@ -218,7 +219,7 @@ ThreatManager::ThreatManager(Unit* owner) : _owner(owner), _ownerCanHaveThreatLi
     _sortedThreatList(std::make_unique<Heap>()), _currentVictimRef(nullptr), _fixateRef(nullptr)
 {
     for (int8 i = 0; i < MAX_SPELL_SCHOOL; ++i)
-        _singleSchoolModifiers[i] = 1.0f;
+        _singleSchoolModifiers[i] = _singleSchoolModifiersWithoutTalents[i] = 1.0f;
 }
 
 ThreatManager::~ThreatManager()
@@ -725,39 +726,43 @@ void ThreatManager::ProcessAIUpdates()
     // modifiers by effect school
     ThreatManager const& victimMgr = victim->GetThreatMgr();
     SpellSchoolMask const mask = spell ? spell->GetSchoolMask() : SPELL_SCHOOL_MASK_NORMAL;
+    // MergedWorlds T1323: an EverQuest spell, or an EverQuest pet's attack, without the WoW talents' part (kept beside the stock factors)
+    bool const withoutTalents = MWTalents::DontCountFor(victim, spell);
+    auto const& singleSchoolModifiers = withoutTalents ? victimMgr._singleSchoolModifiersWithoutTalents : victimMgr._singleSchoolModifiers;
+    auto& multiSchoolModifiers = withoutTalents ? victimMgr._multiSchoolModifiersWithoutTalents : victimMgr._multiSchoolModifiers;
     switch (mask)
     {
         case SPELL_SCHOOL_MASK_NORMAL:
-            threat *= victimMgr._singleSchoolModifiers[SPELL_SCHOOL_NORMAL];
+            threat *= singleSchoolModifiers[SPELL_SCHOOL_NORMAL];
             break;
         case SPELL_SCHOOL_MASK_HOLY:
-            threat *= victimMgr._singleSchoolModifiers[SPELL_SCHOOL_HOLY];
+            threat *= singleSchoolModifiers[SPELL_SCHOOL_HOLY];
             break;
         case SPELL_SCHOOL_MASK_FIRE:
-            threat *= victimMgr._singleSchoolModifiers[SPELL_SCHOOL_FIRE];
+            threat *= singleSchoolModifiers[SPELL_SCHOOL_FIRE];
             break;
         case SPELL_SCHOOL_MASK_NATURE:
-            threat *= victimMgr._singleSchoolModifiers[SPELL_SCHOOL_NATURE];
+            threat *= singleSchoolModifiers[SPELL_SCHOOL_NATURE];
             break;
         case SPELL_SCHOOL_MASK_FROST:
-            threat *= victimMgr._singleSchoolModifiers[SPELL_SCHOOL_FROST];
+            threat *= singleSchoolModifiers[SPELL_SCHOOL_FROST];
             break;
         case SPELL_SCHOOL_MASK_SHADOW:
-            threat *= victimMgr._singleSchoolModifiers[SPELL_SCHOOL_SHADOW];
+            threat *= singleSchoolModifiers[SPELL_SCHOOL_SHADOW];
             break;
         case SPELL_SCHOOL_MASK_ARCANE:
-            threat *= victimMgr._singleSchoolModifiers[SPELL_SCHOOL_ARCANE];
+            threat *= singleSchoolModifiers[SPELL_SCHOOL_ARCANE];
             break;
         default:
         {
-            auto it = victimMgr._multiSchoolModifiers.find(mask);
-            if (it != victimMgr._multiSchoolModifiers.end())
+            auto it = multiSchoolModifiers.find(mask);
+            if (it != multiSchoolModifiers.end())
             {
                 threat *= it->second;
                 break;
             }
-            float mod = victim->GetTotalAuraMultiplierByMiscMask(SPELL_AURA_MOD_THREAT, mask);
-            victimMgr._multiSchoolModifiers[mask] = mod;
+            float mod = victim->GetTotalAuraMultiplierByMiscMask(SPELL_AURA_MOD_THREAT, mask, withoutTalents);
+            multiSchoolModifiers[mask] = mod;
             threat *= mod;
             break;
         }
@@ -832,8 +837,12 @@ void ThreatManager::UpdateMyTempModifiers()
 void ThreatManager::UpdateMySpellSchoolModifiers()
 {
     for (uint8 i = 0; i < MAX_SPELL_SCHOOL; ++i)
+    {
         _singleSchoolModifiers[i] = _owner->GetTotalAuraMultiplierByMiscMask(SPELL_AURA_MOD_THREAT, 1 << i);
+        _singleSchoolModifiersWithoutTalents[i] = _owner->GetTotalAuraMultiplierByMiscMask(SPELL_AURA_MOD_THREAT, 1 << i, true);   // MergedWorlds T1323
+    }
     _multiSchoolModifiers.clear();
+    _multiSchoolModifiersWithoutTalents.clear();
 }
 
 void ThreatManager::RegisterRedirectThreat(uint32 spellId, ObjectGuid const& victim, uint32 pct)

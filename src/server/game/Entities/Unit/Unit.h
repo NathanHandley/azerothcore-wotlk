@@ -1120,6 +1120,8 @@ public:
     void UpdateAllDamageDoneMods();
 
     void UpdateDamagePctDoneMods(WeaponAttackType attackType);
+    [[nodiscard]] float GetDamagePctDoneFactor(WeaponAttackType attackType, bool withoutTalents) const;             // MergedWorlds T1323
+    [[nodiscard]] float GetWeaponDamagePct(WeaponAttackType attackType, SpellInfo const* spellInfo) const;          // MergedWorlds T1323
     void UpdateAllDamagePctDoneMods();
 
     [[nodiscard]] float GetTotalStatValue(Stats stat, float additionalValue = 0.0f) const;
@@ -1280,6 +1282,8 @@ public:
 
     // Calculate methods
     uint32 CalculateDamage(WeaponAttackType attType, bool normalized, bool addTotalPct, uint8 itemDamagesMask = 0);
+    // MergedWorlds T1323: the weapon damage of an ability; an EverQuest one's without the WoW talents' percentages
+    uint32 CalculateWeaponDamageOf(SpellInfo const* spellInfo, WeaponAttackType attType, bool normalized, bool addTotalPct);
     virtual void CalculateMinMaxDamage(WeaponAttackType attType, bool normalized, bool addTotalPct, float& minDamage, float& maxDamage, uint8 damageIndex = 0) = 0;
     void CalculateMeleeDamage(Unit* victim, CalcDamageInfo* damageInfo, WeaponAttackType attackType = BASE_ATTACK, const bool sittingVictim = false);
     void CalculateSpellDamageTaken(SpellNonMeleeDamage* damageInfo, int32 damage, SpellInfo const* spellInfo, WeaponAttackType attackType = BASE_ATTACK, bool crit = false);
@@ -1291,7 +1295,7 @@ public:
 
     // Spell damage bonus
     int32 SpellBaseDamageBonusDone(SpellSchoolMask schoolMask);
-    int32 SpellBaseDamageBonusTaken(SpellSchoolMask schoolMask, bool isDoT = false);
+    int32 SpellBaseDamageBonusTaken(SpellSchoolMask schoolMask, bool isDoT = false, bool withoutTalents = false);
     float SpellPctDamageModsDone(Unit* victim, SpellInfo const* spellProto, DamageEffectType damagetype);
     uint32 SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, uint32 pdamage, DamageEffectType damagetype, uint8 effIndex, float TotalMod = 0.0f, uint32 stack = 1);
     uint32 SpellDamageBonusTaken(Unit* caster, SpellInfo const* spellProto, uint32 pdamage, DamageEffectType damagetype, uint32 stack = 1);
@@ -1557,20 +1561,20 @@ public:
     uint32 GetDiseasesByCaster(ObjectGuid casterGUID, uint8 mode = 0);
     [[nodiscard]] uint32 GetDoTsByCaster(ObjectGuid casterGUID) const;
 
-    [[nodiscard]] int32 GetTotalAuraModifier(AuraType auratype) const;
-    [[nodiscard]] float GetTotalAuraMultiplier(AuraType auratype) const;
+    [[nodiscard]] int32 GetTotalAuraModifier(AuraType auratype, bool withoutTalents = false) const;    // withoutTalents: MergedWorlds T1323, MWTalentSpells.h
+    [[nodiscard]] float GetTotalAuraMultiplier(AuraType auratype, bool withoutTalents = false) const;
     [[nodiscard]] int32 GetMaxPositiveAuraModifier(AuraType auratype) const;
     [[nodiscard]] int32 GetMaxNegativeAuraModifier(AuraType auratype) const;
 
-    [[nodiscard]] int32 GetTotalAuraModifier(AuraType auratype, std::function<bool(AuraEffect const*)> const& predicate) const;
-    [[nodiscard]] float GetTotalAuraMultiplier(AuraType auraType, std::function<bool(AuraEffect const*)> const& predicate) const;
-    [[nodiscard]] int32 GetMaxPositiveAuraModifier(AuraType auraType, std::function<bool(AuraEffect const*)> const& predicate) const;
-    [[nodiscard]] int32 GetMaxNegativeAuraModifier(AuraType auraType, std::function<bool(AuraEffect const*)> const& predicate) const;
+    [[nodiscard]] int32 GetTotalAuraModifier(AuraType auratype, std::function<bool(AuraEffect const*)> const& predicate, bool withoutTalents = false) const;
+    [[nodiscard]] float GetTotalAuraMultiplier(AuraType auraType, std::function<bool(AuraEffect const*)> const& predicate, bool withoutTalents = false) const;
+    [[nodiscard]] int32 GetMaxPositiveAuraModifier(AuraType auraType, std::function<bool(AuraEffect const*)> const& predicate, bool withoutTalents = false) const;
+    [[nodiscard]] int32 GetMaxNegativeAuraModifier(AuraType auraType, std::function<bool(AuraEffect const*)> const& predicate, bool withoutTalents = false) const;
 
-    [[nodiscard]] int32 GetTotalAuraModifierByMiscMask(AuraType auratype, uint32 misc_mask) const;
-    [[nodiscard]] float GetTotalAuraMultiplierByMiscMask(AuraType auratype, uint32 misc_mask) const;
-    [[nodiscard]] int32 GetMaxPositiveAuraModifierByMiscMask(AuraType auratype, uint32 misc_mask, AuraEffect const* except = nullptr) const;
-    [[nodiscard]] int32 GetMaxNegativeAuraModifierByMiscMask(AuraType auratype, uint32 misc_mask) const;
+    [[nodiscard]] int32 GetTotalAuraModifierByMiscMask(AuraType auratype, uint32 misc_mask, bool withoutTalents = false) const;
+    [[nodiscard]] float GetTotalAuraMultiplierByMiscMask(AuraType auratype, uint32 misc_mask, bool withoutTalents = false) const;
+    [[nodiscard]] int32 GetMaxPositiveAuraModifierByMiscMask(AuraType auratype, uint32 misc_mask, AuraEffect const* except = nullptr, bool withoutTalents = false) const;
+    [[nodiscard]] int32 GetMaxNegativeAuraModifierByMiscMask(AuraType auratype, uint32 misc_mask, bool withoutTalents = false) const;
 
     [[nodiscard]] int32 GetTotalAuraModifierByMiscValue(AuraType auratype, int32 misc_value) const;
     [[nodiscard]] float GetTotalAuraMultiplierByMiscValue(AuraType auratype, int32 misc_value) const;

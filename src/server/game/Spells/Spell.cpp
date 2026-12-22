@@ -39,6 +39,7 @@
 #include "MWAssault.h"
 #include "MWMeta.h"
 #include "MWMetaPetKeys.h"
+#include "MWTalentSpells.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
@@ -8509,7 +8510,7 @@ void Spell::Delayed() // only called in DealDamage()
         //check pushback reduce
         int32 delayReduce = 100;                            // must be initialized to 100 for percent modifiers
         unitCaster->ToPlayer()->ApplySpellMod(m_spellInfo->Id, SPELLMOD_NOT_LOSE_CASTING_TIME, delayReduce, this);
-        delayReduce += unitCaster->GetTotalAuraModifier(SPELL_AURA_REDUCE_PUSHBACK) - 100;
+        delayReduce += unitCaster->GetTotalAuraModifier(SPELL_AURA_REDUCE_PUSHBACK, MWTalents::DontCountFor(m_spellInfo)) - 100;
         if (delayReduce < 100)
         {
             delaytime = 500;                                // spellcasting delay is normally 500ms
@@ -8556,7 +8557,7 @@ void Spell::DelayedChannel()
     int32 delaytime = CalculatePct(duration, 25); // channeling delay is normally 25% of its time per hit
     int32 delayReduce = 100;                                    // must be initialized to 100 for percent modifiers
     unitCaster->ToPlayer()->ApplySpellMod(m_spellInfo->Id, SPELLMOD_NOT_LOSE_CASTING_TIME, delayReduce, this);
-    delayReduce += unitCaster->GetTotalAuraModifier(SPELL_AURA_REDUCE_PUSHBACK) - 100;
+    delayReduce += unitCaster->GetTotalAuraModifier(SPELL_AURA_REDUCE_PUSHBACK, MWTalents::DontCountFor(m_spellInfo)) - 100;
     if (delayReduce >= 100)
         return;
 

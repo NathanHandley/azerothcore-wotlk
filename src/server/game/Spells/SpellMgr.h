@@ -477,8 +477,8 @@ public:
         auras.clear();
     }
 
-    PetAura(uint32 petEntry, uint32 aura, bool _removeOnChangePet, int _damage) :
-        removeOnChangePet(_removeOnChangePet), damage(_damage)
+    PetAura(uint32 petEntry, uint32 aura, bool _removeOnChangePet, int _damage, bool _fromTalent = false) :
+        removeOnChangePet(_removeOnChangePet), damage(_damage), fromTalent(_fromTalent)
     {
         auras[petEntry] = aura;
     }
@@ -509,10 +509,17 @@ public:
         return damage;
     }
 
+    // MergedWorlds T1323: the owner's spell behind it is a WoW talent
+    [[nodiscard]] bool IsFromTalent() const
+    {
+        return fromTalent;
+    }
+
 private:
     PetAuraMap auras;
     bool removeOnChangePet{false};
     int32 damage{0};
+    bool fromTalent{false};
 };
 typedef std::map<uint32, PetAura> SpellPetAuraMap;
 
@@ -808,6 +815,7 @@ public:
     void UnloadSpellInfoStore();
     void UnloadSpellInfoImplicitTargetConditionLists();
     void LoadSpellInfoCustomAttributes();
+    bool SetMWTalentSpell(uint32 spellId, uint8 effects);           // MergedWorlds T1323: MWTalents::MarkSpells only
     void LoadSpellInfoImmunities();
     void LoadSpellInfoCorrections();
     void LoadSpellSpecificAndAuraState();

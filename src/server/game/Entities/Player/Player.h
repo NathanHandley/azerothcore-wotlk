@@ -3946,6 +3946,9 @@ public:
     void AddSpellMod(SpellModifier* mod, bool apply);
     bool IsAffectedBySpellmod(SpellInfo const* spellInfo, SpellModifier* mod, Spell* spell = nullptr);
     bool HasSpellMod(SpellModifier* mod, Spell* spell);
+    // MergedWorlds T1323: MWTalents::WithoutSpellMods only
+    [[nodiscard]] bool IsMWWithoutTalentSpellMods() const { return m_mwWithoutTalentSpellMods; }
+    void SetMWWithoutTalentSpellMods(bool without) { m_mwWithoutTalentSpellMods = without; }
     template <class T>
     void ApplySpellMod(uint32 spellId, SpellModOp op, T& basevalue, Spell* spell = nullptr, bool temporaryPet = false, uint8 effIndex = MAX_SPELL_EFFECTS); // MergedWorlds extended-effects: effIndex
     void RemoveSpellMods(Spell* spell);
@@ -5811,6 +5814,7 @@ protected:
     uint32 m_baseHealthRegen;
     int32 m_spellPenetrationItemMod;
 
+    bool m_mwWithoutTalentSpellMods = false;                // MergedWorlds T1323
     SpellModContainer m_spellMods[MAX_SPELLMOD];
     //uint32 m_pad;
     //        Spell* m_spellModTakingSpell;  // Spell for which charges are dropped in spell::finish

@@ -3861,24 +3861,10 @@ void Spell::EffectWeaponDmg(SpellEffIndex effIndex)
     bool const isPhysical = (m_spellSchoolMask & SPELL_SCHOOL_MASK_NORMAL);
     if (isPhysical && (fixed_bonus || spell_bonus))
     {
-        UnitMods unitMod;
-        switch (m_attackType)
-        {
-        default:
-        case BASE_ATTACK:
-            unitMod = UNIT_MOD_DAMAGE_MAINHAND;
-            break;
-        case OFF_ATTACK:
-            unitMod = UNIT_MOD_DAMAGE_OFFHAND;
-            // Base damage is already halved in DBC for Threat of Thassarian off-hand spells
-            if (m_spellInfo->SpellFamilyName == SPELLFAMILY_DEATHKNIGHT)
-                fixed_bonus *= 2;
-            break;
-        case RANGED_ATTACK:
-            unitMod = UNIT_MOD_DAMAGE_RANGED;
-            break;
-        }
-        float weapon_total_pct = unitCaster->GetPctModifierValue(unitMod, TOTAL_PCT);
+        // Base damage is already halved in DBC for Threat of Thassarian off-hand spells
+        if (m_attackType == OFF_ATTACK && m_spellInfo->SpellFamilyName == SPELLFAMILY_DEATHKNIGHT)
+            fixed_bonus *= 2;
+        float weapon_total_pct = unitCaster->GetWeaponDamagePct(m_attackType, m_spellInfo);         // MergedWorlds T1323: the stock value but for an EverQuest ability
         fixed_bonus = int32(fixed_bonus * weapon_total_pct);
         spell_bonus = int32(spell_bonus * weapon_total_pct);
     }
@@ -3892,7 +3878,7 @@ void Spell::EffectWeaponDmg(SpellEffIndex effIndex)
     }
     else
     {
-        weaponDamage = unitCaster->CalculateDamage(m_attackType, normalized, isPhysical);
+        weaponDamage = unitCaster->CalculateWeaponDamageOf(m_spellInfo, m_attackType, normalized, isPhysical);
     }
 
     // Sequence is important

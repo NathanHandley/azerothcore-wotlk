@@ -52,6 +52,7 @@
 #include "MWMetaLink.h"
 #include "MWMetaMelee.h"
 #include "MWMetaPetKeys.h"
+#include "MWTalentSpells.h"
 #include "MWModuleGuardians.h"
 #include "MapMgr.h"
 #include "MoveSpline.h"
@@ -1807,9 +1808,10 @@ void Unit::CalculateSpellDamageTaken(SpellNonMeleeDamage* damageInfo, int32 dama
                         crit_mod += victim->GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_MELEE_CRIT_DAMAGE);
 
                     // Increase crit damage from SPELL_AURA_MOD_CRIT_DAMAGE_BONUS
-                    crit_mod += GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_CRIT_DAMAGE_BONUS, spellInfo->GetSchoolMask());
+                    bool const withoutTalents = MWTalents::DontCountFor(this, spellInfo);           // MergedWorlds T1323
+                    crit_mod += GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_CRIT_DAMAGE_BONUS, spellInfo->GetSchoolMask(), withoutTalents);
                     // Increase crit damage from SPELL_AURA_MOD_CRIT_PERCENT_VERSUS
-                    crit_mod += GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_CRIT_PERCENT_VERSUS, crTypeMask);
+                    crit_mod += GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_CRIT_PERCENT_VERSUS, crTypeMask, withoutTalents);
 
                     if (crit_bonus != 0 && crit_mod != 0.0f)
                         AddPct(crit_bonus, crit_mod);
@@ -2121,7 +2123,7 @@ void Unit::CalculateMeleeDamage(Unit* victim, CalcDamageInfo* damageInfo, Weapon
                         mod += damageInfo->target->GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_MELEE_CRIT_DAMAGE);
 
                         // Increase crit damage from SPELL_AURA_MOD_CRIT_DAMAGE_BONUS
-                        mod += (GetTotalAuraMultiplierByMiscMask(SPELL_AURA_MOD_CRIT_DAMAGE_BONUS, damageInfo->damages[i].damageSchoolMask) - 1.0f) * 100;
+                        mod += (GetTotalAuraMultiplierByMiscMask(SPELL_AURA_MOD_CRIT_DAMAGE_BONUS, damageInfo->damages[i].damageSchoolMask, MWTalents::IsEverQuestPet(this)) - 1.0f) * 100;
                     }
 
                     uint32 crTypeMask = damageInfo->target->GetCreatureTypeMask();
@@ -2726,7 +2728,7 @@ void Unit::CalcAbsorbResist(DamageInfo& dmgInfo, bool Splited, uint8 casterLevel
     float auraAbsorbMod = 0;
     if (attacker)
     {
-        auraAbsorbMod = attacker->GetMaxPositiveAuraModifierByMiscMask(SPELL_AURA_MOD_TARGET_ABSORB_SCHOOL, schoolMask);
+        auraAbsorbMod = attacker->GetMaxPositiveAuraModifierByMiscMask(SPELL_AURA_MOD_TARGET_ABSORB_SCHOOL, schoolMask, nullptr, MWTalents::DontCountFor(attacker, spellInfo));
         auraAbsorbMod = std::max(auraAbsorbMod, float(attacker->GetMaxPositiveAuraModifier(SPELL_AURA_MOD_TARGET_ABILITY_ABSORB_SCHOOL, [spellInfo, schoolMask](AuraEffect const* aurEff)
         {
             if (!(aurEff->GetMiscValue() & schoolMask))
@@ -3508,6 +3510,33 @@ MeleeHitOutcome Unit::RollMeleeOutcomeAgainst(Unit const* victim, WeaponAttackTy
     return MELEE_HIT_NORMAL;
 }
 
+// MergedWorlds T1323: worked out without the talents, not divided out again.  With no talent in the percentage it is the stock amount itself
+uint32 Unit::CalculateWeaponDamageOf(SpellInfo const* spellInfo, WeaponAttackType attType, bool normalized, bool addTotalPct)
+{
+    UnitMods const unitMod = attType == OFF_ATTACK ? UNIT_MOD_DAMAGE_OFFHAND : attType == RANGED_ATTACK ? UNIT_MOD_DAMAGE_RANGED : UNIT_MOD_DAMAGE_MAINHAND;
+    float const totalPct = m_auraPctModifiersGroup[unitMod][TOTAL_PCT];
+    float const abilityPct = GetWeaponDamagePct(attType, spellInfo);
+    if (!addTotalPct || abilityPct == totalPct)
+        return CalculateDamage(attType, normalized, addTotalPct);
+
+    // Both item damages, as stock takes them: with a mask the amount is calculated, not read from the unit's fields
+    m_auraPctModifiersGroup[unitMod][TOTAL_PCT] = abilityPct;
+    uint32 const damage = CalculateDamage(attType, normalized, addTotalPct, (1 << 0) | (1 << 1));
+    m_auraPctModifiersGroup[unitMod][TOTAL_PCT] = totalPct;
+    return damage;
+}
+
+float Unit::GetWeaponDamagePct(WeaponAttackType attackType, SpellInfo const* spellInfo) const
+{
+    float const totalPct = GetPctModifierValue(attackType == OFF_ATTACK ? UNIT_MOD_DAMAGE_OFFHAND : attackType == RANGED_ATTACK ? UNIT_MOD_DAMAGE_RANGED : UNIT_MOD_DAMAGE_MAINHAND, TOTAL_PCT);
+    // An EverQuest pet's own percentage has no talent in it (UpdateDamagePctDoneMods)
+    if (!IsPlayer() || !MWTalents::DontCountFor(spellInfo))
+        return totalPct;
+
+    float const withoutTalents = GetDamagePctDoneFactor(attackType, true);
+    return withoutTalents == GetDamagePctDoneFactor(attackType, false) ? totalPct : withoutTalents;
+}
+
 uint32 Unit::CalculateDamage(WeaponAttackType attType, bool normalized, bool addTotalPct, uint8 itemDamagesMask /*= 0*/)
 {
     float minDamage = 0.0f;
@@ -3991,16 +4020,17 @@ float Unit::GetUnitCriticalChance(WeaponAttackType attackType, Unit const* victi
         crit += GetTotalAuraModifier(SPELL_AURA_MOD_CRIT_PCT);
     }
 
-    // flat aura mods
+    // flat aura mods (MergedWorlds T1323: WoW talents' debuffs on the victim don't help an EverQuest pet)
+    bool const withoutTalents = MWTalents::IsEverQuestPet(this);
     if (attackType == RANGED_ATTACK)
-        crit += victim->GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_RANGED_CRIT_CHANCE);
+        crit += victim->GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_RANGED_CRIT_CHANCE, withoutTalents);
     else
-        crit += victim->GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_MELEE_CRIT_CHANCE);
+        crit += victim->GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_MELEE_CRIT_CHANCE, withoutTalents);
 
     crit += victim->GetTotalAuraModifier(SPELL_AURA_MOD_CRIT_CHANCE_FOR_CASTER, [this](AuraEffect const* aurEff)
     {
        return GetGUID() == aurEff->GetCasterGUID();
-    });
+    }, withoutTalents);
 
     // reduce crit chance from Rating for players
     if (attackType != RANGED_ATTACK)
@@ -4012,7 +4042,7 @@ float Unit::GetUnitCriticalChance(WeaponAttackType attackType, Unit const* victi
     crit += (int32(GetMaxSkillValueForLevel(victim)) - int32(victim->GetDefenseSkillValue(this))) * 0.04f;
 
     // xinef: SPELL_AURA_MOD_ATTACKER_SPELL_AND_WEAPON_CRIT_CHANCE should be calculated at the end
-    crit += victim->GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_SPELL_AND_WEAPON_CRIT_CHANCE);
+    crit += victim->GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_SPELL_AND_WEAPON_CRIT_CHANCE, withoutTalents);
 
     // MergedWorlds Meta Progression (30-M3b-core, read site 42; CritChanceTakenPts, victim side): the player victim's total in points (a negative total:
     // attacks crit him less), any attacker.  Skipped in a game form (Ragnarok's crit roll reads it, 30-M5)
@@ -6332,7 +6362,7 @@ uint32 Unit::GetDoTsByCaster(ObjectGuid casterGUID) const
     return dots;
 }
 
-int32 Unit::GetTotalAuraModifier(AuraType auraType, std::function<bool(AuraEffect const*)> const& predicate) const
+int32 Unit::GetTotalAuraModifier(AuraType auraType, std::function<bool(AuraEffect const*)> const& predicate, bool withoutTalents /*= false*/) const
 {
     AuraEffectList const& mTotalAuraList = GetAuraEffectsByType(auraType);
     if (mTotalAuraList.empty())
@@ -6347,8 +6377,8 @@ int32 Unit::GetTotalAuraModifier(AuraType auraType, std::function<bool(AuraEffec
         {
             // Check if the Aura Effect has a the Same Effect Stack Rule and if so, use the highest amount of that SpellGroup
             // If the Aura Effect does not have this Stack Rule, it returns false so we can add to the multiplier as usual
-            if (!sSpellMgr->AddSameEffectStackRuleSpellGroups(aurEff->GetSpellInfo(), static_cast<uint32>(auraType), aurEff->GetAmount(), sameEffectSpellGroup))
-                modifier += aurEff->GetAmount();
+            if (!sSpellMgr->AddSameEffectStackRuleSpellGroups(aurEff->GetSpellInfo(), static_cast<uint32>(auraType), aurEff->GetAmountFor(withoutTalents), sameEffectSpellGroup))
+                modifier += aurEff->GetAmountFor(withoutTalents);
         }
     }
 
@@ -6359,7 +6389,7 @@ int32 Unit::GetTotalAuraModifier(AuraType auraType, std::function<bool(AuraEffec
     return modifier;
 }
 
-float Unit::GetTotalAuraMultiplier(AuraType auraType, std::function<bool(AuraEffect const*)> const& predicate) const
+float Unit::GetTotalAuraMultiplier(AuraType auraType, std::function<bool(AuraEffect const*)> const& predicate, bool withoutTalents /*= false*/) const
 {
     AuraEffectList const& mTotalAuraList = GetAuraEffectsByType(auraType);
     if (mTotalAuraList.empty())
@@ -6374,8 +6404,8 @@ float Unit::GetTotalAuraMultiplier(AuraType auraType, std::function<bool(AuraEff
         {
             // Check if the Aura Effect has a the Same Effect Stack Rule and if so, use the highest amount of that SpellGroup
             // If the Aura Effect does not have this Stack Rule, it returns false so we can add to the multiplier as usual
-            if (!sSpellMgr->AddSameEffectStackRuleSpellGroups(aurEff->GetSpellInfo(), static_cast<uint32>(auraType), aurEff->GetAmount(), sameEffectSpellGroup))
-                AddPct(multiplier, aurEff->GetAmount());
+            if (!sSpellMgr->AddSameEffectStackRuleSpellGroups(aurEff->GetSpellInfo(), static_cast<uint32>(auraType), aurEff->GetAmountFor(withoutTalents), sameEffectSpellGroup))
+                AddPct(multiplier, aurEff->GetAmountFor(withoutTalents));
         }
     }
 
@@ -6386,7 +6416,7 @@ float Unit::GetTotalAuraMultiplier(AuraType auraType, std::function<bool(AuraEff
     return multiplier;
 }
 
-int32 Unit::GetMaxPositiveAuraModifier(AuraType auraType, std::function<bool(AuraEffect const*)> const& predicate) const
+int32 Unit::GetMaxPositiveAuraModifier(AuraType auraType, std::function<bool(AuraEffect const*)> const& predicate, bool withoutTalents /*= false*/) const
 {
     AuraEffectList const& mTotalAuraList = GetAuraEffectsByType(auraType);
     if (mTotalAuraList.empty())
@@ -6396,13 +6426,13 @@ int32 Unit::GetMaxPositiveAuraModifier(AuraType auraType, std::function<bool(Aur
     for (AuraEffect const* aurEff : mTotalAuraList)
     {
         if (predicate(aurEff))
-            modifier = std::max(modifier, aurEff->GetAmount());
+            modifier = std::max(modifier, aurEff->GetAmountFor(withoutTalents));
     }
 
     return modifier;
 }
 
-int32 Unit::GetMaxNegativeAuraModifier(AuraType auraType, std::function<bool(AuraEffect const*)> const& predicate) const
+int32 Unit::GetMaxNegativeAuraModifier(AuraType auraType, std::function<bool(AuraEffect const*)> const& predicate, bool withoutTalents /*= false*/) const
 {
     AuraEffectList const& mTotalAuraList = GetAuraEffectsByType(auraType);
     if (mTotalAuraList.empty())
@@ -6412,20 +6442,20 @@ int32 Unit::GetMaxNegativeAuraModifier(AuraType auraType, std::function<bool(Aur
     for (AuraEffect const* aurEff : mTotalAuraList)
     {
         if (predicate(aurEff))
-            modifier = std::min(modifier, aurEff->GetAmount());
+            modifier = std::min(modifier, aurEff->GetAmountFor(withoutTalents));
     }
 
     return modifier;
 }
 
-int32 Unit::GetTotalAuraModifier(AuraType auraType) const
+int32 Unit::GetTotalAuraModifier(AuraType auraType, bool withoutTalents /*= false*/) const
 {
-    return GetTotalAuraModifier(auraType, [](AuraEffect const* /*aurEff*/) { return true; });
+    return GetTotalAuraModifier(auraType, [](AuraEffect const* /*aurEff*/) { return true; }, withoutTalents);
 }
 
-float Unit::GetTotalAuraMultiplier(AuraType auraType) const
+float Unit::GetTotalAuraMultiplier(AuraType auraType, bool withoutTalents /*= false*/) const
 {
-    return GetTotalAuraMultiplier(auraType, [](AuraEffect const* /*aurEff*/) { return true; });
+    return GetTotalAuraMultiplier(auraType, [](AuraEffect const* /*aurEff*/) { return true; }, withoutTalents);
 }
 
 int32 Unit::GetMaxPositiveAuraModifier(AuraType auraType) const
@@ -6438,44 +6468,44 @@ int32 Unit::GetMaxNegativeAuraModifier(AuraType auraType) const
     return GetMaxNegativeAuraModifier(auraType, [](AuraEffect const* /*aurEff*/) { return true; });
 }
 
-int32 Unit::GetTotalAuraModifierByMiscMask(AuraType auraType, uint32 miscMask) const
+int32 Unit::GetTotalAuraModifierByMiscMask(AuraType auraType, uint32 miscMask, bool withoutTalents /*= false*/) const
 {
     return GetTotalAuraModifier(auraType, [miscMask](AuraEffect const* aurEff) -> bool
     {
         if ((aurEff->GetMiscValue() & miscMask) != 0)
             return true;
         return false;
-    });
+    }, withoutTalents);
 }
 
-float Unit::GetTotalAuraMultiplierByMiscMask(AuraType auraType, uint32 miscMask) const
+float Unit::GetTotalAuraMultiplierByMiscMask(AuraType auraType, uint32 miscMask, bool withoutTalents /*= false*/) const
 {
     return GetTotalAuraMultiplier(auraType, [miscMask](AuraEffect const* aurEff) -> bool
     {
         if ((aurEff->GetMiscValue() & miscMask) != 0)
             return true;
         return false;
-    });
+    }, withoutTalents);
 }
 
-int32 Unit::GetMaxPositiveAuraModifierByMiscMask(AuraType auraType, uint32 miscMask, AuraEffect const* except /*= nullptr*/) const
+int32 Unit::GetMaxPositiveAuraModifierByMiscMask(AuraType auraType, uint32 miscMask, AuraEffect const* except /*= nullptr*/, bool withoutTalents /*= false*/) const
 {
     return GetMaxPositiveAuraModifier(auraType, [miscMask, except](AuraEffect const* aurEff) -> bool
     {
         if (except != aurEff && (aurEff->GetMiscValue() & miscMask) != 0)
             return true;
         return false;
-    });
+    }, withoutTalents);
 }
 
-int32 Unit::GetMaxNegativeAuraModifierByMiscMask(AuraType auraType, uint32 miscMask) const
+int32 Unit::GetMaxNegativeAuraModifierByMiscMask(AuraType auraType, uint32 miscMask, bool withoutTalents /*= false*/) const
 {
     return GetMaxNegativeAuraModifier(auraType, [miscMask](AuraEffect const* aurEff) -> bool
     {
         if ((aurEff->GetMiscValue() & miscMask) != 0)
             return true;
         return false;
-    });
+    }, withoutTalents);
 }
 
 int32 Unit::GetTotalAuraModifierByMiscValue(AuraType auraType, int32 miscValue) const
@@ -8664,6 +8694,7 @@ float Unit::SpellPctDamageModsDone(Unit* victim, SpellInfo const* spellProto, Da
 
     // Done total percent damage auras
     float DoneTotalMod = 1.0f;
+    bool const withoutTalents = MWTalents::DontCountFor(this, spellProto);          // MergedWorlds T1323
 
     DoneTotalMod *= GetTotalAuraMultiplier(SPELL_AURA_MOD_DAMAGE_PERCENT_DONE, [spellProto, this, damagetype](AuraEffect const* aurEff)
     {
@@ -8687,25 +8718,29 @@ float Unit::SpellPctDamageModsDone(Unit* victim, SpellInfo const* spellProto, Da
                 return true;
         }
         return false;
-    });
+    }, withoutTalents);
 
     uint32 creatureTypeMask = victim->GetCreatureTypeMask();
     DoneTotalMod *= GetTotalAuraMultiplier(SPELL_AURA_MOD_DAMAGE_DONE_VERSUS, [creatureTypeMask, spellProto, damagetype, this](AuraEffect const* aurEff)
     {
         return creatureTypeMask & aurEff->GetMiscValue() && spellProto->ValidateAttribute6SpellDamageMods(this, aurEff, damagetype == DOT);
-    });
+    }, withoutTalents);
 
     // bonus against aurastate
     DoneTotalMod *= GetTotalAuraMultiplier(SPELL_AURA_MOD_DAMAGE_DONE_VERSUS_AURASTATE, [victim, spellProto, damagetype, this](AuraEffect const* aurEff)
     {
         return victim->HasAuraState(AuraStateType(aurEff->GetMiscValue())) && spellProto->ValidateAttribute6SpellDamageMods(this, aurEff, damagetype == DOT);
-    });
+    }, withoutTalents);
 
     // done scripted mod (take it from owner)
     Unit* owner = GetOwner() ? GetOwner() : this;
     AuraEffectList const& mOverrideClassScript = owner->GetAuraEffectsByType(SPELL_AURA_OVERRIDE_CLASS_SCRIPTS);
     for (AuraEffectList::const_iterator i = mOverrideClassScript.begin(); i != mOverrideClassScript.end(); ++i)
     {
+        // MergedWorlds T1323
+        if (withoutTalents && (*i)->IsTalentEffect())
+            continue;
+
         // Xinef: self cast is ommited (because of Rage of Rivendare)
         if (!spellProto->ValidateAttribute6SpellDamageMods(this, *i, damagetype == DOT))
             continue;
@@ -9280,10 +9315,11 @@ uint32 Unit::SpellDamageBonusTaken(Unit* caster, SpellInfo const* spellProto, ui
 
     int32 TakenTotal = 0;
     float TakenTotalMod = 1.0f;
+    bool const withoutTalents = MWTalents::DontCountFor(caster, spellProto);        // MergedWorlds T1323
 
     // from positive and negative SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN
     // multiplicative bonus, for example Dispersion + Shadowform (0.10*0.85=0.085)
-    TakenTotalMod *= GetTotalAuraMultiplierByMiscMask(SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN, spellProto->GetSchoolMask());
+    TakenTotalMod *= GetTotalAuraMultiplierByMiscMask(SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN, spellProto->GetSchoolMask(), withoutTalents);
 
     TakenTotalMod = processDummyAuras(TakenTotalMod);
 
@@ -9295,7 +9331,7 @@ uint32 Unit::SpellDamageBonusTaken(Unit* caster, SpellInfo const* spellProto, ui
             if (aurEff->GetCasterGUID() == caster->GetGUID() && aurEff->IsAffectedOnSpell(spellProto))
                 return true;
             return false;
-        });
+        }, withoutTalents);
     }
 
     if (uint64 mechanicMask = spellProto->GetAllEffectsMechanicMask())
@@ -9315,13 +9351,14 @@ uint32 Unit::SpellDamageBonusTaken(Unit* caster, SpellInfo const* spellProto, ui
 
             if (mechanicMask & (1ULL << (*i)->GetMiscValue()))
             {
-                if ((*i)->GetAmount() > 0)
+                int32 const amount = (*i)->GetAmountFor(withoutTalents);
+                if (amount > 0)
                 {
-                    if ((*i)->GetAmount() > modifierMax)
-                        modifierMax = (*i)->GetAmount();
+                    if (amount > modifierMax)
+                        modifierMax = amount;
                 }
-                else if ((*i)->GetAmount() < modifierMin)
-                    modifierMin = (*i)->GetAmount();
+                else if (amount < modifierMin)
+                    modifierMin = amount;
             }
         }
 
@@ -9335,7 +9372,7 @@ uint32 Unit::SpellDamageBonusTaken(Unit* caster, SpellInfo const* spellProto, ui
         if (float const metaBonus = metaPlayer->GetMetaReadBonus(MW_META_STAT_DAMAGE_TAKEN_PCT, true))
             TakenTotalMod *= Player::GetMetaFactor(metaBonus);
 
-    int32 TakenAdvertisedBenefit = SpellBaseDamageBonusTaken(spellProto->GetSchoolMask(), damagetype == DOT);
+    int32 TakenAdvertisedBenefit = SpellBaseDamageBonusTaken(spellProto->GetSchoolMask(), damagetype == DOT, withoutTalents);
 
     // Check for table values
     float coeff = 0;
@@ -9371,7 +9408,7 @@ uint32 Unit::SpellDamageBonusTaken(Unit* caster, SpellInfo const* spellProto, ui
         float damageModifier = 1.0f - TakenTotalMod;
         for (AuraEffect const* aurEff : caster->GetAuraEffectsByType(SPELL_AURA_MOD_IGNORE_TARGET_RESIST_MODIFIERS))
             if (aurEff->GetMiscValue() & spellProto->SchoolMask)
-                AddPct(damageModifier, -aurEff->GetAmount());
+                AddPct(damageModifier, -aurEff->GetAmountFor(withoutTalents));
 
         TakenTotalMod = 1.0f - damageModifier;
     }
@@ -9450,7 +9487,7 @@ int32 Unit::SpellBaseDamageBonusDone(SpellSchoolMask schoolMask)
     return DoneAdvertisedBenefit;
 }
 
-int32 Unit::SpellBaseDamageBonusTaken(SpellSchoolMask schoolMask, bool isDoT)
+int32 Unit::SpellBaseDamageBonusTaken(SpellSchoolMask schoolMask, bool isDoT, bool withoutTalents /*= false*/)
 {
     return GetTotalAuraModifier(SPELL_AURA_MOD_DAMAGE_TAKEN, [schoolMask, isDoT](AuraEffect const* aurEff)
     {
@@ -9458,7 +9495,7 @@ int32 Unit::SpellBaseDamageBonusTaken(SpellSchoolMask schoolMask, bool isDoT)
             // Xinef: if we have DoT damage type and aura has charges, check if it affects DoTs
             // Xinef: required for hemorrhage & rupture / garrote
             && !(isDoT && aurEff->GetBase()->IsUsingCharges() && aurEff->GetSpellInfo()->ProcFlags & PROC_FLAG_TAKEN_PERIODIC);
-    });
+    }, withoutTalents);
 }
 
 float Unit::SpellDoneCritChance(Unit const* /*victim*/, SpellInfo const* spellProto, SpellSchoolMask schoolMask, WeaponAttackType attackType, bool skipEffectCheck) const
@@ -9570,6 +9607,7 @@ float Unit::SpellTakenCritChance(Unit const* caster, SpellInfo const* spellProto
         return 0.0f;
 
     float crit_chance = doneChance;
+    bool const withoutTalents = MWTalents::DontCountFor(caster, spellProto);        // MergedWorlds T1323
     switch (spellProto->DmgClass)
     {
         case SPELL_DAMAGE_CLASS_MAGIC:
@@ -9580,8 +9618,8 @@ float Unit::SpellTakenCritChance(Unit const* caster, SpellInfo const* spellProto
                     // xinef: apply max and min only
                     if (HasAttackerSpellCritChanceAura())
                     {
-                        crit_chance += GetMaxNegativeAuraModifierByMiscMask(SPELL_AURA_MOD_ATTACKER_SPELL_CRIT_CHANCE, schoolMask);
-                        crit_chance += GetMaxPositiveAuraModifierByMiscMask(SPELL_AURA_MOD_ATTACKER_SPELL_CRIT_CHANCE, schoolMask);
+                        crit_chance += GetMaxNegativeAuraModifierByMiscMask(SPELL_AURA_MOD_ATTACKER_SPELL_CRIT_CHANCE, schoolMask, withoutTalents);
+                        crit_chance += GetMaxPositiveAuraModifierByMiscMask(SPELL_AURA_MOD_ATTACKER_SPELL_CRIT_CHANCE, schoolMask, nullptr, withoutTalents);
                     }
 
                     Unit::ApplyResilience(this, &crit_chance, nullptr, false, CR_CRIT_TAKEN_SPELL);
@@ -9592,7 +9630,7 @@ float Unit::SpellTakenCritChance(Unit const* caster, SpellInfo const* spellProto
                     AuraEffectList const& mOverrideClassScript = caster->GetAuraEffectsByType(SPELL_AURA_OVERRIDE_CLASS_SCRIPTS);
                     for (AuraEffectList::const_iterator i = mOverrideClassScript.begin(); i != mOverrideClassScript.end(); ++i)
                     {
-                        if (!((*i)->IsAffectedOnSpell(spellProto)))
+                        if (!((*i)->IsAffectedOnSpell(spellProto)) || (withoutTalents && (*i)->IsTalentEffect()))
                             continue;
                         int32 modChance = 0;
                         switch ((*i)->GetMiscValue())
@@ -9725,9 +9763,9 @@ float Unit::SpellTakenCritChance(Unit const* caster, SpellInfo const* spellProto
             {
                 // flat aura mods
                 if (attackType == RANGED_ATTACK)
-                    crit_chance += GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_RANGED_CRIT_CHANCE);
+                    crit_chance += GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_RANGED_CRIT_CHANCE, withoutTalents);
                 else
-                    crit_chance += GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_MELEE_CRIT_CHANCE);
+                    crit_chance += GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_MELEE_CRIT_CHANCE, withoutTalents);
 
                 // reduce crit chance from Rating for players
                 if (attackType != RANGED_ATTACK)
@@ -9755,13 +9793,13 @@ float Unit::SpellTakenCritChance(Unit const* caster, SpellInfo const* spellProto
         crit_chance += GetTotalAuraModifier(SPELL_AURA_MOD_CRIT_CHANCE_FOR_CASTER, [caster](AuraEffect const* aurEff)
         {
             return caster->GetGUID() == aurEff->GetCasterGUID();
-        });
+        }, withoutTalents);
     }
 
     // Modify critical chance by victim SPELL_AURA_MOD_ATTACKER_SPELL_AND_WEAPON_CRIT_CHANCE
     // xinef: should be calculated at the end
     if (!spellProto->IsPositive())
-        crit_chance += GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_SPELL_AND_WEAPON_CRIT_CHANCE);
+        crit_chance += GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_SPELL_AND_WEAPON_CRIT_CHANCE, withoutTalents);
 
     // MergedWorlds Meta Progression (30-M3b-core, read site 42; CritChanceTakenPts, victim side): a harmful spell's crit chance against a player victim,
     // his total in points (not a friendly heal: a positive spell keeps its chance).  Skipped in a game form, as the melee site
@@ -9779,6 +9817,7 @@ uint32 Unit::SpellCriticalDamageBonus(Unit const* caster, SpellInfo const* spell
     // Calculate critical bonus
     int32 crit_bonus = damage;
     float crit_mod = 0.0f;
+    bool const withoutTalents = MWTalents::DontCountFor(caster, spellProto);        // MergedWorlds T1323
 
     switch (spellProto->DmgClass)
     {
@@ -9793,10 +9832,10 @@ uint32 Unit::SpellCriticalDamageBonus(Unit const* caster, SpellInfo const* spell
 
     if (caster)
     {
-        crit_mod += caster->GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_CRIT_DAMAGE_BONUS, spellProto->GetSchoolMask());
+        crit_mod += caster->GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_CRIT_DAMAGE_BONUS, spellProto->GetSchoolMask(), withoutTalents);
 
         if (victim)
-            crit_mod += caster->GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_CRIT_PERCENT_VERSUS, victim->GetCreatureTypeMask());
+            crit_mod += caster->GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_CRIT_PERCENT_VERSUS, victim->GetCreatureTypeMask(), withoutTalents);
 
         if (crit_bonus != 0 && crit_mod != 0.0f)
             AddPct(crit_bonus, crit_mod);
@@ -9825,6 +9864,7 @@ uint32 Unit::SpellCriticalHealingBonus(Unit const* caster, SpellInfo const* spel
 {
     // Calculate critical bonus
     int32 crit_bonus;
+    bool const withoutTalents = MWTalents::DontCountFor(caster, spellProto);        // MergedWorlds T1323
     switch (spellProto->DmgClass)
     {
         case SPELL_DAMAGE_CLASS_MELEE:                      // for melee based spells is 100%
@@ -9842,7 +9882,7 @@ uint32 Unit::SpellCriticalHealingBonus(Unit const* caster, SpellInfo const* spel
         if (victim)
         {
             uint32 creatureTypeMask = victim->GetCreatureTypeMask();
-            crit_bonus = int32(crit_bonus * caster->GetTotalAuraMultiplierByMiscMask(SPELL_AURA_MOD_CRIT_PERCENT_VERSUS, creatureTypeMask));
+            crit_bonus = int32(crit_bonus * caster->GetTotalAuraMultiplierByMiscMask(SPELL_AURA_MOD_CRIT_PERCENT_VERSUS, creatureTypeMask, withoutTalents));
         }
 
         // adds additional damage to critBonus (from talents)
@@ -9855,7 +9895,7 @@ uint32 Unit::SpellCriticalHealingBonus(Unit const* caster, SpellInfo const* spel
         damage += crit_bonus;
 
     if (caster)
-        damage = int32(float(damage) * caster->GetTotalAuraMultiplier(SPELL_AURA_MOD_CRITICAL_HEALING_AMOUNT));
+        damage = int32(float(damage) * caster->GetTotalAuraMultiplier(SPELL_AURA_MOD_CRITICAL_HEALING_AMOUNT, withoutTalents));
 
     return damage;
 }
@@ -9880,16 +9920,21 @@ float Unit::SpellPctHealingModsDone(Unit* victim, SpellInfo const* spellProto, D
         return 1.0f;
 
     float DoneTotalMod = 1.0f;
+    bool const withoutTalents = MWTalents::DontCountFor(this, spellProto);          // MergedWorlds T1323
 
     // Healing done percent
     if (includeHealingDonePct)
-        DoneTotalMod *= GetTotalAuraMultiplier(SPELL_AURA_MOD_HEALING_DONE_PERCENT);
+        DoneTotalMod *= GetTotalAuraMultiplier(SPELL_AURA_MOD_HEALING_DONE_PERCENT, withoutTalents);
 
     // done scripted mod (take it from owner)
     Unit* owner = GetOwner() ? GetOwner() : this;
     AuraEffectList const& mOverrideClassScript = owner->GetAuraEffectsByType(SPELL_AURA_OVERRIDE_CLASS_SCRIPTS);
     for (AuraEffectList::const_iterator i = mOverrideClassScript.begin(); i != mOverrideClassScript.end(); ++i)
     {
+        // MergedWorlds T1323
+        if (withoutTalents && (*i)->IsTalentEffect())
+            continue;
+
         if (!(*i)->IsAffectedOnSpell(spellProto))
             continue;
 
@@ -10181,7 +10226,7 @@ uint32 Unit::SpellHealingBonusTaken(Unit* caster, SpellInfo const* spellProto, u
         TakenTotalMod *= GetTotalAuraMultiplier(SPELL_AURA_MOD_HEALING_RECEIVED, [caster, spellProto](AuraEffect const* aurEff)
         {
            return caster->GetGUID() == aurEff->GetCasterGUID() && aurEff->IsAffectedOnSpell(spellProto);
-        });
+        }, MWTalents::DontCountFor(caster, spellProto));                            // MergedWorlds T1323: Grace.  The rest of what the target receives stays
     }
 
     for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
@@ -10596,12 +10641,13 @@ uint32 Unit::MeleeDamageBonusDone(Unit* victim, uint32 pdamage, WeaponAttackType
     }
 
     uint32 creatureTypeMask = victim->GetCreatureTypeMask();
+    bool const withoutTalents = MWTalents::DontCountFor(this, spellProto);          // MergedWorlds T1323
 
     // Done fixed damage bonus auras
     int32 DoneFlatBenefit = 0;
 
     // ..done
-    DoneFlatBenefit += GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_DAMAGE_DONE_CREATURE, creatureTypeMask);
+    DoneFlatBenefit += GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_DAMAGE_DONE_CREATURE, creatureTypeMask, withoutTalents);
 
     // ..done
     // SPELL_AURA_MOD_DAMAGE_DONE included in weapon damage
@@ -10611,14 +10657,14 @@ uint32 Unit::MeleeDamageBonusDone(Unit* victim, uint32 pdamage, WeaponAttackType
 
     if (attType == RANGED_ATTACK)
     {
-        APbonus += victim->GetTotalAuraModifier(SPELL_AURA_RANGED_ATTACK_POWER_ATTACKER_BONUS);
+        APbonus += victim->GetTotalAuraModifier(SPELL_AURA_RANGED_ATTACK_POWER_ATTACKER_BONUS, withoutTalents);
 
         // ..done (base at attack power and creature type)
         APbonus += GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_RANGED_ATTACK_POWER_VERSUS, creatureTypeMask);
     }
     else
     {
-        APbonus += victim->GetTotalAuraModifier(SPELL_AURA_MELEE_ATTACK_POWER_ATTACKER_BONUS);
+        APbonus += victim->GetTotalAuraModifier(SPELL_AURA_MELEE_ATTACK_POWER_ATTACKER_BONUS, withoutTalents);
 
         // ..done (base at attack power and creature type)
         APbonus += GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_MELEE_ATTACK_POWER_VERSUS, creatureTypeMask);
@@ -10659,25 +10705,29 @@ uint32 Unit::MeleeDamageBonusDone(Unit* victim, uint32 pdamage, WeaponAttackType
                 }
             }
             return false;
-        });
+        }, withoutTalents);
     }
 
     DoneTotalMod *= GetTotalAuraMultiplier(SPELL_AURA_MOD_DAMAGE_DONE_VERSUS, [creatureTypeMask, spellProto, this](AuraEffect const* aurEff)
     {
         return (creatureTypeMask & aurEff->GetMiscValue() && (!spellProto || spellProto->ValidateAttribute6SpellDamageMods(this, aurEff, false)));
-    });
+    }, withoutTalents);
 
     // bonus against aurastate
     DoneTotalMod *= GetTotalAuraMultiplier(SPELL_AURA_MOD_DAMAGE_DONE_VERSUS_AURASTATE, [victim, spellProto, this](AuraEffect const* aurEff)
     {
         return (victim->HasAuraState(AuraStateType(aurEff->GetMiscValue())) && (!spellProto || spellProto->ValidateAttribute6SpellDamageMods(this, aurEff, false)));
-    });
+    }, withoutTalents);
 
     // done scripted mod (take it from owner)
     Unit* owner = GetOwner() ? GetOwner() : this;
     AuraEffectList const& mOverrideClassScript = owner->GetAuraEffectsByType(SPELL_AURA_OVERRIDE_CLASS_SCRIPTS);
     for (AuraEffectList::const_iterator i = mOverrideClassScript.begin(); i != mOverrideClassScript.end(); ++i)
     {
+        // MergedWorlds T1323
+        if (withoutTalents && (*i)->IsTalentEffect())
+            continue;
+
         if (spellProto && !spellProto->ValidateAttribute6SpellDamageMods(this, *i, false))
             continue;
 
@@ -10790,9 +10840,10 @@ uint32 Unit::MeleeDamageBonusTaken(Unit* attacker, uint32 pdamage, WeaponAttackT
         return 0;
 
     int32 TakenFlatBenefit = 0;
+    bool const withoutTalents = MWTalents::DontCountFor(attacker, spellProto);      // MergedWorlds T1323
 
     // ..taken
-    TakenFlatBenefit += GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_DAMAGE_TAKEN, damageSchoolMask);
+    TakenFlatBenefit += GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_DAMAGE_TAKEN, damageSchoolMask, withoutTalents);
 
     if (attType != RANGED_ATTACK)
         TakenFlatBenefit += GetTotalAuraModifier(SPELL_AURA_MOD_MELEE_DAMAGE_TAKEN);
@@ -10802,7 +10853,7 @@ uint32 Unit::MeleeDamageBonusTaken(Unit* attacker, uint32 pdamage, WeaponAttackT
     // Taken total percent damage auras
     float TakenTotalMod = 1.0f;
 
-    TakenTotalMod *= GetTotalAuraMultiplierByMiscMask(SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN, damageSchoolMask);
+    TakenTotalMod *= GetTotalAuraMultiplierByMiscMask(SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN, damageSchoolMask, withoutTalents);
 
     // .. taken pct (special attacks)
     if (spellProto)
@@ -10811,7 +10862,7 @@ uint32 Unit::MeleeDamageBonusTaken(Unit* attacker, uint32 pdamage, WeaponAttackT
         TakenTotalMod *= GetTotalAuraMultiplier(SPELL_AURA_MOD_DAMAGE_FROM_CASTER, [attacker, spellProto](AuraEffect const* aurEff)
         {
             return attacker->GetGUID() == aurEff->GetCasterGUID() && aurEff->IsAffectedOnSpell(spellProto);
-        });
+        }, withoutTalents);
 
         // Mod damage from spell mechanic
         uint64 mechanicMask = spellProto->GetAllEffectsMechanicMask();
@@ -10827,7 +10878,7 @@ uint32 Unit::MeleeDamageBonusTaken(Unit* attacker, uint32 pdamage, WeaponAttackT
                 if (mechanicMask & (1ULL << (aurEff->GetMiscValue())))
                     return true;
                 return false;
-            });
+            }, withoutTalents);
         }
     }
 
@@ -10871,7 +10922,7 @@ uint32 Unit::MeleeDamageBonusTaken(Unit* attacker, uint32 pdamage, WeaponAttackT
         float damageModifier = 1.0f - TakenTotalMod;
         for (AuraEffect const* aurEff : attacker->GetAuraEffectsByType(SPELL_AURA_MOD_IGNORE_TARGET_RESIST_MODIFIERS))
             if (aurEff->GetMiscValue() & damageSchoolMask)
-                AddPct(damageModifier, -aurEff->GetAmount());
+                AddPct(damageModifier, -aurEff->GetAmountFor(withoutTalents));
 
         TakenTotalMod = 1.0f - damageModifier;
     }
@@ -12526,29 +12577,9 @@ void Unit::UpdateAllDamageDoneMods()
         UpdateDamageDoneMods(WeaponAttackType(i));
 }
 
-void Unit::UpdateDamagePctDoneMods(WeaponAttackType attackType)
+float Unit::GetDamagePctDoneFactor(WeaponAttackType attackType, bool withoutTalents) const
 {
-    float factor;
-    UnitMods unitMod;
-    switch (attackType)
-    {
-        case BASE_ATTACK:
-            factor = 1.0f;
-            unitMod = UNIT_MOD_DAMAGE_MAINHAND;
-            break;
-        case OFF_ATTACK:
-            // off hand has 50% penalty
-            factor = 0.5f;
-            unitMod = UNIT_MOD_DAMAGE_OFFHAND;
-            break;
-        case RANGED_ATTACK:
-            factor = 1.0f;
-            unitMod = UNIT_MOD_DAMAGE_RANGED;
-            break;
-        default:
-            ABORT();
-            break;
-    }
+    float factor = attackType == OFF_ATTACK ? 0.5f : 1.0f;  // off hand has 50% penalty
 
     factor *= GetTotalAuraMultiplier(SPELL_AURA_MOD_DAMAGE_PERCENT_DONE, [attackType, this](AuraEffect const* aurEff) -> bool
     {
@@ -12556,12 +12587,35 @@ void Unit::UpdateDamagePctDoneMods(WeaponAttackType attackType)
             return false;
 
         return CheckAttackFitToAuraRequirement(attackType, aurEff);
-    });
+    }, withoutTalents);
 
     if (attackType == OFF_ATTACK)
-        factor *= GetTotalAuraMultiplier(SPELL_AURA_MOD_OFFHAND_DAMAGE_PCT, std::bind(&Unit::CheckAttackFitToAuraRequirement, this, attackType, std::placeholders::_1));
+        factor *= GetTotalAuraMultiplier(SPELL_AURA_MOD_OFFHAND_DAMAGE_PCT, std::bind(&Unit::CheckAttackFitToAuraRequirement, this, attackType, std::placeholders::_1), withoutTalents);
 
-    SetStatPctModifier(unitMod, TOTAL_PCT, factor);
+    return factor;
+}
+
+void Unit::UpdateDamagePctDoneMods(WeaponAttackType attackType)
+{
+    UnitMods unitMod;
+    switch (attackType)
+    {
+        case BASE_ATTACK:
+            unitMod = UNIT_MOD_DAMAGE_MAINHAND;
+            break;
+        case OFF_ATTACK:
+            unitMod = UNIT_MOD_DAMAGE_OFFHAND;
+            break;
+        case RANGED_ATTACK:
+            unitMod = UNIT_MOD_DAMAGE_RANGED;
+            break;
+        default:
+            ABORT();
+            break;
+    }
+
+    // MergedWorlds T1323: an EverQuest pet's auto-attacks take nothing from a WoW talent
+    SetStatPctModifier(unitMod, TOTAL_PCT, GetDamagePctDoneFactor(attackType, MWTalents::IsEverQuestPet(this)));
 }
 
 void Unit::UpdateAllDamagePctDoneMods()
@@ -14200,6 +14254,12 @@ void Unit::CastPetAura(PetAura const* aura)
 {
     uint32 auraId = aura->GetAura(GetEntry());
     if (!auraId)
+        return;
+
+    // MergedWorlds T1323: a WoW talent gives an EverQuest pet nothing (Soul Link, Demonic Knowledge, Ferocious Inspiration).  Every way a pet gets its
+    // owner's pet auras comes through here: summoned, loaded, revived, the talent learned while it is out.  So its owner gets no spell power for it from
+    // Demonic Knowledge either, which is worked out from the pet.  A glyph's aura (Powerful Pets) is no talent's and comes on
+    if (aura->IsFromTalent() && MWTalents::IsEverQuestPet(this))
         return;
 
     if (auraId == 35696)                                      // Demonic Knowledge

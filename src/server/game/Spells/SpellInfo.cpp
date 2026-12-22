@@ -23,6 +23,7 @@
 #include "DBCStores.h"
 #include "EQMovementHooks.h"
 #include "LootMgr.h"
+#include "MWTalentSpells.h"
 #include "MWWorlds.h"
 #include "Player.h"
 #include "ScriptMgr.h"
@@ -2987,6 +2988,11 @@ int32 SpellInfo::CalcPowerCost(WorldObject const* caster, SpellSchoolMask school
     // Flat mod from caster auras by spell school
     powerCost += unitCaster->GetInt32Value(static_cast<uint16>(UNIT_FIELD_POWER_COST_MODIFIER) + school);
 
+    // MergedWorlds T1323: an EverQuest spell without the WoW talents' part (Arcane Focus, Power Infusion; the client's Spell_C_GetPowerCost agrees)
+    bool const withoutTalents = MWTalents::DontCountFor(this);
+    if (withoutTalents)
+        powerCost -= MWTalents::GetPowerCostFlat(unitCaster, school);
+
     // Shiv - costs 20 + weaponSpeed*10 energy (apply only to non-triggered spell with energy cost)
     if (AttributesEx4 & SPELL_ATTR4_WEAPON_SPEED_COST_SCALING)
     {
@@ -3021,7 +3027,11 @@ int32 SpellInfo::CalcPowerCost(WorldObject const* caster, SpellSchoolMask school
     }
 
     // PCT mod from user auras by school
-    powerCost = int32(powerCost * (1.0f + unitCaster->GetFloatValue(static_cast<uint16>(UNIT_FIELD_POWER_COST_MULTIPLIER) + school)));
+    float powerCostPct = unitCaster->GetFloatValue(static_cast<uint16>(UNIT_FIELD_POWER_COST_MULTIPLIER) + school);
+    if (withoutTalents)
+        if (int32 const talentPct = MWTalents::GetPowerCostPct(unitCaster, school))
+            powerCostPct -= talentPct / 100.0f;
+    powerCost = int32(powerCost * (1.0f + powerCostPct));
     if (powerCost < 0)
         powerCost = 0;
     return powerCost;

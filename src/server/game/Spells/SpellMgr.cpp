@@ -2483,7 +2483,7 @@ void SpellMgr::LoadSpellPetAuras()
                 continue;
             }
 
-            PetAura pa(pet, aura, spellInfo->Effects[eff].TargetA.GetTarget() == TARGET_UNIT_PET, spellInfo->Effects[eff].CalcValue());
+            PetAura pa(pet, aura, spellInfo->Effects[eff].TargetA.GetTarget() == TARGET_UNIT_PET, spellInfo->Effects[eff].CalcValue(), spellInfo->MWTalentSpell);
             mSpellPetAuraMap[(spell << 8) + eff] = pa;
         }
 
@@ -3167,6 +3167,16 @@ void SpellMgr::LoadSpellJumpDistances()
 
     LOG_INFO("server.loading", ">> Loaded {} spell jump distances in {} ms", count, GetMSTimeDiffToNow(oldMSTime));
     LOG_INFO("server.loading", " ");
+}
+
+bool SpellMgr::SetMWTalentSpell(uint32 spellId, uint8 effects)
+{
+    if (spellId >= mSpellInfoMap.size() || !mSpellInfoMap[spellId])
+        return false;
+
+    mSpellInfoMap[spellId]->MWTalentSpell = true;
+    mSpellInfoMap[spellId]->MWTalentEffects = effects;
+    return true;
 }
 
 void SpellMgr::LoadSpellInfoCustomAttributes()

@@ -79,6 +79,7 @@
 #include "MWPowers.h"
 #include "MWWorlds.h"
 #include "MailMgr.h"
+#include "MWTalentSpells.h"
 #include "MapMgr.h"
 #include "Metric.h"
 #include "MotdMgr.h"
@@ -521,6 +522,7 @@ void World::SetInitialWorldSettings()
 
     LOG_INFO("server.loading", "Loading SpellInfo Custom Attributes...");
     sSpellMgr->LoadSpellInfoCustomAttributes();
+    MWTalents::MarkSpells();                                    // MergedWorlds T1323
 
     LOG_INFO("server.loading", "Loading Spell Jump Distances...");
     sSpellMgr->LoadSpellJumpDistances();

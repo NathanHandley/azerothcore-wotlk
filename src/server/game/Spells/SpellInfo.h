@@ -427,6 +427,8 @@ public:
     uint32 ExplicitTargetMask;
     SpellChainNode const* ChainEntry;
     uint8 World;    // MergedWorlds: MWWorld the spell belongs to (MWWorlds::GetSpellWorld), fixed when the info is built
+    bool MWTalentSpell = false;     // MergedWorlds T1323: a spell of a WoW talent (MWTalentSpells.h), and the effects of it whose amount doesn't
+    uint8 MWTalentEffects = 0;      // count for EverQuest spells (bit = effect index)
 
     // Mine
     AuraStateType _auraState;

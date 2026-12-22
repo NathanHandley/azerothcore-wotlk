@@ -23,6 +23,7 @@
 #include "GridNotifiers.h"
 #include "Log.h"
 #include "MWMetaMelee.h"
+#include "MWTalentSpells.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
@@ -1337,6 +1338,7 @@ void Aura::SetLoadedState(int32 maxduration, int32 duration, int32 charges, uint
             m_effects[i]->CalculateSpellMod();
             if (caster)
                 m_effects[i]->RecalculateAmount(caster);
+            m_effects[i]->SetTalentAmountUnknown();         // MergedWorlds T1323
         }
 }
 
@@ -3046,8 +3048,15 @@ void UnitAura::FillTargetMap(std::map<Unit*, uint32>& targets, Unit* caster)
             }
         }
 
+        // MergedWorlds T1323: a WoW talent's aura for the group (Leader of the Pack, Ferocious Inspiration) gives an EverQuest pet nothing
+        bool const notForEverQuestPets = GetSpellInfo()->MWTalentSpell && GetSpellInfo()->Effects[effIndex].IsAreaAuraEffect() &&
+            GetSpellInfo()->Effects[effIndex].Effect != SPELL_EFFECT_APPLY_AREA_AURA_ENEMY;
+
         for (UnitList::iterator itr = targetList.begin(); itr != targetList.end(); ++itr)
         {
+            if (notForEverQuestPets && MWTalents::IsEverQuestPet(*itr))
+                continue;
+
             std::map<Unit*, uint32>::iterator existing = targets.find(*itr);
             if (existing != targets.end())
                 existing->second |= 1 << effIndex;
