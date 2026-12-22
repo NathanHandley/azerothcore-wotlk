@@ -292,6 +292,23 @@ void MWWorldTeleport::SyncSpells(Player* player, bool sendPackets)
     }
 }
 
+MWWorldTravelState MWWorldTeleport::GetTravelState(Player const* player, uint8 world)
+{
+    if (!player->GetSession()->PlaysWorld(world))
+        return MW_WORLD_TRAVEL_NOT_PLAYED;
+    return player->IsIdentitySetUp(world) ? MW_WORLD_TRAVEL_USABLE : MW_WORLD_TRAVEL_NOT_SET_UP;
+}
+
+std::string MWWorldTeleport::GetTravelStateLine(MWWorldTravelState state, uint8 world)
+{
+    switch (state)
+    {
+        case MW_WORLD_TRAVEL_NOT_PLAYED:    return Acore::StringFormat("{} isn't available right now.", MWWorlds::GetWorldName(world));
+        case MW_WORLD_TRAVEL_NOT_SET_UP:    return Acore::StringFormat("Set up your {} character at the character selection screen first.", GetGameName(world));
+        default:                            return "";
+    }
+}
+
 SpellCastResult MWWorldTeleport::CheckTravel(Player const* player, MWWorldTeleportRow const& row, std::string& line)
 {
     line.clear();
@@ -331,15 +348,9 @@ SpellCastResult MWWorldTeleport::CheckTravel(Player const* player, MWWorldTelepo
         return SPELL_FAILED_CUSTOM_ERROR;
     }
 
-    if (!player->GetSession()->PlaysWorld(row.world))
+    if (MWWorldTravelState const state = GetTravelState(player, row.world); state != MW_WORLD_TRAVEL_USABLE)
     {
-        line = Acore::StringFormat("{} isn't available right now.", worldName);
-        return SPELL_FAILED_CUSTOM_ERROR;
-    }
-
-    if (!player->IsIdentitySetUp(row.world))
-    {
-        line = Acore::StringFormat("Set up your {} character at the character selection screen first.", GetGameName(row.world));
+        line = GetTravelStateLine(state, row.world);
         return SPELL_FAILED_CUSTOM_ERROR;
     }
 
