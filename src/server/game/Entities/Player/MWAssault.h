@@ -1,0 +1,69 @@
+/*
+ * MergedWorlds T1310 C (Nathan 2026-12-22): the Assault abilities.  "<class> Assault" makes the apparition attack the target for 3 seconds, by the
+ * equipment of that class alone: no buff, talent, aura, set bonus or proc of the player's.
+ *
+ * This part works out what the class's own set gives.  It reads the set as the class wears it, whichever class's items are in effect now: the player's
+ * own numbers (weapon damage, attack power, ratings) are never asked, because they hold the buffs and the other classes' items.
+ * Everything here reads the player on its own map thread and changes nothing
+ */
+
+#ifndef MW_ASSAULT_H
+#define MW_ASSAULT_H
+
+#include "Define.h"
+#include "Unit.h"
+#include <array>
+
+class Player;
+
+namespace MWAssault
+{
+    // One hand's weapon, or the ranged one
+    struct Weapon
+    {
+        bool present = false;                   // false: fists for the main hand, no attack for the others
+        uint32 entry = 0;
+        uint8 inventoryType = 0;
+        uint8 subClass = 0;
+        float minDamage = 0.0f;                 // the weapon's own first damage line
+        float maxDamage = 0.0f;
+        float flatDamage = 0.0f;                // enchants and "Equip:" effects that add to the weapon's damage
+        uint32 speedMs = BASE_ATTACK_TIME;      // without haste
+    };
+
+    // What a class's own set gives it at its own level.  Chances are in percent
+    struct SetNumbers
+    {
+        uint8 classSlot = 0xFF;
+        uint8 wowClass = 0;                     // the class whose stock formulas it uses (its own, or the one that stands in for it)
+        uint8 level = 0;                        // the class's level in effect (the lower one while mentored)
+        ShapeshiftForm form = FORM_NONE;        // the Druid's: cat, bear or dire bear
+        float strength = 0.0f;
+        float agility = 0.0f;
+        float attackPower = 0.0f;
+        float rangedAttackPower = 0.0f;
+        float meleeHit = 0.0f;
+        float rangedHit = 0.0f;
+        float meleeCrit = 0.0f;
+        float rangedCrit = 0.0f;
+        float meleeHaste = 1.0f;                // the factor on the speed: 1.1 = 10% faster
+        float rangedHaste = 1.0f;
+        float expertise = 0.0f;                 // off the target's dodge and parry
+        float armorPenetration = 0.0f;
+        float ammoDps = 0.0f;
+        std::array<Weapon, MAX_ATTACK> weapons;
+
+        // The smallest and largest damage of one hit before armor and the melee table.  0 and 0: this hand has no attack
+        void GetDamageRange(WeaponAttackType attType, float& minDamage, float& maxDamage) const;
+        // The time between two hits of this hand, with the set's haste
+        [[nodiscard]] uint32 GetSwingMs(WeaponAttackType attType) const;
+        [[nodiscard]] bool IsFeral() const { return form != FORM_NONE; }
+        // The weapon's speed the damage formula uses, in seconds
+        [[nodiscard]] float GetBaseSpeed(WeaponAttackType attType) const;
+    };
+
+    // Adds up the set of the class seated in classSlot.  False when no class is seated there
+    bool ReadSet(Player const* player, uint8 classSlot, ShapeshiftForm form, SetNumbers& numbers);
+}
+
+#endif
