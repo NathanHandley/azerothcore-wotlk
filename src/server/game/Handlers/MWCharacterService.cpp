@@ -1146,8 +1146,11 @@ void WorldSession::HandleMWCharacterServiceState(ObjectGuid guid, MWCharacterSer
     // MW-DEV 18.27 old profiles (PLAN-1827-OLD part B): a character from before the class system, not logged in since, has no records: its classes are read
     // from the old rows, for the pages only (its first login makes the records).  Azeroth: the class column, for a character with no class set; the other
     // worlds: their modules.  A world with a record is never touched, so a character with records is answered as before
+    // Not for a waiting Race change (Lane UI's review): it opens no world and names stored classes only, so op 0 shows exactly what op 1 checks
+    // (CheckRaceChangeLocks); a character with no stored roles needs a Full reset before it anyway
     std::vector<MWOldWorldClasses> oldClasses;
-    if (!holder.GetPreparedResult(MWCharacterServiceStateHolder::QUERY_CHARACTER))
+    bool const isOldRead = pendingType != MW_CHARACTER_SERVICE_RACE_CHANGE;
+    if (isOldRead && !holder.GetPreparedResult(MWCharacterServiceStateHolder::QUERY_CHARACTER))
     {
         MWOldWorldClasses azeroth;
         azeroth.world = MW_WORLD_AZEROTH;
@@ -1156,7 +1159,8 @@ void WorldSession::HandleMWCharacterServiceState(ObjectGuid guid, MWCharacterSer
         azeroth.held.push_back({ azeroth.pickClassId, cached->Level });
         oldClasses.push_back(azeroth);
     }
-    sScriptMgr->OnMWCharacterServiceOldClasses(holder, guid, oldClasses);
+    if (isOldRead)
+        sScriptMgr->OnMWCharacterServiceOldClasses(holder, guid, oldClasses);
     std::erase_if(oldClasses, [&worlds](MWOldWorldClasses const& old)
     {
         auto itr = worlds.find(old.world);
