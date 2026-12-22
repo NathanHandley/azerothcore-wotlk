@@ -67,6 +67,7 @@
 #include "MWIdentityLook.h"
 #include "MWLinkPartnerHooks.h"
 #include "MWMeta.h"
+#include "MWMetaMelee.h"
 #include "MWWorlds.h"
 #include "Map.h"
 #include "MotionMaster.h"
@@ -1972,7 +1973,9 @@ namespace
         // prepare, before the cast-time hook; recalculating it with the Spell could consume a spell mod charge a second time); the partner has no
         // Spell, so its time (rule: AskPartnerRule) and cost come from SpellInfo for the player now
         int32 const triggerCost = std::max(0, spell->GetPowerCost());
-        int32 const partnerCost = std::max(0, partnerInfo->CalcPowerCost(player, partnerInfo->GetSchoolMask()));
+        // (T1314, Meta 64 Blood Pact: the partner's own cast pays in HP, so it needs none of its power; the trigger's cost is 0 already)
+        int32 const partnerCost = MWMetaMelee::HoldsBloodPact(player) && MWMetaMelee::GetHealthCost(player, player->GetSpellPowerType(partnerInfo), 1) ? 0 :
+            std::max(0, partnerInfo->CalcPowerCost(player, partnerInfo->GetSchoolMask()));
         MWAbilityLink::Timing const plan = MWAbilityLink::PlanTiming(castTime, int32(rule.castMs),
             uint32(player->GetSpellPowerType(trigger)), triggerCost, uint32(player->GetSpellPowerType(partnerInfo)), partnerCost,
             MWAbilityLink::IsLinkFree(partnerInfo));

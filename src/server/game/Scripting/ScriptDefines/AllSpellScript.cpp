@@ -72,6 +72,12 @@ void ScriptMgr::OnSpellCalcPowerCost(Spell* spell, int32& powerCost)
     CALL_ENABLED_HOOKS(AllSpellScript, ALLSPELLHOOK_ON_CALC_POWER_COST, script->OnSpellCalcPowerCost(spell, powerCost));
 }
 
+// MergedWorlds (T1314)
+void ScriptMgr::OnSpellDirectDamageDealt(Spell* spell, Unit* target, SpellNonMeleeDamage const& damageInfo)
+{
+    CALL_ENABLED_HOOKS(AllSpellScript, ALLSPELLHOOK_ON_DIRECT_DAMAGE_DEALT, script->OnSpellDirectDamageDealt(spell, target, damageInfo));
+}
+
 // MergedWorlds
 void ScriptMgr::OnSpellModifyRange(WorldObject const* caster, SpellInfo const* spellInfo, float& range)
 {
