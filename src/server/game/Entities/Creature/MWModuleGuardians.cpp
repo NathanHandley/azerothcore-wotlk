@@ -236,8 +236,9 @@ void MWModuleGuardians::ForEachOwned(Player* owner, uint8 world, std::function<v
 }
 
 // MergedWorlds 24-P3c (G, 8k C2; BUILD-PLAN-24P3c section 6): every module guardian owner owns (IsOwnedBy: in world, no charmer), alive or dead,
-// not despawning, whose row has MW_MODULE_GUARDIAN_LISTED, of any world, in guid order (m_Controlled is ordered by pointer: 0x568's kind 2 entries
-// and .mwpet focus <n> need an order that is the same from one build to the next).  The set is copied first, so fn may unsummon
+// not despawning, whose row has MW_MODULE_GUARDIAN_LISTED, of any world, the living first, then in guid order (m_Controlled is ordered by pointer:
+// 0x568's kind 2 entries and .mwpet focus <n> need an order that is the same from one build to the next; the living first, as the client draws only the
+// first few entries and the list is capped: a corpse never takes a living guardian's place).  The set is copied first, so fn may unsummon
 void MWModuleGuardians::ForEachListed(Player* owner, std::function<void(Guardian*)> const& fn)
 {
     if (!owner || !_frozen || _rows.empty())
@@ -252,7 +253,10 @@ void MWModuleGuardians::ForEachListed(Player* owner, std::function<void(Guardian
         if (row && (row->flags & MW_MODULE_GUARDIAN_LISTED))
             guardians.push_back(static_cast<Guardian*>(unit));
     }
-    std::sort(guardians.begin(), guardians.end(), [](Guardian const* a, Guardian const* b) { return a->GetGUID() < b->GetGUID(); });
+    std::sort(guardians.begin(), guardians.end(), [](Guardian const* a, Guardian const* b)
+    {
+        return a->IsAlive() != b->IsAlive() ? a->IsAlive() : a->GetGUID() < b->GetGUID();
+    });
 
     for (Guardian* guardian : guardians)
         fn(guardian);

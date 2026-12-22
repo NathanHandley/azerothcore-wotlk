@@ -17301,8 +17301,8 @@ void Player::BuildClassPetsEntries(std::vector<MWClassPetWireEntry>& entries)
         entries.push_back(entry);
     }
 
-    // MergedWorlds 24-P3c (G, 8k C2): kind 2, every module guardian the player owns whose row has MW_MODULE_GUARDIAN_LISTED, in guid order
-    // (MWModuleGuardians::ForEachListed), at most MW_CLASS_PETS_MAX_LISTED_GUARDIANS.  Never held, never focused (RequestClassPetFocus refuses)
+    // MergedWorlds 24-P3c (G, 8k C2): kind 2, every module guardian the player owns whose row has MW_MODULE_GUARDIAN_LISTED, the living first,
+    // then in guid order (MWModuleGuardians::ForEachListed), at most MW_CLASS_PETS_MAX_LISTED_GUARDIANS.  Never held, never focused (RequestClassPetFocus refuses)
     uint32 listedGuardians = 0;
     uint32 overCap = 0;
     MWModuleGuardians::ForEachListed(this, [&](Guardian* guardian)
