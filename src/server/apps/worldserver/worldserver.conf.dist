@@ -5364,6 +5364,13 @@ MW.AbilityLink.DebugChat = 0
 #    MW.Meta.ApplyIntervalMs
 #        Description: Shortest time between two applies of one player, in ms (0-60000).
 #        Default:     2000
+#
+#    MW.Meta.SourcePoints
+#        Description: 1 pays the Meta Points of progress achievements (mw_meta_point_source, written by
+#                     the converter: a class level reached in each world), once per character, on top
+#                     of MW.Meta.MaxPoints.  0 pays no new one; points already paid count on, so no
+#                     layout is lost.
+#        Default:     1
 
 MW.Meta.Enable = 0
 MW.Meta.PvPScale = 1.0
@@ -5372,6 +5379,7 @@ MW.Meta.MaxPoints = 80
 MW.Meta.SpecSwitchMs = 5000
 MW.Meta.SpecSwitchSpell = 0
 MW.Meta.ApplyIntervalMs = 2000
+MW.Meta.SourcePoints = 1
 
 #
 ###################################################################################################

@@ -1220,7 +1220,10 @@ void CharacterDatabaseConnection::DoPrepareStatements()
         "state_seq, last_apply_at, flags FROM mw_character_meta WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_MW_META_COMBOS, "SELECT a_world, a_key, b_world, b_key, earned, active_spec, switched_at FROM mw_character_meta_combo WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_SEL_MW_META_NODES, "SELECT a_world, a_key, b_world, b_key, spec, node, seq, taken_at FROM mw_character_meta_node WHERE guid = ?", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_SEL_MW_META_SOURCES, "SELECT source FROM mw_character_meta_source WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_MW_META_SOURCES, "SELECT source, points_paid, map, done_at FROM mw_character_meta_source WHERE guid = ?", CONNECTION_ASYNC);
+    // T1290: a source is paid once and its row is never changed; the single delete is .mwmeta source <id> clear's
+    PrepareStatement(CHAR_INS_MW_META_SOURCE, "INSERT IGNORE INTO mw_character_meta_source (guid, source, points_paid, map, done_at) VALUES (?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_DEL_MW_META_SOURCE, "DELETE FROM mw_character_meta_source WHERE guid = ? AND source = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_REP_MW_META, "REPLACE INTO mw_character_meta (guid, seen_a_world, seen_a_key, seen_b_world, seen_b_key, seen_role, seen_secondary_role, astral_earned, "
         "test_points, grid_version, state_seq, last_apply_at, flags) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
     // 30-M2a-2 (D2): earned is a high-water mark in SQL too (as peak_level): a stale or reordered write never lowers it.  The name stays REP.
