@@ -1290,6 +1290,12 @@ public:
     // runs of 1-99 for a line that can be reborn); mod-everquest and mod-cityofheroes keep the default
     virtual void GetMetaProgress(Player const* player, MWClassRecordRow const& row, uint16& num, uint16& den) const;
 
+    // T1290 (the Meta Points of progress achievements): the highest level of any class of this world the character holds that its class records may not
+    // show, such as a class from before the class system that was never seated since.  The core takes the larger of this and the records' (peak or level);
+    // the default 0 adds nothing.  A class's own level, never an effective one.  Asked at most once per login, and only while a point of this world is
+    // still to earn, so it may read the database.  The player's map thread
+    virtual uint8 GetHighestHeldClassLevel(Player* /*player*/) const { return 0; }
+
     // 37-E2, retuned by feed50 (MWExperience.h): credit a class whose world owns its progress (OwnsClassProgress) with its own game's experience,
     // in or out of the form: the module writes its identity, caps it (LC-3; at its max it takes 0), prints its line (LC-4) and reports through
     // Player::SetClassProgress; returns the base it took.  base and job are SecondaryShare percent (50) of the Primary's base and job gain, same

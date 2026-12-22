@@ -83,6 +83,8 @@
 #include "WorldSession.h"
 #include <algorithm>
 #include <deque>
+#include <map>
+#include <set>
 
 namespace
 {
@@ -725,17 +727,27 @@ void Player::_UpdateMetaSources()
 
     std::vector<MWMetaPointSource const*> reached;
     if (sMWMetaMgr->GetInt(MWMetaMgr::SETTING_SOURCE_POINTS) != 0)
+    {
+        std::map<uint8, uint8> highest;     // by world: the highest level of any class held
+        for (MWClassRecordRow const& row : m_mwClassSet.records)
+        {
+            uint8& level = highest[row.world];
+            level = std::max({ level, row.peakLevel, row.level });
+        }
+        std::set<uint8> asked;
         for (auto const& [id, source] : sMWMetaMgr->GetPointSources())
         {
             if (state.sourcesDone.count(id))
                 continue;
-            for (MWClassRecordRow const& row : m_mwClassSet.records)
-                if (row.world == source.world && std::max(row.peakLevel, row.level) >= source.classLevel)
-                {
-                    reached.push_back(&source);
-                    break;
-                }
+            uint8& level = highest[source.world];
+            // The login's first check also asks the world's module, for a class held from before the class records
+            if (firstCheck && level < source.classLevel && asked.insert(source.world).second)
+                if (MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(source.world))
+                    level = std::max(level, handler->GetHighestHeldClassLevel(this));
+            if (level >= source.classLevel)
+                reached.push_back(&source);
         }
+    }
 
     MWMetaCombo const live = GetMetaLiveCombo();
     auto addLine = [this, &live](uint32 gained, std::string const& milestones)
