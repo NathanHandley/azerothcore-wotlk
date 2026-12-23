@@ -7374,7 +7374,7 @@ void Player::_LoadProfileSwapItems(PreparedQueryResult result, PreparedQueryResu
             draft.AddItem(problematicItems.front());
             problematicItems.pop_front();
         }
-        draft.SendMailTo(trans, this, MailSender(this, MAIL_STATIONERY_GM), MAIL_CHECK_MASK_COPIED);
+        draft.SendMailTo(trans, this, MailSender(this, MAIL_STATIONERY_GM), MAIL_CHECK_MASK_COPIED, 0, MW_KEPT_MAIL_LIFE_DAYS); // MergedWorlds T1369: ten years
     }
     CharacterDatabase.CommitTransaction(trans);
 
@@ -8248,7 +8248,7 @@ void Player::_LoadInventory(PreparedQueryResult result, uint32 timeDiff)
                 draft.AddItem(problematicItems.front());
                 problematicItems.pop_front();
             }
-            draft.SendMailTo(trans, this, MailSender(this, MAIL_STATIONERY_GM), MAIL_CHECK_MASK_COPIED);
+            draft.SendMailTo(trans, this, MailSender(this, MAIL_STATIONERY_GM), MAIL_CHECK_MASK_COPIED, 0, MW_KEPT_MAIL_LIFE_DAYS); // MergedWorlds T1369: ten years
         }
         CharacterDatabase.CommitTransaction(trans);
     }
@@ -8501,7 +8501,7 @@ void Player::_LoadAccountBank(PreparedQueryResult settingsResult, PreparedQueryR
                 draft.AddItem(problematicItems.front());
                 problematicItems.pop_front();
             }
-            draft.SendMailTo(trans, this, MailSender(this, MAIL_STATIONERY_GM), MAIL_CHECK_MASK_COPIED);
+            draft.SendMailTo(trans, this, MailSender(this, MAIL_STATIONERY_GM), MAIL_CHECK_MASK_COPIED, 0, MW_KEPT_MAIL_LIFE_DAYS); // MergedWorlds T1369: ten years
         }
 
         CharacterDatabase.CommitTransaction(trans);

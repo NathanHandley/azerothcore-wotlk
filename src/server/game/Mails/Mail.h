@@ -76,10 +76,11 @@ enum MailStationery
 // faction change in the character service lets every mail through.)  Either form:
 //  - MAIL_CHECK_MASK_MW_KEPT: C4's "Kept in Midgard" mail (Player::MailItemsKeptForWorld; sender The Postmaster);
 //  - a self-mail (sender == receiver) on the GM stationery, MAIL_CHECK_MASK_COPIED, with a life of MW_KEPT_MAIL_LIFE_DAYS: 10.5's dormant class mails
-//    (PlayerClassSwitch.cpp), the carried inventories' expired-conjured-bag and no-room mails (PlayerCarriedInventory.cpp) and the adoption mails
-//    (PlayerCarriedAdopt.cpp), and since T1369 the class equipment's mails (PlayerClassEquipment.cpp).  A 30- or 90-day system mail (the problem
-//    items' mails) is not one.  The life is expire_time - deliver_time as stored: nothing renews those writers'
-//    mails (the renewal at _LoadMail and the expiry pass key only on MAIL_CHECK_MASK_MW_KEPT; the writers set expire_time only at creation).
+//    (PlayerClassSwitch.cpp), the carried inventories' expired-conjured-bag and no-room mails (PlayerCarriedInventory.cpp), the adoption mails
+//    (PlayerCarriedAdopt.cpp), and since T1369 every letter with the character's own items that found no place: worn gear, bags, bank, a class's
+//    start items (all writers of MailSender(this, MAIL_STATIONERY_GM)).  A letter sent before T1369 with 30 or 90 days is not one.
+//    The life is expire_time - deliver_time as stored: nothing renews those writers' mails (the renewal at _LoadMail and the expiry pass key only
+//    on MAIL_CHECK_MASK_MW_KEPT; the writers set expire_time only at creation).
 // The writers keep their own code and don't set the bit (it also blocks delete and return and renews the mail: C4's rules)
 inline bool IsMWKeptMail(ObjectGuid::LowType receiver, ObjectGuid::LowType sender, uint8 stationery, uint8 checked, time_t deliverTime, time_t expireTime)
 {

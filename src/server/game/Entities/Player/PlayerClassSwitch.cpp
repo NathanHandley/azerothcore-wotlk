@@ -5320,7 +5320,7 @@ void Player::ApplyWowClassStart(MWClassId cls, uint8 slot, bool firstTime)
                         LOG_ERROR("entities.player", "Player::ApplyWowClassStart: could not create start item {} (x{}) for player {} ({})", toMail[next].first,
                             toMail[next].second, GetName(), GetGUID().GetCounter());
                 }
-                draft.SendMailTo(trans, MailReceiver(this), MailSender(this, MAIL_STATIONERY_GM), MAIL_CHECK_MASK_COPIED);
+                draft.SendMailTo(trans, MailReceiver(this), MailSender(this, MAIL_STATIONERY_GM), MAIL_CHECK_MASK_COPIED, 0, MW_KEPT_MAIL_LIFE_DAYS); // MergedWorlds T1369: ten years
             }
             CharacterDatabase.CommitTransaction(trans);
         }

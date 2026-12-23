@@ -3118,7 +3118,7 @@ void Player::_AutoUnequipCoveredIfNeed()
             item->DeleteFromInventoryDB(trans);
             item->SaveToDB(trans);
             std::string subject = GetSession()->GetAcoreString(LANG_NOT_EQUIPPED_ITEM);
-            MailDraft(subject, "There were problems with equipping one or several items").AddItem(item).SendMailTo(trans, this, MailSender(this, MAIL_STATIONERY_GM), MAIL_CHECK_MASK_COPIED);
+            MailDraft(subject, "There were problems with equipping one or several items").AddItem(item).SendMailTo(trans, this, MailSender(this, MAIL_STATIONERY_GM), MAIL_CHECK_MASK_COPIED, 0, MW_KEPT_MAIL_LIFE_DAYS); // MergedWorlds T1369: ten years
             CharacterDatabase.CommitTransaction(trans);
         }
     }

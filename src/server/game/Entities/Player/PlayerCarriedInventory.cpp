@@ -1222,7 +1222,7 @@ void Player::_LoadCarriedInventories(PreparedQueryResult result, uint32 timeDiff
             draft.AddItem(problematicItems.front());
             problematicItems.pop_front();
         }
-        draft.SendMailTo(trans, this, MailSender(this, MAIL_STATIONERY_GM), MAIL_CHECK_MASK_COPIED);
+        draft.SendMailTo(trans, this, MailSender(this, MAIL_STATIONERY_GM), MAIL_CHECK_MASK_COPIED, 0, MW_KEPT_MAIL_LIFE_DAYS); // MergedWorlds T1369: ten years
     }
     CharacterDatabase.CommitTransaction(trans);
 
@@ -1236,7 +1236,7 @@ void Player::_LoadCarriedInventories(PreparedQueryResult result, uint32 timeDiff
 }
 
 // T173 (research 16 section 2; Player.h): the stock 15-minute rule still deletes a conjured bag at a login (_LoadItem), and the loaders put what it held
-// here instead of into the item error mail (30 days, then deleted with its items).  The items are loaded, out of every place, their rows deleted in trans;
+// here instead of into the item error mail (ten years since T1369).  The items are loaded, out of every place, their rows deleted in trans;
 // the mails go in that same transaction, so a crash before its commit leaves everything as it was and the next login does it again
 void Player::_MailExpiredConjuredBagContents(CharacterDatabaseTransaction trans, ObjectGuid::LowType bagGuid, uint32 bagEntry, std::string const& where, std::vector<Item*> const& items)
 {
