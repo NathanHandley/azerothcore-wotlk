@@ -2898,7 +2898,8 @@ void Player::_SaveClassSet(CharacterDatabaseTransaction trans, PlayerSaveValues 
     // (2)": an absent row differs), so a world entered without a border's switch remembers its pair too; on a battleground or arena map only a row
     // the place already has follows (a visit there never makes one)
     Map const* placeMap = FindMap();
-    if (IsInWorld() && !IsBeingTeleported() && primary.IsSet() && placeMap)
+    // T1389: a teleport within the map doesn't count as a transfer, or a logout before the client's answer leaves the old pair in the row
+    if (IsInWorld() && !IsBeingTeleportedFar() && primary.IsSet() && placeMap)
     {
         uint32 const mapId = GetMapId();
         uint8 const world = MapWorlds::GetWorldOfMap(mapId);
