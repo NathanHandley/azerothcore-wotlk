@@ -65,10 +65,11 @@ constexpr std::size_t MW_ENUM_ENTRY_FIXED_BYTES = 21;           // world to look
 constexpr uint32 MW_AT_LOGIN_GENDER_RESET       = 0x1000;
 constexpr uint32 MW_AT_LOGIN_FULL_RESET         = 0x2000;
 constexpr uint32 MW_AT_LOGIN_RACE_CHANGE        = 0x4000;
-// The at-login services that refuse a login as another world (reason 5): rename (0x01), customize (0x08), faction (0x40) and race change (0x80)
-// and the first two above.  AT_LOGIN_FIRST and the AT_LOGIN_RESET_* flags do not refuse, nor does a waiting Race change (18.27 piece 2: the player may
-// go on playing until it is made, in every world)
-constexpr uint32 MW_ENUM_SERVICE_PENDING_MASK   = 0x01 | 0x08 | 0x40 | 0x80 | MW_AT_LOGIN_GENDER_RESET | MW_AT_LOGIN_FULL_RESET;
+// The at-login services that refuse a login as another world (reason 5): rename (0x01) and the first two above.  AT_LOGIN_FIRST and the
+// AT_LOGIN_RESET_* flags do not refuse, nor does a waiting Race change (18.27 piece 2: the player may go on playing until it is made, in every
+// world).  T1407: nor do stock's customize (0x08), faction (0x40) and race change (0x80): the framed list never shows their buttons
+// (MWCharService_UpdateRow, D605), so a character with one of them could never finish it and only ever entered its saved world
+constexpr uint32 MW_ENUM_SERVICE_PENDING_MASK   = 0x01 | MW_AT_LOGIN_GENDER_RESET | MW_AT_LOGIN_FULL_RESET;
 
 enum MWEnumFeature : uint8
 {

@@ -2598,8 +2598,8 @@ void WorldSession::HandleCharFactionOrRaceChange(WorldPacket& recvData)
 
     factionChangeInfo->FactionChange = (recvData.GetOpcode() == CMSG_CHAR_FACTION_CHANGE);
 
-    // MW-DEV 18.20 (G2, G2b: Lane Core's M1): no faction change.  The character is offline (above); its faction change flag, which can never be used now
-    // and would keep it from logging in as another world (MW_ENUM_SERVICE_PENDING_MASK, reason 5), is cleared
+    // MW-DEV 18.20 (G2, G2b: Lane Core's M1): no faction change.  The character is offline (above); its faction change flag, which can never be used
+    // now, is cleared
     if (factionChangeInfo->FactionChange)
     {
         CharacterDatabasePreparedStatement* remFlag = CharacterDatabase.GetPreparedStatement(CHAR_UPD_REM_AT_LOGIN_FLAG);
