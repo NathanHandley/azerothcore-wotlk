@@ -5260,6 +5260,7 @@ protected:
     void _RequeueItemLast(Item* item);
     void _OnClassItemLeftStock(Item* item);
     void _SetEquipChoiceNow(uint8 group, uint8 choice);
+    void _KeepLentChoice(uint8 group);                      // T1330: the live choice, a stand-in's, is the player's own from now on
     // MergedWorlds T1330 (PlayerOutsideLevel.cpp): items below their level outside Norrath
     void _UpdateOutsideLevels(uint32 diff);
     void _OnWornItemPlaced(Item* item, uint8 group, int8 classSlot);

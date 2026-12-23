@@ -152,6 +152,9 @@ void Player::_SetItemAsleep(Item* item, uint8 slot, bool asleep)
     }
     if (stock)
     {
+        // _ApplyItemMods asked for the weapon's bonuses while it still counted
+        if (WeaponAttackType const attackType = GetAttackBySlot(slot); asleep && attackType < MAX_ATTACK)
+            UpdateWeaponDependentAuras(attackType);
         // As EquipItem and RemoveItem do for a weapon slot
         if (slot == EQUIPMENT_SLOT_MAINHAND)
             UpdateExpertise(BASE_ATTACK);
@@ -265,6 +268,12 @@ void Player::_UpdateOutsideLevels(uint32 diff)
         Item const* item = _GetGroupItemOfChoice(group, choice);
         return item && !item->IsAsleep();
     };
+    // Whether the class may wear its item now: one that is refused for good doesn't keep the next class's from standing in
+    auto mayWear = [&](uint8 group, uint8 choice)
+    {
+        InventoryResult const result = CanClassWearItem(uint8(choice - 1), _GetGroupItemOfChoice(group, choice)->GetTemplate(), false, group);
+        return result == EQUIP_ERR_OK || IsPassingRefusal(result);
+    };
     for (uint8 g = 0; g < MW_EQUIP_GROUP_COUNT; ++g)
     {
         uint8 const live = classSet.equipChoice[g];
@@ -284,11 +293,21 @@ void Player::_UpdateOutsideLevels(uint32 diff)
             continue;
         }
         for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS && wanted[g] == own[g]; ++n)
-            if (own[g] != n + 1 && counts(g, uint8(n + 1)))
+            if (own[g] != n + 1 && counts(g, uint8(n + 1)) && mayWear(g, uint8(n + 1)))
                 wanted[g] = uint8(n + 1);
         // None: the chosen one stays, asleep; a stand-in whose place the player emptied stays empty
         if (wanted[g] == own[g] && live != own[g] && !_GetGroupItemOfChoice(g, live))
             wanted[g] = live;
+    }
+    // What the player's own item pushes out is out by the player's choice: a stand-in had sent it home, and then the player chose the stand-in, or another such item
+    for (uint8 g = 0; g < EQUIPMENT_SLOT_END; ++g)
+    {
+        if (wanted[g] != classSet.equipChoice[g] || wanted[g] != own[g])
+            continue;
+        uint32 const pushed = _GetGroupsPushedOutBy(g, _GetGroupItemOfChoice(g, wanted[g]));
+        for (uint8 h = 0; h < EQUIPMENT_SLOT_END; ++h)
+            if ((pushed & (1u << h)) != 0 && classSet.equipOwnChoice[h] != MW_EQUIP_CHOICE_KEEP && classSet.equipChoice[h] == MW_EQUIP_CHOICE_NONE)
+                wanted[h] = own[h] = MW_EQUIP_CHOICE_NONE;
     }
     // What an item that comes in, or stands in, pushes out goes home; it is lent out only while its pusher is
     for (uint8 g = 0; g < EQUIPMENT_SLOT_END; ++g)
