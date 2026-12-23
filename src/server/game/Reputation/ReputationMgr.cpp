@@ -175,6 +175,17 @@ void ReputationMgr::SendForceReactions()
     _player->SendDirectMessage(&data);
 }
 
+// MW-DEV T1327: a class switch moves the start value of a class-masked faction, so what a character earned can lie past the cap or the bottom for the class it has
+// now.  The standing keeps it (switching back gives it again); only what the client is sent stops there
+static int32 GetShownStanding(ReputationMgr const& reputationMgr, FactionState const& faction)
+{
+    FactionEntry const* factionEntry = sFactionStore.LookupEntry(faction.ID);
+    if (!factionEntry)
+        return faction.Standing;
+    int32 baseReputation = reputationMgr.GetBaseReputation(factionEntry);
+    return std::clamp(faction.Standing + baseReputation, int32(ReputationMgr::Reputation_Bottom), int32(ReputationMgr::Reputation_Cap)) - baseReputation;
+}
+
 void ReputationMgr::SendState(FactionState const* faction)
 {
     uint32 count = 1;
@@ -188,7 +199,7 @@ void ReputationMgr::SendState(FactionState const* faction)
     data << uint32(count);
 
     data << uint32(faction->ReputationListID);
-    data << uint32(faction->Standing);
+    data << uint32(GetShownStanding(*this, *faction));
 
     for (FactionStateList::iterator itr = _factions.begin(); itr != _factions.end(); ++itr)
     {
@@ -198,7 +209,7 @@ void ReputationMgr::SendState(FactionState const* faction)
             if (itr->second.ReputationListID != faction->ReputationListID)
             {
                 data << uint32(itr->second.ReputationListID);
-                data << uint32(itr->second.Standing);
+                data << uint32(GetShownStanding(*this, itr->second));
                 ++count;
             }
         }
@@ -226,7 +237,7 @@ void ReputationMgr::SendInitialReputations()
 
         // fill in encountered data
         data << uint8  (itr->second.Flags);
-        data << uint32 (itr->second.Standing);
+        data << uint32 (GetShownStanding(*this, itr->second));
 
         itr->second.needSend = false;
 
@@ -408,10 +419,18 @@ bool ReputationMgr::SetOneFactionReputation(FactionEntry const* factionEntry, fl
             standing += itr->second.Standing + BaseRep;
         }
 
-        if (standing > Reputation_Cap)
-            standing = Reputation_Cap;
-        else if (standing < Reputation_Bottom)
-            standing = Reputation_Bottom;
+        // MW-DEV T1327: a standing already past the cap or the bottom (GetShownStanding) isn't cut there by the next gain or loss, but goes no further
+        int32 highest = Reputation_Cap;
+        int32 lowest = Reputation_Bottom;
+        if (incremental)
+        {
+            highest = std::max(highest, itr->second.Standing + BaseRep);
+            lowest = std::min(lowest, itr->second.Standing + BaseRep);
+        }
+        if (standing > highest)
+            standing = highest;
+        else if (standing < lowest)
+            standing = lowest;
 
         ReputationRank old_rank = ReputationToRank(itr->second.Standing + BaseRep);
         ReputationRank new_rank = ReputationToRank(standing);
@@ -465,7 +484,7 @@ void ReputationMgr::OffsetStartingStanding(FactionEntry const* factionEntry, int
         return;
 
     int32 baseReputation = GetBaseReputation(factionEntry);
-    int32 standing = std::clamp(itr->second.Standing + baseReputation + offset, int32(Reputation_Bottom), int32(Reputation_Cap));
+    int32 standing = itr->second.Standing + baseReputation + offset;     // not cut at the cap or the bottom: GetShownStanding
     ReputationRank oldRank = ReputationToRank(itr->second.Standing + baseReputation);
     ReputationRank newRank = ReputationToRank(standing);
     itr->second.Standing = standing - baseReputation;
