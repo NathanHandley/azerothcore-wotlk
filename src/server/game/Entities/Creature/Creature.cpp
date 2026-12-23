@@ -806,7 +806,14 @@ void Creature::Update(uint32 diff)
                 IsAIEnabled = true;
 
                 // xinef: update combat state, if npc is not in combat - return to spawn correctly by calling EnterEvadeMode
-                SelectVictim();
+                Unit* charmEndVictim = SelectVictim();
+
+                // MergedWorlds: the creature has the AI from before the charm again.  The end of the charm put its enemies on the threat list while the
+                // charm's own AI still ran, and only an enemy's first threat engages an AI.  So one that was calm when it was charmed followed its enemy and
+                // never struck (CreatureAI::UpdateVictim gives up when not engaged)
+                if (charmEndVictim && !IsCharmed() && IsAlive() && IsInCombat() && !IsInEvadeMode() && !IsEngaged() && !HasReactState(REACT_PASSIVE))
+                    if (CreatureAI* ai = AI())
+                        ai->JustStartedThreateningMe(charmEndVictim);
             }
 
             // if periodic combat pulse is enabled and we are both in combat and in a dungeon, do this now
