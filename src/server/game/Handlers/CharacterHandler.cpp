@@ -69,6 +69,8 @@
 #include "WorldPacket.h"
 #include "WorldSession.h"
 #include "WorldSessionMgr.h"
+#include <algorithm>
+#include <unordered_set>
 
 LoginQueryHolder::LoginQueryHolder(uint32 accountId, ObjectGuid guid)
     : _accountId(accountId), _guid(guid) { }
@@ -2827,7 +2829,82 @@ void WorldSession::HandleCharFactionOrRaceChangeCallback(std::shared_ptr<Charact
     SendCharFactionChange(RESPONSE_SUCCESS, factionChangeInfo.get());
 }
 
-// MW-DEV 18.27 1B (PLAN-1827-1 sections 1.5 and 2; BUILD-PLAN-1B): the stock race and faction conversion, moved here verbatim from
+// MW-DEV T1387: a faction change's conversions, one statement a table.  The stock way sends one or two statements a pair whatever the character has, about
+// 7,500 in all: seconds in one transaction, more with every item it owns, longer than the client's character service waits for its answer
+namespace
+{
+    struct MWConversionPairs
+    {
+        std::vector<std::pair<uint32, uint32>> Pairs;   // old id, new id, in the order the stock way took them
+        std::unordered_set<uint32> OldIds;
+        std::unordered_set<uint32> NewIds;
+        std::string Cases;
+        std::string OldList;
+        std::string NewList;
+
+        void Add(uint32 oldId, uint32 newId)
+        {
+            Pairs.emplace_back(oldId, newId);
+            OldIds.insert(oldId);
+            NewIds.insert(newId);
+            Cases += Acore::StringFormat(" WHEN {} THEN {}", oldId, newId);
+            OldList += Acore::StringFormat("{}{}", OldList.empty() ? "" : ",", oldId);
+            NewList += Acore::StringFormat("{}{}", NewList.empty() ? "" : ",", newId);
+        }
+
+        // No pair's new id is another's (or its own) old one: a row is converted at most once, pair by pair or in one statement
+        bool IsChainFree() const
+        {
+            return std::none_of(NewIds.begin(), NewIds.end(), [this](uint32 id) { return OldIds.contains(id); });
+        }
+
+        // And no id comes twice on a side: no two rows of a character become the same one, which a table with the id in its key would refuse
+        bool IsOneToOne() const
+        {
+            return OldIds.size() == Pairs.size() && NewIds.size() == Pairs.size() && IsChainFree();
+        }
+    };
+
+    // A table with the id in its key (guid, id): the new ids go first, as the character may have both.
+    // "+ 0" keeps the ids out of the choice of the way: for a long list MySQL may read the whole table and hold every row it read locked, other characters' too, until the commit
+    void AppendIdConversion(CharacterDatabaseTransaction trans, std::string_view table, std::string_view column, MWConversionPairs const& pairs, ObjectGuid::LowType guid)
+    {
+        if (pairs.Pairs.empty())
+            return;
+
+        if (pairs.IsOneToOne())
+        {
+            trans->Append(Acore::StringFormat("DELETE FROM {} WHERE guid = {} AND {} + 0 IN ({})", table, guid, column, pairs.NewList));
+            trans->Append(Acore::StringFormat("UPDATE {0} SET {1} = CASE {1}{2} ELSE {1} END WHERE guid = {3} AND {1} + 0 IN ({4})", table, column, pairs.Cases, guid, pairs.OldList));
+            return;
+        }
+
+        for (auto const& [oldId, newId] : pairs.Pairs)
+        {
+            trans->Append(Acore::StringFormat("DELETE FROM {} WHERE guid = {} AND {} = {}", table, guid, column, newId));
+            trans->Append(Acore::StringFormat("UPDATE {0} SET {1} = {2} WHERE guid = {3} AND {1} = {4}", table, column, newId, guid, oldId));
+        }
+    }
+
+    // The items (ii) that `tables` and `where` name.  Several old items may become the same new one
+    void AppendItemConversion(CharacterDatabaseTransaction trans, std::string_view tables, std::string_view where, MWConversionPairs const& pairs)
+    {
+        if (pairs.Pairs.empty())
+            return;
+
+        if (pairs.IsChainFree())
+        {
+            trans->Append(Acore::StringFormat("UPDATE item_instance ii, {} SET ii.itemEntry = CASE ii.itemEntry{} ELSE ii.itemEntry END WHERE {} AND ii.itemEntry IN ({})",
+                tables, pairs.Cases, where, pairs.OldList));
+            return;
+        }
+
+        for (auto const& [oldId, newId] : pairs.Pairs)
+            trans->Append(Acore::StringFormat("UPDATE item_instance ii, {} SET ii.itemEntry = {} WHERE {} AND ii.itemEntry = {}", tables, newId, where, oldId));
+    }
+}
+
+// MW-DEV 18.27 1B (PLAN-1827-1 sections 1.5 and 2; BUILD-PLAN-1B): the stock race and faction conversion, moved here from
 // HandleCharFactionOrRaceChangeCallback so the character service (MWCharacterService.cpp) runs the same writes in its own transaction.  It is
 // everything after the race statement and the cache update up to and including the achievement recheck flag: languages, then for a faction change
 // the taxi, the guild and arena teams (immediate, not transactional, as stock), the homebind and position, achievements, items, quests, spells,
@@ -3073,23 +3150,13 @@ void WorldSession::_AppendRaceFactionChange(CharacterFactionChangeInfo const& in
             }
 
             // Achievement conversion
+            MWConversionPairs achievementPairs;
             for (auto const& [achiev_alliance, achiev_horde] : sObjectMgr->FactionChangeAchievements)
-            {
-                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_ACHIEVEMENT_BY_ACHIEVEMENT);
-                stmt->SetData(0, uint16(newTeam == TEAM_ALLIANCE ? achiev_alliance : achiev_horde));
-                stmt->SetData(1, lowGuid);
-                trans->Append(stmt);
-
-                stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_ACHIEVEMENT);
-                stmt->SetData(0, uint16(newTeam == TEAM_ALLIANCE ? achiev_alliance : achiev_horde));
-                stmt->SetData(1, uint16(newTeam == TEAM_ALLIANCE ? achiev_horde : achiev_alliance));
-                stmt->SetData(2, lowGuid);
-                trans->Append(stmt);
-            }
+                achievementPairs.Add(newTeam == TEAM_ALLIANCE ? achiev_horde : achiev_alliance, newTeam == TEAM_ALLIANCE ? achiev_alliance : achiev_horde);
+            AppendIdConversion(trans, "character_achievement", "achievement", achievementPairs, lowGuid);
 
             // Item conversion
-            std::string ownedCases;     // T1312: the pairs for the one statement by owner below
-            std::string ownedEntries;
+            MWConversionPairs itemPairs;
             for (auto const& [item_alliance, item_horde] : sObjectMgr->FactionChangeItems)
             {
                 uint32 new_entry = (newTeam == TEAM_ALLIANCE ? item_alliance : item_horde);
@@ -3103,44 +3170,27 @@ void WorldSession::_AppendRaceFactionChange(CharacterFactionChangeInfo const& in
                 if (mw.keepWithoutCounterpart && (new_entry == 45978 || new_entry == 2589 || new_entry == 5976))
                     continue;
 
-                stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_INVENTORY_FACTION_CHANGE);
-                stmt->SetData(0, new_entry);
-                stmt->SetData(1, old_entry);
-                stmt->SetData(2, lowGuid);
-                trans->Append(stmt);
-
-                // MergedWorlds stage 9 chunk 9.1: and the items of the classes' carried inventories
-                stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CARRIED_FACTION_CHANGE);
-                stmt->SetData(0, new_entry);
-                stmt->SetData(1, old_entry);
-                stmt->SetData(2, lowGuid);
-                trans->Append(stmt);
-
-                // MW-DEV 18.27 1B, T1312: and the items in the character's mails.  Only the character service asks for it (stock refuses a character with mail)
-                if (mw.convertMail)
-                {
-                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_MAIL_FACTION_CHANGE);
-                    stmt->SetData(0, new_entry);
-                    stmt->SetData(1, old_entry);
-                    stmt->SetData(2, lowGuid);
-                    trans->Append(stmt);
-                }
-
-                if (mw.convertOwned)
-                {
-                    ownedCases += Acore::StringFormat(" WHEN {} THEN {}", old_entry, new_entry);
-                    ownedEntries += Acore::StringFormat("{}{}", ownedEntries.empty() ? "" : ",", old_entry);
-                }
+                itemPairs.Add(old_entry, new_entry);
             }
+
+            AppendItemConversion(trans, "character_inventory ci", Acore::StringFormat("ci.guid = {} AND ci.item = ii.guid", lowGuid), itemPairs);
+
+            // MergedWorlds stage 9 chunk 9.1: and the items of the classes' carried inventories
+            AppendItemConversion(trans, "mw_character_inventory mci", Acore::StringFormat("mci.guid = {} AND mci.item = ii.guid", lowGuid), itemPairs);
+
+            // MW-DEV 18.27 1B, T1312: and the items in the character's mails.  Only the character service asks for it (stock refuses a character with mail)
+            if (mw.convertMail)
+                AppendItemConversion(trans, "mail_items mi, mail m", Acore::StringFormat("mi.receiver = {} AND mi.item_guid = ii.guid AND m.id = mi.mail_id AND m.cod = 0", lowGuid),
+                    itemPairs);
 
             // MW-DEV T1312: and all else the character owns: the classes' put-away worn sets, and the worn items of old profiles, brought over or not (a module's
             // table).  By owner, so no table is named here.  Not what lies in a mail (an unpaid cash on delivery's item is the receiver's in item_instance
             // already) and not the account bank's, which the account's characters of both factions share.  One statement over all pairs: one for each would read
             // all the character's items more than a thousand times
-            if (!ownedCases.empty())
+            if (mw.convertOwned && !itemPairs.Pairs.empty())
                 trans->Append(Acore::StringFormat("UPDATE item_instance ii SET ii.itemEntry = CASE ii.itemEntry{} ELSE ii.itemEntry END WHERE ii.owner_guid = {} AND ii.itemEntry IN ({}) "
                     "AND NOT EXISTS (SELECT 1 FROM mail_items mi WHERE mi.item_guid = ii.guid) AND NOT EXISTS (SELECT 1 FROM account_bank_item abi WHERE abi.item = ii.guid)",
-                    ownedCases, lowGuid, ownedEntries));
+                    itemPairs.Cases, lowGuid, itemPairs.OldList));
 
             // Delete all current quests
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_QUESTSTATUS);
@@ -3148,19 +3198,10 @@ void WorldSession::_AppendRaceFactionChange(CharacterFactionChangeInfo const& in
             trans->Append(stmt);
 
             // Quest conversion
+            MWConversionPairs questPairs;
             for (auto const& [quest_alliance, quest_horde] : sObjectMgr->FactionChangeQuests)
-            {
-                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_QUESTSTATUS_REWARDED_BY_QUEST);
-                stmt->SetData(0, lowGuid);
-                stmt->SetData(1, (newTeam == TEAM_ALLIANCE ? quest_alliance : quest_horde));
-                trans->Append(stmt);
-
-                stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_QUESTSTATUS_REWARDED_FACTION_CHANGE);
-                stmt->SetData(0, (newTeam == TEAM_ALLIANCE ? quest_alliance : quest_horde));
-                stmt->SetData(1, (newTeam == TEAM_ALLIANCE ? quest_horde : quest_alliance));
-                stmt->SetData(2, lowGuid);
-                trans->Append(stmt);
-            }
+                questPairs.Add(newTeam == TEAM_ALLIANCE ? quest_horde : quest_alliance, newTeam == TEAM_ALLIANCE ? quest_alliance : quest_horde);
+            AppendIdConversion(trans, "character_queststatus_rewarded", "quest", questPairs, lowGuid);
 
             // Mark all rewarded quests as "active" (will count for completed quests achievements)
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_QUESTSTATUS_REWARDED_ACTIVE);
@@ -3168,33 +3209,23 @@ void WorldSession::_AppendRaceFactionChange(CharacterFactionChangeInfo const& in
             trans->Append(stmt);
 
             // Disable all old-faction specific quests
+            std::string otherSideQuests;
             for (auto const& [questID, quest] : sObjectMgr->GetQuestTemplates())
             {
                 uint32 newRaceMask = (newTeam == TEAM_ALLIANCE) ? sRaceMgr->GetAllianceRaceMask() : sRaceMgr->GetHordeRaceMask();
 
                 if (quest->GetAllowableRaces() && !(quest->GetAllowableRaces() & newRaceMask))
-                {
-                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_QUESTSTATUS_REWARDED_ACTIVE_BY_QUEST);
-                    stmt->SetData(0, quest->GetQuestId());
-                    stmt->SetData(1, lowGuid);
-                    trans->Append(stmt);
-                }
+                    otherSideQuests += Acore::StringFormat("{}{}", otherSideQuests.empty() ? "" : ",", quest->GetQuestId());
             }
+
+            if (!otherSideQuests.empty())
+                trans->Append(Acore::StringFormat("UPDATE character_queststatus_rewarded SET active = 0 WHERE guid = {} AND quest + 0 IN ({})", lowGuid, otherSideQuests));
 
             // Spell conversion
+            MWConversionPairs spellPairs;
             for (auto const& [spell_alliance, spell_horde] : sObjectMgr->FactionChangeSpells)
-            {
-                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_SPELL_BY_SPELL);
-                stmt->SetData(0, lowGuid);
-                stmt->SetData(1, (newTeam == TEAM_ALLIANCE ? spell_alliance : spell_horde));
-                trans->Append(stmt);
-
-                stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_CHAR_SPELL_FACTION_CHANGE);
-                stmt->SetData(0, (newTeam == TEAM_ALLIANCE ? spell_alliance : spell_horde));
-                stmt->SetData(1, (newTeam == TEAM_ALLIANCE ? spell_horde : spell_alliance));
-                stmt->SetData(2, lowGuid);
-                trans->Append(stmt);
-            }
+                spellPairs.Add(newTeam == TEAM_ALLIANCE ? spell_horde : spell_alliance, newTeam == TEAM_ALLIANCE ? spell_alliance : spell_horde);
+            AppendIdConversion(trans, "character_spell", "spell", spellPairs, lowGuid);
 
             // Reputation conversion
             for (auto const& [reputation_alliance, reputation_horde] : sObjectMgr->FactionChangeReputation)
