@@ -3925,6 +3925,24 @@ void MWAbilityLink::OnCast(Spell* spell)
             uint32 const cooldown = GetLinkCooldownMs(player);
             st->cooldownTotalMs = cooldown;
             st->cooldownUntilMs = NowMs() + cooldown;
+
+            // T1310: the client starts a cooldown at SMSG_SPELL_GO, which a triggered cast without a visual never gets (Spell::IsNeedSendToClient).
+            // So the button of an Assault cast as the partner looked ready while the server refused it: say the time that is left
+            if (!partnerInfo->SpellVisual[0] && !partnerInfo->SpellVisual[1] && !partnerInfo->IsChanneled() && partnerInfo->Speed <= 0.0f)
+                if (uint32 const left = player->GetSpellCooldownDelay(partner))
+                {
+                    PacketCooldowns lefts{ { partner, left } };
+                    // A stated time locks no category in the client, so the abilities sharing this one's cooldown (two Assaults of a Hunter) are named too
+                    if (uint32 const category = partnerInfo->GetCategory(); category && partnerInfo->CategoryRecoveryTime > 0)
+                        for (auto const& [spellId, running] : player->GetSpellCooldownMap())
+                            if (running.category == category && player->HasSpell(spellId))
+                                if (uint32 const shared = player->GetSpellCooldownDelay(spellId))
+                                    lefts.try_emplace(spellId, shared);
+
+                    WorldPacket data;
+                    player->BuildCooldownPacket(data, SPELL_COOLDOWN_FLAG_NONE, lefts);
+                    player->SendDirectMessage(&data);
+                }
         }
         else
         {
