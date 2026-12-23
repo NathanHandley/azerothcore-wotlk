@@ -1827,10 +1827,12 @@ void Player::BuildClassEquipmentInfo(std::vector<std::string>& lines) const
         uint8 const choice = m_mwClassSet.equipChoice[g];
         std::string text = Acore::StringFormat("  group {} {}: choice {} {} ({})", uint32(g), GetEquipGroupName(g), uint32(choice),
             choice == MW_EQUIP_CHOICE_NONE ? "none" : GetClassSlotName(uint8(choice - 1)), IsEquipmentChoiceStored(g) ? "stored" : "derived");
+        if (m_mwClassSet.equipOwnChoice[g] != MW_EQUIP_CHOICE_KEEP)     // T1330
+            text += Acore::StringFormat("; stands in, own choice {}", uint32(m_mwClassSet.equipOwnChoice[g]));
         if (g < EQUIPMENT_SLOT_END)
         {
             if (Item* item = m_items[g])
-                text += Acore::StringFormat("; stock slot: {} {}", item->GetEntry(), item->GetGUID().GetCounter());
+                text += Acore::StringFormat("; stock slot: {} {}{}", item->GetEntry(), item->GetGUID().GetCounter(), item->IsAsleep() ? " ASLEEP" : "");
             else
                 text += "; stock slot empty";
         }
@@ -1845,7 +1847,7 @@ void Player::BuildClassEquipmentInfo(std::vector<std::string>& lines) const
                 if (g >= EQUIPMENT_SLOT_END)
                     state = GetClassContainerItemInEffect(g) == item ? " IN EFFECT" : item->IsBroken() ? " (not in effect: broken)" : item->IsAsleep() ? " (not in effect: below its level outside Norrath)"
                         : m_mwClassItemEffectsHeld ? " (not in effect: held)" : m_mwClassSet.equipChoice[g] != n + 1 ? " (not in effect: not chosen)" : " (NOT in effect)";
-                text += Acore::StringFormat("; {} container: {} {}{}", GetClassSlotName(n), item->GetEntry(), item->GetGUID().GetCounter(), state);
+                text += Acore::StringFormat("; {} container: {} {}{}{}", GetClassSlotName(n), item->GetEntry(), item->GetGUID().GetCounter(), item->IsAsleep() ? " ASLEEP" : "", state);
             }
         }
         lines.push_back(text);
