@@ -27,8 +27,8 @@ namespace
         return script && (script == dummyScript || script == tournamentScript);
     }
 
-    // Whether the spell is an attack at all: a hostile one that rolls to hit, does damage, or takes control.  What has no defense class and does none of it
-    // (a quest's or a script's own spell) keeps working
+    // Whether the spell is an attack at all: a hostile one that rolls to hit, does damage, takes control or taunts.  What has no defense class and does none
+    // of it (a quest's or a script's own spell) keeps working
     bool IsAttack(SpellInfo const* spellInfo)
     {
         if (spellInfo->IsPositive())
@@ -48,6 +48,7 @@ namespace
                 case SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL:
                 case SPELL_EFFECT_WEAPON_PERCENT_DAMAGE:
                 case SPELL_EFFECT_NORMALIZED_WEAPON_DMG:
+                case SPELL_EFFECT_ATTACK_ME:
                     return true;
                 default:
                     break;
@@ -68,6 +69,7 @@ namespace
                 case SPELL_AURA_MOD_PACIFY:
                 case SPELL_AURA_MOD_PACIFY_SILENCE:
                 case SPELL_AURA_MOD_DECREASE_SPEED:
+                case SPELL_AURA_MOD_TAUNT:
                     return true;
                 default:
                     break;
@@ -95,7 +97,8 @@ MWLevelGap::Rule MWLevelGap::GetRule(WorldObject const* attacker, Unit const* vi
 
     Player const* player = attackingPlayer ? attackingPlayer : struckPlayer;
     Creature const* creature = attackingPlayer ? victim->ToCreature() : attacker->ToCreature();
-    if (!creature || int32(creature->GetLevel()) - int32(player->GetLevel()) < sWorld->getIntConfig(CONFIG_MW_LEVEL_GAP_LEVELS))
+    // Signed: a creature below the player has a negative gap
+    if (!creature || int32(creature->GetLevel()) - int32(player->GetLevel()) < int32(sWorld->getIntConfig(CONFIG_MW_LEVEL_GAP_LEVELS)))
         return Rule::None;
 
     if (!sWorld->getBoolConfig(CONFIG_MW_LEVEL_GAP_ENABLED) || player->IsGameMaster() || player->IsCharmed() || creature->IsTrigger() || IsTrainingDummy(creature))
