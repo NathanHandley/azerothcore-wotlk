@@ -644,7 +644,7 @@ Item* Player::GetWeaponForAttack(WeaponAttackType attackType, bool useable /*= f
     if (!useable)
         return item;
 
-    if (item->IsBroken() || IsInFeralForm())
+    if (item->GivesNothing() || IsInFeralForm())
         return nullptr;
 
     return item;
@@ -663,7 +663,7 @@ Item* Player::GetShield(bool useable) const
     if (!useable)
         return item;
 
-    if (item->IsBroken())
+    if (item->GivesNothing())
         return nullptr;
 
     return item;
@@ -5568,7 +5568,7 @@ void Player::ApplyEnchantment(Item* item, EnchantmentSlot slot, bool apply, bool
             return;
     }
 
-    if (!item->IsBroken())
+    if (!item->GivesNothing())
     {
         for (int s = 0; s < MAX_SPELL_ITEM_ENCHANTMENT_EFFECTS; ++s)
         {
@@ -5881,7 +5881,7 @@ void Player::ApplyEnchantment(Item* item, EnchantmentSlot slot, bool apply, bool
     // MW-DEV 66e-1 (66e design 6.1, the :5646 guard): a slot hidden in the field world shows no enchant, else a poison or oil on a hidden weapon
     // leaks a glow; PLAN-66e1 D1.2: while another world's look is in the fields, viewers shown another world's look get the slot again
     // Lane Core N-b: a broken item shows no enchant here either, so the field and GetWorldLookEntry (_GetLookEntryFor) agree
-    bool const lookHidden = item->IsBroken() || (item->GetSlot() < MW_APPEARANCE_SLOTS && GetAppliedLook(GetLookFieldWorld(), item->GetSlot()).hidden &&
+    bool const lookHidden = item->GivesNothing() || (item->GetSlot() < MW_APPEARANCE_SLOTS && GetAppliedLook(GetLookFieldWorld(), item->GetSlot()).hidden &&
         MWAppearance::GetHandler(GetLookFieldWorld()) && (MWAppearance::GetHandler(GetLookFieldWorld())->GetSlotMask() & (1u << item->GetSlot())));
     if (slot == PERM_ENCHANTMENT_SLOT)
         SetUInt16Value(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + (item->GetSlot() * 2), 0, apply && !lookHidden ? item->GetEnchantmentId(slot) : 0);

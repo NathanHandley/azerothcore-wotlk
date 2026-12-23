@@ -6504,7 +6504,7 @@ void Player::SetRegularAttackTime()
     for (uint8 i = 0; i < MAX_ATTACK; ++i)
     {
         Item* tmpitem = GetWeaponForAttack(WeaponAttackType(i), true);
-        if (tmpitem && !tmpitem->IsBroken())
+        if (tmpitem && !tmpitem->GivesNothing())
         {
             ItemTemplate const* proto = tmpitem->GetTemplate();
             if (proto->Delay)
@@ -7925,7 +7925,7 @@ void Player::_ApplyItemMods(Item* item, uint8 slot, bool apply)
         return;
 
     // not apply/remove mods for broken item
-    if (item->IsBroken())
+    if (item->GivesNothing())
         return;
 
     LOG_DEBUG("entities.player", "applying mods for item {} ", item->GetGUID().ToString());
@@ -8607,7 +8607,7 @@ void Player::CastItemCombatSpell(Unit* target, WeaponAttackType attType, uint32 
     {
         // If usable, try to cast item spell
         if (Item* item = GetItemByPos(INVENTORY_SLOT_BAG_0, i))
-            if (!item->IsBroken())
+            if (!item->GivesNothing())
                 if (ItemTemplate const* proto = item->GetTemplate())
                 {
                     // Additional check for weapons
@@ -8952,7 +8952,7 @@ void Player::_RemoveAllItemMods()
             if (proto->ItemSet)
                 RemoveItemsSetItem(this, proto);
 
-            if (m_items[i]->IsBroken() || !CanUseAttackType(GetAttackBySlot(i)))
+            if (m_items[i]->GivesNothing() || !CanUseAttackType(GetAttackBySlot(i)))
                 continue;
 
             ApplyItemEquipSpell(m_items[i], false);
@@ -8964,7 +8964,7 @@ void Player::_RemoveAllItemMods()
     {
         if (m_items[i])
         {
-            if (m_items[i]->IsBroken() || !CanUseAttackType(GetAttackBySlot(i)))
+            if (m_items[i]->GivesNothing() || !CanUseAttackType(GetAttackBySlot(i)))
                 continue;
             ItemTemplate const* proto = m_items[i]->GetTemplate();
             if (!proto)
@@ -8989,7 +8989,7 @@ void Player::_ApplyAllItemMods()
     {
         if (m_items[i])
         {
-            if (m_items[i]->IsBroken() || !CanUseAttackType(GetAttackBySlot(i)))
+            if (m_items[i]->GivesNothing() || !CanUseAttackType(GetAttackBySlot(i)))
                 continue;
 
             ItemTemplate const* proto = m_items[i]->GetTemplate();
@@ -9020,7 +9020,7 @@ void Player::_ApplyAllItemMods()
             if (proto->ItemSet)
                 AddItemsSetItem(this, m_items[i]);
 
-            if (m_items[i]->IsBroken() || !CanUseAttackType(GetAttackBySlot(i)))
+            if (m_items[i]->GivesNothing() || !CanUseAttackType(GetAttackBySlot(i)))
                 continue;
 
             ApplyItemEquipSpell(m_items[i], true);
@@ -9045,7 +9045,7 @@ void Player::_ApplyAllLevelScaleItemMods(bool apply)
     {
         if (m_items[i])
         {
-            if (m_items[i]->IsBroken() || !CanUseAttackType(GetAttackBySlot(i)))
+            if (m_items[i]->GivesNothing() || !CanUseAttackType(GetAttackBySlot(i)))
                 continue;
 
             ItemTemplate const* proto = m_items[i]->GetTemplate();
@@ -9093,7 +9093,7 @@ bool Player::CheckAmmoCompatibility(ItemTemplate const* ammo_proto) const
 
     // check ranged weapon
     Item* weapon = GetWeaponForAttack(RANGED_ATTACK);
-    if (!weapon  || weapon->IsBroken())
+    if (!weapon  || weapon->GivesNothing())
         return false;
 
     ItemTemplate const* weapon_proto = weapon->GetTemplate();
@@ -12782,7 +12782,7 @@ bool Player::EnchantmentFitsRequirements(uint32 enchantmentcondition, int8 slot)
         if (i == slot)
             continue;
         Item* pItem2 = GetItemByPos(INVENTORY_SLOT_BAG_0, i);
-        if (pItem2 && !pItem2->IsBroken() && pItem2->HasSocket())
+        if (pItem2 && !pItem2->GivesNothing() && pItem2->HasSocket())
         {
             for (uint32 enchant_slot = SOCK_ENCHANTMENT_SLOT; enchant_slot <= PRISMATIC_ENCHANTMENT_SLOT; ++enchant_slot)
             {

@@ -1824,7 +1824,7 @@ void Player::BuildClassEquipmentInfo(std::vector<std::string>& lines) const
                 // Stage 8 chunk 8.5b: whether a Face or Arms item is in effect (the record), and why not when it is not
                 std::string state;
                 if (g >= EQUIPMENT_SLOT_END)
-                    state = GetClassContainerItemInEffect(g) == item ? " IN EFFECT" : item->IsBroken() ? " (not in effect: broken)"
+                    state = GetClassContainerItemInEffect(g) == item ? " IN EFFECT" : item->IsBroken() ? " (not in effect: broken)" : item->IsAsleep() ? " (not in effect: below its level outside Norrath)"
                         : m_mwClassItemEffectsHeld ? " (not in effect: held)" : m_mwClassSet.equipChoice[g] != n + 1 ? " (not in effect: not chosen)" : " (NOT in effect)";
                 text += Acore::StringFormat("; {} container: {} {}{}", GetClassSlotName(n), item->GetEntry(), item->GetGUID().GetCounter(), state);
             }
@@ -3462,7 +3462,7 @@ Item* Player::_GetClassContainerItemWantedInEffect(uint8 group) const
     if ((GetClassEquipmentGroupMask(classSlot) & (1u << group)) == 0)
         return nullptr;
     Item* item = GetClassContainerItem(classSlot, group);
-    if (!item || item->IsBroken())
+    if (!item || item->GivesNothing())
         return nullptr;
     ItemTemplate const* proto = item->GetTemplate();
     if (!proto || (GetEquipGroupMaskOfItem(proto) & (1u << group)) == 0 || CanClassWearItem(classSlot, proto, true, group) != EQUIP_ERR_OK)
