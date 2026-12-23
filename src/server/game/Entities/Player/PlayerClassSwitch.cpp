@@ -6644,7 +6644,15 @@ void Player::_OnServicePickLanded(uint8 servicePick, char const* path, std::stri
     std::string recordsText;
     for (MWActiveClass const& slot : m_mwServicePickRecords)
     {
+        // A record made here is of a class the character never had: at its start level, as the transaction wrote it.  _GetOrAddClassRecord would take
+        // it for a class of the old character at the login that makes the class set (no mw_character row yet) and give it the character's level
+        bool const isNewRecord = !GetClassRecord(slot.cls.world, slot.key);
         MWClassRecordRow& record = _GetOrAddClassRecord(slot);
+        if (isNewRecord)
+        {
+            record.level = GetNewClassStartLevel(slot.cls);
+            record.xp = 0;
+        }
         for (MWServicePick const& pick : m_mwServicePicks)
             if (pick.slot == MW_CREATE_SLOT_HELD && MWClassId(pick.world, pick.classId) == slot.cls)
                 record.flags |= MW_CHARACTER_CLASS_FLAG_NATIVE;     // as the transaction wrote it
