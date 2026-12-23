@@ -719,7 +719,7 @@ void AuraEffect::CalculateSpellMod()
     GetBase()->CallScriptEffectCalcSpellModHandlers(this, m_spellmod);
 }
 
-// MergedWorlds T1323: what the WoW talents of the caster add to this effect through their spell modifiers (Malediction's 3% on Curse of the Elements), with
+// MergedWorlds T1323: what the WoW talents of the caster add to this effect through their spell modifiers (Improved Faerie Fire's 3% hit on Faerie Fire), with
 // all stacks.  Only of a WoW spell's aura whose amount an EverQuest spell can meet
 int32 AuraEffect::CalculateTalentAmount(Unit* caster) const
 {

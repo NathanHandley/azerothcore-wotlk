@@ -28,7 +28,7 @@ class Unit;
 // MergedWorlds T1323 (Nathan, 2026-12-22: "I want WoW talents to no longer influence EQ spells/abilities"): what a WoW talent gives doesn't count for an
 // EverQuest spell or ability, nor for anything an EverQuest pet does.  That is damage, healing done, cost, threat, pushback, and crit or hit against
 // certain targets or for only some schools of magic (Critical Mass), whoever's talent it is: a passive, a buff or debuff a talent sets off, and the
-// part a talent adds to a class buff (Malediction).
+// part a talent adds to a class buff (Improved Faerie Fire).
 // What stays: crit, hit, haste, attributes and spell power a talent gives the character itself, the target's own defence (Shadowform's 15% less), and
 // what changes the healing a character receives (Vampiric Blood, Mortal Strike; Nathan: "Yes, keep both").  Another world's spells are untouched.
 //
