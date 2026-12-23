@@ -5564,3 +5564,19 @@ MW.LevelGap.Levels = 15
 
 #
 ###################################################################################################
+
+###################################################################################################
+# MERGEDWORLDS STUN AVOIDANCE (T1332)
+#
+#    MW.StunAvoidance.Enable
+#        Description: 1: a player stunned only by EverQuest stuns still dodges, parries, blocks, deflects
+#                     and ripostes, as in EverQuest. He still can't attack, use abilities, cast or move,
+#                     and a riposte gives no counter swing. Not for a mesmerize, a fear or another game's
+#                     stun, nor for creatures and pets. Read at each hit (.reload config is enough).
+#        Default:     1 - (On)
+#                     0 - (Off)
+
+MW.StunAvoidance.Enable = 1
+
+#
+###################################################################################################

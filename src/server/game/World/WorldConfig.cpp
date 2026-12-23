@@ -543,6 +543,9 @@ void WorldConfig::BuildConfigCache()
     SetConfigValue<bool>(CONFIG_MW_LEVEL_GAP_ENABLED, "MW.LevelGap.Enable", true);
     SetConfigValue<uint32>(CONFIG_MW_LEVEL_GAP_LEVELS, "MW.LevelGap.Levels", 15, ConfigValueCache::Reloadable::Yes, [](uint32 const& value) { return value >= 1; }, ">= 1");
 
+    // MergedWorlds T1332: a player stunned only by EverQuest stuns still avoids attacks (MWStunAvoidance.h)
+    SetConfigValue<bool>(CONFIG_MW_STUN_AVOIDANCE_ENABLED, "MW.StunAvoidance.Enable", true);
+
     SetConfigValue<bool>(CONFIG_ENABLE_INFINITEAMMO, "InfiniteAmmo.Enabled", false);
 
     SetConfigValue<uint32>(CONFIG_DAILY_RBG_MIN_LEVEL_AP_REWARD, "DailyRBGArenaPoints.MinLevel", 71);
