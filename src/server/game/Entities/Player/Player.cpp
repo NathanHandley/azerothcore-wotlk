@@ -13384,6 +13384,14 @@ void Player::SendInitialPacketsAfterAddToMap()
     };
     for (AuraType const* itr = &auratypes[0]; itr && itr[0] != SPELL_AURA_NONE; ++itr)
     {
+        // MergedWorlds (T1328 point 11): of several transforms the one that shows, not the oldest (an identity's body under a cast illusion)
+        if (*itr == SPELL_AURA_TRANSFORM)
+        {
+            if (AuraEffect* shownTransform = GetShownTransformEffect())
+                shownTransform->HandleEffect(this, AURA_EFFECT_HANDLE_SEND_FOR_CLIENT, true);
+            continue;
+        }
+
         Unit::AuraEffectList const& auraList = GetAuraEffectsByType(*itr);
         if (!auraList.empty())
             auraList.front()->HandleEffect(this, AURA_EFFECT_HANDLE_SEND_FOR_CLIENT, true);

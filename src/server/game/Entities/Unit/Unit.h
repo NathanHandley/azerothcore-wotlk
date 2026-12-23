@@ -2036,6 +2036,9 @@ public:
     virtual void SetDisplayId(uint32 modelId, float displayScale = 1.f);
     [[nodiscard]] uint32 GetNativeDisplayId() const { return GetUInt32Value(UNIT_FIELD_NATIVEDISPLAYID); }
     void RestoreDisplayId();
+    // MergedWorlds (T1328 point 11): the transform that shows while several are on: the newest harmful (or forced) one, else the newest.  Null without one.
+    // A shapeshift form with a model of its own shows over one that isn't forced
+    [[nodiscard]] AuraEffect* GetShownTransformEffect(bool* isForced = nullptr) const;
     void SetNativeDisplayId(uint32 displayId) { SetUInt32Value(UNIT_FIELD_NATIVEDISPLAYID, displayId); }
 
     [[nodiscard]] uint32 GetModelForForm(ShapeshiftForm form, uint32 spellId);
