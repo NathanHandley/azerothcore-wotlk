@@ -27,6 +27,7 @@
 #include "GameTime.h"
 #include "GridNotifiers.h"
 #include "Log.h"
+#include "MWLevelGap.h"
 #include "MWMeta.h"
 #include "MapMgr.h"
 #include "MiscPackets.h"
@@ -3702,7 +3703,11 @@ SpellMissInfo WorldObject::MagicSpellHitResult(Unit* victim, SpellInfo const* sp
 //   Resist
 SpellMissInfo WorldObject::SpellHitResult(Unit* victim, SpellInfo const* spell, bool canReflect)
 {
-    if (spell->HasAttribute(SPELL_ATTR3_ALWAYS_HIT))
+    // MergedWorlds T1328: a creature many levels above a player always lands, the player never does.  A cast has its last word in Spell::AddUnitTarget; here
+    // it is for damage shields and the ticks of an area on the ground
+    MWLevelGap::Rule const levelGap = MWLevelGap::GetRule(this, victim, spell);
+
+    if (spell->HasAttribute(SPELL_ATTR3_ALWAYS_HIT) && levelGap != MWLevelGap::Rule::NeverLands)
         return SPELL_MISS_NONE;
 
     // Check for immune
@@ -3723,6 +3728,9 @@ SpellMissInfo WorldObject::SpellHitResult(Unit* victim, SpellInfo const* spell, 
         && !spell->HasAttribute(SPELL_ATTR0_CU_IGNORE_EVADE) && !spell->HasAttribute(SPELL_ATTR1_AURA_STAYS_AFTER_COMBAT))
         return SPELL_MISS_EVADE;
 
+    if (levelGap == MWLevelGap::Rule::NeverLands)
+        return SPELL_MISS_MISS;
+
     // Try victim reflect spell
     if (canReflect)
     {
@@ -3736,6 +3744,9 @@ SpellMissInfo WorldObject::SpellHitResult(Unit* victim, SpellInfo const* spell, 
             return SPELL_MISS_REFLECT;
         }
     }
+
+    if (levelGap == MWLevelGap::Rule::AlwaysLands)
+        return SPELL_MISS_NONE;
 
     switch (spell->DmgClass)
     {

@@ -37,6 +37,7 @@
 #include "LootMgr.h"
 #include "MWAbilityLink.h"
 #include "MWAssault.h"
+#include "MWLevelGap.h"
 #include "MWMeta.h"
 #include "MWMetaPetKeys.h"
 #include "MWTalentSpells.h"
@@ -2500,6 +2501,9 @@ void Spell::AddUnitTarget(Unit* target, uint32 effectMask, bool checkIfValid /*=
 
     // MergedWorlds: modules can change the hit result (an EverQuest enraged creature ripostes an on next swing ability)
     sScriptMgr->OnAfterSpellHitResult(this, target, targetInfo);
+
+    // MergedWorlds T1328: a creature many levels above a player always lands, the player never does
+    targetInfo.missCondition = MWLevelGap::Apply(caster, target, this, targetInfo.missCondition);
 
     // Spell have speed - need calculate incoming time
     // Incoming time is zero for self casts. At least I think so.

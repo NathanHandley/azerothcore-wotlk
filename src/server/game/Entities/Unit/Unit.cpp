@@ -48,6 +48,7 @@
 #include "MWAbilityLink.h"
 #include "MWCharmSpells.h"
 #include "MWFollow.h"
+#include "MWLevelGap.h"
 #include "MWMeta.h"
 #include "MWMetaLink.h"
 #include "MWMetaMelee.h"
@@ -2071,6 +2072,9 @@ void Unit::CalculateMeleeDamage(Unit* victim, CalcDamageInfo* damageInfo, Weapon
     if (damageInfo->hitOutCome != MELEE_HIT_EVADE)
         sScriptMgr->OnAfterRollMeleeOutcome(this, damageInfo->target, damageInfo->attackType, damageInfo->hitOutCome, damageInfo->mwOutcomeFlags);
 
+    // MergedWorlds T1328: a creature many levels above a player always lands, the player never does
+    MWLevelGap::Apply(this, damageInfo->target, damageInfo->hitOutCome, damageInfo->mwOutcomeFlags);
+
     switch (damageInfo->hitOutCome)
     {
         case MELEE_HIT_EVADE:
@@ -3335,6 +3339,13 @@ MeleeHitOutcome Unit::RollMeleeOutcomeAgainst(Unit const* victim, WeaponAttackTy
         return MELEE_HIT_EVADE;
     }
 
+    // MergedWorlds T1328: a creature many levels above a player always lands, the player never does.  Rolled without the misses, so a crit, a crushing blow
+    // or a block of the shield's value comes as often as the levels give
+    MWLevelGap::Rule const levelGap = MWLevelGap::GetRule(this, victim);
+    if (levelGap == MWLevelGap::Rule::NeverLands)
+        return MELEE_HIT_MISS;
+    bool const mayAvoid = levelGap != MWLevelGap::Rule::AlwaysLands;
+
     // MergedWorlds Meta 68 Careful Strikes: always a plain hit, never a crit
     if (MWMetaMelee::IsCarefulHit(this, nullptr, attType))
         return MELEE_HIT_NORMAL;
@@ -3356,7 +3367,7 @@ MeleeHitOutcome Unit::RollMeleeOutcomeAgainst(Unit const* victim, WeaponAttackTy
     //LOG_DEBUG("entities.unit", "RollMeleeOutcomeAgainst: rolled {}, miss {}, dodge {}, parry {}, block {}, crit {}",
     //    roll, miss_chance, dodge_chance, parry_chance, block_chance, crit_chance);
 
-    tmp = miss_chance;
+    tmp = mayAvoid ? miss_chance : 0;
 
     if (tmp > 0 && roll < (sum += tmp))
     {
@@ -3387,7 +3398,7 @@ MeleeHitOutcome Unit::RollMeleeOutcomeAgainst(Unit const* victim, WeaponAttackTy
         tmp = dodge_chance;
 
         // xinef: if casting or stunned - cant dodge
-        if ((victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+        if (!mayAvoid || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
             tmp = 0;
 
         if ((tmp > 0)                                        // check if unit _can_ dodge
@@ -3419,7 +3430,7 @@ MeleeHitOutcome Unit::RollMeleeOutcomeAgainst(Unit const* victim, WeaponAttackTy
             tmp = parry_chance;
 
             // xinef: cant parry while casting or while stunned
-            if ((victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+            if (!mayAvoid || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
                 tmp = 0;
 
             if (tmp > 0                                         // check if unit _can_ parry
