@@ -511,7 +511,7 @@ void WorldSession::HandleMailReturnToSender(WorldPacket& recvData)
     }
 
     // MergedWorlds T1378 (found by Lane Two; Lane Core): nor a mail with items or money that has no other player to go back to.  The client offers
-    // "Return", without asking, for every MAIL_NORMAL mail that isn't empty.  From nobody (sender 0: mod-rowow's mails, .send items at the console) the
+    // "Return", without asking, for every MAIL_NORMAL mail that isn't empty.  From nobody (sender 0: mod-rowow's mails, .send money at the console) the
     // return deleted the mail and sent nothing, so its items were lost.  From the character itself (the core's item error mails and the dormant ten
     // year mails) it came back as an ordinary mail of 30 days.  To a character deleted since (found by Lane Six) SendReturnToSender destroyed the items;
     // a COD mail from one still goes back, as it can't be deleted and paying would be the only way out
