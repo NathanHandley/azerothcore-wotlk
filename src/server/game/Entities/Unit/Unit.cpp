@@ -53,6 +53,7 @@
 #include "MWMetaLink.h"
 #include "MWMetaMelee.h"
 #include "MWMetaPetKeys.h"
+#include "MWStunAvoidance.h"
 #include "MWTalentSpells.h"
 #include "MWModuleGuardians.h"
 #include "MapMgr.h"
@@ -3398,7 +3399,7 @@ MeleeHitOutcome Unit::RollMeleeOutcomeAgainst(Unit const* victim, WeaponAttackTy
         tmp = dodge_chance;
 
         // xinef: if casting or stunned - cant dodge
-        if (!mayAvoid || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+        if (!mayAvoid || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || (victim->HasUnitState(UNIT_STATE_CONTROLLED) && !MWStunAvoidance::KeepsAvoidance(victim)))
             tmp = 0;
 
         if ((tmp > 0)                                        // check if unit _can_ dodge
@@ -3430,7 +3431,7 @@ MeleeHitOutcome Unit::RollMeleeOutcomeAgainst(Unit const* victim, WeaponAttackTy
             tmp = parry_chance;
 
             // xinef: cant parry while casting or while stunned
-            if (!mayAvoid || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+            if (!mayAvoid || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || (victim->HasUnitState(UNIT_STATE_CONTROLLED) && !MWStunAvoidance::KeepsAvoidance(victim)))
                 tmp = 0;
 
             if (tmp > 0                                         // check if unit _can_ parry
@@ -3447,7 +3448,7 @@ MeleeHitOutcome Unit::RollMeleeOutcomeAgainst(Unit const* victim, WeaponAttackTy
             tmp = block_chance;
 
             // xinef: cant block while casting or while stunned
-            if ((victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+            if ((victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || (victim->HasUnitState(UNIT_STATE_CONTROLLED) && !MWStunAvoidance::KeepsAvoidance(victim)))
                 tmp = 0;
 
             if (tmp > 0                                          // check if unit _can_ block
@@ -3683,7 +3684,7 @@ bool Unit::isSpellBlocked(Unit* victim, SpellInfo const* spellProto, WeaponAttac
         blockChance += (int32(GetWeaponSkillValue(attackType)) - int32(victim->GetMaxSkillValueForLevel())) * 0.04f;
 
         // xinef: cant block while casting or while stunned
-        if (blockChance < 0.0f || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+        if (blockChance < 0.0f || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || (victim->HasUnitState(UNIT_STATE_CONTROLLED) && !MWStunAvoidance::KeepsAvoidance(victim)))
             blockChance = 0.0f;
 
         if (roll_chance_f(blockChance))
@@ -3774,7 +3775,7 @@ SpellMissInfo Unit::MeleeSpellHitResult(Unit* victim, SpellInfo const* spellInfo
     if (attType == RANGED_ATTACK)
     {
         // only if in front
-        if (!victim->HasUnitState(UNIT_STATE_STUNNED) && (victim->HasInArc(M_PI, this) || victim->HasIgnoreHitDirectionAura()))
+        if ((!victim->HasUnitState(UNIT_STATE_STUNNED) || MWStunAvoidance::KeepsAvoidance(victim)) && (victim->HasInArc(M_PI, this) || victim->HasIgnoreHitDirectionAura()))
         {
             int32 deflect_chance = victim->GetTotalAuraModifier(SPELL_AURA_DEFLECT_SPELLS) * 100;
             tmp += deflect_chance;
@@ -3855,7 +3856,7 @@ SpellMissInfo Unit::MeleeSpellHitResult(Unit* victim, SpellInfo const* spellInfo
             dodgeChance -= GetTotalAuraModifier(SPELL_AURA_MOD_EXPERTISE) * 25;
 
         // xinef: cant dodge while casting or while stunned
-        if (dodgeChance < 0 || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+        if (dodgeChance < 0 || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || (victim->HasUnitState(UNIT_STATE_CONTROLLED) && !MWStunAvoidance::KeepsAvoidance(victim)))
             dodgeChance = 0;
 
         tmp += dodgeChance;
@@ -3874,7 +3875,7 @@ SpellMissInfo Unit::MeleeSpellHitResult(Unit* victim, SpellInfo const* spellInfo
             parryChance -= GetTotalAuraModifier(SPELL_AURA_MOD_EXPERTISE) * 25;
 
         // xinef: cant parry while casting or while stunned
-        if (parryChance < 0 || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+        if (parryChance < 0 || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || (victim->HasUnitState(UNIT_STATE_CONTROLLED) && !MWStunAvoidance::KeepsAvoidance(victim)))
             parryChance = 0;
 
         tmp += parryChance;
@@ -3887,7 +3888,7 @@ SpellMissInfo Unit::MeleeSpellHitResult(Unit* victim, SpellInfo const* spellInfo
         int32 blockChance = int32(victim->GetUnitBlockChance() * 100.0f) - skillDiff * 4;
 
         // xinef: cant block while casting or while stunned
-        if (blockChance < 0 || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+        if (blockChance < 0 || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || (victim->HasUnitState(UNIT_STATE_CONTROLLED) && !MWStunAvoidance::KeepsAvoidance(victim)))
             blockChance = 0;
 
         tmp += blockChance;

@@ -14,6 +14,7 @@
 #include "MWLevelGap.h"
 #include "MWMeta.h"
 #include "MWMetaMelee.h"
+#include "MWStunAvoidance.h"
 #include "MWWorlds.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
@@ -706,7 +707,7 @@ namespace
 
         bool const front = target->HasInArc(float(M_PI), &run.stand) || target->HasIgnoreHitDirectionAura();
         bool const helpless = (target->IsNonMeleeSpellCast(false, false, true) && !target->IsKeepingCombatWhileCasting()) ||
-            target->HasUnitState(UNIT_STATE_CONTROLLED);
+            (target->HasUnitState(UNIT_STATE_CONTROLLED) && !MWStunAvoidance::KeepsAvoidance(target));
         Creature const* creature = target->ToCreature();
         auto avoids = [&](int32 chance, uint32 forbiddenFlag)
         {
