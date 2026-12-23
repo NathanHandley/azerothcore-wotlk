@@ -39,6 +39,8 @@
 static constexpr char const* MW_MAIL_KEPT_ITEM_REFUSAL = "This mail holds an item that isn't available yet; it can't be deleted or returned until it is.";
 // MergedWorlds C4 (Lane Core): why a player's delete or return of a "Kept in Midgard" mail (MAIL_CHECK_MASK_MW_KEPT) holding items is refused
 static constexpr char const* MW_MAIL_KEPT_FOR_WORLD_REFUSAL = "This mail holds items kept in Midgard; take them in Midgard.";
+// MergedWorlds T1378 (found by Lane Two; Lane Core): why the return (or the delete) of a mail that has nobody to go back to is refused
+static constexpr char const* MW_MAIL_NO_RETURN_REFUSAL = "This mail can't be sent back. Take out what's in it instead.";
 // MergedWorlds LC-4 (Lane RO W4-REVIEW S3, TODO T253): the mail result the client shows no text for (MergedWorldClient MailInfo.cpp,
 // Packet_SMSG_SEND_MAIL_RESULT: 20 clears the pending command and signals MAIL_FAILED; mod-rowow's ROWOW_MAIL_RESULT_SILENT).  Sent after a refusal whose
 // line the player already has: this handler's MW lines, and an OnPlayerCanSendMail refusal, whose module tells the player why (the hook's contract),
@@ -456,6 +458,14 @@ void WorldSession::HandleMailDelete(WorldPacket& recvData)
             return;
         }
 
+        // MergedWorlds T1378: nor a mail from nobody (sender 0) with items or money.  The client offers no delete for one, an addon can still ask
+        if (m->messageType == MAIL_NORMAL && !m->sender && (m->HasItems() || m->money))
+        {
+            ChatHandler(this).SendSysMessage(MW_MAIL_NO_RETURN_REFUSAL);
+            player->SendMailResult(mailId, MAIL_DELETED, MW_MAIL_RESULT_SILENT);
+            return;
+        }
+
         m->state = MAIL_STATE_DELETED;
 
         sMailMgr->OnMailDeleted(player->GetGUID().GetCounter());
@@ -496,6 +506,17 @@ void WorldSession::HandleMailReturnToSender(WorldPacket& recvData)
     if ((m->checked & MAIL_CHECK_MASK_MW_KEPT) && m->HasItems())
     {
         ChatHandler(this).SendSysMessage(MW_MAIL_KEPT_FOR_WORLD_REFUSAL);
+        player->SendMailResult(mailId, MAIL_RETURNED_TO_SENDER, MW_MAIL_RESULT_SILENT);
+        return;
+    }
+
+    // MergedWorlds T1378 (found by Lane Two; Lane Core): nor a mail with items or money that has no other player to go back to.  The client offers
+    // "Return", without asking, for every MAIL_NORMAL mail that isn't empty.  From nobody (sender 0: mod-rowow's mails, .send items at the console) the
+    // return deleted the mail and sent nothing, so its items were lost.  From the character itself (the core's item error mails and the dormant ten
+    // year mails) it came back as an ordinary mail of 30 days
+    if ((m->HasItems() || m->money) && (m->messageType != MAIL_NORMAL || !m->sender || m->sender == m->receiver))
+    {
+        ChatHandler(this).SendSysMessage(MW_MAIL_NO_RETURN_REFUSAL);
         player->SendMailResult(mailId, MAIL_RETURNED_TO_SENDER, MW_MAIL_RESULT_SILENT);
         return;
     }
