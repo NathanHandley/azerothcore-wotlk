@@ -123,6 +123,16 @@ namespace
         return pets.empty() ? nullptr : pets[urand(0, uint32(pets.size() - 1))];
     }
 
+    // The client takes a hit off the health it shows as soon as the hit's log line comes, which every engine sends before it deals the damage, and puts that right
+    // only when the health changes.  A moved hit changes nothing on its victim, so everyone who saw the line gets the true health
+    void SendHealthCorrection(Unit* victim)
+    {
+        WorldPacket data(SMSG_HEALTH_UPDATE, 8 + 1 + 4);
+        data << victim->GetPackGUID();
+        data << uint32(victim->GetHealth());
+        victim->SendMessageToSet(&data, true);
+    }
+
     // A creature under a player's real charm: not possessed, not driven
     bool IsRealCharm(Unit const* unit)
     {
@@ -326,6 +336,7 @@ uint32 MWMetaPetKeys::RedirectDamage(Unit* attacker, Unit* victim, uint32 damage
     // No CleanDamage: the attacker's rage comes from the hit itself, once.  A melee ability is not handed on, so the receiver's damage shields stay quiet
     Unit::DealDamage(attacker, receiver, dealt, nullptr, damageType, schoolMask, spellInfo && spellInfo->DmgClass == SPELL_DAMAGE_CLASS_MELEE ? nullptr : spellInfo,
         durabilityLoss);
+    SendHealthCorrection(victim);
     return 0;
 }
 
