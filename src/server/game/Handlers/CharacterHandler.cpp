@@ -2865,7 +2865,8 @@ namespace
         }
     };
 
-    // A table with the id in its key (guid, id): the new ids go first, as the character may have both
+    // A table with the id in its key (guid, id): the new ids go first, as the character may have both.
+    // "+ 0" keeps the ids out of the choice of the way: for a long list MySQL may read the whole table and hold every row it read locked, other characters' too, until the commit
     void AppendIdConversion(CharacterDatabaseTransaction trans, std::string_view table, std::string_view column, MWConversionPairs const& pairs, ObjectGuid::LowType guid)
     {
         if (pairs.Pairs.empty())
@@ -2873,8 +2874,8 @@ namespace
 
         if (pairs.IsOneToOne())
         {
-            trans->Append(Acore::StringFormat("DELETE FROM {} WHERE guid = {} AND {} IN ({})", table, guid, column, pairs.NewList));
-            trans->Append(Acore::StringFormat("UPDATE {0} SET {1} = CASE {1}{2} ELSE {1} END WHERE guid = {3} AND {1} IN ({4})", table, column, pairs.Cases, guid, pairs.OldList));
+            trans->Append(Acore::StringFormat("DELETE FROM {} WHERE guid = {} AND {} + 0 IN ({})", table, guid, column, pairs.NewList));
+            trans->Append(Acore::StringFormat("UPDATE {0} SET {1} = CASE {1}{2} ELSE {1} END WHERE guid = {3} AND {1} + 0 IN ({4})", table, column, pairs.Cases, guid, pairs.OldList));
             return;
         }
 
@@ -3218,7 +3219,7 @@ void WorldSession::_AppendRaceFactionChange(CharacterFactionChangeInfo const& in
             }
 
             if (!otherSideQuests.empty())
-                trans->Append(Acore::StringFormat("UPDATE character_queststatus_rewarded SET active = 0 WHERE guid = {} AND quest IN ({})", lowGuid, otherSideQuests));
+                trans->Append(Acore::StringFormat("UPDATE character_queststatus_rewarded SET active = 0 WHERE guid = {} AND quest + 0 IN ({})", lowGuid, otherSideQuests));
 
             // Spell conversion
             MWConversionPairs spellPairs;
