@@ -570,7 +570,9 @@ struct MWWorldSetRow
 
 // MW-DEV 68a (PLAN-67a68a Rev 2 section 3.2): what the core hands a world's module while it builds SMSG_MW_CLASS_BOOK
 // (PlayerScript::OnPlayerBuildClassBook).  The core fills held (its own rows) and leaves stage 0 and waiting empty; a module fills the stage of its
-// world's held classes and the identities waiting to be imported.  The core caps waiting at MW_CLASS_BOOK_WAITING_MAX after the hook.  Memory only:
+// world's held classes and the identities waiting to be imported.  The core caps waiting at MW_CLASS_BOOK_WAITING_MAX after the hook.  T1374: a module also
+// adds to setAside its world's classes the character has played but holds no record of yet (a pre-rewrite profile that is brought over when the class is
+// next taken up); the core sends them after held, as held classes with neither import mark.  Memory only:
 // the hook runs on the player's own thread or on the world thread while the maps are idle, and must not query the database
 struct MWClassBook
 {
@@ -588,8 +590,17 @@ struct MWClassBook
         uint8 baseLevel = 0;
         uint8 jobLevel = 0;
     };
+    struct SetAside                     // T1374
+    {
+        uint8 world = 0;
+        uint16 classId = 0;
+        uint32 key = 0;
+        uint8 level = 1;                // The class's own level, which it comes back with
+        uint32 xp = 0;
+    };
     std::vector<Held> held;
     std::vector<Waiting> waiting;
+    std::vector<SetAside> setAside;
 };
 
 // Research 18 chunk 18.3 (R.6, as cut by R3.2; D620: no names): mw_character_identity.flags, one row per character and world

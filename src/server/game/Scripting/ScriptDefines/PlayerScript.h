@@ -1486,7 +1486,8 @@ public:
 
     /**
      * @brief MW-DEV 68a (PLAN-67a68a Rev 2 section 3.2; MWClasses.h MWClassBook): SMSG_MW_CLASS_BOOK is being built.  Set the stage of your world's
-     *        held classes and add the identities waiting to be imported; the core sends what you filled (waiting capped at 32).  Memory only: called
+     *        held classes, add the identities waiting to be imported and (T1374) to setAside the classes with an old level but no record yet; the core
+     *        sends what you filled (waiting capped at 32, held and setAside together at 128).  Memory only: called
      *        on the player's own thread or on the world thread while the maps are idle, so never query the database here
      *
      * @param player Contains information about the Player

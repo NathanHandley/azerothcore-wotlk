@@ -34,6 +34,7 @@
 #include "World.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
+#include <algorithm>
 #include <utf8.h>
 
 namespace
@@ -63,11 +64,14 @@ namespace
     }
 }
 
-// The book's data.  held: every class record, in the records' order, capped at MW_CLASS_BOOK_HELD_MAX; the module fills stage and waiting
+// The book's data.  held: every class record, in the records' order, capped at MW_CLASS_BOOK_HELD_MAX; the module fills stage, waiting and setAside.
+// T1374: setAside goes out behind held in the same list, so the two together keep the cap (the client drops a book past it); a class with a record, one
+// named twice and one the server doesn't know are taken out
 void Player::BuildClassBook(MWClassBook& book) const
 {
     book.held.clear();
     book.waiting.clear();
+    book.setAside.clear();
     for (MWClassRecordRow const& row : m_mwClassSet.records)
     {
         if (book.held.size() >= MW_CLASS_BOOK_HELD_MAX)
@@ -87,6 +91,16 @@ void Player::BuildClassBook(MWClassBook& book) const
             GetName(), GetGUID().GetCounter(), uint32(heldCount), uint32(book.held.size()));
         book.held.resize(heldCount);
     }
+    std::vector<MWClassBook::SetAside> setAside;
+    for (MWClassBook::SetAside const& entry : book.setAside)
+    {
+        if (book.held.size() + setAside.size() >= MW_CLASS_BOOK_HELD_MAX)
+            break;
+        bool const named = std::any_of(setAside.begin(), setAside.end(), [&entry](MWClassBook::SetAside const& other) { return other.world == entry.world && other.key == entry.key; });
+        if (!named && !GetClassRecord(entry.world, entry.key) && sMWClassMgr->GetClassInfo(entry.world, entry.classId))
+            setAside.push_back(entry);
+    }
+    book.setAside.swap(setAside);
     if (book.waiting.size() > MW_CLASS_BOOK_WAITING_MAX)
         book.waiting.resize(MW_CLASS_BOOK_WAITING_MAX);
     // Lane Core N1: a module's name is capped at 32 bytes, cut on a UTF-8 character boundary, so 0x559 stays bounded
@@ -110,12 +124,12 @@ void Player::SendClassBook()
     BuildClassBook(book);
 
     uint8 const hereWorld = IsInWorld() ? MapWorlds::GetWorldOfMap(GetMapId()) : uint8(MW_WORLD_AZEROTH);
-    WorldPacket data(SMSG_MW_CLASS_BOOK, 8 + book.held.size() * 22 + MW_SAVED_PAIRS_MAX * 24 + m_mwClassSet.worldSets.size() * 8);
+    WorldPacket data(SMSG_MW_CLASS_BOOK, 8 + (book.held.size() + book.setAside.size()) * 22 + MW_SAVED_PAIRS_MAX * 24 + m_mwClassSet.worldSets.size() * 8);
     data << uint8(MW_CLASS_BOOK_PACKET_VERSION);
     data << uint8(sMWClassMgr->GetPlayerRequestLevel(hereWorld));     // Δ2: the level of the world stood on
     data << uint8(0xFF);                                                // Δ1: every Secondary unlocked
 
-    data << uint16(book.held.size());
+    data << uint16(book.held.size() + book.setAside.size());
     for (std::size_t i = 0; i < book.held.size(); ++i)
     {
         MWClassBook::Held const& held = book.held[i];
@@ -163,6 +177,22 @@ void Player::SendClassBook()
         }
         data << uint8(row.world) << uint16(row.classId) << uint32(row.key) << uint8(row.level) << uint8(std::max(row.peakLevel, row.level))
              << uint8(flags) << uint8(held.stage) << uint32(xp) << uint32(xpNext);
+    }
+    // T1374: the classes set aside without a record, with the level they come back with.  No native or imported flag; dormant, the Bonus's slot flag
+    // (a Bonus needs no record: D5) and the experience bar as for a record
+    for (MWClassBook::SetAside const& entry : book.setAside)
+    {
+        MWClassId const cls(entry.world, entry.classId);
+        uint32 const top = std::min<uint32>(sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL), Player::GetClassMaxLevel(cls));
+        uint8 flags = HasClassMatrixAttributes() && !IsClassOpen(cls) ? 0x04 : 0;
+        MWActiveClass const& bonus = m_mwClassSet.slots[MW_CLASS_SLOT_BONUS];
+        if (bonus.IsSet() && bonus.cls == cls && bonus.key == entry.key)
+            flags |= uint8(0x10 << MW_CLASS_SLOT_BONUS);
+        uint32 xpNext = 0;
+        if (!sMWClassMgr->IsClassProgressOwnedByWorld(cls) && entry.level < top)
+            xpNext = sObjectMgr->GetXPForLevel(entry.level);
+        data << uint8(entry.world) << uint16(entry.classId) << uint32(entry.key) << uint8(entry.level) << uint8(entry.level) << uint8(flags) << uint8(0)
+             << uint32(entry.xp) << uint32(xpNext);
     }
 
     uint8 pairCount = 0;
