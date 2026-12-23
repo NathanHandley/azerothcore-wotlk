@@ -28,6 +28,7 @@
 #include "GridNotifiers.h"
 #include "Log.h"
 #include "MWLevelGap.h"
+#include "MWStunAvoidance.h"
 #include "MWMeta.h"
 #include "MapMgr.h"
 #include "MiscPackets.h"
@@ -3682,7 +3683,7 @@ SpellMissInfo WorldObject::MagicSpellHitResult(Unit* victim, SpellInfo const* sp
         return SPELL_MISS_RESIST;
 
     // cast by caster in front of victim
-    if (!victim->HasUnitState(UNIT_STATE_STUNNED) && (victim->HasInArc(M_PI, this) || victim->HasIgnoreHitDirectionAura()))
+    if ((!victim->HasUnitState(UNIT_STATE_STUNNED) || MWStunAvoidance::KeepsAvoidance(victim)) && (victim->HasInArc(M_PI, this) || victim->HasIgnoreHitDirectionAura()))
     {
         int32 deflect_chance = victim->GetTotalAuraModifier(SPELL_AURA_DEFLECT_SPELLS) * 100;
         tmp += deflect_chance;
