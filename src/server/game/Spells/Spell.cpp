@@ -3707,7 +3707,9 @@ SpellCastResult Spell::prepare(SpellCastTargets const* targets, AuraEffect const
     }
 
     //Prevent casting at cast another spell (ServerSide check)
-    if (!HasTriggeredCastFlag(TRIGGERED_IGNORE_CAST_IN_PROGRESS) && unitCaster && unitCaster->IsNonMeleeSpellCast(false, true, true, m_spellInfo->Id == 75) && m_cast_count)
+    // MergedWorlds T1331: not Auto Shot.  It becomes the held repeat spell and shoots after the cast (Unit::_UpdateAutoRepeatSpell waits for it).
+    // Refused, it would never come back: the client goes on believing it runs and doesn't send it again
+    if (!HasTriggeredCastFlag(TRIGGERED_IGNORE_CAST_IN_PROGRESS) && unitCaster && m_spellInfo->Id != 75 && unitCaster->IsNonMeleeSpellCast(false, true, true) && m_cast_count)
     {
         SendCastResult(SPELL_FAILED_SPELL_IN_PROGRESS);
         finish(false);
