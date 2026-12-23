@@ -3614,7 +3614,11 @@ Item* Player::_StoreItem(uint16 pos, Item* pItem, uint32 count, bool clone, bool
                 AddKnownCurrency(pItem->GetEntry());
         }
         else
+        {
             pBag->StoreItem(slot, pItem, update);
+            if (uint8 block = 0, world = 0; GetWorldContainerOfAddress(bag, block, world) && block == WORLD_CONTAINER_CLASS_EQUIPMENT)
+                _OnWornItemPlaced(pItem, slot, int8(bag - WORLD_CONTAINER_ADDRESS_CLASS_EQUIPMENT));    // MergedWorlds T1330
+        }
 
         if (IsInWorld() && update)
         {
@@ -3884,7 +3888,10 @@ void Player::VisualizeItem(uint8 slot, Item* pItem)
     pItem->SetContainer(nullptr);
 
     if (slot < EQUIPMENT_SLOT_END)
+    {
+        _OnWornItemPlaced(pItem, slot, -1);                 // MergedWorlds T1330: its mark, before any effect of it
         SetVisibleItemSlot(slot, pItem);
+    }
 
     pItem->SetState(ITEM_CHANGED, this);
 
@@ -3920,7 +3927,7 @@ void Player::RemoveItem(uint8 bag, uint8 slot, bool update)
                 ItemTemplate const* pProto = pItem->GetTemplate();
                 // item set bonuses applied only at equip and removed at unequip, and still active for broken items
 
-                if (pProto && pProto->ItemSet)
+                if (pProto && pProto->ItemSet && !pItem->IsAsleep())    // T1330: a sleeping one counts in no set
                     RemoveItemsSetItem(this, pProto);
 
                 _ApplyItemMods(pItem, slot, false);
@@ -3964,6 +3971,7 @@ void Player::RemoveItem(uint8 bag, uint8 slot, bool update)
         else if (Bag* pBag = GetBagByPos(bag))
             pBag->RemoveItem(slot, update);
 
+        pItem->RemoveFlag(ITEM_FIELD_FLAGS, ITEM_FIELD_FLAG_MW_ASLEEP);     // MergedWorlds T1330: only a worn item, or one in a class's row, sleeps
         pItem->SetGuidValue(ITEM_FIELD_CONTAINED, ObjectGuid::Empty);
         // pItem->SetGuidValue(ITEM_FIELD_OWNER, ObjectGuid::Empty); not clear owner at remove (it will be set at store). This used in mail and auction code
         pItem->SetSlot(NULL_SLOT);
@@ -4069,7 +4077,7 @@ void Player::DestroyItem(uint8 bag, uint8 slot, bool update)
                 ItemTemplate const* pProto = pItem->GetTemplate();
 
                 // item set bonuses applied only at equip and removed at unequip, and still active for broken items
-                if (pProto && pProto->ItemSet)
+                if (pProto && pProto->ItemSet && !pItem->IsAsleep())    // T1330: a sleeping one counts in no set
                     RemoveItemsSetItem(this, pProto);
 
                 _ApplyItemMods(pItem, slot, false);
@@ -5242,7 +5250,7 @@ void Player::SendEquipError(InventoryResult msg, Item* pItem, Item* pItem2, uint
             case EQUIP_ERR_PURCHASE_LEVEL_TOO_LOW:
             {
                 ItemTemplate const* proto = pItem ? pItem->GetTemplate() : sObjectMgr->GetItemTemplate(itemid);
-                data << uint32(proto ? proto->RequiredLevel : 0);
+                data << uint32(GetItemRequiredLevelHere(proto));     // MergedWorlds T1330
                 break;
             }
             case EQUIP_ERR_EVENT_AUTOEQUIP_BIND_CONFIRM:    // no idea about this one...

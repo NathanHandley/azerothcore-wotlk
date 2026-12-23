@@ -8949,7 +8949,7 @@ void Player::_RemoveAllItemMods()
                 continue;
 
             // item set bonuses not dependent from item broken state
-            if (proto->ItemSet)
+            if (proto->ItemSet && !m_items[i]->IsAsleep())  // T1330
                 RemoveItemsSetItem(this, proto);
 
             if (m_items[i]->GivesNothing() || !CanUseAttackType(GetAttackBySlot(i)))
@@ -13570,6 +13570,9 @@ void Player::SendInstanceResetWarning(uint32 mapid, Difficulty difficulty, uint3
 
 void Player::ApplyEquipCooldown(Item* pItem)
 {
+    if (m_mwOutsideSwitching)                               // MergedWorlds T1330: no hand of the player put it on
+        return;
+
     if (pItem->GetTemplate()->HasFlag(ITEM_FLAG_NO_EQUIP_COOLDOWN))
         return;
 

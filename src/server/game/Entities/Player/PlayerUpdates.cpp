@@ -399,6 +399,10 @@ void Player::Update(uint32 p_time)
     if (m_mwOwnedLevelCheck)
         _UpdateOwnedPrimaryLevel();
 
+    // MergedWorlds T1330: items below their level outside Norrath, when something asked, once the level above is settled
+    if (m_mwOutsideLevelCheck || m_mwOutsideRetryTimer)
+        _UpdateOutsideLevels(p_time);
+
     // MergedWorlds class system, stage 6 chunk 6.2: a level, record or skill change that reached no other safe point (a level set by another path, a
     // skill line lost with a learned spell on it) has the learned spells' states worked out here
     ProcessClassSpellsChange();

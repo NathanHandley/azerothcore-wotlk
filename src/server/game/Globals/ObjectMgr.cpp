@@ -3922,9 +3922,11 @@ void ObjectMgr::LoadItemTemplates()
 
     // MergedWorlds: the world of every template, the vault's included
     for (ItemTemplateContainer::iterator itr = _itemTemplateStore.begin(); itr != _itemTemplateStore.end(); ++itr)
+    {
         itr->second.World = MWWorlds::GetItemWorld(itr->first);
         if (MWItemOutsideLevelEntry const* outside = sMWItemOutsideLevelStore.LookupEntry(itr->first))    // T1330
             itr->second.OutsideLevel = outside->MinLevel;
+    }
 
     // pussywizard:
     {

@@ -2287,8 +2287,13 @@ public:
     // is at most that class's effective level.  EQUIP_ERR_OK or the refusal; reason (optional) says why in words
     // R8a-2 (W2, T809): handlerCode (optional) is set true only when the refusal's code is the world handler's own (GetEquipRefusalResult answered a code
     // other than the stock one; never with no module), and handlerText (optional) then holds ClassMayWearItem's raw text, for the senders to print
+    // intoRow (T1330): the item only goes into the class's row, where another class's item is the active one: its level outside Norrath isn't asked
     [[nodiscard]] InventoryResult CanClassWearItem(uint8 classSlot, ItemTemplate const* proto, bool atLoad, uint8 group = 0xFF, std::string* reason = nullptr,
-        bool* handlerCode = nullptr, std::string* handlerText = nullptr) const;
+        bool* handlerCode = nullptr, std::string* handlerText = nullptr, bool intoRow = false) const;
+    // MergedWorlds T1330 (PlayerOutsideLevel.cpp): the level an item asks for on this character's map, and whether a wearer of that level is below an
+    // item's level outside Norrath
+    [[nodiscard]] uint32 GetItemRequiredLevelHere(ItemTemplate const* proto) const;
+    [[nodiscard]] bool IsBelowOutsideLevel(ItemTemplate const* proto, uint8 level) const;
     // R8a-2 (W2): the code to send for a refusal of world's (MWClassWorldHandler::GetEquipRefusalResult), clamped: no handler, EQUIP_ERR_OK or
     // EQUIP_ERR_CANT_EQUIP_LEVEL_I give stockResult, and so does EQUIP_ERR_CANT_DO_RIGHT_NOW on either side (a stockResult of CANT_DO_RIGHT_NOW is never
     // remapped, and the handler can never produce it: SpellEffects' item conversion treats it as success).  changed (optional) is set to whether the
@@ -3136,7 +3141,7 @@ public:
     [[nodiscard]] bool IsWorldLevelClamped() const { return m_mwClassSet.worldClampLevel != 0; }
     [[nodiscard]] uint8 GetUnclampedLevel() const { return IsWorldLevelClamped() ? m_mwClassSet.ownLevel : GetLevel(); }
     [[nodiscard]] uint8 GetLevelForMap(uint32 mapId) const;
-    void RequestWorldLevelClampCheck() { m_mwWorldClampCheck = true; }
+    void RequestWorldLevelClampCheck() { m_mwWorldClampCheck = true; if (m_mwHasOutsideItem) m_mwOutsideLevelCheck = true; }
     void LiftWorldLevelClamp(bool announce = false);
     // The highest level a class's own level can reach: its world's mw_world.max_level (and its mw_class.max_level), never above the configured
     // max player level.  Stage 10 chunk 10.1: for a class whose world owns its progress the world's and the class's only (the server's max is the
@@ -5255,6 +5260,14 @@ protected:
     void _RequeueItemLast(Item* item);
     void _OnClassItemLeftStock(Item* item);
     void _SetEquipChoiceNow(uint8 group, uint8 choice);
+    // MergedWorlds T1330 (PlayerOutsideLevel.cpp): items below their level outside Norrath
+    void _UpdateOutsideLevels(uint32 diff);
+    void _OnWornItemPlaced(Item* item, uint8 group, int8 classSlot);
+    void _SetItemAsleep(Item* item, uint8 slot, bool asleep);
+    [[nodiscard]] bool _ShouldItemSleep(Item const* item, int8 classSlot) const;
+    [[nodiscard]] int8 _GetStockItemWearer(uint8 slot, Item const* item) const;
+    [[nodiscard]] Item* _GetGroupItemOfChoice(uint8 group, uint8 choice) const;
+    [[nodiscard]] uint32 _GetGroupsPushedOutBy(uint8 group, Item const* item) const;
     // MW-DEV R8a-6 (W7): the off hand's _CanOffhandGoHome / _SendOffhandHome for any stock slot 0-18 (a covered item goes home as the off hand does)
     bool _CanStockItemGoHome(uint8 slot) const;
     bool _SendStockItemHome(uint8 slot);
@@ -6085,6 +6098,15 @@ private:
     std::array<float, MW_META_BONUS_SLOTS> m_mwMetaBonus = { };   // 30-M3a-core: the Meta bonus vector (GetMetaBonus), all 0 until a compute
     MWClassId m_mwLentAnnounced[MAX_MW_CLASS_SLOTS];  // 31-B22: the lent class last announced per slot (unset: none)
     uint16 m_mwClassListPlace = 0xFFFF;   // Stage 10 chunk 10.7: (world << 8 | plane) of the class list last sent in the world, 0xFFFF none (SendClassList)
+    // MergedWorlds T1330 (PlayerOutsideLevel.cpp): a worn item or one in a class's row has a level outside Norrath (else a crossing costs this one
+    // look); a check is asked for; the switches of a check run now; the retry of a refused one; the sleeping items the player was told of, and
+    // whether another one stood in for it then
+    bool m_mwHasOutsideItem = false;
+    bool m_mwOutsideLevelCheck = false;
+    bool m_mwOutsideSwitching = false;
+    uint32 m_mwOutsideRetryTimer = 0;
+    uint32 m_mwOutsideRetryDelay = 0;
+    std::vector<std::pair<ObjectGuid, bool>> m_mwOutsideTold;
     bool m_mwWorldClampCheck = false;     // Stage 3b-2: work the world clamp out at the next update (RequestWorldLevelClampCheck)
     bool m_mwClassByteIsStandIn = false;  // Stage 5b (chunk 5b.1): the class byte stands in for a Primary of another world (IsClassByteStandIn)
     uint32 m_mwFormPowerMask = 0;         // MergedWorlds powers: a game identity form's power mask (SetFormPowerMask), 0 outside a form

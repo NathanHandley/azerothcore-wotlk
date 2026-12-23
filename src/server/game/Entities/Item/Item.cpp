@@ -33,6 +33,9 @@
 
 void AddItemsSetItem(Player* player, Item* item)
 {
+    if (item->IsAsleep())                                   // MergedWorlds T1330: a sleeping one counts in no set
+        return;
+
     ItemTemplate const* proto = item->GetTemplate();
     uint32 setid = proto->ItemSet;
 

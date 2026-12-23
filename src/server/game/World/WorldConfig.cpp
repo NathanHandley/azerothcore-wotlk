@@ -543,6 +543,9 @@ void WorldConfig::BuildConfigCache()
     SetConfigValue<bool>(CONFIG_MW_LEVEL_GAP_ENABLED, "MW.LevelGap.Enable", true);
     SetConfigValue<uint32>(CONFIG_MW_LEVEL_GAP_LEVELS, "MW.LevelGap.Levels", 15, ConfigValueCache::Reloadable::Yes, [](uint32 const& value) { return value >= 1; }, ">= 1");
 
+    // MergedWorlds T1330: dropped EverQuest items keep their own minimum level outside Norrath (PlayerOutsideLevel.cpp)
+    SetConfigValue<bool>(CONFIG_MW_OUTSIDE_LEVEL_ENABLED, "MW.OutsideLevel.Enable", true);
+
     SetConfigValue<bool>(CONFIG_ENABLE_INFINITEAMMO, "InfiniteAmmo.Enabled", false);
 
     SetConfigValue<uint32>(CONFIG_DAILY_RBG_MIN_LEVEL_AP_REWARD, "DailyRBGArenaPoints.MinLevel", 71);

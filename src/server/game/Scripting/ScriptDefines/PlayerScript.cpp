@@ -1246,6 +1246,11 @@ void ScriptMgr::OnMWCharacterListSent(WorldSession* session)
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_MW_CHARACTER_LIST_SENT, script->OnMWCharacterListSent(session));
 }
 
+void ScriptMgr::OnPlayerMWWornItemMarksChanged(Player* player)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_MW_WORN_ITEM_MARKS_CHANGED, script->OnPlayerMWWornItemMarksChanged(player));
+}
+
 bool ScriptMgr::CanCreateCharacterWithSections(WorldSession* session, CharacterCreateInfo const& info, std::string& reason)
 {
     CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_CREATE_CHARACTER_WITH_SECTIONS, !script->CanCreateCharacterWithSections(session, info, reason));
