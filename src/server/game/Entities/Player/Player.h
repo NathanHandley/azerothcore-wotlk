@@ -3384,7 +3384,7 @@ public:
     // an entry; not capped
     void CollectSpellOwners(std::vector<MWSpellOwnerEntry>& entries, std::vector<MWSeatedElsewhereEntry>& elsewhere,
         std::array<MWSeatedAbilities, MAX_MW_CLASS_SLOTS>* seated = nullptr) const;
-    // The v1 packet of these entries (the first MW_SPELL_OWNERS_MAX_ENTRIES) and 75e's block (the first MW_SPELL_OWNERS_MAX_ELSEWHERE); the number of
+    // The v1 packet of these entries (at most MW_SPELL_OWNERS_MAX_ENTRIES, the least needed cut first) and 75e's block (the first MW_SPELL_OWNERS_MAX_ELSEWHERE); the number of
     // entries written
     static uint32 SerializeSpellOwners(std::vector<MWSpellOwnerEntry> const& entries, std::vector<MWSeatedElsewhereEntry> const& elsewhere, WorldPacket& data);
     // CollectSpellOwners and SerializeSpellOwners; the full counts (above the caps when the packet was cut).  Reads only
