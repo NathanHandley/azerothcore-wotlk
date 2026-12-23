@@ -5538,3 +5538,29 @@ MW.SpellPower.Percent = 1
 
 #
 ###################################################################################################
+
+###################################################################################################
+# MERGEDWORLDS LEVEL GAP (T1328)
+#
+#    MW.LevelGap.Enable
+#        Description: 1: between a player and a Warcraft or EverQuest creature at least
+#                     MW.LevelGap.Levels levels above him, the creature's swings, abilities and spells
+#                     always land (a shield still blocks its value, armor and absorbs still count), and
+#                     the player's always miss. Pets, totems and charmed creatures count as their player.
+#                     Not for training dummies, vehicles, friendly creatures, a player in GM mode, or the
+#                     creatures of Ragnarok Online and City of Heroes. Read at each hit (.reload config
+#                     is enough).
+#        Default:     1 - (On)
+#                     0 - (Off)
+
+MW.LevelGap.Enable = 1
+
+#
+#    MW.LevelGap.Levels
+#        Description: The creature's level minus the player's from which the rule holds. At least 1.
+#        Default:     15
+
+MW.LevelGap.Levels = 15
+
+#
+###################################################################################################

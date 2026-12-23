@@ -11,6 +11,7 @@
 #include "ItemTemplate.h"
 #include "Log.h"
 #include "MWAbilityLink.h"
+#include "MWLevelGap.h"
 #include "MWMeta.h"
 #include "MWMetaMelee.h"
 #include "MWWorlds.h"
@@ -649,6 +650,10 @@ namespace
     {
         if (target->IsCreature() && target->ToCreature()->IsEvadingAttacks())
             return MELEE_HIT_EVADE;
+
+        // T1328: no hit lands on a creature many levels above the player
+        if (MWLevelGap::GetRule(player, target) == MWLevelGap::Rule::NeverLands)
+            return MELEE_HIT_MISS;
 
         // T1314, Meta 68 Careful Strikes: a melee hit always lands and never crits (Unit::RollMeleeOutcomeAgainst)
         if (MWMetaMelee::IsCarefulHit(player, nullptr, attType))
