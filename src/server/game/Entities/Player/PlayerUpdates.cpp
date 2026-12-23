@@ -2606,6 +2606,11 @@ uint32 Player::GetSpellQueueWindow() const
 
 bool Player::CanExecutePendingSpellCastRequest(SpellInfo const* spellInfo)
 {
+    // MergedWorlds T1331: Auto Shot never waits in the queue, where it could shoot at a target the player has left since.  A cast in progress
+    // doesn't refuse it (Spell::prepare), and it has no cooldown and no global cooldown to wait for
+    if (spellInfo->Id == 75)
+        return true;
+
     if (GetGlobalCooldownMgr().HasGlobalCooldown(spellInfo))
         return false;
 
