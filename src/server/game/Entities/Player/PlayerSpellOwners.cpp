@@ -32,6 +32,7 @@
 #include "WorldPacket.h"
 #include "WorldSession.h"
 #include <algorithm>
+#include <array>
 #include <chrono>
 
 void Player::CollectSpellOwners(std::vector<MWSpellOwnerEntry>& entries, std::vector<MWSeatedElsewhereEntry>& elsewhere,
@@ -134,20 +135,51 @@ void Player::CollectSpellOwners(std::vector<MWSpellOwnerEntry>& entries, std::ve
         { return a.spellId == b.spellId; }), elsewhere.end());
 }
 
+namespace
+{
+    // T1367: how much the client misses an entry that is cut from SMSG_MW_SPELL_OWNERS.  0: a seated class's spell (its chapter and its links need the
+    // owner) or a world teleport with a state to show.  1: a character-wide spell the spell book lists (its group).  2: nothing, either the book never
+    // lists it (a recipe, a hidden spell) or it has no owner and no reason, which the client reads as a missing entry anyway (the group Other)
+    std::size_t GetSpellOwnerEntryRank(MWSpellOwnerEntry const& entry)
+    {
+        if (entry.ownerMask != 0 || entry.travel != 0)
+            return 0;
+        if (entry.charWide == 0)
+            return 2;
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(entry.spellId);
+        return spellInfo && !spellInfo->HasAttribute(SpellAttr0(SPELL_ATTR0_IS_TRADESKILL | SPELL_ATTR0_DO_NOT_DISPLAY)) ? 1 : 2;
+    }
+}
+
 uint32 Player::SerializeSpellOwners(std::vector<MWSpellOwnerEntry> const& entries, std::vector<MWSeatedElsewhereEntry> const& elsewhere, WorldPacket& data)
 {
     // MW-DEV 75a (PLAN-75a Rev 1 MF1), little endian: u8 version 1, u16 count, u8 entrySize 9, count x (u32 spellId, u8 ownerMask, u8 world,
     // u16 charWide, u8 travel: 75b-TRAVEL).  A reader skips the bytes past entrySize in each entry; a later version appends fields to each entry or blocks after the entries.
-    // At most MW_SPELL_OWNERS_MAX_ENTRIES: the cut is by spellId, so the high-band MW spells go first (MF3; the caller logs it)
+    // At most MW_SPELL_OWNERS_MAX_ENTRIES (the caller logs a cut).  T1367: a cut takes what the client doesn't miss first (GetSpellOwnerEntryRank), so a
+    // seated class's spell keeps its chapter and its links; the kept entries stay sorted by spellId, and a list within the cap is sent as it is
     // MW-DEV 75e: then the block of what can't be used here: u16 count, u8 size 7, count x (u32 spellId, u8 slot, u8 world, u8 reason), at most
     // MW_SPELL_OWNERS_MAX_ELSEWHERE, cut by spellId too.  A reader skips the bytes past its size; a later block follows it
     uint32 const count = uint32(std::min<std::size_t>(entries.size(), MW_SPELL_OWNERS_MAX_ENTRIES));
+    std::vector<MWSpellOwnerEntry> kept;
+    if (entries.size() > count)
+    {
+        // The rank first, then the spellId; each rank is asked once
+        std::array<std::vector<MWSpellOwnerEntry>, 3> byRank;
+        for (MWSpellOwnerEntry const& entry : entries)
+            byRank[GetSpellOwnerEntryRank(entry)].push_back(entry);
+        kept.reserve(entries.size());
+        for (std::vector<MWSpellOwnerEntry> const& rankEntries : byRank)
+            kept.insert(kept.end(), rankEntries.begin(), rankEntries.end());
+        kept.resize(count);
+        std::sort(kept.begin(), kept.end(), [](MWSpellOwnerEntry const& a, MWSpellOwnerEntry const& b) { return a.spellId < b.spellId; });
+    }
+    std::vector<MWSpellOwnerEntry> const& sent = kept.empty() ? entries : kept;
     data << uint8(MW_SPELL_OWNERS_PACKET_VERSION);
     data << uint16(count);
     data << uint8(MW_SPELL_OWNERS_ENTRY_SIZE);
     for (uint32 i = 0; i < count; ++i)
     {
-        MWSpellOwnerEntry const& entry = entries[i];
+        MWSpellOwnerEntry const& entry = sent[i];
         data << uint32(entry.spellId);
         data << uint8(entry.ownerMask);
         data << uint8(entry.world);
@@ -210,7 +242,7 @@ void Player::SendSpellOwners(bool force, char const* why)
     if (fullCount > MW_SPELL_OWNERS_MAX_ENTRIES && !m_mwSpellOwnersCapLogged)
     {
         m_mwSpellOwnersCapLogged = true;
-        LOG_ERROR("server.mwclass", "Player::SendSpellOwners: player {} ({}) has {} spell owner entries, above the cap of {}: {} dropped (the highest spell ids)",
+        LOG_ERROR("server.mwclass", "Player::SendSpellOwners: player {} ({}) has {} spell owner entries, above the cap of {}: {} dropped (what the spell book doesn't need first)",
             GetName(), GetGUID().GetCounter(), fullCount, uint32(MW_SPELL_OWNERS_MAX_ENTRIES), fullCount - count);
     }
     uint32 const elsewhereCount = std::min<uint32>(fullElsewhereCount, MW_SPELL_OWNERS_MAX_ELSEWHERE);
