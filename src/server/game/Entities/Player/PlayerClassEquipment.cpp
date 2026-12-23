@@ -2141,6 +2141,15 @@ void Player::_SetEquipChoiceNow(uint8 group, uint8 choice)
     m_mwClassSet.equipChoiceDirty = true;
 }
 
+// T1330: the player asked for the choice that is live already.  If a stand-in made it, it is the player's from now on, and what it pushed out is asked again
+void Player::_KeepLentChoice(uint8 group)
+{
+    if (group >= MW_EQUIP_GROUP_COUNT || m_mwOutsideSwitching || m_mwClassSet.equipOwnChoice[group] == MW_EQUIP_CHOICE_KEEP)
+        return;
+    _SetEquipChoiceNow(group, m_mwClassSet.equipChoice[group]);
+    m_mwOutsideLevelCheck = true;
+}
+
 // Section 4.4
 InventoryResult Player::SetEquipmentChoice(uint8 group, uint8 choice, std::string* reason)
 {
@@ -2176,6 +2185,7 @@ InventoryResult Player::SetEquipmentChoice(uint8 group, uint8 choice, std::strin
             SetReason(reason, "the chosen class's item is in its container (a breach: .mwequip check)");
             return EQUIP_ERR_ITEMS_CANT_BE_SWAPPED;
         }
+        _KeepLentChoice(group);
         SendClassEquipment();
         return EQUIP_ERR_OK;
     }
@@ -3582,6 +3592,7 @@ InventoryResult Player::_SetNoStockGroupChoice(uint8 group, uint8 choice, std::s
     uint8 const oldChoice = m_mwClassSet.equipChoice[group];
     if (choice == oldChoice)
     {
+        _KeepLentChoice(group);
         SendClassEquipment();
         return EQUIP_ERR_OK;
     }
@@ -3906,6 +3917,8 @@ bool Player::WearEquipSet(uint8 index, std::string* reason, uint32* changedOut, 
         }
         if (m_mwClassSet.equipChoice[g] != choice)
             wanted[g] = true;
+        else
+            _KeepLentChoice(g);                             // T1330: the set names the stand-in's class
     }
 
     // The order (D934, re-derived for R8a-6): every group that is not a hand and whose target covers nothing, then the covering ones, then Ranged,
