@@ -34,9 +34,9 @@
 // The pair rows of before stage 8 (mw_character_combo_inventory) are an INBOX: the legacy import still writes worn rows there, and the placement
 // below empties it into class sets (research 12 section 5.4 c): each row's item goes to its pair's class of its world, at the row's group; among the
 // rows that want one free (class, group), the higher item level wins, then the lower item guid; the losers go to the bags, and to the item error
-// mail only when the bags are full.  Such a mail is the item error mail: it lives 30 days (90 when the character's account is a game master's) and is
-// then DELETED WITH ITS ITEMS, with no returned mail (the owner's answer Y3; MailMgr::ReturnOrDeleteOldMails never returns a mail with the game
-// master stationery).
+// mail only when the bags are full.  Such a mail is the item error mail with a life of ten years (MW_KEPT_MAIL_LIFE_DAYS;
+// T1369, the owner 2026-12-23: "10 years", in place of the answer Y3 of 2026-12-02, 30 days), then deleted with its items, with no returned mail
+// (MailMgr::ReturnOrDeleteOldMails never returns a mail with the game master stationery).
 //
 // The changeover (research 12 section 5.4): a character's first login with this chunk derives an owner for every worn item (the first class of its
 // world that may wear it), takes off a worn item no active class may wear (ask 8, the owner's Y1: the bags, the mail when they are full), empties
@@ -208,7 +208,7 @@ namespace
             case EQUIP_TO_ROW: return Acore::StringFormat("a kind 1 row of class ({}, {}) at group {} ({}), not active", uint32(placement.toWorld), placement.toKey,
                 uint32(placement.toGroup), GetEquipGroupName(placement.toGroup));
             case EQUIP_TO_BAGS: return Acore::StringFormat("the bags (bag {}, slot {})", uint32(placement.toBag), uint32(placement.toBagSlot));
-            case EQUIP_TO_MAIL: return Acore::StringFormat("the item error mail {} (30 days, 90 on a game master's account, then deleted with its items)", placement.mailIndex + 1);
+            case EQUIP_TO_MAIL: return Acore::StringFormat("the item error mail {} (it lasts ten years)", placement.mailIndex + 1);
             default: return "nowhere";
         }
     }
@@ -1518,9 +1518,9 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
     for (uint32& mailId : mailIds)
         mailId = sObjectMgr->GenerateMailID();
     time_t const deliverTime = GameTime::GetGameTime().count();
-    // The item error mail's life (Y3): 30 days, 90 when the character's own session is a game master's, as MailDraft::SendMailTo gives an online
-    // sender's own mail; then deleted with its items (the game master stationery is never returned)
-    time_t const expireTime = deliverTime + (GetSession() && GetSession()->GetSecurity() ? 90 : 30) * DAY;
+    // T1369: ten years, as the dormant mail's (the owner, 2026-12-23): no gear is lost because its letter ran out.  A kept mail by IsMWKeptMail (Mail.h),
+    // which this life, the GM stationery, MAIL_CHECK_MASK_COPIED and the self-sender make; keep them in step
+    time_t const expireTime = deliverTime + time_t(MW_KEPT_MAIL_LIFE_DAYS) * DAY;
     std::string const mailSubject = GetSession() ? GetSession()->GetAcoreString(LANG_NOT_EQUIPPED_ITEM) : std::string("Not equipped item");
     std::string const mailBody = "There were problems with equipping item(s).";
     for (uint32 m = 0; m < mailCount; ++m)
@@ -1785,7 +1785,7 @@ void Player::_LoadClassEquipment(PreparedQueryResult classItems, PreparedQueryRe
         // Chunk 9.2b: an item that went down the overflow order names the inventory it is in
         uint8 bagsInventory = 0;
         int8 bagsPlace = -1;
-        std::string const where = placement.to != EQUIP_TO_BAGS ? std::string("your mailbox (your bags are full; the mail lasts 30 days, 90 on a game master's account, and is then deleted with its items)")
+        std::string const where = placement.to != EQUIP_TO_BAGS ? std::string("your mailbox (your bags are full; the mail does not expire)")
             : GetCarriedAddressInfo(placement.toBag, bagsInventory, bagsPlace) ? Acore::StringFormat("your {} bags", GetCarriedInventoryDisplayName(bagsInventory, true))
             : std::string("your bags");
         std::string const from = placement.from == EQUIP_FROM_INBOX ? "your stored gear" : "your equipment";
