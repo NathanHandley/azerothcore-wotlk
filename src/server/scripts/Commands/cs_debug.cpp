@@ -2659,6 +2659,10 @@ public:
                 sMWClassMgr->GetClassName(MWClassId(row.world, row.classId)), uint32(row.level), uint32(row.peakLevel), player->IsClassRecordDormant(row) ? " dormant" : "",
                 seat, uint32(book.held[i].stage));
         }
+        for (MWClassBook::SetAside const& entry : book.setAside)
+            handler->PSendSysMessage("mwclass book: set aside ({}, {}) key {} {} level {} xp {}{}", uint32(entry.world), entry.classId, entry.key,
+                sMWClassMgr->GetClassName(MWClassId(entry.world, entry.classId)), uint32(entry.level), entry.xp,
+                player->GetBonusClass().IsSet() && player->GetBonusClass().cls == MWClassId(entry.world, entry.classId) ? " Bonus" : "");
         for (uint8 i = 0; i < MW_SAVED_PAIRS_MAX; ++i)
             if (MWSavedPair const* pair = player->GetSavedPair(i))
                 handler->PSendSysMessage("mwclass book: pair {} \"{}\" {} / {}", uint32(i), pair->name, sMWClassMgr->GetClassName(pair->primary),
