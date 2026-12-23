@@ -1378,6 +1378,12 @@ void AuraEffect::CleanupTriggeredSpells(Unit* target)
     if (tProto->GetDuration() != -1)
         return;
 
+    // MergedWorlds (T1328 point 20): a meal's buff outlasts the meal. A converted spell has duration -1 in the DBC and its real one only on the aura
+    // (OnCalcMaxDuration), so the aura is asked. Only for what ends on standing up: what a song or another effect triggers still ends with it
+    if (m_spellInfo->AuraInterruptFlags & AURA_INTERRUPT_FLAG_NOT_SEATED)
+        if (Aura const* triggered = target->GetAura(tSpellId, GetCasterGUID()); triggered && triggered->GetMaxDuration() > 0)
+            return;
+
     // needed for spell 43680, maybe others
     /// @todo: is there a spell flag, which can solve this in a more sophisticated way?
     if (m_spellInfo->Effects[GetEffIndex()].ApplyAuraName == SPELL_AURA_PERIODIC_TRIGGER_SPELL &&
