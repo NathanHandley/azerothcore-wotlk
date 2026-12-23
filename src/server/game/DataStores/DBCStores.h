@@ -177,6 +177,7 @@ extern DBCStorage <SpellRuneCostEntry>           sSpellRuneCostStore;
 extern DBCStorage <SpellShapeshiftFormEntry>     sSpellShapeshiftFormStore;
 extern DBCStorage <SpellEntry>                   sSpellStore;
 extern DBCStorage <SpellExtendedEffectsEntry>    sSpellExtendedEffectsStore; // MergedWorlds extended-effects
+extern DBCStorage <MWItemOutsideLevelEntry>      sMWItemOutsideLevelStore; // MergedWorlds T1330 (read through ItemTemplate::OutsideLevel)
 extern DBCStorage <MWWorldIDRangeEntry>          sMWWorldIDRangeStore; // MergedWorlds world ranges (read through MWWorlds.h)
 extern DBCStorage <MWPowerTypeEntry>             sMWPowerTypeStore; // MergedWorlds power types (read through MWPowers.h)
 extern DBCStorage <MWLinkExclusionEntry>         sMWLinkExclusionStore; // MergedWorlds 29-L C1: Ability Link exclusions by spell id (MWAbilityLink::IsUtilitySpellId)

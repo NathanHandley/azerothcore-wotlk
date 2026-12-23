@@ -1108,6 +1108,8 @@ bool Player::_RecomputeClassLevels()
         slot.realLevel = realLevel;
         slot.level = level;
     }
+    if (changed && m_mwHasOutsideItem)                      // T1330: an item may have reached its level, or lost it
+        m_mwOutsideLevelCheck = true;
     return changed;
 }
 

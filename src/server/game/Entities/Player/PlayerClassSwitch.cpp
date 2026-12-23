@@ -4510,6 +4510,7 @@ void Player::_PerformClassSwitch()
                     index = BindSwitchCombo(stmt, 0, lowGuid, newCombo);
                     stmt->SetData(index++, g);
                     stmt->SetData(index++, newEquipChoice[g]);
+                    stmt->SetData(index++, uint8(MW_EQUIP_CHOICE_KEEP));    // T1330: the pair starts from the player's own choices (the select)
                     trans->Append(stmt);
                 }
             }
@@ -4771,6 +4772,7 @@ void Player::_PerformClassSwitch()
     {
         for (uint8 g = 0; g < MW_EQUIP_GROUP_COUNT; ++g)
             m_mwClassSet.equipChoice[g] = newEquipChoice[g];
+        m_mwClassSet.equipOwnChoice.fill(MW_EQUIP_CHOICE_KEEP); // T1330
         m_mwClassSet.equipChoiceStoredMask = newEquipGroups;
         m_mwClassSet.equipChoiceDirty = false;
     }

@@ -11,8 +11,10 @@
 #include "ItemTemplate.h"
 #include "Log.h"
 #include "MWAbilityLink.h"
+#include "MWLevelGap.h"
 #include "MWMeta.h"
 #include "MWMetaMelee.h"
+#include "MWStunAvoidance.h"
 #include "MWWorlds.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
@@ -58,7 +60,7 @@ namespace
     Item const* GetSetItem(Player const* player, uint8 classSlot, uint8 group)
     {
         Item const* item = player->GetClassSetItem(classSlot, group);
-        return item && !item->IsBroken() ? item : nullptr;
+        return item && !item->GivesNothing() ? item : nullptr;
     }
 
     void AddRating(Sums& sums, std::initializer_list<CombatRating> ratings, float value)
@@ -650,6 +652,10 @@ namespace
         if (target->IsCreature() && target->ToCreature()->IsEvadingAttacks())
             return MELEE_HIT_EVADE;
 
+        // T1328: no hit lands on a creature many levels above the player
+        if (MWLevelGap::GetRule(player, target) == MWLevelGap::Rule::NeverLands)
+            return MELEE_HIT_MISS;
+
         // T1314, Meta 68 Careful Strikes: a melee hit always lands and never crits (Unit::RollMeleeOutcomeAgainst)
         if (MWMetaMelee::IsCarefulHit(player, nullptr, attType))
             return MELEE_HIT_NORMAL;
@@ -701,7 +707,7 @@ namespace
 
         bool const front = target->HasInArc(float(M_PI), &run.stand) || target->HasIgnoreHitDirectionAura();
         bool const helpless = (target->IsNonMeleeSpellCast(false, false, true) && !target->IsKeepingCombatWhileCasting()) ||
-            target->HasUnitState(UNIT_STATE_CONTROLLED);
+            (target->HasUnitState(UNIT_STATE_CONTROLLED) && !MWStunAvoidance::KeepsAvoidance(target));
         Creature const* creature = target->ToCreature();
         auto avoids = [&](int32 chance, uint32 forbiddenFlag)
         {

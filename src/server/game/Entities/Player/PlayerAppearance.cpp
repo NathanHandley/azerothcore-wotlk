@@ -935,7 +935,7 @@ void Player::_GetLookEntryFor(uint8 world, uint8 slot, Item const* worn, uint32&
     MWAppliedLook const look = handler && (handler->GetSlotMask() & (1u << slot)) ? GetAppliedLook(world, slot) : MWAppliedLook();
     if (look.hidden)
         return;
-    if (worn && !worn->IsBroken())                              // a broken item shows no enchant (as _ApplyItemMods(false) leaves the stored field)
+    if (worn && !worn->GivesNothing())                              // a broken item shows no enchant (as _ApplyItemMods(false) leaves the stored field)
     {
         permEnchant = uint16(worn->GetEnchantmentId(PERM_ENCHANTMENT_SLOT));
         tempEnchant = uint16(worn->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT));

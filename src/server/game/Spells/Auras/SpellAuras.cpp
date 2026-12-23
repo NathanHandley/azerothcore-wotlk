@@ -22,6 +22,7 @@
 #include "GameTime.h"
 #include "GridNotifiers.h"
 #include "Log.h"
+#include "MWLevelGap.h"
 #include "MWMetaMelee.h"
 #include "MWTalentSpells.h"
 #include "ObjectAccessor.h"
@@ -644,6 +645,10 @@ void Aura::UpdateTargetMap(Unit* caster, bool apply)
     std::map<Unit*, uint32> targets;
 
     FillTargetMap(targets, caster);
+
+    // MergedWorlds T1328: an area on the ground or around the caster rolls no hit, and takes no hold of a creature many levels above the player
+    if (caster && (GetType() == DYNOBJ_AURA_TYPE || IsArea()) && !m_spellInfo->IsPositive())
+        std::erase_if(targets, [&](auto const& entry) { return MWLevelGap::GetRule(caster, entry.first, m_spellInfo) == MWLevelGap::Rule::NeverLands; });
 
     UnitList targetsToRemove;
 
@@ -2438,7 +2443,7 @@ uint32 Aura::GetProcEffectMask(AuraApplication* aurApp, ProcEventInfo& eventInfo
                 item = target->ToPlayer()->GetUseableItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
             }
 
-            if (!item || item->IsBroken() || !item->IsFitToSpellRequirements(GetSpellInfo()))
+            if (!item || item->GivesNothing() || !item->IsFitToSpellRequirements(GetSpellInfo()))
                 return 0;
         }
     }

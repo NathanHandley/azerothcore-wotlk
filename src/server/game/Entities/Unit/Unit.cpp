@@ -48,10 +48,12 @@
 #include "MWAbilityLink.h"
 #include "MWCharmSpells.h"
 #include "MWFollow.h"
+#include "MWLevelGap.h"
 #include "MWMeta.h"
 #include "MWMetaLink.h"
 #include "MWMetaMelee.h"
 #include "MWMetaPetKeys.h"
+#include "MWStunAvoidance.h"
 #include "MWTalentSpells.h"
 #include "MWModuleGuardians.h"
 #include "MapMgr.h"
@@ -2071,6 +2073,9 @@ void Unit::CalculateMeleeDamage(Unit* victim, CalcDamageInfo* damageInfo, Weapon
     if (damageInfo->hitOutCome != MELEE_HIT_EVADE)
         sScriptMgr->OnAfterRollMeleeOutcome(this, damageInfo->target, damageInfo->attackType, damageInfo->hitOutCome, damageInfo->mwOutcomeFlags);
 
+    // MergedWorlds T1328: a creature many levels above a player always lands, the player never does
+    MWLevelGap::Apply(this, damageInfo->target, damageInfo->hitOutCome, damageInfo->mwOutcomeFlags);
+
     switch (damageInfo->hitOutCome)
     {
         case MELEE_HIT_EVADE:
@@ -3335,6 +3340,13 @@ MeleeHitOutcome Unit::RollMeleeOutcomeAgainst(Unit const* victim, WeaponAttackTy
         return MELEE_HIT_EVADE;
     }
 
+    // MergedWorlds T1328: a creature many levels above a player always lands, the player never does.  Rolled without the misses, so a crit, a crushing blow
+    // or a block of the shield's value comes as often as the levels give
+    MWLevelGap::Rule const levelGap = MWLevelGap::GetRule(this, victim);
+    if (levelGap == MWLevelGap::Rule::NeverLands)
+        return MELEE_HIT_MISS;
+    bool const mayAvoid = levelGap != MWLevelGap::Rule::AlwaysLands;
+
     // MergedWorlds Meta 68 Careful Strikes: always a plain hit, never a crit
     if (MWMetaMelee::IsCarefulHit(this, nullptr, attType))
         return MELEE_HIT_NORMAL;
@@ -3356,7 +3368,7 @@ MeleeHitOutcome Unit::RollMeleeOutcomeAgainst(Unit const* victim, WeaponAttackTy
     //LOG_DEBUG("entities.unit", "RollMeleeOutcomeAgainst: rolled {}, miss {}, dodge {}, parry {}, block {}, crit {}",
     //    roll, miss_chance, dodge_chance, parry_chance, block_chance, crit_chance);
 
-    tmp = miss_chance;
+    tmp = mayAvoid ? miss_chance : 0;
 
     if (tmp > 0 && roll < (sum += tmp))
     {
@@ -3387,7 +3399,7 @@ MeleeHitOutcome Unit::RollMeleeOutcomeAgainst(Unit const* victim, WeaponAttackTy
         tmp = dodge_chance;
 
         // xinef: if casting or stunned - cant dodge
-        if ((victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+        if (!mayAvoid || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || (victim->HasUnitState(UNIT_STATE_CONTROLLED) && !MWStunAvoidance::KeepsAvoidance(victim)))
             tmp = 0;
 
         if ((tmp > 0)                                        // check if unit _can_ dodge
@@ -3419,7 +3431,7 @@ MeleeHitOutcome Unit::RollMeleeOutcomeAgainst(Unit const* victim, WeaponAttackTy
             tmp = parry_chance;
 
             // xinef: cant parry while casting or while stunned
-            if ((victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+            if (!mayAvoid || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || (victim->HasUnitState(UNIT_STATE_CONTROLLED) && !MWStunAvoidance::KeepsAvoidance(victim)))
                 tmp = 0;
 
             if (tmp > 0                                         // check if unit _can_ parry
@@ -3436,7 +3448,7 @@ MeleeHitOutcome Unit::RollMeleeOutcomeAgainst(Unit const* victim, WeaponAttackTy
             tmp = block_chance;
 
             // xinef: cant block while casting or while stunned
-            if ((victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+            if ((victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || (victim->HasUnitState(UNIT_STATE_CONTROLLED) && !MWStunAvoidance::KeepsAvoidance(victim)))
                 tmp = 0;
 
             if (tmp > 0                                          // check if unit _can_ block
@@ -3672,7 +3684,7 @@ bool Unit::isSpellBlocked(Unit* victim, SpellInfo const* spellProto, WeaponAttac
         blockChance += (int32(GetWeaponSkillValue(attackType)) - int32(victim->GetMaxSkillValueForLevel())) * 0.04f;
 
         // xinef: cant block while casting or while stunned
-        if (blockChance < 0.0f || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+        if (blockChance < 0.0f || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || (victim->HasUnitState(UNIT_STATE_CONTROLLED) && !MWStunAvoidance::KeepsAvoidance(victim)))
             blockChance = 0.0f;
 
         if (roll_chance_f(blockChance))
@@ -3763,7 +3775,7 @@ SpellMissInfo Unit::MeleeSpellHitResult(Unit* victim, SpellInfo const* spellInfo
     if (attType == RANGED_ATTACK)
     {
         // only if in front
-        if (!victim->HasUnitState(UNIT_STATE_STUNNED) && (victim->HasInArc(M_PI, this) || victim->HasIgnoreHitDirectionAura()))
+        if ((!victim->HasUnitState(UNIT_STATE_STUNNED) || MWStunAvoidance::KeepsAvoidance(victim)) && (victim->HasInArc(M_PI, this) || victim->HasIgnoreHitDirectionAura()))
         {
             int32 deflect_chance = victim->GetTotalAuraModifier(SPELL_AURA_DEFLECT_SPELLS) * 100;
             tmp += deflect_chance;
@@ -3844,7 +3856,7 @@ SpellMissInfo Unit::MeleeSpellHitResult(Unit* victim, SpellInfo const* spellInfo
             dodgeChance -= GetTotalAuraModifier(SPELL_AURA_MOD_EXPERTISE) * 25;
 
         // xinef: cant dodge while casting or while stunned
-        if (dodgeChance < 0 || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+        if (dodgeChance < 0 || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || (victim->HasUnitState(UNIT_STATE_CONTROLLED) && !MWStunAvoidance::KeepsAvoidance(victim)))
             dodgeChance = 0;
 
         tmp += dodgeChance;
@@ -3863,7 +3875,7 @@ SpellMissInfo Unit::MeleeSpellHitResult(Unit* victim, SpellInfo const* spellInfo
             parryChance -= GetTotalAuraModifier(SPELL_AURA_MOD_EXPERTISE) * 25;
 
         // xinef: cant parry while casting or while stunned
-        if (parryChance < 0 || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+        if (parryChance < 0 || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || (victim->HasUnitState(UNIT_STATE_CONTROLLED) && !MWStunAvoidance::KeepsAvoidance(victim)))
             parryChance = 0;
 
         tmp += parryChance;
@@ -3876,7 +3888,7 @@ SpellMissInfo Unit::MeleeSpellHitResult(Unit* victim, SpellInfo const* spellInfo
         int32 blockChance = int32(victim->GetUnitBlockChance() * 100.0f) - skillDiff * 4;
 
         // xinef: cant block while casting or while stunned
-        if (blockChance < 0 || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || victim->HasUnitState(UNIT_STATE_CONTROLLED))
+        if (blockChance < 0 || (victim->IsNonMeleeSpellCast(false, false, true) && !victim->IsKeepingCombatWhileCasting()) || (victim->HasUnitState(UNIT_STATE_CONTROLLED) && !MWStunAvoidance::KeepsAvoidance(victim)))
             blockChance = 0;
 
         tmp += blockChance;
@@ -3971,7 +3983,7 @@ float Unit::GetUnitBlockChance() const
         if (player->CanBlock())
         {
             Item* tmpitem = player->GetUseableItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
-            if (tmpitem && !tmpitem->IsBroken() && tmpitem->GetTemplate()->Block)
+            if (tmpitem && !tmpitem->GivesNothing() && tmpitem->GetTemplate()->Block)
                 return GetFloatValue(PLAYER_BLOCK_PERCENTAGE);
         }
         // is player but has no block ability or no not broken shield equipped

@@ -2296,7 +2296,7 @@ void AuraEffect::HandleAuraModShapeshift(AuraApplication const* aurApp, uint8 mo
         // and also HandleAuraModDisarm is not triggered
         if (!target->CanUseAttackType(BASE_ATTACK))
         {
-            if (Item* pItem = target->ToPlayer()->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND))
+            if (Item* pItem = target->ToPlayer()->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND); pItem && !pItem->IsAsleep())   // T1330
             {
                 target->ToPlayer()->_ApplyWeaponDamage(EQUIPMENT_SLOT_MAINHAND, pItem->GetTemplate(), nullptr, apply);
             }
@@ -3176,7 +3176,7 @@ void AuraEffect::HandleAuraModDisarm(AuraApplication const* aurApp, uint8 mode, 
     if (target->IsPlayer() && (!target->IsInFeralForm() || target->GetShapeshiftForm() == FORM_GHOSTWOLF))
     {
         Player* player = target->ToPlayer();
-        if (Item* pItem = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+        if (Item* pItem = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot); pItem && !pItem->IsAsleep())    // T1330: a sleeping weapon has nothing on it to take or give back
         {
             WeaponAttackType attackType = Player::GetAttackBySlot(slot);
 

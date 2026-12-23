@@ -677,6 +677,15 @@ struct MWClassSwitchState
     MWClassSwitchRequest request;
 };
 
+// T1330: MWClassSet::equipOwnChoice with nothing lent out
+constexpr std::array<uint8, MW_EQUIP_GROUP_COUNT> MWNoOwnEquipChoices()
+{
+    std::array<uint8, MW_EQUIP_GROUP_COUNT> none = { };
+    for (uint8& choice : none)
+        choice = 0xFF;
+    return none;
+}
+
 // What a Player holds (Player::GetClassSet).  Written only by the Player's setters and the class switch engine, on the player's map thread
 // or, while the player is not in a map (the login load, a GM command), from the world thread while the maps are not updating
 struct MWClassSet
@@ -726,6 +735,9 @@ struct MWClassSet
     // new pair's rows there), written in the character's save with the items (Player::_SaveInventory).  The player's map thread only
     uint8 equipChoice[MW_EQUIP_GROUP_COUNT] = { };     // MW-DEV R8a-5 (W6): sized by the count, never a literal (static_assert below)
     uint32 equipChoiceStoredMask = 0;
+    // MergedWorlds T1330: the player's own choice of a group whose live choice stands in for it, as its item is below its level outside Norrath (or was
+    // put away for such a stand-in).  MW_EQUIP_CHOICE_KEEP (0xFF): none, the live choice is the player's.  Column own_choice of the same row
+    std::array<uint8, MW_EQUIP_GROUP_COUNT> equipOwnChoice = MWNoOwnEquipChoices();
     bool equipChoiceDirty = false;
     // Stage 10 chunk 10.11 (mw_character_world_set): the remembered set of each place.  Loaded at login (Player::_LoadClassWorldSets), written by a
     // border's switch after its transaction 2 committed and by the save of the place stood on (Player::_SaveClassSet).  The player's own thread

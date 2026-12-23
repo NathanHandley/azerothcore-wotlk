@@ -372,7 +372,7 @@ uint32 Player::_GetActiveCoverers(MWCovererSlots& coverers, uint8 exceptSlot) co
 }
 
 InventoryResult Player::CanClassWearItem(uint8 classSlot, ItemTemplate const* proto, bool atLoad, uint8 group, std::string* reason, bool* handlerCode,
-    std::string* handlerText) const
+    std::string* handlerText, bool intoRow) const
 {
     if (handlerCode)
         *handlerCode = false;
@@ -427,6 +427,14 @@ InventoryResult Player::CanClassWearItem(uint8 classSlot, ItemTemplate const* pr
         if (reason)
             *reason = Acore::StringFormat("the {} class {} is below its level ({} of {})", GetClassSlotName(classSlot), sMWClassMgr->GetClassName(cls.cls),
                 uint32(GetClassEffectiveLevel(classSlot)), uint32(proto->RequiredLevel));
+        return EQUIP_ERR_CANT_EQUIP_LEVEL_I;
+    }
+    // T1330: nothing below its level outside Norrath is put on by hand there (a crossing's own switches bring back what sleeps: the chosen one)
+    if (!atLoad && !intoRow && !m_mwOutsideSwitching && IsBelowOutsideLevel(proto, GetClassEffectiveLevel(classSlot)))
+    {
+        if (reason)
+            *reason = Acore::StringFormat("outside Norrath it needs level {}, and the {} class {} is level {}", proto->OutsideLevel, GetClassSlotName(classSlot),
+                sMWClassMgr->GetClassName(cls.cls), uint32(GetClassEffectiveLevel(classSlot)));
         return EQUIP_ERR_CANT_EQUIP_LEVEL_I;
     }
     return EQUIP_ERR_OK;
@@ -607,6 +615,7 @@ void Player::_LoadClassEquipChoices(PreparedQueryResult result)
 {
     for (uint8 g = 0; g < MW_EQUIP_GROUP_COUNT; ++g)
         m_mwClassSet.equipChoice[g] = MW_EQUIP_CHOICE_NONE;
+    m_mwClassSet.equipOwnChoice.fill(MW_EQUIP_CHOICE_KEEP);  // T1330
     m_mwClassSet.equipChoiceStoredMask = 0;
     m_mwClassSet.equipChoiceDirty = false;
     if (!m_mwClassSet.loaded || !result)
@@ -631,6 +640,13 @@ void Player::_LoadClassEquipChoices(PreparedQueryResult result)
             continue;
         }
         m_mwClassSet.equipChoice[group] = choice;
+        // T1330: logged out outside Norrath with another class's item standing in: the player's own choice beside it, when its class still has the group
+        if (uint8 const own = fields[6].Get<uint8>(); own != MW_EQUIP_CHOICE_NONE && own <= MAX_MW_CLASS_SLOTS && own != choice
+            && (GetClassEquipmentGroupMask(uint8(own - 1)) & (1u << group)) != 0)
+        {
+            m_mwClassSet.equipOwnChoice[group] = own;
+            m_mwHasOutsideItem = true;                      // the first check settles it, whatever is worn
+        }
         m_mwClassSet.equipChoiceStoredMask |= 1u << group;
     } while (result->NextRow());
 }
@@ -656,6 +672,7 @@ void Player::_AppendClassEquipChoices(CharacterDatabaseTransaction trans)
         uint8 index = BindEquipPair(stmt, 0, lowGuid, pair);
         stmt->SetData(index++, g);
         stmt->SetData(index++, m_mwClassSet.equipChoice[g]);
+        stmt->SetData(index++, m_mwClassSet.equipOwnChoice[g]);    // T1330
         trans->Append(stmt);
         written |= 1u << g;
     }
@@ -732,6 +749,8 @@ void Player::_OnStockSlotEquipped(uint8 slot, Item* item)
         LOG_INFO("server.mwclass", "Player::_OnStockSlotEquipped: player {} ({}): {} equipped in stock slot {} ({}): the {} class is now the chosen one there (was choice {})",
             GetName(), GetGUID().GetCounter(), DescribeItem(item), uint32(slot), GetEquipGroupName(slot), GetClassSlotName(n), uint32(choice));
         m_mwClassSet.equipChoice[slot] = uint8(n + 1);
+        if (!m_mwOutsideSwitching)
+            m_mwClassSet.equipOwnChoice[slot] = MW_EQUIP_CHOICE_KEEP;   // T1330, as in _SetEquipChoiceNow
         m_mwClassSet.equipChoiceStoredMask &= ~(1u << slot);
         m_mwClassSet.equipChoiceDirty = true;
         // Stage 8 chunk 8.3: the client is told of every choice that changes in the world (SMSG_MW_EQUIPMENT)
@@ -1808,10 +1827,12 @@ void Player::BuildClassEquipmentInfo(std::vector<std::string>& lines) const
         uint8 const choice = m_mwClassSet.equipChoice[g];
         std::string text = Acore::StringFormat("  group {} {}: choice {} {} ({})", uint32(g), GetEquipGroupName(g), uint32(choice),
             choice == MW_EQUIP_CHOICE_NONE ? "none" : GetClassSlotName(uint8(choice - 1)), IsEquipmentChoiceStored(g) ? "stored" : "derived");
+        if (m_mwClassSet.equipOwnChoice[g] != MW_EQUIP_CHOICE_KEEP)     // T1330
+            text += Acore::StringFormat("; stands in, own choice {}", uint32(m_mwClassSet.equipOwnChoice[g]));
         if (g < EQUIPMENT_SLOT_END)
         {
             if (Item* item = m_items[g])
-                text += Acore::StringFormat("; stock slot: {} {}", item->GetEntry(), item->GetGUID().GetCounter());
+                text += Acore::StringFormat("; stock slot: {} {}{}", item->GetEntry(), item->GetGUID().GetCounter(), item->IsAsleep() ? " ASLEEP" : "");
             else
                 text += "; stock slot empty";
         }
@@ -1824,9 +1845,9 @@ void Player::BuildClassEquipmentInfo(std::vector<std::string>& lines) const
                 // Stage 8 chunk 8.5b: whether a Face or Arms item is in effect (the record), and why not when it is not
                 std::string state;
                 if (g >= EQUIPMENT_SLOT_END)
-                    state = GetClassContainerItemInEffect(g) == item ? " IN EFFECT" : item->IsBroken() ? " (not in effect: broken)"
+                    state = GetClassContainerItemInEffect(g) == item ? " IN EFFECT" : item->IsBroken() ? " (not in effect: broken)" : item->IsAsleep() ? " (not in effect: below its level outside Norrath)"
                         : m_mwClassItemEffectsHeld ? " (not in effect: held)" : m_mwClassSet.equipChoice[g] != n + 1 ? " (not in effect: not chosen)" : " (NOT in effect)";
-                text += Acore::StringFormat("; {} container: {} {}{}", GetClassSlotName(n), item->GetEntry(), item->GetGUID().GetCounter(), state);
+                text += Acore::StringFormat("; {} container: {} {}{}{}", GetClassSlotName(n), item->GetEntry(), item->GetGUID().GetCounter(), item->IsAsleep() ? " ASLEEP" : "", state);
             }
         }
         lines.push_back(text);
@@ -2044,7 +2065,8 @@ InventoryResult Player::_CanPutClassItemIn(uint8 classSlot, uint8 group, Item* i
     // R8a-2 (W2): a code of the world's own is kept with its raw text for the sender (HandleClientClassEquipmentSwap, PlaceUnnamed's place failure)
     bool handlerCode = false;
     std::string handlerText;
-    if (InventoryResult result = CanClassWearItem(classSlot, proto, false, group, reason, &handlerCode, &handlerText); result != EQUIP_ERR_OK)
+    if (InventoryResult result = CanClassWearItem(classSlot, proto, false, group, reason, &handlerCode, &handlerText,
+        m_mwClassSet.equipChoice[group] != classSlot + 1); result != EQUIP_ERR_OK)
     {
         if (handlerCode)
             _KeepClassRefusalText(result, handlerText, proto->World);
@@ -2113,8 +2135,19 @@ void Player::_SetEquipChoiceNow(uint8 group, uint8 choice)
     if (group >= MW_EQUIP_GROUP_COUNT)
         return;
     m_mwClassSet.equipChoice[group] = choice;
+    if (!m_mwOutsideSwitching)                              // T1330: a choice by hand ends the lending; a check keeps its own book
+        m_mwClassSet.equipOwnChoice[group] = MW_EQUIP_CHOICE_KEEP;
     m_mwClassSet.equipChoiceStoredMask &= ~(1u << group);
     m_mwClassSet.equipChoiceDirty = true;
+}
+
+// T1330: the player asked for the choice that is live already.  If a stand-in made it, it is the player's from now on, and what it pushed out is asked again
+void Player::_KeepLentChoice(uint8 group)
+{
+    if (group >= MW_EQUIP_GROUP_COUNT || m_mwOutsideSwitching || m_mwClassSet.equipOwnChoice[group] == MW_EQUIP_CHOICE_KEEP)
+        return;
+    _SetEquipChoiceNow(group, m_mwClassSet.equipChoice[group]);
+    m_mwOutsideLevelCheck = true;
 }
 
 // Section 4.4
@@ -2152,6 +2185,7 @@ InventoryResult Player::SetEquipmentChoice(uint8 group, uint8 choice, std::strin
             SetReason(reason, "the chosen class's item is in its container (a breach: .mwequip check)");
             return EQUIP_ERR_ITEMS_CANT_BE_SWAPPED;
         }
+        _KeepLentChoice(group);
         SendClassEquipment();
         return EQUIP_ERR_OK;
     }
@@ -2842,6 +2876,8 @@ bool Player::PlaceUnnamedEquipItem(Item* item, uint8 namedSlot, uint8& group, ui
         }
     }
 
+    // T1330: where another class's item is the active one it only goes into the row, and may be below its level outside Norrath
+    auto intoRow = [this](uint8 n, uint8 g) { return m_items[g] && m_mwClassSet.equipChoice[g] != MW_EQUIP_CHOICE_NONE && m_mwClassSet.equipChoice[g] != n + 1; };
     // The candidates: the active classes that may wear it in a fitting group (Primary, Secondary, Bonus)
     int8 first = -1;
     InventoryResult levelRefusal = EQUIP_ERR_OK;
@@ -2855,7 +2891,7 @@ bool Player::PlaceUnnamedEquipItem(Item* item, uint8 namedSlot, uint8& group, ui
             std::string why;
             bool handlerCode = false;
             std::string handlerText;
-            InventoryResult result = CanClassWearItem(n, proto, false, g, &why, &handlerCode, &handlerText);
+            InventoryResult result = CanClassWearItem(n, proto, false, g, &why, &handlerCode, &handlerText, intoRow(n, g));
             if (result == EQUIP_ERR_OK)
             {
                 first = int8(n);
@@ -2895,7 +2931,7 @@ bool Player::PlaceUnnamedEquipItem(Item* item, uint8 namedSlot, uint8& group, ui
     uint8 const n1 = uint8(first);
     std::vector<uint8> groups;
     for (uint8 g : fitting)
-        if (CanClassWearItem(n1, proto, false, g) == EQUIP_ERR_OK)
+        if (CanClassWearItem(n1, proto, false, g, nullptr, nullptr, nullptr, intoRow(n1, g)) == EQUIP_ERR_OK)
             groups.push_back(g);
     uint8 const g1 = groups.front();
     if (isFreeStock(g1) || (m_items[g1] && m_mwClassSet.equipChoice[g1] == MW_EQUIP_CHOICE_NONE))
@@ -3462,7 +3498,7 @@ Item* Player::_GetClassContainerItemWantedInEffect(uint8 group) const
     if ((GetClassEquipmentGroupMask(classSlot) & (1u << group)) == 0)
         return nullptr;
     Item* item = GetClassContainerItem(classSlot, group);
-    if (!item || item->IsBroken())
+    if (!item || item->GivesNothing())
         return nullptr;
     ItemTemplate const* proto = item->GetTemplate();
     if (!proto || (GetEquipGroupMaskOfItem(proto) & (1u << group)) == 0 || CanClassWearItem(classSlot, proto, true, group) != EQUIP_ERR_OK)
@@ -3556,6 +3592,7 @@ InventoryResult Player::_SetNoStockGroupChoice(uint8 group, uint8 choice, std::s
     uint8 const oldChoice = m_mwClassSet.equipChoice[group];
     if (choice == oldChoice)
     {
+        _KeepLentChoice(group);
         SendClassEquipment();
         return EQUIP_ERR_OK;
     }
@@ -3576,6 +3613,9 @@ InventoryResult Player::_SetNoStockGroupChoice(uint8 group, uint8 choice, std::s
     if (incoming)
     {
         if (InventoryResult result = _CanPutClassItemIn(uint8(choice - 1), group, incoming, reason); result != EQUIP_ERR_OK)
+            return result;
+        // T1330: _CanPutClassItemIn asked for a row place; the item is to be the active one
+        if (InventoryResult result = CanClassWearItem(uint8(choice - 1), incoming->GetTemplate(), false, group, reason); result != EQUIP_ERR_OK)
             return result;
         if (InventoryResult result = _CanClassItemComeIntoEffect(group, incoming); result != EQUIP_ERR_OK)
         {
@@ -3614,7 +3654,8 @@ bool Player::_PlaceUnnamedNoStockItem(Item* item, uint8 group)
         std::string why;
         bool handlerCode = false;
         std::string handlerText;
-        InventoryResult result = CanClassWearItem(n, proto, false, group, &why, &handlerCode, &handlerText);
+        InventoryResult result = CanClassWearItem(n, proto, false, group, &why, &handlerCode, &handlerText,
+            GetClassContainerItemInEffect(group) && current != n + 1);
         if (result == EQUIP_ERR_OK)
         {
             if (first < 0)
@@ -3799,7 +3840,8 @@ bool Player::SaveEquipSet(uint8 index, std::string const& name, std::string cons
     set.choices.assign(MW_EQUIP_GROUP_COUNT, MW_EQUIP_SET_NOT_NAMED);
     for (uint8 g = 0; g < MW_EQUIP_GROUP_COUNT; ++g)
         if (seatedGroups & (1u << g))
-            set.choices[g] = char('0' + std::min<uint8>(m_mwClassSet.equipChoice[g], MAX_MW_CLASS_SLOTS));
+            set.choices[g] = char('0' + std::min<uint8>(m_mwClassSet.equipOwnChoice[g] != MW_EQUIP_CHOICE_KEEP ? m_mwClassSet.equipOwnChoice[g]   // T1330
+                : m_mwClassSet.equipChoice[g], MAX_MW_CLASS_SLOTS));
     m_mwEquipSets[index] = set;
     m_mwEquipSetsDirty = true;
     LOG_INFO("server.mwclass", "Player::SaveEquipSet: player {} ({}): set {} \"{}\" saved: choices {}", GetName(), GetGUID().GetCounter(), uint32(index), name, set.choices);
@@ -3875,6 +3917,8 @@ bool Player::WearEquipSet(uint8 index, std::string* reason, uint32* changedOut, 
         }
         if (m_mwClassSet.equipChoice[g] != choice)
             wanted[g] = true;
+        else
+            _KeepLentChoice(g);                             // T1330: the set names the stand-in's class
     }
 
     // The order (D934, re-derived for R8a-6): every group that is not a hand and whose target covers nothing, then the covering ones, then Ranged,

@@ -9,6 +9,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Log.h"
+#include "MWLevelGap.h"
 #include "MWMeta.h"
 #include "MWMetaMgr.h"
 #include "Player.h"
@@ -40,7 +41,8 @@ namespace
         return unit->IsAlive() && !unit->IsTotem() && !unit->IsCritter() && player->IsWithinCombatRange(unit, range) &&
             player->IsValidAttackTarget(unit) && (player->IsHostileTo(unit) || unit->IsInCombatWith(player)) &&
             !unit->IsImmunedToDamageOrSchool(schoolMask) && !unit->HasBreakableByDamageCrowdControlAura() &&
-            !(unit->IsCreature() && unit->ToCreature()->IsEvadingAttacks()) && player->IsWithinLOSInMap(unit);
+            !(unit->IsCreature() && unit->ToCreature()->IsEvadingAttacks()) && player->IsWithinLOSInMap(unit) &&
+            MWLevelGap::GetRule(player, unit) != MWLevelGap::Rule::NeverLands;     // T1328: a hit without a roll lands on no such creature either
     }
 
     void SendLog(Player* player, Unit* target, SpellInfo const* spellInfo, SpellSchoolMask schoolMask, uint32 damage, uint32 absorb, uint32 resist)

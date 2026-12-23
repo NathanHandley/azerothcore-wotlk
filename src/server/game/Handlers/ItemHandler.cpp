@@ -1715,7 +1715,13 @@ void WorldSession::HandleMWEquipmentChoiceOpcode(WorldPacket& recvData)
     {
         LOG_INFO("server.mwclass", "WorldSession::HandleMWEquipmentChoiceOpcode: player {} ({}) group {} choice {}: not changed (equip result {}){}", player->GetName(),
             player->GetGUID().GetCounter(), uint32(group), uint32(choice), uint32(result), reason.empty() ? std::string() : ": " + reason);
-        player->SendEquipError(result, group < EQUIPMENT_SLOT_END ? player->GetItemByPos(INVENTORY_SLOT_BAG_0, group) : nullptr, nullptr);
+        // MergedWorlds T1330: a refusal over the level names the level of the item asked for (the chosen class's, in its container), not of the worn one.  By its
+        // entry: the client may not know a put-away item's guid
+        Item const* asked = result == EQUIP_ERR_CANT_EQUIP_LEVEL_I && choice != MW_EQUIP_CHOICE_NONE ? player->GetClassContainerItem(uint8(choice - 1), group) : nullptr;
+        if (asked)
+            player->SendEquipError(result, nullptr, nullptr, asked->GetEntry());
+        else
+            player->SendEquipError(result, group < EQUIPMENT_SLOT_END ? player->GetItemByPos(INVENTORY_SLOT_BAG_0, group) : nullptr, nullptr);
     }
 }
 

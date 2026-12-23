@@ -539,6 +539,16 @@ void WorldConfig::BuildConfigCache()
     // MergedWorlds T1320: a player's spell power raises a spell by a percentage of its own amount (Unit::GetSpellPowerPercent)
     SetConfigValue<bool>(CONFIG_MW_SPELL_POWER_PERCENT, "MW.SpellPower.Percent", true);
 
+    // MergedWorlds T1328: a creature this many levels above a player always lands its hits, the player never does (MWLevelGap.h)
+    SetConfigValue<bool>(CONFIG_MW_LEVEL_GAP_ENABLED, "MW.LevelGap.Enable", true);
+    SetConfigValue<uint32>(CONFIG_MW_LEVEL_GAP_LEVELS, "MW.LevelGap.Levels", 15, ConfigValueCache::Reloadable::Yes, [](uint32 const& value) { return value >= 1; }, ">= 1");
+
+    // MergedWorlds T1332: a player stunned only by EverQuest stuns still avoids attacks (MWStunAvoidance.h)
+    SetConfigValue<bool>(CONFIG_MW_STUN_AVOIDANCE_ENABLED, "MW.StunAvoidance.Enable", true);
+
+    // MergedWorlds T1330: dropped EverQuest items keep their own minimum level outside Norrath (PlayerOutsideLevel.cpp)
+    SetConfigValue<bool>(CONFIG_MW_OUTSIDE_LEVEL_ENABLED, "MW.OutsideLevel.Enable", true);
+
     SetConfigValue<bool>(CONFIG_ENABLE_INFINITEAMMO, "InfiniteAmmo.Enabled", false);
 
     SetConfigValue<uint32>(CONFIG_DAILY_RBG_MIN_LEVEL_AP_REWARD, "DailyRBGArenaPoints.MinLevel", 71);

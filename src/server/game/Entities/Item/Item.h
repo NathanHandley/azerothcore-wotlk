@@ -263,6 +263,10 @@ public:
     [[nodiscard]] bool IsCurrencyToken() const { return GetTemplate()->IsCurrencyToken(); }
     [[nodiscard]] bool IsNotEmptyBag() const;
     [[nodiscard]] bool IsBroken() const { return GetUInt32Value(ITEM_FIELD_MAXDURABILITY) > 0 && GetUInt32Value(ITEM_FIELD_DURABILITY) == 0; }
+    // MergedWorlds T1330: the item's wearer is below its level outside Norrath.  Set and cleared only by Player::_SetItemAsleep, cleared when it's taken off
+    [[nodiscard]] bool IsAsleep() const { return HasFlag(ITEM_FIELD_FLAGS, ITEM_FIELD_FLAG_MW_ASLEEP); }
+    // Worn, but without any effect.  Ask this wherever an item's effects count; IsBroken() is only about its durability
+    [[nodiscard]] bool GivesNothing() const { return IsBroken() || IsAsleep(); }
     [[nodiscard]] bool CanBeTraded(bool mail = false, bool trade = false) const;
     void SetInTrade(bool b = true) { mb_in_trade = b; }
     [[nodiscard]] bool IsInTrade() const { return mb_in_trade; }

@@ -884,10 +884,10 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     // choice 0 none, 1 Primary, 2 Secondary, 3 Bonus).  mw_character_combo_inventory is the INBOX: rows the legacy import writes, emptied into class
     // sets.  Every write that moves an item is a plain INSERT and a DELETE (never REPLACE, never INSERT IGNORE), so a conflict fails the whole
     // transaction rather than losing or doubling an item
-    PrepareStatement(CHAR_SEL_MW_EQUIP_CHOICES, "SELECT p_world, p_key, s_world, s_key, slot, choice FROM mw_character_combo_equip_choice WHERE guid = ?", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_SEL_MW_EQUIP_CHOICES_OF_PAIR, "SELECT slot, choice FROM mw_character_combo_equip_choice WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?", CONNECTION_SYNCH);
+    PrepareStatement(CHAR_SEL_MW_EQUIP_CHOICES, "SELECT p_world, p_key, s_world, s_key, slot, choice, own_choice FROM mw_character_combo_equip_choice WHERE guid = ?", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_SEL_MW_EQUIP_CHOICES_OF_PAIR, "SELECT slot, IF(own_choice = 255, choice, own_choice) FROM mw_character_combo_equip_choice WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?", CONNECTION_SYNCH);
     PrepareStatement(CHAR_DEL_MW_EQUIP_CHOICES_OF_PAIR, "DELETE FROM mw_character_combo_equip_choice WHERE guid = ? AND p_world = ? AND p_key = ? AND s_world = ? AND s_key = ?", CONNECTION_ASYNC);
-    PrepareStatement(CHAR_INS_MW_EQUIP_CHOICE, "INSERT INTO mw_character_combo_equip_choice (guid, p_world, p_key, s_world, s_key, slot, choice) VALUES (?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+    PrepareStatement(CHAR_INS_MW_EQUIP_CHOICE, "INSERT INTO mw_character_combo_equip_choice (guid, p_world, p_key, s_world, s_key, slot, choice, own_choice) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
     PrepareStatement(CHAR_DEL_MW_CHARACTER_EQUIP_CHOICES, "DELETE FROM mw_character_combo_equip_choice WHERE guid = ?", CONNECTION_ASYNC);
     // The first 15 columns are CHAR_SEL_CHARACTER_INVENTORY's, for Player::_LoadItem (11: the class's world, 12: the group, 15: the class key)
     PrepareStatement(CHAR_SEL_MW_CLASS_EQUIP_ITEMS, "SELECT creatorGuid, giftCreatorGuid, count, duration, charges, flags, enchantments, randomPropertyId, durability, playedTime, text, "

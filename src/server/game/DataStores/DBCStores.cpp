@@ -157,6 +157,7 @@ DBCStorage <SpellItemEnchantmentEntry> sSpellItemEnchantmentStore(SpellItemEncha
 DBCStorage <SpellItemEnchantmentConditionEntry> sSpellItemEnchantmentConditionStore(SpellItemEnchantmentConditionfmt);
 DBCStorage <SpellEntry> sSpellStore(SpellEntryfmt);
 DBCStorage <SpellExtendedEffectsEntry> sSpellExtendedEffectsStore(SpellExtendedEffectsfmt); // MergedWorlds extended-effects
+DBCStorage <MWItemOutsideLevelEntry> sMWItemOutsideLevelStore(MWItemOutsideLevelfmt); // MergedWorlds T1330
 DBCStorage <MWWorldIDRangeEntry> sMWWorldIDRangeStore(MWWorldIDRangefmt); // MergedWorlds world ranges
 DBCStorage <MWPowerTypeEntry> sMWPowerTypeStore(MWPowerTypefmt); // MergedWorlds power types
 DBCStorage <MWLinkExclusionEntry> sMWLinkExclusionStore(MWLinkExclusionfmt); // MergedWorlds 29-L C1: Ability Link exclusions by spell id
@@ -396,6 +397,22 @@ void LoadDBCStores(std::string const& dataPath)
         }
         else
             LOG_ERROR("server.loading", "MWWorldIDRange.dbc is missing from {}: every item and spell counts as world 0 (Azeroth) until a convert writes it", dbcPath);
+    }
+
+    // MergedWorlds T1330: optional, as data converted before it existed has none; without it no item has a level of its own outside Norrath
+    {
+        ASSERT(DBCFileLoader::GetFormatRecordSize(sMWItemOutsideLevelStore.GetFormat()) == sizeof(MWItemOutsideLevelEntry) ||
+            LoadDBC_assert_print(DBCFileLoader::GetFormatRecordSize(sMWItemOutsideLevelStore.GetFormat()), sizeof(MWItemOutsideLevelEntry), "MWItemOutsideLevel.dbc"));
+        std::string mwItemOutsideLevelFilename = dbcPath + "MWItemOutsideLevel.dbc";
+        if (FILE* f = fopen(mwItemOutsideLevelFilename.c_str(), "rb"))
+        {
+            fclose(f);
+            ++DBCFileCount;
+            if (!sMWItemOutsideLevelStore.Load(mwItemOutsideLevelFilename.c_str()))
+                bad_dbc_files.push_back(mwItemOutsideLevelFilename + " exists, but could not be loaded (expected " + std::to_string(strlen(sMWItemOutsideLevelStore.GetFormat())) + " fields)");
+        }
+        else
+            LOG_INFO("server.loading", "MWItemOutsideLevel.dbc is missing from {}: no item has a minimum level outside Norrath", dbcPath);
     }
 
     // MergedWorlds power types: optional, as data converted before it existed has none; MWPowers::LoadPowerTypes then uses its compiled-in rows

@@ -33,6 +33,9 @@
 
 void AddItemsSetItem(Player* player, Item* item)
 {
+    if (item->IsAsleep())                                   // MergedWorlds T1330: a sleeping one counts in no set
+        return;
+
     ItemTemplate const* proto = item->GetTemplate();
     uint32 setid = proto->ItemSet;
 
@@ -368,7 +371,7 @@ void Item::SaveToDB(CharacterDatabaseTransaction trans)
                     ssSpells << GetSpellCharges(i) << ' ';
                 stmt->SetData(++index, ssSpells.str());
 
-                stmt->SetData(++index, GetUInt32Value(ITEM_FIELD_FLAGS));
+                stmt->SetData(++index, GetUInt32Value(ITEM_FIELD_FLAGS) & ~ITEM_FIELD_FLAG_MW_ASLEEP);
 
                 std::ostringstream ssEnchants;
                 for (uint8 i = 0; i < MAX_ENCHANTMENT_SLOT; ++i)
@@ -475,7 +478,7 @@ bool Item::LoadFromDB(ObjectGuid::LowType guid, ObjectGuid owner_guid, Field* fi
         }
     }
 
-    SetUInt32Value(ITEM_FIELD_FLAGS, fields[5].Get<uint32>());
+    SetUInt32Value(ITEM_FIELD_FLAGS, fields[5].Get<uint32>() & ~ITEM_FIELD_FLAG_MW_ASLEEP);
     // Remove bind flag for items vs NO_BIND set
     if (IsSoulBound() && proto->Bonding == NO_BIND && sScriptMgr->CanApplySoulboundFlag(this, proto))
     {
@@ -514,7 +517,7 @@ bool Item::LoadFromDB(ObjectGuid::LowType guid, ObjectGuid owner_guid, Field* fi
     {
         CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_ITEM_INSTANCE_ON_LOAD);
         stmt->SetData(0, GetUInt32Value(ITEM_FIELD_DURATION));
-        stmt->SetData(1, GetUInt32Value(ITEM_FIELD_FLAGS));
+        stmt->SetData(1, GetUInt32Value(ITEM_FIELD_FLAGS) & ~ITEM_FIELD_FLAG_MW_ASLEEP);
         stmt->SetData(2, GetUInt32Value(ITEM_FIELD_DURABILITY));
         stmt->SetData(3, guid);
         CharacterDatabase.Execute(stmt);
@@ -1169,7 +1172,7 @@ Item* Item::CloneItem(uint32 count, Player const* player) const
 
     newItem->SetUInt32Value(ITEM_FIELD_CREATOR,      GetUInt32Value(ITEM_FIELD_CREATOR));
     newItem->SetUInt32Value(ITEM_FIELD_GIFTCREATOR,  GetUInt32Value(ITEM_FIELD_GIFTCREATOR));
-    newItem->SetUInt32Value(ITEM_FIELD_FLAGS,        GetUInt32Value(ITEM_FIELD_FLAGS) & ~(ITEM_FIELD_FLAG_REFUNDABLE | ITEM_FIELD_FLAG_BOP_TRADEABLE));
+    newItem->SetUInt32Value(ITEM_FIELD_FLAGS,        GetUInt32Value(ITEM_FIELD_FLAGS) & ~(ITEM_FIELD_FLAG_REFUNDABLE | ITEM_FIELD_FLAG_BOP_TRADEABLE | ITEM_FIELD_FLAG_MW_ASLEEP));
     newItem->SetUInt32Value(ITEM_FIELD_DURATION,     GetUInt32Value(ITEM_FIELD_DURATION));
     return newItem;
 }
