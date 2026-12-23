@@ -13701,30 +13701,39 @@ void Unit::SetDisplayId(uint32 modelId, float displayScale /*=1.f*/)
     sScriptMgr->OnDisplayIdChange(this, modelId);
 }
 
-void Unit::RestoreDisplayId()
+AuraEffect* Unit::GetShownTransformEffect(bool* isForced /*= nullptr*/) const
 {
-    AuraEffect* handledAura = nullptr;
-    AuraEffect* handledAuraForced = nullptr;
-    // try to receive model from transform auras
+    if (isForced)
+        *isForced = false;
+
+    // iterate over already applied transform auras - from newest to oldest
+    AuraEffect* newestEffect = nullptr;
     AuraEffectList const& transforms = GetAuraEffectsByType(SPELL_AURA_TRANSFORM);
-    if (!transforms.empty())
+    for (auto i = transforms.rbegin(); i != transforms.rend(); ++i)
     {
-        // iterate over already applied transform auras - from newest to oldest
-        for (auto i = transforms.rbegin(); i != transforms.rend(); ++i)
+        if (AuraApplication const* aurApp = (*i)->GetBase()->GetApplicationOfTarget(GetGUID()))
         {
-            if (AuraApplication const* aurApp = (*i)->GetBase()->GetApplicationOfTarget(GetGUID()))
+            if (!newestEffect)
+                newestEffect = (*i);
+            // xinef: prefer negative/forced auras
+            if ((*i)->GetSpellInfo()->HasAttribute(SPELL_ATTR0_NO_IMMUNITIES) || !aurApp->IsPositive())
             {
-                if (!handledAura)
-                    handledAura = (*i);
-                // xinef: prefer negative/forced auras
-                if ((*i)->GetSpellInfo()->HasAttribute(SPELL_ATTR0_NO_IMMUNITIES) || !aurApp->IsPositive())
-                {
-                    handledAuraForced = (*i);
-                    break;
-                }
+                if (isForced)
+                    *isForced = true;
+                return *i;
             }
         }
     }
+    return newestEffect;
+}
+
+void Unit::RestoreDisplayId()
+{
+    // try to receive model from transform auras
+    bool isForcedTransform = false;
+    AuraEffect* shownTransform = GetShownTransformEffect(&isForcedTransform);
+    AuraEffect* handledAura = isForcedTransform ? nullptr : shownTransform;
+    AuraEffect* handledAuraForced = isForcedTransform ? shownTransform : nullptr;
 
     // Xinef: include clone auras (eg mirror images)
     if (!handledAuraForced && !handledAura)
@@ -13745,7 +13754,8 @@ void Unit::RestoreDisplayId()
         handledAuraForced->HandleEffect(this, AURA_EFFECT_HANDLE_SEND_FOR_CLIENT, true);
         return;
     }
-    else if (!shapeshiftAura.empty()) // we've found shapeshift
+
+    if (!shapeshiftAura.empty()) // we've found shapeshift
     {
         // only one such aura possible at a time
         if (uint32 modelId = GetModelForForm(GetShapeshiftForm(), shapeshiftAura.front()->GetId()))
@@ -13754,7 +13764,9 @@ void Unit::RestoreDisplayId()
             return;
         }
     }
-    else if (handledAura)
+
+    // MergedWorlds (T1328 point 11): under a form without a model of its own (a stance, Shadowform) too, as when the transform is put on in one
+    if (handledAura)
     {
         handledAura->HandleEffect(this, AURA_EFFECT_HANDLE_SEND_FOR_CLIENT, true);
         return;
