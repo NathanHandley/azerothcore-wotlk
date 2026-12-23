@@ -186,6 +186,13 @@ void WorldSession::HandleUseItemOpcode(WorldPacket& recvPacket)
         return;
     }
 
+    // MergedWorlds T1330: below its level outside Norrath: no use either, the error names the level
+    if (pItem->IsAsleep())
+    {
+        pUser->SendEquipError(EQUIP_ERR_CANT_EQUIP_LEVEL_I, pItem, nullptr);
+        return;
+    }
+
     LOG_DEBUG("network", "WORLD: CMSG_USE_ITEM packet, bagIndex: {}, slot: {}, castCount: {}, spellId: {}, Item: {}, glyphIndex: {}, data length = {}", bagIndex, slot, castCount, spellId, pItem->GetEntry(), glyphIndex, (uint32)recvPacket.size());
 
     ItemTemplate const* proto = pItem->GetTemplate();

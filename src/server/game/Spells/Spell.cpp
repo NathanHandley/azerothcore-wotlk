@@ -5759,7 +5759,7 @@ void Spell::TakeAmmo()
         Item* pItem = unitCaster->ToPlayer()->GetWeaponForAttack(RANGED_ATTACK);
 
         // wands don't have ammo
-        if (!pItem  || pItem->IsBroken() || pItem->GetTemplate()->SubClass == ITEM_SUBCLASS_WEAPON_WAND)
+        if (!pItem  || pItem->GivesNothing() || pItem->GetTemplate()->SubClass == ITEM_SUBCLASS_WEAPON_WAND)
             return;
 
         if (pItem->GetTemplate()->InventoryType == INVTYPE_THROWN)
@@ -8346,7 +8346,7 @@ SpellCastResult Spell::CheckItems(uint32* param1, uint32* param2)
                         break;
 
                     Item* pItem = unitCaster->ToPlayer()->GetWeaponForAttack(m_attackType);
-                    if (!pItem || pItem->IsBroken())
+                    if (!pItem || pItem->GivesNothing())
                         return SPELL_FAILED_EQUIPPED_ITEM;
 
                     switch (pItem->GetTemplate()->SubClass)
@@ -8440,7 +8440,7 @@ SpellCastResult Spell::CheckItems(uint32* param1, uint32* param2)
             Item* item = unitCaster->ToPlayer()->GetWeaponForAttack(BASE_ATTACK);
 
             // skip spell if no weapon in slot or broken
-            if (!item || item->IsBroken())
+            if (!item || item->GivesNothing())
                 return SPELL_FAILED_EQUIPPED_ITEM_CLASS_MAINHAND;
 
             // skip spell if weapon not fit to triggered spell
@@ -8454,7 +8454,7 @@ SpellCastResult Spell::CheckItems(uint32* param1, uint32* param2)
             Item* item = unitCaster->ToPlayer()->GetWeaponForAttack(OFF_ATTACK);
 
             // skip spell if no weapon in slot or broken
-            if (!item || item->IsBroken())
+            if (!item || item->GivesNothing())
                 return SPELL_FAILED_EQUIPPED_ITEM_CLASS_OFFHAND;
 
             // skip spell if weapon not fit to triggered spell

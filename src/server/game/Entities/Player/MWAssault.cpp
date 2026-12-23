@@ -60,7 +60,7 @@ namespace
     Item const* GetSetItem(Player const* player, uint8 classSlot, uint8 group)
     {
         Item const* item = player->GetClassSetItem(classSlot, group);
-        return item && !item->IsBroken() ? item : nullptr;
+        return item && !item->GivesNothing() ? item : nullptr;
     }
 
     void AddRating(Sums& sums, std::initializer_list<CombatRating> ratings, float value)

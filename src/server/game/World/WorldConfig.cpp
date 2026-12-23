@@ -546,6 +546,9 @@ void WorldConfig::BuildConfigCache()
     // MergedWorlds T1332: a player stunned only by EverQuest stuns still avoids attacks (MWStunAvoidance.h)
     SetConfigValue<bool>(CONFIG_MW_STUN_AVOIDANCE_ENABLED, "MW.StunAvoidance.Enable", true);
 
+    // MergedWorlds T1330: dropped EverQuest items keep their own minimum level outside Norrath (PlayerOutsideLevel.cpp)
+    SetConfigValue<bool>(CONFIG_MW_OUTSIDE_LEVEL_ENABLED, "MW.OutsideLevel.Enable", true);
+
     SetConfigValue<bool>(CONFIG_ENABLE_INFINITEAMMO, "InfiniteAmmo.Enabled", false);
 
     SetConfigValue<uint32>(CONFIG_DAILY_RBG_MIN_LEVEL_AP_REWARD, "DailyRBGArenaPoints.MinLevel", 71);

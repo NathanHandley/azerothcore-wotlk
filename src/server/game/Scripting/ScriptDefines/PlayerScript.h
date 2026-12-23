@@ -329,6 +329,7 @@ enum PlayerHook
     PLAYERHOOK_CAN_MW_CHARACTER_SERVICE_WITH_STATE, // MergedWorlds (MW-DEV 18.27b): op 1's module check with the stored state
     PLAYERHOOK_ON_MW_CHARACTER_SERVICE_WITH_STATE,  // MergedWorlds (MW-DEV 18.27b): op 1's module rows with the stored state, in its transaction
     PLAYERHOOK_ON_MW_CHARACTER_LIST_SENT,           // MergedWorlds (MW-DEV T1316): after a session's character list and class list
+    PLAYERHOOK_ON_MW_WORN_ITEM_MARKS_CHANGED,       // MergedWorlds (T1330): worn items fell asleep or woke
     PLAYERHOOK_END
 };
 
@@ -1533,6 +1534,12 @@ public:
      *        an async query on session->GetQueryProcessor(), whose callbacks end with the session
      */
     virtual void OnMWCharacterListSent(WorldSession* /*session*/) { }
+
+    /**
+     * @brief MergedWorlds T1330: worn items, or items in the class rows, fell asleep or woke (Item::IsAsleep), all switches of that moment done.  For
+     *        what a module works out from the worn items by itself.  No equip or unequip hook is called for an item that stays where it is
+     */
+    virtual void OnPlayerMWWornItemMarksChanged(Player* /*player*/) { }
 
     /**
      * @brief MergedWorlds research 18 chunk 18.4a (plan B.3): right after the new character's SaveToDB, before the creation's transaction commits,

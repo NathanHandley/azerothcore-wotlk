@@ -1817,6 +1817,13 @@ struct SpellExtendedEffectsEntry
     std::array<float, MAX_SPELL_EFFECTS_EXTENDED> EffectBonusMultiplier;            // 202-210
 };
 
+// MergedWorlds T1330: the level a dropped EverQuest item asks of its wearer outside Norrath (Player::_UpdateOutsideLevels).  An item without one has no row
+struct MWItemOutsideLevelEntry
+{
+    uint32    ItemID;                                       // 0        item template ID
+    uint32    MinLevel;                                     // 1        1 to 80
+};
+
 // MergedWorlds world ranges: which game world a range of item template or spell IDs belongs to (MWWorlds.h, E:\MW\SHARED.md section 11)
 struct MWWorldIDRangeEntry
 {

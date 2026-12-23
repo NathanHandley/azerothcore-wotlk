@@ -116,7 +116,7 @@ enum ItemFieldFlags : uint32
     ITEM_FIELD_FLAG_WRAPPED       = 0x00000008, // Item is wrapped and contains another item
     ITEM_FIELD_FLAG_UNK2          = 0x00000010, // ?
     ITEM_FIELD_FLAG_UNK3          = 0x00000020, // ?
-    ITEM_FIELD_FLAG_UNK4          = 0x00000040, // ?
+    ITEM_FIELD_FLAG_MW_ASLEEP     = 0x00000040, // MergedWorlds T1330: below its level outside Norrath, gives nothing (Item::IsAsleep; memory only, never saved)
     ITEM_FIELD_FLAG_UNK5          = 0x00000080, // ?
     ITEM_FIELD_FLAG_BOP_TRADEABLE = 0x00000100, // Allows trading soulbound items
     ITEM_FIELD_FLAG_READABLE      = 0x00000200, // Opens text page when right clicked
@@ -703,6 +703,7 @@ struct ItemTemplate
     uint32 MaxMoneyLoot;
     ItemFlagsCustom FlagsCu;
     uint8 World = 0;                                        // MergedWorlds: MWWorld the entry belongs to, stamped by ObjectMgr::LoadItemTemplates (MWWorlds::GetItemWorld)
+    uint32 OutsideLevel = 0;                                // MergedWorlds T1330: the level it asks of its wearer outside Norrath, 0 none (MWItemOutsideLevel.dbc)
 
     // helpers
     [[nodiscard]] bool HasSignature() const

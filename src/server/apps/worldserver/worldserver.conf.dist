@@ -5580,3 +5580,19 @@ MW.StunAvoidance.Enable = 1
 
 #
 ###################################################################################################
+
+###################################################################################################
+# MERGEDWORLDS ITEM LEVELS OUTSIDE NORRATH (T1330)
+#
+#    MW.OutsideLevel.Enable
+#        Description: 1: outside Norrath, an EverQuest item that dropped from a creature counts only
+#                     once the class that wears it has the item's level (MWItemOutsideLevel.dbc). Below
+#                     it the item stays where it is and gives nothing; another class's item of the same
+#                     slot takes its place, and the player's own choice comes back in Norrath.
+#        Default:     1 - (On)
+#                     0 - (Off)
+
+MW.OutsideLevel.Enable = 1
+
+#
+###################################################################################################
