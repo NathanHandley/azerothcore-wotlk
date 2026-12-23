@@ -762,24 +762,8 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
             request->guardedWorlds.insert(world);
     }
 
-    // Q8: a Death Knight pick only for a character that already holds a Death Knight record.  Held: a mw_character_class row (world 0, class 6),
-    // or characters.class 6 (the stock stand-in: a character with no class rows yet is its stock class)
-    bool deathKnightPicked = false;
-    for (MWCreateClass const& entry : block.classes)
-        if (entry.world == MW_WORLD_AZEROTH && entry.classId == CLASS_DEATH_KNIGHT)
-            deathKnightPicked = true;
-    if (deathKnightPicked)
-    {
-        bool deathKnightHeld = storedClass == CLASS_DEATH_KNIGHT;
-        for (MWCharacterServiceStoredRows::Class const& storedRow : stored.classes)
-            if (storedRow.world == MW_WORLD_AZEROTH && storedRow.classId == CLASS_DEATH_KNIGHT)
-                deathKnightHeld = true;
-        if (!deathKnightHeld)
-        {
-            RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_CLASS_CLOSED, "a Death Knight pick without a held Death Knight record");
-            return;
-        }
-    }
+    // A Death Knight pick is a pick like any other (Nathan's O-282: "Make DK like any other class"); one never had starts at level 1 (O-144,
+    // GetNewClassStartLevel).  The first version took it only from a character that held a Death Knight record
 
     // MW-DEV 18.27b (PLAN-1827b 2.1): the state read, as op 0's (the core's statements and the modules' phase 1), then the guard, the modules
     // and the transaction (HandleMWCharacterServiceApply).  In flight across it
