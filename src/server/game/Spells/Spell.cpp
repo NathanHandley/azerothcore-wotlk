@@ -9692,7 +9692,10 @@ void Spell::TriggerGlobalCooldown()
     if (unitCaster->GetCharmInfo())
         unitCaster->GetCharmInfo()->GetGlobalCooldownMgr().AddGlobalCooldown(m_spellInfo, gcd);
     else if (unitCaster->IsPlayer())
+    {
         unitCaster->ToPlayer()->GetGlobalCooldownMgr().AddGlobalCooldown(m_spellInfo, gcd);
+        unitCaster->ToPlayer()->SetMWAutoFiredGlobalCooldown(IsMWAutoFired()); // MergedWorlds T1444: a press during an auto-fired cast's is held
+    }
 }
 
 void Spell::CancelGlobalCooldown()

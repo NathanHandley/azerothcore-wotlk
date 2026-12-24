@@ -2639,25 +2639,32 @@ PendingSpellCastRequest const* Player::GetCastRequest(uint32 category) const
     return nullptr;
 }
 
-bool Player::CanRequestSpellCast(SpellInfo const* spellInfo)
+bool Player::CanRequestSpellCast(SpellInfo const* spellInfo, bool isItem /*= false*/)
 {
     if (!sWorld->getBoolConfig(CONFIG_SPELL_QUEUE_ENABLED))
         return false;
 
-    // MergedWorlds T1444: during an auto-fired cast the player's own press is held at any moment of it, and the newest takes the place of the one held
-    // before.  Not the auto-fired power itself: it recharges when the cast ends, and held it would block every press behind it
-    Spell* autoFired = GetMWAutoFiredCast();
+    // MergedWorlds T1444: during an auto-fired cast, and while the global cooldown it started runs, the player's own press is held at any moment, and the
+    // newest takes the place of the one held before.  Not the auto-fired power itself: it recharges when the cast ends.  An item's use is asked as ever: it
+    // works at once in the middle of a cast
+    Spell* autoFired = isItem ? nullptr : GetMWAutoFiredCast();
     if (autoFired && autoFired->m_spellInfo->Id == spellInfo->Id)
         return false;
+    uint32 const globalCooldown = GetGlobalCooldownMgr().GetGlobalCooldown(spellInfo);
+    bool const holds = autoFired || (!isItem && m_mwAutoFiredGlobalCooldown && globalCooldown > 0);
 
     // Check for existing cast request with the same category
-    if (!autoFired && GetCastRequest(spellInfo->GetCategory()))
+    if (!holds && GetCastRequest(spellInfo->GetCategory()))
         return false;
 
-    if (GetGlobalCooldownMgr().GetGlobalCooldown(spellInfo) > GetSpellQueueWindow())
+    if (!holds && globalCooldown > GetSpellQueueWindow())
         return false;
 
-    if (GetSpellCooldownDelay(spellInfo->Id) > GetSpellQueueWindow())
+    // T1444: a power that is ready again when the held press goes off is held too
+    uint32 recharge = GetSpellQueueWindow();
+    if (holds)
+        recharge = std::max({ recharge, globalCooldown, autoFired ? uint32(std::max(autoFired->GetCastTimeRemaining(), 0)) : 0u });
+    if (GetSpellCooldownDelay(spellInfo->Id) > recharge)
         return false;
 
     // If there is an existing cast that will last longer than the allowable
@@ -2667,8 +2674,8 @@ bool Player::CanRequestSpellCast(SpellInfo const* spellInfo)
             if (spell != autoFired && spell->GetCastTimeRemaining() > static_cast<int32>(GetSpellQueueWindow()))
                 return false;
 
-    if (autoFired)
-        CancelSpellCastRequests();
+    if (holds)
+        TakeBackHeldSpellCasts();
 
     return true;
 }
@@ -2679,14 +2686,19 @@ Spell* Player::GetMWAutoFiredCast() const
     return spell && spell->IsMWAutoFired() ? spell : nullptr;
 }
 
-void Player::CancelSpellCastRequests()
+void Player::TakeBackHeldSpellCasts()
 {
-    // Each through its own handler, which answers the client for the first request of the queue while it's marked (cancelInProgress)
-    while (!SpellQueue.empty())
+    for (auto itr = SpellQueue.begin(); itr != SpellQueue.end();)
     {
-        ExecuteOrCancelSpellCastRequest(&SpellQueue.front(), true);
-        if (!SpellQueue.empty())
-            SpellQueue.pop_front();
+        if (itr->isItem)
+        {
+            ++itr;
+            continue;
+        }
+        // The client is told for the press it made: CMSG_CAST_SPELL begins with its cast count
+        if (SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(itr->spellId))
+            Spell::SendCastResult(this, spellInfo, itr->requestPacket.read<uint8>(0), SPELL_FAILED_DONT_REPORT);
+        itr = SpellQueue.erase(itr);
     }
 }
 

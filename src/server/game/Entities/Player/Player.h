@@ -5072,13 +5072,18 @@ public:
     PendingSpellCastRequest const* GetCastRequest(uint32 category) const;
     bool CanExecutePendingSpellCastRequest(SpellInfo const* spellInfo);
     void ExecuteOrCancelSpellCastRequest(PendingSpellCastRequest* castRequest, bool isCancel = false);
-    bool CanRequestSpellCast(SpellInfo const* spellInfo);
-    // MergedWorlds T1444: the auto-fired cast that runs now (Spell::IsMWAutoFired), or null; and taking back every held press, each told to the client
+    bool CanRequestSpellCast(SpellInfo const* spellInfo, bool isItem = false);
+    // MergedWorlds T1444: the auto-fired cast that runs now (Spell::IsMWAutoFired), or null; whether the global cooldown started last is an auto-fired cast's;
+    // and taking back the held presses (never a held item use), each told to the client
     [[nodiscard]] Spell* GetMWAutoFiredCast() const;
-    void CancelSpellCastRequests();
+    void SetMWAutoFiredGlobalCooldown(bool isAutoFired) { m_mwAutoFiredGlobalCooldown = isAutoFired; }
+    void TakeBackHeldSpellCasts();
 
 protected:
     Unit* SelectCharmedAIGroupTarget(float distance) const;
+
+    // MergedWorlds T1444: SetMWAutoFiredGlobalCooldown
+    bool m_mwAutoFiredGlobalCooldown = false;
 
     // Gamemaster whisper whitelist
     WhisperListContainer WhisperList;
