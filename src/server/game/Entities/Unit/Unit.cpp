@@ -9090,19 +9090,12 @@ float Unit::GetSpellPowerPercentDone(SpellInfo const* spellProto, int32 spellPow
     if (Player* modOwner = GetSpellModOwner())
         modOwner->ApplySpellMod(spellProto->Id, SPELLMOD_BONUS_MULTIPLIER, share);
 
-    // MergedWorlds T1461 (Nathan, 2026-12-24): Empowered Corruption (2, 4, 6) and Arcane Empowerment (3, 6, 9) were made for the small coefficient of one
-    // of a spell's several hits, so as a share they were worth a fifth or a third of before.  Corruption and Arcane Missiles count 10, 20, 30 instead;
-    // Arcane Blast keeps its 3, 6, 9.  Everlasting Affliction (1 to 5) reaches Corruption too (SpellInfoCorrections) and keeps its value: it is the only
-    // modifier of this kind on Unstable Affliction, so what that one gets is its part, and the rest of Corruption's is Empowered Corruption's.  The
-    // client works out the same number the same way for its texts (GetMWSpellPowerShare): change both together
-    if (spellProto->SpellFamilyName == SPELLFAMILY_WARLOCK && (spellProto->SpellFamilyFlags[0] & 0x2))
-    {
-        constexpr uint32 SPELL_UNSTABLE_AFFLICTION_R1 = 30108;
-        float everlastingAffliction = 0.0f;
-        if (Player* modOwner = GetSpellModOwner())
-            modOwner->ApplySpellMod(SPELL_UNSTABLE_AFFLICTION_R1, SPELLMOD_BONUS_MULTIPLIER, everlastingAffliction);
-        share += (share - 100.0f - everlastingAffliction) * 4.0f;
-    }
+    // MergedWorlds T1461 (Nathan, 2026-12-24): Empowered Corruption (2, 4, 6), Everlasting Affliction (1 to 5) and Arcane Empowerment (3, 6, 9) were made
+    // for the small coefficient of one of a spell's several hits, so as a share they were worth a fifth or a third of before.  Corruption and Unstable
+    // Affliction count five times what their talents give (10, 20, 30 and 5, 10, 15, 20, 25), Arcane Missiles 10, 20, 30; Arcane Blast keeps its 3, 6, 9.
+    // The client works out the same number the same way for its texts (GetMWSpellPowerShare): change both together
+    if (spellProto->SpellFamilyName == SPELLFAMILY_WARLOCK && ((spellProto->SpellFamilyFlags[0] & 0x2) || (spellProto->SpellFamilyFlags[1] & 0x100)))
+        share = 100.0f + (share - 100.0f) * 5.0f;
     else if (spellProto->SpellFamilyName == SPELLFAMILY_MAGE && (spellProto->SpellFamilyFlags[0] & 0x200000)) // the missile; its channel deals nothing
         share = 100.0f + (share - 100.0f) * 10.0f / 3.0f;
 
