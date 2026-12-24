@@ -2750,7 +2750,17 @@ void Unit::CalcAbsorbResist(DamageInfo& dmgInfo, bool Splited, uint8 casterLevel
     // We're going to call functions which can modify content of the list during iteration over it's elements
     // Let's copy the list so we can prevent iterator invalidation
     AuraEffectList vSchoolAbsorbCopy(victim->GetAuraEffectsByType(SPELL_AURA_SCHOOL_ABSORB));
-    std::sort(vSchoolAbsorbCopy.begin(), vSchoolAbsorbCopy.end(), Acore::AbsorbAuraOrderPred());
+    // MergedWorlds (T1482): a City of Heroes shield is used up after all others, the oldest first (character_mods.c SubtractFromMaxAbsorbMods goes through its mods
+    // in the order they came).  The list is split first, so neither order ever compares a shield of each kind
+    auto const heroShields = std::stable_partition(vSchoolAbsorbCopy.begin(), vSchoolAbsorbCopy.end(),
+        [](AuraEffect const* absorb) { return absorb->GetSpellInfo()->World != MW_WORLD_PRIMAL_EARTH; });
+    std::sort(vSchoolAbsorbCopy.begin(), heroShields, Acore::AbsorbAuraOrderPred());
+    std::sort(heroShields, vSchoolAbsorbCopy.end(), [](AuraEffect const* left, AuraEffect const* right)
+    {
+        return std::make_tuple(left->GetBase()->GetApplyTime(), left->GetId(), left->GetCasterGUID().GetRawValue(), left->GetEffIndex())
+            < std::make_tuple(right->GetBase()->GetApplyTime(), right->GetId(), right->GetCasterGUID().GetRawValue(), right->GetEffIndex());
+    });
+    uint32 const absorbedBefore = dmgInfo.GetAbsorb(); // MergedWorlds
 
     // absorb without mana cost
     for (AuraEffectList::iterator itr = vSchoolAbsorbCopy.begin(); (itr != vSchoolAbsorbCopy.end()) && (dmgInfo.GetDamage() > 0); ++itr)
@@ -2860,6 +2870,9 @@ void Unit::CalcAbsorbResist(DamageInfo& dmgInfo, bool Splited, uint8 casterLevel
                 absorbAurEff->GetBase()->Remove(AURA_REMOVE_BY_ENEMY_SPELL);
         }
     }
+
+    if (uint32 const absorbed = dmgInfo.GetAbsorb() - absorbedBefore; absorbed > 0) // MergedWorlds (T1482)
+        sScriptMgr->OnDamageAbsorbed(attacker, victim, absorbed, dmgInfo.GetDamage());
 
     // split damage auras - only when not damaging self
     // Xinef: not true - Warlock Hellfire

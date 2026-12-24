@@ -52,6 +52,7 @@ enum UnitHook
     UNITHOOK_IF_NORMAL_ASSIST_TARGET, // MergedWorlds
     UNITHOOK_IS_UNIT_KEEPING_COMBAT_WHILE_CASTING, // MergedWorlds
     UNITHOOK_ON_AFTER_ROLL_MELEE_OUTCOME, // MergedWorlds
+    UNITHOOK_ON_DAMAGE_ABSORBED, // MergedWorlds
     UNITHOOK_END
 };
 
@@ -73,6 +74,10 @@ public:
 
     // Called when a unit deals damage to another unit
     virtual void OnDamage(Unit* /*attacker*/, Unit* /*victim*/, uint32& /*damage*/) { }
+
+    // MergedWorlds (T1482): called when absorb auras took some of a hit or tick, before what is left of it is dealt.  damageLeft is 0 when they took it whole,
+    // which OnDamage never tells apart from no damage.  The attacker can be nullptr
+    virtual void OnDamageAbsorbed(Unit* /*attacker*/, Unit* /*victim*/, uint32 /*absorbed*/, uint32 /*damageLeft*/) { }
 
     // Called when DoT's Tick Damage is being Dealt
     // Attacker can be nullptr if he is despawned while the aura still exists on target
