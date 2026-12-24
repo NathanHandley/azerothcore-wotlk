@@ -1316,6 +1316,9 @@ void CharacterDatabaseConnection::DoPrepareStatements()
     // its other bits (1 made at creation, 2 backfilled), which CHAR_REP_MW_CHARACTER_IDENTITY's REPLACE would drop.  VALUES(col): the house pattern
     PrepareStatement(CHAR_UPS_MW_CHARACTER_IDENTITY_SETUP, "INSERT INTO mw_character_identity (guid, world, gender, flags) VALUES (?, ?, ?, ?) "
         "ON DUPLICATE KEY UPDATE gender = VALUES(gender), flags = flags | VALUES(flags)", CONNECTION_ASYNC);
+    // T1362: the same for "set up a world" of a world with no identity row, a plain INSERT on purpose: a row made meanwhile fails the whole transaction,
+    // so a world is never set up twice
+    PrepareStatement(CHAR_INS_MW_CHARACTER_IDENTITY_SETUP, "INSERT INTO mw_character_identity (guid, world, gender, flags) VALUES (?, ?, ?, ?)", CONNECTION_ASYNC);
     // 18.27 1A (Rev 1 MF3): the service picks, keyed (guid, world); the apply rewrites them, 1C's landing reads and deletes them
     PrepareStatement(CHAR_DEL_MW_SERVICE_PICKS, "DELETE FROM mw_character_service_pick WHERE guid = ?", CONNECTION_ASYNC);
     PrepareStatement(CHAR_INS_MW_SERVICE_PICK, "INSERT INTO mw_character_service_pick (guid, world, class_id, slot, role, role2, alignment, made_at) "

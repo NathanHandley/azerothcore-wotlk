@@ -803,6 +803,7 @@ enum CharacterDatabaseStatements : uint32
     // flag bits, and the service picks (mw_character_service_pick, landed at the next login by 1C)
     CHAR_SEL_MW_SERVICE_INFO,
     CHAR_UPS_MW_CHARACTER_IDENTITY_SETUP,
+    CHAR_INS_MW_CHARACTER_IDENTITY_SETUP,
     CHAR_DEL_MW_SERVICE_PICKS,
     CHAR_INS_MW_SERVICE_PICK,
     CHAR_SEL_MW_SERVICE_PICKS,

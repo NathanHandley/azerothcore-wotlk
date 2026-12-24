@@ -1124,6 +1124,7 @@ public:                                                 // opcodes handlers
     void HandleMWCharacterServiceOpcode(WorldPacket& recvPacket); // MW-DEV 18.27 1A (Handlers\MWCharacterService.cpp): MSG_MW_CHARACTER_SERVICE
     // 18.27 1A: the read's callback (the checks, then the one transaction), the answer, and the refusal (one INFO line, the answer)
     void HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServiceRequest> request, MWCharacterServiceQueryHolder const& holder);
+    void ReadMWCharacterServiceState(std::shared_ptr<MWCharacterServiceRequest> request); // T1362: op 1's state read, then HandleMWCharacterServiceApply
     void HandleMWCharacterServiceApply(std::shared_ptr<MWCharacterServiceRequest> request, MWCharacterServiceStateHolder const& stateHolder); // MW-DEV 18.27b: after op 1's state read
     void HandleMWCharacterServiceState(ObjectGuid guid, MWCharacterServiceStateHolder const& holder); // MW-DEV 18.27 1D: op 0's answer
     void SendMWCharacterServiceAnswer(uint8 op, ObjectGuid guid, uint8 result, uint8 mwReason);
@@ -1500,7 +1501,7 @@ private:
     // MW-DEV 18.27 1A (Handlers\MWCharacterService.cpp): one character service request per session.  Set when its read is queued, cleared on every
     // exit after that (each refusal, the database failure, the commit's answer); the session's world thread only
     bool _mwServiceInFlight = false;
-    ObjectGuid _mwRaceChangeCommitting;     // 18.27 piece 2: the character whose Race change is being committed: its login waits (HandlePlayerLoginOpcode)
+    ObjectGuid _mwServiceCommitting;        // 18.27 piece 2, T1362: the character whose Race change or new world is being committed: its login waits (HandlePlayerLoginOpcode)
     uint32 _mwTransmogConsumeMS = 0;                    // MW-DEV 66d: the last accepted CMSG_MW_TRANSMOG_CONSUME (getMSTime), for its 200 ms limit
     uint32 _mwTransmogApplyMS = 0;                      // MW-DEV 66e-1 (E23): the last accepted CMSG_MW_TRANSMOG_APPLY (getMSTime; 0: none), one per 250 ms
     uint32 _mwTransmogListMS = 0;                       // MW-DEV 66e-2 (7.2): the last accepted CMSG_MW_TRANSMOG_LIST (getMSTime; 0: none), one per 100 ms

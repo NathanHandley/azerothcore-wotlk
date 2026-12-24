@@ -31,7 +31,7 @@
 // character list.  MSG_MW_CHARACTER_SERVICE (0x573), one number both ways as 0x570 (STATUS_AUTHED, the world thread), little endian:
 //   client -> server: u8 version 1, u8 op, u64 guid
 //     op 0 (the state request): nothing more (a longer tail is skipped).  Answered by 1D for any of the account's characters
-//     op 1 (apply): u8 type (1 Full reset, 2 Race change), then the WoW part as CMSG_CHAR_CREATE minus the name, the
+//     op 1 (apply): u8 type (1 Full reset, 2 Race change, 3 set up a world), then the WoW part as CMSG_CHAR_CREATE minus the name, the
 //       class and the outfit, in create's order: u8 race, u8 gender, u8 skin, u8 face, u8 hairStyle, u8 hairColor, u8 facialHair; then the create
 //       block (MWCreateBlock.h; REQUIRED: there is no class byte, section 5's world 0 class is the WoW class); then the module bytes
 //       (the rest, at most 64, as at create: mod-everquest's 9)
@@ -57,6 +57,13 @@
 // and the Race change fit together.  Written: the look, a changed race with the stock conversion (no faction change: languages and the achievement
 // recheck), the modules' rows, at_login.  Never: the identity rows, the service picks, characters.class, the place.  A pending Full reset goes first
 // (type 2: 0x70/1) and leaves a waiting Race change alone
+// T1362 (Nathan's Q41; Lane Core 2026-12-24): type 3, "set up a world", is type 1's packet for ONE world the character skipped, Midgard (1) or Primal
+// Earth (2); no at_login flag asks for it.  The seven WoW bytes are read and ignored.  The block has section 1 (the roles and the alignment as stored,
+// or the picks' of an applied Full reset that has not landed yet: else 0x70/3), sections 4 and 5 with that world alone (its class in slot 3) and the
+// world's own section (2 or 3).  Refused: 0x70/11 the world is set up already, 0x70/12 a Full reset or a Race change waits, 0x70/13 the character has no
+// stored roles or alignment, 0x70/4 the class is not offered or closed.  Written, in one transaction: the world's identity (its gender, set up), its class
+// as a creation's held one (level 1, MW_CHARACTER_CLASS_FLAG_CREATE_PICK: the first visit seats it; a record the character has keeps everything and
+// gets the mark only) and the module's rows.  Never: the WoW race and look, the service picks, at_login, the place, another world
 
 constexpr uint8 MW_CHARACTER_SERVICE_VERSION        = 1;
 constexpr uint32 MW_CHARACTER_SERVICE_HEADER_BYTES  = 10;   // version, op, guid
@@ -78,7 +85,8 @@ enum MWCharacterServiceOp : uint8
 enum MWCharacterServiceType : uint8
 {
     MW_CHARACTER_SERVICE_FULL_RESET     = 1,    // D605/D606: MW_AT_LOGIN_FULL_RESET (MWCharEnum.h)
-    MW_CHARACTER_SERVICE_RACE_CHANGE    = 2     // Piece 2: MW_AT_LOGIN_RACE_CHANGE; 0x70/7 while the server doesn't offer it (IsMWRaceChangeOffered)
+    MW_CHARACTER_SERVICE_RACE_CHANGE    = 2,    // Piece 2: MW_AT_LOGIN_RACE_CHANGE; 0x70/7 while the server doesn't offer it (IsMWRaceChangeOffered)
+    MW_CHARACTER_SERVICE_SET_UP_WORLD   = 3     // T1362: a world skipped at creation; no at_login flag
 };
 
 // The answer's mwReason (PLAN-1827-1 section 3; SHARED's 0x573 row).  0 with result 0, and with a stock result code
@@ -100,7 +108,11 @@ enum MWCharacterServiceReason : uint8
     MW_CHARACTER_SERVICE_REASON_DB_FAILURE      = 8,    // The read found no character, or the transaction did not commit: nothing changed
     MW_CHARACTER_SERVICE_REASON_STATE_UNAVAILABLE = 9,  // MW-DEV 18.27b (op 1 only): a set-up world's state section (GetMWStateSectionForWorld) could
                                                         // not be built, so no client can write defaults over its stored values
-    MW_CHARACTER_SERVICE_REASON_AUCTION         = 10    // T1312: a faction change with a running auction or a bid
+    MW_CHARACTER_SERVICE_REASON_AUCTION         = 10,   // T1312: a faction change with a running auction or a bid
+    // T1362, type 3 only
+    MW_CHARACTER_SERVICE_REASON_ALREADY_SET_UP  = 11,   // The world is set up already
+    MW_CHARACTER_SERVICE_REASON_SERVICE_WAITS   = 12,   // A Full reset or a Race change is pending: it goes first
+    MW_CHARACTER_SERVICE_REASON_NO_ROLES        = 13    // No stored roles or alignment: the character enters the world once first
 };
 
 // MW-DEV 18.27 piece 2: whether this server offers the Race change (MW.RaceChange.Enable, read at each use, so a config reload is enough).  Off: the

@@ -307,7 +307,7 @@ std::string MWWorldTeleport::GetTravelStateLine(MWWorldTravelState state, uint8 
     switch (state)
     {
         case MW_WORLD_TRAVEL_NOT_PLAYED:    return Acore::StringFormat("{} isn't available right now.", MWWorlds::GetWorldName(world));
-        case MW_WORLD_TRAVEL_NOT_SET_UP:    return Acore::StringFormat("You haven't set up your {} character yet. A Game Master can give you a Full reset to do it.", GetGameName(world));
+        case MW_WORLD_TRAVEL_NOT_SET_UP:    return Acore::StringFormat("You haven't set up your {} character yet. Log out to the character list and choose \"Set up\" there.", GetGameName(world));
         default:                            return "";
     }
 }
