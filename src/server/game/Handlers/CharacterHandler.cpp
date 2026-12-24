@@ -2245,6 +2245,14 @@ static void LogMWCharChangeRefused(WorldSession const* session, ObjectGuid guid,
     LOG_INFO("server.mwclass", "character change refused: account {} character {} ({}): {}", session->GetAccountId(), guid.GetCounter(), name, what);
 }
 
+// MW-DEV T1410: the stock customize and race change know nothing of a character's other worlds, classes and looks, and the character list hasn't offered
+// them since the new creation (D605), so only a changed client could still ask.  Refused with the flag left as it is; the Full reset and the new Race
+// change have their own message (MWCharacterService.cpp)
+bool IsMWStockCharacterChangeOffered()
+{
+    return sConfigMgr->GetOption<bool>("MW.StockCharacterChange.Enable", false, false);
+}
+
 void WorldSession::HandleCharCustomize(WorldPacket& recvData)
 {
     std::shared_ptr<CharacterCustomizeInfo> customizeInfo = std::make_shared<CharacterCustomizeInfo>();
@@ -2277,6 +2285,13 @@ void WorldSession::HandleCharCustomize(WorldPacket& recvData)
              >> customizeInfo->HairStyle
              >> customizeInfo->FacialHair
              >> customizeInfo->Face;
+
+    if (!IsMWStockCharacterChangeOffered())
+    {
+        LogMWCharChangeRefused(this, customizeInfo->Guid, "stock customize (its flag stays)");
+        SendCharCustomize(MW_CHAR_CHANGE_REFUSED, customizeInfo.get());
+        return;
+    }
 
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_CHAR_CUSTOMIZE_INFO);
     stmt->SetData(0, customizeInfo->Guid.GetCounter());
@@ -2607,6 +2622,13 @@ void WorldSession::HandleCharFactionOrRaceChange(WorldPacket& recvData)
         remFlag->SetData(1, factionChangeInfo->Guid.GetCounter());
         CharacterDatabase.Execute(remFlag);
         LogMWCharChangeRefused(this, factionChangeInfo->Guid, "faction change (its flag cleared)");
+        SendCharFactionChange(MW_CHAR_CHANGE_REFUSED, factionChangeInfo.get());
+        return;
+    }
+
+    if (!IsMWStockCharacterChangeOffered())
+    {
+        LogMWCharChangeRefused(this, factionChangeInfo->Guid, "stock race change (its flag stays)");
         SendCharFactionChange(MW_CHAR_CHANGE_REFUSED, factionChangeInfo.get());
         return;
     }

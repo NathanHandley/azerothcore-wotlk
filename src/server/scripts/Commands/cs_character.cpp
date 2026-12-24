@@ -491,6 +491,10 @@ public:
             CharacterDatabase.Execute(stmt);
         }
 
+        // MW-DEV T1410
+        if (!IsMWStockCharacterChangeOffered())
+            handler->SendSysMessage("The character list no longer offers this. Use .character racechange or .character fullreset instead.");
+
         return true;
     }
 
@@ -626,12 +630,23 @@ public:
             CharacterDatabase.Execute(stmt);
         }
 
+        // MW-DEV T1410
+        if (!IsMWStockCharacterChangeOffered())
+            handler->SendSysMessage("The character list no longer offers this. Use .character racechange or .character fullreset instead.");
+
         return true;
     }
 
     // MergedWorlds: every character there is gets a race change, which its player takes from the character screen
     static bool HandleCharacterChangeRaceAllCommand(ChatHandler* handler)
     {
+        // MW-DEV T1410: it would tell every player of a race change that the character list doesn't offer
+        if (!IsMWStockCharacterChangeOffered())
+        {
+            handler->SendErrorMessage("The stock race change is disabled; use .character racechange for one character.");
+            return false;
+        }
+
         CharacterDatabase.Execute("UPDATE characters SET at_login = at_login | {} WHERE deleteDate IS NULL", uint16(AT_LOGIN_CHANGE_RACE));
 
         // A save writes the flags the player has in memory
