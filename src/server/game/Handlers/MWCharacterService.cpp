@@ -30,6 +30,7 @@
 #include "MWCharEnum.h"
 #include "MWClasses.h"
 #include "MWCreateBlock.h"
+#include "MWRollover.h"
 #include "MapWorlds.h"
 #include "MWWorlds.h"
 #include "MWSelfTest.h"
@@ -572,6 +573,14 @@ void WorldSession::HandleMWCharacterServiceOpcode(WorldPacket& recvData)
     {
         recvData.rfinish();
         RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_NOT_SUPPORTED, Acore::StringFormat("op {} is not supported", uint32(op)));
+        return;
+    }
+    // T1514: in a rollover window two processes work on one characters database, as for the stock changes (MWRolloverMgr::Refuses).  The old one
+    // changes no character any more, and the realm none of an account whose character the old one may still save
+    if (sMWRollover->LoginHeld(this))
+    {
+        recvData.rfinish();
+        RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_ROLLOVER, "a rollover window");
         return;
     }
 
