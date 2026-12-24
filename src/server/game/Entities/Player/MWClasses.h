@@ -1413,7 +1413,8 @@ public:
     virtual void LeaveGameFormNow(Player* player) = 0;
     // Chunk W2a (W2.1, research 19 D582).  While this world's form is on, does it borrow the stock carried slots (the four inventories frozen: nothing
     // overflows, nothing moves between inventories, the selection cannot change, the world rule is not asked for the stock places)?  Default true:
-    // every form today.  mod-rowow answers false from W3b (D665); mod-cityofheroes keeps true until W6/T130.  A constant: any thread
+    // every form today.  mod-rowow answers false from W3b (D665); mod-cityofheroes since T1412, while its classes have an inventory of
+    // their own (a setting read at the start).  A constant while the server runs: any thread
     virtual bool BorrowsCarriedSlots() const { return true; }
 };
 

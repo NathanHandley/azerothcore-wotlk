@@ -1827,8 +1827,8 @@ void Player::_MailClosedClassEquipment(std::vector<MWClassDroppedItems> const& d
         MWClassId const cls(record.world, record.classId);
         MWClassWorldHandler* handler = sMWClassMgr->GetWorldHandler(record.world);
         // Chunk W2a (W2.5, research 19 D589): no equipment group is the one condition; a class with a carried class inventory is handed too (its rows
-        // were mailed by the candidates above, CHAR_SEL_MW_CLASS_INV_COUNTS).  Ragnarok and City of Heroes say UsesClassInventory false today, so the
-        // classes handed are the same until W3b
+        // were mailed by the candidates above, CHAR_SEL_MW_CLASS_INV_COUNTS).  (Ragnarok has one since W3b, City of Heroes
+        // since T1412)
         if (!handler || GetHandlerEquipmentGroupMask(handler, cls.id) != 0)     // R8a-5 review: the one read of a handler's groups
             continue;
         uint32 const closedReasons = GetClassClosedReasons(cls);
@@ -1933,9 +1933,17 @@ bool Player::PrepareClassEquipmentMail(MWClassId cls, uint32 key, MWClassEquipme
         return refuse("no class set");
     if (!sMWClassMgr->GetClassInfo(cls))
         return refuse("not a class of the registry");
+    // T1412 (the way back): an active class's items are in memory, but a class whose world's handler gives it neither a carried class inventory nor an
+    // equipment group has none there: rows it has are from a time when it had one (City of Heroes with its setting off), and no login loads them.  Those
+    // may be mailed.  Not while an inventory is loaded for it all the same (nothing of the class may be in memory)
+    bool const hasNothingInMemory = !sMWClassMgr->DoesClassUseClassInventory(cls) && !GetHandlerEquipmentGroupMask(sMWClassMgr->GetWorldHandler(cls.world), cls.id);
     for (uint8 n = 0; n < MAX_MW_CLASS_SLOTS; ++n)
-        if (m_mwClassSet.slots[n].IsSet() && m_mwClassSet.slots[n].cls == cls && m_mwClassSet.slots[n].key == key)
+        if (!hasNothingInMemory && m_mwClassSet.slots[n].IsSet() && m_mwClassSet.slots[n].cls == cls && m_mwClassSet.slots[n].key == key)
             return refuse(Acore::StringFormat("the class is active (class slot {})", uint32(n + 1)));
+    if (hasNothingInMemory)
+        for (uint8 i = 1; i < MW_CARRIED_INVENTORY_COUNT; ++i)
+            if (m_mwInventories[i].loaded && m_mwInventories[i].world == cls.world && m_mwInventories[i].key == key)
+                return refuse(Acore::StringFormat("its carried inventory is loaded (inventory {})", uint32(i)));
 
     // 1. Everything queued for the character before this is written
     {
