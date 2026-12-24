@@ -249,6 +249,7 @@ namespace
         { "mod_cityofheroes_identity_costume",                  "guid IN ({K})",                                    true  },
         { "mod_cityofheroes_identity_form",                     "guid IN ({K})",                                    true  },
         { "mod_cityofheroes_identity_incarnate",                "guid IN ({K})",                                    true  },
+        { "mod_cityofheroes_identity_auto_power",               "guid IN ({K})",                                    true  },
         { "mod_cityofheroes_identity_pet",                      "guid IN ({K})",                                    true  },
         { "mod_cityofheroes_identity_power",                    "guid IN ({K})",                                    true  },
         { "mod_cityofheroes_identity_power_cust",               "guid IN ({K})",                                    true  },
