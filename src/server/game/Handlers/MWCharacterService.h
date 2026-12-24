@@ -63,7 +63,8 @@
 // world's own section (2 or 3).  Refused: 0x70/11 the world is set up already, 0x70/12 a Full reset or a Race change waits, 0x70/13 the character has no
 // stored roles or alignment, 0x70/4 the class is not offered or closed.  Written, in one transaction: the world's identity (its gender, set up), its class
 // as a creation's held one (level 1, MW_CHARACTER_CLASS_FLAG_CREATE_PICK: the first visit seats it; a record the character has keeps everything and
-// gets the mark only) and the module's rows.  Never: the WoW race and look, the service picks, at_login, the place, another world
+// gets the mark only), the class as the Primary of the world's remembered set and the module's rows.  Never: the WoW race and look, the
+// service picks, at_login, the place, another world
 
 constexpr uint8 MW_CHARACTER_SERVICE_VERSION        = 1;
 constexpr uint32 MW_CHARACTER_SERVICE_HEADER_BYTES  = 10;   // version, op, guid

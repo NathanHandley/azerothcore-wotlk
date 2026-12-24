@@ -1099,6 +1099,18 @@ void WorldSession::HandleMWCharacterServiceApply(std::shared_ptr<MWCharacterServ
         stmt->SetData(2, chosen.world);
         stmt->SetData(3, classKey);
         trans->Append(stmt);
+        // The remembered set of the world's place, as a Full reset's landing writes it (_AppendServicePickLanding): City of Heroes makes the class's hero from
+        // it before the first visit, so its creator is fixed to the archetype chosen here (Lane Six's finding, 2026-12-24)
+        stmt = CharacterDatabase.GetPreparedStatement(CHAR_REP_MW_CHARACTER_WORLD_SET);
+        stmt->SetData(0, lowGuid);
+        stmt->SetData(1, MWWorlds::SetupKey(chosen.world));
+        stmt->SetData(2, uint8(MAP_PLANE_PHYSICAL));
+        stmt->SetData(3, chosen.world);
+        stmt->SetData(4, classKey);
+        stmt->SetData(5, uint8(MW_CLASS_WORLD_NONE));
+        stmt->SetData(6, uint32(0));
+        stmt->SetData(7, now);
+        trans->Append(stmt);
         picksText = Acore::StringFormat("({}, {}) held, {}", uint32(chosen.world), chosen.classId, request->heldClassKey ? "its record kept" : "a new record");
     }
 
