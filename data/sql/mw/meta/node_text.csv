@@ -1,6 +1,6 @@
 node|idx|worlds|text
 101|0|0|Reduces the base cooldown of Ability Links by 6 seconds. When two different world identities are equipped in class slots, abilities that can link but are not linked can no longer be used, and linked abilities cannot be triggered if the link cooldown is active
-313|0|0|Offensive spells and powers with a non-instant Cast Time become instant, their cooldown becomes (previous cooldown + (base Cast Time * 1.5)), and their max range becomes melee range
+313|0|0|Offensive spells and powers with a non-instant Cast Time become instant, their cooldown becomes (previous cooldown + (base Cast Time * 1.5)), and their max range becomes melee range. Cast time reductions have no effect on this cooldown
 313|1|33|Successful auto-attacks restore 1% of Max Mana
 313|2|2|Successful auto-attacks restore 1% of Max SP
 313|3|4|Successful auto-attacks restore 1% of Max Power
