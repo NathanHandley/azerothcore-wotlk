@@ -107,6 +107,9 @@ enum MWCharacterServiceReason : uint8
 // list and op 0 say nothing of a waiting one, type 2 is refused with 0x70/7 and .character racechange sets no flag.  Any thread
 bool IsMWRaceChangeOffered();
 
+// T1410: whether the stock customize and race change requests are answered (MW.StockCharacterChange.Enable, 0 unless set).  CharacterHandler.cpp
+bool IsMWStockCharacterChangeOffered();
+
 // MW-DEV 18.27 1D (BUILD-PLAN-1D, Lane Core APPROVED): op 0's one async read, as MWEnumQueryHolder: the core's statements, then the modules'
 // (PlayerScript::OnMWCharacterServiceStateQuery adds them with AddModuleQuery; OnMWCharacterServiceState reads them back with GetModuleResult by
 // the same world and tag and appends its state section)

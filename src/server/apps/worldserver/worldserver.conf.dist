@@ -5517,6 +5517,18 @@ MW.PetFollow.KeepUp = 1
 MW.RaceChange.Enable = 1
 
 #
+#    MW.StockCharacterChange.Enable
+#        Description: 0 refuses the stock customize and race change requests of the character list
+#                     (.character customize, .character changerace, .character changeraceall): they
+#                     know nothing of a character's other worlds, classes and looks, and the client
+#                     no longer offers them. A character's flags stay as they are. The Full reset
+#                     and the Race change (above) aren't touched. Read at each use.
+#        Default:     0 - (Off)
+#                     1 - (On, as without MergedWorlds)
+
+MW.StockCharacterChange.Enable = 0
+
+#
 ###################################################################################################
 
 ###################################################################################################
