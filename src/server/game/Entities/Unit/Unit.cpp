@@ -9089,6 +9089,16 @@ float Unit::GetSpellPowerPercentDone(SpellInfo const* spellProto, int32 spellPow
     float share = 100.0f;
     if (Player* modOwner = GetSpellModOwner())
         modOwner->ApplySpellMod(spellProto->Id, SPELLMOD_BONUS_MULTIPLIER, share);
+
+    // MergedWorlds T1461 (Nathan, 2026-12-24): Empowered Corruption (2, 4, 6) and Arcane Empowerment (3, 6, 9) were made for the small coefficient of one
+    // of a spell's several hits, so as a share they were worth a fifth or a third of before.  Corruption and Arcane Missiles count 10, 20, 30 instead;
+    // Arcane Blast keeps its 3, 6, 9.  No other modifier of this kind reaches the two.  The client works out the same number for its texts
+    // (GetMWSpellPowerShare): change both together
+    if (spellProto->SpellFamilyName == SPELLFAMILY_WARLOCK && (spellProto->SpellFamilyFlags[0] & 0x2))
+        share = 100.0f + (share - 100.0f) * 5.0f;
+    else if (spellProto->SpellFamilyName == SPELLFAMILY_MAGE && (spellProto->SpellFamilyFlags[0] & 0x200000)) // the missile; its channel deals nothing
+        share = 100.0f + (share - 100.0f) * 10.0f / 3.0f;
+
     return GetSpellPowerPercent(float(spellPower) * share / 100.0f, healing);
 }
 
