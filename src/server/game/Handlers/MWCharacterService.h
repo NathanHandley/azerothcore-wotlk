@@ -113,7 +113,8 @@ enum MWCharacterServiceReason : uint8
     // T1362, type 3 only
     MW_CHARACTER_SERVICE_REASON_ALREADY_SET_UP  = 11,   // The world is set up already
     MW_CHARACTER_SERVICE_REASON_SERVICE_WAITS   = 12,   // A Full reset or a Race change is pending: it goes first
-    MW_CHARACTER_SERVICE_REASON_NO_ROLES        = 13    // No stored roles or alignment: the character enters the world once first
+    MW_CHARACTER_SERVICE_REASON_NO_ROLES        = 13,   // No stored roles or alignment: the character enters the world once first
+    MW_CHARACTER_SERVICE_REASON_ROLLOVER        = 14    // T1514, op 1: a new release is taking over and the old one may still hold this account
 };
 
 // MW-DEV 18.27 piece 2: whether this server offers the Race change (MW.RaceChange.Enable, read at each use, so a config reload is enough).  Off: the
