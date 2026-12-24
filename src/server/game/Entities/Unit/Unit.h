@@ -887,6 +887,10 @@ public:
     bool IsValidAttackTarget(Unit const* target, SpellInfo const* bySpell = nullptr) const;
     bool _IsValidAttackTarget(Unit const* target, SpellInfo const* bySpell, WorldObject const* obj = nullptr) const;
     bool IsAreaEffectPvPBlocked(Unit const* target, SpellInfo const* bySpell) const;
+    // MergedWorlds T1444: a player's auto-fired cast made this creature (Rain of Fire's).  It doesn't attack another player's side while its owner's PvP flag
+    // is off, as its hit would turn the flag on (AtTargetAttacked)
+    void SetMWMadeByAutoFire() { m_mwMadeByAutoFire = true; }
+    [[nodiscard]] bool IsMWMadeByAutoFire() const { return m_mwMadeByAutoFire; }
     bool IsValidAssistTarget(Unit const* target) const;
     bool _IsValidAssistTarget(Unit const* target, SpellInfo const* bySpell) const;
 
@@ -2162,6 +2166,7 @@ public:
 
     bool m_ControlledByPlayer;
     bool m_CreatedByPlayer;
+    bool m_mwMadeByAutoFire = false; // MergedWorlds T1444
 
     // Safe mover
     std::set<SafeUnitPointer*> SafeUnitPointerSet;

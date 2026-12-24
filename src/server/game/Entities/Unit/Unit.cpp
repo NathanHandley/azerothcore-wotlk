@@ -11429,6 +11429,10 @@ bool Unit::_IsValidAttackTarget(Unit const* target, SpellInfo const* bySpell, Wo
         if (IsAreaEffectPvPBlocked(target, bySpell))
             return false;
 
+        // MergedWorlds T1444: SetMWMadeByAutoFire
+        if (m_mwMadeByAutoFire && !playerAffectingAttacker->Unit::IsPvP() && !playerAffectingAttacker->Unit::IsFFAPvP())
+            return false;
+
         if (target->IsPvP())
             return true;
 

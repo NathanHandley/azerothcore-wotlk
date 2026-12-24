@@ -578,6 +578,9 @@ public:
     // cast in everything but two things: a failure is never reported, and while it runs the player's newest press is held (Player::CanRequestSpellCast)
     [[nodiscard]] bool IsMWAutoFired() const { return m_mwAutoFired; }
     void SetMWAutoFired() { m_mwAutoFired = true; }
+    // MergedWorlds T1444: whether a spell of the player on the target would turn the player's PvP flag on, which is off now.  An auto-fired cast leaves such a
+    // target out (AddUnitTarget; DoAllEffectOnTarget, for what changed while it was in the air): only a press may turn the flag on
+    [[nodiscard]] static bool MWWouldTurnPvPOn(Player* player, Unit const* target);
     [[nodiscard]] bool IsProcDisabled() const { return HasTriggeredCastFlag(TRIGGERED_DISALLOW_PROC_EVENTS); }
     bool IsChannelActive() const { return m_caster->GetUInt32Value(UNIT_CHANNEL_SPELL) != 0; }
     bool IsAutoActionResetSpell() const;

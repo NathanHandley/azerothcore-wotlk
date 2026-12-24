@@ -2417,8 +2417,24 @@ void Spell::CleanupTargetList()
     m_delayTrajectory = 0;
 }
 
+bool Spell::MWWouldTurnPvPOn(Player* player, Unit const* target)
+{
+    if (player->IsPvP() || player->IsFFAPvP() || target == player || target->GetOwnerGUID() == player->GetGUID())
+        return false;
+    // Flagged, friend or foe (DoAllEffectOnTarget), or a friend that has attacked a player (DoSpellHitOnUnit)
+    if (target->IsPvP() || target->IsFFAPvP() || target->HasUnitState(UNIT_STATE_ATTACK_PLAYER))
+        return true;
+    // Another player's side as a foe, but for the opponent in a duel (Unit::AtTargetAttacked)
+    Player const* targetPlayer = target->GetCharmerOrOwnerPlayerOrPlayerItself();
+    return targetPlayer && targetPlayer != player && !player->IsFriendlyTo(target) && !(player->duel && player->duel->Opponent == targetPlayer);
+}
+
 void Spell::AddUnitTarget(Unit* target, uint32 effectMask, bool checkIfValid /*= true*/, bool implicit /*= true*/)
 {
+    // MergedWorlds T1444: an auto-fired cast never turns the player's PvP flag on
+    if (m_mwAutoFired && m_caster->IsPlayer() && MWWouldTurnPvPOn(m_caster->ToPlayer(), target))
+        return;
+
     Unit* unitCaster = m_caster->ToUnit();
     auto direction = MWInversion::For(unitCaster, target, m_spellInfo);
     if (direction)
@@ -2699,6 +2715,10 @@ void Spell::DoAllEffectOnTarget(TargetInfo* target)
                 HandleEffects(effectUnit, nullptr, nullptr, i, SPELL_EFFECT_HANDLE_HIT_TARGET);
         return;
     }
+
+    // MergedWorlds T1444: nor by a target that was flagged, or whose duel ended, while the cast was in the air
+    if (m_mwAutoFired && m_caster->IsPlayer() && MWWouldTurnPvPOn(m_caster->ToPlayer(), effectUnit))
+        return;
 
     if (effectUnit->IsAlive() != target->alive)
         return;
