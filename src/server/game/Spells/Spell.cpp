@@ -3288,6 +3288,12 @@ SpellMissInfo Spell::DoSpellHitOnUnit(Unit* unit, uint32 effectMask, bool scaleA
     // Get Data Needed for Diminishing Returns, some effects may have multiple auras, so this must be done on spell hit, not aura add
     // Xinef: Do not increase diminishing level for self cast
     m_diminishGroup = GetDiminishingReturnsGroupForSpell(m_spellInfo, m_triggeredByAuraSpell.spellInfo);
+    // MergedWorlds (T1494): City of Heroes has no diminishing returns against its critters, so a City of Heroes power on a creature of a City of
+    // Heroes map, one no player controls, neither counts nor gets shorter.  Every other pair keeps the rule: the other worlds' spells there,
+    // City of Heroes powers on other worlds' maps, and anything on a player or his pet.  Asked in this order: GetWorldOfMap takes a lock
+    if (m_diminishGroup != DIMINISHING_NONE && m_spellInfo->World == MW_WORLD_PRIMAL_EARTH && unit->IsCreature() && !unit->IsCharmedOwnedByPlayerOrPlayer()
+        && MapWorlds::GetWorldOfMap(unit->GetMapId()) == MW_WORLD_PRIMAL_EARTH)
+        m_diminishGroup = DIMINISHING_NONE;
     // xinef: do not increase diminish level for bosses (eg. Void Reaver silence is never diminished)
     if (((m_spellFlags & SPELL_FLAG_REFLECTED) && !(unit->HasReflectSpellsAura())) || (aura_effmask && m_diminishGroup && unit != m_caster && (!unitCaster || !unitCaster->IsCreature() || !unitCaster->ToCreature()->isWorldBoss())))
     {
