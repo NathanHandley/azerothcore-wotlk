@@ -11,7 +11,7 @@ stat|worlds|unit|good|name|format
 3|37|0|1|Physical Damage|{v}% Physical Damage
 4|37|0|1|Spell Damage|{v}% Spell Damage
 5|0|0|1|Healing Done|{v}% Healing Done
-40|0|0|1|Restoration Power|{v}% Restoration Power
+40|0|0|1|Restoration Power|{v}% Restoration Power, including consumables
 6|37|0|-1|Damage Taken|{v}% Damage Taken
 7|37|1|1|Crit Chance|{v}% Crit Chance
 41|37|0|1|Crit Damage|{v}% Crit Damage
