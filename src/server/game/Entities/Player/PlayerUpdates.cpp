@@ -2644,8 +2644,14 @@ bool Player::CanRequestSpellCast(SpellInfo const* spellInfo)
     if (!sWorld->getBoolConfig(CONFIG_SPELL_QUEUE_ENABLED))
         return false;
 
+    // MergedWorlds T1444: during an auto-fired cast the player's own press is held at any moment of it, and the newest takes the place of the one held
+    // before.  Not the auto-fired power itself: it recharges when the cast ends, and held it would block every press behind it
+    Spell* autoFired = GetMWAutoFiredCast();
+    if (autoFired && autoFired->m_spellInfo->Id == spellInfo->Id)
+        return false;
+
     // Check for existing cast request with the same category
-    if (GetCastRequest(spellInfo->GetCategory()))
+    if (!autoFired && GetCastRequest(spellInfo->GetCategory()))
         return false;
 
     if (GetGlobalCooldownMgr().GetGlobalCooldown(spellInfo) > GetSpellQueueWindow())
@@ -2658,10 +2664,30 @@ bool Player::CanRequestSpellCast(SpellInfo const* spellInfo)
     // spell queue window, then we can't request a new spell cast
     for (CurrentSpellTypes spellSlot : { CURRENT_MELEE_SPELL, CURRENT_GENERIC_SPELL })
         if (Spell* spell = GetCurrentSpell(spellSlot))
-            if (spell->GetCastTimeRemaining() > static_cast<int32>(GetSpellQueueWindow()))
+            if (spell != autoFired && spell->GetCastTimeRemaining() > static_cast<int32>(GetSpellQueueWindow()))
                 return false;
 
+    if (autoFired)
+        CancelSpellCastRequests();
+
     return true;
+}
+
+Spell* Player::GetMWAutoFiredCast() const
+{
+    Spell* spell = GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    return spell && spell->IsMWAutoFired() ? spell : nullptr;
+}
+
+void Player::CancelSpellCastRequests()
+{
+    // Each through its own handler, which answers the client for the first request of the queue while it's marked (cancelInProgress)
+    while (!SpellQueue.empty())
+    {
+        ExecuteOrCancelSpellCastRequest(&SpellQueue.front(), true);
+        if (!SpellQueue.empty())
+            SpellQueue.pop_front();
+    }
 }
 
 void Player::ExecuteOrCancelSpellCastRequest(PendingSpellCastRequest* request, bool isCancel /* = false*/)

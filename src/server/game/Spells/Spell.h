@@ -574,6 +574,10 @@ public:
     // MergedWorlds 29-L C6: this Spell only answers MWDryCheckCast.  A hook CheckCast reaches skips its side effects then (a message, a counter, an aura
     // taken off) and gives the same answer
     [[nodiscard]] bool IsMWDryCheck() const { return m_mwDryCheck; }
+    // MergedWorlds T1444: the server started this cast by itself for a power the player set to auto-fire (mod-cityofheroes); set before prepare.  A normal
+    // cast in everything but two things: a failure is never reported, and while it runs the player's newest press is held (Player::CanRequestSpellCast)
+    [[nodiscard]] bool IsMWAutoFired() const { return m_mwAutoFired; }
+    void SetMWAutoFired() { m_mwAutoFired = true; }
     [[nodiscard]] bool IsProcDisabled() const { return HasTriggeredCastFlag(TRIGGERED_DISALLOW_PROC_EVENTS); }
     bool IsChannelActive() const { return m_caster->GetUInt32Value(UNIT_CHANNEL_SPELL) != 0; }
     bool IsAutoActionResetSpell() const;
@@ -829,6 +833,9 @@ public:
 
     // MergedWorlds 29-L C6: set by MWDryCheckCast alone
     bool m_mwDryCheck = false;
+
+    // MergedWorlds T1444: SetMWAutoFired
+    bool m_mwAutoFired = false;
 
     // MergedWorlds Meta 64 Blood Pact
     uint32 m_mwHealthCost = 0;

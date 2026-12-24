@@ -5073,6 +5073,9 @@ public:
     bool CanExecutePendingSpellCastRequest(SpellInfo const* spellInfo);
     void ExecuteOrCancelSpellCastRequest(PendingSpellCastRequest* castRequest, bool isCancel = false);
     bool CanRequestSpellCast(SpellInfo const* spellInfo);
+    // MergedWorlds T1444: the auto-fired cast that runs now (Spell::IsMWAutoFired), or null; and taking back every held press, each told to the client
+    [[nodiscard]] Spell* GetMWAutoFiredCast() const;
+    void CancelSpellCastRequests();
 
 protected:
     Unit* SelectCharmedAIGroupTarget(float distance) const;

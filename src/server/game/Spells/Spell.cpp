@@ -5029,6 +5029,10 @@ void Spell::SendCastResult(SpellCastResult result)
     if (HasTriggeredCastFlag(TRIGGERED_DONT_REPORT_CAST_ERROR) && result != SPELL_FAILED_BM_OR_INVISGOD)
         result = SPELL_FAILED_DONT_REPORT;
 
+    // MergedWorlds T1444: the player didn't press an auto-fired power, so its failure says nothing
+    if (m_mwAutoFired)
+        result = SPELL_FAILED_DONT_REPORT;
+
     SendCastResult(unitCaster->ToPlayer(), m_spellInfo, m_cast_count, result, m_customError);
 }
 
