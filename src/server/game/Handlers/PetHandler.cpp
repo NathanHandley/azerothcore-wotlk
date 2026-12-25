@@ -106,8 +106,9 @@ void WorldSession::HandlePetAction(WorldPacket& recvData)
     {
         // MergedWorlds 24-P3c (F.2, spec 3.5 Q1): a live class pet of the player (a held one, from the small frames) is accepted too, unless a
         // charm holds the bar: then commands go to the charm only (Lane Core Q-R), and the class pet's is dropped quietly.  Key 0: stock
+        // T1631: an order from the class pet's own bar or the block for all pets (0x56F) names it on purpose: it is carried out beside a charm too
         bool const mwClassPet = GetPlayer()->IsClassPetsCommandTarget(pet);
-        if (mwClassPet && GetPlayer()->GetCharmGUID())
+        if (mwClassPet && GetPlayer()->GetCharmGUID() && !IsMWPetOrderTarget(pet))
         {
             LOG_DEBUG("entities.pet", "MergedWorlds 24-P3c: HandlePetAction from {}: class pet {} named while a charm holds the bar: dropped",
                 GetPlayer()->GetName(), guid1.ToString());
@@ -142,9 +143,11 @@ void WorldSession::HandlePetAction(WorldPacket& recvData)
     // fan-out of the other minions; every other action (Dismiss, stances, abilities) to the named class pet and stock's same-entry fan-out of the
     // minions that are no class pet (two buckets can share an entry).  Each unit once.  Module guardians stay out (8k C1).  While a charm holds
     // the bar (a possessed class pet included), stock's path below (Q-R).  Key 0: never taken
-    if (GetPlayer()->IsClassPetsCommandTarget(pet) && !GetPlayer()->GetCharmGUID())
+    // T1631: an order of 0x56F for this pet goes to it alone of the class pets, also Attack, Follow and Stay
+    bool const mwOnePet = IsMWPetOrderTarget(pet) && pet != GetPlayer()->GetCharm();
+    if (GetPlayer()->IsClassPetsCommandTarget(pet) && (!GetPlayer()->GetCharmGUID() || mwOnePet))
     {
-        bool const allClassPets = flag == ACT_COMMAND && (spellId == COMMAND_ATTACK || spellId == COMMAND_FOLLOW || spellId == COMMAND_STAY);
+        bool const allClassPets = !mwOnePet && flag == ACT_COMMAND && (spellId == COMMAND_ATTACK || spellId == COMMAND_FOLLOW || spellId == COMMAND_STAY);
         std::vector<Unit*> controlled;
         if (allClassPets)
             for (Pet* classPet : GetPlayer()->GetClassPets())
@@ -156,7 +159,7 @@ void WorldSession::HandlePetAction(WorldPacket& recvData)
                 continue;
             if (MWModuleGuardians::IsOutOfStockFanOut(unit, pet))
                 continue;
-            if (unit != pet && GetPlayer()->IsClassPetsCommandTarget(unit))
+            if (unit != pet && (GetPlayer()->IsClassPetsCommandTarget(unit) || (mwOnePet && unit->IsCharmed())))
                 continue;
             if (unit->GetEntry() == pet->GetEntry() && (unit->IsAlive() || (flag == ACT_COMMAND && spellId == COMMAND_ABANDON)))
                 controlled.push_back(unit);
@@ -800,7 +803,7 @@ void WorldSession::HandlePetSetAction(WorldPacket& recvData)
     recvData >> petguid;
 
     Unit* checkPet = ObjectAccessor::GetUnit(*_player, petguid);
-    if (!checkPet || checkPet != _player->GetFirstControlled())
+    if (!checkPet || (checkPet != _player->GetFirstControlled() && !IsMWPetOrderTarget(checkPet)))     // T1631: or a class pet's own bar
     {
         LOG_ERROR("network.opcode", "HandlePetSetAction: Unknown pet ({}) or pet owner ({})", petguid.ToString(), _player->GetGUID().ToString());
         return;
@@ -836,7 +839,7 @@ void WorldSession::HandlePetSetAction(WorldPacket& recvData)
     }
 
     Unit::ControlSet petsSet;
-    if (checkPet->GetEntry() != petguid.GetEntry())
+    if (checkPet->GetEntry() != petguid.GetEntry() || IsMWPetOrderTarget(checkPet))
         petsSet.insert(checkPet);
     else
         petsSet = _player->m_Controlled;
@@ -1075,7 +1078,8 @@ void WorldSession::HandlePetSpellAutocastOpcode(WorldPackets::Pet::PetSpellAutoc
         packet.AutocastEnabled ? MW_PET_COMMAND_AUTOCAST_ON : MW_PET_COMMAND_AUTOCAST_OFF, packet.SpellID, ObjectGuid::Empty, nullptr))
         return;
 
-    if (checkPet != _player->GetGuardianPet() && checkPet != _player->GetCharm() && checkPet != MWMetaPetKeys::GetSecondCharm(_player)) // T1314 (Meta 72)
+    if (checkPet != _player->GetGuardianPet() && checkPet != _player->GetCharm() && checkPet != MWMetaPetKeys::GetSecondCharm(_player) && // T1314 (Meta 72)
+        !IsMWPetOrderTarget(checkPet))                          // T1631
     {
         LOG_ERROR("entities.pet", "WorldSession::HandlePetSpellAutocastOpcode: {} isn't pet of player {} ({}).",
                   packet.PetGUID.ToString(), GetPlayer()->GetName(), GetPlayer()->GetGUID().ToString());
@@ -1083,7 +1087,7 @@ void WorldSession::HandlePetSpellAutocastOpcode(WorldPackets::Pet::PetSpellAutoc
     }
 
     Unit::ControlSet petsSet;
-    if (checkPet->GetEntry() != packet.PetGUID.GetEntry())
+    if (checkPet->GetEntry() != packet.PetGUID.GetEntry() || IsMWPetOrderTarget(checkPet))
         petsSet.insert(checkPet);
     else
         petsSet = _player->m_Controlled;
@@ -1181,12 +1185,13 @@ void WorldSession::HandlePetCastSpellOpcode(WorldPacket& recvPacket)
     }
 
     // This opcode is also sent from charmed and possessed units (players and creatures)
-    if (!_player->GetGuardianPet() && !_player->GetCharm())
+    if (!_player->GetGuardianPet() && !_player->GetCharm() && !_mwPetOrderScope)
         return;
 
     Unit* caster = ObjectAccessor::GetUnit(*_player, guid);
 
-    if (!caster || (caster != _player->GetGuardianPet() && caster != _player->GetCharm() && caster != MWMetaPetKeys::GetSecondCharm(_player))) // T1314 (Meta 72)
+    if (!caster || (caster != _player->GetGuardianPet() && caster != _player->GetCharm() && caster != MWMetaPetKeys::GetSecondCharm(_player) && // T1314 (Meta 72)
+        !IsMWPetOrderTarget(caster)))                           // T1631
     {
         LOG_ERROR("network.opcode", "HandlePetCastSpellOpcode: Pet {} isn't pet of player {} .", guid.ToString(), GetPlayer()->GetName());
         return;
@@ -1331,20 +1336,23 @@ namespace
     constexpr uint32 MW_PET_FOCUS_TOKENS = 4;
     constexpr uint32 MW_PET_FOCUS_REFILL_MS = 250;
 
-    void RefillPetFocusTokens(uint32& tokens, uint64& refillMs, uint64 now)
+    constexpr uint32 MW_PET_ORDER_TOKENS = 10;          // T1631: 0x56F's
+    constexpr uint32 MW_PET_ORDER_REFILL_MS = 100;
+
+    void RefillPetFocusTokens(uint32& tokens, uint64& refillMs, uint64 now, uint32 maxTokens = MW_PET_FOCUS_TOKENS, uint32 stepMs = MW_PET_FOCUS_REFILL_MS)
     {
-        if (tokens >= MW_PET_FOCUS_TOKENS || now < refillMs)
+        if (tokens >= maxTokens || now < refillMs)
         {
-            tokens = std::min(tokens, MW_PET_FOCUS_TOKENS);
+            tokens = std::min(tokens, maxTokens);
             refillMs = now;
             return;
         }
-        uint64 const steps = (now - refillMs) / MW_PET_FOCUS_REFILL_MS;
-        tokens = uint32(std::min<uint64>(MW_PET_FOCUS_TOKENS, tokens + steps));
-        if (tokens >= MW_PET_FOCUS_TOKENS)
+        uint64 const steps = (now - refillMs) / stepMs;
+        tokens = uint32(std::min<uint64>(maxTokens, tokens + steps));
+        if (tokens >= maxTokens)
             refillMs = now;
         else
-            refillMs += steps * MW_PET_FOCUS_REFILL_MS;
+            refillMs += steps * stepMs;
     }
 }
 
@@ -1405,5 +1413,198 @@ void WorldSession::HandleMWPetFocusOpcode(WorldPacket& recvData)
         player->MarkClassPetsDirty(true);
         LOG_DEBUG("entities.pet", "MergedWorlds 24-P3c: 0x569 from {} ({}) for {}: {}", player->GetName(), player->GetGUID().ToString(), guid.ToString(),
             Player::GetClassPetFocusResultText(result));
+    }
+}
+
+// MergedWorlds T1631: 0x56F CMSG_MW_PET_ORDER, an order from one class pet's own bar or from the block for all pets.  u8 version 1, u8 op, then the body
+// of the stock pet message.  The orders run through the stock handlers, so every test there holds (known spells, the login ward, Focused Commander, a
+// module's pets by their module); IsMWPetOrderTarget widens them to a held class pet and narrows them to the one named
+namespace
+{
+    enum MWPetOrderOp : uint8
+    {
+        MW_PET_ORDER_ACTION         = 1,
+        MW_PET_ORDER_ALL            = 2,    // the body of CMSG_PET_ACTION, its pet guid ignored: Attack, Follow, Stay or a stance, to every pet
+        MW_PET_ORDER_SET_ACTION     = 3,
+        MW_PET_ORDER_AUTOCAST       = 4,
+        MW_PET_ORDER_CAST_SPELL     = 5,
+        MW_PET_ORDER_STOP_ATTACK    = 6
+    };
+
+    class PetOrderScope
+    {
+    public:
+        explicit PetOrderScope(bool& flag) : _flag(flag) { _flag = true; }
+        ~PetOrderScope() { _flag = false; }
+        PetOrderScope(PetOrderScope const&) = delete;
+        PetOrderScope& operator=(PetOrderScope const&) = delete;
+    private:
+        bool& _flag;
+    };
+
+    WorldPacket MakePetAction(ObjectGuid guid, uint32 action, ObjectGuid target)
+    {
+        WorldPacket packet(CMSG_PET_ACTION, 8 + 4 + 8);
+        packet << guid << action << target;
+        return packet;
+    }
+}
+
+bool WorldSession::IsMWPetOrderTarget(Unit const* unit) const
+{
+    return _mwPetOrderScope && _player->IsClassPetsCommandTarget(unit);
+}
+
+void WorldSession::HandleMWPetOrderOpcode(WorldPacket& recvData)
+{
+    Player* player = GetPlayer();
+    uint8 version = 0;
+    uint8 op = 0;
+    if (recvData.size() >= 2)
+        recvData >> version >> op;
+    std::size_t const bodySize = recvData.size() >= 2 ? recvData.size() - 2 : 0;
+    recvData.rfinish();
+
+    if (!Player::IsPetBarsEnabled() || version != 1 || !player || !player->IsInWorld() || player->IsBeingTeleported())
+    {
+        LOG_DEBUG("entities.pet", "MergedWorlds T1631: 0x56F from account {}: version {} op {}: ignored", GetAccountId(), uint32(version), uint32(op));
+        return;
+    }
+    RefillPetFocusTokens(_mwPetOrderTokens, _mwPetOrderRefillMs, uint64(GameTime::GetGameTimeMS().count()), MW_PET_ORDER_TOKENS, MW_PET_ORDER_REFILL_MS);
+    if (!_mwPetOrderTokens)
+    {
+        player->ResendPetBars();
+        return;
+    }
+    --_mwPetOrderTokens;
+
+    // The stock message and its size, before anything is read
+    uint16 opcode = 0;
+    bool sizeOk = false;
+    switch (op)
+    {
+        case MW_PET_ORDER_ACTION:
+        case MW_PET_ORDER_ALL:          opcode = CMSG_PET_ACTION;           sizeOk = bodySize == 8 + 4 + 8;                     break;
+        case MW_PET_ORDER_SET_ACTION:   opcode = CMSG_PET_SET_ACTION;       sizeOk = bodySize == 16 || bodySize == 24;          break;
+        case MW_PET_ORDER_AUTOCAST:     opcode = CMSG_PET_SPELL_AUTOCAST;   sizeOk = bodySize == 8 + 4 + 1;                     break;
+        case MW_PET_ORDER_CAST_SPELL:   opcode = CMSG_PET_CAST_SPELL;       sizeOk = bodySize >= 8 + 1 + 4 + 1 + 4;             break;
+        case MW_PET_ORDER_STOP_ATTACK:  opcode = CMSG_PET_STOP_ATTACK;      sizeOk = bodySize == 8;                             break;
+        default:                                                                                                                break;
+    }
+    if (!sizeOk)
+    {
+        LOG_DEBUG("entities.pet", "MergedWorlds T1631: 0x56F from {}: op {} with {} bytes: ignored", player->GetName(), uint32(op), bodySize);
+        return;
+    }
+    WorldPacket packet(opcode, bodySize);
+    packet.append(recvData.contents() + 2, bodySize);
+    ObjectGuid guid;
+    packet >> guid;
+    player->ResendPetBars();                    // done or refused: the client sees what is so now
+
+    if (op == MW_PET_ORDER_ALL)
+    {
+        uint32 action = 0;
+        ObjectGuid target;
+        packet >> action >> target;
+        HandleMWAllPetsOrder(action, target);
+        return;
+    }
+
+    Unit* pet = ObjectAccessor::GetUnit(*player, guid);
+    if (!pet || !player->IsClassPetsCommandTarget(pet))
+    {
+        LOG_DEBUG("entities.pet", "MergedWorlds T1631: 0x56F from {}: op {}: {} is no class pet of the player: refused", player->GetName(), uint32(op), guid.ToString());
+        return;
+    }
+    packet.rpos(0);
+
+    // What a module does with the stock message (an attack order ends /pet hold, a target nobody may attack is refused)
+    if (!sScriptMgr->CanPacketReceive(this, packet))
+        return;
+    PetOrderScope scope(_mwPetOrderScope);
+    switch (op)
+    {
+        case MW_PET_ORDER_ACTION:
+            HandlePetAction(packet);
+            break;
+        case MW_PET_ORDER_SET_ACTION:
+            HandlePetSetAction(packet);
+            break;
+        case MW_PET_ORDER_CAST_SPELL:
+            HandlePetCastSpellOpcode(packet);
+            break;
+        case MW_PET_ORDER_AUTOCAST:
+        {
+            WorldPackets::Pet::PetSpellAutocast autocast(std::move(packet));
+            autocast.Read();
+            HandlePetSpellAutocastOpcode(autocast);
+            break;
+        }
+        case MW_PET_ORDER_STOP_ATTACK:
+        {
+            WorldPackets::Pet::PetStopAttack stopAttack(std::move(packet));
+            stopAttack.Read();
+            HandlePetStopAttack(stopAttack);
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+// The block for all pets: the charm (both of them, T1314), every class pet, and each module's pets once, as the module fans the order out itself
+void WorldSession::HandleMWAllPetsOrder(uint32 action, ObjectGuid target)
+{
+    uint32 const id = UNIT_ACTION_BUTTON_ACTION(action);
+    uint8 const flag = UNIT_ACTION_BUTTON_TYPE(action);
+    bool const isAttack = flag == ACT_COMMAND && id == COMMAND_ATTACK;
+    if (!isAttack && !(flag == ACT_COMMAND && (id == COMMAND_FOLLOW || id == COMMAND_STAY)) && !(flag == ACT_REACTION && id <= REACT_AGGRESSIVE))
+        return;
+    if (isAttack && (!target || _player->RefuseWhileLoginWarded()))
+        return;
+
+    // By guid: an order may end a pet
+    ObjectGuid const charm = _player->GetCharmGUID();
+    std::vector<ObjectGuid> classPets;
+    for (Pet* pet : _player->GetClassPets())
+        if (pet->IsAlive() && pet->GetGUID() != charm)
+            classPets.push_back(pet->GetGUID());
+    std::vector<ObjectGuid> others;             // a module's pets, one of each world, and a guardian on the bar that is neither
+    std::vector<uint8> worlds;
+    for (Unit* unit : _player->m_Controlled)
+    {
+        if (!unit || !unit->IsAlive() || !MWModuleGuardians::IsOwnedBy(unit, _player))
+            continue;
+        uint8 const world = MWModuleGuardians::GetWorld(unit);
+        if (std::find(worlds.begin(), worlds.end(), world) != worlds.end())
+            continue;
+        worlds.push_back(world);
+        others.push_back(unit->GetGUID());
+    }
+    if (Guardian* guardian = _player->GetGuardianPet(); guardian && !charm && !guardian->IsPet() && !MWModuleGuardians::IsModuleGuardian(guardian))
+        others.push_back(guardian->GetGUID());
+
+    ObjectGuid const first = charm ? charm : !classPets.empty() ? classPets.front() : !others.empty() ? others.front() : ObjectGuid::Empty;
+    if (!first || !sScriptMgr->CanPacketReceive(this, MakePetAction(first, action, target)))
+        return;
+    if (charm)
+    {
+        WorldPacket packet = MakePetAction(charm, action, target);
+        HandlePetAction(packet);
+    }
+    // Focused Commander says so once, not once a pet
+    if ((classPets.empty() && others.empty()) || MWMetaPetKeys::RefuseWindowCommand(_player))
+        return;
+    for (ObjectGuid const& guid : others)
+    {
+        WorldPacket packet = MakePetAction(guid, action, target);
+        HandlePetAction(packet);
+    }
+    PetOrderScope scope(_mwPetOrderScope);
+    for (ObjectGuid const& guid : classPets)
+    {
+        WorldPacket packet = MakePetAction(guid, action, target);
+        HandlePetAction(packet);
     }
 }

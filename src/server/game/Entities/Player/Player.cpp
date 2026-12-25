@@ -11083,12 +11083,19 @@ void Player::PetSpellInitialize()
 
     LOG_DEBUG("entities.pet", "Pet Spells Groups");
 
-    CharmInfo* charmInfo = pet->GetCharmInfo();
-
     WorldPacket data(SMSG_PET_SPELLS, 8 + 2 + 4 + 4 + 4 * MAX_UNIT_ACTION_BAR_INDEX + 1 + 1);
     data << pet->GetGUID();
+    _AppendPetSpells(data, pet, false);
+    SendDirectMessage(&data);
+}
+
+// MergedWorlds T1631: stock's PetSpellInitialize after the guid, as it was; 0x567 carries the same for every class pet
+void Player::_AppendPetSpells(WorldPacket& data, Pet* pet, bool stateOnly)
+{
+    CharmInfo* charmInfo = pet->GetCharmInfo();
+
     data << uint16(pet->GetCreatureTemplate()->family);         // creature family (required for pet talents)
-    data << uint32(pet->GetDuration().count());
+    data << uint32(stateOnly ? 0 : pet->GetDuration().count());
     data << uint8(pet->GetReactState());
     data << uint8(charmInfo->GetCommandState());
     data << uint16(0); // Flags, mostly unknown
@@ -11116,6 +11123,8 @@ void Player::PetSpellInitialize()
     }
 
     data.put<uint8>(spellsCountPos, addlist);
+    if (stateOnly)
+        return;
 
     uint8 cooldownsCount = pet->m_CreatureSpellCooldowns.size();
     data << uint8(cooldownsCount);
@@ -11142,8 +11151,6 @@ void Player::PetSpellInitialize()
         data << uint32(category ? 0 : cooldown);            // cooldown
         data << uint32(category ? cooldown : 0);            // category cooldown
     }
-
-    SendDirectMessage(&data);
 }
 
 void Player::PossessSpellInitialize()
@@ -16553,12 +16560,15 @@ bool Player::CanResummonPet(uint32 spellid)
 // found by guid on the player's map (R-T4), never through a stored pointer.
 
 bool Player::s_mwClassPetsEnabled = false;
+bool Player::s_mwPetBarsEnabled = false;
 
 void Player::LoadClassPetsConfig()
 {
     s_mwClassPetsEnabled = sConfigMgr->GetOption<bool>("MW.ClassPets.Enable", true, false);
     LOG_INFO("server.loading", "MergedWorlds 24-P3: class pets {} (MW.ClassPets.Enable = {})",
         s_mwClassPetsEnabled ? "on: one pet out per seated class" : "off: one pet out (stock)", s_mwClassPetsEnabled ? 1 : 0);
+    s_mwPetBarsEnabled = s_mwClassPetsEnabled && sConfigMgr->GetOption<bool>("MW.ClassPets.Bars", true, false);
+    LOG_INFO("server.loading", "MergedWorlds T1631: a bar for every class pet {} (MW.ClassPets.Bars)", s_mwPetBarsEnabled ? "on" : "off");
 }
 
 uint8 Player::BucketForClass(uint8 world, uint32 key) const
@@ -17438,6 +17448,75 @@ void Player::_SendClassPetsIfDue()
             m_mwClassPetsDuePass = objectUpdatePass;
         }
     }
+}
+
+// MergedWorlds T1631: pets that obey besides the class pets: a charmed creature (not a mount or vehicle, and not a class pet the player steers), or a
+// module's (henchmen, a homunculus)
+bool Player::_HasOtherCommandedPets() const
+{
+    if (Unit* charm = GetCharm())
+        if (charm->IsCreature() && !charm->IsVehicle() && !IsClassPet(charm->GetGUID()))
+            return true;
+    for (Unit* unit : m_Controlled)
+        if (unit && unit->IsAlive() && MWModuleGuardians::IsOwnedBy(unit, this))
+            return true;
+    return false;
+}
+
+void Player::_SendPetBarsIfDue(uint32 diff)
+{
+    if (!s_mwPetBarsEnabled)
+        return;
+    if (m_mwPetBarsTimerMs > diff)
+    {
+        m_mwPetBarsTimerMs -= diff;
+        return;
+    }
+    m_mwPetBarsTimerMs = PET_BARS_INTERVAL_MS;
+
+    // The list (0x568) goes first: the client's pets are numbered by it
+    if (!IsInWorld() || IsBeingTeleported() || m_mwClassPetsDirty || m_mwClassPetsDue || !m_mwClassPetsSentCount)
+        return;
+
+    std::vector<Pet*> pets;
+    for (Pet* pet : GetClassPets())
+        if (pet->IsAlive() && pet->GetCharmInfo())
+            pets.push_back(pet);
+    if (pets.size() < 2 && (pets.empty() || !_HasOtherCommandedPets()))
+        pets.clear();
+    bool const active = !pets.empty();
+    bool const resend = m_mwPetBarsResend;
+    m_mwPetBarsResend = false;
+    if (!active && !m_mwPetBarsActive)
+        return;                                 // one pet: nothing was sent, nothing is
+
+    Pet* const focused = GetPet();
+    auto build = [&](WorldPacket& data, bool stateOnly)
+    {
+        data << uint8(1);                       // version
+        data << uint8(active);
+        data << uint8(pets.size());
+        for (Pet* pet : pets)
+        {
+            data << pet->GetGUID();
+            data << uint8((pet == focused ? 1 : 0) | (pet->GetVictim() ? 2 : 0));
+            std::size_t const sizePos = data.wpos();
+            data << uint16(0);
+            _AppendPetSpells(data, pet, stateOnly);
+            data.put<uint16>(sizePos, uint16(data.wpos() - sizePos - 2));
+        }
+    };
+    WorldPacket state(SMSG_MW_PET_BARS, 3 + pets.size() * 128);
+    build(state, true);
+    if (!resend && active == m_mwPetBarsActive && state.size() == m_mwPetBarsLastState.size() &&
+        std::equal(m_mwPetBarsLastState.begin(), m_mwPetBarsLastState.end(), state.contents()))
+        return;
+
+    m_mwPetBarsActive = active;
+    m_mwPetBarsLastState.assign(state.contents(), state.contents() + state.size());
+    WorldPacket data(SMSG_MW_PET_BARS, 3 + pets.size() * 256);
+    build(data, false);
+    SendDirectMessage(&data);
 }
 
 // D.3 step 4, shared by 0x569 (WorldSession::HandleMWPetFocusOpcode) and GM .mwpet focus.  The in-world and teleport test first, before any read

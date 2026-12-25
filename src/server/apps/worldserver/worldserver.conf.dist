@@ -5482,6 +5482,18 @@ MW.ModuleGuardian.TestConsumer = 0
 MW.ClassPets.Enable = 1
 
 #
+#    MW.ClassPets.Bars
+#        Description: (T1631) 1: while a player has two pets out or more (class pets, a charmed
+#                     creature, a module's pets), every class pet has an action bar of its own and
+#                     takes orders without being the active pet, and one block orders all of them.
+#                     With one pet nothing changes. 0: as before, one bar, the active pet's. Needs
+#                     MW.ClassPets.Enable 1. Read at startup only.
+#        Default:     1 - (On)
+#                     0 - (Off)
+
+MW.ClassPets.Bars = 1
+
+#
 #    MW.PetFollow.KeepUp
 #        Description: (24-P8) 1: a pet, guardian, module guardian or critter that follows its player
 #                     keeps up with it out of combat: it runs, swims and flies at least at the
