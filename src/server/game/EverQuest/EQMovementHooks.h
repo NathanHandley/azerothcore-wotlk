@@ -113,6 +113,12 @@ namespace EverQuestMovementHooks
     typedef uint32 (*FallDamageModifierFunction)(Player* player, uint32 damage);
 
     AC_GAME_API extern FallDamageModifierFunction FallDamageModifier;
+
+    // MergedWorlds EverQuest AA (T1555, 205 Endless Quiver): whether a shot leaves the player's ammo in the bags (Spell::TakeAmmo, on the player's map
+    // thread).  Asked only where the core would take one from the ammo slot, never for a thrown weapon.  Unset: the shot takes it, as before
+    typedef bool (*AmmoKeptFunction)(Player* player, uint32 ammoItemID);
+
+    AC_GAME_API extern AmmoKeptFunction AmmoKept;
 }
 
 #endif

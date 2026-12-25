@@ -5808,7 +5808,9 @@ void Spell::TakeAmmo()
         }
         else if (!sWorld->getBoolConfig(CONFIG_ENABLE_INFINITEAMMO))
             if (uint32 ammo = unitCaster->ToPlayer()->GetUInt32Value(PLAYER_AMMO_ID))
-                unitCaster->ToPlayer()->DestroyItemCount(ammo, 1, true);
+                // MergedWorlds T1555: Endless Quiver keeps the arrow
+                if (EverQuestMovementHooks::AmmoKept == nullptr || !EverQuestMovementHooks::AmmoKept(unitCaster->ToPlayer(), ammo))
+                    unitCaster->ToPlayer()->DestroyItemCount(ammo, 1, true);
     }
 }
 
