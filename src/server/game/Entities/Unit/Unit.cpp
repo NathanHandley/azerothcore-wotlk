@@ -1764,7 +1764,9 @@ void Unit::CalculateSpellDamageTaken(SpellNonMeleeDamage* damageInfo, int32 dama
     uint32 crTypeMask = victim->GetCreatureTypeMask();
 
      // Script Hook For CalculateSpellDamageTaken -- Allow scripts to change the Damage post class mitigation calculations
+    Unit::TakeKeptFractionMark();                                   // MergedWorlds (T1574): none left from before
     sScriptMgr->ModifySpellDamageTaken(damageInfo->target, damageInfo->attacker, damage, spellInfo);
+    damageInfo->isKeptFraction = Unit::TakeKeptFractionMark();      // before anything else can deal damage
 
     if (victim->GetAI())
     {
@@ -6883,6 +6885,8 @@ void Unit::SendSpellNonMeleeReflectLog(SpellNonMeleeDamage* log, Unit* attacker)
     // Xinef: function for players only, placed in unit because of cosmetics
     if (!IsPlayer())
         return;
+    if (log->isKeptFraction && log->damage == 0 && log->absorb == 0)   // MergedWorlds (T1574)
+        return;
 
     WorldPacket data(SMSG_SPELLNONMELEEDAMAGELOG, (16 + 4 + 4 + 4 + 1 + 4 + 4 + 1 + 1 + 4 + 4 + 1)); // we guess size
     // If we are in cheat mode we swap absorb with damage and set damage to 0, this way we can still debug damage but our HP bar will not drop
@@ -6910,8 +6914,25 @@ void Unit::SendSpellNonMeleeReflectLog(SpellNonMeleeDamage* log, Unit* attacker)
     ToPlayer()->SendDirectMessage(&data);
 }
 
+static thread_local bool KeptFractionMark = false;
+
+void Unit::MarkKeptFraction()
+{
+    KeptFractionMark = true;
+}
+
+bool Unit::TakeKeptFractionMark()
+{
+    bool const isMarked = KeptFractionMark;
+    KeptFractionMark = false;
+    return isMarked;
+}
+
 void Unit::SendSpellNonMeleeDamageLog(SpellNonMeleeDamage* log)
 {
+    if (log->isKeptFraction && log->damage == 0 && log->absorb == 0)   // MergedWorlds (T1574)
+        return;
+
     WorldPacket data(SMSG_SPELLNONMELEEDAMAGELOG, (16 + 4 + 4 + 4 + 1 + 4 + 4 + 1 + 1 + 4 + 4 + 1)); // we guess size
     //IF we are in cheat mode we swap absorb with damage and set damage to 0, this way we can still debug damage but our hp bar will not drop
     uint32 damage = log->damage;

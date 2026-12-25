@@ -527,7 +527,7 @@ struct SpellNonMeleeDamage
 {
     SpellNonMeleeDamage(Unit* _attacker, Unit* _target, SpellInfo const* _spellInfo, uint32 _schoolMask)
         : target(_target), attacker(_attacker), spellInfo(_spellInfo), damage(0), overkill(0), schoolMask(_schoolMask),
-          absorb(0), resist(0), physicalLog(false), unused(false), blocked(0), HitInfo(0), cleanDamage(0)
+          absorb(0), resist(0), physicalLog(false), unused(false), blocked(0), HitInfo(0), cleanDamage(0), isKeptFraction(false)
     {}
 
     Unit* target;
@@ -544,6 +544,7 @@ struct SpellNonMeleeDamage
     uint32 HitInfo;
     // Used for help
     uint32 cleanDamage;
+    bool isKeptFraction; // MergedWorlds (T1574): see Unit::MarkKeptFraction
 };
 
 struct SpellPeriodicAuraLogInfo
@@ -2107,6 +2108,10 @@ public:
     void SendPeriodicAuraLog(SpellPeriodicAuraLogInfo* pInfo);
 
     void SendSpellNonMeleeDamageLog(SpellNonMeleeDamage* log);
+    // MergedWorlds (T1574): a script working out a hit's or a tick's damage (ModifySpellDamageTaken, ModifyPeriodicDamageAurasTick) marks one that deals nothing this time only
+    // because it keeps the fraction for the next.  It lands as any other, but no damage message is sent for it.  One a shield takes whole, or resisted whole, isn't marked: it shows
+    static void MarkKeptFraction();
+    static bool TakeKeptFractionMark(); // Whether it was marked since the last call
     void SendSpellNonMeleeReflectLog(SpellNonMeleeDamage* log, Unit* attacker);
     void SendSpellNonMeleeDamageLog(Unit* target, SpellInfo const* spellInfo, uint32 Damage, SpellSchoolMask damageSchoolMask, uint32 AbsorbedDamage, uint32 Resist, bool PhysicalDamage, uint32 Blocked, bool CriticalHit = false, bool Split = false);
     void SendSpellDamageResist(Unit* target, uint32 spellId);
