@@ -1414,7 +1414,9 @@ bool Player::_CanChangePrimaryClassNow(std::string& reason, bool border) const
     // the same call) and in the arrival repair (a character unfit inside an instance is worse than a level that changes under its group)
     if (!border && GetMap() && GetMap()->Instanceable())
         reason = "You cannot change your Primary class inside a dungeon, raid, battleground or arena.";
-    else if (isResurrectRequested())
+    // T1584: the core remembers an offered resurrection until the next death, a refusal or the login, also after it was accepted: it only counts
+    // while the character is down
+    else if (!IsAlive() && isResurrectRequested())
         reason = "You cannot change your Primary class while a resurrection is offered to you.";
     else if (HasPendingBind())
         reason = "You cannot change your Primary class while you are being saved to an instance.";
