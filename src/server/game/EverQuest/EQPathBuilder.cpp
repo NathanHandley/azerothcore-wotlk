@@ -68,6 +68,7 @@ EverQuestMovementHooks::ExclusiveAuraAmountFunction EverQuestMovementHooks::Excl
 EverQuestMovementHooks::SpellBaseManaFunction EverQuestMovementHooks::SpellBaseMana = nullptr;
 EverQuestMovementHooks::MetaCombatSkillSelectorFunction EverQuestMovementHooks::MetaCombatSkillSelector = nullptr;     // 30-M3b-core (stat 39)
 EverQuestMovementHooks::DamageInterruptExemptFunction EverQuestMovementHooks::DamageInterruptExempt = nullptr;         // 34-A5 group C (263)
+EverQuestMovementHooks::FallDamageModifierFunction EverQuestMovementHooks::FallDamageModifier = nullptr;               // T1555 (283)
 
 bool EQPathBuilder::CanFly(WorldObject const* source)
 {

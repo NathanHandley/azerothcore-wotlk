@@ -107,6 +107,12 @@ namespace EverQuestMovementHooks
     typedef bool (*DamageInterruptExemptFunction)(Unit const* unit, SpellInfo const* spellInfo);
 
     AC_GAME_API extern DamageInterruptExemptFunction DamageInterruptExempt;
+
+    // MergedWorlds EverQuest AA (T1555, 283 Acrobatics): what a fall does to a player, after Safe Fall has shortened it and before the core limits it to
+    // the player's full health (Player::HandleFall).  Returns the new damage.  Never asked for a fall out of the world.  Unset: the damage stays as it is
+    typedef uint32 (*FallDamageModifierFunction)(Player* player, uint32 damage);
+
+    AC_GAME_API extern FallDamageModifierFunction FallDamageModifier;
 }
 
 #endif

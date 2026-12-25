@@ -15934,6 +15934,10 @@ void Player::HandleFall(MovementInfo const& movementInfo)
         {
             uint32 damage = (uint32)(damageperc * GetMaxHealth() * sWorld->getRate(RATE_DAMAGE_FALL));
 
+            // MergedWorlds T1555: Acrobatics, before the limit below, so a fall far past the player's health still kills
+            if (damage > 0 && EverQuestMovementHooks::FallDamageModifier != nullptr)
+                damage = EverQuestMovementHooks::FallDamageModifier(this, damage);
+
             if (damage > 0)
             {
                 //Prevent fall damage from being more than the player maximum health
