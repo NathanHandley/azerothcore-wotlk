@@ -245,6 +245,7 @@ DumpTable const DumpTables[] =
     { "mod_cityofheroes_identity_boost",      DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
     { "mod_cityofheroes_identity_form",       DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
     { "mod_cityofheroes_identity_auto_power", DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
+    { "mod_cityofheroes_identity_bar_power",  DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" }, // T1566
     { "mod_cityofheroes_identity_incarnate",  DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
     { "mod_cityofheroes_identity_power",      DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
     { "mod_cityofheroes_identity_power_cust", DTT_MODULE_ID_TABLE, true, nullptr, "coh_hero" },
