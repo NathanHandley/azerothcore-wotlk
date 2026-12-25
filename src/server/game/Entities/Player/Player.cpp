@@ -17450,13 +17450,18 @@ void Player::_SendClassPetsIfDue()
     }
 }
 
-// MergedWorlds T1631: pets that obey besides the class pets: a charmed creature (not a mount or vehicle, and not a class pet the player steers), or a
-// module's (henchmen, a homunculus)
+// MergedWorlds T1631: a charmed creature that takes orders: not a mount or vehicle, and not a class pet the player steers
+bool Player::HasCommandedCharm() const
+{
+    Unit* charm = GetCharm();
+    return charm && charm->IsCreature() && !charm->IsVehicle() && !IsClassPet(charm->GetGUID());
+}
+
+// Pets that obey besides the class pets: such a charm, or a module's (henchmen, a homunculus)
 bool Player::_HasOtherCommandedPets() const
 {
-    if (Unit* charm = GetCharm())
-        if (charm->IsCreature() && !charm->IsVehicle() && !IsClassPet(charm->GetGUID()))
-            return true;
+    if (HasCommandedCharm())
+        return true;
     for (Unit* unit : m_Controlled)
         if (unit && unit->IsAlive() && MWModuleGuardians::IsOwnedBy(unit, this))
             return true;

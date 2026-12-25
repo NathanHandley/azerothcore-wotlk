@@ -1564,11 +1564,13 @@ void WorldSession::HandleMWAllPetsOrder(uint32 action, ObjectGuid target)
     if (isAttack && (!target || _player->RefuseWhileLoginWarded()))
         return;
 
-    // By guid: an order may end a pet
-    ObjectGuid const charm = _player->GetCharmGUID();
+    // By guid: an order may end a pet.  The charm obeys if it is a creature under the player's orders; a vehicle they drive or a class pet they steer
+    // gets none
+    ObjectGuid const steered = _player->GetCharmGUID();
+    ObjectGuid const charm = _player->HasCommandedCharm() ? steered : ObjectGuid::Empty;
     std::vector<ObjectGuid> classPets;
     for (Pet* pet : _player->GetClassPets())
-        if (pet->IsAlive() && pet->GetGUID() != charm)
+        if (pet->IsAlive() && pet->GetGUID() != steered)
             classPets.push_back(pet->GetGUID());
     std::vector<ObjectGuid> others;             // a module's pets, one of each world, and a guardian on the bar that is neither
     std::vector<uint8> worlds;
@@ -1582,7 +1584,7 @@ void WorldSession::HandleMWAllPetsOrder(uint32 action, ObjectGuid target)
         worlds.push_back(world);
         others.push_back(unit->GetGUID());
     }
-    if (Guardian* guardian = _player->GetGuardianPet(); guardian && !charm && !guardian->IsPet() && !MWModuleGuardians::IsModuleGuardian(guardian))
+    if (Guardian* guardian = _player->GetGuardianPet(); guardian && !steered && !guardian->IsPet() && !MWModuleGuardians::IsModuleGuardian(guardian))
         others.push_back(guardian->GetGUID());
 
     ObjectGuid const first = charm ? charm : !classPets.empty() ? classPets.front() : !others.empty() ? others.front() : ObjectGuid::Empty;
