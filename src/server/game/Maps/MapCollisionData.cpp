@@ -30,6 +30,7 @@
 #include "WorldModel.h"
 
 #include <G3D/Vector3.h>
+#include <map>
 
 MapCollisionData::MapCollisionData(Map const& map, Map const* parentMap) :
     _map(map), _staticVMapData(map.GetDataId()) // MergedWorlds (MW-DEV A1a, astral): a twin reads its physical map's files (its own tree and nav mesh)
@@ -93,14 +94,14 @@ uint32 MapCollisionData::Compose(std::vector<ComposedMapPiece> const& pieces)
     std::vector<GameObjectModel const*> models;
     models.reserve(pieces.size());
     uint32 foundCount = 0;
+    std::map<uint32, uint32> withoutModel;
     for (ComposedMapPiece const& piece : pieces)
     {
         GameObjectModel* model = GameObjectModel::Create(std::make_unique<ComposedPieceModelOwner>(piece), sWorld->GetDataPath());
         models.push_back(model);
         if (!model)
         {
-            LOG_ERROR("maps", "Map {} instance {}: composed piece of display {} has no game object model (extract the game object models)", _map.GetId(),
-                _map.GetInstanceId(), piece.DisplayId);
+            ++withoutModel[piece.DisplayId];
             continue;
         }
         model->enable(PHASEMASK_ANYWHERE);
@@ -109,6 +110,21 @@ uint32 MapCollisionData::Compose(std::vector<ComposedMapPiece> const& pieces)
         ++foundCount;
     }
     _dynamicVMapData.balance();
+
+    // MergedWorlds (T1629): a piece one can walk through (light beams, foam) has no model by intent, so one line a map tells the count and the displays.
+    // No model for any piece means that the game object models were never extracted
+    if (!withoutModel.empty())
+    {
+        std::string displays;
+        for (auto const& [displayId, count] : withoutModel)
+            displays += Acore::StringFormat("{}{} x{}", displays.empty() ? "" : ", ", displayId, count);
+        if (foundCount == 0)
+            LOG_ERROR("maps", "Map {} instance {}: none of the {} composed pieces has a game object model (extract the game object models)", _map.GetId(),
+                _map.GetInstanceId(), pieces.size());
+        else
+            LOG_INFO("maps", "Map {} instance {}: {} of {} composed pieces have no game object model, nothing collides with them (displays {})", _map.GetId(),
+                _map.GetInstanceId(), pieces.size() - foundCount, pieces.size(), displays);
+    }
 
     if (DisableMgr::IsPathfindingEnabled(&_map))
         _mmapData.SetNavMesh(ComposedMap::BuildNavMesh(_map.GetId(), pieces, models));
