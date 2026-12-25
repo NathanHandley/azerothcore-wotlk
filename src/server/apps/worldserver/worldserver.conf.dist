@@ -5517,6 +5517,19 @@ MW.PetFollow.KeepUp = 1
 MW.RaceChange.Enable = 1
 
 #
+#    MW.SelfFullReset.Enable
+#        Description: 1 lets every player mark the character they are playing for a Full reset
+#                     (.fullreset confirm): the character can't enter the world again until its
+#                     player has picked its alignment, roles and classes anew at the character list.
+#                     For test realms only: leave it 0 on a live realm. .character fullreset for
+#                     Game Masters works either way. The server's log says so when it is on. Read at
+#                     each use (.reload config is enough).
+#        Default:     0 - (Off)
+#                     1 - (On)
+
+MW.SelfFullReset.Enable = 0
+
+#
 #    MW.StockCharacterChange.Enable
 #        Description: 0 refuses the stock customize and race change requests of the character list
 #                     (.character customize, .character changerace, .character changeraceall): they

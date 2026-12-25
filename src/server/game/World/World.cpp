@@ -64,6 +64,7 @@
 #include "LootMgr.h"
 #include "M2Stores.h"
 #include "MWCharmSpells.h"
+#include "MWCharacterService.h"
 #include "MWClasses.h"
 #include "MWAbilityLink.h"
 #include "MWAppearance.h"
@@ -246,6 +247,10 @@ void World::LoadConfigSettings(bool reload)
         if (requestLevelsChanged)
             LOG_INFO("server.loading", "MW.ClassSwitch.PlayerRequests changed at reload: the class list was sent again to the players in the world");
     }
+
+    // T1548: for test realms only, so the log says when it is on (the release checks look for this line's beginning)
+    if (IsMWSelfFullResetOffered())
+        LOG_INFO("server.loading", "MW.SelfFullReset.Enable is on: players can mark their own character for a Full reset (.fullreset)");
 
     for (uint8 i = 0; i < MAX_MOVE_TYPE; ++i)
         playerBaseMoveSpeed[i] = baseMoveSpeed[i] * getRate(RATE_MOVESPEED_PLAYER);

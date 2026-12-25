@@ -121,6 +121,23 @@ enum MWCharacterServiceReason : uint8
 // list and op 0 say nothing of a waiting one, type 2 is refused with 0x70/7 and .character racechange sets no flag.  Any thread
 bool IsMWRaceChangeOffered();
 
+// T1548: whether players may mark their own character for a Full reset (.fullreset; MW.SelfFullReset.Enable, 0 unless set, read at each use).  For
+// test realms only.  Any thread
+bool IsMWSelfFullResetOffered();
+
+// T1548: what stops a character from changing its WoW race, one rule for the service's race path and for .fullreset confirm, which can't know yet which
+// race will be picked and asks as if it were one of the other faction.  In the stock callback's order: guild, arena team captain and auctions for a
+// race of the other faction, the money for any other race.  World thread
+enum class MWRaceChangeBlock : uint8
+{
+    None,
+    Guild,
+    ArenaCaptain,
+    Auction,
+    Money
+};
+MWRaceChangeBlock GetMWRaceChangeBlock(ObjectGuid guid, uint32 money, bool factionChange);
+
 // T1410: whether the stock customize and race change requests are answered (MW.StockCharacterChange.Enable, 0 unless set).  CharacterHandler.cpp
 bool IsMWStockCharacterChangeOffered();
 

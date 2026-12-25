@@ -24,6 +24,7 @@
 #include "DatabaseEnv.h"
 #include "MWCharEnum.h"
 #include "MWCharacterService.h"
+#include "MWStandby.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
@@ -37,6 +38,11 @@
 #include "WorldSessionMgr.h"
 
 using namespace Acore::ChatCommands;
+
+// T1548: in a player's CustomData while the waiting Full reset is the player's own (.fullreset confirm), so .fullreset cancel never takes back a Game
+// Master's.  Gone with the Player: out of the world nobody but a Game Master can take a mark back
+struct MWOwnFullReset : public DataMap::Base { };
+static constexpr char const* MW_OWN_FULL_RESET_KEY = "MWOwnFullReset";
 
 class character_commandscript : public CommandScript
 {
@@ -85,9 +91,18 @@ public:
             { "titles",         HandleCharacterTitlesCommand,           rbac::RBAC_PERM_COMMAND_CHARACTER_TITLES,         Console::Yes }
         };
 
+        // T1548: for every player, their own character only; refused unless MW.SelfFullReset.Enable is on (cancel always works)
+        static ChatCommandTable fullResetCommandTable =
+        {
+            { "confirm",        HandleFullResetConfirmCommand,          SEC_PLAYER,                                       Console::No },
+            { "cancel",         HandleFullResetCancelCommand,           SEC_PLAYER,                                       Console::No },
+            { "",               HandleFullResetCommand,                 SEC_PLAYER,                                       Console::No }
+        };
+
         static ChatCommandTable commandTable =
         {
             { "character",      characterCommandTable },
+            { "fullreset",      fullResetCommandTable },
             { "levelup",        HandleLevelUpCommand, rbac::RBAC_PERM_COMMAND_LEVELUP, Console::No },
             { "pdump",          pdumpCommandTable }
         };
@@ -515,6 +530,7 @@ public:
         AtLoginFlags const flag = static_cast<AtLoginFlags>(MW_AT_LOGIN_FULL_RESET);
         if (Player* target = player->GetConnectedPlayer())
         {
+            target->CustomData.Erase(MW_OWN_FULL_RESET_KEY);    // T1548: from here it is the Game Master's
             if (clear)
             {
                 target->RemoveAtLoginFlag(flag, true);
@@ -538,6 +554,89 @@ public:
 
         LOG_INFO("server.mwclass", "character service: .character fullreset{}: character {} ({}) by {}", clear ? " clear" : "", player->GetGUID().GetCounter(),
             player->GetConnectedPlayer() ? "online" : "offline", handler->GetSession() ? std::to_string(handler->GetSession()->GetAccountId()) : std::string("the console"));
+        return true;
+    }
+
+    // T1548 (Nathan): .fullreset, .fullreset confirm and .fullreset cancel: players mark the character they are playing for the same Full reset, on a
+    // realm that offers it (MW.SelfFullReset.Enable).  No name and no target.  The mark is set in memory and saved with the character, as a Game Master's
+    static bool IsFullResetWaiting(Player const* player)
+    {
+        return player->HasAtLoginFlag(static_cast<AtLoginFlags>(MW_AT_LOGIN_FULL_RESET));
+    }
+
+    static bool RefuseFullReset(ChatHandler* handler, std::string const& text)
+    {
+        handler->SendSysMessage(text);
+        handler->SetSentErrorMessage(true);
+        return false;
+    }
+
+    static bool HandleFullResetCommand(ChatHandler* handler)
+    {
+        if (!IsMWSelfFullResetOffered())
+            return RefuseFullReset(handler, "Players can't request a Full reset on this realm.");
+
+        handler->SendSysMessage("A Full reset lets you pick this character's alignment and roles again, and also its race, looks and classes.");
+        handler->SendSysMessage("Its name, levels, held classes, items and gold stay, and the equipment of a class your new choices close comes by mail. Only a race of "
+            "the other faction costs you something: the quests in your quest log, flight paths and your home.");
+        handler->SendSysMessage("Once you leave the world, also by a lost connection, you must finish the reset at the character list before this character can enter "
+            "the world again.");
+        handler->SendSysMessage(IsFullResetWaiting(handler->GetPlayer()) ? "This character is already marked. Log out to do the reset."
+            : "To mark this character, type .fullreset confirm.");
+        return true;
+    }
+
+    // Refused for whatever could stop the reset at the character list, where the player can't put it right any more
+    static bool HandleFullResetConfirmCommand(ChatHandler* handler)
+    {
+        if (!IsMWSelfFullResetOffered())
+            return RefuseFullReset(handler, "Players can't request a Full reset on this realm.");
+
+        Player* player = handler->GetPlayer();
+        if (IsFullResetWaiting(player))
+            return RefuseFullReset(handler, "This character is already marked. Log out to do the reset.");
+        if (sMWStandby->Sunset() || sMWStandby->Outgoing())
+            return RefuseFullReset(handler, "The realm is changing to a new version. Try again in a few minutes.");
+        if (!handler->GetSession()->MWEnumAnnounced())
+            return RefuseFullReset(handler, "Your game client can't show the Full reset. Update it first.");
+
+        switch (GetMWRaceChangeBlock(player->GetGUID(), player->GetMoney(), true))
+        {
+            case MWRaceChangeBlock::Guild:
+                return RefuseFullReset(handler, "Leave your guild first: a member can't change to the other faction.");
+            case MWRaceChangeBlock::ArenaCaptain:
+                return RefuseFullReset(handler, "Hand over your arena team first: its captain can't change to the other faction.");
+            case MWRaceChangeBlock::Auction:
+                return RefuseFullReset(handler, "You have an auction or a bid. Wait until it ends, then try again.");
+            case MWRaceChangeBlock::Money:
+                return RefuseFullReset(handler, Acore::StringFormat("You carry too much money: a character that changes its race may have at most {} gold.",
+                    sWorld->getIntConfig(CONFIG_CHANGE_FACTION_MAX_MONEY) / GOLD));
+            case MWRaceChangeBlock::None:
+                break;
+        }
+
+        player->SetAtLoginFlag(static_cast<AtLoginFlags>(MW_AT_LOGIN_FULL_RESET));
+        player->CustomData.GetDefault<MWOwnFullReset>(MW_OWN_FULL_RESET_KEY);
+        handler->SendSysMessage("This character is marked for a Full reset. Log out to do it at the character list. Until you log out, .fullreset cancel takes it back.");
+        LOG_INFO("server.mwclass", "character service: .fullreset confirm: character {} by its player, account {}", player->GetGUID().GetCounter(),
+            handler->GetSession()->GetAccountId());
+        return true;
+    }
+
+    // Works with the setting off too: turning it off must not trap a character that is still in the world
+    static bool HandleFullResetCancelCommand(ChatHandler* handler)
+    {
+        Player* player = handler->GetPlayer();
+        if (!IsFullResetWaiting(player))
+            return RefuseFullReset(handler, "This character isn't marked for a Full reset.");
+        if (!player->CustomData.Get<MWOwnFullReset>(MW_OWN_FULL_RESET_KEY))
+            return RefuseFullReset(handler, "A Game Master marked this character, so only a Game Master can take it back.");
+
+        player->RemoveAtLoginFlag(static_cast<AtLoginFlags>(MW_AT_LOGIN_FULL_RESET), true);
+        player->CustomData.Erase(MW_OWN_FULL_RESET_KEY);
+        handler->SendSysMessage("The Full reset is taken back. This character can play on as it is.");
+        LOG_INFO("server.mwclass", "character service: .fullreset cancel: character {} by its player, account {}", player->GetGUID().GetCounter(),
+            handler->GetSession()->GetAccountId());
         return true;
     }
 

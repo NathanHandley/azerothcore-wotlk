@@ -415,6 +415,36 @@ bool IsMWRaceChangeOffered()
     return sConfigMgr->GetOption<bool>("MW.RaceChange.Enable", true, false);
 }
 
+bool IsMWSelfFullResetOffered()
+{
+    return sConfigMgr->GetOption<bool>("MW.SelfFullReset.Enable", false, false);
+}
+
+MWRaceChangeBlock GetMWRaceChangeBlock(ObjectGuid guid, uint32 money, bool factionChange)
+{
+    CharacterCacheEntry const* cached = sCharacterCache->GetCharacterCacheByGuid(guid);
+    if (factionChange && cached)
+    {
+        if (cached->GuildId && !sWorld->getBoolConfig(CONFIG_ALLOW_TWO_SIDE_INTERACTION_GUILD))
+            return MWRaceChangeBlock::Guild;
+        // T1312: as the guild: with teams across the factions the captain keeps the team.  Without them the captain is refused, and only a game
+        // master can help (.arena disband): a character with a Full reset waiting can't log in to hand the team over
+        if (sArenaTeamMgr->GetArenaTeamByCaptain(guid) && !sWorld->getBoolConfig(CONFIG_ALLOW_TWO_SIDE_INTERACTION_ARENA))
+            return MWRaceChangeBlock::ArenaCaptain;
+        // T1312 (Nathan): mail does not refuse a faction change (stock does: CHAR_CREATE_CHARACTER_DELETE_MAIL), its items are converted: a waiting
+        // Full reset blocks the login, so a mailbox could never be emptied
+        for (uint8 i = 0; i < 2; ++i) // both the neutral and the faction's house, as stock
+        {
+            AuctionHouseObject* auctionHouse = sAuctionMgr->GetAuctionsMap(i == 0 ? 0 : (((1 << (cached->Race - 1)) & sRaceMgr->GetAllianceRaceMask()) ? 12 : 29));
+            for (auto const& [auctionId, auction] : auctionHouse->GetAuctions())
+                if (auction && (auction->owner == guid || auction->bidder == guid))
+                    return MWRaceChangeBlock::Auction;
+        }
+    }
+    uint32 const maxMoney = sWorld->getIntConfig(CONFIG_CHANGE_FACTION_MAX_MONEY);
+    return maxMoney && money > maxMoney ? MWRaceChangeBlock::Money : MWRaceChangeBlock::None;
+}
+
 void RegisterMWStateSection(uint8 world, uint8 sectionId, char const* owner)
 {
     std::string const who = owner ? owner : "?";
@@ -780,45 +810,25 @@ void WorldSession::HandleMWCharacterServiceRead(std::shared_ptr<MWCharacterServi
     {
         // The stock checks, in the stock callback's order and with its codes (Q4); no name check (the name is kept) and no stock flag test (the
         // service's flag was tested above)
-        if (factionChange)
+        // T1548: the rule itself is GetMWRaceChangeBlock's
+        switch (GetMWRaceChangeBlock(guid, storedMoney, factionChange))
         {
-            if (cached->GuildId && !sWorld->getBoolConfig(CONFIG_ALLOW_TWO_SIDE_INTERACTION_GUILD))
-            {
+            case MWRaceChangeBlock::Guild:
                 RefuseMWCharacterServiceStock(op, guid, CHAR_CREATE_CHARACTER_IN_GUILD, Acore::StringFormat("a faction change in guild {}", cached->GuildId));
                 return;
-            }
-            // T1312: as the guild: with teams across the factions the captain keeps the team.  Without them the captain is refused, and only a game
-            // master can help (.arena disband): a character with a Full reset waiting can't log in to hand the team over
-            if (sArenaTeamMgr->GetArenaTeamByCaptain(guid) && !sWorld->getBoolConfig(CONFIG_ALLOW_TWO_SIDE_INTERACTION_ARENA))
-            {
+            case MWRaceChangeBlock::ArenaCaptain:
                 RefuseMWCharacterServiceStock(op, guid, CHAR_CREATE_CHARACTER_ARENA_LEADER, "a faction change of an arena team captain");
                 return;
-            }
-            // T1312 (Nathan): mail does not refuse a faction change (stock does: CHAR_CREATE_CHARACTER_DELETE_MAIL), its items are converted below: a waiting
-            // Full reset blocks the login, so a mailbox could never be emptied
-            bool hasAuctions = false;
-            for (uint8 i = 0; i < 2 && !hasAuctions; ++i) // both the neutral and the faction's house, as stock
-            {
-                AuctionHouseObject* auctionHouse = sAuctionMgr->GetAuctionsMap(i == 0 ? 0 : (((1 << (cached->Race - 1)) & sRaceMgr->GetAllianceRaceMask()) ? 12 : 29));
-                for (auto const& [auctionId, auction] : auctionHouse->GetAuctions())
-                    if (auction && (auction->owner == guid || auction->bidder == guid))
-                    {
-                        hasAuctions = true;
-                        break;
-                    }
-            }
-            if (hasAuctions)
-            {
+            case MWRaceChangeBlock::Auction:
                 // T1312: its own reason, so the page can say why.  An auction ends by itself, and every request looks at the houses again
                 RefuseMWCharacterService(op, guid, MW_CHARACTER_SERVICE_REASON_AUCTION, "a faction change with an auction or a bid");
                 return;
-            }
-        }
-        uint32 const maxMoney = sWorld->getIntConfig(CONFIG_CHANGE_FACTION_MAX_MONEY);
-        if (maxMoney && storedMoney > maxMoney)
-        {
-            RefuseMWCharacterServiceStock(op, guid, CHAR_CREATE_CHARACTER_GOLD_LIMIT, Acore::StringFormat("money {} over the cap {}", storedMoney, maxMoney));
-            return;
+            case MWRaceChangeBlock::Money:
+                RefuseMWCharacterServiceStock(op, guid, CHAR_CREATE_CHARACTER_GOLD_LIMIT, Acore::StringFormat("money {} over the cap {}", storedMoney,
+                    sWorld->getIntConfig(CONFIG_CHANGE_FACTION_MAX_MONEY)));
+                return;
+            case MWRaceChangeBlock::None:
+                break;
         }
         if (factionChange && Acore::Tokenize(knownTitlesStr, ' ', false).size() != KNOWN_TITLES_SIZE * 2)
         {

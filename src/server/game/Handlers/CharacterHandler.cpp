@@ -1359,8 +1359,10 @@ void WorldSession::HandlePlayerLoginFromDB(LoginQueryHolder const& holder)
     // disabled" is not only the client's.  at_login is read from the login's own character row (CHAR_SEL_CHARACTER's column 38, as
     // Player::LoadFromDB reads it), before any Player is made: no new query, nothing to tear down.  The session goes back to the character
     // list as stock's other refused logins leave it (ProcessDelayedPlayerLogin's): m_playerLoading cleared, SMSG_CHARACTER_LOGIN_FAILED with
-    // LoginFailureReason::Failed, which the client shows as CHAR_LOGIN_FAILED.  A GM clears the flag with .character fullreset <name> clear.
-    // No row: the stock path below refuses it as before
+    // LoginFailureReason::LockedForTransfer (T1548): "You cannot log in until the character update process you recently initiated is complete".  Not
+    // Failed: a client that returns by itself after a lost connection or a release switch takes that for a world that isn't ready and asks again, up
+    // to 30 times (MWReturn::OnCharacterLoginFailed); with this one it stays at the character list.  A GM clears the flag with
+    // .character fullreset <name> clear.  No row: the stock path below refuses it as before
     if (PreparedQueryResult characterRow = holder.GetPreparedResult(PLAYER_LOGIN_QUERY_LOAD_FROM))
     {
         uint32 const atLoginFlags = (*characterRow)[38].Get<uint16>();
@@ -1369,7 +1371,7 @@ void WorldSession::HandlePlayerLoginFromDB(LoginQueryHolder const& holder)
             LOG_INFO("server.mwclass", "character service: login refused: account {} character {} has a Full reset pending", GetAccountId(),
                 playerGuid.GetCounter());
             m_playerLoading = false;
-            SendCharLoginFailed(LoginFailureReason::Failed);
+            SendCharLoginFailed(LoginFailureReason::LockedForTransfer);
             return;
         }
     }
