@@ -4826,7 +4826,7 @@ public:
     static constexpr uint32 PET_BARS_INTERVAL_MS = 100;
     [[nodiscard]] static bool IsPetBarsEnabled() { return s_mwPetBarsEnabled; }
     [[nodiscard]] bool IsPetBarsActive() const { return m_mwPetBarsActive; }        // the client has bars now
-    [[nodiscard]] bool HasCommandedCharm() const;                                   // the charm takes orders (no vehicle, no class pet the player steers)
+    [[nodiscard]] bool HasCommandedCharm() const;                                   // the charm takes orders (no vehicle, nothing the player steers)
     void ResendPetBars() { m_mwPetBarsResend = true; }                              // after each order of 0x56F: the client sees what the server made of it
     void _SendPetBarsIfDue(uint32 diff);        // Player::Update
     [[nodiscard]] uint8 _SeatsOwningSpell(SpellInfo const* spellInfo) const;   // F.1 steps 1 and 2b: a mask of seats (1 << seat)

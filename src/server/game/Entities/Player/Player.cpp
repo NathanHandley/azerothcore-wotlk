@@ -17450,11 +17450,12 @@ void Player::_SendClassPetsIfDue()
     }
 }
 
-// MergedWorlds T1631: a charmed creature that takes orders: not a mount or vehicle, and not a class pet the player steers
+// MergedWorlds T1631: a charmed creature that takes orders: not a mount or vehicle, and not one whose steps the player steers (Mind Control, or
+// a class pet under Eyes of the Beast)
 bool Player::HasCommandedCharm() const
 {
     Unit* charm = GetCharm();
-    return charm && charm->IsCreature() && !charm->IsVehicle() && !IsClassPet(charm->GetGUID());
+    return charm && charm->IsCreature() && !charm->IsVehicle() && !charm->isPossessed() && !IsClassPet(charm->GetGUID());
 }
 
 // Pets that obey besides the class pets: such a charm, or a module's (henchmen, a homunculus)

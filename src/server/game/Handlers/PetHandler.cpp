@@ -1564,7 +1564,7 @@ void WorldSession::HandleMWAllPetsOrder(uint32 action, ObjectGuid target)
     if (isAttack && (!target || _player->RefuseWhileLoginWarded()))
         return;
 
-    // By guid: an order may end a pet.  The charm obeys if it is a creature under the player's orders; a vehicle they drive or a class pet they steer
+    // By guid: an order may end a pet.  The charm obeys if it is a creature under the player's orders; a vehicle they drive or a creature they steer
     // gets none
     ObjectGuid const steered = _player->GetCharmGUID();
     ObjectGuid const charm = _player->HasCommandedCharm() ? steered : ObjectGuid::Empty;
