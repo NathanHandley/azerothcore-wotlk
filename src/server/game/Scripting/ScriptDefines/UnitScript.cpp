@@ -144,6 +144,11 @@ bool ScriptMgr::OnCalculateMeleeDamage(Unit* attacker, Unit* victim, CalcDamageI
     CALL_ENABLED_BOOLEAN_HOOKS_WITH_DEFAULT_FALSE(UnitScript, UNITHOOK_ON_CALCULATE_MELEE_DAMAGE, script->OnCalculateMeleeDamage(attacker, victim, damageInfo));
 }
 
+void ScriptMgr::OnDamageAbsorbed(Unit* attacker, Unit* victim, uint32 absorbed, uint32 damageLeft) // MergedWorlds
+{
+    CALL_ENABLED_HOOKS(UnitScript, UNITHOOK_ON_DAMAGE_ABSORBED, script->OnDamageAbsorbed(attacker, victim, absorbed, damageLeft));
+}
+
 void ScriptMgr::OnAfterRollMeleeOutcome(Unit* attacker, Unit* victim, WeaponAttackType attType, MeleeHitOutcome& outcome, uint8& mwOutcomeFlags) // MergedWorlds
 {
     CALL_ENABLED_HOOKS(UnitScript, UNITHOOK_ON_AFTER_ROLL_MELEE_OUTCOME, script->OnAfterRollMeleeOutcome(attacker, victim, attType, outcome, mwOutcomeFlags));

@@ -653,6 +653,7 @@ public: /* UnitScript */
     void OnUnitDeath(Unit* unit, Unit* killer);
     void OnUnitSetShapeshiftForm(Unit* unit, uint8 form);
     bool OnCalculateMeleeDamage(Unit* attacker, Unit* victim, CalcDamageInfo* damageInfo); // MergedWorlds
+    void OnDamageAbsorbed(Unit* attacker, Unit* victim, uint32 absorbed, uint32 damageLeft); // MergedWorlds
     void OnAfterRollMeleeOutcome(Unit* attacker, Unit* victim, WeaponAttackType attType, MeleeHitOutcome& outcome, uint8& mwOutcomeFlags); // MergedWorlds
     void OnUnitUpdateSpeed(Unit* unit, uint8 moveType, float& speed); // MergedWorlds
     bool IfNormalPlayerReaction(Player const* selfPlayer, Player const* targetPlayer, ReputationRank& repRank); // MergedWorlds
