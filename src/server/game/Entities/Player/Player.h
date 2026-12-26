@@ -3399,11 +3399,11 @@ public:
     // The dirty path, from Player::Update only: in the world, not loading, not in a switch's reload, with a session; else the mark waits
     void ProcessSpellOwnersChange();
     // A reconnect: the client holds no list (the next send is compared with nothing)
-    // MW-DEV T1653: a login onto the character still in the world (HandlePlayerLoginToCharInWorld).  The new client starts with no Meta state, currency
-    // list, Progression summary and class pets' list, which the login and AddToWorld mark and an unchanged one is not sent again: each goes once more at
-    // the next updates.  The Meta page waited for a state that never came, and its client asks for none before it has had one
-    void ResendStatesToNewClient();
     void ForgetSentSpellOwners() { m_mwLastSpellOwnersPacket.clear(); m_mwSpellOwnersSent = false; }
+    // MW-DEV T1653: a login onto the character still in the world (HandlePlayerLoginToCharInWorld).  The new client starts without the Meta state, the
+    // currencies, the Progression summary, the class pets and the class list's place, and none of them is sent again while it is unchanged: each goes
+    // once more now.  The Meta page waited for a state that never came: its client asks for none before it has had one
+    void ResendStatesToNewClient();
     // For .mwclass spellowners (the world thread, the maps idle)
     [[nodiscard]] std::vector<uint8> const& GetLastSpellOwnersPacket() const { return m_mwLastSpellOwnersPacket; }
     [[nodiscard]] bool WasSpellOwnersSent() const { return m_mwSpellOwnersSent; }
