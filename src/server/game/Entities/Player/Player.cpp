@@ -2103,6 +2103,19 @@ void Player::ProcessDelayedOperations()
     m_DelayedOperations = 0;
 }
 
+// MW-DEV T1653: see Player.h.  Marks only; the sends run at the player's updates, once the session is no longer loading
+void Player::ResendStatesToNewClient()
+{
+    MarkMetaStateDirty();
+    m_mwCurrenciesSent = false;
+    MarkCurrenciesChanged();
+    m_mwProgressionSent = false;
+    MarkProgressionSummaryDirty();
+    MarkClassPetsDirty(true);
+    LOG_INFO("server.mwlogin", "reconnect of {} ({}): Meta state, currencies, Progression summary and class pets go to the new client again", GetName(),
+        GetGUID().GetCounter());
+}
+
 void Player::AddToWorld()
 {
     ///- Do not add/remove the player from the object storage
