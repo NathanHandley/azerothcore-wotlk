@@ -1115,6 +1115,11 @@ public:                                                 // opcodes handlers
     void HandleMWActionLinkSetOpcode(WorldPacket& recvPacket);    // MergedWorlds Ability Link (research 29, 29-E1): CMSG_MW_ACTION_LINK_SET
     void HandleMWApparitionSettingsOpcode(WorldPacket& recvPacket); // MergedWorlds 29-L T2: CMSG_MW_APPARITION_SETTINGS (Handlers\AbilityLinkHandler.cpp)
     void HandleMWPetFocusOpcode(WorldPacket& recvPacket);         // MergedWorlds 24-P3c: CMSG_MW_PET_FOCUS (Handlers\PetHandler.cpp)
+    void HandleMWPetOrderOpcode(WorldPacket& recvPacket);         // MergedWorlds T1631: CMSG_MW_PET_ORDER (Handlers\PetHandler.cpp)
+    void HandleMWAllPetsOrder(uint32 action, ObjectGuid target);  // T1631: its op 2
+    // MergedWorlds T1631: true while an order of 0x56F for one pet runs and unit is one of the player's class pets: the stock pet handlers take a held
+    // one too then, and carry the order out on that pet only.  Never true for a stock pet message
+    [[nodiscard]] bool IsMWPetOrderTarget(Unit const* unit) const;
     void HandleMWTransmogConsumeOpcode(WorldPacket& recvPacket);  // MW-DEV 66d transmog (research 20 T.4): CMSG_MW_TRANSMOG_CONSUME (Handlers\MWTransmogHandler.cpp)
     void HandleMWTransmogApplyOpcode(WorldPacket& recvPacket);    // MW-DEV 66e-1 transmog (66e design 7.2, E18): CMSG_MW_TRANSMOG_APPLY (Handlers\MWTransmogHandler.cpp)
     void HandleMWTransmogListOpcode(WorldPacket& recvPacket);     // MW-DEV 66e-2 transmog (66e design 7.2, E7, E20): CMSG_MW_TRANSMOG_LIST (Handlers\MWTransmogHandler.cpp)
@@ -1512,6 +1517,10 @@ private:
     // MergedWorlds 24-P3c (D.3, Lane Core Q-L): CMSG_MW_PET_FOCUS's token bucket (4, then one per 250 ms; PetHandler.cpp), this session's only
     uint32 _mwPetFocusTokens = 4;
     uint64 _mwPetFocusRefillMs = 0;
+    // MergedWorlds T1631: CMSG_MW_PET_ORDER's token bucket (10, then one per 100 ms), and IsMWPetOrderTarget's scope
+    uint32 _mwPetOrderTokens = 10;
+    uint64 _mwPetOrderRefillMs = 0;
+    bool _mwPetOrderScope = false;
 
     ObjectGuid::LowType m_GUIDLow;                     // set logined or recently logout player (while m_playerRecentlyLogout set)
     Player* _player;

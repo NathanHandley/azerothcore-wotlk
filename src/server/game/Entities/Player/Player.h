@@ -4799,7 +4799,7 @@ public:
             return;
         m_mwClassPetsDirty = true;
         if (resend)
-            m_mwClassPetsResend = true;
+            m_mwClassPetsResend = m_mwPetBarsResend = true;
     }
     void BuildClassPetsEntries(std::vector<MWClassPetWireEntry>& entries);   // the list as 0x568 would carry it now (empty out of world)
     static void BuildClassPetsPacket(WorldPacket& data, std::vector<MWClassPetWireEntry> const& entries);
@@ -4819,6 +4819,16 @@ public:
     // F.2: a live class pet of this player a pet command may name besides GetFirstControlled() (false while the key is 0)
     [[nodiscard]] bool IsClassPetsCommandTarget(Unit const* unit) const;
     void _SendClassPetsIfDue();                 // Player::Update
+    // MergedWorlds T1631: 0x567 SMSG_MW_PET_BARS, every living class pet's bar, stance, autocast, spells and cooldowns.  Only while the player has two
+    // groups of pets or more: two class pets, or one and a charmed creature or a module's pets; with one pet nothing is ever sent.  Built every
+    // PET_BARS_INTERVAL_MS and sent when it differs from the last sent (cooldowns and the time left aside: those have their own messages), so no
+    // change can be missed.  MW.ClassPets.Bars, at startup only
+    static constexpr uint32 PET_BARS_INTERVAL_MS = 100;
+    [[nodiscard]] static bool IsPetBarsEnabled() { return s_mwPetBarsEnabled; }
+    [[nodiscard]] bool IsPetBarsActive() const { return m_mwPetBarsActive; }        // the client has bars now
+    [[nodiscard]] bool HasCommandedCharm() const;                                   // the charm takes orders (no vehicle, nothing the player steers)
+    void ResendPetBars() { m_mwPetBarsResend = true; }                              // after each order of 0x56F: the client sees what the server made of it
+    void _SendPetBarsIfDue(uint32 diff);        // Player::Update
     [[nodiscard]] uint8 _SeatsOwningSpell(SpellInfo const* spellInfo) const;   // F.1 steps 1 and 2b: a mask of seats (1 << seat)
 
     void SendCinematicStart(uint32 CinematicSequenceId) const;
@@ -6235,6 +6245,14 @@ private:
     uint32 m_mwClassPetsDuePass = 0;
     uint32 m_mwClassPetsSentCount = 0;
     std::vector<uint8> m_mwClassPetsLastSent;
+    // MergedWorlds T1631: 0x567
+    static bool s_mwPetBarsEnabled;
+    void _AppendPetSpells(WorldPacket& data, Pet* pet, bool stateOnly);     // SMSG_PET_SPELLS after its guid; stateOnly: no time left, no cooldowns
+    [[nodiscard]] bool _HasOtherCommandedPets() const;
+    bool m_mwPetBarsActive = false;
+    bool m_mwPetBarsResend = false;
+    uint32 m_mwPetBarsTimerMs = 0;
+    std::vector<uint8> m_mwPetBarsLastState;
 
     AchievementMgr* m_achievementMgr;
     ReputationMgr*  m_reputationMgr;

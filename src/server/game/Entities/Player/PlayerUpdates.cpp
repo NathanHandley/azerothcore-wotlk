@@ -87,6 +87,8 @@ void Player::Update(uint32 p_time)
     _UpdateClassPetHandover();
     // MergedWorlds 24-P3c (D.2): 0x568 after a mark, once the map's object update pass has moved on (nothing while MW.ClassPets.Enable is 0)
     _SendClassPetsIfDue();
+    // MergedWorlds T1631: 0x567, every class pet's bar (nothing with one pet, or while MW.ClassPets.Bars is 0)
+    _SendPetBarsIfDue(p_time);
 
     // undelivered mail
     if (m_nextMailDelivereTime && m_nextMailDelivereTime <= GameTime::GetGameTime().count())
