@@ -1809,6 +1809,8 @@ void WorldSession::HandlePlayerLoginToCharInWorld(Player* pCurrChar)
     pCurrChar->ForgetSentTransmogState();
     // MW-DEV 75a (PLAN-75a section 3 item 2, Rev 1 MF2): nor the spell owners' list: the cache starts empty, and the send below is forced (why reconnect)
     pCurrChar->ForgetSentSpellOwners();
+    // MW-DEV T1653: nor the Meta state, the currencies, the Progression summary and the class pets
+    pCurrChar->ResendStatesToNewClient();
     pCurrChar->SendInitialPacketsBeforeAddToMap(MW_INITIAL_PACKETS_RECONNECT);
 
     // necessary actions from AddPlayerToMap:
