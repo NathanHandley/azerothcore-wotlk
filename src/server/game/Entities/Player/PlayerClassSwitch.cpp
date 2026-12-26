@@ -5021,6 +5021,11 @@ void Player::_PerformClassSwitch()
             auto sendInvalidate = [&invalidate](Player* member) { member->SendDirectMessage(&invalidate); };
             guild->BroadcastWorker(sendInvalidate, this);
         }
+
+        // T1654: the player's own client holds that record too (GetPlayerInfoByGUID, chat's class colours, and the craft window's skill line: a
+        // Warlock become a Death Knight pressed Runeforging and nothing opened until the next login).  It gets the new record itself, not the
+        // invalidate: that only drops the old one, and the craft window reads the record without asking for a missing one
+        GetSession()->SendNameQueryOpcode(GetGUID());
     }
     // 31-B22: a lent change at the switch's tail (after FinishProfileSwap, SendClassSet, SendClassBuilds; the success path only)
     _NotifyClassLentChanges(request.border ? "a border" : "a class switch", false);
